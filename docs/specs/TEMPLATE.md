@@ -4,11 +4,11 @@ see [Writing hardware documentation](../process/CLEAN-ROOM.md#writing-hardware-d
 
 # Spec — <system>/<chip>: <short title>
 
-Behaviour spec written under the two-stage clean-room pipeline
+Behaviour spec written under the clean-room policy
 (`docs/process/CLEAN-ROOM.md`): this document describes what the hardware
 does, with evidence. It contains no pasted source code and no line-by-line
-transliteration of another implementation. Implementation work reads this
-spec (and its tests), not the reference sources cited here.
+transliteration of another implementation. Implementation works from this
+spec and its tests; the reference sources cited here may be read, never copied.
 
 - System / chip: <e.g. `md` / `top-md-vdp`>
 - Status: draft | reviewed | implemented

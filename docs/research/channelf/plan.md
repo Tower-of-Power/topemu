@@ -2,9 +2,9 @@
 # Fairchild Channel F: implementation plan
 
 - **Date:** 2026-12-23
-- **Status:** plan r1, written from [hardware.md](hardware.md). No issues exist yet; the architecture guardian creates the tree from the work breakdown below.
+- **Status:** plan r1, written from [hardware.md](hardware.md). Epic #2836. The thirteen issues of the first milestone exist; later milestones stay in the epic's checklist until they open.
 - **Slug:** `channelf`. **Unknown range:** U-4060..U-4119 (4060–4079 processor family, 4080–4099 console, 4100–4119 cartridges).
-- **Size:** small. Twenty tickets, one new processor.
+- **Size:** small. Twenty-one tickets, one new processor.
 
 ## Decisions
 
@@ -23,7 +23,7 @@
 | D11 | **Cartridge images:** raw image at `0800` and the `.chf` container. Board type comes from the container, else from a hash table, else standard. | Heuristics on raw content for the RAM boards: unreliable for 1-bit serial RAM. |
 | D12 | **The 3851 and 3853 timers and interrupt logic are implemented**, although the console wires neither PSU's interrupt pins: the INT REQ line reaches the cartridge connector, and the chess board has a 3853. | Leaving them out until a title needs them: homebrew can use them, and the chips are documented completely. |
 | D13 | **The hand controller is one device with eight switches** (four directions, twist both ways, pull, push), detachable on the profiles that had a connector. Default mapping: directions on the stick or pad, twist on the shoulder buttons, pull and push on two face buttons; a second layout puts twist and pull/push on the right stick. | Treating twist or plunger as analogue: they are switches. |
-| D14 | **Tests are ours.** No F8 test suite exists, so instruction vectors are generated from the manual tables in the processor header, plus the manuals' worked examples; differential traces against the reference are research-side only. | Waiting for a third-party suite: there is none. |
+| D14 | **Tests are ours.** No F8 test suite exists, so instruction vectors are generated from the manual tables in the processor header, plus the manuals' worked examples; differential traces against the reference are research evidence, not tests. | Waiting for a third-party suite: there is none. |
 
 ## Crate map
 
@@ -40,11 +40,13 @@
 
 ## Work breakdown
 
+Milestones: **1** chips, console parts and cartridge boards, no kernel change (tickets 1–5, 7–10, 15, 16, 19, 21); **2** the machine boots (6, 11, 12); **3** product and debugger (13, 14); **4** the other models and the close (17, 18, 20).
+
 Dependency order. Sizes: S up to half a day of an agent, M a day, L more.
 
 | # | Ticket | Size | Depends on | Notes |
 |---|---|---|---|---|
-| 1 | REF0: reference row in `CLEAN-ROOM.md`, unknown range row, family ADR (grid, bus contract, slot contract) | S | — | Numbers assigned by the guardian |
+| 1 | REF0: reference row in `CLEAN-ROOM.md` | S | — | The unknown range is reserved. The family ADR and its numbers belong to the integration ADR |
 | 2 | F8-CPU1: `top-f8` CPU, ROMC states, address registers (skeleton exists from this run): first compile, lint, fix | M | — | Never compiled when written |
 | 3 | F8-TEST1: vector tests generated from the header's instruction table (cycles, ROMC, status), decimal-add table, manual examples | M | 2 | Project-authored |
 | 4 | F8-PSU1: 3851 device: ROM and address select, ports with the wired logic, timer, interrupt control, priority chain | M | 2 | Timer taps and time-out from the User's Guide |
@@ -62,8 +64,9 @@ Dependency order. Sizes: S up to half a day of an agent, M a day, L more.
 | 16 | CHF-CART3: chess board (RAM, light) and multi-cartridge | S | 10 | |
 | 17 | CHF-MODEL2: System II profile and the SL90025 set | M | 11 | Q2, Q5 |
 | 18 | CHF-PAL1: PAL first and second generation profiles | M | 11 | Q1, Q2, Q8 |
-| 19 | CHF-ORACLE: research-side reference recipe and differential traces | S | 1 | |
+| 19 | CHF-ORACLE: reference recipe and differential traces | S | 1 | |
 | 20 | CHF-FIN: library check by hash, throughput figure, achievements/cheats/movie hooks, epic close | S | 13–18 | |
+| 21 | CHF-REF1: reference read that settles the open questions (PAL and System II timing, palette, tone, RAM board wiring, processor gaps) | M | 1 | First milestone |
 | — | Optional: open firmware feasibility note | L | 20 | Not in the count |
 
 Tickets 2 to 5 and 7 to 10 can run in parallel pairs once ticket 2 compiles.

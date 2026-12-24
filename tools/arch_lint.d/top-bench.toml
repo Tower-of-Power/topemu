@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
+# Host bench tool: loads media through top-content like the desktop does.
+[crates.top-bench]
+deps = ["top-content", "top-host-api", "top-runtime", "top-session", "top-systems"]

@@ -6,6 +6,8 @@ use alloc::boxed::Box;
 use top_v30mz::Bus;
 use top_wswan::{
     cart::Banks,
+    dma::{General, GeneralControl},
+    eeprom::{self, Part},
     irq::{Controller, Source},
     keys::{self, Held},
     map::{self, PortOwner, Region, port},
@@ -49,6 +51,12 @@ pub struct Board {
     pub key_select: u8,
     /// Current line, port `0x02`.
     pub line: u8,
+    /// Port side of the internal EEPROM, ports `0xBA-0xBE`.
+    pub eeprom: eeprom::Port,
+    /// Content of the internal EEPROM, two bytes per word.
+    pub eeprom_memory: Box<[u8]>,
+    /// Data word as last written through ports `0xBA-0xBB`.
+    eeprom_data: u16,
     /// Copy of the sprite table taken at line 144, which the next frame
     /// draws from (quirk 5 of the crate header).
     pub sprite_table: [u8; SPRITE_TABLE_BYTES],
@@ -82,6 +90,12 @@ impl Board {
             held: Held(0),
             key_select: 0,
             line: 0,
+            eeprom: eeprom::Port::new(),
+            // An erased part reads all ones; the factory content is not
+            // reproduced (quirk 7 of the crate header).
+            eeprom_memory: alloc::vec![0xFF; model.internal_eeprom_bytes() as usize]
+                .into_boxed_slice(),
+            eeprom_data: 0,
             sprite_table: [0; SPRITE_TABLE_BYTES],
             wait: 0,
         }
@@ -91,6 +105,57 @@ impl Board {
     #[must_use]
     pub const fn colour_mode(&self) -> bool {
         self.model.is_colour() && self.system2.colour()
+    }
+
+    /// The internal EEPROM part of the model: 1 kbit on the mono chip,
+    /// 16 kbit on the colour chips.
+    #[must_use]
+    pub const fn eeprom_part(&self) -> Part {
+        if self.model.is_colour() {
+            Part::C86
+        } else {
+            Part::C46
+        }
+    }
+
+    fn eeprom_read(&self, index: u8) -> u8 {
+        match index {
+            0xBA => self.eeprom.read_data() as u8,
+            0xBB => (self.eeprom.read_data() >> 8) as u8,
+            0xBC => self.eeprom.command() as u8,
+            0xBD => (self.eeprom.command() >> 8) as u8,
+            port::EEPROM_CONTROL => self.eeprom.status(true),
+            _ => self.open_port(),
+        }
+    }
+
+    fn eeprom_write(&mut self, index: u8, value: u8) {
+        let low = u16::from(value);
+        let high = low << 8;
+        match index {
+            0xBA => {
+                self.eeprom_data = (self.eeprom_data & 0xFF00) | low;
+                self.eeprom.write_data(self.eeprom_data);
+            }
+            0xBB => {
+                self.eeprom_data = (self.eeprom_data & 0x00FF) | high;
+                self.eeprom.write_data(self.eeprom_data);
+            }
+            0xBC => {
+                let command = (self.eeprom.command() & 0xFF00) | low;
+                self.eeprom.write_command(command);
+            }
+            0xBD => {
+                let command = (self.eeprom.command() & 0x00FF) | high;
+                self.eeprom.write_command(command);
+            }
+            port::EEPROM_CONTROL => {
+                let part = self.eeprom_part();
+                self.eeprom
+                    .write_control(value, true, part, &mut self.eeprom_memory);
+            }
+            _ => {}
+        }
     }
 
     /// Video mode selected by port `0x60`; the mono chip has no such port.
@@ -215,7 +280,7 @@ impl Board {
             // Read-only: the current line and the two timer counters.
             port::LINE_CURRENT | 0xA8..=0xAB | port::IRQ_STATUS => {}
             port::SYSTEM_CONTROL_2 if self.model.is_colour() => {
-                self.system2 = SystemControl2(value)
+                self.system2 = SystemControl2(value);
             }
             port::SYSTEM_CONTROL => self.system = self.system.written(value),
             port::TIMER_CONTROL => self.timer_control = Control(value),
@@ -227,8 +292,59 @@ impl Board {
             port::IRQ_ENABLE => self.irq.write_enable(value),
             port::IRQ_ACKNOWLEDGE => self.irq.acknowledge(value),
             port::KEYS => self.key_select = value & 0x70,
+            port::GDMA_CONTROL if self.colour_mode() => {
+                self.ports[usize::from(index)] = value;
+                if GeneralControl(value).enable() {
+                    self.general_dma();
+                }
+            }
             _ => self.ports[usize::from(index)] = value,
         }
+    }
+
+    /// General DMA (quirk 6 of the crate header): the whole transfer runs at
+    /// the write that sets the start bit, and its clocks are charged to the
+    /// processor as wait states.
+    fn general_dma(&mut self) {
+        let mut source =
+            u32::from_le_bytes([self.ports[0x40], self.ports[0x41], self.ports[0x42], 0])
+                & 0xF_FFFE;
+        let mut destination = u16::from_le_bytes([self.ports[0x44], self.ports[0x45]]) & !1;
+        let mut length = u16::from_le_bytes([self.ports[0x46], self.ports[0x47]]) & !1;
+        let down = GeneralControl(self.ports[0x48]).decrement();
+        let mut copied: u16 = 0;
+        while length != 0 {
+            let fast = match self.region(source) {
+                Region::InternalRam | Region::InternalOpen => true,
+                Region::Rom0 | Region::Rom1 | Region::RomLinear => {
+                    self.system.rom_bus_16() && !self.system.rom_wait()
+                }
+                Region::Save | Region::BootRom => false,
+            };
+            if !fast {
+                break;
+            }
+            for half in 0..2 {
+                let value = self.read(source + half, 0);
+                let to = destination.wrapping_add(half as u16);
+                self.write(u32::from(to), value, 0);
+            }
+            if down {
+                source = source.wrapping_sub(2) & 0xF_FFFF;
+                destination = destination.wrapping_sub(2);
+            } else {
+                source = (source + 2) & 0xF_FFFF;
+                destination = destination.wrapping_add(2);
+            }
+            length -= 2;
+            copied += 1;
+        }
+        self.wait += General::cost(copied);
+        let source = source.to_le_bytes();
+        self.ports[0x40..0x43].copy_from_slice(&source[..3]);
+        self.ports[0x44..0x46].copy_from_slice(&destination.to_le_bytes());
+        self.ports[0x46..0x48].copy_from_slice(&length.to_le_bytes());
+        self.ports[0x48] &= 0x7F;
     }
 }
 
@@ -282,8 +398,7 @@ impl Bus for Board {
         let index = number as u8;
         match map::port_owner(number) {
             PortOwner::Soc => self.soc_read(index),
-            // The EEPROM interface is not connected yet (plan ticket EEP1).
-            PortOwner::InternalEeprom => self.open_port(),
+            PortOwner::InternalEeprom => self.eeprom_read(index),
             PortOwner::Cartridge => match index {
                 port::CART_BANK_LINEAR | port::CART_BANK_LINEAR_MIRROR => self.banks.linear,
                 port::CART_BANK_RAM | port::CART_BANK_RAM_WIDE => self.banks.ram as u8,
@@ -313,7 +428,8 @@ impl Bus for Board {
                 0xD1 | 0xD3 | 0xD5 => self.banks.write_high(index, value),
                 _ => {}
             },
-            PortOwner::InternalEeprom | PortOwner::Open => {}
+            PortOwner::InternalEeprom => self.eeprom_write(index, value),
+            PortOwner::Open => {}
         }
     }
 

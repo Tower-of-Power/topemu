@@ -11,6 +11,9 @@ pub const BANK_2K: usize = 0x800;
 /// Bytes of a bank on a board that decodes A10.
 pub const BANK_3K: usize = 0xc00;
 
+/// Bytes of a bank on that board in a dump that keeps the unused KiB.
+pub const BANK_4K: usize = 0x1000;
+
 /// Cartridge boards of milestone M1.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Board {
@@ -18,6 +21,10 @@ pub enum Board {
     Standard,
     /// A10 decoded: 3 KiB per bank, 1, 2 or 4 banks (3, 6 or 12 KiB).
     DecodesA10,
+    /// The same board, dumped with the unused first KiB of each 4 KiB
+    /// (4, 8 or 16 KiB). The length does not tell it apart from other
+    /// boards, so only the game database chooses it.
+    DecodesA10Padded,
 }
 
 impl Board {
@@ -39,6 +46,7 @@ impl Board {
         match self {
             Self::Standard => BANK_2K,
             Self::DecodesA10 => BANK_3K,
+            Self::DecodesA10Padded => BANK_4K,
         }
     }
 
@@ -54,12 +62,12 @@ impl Board {
             // A0-A9 address the bank and processor A11 is its bit 10.
             Self::Standard => ((address & 0x03ff) | ((address & 0x0800) >> 1)) as usize,
             Self::DecodesA10 => (address - CARTRIDGE_BASE) as usize,
+            Self::DecodesA10Padded => address as usize,
         })
     }
 
     /// Offset in a dump of `len` bytes of a program fetch, given the
-    /// port 1 latch. Bank n is taken at `n × bank length` (provisional,
-    /// U-4194); a dump with fewer than four banks ignores the upper
+    /// port 1 latch. Bank n is at `n × bank length` (note 6); a dump with fewer than four banks ignores the upper
     /// select bits.
     #[must_use]
     pub const fn offset(self, len: usize, port1: u8, address: u16) -> Option<usize> {

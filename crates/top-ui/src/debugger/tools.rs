@@ -8,6 +8,7 @@ mod a7800_disassembly;
 mod a7800_graphics;
 mod a7800_guest;
 mod a7800_memory;
+mod a8;
 pub(super) use a5200::memory::shadow_label as a5200_shadow_label;
 mod beam;
 mod faults;
@@ -153,6 +154,8 @@ pub(super) enum Panel {
     GbaEvents,
     /// The Game Boy / Game Boy Color cartridge mapper panel (`#832`).
     GbMapper,
+    /// The Atari XEGS PIA and memory map.
+    A8System,
     A7800DisplayList,
     A7800CpuBus,
     A7800Symbols,
@@ -300,8 +303,13 @@ pub(super) enum Data {
     },
     Pokey(Option<Box<PokeyView>>),
     LynxAudio(Option<Box<top_host_api::LynxAudioView>>),
-    /// In the order of `LynxTrackedBuffer::ALL`.
-    LynxBuffers(Box<[Option<top_host_api::LynxBufferView>; 3]>),
+    /// The pictures in the order of `LynxTrackedBuffer::ALL`, whether the
+    /// base moves are tracked, and the kept moves.
+    LynxBuffers(
+        Box<[Option<top_host_api::LynxBufferView>; 3]>,
+        Option<bool>,
+        Option<Box<top_host_api::LynxBufferFlipLog>>,
+    ),
     LynxMikey(Option<Box<top_host_api::LynxMikeyView>>),
     LynxScb {
         on: bool,
@@ -366,6 +374,7 @@ pub(super) enum Data {
     A2600Render(A2600RenderOptions, Option<Box<A2600RenderFrame>>),
     /// Game Boy / Game Boy Color cartridge mapper snapshot (`#832`).
     GbMapper(Option<Box<GbMapperDebug>>),
+    A8System(Option<Box<top_host_api::A8SystemView>>),
     A7800Graphics(Option<Box<top_host_api::A7800GraphicsView>>),
     A7800Memory(Box<a7800_memory::Snapshot>),
     A7800Guest(Box<GuestFaultsView>),
@@ -548,6 +557,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     }
     if probe.gb_mapper_supported() {
         panels.push(Panel::GbMapper);
+    }
+    if probe.a8_ext().is_some() {
+        panels.push(Panel::A8System);
     }
     if probe.gtia_supported() {
         panels.push(Panel::Gtia);
@@ -865,10 +877,14 @@ impl Request {
             Panel::PceTiming => Data::PceTiming(Box::new(probe.pce_timing()?)),
             Panel::PceFaults => Data::PceFaults(probe.pce_faults_view().ok().map(Box::new)),
             Panel::LynxAudio => Data::LynxAudio(probe.lynx_audio_view().ok().map(Box::new)),
-            Panel::LynxBuffers => Data::LynxBuffers(Box::new(
-                top_host_api::LynxTrackedBuffer::ALL
-                    .map(|buffer| probe.lynx_buffer_view(buffer.follow_mode()).ok()),
-            )),
+            Panel::LynxBuffers => Data::LynxBuffers(
+                Box::new(
+                    top_host_api::LynxTrackedBuffer::ALL
+                        .map(|buffer| probe.lynx_buffer_view(buffer.follow_mode()).ok()),
+                ),
+                probe.lynx_buffer_flip_tracking(),
+                probe.lynx_buffer_flips().ok().map(Box::new),
+            ),
             Panel::LynxMikey => {
                 Data::LynxMikey(probe.lynx_ext()?.lynx_mikey_view().ok().map(Box::new))
             }
@@ -896,6 +912,7 @@ impl Request {
             }
             Panel::NeoSystem => Data::NeoSystem(probe.neogeo_system_view().ok().map(Box::new)),
             Panel::GbMapper => Data::GbMapper(probe.gb_mapper_view().ok().map(Box::new)),
+            Panel::A8System => Data::A8System(probe.a8_ext()?.a8_system().ok().map(Box::new)),
             Panel::A7800Memory => Data::A7800Memory(Box::new(self.a7800_memory?.capture(probe)?)),
             Panel::Events => {
                 let tracking = probe.a2600_events_tracking()?;
@@ -1172,17 +1189,31 @@ impl Debugger {
 }
 
 impl Tools {
-    pub(super) fn watches(&mut self) -> &mut watch_list::WatchList {
-        &mut self.search.watch
+    pub(super) fn restore_watch_list(&mut self, text: String) {
+        self.search.watch.restore(text);
     }
 
-    /// The bytes that the RAM watch list shows, while its panel is open.
-    pub(super) fn watched_bytes(&self) -> Vec<(AddressSpace, u64, usize)> {
-        if self.panel == Panel::Search {
-            self.search.watch.bytes()
-        } else {
-            Vec::new()
-        }
+    pub(super) fn changed_watch_list(&self) -> Option<String> {
+        self.search.watch.changed()
+    }
+
+    pub(super) const fn close_watch_overlay(&mut self) {
+        self.search.watch.overlay = false;
+    }
+
+    pub(super) fn show_watch_overlay(&mut self, ui: &Ui, probe: &dyn Probe) {
+        self.search.watch.show_overlay(ui, probe);
+    }
+
+    /// The bytes that the RAM watch list shows, while its panel or its small
+    /// window is open. `workspace` tells whether the panels are drawn.
+    pub(super) fn watched_bytes(&self, workspace: bool) -> Option<Vec<(AddressSpace, u64, usize)>> {
+        let panel = workspace && self.panel == Panel::Search;
+        (panel || self.watch_overlay_open()).then(|| self.search.watch.bytes())
+    }
+
+    pub(super) const fn watch_overlay_open(&self) -> bool {
+        self.search.watch.overlay
     }
 
     pub(super) fn apply_preset(&mut self, preset: DebuggerPreset) {
@@ -1269,6 +1300,7 @@ impl Tools {
         (self.panel == Panel::A7800Symbols).then_some(self.a7800_source.interleaved)
     }
 
+    #[allow(clippy::too_many_lines)]
     pub(super) fn select(&mut self, ui: &mut Ui) -> bool {
         if self.data.is_none() {
             return false;
@@ -1335,6 +1367,7 @@ impl Tools {
             }
             for (panel, id) in [
                 (Panel::Faults, "debug-guest-faults"),
+                (Panel::A8System, "debug-a8-system"),
                 (Panel::A5200DisplayList, "debug-a5200-dl"),
                 (Panel::A5200Dma, "debug-a5200-dma"),
                 (Panel::A7800DisplayList, "debug-a7800-dl"),
@@ -1712,14 +1745,10 @@ impl Tools {
             (Panel::PceTiming, Data::PceTiming(view)) => pce_timing::show(ui, view),
             (Panel::PceFaults, Data::PceFaults(view)) => pce_faults::show(ui, view.as_deref()),
             (Panel::LynxAudio, Data::LynxAudio(view)) => lynx_audio::show(ui, view.as_deref()),
-            (Panel::LynxBuffers, Data::LynxBuffers(views)) => {
-                self.lynx_buffers.show(ui, views);
-                None
-            }
-            (Panel::LynxMikey, Data::LynxMikey(view)) => {
-                lynx_mikey::show(ui, view.as_deref());
-                None
-            }
+            (Panel::LynxBuffers, Data::LynxBuffers(views, tracking, flips)) => self
+                .lynx_buffers
+                .show(ui, views, *tracking, flips.as_deref()),
+            (Panel::LynxMikey, Data::LynxMikey(view)) => lynx_mikey::show(ui, view.as_deref()),
             (Panel::LynxScb, Data::LynxScb { on, launches }) => {
                 lynx_scb::show(ui, *on, launches.as_deref())
             }
@@ -1749,6 +1778,10 @@ impl Tools {
                     return None;
                 };
                 return self.neo_system.show(ui, view);
+            }
+            (Panel::A8System, Data::A8System(view)) => {
+                a8::show(ui, view.as_deref());
+                None
             }
             (Panel::GbMapper, Data::GbMapper(view)) => {
                 if let Some(view) = view {

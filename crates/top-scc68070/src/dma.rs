@@ -85,7 +85,7 @@ pub const CER_SOFTWARE_ABORT: u8 = 0x11;
 pub const ADDRESS_MASK: u32 = 0x00ff_ffff;
 
 /// Registers of one DMA channel.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DmaChannel {
     status: u8,
     error: u8,
@@ -110,7 +110,26 @@ pod_struct!(DmaChannel {
     9 => device_address: u32,
 });
 
+impl Default for DmaChannel {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
+
 impl DmaChannel {
+    /// An idle channel with its interrupt off.
+    pub const RESET: Self = Self {
+        status: 0,
+        error: 0,
+        device_control: 0,
+        operation_control: 0,
+        sequence_control: 0,
+        channel_control: 0,
+        transfer_count: 0,
+        memory_address: 0,
+        device_address: 0,
+    };
+
     /// Reads the byte at `offset` (0–63) of channel `channel` (0 or 1).
     #[must_use]
     pub const fn read(&self, channel: u8, offset: u8) -> u8 {
@@ -205,7 +224,7 @@ pub const MCR_ENABLE: u8 = 0x80;
 pub const MCR_SEGMENTS_128: u8 = 0x40;
 
 /// One MMU segment descriptor.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Segment {
     pub attributes: u16,
     pub length: u16,
@@ -220,8 +239,24 @@ pod_struct!(Segment {
     4 => base: u16,
 });
 
+impl Default for Segment {
+    fn default() -> Self {
+        Self::CLEARED
+    }
+}
+
+impl Segment {
+    /// A descriptor with every field zero.
+    pub const CLEARED: Self = Self {
+        attributes: 0,
+        length: 0,
+        number: 0,
+        base: 0,
+    };
+}
+
 /// MMU registers.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Mmu {
     status: u8,
     control: u8,
@@ -234,7 +269,20 @@ pod_struct!(Mmu {
     3 => segments: [Segment; 8],
 });
 
+impl Default for Mmu {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
+
 impl Mmu {
+    /// Translation off, descriptors zero.
+    pub const RESET: Self = Self {
+        status: 0,
+        control: 0,
+        segments: [Segment::CLEARED; 8],
+    };
+
     /// True when translation is on (and bus cycles take one more clock).
     #[must_use]
     pub const fn enabled(&self) -> bool {

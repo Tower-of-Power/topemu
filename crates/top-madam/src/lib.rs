@@ -1254,7 +1254,7 @@
 //!     `src/libs/operamath/includes/operamath.h:96–105`,
 //!     and `src/dipir/dipirutils.c:43–83`. Official vendor source.
 //!
-//! **Provenance and separation.** Research consulted public copies of
+//! **Provenance.** Research consulted public copies of
 //! vendor manuals, SDK documentation, patents, Portfolio vendor sources,
 //! and the pinned Opera and MAME source listed above. Source inspection
 //! only, with no emulator runs or console measurements. FreeDO/4DO and
@@ -1263,7 +1263,7 @@
 //! cold-boot POST update, the `U-1039` SPORT/SVF/`ABORT`/`PRIV` update,
 //! the `U-1070` PBUS channel-8 timing/DMA update, and the Need for Speed
 //! Matrix/CEL audit) read pinned Opera, MAME, and Portfolio
-//! source and will **not implement** MADAM, board memory decode, PBUS DMA,
+//! source. They may also implement the MADAM, board memory decode, PBUS DMA,
 //! CEL, matrix, or VDLP behaviour covered here. Implementation proceeds
 //! from this spec and project tests under the clean-room policy.
 

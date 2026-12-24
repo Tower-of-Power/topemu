@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MPL-2.0
+reserved_chips = ["top-sn76489"]
+
+[inspect_observers]
+MuxSms = ["crates/top-session/src/debug/sms.rs"]

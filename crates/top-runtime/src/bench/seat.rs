@@ -4,10 +4,10 @@ use std::{io, path::PathBuf, sync::Arc, time::Duration};
 
 use sha2::{Digest, Sha256};
 use top_host_api::{
-    EventError, FrameOutputs, HostEvent, Ratio, RunOutcome, StateContext, StateError, StateSource,
-    StopReason, Time, VideoOut, wire::Entry,
+    EventError, FrameOutputs, HostEvent, Ratio, RunOutcome, StateError, StopReason, Time, VideoOut,
+    wire::Entry,
 };
-use top_session::{Directory, EffectJournal, GuardError, SealedField, guarded_load, inspect_slot};
+use top_session::{EffectJournal, GuardError, SealedField};
 use top_workbench::{
     Seat, SeatFault, SeatIdentity, SeatImage, SeatManifest, SeatSink, TurnBound, TurnOutcome,
 };
@@ -17,8 +17,7 @@ use crate::{
     CommandError, Event, RuntimeSession,
     driver::{self, Opened, RETAIN, SaveRam},
     events::EventSender,
-    movie,
-    session::save_file,
+    movie, session,
     video::Picture,
 };
 
@@ -199,16 +198,7 @@ impl FieldSeat {
         if let Some(dir) = &self.pce_dir {
             return driver::load_pce_file(&mut *self.session, dir, image);
         }
-        let mut result = self.session.load_user(image);
-        // Some sessions want the label and picture that `checkpoint` had to
-        // leave out. A refused load has changed nothing.
-        if matches!(result, Err(GuardError::Load(StateError::Invalid)))
-            && inspect_slot(image, &mut Directory::new(128)).is_err()
-        {
-            let source = StateSource::Bytes(image);
-            result = guarded_load(self.session.core(), StateContext::File, source);
-        }
-        result.map_err(CommandError::Load)
+        session::restore(&mut *self.session, image).map_err(CommandError::Load)
     }
 }
 
@@ -291,14 +281,7 @@ impl Seat for FieldSeat {
     }
 
     fn checkpoint(&mut self) -> Result<SeatImage, StateError> {
-        // A user save holds a picture. A machine that has run no field since
-        // power-on or since a load has none.
-        if self.session.slot_ready() {
-            self.session.save_user("")
-        } else {
-            save_file(self.session.core())
-        }
-        .map(SeatImage)
+        session::checkpoint(&mut *self.session).map(SeatImage)
     }
 
     fn restore(&mut self, image: &SeatImage) -> Result<(), StateError> {

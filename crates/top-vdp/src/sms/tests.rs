@@ -19,6 +19,86 @@ fn service(vdp: &mut Vdp) {
     advance_before(vdp, vdp.next_deadline() + 32 * 30);
 }
 
+// Runs cut at uneven bounds, with port writes between them, must leave the
+// same samples, /INT edges, H latch, memories and scalars as single dots.
+#[test]
+fn dot_runs_match_single_dots() {
+    fn digest(vdp: &Vdp) -> u64 {
+        let mut hash = top_state::Xxh64::new(0);
+        top_state::Pod::put(&vdp.scalars(), &mut hash);
+        hash.finish()
+    }
+    for (revision, pal, r0, r1) in [
+        (Revision::Sms1, false, 0x36, 0xe0),
+        (Revision::Sms2, false, 0x36, 0xe3),
+        (Revision::Sms2, true, 0x16, 0xf2),
+        (Revision::GameGear3155377, false, 0x14, 0x61),
+        (Revision::Sms2, false, 0x02, 0xe2),
+        (Revision::Sms2, false, 0x00, 0xe0),
+    ] {
+        let config = Config::new(revision, pal);
+        let build = || {
+            let mut vdp = Vdp::with_config(config);
+            let mut seed = 0x1234_5678_u32;
+            for address in 0..0x4000 {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let _ = vdp.vram.set(address, seed.to_le_bytes()[3]);
+            }
+            for (index, value) in [(0, r0), (1, r1), (8, 0x23), (9, 0x11), (10, 7)] {
+                register(&mut vdp, index, value);
+            }
+            vdp
+        };
+        let (mut runs, mut dots) = (build(), build());
+        let (mut run_samples, mut dot_samples) = (alloc::vec![], alloc::vec![]);
+        let (mut run_edges, mut dot_edges) = (alloc::vec![], alloc::vec![]);
+        let lights = |sample: &VideoSample| sample.line % 50 == 3 && sample.x == 77;
+        let (mut end, mut step) = (0_u64, 0_u64);
+        while end < 2 * FIELD {
+            step += 1;
+            end += 45 * (step % 11 + 1);
+            while let Some(at) = runs.advance_dots_with_video(end, |sample| {
+                run_samples.push(sample);
+                lights(&sample)
+            }) {
+                run_edges.push((at, runs.irq_asserted()));
+            }
+            while dots.next_deadline() < end {
+                let (at, old) = (dots.next_deadline(), dots.irq_asserted());
+                let mut latch = false;
+                dots.advance_dot_with_video(|sample| {
+                    latch = lights(&sample);
+                    dot_samples.push(sample);
+                });
+                if latch {
+                    dots.latch_h_counter();
+                }
+                if dots.irq_asserted() != old {
+                    dot_edges.push((at, dots.irq_asserted()));
+                }
+            }
+            for vdp in [&mut runs, &mut dots] {
+                match step % 997 {
+                    5 => vdp.write_data(step.to_le_bytes()[0]),
+                    300 => _ = vdp.read_status(),
+                    600 => register(vdp, 8, step.to_le_bytes()[0]),
+                    900 => command(vdp, step.to_le_bytes()[0], 0xc0),
+                    _ => {}
+                }
+            }
+        }
+        assert!(
+            run_samples == dot_samples,
+            "{revision:?}, R0 {r0:02x}, R1 {r1:02x}"
+        );
+        assert!(!run_edges.is_empty());
+        assert_eq!(run_edges, dot_edges);
+        assert_eq!(digest(&runs), digest(&dots));
+        assert_eq!(runs.vram(), dots.vram());
+        assert_eq!(runs.cram(), dots.cram());
+    }
+}
+
 const NATIVE_REVISIONS: [Revision; 3] = [Revision::Sms1, Revision::Sms2, Revision::GameGear3155377];
 
 fn mode4_for_cpu_service(config: Config, display: bool) -> Vdp {

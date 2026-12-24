@@ -271,7 +271,7 @@
 //! # References
 //!
 //! Provenance: written for issue #477 by a research agent that read the source
-//! of \[3]–\[7] and \[9]. That agent does not implement this crate.
+//! of \[3]–\[7] and \[9]. That agent may also implement this crate.
 //!
 //! 1. Hudson Soft, *`HuC6280` CMOS Programmable Sound Generator Manual*, pages
 //!    PB-1..PB-12, scan in <https://archive.org/details/PCEDev> (PDF SHA-1

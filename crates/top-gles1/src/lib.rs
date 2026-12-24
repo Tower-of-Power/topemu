@@ -10,6 +10,7 @@
 //! This cut holds the state only: [`consts`] (the enumerant values used by the state),
 //! [`limits`] (what this machine's implementation offered) and [`state`] (every table of
 //! the specification's state chapter as a savestate structure with its initial value).
+//! [`client`] holds the vertex array state and [`egl`] the surface and context state.
 //! There is no entry point, no transform and no rasteriser yet (phase G of the plan).
 //!
 //! # Numbered rules (choices the specification leaves to the implementation)
@@ -24,6 +25,12 @@
 //!    1024 × 1024, 10 mipmap levels, two matrices per vertex in the matrix palette: from the
 //!    platform's developer guide (research note §2.4, §2.5).
 //! 4. Fog is evaluated per vertex (same source). The specification allows either.
+//! 5. The guide lists user clip planes, point parameters and automatic mipmap generation as
+//!    absent on this console (§7.2). Their state is held at the initial values of the
+//!    specification, so that this crate stays a complete OpenGL ES 1.1 state; the console's
+//!    entry points must not reach it.
+//! 6. The guide's 10 mipmap levels are one short of a full chain for a 1024-texel edge,
+//!    which has 11. What the driver did with the last level is not documented.
 //!
 //! # Known unknowns
 //!
@@ -38,7 +45,7 @@
 //!
 //! - Khronos Group, *OpenGL ES Common/Common-Lite Profile Specification* 1.1.12, chapter 2
 //!   (operation), chapter 3 (rasterisation), chapter 4 (per-fragment operations), chapter 6
-//!   (state tables 6.3 to 6.26: initial values).
+//!   (state tables 6.3 to 6.24: initial values).
 //! - Khronos Group, `gl.h` for OpenGL ES 1.1 (public header: enumerant values).
 //! - Khronos extension registry: `OES_draw_texture`, `OES_matrix_palette`,
 //!   `OES_point_sprite`, `OES_point_size_array`.
@@ -48,10 +55,19 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 #![allow(
+    clippy::struct_excessive_bools,
+    reason = "each enable flag of the specification is its own boolean state variable"
+)]
+#![allow(
     clippy::cast_possible_wrap,
     reason = "surface dimensions are small positive constants stored in the signed fields of the specification"
 )]
 
+pub mod client;
 pub mod consts;
+pub mod egl;
 pub mod limits;
 pub mod state;
+
+#[cfg(test)]
+mod tests;

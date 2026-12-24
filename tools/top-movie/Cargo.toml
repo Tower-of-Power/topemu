@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-movie"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Describe and strip TopEmu movies."
+
+[[bin]]
+name = "top-movie"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+top-workbench = { path = "../../crates/top-workbench" }

@@ -6,10 +6,10 @@
 //! parameters of the same core, not as copies (plan decision D1 in
 //! `docs/research/pippin/plan.md`).
 //!
-//! **State of this crate: skeleton.** It is not a workspace member yet and
-//! has never been compiled or tested. The register model, the decode
-//! tables, the exception model and the address-translation structures are
-//! written from the manuals. The executor covers the integer, branch and
+//! **State of this crate: skeleton.** The register model, the exception
+//! model and the address-translation structures are written from recalled
+//! manual content. The opcode numbers, the special-purpose register
+//! numbers and the `MSR` bits are checked against public tools \[3] \[4]. The executor covers the integer, branch and
 //! system instructions and reports everything else as
 //! [`Step::Unimplemented`]; it never guesses. The disassembler prints base
 //! mnemonics.
@@ -110,10 +110,14 @@
 //!   Environments for 32-Bit Microprocessors* (MPCFPE32B/AD): ch. 2, 6, 7,
 //!   8 and appendix A (opcode tables).
 //!
-//! Both were recalled, not re-read, in the session that wrote this
-//! skeleton. No emulator source, vendor source or firmware disassembly was
-//! opened. Every table in this crate is to be checked against appendix A of
-//! \[2] by the ticket that adds the instruction tests (C-26).
+//! - \[3] LLVM 23.1.5 `llvm-mc` for the encodings in `tests/encodings.txt`,
+//!   and GNU binutils `opcodes/ppc-opc.c` for the instructions LLVM does
+//!   not encode for the 603 and for the special-purpose register numbers.
+//! - \[4] Linux 6.1 `arch/powerpc/include/asm/reg.h`: `MSR` bits and
+//!   special-purpose register numbers.
+//!
+//! \[1] and \[2] were recalled, not re-read. The semantics are to be
+//! checked against them by the instruction tests (plan ticket C-26).
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -143,3 +147,6 @@ pub use exception::{Exception, ProgramCause, TlbMiss};
 pub use exec::{Cpu, Lines, Step};
 pub use mmu::{Tlb, TlbEntry};
 pub use reg::Registers;
+
+#[cfg(test)]
+mod tests;

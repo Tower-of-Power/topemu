@@ -1290,8 +1290,11 @@ impl CoreSession for GbDesktop {
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        if !self.session.debugger_attached() {
-            let _ = self.session.attach_debugger();
+        if !self.session.debugger_attached() && self.session.attach_debugger().is_ok() {
+            // The desktop workspace edits and freezes memory at the player's
+            // request, like the debuggers of the other systems.
+            let _ = self.session.set_mutation_allowed(true);
+            let _ = self.session.set_freeze_allowed(true);
         }
         self.session.probe()
     }
@@ -1405,6 +1408,10 @@ impl RuntimeSession for GbDesktop {
         }
         let write = self.session.take_save_write()?;
         Some((write.id(), write.into_bytes()))
+    }
+
+    fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        self.session.take_save_notice()
     }
 
     fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {

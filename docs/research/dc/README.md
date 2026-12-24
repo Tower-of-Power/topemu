@@ -8,6 +8,8 @@
 
 **Provenance.** Written from documentation-class sources only: the Hitachi / Renesas SH7750 manuals, Sega's developer documentation for the console, the ARM and Sanyo datasheets, public hardware wikis and reverse-engineering write-ups, and the documentation of test programs. The author did not open the source code of any emulator, any vendor source, or a disassembly of any firmware. The run that produced this note was one hour long: most of it was written from the author's recollection of those documents and was not re-read against them in the session. Such claims are marked `recalled`; a later research ticket (group R of the plan) re-reads each table against its document before code depends on it.
 
+**Checked after writing (2026-12-23).** The following were compared with the public pages of R9 after this note and the skeleton crates were written, and agree: the eight 64 MiB areas and what each holds; the Maple frame header, address bits, command codes 1 to 12 and 14 with the five error replies, the ten function codes, the 112-byte device status block; the controller condition bytes and button bits; the sync totals (H 857 / V 524 for NTSC and VGA, H 863 / V 624 for PAL, as count minus one); the cable select pins on port bits 9 and 8; the 3.3 V serial levels with RTS / CTS. One conflict was found: R9's memory page gives the flash ROM as 256K, where this note says 128 KiB (the size programs see through the five partitions); see U-5282. Not found on the pages read, so still `recalled` and attributed to R11 rather than R9: the flash partition layout, the real-time clock registers and epoch, Maple command 13, the bit positions of the Maple command table entry. R9's GD-ROM page describes the disc areas and their sizes (about 35 MB in 4 minutes, about 1 GB in 112 minutes), no register or command.
+
 Confidence levels follow [CLEAN-ROOM.md](../../process/CLEAN-ROOM.md): `official` (manufacturer document), `consensus` (several independent secondary sources agree), `secondary` (one secondary source), `recalled` (see above; the level the document would give is named after it), `unknown`.
 
 ## References
@@ -40,7 +42,7 @@ Confidence levels follow [CLEAN-ROOM.md](../../process/CLEAN-ROOM.md): `official
 | The exact crystal behind "200 MHz" is not fixed by the documents read: a 33.3333 MHz input multiplied by 6 is the usual statement. | R10 | `secondary`; unknown U-5280 |
 | Two-way superscalar, five-stage pipeline; instructions are 16 bits; issue rate and latency per instruction are tabulated. | R2 s. 8 | `official` |
 | Register model: R0..R15 with R0..R7 banked twice (SR.RB), SR, SSR, SPC, GBR, VBR, SGR, DBR, MACH, MACL, PR, PC; FPU with FPSCR, FPUL and two banks of 16 single registers (FR / XF) that pair into 8 doubles (DR / XD) each; FPSCR.FR swaps the banks, FPSCR.SZ selects 64-bit FMOV, FPSCR.PR selects precision. | R1 s. 2, R2 s. 2 | `official` |
-| Vector instructions FIPR (4-element inner product) and FTRV (4x4 matrix by vector), and the approximations FSCA and FSRRA. The manual gives error bounds for the approximations, not bit patterns. | R2 s. 9 | `official`; exact results are unknown U-5201 |
+| Vector instructions FIPR (4-element inner product) and FTRV (4x4 matrix by vector), and the approximations FSCA and FSRRA. The manual gives error bounds for the approximations, not bit patterns. | R2 s. 9 | `official`; exact results are unknown U-5201 (FSCA, FSRRA) and U-5205 (FIPR, FTRV, denormals) |
 | MMU: 64-entry fully associative unified TLB and 4-entry instruction TLB, page sizes 1 KiB, 4 KiB, 64 KiB, 1 MiB, address-space identifier of 8 bits, single and multiple virtual memory modes. | R1 s. 3 | `official` |
 | Caches: 8 KiB instruction, 16 KiB operand, direct mapped, 32-byte lines; operand cache index mode and RAM mode; two 32-byte store queues at 0xE0000000..0xE3FFFFFF written back by PREF, with the target area taken from QACR0 / QACR1. | R1 s. 4 | `official` |
 | Exceptions: reset vector 0xA0000000; general exceptions at VBR + 0x100, TLB misses at VBR + 0x400, interrupts at VBR + 0x600; cause codes in EXPEVT and INTEVT; TRAPA code in TRA. | R1 s. 5 | `official` |
@@ -65,7 +67,7 @@ Confidence levels follow [CLEAN-ROOM.md](../../process/CLEAN-ROOM.md): `official
 | Textures: 8 to 1024 texels per side, formats ARGB1555, RGB565, ARGB4444, YUV422, bump map, 4-bit and 8-bit palette (palette RAM of 1024 entries with a global format), twiddled (Morton order) or not, optional vector quantisation (a 256-entry code book of 2x2 texel blocks), optional mip maps, "stride" rectangles. A YUV converter at 0x10800000 turns macroblocks into YUV422 textures. | R3 ch. 3 | `official` |
 | Shading: flat or Gouraud, base and offset (specular) colour, four texture-shading modes (decal, modulate, decal alpha, modulate alpha), eight source and eight destination blend factors, two accumulation buffers, colour clamp, fog by table (128 entries indexed by depth through FOG_DENSITY), by vertex, or none; point, bilinear and two-pass trilinear filtering; punch-through alpha reference in PT_ALPHA_REF. | R3 ch. 3 | `official` |
 | The frame buffer is written in RGB555, RGB565, ARGB4444, ARGB1555, RGB888 or ARGB8888 with optional dithering; the display reads RGB555, RGB565, RGB888 or RGB0888. Render-to-texture is a frame-buffer write address inside texture memory. | R3 ch. 3 | `official` |
-| The documents give formulas for the pipeline but not every rounding step: texel address rounding, filter weights, the precision of colour interpolation and of 1/w, the order of the per-pixel translucent sort for equal depths, and the fog table interpolation are not fully specified. | R3 ch. 3 | `unknown`: U-5220..U-5226; the reference renderer is the contract (owner rule) |
+| The documents give formulas for the pipeline but not every rounding step: texel address rounding, filter weights, the precision of colour interpolation and of 1/w, the order of the per-pixel translucent sort for equal depths, and the fog table interpolation are not fully specified. | R3 ch. 3 | `unknown`: U-5222, U-5223, U-5227; the reference renderer is the contract (owner rule) |
 | The register block is at 0x005F8000 (documented offsets: identification, reset, start render, parameter and region bases, frame-buffer read and write control, clipping, culling and perpendicular thresholds, background plane, fog, sync generator, video output, scaler, palette control, tile accelerator bases, limits, allocation control and list initialisation), the fog table at +0x200, the object-list pointer table at +0x600 and the palette RAM at +0x1000. | R3 ch. 3 | `official` |
 
 ### Video timing
@@ -212,17 +214,17 @@ Named from their documentation; no source was read, and none may be read by an i
 
 ## Open questions
 
-Each has (or will have, when code first meets it) an unknown file in U-5200..U-5299.
+Each has an unknown file in U-5200..U-5299 unless the item says otherwise.
 
-1. Bit results of FSCA, FSRRA, FIPR and FTRV, and of denormal handling (U-5201, U-5202).
-2. SH-4 timing detail a game can observe: cache-miss and store-queue timing, the bus cost of each area as configured by the boot ROM (U-5203).
-3. PowerVR2 rounding: texel address, filter weights, colour interpolation precision, depth precision and compare, per-pixel sort order for equal depths, fog interpolation, dither pattern, the scaler's filter (U-5220..U-5226).
-4. Tile accelerator limits: behaviour on object-list overflow and the exact block linking (U-5227).
+1. Bit results of FSCA and FSRRA (U-5201); of FIPR, FTRV and denormal handling (U-5205); undefined FPU encodings (U-5202); the state after an exception raised while exceptions are blocked (U-5200); the SH7091's version register and its differences from the SH7750 (U-5203).
+2. SH-4 timing detail a game can observe: cache-miss and store-queue timing, the bus cost of each area as configured by the boot ROM (U-5204).
+3. PowerVR2 arithmetic: the internal precision of depth and colour (U-5223); mip-map level offsets (U-5222); floating colours with two volumes (U-5221); the order of the per-pixel sort for equal depths, fog interpolation, the dither pattern and the scaler's filter (U-5227); reset values and reserved bits of the register block (U-5220).
+4. Tile accelerator limits: illegal parameters and object-list overflow (U-5224), an undocumented object-list entry code (U-5225), the timing of the channel-2 and sort DMA (U-5226).
 5. Render time: how long a render takes, which decides when the end-of-render interrupts arrive (U-5228).
 6. The ARM7DI clock and the instruction timing as seen through the AICA (U-5250).
 7. AICA envelope and filter curves and the ADPCM step rule beyond the register description (U-5252).
-8. The disc check command pair and drive timing (U-5260, U-5261).
+8. The disc check command pair (U-5260), drive timing (U-5261), the status, mode and error reply blocks (U-5262).
 9. Whether a protocol-level Visual Memory is indistinguishable from the docked unit (U-5270); Maple frame timing and V-blank overrun (U-5271); the special controllers' condition formats (U-5272).
 10. Exact oscillators and the relation between the 200 MHz, 27 MHz and 33.8688 MHz clocks: three independent crystals are assumed (U-5280).
-11. Which boot ROM revisions to accept and their hashes (U-5281); the flash factory partition fields beyond region, language and broadcast (U-5282).
-12. The modem line model and what a title needs from a network peer (U-5290).
+11. Which boot ROM revisions to accept and their hashes (U-5281); the flash factory partition fields beyond region, language and broadcast (U-5282); the extent of the area images and unmapped reads (U-5283).
+12. The modem line model and what a title needs from a network peer (U-5290, not filed yet: no code meets it).

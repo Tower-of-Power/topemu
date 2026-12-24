@@ -30,8 +30,8 @@ pub(crate) use present::colour;
 pub(crate) use present::{matrix, signal, uncorrected};
 
 mod debug;
-mod display_list;
-mod dma;
+pub(crate) mod display_list;
+pub(crate) mod dma;
 mod faults;
 pub(crate) mod gtia;
 mod memory;

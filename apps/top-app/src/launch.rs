@@ -375,7 +375,12 @@ pub(crate) enum AchievementMedia<'a> {
     },
 }
 
-pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] {
+/// The active-entry list's row of a patch applied from a file (ADR-0042 §2.4).
+pub(crate) fn file_patch(base: &[u8], patch: &[u8], result: &[u8]) -> Vec<Entry> {
+    vec![patch_entry(0, [base, patch, result].map(sha256).to_vec())]
+}
+
+fn sha256(bytes: &[u8]) -> [u8; 32] {
     use sha2::{Digest as _, Sha256};
     Sha256::digest(bytes).into()
 }
@@ -487,6 +492,8 @@ pub(crate) struct MdLaunch {
     pub symbols: Sidecars,
     xband: Option<xband::Game>,
     pro: Option<top_session::ProMount>,
+    /// The movie to play on the machine of its manifest, without a save.
+    movie: Option<std::sync::Arc<top_runtime::movie::BenchMovie>>,
 }
 
 #[derive(Default)]
@@ -1975,6 +1982,7 @@ fn stage_bytes_with_key(
             symbols,
             xband: None,
             pro,
+            movie: None,
         })),
         save_enabled,
         bytes,
@@ -2945,11 +2953,11 @@ impl Staged {
 
     /// Mark this launch as the patched `image`. A family that hands its
     /// cartridge over at staging kept no bytes here, so the image fills them.
-    /// `lineage` holds the digests of the base and of each patch in order.
-    pub fn set_patch(&mut self, title: String, image: Vec<u8>, mut lineage: Vec<[u8; 32]>) {
+    /// `content` says how the image came about: see [`file_patch`] and
+    /// [`overlay::Overlaid`].
+    pub fn set_patch(&mut self, title: String, image: Vec<u8>, content: Vec<Entry>) {
         self.patch_title = Some(title);
-        lineage.push(sha256(&image));
-        self.content = vec![patch_entry(0, lineage)];
+        self.content = content;
         if self.bytes.is_empty() {
             self.bytes = image;
         }
@@ -2963,6 +2971,63 @@ impl Staged {
             .map(|_| std::mem::take(&mut self.bytes))
             .filter(|bytes| !bytes.is_empty())
             .map(std::sync::Arc::new)
+    }
+
+    /// Start the machine of `movie` instead. False if this is no cartridge
+    /// that a movie can hold.
+    pub fn set_movie(&mut self, movie: top_runtime::movie::BenchMovie) -> bool {
+        if self.family != Family::MegaDrive || self.mdplus.is_some() {
+            return false;
+        }
+        let Launch::Md(md) = &mut self.launch else {
+            return false;
+        };
+        if md.xband.is_some() || md.pro.is_some() {
+            return false;
+        }
+        md.movie = Some(std::sync::Arc::new(movie));
+        true
+    }
+
+    /// The movie that this start is to play.
+    pub fn movie(&self) -> Option<&top_runtime::movie::BenchMovie> {
+        self.md().and_then(|md| md.movie.as_deref())
+    }
+
+    #[allow(clippy::result_large_err)] // Cold launch-error path.
+    fn spawn_replay(
+        &self,
+        clock: impl Clock + Send + 'static,
+        options: RuntimeOptions,
+        md: &MdLaunch,
+        movie: &std::sync::Arc<top_runtime::movie::BenchMovie>,
+    ) -> Result<GameRuntime, Refusal> {
+        let refuse = |error: io::Error| self.refusal(&error);
+        let movie = movie.clone();
+        let settings = md.settings.clone();
+        let symbols = md.symbols.symbols.clone();
+        let bytes = self.bytes.clone();
+        // Another image than the movie's is left aside by its hash, so what
+        // the user has is offered whatever the settings say.
+        let tmss = md.firmware.tmss(&settings).map_err(refuse)?;
+        let svp = match &md.firmware.svp {
+            Some(path) => crate::svp_irom(path).map_err(refuse)?,
+            None => Vec::new(),
+        };
+        // No save path: a playback writes nothing to the user's files.
+        Runtime::spawn_with(clock, None, options, move |_| {
+            let media = top_runtime::launch::md::MdMedia {
+                cartridge: &bytes,
+                tmss: &tmss,
+                svp: &svp,
+            };
+            let mut session = top_runtime::launch::md::from_movie(&movie, media, &settings)
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            *session.symbols() = symbols;
+            Ok(session)
+        })
+        .map(GameRuntime::new)
+        .map_err(refuse)
     }
 
     pub fn is_linked(&self) -> bool {
@@ -3345,6 +3410,9 @@ impl Staged {
         let md = self.md().expect("staged Mega Drive");
         if let Some(game) = &md.xband {
             return self.spawn_xband(clock, options, game);
+        }
+        if let Some(movie) = &md.movie {
+            return self.spawn_replay(clock, options, md, movie);
         }
         let settings = md.settings.clone();
         let firmware = md.firmware.clone();
@@ -4135,11 +4203,13 @@ pub(crate) mod tests {
         };
 
         let mut patched = stage();
-        patched.set_patch("Patch".into(), image.clone(), vec![[1; 32], [2; 32]]);
+        let content = file_patch(b"base", b"patch", &image);
         assert_eq!(
-            patched.content,
-            [patch_entry(0, vec![[1; 32], [2; 32], sha256(&image)])]
+            content[0].digests,
+            [sha256(b"base"), sha256(b"patch"), sha256(&image)]
         );
+        patched.set_patch("Patch".into(), image.clone(), content.clone());
+        assert_eq!(patched.content, content);
         assert_eq!(patched.take_patch_bytes().as_deref(), Some(&image));
         // Jaguar staging hands the cartridge over and keeps no bytes.
         let mut handed_over = stage();

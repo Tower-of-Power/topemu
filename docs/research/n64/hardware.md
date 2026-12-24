@@ -388,7 +388,7 @@ Named from their public descriptions only; nobody in this thread opened their so
 | Angrylion RDP Plus \[21] | old MAME licence file | the pixel-exact software RDP and VI filters; the renderer other projects measure against | RDP and VI only |
 | parallel-rdp \[19] | MIT | a GPU (compute shader) RDP that aims at bit-exactness with the software reference; known gaps: chroma key and some texture-load edge cases (`doc-verified`) | the proof that an exact GPU renderer is possible, and the model for foundation D |
 | CEN64 \[22] | BSD-3-Clause | pipeline-level VR4300 and RSP timing ("cycle-accurate", `doc-verified` as a claim) | development stopped; comparison voice for processor timing |
-| gopher64 \[23] | GPL-3.0 | compatibility; uses parallel-rdp | written in Rust: research-only comparison because transliteration risk is high |
+| gopher64 \[23] | GPL-3.0 | compatibility; uses parallel-rdp | written in Rust: comparison reference; transliteration risk is high, so close it before writing |
 | MAME `n64` | GPL-2.0+ / BSD | a third voice on specific points | slow, not a pixel reference |
 
 Proposal: **ares** as the reference for the family, **Angrylion RDP Plus** as
@@ -418,7 +418,7 @@ exists; this list reserves the questions.
 | U-5102 | `Random` register sequence relative to instruction timing |
 | U-5103 | Bus and cache-refill timing of the SysAD interface in RCP cycles |
 | U-5120 | Generating rule of the RSP reciprocal and inverse-square-root tables, from documentation |
-| U-5121 | RSP behaviour of reserved vector opcodes and of out-of-range element fields |
+| U-5121 | What the reserved scalar opcodes of the RSP do |
 | U-5122 | RSP pipeline timing visible to the main processor (halt, single-step, DMA overlap) |
 | U-5135 | RDP command timing: when `DP_STATUS` busy bits clear relative to pixels written |
 | U-5136 | Texture-load edge cases that the GPU reference lists as gaps |

@@ -104,7 +104,7 @@ impl Inbox {
 
     /// Whether the bytes can be the start of a message.
     fn valid(&self) -> bool {
-        self.0.len().is_multiple_of(8)
+        self.0.len() % 8 == 0
             && self
                 .0
                 .get(2)

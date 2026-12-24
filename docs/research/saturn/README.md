@@ -6,7 +6,7 @@ range U-4800..U-4899. The plan that follows from this page is
 
 ## How to read this page
 
-Clean room: this page was written from documentation-class sources only
+Provenance: this page was written from documentation-class sources only
 (manufacturer manuals, developer documentation, hardware write-ups). No
 emulator source, vendor source or firmware disassembly was opened.
 
@@ -450,8 +450,9 @@ Named from their documentation only.
 | MAME | BSD-3-Clause / GPL-2.0-or-later | Component drivers, the arcade sibling, low-level CD block work |
 | SSF, Nova | closed | Compatibility lists only |
 
-Reading any of them is a research-agent task in a later session (clean room);
-this run only names them.
+This run only names them. Any of them may be read later to learn how the
+hardware behaves, by the same person who implements it; code is never copied
+([knowledge policy](../../process/CLEAN-ROOM.md)).
 
 ## 16. SH-2 and video synchronisation: what is documented
 

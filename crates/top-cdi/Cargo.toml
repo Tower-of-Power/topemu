@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 top-mcd212 = { path = "../top-mcd212" }
 top-scc68070 = { path = "../top-scc68070" }
+top-state = { path = "../top-state" }
 
 [package.metadata.top-arch]
 layer = "family"

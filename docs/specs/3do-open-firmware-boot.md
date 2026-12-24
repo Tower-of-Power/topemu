@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # Spec — 3DO / Open firmware boot path
 
-Behaviour specification written under the two-stage clean-room pipeline
+Behaviour specification written under the clean-room policy
 ([`docs/process/CLEAN-ROOM.md`](../process/CLEAN-ROOM.md)). It covers the path
 from power-on to the first instruction of the operating system stored on a 3DO
 disc, and the service that the console ROM must keep in memory afterwards. It
@@ -15,9 +15,9 @@ from retail firmware.
   the module that implements it, and this file is removed. No module implements
   the contract today.
 - Research provenance: the author read the vendor source and the public
-  documentation listed in §1. The author must **not** write any ROM or core code
-  for this contract. The implementer uses this file and the specifications on
-  main only, and does not open the sources.
+  documentation listed in §1. The author may also write the ROM and core code
+  for this contract. The implementer works from this file and the specifications
+  on main, may read the sources to learn, and copies nothing from them.
 - Read or observed: most values were **read** in a source. Values marked
   **observed** come from the [disc survey](../research/tdo-boot-survey.md) of the
   maintainer's private set: static reading of the boot components, and runs of

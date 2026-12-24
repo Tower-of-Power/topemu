@@ -2,9 +2,11 @@
 # Mattel Intellivision: plan
 
 - **Date:** 2026-12-23
-- **Slug:** `intv`. Unknown range U-4300..U-4359 (U-4300..U-4309 used).
-- **Status:** plan r1, written by the system thread. Not yet an epic: the
-  architecture guardian creates the issues after reading it.
+- **Slug:** `intv`. Unknown range U-4300..U-4359 (U-4300..U-4311 used).
+- **Status:** plan r1, epic #2861. The first milestone (chips, board and
+  cartridge files) has one issue per ticket; later milestones are a
+  checklist in the epic and become issues when they open. Ticket E0 was
+  added for the machine skeleton's entry into the workspace.
 - **Input:** [hardware research](hardware.md). Marks and citations are there.
 
 ## Goal
@@ -27,7 +29,7 @@ the other console models.
 | D7 | **A cartridge is a neutral map description**: ROM segments with width, RAM ranges with width, paged segments, feature flags (voice, ECS, JLP). `.cfg`, `.rom` and the built-in hash table all produce it. | One type per board: the original boards are plain address maps and the files already describe them that way. |
 | D8 | **Homebrew boards:** Intellicart-style bank switching comes with `.rom`; JLP (RAM, multiply and divide, save area) is a later ticket; encrypted LTO Flash files are refused with a clear message. | Supporting device-bound encrypted files: not possible. |
 | D9 | **Firmware is required by SHA-1** (Executive and GROM for every launch; the model variants, the ECS ROM and the speech ROM when selected). No high-level emulation of the Executive. A free boot stub and a free GROM for Executive-independent homebrew is an optional late ticket. | High-level Executive: games call into it at fixed addresses and depend on its timing. |
-| D10 | **Intellivoice is emulated at chip level** from the SP0256 data sheet: serial microcode interpreter and 12-pole filter, plus the 64-entry FIFO chip. | Playing recorded samples: cartridges stream their own speech data. |
+| D10 | **Intellivoice is emulated at chip level**: `top-sp0256` implements the filter, tables and instruction set of General Instrument's 1981 design specification, checked against the community write-up, plus the 64-entry FIFO chip. The crate names no console; the Intellivoice addresses belong to `top-intv`. | Playing recorded samples: cartridges stream their own speech data. |
 | D11 | **Controllers are faithful:** the port value is the OR of the contact patterns, conflicts included. The disc takes 16 directions from an analogue stick or 8 from keys; the keypad maps to the numeric pad and to an on-screen keypad that shows the user's overlay image. | "Fixing" disc and keypad conflicts: changes how games behave. |
 | D12 | **One execution profile, Exact.** The machine is small (0.9 MHz processor, 160 × 96 picture); Play is the same engine. A fast engine is added beside it only if measurement asks for it. | Writing a fast path now: no evidence of need. |
 | D13 | **State identity:** machine tag, chunk ids, schema lock and domain use are assigned by the guardian at integration; the skeleton carries provisional names and stays out of the workspace. | Self-assigned numbers: parallel plans already collided once. |
@@ -80,6 +82,7 @@ B, C and H1 can run in parallel.
 | D6 | `top-cart`: `.rom` container and its bank switching | M | D4 |
 | D7 | `top-cart`: hash table of original-era cartridge maps | M | D4 |
 | D8 | `top-intv`: page flipping | S | D4 |
+| E0 | `top-machine-intv`: skeleton enters the workspace, without the kernel interface | S | A1, B2, D1 |
 | E1 | `top-machine-intv`: composition, run loop, power-on, reset | L | A3, B3, C2, D1 |
 | E2 | `top-machine-intv`: state, savestate identity, schema lock | M | E1 |
 | E3 | `top-machine-intv`: video output and aperture, audio output | M | E1, B7 |
@@ -100,8 +103,8 @@ B, C and H1 can run in parallel.
 | I4 | Free boot stub and free GROM for Executive-independent homebrew (optional) | M | F1 |
 | I5 | Achievements memory map, cheats, compatibility notes, performance measurement | M | F2 |
 
-41 tickets. The first playable cut is A1–A3, B2–B7, C1–C2, D1–D5, E1–E4 and
-F1–F2: 23 tickets.
+42 tickets. The first playable cut is A1–A3, B2–B7, C1–C2, D1–D5, E0–E4 and
+F1–F2: 24 tickets.
 
 ## Foundations needed from the shared architecture
 
@@ -166,5 +169,5 @@ lock family, an audio rate entry, the firmware pool directory.
    owner supplies the images; I4 gives a firmware-free path for homebrew.
 4. Cartridge files without a map need a hash table we must compile
    ourselves (D7).
-5. Speech quality depends on filter details the data sheet leaves open
-   (U-4306).
+5. Speech quality depends on details the design specification leaves open:
+   the noise generator, adder overflow and output scaling (U-4306).

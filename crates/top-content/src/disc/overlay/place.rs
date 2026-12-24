@@ -291,6 +291,7 @@ impl Planner<'_> {
     }
 
     /// The records of a file: the one `path` names, then its other names.
+    #[allow(clippy::similar_names)]
     fn names(&self, path: &str) -> Result<Vec<usize>, OverlayProblem> {
         let records = &self.tree.records;
         let named = find(records, path)?;

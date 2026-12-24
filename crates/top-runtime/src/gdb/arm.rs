@@ -152,7 +152,7 @@ pub struct ArmSession {
 impl ArmSession {
     /// Wrap a 3DO system with the session's integrity and write policy.
     #[must_use]
-    pub const fn new(system: System<Tdo>, integrity: bool, allow_writes: bool) -> Self {
+    pub fn new(system: System<Tdo>, integrity: bool, allow_writes: bool) -> Self {
         Self {
             debug: Debugger::new(system, integrity),
             writes: allow_writes,
@@ -422,6 +422,9 @@ fn map_error(error: &debug::Error) -> DebugError {
         debug::Error::Integrity => DebugError::Refused,
         debug::Error::InvalidRule | debug::Error::InvalidTarget => DebugError::InvalidTarget,
         debug::Error::UnknownRule => DebugError::UnknownRule,
+        debug::Error::PlayProfile => {
+            DebugError::RefusedBecause(top_session::TDO_PLAY_PROFILE_DEBUG_REFUSAL)
+        }
         debug::Error::Unavailable | debug::Error::State(_) => DebugError::Unavailable,
     }
 }

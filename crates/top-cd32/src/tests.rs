@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Unit tests for the address decode and the pad.
+
+use crate::map::{Region, cia_register, custom_register, decode};
+use crate::pad::{Buttons, Pad};
+use top_aga::regs::Reg;
+
+#[test]
+fn decode_follows_the_table() {
+    assert_eq!(decode(0x00_0004, true), Region::Overlay);
+    assert_eq!(decode(0x00_0004, false), Region::ChipRam);
+    assert_eq!(decode(0x08_0000, true), Region::ChipRam);
+    assert_eq!(decode(0x1F_FFFF, false), Region::ChipRam);
+    assert_eq!(decode(0x20_0000, false), Region::Expansion);
+    assert_eq!(decode(0xA0_0000, false), Region::Unmapped);
+    assert_eq!(decode(0xB8_0038, false), Region::Akiko);
+    assert_eq!(decode(0xDF_F180, false), Region::Custom);
+    assert_eq!(decode(0xE0_0000, false), Region::ExtendedRom);
+    assert_eq!(decode(0xE8_0000, false), Region::Autoconfig);
+    assert_eq!(decode(0xF0_0000, false), Region::DiagnosticRom);
+    assert_eq!(decode(0xF8_0000, false), Region::Kickstart);
+    assert_eq!(decode(0xFF00_0004, false), Region::ChipRam);
+}
+
+#[test]
+fn interface_adapters_have_separate_selects() {
+    assert_eq!(decode(0xBF_E001, false), Region::Cia { a: true, b: false });
+    assert_eq!(decode(0xBF_D000, false), Region::Cia { a: false, b: true });
+    assert_eq!(decode(0xBF_C000, false), Region::Cia { a: true, b: true });
+    assert_eq!(decode(0xBF_F000, false), Region::Cia { a: false, b: false });
+    assert_eq!(cia_register(0xBF_E401), 4);
+    assert_eq!(cia_register(0xBF_DF00), 15);
+}
+
+#[test]
+fn custom_addresses_name_registers() {
+    assert_eq!(custom_register(0xDF_F180), Reg::COLOR00);
+    assert_eq!(custom_register(0xDF_F1FC), Reg::FMODE);
+    assert_eq!(custom_register(0xDF_F09B), Reg::INTENA);
+}
+
+#[test]
+fn pad_is_a_joystick_while_loading() {
+    let mut pad = Pad::new();
+    let lines = pad.update(Buttons(Buttons::RED), true, true);
+    assert!(!lines.fire && lines.data);
+    let lines = pad.update(Buttons(Buttons::BLUE), true, true);
+    assert!(lines.fire && !lines.data);
+}
+
+#[test]
+fn pad_shifts_buttons_then_identification() {
+    let buttons = Buttons(Buttons::BLUE | Buttons::GREEN | Buttons::PLAY);
+    let mut pad = Pad::new();
+    pad.update(buttons, true, true);
+    let mut seen = [false; 10];
+    seen[0] = pad.update(buttons, false, false).data;
+    for bit in seen.iter_mut().skip(1) {
+        *bit = pad.update(buttons, false, true).data;
+        pad.update(buttons, false, false);
+    }
+    let expected = [
+        false, true, true, false, true, true, false, true, false, false,
+    ];
+    assert_eq!(seen, expected);
+}
+
+#[test]
+fn pad_ignores_buttons_pressed_while_shifting() {
+    let mut pad = Pad::new();
+    pad.update(Buttons(0), true, true);
+    pad.update(Buttons(0), false, false);
+    let lines = pad.update(Buttons(Buttons::BLUE), false, false);
+    assert!(lines.data);
+}

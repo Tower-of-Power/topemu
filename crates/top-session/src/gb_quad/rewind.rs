@@ -52,10 +52,7 @@ impl GbQuadSession {
         let Some(ring) = &mut self.rewind else {
             return Ok(None);
         };
-        if self.unconfirmed_timeline
-            || !cut.edge.is_multiple_of(QUAD_DELIVERY_TICKS)
-            || ring.ends_at(cut)
-        {
+        if self.unconfirmed_timeline || cut.edge % QUAD_DELIVERY_TICKS != 0 || ring.ends_at(cut) {
             return Ok(None);
         }
         let index = cut.edge / QUAD_DELIVERY_TICKS;

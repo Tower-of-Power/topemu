@@ -691,6 +691,7 @@ impl TdoMachine {
 
     /// Advance the PBUS wire, commit held PBUS, CLIO audio, or MADAM CEL DMA beats, and
     /// arbitrate a free RAM slot (PBUS channel 8 > CLIO audio > MADAM CEL > fresh ARM60).
+    #[allow(clippy::too_many_lines)]
     fn service_dma<B: Exec, D: Tap, const PLAY: bool>(
         &mut self,
         run: &mut Execution<'_, B>,
@@ -855,7 +856,7 @@ impl TdoMachine {
         if self.bus.madam.state().cel_effect() != Some(at) {
             return;
         }
-        let hooks = run.exec.hooks();
+        let hooks = run.policy().hooks();
         let _cel = hooks.scope(Stage::TdoCel);
         hooks.work(Stage::TdoCel, 1);
         let mut fetch_words = [CelFetchWord { addr: 0, data: 0 }; MAX_CEL_FETCH_WORDS];
@@ -932,7 +933,7 @@ impl TdoMachine {
     }
 
     fn service_cel_internal<B: Exec>(&mut self, run: &mut Execution<'_, B>, at: u64) {
-        let _cel = enter(run.exec.hooks(), Stage::TdoCel, || {
+        let _cel = enter(run.policy().hooks(), Stage::TdoCel, || {
             let madam = self.bus.madam.state();
             matches!(madam.cel_phase(), CelPhase::SetupWait | CelPhase::EndCcb)
                 && at >= madam.cel_ready_at()
@@ -949,7 +950,7 @@ impl TdoMachine {
         if !self.bus.madam.cel_active() {
             return;
         }
-        let _cel = enter(run.exec.hooks(), Stage::TdoCel, || {
+        let _cel = enter(run.policy().hooks(), Stage::TdoCel, || {
             let madam = self.bus.madam.state();
             matches!(madam.cel_phase(), CelPhase::FetchCcb | CelPhase::ScanPixel)
                 && at >= madam.cel_ready_at()
@@ -1194,7 +1195,7 @@ impl TdoMachine {
             if events.pcsc {
                 self.bus.madam.on_pcsc();
                 if events.watchdog_reset {
-                    self.catch_up_dspp_before(at, debug, run.exec.hooks());
+                    self.catch_up_dspp_before(at, debug, run.policy().hooks());
                     self.apply_reset_at(at, true);
                 } else {
                     if events.field_end {
@@ -1418,7 +1419,7 @@ impl TdoMachine {
             if next >= horizon {
                 // Sync partial B-clock timer and DSPP counts strictly before the horizon.
                 self.advance_clio_timers_to(horizon, false);
-                self.catch_up_dspp_before(horizon, debug, run.exec.hooks());
+                self.catch_up_dspp_before(horizon, debug, run.policy().hooks());
                 return horizon;
             }
             let at = next.max(cursor);
@@ -1486,7 +1487,8 @@ impl TdoMachine {
                 self.run_play_window(run, debug, end)
             } else {
                 let end = end.min(self.next_arm_tick().unwrap_or(end).max(cursor));
-                self.run_dspp_window(end, run.exec.hooks()).unwrap_or(end)
+                self.run_dspp_window(end, run.policy().hooks())
+                    .unwrap_or(end)
             };
             if at >= horizon {
                 break;
@@ -1508,7 +1510,7 @@ impl TdoMachine {
             self.flush_scanline_before(horizon, video, &mut codes);
         }
         self.advance_clio_timers_to(horizon, false);
-        self.catch_up_dspp_before(horizon, debug, run.exec.hooks());
+        self.catch_up_dspp_before(horizon, debug, run.policy().hooks());
         horizon
     }
 
@@ -1620,7 +1622,7 @@ impl TdoMachine {
         end: u64,
     ) -> u64 {
         // One mark for the window. The DSPP opens its own inside it.
-        let hooks = run.exec.hooks();
+        let hooks = run.policy().hooks();
         let _arm = hooks.scope(Stage::TdoArm);
         let inputs = self.arm_inputs();
         let dspp_start = self.bus.audio.dspp_next_tick;
@@ -1707,7 +1709,7 @@ impl TdoMachine {
             self.bus.pcm.record(frame);
         }
         if self.bus.board.pending_soft_reset && self.bus.board.soft_reset_at <= at {
-            self.catch_up_dspp_before(at, debug, run.exec.hooks());
+            self.catch_up_dspp_before(at, debug, run.policy().hooks());
             self.apply_reset_at(at, false);
         }
         self.service_tray(at);
@@ -1741,7 +1743,7 @@ impl TdoMachine {
         if X::OBSERVED && X::Obs::TDO_SYSTEM {
             DebugSignals::emit_changes(&mut debug_signals, &self.bus, run, at);
         }
-        self.advance_dspp_and_audws(at, debug, run.exec.hooks());
+        self.advance_dspp_and_audws(at, debug, run.policy().hooks());
         if X::OBSERVED && X::Obs::TDO_SYSTEM {
             DebugSignals::emit_changes(&mut debug_signals, &self.bus, run, at);
         }
@@ -1799,7 +1801,7 @@ impl TdoMachine {
         debug: &mut D,
     ) {
         if self.next_arm_tick().is_some_and(|edge| edge <= at) {
-            let _arm = run.exec.hooks().scope(Stage::TdoArm);
+            let _arm = run.policy().hooks().scope(Stage::TdoArm);
             let inputs = self.arm_inputs();
             let _ = self.arm_phase::<X, D, FULL>(run, at, debug, &inputs);
         }
@@ -2032,6 +2034,7 @@ impl<X: Exec, D: super::debug::Tap, const MODE: u8> Bus for TdoArmBus<'_, '_, X,
         })
     }
 
+    #[allow(clippy::too_many_lines)]
     fn finish(&mut self, _master: MasterId, seq: u32) -> Finish {
         let b = self.bus.board;
         let Some((kind, size)) = self.due_cycle(seq) else {
@@ -2212,7 +2215,7 @@ impl<X: Exec, D: super::debug::Tap, const MODE: u8> Bus for TdoArmBus<'_, '_, X,
     }
 
     fn instruction_retired(&mut self, _: u64) {
-        self.run.exec.hooks().work(Stage::TdoArm, 1);
+        self.run.policy().hooks().work(Stage::TdoArm, 1);
     }
 
     fn boundary(&mut self, master: MasterId, at: u64, handler: Option<u32>, commit: u64) {
@@ -2699,14 +2702,7 @@ mod arbitration_tests {
             top_state::xxh64(seed, POLICY)
         });
         assert_eq!(TABLE.fingerprint(), legacy.fingerprint());
-        assert_eq!(
-            AUDIT_TABLE.fingerprint(),
-            ResourceTable {
-                audit: true,
-                ..legacy
-            }
-            .fingerprint()
-        );
+        assert_eq!(AUDIT_TABLE.fingerprint(), legacy.with_audit().fingerprint());
         assert!(TABLE.closed(7));
         assert_eq!(ARM_MASTER_ID, 0);
         assert_eq!(MADAM_SPORT_MASTER_ID, 3);

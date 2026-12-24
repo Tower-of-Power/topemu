@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-x86"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Instruction decoding and flag arithmetic shared by the 8086-family processors of TopEmu"
+
+[lints]
+workspace = true
+
+[package.metadata.top-arch]
+layer = "library"

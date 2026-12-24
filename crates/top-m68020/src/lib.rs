@@ -66,6 +66,7 @@
 //! # Known unknowns
 //!
 //! - `U-4908`: instruction timing against Chip RAM slot arbitration.
+//! - `U-4960`: reserved values in a full extension word.
 //!
 //! # References
 //!
@@ -81,7 +82,12 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+pub mod cond;
 pub mod decode;
+pub mod ea;
 pub mod exception;
 pub mod ext;
 pub mod state;
+
+#[cfg(test)]
+mod tests;

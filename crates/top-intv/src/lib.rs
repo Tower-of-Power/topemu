@@ -95,9 +95,8 @@
 //! # Provenance
 //!
 //! Written from the documents above. No emulator source, vendor source or
-//! firmware disassembly was consulted. Never compiled at the time of
-//! writing: the crate is outside the workspace until integration, and the
-//! machine tag and chunk identities are assigned then (plan D13).
+//! firmware disassembly was consulted. The machine tag and chunk
+//! identities are assigned at integration (plan D13).
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -110,3 +109,6 @@ pub mod controller;
 pub mod memory;
 pub mod profile;
 pub mod psg;
+
+#[cfg(test)]
+mod tests;

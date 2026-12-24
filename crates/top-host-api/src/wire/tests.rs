@@ -281,6 +281,19 @@ fn golden() -> Vec<(HostEventKind, &'static str)> {
             },
             "0027 00000001 8001",
         ),
+        (
+            K::PortDevice {
+                port: 1,
+                device: 0x0201,
+            },
+            "0028 00000001 00000201",
+        ),
+        (
+            K::Cheats {
+                codes: vec!["a".into(), "bc".into()],
+            },
+            "0029 0000000000000002 0000000000000001 61 0000000000000002 6263",
+        ),
     ]
 }
 
@@ -354,7 +367,7 @@ fn every_tag_has_its_golden_bytes() {
         assert_eq!(encode(&event), expected, "{event:?}");
         assert_eq!(decode_event(&mut &expected[..]), Ok(event));
     }
-    let all: Vec<u16> = (1..=39).filter(|&tag| tag != 28).collect();
+    let all: Vec<u16> = (1..=41).filter(|&tag| tag != 28).collect();
     assert_eq!(tags, all);
     for (kind, hex) in nested() {
         let event = cut(kind);
@@ -414,7 +427,7 @@ fn unknown_and_damaged_events_are_refused() {
     let refused = |hex: &str| decode_event(&mut &bytes(hex)[..]).unwrap_err();
     // Tag 0 is never assigned. Extend this when a tag is added.
     assert_eq!(refused("00 0000"), WireError::UnknownTag(0));
-    assert_eq!(refused("00 0028"), WireError::UnknownTag(40));
+    assert_eq!(refused("00 002a"), WireError::UnknownTag(42));
     assert_eq!(refused("00 ffff 00"), WireError::UnknownTag(0xffff));
     assert_eq!(refused("00 0017 0005"), WireError::UnknownTag(5));
     assert_eq!(refused("02 001e 00"), WireError::Malformed);

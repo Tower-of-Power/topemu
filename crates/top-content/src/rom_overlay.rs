@@ -24,8 +24,8 @@
 //!    later one wins. A range that ends past the end of the image as the
 //!    ranges before it left it needs `grow = true`, which fills any gap with
 //!    zeros.
-//! 3. **`patch`** (§4.4). An IPS, BPS or UPS file, applied as [`patch`] does.
-//!    Format 1 names these three, so a VCDIFF file is refused.
+//! 3. **`patch`** (§4.4). An IPS, BPS, UPS or xdelta (VCDIFF) file, applied as
+//!    [`patch`] does. Its first bytes give the format, not its name.
 //! 4. **Checksum** (§4.4, frozen). `md-checksum = "fix"` writes the sum of
 //!    the big-endian words from offset 0x200 at 0x18E, after every range. The
 //!    bytes are part of the result. It needs a Mega Drive cartridge stored in
@@ -52,7 +52,7 @@ use top_cart::{Format, Image};
 use crate::{
     Family,
     pack::{Asset, Body, ByteRange, GameIdentity, Overlay, Pack, PackError},
-    patch::{self, PatchError, PatchFormat},
+    patch::{self, PatchError},
 };
 
 /// Where the Mega Drive header keeps its checksum.
@@ -124,6 +124,7 @@ pub struct ListedRom {
 /// # Errors
 /// Refuses another base, a result other than the required one, and whatever
 /// cannot be applied. No partly changed image is returned.
+#[allow(clippy::result_large_err)]
 pub fn apply(pack: &mut Pack, beneath: &[u8], family: Family) -> Result<Vec<u8>, OverlayError> {
     link(pack, beneath, family).map_err(|problem| OverlayError {
         pack: pack.manifest().name.clone(),
@@ -199,9 +200,7 @@ fn read(pack: &mut Pack, asset: &Asset) -> Result<Vec<u8>, OverlayProblem> {
 
 fn apply_patch(pack: &mut Pack, beneath: &[u8], asset: &Asset) -> Result<Vec<u8>, OverlayProblem> {
     let bytes = read(pack, asset)?;
-    // Format 1 of the envelope names three patch formats (ADR-0043 §4.4).
     patch::detect(&bytes)
-        .filter(|format| *format != PatchFormat::Vcdiff)
         .ok_or(PatchError::UnknownFormat)
         .and_then(|format| patch::apply(format, beneath, &bytes))
         .map_err(|error| OverlayProblem::Patch {
@@ -243,7 +242,7 @@ fn extend(image: &mut Vec<u8>, length: usize) -> Result<(), OverlayProblem> {
 
 fn fix_checksum(bytes: Vec<u8>) -> Result<Vec<u8>, OverlayProblem> {
     let length = bytes.len();
-    if length < MD_HEADER || length % 2 != 0 {
+    if length < MD_HEADER || !length.is_multiple_of(2) {
         return Err(OverlayProblem::NoChecksum { length });
     }
     // An image that Automatic decodes first is not in bus order, and neither

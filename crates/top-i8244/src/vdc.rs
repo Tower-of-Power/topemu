@@ -1,57 +1,99 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Chip state, register access, raster counters, the outputs to the
-//! processor and the sound shifter. Note numbers refer to the crate
-//! header.
+//! Chip state, register access, raster, the outputs to the processor and
+//! the sound shifter. Note numbers refer to the crate header.
 
 use top_state::{MemBlock, Pod, StateError, Stateful};
 
 use crate::{
-    CHARACTER_ROM_LEN, X_BLANK_FIRST, X_LAST, X_LINE_STEP, Y_HOLD,
-    regs::{Register, control, decode, sound, status},
+    CHARACTER_ROM_LEN, Y_HOLD,
+    picture::{LineObjects, collisions, dot},
+    regs::{Register, canonical, control, decode, sound, status},
 };
 
-/// The two parts. They differ in the raster (overview).
+/// First half dot of horizontal blank (note 4).
+pub const HBLANK_START: u16 = 366;
+/// Last line of the picture; vertical blank starts inside it (note 4).
+pub const LAST_PICTURE_LINE: u16 = 242;
+/// First half dot at which status bit 0 reads 1 (note 4).
+const ACTIVE_START: u16 = 225;
+
+/// The two parts. They differ in the raster (note 2).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 #[repr(u8)]
 pub enum Model {
-    /// NTSC: 262 lines, 22 in vertical blank.
+    /// NTSC.
     I8244 = 0,
-    /// PAL: 312 lines, 72 in vertical blank.
+    /// PAL.
     I8245 = 1,
 }
 
 impl Model {
+    /// Half dots per line.
+    #[must_use]
+    pub const fn half_dots(self) -> u16 {
+        match self {
+            Self::I8244 => 455,
+            Self::I8245 => 456,
+        }
+    }
+
     /// Lines per frame (U-4182).
     #[must_use]
     pub const fn lines(self) -> u16 {
         match self {
-            Self::I8244 => 262,
+            Self::I8244 => 263,
+            Self::I8245 => 313,
+        }
+    }
+
+    /// First half dot after horizontal blank.
+    #[must_use]
+    pub const fn hblank_end(self) -> u16 {
+        match self {
+            Self::I8244 => 453,
+            Self::I8245 => 454,
+        }
+    }
+
+    /// Half dot at which the beam Y register advances, X = `$CE–$CF`.
+    #[must_use]
+    pub const fn line_step(self) -> u16 {
+        match self {
+            Self::I8244 => 413,
+            Self::I8245 => 414,
+        }
+    }
+
+    /// Line in which vertical blank ends.
+    const fn vblank_end(self) -> u16 {
+        match self {
+            Self::I8244 => 0,
             Self::I8245 => 312,
         }
     }
 
-    /// Lines of vertical blank.
+    /// Whether a position is inside vertical blank: from one half dot
+    /// before horizontal blank of [`LAST_PICTURE_LINE`] to the same place
+    /// in the line that ends it.
     #[must_use]
-    pub const fn blank_lines(self) -> u16 {
-        match self {
-            Self::I8244 => 22,
-            Self::I8245 => 72,
+    pub const fn in_vblank(self, line: u16, half_dot: u16) -> bool {
+        if line == LAST_PICTURE_LINE {
+            return half_dot >= HBLANK_START - 1;
         }
-    }
-
-    /// Lines outside vertical blank: 240 on both parts.
-    #[must_use]
-    pub const fn active_lines(self) -> u16 {
-        self.lines() - self.blank_lines()
+        if line == self.vblank_end() {
+            return half_dot < HBLANK_START;
+        }
+        // Line 0 closes the NTSC frame; the PAL frame has one more line.
+        line > LAST_PICTURE_LINE && (self.vblank_end() == 0 || line < self.vblank_end())
     }
 }
 
 /// Contents of the character ROM, supplied by the owner of the chip
-/// because the table is not in the documents read (note 9, U-4195).
+/// (note 9, U-4195). Bit 7 of a byte is the leftmost dot.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CharacterRom(pub [u8; CHARACTER_ROM_LEN]);
 
-/// Output levels after a clock.
+/// Output levels after a half dot.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[allow(clippy::struct_excessive_bools, reason = "independent output pins")]
 pub struct Signals {
@@ -59,7 +101,7 @@ pub struct Signals {
     pub int_low: bool,
     /// Level of the blanking output wired to the processor's T1 (note 4).
     pub t1: bool,
-    /// Horizontal blank (provisional window, U-4190).
+    /// Horizontal blank.
     pub hblank: bool,
     /// Vertical blank.
     pub vblank: bool,
@@ -73,8 +115,9 @@ pub struct Signals {
 pub struct Registers {
     #[id(1)]
     pub model: Model,
-    /// Object, shape and grid registers as last written, by address.
-    /// Addresses with their own field below are not kept here.
+    /// Object, shape and grid registers by address, without the bits the
+    /// chip does not have (note 10). Registers with their own field
+    /// below are not kept here.
     #[id(2)]
     pub file: [u8; 256],
     /// `$A0`.
@@ -83,16 +126,17 @@ pub struct Registers {
     /// `$A2` as written: the objects to test.
     #[id(4)]
     pub collision_mask: u8,
-    /// `$A2` as read: the objects met in the frame.
+    /// `$A2` as read: the objects met since the last read.
     #[id(5)]
     pub collision: u8,
     /// `$A3`.
     #[id(6)]
     pub colour: u8,
-    /// Horizontal counter, `$00–$E3`.
+    /// Position in the line, in half dots.
     #[id(7)]
-    pub x: u8,
-    /// Line counter. Line 0 is the first line after vertical blank.
+    pub half_dot: u16,
+    /// Line of the frame. Line 0 is the one in which the 8244 leaves
+    /// vertical blank.
     #[id(8)]
     pub line: u16,
     /// Beam X latched by control b1 going from 1 to 0.
@@ -101,29 +145,40 @@ pub struct Registers {
     /// Beam Y latched by control b1 going from 1 to 0.
     #[id(10)]
     pub latched_y: u8,
-    /// Sound shift register, 24 bits; `$A7` is the high byte (U-4188).
+    /// Sound shift register, 24 bits; `$A7` is the high byte (note 7).
     #[id(11)]
     pub sound_shift: u32,
     /// `$AA`.
     #[id(12)]
     pub sound_control: u8,
-    /// Lines since the last shift.
+    /// Free-running line count of the sound prescaler.
     #[id(13)]
     pub sound_lines: u8,
-    /// Status b3 and the vertical blank interrupt request (note 5).
+    /// Shifts since the last sound service.
     #[id(14)]
-    pub vblank_flag: bool,
-    /// Horizontal blank interrupt request.
+    pub sound_shifts: u8,
+    /// The prescaler asked for a shift that is still to be done.
     #[id(15)]
-    pub line_request: bool,
-    /// Status b2 and the sound interrupt request. Never raised yet
-    /// (U-4188).
+    pub sound_pending: bool,
+    /// The shift register was written since the last line.
     #[id(16)]
-    pub sound_request: bool,
-    /// Status b7. Never raised yet (plan ticket VDC4).
+    pub sound_written: bool,
+    /// The bit shifted out last.
     #[id(17)]
-    pub overlap: bool,
+    pub sound_output: bool,
+    /// The interrupt output is asserted (note 5).
+    #[id(18)]
+    pub interrupt: bool,
+    /// The latched status bits: sound, vertical blank and overlap.
+    #[id(19)]
+    pub status: u8,
+    /// Collision classes of the previous half dot (note 11).
+    #[id(20)]
+    pub previous_classes: u8,
 }
+
+/// The status bits that stay set until the register is read.
+const LATCHED: u8 = status::SOUND | status::VBLANK | status::CHARACTER_OVERLAP;
 
 impl Registers {
     /// State at power-on. The documents do not describe one; everything
@@ -137,17 +192,20 @@ impl Registers {
             collision_mask: 0,
             collision: 0,
             colour: 0,
-            x: 0,
+            half_dot: 0,
             line: 0,
             latched_x: 0,
             latched_y: 0,
             sound_shift: 0,
             sound_control: 0,
             sound_lines: 0,
-            vblank_flag: false,
-            line_request: false,
-            sound_request: false,
-            overlap: false,
+            sound_shifts: 0,
+            sound_pending: false,
+            sound_written: false,
+            sound_output: false,
+            interrupt: false,
+            status: 0,
+            previous_classes: 0,
         }
     }
 }
@@ -157,6 +215,7 @@ pub struct I8244 {
     model: Model,
     rom: CharacterRom,
     state: Registers,
+    objects: LineObjects,
 }
 
 impl I8244 {
@@ -167,6 +226,7 @@ impl I8244 {
             model,
             rom,
             state: Registers::power_on(model),
+            objects: LineObjects::new(),
         }
     }
 
@@ -194,39 +254,66 @@ impl I8244 {
     /// Rejects a state of the other model or one the chip cannot be in.
     pub fn restore(&mut self, state: &Registers) -> Result<(), StateError> {
         Self::validate(state, &self.model)?;
-        self.state = *state;
+        self.load_scalars(state);
         Ok(())
     }
 
-    /// Advances one chip clock and returns the output levels.
-    pub fn clock(&mut self) -> Signals {
-        self.state.x = if self.state.x == X_LAST {
+    /// Advances half a dot (half a chip clock).
+    ///
+    /// Returns the colour index of the half dot, bit 0 red, bit 1 green,
+    /// bit 2 blue, bit 3 bright, or `None` during blanking. The board adds
+    /// its luminance line (note 8).
+    pub fn half_clock(&mut self) -> Option<u8> {
+        self.state.half_dot += 1;
+        if self.state.half_dot == self.model.half_dots() {
+            self.state.half_dot = 0;
+            self.state.line += 1;
+            if self.state.line == self.model.lines() {
+                self.state.line = 0;
+            }
+        }
+        let (line, half_dot) = (self.state.line, self.state.half_dot);
+        if line == LAST_PICTURE_LINE && half_dot == HBLANK_START - 1 {
+            self.state.status |= status::VBLANK;
+            self.state.interrupt = true;
+        }
+        if half_dot == HBLANK_START {
+            self.sound_line();
+        }
+        if half_dot >= HBLANK_START || line > LAST_PICTURE_LINE {
+            self.state.previous_classes = 0;
+            return None;
+        }
+        self.objects.prepare(&self.state, &self.rom, line);
+        let dot = dot(&self.state, &self.objects, half_dot);
+        let previous = if half_dot == 0 {
             0
         } else {
-            self.state.x + 1
+            self.state.previous_classes
         };
-        if self.state.x == X_BLANK_FIRST && self.state.control & control::LINE_INTERRUPT != 0 {
-            self.state.line_request = true;
+        if dot.classes != 0 && self.state.collision_mask != 0 {
+            self.state.collision |= collisions(self.state.collision_mask, &dot, previous);
         }
-        if self.state.x == X_LINE_STEP {
-            self.next_line();
+        if dot.overlap {
+            self.state.status |= status::CHARACTER_OVERLAP;
         }
-        self.signals()
+        self.state.previous_classes = dot.classes;
+        Some(dot.colour)
     }
 
     /// The output levels at the current position.
     #[must_use]
     pub const fn signals(&self) -> Signals {
         let s = &self.state;
-        let hblank = s.x >= X_BLANK_FIRST;
-        let vblank = s.line >= self.model.active_lines();
-        let sound = if s.sound_control & sound::ENABLE != 0 && s.sound_shift & 1 != 0 {
+        let hblank = s.half_dot >= HBLANK_START && s.half_dot < self.model.hblank_end();
+        let vblank = self.model.in_vblank(s.line, s.half_dot);
+        let sound = if s.sound_control & sound::ENABLE != 0 && s.sound_output {
             s.sound_control & sound::VOLUME_MASK
         } else {
             0
         };
         Signals {
-            int_low: s.vblank_flag || s.line_request || s.sound_request,
+            int_low: s.interrupt,
             t1: hblank || vblank,
             hblank,
             vblank,
@@ -234,80 +321,93 @@ impl I8244 {
         }
     }
 
-    /// The beam Y register (note 2).
+    /// The beam Y register while it follows (note 2).
     #[must_use]
     pub fn beam_y(&self) -> u8 {
-        if self.state.line >= self.model.active_lines() {
-            Y_HOLD
+        let s = &self.state;
+        // Line 0 still shows the end of vertical blank until its own
+        // horizontal blank.
+        let line = if s.line == 0 && s.half_dot < HBLANK_START {
+            self.model.lines()
         } else {
-            u8::try_from(self.state.line).map_or(Y_HOLD, |line| line.min(Y_HOLD))
+            s.line
+        };
+        let line = line + u16::from(s.half_dot >= self.model.line_step());
+        u8::try_from(line).map_or(Y_HOLD, |line| line.min(Y_HOLD))
+    }
+
+    /// The beam X register while it follows: whole dots.
+    #[must_use]
+    pub fn beam_x(&self) -> u8 {
+        // Fewer than 512 half dots per line, so the shift fits.
+        (self.state.half_dot >> 1).to_le_bytes()[0]
+    }
+
+    /// What [`I8244::read`] returns, without its side effects.
+    #[must_use]
+    pub fn peek(&self, address: u8) -> u8 {
+        let s = &self.state;
+        let following = s.control & control::BEAM_FOLLOW != 0;
+        let register = decode(address);
+        if self.locked(register) {
+            return 0;
+        }
+        match register {
+            Register::Control => s.control,
+            Register::Status => self.status(),
+            Register::Collision => s.collision,
+            Register::BeamY if following => self.beam_y(),
+            Register::BeamY => s.latched_y,
+            Register::BeamX if following => self.beam_x(),
+            Register::BeamX => s.latched_x,
+            Register::SoundControl => s.sound_control,
+            // Write-only registers (note 10).
+            Register::Colour
+            | Register::SoundShift(_)
+            | Register::Sprite { field: 2, .. }
+            | Register::Unmapped => 0,
+            _ => s.file[usize::from(canonical(address))],
         }
     }
 
     /// Reads a register. Reading the status register releases the
-    /// interrupt output (note 5); reading the collision register clears
-    /// it (provisional, U-4186).
+    /// interrupt output and clears the latched bits (note 5); reading the
+    /// collision register clears it (note 11).
     pub fn read(&mut self, address: u8) -> u8 {
-        let following = self.state.control & control::BEAM_FOLLOW != 0;
+        let value = self.peek(address);
         match decode(address) {
-            Register::Control => self.state.control,
             Register::Status => {
-                let value = self.status();
-                self.state.vblank_flag = false;
-                self.state.line_request = false;
-                self.state.sound_request = false;
-                value
+                self.state.interrupt = false;
+                self.state.status = 0;
             }
-            Register::Collision => {
-                let value = self.state.collision;
-                self.state.collision = 0;
-                value
-            }
-            Register::Colour => self.state.colour,
-            Register::BeamY => {
-                if following {
-                    self.beam_y()
-                } else {
-                    self.state.latched_y
-                }
-            }
-            Register::BeamX => {
-                if following {
-                    self.state.x
-                } else {
-                    self.state.latched_x
-                }
-            }
-            Register::SoundShift(byte) => {
-                let [low, middle, high, _] = self.state.sound_shift.to_le_bytes();
-                match byte {
-                    0 => high,
-                    1 => middle,
-                    _ => low,
-                }
-            }
-            Register::SoundControl => self.state.sound_control,
-            // Locked object registers read back garbage on hardware
-            // (U-4184); the stored byte is returned here.
-            _ => self.state.file[usize::from(address)],
+            Register::Collision => self.state.collision = 0,
+            _ => {}
         }
+        value
     }
 
-    /// Writes a register, subject to the write locks (note 1).
+    /// Whether the control register locks a register (note 1).
+    const fn locked(&self, register: Register) -> bool {
+        (register.locked_by_foreground() && self.state.control & control::FOREGROUND != 0)
+            || (register.locked_by_grid() && self.state.control & control::GRID != 0)
+    }
+
+    /// Writes a register, subject to the locks (note 1). The next half
+    /// dot is the first one drawn with the new value (U-4191).
     pub fn write(&mut self, address: u8, data: u8) {
         let register = decode(address);
-        let current = self.state.control;
-        if (register.locked_by_foreground() && current & control::FOREGROUND != 0)
-            || (register.locked_by_grid() && current & control::GRID != 0)
-        {
+        if self.locked(register) {
             return;
         }
+        let file = usize::from(canonical(address));
         match register {
             Register::Control => {
                 // A change of b1 from 1 to 0 latches the beam position
                 // (note 3).
-                if current & control::BEAM_FOLLOW != 0 && data & control::BEAM_FOLLOW == 0 {
-                    self.state.latched_x = self.state.x;
+                if self.state.control & control::BEAM_FOLLOW != 0
+                    && data & control::BEAM_FOLLOW == 0
+                {
+                    self.state.latched_x = self.beam_x();
                     self.state.latched_y = self.beam_y();
                 }
                 self.state.control = data;
@@ -322,61 +422,81 @@ impl I8244 {
                     _ => [data, middle, high, 0],
                 };
                 self.state.sound_shift = u32::from_le_bytes(bytes);
+                self.state.sound_written = true;
             }
-            Register::SoundControl => self.state.sound_control = data,
-            // Read-only and undocumented addresses ignore writes.
-            Register::Status | Register::BeamY | Register::BeamX | Register::Unmapped => {}
-            _ => self.state.file[usize::from(address)] = data,
+            Register::SoundControl => self.state.sound_control = data & !sound::RECIRCULATE,
+            // Read-only, unused and undocumented addresses.
+            Register::Status
+            | Register::BeamY
+            | Register::BeamX
+            | Register::Sprite { field: 3, .. }
+            | Register::Unmapped => return,
+            // Bits the chip does not have read back as 0 (note 10).
+            Register::Character { field: 0, .. } | Register::Quad { field: 0, .. } => {
+                self.state.file[file] = data & !1;
+            }
+            Register::Character { field: 3, .. } | Register::Quad { field: 3, .. } => {
+                self.state.file[file] = data & 0x0f;
+            }
+            Register::GridHorizontalNinth(_) => self.state.file[file] = data & 1,
+            _ => self.state.file[file] = data,
         }
+        self.objects.invalidate();
     }
 
     /// The status register (map in the crate header).
-    const fn status(&self) -> u8 {
+    fn status(&self) -> u8 {
         let s = &self.state;
-        let mut value = 0;
-        if s.x < X_BLANK_FIRST {
+        let mut value = s.status | (s.control & control::BEAM_FOLLOW);
+        if (ACTIVE_START..self.model.line_step()).contains(&s.half_dot)
+            && u16::from(self.beam_y()) <= LAST_PICTURE_LINE
+        {
             value |= status::ACTIVE;
-        }
-        if s.control & control::BEAM_FOLLOW != 0 {
-            value |= status::BEAM_FOLLOW;
-        }
-        if s.sound_request {
-            value |= status::SOUND;
-        }
-        if s.vblank_flag {
-            value |= status::VBLANK;
-        }
-        if s.overlap {
-            value |= status::CHARACTER_OVERLAP;
         }
         value
     }
 
-    /// Starts the next line: vertical blank flag and the sound shifter.
-    fn next_line(&mut self) {
-        let lines = self.model.lines();
-        let active = self.model.active_lines();
+    /// The sound shifter, once per line at the start of horizontal blank
+    /// (note 7).
+    const fn sound_line(&mut self) {
         let s = &mut self.state;
-        s.line = if s.line + 1 >= lines { 0 } else { s.line + 1 };
-        if s.line == active {
-            s.vblank_flag = true;
-        }
+        s.sound_lines = s.sound_lines.wrapping_add(1);
         let period = if s.sound_control & sound::FAST == 0 {
             sound::LINES_SLOW
         } else {
             sound::LINES_FAST
         };
-        s.sound_lines += 1;
-        if s.sound_lines >= period {
-            s.sound_lines = 0;
-            // Whether the register shifts while sound is disabled is part
-            // of U-4188; it does not here.
-            if s.sound_control & sound::ENABLE != 0 {
-                let out = s.sound_shift & 1;
-                s.sound_shift >>= 1;
-                if s.sound_control & sound::RECIRCULATE != 0 {
-                    s.sound_shift |= out << 23;
-                }
+        if s.sound_lines & (period - 1) == 0 {
+            s.sound_pending = true;
+        }
+        if s.sound_written {
+            // A write holds a due shift back to the next line and starts
+            // a new count of 24.
+            s.sound_written = false;
+            s.sound_shifts = 0;
+            return;
+        }
+        if !s.sound_pending {
+            return;
+        }
+        s.sound_pending = false;
+        let before = s.sound_shift;
+        let mut feedback = before & 1;
+        s.sound_output = feedback != 0;
+        let mut shifted = before >> 1;
+        if s.sound_control & sound::NOISE != 0 {
+            // The register becomes a 16-bit generator with taps on bits
+            // 0 and 5.
+            feedback ^= (before >> 5) & 1;
+            shifted = (shifted & !(1 << 15)) | (feedback << 15);
+        }
+        s.sound_shift = shifted | (feedback << 23);
+        s.sound_shifts += 1;
+        if s.sound_shifts == sound::SHIFTS_PER_SERVICE {
+            s.sound_shifts = 0;
+            if s.control & control::SOUND_INTERRUPT != 0 {
+                s.status |= status::SOUND;
+                s.interrupt = true;
             }
         }
     }
@@ -396,6 +516,7 @@ impl Stateful for I8244 {
     }
     fn load_scalars(&mut self, src: &Registers) {
         self.state = *src;
+        self.objects.invalidate();
     }
     fn blocks<F: FnMut(&MemBlock)>(&self, _f: F) {}
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, _f: F) {}
@@ -404,10 +525,12 @@ impl Stateful for I8244 {
         if s.model != *model {
             return Err(StateError::Identity);
         }
-        if s.x > X_LAST
+        if s.half_dot >= model.half_dots()
             || s.line >= model.lines()
             || s.sound_shift & !sound::SHIFT_MASK != 0
-            || s.sound_lines >= sound::LINES_SLOW
+            || s.sound_control & sound::RECIRCULATE != 0
+            || s.sound_shifts >= sound::SHIFTS_PER_SERVICE
+            || s.status & !LATCHED != 0
         {
             return Err(StateError::InvalidScalar);
         }

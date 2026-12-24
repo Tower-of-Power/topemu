@@ -13,6 +13,7 @@
   replacement amended in place on 2026-12-01).
   Amended by [ADR-0013](0013-debugger-stop-and-replay.md) (accepted r2) — §9.1: armed runs keep a clean first pass.
   Amended in place on 2026-12-23 — §12: the ARM64 Rust-versus-C++ tripwire is retired (dated note in that section).
+  Amended in place on 2026-12-24 — §8: chip crates may depend on library crates.
 - Date: 2026-11-29
 - Author: fable-5.2 (design sub-agent). Deciders: owner.
 - Independent review (second architecture voice, per
@@ -896,6 +897,27 @@ pub struct Inspect<O: Observer>  // observer, step limit honoured, table chosen 
 - **Chip crates stay independent.** They depend on `top-time`,
   `top-state`, `top-bus`. `top-core` monomorphises them into each system,
   which is where cross-crate inlining happens.
+
+  *Amendment (2026-12-24).* A crate declares its layer under
+  `[package.metadata.top-arch]`: `library`, `chip`, `family` or `machine`.
+  A `library` is shared, pure code below the chips: data formats, parsers,
+  decoders, arithmetic. It owns no clock or time domain, implements no bus,
+  takes no observer or tap, and names no chip, family or machine. It may
+  define plain state types that a chip embeds in its own saved state. It is
+  in the core layer, so §10 applies to it.
+
+  A library may depend on the foundation crates (`top-time`, `top-state`,
+  `top-bus`, `top-cheats`) and on other libraries, and on nothing else. A
+  chip may depend on the foundation and on libraries. Families and machines
+  may depend on libraries too. This replaces the shorter list above, and
+  its restatements in ADR-0005 and ADR-0007.
+
+  Chips still never depend on each other. A chip that contains another chip
+  (a sound chip hosting a CPU core, a processor built on another
+  processor's core) is not covered, on purpose: the family composes the
+  two, or the shared part moves into a library. `tools/arch_lint.py`
+  enforces the dependencies and the core-layer source rules; review checks
+  the rest of the definition.
 
 ---
 

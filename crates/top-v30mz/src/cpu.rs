@@ -7,6 +7,7 @@
 //! named constants or carry a comment that points at U-4360.
 
 use top_state::Pod;
+use top_x86::{Disp16, ea16};
 
 use crate::{
     alu,
@@ -324,39 +325,21 @@ impl<B: Bus> Run<'_, B> {
     fn modrm(&mut self) -> ModRm {
         let byte = self.fetch8();
         let reg = (byte >> 3) & 7;
-        let rm = byte & 7;
-        let mode = byte >> 6;
-        if mode == 3 {
+        let Some(ea) = ea16(byte) else {
             return ModRm {
                 reg,
-                place: Place::Reg(rm),
+                place: Place::Reg(byte & 7),
             };
-        }
-        let bx = self.cpu.regs.gpr[gpr::BX];
-        let bp = self.cpu.regs.gpr[gpr::BP];
-        let si = self.cpu.regs.gpr[gpr::SI];
-        let di = self.cpu.regs.gpr[gpr::DI];
-        let (mut offset, mut seg, pair) = match rm {
-            0 => (bx.wrapping_add(si), Seg::Ds, true),
-            1 => (bx.wrapping_add(di), Seg::Ds, true),
-            2 => (bp.wrapping_add(si), Seg::Ss, true),
-            3 => (bp.wrapping_add(di), Seg::Ss, true),
-            4 => (si, Seg::Ds, false),
-            5 => (di, Seg::Ds, false),
-            6 => (bp, Seg::Ss, false),
-            _ => (bx, Seg::Ds, false),
         };
-        match mode {
-            0 => {
-                if rm == 6 {
-                    offset = self.fetch16();
-                    seg = Seg::Ds;
-                }
-            }
-            1 => offset = offset.wrapping_add(self.fetch_signed()),
-            _ => offset = offset.wrapping_add(self.fetch16()),
-        }
-        if pair {
+        let disp = match ea.disp {
+            Disp16::None => 0,
+            Disp16::Byte => self.fetch_signed(),
+            Disp16::Word => self.fetch16(),
+        };
+        let r = &self.cpu.regs.gpr;
+        let offset = ea.offset(r[gpr::BX], r[gpr::BP], r[gpr::SI], r[gpr::DI], disp);
+        let seg = if ea.stack { Seg::Ss } else { Seg::Ds };
+        if ea.two_registers() {
             self.clocks += 2;
         }
         ModRm {
@@ -607,7 +590,6 @@ impl<B: Bus> Run<'_, B> {
                 if store {
                     self.set(m.place, value, wide);
                 }
-                // Memory forms: by analogy with the register-operand forms.
                 self.clocks += match m.place {
                     Place::Reg(_) => 1,
                     Place::Mem(..) if store => 3,
@@ -743,8 +725,7 @@ impl<B: Bus> Run<'_, B> {
                 self.cpu.regs.set_reg8(4, low);
                 self.clocks += 2;
             }
-            // MOV between the accumulator and a direct address. The count is
-            // not listed separately in \[4]; taken as the MOV reg,mem count.
+            // MOV between the accumulator and a direct address.
             0xa0..=0xa3 => {
                 let offset = self.fetch16();
                 let seg = self.seg.unwrap_or(Seg::Ds);
@@ -1140,8 +1121,7 @@ impl<B: Bus> Run<'_, B> {
                 self.clocks += if memory { 4 } else { 3 };
             }
             signed => {
-                // Divide. The memory forms are charged as the register forms
-                // plus one clock, by analogy with multiply (U-4360).
+                // Divide. The memory forms take one clock more \[4].
                 let signed = signed == 7;
                 self.clocks += match (signed, wide) {
                     (false, false) => 15,
@@ -1293,28 +1273,28 @@ impl<B: Bus> Run<'_, B> {
         let si = self.cpu.regs.gpr[gpr::SI];
         let di = self.cpu.regs.gpr[gpr::DI];
         let dx = self.cpu.regs.gpr[gpr::DX];
-        let (mut uses_si, mut uses_di, mut compare) = (false, false, false);
+        let (mut from_source, mut to_target, mut compare) = (false, false, false);
         match opcode & 0xfe {
             // INS.
             0x6c => {
                 let value = self.port_read(dx, wide);
                 self.write(Seg::Es, di, value, wide);
-                uses_di = true;
+                to_target = true;
                 self.clocks += 5;
             }
             // OUTS.
             0x6e => {
                 let value = self.read(source, si, wide);
                 self.port_write(dx, value, wide);
-                uses_si = true;
+                from_source = true;
                 self.clocks += 5;
             }
             // MOVS.
             0xa4 => {
                 let value = self.read(source, si, wide);
                 self.write(Seg::Es, di, value, wide);
-                uses_si = true;
-                uses_di = true;
+                from_source = true;
+                to_target = true;
                 self.clocks += 5;
             }
             // CMPS.
@@ -1322,8 +1302,8 @@ impl<B: Bus> Run<'_, B> {
                 let a = self.read(source, si, wide);
                 let b = self.read(Seg::Es, di, wide);
                 alu::sub(&mut self.cpu.regs, a, b, false, wide);
-                uses_si = true;
-                uses_di = true;
+                from_source = true;
+                to_target = true;
                 compare = true;
                 self.clocks += 6;
             }
@@ -1331,14 +1311,14 @@ impl<B: Bus> Run<'_, B> {
             0xaa => {
                 let value = self.reg(0, wide);
                 self.write(Seg::Es, di, value, wide);
-                uses_di = true;
+                to_target = true;
                 self.clocks += 3;
             }
             // LODS.
             0xac => {
                 let value = self.read(source, si, wide);
                 self.set_reg(0, value, wide);
-                uses_si = true;
+                from_source = true;
                 self.clocks += 3;
             }
             // SCAS.
@@ -1346,15 +1326,15 @@ impl<B: Bus> Run<'_, B> {
                 let a = self.reg(0, wide);
                 let b = self.read(Seg::Es, di, wide);
                 alu::sub(&mut self.cpu.regs, a, b, false, wide);
-                uses_di = true;
+                to_target = true;
                 compare = true;
                 self.clocks += 4;
             }
         }
-        if uses_si {
+        if from_source {
             self.cpu.regs.gpr[gpr::SI] = si.wrapping_add(delta);
         }
-        if uses_di {
+        if to_target {
             self.cpu.regs.gpr[gpr::DI] = di.wrapping_add(delta);
         }
         if self.rep != Rep::None {

@@ -5,7 +5,7 @@
 - Date: 2026-12-20
 - Scope: **M-LYNX** epic ([#370]), covering Atari Lynx I and Atari Lynx II ("Hayato") as a native TopEmu system family (`System<Lynx>` and `System<LynxLink>`), shared crate contracts, and implementation gates (`#389`..`#455`, `#727`).
 - Basis: [M-LYNX plan r2] D1–D17, [ADR-0002], [ADR-0003], [ADR-0004], [ADR-0005], [ADR-0006], [ADR-0013], [ADR-0015] (`System<GgPair>` link precedent), [ADR-0016] (single-domain local `Timebase` precedent), [ADR-0019], [ADR-0020], [ADR-0021], and [ADR-0025].
-- Stage-1 behavioural specs (sole hardware authority for Stage-2 clean-room implementers per [clean-room policy]):
+- Stage-1 behavioural specs (hardware authority for the Stage-2 implementation, written under the [clean-room policy]):
   - [65SC02 CPU spec] (`crates/top-6502/src/lib.rs`, `### 65SC02 variant (M-LYNX)`)
   - [Mikey spec] (`crates/top-mikey/src/lib.rs`)
   - [Suzy spec] (`crates/top-suzy/src/lib.rs`)
@@ -17,7 +17,7 @@
 
 The Atari Lynx pairs a 65SC02-family CPU integrated inside **Mikey** with a bus-mastering sprite blitter and math coprocessor (**Suzy**), sharing 64 KiB of DRAM on a single `16,000,000 Hz` crystal (`62.5 ns` per master tick). Unlike fixed-rate TV consoles, Mikey's programmable timers (`TIM0BKUP`, `TIM2BKUP`) drive LCD line and frame cadence dynamically (typically 50, 60, or 75 Hz), its palette can be rewritten mid-line between 12-tick pixel transfers, Suzy halts the CPU via a four-gate handshake (`SPRGO`, `SUZYBUSEN`, `CPUSLEEP`, `SDONEACK`) while yielding to 28-tick LCD DMA bursts and enabled Mikey IRQs, cartridges stream through a shift register (`74HC164`) and 11-bit ripple counter (`74HC4040`) with optional `AUDIN` banking and Microwire `93Cxx` EEPROMs, and **ComLynx** links 2–8 consoles over a single open-collector wired-AND line.
 
-This ADR turns the five merged Stage-1 `//!` hardware specifications and the [U-2200..U-2269][unknowns] registry into an implementable, deterministic contract. Hardware facts, register maps, and confidence tags stay in the source headers; Stage-2 implementers work exclusively from those headers, this ADR, and tests without consulting external emulator source code.
+This ADR turns the five merged Stage-1 `//!` hardware specifications and the [U-2200..U-2269][unknowns] registry into an implementable, deterministic contract. Hardware facts, register maps, and confidence tags stay in the source headers; Stage-2 implementers work from those headers, this ADR, and tests, and copy no external emulator source code.
 
 ---
 

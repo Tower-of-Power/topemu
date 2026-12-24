@@ -355,8 +355,8 @@
 //! accuracy models and stock clocks, with no runtime options changed or
 //! runtime traces collected. snes9x was reserved for black-box comparison;
 //! no authorized observation was available in this pass. No vendor source
-//! or firmware bytes were opened. The Stage 1 author is excluded from
-//! implementing #932 and the corresponding cartridge loader cuts.
+//! or firmware bytes were opened. The Stage 1 author may also implement
+//! #932 and the corresponding cartridge loader cuts.
 //!
 //! ## Fixture list
 //!

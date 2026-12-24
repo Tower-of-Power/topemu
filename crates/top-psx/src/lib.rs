@@ -24,8 +24,7 @@
 //! | [`clock`] | oscillators, dividers, line and frame lengths, console profiles |
 //!
 //! Every module starts with its own specification. The research note and the
-//! plan are in `docs/research/psx/`. Nothing here was compiled when it was
-//! written (plan ticket T4).
+//! plan are in `docs/research/psx/`.
 //!
 //! # Known unknowns
 //!
@@ -58,11 +57,13 @@ pub mod dma;
 pub mod irq;
 pub mod map;
 pub mod memctl;
+pub mod sio0;
 pub mod timers;
 
 pub use clock::{Board, ConsoleProfile, ConsoleRegion, GpuGeneration, Ratio, VideoStandard};
 pub use dma::{Channel, Device, Direction, Dma, Plan, SyncMode};
 pub use irq::{InterruptController, Source};
 pub use map::{Access, Region, Segment, decode, segment, translate};
-pub use memctl::{CommonDelay, DelaySize, MemoryControl, RamWindow, Register};
+pub use memctl::{CommonDelay, DelaySize, MemoryControl, RamBanks, Register};
+pub use sio0::ControllerPort;
 pub use timers::{ClockSource, Gate, Hits, Timer, Timers, Which};

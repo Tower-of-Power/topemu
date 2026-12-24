@@ -80,6 +80,7 @@ impl System {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn includes(self, stage: Stage) -> bool {
         use Stage::{
             BusDecode, CdDrive, CdStamp, Fm, Idle, K2geRender, LspcRender, LspcTiming, M68000,

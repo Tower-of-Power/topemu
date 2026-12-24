@@ -422,7 +422,10 @@ fn lynx_rewind_and_run_ahead_match_the_retained_timeline() {
     }
     predicted.rewind(2).unwrap();
     assert_eq!(predicted.state_hash().unwrap(), trace[1]);
-    assert!(predicted.retained_picture().unwrap().pixels == shown[1].as_slice());
+    assert_eq!(
+        predicted.retained_picture().unwrap().pixels,
+        shown[1].as_slice()
+    );
     for expected in &trace[2..] {
         field(&mut predicted, &mut Output::default());
         assert_eq!(predicted.state_hash().unwrap(), *expected);
@@ -538,7 +541,9 @@ fn lynx_eeprom_and_nvram_confirmed_persistence_roundtrip() {
     session.rewind(1).unwrap();
     assert_eq!(session.system.lynx_nvram_bytes()[0], 0x33);
     let old = session.save_bytes(StateContext::File).unwrap();
+    assert!(session.take_save_notice().is_some());
     session.load_bytes(StateContext::File, &old).unwrap();
+    assert!(session.take_save_notice().is_none());
     field(&mut session, &mut Output::default());
     assert!(session.save_write(e2p).is_none());
     assert!(session.save_write(nvram).is_none());

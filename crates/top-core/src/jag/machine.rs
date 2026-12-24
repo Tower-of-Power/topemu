@@ -1070,6 +1070,7 @@ impl System<Jag> {
             object_processor: counters.object_processor,
             cpu: counters.cpu,
             edges: counters.edges,
+            stops: counters.stops,
         })
     }
 
@@ -1084,6 +1085,12 @@ impl System<Jag> {
     #[must_use]
     pub fn jag_blitter_fallback_stats(&self) -> Option<super::BlitterFallbackStats> {
         self.jag_play_fallback_stats().map(|stats| stats.blitter)
+    }
+
+    /// Whether the machine started from the boot ROM that TopEmu carries.
+    #[must_use]
+    pub fn jag_uses_open_boot(&self) -> bool {
+        self.machine.sys.params.console == super::Console::TopEmu
     }
 
     /// Whether this machine was started as a development sideload.

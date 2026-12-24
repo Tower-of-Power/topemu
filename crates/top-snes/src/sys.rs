@@ -741,8 +741,8 @@
 //! (bsnes v115, MAME, Fullsnes, `SNESdev` Wiki, undisbeliever test ROMs). No
 //! Nintendo or Catapult XBAND vendor source was opened in this session, and no
 //! snes9x source code was inspected (snes9x compatibility tweaks are excluded
-//! per D1). Per `docs/process/CLEAN-ROOM.md` and `#865`, the Stage 1 author
-//! (`gemini-4-neon`) may **not** implement `#941` (peripherals) or board-row
+//! per D1). Per `docs/process/CLEAN-ROOM.md`, the Stage 1 author of `#865`
+//! (`gemini-4-neon`) may also implement `#941` (peripherals) or board-row
 //! wiring cuts (`#876`).
 
 use super::board::CpuStepping;

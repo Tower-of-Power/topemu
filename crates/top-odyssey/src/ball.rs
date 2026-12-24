@@ -13,14 +13,25 @@
 //!    target is the source voltage divided by the same two resistors. This
 //!    is our reading of the printed parts, not a measured curve: it
 //!    ignores the load of the generator input and the output resistance of
-//!    the flip-flop and of the 100 kΩ ENGLISH control (U-4244, U-4245).
+//!    the flip-flop and of the 100 kΩ ENGLISH control (U-4244).
 //! 2. The manual prints 1.5 to 4.5 V for the horizontal node, a narrower
 //!    range than the divider gives; the difference is part of U-4244.
 //! 3. The lag is integrated once per line with a backward step,
 //!    `v += (target - v) * dt / (tau + dt)`, in integer nanovolts. It is
-//!    stable for any step and deterministic.
+//!    stable for any step and deterministic. Over a whole crossing it stays
+//!    within 0.11 mV of the exponential it stands for, which is less than
+//!    half a tick of ball position.
 //! 4. Nothing detects the screen edge. An unreturned ball runs to its
-//!    target and stays there.
+//!    target and stays there, off the screen: at every SPEED the two
+//!    targets lie outside the 1.8 to 3.6 V that the picture spans.
+//! 5. With these values the ball crosses the printed range (3.6 to 1.8 V)
+//!    in 0.46 s to the left and 0.45 s to the right at the fast end of
+//!    SPEED, and in 3.3 s and 1.5 s at the slow end. The slow end is not
+//!    symmetric because the divider pulls the high target down to 4.0 V,
+//!    close to the edge of the picture. All four follow from item 1 and
+//!    share its uncertainty (U-4244).
+//! 6. SPEED moves both the time constant and the target. Turning it in
+//!    flight bends the path from that line on; the voltage never jumps.
 
 use crate::timing::rc_ticks;
 
@@ -77,6 +88,10 @@ pub struct BallNetwork {
     pub horizontal_uf: u32,
     /// R9, between the ENGLISH wiper and the vertical capacitor, in ohms.
     pub english_ohms: u32,
+    /// R14, a second resistor beside R9 when the card links pins 42 and 44.
+    pub english_second_ohms: u32,
+    /// R8, from the vertical capacitor to card pin 40.
+    pub english_pull_ohms: u32,
     /// C4, the vertical capacitor, in microfarads.
     pub vertical_uf: u32,
     /// Flip-flop output when low, in millivolts.
@@ -93,6 +108,8 @@ impl BallNetwork {
         shunt_ohms: 33_000,
         horizontal_uf: 220,
         english_ohms: 8_200,
+        english_second_ohms: 6_800,
+        english_pull_ohms: 4_700,
         vertical_uf: 47,
         drive_low_mv: 400,
         drive_high_mv: 5_400,
@@ -127,10 +144,23 @@ impl BallNetwork {
         u16::try_from(source * shunt / (series + shunt).max(1)).unwrap_or(u16::MAX)
     }
 
-    /// Time constant of the vertical node.
+    /// Target and time constant of the vertical node for an ENGLISH wiper
+    /// voltage. `second` puts R14 beside R9; `pulled` grounds R8.
     #[must_use]
-    pub fn vertical_tau(&self) -> u64 {
-        rc_ticks(u64::from(self.english_ohms), u64::from(self.vertical_uf))
+    pub fn vertical(&self, wiper_mv: u16, second: bool, pulled: bool) -> (u16, u64) {
+        let beside = |a: u64, b: u64| a * b / (a + b).max(1);
+        let mut series = u64::from(self.english_ohms);
+        if second {
+            series = beside(series, u64::from(self.english_second_ohms));
+        }
+        let mut target = wiper_mv;
+        if pulled {
+            let pull = u64::from(self.english_pull_ohms);
+            let divided = u64::from(wiper_mv) * pull / (series + pull).max(1);
+            target = u16::try_from(divided).unwrap_or(wiper_mv);
+            series = beside(series, pull);
+        }
+        (target, rc_ticks(series, u64::from(self.vertical_uf)))
     }
 }
 
@@ -153,8 +183,110 @@ impl BallDrive {
 
 #[cfg(test)]
 mod tests {
-    use super::{BallNetwork, Lag};
-    use crate::timing::{LINE_TICKS, TICKS_PER_SECOND};
+    use super::{BallNetwork, Lag, NANOVOLTS_PER_MILLIVOLT};
+    use crate::timing::{LINE_TICKS, TICKS_PER_SECOND, rc_ticks};
+
+    /// The picture's horizontal range on the control voltage, right to left.
+    const RIGHT_MV: u16 = 1_800;
+    const LEFT_MV: u16 = 3_600;
+
+    /// Lines the ball needs to cross the picture after a hit.
+    fn crossing_lines(speed: u16, to_left: bool) -> u64 {
+        let network = BallNetwork::BLAK;
+        let tau = network.horizontal_tau(speed);
+        let target = network.horizontal_target(to_left, speed);
+        let mut lag = Lag::at(network.horizontal_target(!to_left, speed));
+        let mut lines = 0;
+        for _ in 0..200_000 {
+            lag.step(target, LINE_TICKS, tau);
+            let mv = lag.millivolts();
+            lines += u64::from(mv > RIGHT_MV && mv < LEFT_MV);
+        }
+        lines
+    }
+
+    #[test]
+    fn the_line_step_follows_the_exponential() {
+        // v(t) = target - (target - 1 V) exp(-t / tau) in microvolts, worked
+        // out outside the crate for the high target at both ends of SPEED.
+        let network = BallNetwork::BLAK;
+        for (speed, points) in [
+            (
+                0,
+                [(1_000, 1_436_377), (8_000, 3_410_566), (30_000, 4_867_281)],
+            ),
+            (
+                u16::MAX,
+                [(1_000, 1_098_228), (8_000, 1_701_062), (30_000, 2_891_332)],
+            ),
+        ] {
+            let tau = network.horizontal_tau(speed);
+            let target = network.horizontal_target(true, speed);
+            let mut lag = Lag::at(1_000);
+            let mut line = 0;
+            for (at, microvolts) in points {
+                while line < at {
+                    lag.step(target, LINE_TICKS, tau);
+                    line += 1;
+                }
+                let error = (lag.nanovolts - microvolts * 1_000).abs();
+                assert!(error < 110_000, "speed {speed} line {at}: {error} nV");
+            }
+        }
+    }
+
+    #[test]
+    fn an_unreturned_ball_leaves_the_picture_on_both_sides() {
+        let network = BallNetwork::BLAK;
+        for speed in [0, u16::MAX / 2, u16::MAX] {
+            assert!(network.horizontal_target(true, speed) > LEFT_MV);
+            assert!(network.horizontal_target(false, speed) < RIGHT_MV);
+        }
+    }
+
+    #[test]
+    fn crossing_times_are_the_ones_in_the_header() {
+        let milliseconds =
+            |speed, left| crossing_lines(speed, left) * LINE_TICKS * 1_000 / TICKS_PER_SECOND;
+        assert!((450..=460).contains(&milliseconds(0, true)));
+        assert!((440..=450).contains(&milliseconds(0, false)));
+        assert!((3_250..=3_350).contains(&milliseconds(u16::MAX, true)));
+        assert!((1_450..=1_550).contains(&milliseconds(u16::MAX, false)));
+    }
+
+    #[test]
+    fn turning_speed_in_flight_never_makes_the_ball_jump() {
+        let network = BallNetwork::BLAK;
+        let mut lag = Lag::at(1_000);
+        let mut previous = lag.nanovolts;
+        for line in 0..40_000_u16 {
+            // The control swept over its travel and back, once a second.
+            let speed = (line % 16_000).abs_diff(8_000) * 8;
+            lag.step(
+                network.horizontal_target(true, speed),
+                LINE_TICKS,
+                network.horizontal_tau(speed),
+            );
+            // The steepest slope is the full drive at the fast end.
+            assert!((lag.nanovolts - previous).abs() < NANOVOLTS_PER_MILLIVOLT);
+            previous = lag.nanovolts;
+        }
+    }
+
+    #[test]
+    fn an_open_drive_lets_the_capacitor_run_down_through_the_shunt() {
+        let network = BallNetwork::BLAK;
+        let tau = rc_ticks(
+            u64::from(network.shunt_ohms),
+            u64::from(network.horizontal_uf),
+        );
+        // 33 kΩ and 220 µF: 7.26 s to fall to 36.8 percent.
+        let mut lag = Lag::at(4_000);
+        for _ in 0..tau / LINE_TICKS {
+            lag.step(0, LINE_TICKS, tau);
+        }
+        assert!((1_470..=1_473).contains(&lag.millivolts()));
+    }
 
     #[test]
     fn lag_approaches_its_target_and_never_passes_it() {
@@ -170,6 +302,19 @@ mod tests {
             previous = lag.millivolts();
         }
         assert!(previous >= 3_999);
+    }
+
+    #[test]
+    fn the_second_english_resistor_halves_the_lag_and_the_pull_lowers_the_ball() {
+        let network = BallNetwork::BLAK;
+        let (plain, slow) = network.vertical(3_000, false, false);
+        let (second, fast) = network.vertical(3_000, true, false);
+        assert_eq!((plain, second), (3_000, 3_000));
+        assert!(fast * 2 < slow && fast * 9 > slow * 4);
+        // 4.7 kΩ against 8.2 kΩ.
+        let (pulled, quick) = network.vertical(3_000, false, true);
+        assert_eq!(pulled, 1_093);
+        assert!(quick < slow);
     }
 
     #[test]

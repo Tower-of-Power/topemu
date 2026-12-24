@@ -760,13 +760,18 @@ fn dropped_complete_fields_before_a_pause_keep_the_newest_missing_rows() {
                 panic!("missing picture")
             };
             let shown = frame.as_frame();
-            assert_eq!(shown, expected.frame(&canonical.info));
+            // The packet also knows the aspect of the raster it shows.
+            assert_eq!(shown, packet.resolve(&mut Surface::md()));
+            let expected = top_host_api::FrameRef {
+                aspect: shown.aspect,
+                ..expected.frame(&canonical.info)
+            };
+            assert_eq!(shown, expected);
             if index == 0 {
                 first_pixels = shown.pixels.to_vec();
             } else {
                 assert!(!canonical.info.complete && canonical.lines.len() < shown.height as usize);
                 assert_ne!(shown.pixels, first_pixels);
-                assert_eq!(shown, packet.resolve(&mut Surface::md()));
             }
             receiver.recycle(frame);
         }
@@ -1038,6 +1043,19 @@ fn existing_save_file_keeps_its_clean_pages_when_one_page_changes() {
     #[cfg(unix)]
     assert_eq!(mode, unix_metadata(&path));
     assert_eq!(std::fs::read(path).unwrap(), expected);
+}
+
+/// Enough of a session for a core thread that never runs a field.
+impl RuntimeSession for TestPatternSession {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+    fn cut(&self) -> Time {
+        Time::md(0)
+    }
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        HZ
+    }
 }
 
 struct PanicsOnPost(TestPatternSession);

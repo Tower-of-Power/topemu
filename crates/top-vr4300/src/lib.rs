@@ -17,15 +17,20 @@
 //! \[1]\[2].
 //!
 //! This crate is a skeleton: the register model, CP0 with its write masks and
-//! timer, the exception entry rule, the translation-buffer structures and the
-//! instruction decode table. Instruction execution, address translation, the
-//! caches and the floating-point unit are later tickets of the family plan
+//! timer, the exception entry rule, the translation buffer with its lookup, the
+//! instruction decode table, the integer instructions (module `alu`),
+//! jumps, branches and traps (module `branch`) and load and store addressing
+//! with the unaligned merges (module `memory`), and the operating modes
+//! with the 32-bit segments (module `segment`). The dispatcher that calls
+//! them, the bus access itself, the 64-bit segments, the caches and the
+//! floating-point unit are later tickets of the family plan
 //! (`docs/research/n64/plan.md`, group CPU).
 //!
-//! Evidence labels: `official-recalled` means NEC's manual \[1], stated from
-//! knowledge of the document and not re-read while this file was written. The
-//! specification ticket R-SPEC-CPU re-reads each table before an execution
-//! path depends on it. Nothing here was taken from an emulator.
+//! Evidence labels: `official` means NEC's manual \[1], read for this crate.
+//! `official-recalled` is the same document stated from knowledge and still to
+//! be re-read by ticket R-SPEC-CPU. `hardware-verified` means the expected
+//! results of the test suite \[3], which its authors checked on consoles; it
+//! outranks the manual where they differ.
 //!
 //! # Register / port map
 //!
@@ -33,7 +38,7 @@
 //! CP0  Name       Width  Written by software          Notes
 //!  0   Index      32     P (31), index (5..0)
 //!  1   Random     32     read only                    Wired..31, counts down
-//!  2   EntryLo0   64     PFN (29..6), C, D, V, G
+//!  2   EntryLo0   64     PFN (25..6), C, D, V, G      bits 29..26 also stick
 //!  3   EntryLo1   64     as EntryLo0
 //!  4   Context    64     PTEBase (63..23)             BadVPN2 set on a miss
 //!  5   PageMask   32     mask (24..13)
@@ -58,7 +63,9 @@
 //! 30   ErrorEPC   64     all
 //! ```
 //!
-//! All rows are `official-recalled` \[1] ch. 5 and 6.
+//! All rows are `official` \[1] ch. 5 and 6. Registers 7, 21 to 25 and 31 hold
+//! nothing and read back the last value written to any CP0 register
+//! (`hardware-verified` \[3]).
 //!
 //! # Behaviour and quirks
 //!
@@ -71,13 +78,13 @@
 //! 3. An exception taken in a delay slot records the address of the branch in
 //!    `EPC` and sets `Cause.BD`. While `Status.EXL` is set, a further
 //!    exception leaves `EPC` and `Cause.BD` alone and uses the general vector
-//!    (`official-recalled` \[1] ch. 6). See [`Cp0::enter`].
+//!    (`official` \[1] ch. 6). See [`Cp0::enter`].
 //! 4. `Count` advances once every two pipeline clocks. When it equals
 //!    `Compare`, interrupt 7 is raised and stays raised until `Compare` is
-//!    written (`official-recalled` \[1] ch. 5). See [`Cp0::advance`].
+//!    written (`official` \[1] ch. 6). See [`Cp0::advance`].
 //! 5. Multiply and divide take several pipeline clocks: 5 for 32-bit multiply,
 //!    8 for 64-bit multiply, 37 for 32-bit divide, 69 for 64-bit divide
-//!    (`official-recalled` \[1] ch. 4). See [`clocks`].
+//!    (`official` \[1] table 3-12). See [`clocks`].
 //! 6. The floating-point unit shares the integer data path. Its operations
 //!    stall the pipeline for their whole duration, and operand classes the
 //!    hardware does not handle raise the unimplemented-operation exception
@@ -88,21 +95,27 @@
 //!    `Status.BEV` clear the base is `0x8000_0000`, with it set
 //!    `0xBFC0_0200`; offsets `0x000` (32-bit refill), `0x080` (64-bit refill)
 //!    and `0x180` (everything else). All are sign-extended to 64 bits
-//!    (`official-recalled` \[1] ch. 6).
+//!    (`official` \[1] ch. 6).
 //!
 //! # Known unknowns
 //!
 //! - U-5100: operand classes that raise the unimplemented-operation exception.
 //! - U-5101: latency of each CP0 write as software observes it.
-//! - U-5102: `Random` sequence relative to instruction timing.
-//! - U-5104: behaviour of reserved encodings (coprocessor 2, coprocessor 1
-//!   branches with upper condition bits, reads of reserved CP0 registers).
+//! - U-5102: whether an instruction that stalls the pipeline steps `Random`
+//!   once or once per clock.
+//! - U-5104: coprocessor 2 load and store forms.
+//! - U-5105: 32-bit operations other than `SRA` on operands that are not
+//!   sign-extended.
+//! - U-5106: `LWR` with 32-bit addressing.
 //!
 //! # References
 //!
 //! 1. NEC, *VR4300, VR4305, VR4310 User's Manual*, document U10504E.
 //! 2. N64brew wiki, *Motherboard*, <https://n64brew.dev/wiki/Motherboard>,
 //!    section "CPU" (clock value read 2026-12-23).
+//! 3. n64-systemtest (MIT), <https://github.com/lemmy-64/n64-systemtest>,
+//!    commit `196f5421173220eb2f63a7a99c64795dc0ea0698`, `src/tests/cop0`,
+//!    `src/tests/tlb`, `src/tests/arithmetic`, `src/tests/cop_unusable`.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -114,9 +127,13 @@
     reason = "register and instruction arithmetic uses explicit fixed-width bit patterns"
 )]
 
+pub mod alu;
+pub mod branch;
 pub mod cp0;
 mod decode;
 mod exception;
+pub mod memory;
+pub mod segment;
 mod state;
 mod tlb;
 
@@ -127,23 +144,23 @@ pub use decode::{
 };
 pub use exception::{Exception, Vector};
 pub use state::{Delay, Registers};
-pub use tlb::{TLB_ENTRIES, Tlb, TlbEntry};
+pub use tlb::{TLB_ENTRIES, Tlb, TlbEntry, TlbFault};
 
 /// Address of the first instruction after a cold reset, a soft reset or a
-/// non-maskable interrupt, sign-extended (`official-recalled` \[1] ch. 6).
+/// non-maskable interrupt, sign-extended (`official` \[1] ch. 6).
 pub const RESET_VECTOR: u64 = 0xffff_ffff_bfc0_0000;
 
 /// Pipeline clock on the Nintendo 64 in hertz: 62.5 MHz times 3/2 \[2].
 pub const N64_CLOCK_HZ: u32 = 93_750_000;
 
-/// Instruction-cache size in bytes (`official-recalled` \[1] ch. 11).
+/// Instruction-cache size in bytes (`official` \[1] ch. 11).
 pub const ICACHE_BYTES: usize = 16 * 1024;
 
-/// Instruction-cache line size in bytes (`official-recalled` \[1] ch. 11).
+/// Instruction-cache line size in bytes (`official` \[1] ch. 11).
 pub const ICACHE_LINE_BYTES: usize = 32;
 
-/// Data-cache size in bytes (`official-recalled` \[1] ch. 11).
+/// Data-cache size in bytes (`official` \[1] ch. 11).
 pub const DCACHE_BYTES: usize = 8 * 1024;
 
-/// Data-cache line size in bytes (`official-recalled` \[1] ch. 11).
+/// Data-cache line size in bytes (`official` \[1] ch. 11).
 pub const DCACHE_LINE_BYTES: usize = 16;

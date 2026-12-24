@@ -53,10 +53,18 @@ mod profiles {
                 | "MegaSdWritable" | "MegaNet" | "Xband") => {
                     format!("Mapper::{value}")
                 }
+                "PierSolar" => "Mapper::PierSolar { boot_offset: 0 }".into(),
                 value => panic!("unsupported exception mapper {value}"),
             };
             let save = match self.field("save_kind") {
                 "none" => "ProfileSave::None".into(),
+                // The mapper contains this EEPROM, so the board has no separate save.
+                "spi_eeprom" => {
+                    assert_eq!(self.field("mapper"), "PierSolar");
+                    assert_eq!(self.read::<u32>("save_size_bytes"), 0x1_0000);
+                    assert!(self.read::<bool>("retained"));
+                    "ProfileSave::None".into()
+                }
                 "i2c_eeprom" => self.serial(),
                 "sram" | "fram" | "parallel_eeprom" => self.parallel(),
                 value => panic!("unsupported exception save {value}"),

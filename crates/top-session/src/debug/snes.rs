@@ -141,6 +141,9 @@ pub struct SnesDebugSession {
     pub(super) mutations: SnesMutations,
     pub(super) tools: SnesTools,
     pub(super) faults: Option<Box<Faults>>,
+    /// The debug epoch at which the machine was handed over. Fitting the
+    /// controllers of a played session already moves it from zero.
+    pub(super) boot_epoch: u64,
     pub(crate) events: Option<Box<SnesEventsLog>>,
     cpu_pending_fetch: Option<CpuFetch>,
     cpu_pending_hw_irq: Option<(u32, u16)>,
@@ -170,6 +173,7 @@ impl SnesDebugSession {
             mutations: SnesMutations::default(),
             tools: SnesTools::default(),
             faults: None,
+            boot_epoch: 0,
             events: None,
             cpu_pending_fetch: None,
             cpu_pending_hw_irq: None,
@@ -183,8 +187,10 @@ impl SnesDebugSession {
     /// through [`Self::run_field`].
     #[must_use]
     pub(crate) fn for_play(system: System<Snes>) -> Self {
+        let boot_epoch = system.snes_debug_epoch();
         Self {
             played: true,
+            boot_epoch,
             ..Self::new(system)
         }
     }
@@ -255,13 +261,16 @@ impl SnesDebugSession {
         let observing = observe && (monitor.is_some() || self.is_observing());
         let outcome = loop {
             let outcome = if observing {
-                self.observed(monitor.as_deref_mut(), |system, request, observer, _| {
-                    advance_stage(stage, system, request, observer, profiling)
-                })
+                self.observed(
+                    monitor.as_deref_mut(),
+                    |system, request, observer, probe| {
+                        advance_stage(stage, system, request, observer, probe, profiling)
+                    },
+                )
             } else {
                 self.resume = None;
                 let request = DebugRequest::default();
-                advance_stage(stage, &mut self.system, request, &mut (), profiling)
+                advance_stage(stage, &mut self.system, request, &mut (), None, profiling)
             };
             // Host input or a cheat between two runs invalidates the key. The
             // same stop may then be reported again, but the game never sticks.
@@ -285,7 +294,7 @@ impl SnesDebugSession {
                     resume: self.resume,
                     ..DebugRequest::default()
                 };
-                let tail = advance_stage(stage, &mut self.system, request, &mut (), None);
+                let tail = advance_stage(stage, &mut self.system, request, &mut (), None, None);
                 if !matches!(tail, StopOutcome::Reached(_)) {
                     return Err(cut);
                 }
@@ -1538,19 +1547,21 @@ fn advance_stage(
     system: &mut System<Snes>,
     request: DebugRequest<'_>,
     observer: &mut dyn DebugObserver,
+    probe: Option<&mut FaultProbe>,
     profiling: Option<profile::Callbacks>,
 ) -> StopOutcome {
     use profile::Hooks as _;
 
     let Some(hooks) = profiling else {
-        return stage.run_field(system, request, observer);
+        return stage.run_field_with_fault_probe(system, request, observer, probe, ());
     };
     let _core = hooks.scope(profile::Stage::Scheduler);
     let Some(callbacks) = hooks.sampling else {
-        return stage.run_field_with_hooks(system, request, observer, hooks);
+        return stage.run_field_with_fault_probe(system, request, observer, probe, hooks);
     };
     let sampled = profile::SampleState::new(callbacks);
-    let outcome = stage.run_field_with_hooks(system, request, observer, sampled.hooks());
+    let outcome =
+        stage.run_field_with_fault_probe(system, request, observer, probe, sampled.hooks());
     sampled.finish();
     outcome
 }
@@ -1591,6 +1602,14 @@ impl DebugObserver for SnesObserver<'_> {
 
     fn spc_capture(&mut self, snapshot: top_core::snes::SpcSnapshot<'_>) {
         self.hardware.spc_capture(snapshot);
+    }
+
+    fn audio_voice_mask(&self) -> u8 {
+        self.hardware.audio_voice_mask()
+    }
+
+    fn monitor_pcm(&mut self, sample: top_core::snes::SnesSample) {
+        self.hardware.monitor_pcm(sample);
     }
 
     fn wants_trace(&self) -> bool {

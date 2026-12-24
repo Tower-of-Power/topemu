@@ -3,13 +3,13 @@
 
 # Spec — md/output filter: the analogue low-pass of each console model
 
-Behaviour spec written under the two-stage clean-room pipeline
+Behaviour spec written under the clean-room policy
 ([CLEAN-ROOM.md](../../process/CLEAN-ROOM.md)).
 
 - System / chip: `md`, board output stage, for `top-audio`
-- Status: the arithmetic, the coefficient table and the saved-state type are implemented in `crates/top-audio/src/md/filter.rs`, whose module header now carries this specification. The machine does not run the filter yet: the state layout, the option and the migration of this page's "State and compatibility" section are still to do.
+- Status: the arithmetic, the coefficient table and the saved-state type are implemented in `crates/top-audio/src/md/filter.rs`, whose module header now carries this specification. The Mega Drive clock block saves the filter state (`MACH` revision 8, native Files 9) and the audio front end runs it on kept samples when a board is selected. Nothing selects a board yet: the session option, and the adjusted PSG percentages of this page's "State and compatibility" section are still to do, so every machine starts in bypass. The filter is saved but stays outside the state hash (decided 2026-12-23).
 - Scope: FM and PSG between the chips and the console's audio jack. [Mix presets](audio-mix-profiles.md) hold the levels. [U-0007](../../unknowns/U-0007-md-analog-audio-per-board.md) holds what is still open.
-- Provenance: the author read the audio source of BlastEm, Genesis Plus GX and ares, so another agent implements this stage.
+- Provenance: the author read the audio source of BlastEm, Genesis Plus GX and ares.
 
 ## Result in brief
 
@@ -140,16 +140,16 @@ The points below are the parts that differ from the existing volume presets.
 - Add a filter field to each preset row: `bypass` or the two sections above. The interface is a small enum, one value per preset, plus `Bypass = 0`. Two presets with equal coefficients still keep their own value.
 - Add one host option next to the mix preset: "Board filter", on or off, on by default. Off means `Bypass`.
 - Bypass must run today's code path, giving today's bytes.
-- The selected value is **machine state and identity**, as ADR-0005 §4 already says for a board audio profile. It goes in the saved state, the state hash, the movie header and the netplay handshake, next to `audio_projection()`. The volume percentages stay host controls.
+- The filter is **host-side output shaping**, not machine state that a comparison binds (decision of 2026-12-23, [ADR-0005 amendment](../../adr/0005-presentation-enhancement-integrity.md)). The selected value and the history go in the saved state, so that a load continues the sound. They stay out of the state hash, the movie header and the netplay handshake: nothing in the machine reads them, and two players may listen through different boards. The volume percentages stay host controls.
 - Changing the filter during play is a host event at a grid sample. It clears a `seeded` flag. The next sample sets all history to its own input, scaled, so no click or slow settling appears. Power-on uses the same rule.
 
 ### History that does not depend on the host
 
-An IIR filter remembers its input. Three host choices could leak into that memory and make two correct machines hash differently:
+An IIR filter remembers its input. Three host choices can reach that memory. The state hash reads the whole filter as the unseeded bypass, so none of them makes two correct machines hash differently. The rules below are about sound and cost:
 
 1. **Volumes.** Filter FM and PSG separately and apply percentages afterwards. That is why the shared section runs on three signals (FM left, FM right, PSG) and not on the two mixed ones.
-2. **Mutes.** The saved history always follows the unmuted sources. While any channel mute is active, a second history outside the state filters the audible sum. It is seeded when the mute changes and after a load.
-3. **Discarded audio.** `advance_before` skips the PSG projection today when nobody consumes PCM. With a filter active it must project the PSG at every grid sample. Otherwise a rewind or speculative run would leave a different history.
+2. **Mutes.** The saved history only ever holds the unmuted sources. While any channel mute is active it is unseeded, and a second history outside the saved state filters the audible sum. The first sample after the mute changes or after a load seeds the history that it uses.
+3. **Discarded audio.** A run that discards audio pays nothing: `advance_before` skips the PSG projection and the filter, and leaves the history unseeded. The next kept sample seeds it.
 
 ### What moves
 
@@ -157,7 +157,7 @@ An IIR filter remembers its input. Three host choices could leak into that memor
 |---|---|
 | `MACH` chunk | New layout in the next free version (8 on 2026-12-23, since 7 is taken): the filter value, the `seeded` flag and 13 `i64` values. FM needs 5 per side (prefilter input, two prefilter outputs, two shared outputs), PSG needs 3. Append the row to `schemas/md.lock`. |
 | Older Files | `MACH` up to v7 load as `Bypass`, unseeded. They continue with the sound they were saved with, and the session may then apply the user's preset as an event. |
-| Families | Every composition that stores the Mega Drive timing block changes its state bytes: Mega Drive, 32X, Mega CD, 32X CD, Mega LD and the Power Base Converter. |
+| Families | Every composition that stores the Mega Drive timing block changes its saved bytes: Mega Drive, 32X, Mega CD, 32X CD, Mega LD and the Power Base Converter. |
 | Identity tests | The Mega Drive family rows of `standalone_ids`, and `file_replay` fixtures that name `MACH` 6. |
 | PCM goldens | Every Mega Drive family PCM digest taken with the default preset. Tests that check levels should select `Bypass`, so their expected numbers stay valid. |
 | CPU and video behaviour | None. No behaviour epoch of a chip changes. |
@@ -174,7 +174,7 @@ Estimated by counting operations, not measured:
 | Model 2 and Nomad | 3 first-order and 2 second-order | about 100 | 5 million |
 | X'Eye, CDX | 5 second-order | about 110 | 5 million |
 
-For scale, the PSG low-pass already does 126 multiplications for each sample while a tone plays. The larger cost is indirect: runs that discard audio must now compute that low-pass, where today they skip it. The implementation should measure that case first. If it is too expensive, the choices are a cheaper PSG projection or saving the history lazily, not a history that depends on the host.
+For scale, the PSG low-pass already does 126 multiplications for each sample while a tone plays. Runs that discard audio skip both that low-pass and this filter.
 
 ## Claims, citations and confidence
 
@@ -221,8 +221,8 @@ Every test uses synthetic input.
 
 3. **DC.** After full-scale noise, each constant −5034, 316, 505, 547 and 5856 returns exactly, with no remaining movement.
 4. **Bypass.** PCM bytes equal those of the current mixer for the same input.
-5. **State.** Split a run at arbitrary points and through save and load, on NTSC and PAL, with the default preset and with one cascade. PCM and state bytes must be equal.
-6. **Host independence.** State hashes are equal with different volumes, with mutes toggled, and with audio consumed or discarded.
+5. **State.** Split a run that keeps its audio at arbitrary points and through save and load, on NTSC and PAL, with the default preset and with one cascade. PCM and state bytes must be equal.
+6. **Host independence.** State hashes are equal with different volumes, with mutes toggled, with audio consumed or discarded, and with different boards selected. Saved bytes may differ in the filter fields only.
 7. **Migration.** A File of each older `MACH` version loads as `Bypass` and keeps its PCM.
 
 ## References

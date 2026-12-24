@@ -403,10 +403,13 @@ and are not shipped.
 - `$0080`: write loads a phrase address (`ALD`); read returns the ready
   status in bit 15. `$0081`: write queues a 10-bit decle in the FIFO, with a
   reset command bit; read returns FIFO-full in bit 15. (consensus \[4]\[5])
-- The SP0256 is a 12-pole digital filter driven by a small serial-bitstream
-  microcontroller. Its instruction set and filter arithmetic are in the
-  data sheet and the application manual \[10]; numerical details of the
-  filter and of the PWM output stage: U-4306.
+- The SP0256 is a 12-pole digital filter driven by a small sequencer that
+  reads a serial bit stream. The full specification (registers, bit maps,
+  coefficient table, instruction set) is in the header of
+  `crates/top-sp0256`. Its main source is General Instrument's own design
+  specification of November 1981, found after the first version of this
+  document; the community write-up of the instruction set agrees with it
+  on every field width. (official, consensus) What stays open: U-4306.
 - Five original-era titles use it.
 
 ### 7.3 ECS, game-relevant half

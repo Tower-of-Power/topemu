@@ -492,8 +492,8 @@
 //!     includes pinned Opera and MAME code and original Portfolio vendor
 //!     source (including the `U-1078` cold-boot XBUS/DIPIR/MEI handoff
 //!     audit). The Stage 1 researchers who authored and updated this
-//!     specification will NOT implement these components (`top-clio` or
-//!     `top-core`). Implement from this spec and project tests. There were no emulator
+//!     specification may also implement these components (`top-clio` or
+//!     `top-core`), from this spec and project tests. There were no emulator
 //!     or real-hardware runs and no media or BIOS dumps were examined.
 //!     “Stock Opera” means the pinned revision, which exposes no per-game
 //!     hack switches, with CPU at 1x, CEL at 1x, CD at 2x, SWI HLE off,

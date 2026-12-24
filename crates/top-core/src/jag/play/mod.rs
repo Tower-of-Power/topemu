@@ -229,9 +229,15 @@ fn actor_budget<H: Hooks>(
                 video: &mut machine.av.video,
                 reschedule: false,
             };
-            spare.play_run(until.div_ceil(period), cache, &mut port);
+            let stop = spare.play_run(until.div_ceil(period), cache, &mut port);
             hooks.work(risc(variant), spare.now() - was);
             core::mem::swap(risc_core(board, variant), spare);
+            #[cfg(feature = "jag-play-stats")]
+            if let Some(stats) = &mut board.play_counters {
+                stats.stops.count(stop);
+            }
+            #[cfg(not(feature = "jag-play-stats"))]
+            let _ = stop;
         }
         until = until.min(deadline(0, core_clock(board, variant).max(clock), period));
     }

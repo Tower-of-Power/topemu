@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! System control coprocessor (CP0): registers, write masks, the timer and
-//! exception entry (`official-recalled` \[1] ch. 5 and 6).
+//! exception entry (`official` \[1] ch. 5 and 6, read for this module).
 //!
-//! Every mask below is recalled from the manual and is re-read by ticket
-//! CPU-10 before the register file is considered correct.
+//! The masks were also checked against the register tests of the hardware
+//! suite \[3]. The two disagree on one point: the manual ends the page frame
+//! number of `EntryLo0` and `EntryLo1` at bit 25, and the hardware keeps bits
+//! 29..0. The hardware value is used.
 
 use crate::{Exception, Vector};
 use top_state::pod_struct;
@@ -54,8 +56,8 @@ pub mod status {
     pub const CU1: u32 = 1 << 29;
     pub const CU2: u32 = 1 << 30;
     pub const CU3: u32 = 1 << 31;
-    /// Bits software can write: everything except the two reserved bits
-    /// (19 and 23). Whether `TS` is writable is re-read by ticket CPU-10.
+    /// Bits software can write: everything except `TS`, which is read-only,
+    /// and the reserved bits 19 and 23.
     pub const WRITE_MASK: u32 = 0xff57_ffff;
 }
 
@@ -103,6 +105,14 @@ pub const X_CONTEXT_MASK: u64 = 0xffff_fffe_0000_0000;
 pub const PARITY_ERROR_MASK: u32 = 0xff;
 /// Software-writable bits of `TagLo`.
 pub const TAG_LO_MASK: u32 = 0x0fff_ffc0;
+/// Bits of `Config` that never change: the constant fields and, on this
+/// board, the clock ratio 1:1.5 in bits 30..28.
+pub const CONFIG_FIXED: u32 = 0x7006_6460;
+/// `Config.BE`: big-endian, set by a cold reset.
+pub const CONFIG_BIG_ENDIAN: u32 = 1 << 15;
+/// The two `PRId` values seen on consoles (`hardware-verified` \[3], test
+/// `ProcessorRevisionID (masking)`).
+pub const PRID_VALUES: [u32; 2] = [0x0b22, 0x0b10];
 /// `Random` after reset and after a write to `Wired`.
 pub const RANDOM_TOP: u32 = 31;
 /// Implementation number in `PRId` bits 15..8.
@@ -137,7 +147,8 @@ pub enum Register {
     TagLo = 28,
     TagHi = 29,
     ErrorEpc = 30,
-    /// Registers 7, 21 to 25 and 31.
+    /// Registers 7, 21 to 25 and 31. They hold nothing of their own: a read
+    /// returns the last value written to any CP0 register.
     Reserved = 32,
 }
 
@@ -212,6 +223,9 @@ pub struct Cp0 {
     pub parity_error: u32,
     pub tag_lo: u32,
     pub error_epc: u64,
+    /// The last value written to any register, read back through the
+    /// reserved ones.
+    pub latch: u64,
 }
 
 /// Sign-extends a 32-bit register value, as a 64-bit move from CP0 sees it.
@@ -222,22 +236,48 @@ fn extend(value: u32) -> u64 {
 impl Cp0 {
     /// State the manual defines after a cold reset. Registers it leaves
     /// undefined keep their previous value; the caller starts from
-    /// `Cp0::default()` for a power-on. The reset value of `Config` and of
-    /// `PRId` on each board revision is read by ticket CPU-10 and is not
-    /// set here.
+    /// `Cp0::default()` for a power-on and sets `prid` to the value of its
+    /// board ([`PRID_VALUES`]).
     pub fn cold_reset(&mut self) {
         self.status =
             (self.status & !(status::TS | status::SR | status::RP)) | status::ERL | status::BEV;
+        self.config = CONFIG_FIXED | CONFIG_BIG_ENDIAN | (self.config & 0b1111);
         self.random = RANDOM_TOP;
         self.wired = 0;
     }
 
-    /// A soft reset or non-maskable interrupt taken at `pc`. Returns the
-    /// address execution continues at.
+    /// A soft reset taken at `pc`. Returns the address execution continues
+    /// at. `ErrorEPC` is kept when the processor was already at error level.
     pub fn soft_reset(&mut self, pc: u64) -> u64 {
+        if self.status & status::ERL == 0 {
+            self.error_epc = pc;
+        }
+        self.status &= !status::RP;
+        self.enter_error_level()
+    }
+
+    /// A non-maskable interrupt taken at `pc`. Returns the address execution
+    /// continues at.
+    pub fn non_maskable_interrupt(&mut self, pc: u64) -> u64 {
         self.error_epc = pc;
+        self.enter_error_level()
+    }
+
+    fn enter_error_level(&mut self) -> u64 {
         self.status = (self.status & !status::TS) | status::ERL | status::BEV | status::SR;
         crate::RESET_VECTOR
+    }
+
+    /// Steps `Random` for one executed instruction: it counts down and
+    /// returns to 31 after the value of `Wired`. With `Wired` above 31 it
+    /// passes through all 64 values (`hardware-verified` \[3], test
+    /// `Random (decrement)`).
+    pub fn step_random(&mut self) {
+        self.random = if self.random == self.wired {
+            RANDOM_TOP
+        } else {
+            self.random.wrapping_sub(1) & WIRED_MASK
+        };
     }
 
     /// Base address of the exception vectors (quirk 8).
@@ -335,8 +375,8 @@ impl Cp0 {
     }
 
     /// Reads a register as a 64-bit move sees it. 32-bit registers are
-    /// sign-extended. Reserved registers read zero here; what the hardware
-    /// returns is U-5104.
+    /// sign-extended. A reserved register returns the last value written to
+    /// any register (`hardware-verified` \[3], tests `Unused COP0 Registers`).
     #[must_use]
     pub fn read(&self, register: Register) -> u64 {
         match register {
@@ -363,7 +403,8 @@ impl Cp0 {
             Register::ParityError => extend(self.parity_error),
             Register::TagLo => extend(self.tag_lo),
             Register::ErrorEpc => self.error_epc,
-            Register::CacheError | Register::TagHi | Register::Reserved => 0,
+            Register::Reserved => self.latch,
+            Register::CacheError | Register::TagHi => 0,
         }
     }
 
@@ -371,6 +412,7 @@ impl Cp0 {
     /// sign-extended value; 32-bit registers keep the low half.
     pub fn write(&mut self, register: Register, value: u64) {
         let low = value as u32;
+        self.latch = value;
         match register {
             Register::Index => self.index = low & INDEX_MASK,
             Register::EntryLo0 => self.entry_lo0 = value & ENTRY_LO_MASK,
@@ -389,7 +431,9 @@ impl Cp0 {
                 self.compare = low;
                 self.cause &= !cause::IP7;
             }
-            Register::Status => self.status = low & status::WRITE_MASK,
+            Register::Status => {
+                self.status = (self.status & status::TS) | (low & status::WRITE_MASK);
+            }
             Register::Cause => {
                 self.cause = (self.cause & !cause::SOFTWARE) | (low & cause::SOFTWARE);
             }
@@ -422,5 +466,5 @@ pod_struct!(Cp0 {
     9 => count: u32, 10 => count_phase: bool, 11 => entry_hi: u64, 12 => compare: u32,
     13 => status: u32, 14 => cause: u32, 15 => epc: u64, 16 => prid: u32, 17 => config: u32,
     18 => ll_addr: u32, 19 => watch_lo: u32, 20 => watch_hi: u32, 21 => x_context: u64,
-    22 => parity_error: u32, 23 => tag_lo: u32, 24 => error_epc: u64,
+    22 => parity_error: u32, 23 => tag_lo: u32, 24 => error_epc: u64, 25 => latch: u64,
 });

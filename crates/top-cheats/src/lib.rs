@@ -259,8 +259,8 @@ extern crate alloc;
 
 pub mod gba;
 
-use alloc::vec::Vec;
-use core::fmt;
+use alloc::{string::ToString as _, vec::Vec};
+use core::{fmt, str::FromStr};
 
 /// The console family a code was written for. The 32X and Mega CD use
 /// [`System::MegaDrive`] for codes that address Mega Drive memory.
@@ -463,6 +463,53 @@ impl fmt::Display for Patch {
             } => write!(f, "rom:{address:06X}:{compare:02X}?{value:02X}"),
             Self::RamByte { address, value } => write!(f, "ram:{address:06X}:{value:02X}"),
             Self::RamWord { address, value } => write!(f, "ram:{address:06X}:{value:04X}"),
+        }
+    }
+}
+
+/// Reads the notation back. Only the text that [`fmt::Display`] writes passes.
+impl FromStr for Patch {
+    type Err = DecodeError;
+
+    fn from_str(text: &str) -> Result<Self, DecodeError> {
+        let (space, rest) = text.split_once(':').ok_or(DecodeError::MissingSeparator)?;
+        let (address, value) = rest.split_once(':').ok_or(DecodeError::MissingSeparator)?;
+        let address = parse_hex(address, DecodeError::AddressTooWide)?;
+        let word = |digits: &str| {
+            u16::try_from(parse_hex(digits, DecodeError::ValueTooWide)?)
+                .map_err(|_| DecodeError::ValueTooWide)
+        };
+        let byte =
+            |digits: &str| u8::try_from(word(digits)?).map_err(|_| DecodeError::ValueTooWide);
+        let patch = match (space, value.split_once('?'), value.len()) {
+            ("rom", Some((compare, value)), _) => Self::RomByte {
+                address,
+                value: byte(value)?,
+                compare: Some(byte(compare)?),
+            },
+            ("rom", None, 2) => Self::RomByte {
+                address,
+                value: byte(value)?,
+                compare: None,
+            },
+            ("rom", None, 4) => Self::RomWord {
+                address,
+                value: word(value)?,
+            },
+            ("ram", None, 2) => Self::RamByte {
+                address,
+                value: byte(value)?,
+            },
+            ("ram", None, 4) => Self::RamWord {
+                address,
+                value: word(value)?,
+            },
+            _ => return Err(DecodeError::WrongLength),
+        };
+        if patch.to_string() == text {
+            Ok(patch)
+        } else {
+            Err(DecodeError::WrongLength)
         }
     }
 }

@@ -655,11 +655,7 @@ impl Debugger {
             vdp: None,
             windows: self.memory_windows.requests(),
             console: true,
-            watches: if cpus {
-                self.tools.watched_bytes()
-            } else {
-                Vec::new()
-            },
+            watches: self.tools.watched_bytes(cpus),
         }
     }
 
@@ -700,13 +696,28 @@ impl Debugger {
     /// Show the RAM watch list that was kept for this game, in the text form
     /// of [`Self::changed_watch_list`].
     pub fn restore_watch_list(&mut self, text: String) {
-        self.tools.watches().restore(text);
+        self.tools.restore_watch_list(text);
     }
 
     /// The RAM watch list as text, if it changed since it was restored.
     #[must_use]
-    pub fn changed_watch_list(&mut self) -> Option<String> {
-        self.tools.watches().changed()
+    pub fn changed_watch_list(&self) -> Option<String> {
+        self.tools.changed_watch_list()
+    }
+
+    /// Whether the RAM watch list stays on screen beside the picture.
+    #[must_use]
+    pub fn watch_overlay_open(&self) -> bool {
+        self.tools.watch_overlay_open()
+    }
+
+    pub fn close_watch_overlay(&mut self) {
+        self.tools.close_watch_overlay();
+    }
+
+    /// Draw the RAM watch list in a small window, if the user asked for it.
+    pub fn show_watch_overlay(&mut self, ui: &Ui, view: &View) {
+        self.tools.show_watch_overlay(ui, view);
     }
 
     pub fn clear_symbols(&mut self) {

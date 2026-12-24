@@ -17,15 +17,18 @@
 //! vector unit: 32 registers of eight 16-bit elements, a 48-bit accumulator
 //! per element and three flag registers \[1].
 //!
-//! This crate is a skeleton: register and flag structures, the element
-//! selection rule, the accumulator and its three clamps, the interface
-//! register bits with the status write rule, and the decode tables.
-//! Instruction execution is plan group RSP (`docs/research/n64/plan.md`).
+//! Implemented so far: the instruction set, one instruction per call of
+//! [`Core::step`], and the interface register bits with the status write
+//! rule. Module `scalar` describes the scalar core, `transfer` the vector loads
+//! and stores, `multiply` the multiplies, `compute` logic and carries,
+//! `compare` compares and clips, `reciprocal` the divide group with its
+//! tables. Timing and the transfer engine are plan group RSP
+//! (`docs/research/n64/plan.md`).
 //!
-//! Evidence label: `doc-recalled` means stated from knowledge of \[1], whose
-//! section list was read on 2026-12-23 but whose contents were not re-read
-//! while this file was written. Ticket R-SPEC-RSP re-reads them. Nothing here
-//! was taken from an emulator.
+//! Evidence labels: `hardware-verified` means an expected result of \[2],
+//! whose author ran it on consoles; `doc-recalled` means stated from
+//! knowledge of \[1], whose section list was read on 2026-12-23 but whose
+//! contents were not. Ticket R-SPEC-RSP re-reads those.
 //!
 //! # Register / port map
 //!
@@ -52,27 +55,26 @@
 //! 2. The second source operand of a vector computation passes through an
 //!    element selector of four bits: 0 and 1 use the register as it is; 2 and
 //!    3 repeat one element of each pair; 4 to 7 repeat one element of each
-//!    half; 8 to 15 repeat one element everywhere (`doc-recalled` \[1]). See
+//!    half; 8 to 15 repeat one element everywhere (`hardware-verified` \[2]). See
 //!    [`select`].
 //! 3. Every multiply writes the accumulator and returns a clamped slice of
 //!    it. Three clamps exist: signed on the upper 32 bits, unsigned on the
 //!    upper 32 bits, and the low 16 bits unless the upper 32 overflow a
-//!    signed 16-bit value (`doc-recalled` \[1]). See [`Accumulator`].
+//!    signed 16-bit value (`hardware-verified` \[2]). See [`Accumulator`].
 //! 4. `SP_STATUS` is written as set and clear command bits. A write with
 //!    both the set and the clear bit of one flag leaves the flag unchanged
-//!    (`doc-recalled` \[1]). See [`Sp::write_status`].
-//! 5. Vector opcodes without a documented function, and element fields out of
-//!    the documented range of the load and store forms, are U-5121. They
-//!    decode as `VectorOp::Rsvd`.
+//!    (`hardware-verified` \[2]). See [`Sp::write_status`].
+//! 5. The vector opcodes without a function all do the same: the sum of the
+//!    operands goes to the low slice of the accumulator, the destination is
+//!    cleared and the flags stay. Two opcodes, 55 and 63, do nothing
+//!    (`hardware-verified` \[2]).
 //! 6. The reciprocal and inverse-square-root instructions use two 512-entry
-//!    ROM tables. Their generating rule has to come from documentation; until
-//!    then no table exists in this crate (U-5120).
+//!    tables; module `reciprocal` gives the rule of each entry
+//!    (`hardware-verified` \[2]).
 //!
 //! # Known unknowns
 //!
-//! - U-5120: generating rule of the reciprocal tables.
-//! - U-5121: reserved scalar and vector opcodes and out-of-range element
-//!   fields.
+//! - U-5121: reserved scalar opcodes.
 //! - U-5122: pipeline timing visible to the main processor.
 //!
 //! # References
@@ -80,6 +82,10 @@
 //! 1. N64brew wiki, *Reality Signal Processor*,
 //!    <https://n64brew.dev/wiki/Reality_Signal_Processor>, sections "Specs",
 //!    "RSP CPU core", "RSP CPU pipeline", "RSP interface".
+//! 2. n64-systemtest, a test ROM run on consoles by its author (MIT),
+//!    <https://github.com/lemmy-64/n64-systemtest>, commit
+//!    `196f5421173220eb2f63a7a99c64795dc0ea0698`, `src/tests/rsp/`. File
+//!    names in this crate are relative to that folder.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -91,15 +97,26 @@
     reason = "register and instruction arithmetic uses explicit fixed-width bit patterns"
 )]
 
+mod compare;
+mod compute;
 mod decode;
+mod execute;
+mod multiply;
+mod reciprocal;
+mod scalar;
 pub mod sp;
+mod transfer;
 mod vector;
 
 pub use decode::{
     LoadStore, Op, VectorOp, decode, decode_load_store, decode_vector, element, move_element,
     offset, vd, vs, vt,
 };
+pub use execute::execute_vector;
+pub use reciprocal::{Function, divide};
+pub use scalar::{Core, Interface, Step};
 pub use sp::{Interrupt, Sp};
+pub use transfer::Memory;
 pub use vector::{Accumulator, ELEMENTS, Registers, Vector, VectorUnit, select};
 
 /// Clock in hertz: the Reality Co-Processor clock (`doc-recalled` \[1]).

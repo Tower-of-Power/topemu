@@ -32,10 +32,13 @@ impl SystemControl {
     pub const fn cartridge_ok(self) -> bool {
         self.0 & 0x80 != 0
     }
-    /// Applies a write: the lock-out bit can only be set.
+    /// Applies a write: the lock-out bit can only be set, and the two status
+    /// bits (7 and 1) keep their value. `inferred`: \[1] and \[4] describe the
+    /// bits without saying which of them a program can change.
     #[must_use]
     pub const fn written(self, value: u8) -> Self {
-        Self(value | (self.0 & 0x01))
+        const STATUS: u8 = 0x82;
+        Self((value & !STATUS) | (self.0 & (STATUS | 0x01)))
     }
 }
 

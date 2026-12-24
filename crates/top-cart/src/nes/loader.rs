@@ -1026,11 +1026,17 @@ fn tier2_cold_mirroring(mapper: u16, submapper: u8, hint: Nametables) -> Mirrori
         (152, _, _) => Mirroring::OneScreenLow,
         // The console RAM follows PPU A10, whatever the header says.
         (77, _, _) => Mirroring::Vertical,
+        // Both chips start with their nametable register at zero.
+        (67 | 112, _, _) => Mirroring::Vertical,
         (154, _, _) => Mirroring::OneScreenLow,
         (89, _, _) => Mirroring::OneScreenLow,
         (97, _, _) => Mirroring::Horizontal,
         (95, _, _) => Mirroring::OneScreenLow,
         (83 | 264, _, _) => Mirroring::Vertical,
+        (156, _, _) => Mirroring::OneScreenLow,
+        (518, _, _) => Mirroring::Vertical,
+        (41, _, _) => Mirroring::Vertical,
+        (228, _, _) => Mirroring::Vertical,
         (172, _, _) => Mirroring::Horizontal,
         (210, 2, _) => Mirroring::OneScreenLow,
         (178, _, _) => Mirroring::Vertical,
@@ -1383,11 +1389,12 @@ fn resolve_board(inputs: &Inputs<'_>, input: &Parsed<'_>) -> Result<BoardProfile
     let (prg_ram_bytes, prg_nvram_bytes) =
         resolve_prg_memory(inputs, input, mapper.value, submapper.value, battery.value);
     let legacy_chr = if matches!(input.container, NesContainer::Ines1 | NesContainer::Unif)
-        && (input.chips.chr_len() == 0 || matches!(mapper.value, 74 | 77 | 119 | 192 | 195))
+        && (input.chips.chr_len() == 0
+            || matches!(mapper.value, 74 | 77 | 119 | 191 | 192 | 194 | 195))
     {
         match mapper.value {
             13 => 16 * KIB,
-            74 => 2 * KIB,
+            74 | 191 | 194 => 2 * KIB,
             192 => 4 * KIB,
             224 | 268 => 256 * KIB,
             _ => 8 * KIB,
@@ -1473,6 +1480,11 @@ fn resolve_submapper(inputs: &Inputs<'_>, input: &Parsed<'_>, mapper: u16) -> Re
                 let holy_diver = input.container == NesContainer::Ines1
                     && inputs.header.mirroring == Some(Nametables::Fixed(Mirroring::FourScreen));
                 submapper.value = if holy_diver { 3 } else { 1 };
+                submapper.provenance = inferred;
+            }
+            // The trimmed dump of this 4-in-1 cartridge has no outer latch.
+            191 if input.container == NesContainer::Ines1 && input.chips.chr_len() == 256 * KIB => {
+                submapper.value = 1;
                 submapper.provenance = inferred;
             }
             210 => {
@@ -1593,8 +1605,13 @@ fn tier2_legacy_memory(
         (552, _) => split_memory(5 * KIB, battery),
         (153, _) if legacy => (0, 8 * KIB),
         (73, _) if legacy => split_memory(8 * KIB, battery),
+        (190, _) if legacy => split_memory(8 * KIB, battery),
+        (246, _) if legacy => split_memory(2 * KIB, battery),
         (74 | 192, _) if legacy => split_memory(8 * KIB, battery),
         (195, _) if legacy => split_memory(8 * KIB, battery),
+        (176, _) if legacy => split_memory(8 * KIB, battery),
+        (191 | 194 | 245, _) if legacy => split_memory(8 * KIB, battery),
+        (156 | 518, _) if legacy => split_memory(8 * KIB, battery),
         (199, _) if legacy => split_memory(32 * KIB, battery),
         (224 | 268, _) if legacy => split_memory(8 * KIB, battery),
         (210, 1) if legacy => split_memory(2 * KIB, battery),
@@ -1610,7 +1627,9 @@ fn tier2_legacy_memory(
     // These boards use specific chip capacities. iNES 1.0 units cannot
     // represent the sub-8 KiB chips.
     let mut hints = *inputs.header;
-    if input.container == NesContainer::Ines1 && matches!(mapper, 16 | 80 | 153 | 159 | 207 | 210) {
+    if input.container == NesContainer::Ines1
+        && matches!(mapper, 16 | 80 | 153 | 159 | 207 | 210 | 246)
+    {
         hints.prg_ram_bytes = None;
         hints.prg_nvram_bytes = None;
     }
@@ -1804,6 +1823,9 @@ fn tier2_unif_board(name: &str) -> Option<(u16, u8)> {
         "ACTION53" => (28, 0),
         "UNL-22211" => (132, 0),
         "UNL-YOKO" => (264, 0),
+        "UNL-DANCE2000" => (518, 0),
+        "UNL-PCI556" => (38, 0),
+        "UNL-SA-72008" => (133, 0),
         "COOLBOY" => (268, 0),
         "MINDKIDS" => (268, 1),
         _ => return None,

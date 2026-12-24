@@ -12,8 +12,8 @@ use self::VectorOp as V;
 
 /// Vector computation, bits 5..0 of a row-18 word with bit 25 set.
 ///
-/// `Rsvd` covers every opcode without a documented function (quirk 5 of the
-/// crate header, U-5121).
+/// `Rsvd` covers the opcodes without a name of their own, which all behave
+/// alike (quirk 5 of the crate header).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub enum VectorOp {
@@ -61,7 +61,10 @@ pub enum VectorOp {
     Vrsq,
     Vrsql,
     Vrsqh,
+    /// No effect.
     Vnop,
+    /// Opcode 63: no effect either.
+    Vnull,
 }
 
 /// Vector load or store form, bits 15..11 of a row-50 or row-58 word.
@@ -192,7 +195,7 @@ const VECTOR: [VectorOp; 64] = [
     V::Vlt,   V::Veq,   V::Vne,   V::Vge,   V::Vcl,   V::Vch,   V::Vcr,   V::Vmrg,
     V::Vand,  V::Vnand, V::Vor,   V::Vnor,  V::Vxor,  V::Vnxor, V::Rsvd,  V::Rsvd,
     V::Vrcp,  V::Vrcpl, V::Vrcph, V::Vmov,  V::Vrsq,  V::Vrsql, V::Vrsqh, V::Vnop,
-    V::Rsvd,  V::Rsvd,  V::Rsvd,  V::Rsvd,  V::Rsvd,  V::Rsvd,  V::Rsvd,  V::Rsvd,
+    V::Rsvd,  V::Rsvd,  V::Rsvd,  V::Rsvd,  V::Rsvd,  V::Rsvd,  V::Rsvd,  V::Vnull,
 ];
 
 /// Decodes bits 5..0 of a vector computation.

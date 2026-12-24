@@ -211,3 +211,6 @@ impl I2cLines {
         (self.direction & I2C_DATA == 0 || self.output & I2C_DATA != 0) && !device_pulls_low
     }
 }
+
+#[cfg(test)]
+mod tests;

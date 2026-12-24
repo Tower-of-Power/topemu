@@ -4,8 +4,7 @@
 //! ## Used in
 //!
 //! Philips CD-i players built on the Mono-I to Mono-IV and Roboco boards.
-//! Not wired into a machine yet: this crate holds the chip's structures and
-//! is outside the workspace until the family is integrated.
+//! Not wired into a machine yet.
 //!
 //! ## Overview
 //!
@@ -89,10 +88,16 @@
 //! [U-4623]: ../../../docs/unknowns/U-4623-cdi-mcd212-interrupt-disable-polarity.md
 //! [U-4624]: ../../../docs/unknowns/U-4624-cdi-mcd212-undefined-inputs.md
 
+#![no_std]
+#![forbid(unsafe_code)]
+
 pub mod coding;
 pub mod program;
 pub mod regs;
 pub mod timing;
+
+#[cfg(test)]
+mod tests;
 
 use program::{Area, Instruction, PARAMETER_MASK, RegisterWrite};
 use regs::{
@@ -163,7 +168,7 @@ impl Mcd212State {
     #[must_use]
     pub fn power_on() -> Self {
         Self {
-            channels: [ChannelRegisters::default(); 2],
+            channels: [ChannelRegisters::CLEARED; 2],
             flags: 0,
             clut: [0; CLUT_ENTRIES],
             image_coding: 0,
@@ -287,7 +292,7 @@ impl Mcd212 {
     /// Reset pin (quirk 1): clears the processor-written control bits and
     /// the flags, and arms the boot overlay.
     pub fn reset(&mut self) {
-        self.state.channels = [ChannelRegisters::default(); 2];
+        self.state.channels = [ChannelRegisters::CLEARED; 2];
         self.state.flags = 0;
         self.state.boot_reads = BOOT_OVERLAY_WORD_READS;
     }
@@ -492,7 +497,7 @@ impl Stateful for Mcd212 {
         self.state = *source;
     }
 
-    fn validate(st: &Self::Scalars, _: &Self::Config) -> Result<(), StateError> {
+    fn validate(st: &Self::Scalars, (): &Self::Config) -> Result<(), StateError> {
         let flags = CSR2R_IT1 | CSR2R_IT2 | CSR2R_BE;
         let valid = st.flags & !flags == 0
             && st.plane_order < 2

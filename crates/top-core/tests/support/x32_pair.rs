@@ -3242,6 +3242,7 @@ impl Observer for SleepingDmaTrace {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn sleeping_cpu_dma_cart_floor_matches_actual_selects_at_every_cut() {
     let mut scout = sleeping_cart_dma_fixture();
     run(&mut scout, &mut Play, DREQ_AT);

@@ -112,6 +112,8 @@ pub struct LynxSession {
     pub(crate) saves: LynxSaves,
     save_warnings: [Option<SaveWarning>; 2],
     pub(crate) detached: bool,
+    /// The player was told that a save is detached.
+    detach_told: bool,
     movie: Option<LynxMovie>,
     verification: Option<movie::Verification>,
     symbols: crate::Symbols,
@@ -209,6 +211,7 @@ impl LynxSession {
             saves,
             save_warnings: [eeprom, nvram],
             detached: false,
+            detach_told: false,
             movie: None,
             verification: None,
             symbols: crate::Symbols::default(),
@@ -230,6 +233,19 @@ impl LynxSession {
     #[must_use]
     pub fn cut(&self) -> top_host_api::Time {
         self.system.cut()
+    }
+
+    /// The notice that cartridge storage is no longer written, once per session.
+    pub fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        if self.detach_told
+            || !self.detached
+            || (self.system.lynx_eeprom_bytes().is_none()
+                && self.system.lynx_nvram_bytes().is_empty())
+        {
+            return None;
+        }
+        self.detach_told = true;
+        Some(crate::save_notice::detached(self.cut()))
     }
 
     /// Borrow physical DRAM at a confirmed cut. Private run-ahead restores the

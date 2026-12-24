@@ -121,10 +121,9 @@
 //! # Provenance
 //!
 //! Written from the documents above. No emulator source, vendor source or
-//! firmware disassembly was consulted. Never compiled at the time of
-//! writing: the crate is outside the workspace until integration. This
-//! skeleton holds the data structures; the frame sequencer and the
-//! composition are plan tickets B3 to B7.
+//! firmware disassembly was consulted. The crate holds the data
+//! structures; the frame sequencer and the composition are plan tickets
+//! B3 to B7.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -135,6 +134,9 @@ pub mod decode;
 pub mod object;
 pub mod registers;
 pub mod timing;
+
+#[cfg(test)]
+mod tests;
 
 /// The sixteen colours, by register value (official \[1], names per \[2]).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]

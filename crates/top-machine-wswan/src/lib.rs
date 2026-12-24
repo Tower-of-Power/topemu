@@ -26,9 +26,9 @@
 //! - catch-up of video and sound to the clock offset of each access (plan
 //!   decision D3): the `clock` argument of the bus is received and not yet
 //!   used;
-//! - the sound output, both DMA units, the serial port, the
-//!   internal EEPROM, the cartridge EEPROM, clock and flash: their ports fall
-//!   through to the raw register file below;
+//! - the sound output, the sound DMA unit and the serial port, whose ports
+//!   fall through to the raw register file below, and the cartridge EEPROM,
+//!   clock and flash, whose ports read as open bus;
 //! - the firmware-free start (plan decision D6): without a boot ROM the
 //!   processor is left at its reset state.
 //!
@@ -59,11 +59,29 @@
 //!    the first-sprite and count registers are read live, and whether the
 //!    chip latches them with the table is part of U-4363. The one-line delay
 //!    of the panel is not applied.
+//! 6. **General DMA** (colour chips, in colour mode only). Setting bit 7 of
+//!    port `0x48` copies words from cartridge ROM or internal RAM into
+//!    internal RAM, and the processor pays `5 + 2 x words` clocks. A source on the save RAM window,
+//!    or on cartridge ROM while the bus is 8-bit or has the wait state, stops
+//!    the transfer, also in the middle (research section 10). `inferred`,
+//!    not stated by the page as digested: the source, destination and length
+//!    ports end at their running values, so a completed transfer leaves a
+//!    length of zero; a stopped transfer costs for the words it did copy; a
+//!    source on the boot ROM stops it. The transfer happens whole at the
+//!    write, not spread over its clocks.
+//! 7. **Internal EEPROM.** Ports `0xBA-0xBE` drive the word-level sequencer
+//!    of `top_wswan::eeprom` on a 1 kbit (mono chip) or 16 kbit (colour
+//!    chips) array. An operation completes at the control write; the busy
+//!    time and the power-on state of the chip's write enable are U-4375. The
+//!    array starts erased, all ones: the content a unit leaves the factory
+//!    with, and the owner data the boot ROM writes, are not reproduced, and
+//!    nothing persists it yet (plan ticket EEP1 and kernel gap 4).
 //!
 //! ## Known unknowns
 //!
 //! - U-4363: clock of the video events inside a line.
 //! - U-4364: effect of the frame length registers.
+//! - U-4375: internal EEPROM busy time and write enable at power-on.
 //! - U-4376: open-bus values outside the documented case.
 
 #![no_std]
@@ -77,6 +95,9 @@ extern crate alloc;
 
 pub mod board;
 mod machine;
+
+#[cfg(test)]
+mod tests;
 
 pub use board::Board;
 pub use machine::Machine;

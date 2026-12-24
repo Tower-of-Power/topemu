@@ -25,7 +25,8 @@
 //! `X`. (Official \[1].)
 //!
 //! This crate is a skeleton: it holds the register map, the Copper
-//! instruction model and the beam and slot constants. The engines are
+//! instruction model, the Blitter's logic and fill functions and the beam
+//! and slot constants. The engines are
 //! tickets A-3 to A-22 and L-1 to L-16 of the plan.
 //!
 //! # Register map
@@ -78,10 +79,8 @@
 //! # Known unknowns
 //!
 //! - `U-4901`: fetch slot patterns of `FMODE` 1 to 3.
-//! - `U-4902`: Lisa's register-to-pixel delays (file not yet written; it
-//!   comes with the first Lisa ticket).
+//! - `U-4902`: Lisa's register-to-pixel delays.
 //! - `U-4907`: the value read from a write-only or reserved register
-//!   (file not yet written; it comes with the bus decode).
 //! - `U-4909`: Copper comparator offset, wake-up cost and blocked slots.
 //!
 //! # References
@@ -104,5 +103,10 @@
 #![deny(clippy::float_arithmetic)]
 
 pub mod beam;
+pub mod blitter;
 pub mod copper;
+pub mod lisa;
 pub mod regs;
+
+#[cfg(test)]
+mod tests;

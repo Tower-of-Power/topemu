@@ -10,10 +10,10 @@ use top_core::neogeo::prelude::*;
 use top_core::ngcd::prelude::*;
 use top_core::{
     Apply, Board, CD_BIOS_LEN, CdBios, CdBiosStatus, CdBoard, CdModel, CdRegion, CdToc,
-    Composition, Event, Flow, Inspect, Md, MdCd, MdOptions, Mode1Config, Mode2Config, Observer,
-    PcbCapacity, PcbConfig, PcbSlot, Play, ProbeEvent, Reservation, Rewind, RunOutcome, S32x,
-    S32xCd, S32xCdFirmware, S32xCdMode1Config, S32xCdProfile, S32xFirmware, SegaPacBios, System,
-    TableKind, Time, WordRamProfile,
+    Composition, Event, Flow, Inspect, Md, MdBoardFilter, MdCd, MdOptions, Mode1Config,
+    Mode2Config, Observer, PcbCapacity, PcbConfig, PcbSlot, Play, ProbeEvent, Reservation, Rewind,
+    RunOutcome, S32x, S32xCd, S32xCdFirmware, S32xCdMode1Config, S32xCdProfile, S32xFirmware,
+    SegaPacBios, System, TableKind, Time, WordRamProfile,
     cartridge::{Format, Image},
 };
 use top_state::{
@@ -526,6 +526,99 @@ fn x32cd_tables_files_and_probes() {
     );
 }
 
+/// The board output filter shapes the sound for the host. A run that keeps
+/// its audio, one that discards it and one without the filter reach the same
+/// state hash, on every machine that contains the Mega Drive.
+#[test]
+fn md_board_filter_stays_out_of_the_state_hash() {
+    const AT: Time = Time::md(200_001);
+    macro_rules! check {
+        ($name:literal, $make:expr, $file:expr, |$system:ident, $slot:ident| $run:expr) => {{
+            let outcome = [
+                (MdBoardFilter::COMMON, true),
+                (MdBoardFilter::COMMON, false),
+                (MdBoardFilter::Bypass, true),
+            ]
+            .map(|(board, keep)| {
+                let mut system = $make;
+                system.set_board_filter(board);
+                let mut slot = system.slot();
+                let reached = if keep {
+                    let ($system, $slot) = (&mut system, &mut slot);
+                    $run
+                } else {
+                    system.run_until(&mut Play, AT, &mut slot)
+                };
+                assert_eq!(reached, RunOutcome::Reached(AT), $name);
+                let (mut scratch, mut cache) = system.hash_tools();
+                let hash = system.state_hash(&mut scratch, &mut cache).unwrap();
+                (hash, $file(&system))
+            });
+            let [kept, discarded, bypass] = outcome;
+            assert_eq!(kept.0, discarded.0, "{}: kept against discarded", $name);
+            assert_eq!(kept.0, bypass.0, "{}: filter against bypass", $name);
+            // The saved state still carries the preset and the history.
+            assert_ne!(kept.1, bypass.1, "{}: filter not saved", $name);
+            assert_ne!(discarded.1, bypass.1, "{}: preset not saved", $name);
+            kept.1 != discarded.1
+        }};
+    }
+    let md = check!(
+        "MD",
+        System::<Md>::power_on(
+            Board::EARLY_NTSC,
+            program(0x400, &[0x60, 0xfe]).into(),
+            Box::default(),
+            INSTANCE,
+        )
+        .unwrap(),
+        |system: &System<Md>| {
+            let mut tools = system.file_tools(0).unwrap();
+            let mut file = vec![0; tools.size_bound()];
+            let len = system.save_file(&mut file, &mut tools).unwrap();
+            file.truncate(len);
+            file
+        },
+        |system, slot| system.run_with_sinks(&mut Play, AT, slot, &mut (), &mut ())
+    );
+    let x32 = check!(
+        "32X",
+        System::<S32x>::load_cartridge(
+            Board::EARLY_NTSC,
+            Image::from_raw(
+                program(0x400, &[0x33, 0xfc, 0, 3, 0, 0xa1, 0x51, 0, 0x60, 0xfe]).into(),
+            ),
+            Box::default(),
+            MdOptions::default(),
+            x32_firmware(),
+            INSTANCE,
+        )
+        .unwrap(),
+        |system: &System<S32x>| {
+            let mut tools = system.file_tools(0).unwrap();
+            let mut file = vec![0; tools.size_bound()];
+            let len = system.save_file(&mut file, &mut tools).unwrap();
+            file.truncate(len);
+            file
+        },
+        |system, slot| system.run_serial_with_sinks(&mut Play, AT, slot, &mut (), &mut ())
+    );
+    let mcd = check!("Mega CD", cd_fixture(true), pac_file, |system, slot| system
+        .run_cd_with_sinks(&mut Play, AT, slot, &mut (), &mut ()));
+    // A discarded sample leaves the saved history unseeded.
+    assert!(md && x32 && mcd, "kept and discarded histories are equal");
+    // The combined machine hashes its scalars as one value, and it mixes
+    // every sample, so only the hash is compared here.
+    let _ = check!(
+        "32X CD",
+        x32cd_fixture(true, S32xCdProfile::Play, false),
+        x32cd_file,
+        |system, slot| system
+            .run_32xcd_video(&mut Play, AT, slot, &mut (), &mut (), None)
+            .0
+    );
+}
+
 #[test]
 fn x32cd_file_epoch_and_chunk_layouts() {
     let files = [S32xCdProfile::Exact, S32xCdProfile::Play]
@@ -546,7 +639,7 @@ fn x32cd_file_epoch_and_chunk_layouts() {
             r"\x00\x00\x00\x00 MD   v4 4414688812112d4a",
             r"\x00\x00\x00\x01 M68K v4 686ee6c06b079e5d",
             r"\x00\x00\x00\x02 Z80  v4 5157b522a061be0a",
-            "CLK  MACH v6 02cc121c1ffc6a56",
+            "CLK  MACH v8 188941e28fcb7f55",
             "CART CART v4 0d7524667befc4cb",
             "FM   OPN2 v2 8c94822369a190d0",
             "IO   MDIO v3 0ee091a9c1746edd",
@@ -649,7 +742,7 @@ fn mld_tables_files_and_probes() {
             r"\x00\x00\x00\x00 MD   v4 4414688812112d4a",
             r"\x00\x00\x00\x01 M68K v4 686ee6c06b079e5d",
             r"\x00\x00\x00\x02 Z80  v4 5157b522a061be0a",
-            "CLK  MACH v6 02cc121c1ffc6a56",
+            "CLK  MACH v8 188941e28fcb7f55",
             "CART CART v4 0d7524667befc4cb",
             "FM   OPN2 v2 8c94822369a190d0",
             "IO   MDIO v3 0ee091a9c1746edd",

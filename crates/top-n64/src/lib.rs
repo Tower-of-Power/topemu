@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Nintendo 64 board (`NUS-CPU-01` to `-09`): memory map, clocks and the
+//! small interfaces of the Reality Co-Processor.
+//!
+//! # Used in
+//!
+//! - Nintendo 64 (`NUS-001`), NTSC, PAL and MPAL boards.
+//!
+//! # Overview
+//!
+//! One VR4300 processor and the Reality Co-Processor (RCP) share RDRAM. The
+//! RCP contains the signal processor and the display processor, which have
+//! their own crates, and six small interfaces that this crate holds: MIPS
+//! (interrupts), video, audio, peripheral (cartridge bus), RDRAM and serial
+//! (PIF). The PIF microcontroller holds the boot ROM, checks the cartridge's
+//! lockout chip (CIC) and runs the joybus \[1]\[2].
+//!
+//! This crate is a skeleton: the physical memory map and its decode, the
+//! clock tree as exact rationals, the register lists and bit fields of the
+//! interfaces, the interrupt controller, the PIF command bits and the CIC
+//! seeds. Behaviour is plan group IO (`docs/research/n64/plan.md`).
+//!
+//! Evidence labels: `hardware-verified` means an expected result of \[7],
+//! whose author ran it on consoles; `doc-verified` means read in the cited
+//! page on 2026-12-23 or 2026-12-24; `doc-recalled` means stated from
+//! knowledge of the cited page and re-read by the matching R-SPEC ticket;
+//! `derived` is arithmetic on verified values.
+//!
+//! # Register / port map
+//!
+//! ```text
+//! Physical address           Device
+//! 0x0000_0000-0x03EF_FFFF    RDRAM (4 MiB fitted, 8 MiB with the Expansion Pak)
+//! 0x03F0_0000-0x03FF_FFFF    RDRAM module registers
+//! 0x0400_0000-0x0400_1FFF    signal processor memory (data, then instruction)
+//! 0x0404_0000, 0x0408_0000   signal processor registers, program counter
+//! 0x0410_0000, 0x0420_0000   display processor command and span registers
+//! 0x0430_0000                MIPS interface      (see `mi`)
+//! 0x0440_0000                video interface     (see `vi`)
+//! 0x0450_0000                audio interface     (see `ai`)
+//! 0x0460_0000                peripheral interface (see `pi`)
+//! 0x0470_0000                RDRAM interface
+//! 0x0480_0000                serial interface    (see `pif`)
+//! 0x0500_0000-0x05FF_FFFF    cartridge bus, domain 2: disk drive registers
+//! 0x0600_0000-0x07FF_FFFF    cartridge bus, domain 1: disk drive ROM
+//! 0x0800_0000-0x0FFF_FFFF    cartridge bus, domain 2: cartridge save memory
+//! 0x1000_0000-0x1FBF_FFFF    cartridge bus, domain 1: cartridge ROM
+//! 0x1FC0_0000-0x1FC0_07BF    PIF boot ROM
+//! 0x1FC0_07C0-0x1FC0_07FF    PIF RAM
+//! 0x1FD0_0000-0x7FFF_FFFF    cartridge bus, domain 1
+//! ```
+//!
+//! The cartridge-bus rows are `doc-verified` \[5]; the rest is `doc-recalled`
+//! \[1].
+//!
+//! # Behaviour and quirks
+//!
+//! 1. Two unrelated crystals: one gives the video clock, which also times
+//!    audio; the other gives the 62.5 MHz RCP clock, from which the
+//!    processor's 93.75 MHz is made (`doc-verified` value \[2];
+//!    `doc-recalled` mechanism). See [`clock`].
+//! 2. The video clock is 13.6 colour-subcarrier periods on NTSC and MPAL
+//!    boards and 11.2 on PAL boards (`doc-verified` \[3], "Derivation of
+//!    numbers"), which gives the rationals in [`clock`] (`derived`).
+//! 3. Six RCP interrupt sources are latched in the MIPS interface, masked,
+//!    and merged into one processor interrupt line (`doc-verified` \[1]). See
+//!    [`mi::Mi`].
+//! 4. The audio interrupt is raised when a buffer starts playing, not when
+//!    it ends (`doc-verified` \[4]).
+//! 5. The peripheral interface length registers hold the byte count minus
+//!    one, and a write starts the transfer (`doc-verified` \[5]). Transfers
+//!    with odd lengths or misaligned addresses are U-5165.
+//! 6. RDRAM bytes have a ninth bit that only the display processor and the
+//!    video interface use (`doc-recalled` \[1]). Storage is ticket IO-01.
+//! 7. What reads of addresses between the fitted RDRAM and `0x03EF_FFFF`
+//!    return is not settled here; [`map::decode`] reports them as RDRAM and
+//!    the board decides (ticket IO-04).
+//!
+//! # Known unknowns
+//!
+//! - U-5155: video interface behaviour for out-of-specification values.
+//! - U-5156: audio DMA address carry defect.
+//! - U-5165: peripheral interface transfers with odd length or alignment.
+//! - U-5166: PIF timing.
+//! - U-5167: MPAL PIF ROM identity.
+//!
+//! # References
+//!
+//! 1. N64brew wiki, *Memory map* and *MIPS Interface*,
+//!    <https://n64brew.dev/wiki/Main_Page>.
+//! 2. N64brew wiki, *Motherboard*, <https://n64brew.dev/wiki/Motherboard>.
+//! 3. N64brew wiki, *Video Interface*,
+//!    <https://n64brew.dev/wiki/Video_Interface>.
+//! 4. N64brew wiki, *Audio Interface*,
+//!    <https://n64brew.dev/wiki/Audio_Interface>.
+//! 5. N64brew wiki, *Peripheral Interface*,
+//!    <https://n64brew.dev/wiki/Peripheral_Interface>.
+//! 6. N64brew wiki, *PIF-NUS* and *CIC-NUS*,
+//!    <https://n64brew.dev/wiki/PIF-NUS>, <https://n64brew.dev/wiki/CIC-NUS>.
+//! 7. n64-systemtest, a test ROM run on consoles by its author (MIT),
+//!    <https://github.com/lemmy-64/n64-systemtest>, commit
+//!    `196f5421173220eb2f63a7a99c64795dc0ea0698`.
+
+#![no_std]
+#![forbid(unsafe_code)]
+#![deny(clippy::float_arithmetic)]
+
+pub mod ai;
+pub mod clock;
+pub mod map;
+pub mod mi;
+pub mod pi;
+pub mod pif;
+pub mod vi;

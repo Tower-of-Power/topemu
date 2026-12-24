@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: MPL-2.0
+//! `top-movie`: describe a movie, or drop what is not part of it
+//! (ADR-0042 §2.14).
+//!
+//! The tool reads the container only. It knows no machine, so it cannot say
+//! whether a movie plays. Text that comes from a file is printed escaped.
+use std::ffi::OsString;
+use std::fmt::Write as _;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write as _};
+use std::path::Path;
+use std::process::ExitCode;
+
+use top_workbench::{BenchMovie, Console, Manifest, Medium, MovieStart, SeatManifest};
+
+const USAGE: &str = "Usage:
+  top-movie info <movie.topmovie>
+  top-movie strip <movie.topmovie> -o out.topmovie  (out must not exist)";
+
+fn main() -> ExitCode {
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    match run(&args) {
+        Ok(text) => match io::stdout().write_all(text.as_bytes()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        },
+        Err(message) => {
+            eprintln!("top-movie: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(args: &[OsString]) -> Result<String, String> {
+    match args {
+        [command, input] if command == "info" => read(Path::new(input)).map(|movie| info(&movie)),
+        [command, input, flag, output] if command == "strip" && flag == "-o" => {
+            let bytes = strip(read(Path::new(input))?)?;
+            write(Path::new(output), &bytes)?;
+            Ok(String::new())
+        }
+        _ => Err(USAGE.to_owned()),
+    }
+}
+
+fn read(path: &Path) -> Result<BenchMovie, String> {
+    let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    BenchMovie::decode(&bytes)
+        .map_err(|error| format!("{}: not a readable movie: {error:?}", path.display()))
+}
+
+fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(bytes))
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Keep the manifest, the start, the end and the log.
+fn strip(movie: BenchMovie) -> Result<Vec<u8>, String> {
+    let mut kept = BenchMovie::new(movie.manifest, movie.start);
+    kept.end = movie.end;
+    kept.log = movie.log;
+    kept.encode()
+        .map_err(|defect| format!("the movie cannot be written: {defect:?}"))
+}
+
+fn info(movie: &BenchMovie) -> String {
+    let mut out = String::new();
+    let start = match &movie.start {
+        MovieStart::PowerOn { .. } => "power-on".to_owned(),
+        MovieStart::Cut(file) => format!("saved bench at turn {}", file.turns),
+        MovieStart::Reference { sha256, turns } => {
+            format!("bench file {} at turn {turns}, kept elsewhere", hex(sha256))
+        }
+    };
+    line(&mut out, 0, "start", &start);
+    line(&mut out, 0, "end", &format!("turn {}", movie.end));
+    let turns = movie.end.saturating_sub(movie.start.turns());
+    line(&mut out, 0, "turns", &turns.to_string());
+    line(
+        &mut out,
+        0,
+        "records",
+        &movie.log.records().len().to_string(),
+    );
+    line(&mut out, 0, "anchors", &movie.anchors.len().to_string());
+    line(&mut out, 0, "keyframes", &movie.keyframes.len().to_string());
+    if let Some(counters) = &movie.counters {
+        line(&mut out, 0, "rerecords", &counters.rerecords.to_string());
+        for (seat, lag) in counters.lag.iter().enumerate() {
+            let lag = lag.map_or_else(|| "not known".to_owned(), |turns| turns.to_string());
+            line(&mut out, 0, &format!("lag of seat {}", seat + 1), &lag);
+        }
+    }
+    for (key, value) in &movie.metadata {
+        line(
+            &mut out,
+            0,
+            &format!("about {key:?}"),
+            &format!("{value:?}"),
+        );
+    }
+    for (tag, bytes) in &movie.others {
+        let text = format!("{}, {} bytes", tag.escape_ascii(), bytes.len());
+        line(&mut out, 0, "unknown section", &text);
+    }
+    match &movie.manifest {
+        Manifest::Unbound => line(&mut out, 0, "machines", "not bound"),
+        Manifest::Unknown(identity) => {
+            let text = format!("{} seats, contents not recorded", identity.seats.len());
+            line(&mut out, 0, "machines", &text);
+        }
+        Manifest::Bound { identity, seats } => {
+            line(&mut out, 0, "cables", &identity.cables.len().to_string());
+            for (index, seat) in seats.iter().enumerate() {
+                seat_info(&mut out, index + 1, seat);
+            }
+        }
+    }
+    out
+}
+
+fn seat_info(out: &mut String, number: usize, seat: &SeatManifest) {
+    line(
+        out,
+        0,
+        &format!("seat {number}"),
+        &format!("{:?}", seat.system),
+    );
+    let law = &seat.law;
+    line(
+        out,
+        1,
+        "law",
+        &format!(
+            "core {:?}, profile {:?}, epoch {}, schema {:016x}, field cut {}",
+            law.core, law.profile, law.epoch, law.schema, law.field_cut
+        ),
+    );
+    for entry in &seat.entries {
+        let default = if entry.default { " (default)" } else { "" };
+        line(
+            out,
+            1,
+            &format!("{:?}", entry.kind),
+            &format!("{:?} = {:?}{default}", entry.id, entry.value),
+        );
+    }
+    for console in &seat.consoles {
+        console_info(out, console);
+    }
+}
+
+fn console_info(out: &mut String, console: &Console) {
+    line(out, 1, "console", &format!("{:?}", console.name));
+    for medium in &console.media {
+        line(out, 2, "medium", &medium_text(medium));
+    }
+    for medium in &console.firmware {
+        line(out, 2, "firmware", &medium_text(medium));
+    }
+    for image in &console.durable {
+        let text = format!(
+            "{:?} {}, {} bytes",
+            image.role,
+            hex(&image.sha256),
+            image.bytes.len()
+        );
+        line(out, 2, "save memory", &text);
+    }
+    for (key, value) in &console.boot {
+        line(out, 2, &format!("boot {key:?}"), &hex(value));
+    }
+}
+
+fn medium_text(medium: &Medium) -> String {
+    format!(
+        "{:?} {:?} {}, {} bytes",
+        medium.role,
+        medium.scheme,
+        hex(&medium.digest),
+        medium.size
+    )
+}
+
+fn line(out: &mut String, depth: usize, name: &str, value: &str) {
+    for _ in 0..depth {
+        out.push_str("  ");
+    }
+    out.push_str(name);
+    out.push_str(": ");
+    out.push_str(value);
+    out.push('\n');
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut text, byte| {
+        // Writing to a string does not fail.
+        let _ = write!(text, "{byte:02x}");
+        text
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use top_workbench::{BenchMovie, InputRouter, Manifest, MovieStart};
+
+    use super::{info, run, strip};
+
+    fn movie() -> BenchMovie {
+        let start = MovieStart::PowerOn {
+            router: InputRouter::default(),
+        };
+        let mut movie = BenchMovie::new(Manifest::Unbound, start);
+        movie.end = 12;
+        movie
+            .metadata
+            .push(("title".to_owned(), "a\u{1b}[2Jb".to_owned()));
+        movie
+    }
+
+    #[test]
+    fn strip_keeps_what_the_movie_is() {
+        let movie = movie();
+        let stripped = BenchMovie::decode(&strip(movie.clone()).unwrap()).unwrap();
+        assert_eq!(stripped.manifest, movie.manifest);
+        assert_eq!(stripped.start, movie.start);
+        assert_eq!(stripped.end, movie.end);
+        assert_eq!(stripped.log, movie.log);
+        assert!(stripped.metadata.is_empty());
+    }
+
+    #[test]
+    fn info_never_prints_control_characters_of_the_file() {
+        let text = info(&movie());
+        assert!(text.contains("turns: 12\n"));
+        assert!(text.contains("machines: not bound\n"));
+        assert!(!text.contains('\u{1b}'));
+    }
+
+    #[test]
+    fn a_wrong_command_line_shows_the_usage() {
+        assert!(run(&[]).unwrap_err().starts_with("Usage:"));
+        assert!(run(&["strip".into(), "a".into()]).is_err());
+    }
+}

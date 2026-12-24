@@ -73,7 +73,7 @@ impl Mode {
 }
 
 /// Timer registers.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Timer {
     status: u8,
     control: u8,
@@ -89,7 +89,21 @@ pod_struct!(Timer {
     4 => counters: [u16; 3],
 });
 
+impl Default for Timer {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
+
 impl Timer {
+    /// Counters at zero, both extra timers off, no flag set.
+    pub const RESET: Self = Self {
+        status: 0,
+        control: 0,
+        reload: 0,
+        counters: [0; 3],
+    };
+
     #[must_use]
     pub const fn status(&self) -> u8 {
         self.status

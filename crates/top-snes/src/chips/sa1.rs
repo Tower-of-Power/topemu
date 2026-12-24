@@ -707,7 +707,7 @@
 //!    `SNESlab`, SA-1 register notes (`$2200–$230E`).
 //! 8. Snes Central, [PCB Listing (`SHVC-1L*`)](https://snescentral.com/pcblisting.php)
 //!    and SA-1 cartridge board photographs.
-//! 9. Snes9x (black-box reference only per D1; compatibility tweaks such as
+//! 9. Snes9x (may be read, no code copied; per D1, compatibility tweaks such as
 //!    idle-loop shutdown skips are excluded from the contract).
 //! 10. `TopEmu` architecture documents:
 //!     `docs/adr/0002-timebase-and-scheduling.md`,
@@ -720,7 +720,7 @@
 //! deterministic zero-filled RAM, with no runtime traces collected. snes9x was
 //! treated strictly as a black-box secondary note and excluded from the
 //! contract. No vendor source, ROM, BIOS, or firmware bytes were opened.
-//! **Clean-room provenance**: Stage 1 author (`gemini-4-neon`) may NOT
+//! **Clean-room provenance**: Stage 1 author (`gemini-4-neon`) may also
 //! implement `#922` (`X1-SNES-SA1: SA-1 implementation`).
 //!
 //! ## Fixture list

@@ -386,7 +386,9 @@ fn switching_cheats_on_or_off_ends_the_recording() {
         address: 0x10,
         value: 5,
     }]);
-    let mut session = NesSession::boot(NesConfig::ntsc(), &rom, NonZeroU64::MIN).unwrap();
+    let system =
+        System::<Nes>::nes_power_on_ines(NesConfig::ntsc(), &rom, NonZeroU64::MIN).unwrap();
+    let mut session = NesSession::from_system(system);
     let none = top_cheats::Patches::new;
     for (set, kept) in [(none(), true), (ram, false), (none(), false)] {
         session.begin_movie().unwrap();

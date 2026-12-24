@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: MPL-2.0
+[inspect_observers]
+A8Observer = ["crates/top-session/src/a8/mod.rs"]

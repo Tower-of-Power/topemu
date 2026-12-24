@@ -11,6 +11,6 @@ filed_from: "[Game.com board](../../crates/top-gamecom/src/lib.rs)"
 
 - **Question** — How does the Game.com read its touch panel: zone count, zone geometry, scan lines and the result with two zones pressed?
 - **Why it matters** — The firmware menu is operated with the stylus.
-- **What the references say** — Three community sources say the panel is read as a grid of 12 x 10 zones. None gives the port lines that drive and sense it, the zone size in pixels, or the reading with two zones pressed.
-- **How it could be settled** — A research read of the reference emulator for the port lines, then a test program on a console.
-- **Current implementation choice** — `input::zone` divides the 200 x 160 picture evenly into 12 x 10 and reports at most one zone. The port side is not modelled.
+- **What the references say** — MAME (commit `43299ee947b3`) divides the picture into squares of 16 pixels: 10 rows and 13 columns, the last one half covered by the picture. Three community sources say 12 x 10. The reference selects one column at a time and gives no reading for two columns or for a press on a border.
+- **How it could be settled** — A test program on a console.
+- **Current implementation choice** — `input::zone` gives the square under the stylus, and `input::sense` drives its row line while its column is selected. One zone is pressed at a time.

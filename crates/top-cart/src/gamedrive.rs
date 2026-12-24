@@ -20,9 +20,6 @@
 //! board: the link, the page map and the memory. The block is an input.
 //! [`gdbios`] has one written for TopEmu, with the service port it uses.
 //!
-//! Whoever changes this module works from this header and not from the maker's
-//! sources or another emulator ([CLEAN-ROOM.md](../../../docs/process/CLEAN-ROOM.md)).
-//!
 //! # Register / port map
 //!
 //! Both registers are in Jerry's second general-purpose I/O range \[1\].
@@ -99,8 +96,9 @@
 //! ```
 //!
 //! A caller compares the function number with +2, puts the block address in A6
-//! and calls the entry. D0, D1, A0 and A1 can change; other registers are
-//! preserved. A result is in D0. `official` \[1\]\[2\].
+//! and calls the address of the entry itself: an entry is code, not a pointer.
+//! A 16-bit argument leaves the other half of D0 undefined. D0, D1, A0 and A1
+//! can change; other registers are preserved. A result is in D0. `official` \[1\]\[2\].
 //!
 //! ```text
 //!  N     Function                 Input                            Result
@@ -109,7 +107,7 @@
 //!  2     Install the GPU read     A0: 224-byte block in GPU RAM;   -
 //!        handler                  D0: 0 keeps registers, 1 fast
 //!  3     GDBIOS version           -                                BCD word
-//!  4     Enable cartridge writes  D0: 0 or 1                       -
+//!  4     Enable cartridge writes  D0 word: 0 or 1                     -
 //!  5     Set one page             D0: page high word, bank low     -
 //!  6     Set all pages            D0: a bank per nibble, page 0    -
 //!                                 lowest; bits above ignored
@@ -170,7 +168,6 @@
 //! - `U-3775` — file errors and formats.
 //! - `U-3776` — debug stub.
 //! - `U-3777` — EEPROM.
-//! - `U-3500` — what an entry of the GDBIOS table holds.
 //!
 //! # References
 //!
@@ -426,9 +423,9 @@ impl GameDrive {
         let state = &self.state;
         match address {
             CONTROL => Some(
-                u16::from(state.line) * LINE
-                    | u16::from(state.full) * FULL
-                    | u16::from(state.exchange_until.is_some()) * BUSY,
+                (u16::from(state.line) * LINE)
+                    | (u16::from(state.full) * FULL)
+                    | (u16::from(state.exchange_until.is_some()) * BUSY),
             ),
             DATA => Some(u16::from(state.latch)),
             gdbios::ARGUMENT_HIGH => u16::try_from(state.service >> 16).ok(),
@@ -735,7 +732,8 @@ mod tests {
         let pages = [6, 5, 4, 3, 2, 1];
         assert_eq!(call(6, 0xff12_3456), (0, pages, false));
         assert_eq!(call(4, 1), (0, pages, true));
-        assert_eq!(call(4, 0), (0, pages, false));
+        // The caller sets only the low word.
+        assert_eq!(call(4, 0xdead_0000), (0, pages, false));
         assert_eq!(call(9, 1).0, 0);
         assert_eq!(call(10, 1).0, u32::MAX);
     }

@@ -53,8 +53,8 @@ is only noted here.
   stated there.
 - GMV and BK2: not researched. The format descriptions published by the
   tool-assisted speedrun community are the first source; the behaviour of
-  the recording emulators is the second and is research-only under the
-  clean-room rules. Confidence: none yet.
+  the recording emulators is the second; their source may be read but not
+  copied, under the clean-room rules. Confidence: none yet.
 
 ## How it could be settled
 
