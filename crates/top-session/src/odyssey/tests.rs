@@ -32,6 +32,20 @@ fn locked(card: Card) -> OdysseySession {
     boot(Some(card), VerticalLock::Locked)
 }
 
+const JACK: DevicePath = DevicePath::port(2);
+
+fn rifle_config(card: Card) -> Config {
+    Config {
+        links: card.links(),
+        rifle: true,
+        ..Config::default()
+    }
+}
+
+fn with_rifle(card: Card) -> OdysseySession {
+    OdysseySession::boot(rifle_config(card), NonZeroU64::MIN).unwrap()
+}
+
 struct Silent;
 
 impl top_host_api::AudioSink for Silent {
@@ -120,7 +134,7 @@ fn finish_step(session: &mut OdysseySession) -> StopReason {
 
 #[test]
 fn the_declarations_are_sound() {
-    for controls in [&PLAYER_CONTROLS, &CONSOLE_CONTROLS] {
+    for controls in [&PLAYER_CONTROLS, &CONSOLE_CONTROLS, &RIFLE_CONTROLS] {
         assert_eq!(controls.validate(), Ok(()));
     }
     // Movies and settings files rely on every one of these.
@@ -129,15 +143,19 @@ fn the_declarations_are_sound() {
             .controls
             .iter()
             .map(|control| {
-                use top_host_api::controls::{ControlKind, Rest};
+                use top_host_api::controls::{ControlKind, Hint, Rest};
                 match control.kind {
                     ControlKind::Action { bit, .. } => (control.key, bit),
                     ControlKind::Absolute {
                         slot,
                         low: 0,
                         high: 0xffff,
-                        rest: Rest::Stays,
-                    } => (control.key, slot),
+                        rest,
+                    } => {
+                        let light = control.hint == Hint::Light;
+                        assert_eq!(rest == Rest::Springs(0), light);
+                        (control.key, slot)
+                    }
                     kind => panic!("{kind:?}"),
                 }
             })
@@ -161,6 +179,7 @@ fn the_declarations_are_sound() {
         (DevicePath::port(0), Some(PLAYER_CONTROLS)),
         (DevicePath::port(1), Some(PLAYER_CONTROLS)),
         (DevicePath::port(2), None),
+        (DevicePath::port(3), None),
         (DevicePath::CONSOLE, Some(CONSOLE_CONTROLS)),
     ] {
         assert_eq!(session.controls(path).copied(), controls, "{path:?}");
@@ -170,6 +189,86 @@ fn the_declarations_are_sound() {
     assert_eq!(session.device(2), None);
     assert_eq!(session.set_device(0, PLAYER_UNIT), Ok(()));
     assert_eq!(session.set_device(0, 0), Err(ControlError::Invalid));
+
+    // The jack offers the rifle, and only a new start plugs it in.
+    assert_eq!(RIFLE_CONTROLS.key, "odyssey-rifle");
+    let expected = [("trigger", 0), ("pump", 1), ("light", 0)];
+    assert_eq!(shape(&RIFLE_CONTROLS), expected);
+    assert_eq!(session.devices(2)[0].id, RIFLE_UNIT);
+    let refused = Err(ControlError::Invalid);
+    assert_eq!(session.set_device(2, RIFLE_UNIT), refused);
+    let session = with_rifle(Card::Card9);
+    assert_eq!(session.device(2), Some(RIFLE_UNIT));
+    assert_eq!(session.controls(JACK), Some(&RIFLE_CONTROLS));
+}
+
+#[test]
+fn a_shot_at_a_bright_place_puts_the_target_out() {
+    // The target is player 2 on card 9 and the ball on card 10.
+    for (card, target) in [(Card::Card9, 1), (Card::Card10, 2)] {
+        let mut session = with_rifle(card);
+        run(&mut session, SETTLED);
+        let mut dark = |actions, light| {
+            push(&mut session, JACK, actions, &[light]).unwrap();
+            frame(&mut session);
+            signal_view(session.system().machine()).spots[target].dark
+        };
+        let (idle, trigger, pump) = (0, 1, 2);
+        assert!(!dark(trigger, 0x4040), "the grey is no target");
+        assert!(!dark(trigger, 65_535), "the trigger was held before");
+        assert!(!dark(idle, 65_535), "light alone");
+        assert!(dark(trigger, 65_535));
+        assert!(dark(idle, 0));
+        assert!(!dark(pump, 0));
+        assert!(dark(pump | trigger, 65_535), "the pump is still back");
+        assert!(dark(pump | trigger, 65_535));
+        assert!(dark(idle, 0));
+        assert!(!dark(pump, 0));
+    }
+}
+
+#[test]
+fn the_rifle_stays_as_it_is_held() {
+    let mut session = with_rifle(Card::Card9);
+    run(&mut session, 3);
+    let latched = |session: &OdysseySession| session.system().machine().board().crowbar.latched;
+    push(&mut session, JACK, 3, &[54_321]).unwrap();
+    assert!(latched(&session));
+    let held = session.device_state(JACK).unwrap();
+    assert_eq!((held.actions, held.axes[0]), (3, 54_321));
+    let bytes = session.save_bytes(StateContext::File).unwrap();
+    push(&mut session, JACK, 2, &[0]).unwrap();
+    session.load_bytes(StateContext::File, &bytes).unwrap();
+    assert_eq!(session.device_state(JACK), Some(held));
+    // The same hand on the same trigger is not another shot.
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(session.device_state(JACK), Some(held));
+    assert!(!latched(&session));
+    push(&mut session, JACK, 3, &[54_321]).unwrap();
+    assert!(!latched(&session));
+
+    // A console without the rifle takes neither its events nor its states.
+    let mut without = locked(Card::Card9);
+    let unsupported = Err(EventError::Unsupported);
+    assert_eq!(push(&mut without, JACK, 1, &[54_321]), unsupported);
+    assert!(without.load_bytes(StateContext::File, &bytes).is_err());
+}
+
+/// The front end averages the picture over 17 dots by 9 lines around the aim
+/// (ADR-0065 step 7). In the middle of a target it must see white alone.
+#[test]
+fn a_target_is_larger_than_what_the_rifle_sees() {
+    for run_of_board in [BoardRun::Blak1972Run1, BoardRun::BlakRun2, BoardRun::Bk12] {
+        let config = Config {
+            run: run_of_board,
+            ..rifle_config(Card::Card9)
+        };
+        let mut session = OdysseySession::boot(config, NonZeroU64::MIN).unwrap();
+        run(&mut session, SETTLED);
+        let (columns, rows) = lit(&session);
+        assert!(columns.len() > 2 * 17, "{run_of_board:?} {columns:?}");
+        assert!(rows.len() > 2 * 9, "{run_of_board:?} {rows:?}");
+    }
 }
 
 #[test]
@@ -227,7 +326,7 @@ fn a_refused_event_changes_nothing() {
     assert_eq!(
         push(&mut session, DevicePath::port(2), 0, &[]),
         unsupported,
-        "the rifle is not declared"
+        "nothing is plugged into the jack"
     );
     let cut = session.cut();
     for (edge, expected) in [
@@ -472,22 +571,13 @@ fn the_power_switch_starts_over() {
 #[test]
 fn a_console_that_cannot_run_is_refused() {
     let refusal = |config| OdysseySession::boot(config, NonZeroU64::MIN).err();
-    assert_eq!(
-        refusal(Config {
-            rifle: true,
-            ..Config::default()
-        }),
-        Some(OdysseyBootError::Rifle)
-    );
     let run = BoardRun::Export50Hz;
     assert_eq!(
         refusal(Config {
             run,
             ..Config::default()
         }),
-        Some(OdysseyBootError::PowerOn(PowerOnError::Launch(
-            LaunchError::RunNotCharacterised(run)
-        )))
+        Some(PowerOnError::Launch(LaunchError::RunNotCharacterised(run)))
     );
 }
 

@@ -21,6 +21,10 @@
 //!    one and for port 0 of a session with a contact pointer. Light sources
 //!    are not sampled yet.
 //! 6. The declared keys of a device are read in [`keys`], beside its controls.
+//! 7. The host can place a control that stays, or set a latching switch, from a
+//!    panel ([`Input::set_control`]). It acts with the next sample, and a source
+//!    moves the control again from there. After a load, what was asked before it
+//!    is forgotten.
 //!
 //! # Default bindings
 //!
@@ -184,10 +188,50 @@ fn row_key(path: DevicePath, device: &str, control: &str) -> String {
     format!("{device}.{place}.{control}")
 }
 
-/// The stored bindings of the declared controls. A control without a row here
-/// has its default bindings.
+/// The settings name of the recorded travel of one stick. It belongs to the
+/// controller, not to a device of the machine.
+#[must_use]
+pub fn calibration_key(slot: u8, stick: Side) -> String {
+    let side = match stick {
+        Side::Left => "left",
+        Side::Right => "right",
+    };
+    format!("stick.{slot}.{side}.calibration")
+}
+
+/// The recorded travel of the sticks, by controller, left then right.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct DeclaredBindings(BTreeMap<String, Vec<HostSource>>);
+struct Calibrations([[Option<StickCalibration>; 2]; PADS]);
+
+/// The controllers that have sticks here.
+const PADS: usize = 4;
+
+impl Calibrations {
+    fn of(&self, slot: u8, stick: Side) -> StickCalibration {
+        self.0
+            .get(usize::from(slot))
+            .and_then(|pad| pad[stick as usize])
+            .unwrap_or_default()
+    }
+
+    /// Take one setting. Returns whether it is a usable record.
+    fn read(&mut self, key: &str, value: &str) -> bool {
+        for (slot, pad) in (0..).zip(&mut self.0) {
+            for (stick, record) in [Side::Left, Side::Right].into_iter().zip(pad) {
+                if key == calibration_key(slot, stick) {
+                    *record = StickCalibration::from_setting(value);
+                    return record.is_some();
+                }
+            }
+        }
+        false
+    }
+}
+
+/// The stored bindings of the declared controls, and the travel of the sticks
+/// that drive them. A control without a row here has its default bindings.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DeclaredBindings(BTreeMap<String, Vec<HostSource>>, Calibrations);
 
 impl DeclaredBindings {
     /// Take one setting. Its value is one source, a list of them, or `null`
@@ -200,7 +244,7 @@ impl DeclaredBindings {
             One(Option<HostSource>),
         }
         let Some(name) = key.strip_prefix("input.") else {
-            return false;
+            return key.starts_with("stick.") && self.1.read(key, value);
         };
         let mut parts = name.split('.');
         let (Some(_), Some(_), Some(control), None) =
@@ -494,6 +538,19 @@ fn defaults(
         .collect()
 }
 
+/// Whether the control keeps its place without the player: a panel can set it.
+#[must_use]
+pub const fn stays(kind: ControlKind) -> bool {
+    matches!(
+        kind,
+        ControlKind::Action { latching: true, .. }
+            | ControlKind::Absolute {
+                rest: Rest::Stays,
+                ..
+            }
+    )
+}
+
 /// The guest value of a host fraction from -1 to 1. Zero is the rest of a
 /// control that has one; the ends are `low` and `high`.
 fn quantise(value: f64, low: i32, high: i32, rest: Rest) -> i32 {
@@ -555,6 +612,7 @@ struct Host<'a> {
     sticks: Sticks,
     triggers: Triggers,
     mouse: [i16; 2],
+    calibrations: &'a Calibrations,
 }
 
 impl Host<'_> {
@@ -587,7 +645,10 @@ impl Host<'_> {
                     Side::Left => [lx, ly],
                     Side::Right => [rx, ry],
                 };
-                let [x, y] = StickCalibration::default().shape(raw, binding.dead_zone);
+                let [x, y] = self
+                    .calibrations
+                    .of(slot, stick)
+                    .shape(raw, binding.dead_zone);
                 let value = match axis {
                     Axis::X => x,
                     Axis::Y => y,
@@ -655,6 +716,8 @@ struct Device {
     /// relative one that wait to be sent.
     held: [f64; AXES],
     latched: u32,
+    /// What a panel asked for, by place in the declaration, for the next sample.
+    asked: BTreeMap<usize, i32>,
     /// Take the positions from the machine before the next sample.
     stale: bool,
 }
@@ -670,6 +733,7 @@ impl Device {
             accepted: None,
             held: [0.0; AXES],
             latched: 0,
+            asked: BTreeMap::new(),
             stale: true,
         }
     }
@@ -741,7 +805,26 @@ impl Device {
         }
     }
 
+    /// Put the controls where a panel asked for them.
+    fn answer(&mut self) {
+        for (place, value) in std::mem::take(&mut self.asked) {
+            match self.controls.controls[place].kind {
+                ControlKind::Action { bit, .. } => {
+                    self.latched = (self.latched & !(1 << bit)) | (u32::from(value != 0) << bit);
+                }
+                ControlKind::Absolute {
+                    slot, low, high, ..
+                } => {
+                    let value = value.clamp(low.min(high), low.max(high));
+                    self.held[usize::from(slot)] = fraction(value, low, high);
+                }
+                ControlKind::Relative { .. } | ControlKind::Pointer { .. } => {}
+            }
+        }
+    }
+
     fn sample(&mut self, host: &Host<'_>) -> DeviceInput {
+        self.answer();
         let mut input = DeviceInput::default();
         for (control, lines) in self.controls.controls.iter().zip(&mut self.lines) {
             match control.kind {
@@ -919,6 +1002,7 @@ impl State {
     pub(super) fn loaded(&mut self) {
         for device in &mut self.devices {
             device.stale = true;
+            device.asked.clear();
         }
         self.keys.loaded();
     }
@@ -965,6 +1049,22 @@ impl Input {
         self.declared.observe(seen);
     }
 
+    /// Put a control that stays at `value`, in the units of the machine, or set
+    /// a latching switch to on or off. Another control, or a path without that
+    /// control, does nothing.
+    pub(crate) fn set_control(&mut self, path: DevicePath, key: &str, value: i32) {
+        let mut devices = self.declared.devices.iter_mut();
+        if let Some(device) = devices.find(|device| device.path == path)
+            && let Some(place) = device
+                .controls
+                .controls
+                .iter()
+                .position(|control| control.key == key && stays(control.kind))
+        {
+            device.asked.insert(place, value);
+        }
+    }
+
     /// A field went by without a sample from the player: a movie plays.
     pub(crate) fn skipped(&mut self) {
         self.declared.loaded();
@@ -989,6 +1089,7 @@ impl Input {
             sticks: self.provider.sticks(),
             triggers: self.provider.triggers(),
             mouse: self.provider.mouse().delta,
+            calibrations: &self.declared.bindings.1,
         };
         let mut result = Ok(());
         for device in &mut self.declared.devices {

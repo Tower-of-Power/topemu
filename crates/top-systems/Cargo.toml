@@ -30,9 +30,11 @@ psg-coverage = ["top-core/psg-coverage"]
 [dependencies]
 top-core = { path = "../top-core", default-features = false }
 top-machine-a8 = { path = "../top-machine-a8" }
+top-machine-cd32 = { path = "../top-machine-cd32" }
 top-machine-cdi = { path = "../top-machine-cdi" }
 top-machine-channelf = { path = "../top-machine-channelf" }
 top-machine-coleco = { path = "../top-machine-coleco" }
+top-machine-dc = { path = "../top-machine-dc" }
 top-machine-gamecom = { path = "../top-machine-gamecom" }
 top-machine-intv = { path = "../top-machine-intv" }
 top-machine-marty = { path = "../top-machine-marty" }
@@ -41,9 +43,11 @@ top-machine-odyssey = { path = "../top-machine-odyssey" }
 top-machine-odyssey2 = { path = "../top-machine-odyssey2" }
 top-machine-pippin = { path = "../top-machine-pippin" }
 top-machine-psx = { path = "../top-machine-psx" }
+top-machine-saturn = { path = "../top-machine-saturn" }
 top-machine-tdo = { path = "../top-machine-tdo" }
 top-machine-vb = { path = "../top-machine-vb" }
 top-machine-wswan = { path = "../top-machine-wswan" }
 
 [dev-dependencies]
 top-state = { path = "../top-state" }
+top-time = { path = "../top-time" }

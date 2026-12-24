@@ -413,6 +413,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 system: Some(system.info().label.into()),
                 details: top_ui::game_list::CartridgeDetails {
                     built_in: true,
+                    box_contents: entry.box_contents.map(|id| locale.t(id)),
                     ..Default::default()
                 },
                 sha1: None,
@@ -525,6 +526,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     pub(super) fn open_library_settings(&mut self, id: GameId, opener: &top_ui::Response) {
         self.library_settings = None;
+        if let Some((_, entry)) = self.library.built_in().iter().find(|(row, _)| *row == id) {
+            // No file to read: the build knows the key.
+            let title = self.bridge.locale().t(entry.name);
+            if let Some(system) = entry.system() {
+                self.listed_systems.insert(entry.key.clone(), system);
+            }
+            self.settings_window
+                .open_game(opener, entry.key.clone(), title);
+            return;
+        }
         let Some(game) = self.library.game_of(id) else {
             return;
         };

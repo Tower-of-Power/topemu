@@ -306,6 +306,13 @@ impl PipelineState {
         self.cruncher.left
     }
 
+    /// Whether nothing is loading, computing or waiting to write.
+    pub(crate) fn at_rest(&self) -> bool {
+        self.loader.phase == LoadPhase::Idle
+            && self.cruncher.left == 0
+            && self.writeback.address == NO_ADDRESS
+    }
+
     /// Whether a completed arithmetic operation or move is waiting to write.
     #[must_use]
     pub fn writeback_pending(&self) -> bool {

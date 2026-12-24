@@ -1,0 +1,462 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Dreamcast host session: one field at a time, a controller in any port, the
+//! power switch, the contents of the flash ROM and state files at a cut
+//! (ADR-0060).
+//!
+//! A program can change the display mode inside a field, and the end of the
+//! field moves with it. A frame is therefore a run that ends at the first core
+//! clock after the end of a field, and the time it takes is not fixed.
+//!
+//! The renderer works with the floating-point unit of the host, so the machine
+//! runs under [`FloatMode`] (ADR-0068 §2.3).
+//!
+//! There is no disc yet.
+
+use alloc::{boxed::Box, vec, vec::Vec};
+use core::{fmt, num::NonZeroU64};
+
+use top_core::{
+    Play, Slot, System, av,
+    dc::{Broadcast, Cable, Dc, DcExt, Machine, PowerOnError, Setup},
+};
+use top_host_api::{
+    AvInfo, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs, FrameRef, HostEvent,
+    HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap,
+    OptionCategory, OptionDef, OptionSet, PcmBatch, PortDevice, PortSet, Probe, Ratio, ResetKind,
+    RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink, StateSource,
+    StateToken, StopReason, Time, VideoOut,
+};
+use top_state::file::{self, Directory};
+use top_time::DcTimebase;
+
+use crate::{
+    FloatMode, FrameDigests, Pcm, WrongFloatMode,
+    state::{file_error, positional_error},
+    system::{SAMPLE_RATE, cd_outcome, stopped},
+};
+
+mod input;
+mod present;
+#[cfg(test)]
+mod tests;
+
+pub use input::{CONTROLLER, CONTROLS, EMPTY};
+use present::{ASPECT, MAX_HEIGHT, MAX_WIDTH, Picture, Screen};
+
+const MAGIC: &[u8; 8] = b"TOPDC\0\0\x01";
+/// More 48 kHz frames than a field of a usual mode has.
+const PCM_FRAMES: usize = 1_200;
+
+const fn ratio(numerator: u64, denominator: u64) -> Ratio {
+    Ratio {
+        numerator,
+        denominator: NonZeroU64::new(denominator).unwrap(),
+    }
+}
+
+const PCM_RATE: Ratio = ratio(SAMPLE_RATE as u64, 1);
+
+const CAPS: SessionCaps = SessionCaps {
+    probe: false,
+    layers: false,
+    timestamped_input: false,
+    managed_states: false,
+    determinism_claim: true,
+    preserves_state_on_load_failure: true,
+};
+
+/// Why no session started.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BootError {
+    Machine(PowerOnError),
+    FloatMode(WrongFloatMode),
+}
+
+impl fmt::Display for BootError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Machine(PowerOnError::Build(error)) => error.fmt(f),
+            Self::Machine(PowerOnError::State(error)) => {
+                write!(f, "the state layout is not usable: {error:?}")
+            }
+            Self::FloatMode(error) => error.fmt(f),
+        }
+    }
+}
+
+impl core::error::Error for BootError {}
+
+/// A running console.
+pub struct DcSession {
+    system: System<Dc>,
+    recovery: Box<Slot<Machine>>,
+    instance: NonZeroU64,
+    floats: FloatMode,
+    /// Fields in a second of the usual mode for the cable.
+    refresh: Ratio,
+    picture: Picture,
+    screen: Screen,
+    pcm: Pcm,
+    digests: Option<FrameDigests>,
+    devices: Vec<PortDevice>,
+    info: CoreInfo,
+}
+
+/// Fields in a second: 525 lines of 858 clocks at 27 MHz, two fields of them
+/// at 13.5 MHz, or two fields of 625 lines of 864 clocks at 13.5 MHz.
+const fn refresh(broadcast: Broadcast, cable: Cable) -> Ratio {
+    let clocks = match (cable, broadcast) {
+        (Cable::Vga, _) | (_, Broadcast::Ntsc | Broadcast::PalM) => 525 * 858,
+        (_, Broadcast::Pal | Broadcast::PalN) => 625 * 864,
+    };
+    ratio(
+        DcTimebase::TICKS_PER_SECOND,
+        clocks * DcTimebase::VIDEO_CLOCK,
+    )
+}
+
+impl DcSession {
+    /// Powers a console on with a controller in the first port. The caller has
+    /// identified the boot ROM.
+    ///
+    /// # Errors
+    /// Refuses a ROM of another size and a thread with a changed
+    /// floating-point mode.
+    pub fn boot(setup: Setup, instance: NonZeroU64) -> Result<Self, BootError> {
+        let floats = FloatMode::new().map_err(BootError::FloatMode)?;
+        let refresh = refresh(setup.profile.broadcast, setup.profile.cable);
+        let system = Dc::power_on(setup, instance).map_err(BootError::Machine)?;
+        let mut session = Self {
+            recovery: Box::new(system.slot()),
+            system,
+            instance,
+            floats,
+            refresh,
+            picture: Picture::new(),
+            screen: Screen::new(),
+            pcm: Pcm {
+                first: 0,
+                frames: Vec::with_capacity(PCM_FRAMES),
+                complete: true,
+            },
+            digests: None,
+            devices: input::devices(),
+            info: CoreInfo {
+                name: "TopEmu Dreamcast".into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+                build_id: env!("CARGO_PKG_VERSION").into(),
+                systems: vec!["Dreamcast".into()],
+                content_types: Vec::new(),
+            },
+        };
+        // The console was just built, so nothing refuses it.
+        let _ = session.set_device(0, CONTROLLER);
+        Ok(session)
+    }
+
+    #[must_use]
+    pub const fn cut(&self) -> Time {
+        self.system.cut()
+    }
+
+    #[must_use]
+    pub const fn system(&self) -> &System<Dc> {
+        &self.system
+    }
+
+    /// The contents of the flash ROM at the cut: the settings of the console.
+    #[must_use]
+    pub fn flash(&self) -> &[u8] {
+        self.system.machine().flash()
+    }
+
+    /// Digests of the last field, if it was complete.
+    #[must_use]
+    pub const fn digests(&self) -> Option<FrameDigests> {
+        self.digests
+    }
+
+    /// The last picture of the present timeline.
+    #[must_use]
+    pub fn retained_picture(&self) -> Option<FrameRef<'_>> {
+        self.screen.frame()
+    }
+
+    /// Runs to the end of the present field, and draws it if it is to be
+    /// shown.
+    fn run_field(&mut self, show: bool) -> Result<(), StopReason> {
+        self.digests = None;
+        let pcm = &mut self.pcm;
+        pcm.first = self.system.dc_audio_position();
+        pcm.frames.clear();
+        pcm.complete = true;
+        let mut writer = self.picture.begin();
+        let (system, recovery) = (&mut self.system, &mut self.recovery);
+        self.floats.run(system.cut(), || {
+            let before = system.dc_fields_completed();
+            while system.dc_fields_completed() == before {
+                let cut = system.cut();
+                let Some(target) = system.dc_field_candidate() else {
+                    return Err(stopped(cut, cut));
+                };
+                let outcome = system.run_dc_with_output(
+                    &mut Play,
+                    target,
+                    recovery,
+                    &mut av::AvSink {
+                        video: &mut writer,
+                        audio: &mut *pcm,
+                    },
+                );
+                cd_outcome(outcome, system.cut(), target, av::SourceId::DcHolly as u8)?;
+            }
+            Ok(())
+        })?;
+        let Some(field) = self.system.dc_finish_field(writer) else {
+            let cut = self.system.cut();
+            return Err(stopped(cut, cut));
+        };
+        let heard = pcm.first + pcm.frames.len() as u64;
+        pcm.complete &= heard == self.system.dc_audio_position();
+        self.digests = field
+            .info
+            .complete
+            .then(|| field.digest())
+            .flatten()
+            .zip(pcm.digest())
+            .map(|(vid2, aud1)| FrameDigests { vid2, aud1 });
+        // Every shown field is drawn, even if the host skips it: the next one
+        // may hold only the other lines.
+        if show {
+            self.screen.show(&field);
+        }
+        Ok(())
+    }
+
+    /// Forgets what belongs to the timeline that was left.
+    const fn after_restore(&mut self) {
+        self.floats.restored();
+        self.screen.clear();
+        self.digests = None;
+    }
+
+    /// Encodes the machine for a file.
+    ///
+    /// # Errors
+    /// Refuses contexts other than a file or this build, and a machine that
+    /// ran under a wrong floating-point mode.
+    pub fn save_bytes(&self, context: StateContext) -> Result<Vec<u8>, StateError> {
+        check_context(context)?;
+        if !self.floats.usable() {
+            return Err(StateError::Refused);
+        }
+        let mut scratch = self.system.state_scratch();
+        let (bound, _) = self
+            .system
+            .dc_file_requirements(&mut scratch)
+            .map_err(file_error)?;
+        let mut bytes = MAGIC.to_vec();
+        bytes.resize(MAGIC.len() + bound, 0);
+        let len = self
+            .system
+            .dc_save_file(&mut bytes[MAGIC.len()..], &mut scratch)
+            .map_err(file_error)?;
+        bytes.truncate(MAGIC.len() + len);
+        Ok(bytes)
+    }
+
+    /// Replaces the machine with a saved one of the same launch. The machine
+    /// is left alone if the state is refused.
+    ///
+    /// # Errors
+    /// Refuses foreign or damaged states and unsupported contexts.
+    pub fn load_bytes(&mut self, context: StateContext, bytes: &[u8]) -> Result<(), StateError> {
+        check_context(context)?;
+        let bytes = bytes.strip_prefix(MAGIC).ok_or(StateError::Incompatible)?;
+        if file::image_epoch(bytes).map_err(file_error)? != self.system.behaviour_epoch() {
+            return Err(StateError::Incompatible);
+        }
+        let mut scratch = self.system.state_scratch();
+        let (_, chunks) = self
+            .system
+            .dc_file_requirements(&mut scratch)
+            .map_err(file_error)?;
+        let mut directory = Directory::try_new(chunks).map_err(file_error)?;
+        self.system
+            .dc_load_file(bytes, &mut scratch, &mut directory)
+            .map_err(file_error)?;
+        self.after_restore();
+        Ok(())
+    }
+
+    /// Hash of the machine at its cut.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine.
+    pub fn state_hash(&mut self) -> Result<top_state::StateHash, StateError> {
+        let (mut scratch, mut cache) = self.system.hash_tools();
+        self.system
+            .state_hash(&mut scratch, &mut cache)
+            .map_err(positional_error)
+    }
+}
+
+const fn check_context(context: StateContext) -> Result<(), StateError> {
+    match context {
+        StateContext::File | StateContext::SameBinary | StateContext::SameInstance => Ok(()),
+        StateContext::Netplay | StateContext::SameInstanceManaged => Err(StateError::Unsupported),
+    }
+}
+
+impl CoreSession for DcSession {
+    fn info(&self) -> &CoreInfo {
+        &self.info
+    }
+
+    fn caps(&self) -> &SessionCaps {
+        &CAPS
+    }
+
+    fn av_info(&self) -> AvInfo {
+        let (width, height) = self.screen.size();
+        AvInfo {
+            width,
+            height,
+            max_width: MAX_WIDTH,
+            max_height: MAX_HEIGHT,
+            aspect: ASPECT,
+            fps: self.refresh,
+            sample_rate: PCM_RATE,
+        }
+    }
+
+    fn options(&mut self) -> &mut dyn OptionSet {
+        self
+    }
+
+    fn ports(&mut self) -> &mut dyn PortSet {
+        self
+    }
+
+    fn media(&mut self) -> Option<&mut dyn MediaControl> {
+        None
+    }
+
+    fn memory(&self) -> &dyn MemoryMap {
+        self
+    }
+
+    fn levels(&self) -> Option<&[Level]> {
+        None
+    }
+
+    /// Input acts at the cut; the machine takes no later timestamp.
+    fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
+        if let HostEventKind::Device { path, input } = event.kind {
+            return self.device_event(event.at, path, &input);
+        }
+        let cut = self.cut();
+        match event.at {
+            Some(at) if at.domain != cut.domain => return Err(EventError::Unsupported),
+            Some(at) if at.edge < cut.edge => return Err(EventError::Past),
+            Some(at) if at.edge > cut.edge => return Err(EventError::Unsupported),
+            _ => {}
+        }
+        match event.kind {
+            HostEventKind::Reset(kind) => self.reset(kind),
+            _ => Err(EventError::Unsupported),
+        }
+    }
+
+    fn run_frame<'frame>(
+        &'frame mut self,
+        ctl: RunControl,
+        out: &mut FrameOutputs<'_, 'frame>,
+    ) -> RunOutcome {
+        out.video = VideoOut::None;
+        let shown = ctl.phase != ExecutionPhase::Speculative;
+        if let Err(stop) = self.run_field(shown) {
+            return RunOutcome::Stopped(stop);
+        }
+        if ctl.audio && shown && self.pcm.complete {
+            out.audio.push(PcmBatch {
+                first: self.pcm.first,
+                rate: PCM_RATE,
+                frames: &self.pcm.frames,
+            });
+        }
+        out.video = self
+            .retained_picture()
+            .map_or(VideoOut::None, VideoOut::Software);
+        RunOutcome::FrameDone
+    }
+
+    fn save_state(
+        &mut self,
+        ctx: StateContext,
+        sink: &mut dyn StateSink,
+    ) -> Result<StateToken, StateError> {
+        sink.write(&self.save_bytes(ctx)?)?;
+        Ok(StateToken::Unmanaged)
+    }
+
+    fn load_state(&mut self, ctx: StateContext, src: StateSource<'_>) -> Result<(), StateError> {
+        let StateSource::Bytes(bytes) = src else {
+            return Err(StateError::Unsupported);
+        };
+        self.load_bytes(ctx, bytes)
+    }
+
+    fn release_state(&mut self, _: StateToken) {}
+
+    /// The console has no reset button, only a switch.
+    fn reset(&mut self, kind: ResetKind) -> Result<(), EventError> {
+        match kind {
+            ResetKind::Soft => Err(EventError::Unsupported),
+            ResetKind::PowerOn => {
+                self.system = Dc::power_cycle(&self.system, self.instance)
+                    .map_err(|_| EventError::Refused)?;
+                *self.recovery = self.system.slot();
+                self.after_restore();
+                Ok(())
+            }
+        }
+    }
+
+    fn integrity(&self) -> IntegrityReport {
+        IntegrityReport::default()
+    }
+
+    fn probe(&mut self) -> Option<&mut dyn Probe> {
+        None
+    }
+
+    fn layers(&mut self) -> Option<&mut dyn LayerTap> {
+        None
+    }
+}
+
+/// The session has no options yet.
+impl OptionSet for DcSession {
+    fn categories(&self) -> &[OptionCategory] {
+        &[]
+    }
+
+    fn schema(&self) -> &[OptionDef] {
+        &[]
+    }
+
+    fn value(&self, _: &str) -> Option<&str> {
+        None
+    }
+}
+
+impl MemoryMap for DcSession {
+    fn descriptors(&self) -> &[MemoryDescriptor] {
+        &[]
+    }
+
+    fn view(&self, _: usize) -> Option<&[u8]> {
+        None
+    }
+}
