@@ -7,7 +7,7 @@ use core::{fmt, num::NonZeroU64};
 use top_bus::av::{Field, FieldWriter, FrameSink};
 use top_core::{
     Composition, Exec, Execution, MachineOwner, Observer, Resource, ResourceTable, Rewind,
-    RunFault, RunMark, RunOutcome, System, TableKind,
+    RunFault, RunOutcome, System, TableKind, run::RunMark,
 };
 use top_pippin::model::Model;
 use top_state::{
