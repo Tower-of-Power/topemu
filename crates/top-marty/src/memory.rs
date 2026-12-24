@@ -40,7 +40,9 @@ const fn id(key: u8) -> MemId {
 /// Memory-mapped devices outside [`Memory`].
 ///
 /// The location's region is one of `VramPlanes`, `VramTwoLayers`,
-/// `VramOneLayer`, `TextRegisters`, `IcCard` and `WaveRam`. Wave memory only
+/// `VramOneLayer`, `TextRegisters`, `IcCard` and `WaveRam`. A device also gets
+/// the addresses of its window that it does not decode, for example above
+/// `CFFA0h`: it answers those with ones and ignores the write. Wave memory only
 /// gets byte cycles.
 pub trait Windows {
     /// Read a byte (`word` clear) or a word.
@@ -145,7 +147,8 @@ impl Memory {
             | Region::VramOneLayer
             | Region::TextRegisters
             | Region::IcCard => windows.read(location, word),
-            // Only the low byte lane is wired.
+            // A word cycle uses the low lane only; a byte cycle works at any
+            // address, so an odd operand still reaches its odd bytes.
             Region::WaveRam => windows.read(location, false) & 0xff,
             _ => {
                 let low = self.byte(location);

@@ -70,7 +70,8 @@
 //!     reads as ones; writes still reach the sprite memory and set the flag of
 //!     port `05C8h`. `single-source (Geartowns)`.
 //! 12. **Wave memory lane.** The window at `F80000h` is on the low byte lane:
-//!     a word cycle moves the even byte only. `single-source (FMT)`. The high
+//!     a word cycle moves the even byte only. `single-source (FMT)`. Byte
+//!     cycles work at any address, `single-source (Geartowns)`. The high
 //!     byte of a word read is `00h`, `single-source (Geartowns)`; the test
 //!     also accepts `88h`.
 //!
