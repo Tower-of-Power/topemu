@@ -17,4 +17,4 @@ filed_from: "[top-i386](../../crates/top-i386/src/lib.rs)"
 
 **How it could be settled** — Timed loops on an 80386SX, with the code in memory of known wait states.
 
-**Current implementation choice** — The estimates named in `crates/top-i386/src/timing.rs`; the 5% is not applied.
+**Current implementation choice** — A near return takes `12+m` clocks, the protected count of the SX, and a far return in real mode `18+m`, the count of the 80386. A loop that falls through takes `11+m`, as a taken one. The 5% is not applied.

@@ -126,6 +126,12 @@
 //!    The SX STD cells are blank. Use two clocks as an inference from
 //!    the DX PRM (\[1], p. 17-162; \[2], p. 82).
 //!
+//!    The SX has no real-mode count for RET. Use `12+m` for a near return,
+//!    the protected SX count, because the DX PRM gives one near count for
+//!    both modes. Use the DX count `18+m` for a far return (inferred,
+//!    \[1], `RET`). A LOOP that falls through takes the printed `11+m`,
+//!    with `m` of the next instruction (inferred). U-4727.
+//!
 //! 6. **Protected gate and task counts** (official, \[2], pp. 87, 91–92).
 //!    Each task cell lists destinations in order: 286 TSS, 386 TSS with
 //!    VM=0, 386 TSS with VM=1. The last column is for interrupt/trap gates
@@ -156,7 +162,8 @@
 //!
 //! # Known unknowns
 //!
-//! - U-4721 covers the sequence of transfers at odd addresses.
+//! - U-4721 covers the sequence of transfers at odd addresses. U-4725,
+//!   U-4726 and U-4727 cover the gaps below.
 //! - Exact queue refill boundaries and clock counts for blank or malformed
 //!   entries are unknown. This includes real RET, many far task switches,
 //!   and INTO from a protected 386 task to a 286 task, whose timing cell
