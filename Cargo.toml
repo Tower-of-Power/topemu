@@ -35,6 +35,7 @@ members = [
     "crates/top-machine-a8",
     "crates/top-machine-tdo",
     "crates/top-odyssey",
+    "crates/top-machine-odyssey",
     "crates/top-a7800",
     "crates/top-sms",
     "crates/top-probe",
