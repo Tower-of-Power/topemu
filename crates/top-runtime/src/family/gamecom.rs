@@ -26,7 +26,9 @@ use crate::{
     },
 };
 
-pub(super) struct Gamecom;
+pub static RUNTIME: &dyn FamilyRuntime = &Gamecom;
+
+struct Gamecom;
 
 /// The places of the cartridges. The Pocket Pro has the first alone.
 const SLOTS: [&str; 2] = ["cartridge", "cartridge.2"];

@@ -3,6 +3,7 @@ mod a2600;
 mod a5200;
 mod a7800;
 mod a8;
+mod family;
 mod gb;
 mod gdb;
 mod jag;
@@ -546,6 +547,9 @@ fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), String> {
     if args.next_if(|arg| arg == "--32xcd").is_some() {
         return x32cd::dispatch(args).map_err(|error| error.to_string());
     }
+    if args.next_if(|arg| arg == "--family").is_some() {
+        return family::dispatch(args);
+    }
     if args.next_if(|arg| arg == "--gb").is_some() {
         return gb::dispatch(args);
     }
@@ -647,7 +651,8 @@ fn main() -> ExitCode {
             pce::USAGE
         );
         println!(
-            "       {}\n       {}\n       {}",
+            "       {}\n       {}\n       {}\n       {}",
+            family::USAGE,
             a7800::USAGE,
             a8::USAGE,
             jag::USAGE

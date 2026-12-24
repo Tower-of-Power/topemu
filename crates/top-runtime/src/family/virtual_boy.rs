@@ -6,7 +6,9 @@ use top_session::vb::{PAD, VB_PAD};
 
 use super::{DeviceDecl, FamilyRuntime, PortDecl};
 
-pub(super) struct VirtualBoy;
+pub static RUNTIME: &dyn FamilyRuntime = &VirtualBoy;
+
+struct VirtualBoy;
 
 /// The controller is wired to the console, so nothing else fits its port.
 const PORTS: &[PortDecl] = &[PortDecl {

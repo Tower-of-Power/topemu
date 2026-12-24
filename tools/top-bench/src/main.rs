@@ -8,6 +8,7 @@ use std::{
     num::NonZeroU64,
     path::{Path, PathBuf},
 };
+use top_content::Family;
 use top_core::{Board, MdOptions, System, cartridge::Format};
 use top_host_api::{CoreSession, ExecutionPhase, FrameOutputs, RunControl, RunOutcome, VideoOut};
 use top_runtime::performance::{self, Stage};
@@ -17,6 +18,7 @@ mod a5200;
 mod a7800;
 mod a8;
 mod bench;
+mod family;
 #[path = "../../../crates/top-core/tests/support/mod.rs"]
 mod fixture;
 mod gb;
@@ -28,7 +30,7 @@ mod ngp;
 mod snes;
 mod tdo;
 
-const USAGE: &str = "top-bench [idle|dual|gb|gba-idle|gba-light|gba-heavy|gba-literal|gba-rom|gba-bios|lynx|a5200-blank|a5200-wide|a5200-midline|a7800-dma|a8-blank|a8-spin|a8-wide|ngp|ngpc|nes-idle-nrom|nes-scroll-sprites-midframe|nes-heavy-oam-dmc-dma|nes-mmc3-a12|nes-mmc3-a12-exp-audio|snes-light-lorom|snes-hdma-heavy|snes-sa1|snes-superfx|snes-dsp1|tdo-cel|tdo-dspp|jag-arbiter|jag-gpu-sram|jag-op|jag-blitter|jag-fifo|SHA1|bench:MACHINE+MACHINE...] [--warmup FIELDS] [--fields FIELDS] [--json FILE] [--compare BASELINE] [--threshold PERCENT] [--wall-only] [--exhaustive]\nA Game Boy Advance cartridge row also takes the suffix -desktop.\nMachines of a bench: idle, dual, gb, a7800-dma, SHA1\nBench option: --early-starts\nSNES options: --snes-export FILE, --snes-hold";
+const USAGE: &str = "top-bench [idle|dual|gb|gba-idle|gba-light|gba-heavy|gba-literal|gba-rom|gba-bios|lynx|a5200-blank|a5200-wide|a5200-midline|a7800-dma|a8-blank|a8-spin|a8-wide|ngp|ngpc|nes-idle-nrom|nes-scroll-sprites-midframe|nes-heavy-oam-dmc-dma|nes-mmc3-a12|nes-mmc3-a12-exp-audio|snes-light-lorom|snes-hdma-heavy|snes-sa1|snes-superfx|snes-dsp1|tdo-cel|tdo-dspp|jag-arbiter|jag-gpu-sram|jag-op|jag-blitter|jag-fifo|SHA1|bench:MACHINE+MACHINE...] [--warmup FIELDS] [--fields FIELDS] [--json FILE] [--compare BASELINE] [--threshold PERCENT] [--wall-only] [--exhaustive]\nA Game Boy Advance cartridge row also takes the suffix -desktop.\nMachines of a bench: idle, dual, gb, a7800-dma, SHA1\nBench option: --early-starts\nA cartridge SHA1 of a declared family takes --family KEY and --bios-dir DIR\nSNES options: --snes-export FILE, --snes-hold";
 #[allow(clippy::struct_excessive_bools)] // Independent switches of the command line.
 struct Options {
     workload: String,
@@ -43,6 +45,9 @@ struct Options {
     snes_hold: bool,
     /// Run a bench with early starts (ADR-0040 §2.12.1).
     early_starts: bool,
+    /// Runs the cartridge of the workload on a declared family.
+    family: Option<Family>,
+    firmware: Option<std::path::PathBuf>,
 }
 impl Options {
     fn parse() -> Result<Self, String> {
@@ -58,6 +63,8 @@ impl Options {
             snes_export: None,
             snes_hold: false,
             early_starts: false,
+            family: None,
+            firmware: None,
         };
         let mut args = env::args().skip(1).peekable();
         if args.peek().is_some_and(|s| !s.starts_with('-')) {
@@ -87,6 +94,8 @@ impl Options {
                 "--json" => result.json = Some(value.into()),
                 "--snes-export" => result.snes_export = Some(value.into()),
                 "--compare" => result.baseline = Some(value.into()),
+                "--family" => result.family = Some(top_runtime::tool::family(&value)?),
+                "--bios-dir" => result.firmware = Some(value.into()),
                 "--threshold" => result.threshold = value.parse().map_err(|_| USAGE)?,
                 _ => return Err(USAGE.into()),
             }
@@ -373,6 +382,9 @@ fn run() -> Result<(), String> {
     let cpu = pin()?;
     #[cfg(not(target_os = "linux"))]
     let cpu = None;
+    if let Some(family) = opts.family {
+        return family::run(family, &opts, cpu);
+    }
     if let Some(names) = bench::seats(&opts.workload) {
         return bench::run(&names, &opts, cpu);
     }

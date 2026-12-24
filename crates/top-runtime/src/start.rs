@@ -173,8 +173,10 @@ impl fmt::Display for FirmwareError {
         let family = self.family.label();
         match &self.fault {
             FirmwareFault::Missing(images) => {
-                write!(f, "Missing {family} firmware:")?;
-                images.iter().try_for_each(|image| write!(f, " {image}"))
+                write!(f, "{family} needs firmware:")?;
+                images.iter().enumerate().try_for_each(|(place, image)| {
+                    write!(f, "{} {image}", if place == 0 { "" } else { "," })
+                })
             }
             FirmwareFault::Wrong { image, found, sha1 } => write!(
                 f,

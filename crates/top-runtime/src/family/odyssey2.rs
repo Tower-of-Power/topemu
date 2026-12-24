@@ -63,7 +63,9 @@ const MODELS: [(Model, &str, &str); 4] = [
     ),
 ];
 
-pub(super) struct Odyssey2;
+pub static RUNTIME: &dyn FamilyRuntime = &Odyssey2;
+
+struct Odyssey2;
 
 impl FamilyRuntime for Odyssey2 {
     fn ports(&self) -> &'static [PortDecl] {

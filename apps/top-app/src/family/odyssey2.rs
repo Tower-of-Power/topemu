@@ -15,7 +15,9 @@ use top_runtime::{
 use super::FamilyDesktop;
 use crate::load_error::slot_name;
 
-pub(super) struct Odyssey2;
+pub(crate) static DESKTOP: &dyn FamilyDesktop = &Odyssey2;
+
+struct Odyssey2;
 
 impl FamilyDesktop for Odyssey2 {
     fn medium_line(

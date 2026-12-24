@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! What only a desktop has for a declared family: pages, words and slots
 //! (ADR-0064 §2.5). Everything has a default, so a family with nothing to add
-//! has no file here. How it starts is in `top_runtime::family`.
+//! has no file here. A file has the name of the declaration in `top-families`
+//! and a `pub(crate) static DESKTOP: &dyn FamilyDesktop`; the build script
+//! collects it. How it starts is in `top_runtime::family`.
 
 use top_content::{Family, firmware::Slot as FirmwareSlot};
 use top_host_api::{OptionCategory, OptionDef, achievements::AchievementConsole};
@@ -13,8 +15,7 @@ use top_runtime::{
 
 use crate::attached::Slot;
 
-mod gamecom;
-mod odyssey2;
+include!(concat!(env!("OUT_DIR"), "/family.rs"));
 
 pub(crate) trait FamilyDesktop: Sync {
     /// Sort the settings into pages and give them longer texts.
@@ -58,11 +59,6 @@ pub(crate) trait FamilyDesktop: Sync {
 struct Plain;
 
 impl FamilyDesktop for Plain {}
-
-const FAMILIES: &[(Family, &dyn FamilyDesktop)] = &[
-    (Family::Gamecom, &gamecom::Gamecom),
-    (Family::Odyssey2, &odyssey2::Odyssey2),
-];
 
 pub(crate) fn of(family: Family) -> &'static dyn FamilyDesktop {
     let row = FAMILIES.iter().find(|(row, _)| *row == family);

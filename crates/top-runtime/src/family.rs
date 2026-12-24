@@ -14,8 +14,9 @@
 //!    repeats a control or a key.
 //! 2. A family's tests plug in each device and call [`check_ports`], so that
 //!    the list and the session cannot drift apart.
-//! 3. A family adds its row to [`FAMILIES`] together with its file. The mapping
-//!    page then shows its declared controls.
+//! 3. A family is a file of `src/family/` with the name of its declaration in
+//!    `top-families`, and a `pub static RUNTIME: &dyn FamilyRuntime`. The build
+//!    script collects it. The mapping page then shows its declared controls.
 //! 4. A family with save media calls [`check_saves`] on its list in a test.
 //! 5. A family that answers [`FamilyRuntime::prepare`] has no launch code in a
 //!    host. The older ones here are still started by the desktop itself.
@@ -33,28 +34,9 @@ use crate::{
     start::{FamilyStart, Medium, StartError, StartRequest},
 };
 
-mod channelf;
-mod coleco;
-mod gamecom;
-mod intv;
-mod odyssey;
-pub mod odyssey2;
-mod psx;
-mod vb;
+include!(concat!(env!("OUT_DIR"), "/family.rs"));
 
 pub(crate) use psx::{CARD as PSX_CARD, SAVES as PSX_SAVES};
-
-/// The families that answer here.
-pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[
-    (Family::Channelf, &channelf::Channelf),
-    (Family::Coleco, &coleco::ColecoVision),
-    (Family::Gamecom, &gamecom::Gamecom),
-    (Family::Intellivision, &intv::Intellivision),
-    (Family::Odyssey, &odyssey::Odyssey),
-    (Family::Odyssey2, &odyssey2::Odyssey2),
-    (Family::Psx, &psx::PlayStation),
-    (Family::VirtualBoy, &vb::VirtualBoy),
-];
 
 /// The answers of a family, if it has any.
 #[must_use]

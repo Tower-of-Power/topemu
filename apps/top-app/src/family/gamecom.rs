@@ -10,7 +10,9 @@ use top_session::{GAMECOM_MODEL_KEY, GamecomBootError, gamecom::CartridgeError};
 use super::{FamilyDesktop, general};
 use crate::{attached::Slot, load_error::slot_name};
 
-pub(super) struct Gamecom;
+pub(crate) static DESKTOP: &dyn FamilyDesktop = &Gamecom;
+
+struct Gamecom;
 
 /// The first slot holds the game itself. The Pocket Pro has no second one.
 const SLOTS: &[Slot] = &[Slot {

@@ -59,8 +59,7 @@ pub(crate) fn medium_line(
     bytes: &[u8],
 ) -> Option<(String, bool)> {
     top_runtime::family::starting(family)?;
-    let first = (image_medium(FIRST, bytes), Medium::Bytes(bytes.into()));
-    let content = Content::new(profile(family), [first]);
+    let content = top_runtime::tool::cartridge(family, bytes);
     crate::family::of(family).medium_line(config, key, &content)
 }
 

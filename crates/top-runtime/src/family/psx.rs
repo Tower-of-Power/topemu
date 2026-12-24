@@ -10,7 +10,9 @@ use top_session::psx::{CONSOLE_CONTROLS, DIGITAL_PAD, PAD_CONTROLS};
 
 use super::{DeviceDecl, FamilyRuntime, PortDecl};
 
-pub(super) struct PlayStation;
+pub static RUNTIME: &dyn FamilyRuntime = &PlayStation;
+
+struct PlayStation;
 
 const PADS: &[DeviceDecl] = &[DeviceDecl {
     id: DIGITAL_PAD,
