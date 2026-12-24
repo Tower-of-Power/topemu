@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Display controller \[1, sections 7.2 and 7.3]: 32 registers behind ports
 //! `0440h`, `0442h` and `0443h`, its counters, and the display windows of the
-//! two layers and what each shows on a line (quirks 27-30, 32 and 33).
+//! two layers, what each shows on a line, and the lines of the picture (quirks
+//! 27-30, 32, 33 and 39).
 //!
 //! The counters restart with each television field, so their position is a
 //! function of the time in the field and of the timing latched at its start.
+
+use core::ops::Range;
 
 use top_state::{Pod, StateError};
 
@@ -61,6 +64,13 @@ const HIGH_LINE_RATE: u64 = 23_600;
 /// television lines. `single-source (Geartowns)`, U-4704.
 const HIGH_RATE_START: u64 = 22 * LINE;
 
+/// Television lines between the counters and the line that shows a palette
+/// write, with [`EARLY_CLOCK`] in a high-rate mode. `single-source (Geartowns)`,
+/// U-4704.
+const PALETTE_LEAD: u32 = 17;
+/// The dot clock of the 31 kHz modes.
+const EARLY_CLOCK: u8 = 2;
+
 /// Timing that the running field uses.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
 struct Timing {
@@ -84,6 +94,17 @@ impl Timing {
     const fn high_rate(self) -> bool {
         self.rate().is_at_least(self.line as u64 * HIGH_LINE_RATE)
     }
+
+    /// Half lines of the controller in one line of the picture.
+    const fn step(self) -> u32 {
+        if self.high_rate() { 4 } else { 2 }
+    }
+
+    /// Whether the second field of a picture adds the field offset. A 15 kHz
+    /// mode always has the 525 half lines of the television field.
+    const fn alternates(self) -> bool {
+        self.odd || !self.high_rate()
+    }
 }
 
 /// Where the fetch of a layer starts, from the registers `FA` and `HAJ`.
@@ -102,6 +123,23 @@ pub struct Position {
     pub half_line: u32,
     /// Clocks since the start of the line.
     pub clock: u32,
+}
+
+/// Place of the beam in the picture of a field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Scan {
+    /// Line of the picture, see [`Crtc::shown`].
+    pub line: u32,
+    /// Clocks since the start of the line.
+    pub clock: u32,
+}
+
+/// What a line of the picture shows, for [`Crtc::row`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub half_line: u32,
+    /// The line adds the field offset of each layer.
+    pub second_field: bool,
 }
 
 /// The part of the field where a layer shows. Ends are exclusive.
@@ -245,6 +283,59 @@ impl Crtc {
         })
     }
 
+    /// The beam in the picture at `uptime`. The lines above it are complete.
+    #[must_use]
+    pub fn scan(&self, uptime: u64) -> Option<Scan> {
+        let Position { half_line, clock } = self.position(uptime)?;
+        let line = half_line / self.timing?.step();
+        Some(Scan { line, clock })
+    }
+
+    /// The first place of the picture that shows a palette write at `uptime`.
+    /// It is ahead of the beam in some modes.
+    #[must_use]
+    pub fn palette_scan(&self, uptime: u64) -> Option<Scan> {
+        let timing = self.timing?;
+        let mut scan = self.scan(uptime)?;
+        if timing.high_rate() && timing.clock == EARLY_CLOCK {
+            scan.line += PALETTE_LEAD;
+        }
+        Some(scan)
+    }
+
+    /// What a line of the picture shows. Lines count from half line 0. In a 24
+    /// or 31 kHz mode a line takes two of the controller: the first field shows
+    /// one, and the field that starts in the middle of a television line shows
+    /// the other.
+    #[must_use]
+    pub fn shown(&self, line: u32, mid_line_field: bool) -> Option<Shown> {
+        let timing = self.timing?;
+        let mut half_line = line.checked_mul(timing.step())?;
+        if timing.high_rate() && mid_line_field {
+            half_line += 2;
+        }
+        Some(Shown {
+            half_line,
+            second_field: mid_line_field && timing.alternates(),
+        })
+    }
+
+    /// Lines of the picture that the windows of both layers cover. A field
+    /// shows them all, also those that the counters do not reach.
+    #[must_use]
+    pub fn lines(&self) -> Range<u32> {
+        let Some(timing) = self.timing else {
+            return 0..0;
+        };
+        let windows = [0, 1].into_iter().filter_map(|layer| self.window(layer));
+        let (mut top, mut bottom) = (u32::MAX, 0);
+        for window in windows {
+            top = top.min(window.top / timing.step());
+            bottom = bottom.max(window.bottom.div_ceil(timing.step()));
+        }
+        top.min(bottom)..bottom
+    }
+
     /// Where layer 0 or 1 shows: its programmed window without the parts in
     /// horizontal sync and after the end of the line,
     /// `single-source (Geartowns)`. None if nothing is left.
@@ -315,9 +406,7 @@ impl Crtc {
         let (Some(timing), Some(position)) = (self.timing, self.position(uptime)) else {
             return status;
         };
-        // A 15 kHz mode always has the 525 half lines of the television field.
-        let alternates = timing.odd || !timing.high_rate();
-        status |= u8::from(alternates && beam.starts_in_mid_line()) << 3;
+        status |= u8::from(timing.alternates() && beam.starts_in_mid_line()) << 3;
         for layer in 0..2 {
             let window = self.programmed_window(layer);
             let across = (window.left..window.right).contains(&position.clock);

@@ -199,6 +199,120 @@ fn a_high_rate_line_takes_a_television_line() {
 }
 
 #[test]
+fn two_fields_show_every_line_of_a_picture() {
+    for (mode, lines) in [
+        (VGA_31, 240),
+        (TEXT_24, 200),
+        (WIDE_15, 240),
+        (GAME_15, 240),
+    ] {
+        let crtc = running(mode);
+        let [_, _, _, _, _, _, top, bottom, _] = mode.map(u32::from);
+        assert!((lines..=lines + 1).contains(&(crtc.lines().len() as u32)));
+        let high_rate = mode == VGA_31 || mode == TEXT_24;
+        let mut seen = alloc::vec![];
+        for mid_line_field in [false, true] {
+            let mut count = 0;
+            for line in crtc.lines() {
+                let Some(shown) = crtc.shown(line, mid_line_field) else {
+                    panic!("no line");
+                };
+                // These high-rate modes have a whole number of lines, so no
+                // field adds the field offset.
+                assert_eq!(shown.second_field, mid_line_field && !high_rate);
+                let row = crtc.row(0, LAYER, shown.half_line, shown.second_field);
+                let inside = (top..bottom).contains(&shown.half_line);
+                assert_eq!(row.is_some(), inside);
+                if inside {
+                    seen.push((shown.half_line, shown.second_field));
+                    count += 1;
+                }
+            }
+            assert_eq!(count, lines);
+        }
+        seen.sort_unstable();
+        // 24 and 31 kHz: each line in one field. 15 kHz: each line in both,
+        // with and without the field offset.
+        let step = if high_rate { 1 } else { 2 };
+        for (index, half_line) in (top..bottom).step_by(2).enumerate() {
+            let [first, last] = [seen[index * step], seen[index * step + step - 1]];
+            assert_eq!(first, (half_line, false));
+            assert_eq!(last, (half_line, !high_rate));
+        }
+        assert_eq!(seen.len(), (bottom - top) as usize / 2 * step);
+    }
+}
+
+#[test]
+fn the_beam_passes_one_picture_line_in_a_television_line() {
+    for (mode, start) in [(VGA_31, 22), (TEXT_24, 22), (WIDE_15, 0), (GAME_15, 0)] {
+        let crtc = running(mode);
+        let first = u32::from(mode[2]) / 2;
+        if start != 0 {
+            assert_eq!(crtc.scan(start * LINE - 1), None);
+        }
+        for line in 0..262 - start as u32 {
+            // The 15 kHz lines are not exactly as long as those of the field.
+            let time = (start + u64::from(line)) * LINE + LINE / 2;
+            let Some(scan) = crtc.scan(time) else {
+                panic!("no beam");
+            };
+            let first = if start == 0 { first } else { 0 };
+            assert_eq!(scan.line, first + line);
+            let middle = u32::from(mode[1]).div_ceil(2);
+            assert!(scan.clock.abs_diff(middle) < middle / 4, "{line} {scan:?}");
+            // Palette writes show lower with one of the dot clocks.
+            let lead = if mode == VGA_31 { 17 } else { 0 };
+            let expected = Scan {
+                line: scan.line + lead,
+                ..scan
+            };
+            assert_eq!(crtc.palette_scan(time), Some(expected));
+        }
+    }
+    // With that, the last line of a 480-line picture is the last of the field.
+    let crtc = running(VGA_31);
+    let last = crtc.palette_scan(FIELD - 1).map(|scan| scan.line);
+    assert_eq!(last, Some(crtc.lines().end - 1));
+}
+
+#[test]
+fn a_high_rate_mode_with_an_odd_field_alternates() {
+    let mut mode = TEXT_24;
+    mode[3] -= 1;
+    let crtc = running(mode);
+    for mid_line_field in [false, true] {
+        let shown = crtc.shown(20, mid_line_field);
+        let half_line = if mid_line_field { 82 } else { 80 };
+        let second_field = mid_line_field;
+        assert_eq!(
+            shown,
+            Some(Shown {
+                half_line,
+                second_field
+            })
+        );
+    }
+}
+
+#[test]
+fn the_lines_cover_both_windows() {
+    let mut crtc = running(GAME_15);
+    set(&mut crtc, VDS0, 0x101);
+    set(&mut crtc, VDS0 + 1, 0x105);
+    set(&mut crtc, VDS0 + 2, 0x140);
+    set(&mut crtc, VDS0 + 3, 0x143);
+    assert_eq!(crtc.lines(), 0x80..0xa2);
+    // A layer without a window does not count, and a picture may have none.
+    set(&mut crtc, VDS0 + 2, 0x143);
+    assert_eq!(crtc.lines(), 0x80..0x83);
+    set(&mut crtc, VDS0, 0x105);
+    assert_eq!(crtc.lines(), 0..0);
+    assert_eq!(Crtc::default().lines(), 0..0);
+    assert_eq!(Crtc::default().shown(0, false), None);
+}
+
+#[test]
 fn the_line_rate_that_separates_the_modes() {
     // The last line length of each clock at 23 600 Hz or more.
     for (clock, line) in [(0, 1212), (1, 1040), (2, 1066), (3, 892)] {

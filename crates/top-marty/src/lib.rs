@@ -217,6 +217,12 @@
 //!     and a write cycle for 3.39; the later cycles of one read operand overlap
 //!     the first and take 3.28. Fitted to loops measured on a console,
 //!     `single-source (Geartowns)`.
+//! 39. **Lines of the picture.** A 15 kHz mode shows each line in both fields,
+//!     the second with the field offset. A 24 or 31 kHz mode shows every other
+//!     line of the controller in each field, `single-source (Geartowns)`; that
+//!     the field from the middle of a television line has the later ones is a
+//!     `choice`. With the dot clock of the 31 kHz modes, a palette write shows
+//!     17 television lines below the beam, `single-source (Geartowns)`, U-4704.
 //!
 //! # Known unknowns
 //!
