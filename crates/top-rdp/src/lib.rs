@@ -17,13 +17,20 @@
 //! optional depth test \[1].
 //!
 //! This crate has the commands with their fields, the interface registers,
-//! the attribute state, and texture memory with its loads. The rasteriser is plan group
-//! RDP (`docs/research/n64/plan.md`); its pixel rules are written by the
-//! specification ticket R-SPEC-RDP-PIPE first.
+//! the attribute state, texture memory with its loads, and a software
+//! rasteriser. The rasteriser names no host type: its input is command words
+//! and memory behind the [`Dram`] trait, and its output is that memory.
+//!
+//! Each module has the numbered rules of its stage. In the order in which a
+//! pixel meets them: `primitive`, `edge`, `coverage`, `raster` (the four
+//! pipelines), `coord`, `texel`, `combine`, `depth`, `blend`, `dither` and
+//! `framebuffer`. `cost` has the time that commands take, and `capture` a file
+//! format for command lists and their memory.
 //!
 //! Evidence labels: `doc-verified` means read in the cited page on
-//! 2026-12-24; `doc-recalled` means stated from knowledge of \[1] and not
-//! re-read yet.
+//! 2026-12-24; `reference` means taken from the behaviour of \[4], read on the
+//! same day and described in our own words; `doc-recalled` means stated from
+//! knowledge of \[1] and not re-read yet.
 //!
 //! # Register / port map
 //!
@@ -56,12 +63,12 @@
 //!    signed 11.16 and slopes signed 13.16 (`doc-verified` \[2]).
 //! 3. The cycle type in the mode word selects one of four pipelines:
 //!    one-cycle, two-cycle, copy and fill (`doc-verified` \[2]). Copy and
-//!    fill bypass the combiner and blender (`doc-recalled` \[1]). Right and
+//!    fill bypass the combiner and blender (`doc-verified` \[5]). Right and
 //!    lower rectangle bounds are exclusive in the first two and inclusive
 //!    in the others (`doc-verified` \[2]).
 //! 4. The frame buffer and depth buffer use the hidden ninth bit of memory
 //!    bytes for coverage and for part of the depth delta, so the memory the
-//!    RDP writes is wider than what the processors see (`doc-recalled` \[1]).
+//!    RDP writes is wider than what the processors see (`doc-verified` \[2]).
 //! 5. Opcodes without a command of their own act as one-word no-operations
 //!    (`doc-verified` \[2], which asks for more tests: U-5138).
 //! 6. Attribute changes take effect at a pipeline depth, which is why the
@@ -78,9 +85,11 @@
 //!
 //! - U-5135: drawing and loading time, and when the busy bits clear.
 //! - U-5136: texture-load edge cases.
-//! - U-5137: chroma-key combiner behaviour.
+//! - U-5137: chroma key on the console, against the reference.
 //! - U-5138: whether every unnamed opcode is a no-operation.
 //! - U-5139: a transfer that waits while the flush flag is set.
+//! - U-5140: the noise generator.
+//! - U-5141: shade and depth of rectangles.
 //!
 //! # References
 //!
@@ -91,6 +100,15 @@
 //!    <https://n64brew.dev/wiki/Reality_Display_Processor/Commands>.
 //! 3. N64brew wiki, *Reality Display Processor/Interface*,
 //!    <https://n64brew.dev/wiki/Reality_Display_Processor/Interface>.
+//! 4. *angrylion-rdp-plus*, commit
+//!    `9c8b9ed3e7d7f00dff8bc872ccdd3fba1a3673fc`,
+//!    `src/core/n64video/rdp/`: `rasterizer.c`, `coverage.c`, `tcoord.c`,
+//!    `tmem.c`, `tex.c`, `combiner.c`, `blender.c`, `zbuffer.c`, `dither.c`,
+//!    `fbuffer.c`, `rdram.c`. Read for behaviour; no code was taken.
+//! 5. N64brew wiki, *Reality Display Processor/Pipeline*,
+//!    <https://n64brew.dev/wiki/Reality_Display_Processor/Pipeline>.
+//! 6. N64brew wiki, *Reality Display Processor/Hazards*,
+//!    <https://n64brew.dev/wiki/Reality_Display_Processor/Hazards>.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -102,12 +120,33 @@
     reason = "command fields are explicit fixed-width bit patterns"
 )]
 
+extern crate alloc;
+
+mod blend;
+pub mod capture;
+mod combine;
 pub mod command;
+mod coord;
+pub mod cost;
+mod coverage;
+mod depth;
+mod dither;
 pub mod dp;
+mod edge;
+mod framebuffer;
 mod load;
+mod pipeline;
+mod primitive;
+mod raster;
 mod state;
+mod texel;
 
 pub use command::Opcode;
 pub use dp::Dp;
+pub use edge::{Line, Walker};
+pub use framebuffer::{Dram, WriteBuffer};
 pub use load::TextureSource;
+pub use pipeline::{PIPELINE_CHUNK, PIPELINE_VERSION, Pipeline};
+pub use primitive::Primitive;
+pub use raster::Rasterizer;
 pub use state::{Attributes, TILES, TMEM_BYTES, Tile, Tmem};
