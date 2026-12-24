@@ -11,7 +11,20 @@ filed_from: "[Joybus specification](../../crates/top-joybus/src/lib.rs) (family 
 
 ## What is known
 
-The documentation gives the boot window as about five seconds and describes the serial protocol's bit times. Durations in clock units were not collected.
+From the N64brew wiki pages *Joybus Protocol* and *PIF-NUS* (read 2026-12-24,
+community documentation):
+
+- a bit lasts 4 microseconds, the console's stop bit 3 and a device's 4;
+- the PIF listens for an answer about 7 microseconds after the stop bit, or
+  about 520 when bit 2 of the command byte is set;
+- a pak must start its answer within about 62.5 microseconds;
+- a reset signal lasts 1 millisecond;
+- software must end the boot phase within about 5 seconds, and a reset
+  follows its warning interrupt by 500 milliseconds.
+
+Open are the time the PIF needs to parse a frame, the gap between channels,
+the timeout for a silent device, and the time to move the 64 bytes between
+the PIF and the RCP.
 
 ## Current code path
 
@@ -19,4 +32,5 @@ The documentation gives the boot window as about five seconds and describes the 
 
 ## How to settle
 
-Ticket R-SPEC-PIF and plan ticket JOY-12.
+Ticket R-SPEC-PIF reads the firmware disassembly the page cites, which bounds
+the processing time; plan ticket JOY-12 implements the result.
