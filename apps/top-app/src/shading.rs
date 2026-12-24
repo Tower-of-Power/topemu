@@ -265,6 +265,7 @@ pub(crate) struct DesktopOptions {
     declared: Vec<(System, VideoOptions)>,
     odyssey2: VideoOptions,
     intv: VideoOptions,
+    psx: VideoOptions,
     vb: VideoOptions,
     /// The page of a system without options of its own.
     plain: VideoOptions,
@@ -358,6 +359,7 @@ impl Default for DesktopOptions {
         let declared = declared_options(&shader, &video_category);
         let odyssey2 = odyssey2_options(&shader, video_category.clone());
         let intv = intv_options(&shader, video_category.clone());
+        let psx = psx_options(&shader, video_category.clone());
         let vb = vb_options(&shader, video_category.clone());
         let plain = VideoOptions {
             rows: vec![shader.clone()],
@@ -435,6 +437,7 @@ impl Default for DesktopOptions {
             declared,
             odyssey2,
             intv,
+            psx,
             vb,
             plain,
             ngp,
@@ -594,6 +597,18 @@ fn odyssey2_options(shader: &OptionDef, video_category: OptionCategory) -> Video
 /// Intellivision settings: the console model and the shader.
 fn intv_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
     let (mut categories, mut rows) = crate::launch::intv::options();
+    categories.push(video_category);
+    rows.push(shader.clone());
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: None,
+    }
+}
+
+/// `PlayStation` settings: the console region and the shader.
+fn psx_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
+    let (mut categories, mut rows) = crate::launch::psx::options();
     categories.push(video_category);
     rows.push(shader.clone());
     VideoOptions {
@@ -951,6 +966,7 @@ impl DesktopOptions {
             System::Lynx => (&self.lynx, Layout::Lynx, None, None, false),
             System::Odyssey2 => (&self.odyssey2, Layout::Odyssey2, None, None, false),
             System::Intellivision => (&self.intv, Layout::Gamecom, None, None, false),
+            System::Psx => (&self.psx, Layout::Gamecom, None, None, false),
             System::VirtualBoy => (&self.vb, Layout::Gamecom, None, None, false),
             System::PcEngine | System::SuperGrafx => {
                 (&self.pce, Layout::PcEngine, None, None, false)
@@ -1218,6 +1234,7 @@ mod tests {
                 top_runtime::launch::odyssey2::odyssey2_option_schema().1,
             ),
             ("Intellivision", crate::launch::intv::options().1),
+            ("PlayStation", crate::launch::psx::options().1),
             ("Virtual Boy", crate::launch::vb::options()),
             ("PC Engine", crate::launch::pce::options().1),
             ("PC Engine CD", crate::launch::pce::disc_options().1),

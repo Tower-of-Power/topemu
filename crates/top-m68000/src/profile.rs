@@ -80,7 +80,9 @@ pub trait Tables: Sealed + Sized + 'static {
         entry: &Entry<Self::Act>,
         uop: Uop<Self::Act>,
     ) -> Self::Cond;
-    fn capture_fault(state: &mut Scalars, req: CycleReq, uop: Uop<Self::Act>, odd: bool);
+    /// `data` is what the bus returned with a bus error (`Cycle::data`), and 0
+    /// for an odd address.
+    fn capture_fault(state: &mut Scalars, req: CycleReq, uop: Uop<Self::Act>, odd: bool, data: u32);
 }
 
 /// Motorola MC68000 and MC68HC000.
@@ -146,7 +148,7 @@ impl Tables for Mc68000 {
         state.dispatch(act, entry, uop)
     }
     #[inline]
-    fn capture_fault(state: &mut Scalars, req: CycleReq, uop: Uop, odd: bool) {
+    fn capture_fault(state: &mut Scalars, req: CycleReq, uop: Uop, odd: bool, _data: u32) {
         state.capture_fault(req, uop, odd);
     }
 }

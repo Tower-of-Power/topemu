@@ -438,15 +438,16 @@ fn change_inputs(inputs: &mut Inputs, rng: &mut Rng, bus: &mut FuzzBus, now: u64
 
 #[test]
 fn random_guest_data_and_inputs_never_panic() {
-    random_guest::<M68000>();
+    random_guest::<M68000>(4_000);
 }
 
 #[test]
 fn random_guest_data_and_inputs_never_panic_on_the_scc68070() {
-    random_guest::<Cpu<Scc68070>>();
+    // Its address errors take longer, so fewer instructions fit in a call.
+    random_guest::<Cpu<Scc68070>>(5_000);
 }
 
-fn random_guest<M: Core>() {
+fn random_guest<M: Core>(calls: u64) {
     let mut totals = [0_u64; 5];
     for seed in 1..=32_u64 {
         let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
@@ -493,7 +494,7 @@ fn random_guest<M: Core>() {
         let mut file_rig = FileRig::<M>::new(cfg, regs);
         let mut inputs = Inputs::default();
         let mut last = cpu.now();
-        for call in 0..4_000 {
+        for call in 0..calls {
             let now = cpu.now();
             change_inputs(&mut inputs, &mut rng, &mut bus, now);
             let until = now + 1 + rng.below(64);

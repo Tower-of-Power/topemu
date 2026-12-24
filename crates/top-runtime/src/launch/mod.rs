@@ -17,4 +17,5 @@ pub mod lynx;
 pub mod md;
 pub mod odyssey;
 pub mod odyssey2;
+pub mod psx;
 pub mod vb;

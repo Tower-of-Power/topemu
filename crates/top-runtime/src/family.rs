@@ -37,7 +37,10 @@ mod channelf;
 mod coleco;
 mod gamecom;
 mod intv;
+mod psx;
 mod vb;
+
+pub(crate) use psx::{CARD as PSX_CARD, SAVES as PSX_SAVES};
 
 /// The families that answer here.
 pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[
@@ -45,6 +48,7 @@ pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[
     (Family::Coleco, &coleco::ColecoVision),
     (Family::Gamecom, &gamecom::Gamecom),
     (Family::Intellivision, &intv::Intellivision),
+    (Family::Psx, &psx::PlayStation),
     (Family::VirtualBoy, &vb::VirtualBoy),
 ];
 
@@ -53,6 +57,12 @@ pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[
 pub fn of(family: Family) -> Option<&'static dyn FamilyRuntime> {
     let row = FAMILIES.iter().find(|(row, _)| *row == family);
     row.map(|(_, runtime)| *runtime)
+}
+
+/// The family's answers when it starts through [`FamilyRuntime::prepare`].
+#[must_use]
+pub fn starting(family: Family) -> Option<&'static dyn FamilyRuntime> {
+    of(family).filter(|runtime| runtime.starts())
 }
 
 pub trait FamilyRuntime: Sync {
@@ -70,6 +80,12 @@ pub trait FamilyRuntime: Sync {
     /// Settings of the family, in English and without a page.
     fn options(&self) -> Vec<OptionDef> {
         Vec::new()
+    }
+
+    /// Whether the family answers [`Self::prepare`]. The rest of the list is
+    /// here for its ports, and the desktop starts it with code of its own.
+    fn starts(&self) -> bool {
+        false
     }
 
     /// Whether a medium can go in the place `role` of some model. It reads the

@@ -1027,6 +1027,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if crate::launch::pcfx::game_key(key) {
             return Some(System::PcFx);
         }
+        if crate::launch::psx::game_key(key) {
+            return Some(System::Psx);
+        }
         if crate::launch::a8::console_key(key) {
             return Some(System::Atari8Bit);
         }

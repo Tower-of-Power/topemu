@@ -51,6 +51,10 @@ impl FamilyRuntime for Gamecom {
         gamecom_option_schema()
     }
 
+    fn starts(&self) -> bool {
+        true
+    }
+
     fn check_medium(&self, _role: &str, Medium::Bytes(image): &Medium) -> Result<(), StartError> {
         match Cartridge::new((**image).into()) {
             Ok(_) => Ok(()),

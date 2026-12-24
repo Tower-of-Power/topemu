@@ -1035,6 +1035,7 @@ pub(crate) fn scoped_page(full: &BiosPage, system: top_ui::game_list::System) ->
     }
 }
 
+#[allow(clippy::too_many_lines)] // One row for each slot.
 pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
     match slot {
         Slot::Tmss => (
@@ -1100,6 +1101,18 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
         Slot::IntvGrom => (
             "Intellivision graphics ROM",
             "Needed to run games on every Intellivision model.",
+        ),
+        Slot::PsxJapan => (
+            "PlayStation BIOS · Japan",
+            "Needed to run Japanese PlayStation discs.",
+        ),
+        Slot::PsxAmerica => (
+            "PlayStation BIOS · North America",
+            "Needed to run North American PlayStation discs.",
+        ),
+        Slot::PsxEurope => (
+            "PlayStation BIOS · Europe",
+            "Needed to run European PlayStation discs.",
         ),
         Slot::ChannelfFirst => (
             "Channel F first firmware ROM",

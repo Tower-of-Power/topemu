@@ -420,6 +420,29 @@ impl From<Civil> for Time {
     }
 }
 
+/// What the battery keeps while the console is off, with the pins released
+/// (quirk 13). The one-second pulse of quirk 10 follows from the divider, so
+/// it goes on. The minute and hour pulses are not in it: one that a power cut
+/// interrupts, 122 us long, is lost.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Kept {
+    /// Registers 0 to C.
+    pub digits: [u8; DIGITS],
+    /// Crystal cycles into the running second.
+    pub divider: u16,
+    /// False from a divider reset until the divider next wraps (quirk 7).
+    pub armed: bool,
+}
+
+impl Kept {
+    /// Whether a chip can hold this: no bit that its registers do not have, and
+    /// a divider below a second.
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        self.digits == stored(self.digits) && self.divider < CYCLES_PER_SECOND
+    }
+}
+
 /// The chip: its digits, latch, pins and divider.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Msm58321 {
@@ -761,6 +784,27 @@ impl Msm58321 {
     /// Puts back what the battery kept. Bits that do not exist are dropped.
     pub fn set_registers(&mut self, registers: [u8; DIGITS]) {
         self.digits = stored(registers);
+    }
+
+    /// What the battery keeps from here on.
+    #[must_use]
+    pub fn kept(&self) -> Kept {
+        let mut off = *self;
+        off.set_control(Control::LOW);
+        Kept {
+            digits: off.digits,
+            divider: off.divider,
+            armed: off.armed,
+        }
+    }
+
+    /// Puts back what [`Msm58321::kept`] gave, into a chip with its pins low.
+    /// Bits that do not exist are dropped.
+    pub fn put_back(&mut self, kept: Kept) {
+        self.digits = stored(kept.digits);
+        self.divider = kept.divider % CYCLES_PER_SECOND;
+        self.armed = kept.armed;
+        self.carries = 0;
     }
 
     /// How many times the guest loaded a time or date digit. A digit that

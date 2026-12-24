@@ -1,0 +1,10 @@
+family psx sony.psx layout=Gamecom recording=psx disc=psx
+files psx data/Saves/psx-card-af07e62f6a66f5ef5e2e190d7e012c8d.mcr data/States/<key>.slot1.state
+system sony.psx "Sony - PlayStation" "PlayStation" PS1 7e96ce catalog
+page sony.psx shader.sony.psx layout=Gamecom console=- controls=- enhanced-psg=false
+options sony.psx psx.region=auto shader=off
+bios sony.psx psx-bios-japan psx-bios-usa psx-bios-europe
+bios-row psx-bios-europe "PlayStation BIOS · Europe"
+bios-row psx-bios-japan "PlayStation BIOS · Japan"
+bios-row psx-bios-usa "PlayStation BIOS · North America"
+play psx cheats=None advance=field
