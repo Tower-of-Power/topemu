@@ -156,7 +156,9 @@
 //!     is `00` until a command moves the head, `single-source (Geartowns)`.
 //! 26. **CD request.** Status bit 7 rises with the answer and again with each
 //!     packet that is left when one was read, if the last command asked for the
-//!     interrupt; only control bit 7 or a reset clears it. `consensus` \[3]\[4].
+//!     interrupt; control bit 7 or a reset clears it. `consensus` \[3]\[4]. A
+//!     sector sets it without the interrupt line if the command did not ask for
+//!     that, `single-source (Geartowns)`.
 //! 27. **Display controller registers.** The index has five bits. The
 //!     registers keep all 16 bits, `single-source (Geartowns)`. The high byte of
 //!     register `1Eh` is live: the display windows, the field and the syncs,
@@ -224,12 +226,38 @@
 //!     `choice`. In a high-rate mode with the dot clock of the 31 kHz modes, a
 //!     palette write shows 17 television lines below the beam,
 //!     `single-source (Geartowns)`, U-4704.
+//! 40. **CD reads.** The parameters are the first and the last frame, each as
+//!     minute, second and frame in decimal digits, counted from 150 frames
+//!     before the first sector. `02h` gives the 2048 bytes after the header,
+//!     `01h` the 2336 bytes after it, and `03h` the 2340 bytes from it on,
+//!     `consensus` \[3]\[4]. The answer `00` and the state comes even if bit 5
+//!     does not ask for it, then `22 02` for each sector and `06 02` at the
+//!     end, `single-source (Geartowns)`. Port `04C6h` starts the transfer of
+//!     the sector that is ready: bit 4 by DMA, bit 3 by the processor, and DMA
+//!     if both are set. The controller ends it after the last byte; a DMA count
+//!     that ends sooner drops the rest. Only DMA sets status bit 6, with its
+//!     own enable and clear. `single-source (Geartowns)`.
+//! 41. **CD buffer.** The pickup reads a sector each 1/75 s and stops when the
+//!     8 KiB buffer holds three whole ones. A place that gets free starts it
+//!     again, one sector time later. The next packet comes 1 ms after a
+//!     transfer or when its sector arrives. `single-source (Geartowns)`.
+//! 42. **End of a read.** `06 02` comes 0.8 ms after the packet of the last
+//!     sector, also if nobody took that sector. Its request then waits for the
+//!     end of the transfer, and the packet itself waits for a processor
+//!     transfer that has begun. `single-source (Geartowns)`.
+//! 43. **CD errors.** A sector whose transfer does not start in 0.1 s is lost:
+//!     the queue is emptied and gets `21 0F`, and the read stops. The last
+//!     sector has no such limit. A read that starts after the last track gets
+//!     `21 80` after 2.65 s, and a sector that cannot be read or is audio after
+//!     two turns of the disc. One that starts before frame 150 gets no more
+//!     answer, and one without a disc gets `21 09`. `single-source (Geartowns)`.
 //!
 //! # Known unknowns
 //!
 //! - U-4704: 24 and 31 kHz modes in the television field.
 //! - U-4705: exact dot clocks.
 //! - U-4710: high byte of a DMA address.
+//! - U-4708: seek, spin-up and rotation of the CD drive.
 //! - U-4709: purpose of CD commands `81h`, `86h`, `1Fh` and `9Fh`.
 //! - U-4711: memory expansion.
 //! - U-4712: mirrors of the video memory views.
