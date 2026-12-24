@@ -13,8 +13,8 @@ filed_from: "[research note](../research/marty/README.md)"
 
 **Why it matters** — The button does nothing.
 
-**What the references say** — Geartowns (`ref: Geartowns@c2fcd462ea2c471ac5675fb8b00b38a5607a2acc`) returns it on bit 6 of the pad port. the *FM TOWNS Technical Databook* (3rd ed.) describes the computers' pad, which lacks it.
+**What the references say** — Geartowns (`ref: Geartowns@c2fcd462ea2c471ac5675fb8b00b38a5607a2acc`, `src/input/input.cpp`) and the FPGA core (`ref: Marty_MiSTer@06075787a98427c88db447717e09fb4b066de097`, `rtl/mainboard/towns_padport.sv`) agree: bit 6 of the pad port reads one while the button is held and the common line is one, else zero. With other units the bit returns the common line. Neither cites a measurement. The *FM TOWNS Technical Databook* (3rd ed.) describes the computers' pad, which lacks it.
 
-**How it could be settled** — The pad test of the public discs with a console pad.
+**How it could be settled** — The pad test of the public hardware tests (`ref: fmtowns-tests@248c37a0385aa92ca4736249ea8e3d1bfe500ee0`, `disc4-input-storage/t41_pad.c`) with a console pad. It names the bit, its level and the state of the common line. We found no published result.
 
-**Current implementation choice** — Bit 6, active low, readable like the trigger buttons.
+**Current implementation choice** — As in both references. See `Unit::read` in `crates/top-marty/src/pad.rs`. What the system software does with it is not known.
