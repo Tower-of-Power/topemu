@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! # Yamaha AICA sound chip
 //!
-//! Skeleton of the Dreamcast plan (`docs/research/dc/plan.md`, ticket
-//! AICA-01). Never compiled when it was written: the crate is not a
-//! workspace member yet. Registers only: no sound is produced.
+//! Part of the Dreamcast plan (`docs/research/dc/plan.md`). [`chip`] joins the
+//! sample playback of the slots ([`play`]), their envelopes ([`envelope`]) and
+//! oscillators ([`lfo`]), the mixer ([`mixer`]), the effects DSP ([`dsp`]), and
+//! the interrupts and timers ([`common`]). The clock ([`clock`]) stands alone.
+//! The low-pass filter and the noise source do not exist yet.
 //!
 //! ## Overview
 //!
@@ -62,9 +64,12 @@
 //!   through the chip.
 //! - U-5251: what the ARM7DI does here on a data abort or an address
 //!   exception (nothing on the board can abort).
-//! - U-5252: the exact envelope, filter and ADPCM arithmetic.
+//! - U-5252: the exact envelope and filter arithmetic, and the rounding of
+//!   the ADPCM decoder.
 //! - U-5253: read-back of write-only registers, and details of the ARM's
 //!   interrupt request.
+//! - U-5258: the places of the fields in a DSP step, the packed sample
+//!   format, and the order of the work inside a step.
 //!
 //! ## References
 //!
@@ -85,13 +90,22 @@
 #![forbid(unsafe_code)]
 
 pub mod arm_bus;
+pub mod chip;
 pub mod clock;
 pub mod common;
+pub mod dsp;
+pub mod envelope;
+pub mod lfo;
+pub mod mixer;
+pub mod play;
 pub mod slot;
 
 pub use arm_bus::{ArmClock, ArmTarget, Side};
+pub use chip::Chip;
 pub use clock::Clock;
 pub use common::{CommonRegs, Effect, Interrupt};
+pub use dsp::SoundMemory;
+pub use play::Playback;
 pub use slot::{SLOTS, SampleFormat, SlotRegs};
 
 /// Output sample rate in hertz.

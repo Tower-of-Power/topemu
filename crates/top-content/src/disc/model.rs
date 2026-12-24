@@ -22,6 +22,10 @@
 //! filter state, packet/DMA and clock continuations — never codec objects
 //! or the soundtrack itself.
 //!
+//! A disc with applied SBI/LSD records uses the sidecar identity domain
+//! defined in `sidecar.rs`. Its frame hashes include the final packed
+//! subcode, and its manifest publishes the sidecar's absolute frame list.
+//!
 //! # Behaviour and quirks
 //!
 //! ## Synthesized subcode `pq-position-v1`
@@ -528,6 +532,9 @@ pub struct DiscManifest {
     pub session_diagnostic: SessionDiagnostic,
     /// Exact Redump pressing identity when a session layout matched.
     pub jaguar_cd_sha1: Option<[u8; 20]>,
+    /// Applied Q-channel corrections and their absolute frame addresses.
+    /// The separate sector evidence still describes the original container.
+    pub sidecar: Option<Arc<top_disc::subchannel::Sidecar>>,
     /// Import record outside the canonical hash.
     pub provenance: Provenance,
 }
@@ -594,6 +601,7 @@ pub(crate) struct BuiltDisc {
     pub lead_out: u32,
     pub markers: Option<Vec<u8>>,
     pub sessions: Vec<CdSession>,
+    pub density: Option<top_disc::DensityMap>,
     pub session_diagnostic: SessionDiagnostic,
     pub layout_notes: Vec<String>,
     pub jaguar_cd_sha1: Option<[u8; 20]>,
@@ -649,13 +657,21 @@ impl BuiltDisc {
                             absolute: point.absolute,
                         })
                         .collect(),
-                    stored_pregap: status(track.stored_gap != 0 && pregap_raw),
+                    stored_pregap: if self.density.is_some() && track.stored_gap == 0 {
+                        CdRawStatus::Synthesized
+                    } else {
+                        status(track.stored_gap != 0 && pregap_raw)
+                    },
                     virtual_pregap: track.virtual_status,
                 }
             })
             .collect();
-        let layout = CdLayout::new(sessions.into_boxed_slice(), tracks)
-            .map_err(|reason| DiscError::new(ErrorKind::InvalidTimeline, reason))?;
+        let sessions = sessions.into_boxed_slice();
+        let layout = match &self.density {
+            Some(density) => CdLayout::with_density(sessions, tracks, density.clone()),
+            None => CdLayout::new(sessions, tracks),
+        }
+        .map_err(|reason| DiscError::new(ErrorKind::InvalidTimeline, reason))?;
         let tracks = self
             .tracks
             .iter()

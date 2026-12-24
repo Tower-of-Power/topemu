@@ -54,17 +54,36 @@ pub const WRITE_ENABLE: u32 = 8;
 const FROM_1950_TO_1970: u64 = 7305 * 86_400;
 
 /// The clock and its registers.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Clock {
     #[id(1)]
     seconds: u32,
     /// Crystal cycles since the last whole second.
     #[id(2)]
+    #[range(0..32_768)]
     fraction: u32,
     #[id(3)]
     writable: bool,
     #[id(4)]
     date_writes: u32,
+}
+
+impl Clock {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            seconds: 0,
+            fraction: 0,
+            writable: false,
+            date_writes: 0,
+        }
+    }
+}
+
+impl Default for Clock {
+    fn default() -> Self {
+        Self::blank()
+    }
 }
 
 impl Clock {

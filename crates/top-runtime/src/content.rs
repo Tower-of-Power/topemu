@@ -27,6 +27,7 @@ pub const CARTRIDGE_SYSTEMS: &[(&str, &str)] = &[
     ("a78", Family::Atari7800.label()),
     ("lynx", Family::Lynx.label()),
     ("a52", Family::Atari5200.label()),
+    ("a8", Family::Atari8Bit.label()),
     ("gb", Family::GameBoy.label()),
     ("gbc", Family::GameBoyColor.label()),
     ("gba", Family::GameBoyAdvance.label()),
@@ -36,6 +37,7 @@ pub const CARTRIDGE_SYSTEMS: &[(&str, &str)] = &[
     ("pce", Family::PcEngine.label()),
     ("sgx", Family::SuperGrafx.label()),
     ("jag", Family::Jaguar.label()),
+    ("coleco", Family::Coleco.label()),
     ("neogeo", Family::NeoGeo.label()),
     ("odyssey2", Family::Odyssey2.label()),
     ("ngp", Family::NeoGeoPocket.label()),
@@ -43,6 +45,7 @@ pub const CARTRIDGE_SYSTEMS: &[(&str, &str)] = &[
     ("gamecom", Family::Gamecom.label()),
     ("intv", Family::Intellivision.label()),
     ("vb", Family::VirtualBoy.label()),
+    ("channelf", Family::Channelf.label()),
     profile(top_session::SmsBoard::Sms1ExportNtsc),
     profile(top_session::SmsBoard::Sms2ExportNtsc),
     profile(top_session::SmsBoard::SmsJapanNtsc),
@@ -84,8 +87,8 @@ pub fn family_choice(choice: Option<&str>) -> FamilyChoice {
         return FamilyChoice::Auto;
     };
     match Family::from_key(key) {
-        // The picker offers neither, so neither was ever read back.
-        Some(Family::S32x | Family::NeoGeoCd) => FamilyChoice::Auto,
+        // The picker offers none of them: a cartridge file cannot be one.
+        Some(Family::S32x | Family::NeoGeoCd | Family::Psx) => FamilyChoice::Auto,
         Some(family) => FamilyChoice::Explicit(family),
         None => top_session::SmsBoard::SMS_PROFILES
             .into_iter()
@@ -384,7 +387,7 @@ fn is_media(path: &Path) -> bool {
         "a52", "car", "lnx", "lyx", "o", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "gba",
         "agb", "sfc", "smc", "swc", "fig", "nes", "unf", "unif", "fds", "qd", "neo", "iso", "cue",
         "chd", "zip", "7z", "wav", "flac", "ogg", "mp3", "m3u", "pce", "sgx", "atr", "xfd", "atx",
-        "cas", "xex", "obx", "exe", "com",
+        "cas", "xex", "obx", "exe", "com", "col",
     ];
     path.extension()
         .and_then(|ext| ext.to_str())

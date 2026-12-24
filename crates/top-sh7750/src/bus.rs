@@ -52,6 +52,10 @@ pub trait Bus {
     fn cache_block(&mut self, op: CacheOp, address: u32) -> Result<(), Fault>;
     /// LDTLB: PTEH, PTEL and PTEA go to the UTLB entry MMUCR.URC names.
     fn load_tlb(&mut self);
+    /// The accesses that follow are made in privileged or in user mode. The
+    /// core calls it only when the mode changes inside a step: RTE restores
+    /// SR before its slot runs.
+    fn set_privileged(&mut self, _privileged: bool) {}
 
     /// Quadword read of FMOV: the longword at `address` in the upper half
     /// (the even FPU register), the one at `address + 4` in the lower half.

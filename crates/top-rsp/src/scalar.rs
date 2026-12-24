@@ -47,10 +47,26 @@ pub enum Step {
 }
 
 /// Registers of the scalar core and the vector unit.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Core {
     pub registers: Registers,
     pub vector: VectorUnit,
+}
+
+impl Default for Core {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Core {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            registers: Registers::blank(),
+            vector: VectorUnit::blank(),
+        }
+    }
 }
 
 pod_struct!(Core { 1 => registers: Registers, 2 => vector: VectorUnit });

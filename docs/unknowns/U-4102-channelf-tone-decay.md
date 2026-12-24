@@ -17,4 +17,4 @@ filed_from: "[tone circuit](../../crates/top-channelf/src/tone.rs)"
 
 **How it could be settled** — A recording of the output with one long tone, with the same tone rewritten every 10 ms, and with a change to silence.
 
-**Current implementation choice** — A half-life of 9 ms applied once per scanline, a restart only on a change of selection, and immediate silence.
+**Current implementation choice** — A half-life of 9 ms applied once per scanline, a restart only on a change of selection, and immediate silence. No source gives a loudness: full amplitude is a third of the mixer's range, the level of one sound channel of the Intellivision in this project.

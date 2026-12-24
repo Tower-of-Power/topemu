@@ -102,6 +102,7 @@ fn size(s: &str) -> Result<&'static str> {
 #[derive(Default)]
 struct Tables {
     ops: Vec<String>,
+    clocks: Vec<u8>,
     node_edges: Vec<String>,
     edges: Vec<String>,
     loops: Vec<String>,
@@ -131,6 +132,7 @@ impl Tables {
                 "Uop {{ kind: Kind::{:?}, flags: UopFlags({}), act: Act::{} }}",
                 node.op.kind, node.op.flags, node.action
             ));
+            self.clocks.push(node.clocks);
             let edges = self.edges(&node.edges, base)?;
             self.node_edges.push(format!(
                 "NodeEdges {{ success: {edges}, fault: Fault::{:?} }}",
@@ -378,8 +380,8 @@ fn counters(program: &Program) -> BTreeSet<&str> {
 }
 
 /// The tables of the SCC68070. The crate's types and bus kinds are shared; the
-/// actions and conditions are its own, and `Act::shared` names the MC68000
-/// action whose body runs. `base` holds the MC68000's actions.
+/// actions and conditions are its own, and `Act::body` names the MC68000 action
+/// or the own one whose body runs. `base` holds the MC68000's actions.
 pub fn scc68070(program: &Program, base: &Map<BTreeSet<String>>) -> Result<(Generated, usize)> {
     let mut generated = Generated::new("scc68070");
     generated.behaviour_item(|out| {
@@ -401,6 +403,7 @@ pub fn scc68070(program: &Program, base: &Map<BTreeSet<String>>) -> Result<(Gene
         .form_items(|out| forms(out, program, &mut tables, &counters(program), "Entry<Act>"))?;
     generated.form_items(|out| {
         array(out, "MICRO_OPS", "Uop<Act>", &tables.ops);
+        clocks(out, &tables.clocks);
         array(out, "NODE_EDGES", "NodeEdges", &tables.node_edges);
         array(out, "EDGE_LIST", "Edge<Cond>", &tables.edges);
         Ok(())
@@ -409,25 +412,59 @@ pub fn scc68070(program: &Program, base: &Map<BTreeSet<String>>) -> Result<(Gene
     Ok((generated, tables.ops.len()))
 }
 
+/// One value for each micro-operation, 32 to a line.
+fn clocks(out: &mut String, values: &[u8]) {
+    writeln!(
+        out,
+        "/// Length of an idle, or the clocks a bus cycle has on top of its own.\n#[rustfmt::skip]\npub static CLOCKS: [u8; {}] = [",
+        values.len()
+    )
+    .expect("write to String");
+    for line in values.chunks(32) {
+        let line: Vec<_> = line.iter().map(u8::to_string).collect();
+        writeln!(out, "    {},", line.join(", ")).expect("write to String");
+    }
+    out.push_str("];\n\n");
+}
+
 fn own_actions(out: &mut String, actions: &Map<BTreeSet<String>>, base: &Map<BTreeSet<String>>) {
-    out.push_str("#[derive(Clone, Copy, Debug)]\n#[repr(u16)]\npub enum Act {\n");
-    for name in actions.keys() {
-        writeln!(out, "    {name},").expect("write to String");
+    let own = || actions.keys().filter(|name| !base.contains_key(*name));
+    for (name, variants) in [
+        ("Act", actions.keys().collect::<Vec<_>>()),
+        ("OwnAct", own().collect()),
+    ] {
+        writeln!(
+            out,
+            "#[derive(Clone, Copy, Debug)]\n#[repr(u16)]\npub enum {name} {{"
+        )
+        .expect("write to String");
+        for variant in variants {
+            writeln!(out, "    {variant},").expect("write to String");
+        }
+        out.push_str("}\n\n");
     }
     out.push_str(concat!(
-        "}\n\nimpl Act {\n",
-        "    /// The MC68000 action whose body this action runs, unless it has its own.\n",
-        "    #[must_use]\n",
-        "    #[allow(clippy::too_many_lines, clippy::unnecessary_wraps)]\n",
-        "    pub const fn shared(self) -> Option<crate::Act> {\n",
-        "        match self {\n",
+        "/// Whose body an action runs.\n",
+        "#[derive(Clone, Copy, Debug)]\npub enum Body {\n",
+        "    Shared(crate::Act),\n    Own(OwnAct),\n}\n\n",
+        "impl Act {\n    #[must_use]\n    #[allow(clippy::too_many_lines)]\n",
+        "    pub const fn body(self) -> Body {\n        match self {\n",
     ));
     for name in actions.keys() {
-        if base.contains_key(name) {
-            writeln!(out, "            Self::{name} => Some(crate::Act::{name}),")
-                .expect("write to String");
+        let body = if base.contains_key(name) {
+            format!("Body::Shared(crate::Act::{name})")
         } else {
-            writeln!(out, "            Self::{name} => None,").expect("write to String");
+            format!("Body::Own(OwnAct::{name})")
+        };
+        let arm = format!("            Self::{name} => {body},");
+        if arm.len() <= 100 {
+            writeln!(out, "{arm}").expect("write to String");
+        } else {
+            writeln!(
+                out,
+                "            Self::{name} => {{\n                {body}\n            }}"
+            )
+            .expect("write to String");
         }
     }
     out.push_str("        }\n    }\n}\n\n");

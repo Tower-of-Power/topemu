@@ -12,6 +12,7 @@ use top_bus::{
     av::{FieldWriter, PixelCode, SourceLine, SourceSpan},
 };
 use top_core::{Play, RunOutcome, System};
+use top_disc::DiscSet;
 use top_m68000::Scc68070Scalars;
 use top_mcd212::regs::Channel;
 use top_state::{
@@ -27,17 +28,18 @@ use crate::{
     tests::{CLOCK, HZ50, HZ60, busy, run},
 };
 
-type Player = System<Cdi>;
+pub(crate) type Player = System<Cdi>;
 
 const SECOND: u64 = CdiTimebase::TICKS_PER_SECOND;
 
-fn launch<'a>(config: Config, rom: &Arc<[u8]>) -> Launch<'a> {
+pub(crate) fn launch<'a>(config: Config, rom: &Arc<[u8]>) -> Launch<'a> {
     Launch {
         config,
         system_rom: Some(rom.clone()),
         battery: None,
         now: CivilTime::Y2000,
         away: None,
+        discs: DiscSet::default(),
         pointers: [true, false],
     }
 }
@@ -53,7 +55,7 @@ fn numbered(config: Config, instance: u64) -> Player {
     Cdi::power_on(machine, NonZeroU64::new(instance).unwrap()).unwrap()
 }
 
-fn run_to(player: &mut Player, tick: u64) {
+pub(crate) fn run_to(player: &mut Player, tick: u64) {
     let mut recovery = player.slot();
     let cut = Time::cdi(tick);
     assert!(matches!(
@@ -69,12 +71,12 @@ fn scalars(cpu: &Processor) -> Scc68070Scalars {
     scalars
 }
 
-fn hash(player: &mut Player) -> StateHash {
+pub(crate) fn hash(player: &mut Player) -> StateHash {
     let (mut scratch, mut cache) = player.hash_tools();
     player.state_hash(&mut scratch, &mut cache).unwrap()
 }
 
-fn save_file(player: &Player) -> Vec<u8> {
+pub(crate) fn save_file(player: &Player) -> Vec<u8> {
     let mut scratch = player.state_scratch();
     let (bytes, _) = player.cdi_file_requirements(&mut scratch).unwrap();
     let mut file = vec![0; bytes];
@@ -83,7 +85,7 @@ fn save_file(player: &Player) -> Vec<u8> {
     file
 }
 
-fn load_file(player: &mut Player, file: &[u8]) -> bool {
+pub(crate) fn load_file(player: &mut Player, file: &[u8]) -> bool {
     let mut scratch = player.state_scratch();
     let (_, entries) = player.cdi_file_requirements(&mut scratch).unwrap();
     let mut directory = Directory::new(entries);
@@ -342,6 +344,7 @@ fn every_instance_is_registered_in_path_order() {
             ([1, 1, 0, 0], *b"CICH"),
             ([2, 0, 0, 0], *b"M212"),
             ([3, 0, 0, 0], *b"CDIC"),
+            ([3, 1, 0, 0], *b"CIDR"),
             ([4, 0, 0, 0], *b"CISL"),
             ([4, 1, 0, 0], *b"CIPT"),
             ([4, 2, 0, 0], *b"CIPT"),
@@ -421,4 +424,28 @@ fn a_bus_cycle_the_board_does_not_grant_is_refused() {
         ..timing
     };
     assert!(!check(target, endless, 1, physical));
+}
+
+#[test]
+fn a_power_cycle_keeps_the_battery_and_the_sockets() {
+    let mut contents = [0x5a; top_m48t08::SIZE];
+    // Half past three of a day in 1995, as the clock cells have it.
+    contents[top_m48t08::SIZE - 8..].copy_from_slice(&[0, 0, 0x30, 0x03, 1, 1, 1, 0x95]);
+    let machine = Machine::new(Launch {
+        battery: Some(&contents),
+        away: Some(0),
+        ..launch(HZ50, &busy().into())
+    })
+    .unwrap();
+    let battery = machine.board().battery().image();
+    let mut player = Cdi::power_on(machine, NonZeroU64::MIN).unwrap();
+    let start = hash(&mut player);
+    run_to(&mut player, SECOND / 100);
+    assert_ne!(hash(&mut player), start);
+    let again = player.machine().power_cycled().unwrap();
+    assert!(again.board().battery().image() == battery, "battery RAM");
+    assert!(again.board().pointer(PointerPort::One).connected);
+    assert!(!again.board().pointer(PointerPort::Two).connected);
+    let mut again = Cdi::power_on(again, NonZeroU64::MIN).unwrap();
+    assert_eq!(hash(&mut again), start);
 }

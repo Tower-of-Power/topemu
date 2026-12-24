@@ -12,6 +12,7 @@ use top_state::{StateError, pod_enum, pod_struct};
 use crate::{
     Cdc, Interrupt, error, mode,
     sectors::{PIPE_LEN, SectorMemory},
+    sound::DiscSound,
     stat,
 };
 
@@ -35,8 +36,6 @@ const RETRIES: u8 = 128;
 const HOVER: u32 = 9;
 /// Frames between two sectors of a fast search.
 const SEARCH: u32 = 12;
-/// Stereo pairs of an audio sector.
-const PAIRS: u16 = 588;
 /// Track number of the lead-out in the subchannel.
 const LEAD_OUT_TRACK: u8 = 0xaa;
 /// No frame number is this large.
@@ -138,11 +137,9 @@ pub struct DriveState {
     /// Tens digit of the last frame number seen while playing.
     pub(crate) report_tens: u8,
     pub(crate) report_delay: u32,
-    /// Stereo pairs left of the playing sector.
-    pub(crate) audio_left: u16,
-    pub(crate) audio_double: bool,
     /// The session whose contents the controller knows.
     pub(crate) session: u8,
+    pub(crate) sound: DiscSound,
 }
 
 pod_struct!(DriveState {
@@ -152,8 +149,7 @@ pod_struct!(DriveState {
     13 => pipe_next: u8, 14 => pipe_data: [bool; PIPE_LEN], 15 => header: [u8; 8],
     16 => header_valid: bool, 17 => q: [u8; CHANNEL_BYTES], 18 => q_good: bool,
     19 => preview: bool, 20 => search: Search, 21 => track: u8, 22 => report_tens: u8,
-    23 => report_delay: u32, 24 => audio_left: u16, 25 => audio_double: bool,
-    26 => session: u8,
+    23 => report_delay: u32, 26 => session: u8, 27 => sound: DiscSound,
 });
 
 impl DriveState {
@@ -181,9 +177,8 @@ impl DriveState {
         track: 0,
         report_tens: 0xff,
         report_delay: 0,
-        audio_left: 0,
-        audio_double: false,
         session: 1,
+        sound: DiscSound::SILENT,
     };
 }
 
@@ -292,10 +287,10 @@ impl DriveState {
             && usize::from(self.pipe_count) <= PIPE_LEN
             && usize::from(self.pipe_next) < PIPE_LEN
             && self.report_delay <= REPORT_DELAY
-            && self.audio_left <= PAIRS
             && self.session != 0
             && !self.after.seeks();
-        valid.then_some(()).ok_or(StateError::InvalidScalar)
+        valid.then_some(()).ok_or(StateError::InvalidScalar)?;
+        self.sound.validate()
     }
 
     /// The motion bits of the status byte.
@@ -354,7 +349,7 @@ impl DriveState {
     /// Switches the motor off. The head goes home.
     pub(crate) const fn stop(&mut self) {
         self.flush();
-        self.audio_left = 0;
+        self.sound = DiscSound::SILENT;
         self.motion = Motion::Stopped;
         self.head = FIRST_FRAME;
         self.clocks = 0;
@@ -638,10 +633,9 @@ impl DriveState {
             }
         }
         let listens = self.motion == Motion::Playing || self.motion == Motion::Reading && allowed;
-        if listens && self.audio_left == 0 {
-            memory.put_audio(raw);
-            self.audio_left = PAIRS;
-            self.audio_double = mode & mode::DOUBLE_SPEED != 0;
+        if listens {
+            let double = mode & mode::DOUBLE_SPEED != 0;
+            self.sound.plain(raw, double, memory);
         }
     }
 
@@ -671,7 +665,11 @@ impl DriveState {
         let [subheader, _] = mode2::subheaders(&raw);
         let xa = mode2::Header::of(&raw).mode == mode2::MODE;
         if settings.mode & mode::XA_ADPCM != 0 && xa && subheader.submode & XA_AUDIO == XA_AUDIO {
-            // Note 23: the program never sees it.
+            // Note 28: the program never sees it.
+            let wanted = [subheader.file, subheader.channel];
+            if settings.mode & mode::XA_FILTER == 0 || settings.filter == wanted {
+                self.sound.decode(&raw, subheader.coding, memory);
+            }
             return None;
         }
         if xa && subheader.form() == Form::One {
@@ -689,23 +687,15 @@ impl DriveState {
         host.offer(bytes.len() as u16);
         Some(self.report(Interrupt::DataReady))
     }
-
-    /// The next stereo pair of the disc audio, before the volumes.
-    pub(crate) fn pair(&mut self, memory: &SectorMemory) -> [i16; 2] {
-        if self.audio_left == 0 {
-            return [0; 2];
-        }
-        let step = if self.audio_double { 2 } else { 1 };
-        self.audio_left = self.audio_left.saturating_sub(step);
-        memory.pair(usize::from(PAIRS - 1 - self.audio_left))
-    }
 }
 
-/// Submode bits of a real-time audio sector of form 2.
-const XA_AUDIO: u8 = 0x64;
+/// Submode bits of a real-time audio sector.
+const XA_AUDIO: u8 = 0x44;
 
 /// The settings of the controller that the drive obeys.
 #[derive(Clone, Copy)]
 pub(crate) struct Settings {
     pub mode: u8,
+    /// File and channel of the wanted compressed audio.
+    pub filter: [u8; 2],
 }

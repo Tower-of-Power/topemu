@@ -100,10 +100,12 @@ mod budget;
 mod coding;
 mod cue;
 mod decode;
+mod discjuggler;
 mod embedded;
 mod error;
 pub(crate) use embedded::{EmbeddedCue, FileRange};
 mod family;
+mod gdi;
 mod import;
 mod mdplus;
 mod model;
@@ -120,9 +122,12 @@ mod pairing;
 pub use pairing::{PairedDisc, open_paired_disc, read_disc_playlist};
 mod pro;
 pub use pro::import_pro_cue;
+mod psx;
+pub use psx::playstation_lead_in;
 mod read_time;
 pub use read_time::disc_read_time;
 mod session;
+mod sidecar;
 mod source;
 pub use session::{SessionCatalogue, SessionDiagnostic};
 mod stream;
@@ -140,9 +145,9 @@ pub use budget::{
 pub use cue::{cue_bin_members, cue_watch_paths};
 pub use error::{DiscError, ErrorKind};
 pub use family::{
-    DiscCandidates, DiscEvidence, DiscFamily, DiscIdentification, GamesExpressEvidence,
-    IsoDiagnostic, PceCdEvidence, PcfxBoard, PcfxBootRecord, PcfxBootVerdict, PcfxDisc,
-    PcfxRecordFault, SegaDiscTargetHint, identify_disc,
+    CdiEvidence, DiscCandidates, DiscEvidence, DiscFamily, DiscIdentification,
+    GamesExpressEvidence, IsoDiagnostic, PceCdEvidence, PcfxBoard, PcfxBootRecord, PcfxBootVerdict,
+    PcfxDisc, PcfxRecordFault, SegaDiscTargetHint, dreamcast_boot_sector, identify_disc,
 };
 pub use import::{
     DiscFileProbe, ImportOptions, ResidentDisc, StreamOptions, import_cooked_iso, import_cue,

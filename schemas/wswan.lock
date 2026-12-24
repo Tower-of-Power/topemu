@@ -1,0 +1,16 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
+# WonderSwan, WonderSwan Color and SwanCrystal (ADR-0051 §3): board with its
+# system ports and general DMA, video chip, sound chip with its DMA, interrupt
+# controller, keys, serial port, serial EEPROM (console and cartridge), mapper,
+# cartridge clock and cartridge flash. The V30MZ is a shared chip
+# (schemas/shared.lock).
+57534244 1 22c389c802cfb164
+57535649 1 82b5a51f1e12e5d0
+57535355 1 3feca0a72aacee91
+57534943 1 8879b561394c768e
+57534b59 1 74cb3c2446cc42b4
+57535352 1 55bba05f5a52d6fc
+57534545 1 e858da7aa546199b
+57534d50 1 3ee21920f75223b0
+57535254 1 7a390ef3bb23ddd4
+5753464c 1 1d8b708bee006e1c

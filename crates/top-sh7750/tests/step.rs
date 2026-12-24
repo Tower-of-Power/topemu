@@ -561,7 +561,9 @@ fn an_exception_while_blocked_is_reported_and_changes_nothing() {
         cpu.regs.sr |= sr::BL;
         let before = cpu;
         assert!(matches!(cpu.step(&mut ram), Event::Blocked(_)));
-        assert_eq!(cpu, before);
+        // All but the clocks.
+        let causes = |cpu: &Cpu| (cpu.tea, cpu.tra, cpu.expevt, cpu.intevt);
+        assert_eq!((cpu.regs, causes(&cpu)), (before.regs, causes(&before)));
         cpu.reset(Exception::ManualReset);
         assert_eq!((cpu.regs.pc, cpu.expevt), (0xA000_0000, 0x20));
     }

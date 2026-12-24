@@ -17,11 +17,7 @@ use std::{fmt::Write as _, path::PathBuf};
 use sha1::{Digest, Sha1};
 use top_machine_wswan::{Cartridge, Machine};
 use top_v30mz::Seg;
-use top_wswan::{
-    keys::Button,
-    model::Model,
-    timing::{CLOCKS_PER_LINE, LINES_PER_FRAME},
-};
+use top_wswan::{keys::Button, model::Model, timing::CLOCKS_PER_FRAME};
 
 const CPU_TEST: &str = "wscputest-0.7.1/WSCpuTest.wsc";
 const TIMING_TEST: &str = "wstimingtest-0.2.0/timingtest.ws";
@@ -53,12 +49,11 @@ fn program(name: &str) -> Option<Box<[u8]>> {
 
 /// Runs a frame without drawing. `watch` sees the machine before each step.
 fn frame(machine: &mut Machine, mut watch: impl FnMut(&Machine)) {
-    for _ in 0..LINES_PER_FRAME {
-        while machine.line_clock < CLOCKS_PER_LINE {
-            watch(machine);
-            machine.step();
-        }
-        machine.next_line();
+    let left = CLOCKS_PER_FRAME - machine.board.line_clock;
+    let end = machine.clock() + u64::from(left);
+    while machine.clock() < end {
+        watch(machine);
+        machine.step();
     }
 }
 
@@ -66,7 +61,7 @@ fn frame(machine: &mut Machine, mut watch: impl FnMut(&Machine)) {
 
 /// Characters sent to software interrupt `0x10`, the output routine.
 fn output(machine: &mut Machine, text: &mut String) {
-    let ram = &machine.board.ram;
+    let ram = machine.board.ram.bytes();
     let handler = (
         u16::from_le_bytes([ram[0x42], ram[0x43]]),
         u16::from_le_bytes([ram[0x40], ram[0x41]]),
@@ -77,7 +72,7 @@ fn output(machine: &mut Machine, text: &mut String) {
             // Bit 9 of the saved flags: the vertical blank handler, which
             // refreshes the counters on the screen, runs with it clear.
             let flags = usize::from(regs.gpr[4].wrapping_add(4));
-            if machine.board.ram[flags + 1] & 0x02 != 0 && regs.reg8(0) != 0 {
+            if machine.board.ram.bytes()[flags + 1] & 0x02 != 0 && regs.reg8(0) != 0 {
                 text.push(char::from(regs.reg8(0)));
             }
         }
@@ -186,7 +181,7 @@ fn cpu_divide_whole() {
 const TIMING_MAP: usize = 0x1800;
 
 fn timing_rows(machine: &Machine) -> Vec<String> {
-    machine.board.ram[TIMING_MAP..TIMING_MAP + 0x800]
+    machine.board.ram.bytes()[TIMING_MAP..TIMING_MAP + 0x800]
         .chunks_exact(64)
         .map(|row| {
             row.chunks_exact(2)
@@ -219,24 +214,12 @@ fn timing_counts(machine: &Machine) -> Vec<Count> {
         .collect()
 }
 
-/// Every page of the program. The loop around the tested instruction takes
-/// one clock more on the console, which its author cannot explain either
-/// (U-4360): `LOOP_LINES` over the rounds of a row. The count of the first
-/// row, the empty loop, is not used for this, because it is rounded and moves
-/// by one with the place of the timer event in the line. Rows below the empty
-/// loop do not use it and are compared as they are. One line of tolerance is
-/// the program's own.
+/// Every page of the program. One line of tolerance is the program's own.
 ///
 /// `timing_differences.txt` has the rows that still differ: page, name and
-/// lines too many or too few. `IRQ` takes 57 clocks here for an external
-/// interrupt and its handler, and 61 on the console. `Adr EA04` changes an address
-/// register just before it uses it, which costs a clock not modelled here
-/// (U-4360). `LDS [r+r]` loads the segment it reads from next, so its count
-/// may depend on the cartridge the program ran from; the cause is not known.
+/// lines too many or too few.
 #[test]
 fn instruction_timing() {
-    /// One clock in each of 1000 rounds, in lines of 256 clocks: 3.9.
-    const LOOP_LINES: i32 = 4;
     const PAGES: usize = 29;
     let Some(rom) = program(TIMING_TEST) else {
         return;
@@ -272,10 +255,7 @@ fn instruction_timing() {
     for (page, rows) in pages.iter().enumerate() {
         eprintln!("page {page}: {} rows", rows.len());
         for row in rows {
-            let mut off = row.here - row.console;
-            if row.console >= base.console {
-                off += LOOP_LINES;
-            }
+            let off = row.here - row.console;
             if off.abs() > 1 {
                 writeln!(different, "{page:2} {:<10} {off:+}", row.name).unwrap();
             }

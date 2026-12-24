@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: MPL-2.0
+//! # Sound: the AICA, its processor and its memory
+//!
+//! ## Overview
+//!
+//! [`Sound`] runs the ARM7DI together with the [`Chip`] that contains it. The
+//! two share the 2 MiB of sound memory, which the owner holds. For each output
+//! sample the processor gets its clocks first, and then the chip gives the
+//! sample.
+//!
+//! ## Behaviour and quirks
+//!
+//! 1. **Reset.** The processor stands still while bit 0 of `2C00` is set. When
+//!    it is cleared, the processor starts at address 0. (official \[1] §4.2.2,
+//!    confidence high)
+//! 2. **Interrupt.** The chip has one interrupt output for its processor. It
+//!    is the fast interrupt. (consensus \[4], whose driver handles only that
+//!    one, confidence medium; U-5253)
+//! 3. **Time.** The processor has 512 clocks for each output sample, and every
+//!    bus cycle takes one. (provisional, U-5250) An instruction that runs past
+//!    a sample shortens the next one.
+//! 4. **DMA inside the chip.** Registers `2880` to `288C` copy 32-bit words
+//!    between the sound memory and the registers, in either direction, or
+//!    clear the destination. (official \[1] §8.4.5, confidence high) It takes
+//!    no time here, and a length of 0 copies nothing. (provisional, U-5259)
+//! 5. **Closed memory.** Bits 2 and 3 of `2880` close the sound memory to the
+//!    sound processor and to the main processor. A closed read gives zero and
+//!    a closed write is lost. (official \[1] that they do, confidence high;
+//!    the value is provisional, U-5253)
+//!
+//! ## Known unknowns
+//!
+//! U-5250, U-5253, U-5259.
+//!
+//! References are those of the crate header.
+
+use top_aica::arm_bus::{register_byte, with_register_byte};
+use top_aica::{ArmClock, ArmTarget, Chip, Effect, Side, SoundMemory};
+use top_arm::armv3::{Arm60, Arm60Config, Arm60State};
+use top_arm::{Bus, Cycle, Dir, Kind, Lines, Size, arm7di};
+use top_state::{StateError, Stateful, pod_struct};
+
+/// The processor. It is the only master of its bus.
+const ARM: Arm60Config = arm7di::aica(0);
+/// Clocks of the processor for each output sample (quirk 3).
+const CLOCKS: u32 = ArmClock::AUDIO_BLOCK.per_sample;
+/// The DMA writes zeros (bit 15 of `2888`).
+const DMA_CLEAR: u16 = 0x8000;
+/// The DMA goes from the registers to the memory (bit 15 of `288C`).
+const DMA_TO_MEMORY: u16 = 0x8000;
+
+/// The sound chip with its processor.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Sound {
+    chip: Chip,
+    arm: Arm60State,
+    /// Clocks that the processor has used of the next sample.
+    ahead: u32,
+}
+
+/// Everything in the sound chip but its processor, which has a saved form of
+/// its own.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SoundState {
+    chip: Chip,
+    ahead: u32,
+}
+
+pod_struct!(SoundState {
+    1 => chip: Chip,
+    2 => ahead: u32 => 0..0x400,
+});
+
+impl Sound {
+    /// After a reset the processor is held.
+    pub const RESET: Self = Self {
+        chip: Chip::RESET,
+        arm: Arm60::power_on(ARM),
+        ahead: 0,
+    };
+
+    /// The two parts of a saved state.
+    #[must_use]
+    pub const fn state(&self) -> (SoundState, Arm60State) {
+        let Self { chip, arm, ahead } = *self;
+        (SoundState { chip, ahead }, arm)
+    }
+
+    /// Takes the parts of a saved state.
+    ///
+    /// # Errors
+    /// Refuses values that the chip or its processor cannot have.
+    pub fn restore(&mut self, state: &SoundState, arm: &Arm60State) -> Result<(), StateError> {
+        Arm60::validate(arm, &ARM)?;
+        if !state.chip.is_valid() {
+            return Err(StateError::InvalidScalar);
+        }
+        *self = Self {
+            chip: state.chip,
+            arm: *arm,
+            ahead: state.ahead,
+        };
+        Ok(())
+    }
+
+    /// The chip, for a viewer and for the interrupt outputs.
+    #[must_use]
+    pub const fn chip(&self) -> &Chip {
+        &self.chip
+    }
+
+    /// The state of the processor, for a viewer.
+    #[must_use]
+    pub const fn arm(&self) -> &Arm60State {
+        &self.arm
+    }
+
+    /// The main processor reads the register at `offset`.
+    pub fn read(&mut self, offset: u32) -> u16 {
+        self.chip.read(Side::Main, offset)
+    }
+
+    /// The main processor writes the register at `offset`.
+    pub fn write<M: SoundMemory + ?Sized>(&mut self, offset: u32, value: u16, memory: &mut M) {
+        match self.chip.write(Side::Main, offset, value, memory.bytes()) {
+            Effect::StartDma => run_dma(&mut self.chip, memory),
+            Effect::HoldArm => self.hold(),
+            Effect::ReleaseArm | Effect::None => {}
+        }
+    }
+
+    /// The main processor reads a byte of the sound memory (quirk 5).
+    #[must_use]
+    pub fn read_memory(&self, offset: u32, memory: &[u8]) -> u8 {
+        if self.chip.common.memory_readable(Side::Main) {
+            memory.get(offset as usize).copied().unwrap_or(0)
+        } else {
+            0
+        }
+    }
+
+    /// The main processor writes a byte of the sound memory (quirk 5).
+    pub fn write_memory<M: SoundMemory + ?Sized>(&self, offset: u32, value: u8, memory: &mut M) {
+        if self.chip.common.memory_writable(Side::Main) {
+            memory.store(offset as usize, &[value]);
+        }
+    }
+
+    /// Runs one output sample. `external` is the sample of the disc drive,
+    /// left and right; so is the result.
+    pub fn sample<M: SoundMemory + ?Sized>(
+        &mut self,
+        external: [i16; 2],
+        memory: &mut M,
+    ) -> [i16; 2] {
+        if self.chip.common.arm_reset {
+            self.hold();
+        } else {
+            self.run_arm(memory);
+        }
+        self.chip.sample(external, memory)
+    }
+
+    /// Puts the processor back to its start.
+    const fn hold(&mut self) {
+        self.arm = Arm60::power_on(ARM);
+        self.ahead = 0;
+    }
+
+    fn run_arm<M: SoundMemory + ?Sized>(&mut self, memory: &mut M) {
+        let mut arm = Arm60::from_state(ARM, self.arm);
+        let mut bus = ArmBus {
+            chip: &mut self.chip,
+            memory,
+            clocks: self.ahead,
+        };
+        while bus.clocks < CLOCKS {
+            let lines = Lines {
+                irq: false,
+                fiq: bus.chip.common.arm_interrupt(),
+            };
+            arm.step_bus(&mut bus, lines);
+        }
+        self.ahead = bus.clocks - CLOCKS;
+        self.arm = *arm.state();
+    }
+}
+
+/// What the processor sees of the chip.
+struct ArmBus<'a, M: SoundMemory + ?Sized> {
+    chip: &'a mut Chip,
+    memory: &'a mut M,
+    clocks: u32,
+}
+
+impl<M: SoundMemory + ?Sized> ArmBus<'_, M> {
+    fn read(&mut self, address: u32, size: Size) -> u32 {
+        let byte = size == Size::Byte;
+        match ArmTarget::of(address) {
+            ArmTarget::Memory(_) if !self.chip.common.memory_readable(Side::Arm) => 0,
+            ArmTarget::Memory(at) if byte => u32::from(load::<1>(self.memory.bytes(), at)[0]),
+            ArmTarget::Memory(at) => u32::from_le_bytes(load(self.memory.bytes(), at & !3)),
+            ArmTarget::Register(at) => {
+                let value = self.chip.read(Side::Arm, at & !3);
+                if byte {
+                    u32::from(register_byte(value, at))
+                } else {
+                    u32::from(value)
+                }
+            }
+            ArmTarget::Open => 0,
+        }
+    }
+
+    fn write(&mut self, address: u32, size: Size, value: u32) {
+        let bytes = value.to_le_bytes();
+        let byte = size == Size::Byte;
+        match ArmTarget::of(address) {
+            ArmTarget::Memory(_) if !self.chip.common.memory_writable(Side::Arm) => {}
+            ArmTarget::Memory(at) => {
+                if byte {
+                    self.memory.store(at as usize, &bytes[..1]);
+                } else {
+                    self.memory.store((at & !3) as usize, &bytes);
+                }
+            }
+            ArmTarget::Register(at) => {
+                let register = at & !3;
+                let value = if byte {
+                    let old = self.chip.read(Side::Arm, register);
+                    with_register_byte(old, at, bytes[0])
+                } else {
+                    u16::from_le_bytes([bytes[0], bytes[1]])
+                };
+                let effect = self
+                    .chip
+                    .write(Side::Arm, register, value, self.memory.bytes());
+                // The processor cannot hold or release itself.
+                if effect == Effect::StartDma {
+                    run_dma(self.chip, self.memory);
+                }
+            }
+            ArmTarget::Open => {}
+        }
+    }
+}
+
+impl<M: SoundMemory + ?Sized> Bus for ArmBus<'_, M> {
+    fn cycle(&mut self, cycle: Cycle, value: u32) -> u32 {
+        self.clocks += 1;
+        match (cycle.kind, cycle.dir) {
+            (Kind::I, _) => 0,
+            (_, Dir::Read) => self.read(cycle.address, cycle.size),
+            (_, Dir::Write) => {
+                self.write(cycle.address, cycle.size, value);
+                0
+            }
+        }
+    }
+}
+
+/// `N` bytes of the memory from `at`. Past the end there are zeros.
+fn load<const N: usize>(memory: &[u8], at: u32) -> [u8; N] {
+    let mut bytes = [0; N];
+    if let Some(found) = memory.get(at as usize..at as usize + N) {
+        bytes.copy_from_slice(found);
+    }
+    bytes
+}
+
+/// The whole DMA inside the chip (quirk 4).
+fn run_dma<M: SoundMemory + ?Sized>(chip: &mut Chip, memory: &mut M) {
+    let [high, low, register, length] = chip.common.dma;
+    let start = (u32::from(high >> 9) << 16) | u32::from(low);
+    let first = u32::from(register & 0x7FFC);
+    let clear = register & DMA_CLEAR != 0;
+    for step in (0..u32::from(length & 0x7FFC)).step_by(4) {
+        let (at, offset) = (start + step, first + step);
+        if length & DMA_TO_MEMORY != 0 {
+            let value = if clear {
+                0
+            } else {
+                chip.read(Side::Main, offset)
+            };
+            memory.store(at as usize, &u32::from(value).to_le_bytes());
+        } else {
+            let [a, b, ..] = if clear {
+                [0; 4]
+            } else {
+                load(memory.bytes(), at)
+            };
+            chip.write(
+                Side::Main,
+                offset,
+                u16::from_le_bytes([a, b]),
+                memory.bytes(),
+            );
+        }
+    }
+    chip.common.dma_done();
+}

@@ -5,7 +5,7 @@ use top_bus::CycleStatus;
 use top_m68000::{Cpu, M68000, Scc68070};
 use top_vectors::{
     Corpus, CycleScript, M68000Registers, Registers, RowKind, Signals, SplitPlan, Trace,
-    TransactionRow, Vector, Verdict, run_vector,
+    TransactionRow, Vector, Verdict, differs_on_scc68070, run_vector,
 };
 
 fn word(start: u64, kind: RowKind, addr: u32, data: u32, fc: u8) -> TransactionRow {
@@ -70,7 +70,10 @@ fn vector(
     vector
 }
 
-fn pass_all(vector: &Vector) {
+/// The SCC68070 takes other frames and times, so it runs a vector for its
+/// results, and only one that enters no exception.
+fn pass_all(vector: &Vector, enters_exception: bool) {
+    assert_eq!(differs_on_scc68070(vector), enters_exception);
     for plan in [
         SplitPlan::Straight,
         SplitPlan::EveryStopPoint(0x4367),
@@ -78,8 +81,10 @@ fn pass_all(vector: &Vector) {
     ] {
         let result = run_vector::<M68000>(vector, plan);
         assert_eq!(result, Verdict::Pass, "{plan:?} {result}");
-        let result = run_vector::<Cpu<Scc68070>>(vector, plan);
-        assert_eq!(result, Verdict::Pass, "SCC68070 {plan:?} {result}");
+        if !enters_exception {
+            let result = run_vector::<Cpu<Scc68070>>(vector, plan);
+            assert_eq!(result, Verdict::Pass, "SCC68070 {plan:?} {result}");
+        }
     }
 }
 
@@ -113,7 +118,7 @@ fn jsr_indirect_refills_around_stack_writes() {
             word(12, RowKind::Read, 0x2002, 0x4e71, 6),
         ],
     );
-    pass_all(&vector);
+    pass_all(&vector, false);
 }
 
 #[test]
@@ -151,7 +156,7 @@ fn taken_trapv_reads_in_supervisor_space_and_stacks_original_sr() {
                 word(30, RowKind::Read, 0x2002, 0xabcd, 6),
             ],
         );
-        pass_all(&vector);
+        pass_all(&vector, true);
     }
 }
 
@@ -219,7 +224,7 @@ fn move_word_fault_frame_and_refill() {
                 ..CycleScript::default()
             });
         }
-        pass_all(&vector);
+        pass_all(&vector, true);
     }
 }
 
@@ -261,6 +266,6 @@ fn insn_end_precedes_trace_or_pending_interrupt_entry() {
                 level: 4,
             });
         }
-        pass_all(&case);
+        pass_all(&case, false);
     }
 }

@@ -23,7 +23,7 @@ use top_state::{
 use top_time::{DomainId, Time};
 
 use crate::{
-    Cartridge, CharacterRom, FieldTarget, Firmware, Key, Machine, Model, Sink,
+    CartridgePort, CharacterRom, FieldTarget, Firmware, Key, Machine, Model, Sink,
     debug::Stops,
     machine::timebase,
     output::{self, Batches},
@@ -71,10 +71,10 @@ impl Odyssey2 {
         model: Model,
         firmware: Box<Firmware>,
         characters: CharacterRom,
-        cartridge: Option<Cartridge>,
+        port: impl Into<CartridgePort>,
         instance: NonZeroU64,
     ) -> Result<System<Self>, StateError> {
-        let machine = Machine::new(model, firmware, characters, cartridge);
+        let machine = Machine::new(model, firmware, characters, port);
         let identity = machine.identity();
         let mut synced = Synced::new(machine, instance, &identity)?;
         synced.set_cut(Time::odyssey2(0));

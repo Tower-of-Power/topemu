@@ -91,7 +91,7 @@ fn the_catalogue_is_the_rows_that_have_settings() {
     let expected: Vec<_> = System::ROWS
         .iter()
         .copied()
-        .filter(|system| !matches!(system, System::All | System::Atari8Bit))
+        .filter(|&system| system != System::All)
         .collect();
     assert_eq!(System::CATALOG, expected);
 }

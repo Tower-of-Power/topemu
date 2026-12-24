@@ -11,8 +11,9 @@ started: M1 (#3364) assembles the machine on the kernel, runs a program, and
 saves and restores at any cut. It is checked with synthetic programs; the
 firmware title screen waits for an image. M2 (#3512) delivers the picture as
 canonical fields and the console's sound as 48 kHz frames. M4 (#3522) queues
-controller changes with their tick and adds the host session. Starting from the
-library is DESK1 and the debugger is DBG1.
+controller changes with their tick and adds the host session. DESK1 (#3713)
+starts a cartridge from the library, with the firmware row, and plays it with
+the declared controls and keypad (ADR-0065, ADR-0067). The debugger is DBG1.
 
 ## 1. Summary
 
@@ -92,14 +93,14 @@ reach the machine through `top-systems`).
 | CART3 | M | CART1, gap 3 | Activision board with the shared EEPROM engine and its save file (U-4006). |
 | M1 | L | M0, B2, C1, CART1, K1, K2 | `top-machine-coleco`: assembly, NMI from the video chip, wait states, runs the firmware to its title screen. **Kernel side in #3364**, with the state of M3; the title screen waits for a firmware image. |
 | M2 | S | M1 | Picture and sound path: fields of the `DiscreteTiVdp` source, PSG into `top-audio`. **Done in #3512**; the module's AY is silent until SGM2. |
-| M3 | M | M1 | State. Chunks, schema lock rows and restore at any cut are done in #3364; the pinned standalone ids and rewind remain. |
+| M3 | M | M1 | State. Chunks, schema lock rows and restore at any cut are done in #3364; the pinned identity and rewind over several fields in #3516. |
 | M4 | M | M1 | Session and input: family session, controller selection, keypad and spinner events (gap 7). **Done in #3522** with the host events that exist. The reset button followed in #3651. |
 | SGM1 | S | M1 | Super Game Module RAM and firmware switch (U-4005). |
 | SGM2 | S | SGM1, gap 8 | AY wiring and mix (U-4002). |
 | PAL1 | S | M1 | 50 Hz console profile and European firmware (U-4000). |
-| DESK1 | M | M4, gap 6 | Desktop: system entry, firmware prompt, keypad, overlays, controller and expansion pickers, strings in `locales/<lang>/coleco.ftl`. |
+| DESK1 | M | M4, gap 6 | Desktop: system entry, firmware prompt, keypad, overlays, controller and expansion pickers, strings in `locales/<lang>/coleco.ftl`. **Done in #3713**: the sticks, buttons, keys, mapping page and keypad panel come from the declarations (ADR-0065, ADR-0067). The page of the keys and the overlays come with later steps of those ADRs. The expansion picker waits for SGM1. |
 | DBG1 | S | M1 | `debug/family/coleco.rs`: board latches, cartridge bank, Super Game Module state, controller lines. |
-| T1 | M | M1 | Project-authored test cartridges (decode, mirrors, latch, spinner pulse, bank latches, module detection) and their expectations. |
+| T1 | M | M1 | Project-authored test cartridges (decode, mirrors, latch, spinner pulse, bank latches, module detection) and their expectations. **Done in #3525**: `testroms/coleco`. |
 | CAT1 | S | CART3, SGM1 | Catalogue rows: board, EEPROM part, required controller and module per hash. |
 | EM1 (optional) | L | gap 4 | Expansion Module #1 as a hosted 2600 unit (U-4013). |
 | PERF1 (optional) | S | M3 | Census entry; Play paths only if the numbers ask. |

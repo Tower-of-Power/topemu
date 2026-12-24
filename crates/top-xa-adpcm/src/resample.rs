@@ -100,6 +100,12 @@ impl Resampler {
         phase: 0,
     };
 
+    /// Whether restored state is within the range the converter keeps.
+    #[must_use]
+    pub const fn valid(&self) -> bool {
+        self.phase < PHASES
+    }
+
     /// Takes the next decoded pair and returns the outputs it completes: one
     /// or two at 37 800 Hz, two or three at 18 900 Hz.
     pub fn push(&mut self, pair: [i16; 2], low_rate: bool) -> Outputs {

@@ -18,7 +18,9 @@ use crate::{
     driver::{self, Opened, RETAIN, SaveRam},
     events::EventSender,
     input::declared_devices,
-    movie, session,
+    movie,
+    save_media::{self, SaveMedia},
+    session,
     video::Picture,
 };
 
@@ -32,6 +34,7 @@ pub(super) struct FieldSeat {
     /// Fields run here, for the journal and the controls. Not machine state.
     field: u64,
     saves: Vec<SaveRam>,
+    media: Option<SaveMedia>,
     pce_dir: Option<PathBuf>,
     /// A buffer for the picture of the next field.
     pub(super) codes: Option<Arc<SealedField>>,
@@ -74,6 +77,7 @@ impl FieldSeat {
             refused,
             content,
         } = opened;
+        let media_files = SaveMedia::take(&mut *session)?;
         let manifest = movie::seat_manifest(&mut *session, &system, &content);
         let identity = match &manifest {
             Some(row) => movie::seat_identity(row),
@@ -92,6 +96,7 @@ impl FieldSeat {
             journal: EffectJournal::default(),
             field: 0,
             saves,
+            media: media_files,
             pce_dir: pce_save_dir,
             codes: None,
             native: None,
@@ -149,13 +154,22 @@ impl FieldSeat {
                 return Err(error);
             }
         }
+        if let Some(media) = &mut self.media
+            && let Err(error) = media.poll(now, &mut *self.session, events)
+        {
+            self.media = None;
+            return Err(error);
+        }
         self.publish_notices(events);
-        Ok(self.saves.iter().filter_map(SaveRam::deadline).min())
+        let media = self.media.as_ref().and_then(SaveMedia::deadline);
+        let saves = self.saves.iter().filter_map(SaveRam::deadline);
+        Ok(saves.chain(media).min())
     }
 
     pub(super) fn save_failures(&self) -> u64 {
         let failures = self.saves.iter().map(|save| save.failures);
-        failures.max().unwrap_or_default()
+        let media = self.media.as_ref().map(SaveMedia::failures);
+        failures.chain(media).max().unwrap_or_default()
     }
 
     /// Wait for the writes under way, before or after a jump of the machine.
@@ -164,11 +178,19 @@ impl FieldSeat {
             let result = save.wait_pending(&mut *self.session);
             save.report(result, now, events);
         }
+        if let Some(media) = &mut self.media {
+            media.settle(now, &mut *self.session, events);
+        }
         self.publish_notices(events);
     }
 
-    pub(super) fn commit(&mut self, events: &EventSender) -> io::Result<()> {
-        let result = driver::commit_saves(&mut *self.session, &mut self.saves);
+    pub(super) fn commit(&mut self, now: Duration, events: &EventSender) -> io::Result<()> {
+        let result = driver::commit_saves(
+            &mut *self.session,
+            &mut self.saves,
+            self.media.as_mut(),
+            now,
+        );
         self.publish_notices(events);
         result
     }
@@ -177,6 +199,7 @@ impl FieldSeat {
         while let Some(effect) = self.session.take_save_notice() {
             events.send(Event::Effect(effect));
         }
+        save_media::publish_notices(&mut *self.session, events);
     }
 
     /// Stop the save workers, once. With `commit`, write what is dirty first.
@@ -184,7 +207,8 @@ impl FieldSeat {
         if std::mem::replace(&mut self.closed, true) {
             return Ok(());
         }
-        driver::close_saves(&mut *self.session, &mut self.saves, commit)
+        let media = self.media.take();
+        driver::close_saves(&mut *self.session, &mut self.saves, media, commit)
     }
 
     /// Go back by this many captures of the session's own ring.
