@@ -102,6 +102,10 @@ pub enum DomainId {
     Saturn = 22,
     /// Sega Dreamcast grid (ADR-0060).
     Dc = 23,
+    // 24 is the Amiga CD32 (ADR-0057), 25 the Nintendo 64 (ADR-0059), 26 the
+    // Pippin (ADR-0058).
+    /// FM Towns Marty grid (ADR-0055).
+    Marty = 27,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -114,6 +118,7 @@ mod a7800;
 mod dc;
 pub mod gba;
 mod jag;
+mod marty;
 mod nes;
 mod odyssey2;
 mod pce;
@@ -125,6 +130,7 @@ pub use a7800::{A7800Timebase, A7800TimingProfile};
 pub use dc::DcTimebase;
 pub use gba::{GbaCut, GbaTimebase};
 pub use jag::{JagStandard, JagTimebase};
+pub use marty::MartyTimebase;
 pub use nes::{NesTimebase, NesTimingProfile};
 pub use odyssey2::{Odyssey2Timebase, Odyssey2TimingProfile};
 pub use pce::{PceTimeError, PceTimebase};
@@ -154,6 +160,14 @@ impl Time {
     pub const fn saturn(edge: u64) -> Self {
         Self {
             domain: DomainId::Saturn,
+            edge,
+        }
+    }
+
+    #[must_use]
+    pub const fn marty(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Marty,
             edge,
         }
     }
@@ -2116,6 +2130,7 @@ mod ngcd_tests {
             DomainId::Psx,
             DomainId::Saturn,
             DomainId::Dc,
+            DomainId::Marty,
         ];
         for (grid, own) in [
             (NeoGeoTimebase::MVS, DomainId::NgMvs),
