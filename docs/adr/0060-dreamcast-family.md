@@ -126,7 +126,7 @@ after the first.
 | `[1, 0, 0, 0]` | SH-4 |
 | `[2, 0, 0, 0]` | Holly and texture memory; the renderer is `[2, 1, 0, 0]`, the start of its lines and fields `[2, 2, 0, 0]` |
 | `[3, 0, 0, 0]` | AICA and sound memory; its processor is `[3, 1, 0, 0]` |
-| `[4, 0, 0, 0]` | GD-ROM drive |
+| `[4, 0, 0, 0]` | GD-ROM drive; its lid, the disc inside and the audio frame that plays are `[4, 1, 0, 0]` |
 | `[5, p, 0, 0]` | Unit in Maple port p (1 to 4) |
 | `[5, p, n, 0]` | Unit in socket n (1 or 2) of the unit in port p |
 | `[6, 0, 0, 0]` | Flash ROM |
@@ -207,11 +207,14 @@ The user supplies the 2 MiB boot ROM, identified by hash. A launch without it is
 refused, and nothing replaces its system calls. Until an image is available, the
 machine is checked with programs written for this project.
 
+Discs came after that milestone: the machine takes the set of discs of a title,
+whose hashes are in the identity, and the user opens the lid and changes the disc
+at a cut. No program from a disc has run, because that needs a boot ROM.
+
 ### 7. Out of scope
 
 Each of these is a later ticket or group of the plan:
 
-- reading a disc, disc audio and MIL-CD
 - memory units, the vibration pack, keyboard, mouse, light gun and special
   controllers
 - the modem and the network adapters

@@ -5414,6 +5414,7 @@ fn the_palette_lists_exactly_the_commands_of_the_view() {
         c(ShellCommand::EnterLivingRoom),
         A::HideInterface,
         c(ShellCommand::SetIntegerScaling(true)),
+        c(ShellCommand::ToggleScreenOverlay),
         c(ShellCommand::FindHacks(None)),
         c(ShellCommand::ApplyPatchFile(None)),
         c(ShellCommand::About),

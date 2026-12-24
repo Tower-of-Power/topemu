@@ -4133,6 +4133,7 @@ dependencies = [
  "top-bus",
  "top-core",
  "top-dc",
+ "top-disc",
  "top-gdrom",
  "top-holly",
  "top-maple",

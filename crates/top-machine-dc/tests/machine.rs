@@ -6,7 +6,7 @@ mod common;
 use common::{CORE, CORE_REGS, EMPTY, MAPLE, MASK_6, NOP, NORMAL, Program, RAM, SECOND, run, word};
 use top_dc::{Broadcast, Cable, ConsoleProfile};
 use top_holly::sb::normal;
-use top_machine_dc::{BuildError, Halt, Machine, Setup};
+use top_machine_dc::{BuildError, DiscSet, Halt, Machine, Setup};
 use top_maple::{ControllerCondition, DeviceInfo};
 use top_time::civil::CivilTime;
 use top_time::{DcTimebase, Time};
@@ -299,6 +299,7 @@ fn a_launch_needs_whole_roms_and_time_has_an_end() {
             profile: ConsoleProfile::default(),
             boot: vec![0; boot].into(),
             flash: Some(vec![0; flash].into()),
+            discs: DiscSet::default(),
             date: CivilTime::new(0).unwrap(),
             power: EMPTY,
         });

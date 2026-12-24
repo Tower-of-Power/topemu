@@ -3,7 +3,7 @@
 #![allow(dead_code)] // Not every test file uses everything.
 
 use top_dc::{ConsoleProfile, ConsoleRegion};
-use top_machine_dc::{Machine, Setup};
+use top_machine_dc::{DiscSet, Machine, Setup};
 use top_state::file::{FillProfile, PowerOn};
 use top_time::civil::CivilTime;
 use top_time::{DcTimebase, Time};
@@ -47,6 +47,14 @@ impl Program {
         for word in words {
             self.rom[self.at..self.at + 2].copy_from_slice(&word.to_le_bytes());
             self.at += 2;
+        }
+        self
+    }
+
+    /// Puts words at an offset, for the program to read.
+    pub fn data(&mut self, offset: usize, words: &[u32]) -> &mut Self {
+        for (place, word) in self.rom[offset..].chunks_exact_mut(4).zip(words) {
+            place.copy_from_slice(&word.to_le_bytes());
         }
         self
     }
@@ -103,6 +111,7 @@ impl Program {
             profile,
             boot: self.rom.clone().into(),
             flash: None,
+            discs: DiscSet::default(),
             date: CivilTime::new(1_000_000_000).unwrap(),
             power: EMPTY,
         }

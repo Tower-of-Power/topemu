@@ -38,6 +38,8 @@
 //! cpu, arm,  the implementation of armv4t: state, banking,       shared; no cartridge knowledge
 //! thumb,     exceptions, table-generated ARM decode, Thumb
 //! alu, bus   formats, shifter and adder, the Bus trait
+//! level,     architecture levels of `cpu` and the coprocessor    shared (ADR-0072)
+//! coprocessor port
 //! lpc2103    NXP LPC2103 SoC: flash, MAM, SRAM, timers            A2600-specific (Harmony/Melody)
 //! harmony    Harmony/Melody board: 6507 <-> ARM exchange and      A2600-specific
 //!            the accounting of ARM time on the 6507 timeline
@@ -104,16 +106,20 @@ pub mod arm7di;
 pub mod armv3;
 pub mod armv4t;
 pub mod bus;
+mod coprocessor;
 mod cpu;
 pub mod disasm;
 pub mod drivers;
 pub mod gba;
 pub mod harmony;
+mod level;
 pub mod lpc2103;
 mod thumb;
 
 pub use bus::{Bus, Cycle, Dir, Kind, Size};
-pub use cpu::{Cpu, Lines, Mode, State};
+pub use coprocessor::CoprocessorCall;
+pub use cpu::{ArmCore, Cpu, Lines, Mode, State};
+pub use level::{Arch, Level, V4T};
 
 #[cfg(test)]
 mod tests;

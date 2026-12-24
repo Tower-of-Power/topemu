@@ -312,6 +312,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         screen.presenter.timing_enabled = self.performance.is_some() || self.recording.is_some();
         screen.presenter.compare_active = self.presenter.compare_active;
         screen.presenter.compare_rect = self.presenter.compare_rect;
+        screen.presenter.sheets.clone_from(&self.presenter.sheets);
         std::mem::swap(&mut screen.presenter.compare, &mut self.presenter.compare);
         let drawn = screen.draw(size, rect, frame, Some(&self.clock), source, field);
         std::mem::swap(&mut screen.presenter.compare, &mut self.presenter.compare);
@@ -347,6 +348,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         vsync: Vsync,
         ticket: Option<u64>,
     ) -> io::Result<bool> {
+        self.present_screen_overlays();
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if self.gl.is_some() {
             return Ok(self.draw_gl(window, size, rect, frame, vsync, ticket));

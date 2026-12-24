@@ -7,7 +7,9 @@ use top_content::{Family, FamilyResolution, Source, firmware::Slot};
 use top_runtime::{
     Clock, Runtime, RuntimeOptions,
     config::Config,
-    launch::odyssey2::{self as rt, ODYSSEY2_MODEL_KEY, Odyssey2FirmwareError, Odyssey2Launch},
+    launch::odyssey2::{
+        self as rt, ODYSSEY2_MODEL_KEY, ODYSSEY2_VOICE_KEY, Odyssey2FirmwareError, Odyssey2Launch,
+    },
 };
 use top_session::{Odyssey2Session, odyssey2::ODYSSEY2_SWAP_JOYSTICKS_KEY};
 use top_ui::settings::DataFolder;
@@ -27,6 +29,7 @@ impl Odyssey2Start {
         Odyssey2Launch::new(
             rt::model(option(config, key, ODYSSEY2_MODEL_KEY)),
             option(config, key, ODYSSEY2_SWAP_JOYSTICKS_KEY) == Some("on"),
+            option(config, key, ODYSSEY2_VOICE_KEY) == Some("on"),
             |slot| crate::bios::path(config, slot.key()),
             bios_dir,
         )
@@ -37,14 +40,17 @@ impl Odyssey2Start {
         rt::model_name(self.0.model())
     }
 
-    /// The console ROMs are identified by content, so a log names them the
+    /// The ROMs are identified by content, so a log names them the
     /// same way.
-    pub(super) fn diagnostic_firmware(&self) -> [crate::diagnostic_log::Firmware; 2] {
-        [
+    pub(super) fn diagnostic_firmware(&self) -> Vec<crate::diagnostic_log::Firmware> {
+        let mut slots = vec![
             top_content::firmware::odyssey2::firmware_slot(self.0.model()),
             Slot::Odyssey2Characters,
-        ]
-        .map(|slot| {
+        ];
+        if self.0.has_voice() {
+            slots.extend(top_content::firmware::odyssey2::VOICE_SLOTS);
+        }
+        let known = |slot| {
             crate::diagnostic_log::Firmware::Known(
                 crate::bios::slot_label(slot).0.into(),
                 format!(
@@ -52,7 +58,8 @@ impl Odyssey2Start {
                     top_content::firmware::odyssey2::sha1(slot).unwrap_or("")
                 ),
             )
-        })
+        };
+        slots.into_iter().map(known).collect()
     }
 
     pub(super) fn spawn(
@@ -74,6 +81,16 @@ fn option<'a>(config: &'a Config, key: &str, name: &str) -> Option<&'a str> {
         .and_then(|game| game.get(name))
         .or_else(|| config.options.get(name))
         .map(String::as_str)
+}
+
+/// Whether The Voice is plugged in for every game or for one.
+pub(crate) fn voice_in_use(config: &Config) -> bool {
+    let on = |options: &std::collections::BTreeMap<String, String>| {
+        options
+            .get(ODYSSEY2_VOICE_KEY)
+            .is_some_and(|value| value == "on")
+    };
+    on(&config.options) || config.game_options.values().any(on)
 }
 
 /// Stage a cartridge before touching any running game.
@@ -104,7 +121,16 @@ pub(super) fn stage(
     let files = super::own_save_files(folders, config, Family::Odyssey2, &key);
     let board = BoardStatus {
         short: cartridge_status(&bytes).0,
-        full: format!("{} · {}", start.model_name(), cartridge_status(&bytes).0),
+        full: format!(
+            "{}{} · {}",
+            start.model_name(),
+            if start.0.has_voice() {
+                " · The Voice"
+            } else {
+                ""
+            },
+            cartridge_status(&bytes).0
+        ),
         ..super::system_status(resolution)
     };
     Ok(Staged {
@@ -198,6 +224,33 @@ mod tests {
             .insert(ODYSSEY2_MODEL_KEY.into(), "c52".into());
         let problem = refused(&config, vec![0; 2048]);
         assert!(problem.message().contains(sha1(Slot::C52Firmware)));
+    }
+
+    #[test]
+    fn the_roms_of_the_voice_are_shown_only_while_a_game_has_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        let shown = |config: &Config, system| {
+            let page = crate::bios::page(config, dir.path());
+            crate::bios::shown_page(&page, system, config)
+                .rows
+                .iter()
+                .filter(|row| row.key.starts_with("odyssey2-voice"))
+                .count()
+        };
+        assert_eq!(shown(&config, None), 0);
+        assert_eq!(shown(&config, Some(System::Odyssey2)), 0);
+        let game = config.game_options.entry("key".into()).or_default();
+        game.insert(ODYSSEY2_VOICE_KEY.into(), "on".into());
+        assert_eq!(shown(&config, None), 2);
+        assert_eq!(shown(&config, Some(System::Odyssey2)), 2);
+        assert_eq!(shown(&config, Some(System::Lynx)), 0);
+
+        config.game_options.clear();
+        config
+            .options
+            .insert(ODYSSEY2_VOICE_KEY.into(), "on".into());
+        assert_eq!(shown(&config, None), 2);
     }
 
     #[test]

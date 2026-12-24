@@ -272,7 +272,7 @@ impl Machine {
 
     /// Whether the next part can run. The disc is read here, before anything
     /// happens in it.
-    fn ready(&mut self) -> Result<(), Halt> {
+    pub(crate) fn ready(&mut self) -> Result<(), Halt> {
         if self.board.edge() < self.board.timebase().horizon() {
             self.board.fetch().map_err(Halt::Media)
         } else {
@@ -299,10 +299,16 @@ impl Machine {
     fn instruction(&mut self) -> Step {
         self.cpu.set_irq(self.board.cpu_line());
         let step = self.cpu.step(&mut self.board, &mut self.geometry);
-        self.board.finish(step.cycles);
+        self.finish_instruction(step.cycles);
+        step
+    }
+
+    /// Brings the devices to the end of an instruction and begins the transfer
+    /// that comes after it.
+    pub(crate) fn finish_instruction(&mut self, cycles: u32) {
+        self.board.finish(cycles);
         self.board.finish_sound();
         self.board.serve_transfer();
-        step
     }
 
     /// Runs until at least `clocks` system clocks have passed.
