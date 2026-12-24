@@ -26,13 +26,13 @@ pub trait A8ProbeExt: Probe {
     /// The findings since tracking started or the list was cleared.
     ///
     /// # Errors
-    /// `Refused` while the debugger is not admitted; `Unavailable` while tracking is off.
+    /// `Refused` while the debugger is not admitted. `Unavailable` while tracking is off.
     fn a8_faults_view(&self) -> Result<A8FaultsView, DebugError>;
 
     /// Clear the findings and continue tracking.
     ///
     /// # Errors
-    /// `Refused` while the debugger is not admitted; `Unavailable` while tracking is off.
+    /// `Refused` while the debugger is not admitted. `Unavailable` while tracking is off.
     fn clear_a8_faults(&mut self) -> Result<(), DebugError>;
 }
 

@@ -18,7 +18,8 @@
 //! Findings belong to the observer's timeline. A discarded execution
 //! pass rolls them back, and a load or power cycle clears their history.
 //!
-//! References:
+//! ## References
+//!
 //! - crates/top-machine-a8/src/lib.rs:35 (CCTL), :38 (PORTB), :54 (mapping priority).
 //! - crates/top-a8/src/board.rs:4 (strobe and pin publication).
 //! - crates/top-probe/src/mos6502.rs (shared SALLY opcode classification).
