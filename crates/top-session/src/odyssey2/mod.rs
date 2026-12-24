@@ -26,7 +26,8 @@ use core::num::{NonZeroU16, NonZeroU64};
 use top_core::{
     Slot, System, av,
     odyssey2::{
-        FieldTarget, HBLANK_START, LAST_PICTURE_LINE, Machine, Odyssey2, Odyssey2Ext, VideoStandard,
+        CartridgePort, FieldTarget, HBLANK_START, LAST_PICTURE_LINE, Machine, Odyssey2,
+        Odyssey2Ext, VideoStandard,
     },
 };
 use top_host_api::{
@@ -338,7 +339,10 @@ fn power_on(
         boot.model,
         boot.firmware.clone(),
         boot.characters,
-        boot.cartridge.clone(),
+        CartridgePort {
+            voice: boot.voice.clone(),
+            cartridge: boot.cartridge.clone(),
+        },
         instance,
     )
 }

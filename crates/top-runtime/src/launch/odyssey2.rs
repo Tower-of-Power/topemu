@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Starting an Odyssey² family console: which of the four models, its ROMs
-//! and its cartridge (ADR-0048).
+//! Starting an Odyssey² family console: which of the four models, its ROMs,
+//! The Voice and its cartridge (ADR-0048).
 //!
 //! A ROM is taken by content. A refusal names the ROM that is missing by its
 //! length and SHA-1 and never names a file, because the file is the player's
@@ -29,6 +29,9 @@ use top_session::{
 
 /// Which console runs the cartridges.
 pub const ODYSSEY2_MODEL_KEY: &str = "odyssey2.model";
+/// Whether The Voice is plugged in: `off` or `on`. It is a part the console is
+/// switched on with.
+pub const ODYSSEY2_VOICE_KEY: &str = "odyssey2.voice";
 
 const MODELS: [(Model, &str, &str); 4] = [
     (Model::Odyssey2, "odyssey2", "Magnavox Odyssey² (NTSC)"),
@@ -87,6 +90,21 @@ pub fn odyssey2_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
         takes_effect_on_load: true,
         enhancement: Some(EnhancementClass::Configuration),
     }];
+    rows.push(OptionDef {
+        key: ODYSSEY2_VOICE_KEY.into(),
+        label: "The Voice".into(),
+        description: "The speech module between the console and the cartridge. A change needs a new power-on. The module needs its two ROMs.".into(),
+        category: None,
+        values: [("off", "Off"), ("on", "On")]
+            .map(|(key, label)| OptionValue {
+                key: key.into(),
+                label: label.into(),
+            })
+            .into(),
+        default: "off".into(),
+        takes_effect_on_load: true,
+        enhancement: Some(EnhancementClass::Configuration),
+    });
     rows.extend(option_schema());
     for row in &mut rows {
         row.category = Some("general".into());
@@ -106,7 +124,7 @@ pub enum RomProblem {
     Unreadable(io::ErrorKind),
 }
 
-/// A console ROM that a launch needs and does not have.
+/// A ROM that a launch needs and does not have.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Odyssey2FirmwareError {
     pub slot: Slot,
@@ -150,7 +168,8 @@ pub struct Odyssey2Launch {
 }
 
 impl Odyssey2Launch {
-    /// Find the ROMs of `model`. `chosen` gives the image the player set for
+    /// Find the ROMs of `model`, and those of The Voice if it is plugged in.
+    /// `chosen` gives the image the player set for
     /// a slot; without one the BIOS folder is searched.
     ///
     /// # Errors
@@ -158,19 +177,28 @@ impl Odyssey2Launch {
     pub fn new<'a>(
         model: Model,
         swap_joysticks: bool,
+        voice: bool,
         chosen: impl Fn(Slot) -> Option<&'a Path>,
         bios_dir: &Path,
     ) -> Result<Self, Odyssey2FirmwareError> {
         let folder = Folder::scan(bios_dir).unwrap_or_default();
         let processor = firmware_slot(model);
         let read = |slot| rom(slot, &folder, chosen(slot));
-        let boot = Odyssey2Boot::original(
+        let mut boot = Odyssey2Boot::original(
             model,
             read(processor)?.as_deref(),
             read(Slot::Odyssey2Characters)?.as_deref(),
             None,
         )
         .map_err(|error| firmware_error(processor, &error))?;
+        if voice {
+            boot = boot
+                .with_voice(
+                    read(Slot::VoiceInternal)?.as_deref(),
+                    read(Slot::VoiceSpeech)?.as_deref(),
+                )
+                .map_err(|error| firmware_error(processor, &error))?;
+        }
         Ok(Self {
             boot,
             swap_joysticks,
@@ -180,6 +208,12 @@ impl Odyssey2Launch {
     #[must_use]
     pub const fn model(&self) -> Model {
         self.boot.model
+    }
+
+    /// Whether The Voice is plugged in.
+    #[must_use]
+    pub const fn has_voice(&self) -> bool {
+        self.boot.voice.is_some()
     }
 
     /// Switch the console on with `dump` in its slot.
@@ -263,6 +297,8 @@ fn firmware_error(processor: Slot, error: &Odyssey2RomError) -> Odyssey2Firmware
         slot: match error.rom {
             Odyssey2Rom::Firmware => processor,
             Odyssey2Rom::Characters => Slot::Odyssey2Characters,
+            Odyssey2Rom::VoiceInternal => Slot::VoiceInternal,
+            Odyssey2Rom::VoiceSpeech => Slot::VoiceSpeech,
         },
         problem: match error.found {
             None => RomProblem::Missing,
@@ -282,6 +318,7 @@ mod tests {
         Odyssey2Launch::new(
             model,
             false,
+            true,
             |slot| chosen.filter(|_| slot != Slot::Odyssey2Characters),
             dir,
         )
@@ -329,7 +366,12 @@ mod tests {
         for value in &rows[0].values {
             assert_eq!(model_name(model(Some(&value.key))), value.label);
         }
-        assert_eq!(rows[1].key, ODYSSEY2_SWAP_JOYSTICKS_KEY);
+        assert_eq!(
+            (rows[1].key.as_str(), rows[1].default.as_str()),
+            (ODYSSEY2_VOICE_KEY, "off")
+        );
+        assert!(rows[1].takes_effect_on_load);
+        assert_eq!(rows[2].key, ODYSSEY2_SWAP_JOYSTICKS_KEY);
     }
 
     #[test]

@@ -35,6 +35,7 @@
 //!             SnesIpl, SgbBios, Sgb2Bios, FdsBios, LynxBoot, GbaBios,
 //!             GamecomInternal, GamecomSystem,
 //!             Odyssey2Firmware, C52Firmware, Odyssey2Characters,
+//!             VoiceInternal, VoiceSpeech,
 //!             IntvExec, IntvSearsExec, IntvTwoExec, IntvGrom
 //! CD BIOS     131072 bytes, SHA-1 catalogued below (28 entries)
 //! BRAM file   <Saves>/mega-cd-<usa|europe|japan>.brm (8192 bytes raw);
@@ -377,6 +378,10 @@ pub enum Slot {
     C52Firmware,
     /// Character ROM inside the video chip of all four consoles.
     Odyssey2Characters,
+    /// ROM inside the speech processor of The Voice.
+    VoiceInternal,
+    /// Serial speech ROM of The Voice.
+    VoiceSpeech,
     /// The Executive of the first Intellivision.
     IntvExec,
     /// The Executive of the Sears model.
@@ -426,6 +431,8 @@ impl Slot {
         Self::Odyssey2Firmware,
         Self::C52Firmware,
         Self::Odyssey2Characters,
+        Self::VoiceInternal,
+        Self::VoiceSpeech,
         Self::IntvExec,
         Self::IntvSearsExec,
         Self::IntvTwoExec,
@@ -463,6 +470,8 @@ impl Slot {
             Self::Odyssey2Firmware => "odyssey2-firmware",
             Self::C52Firmware => "odyssey2-c52-firmware",
             Self::Odyssey2Characters => "odyssey2-characters",
+            Self::VoiceInternal => "odyssey2-voice-processor",
+            Self::VoiceSpeech => "odyssey2-voice-speech",
             Self::IntvExec => "intv-exec",
             Self::IntvSearsExec => "intv-exec-sears",
             Self::IntvTwoExec => "intv-exec-2",
@@ -498,6 +507,8 @@ impl Slot {
             Self::GamecomSystem => gamecom::SYSTEM_LEN,
             Self::Odyssey2Firmware | Self::C52Firmware => odyssey2::FIRMWARE_LEN as u64,
             Self::Odyssey2Characters => odyssey2::CHARACTER_ROM_LEN as u64,
+            Self::VoiceInternal => odyssey2::VOICE_INTERNAL_LEN as u64,
+            Self::VoiceSpeech => odyssey2::VOICE_ROM_LEN as u64,
             Self::IntvExec | Self::IntvSearsExec => 0x2000,
             Self::IntvTwoExec => 0x2200,
             Self::CdUsa | Self::CdEurope | Self::CdJapan => 131_072,
@@ -516,7 +527,11 @@ impl Slot {
     pub const fn is_odyssey2(self) -> bool {
         matches!(
             self,
-            Self::Odyssey2Firmware | Self::C52Firmware | Self::Odyssey2Characters
+            Self::Odyssey2Firmware
+                | Self::C52Firmware
+                | Self::Odyssey2Characters
+                | Self::VoiceInternal
+                | Self::VoiceSpeech
         )
     }
 
