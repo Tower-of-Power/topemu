@@ -12,14 +12,15 @@ use std::{
 };
 
 use top_content::{Source, firmware::Slot, gba::ImageKind};
+use top_host_api::clock::{ClockChoice, HostInstant};
 use top_runtime::{
     Clock, Runtime, RuntimeOptions,
     config::Config,
     gba_sensors::{GbaSensorHost, GbaSensors},
     launch::gba::{
-        self as rt, GBA_BIOS_KEY, GBA_BLEND_KEY, GBA_BOOT_KEY, GBA_CLOCK_KEY, GBA_LOG_PORTS_KEY,
-        GBA_RTC_KEY, GBA_SAVE_TYPE_KEY, GBA_SCREEN_KEY, GbaCartridge, GbaClockStart, GbaDesktop,
-        GbaLaunchParams,
+        self as rt, GBA_BIOS_KEY, GBA_BLEND_KEY, GBA_BOOT_KEY, GBA_CLOCK_KEY, GBA_FIXED_CLOCK,
+        GBA_LOG_PORTS_KEY, GBA_RTC_KEY, GBA_SAVE_TYPE_KEY, GBA_SCREEN_KEY, GbaCartridge,
+        GbaDesktop, GbaLaunchParams,
     },
 };
 use top_session::gba_symbols::GbaSymbols;
@@ -122,31 +123,17 @@ fn board_overrides(config: &Config, key: &str) -> top_content::gba::Overrides {
     )
 }
 
-/// Seconds from 1970-01-01 to a calendar date and time, by the civil-calendar
-/// day count.
-fn epoch_seconds(clock: &top_platform_sdl::LocalClock) -> i64 {
-    let month = i64::from(clock.month);
-    let year = i64::from(clock.year) - i64::from(month <= 2);
-    let era = year.div_euclid(400);
-    let year_of_era = year - era * 400;
-    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + i64::from(clock.day) - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    let days = era * 146_097 + day_of_era - 719_468;
-    days * 86_400
-        + i64::from(clock.hour) * 3600
-        + i64::from(clock.minute) * 60
-        + i64::from(clock.second)
+/// Whether the setting keeps the clock at a fixed date.
+fn fixed_clock(config: &Config, key: &str) -> bool {
+    option(config, key, GBA_RTC_KEY) == Some("fixed")
 }
 
-fn clock_start(config: &Config, key: &str) -> io::Result<GbaClockStart> {
-    if option(config, key, GBA_RTC_KEY) == Some("fixed") {
-        return Ok(GbaClockStart::Fixed);
+/// Where the clock starts. The host is read only if the setting asks for it.
+fn clock_start(config: &Config, key: &str) -> io::Result<ClockChoice> {
+    if fixed_clock(config, key) {
+        return Ok(GBA_FIXED_CLOCK);
     }
-    let local = top_platform_sdl::local_clock()?;
-    let unix = i64::try_from(local.unix_seconds).map_err(io::Error::other)?;
-    Ok(GbaClockStart::Host {
-        utc_offset_seconds: epoch_seconds(&local) - unix,
-    })
+    Ok(ClockChoice::Host(super::clock::host_now()?))
 }
 
 /// The launch parameters one configuration selects for `key`. A multiboot
@@ -158,7 +145,7 @@ pub(crate) fn params(
     config: &Config,
     key: &str,
     bios_dir: &Path,
-    clock: GbaClockStart,
+    clock: ClockChoice,
     kind: ImageKind,
 ) -> Result<GbaLaunchParams, rt::GbaBiosError> {
     let entry = match kind {
@@ -172,7 +159,7 @@ fn params_from(
     config: &Config,
     key: &str,
     bios_dir: &Path,
-    clock: GbaClockStart,
+    clock: ClockChoice,
     entry: rt::GbaEntry,
 ) -> Result<GbaLaunchParams, rt::GbaBiosError> {
     let bios = rt::resolve_firmware(
@@ -195,14 +182,15 @@ fn params_from(
 
 /// What a linked console boots with: the settings of the cartridge `key`
 /// names, or for an empty slot the global ones and the BIOS intro, which is
-/// what waits on the cable.
+/// what waits on the cable. All consoles of one link take the same `now`.
 ///
 /// # Errors
-/// Returns the host clock or BIOS refusal.
+/// Returns the BIOS refusal.
 pub(crate) fn link_params(
     config: &Config,
     key: Option<&str>,
     bios_dir: &Path,
+    now: HostInstant,
 ) -> io::Result<GbaLaunchParams> {
     let empty = key.is_none();
     let key = key.unwrap_or_default();
@@ -211,7 +199,12 @@ pub(crate) fn link_params(
     } else {
         rt::boot_entry(option(config, key, GBA_BOOT_KEY))
     };
-    params_from(config, key, bios_dir, clock_start(config, key)?, entry).map_err(io::Error::other)
+    let clock = if fixed_clock(config, key) {
+        GBA_FIXED_CLOCK
+    } else {
+        ClockChoice::Host(now)
+    };
+    params_from(config, key, bios_dir, clock, entry).map_err(io::Error::other)
 }
 
 fn read_optional(path: Option<&Path>) -> io::Result<Option<Vec<u8>>> {
@@ -227,14 +220,14 @@ fn read_optional(path: Option<&Path>) -> io::Result<Option<Vec<u8>>> {
 fn board_paths(
     saves_dir: &Path,
     cartridge: &GbaCartridge,
-    clock: GbaClockStart,
+    clock: ClockChoice,
 ) -> (Option<PathBuf>, Option<PathBuf>) {
     let save = cartridge
         .save_filename
         .as_ref()
         .map(|name| saves_dir.join(name));
     // A fixed clock never reads or replaces the stored record.
-    let rtc = (clock != GbaClockStart::Fixed)
+    let rtc = (!matches!(clock, ClockChoice::Fixed(_)))
         .then_some(cartridge.rtc_filename.as_ref())
         .flatten()
         .map(|name| saves_dir.join(name));
@@ -507,14 +500,14 @@ pub(crate) fn headless(
     kind: ImageKind,
 ) -> io::Result<(Runtime, top_runtime::FrameReceiver)> {
     let bios_dir = crate::bios::path(config, crate::bios::FOLDER).unwrap_or(Path::new(""));
-    let params = params(config, key, bios_dir, GbaClockStart::Fixed, kind)
+    let params = params(config, key, bios_dir, GBA_FIXED_CLOCK, kind)
         .map_err(|error| io::Error::other(Problem::gba_firmware(error).summary))?;
     let cartridge = match kind {
         ImageKind::Cartridge => Some(rt::inspect_cartridge(&rom, params.overrides)?),
         ImageKind::Multiboot => None,
     };
     let (save_path, rtc_path) = match (saves_dir, &cartridge) {
-        (Some(dir), Some(cartridge)) => board_paths(dir, cartridge, GbaClockStart::Fixed),
+        (Some(dir), Some(cartridge)) => board_paths(dir, cartridge, GBA_FIXED_CLOCK),
         _ => (None, None),
     };
     GbaStart {
@@ -648,22 +641,9 @@ mod tests {
             panic!("stock must refuse without a dump");
         };
         assert!(refusal.problem.firmware);
-        assert_eq!(refusal.problem.firmware_system, Some(System::Gba));
-    }
-
-    #[test]
-    fn the_local_calendar_converts_to_epoch_seconds() {
-        let clock = top_platform_sdl::LocalClock {
-            unix_seconds: 0,
-            year: 2024,
-            month: 3,
-            day: 1,
-            hour: 12,
-            minute: 34,
-            second: 56,
-            weekday: 5,
-        };
-        // 2024-03-01T12:34:56Z, after a leap day.
-        assert_eq!(epoch_seconds(&clock), 1_709_296_496);
+        assert_eq!(
+            refusal.problem.firmware_system,
+            Some(System::GameBoyAdvance)
+        );
     }
 }

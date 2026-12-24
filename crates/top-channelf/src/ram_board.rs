@@ -27,13 +27,12 @@
 //! 2. `FreeChaF` at commit `76c7a84f1f7e80f3e6f2bba96fe100cb24e99124`,
 //!    `src/f2102.c`.
 
-use alloc::boxed::Box;
-
 use top_f8::Romc;
+use top_state::{MemBlock, MemClass, MemId};
 
 use crate::slot::{Cartridge, PsuSet};
 
-/// Bits in the RAM. The array stores one byte per bit.
+/// Bits in the RAM. The block stores one byte per bit.
 pub const RAM_BITS: usize = 1024;
 
 const FIRST_WRITE: u8 = 0x01;
@@ -62,17 +61,18 @@ impl RamPorts {
 pub struct RamBoard {
     chips: PsuSet,
     ports: RamPorts,
-    ram: Box<[u8; RAM_BITS]>,
+    ram: MemBlock,
 }
 
 impl RamBoard {
     /// Builds the board from a raw image whose first byte is at `0800`.
+    /// `ram` names the RAM block.
     #[must_use]
-    pub fn from_image(image: &[u8], ports: RamPorts) -> Self {
+    pub fn from_image(image: &[u8], ports: RamPorts, ram: MemId) -> Self {
         Self {
             chips: PsuSet::with_ports(image, ports.first() >> 2),
             ports,
-            ram: Box::new([0; RAM_BITS]),
+            ram: MemBlock::new(ram, MemClass::Volatile, RAM_BITS),
         }
     }
 
@@ -88,12 +88,12 @@ impl RamBoard {
 
     /// The RAM, one byte (0 or 1) per bit.
     #[must_use]
-    pub const fn ram(&self) -> &[u8; RAM_BITS] {
+    pub const fn ram(&self) -> &MemBlock {
         &self.ram
     }
 
     /// Savestate and debugger access.
-    pub fn ram_mut(&mut self) -> &mut [u8; RAM_BITS] {
+    pub fn ram_mut(&mut self) -> &mut MemBlock {
         &mut self.ram
     }
 
@@ -118,7 +118,7 @@ impl Cartridge for RamBoard {
     fn drive(&self, romc: Romc) -> Option<u8> {
         let latches = self.latches();
         let out = if latches[0] & FIRST_WRITE == 0 {
-            (self.ram[Self::address(latches)] & 1) << 7
+            (self.ram.get(Self::address(latches)).unwrap_or(0) & 1) << 7
         } else {
             0
         };
@@ -131,7 +131,9 @@ impl Cartridge for RamBoard {
         if romc == Romc::PortWrite && addressed == Some(self.ports.first()) {
             let latches = self.latches();
             if latches[0] & FIRST_WRITE != 0 {
-                self.ram[Self::address(latches)] = u8::from(latches[0] & FIRST_DATA_IN != 0);
+                let bit = u8::from(latches[0] & FIRST_DATA_IN != 0);
+                let stored = self.ram.set(Self::address(latches), bit);
+                debug_assert!(stored, "ten address lines keep the index in range");
             }
         }
     }

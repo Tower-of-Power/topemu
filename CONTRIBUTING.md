@@ -67,6 +67,12 @@ one lists it: `deps = ["top-disc"]`. A chip never depends on another chip,
 even one it physically contains: the family composes the two, or the shared
 part moves into a library.
 
+`top-families` is the exception: it holds names and other data about systems,
+and no behaviour. It depends on no workspace crate. No chip, family or machine
+crate depends on it, except `top-cart`. A new console adds one file under
+`crates/top-families/src/family/`. The header of that crate says what the file
+holds.
+
 An os crate is a re-implemented operating environment, such as BREW on the
 Zeebo. It is part of the core, so every core-layer source rule applies to it. It
 never names a chip, a family or a machine: what it needs from the hardware is a

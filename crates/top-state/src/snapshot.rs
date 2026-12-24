@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-use alloc::{boxed::Box, vec, vec::Vec};
+use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 use core::num::NonZeroU64;
 use top_time::Time;
 
+use crate::memory::origin;
 use crate::xxh64::{Xxh64, xxh64};
 use crate::{ChunkId, Get, MemBlock, MemClass, MemId, Pod, Put, StateError, Stateful, zeros};
 
@@ -114,7 +115,7 @@ impl<S: Stateful> Synced<S> {
         let mut matched = true;
         sys.blocks_mut(|block| {
             matched &= expected.next() == Some(block.id());
-            block.stamp.fill(1);
+            block.rebase_stamps();
             block.sync = 1;
         });
         if !matched || expected.next().is_some() {
@@ -240,7 +241,7 @@ impl<S: Stateful> Synced<S> {
                 self.lineage = Lineage::default();
             }
             self.counter = 1;
-            self.sys.blocks_mut(|block| block.stamp.fill(1));
+            self.sys.blocks_mut(MemBlock::rebase_stamps);
         }
         self.sys.blocks_mut(|block| block.sync = self.counter);
         Cursor {
@@ -259,9 +260,35 @@ impl<S: Stateful> Scratch<S> {
     }
 }
 
+/// The content of one block. Memory is touched only for pages that have
+/// differed from their origin (ADR-0071 §2).
 struct Image {
     id: MemId,
     data: Box<[u8]>,
+    base: Option<Arc<[u8]>>,
+    /// One for each page: it is the origin, and `data` says nothing about it.
+    origin: Box<[bool]>,
+    /// One for each page: an undo record changed it since the last save or
+    /// load, so it can differ from a page that the machine has not written.
+    back: Box<[bool]>,
+}
+
+impl Image {
+    fn page_len(&self, page: usize) -> usize {
+        PAGE.min(self.data.len() - page * PAGE)
+    }
+
+    /// The page, or `None` for its origin.
+    fn page(&self, page: usize) -> Option<&[u8]> {
+        (!self.origin[page]).then(|| &self.data[page * PAGE..][..self.page_len(page)])
+    }
+
+    fn pages(&self) -> impl Iterator<Item = &[u8]> {
+        (0..self.origin.len()).map(|page| {
+            self.page(page)
+                .unwrap_or_else(|| origin(self.base.as_ref(), page, self.page_len(page)))
+        })
+    }
 }
 
 pub struct Slot<S: Stateful> {
@@ -283,6 +310,9 @@ impl<S: Stateful> Slot<S> {
             blocks.push(Image {
                 id: b.id,
                 data: vec![0; b.len()].into_boxed_slice(),
+                base: b.base.clone(),
+                origin: vec![true; b.stamp.len()].into_boxed_slice(),
+                back: vec![false; b.stamp.len()].into_boxed_slice(),
             });
         });
         Self {
@@ -295,6 +325,14 @@ impl<S: Stateful> Slot<S> {
             cut: machine.cut,
             valid: false,
         }
+    }
+
+    /// Pages that are not at their origin. The slot takes host memory for
+    /// these, and not for the rest.
+    #[must_use]
+    pub fn committed_pages(&self) -> usize {
+        let origins = self.blocks.iter().flat_map(|image| &image.origin);
+        origins.filter(|&&origin| !origin).count()
     }
 
     /// # Errors
@@ -332,8 +370,12 @@ pub fn save<S: Stateful>(machine: &mut Synced<S>, slot: &mut Slot<S>) -> Result<
             .zip(image.data.chunks_mut(PAGE))
             .enumerate()
         {
-            if changed(b, slot.cursor, machine.lineage, page) {
-                dst.copy_from_slice(src);
+            let back = core::mem::take(&mut image.back[page]);
+            if back || changed(b, slot.cursor, machine.lineage, page) {
+                image.origin[page] = b.stamp[page] == 0;
+                if !image.origin[page] {
+                    dst.copy_from_slice(src);
+                }
             }
         }
     });
@@ -356,19 +398,14 @@ pub fn load<S: Stateful>(machine: &mut Synced<S>, slot: &mut Slot<S>) -> Result<
     S::validate_cut(&slot.scalars, machine.sys.config(), slot.cut)?;
     machine.sys.validate_attachments(&slot.scalars)?;
     let lineage = machine.advance().lineage;
-    let mut images = slot.blocks.iter();
+    let mut images = slot.blocks.iter_mut();
     machine.sys.blocks_mut(|b| {
         let image = images.next().expect("slot layout checked");
         let incremental = slot.cursor.matches(lineage);
-        for (page, (src, dst)) in image
-            .data
-            .chunks(PAGE)
-            .zip(b.data.chunks_mut(PAGE))
-            .enumerate()
-        {
-            if !incremental || b.stamp[page] >= slot.cursor.synced {
-                dst.copy_from_slice(src);
-                b.stamp[page] = b.sync;
+        for page in 0..b.stamp.len() {
+            let back = core::mem::take(&mut image.back[page]);
+            if back || !incremental || b.stamp[page] >= slot.cursor.synced {
+                b.replace_page(page, image.page(page));
             }
         }
     });
@@ -738,7 +775,7 @@ pub fn hash<S: Stateful>(
     let mut blocks = cache.tree.blocks.iter_mut();
     machine.sys.blocks(|b| {
         let hashes = blocks.next().expect("hash layout checked");
-        for (page, (bytes, digest)) in b.data.chunks(PAGE).zip(&mut hashes.pages).enumerate() {
+        for (page, (bytes, digest)) in b.pages().zip(&mut hashes.pages).enumerate() {
             if changed(b, cache.cursor, machine.lineage, page) {
                 *digest = xxh64(page as u64, bytes);
             }
@@ -770,8 +807,7 @@ pub fn hash_slot<S: Stateful>(slot: &Slot<S>) -> Option<HashTree> {
     });
     for block in &slot.blocks {
         let pages: Box<[_]> = block
-            .data
-            .chunks(PAGE)
+            .pages()
             .enumerate()
             .map(|(page, bytes)| xxh64(page as u64, bytes))
             .collect();
@@ -1234,6 +1270,387 @@ mod tests {
         assert_eq!(live.sys.ram.bytes(), image);
     }
 
+    impl file::FileMachine for Machine {
+        fn visit<V: file::Visitor>(s: &mut Scalars, v: &mut V) -> Result<(), file::Error> {
+            let schema = file::Schema {
+                tag: Self::CHUNK,
+                version: Self::VERSION,
+                previous: None,
+            };
+            v.instance([0; 4], &schema, s)
+        }
+    }
+
+    fn file_identity() -> file::Identity<'static> {
+        file::Identity {
+            major: 1,
+            release: 1,
+            power: file::PowerOn::default(),
+            fields: &[],
+            manifest: &[],
+        }
+    }
+
+    fn file_image(live: &Synced<Machine>) -> Vec<u8> {
+        let mut scratch = Scratch::new(Scalars::default());
+        let (len, _) = file::buffer_requirements(live, &file_identity(), &mut scratch).unwrap();
+        let mut bytes = vec![0; len];
+        let len = file::encode(live, &file_identity(), &mut bytes, &mut scratch).unwrap();
+        bytes.truncate(len);
+        bytes
+    }
+
+    fn load_file(live: &mut Synced<Machine>, image: &[u8]) {
+        file::decode(
+            live,
+            &file_identity(),
+            image,
+            &mut Scratch::new(Scalars::default()),
+            &mut file::Directory::new(8),
+            file::MediaPolicy::Require,
+        )
+        .unwrap();
+    }
+
+    fn positional_image(live: &Synced<Machine>) -> Vec<u8> {
+        let mut bytes = vec![0; size_bound(live)];
+        let mut scratch = Scratch::new(Scalars::default());
+        encode(live, Form::Positional, &mut bytes, &mut scratch).unwrap();
+        bytes
+    }
+
+    const LONG: usize = 9 * PAGE + 77;
+
+    fn random_below(state: &mut u64, limit: usize) -> usize {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        usize::try_from(*state >> 33).unwrap() % limit
+    }
+
+    /// A copy of the block that only `delta` keeps up to date.
+    struct Copied(Vec<u8>, Cursor);
+
+    impl DeltaSink<Machine> for Copied {
+        fn scalars(&mut self, _: &Scalars) {}
+        fn page(&mut self, _: MemId, _: MemClass, page: usize, bytes: &[u8]) {
+            self.0[page * PAGE..][..bytes.len()].copy_from_slice(bytes);
+        }
+    }
+
+    /// A block of zeros, and one with a base image that is not zero.
+    fn origin_blocks() -> [fn() -> MemBlock; 2] {
+        [
+            || MemBlock::new(RAM, MemClass::Volatile, LONG),
+            || {
+                let base = (0..LONG).map(|at| (at / 64 % 251).to_le_bytes()[0]);
+                MemBlock::media_backed(RAM, base.collect())
+            },
+        ]
+    }
+
+    /// ADR-0071, acceptance test 2: page origins are invisible. The same
+    /// random work on a machine that knows them and on one whose pages all
+    /// count as written gives the same bytes for every consumer.
+    #[test]
+    fn origin_pages_equal_written_pages_for_every_consumer() {
+        for block in origin_blocks() {
+            let mut knows = machine(1, 1, block());
+            let mut plain = machine(2, 1, block());
+            plain.sys.ram.stamp.fill(1);
+            let mut slots = [0; 2].map(|_| Slot::new(&knows, Scalars::default()));
+            let mut plain_slots = [0; 2].map(|_| Slot::new(&plain, Scalars::default()));
+            save(&mut knows, &mut slots[0]).unwrap();
+            save(&mut plain, &mut plain_slots[0]).unwrap();
+            let mut filled = [true, false];
+            let mut scratch = Scratch::new(Scalars::default());
+            let mut cache = HashCache::new(&knows, &mut scratch);
+            let mut image = file_image(&knows);
+            let mut wire = positional_image(&knows);
+            let mut copies = [0; 2].map(|_| Copied(vec![0; LONG], Cursor::default()));
+            let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+            let mut random = |limit| random_below(&mut state, limit);
+            for step in 0..600 {
+                let (at, which) = (random(LONG), random(2));
+                let len = random(2 * PAGE).min(LONG - at);
+                match random(12) {
+                    0 | 1 => {
+                        for live in [&mut knows, &mut plain] {
+                            assert!(live.sys.ram.set(at, 0x5A));
+                        }
+                    }
+                    2 | 3 => {
+                        for live in [&mut knows, &mut plain] {
+                            assert!(live.sys.ram.fill(at, len, 0));
+                        }
+                    }
+                    4 => {
+                        save(&mut knows, &mut slots[which]).unwrap();
+                        save(&mut plain, &mut plain_slots[which]).unwrap();
+                        filled[which] = true;
+                    }
+                    5 if filled[which] => {
+                        load(&mut knows, &mut slots[which]).unwrap();
+                        load(&mut plain, &mut plain_slots[which]).unwrap();
+                    }
+                    6 => {
+                        image = file_image(&knows);
+                        wire = positional_image(&knows);
+                    }
+                    7 => {
+                        load_file(&mut knows, &image);
+                        load_file(&mut plain, &image);
+                    }
+                    8 => {
+                        // The next consumer rebases the stamps. A fresh
+                        // machine takes over from a slot of the old one.
+                        knows.counter = u64::MAX;
+                        plain.counter = u64::MAX;
+                        if filled[which] {
+                            knows = machine(3 + step, 1, block());
+                            load(&mut knows, &mut slots[which]).unwrap();
+                            load(&mut plain, &mut plain_slots[which]).unwrap();
+                        }
+                    }
+                    9 => {
+                        for live in [&mut knows, &mut plain] {
+                            decode(live, Form::Positional, &wire, &mut scratch).unwrap();
+                        }
+                    }
+                    10 => {
+                        let page = at / PAGE;
+                        let bytes = vec![random(2).to_le_bytes()[0]; PAGE.min(LONG - page * PAGE)];
+                        let changed = knows.import_page(RAM, page, &bytes);
+                        assert_eq!(changed, plain.import_page(RAM, page, &bytes));
+                    }
+                    11 => {
+                        let patch = knows.sys.ram.export_media_patch();
+                        assert_eq!(patch, plain.sys.ram.export_media_patch());
+                        if let Some(patch) = patch {
+                            assert!(plain.sys.ram.set(at, 0x77));
+                            assert!(knows.sys.ram.set(at, 0x77));
+                            knows.sys.ram.import_media_patch(&patch).unwrap();
+                            plain.sys.ram.import_media_patch(&patch).unwrap();
+                        }
+                    }
+                    _ => {}
+                }
+                assert_eq!(knows.sys.ram.bytes(), plain.sys.ram.bytes(), "step {step}");
+                for (live, copy) in [&mut knows, &mut plain].into_iter().zip(&mut copies) {
+                    let cursor = copy.1;
+                    let pending = delta(live, &cursor, copy, &mut scratch);
+                    ack(&mut copy.1, pending);
+                    assert_eq!(copy.0, live.sys.ram.bytes(), "step {step}");
+                }
+                assert_eq!(file_image(&knows), file_image(&plain), "step {step}");
+                assert_eq!(positional_image(&knows), positional_image(&plain));
+                let root = hash(&mut knows, &mut cache, &mut scratch).unwrap();
+                assert_eq!(root, fresh_hash(&mut plain), "step {step}");
+                assert_eq!(root, fresh_hash(&mut knows), "step {step}");
+                if filled[which] {
+                    let roots = [&slots[which], &plain_slots[which]]
+                        .map(|slot| hash_slot(slot).unwrap().root);
+                    assert_eq!(roots[0], roots[1], "step {step}");
+                }
+            }
+        }
+    }
+
+    /// ADR-0071 O2 to O6: nothing but a write ends the origin of a page.
+    #[test]
+    fn a_page_keeps_its_origin_until_it_is_written() {
+        for block in origin_blocks() {
+            let mut live = machine(1, 1, block());
+            let mut slot = Slot::new(&live, Scalars::default());
+            save(&mut live, &mut slot).unwrap();
+            assert!(slot.blocks[0].origin.iter().all(|&origin| origin));
+            let empty = file_image(&live);
+            fresh_hash(&mut live);
+            load(&mut live, &mut slot).unwrap();
+            load_file(&mut live, &empty);
+            live.counter = u64::MAX;
+            save(&mut live, &mut slot).unwrap();
+            assert_eq!(live.sys.ram.stamp.as_ref(), [0; 10]);
+
+            assert!(live.sys.ram.set(3 * PAGE, 9));
+            let written = |live: &Synced<Machine>| -> Vec<usize> {
+                let stamps = live.sys.ram.stamp.iter().enumerate();
+                stamps
+                    .filter(|page| *page.1 != 0)
+                    .map(|page| page.0)
+                    .collect()
+            };
+            assert_eq!(written(&live), [3]);
+            let mut used = Slot::new(&live, Scalars::default());
+            save(&mut live, &mut used).unwrap();
+            // Going back writes the origin, and the page stays a written one:
+            // a consumer that saw the change must see it go.
+            load(&mut live, &mut slot).unwrap();
+            assert_eq!(written(&live), [3]);
+            assert_eq!(file_image(&live), empty);
+
+            // Another machine takes only that page from the slot.
+            let mut other = machine(2, 1, block());
+            load(&mut other, &mut used).unwrap();
+            assert_eq!(written(&other), [3]);
+            assert_eq!(other.sys.ram.get(3 * PAGE), Some(9));
+        }
+    }
+
+    #[test]
+    fn clearing_memory_that_was_never_used_costs_nothing() {
+        let mut live = machine(1, 1, MemBlock::new(RAM, MemClass::Volatile, LONG));
+        assert!(live.sys.ram.set(PAGE + 5, 1));
+        assert!(live.sys.ram.fill(7, 3 * PAGE, 0));
+        assert_eq!(live.sys.ram.stamp.as_ref(), [0, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert!(live.sys.ram.bytes().iter().all(|&byte| byte == 0));
+        // Zeros over a base image are a change, and so is any other value.
+        let [_, media] = origin_blocks();
+        let mut live = machine(1, 1, media());
+        assert!(live.sys.ram.fill(PAGE, 1, 0));
+        assert_eq!(live.sys.ram.stamp[..3], [0, 1, 0]);
+        // The range is checked as for any write.
+        let mut ram = MemBlock::new(RAM, MemClass::Volatile, PAGE);
+        assert!(!ram.fill(1, PAGE, 0));
+        assert!(!ram.fill(usize::MAX, 2, 0));
+        assert!(ram.fill(usize::MAX, 0, 0));
+    }
+
+    fn step_machine(live: &mut Synced<Machine>, state: &mut u64) {
+        let mut random = |limit| random_below(state, limit);
+        for _ in 0..random(4) {
+            let at = random(LONG);
+            let len = random(PAGE).min(LONG - at);
+            let value = [0, 0x5A, 0xC4][random(3)];
+            assert!(live.sys.ram.fill(at, len, value));
+        }
+        // A write that changes nothing.
+        let at = random(LONG);
+        let same = live.sys.ram.get(at).unwrap();
+        assert!(live.sys.ram.set(at, same));
+        live.sys.st.counter = u16::try_from(random(1000)).unwrap();
+        live.sys.st.enabled = random(2) == 1;
+        live.set_cut(Time::md(live.cut().edge + 1));
+    }
+
+    /// ADR-0071, acceptance tests 2, 4 and 5: the mirror and its records
+    /// against full copies that use no stamps.
+    #[test]
+    fn records_lead_back_to_every_cut() {
+        for block in origin_blocks() {
+            let mut live = machine(1, 1, block());
+            let mut mirror = Slot::new(&live, Scalars::default());
+            assert_eq!(
+                save_with_undo(&mut live, &mut mirror).err(),
+                Some(StateError::Envelope)
+            );
+            save(&mut live, &mut mirror).unwrap();
+            let mut copies = vec![(positional_image(&live), fresh_hash(&mut live))];
+            let mut records: Vec<UndoRecord> = Vec::new();
+            let mut state = 0xD1B5_4A32_D192_ED03_u64;
+            for round in 0..200 {
+                for _ in 0..=round % 7 {
+                    step_machine(&mut live, &mut state);
+                    // Another consumer in between must not disturb the mirror.
+                    let root = fresh_hash(&mut live);
+                    if round % 50 == 49 {
+                        live.counter = u64::MAX;
+                    }
+                    records.push(save_with_undo(&mut live, &mut mirror).unwrap());
+                    copies.push((positional_image(&live), root));
+                    assert_eq!(hash_slot(&mirror).unwrap().root, root);
+                }
+                // The machine runs on, and then goes back further than that.
+                step_machine(&mut live, &mut state);
+                let steps = (round * 5 % 11).min(records.len());
+                let mut taken = records.split_off(records.len() - steps);
+                copies.truncate(copies.len() - steps);
+                if round % 3 == 0 && !taken.is_empty() {
+                    let mut joined = taken.pop().unwrap();
+                    while let Some(older) = taken.pop() {
+                        joined = joined.join(&older).unwrap();
+                    }
+                    undo(&live, &mut mirror, &joined).unwrap();
+                } else {
+                    for record in taken.iter().rev() {
+                        undo(&live, &mut mirror, record).unwrap();
+                    }
+                }
+                let (image, root) = copies.last().unwrap();
+                assert_eq!(hash_slot(&mirror).unwrap().root, *root, "round {round}");
+                if round % 4 == 1 {
+                    // A user state came in instead, and the mirror follows.
+                    records.push(save_with_undo(&mut live, &mut mirror).unwrap());
+                    copies.push((positional_image(&live), fresh_hash(&mut live)));
+                } else {
+                    load(&mut live, &mut mirror).unwrap();
+                    assert_eq!(positional_image(&live), *image, "round {round}");
+                    assert_eq!(fresh_hash(&mut live), *root, "round {round}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_record_holds_only_what_differs() {
+        let mut live = machine(1, 1, MemBlock::new(RAM, MemClass::Volatile, LONG));
+        let mut mirror = Slot::new(&live, Scalars::default());
+        save(&mut live, &mut mirror).unwrap();
+        assert_eq!(mirror.committed_pages(), 0);
+        assert!(live.sys.ram.set(PAGE, 0));
+        live.set_cut(Time::md(1));
+        let same = save_with_undo(&mut live, &mut mirror).unwrap();
+        assert_eq!((same.pages(), mirror.committed_pages()), (0, 0));
+
+        // The last page is short.
+        assert!(live.sys.ram.write(9 * PAGE - 1, &[1, 2]));
+        live.set_cut(Time::md(2));
+        let there = save_with_undo(&mut live, &mut mirror).unwrap();
+        assert_eq!((there.from(), there.to()), (Time::md(2), Time::md(1)));
+        assert_eq!((there.pages(), mirror.committed_pages()), (2, 2));
+        assert_eq!(there.bytes.len(), PAGE + 77);
+
+        // Changed and changed back: the joined record is empty.
+        assert!(live.sys.ram.fill(9 * PAGE - 1, 2, 0));
+        live.set_cut(Time::md(3));
+        let back = save_with_undo(&mut live, &mut mirror).unwrap();
+        let joined = back.join(&there).unwrap();
+        assert_eq!((joined.from(), joined.to()), (Time::md(3), Time::md(1)));
+        assert_eq!(joined.pages(), 0);
+        assert_eq!(there.join(&back), Err(StateError::Layout));
+    }
+
+    #[test]
+    fn a_wrong_record_leaves_the_slot_alone() {
+        let mut live = machine(1, 1, MemBlock::new(RAM, MemClass::Volatile, LONG));
+        let mut mirror = Slot::new(&live, Scalars::default());
+        save(&mut live, &mut mirror).unwrap();
+        assert!(live.sys.ram.set(3, 3));
+        live.sys.st.enabled = true;
+        live.set_cut(Time::md(1));
+        let good = save_with_undo(&mut live, &mut mirror).unwrap();
+        let before = hash_slot(&mirror).unwrap().root;
+        let mut refuse = |error, spoil: &dyn Fn(&mut UndoRecord)| {
+            let mut record = good.clone();
+            spoil(&mut record);
+            assert_eq!(undo(&live, &mut mirror, &record), Err(error));
+            assert_eq!(hash_slot(&mirror).unwrap().root, before);
+            assert_eq!(mirror.cut, Time::md(1));
+        };
+        refuse(StateError::Envelope, &|record| record.from = Time::md(7));
+        refuse(StateError::Layout, &|record| record.places[0].0.block = 1);
+        refuse(StateError::Layout, &|record| record.places[0].0.page = 10);
+        // The last page is shorter than the difference.
+        refuse(StateError::Layout, &|record| record.places[0].0.page = 9);
+        refuse(StateError::Layout, &|record| record.scalars.push(0));
+        // Not a boolean any more.
+        refuse(StateError::InvalidScalar, &|record| record.scalars[2] = 8);
+        undo(&live, &mut mirror, &good).unwrap();
+        load(&mut live, &mut mirror).unwrap();
+        assert_eq!((live.cut(), live.sys.ram.get(3)), (Time::md(0), Some(0)));
+        assert!(!live.sys.st.enabled);
+    }
+
     struct Recorder {
         scalars: Option<Scalars>,
         pages: Vec<usize>,
@@ -1549,3 +1966,5 @@ mod tests {
 }
 
 pub mod file;
+mod undo;
+pub use undo::{UndoRecord, save_with_undo, undo};

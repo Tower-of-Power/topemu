@@ -836,7 +836,7 @@ fn listed_row(system: top_ui::game_list::System) -> Option<crate::library::Liste
         System::NeoGeoPocketColor => (Some(Family::NeoGeoPocketColor), None),
         System::GameBoy => (Some(Family::GameBoy), None),
         System::GameBoyColor => (Some(Family::GameBoyColor), None),
-        System::Gba => (Some(Family::GameBoyAdvance), None),
+        System::GameBoyAdvance => (Some(Family::GameBoyAdvance), None),
         System::Nes => (Some(Family::Nes), None),
         System::Fds => (Some(Family::Fds), None),
         System::Snes => (Some(Family::Snes), None),
@@ -918,10 +918,8 @@ fn game_settings_show_the_system_the_library_lists_a_game_under() {
             "{}",
             system.info().key
         );
-        // Only a console without button rows of its own has no ports.
-        assert_eq!(
-            app.controls_page().ports.is_empty(),
-            matches!(system, System::Intellivision | System::VirtualBoy),
+        assert!(
+            !app.controls_page().ports.is_empty(),
             "{}",
             system.info().key
         );

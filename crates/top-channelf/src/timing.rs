@@ -17,17 +17,15 @@ pub enum Model {
     SecondPal = 3,
 }
 
-/// One model's clocks and frame, on a tick grid of its own.
+/// One model's clocks and frame.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct Timing {
-    /// Ticks per second as a fraction: numerator, denominator.
-    pub tick_rate: (u64, u64),
+    /// Ticks per second.
+    pub tick_rate: u64,
     /// Ticks in one period of the CPU clock.
     pub ticks_per_phi: u32,
-    /// Ticks in one dot of the video counter.
-    pub ticks_per_dot: u32,
-    /// Dots in one scanline.
-    pub dots_per_line: u32,
+    /// CPU clock periods in one scanline.
+    pub phi_per_line: u32,
     /// Scanlines that show one frame-buffer row.
     pub lines_per_row: u32,
     /// Rows the vertical counter runs through before it resets.
@@ -35,21 +33,21 @@ pub struct Timing {
 }
 
 impl Timing {
-    /// First board, NTSC, from the console schematic \[2]: the grid is four
-    /// times the colour clock (315/22 MHz), the CPU clock is the crystal
-    /// divided by 2 and the dot clock is the crystal times 4/7.
+    /// First board, NTSC, from the console schematic \[2]: the CPU clock is
+    /// the crystal divided by 2, and a line is 128 dots of 7/8 CPU clock.
+    /// The grid is 45 ticks per crystal period (ADR-0049 §2), on which a dot
+    /// is not a whole number of ticks; nothing here happens at a dot.
     pub const FIRST_NTSC: Self = Self {
-        tick_rate: (315_000_000, 22),
-        ticks_per_phi: 8,
-        ticks_per_dot: 7,
-        dots_per_line: 128,
+        tick_rate: 161_079_525,
+        ticks_per_phi: 90,
+        phi_per_line: 112,
         lines_per_row: 4,
         rows_per_frame: 66,
     };
 
     #[must_use]
     pub const fn ticks_per_line(self) -> u32 {
-        self.ticks_per_dot * self.dots_per_line
+        self.ticks_per_phi * self.phi_per_line
     }
 
     #[must_use]
@@ -61,22 +59,17 @@ impl Timing {
     pub const fn ticks_per_frame(self) -> u32 {
         self.ticks_per_line() * self.lines_per_frame()
     }
-
-    /// CPU clock periods in one scanline.
-    #[must_use]
-    pub const fn phi_per_line(self) -> u32 {
-        self.ticks_per_line() / self.ticks_per_phi
-    }
 }
 
-// The figures of the research note: 112 CPU clocks per line, 264 lines and
-// 29,568 CPU clocks per frame.
+// The figures of the research note and of ADR-0049 §2: 264 lines and 29,568
+// CPU clocks per frame.
 const _: () = {
     let timing = Timing::FIRST_NTSC;
-    assert!(timing.ticks_per_line() == 896);
-    assert!(timing.phi_per_line() == 112);
+    assert!(timing.ticks_per_line() == 10_080);
+    // 128 dots of 7/8 CPU clock.
+    assert!(timing.phi_per_line == 128 * 7 / 8);
     assert!(timing.lines_per_frame() == 264);
-    assert!(timing.ticks_per_frame() == 236_544);
+    assert!(timing.ticks_per_frame() == 2_661_120);
     assert!(timing.ticks_per_frame() / timing.ticks_per_phi == 29_568);
 };
 

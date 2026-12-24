@@ -77,7 +77,7 @@
 //!    §3.2.2 (ports and addresses), §3.5 with Fig. 3-8 and Table 3-5 (timer),
 //!    §3.6 with Figs. 3-11 and 3-12 (interrupt logic).
 
-use top_state::Pod;
+use top_state::{Pod, StateError};
 
 use crate::{
     backplane::{AddressRegisters, BusUse},
@@ -129,6 +129,28 @@ pub struct PsuState {
     pub interrupt: InterruptLogic,
 }
 
+impl PsuState {
+    /// The state used at power-on. The real contents are not specified
+    /// (U-4065): latches are clear, the control port disables both sources
+    /// and the timer is stopped.
+    pub const POWER_ON: Self = Self {
+        address: AddressRegisters::new(false),
+        port: [0; 2],
+        bus_latch: 0,
+        interrupt: InterruptLogic::POWER_ON,
+    };
+
+    /// # Errors
+    /// Rejects contents a 3851 cannot hold.
+    pub const fn validate(&self) -> Result<(), StateError> {
+        // The device has no DC1.
+        if self.address.has_dc1 || self.address.dc1 != 0 {
+            return Err(StateError::InvalidScalar);
+        }
+        self.interrupt.validate()
+    }
+}
+
 /// One 3851. The ROM contents are media and stay with the board, which
 /// passes them to [`Psu3851::drive`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -138,19 +160,12 @@ pub struct Psu3851 {
 }
 
 impl Psu3851 {
-    /// A device at power-on. The real contents are not specified (U-4065):
-    /// latches are clear, the control port disables both sources and the
-    /// timer is stopped.
+    /// A device at power-on.
     #[must_use]
     pub const fn new(mask: PsuMask) -> Self {
         Self {
             mask,
-            state: PsuState {
-                address: AddressRegisters::new(false),
-                port: [0; 2],
-                bus_latch: 0,
-                interrupt: InterruptLogic::POWER_ON,
-            },
+            state: PsuState::POWER_ON,
         }
     }
 

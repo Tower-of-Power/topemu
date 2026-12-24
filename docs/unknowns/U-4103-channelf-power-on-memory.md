@@ -17,4 +17,4 @@ filed_from: "[ADR-0049](../adr/0049-channelf-family.md)"
 
 **How it could be settled** — A capture of the picture from a cold start, repeated on more than one console, and a test program that dumps the cartridge RAM before writing it.
 
-**Current implementation choice** — Fixed values, so that runs repeat: cartridge RAM holds zeros, and ADR-0049 puts every cell on the background colour. The machine crate will do the second; until then `top-channelf` alone starts with zeros in the cells, which is green.
+**Current implementation choice** — Fixed values, so that runs repeat (ADR-0049 §7): cartridge RAM holds zeros, and every cell is on the background colour.

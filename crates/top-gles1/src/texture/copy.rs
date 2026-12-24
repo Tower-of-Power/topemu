@@ -5,8 +5,10 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::{Image, Texel, Textures, check_target, dimensions, level_index, record};
-use crate::consts::{error, format};
+use super::{
+    COPIED_LUMINANCE, Commands, Image, Level, Texel, check_target, dimensions, level_index, record,
+};
+use crate::consts::{data_type, error, format};
 use crate::framebuffer::Framebuffer;
 use crate::output::unpack;
 use crate::state::Context;
@@ -67,7 +69,7 @@ fn check_base(base: u32) -> Result<(), u32> {
     }
 }
 
-impl Textures {
+impl Commands<'_> {
     /// `glCopyTexImage2D`.
     pub fn copy_image(
         &mut self,
@@ -107,16 +109,20 @@ impl Textures {
         let (width, height) = dimensions(level, region.width, region.height)?;
         let image = (width > 0 && height > 0).then(|| {
             let (texels, bits) = region.texels(framebuffer, internal_format, (width, height));
-            Image {
+            Level::new(Image {
                 width,
                 height,
                 internal_format,
                 base: internal_format,
                 bits,
                 texels,
-                // As the pixels are in the framebuffer.
-                bytes: width * height * 2,
-            }
+                kind: if internal_format == format::LUMINANCE {
+                    COPIED_LUMINANCE
+                } else {
+                    data_type::UNSIGNED_SHORT_5_6_5
+                },
+                slot: 0,
+            })
         });
         self.store(context, level, vec![image])
     }
@@ -144,14 +150,15 @@ impl Textures {
     ) -> Result<(), u32> {
         check_target(target)?;
         let level = level_index(region.level)?;
-        let image = self.bound(context).levels[level]
+        let (_, _, texture) = self.textures.bound(context);
+        let image = texture.levels[level]
             .as_mut()
             .ok_or(error::INVALID_OPERATION)?;
         // A compressed image has a format of its own.
         check_base(image.internal_format)?;
         let part = image.part(offset, [region.width, region.height])?;
         let (texels, bits) = region.texels(framebuffer, image.base, (part.width, part.height));
-        image.replace(&part, &texels, bits);
+        image.replace(self.heap, &part, &texels, bits);
         Ok(())
     }
 }
