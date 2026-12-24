@@ -68,7 +68,7 @@
 //!    ahead of the slot being decided (quirk 5 of [`crate::beam`]). In the
 //!    first two counts of a line it still sees the old line number.
 //!    (Consensus \[9] `custom.cpp:4435-4463` and \[10]
-//!    `Copper.cpp:373-381`.)
+//!    `Copper.cpp:244-252`.)
 //! 8. `SKIP` compares in the slot in which the next `IR1` is read. Only the
 //!    write of a skipped `MOVE` is dropped: both words are read, a skipped
 //!    `WAIT` or `SKIP` still takes effect, and a skipped `MOVE` to a
@@ -79,8 +79,8 @@
 //!    that its dummy access can take slot 0 of line 0. The address is read
 //!    from the location register in the dummy access, not at the strobe.
 //!    With Copper DMA off the restart stays pending. (Consensus \[9]
-//!    `custom.cpp:3110-3130, 9508-9545, 11445` and \[10]
-//!    `CopperEvents.cpp:258-300` for the slots; single source \[9] for the
+//!    `custom.cpp:3110-3127, 9508-9540, 11445` and \[10]
+//!    `CopperEvents.cpp:260-295` for the slots; single source \[9] for the
 //!    three clocks and for the time the address is read.)
 //!
 //! Not modelled: a write to a location register in the clock before its

@@ -90,9 +90,10 @@
 //!    Copper asks once too early. An access it wants in slot `$E0` takes the
 //!    bus, reads address 0 and is lost; the Copper repeats it in slot `$E1`,
 //!    which it gets if no fetch uses it. The next one is `$00`. (Consensus
-//!    \[9] `custom.cpp:9382-9392, 9490-9505` and \[10] `AgnusDma.cpp:33-41`,
-//!    `Copper.cpp:373-381`. In \[10] an internal step of the Copper also
-//!    takes slot `$E0`; here only an access does, as in \[9].)
+//!    \[9] `custom.cpp:9382-9392, 9487-9500` and \[10] `AgnusDma.cpp:33-41`,
+//!    `Copper.cpp:244-252`. In \[10] an internal step of the Copper also
+//!    takes slot `$E0`, and one that comes to slot `$E1` of a long line
+//!    takes that; here neither does, as in \[9].)
 //!
 //! # Known unknowns
 //!

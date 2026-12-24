@@ -39,7 +39,7 @@
 //! 5. In the final 8 clocks the last fetch of each plane adds the modulo to
 //!    its pointer, after the normal increment. (Official \[1] for the sum;
 //!    consensus \[9] `custom.cpp:9657-9665` and \[11]
-//!    `agnus_bitplanedma.v:474` for the place.)
+//!    `agnus_bitplanedma.v:477` for the place.)
 //! 6. `BPL1MOD` belongs to planes 1, 3, 5 and 7 and `BPL2MOD` to the others.
 //!    With `BSCAN2` in `FMODE` all planes use `BPL1MOD` in the lines whose
 //!    lowest bit is that of the vertical start in `DIWSTRT`, and `BPL2MOD` in

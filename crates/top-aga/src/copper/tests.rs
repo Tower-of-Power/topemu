@@ -178,7 +178,7 @@ fn a_short_line_loses_a_slot_at_its_end_and_a_long_one_does_not() {
     assert_eq!(
         pal.run(12),
         [(10, 0xE1, MARK, 1), (11, 0x02, NEXT, 2)],
-        "IR1 in $DE, $E0 is lost"
+        "$E0 is lost to the first move"
     );
     assert!(pal.owners.contains(&(10, 0xE0, Owner::CopperLost)));
 
@@ -187,7 +187,7 @@ fn a_short_line_loses_a_slot_at_its_end_and_a_long_one_does_not() {
     assert_eq!(
         ntsc.run(12),
         [(10, 0xE0, MARK, 1), (11, 0x00, NEXT, 2)],
-        "IR1 in $DE and $E2"
+        "both words of the first move before $E2, where the second begins"
     );
     assert!(!ntsc.owners.contains(&(10, 0xE0, Owner::CopperLost)));
 }
