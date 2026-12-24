@@ -13,7 +13,7 @@ const CHARACTERS: u32 = 0x2000;
 const KANJI: u32 = 0x400;
 
 /// The character and the row that the font port shows.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Glyph {
     /// High byte of the JIS code, seven bits.
     #[id(1)]
@@ -97,7 +97,7 @@ mod tests {
 
     fn place(code: u16) -> usize {
         let [high, low] = code.to_be_bytes();
-        let mut glyph = Glyph::default();
+        let mut glyph = Glyph::POWER_ON;
         glyph.set_high(high);
         glyph.set_low(low);
         glyph.place()
@@ -171,7 +171,7 @@ mod tests {
                 assert!(glyph.place() + 1 < crate::firmware::Part::Font.size());
             }
         }
-        let good = Glyph::default();
+        let good = Glyph::POWER_ON;
         assert!(Glyph { high: 0x80, ..good }.validate().is_err());
         assert!(Glyph { row: 0x10, ..good }.validate().is_err());
     }
