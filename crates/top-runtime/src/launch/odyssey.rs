@@ -21,7 +21,9 @@ use top_session::{
     OdysseySession,
     odyssey::{OdysseyBootError, odyssey_select},
 };
-use top_workbench::{BenchMovie, Console as Row, DigestScheme, Manifest, Medium, ReplayLaw, SeatManifest};
+use top_workbench::{
+    BenchMovie, Console as Row, DigestScheme, Manifest, Medium, ReplayLaw, SeatManifest,
+};
 
 use crate::{
     content_key,
