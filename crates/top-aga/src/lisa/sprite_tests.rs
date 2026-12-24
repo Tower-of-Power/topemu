@@ -219,7 +219,7 @@ fn pairs_collide_with_each_other() {
                 collision.write_control((enable << 12) | 0x0FFF);
                 let sprites = (first_bits << (4 * first)) | (second_bits << (4 * second));
                 collision.step(Some(0), sprites, true);
-                let part = |bits, pair| bits & 3 != 0 || enable & (1 << pair) != 0;
+                let part = |bits: u16, pair: u16| bits & 3 != 0 || enable & (1 << pair) != 0;
                 let hit = part(first_bits, first) && part(second_bits, second);
                 let expected = if hit { 1 << bit } else { 0 };
                 assert_eq!(collision.read(), 0x8000 | expected);
@@ -388,7 +388,7 @@ fn a_line_goes_through_all_parts() {
                 collision.step(pixel, bits, false);
                 let under = match pixel {
                     Some(pixel) => look.color(pixel, &palette, &mut held),
-                    None => look.border(&palette, &mut held),
+                    None => Look::border(&palette, &mut held),
                 };
                 order
                     .sprite(pixel.unwrap_or(0), bits, sprites.attached, BPLCON4_RESET)

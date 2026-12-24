@@ -80,7 +80,7 @@ impl Collision {
     }
 
     /// The enabled planes and their match values, plane 1 in bit 0.
-    fn planes(&self) -> [u8; 2] {
+    fn planes(self) -> [u8; 2] {
         let [_, enable] = (self.control >> 6).to_be_bytes();
         let [_, value] = self.control.to_be_bytes();
         let [_, upper] = self.control2.to_be_bytes();
