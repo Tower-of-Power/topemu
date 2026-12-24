@@ -61,6 +61,7 @@ const ADDRESS_MASK: u16 = 0x03FF;
 
 /// Protocol state of the chip.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // Three line levels and a busy flag.
 pub struct Eeprom {
     /// Clock level seen last.
     clock: bool,
