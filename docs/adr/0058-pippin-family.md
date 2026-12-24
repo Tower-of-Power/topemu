@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0058 — Pippin family
 
-- Status: Proposed, 2026-12-24
+- Status: Accepted, 2026-12-24
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: [plan](../research/pippin/plan.md) (decisions D1 to D15), [research note](../research/pippin/README.md), the specifications in `crates/top-pippin` and `crates/top-ppc`, [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0045](0045-colecovision-family.md), [ADR-0053](0053-playstation-family.md), [ADR-0056](0056-saturn-family.md), [ADR-0060](0060-dreamcast-family.md), [ADR-0063](0063-video-frame-contract-views-interlace-rasters.md), epic #2815
@@ -70,7 +70,7 @@ remainder:
 
 | Clock | Rate | Ticks per edge |
 | --- | --- | ---: |
-| Pixel clock | crystal x N / (D x P), all from registers | 4851 x D x P / (10 x N) with the 20 MHz crystal |
+| Pixel clock | crystal x N / (D x P), all from registers | 4851 x D x P / (10 x N) with the 20 MHz crystal; P x 336,875 / 1,088 in the pass-through setting |
 | VIA timers | 783,360 Hz | 1,684,375 / 136 |
 | SCSI controller | 50 MHz | 4,851 / 25 |
 
@@ -80,9 +80,9 @@ numerator to the remainder and divides once, so an exact line costs one
 division. A new setting takes effect at the next pixel edge and the remainder
 starts again from zero; that discards less than one tick. Nothing is rounded to
 the grid, so a different crystal or divider is a change of data and not of the
-timebase. The two emulators disagree on one setting, which passes a crystal
-straight through: 20 MHz in DingusPPC, 31.3344 MHz in MAME. The numbers that
-the system software writes for the three outputs are not known (U-5040).
+timebase. One setting passes a crystal straight through: it is 31.3344 MHz, as
+in MAME, the reference. The other reading, and the fact that the numbers which
+the system software writes for the three outputs are not known, are in U-5040.
 
 **Serial.** The serial controller is a quiet device in this decision, without a
 clock. A line rate comes from its own clock with a saved remainder.
