@@ -513,6 +513,34 @@ fn seed_golden_and_table_index_checks() {
 }
 
 #[test]
+fn page_fill_repeats_inside_a_page_and_differs_between_pages() {
+    let power = PowerOn::default();
+    let fill = |offset| power.page_byte([1, 0, 0, 0], 1, 1, offset);
+    // Computed from ADR-0003 §9 and ADR-0071 §2.2 by a script, not by this code.
+    for (start, golden) in [
+        (0x0, 0x7c4b_eb87_7185_02ad_26c9_ce4e_4766_0892_u128),
+        (0x40, 0x7c4b_eb87_7185_02ad_26c9_ce4e_4766_0892),
+        (0xff0, 0x060d_8b2e_957f_552d_7e3d_3148_a249_2a8b),
+        (0x1000, 0x4fae_c286_e4bc_9268_42bb_56ad_8ee3_e4dd),
+        (0x12_3456, 0xee31_7a2f_67b6_2a91_8154_0999_0865_0236),
+        (0xff_fff0, 0x9657_2119_8997_4475_475b_cf90_80de_5d1f),
+    ] {
+        let bytes: [u8; 16] = std::array::from_fn(|i| fill(start + i as u64));
+        assert_eq!(bytes, golden.to_be_bytes(), "at {start:#x}");
+    }
+    for page in [0, 0x1000, 0xff_f000] {
+        for i in 0..0x1000 {
+            let expected = power.byte([1, 0, 0, 0], 1, 1, page + i % 64);
+            assert_eq!(fill(page + i), expected);
+        }
+    }
+    for (profile, value) in [(FillProfile::Zeros, 0), (FillProfile::Ones, 0xff)] {
+        let power = PowerOn { profile, ..power };
+        assert_eq!(power.page_byte([1, 0, 0, 0], 1, 1, 0x1234), value);
+    }
+}
+
+#[test]
 fn provisional_pass_has_no_hash_or_file_until_restored() {
     let mut m = machine(v2(), 1, 1);
     let bytes = image(&m);

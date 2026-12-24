@@ -318,8 +318,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.disc_reports.clear();
             if let Some(game) = &self.game
                 && let Some(cd) = &game.cd
+                && let Some(source) = game.locator.file()
             {
-                self.disc_reports.insert(game.source.clone(), cd.badge());
+                self.disc_reports.insert(source.clone(), cd.badge());
             }
             self.folder_note = None;
             self.scan();
@@ -535,7 +536,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let Some(key) = self
             .game
             .as_ref()
-            .filter(|game| game.source == source)
+            .filter(|game| game.locator.file() == Some(&source))
             .map(|game| game.key.clone())
             .or_else(|| {
                 if self.library.uses_saved_row(&source.path) {

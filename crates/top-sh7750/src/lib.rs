@@ -169,10 +169,9 @@
 //! # Next steps (in order)
 //!
 //! 1. Count the cycles of a step from [`timing`].
-//! 2. FIPR, FTRV, FSCA and FSRRA.
-//! 3. The P0–P4 address decode with the on-chip register window, the store
+//! 2. The P0–P4 address decode with the on-chip register window, the store
 //!    queues and the MMU behind [`bus::Bus`].
-//! 4. The cached interpreter and the recompilers are foundation work and stay
+//! 3. The cached interpreter and the recompilers are foundation work and stay
 //!    outside this crate's exact reference.
 //!
 //! # References
@@ -215,6 +214,7 @@ pub mod disasm;
 pub mod dmac;
 pub mod exception;
 pub mod fpu;
+pub mod geometry;
 pub mod intc;
 pub mod isa;
 pub mod mem;

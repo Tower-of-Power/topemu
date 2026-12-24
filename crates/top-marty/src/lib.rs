@@ -24,6 +24,7 @@
 //! | [`map`] | physical memory map and its switches |
 //! | [`memory`] | memories, firmware windows, protections, bus cycles |
 //! | [`port`] | owner of each I/O port |
+//! | [`bus`] | length of the bus cycles, when the DMA controller has the bus |
 //! | [`system`] | reset, power, identification, latches, mapping and settings ports |
 //! | [`interrupt`] | interrupt lines, the two controllers, vertical interrupt |
 //! | [`timers`] | timer channels, free-running counter, second interval timer, wait port |
@@ -119,8 +120,9 @@
 //!     the request (bit 6). `single-source (FMT)`. Bit 5 reports another end
 //!     while the request waited: the test reads `60h` after two more ends,
 //!     the rule is `single-source (Geartowns)`.
-//! 18. **Wait port.** A write to `006Ch` holds the processor for 1 µs more
-//!     than its bus cycle; a read does not. `single-source (FMT)`.
+//! 18. **Wait port.** A write to `006Ch` lasts 1 µs; a read is like that of
+//!     any other port. `single-source (FMT)`: in a loop, a write is 0.58 to 0.68 µs
+//!     longer than one at a port without an owner.
 //! 19. **Interrupt lines** \[1, section 6]. Two controllers in cascade through
 //!     line 7. The timers share line 0, which stays high until none of them
 //!     requests. The vertical interrupt, line 11, holds until a write to
@@ -224,10 +226,7 @@
 //!     mask bit for each bit of a 32-bit group; a zero keeps the bit in memory.
 //!     It covers writes through both linear windows, and all bits are ones at
 //!     power-on. `consensus` \[3]\[4].
-//! 38. **Video memory waits.** A read cycle holds the processor for 5.07 clocks
-//!     and a write cycle for 3.39; the later cycles of one read operand overlap
-//!     the first and take 3.28. Fitted to loops measured on a console,
-//!     `single-source (Geartowns)`.
+//! 38. **Video memory waits.** They are in quirk 94.
 //! 39. **Lines of the picture.** A 15 kHz mode shows each line in both fields,
 //!     the second with the field offset. A 24 or 31 kHz mode shows every other
 //!     line of the controller in each field, `single-source (Geartowns)`; that
@@ -587,9 +586,43 @@
 //!     drives nothing, `single-source (Geartowns)` (U-4760). Port `0080h`
 //!     reads `FFh`, `consensus` \[3]\[4]. That STOP is tied low, and that a
 //!     board reset clears the two latches and not the time, is `inferred`.
+//!     Where the clock stands in a second at power-on is not known: here tick 0
+//!     is the beginning of one, `choice`.
 //! 91. **Two fixed ports.** Port `0400h`, the resolution, reads `FEh`,
 //!     `consensus` \[3]\[4]. The FM-R register at `CFFA0h`, also port `FFA0h`,
 //!     reads zero, `single-source (Geartowns)`.
+//! 92. **Main memory** has rows of 1 KiB, and one of them is open. A cycle right
+//!     behind the one before it has no wait in the open row. In another row a
+//!     read waits 1.75 clocks, or 0.75 behind a write, and a write 3.25. After
+//!     an idle clock or a DMA unit a read waits two clocks and a write none.
+//!     Cycles elsewhere leave the row open. Together with quirk 93 this puts
+//!     eight loops inside the times measured on a console \[2]. The form of the
+//!     rules and the numbers are `inferred` from them (U-4761).
+//! 93. **Refresh.** Every 15.6 µs main memory refreshes for 10 clocks and closes
+//!     the row. A cycle at main memory waits for the end; others go on.
+//!     `inferred`, as in quirk 92.
+//! 94. **Waits elsewhere**, in clocks for a read and a write. Linear video
+//!     memory and sprite memory: 4.5 and 3.39. FM-R windows: 7.21 and 5.57 for
+//!     a byte, 11.22 and 9.65 for a word. FM-R registers: 6 and 4. Settings
+//!     memory: 6.16 and 4. Wave memory: 55.85 and 54.75. ROM, the card and
+//!     places without an owner: 5.69. A read that starts right behind another,
+//!     at the address where that one ended, waits 1.79 clocks less in video
+//!     memory and 1.75 less in ROM, for bytes and words. The numbers are `single-source (Geartowns)`, except the reads of video memory
+//!     and ROM, which are fitted here to the loops of \[2] (U-4761).
+//! 95. **Port waits.** 6.44 clocks for a read and 5.11 for a write, 4.17 at a
+//!     port without an owner. The CD controller, the FM chip, the palette and
+//!     output control are slower, and the settings memory is faster.
+//!     `single-source (Geartowns)` (U-4761). The two acknowledge cycles of an
+//!     interrupt take 2 µs together, `single-source (Geartowns)`.
+//! 96. **DMA pace.** A unit takes 1917 ns, a byte or a word and with any
+//!     device, so 2 KiB in bytes take 3.93 ms, also while the processor uses
+//!     the bus \[2]. `single-source (FMT)`. The controller gives the bus back for
+//!     the last sixth of a single transfer and keeps it between the units of
+//!     the other modes, and a unit that came late does not move the next one,
+//!     `single-source (Geartowns)`. The processor gets one cycle before the
+//!     controller takes the bus again, `choice` (U-4762). A request that does
+//!     not end in cascade mode, or in demand mode with automatic start, keeps
+//!     the processor off the bus for ever, `inferred`.
 //!
 //! # Known unknowns
 //!
@@ -632,6 +665,8 @@
 //! - U-4758: a full queue, repeat of modifiers, keys held at a reset.
 //! - U-4759: what the ports of the missing serial port read.
 //! - U-4760: data bits of the clock chip while it drives nothing.
+//! - U-4761: exact waits of memory and ports.
+//! - U-4762: what the processor gets between two DMA units.
 //!
 //! # References
 //!
@@ -653,11 +688,13 @@
 //!    `disc2-video/t210_regs.c`, `disc5-pass-fail/c29_sprite.c`,
 //!    `disc5-pass-fail/c210_regs.c`, `disc4-input-storage/t44_drive.c`,
 //!    `disc4-input-storage/t43_keyboard.c`,
-//!    `disc4-input-storage/t49_card.c`, `disc5-pass-fail/c49_card.c`.
+//!    `disc4-input-storage/t49_card.c`, `disc5-pass-fail/c49_card.c`,
+//!    `disc5-pass-fail/c13_bus.c`, `disc5-pass-fail/c39_transfer.c`.
 //! 3. Geartowns, commit `c2fcd462`: `system/memory.cpp`,
 //!    `system/machine_profiles.h`, `system/system_control.cpp`,
 //!    `system/io.cpp`, `system/pit.cpp`, `system/pic.cpp`,
-//!    `system/upd71071.cpp`, `system/msm58321.cpp`, `cdrom/cdrom.cpp`,
+//!    `system/upd71071.cpp`, `system/upd71071.h`, `i386/i386_bus.cpp`,
+//!    `system/msm58321.cpp`, `cdrom/cdrom.cpp`,
 //!    `cdrom/cdrom_audio.cpp`, `video/video.cpp`, `video/sprite.cpp`,
 //!    `audio/ym3438.cpp`, `audio/rf5c68.cpp`, `audio/audio.cpp`,
 //!    `audio/audio_inline.h`, `drive/fdc.cpp`, `drive/fdc.h`,
@@ -695,6 +732,7 @@ extern crate alloc;
 /// Tag of the machine in a state file (ADR-0055, section 3).
 pub const MACHINE_TAG: [u8; 4] = *b"MRTY";
 
+pub mod bus;
 pub mod card;
 pub mod cd;
 pub mod clock;

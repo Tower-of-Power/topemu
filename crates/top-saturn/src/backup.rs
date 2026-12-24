@@ -19,6 +19,16 @@ pub const BYTES: usize = BACKUP_RAM_BYTES as usize;
 /// Reading of \[5] of the crate header, which fills a new memory with it.
 pub const SIGNATURE: [u8; 16] = *b"BackUpRam Format";
 
+/// The byte of the memory at `address`. Even addresses have none.
+#[must_use]
+pub const fn cell(address: u32) -> Option<usize> {
+    if address & 1 == 0 {
+        None
+    } else {
+        Some((address >> 1) as usize % BYTES)
+    }
+}
+
 /// A view of the memory for the bus. The bytes belong to the machine, which
 /// saves them.
 #[derive(Debug)]
@@ -32,17 +42,12 @@ impl<'a> BackupRam<'a> {
         Self { bytes }
     }
 
-    const fn index(address: u32) -> usize {
-        (address >> 1) as usize % BYTES
-    }
-
     /// The byte at `address`.
     #[must_use]
     pub const fn read_byte(&self, address: u32) -> u8 {
-        if address & 1 == 0 {
-            0xFF
-        } else {
-            self.bytes[Self::index(address)]
+        match cell(address) {
+            Some(index) => self.bytes[index],
+            None => 0xFF,
         }
     }
 
@@ -55,10 +60,9 @@ impl<'a> BackupRam<'a> {
     /// Store a byte. Returns whether the memory has changed, so that the host
     /// knows when to write the save file.
     pub const fn write_byte(&mut self, address: u32, value: u8) -> bool {
-        if address & 1 == 0 {
+        let Some(index) = cell(address) else {
             return false;
-        }
-        let index = Self::index(address);
+        };
         let changed = self.bytes[index] != value;
         self.bytes[index] = value;
         changed

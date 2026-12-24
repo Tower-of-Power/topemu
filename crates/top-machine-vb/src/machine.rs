@@ -97,6 +97,12 @@ impl Machine {
         self.clock
     }
 
+    /// The buttons held now, without the signature bit.
+    #[must_use]
+    pub const fn buttons(&self) -> u16 {
+        self.held
+    }
+
     /// Set the buttons held from now on. The pad drives the signature bit
     /// itself.
     pub fn set_buttons(&mut self, held: u16) {

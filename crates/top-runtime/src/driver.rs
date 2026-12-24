@@ -1551,7 +1551,8 @@ impl Driver<'_> {
             _ => {}
         }
         let video_view = matches!(&event.kind, HostEventKind::Option { key, .. }
-            if key == top_session::S32X_VIDEO_VIEW_KEY);
+            if key == top_session::S32X_VIDEO_VIEW_KEY
+                || top_session::vb::OPTION_KEYS.contains(&key.as_str()));
         let port_change = matches!(&event.kind, HostEventKind::Option { key,.. }
             if top_session::PAD_KEYS.contains(&key.as_str())
                 || top_session::SMS_PORT_KEYS.contains(&key.as_str())

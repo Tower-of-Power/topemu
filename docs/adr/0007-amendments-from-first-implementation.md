@@ -1916,6 +1916,20 @@ with:**
 >        generator finds the files itself, and the only ones it leaves
 >        out are those in its own list of outputs: no pattern, no
 >        marker in a file and no list in the crate can exclude one;
+>
+>        *Amendment, 2026-12-24, accepted by the architecture guardian
+>        under the owner's delegation.* A crate may hold two processors
+>        that share an engine, each with a section of its own in the
+>        locks. A section may leave out a directory under `src/` that
+>        only the other section's processor compiles, if that other
+>        section hashes the whole tree. The generator names the
+>        directory, as it names its outputs; nothing in the crate can.
+>        Outside the directory, only the crate root may name it, to
+>        declare and re-export it. An edit to the shared code then
+>        changes both digests, an edit inside the directory changes the
+>        digest of the processor it can reach, and no file is in
+>        neither. First use: `src/scc68070/` of `top-m68000`, left out
+>        by the `m68000` section and hashed by the `scc68070` one;
 >      - every generated item that a mid-instruction state can reach
 >        and that no form's continuation digest covers (a decode map, a
 >        fault map, a shared edge list, the out-of-band entries). The
