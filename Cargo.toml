@@ -47,6 +47,7 @@ members = [
     "crates/top-odyssey",
     "crates/top-machine-odyssey",
     "crates/top-a7800",
+    "crates/top-channelf",
     "crates/top-sms",
     "crates/top-probe",
     "crates/top-host-api",

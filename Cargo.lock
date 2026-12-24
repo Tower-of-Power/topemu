@@ -3390,6 +3390,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-channelf"
+version = "0.1.0"
+dependencies = [
+ "top-f8",
+ "top-state",
+]
+
+[[package]]
 name = "top-cheats"
 version = "0.1.0"
 
