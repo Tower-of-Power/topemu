@@ -4218,6 +4218,7 @@ dependencies = [
  "top-i8259",
  "top-mb87078",
  "top-mb8877",
+ "top-msm58321",
  "top-opn2",
  "top-state",
  "top-upd71071",
