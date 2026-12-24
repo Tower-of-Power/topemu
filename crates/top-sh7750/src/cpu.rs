@@ -58,8 +58,6 @@
 //! - PTEH.VPN, which address errors and TLB faults also write, belongs to
 //!   the MMU and is not modelled here.
 //! - Cycle counts: [`Cpu::step`] does not add up [`crate::timing`] yet.
-//! - FIPR, FTRV, FSCA and FSRRA are not implemented;
-//!   [`Event::Unimplemented`] reports them.
 //!
 //! # References
 //!

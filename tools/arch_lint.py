@@ -1511,7 +1511,7 @@ MARK = re.compile(r"(?m)^\s*// tablegen: (selector|data)[ \t]*$")
 COMPARISON_TRAITS = {"PartialEq", "Eq", "PartialOrd", "Ord", "Hash"}
 COMPARISON_CALLS = {"eq", "ne", "cmp", "partial_cmp", "contains"}
 COMPARISON_OPERATORS = {"==", "!=", "<", "<=", ">", ">="}
-GENERATED_SELECTORS = {"top-m68000": {"tables.rs"}, "top-z80": {"tables.rs"}}
+GENERATED_SELECTORS = {"top-m68000": {"tables.rs", "scc68070/tables.rs"}, "top-z80": {"tables.rs"}}
 PRIMITIVE_TYPES = {
     "bool", "char", "str", "usize", "isize", "u8", "u16", "u32", "u64",
     "u128", "i8", "i16", "i32", "i64", "i128", "f32", "f64",
@@ -2416,6 +2416,30 @@ def irrefutable_pattern(words):
                for word in words)
 
 
+def visible_enums(file, declared):
+    """The enum each name means in a file, when modules declare one name twice.
+
+    A declaration counts from its parent module down, and the innermost wins.
+    A name declared once is seen everywhere, wherever that is.
+    """
+    def depth(entry):
+        scope = entry[0].module[:-1]
+        return len(scope) if file.module[:len(scope)] == scope else -1
+
+    return {name: max(reversed(entries), key=depth) for name, entries in declared.items()}
+
+
+def resolved_module(file, path):
+    """The module a written path starts from, plus the segments after it."""
+    module, path = file.module, list(path)
+    if path[0] in {"crate", "$crate"}:
+        return tuple(path[1:])
+    while path and path[0] in {"self", "super"}:
+        if path.pop(0) == "super":
+            module = module[:-1]
+    return module + tuple(path)
+
+
 def check_action_matches(root, errors, files=None, *, rules: ArchitectureRules | None = None):
     """Enforce the textual selector rules (ADR-0007 §12.2)."""
     rules = rules if rules is not None else architecture_rules(root, errors)
@@ -2427,26 +2451,36 @@ def check_action_matches(root, errors, files=None, *, rules: ArchitectureRules |
                 exported.setdefault(file.package.replace("-", "_"), set()).add(name)
     for package in sorted(rules.chip_crates):
         chip = [file for file in files if file.package == package]
-        enums = {name: (file, decl, derives, mark)
-                 for file in chip for name, (decl, derives, mark) in file.types.items()
-                 if decl["kind"] == "enum"}
-        selectors = {name: variants_in(file, decl)
-                     for name, (file, decl, _, mark) in enums.items()
-                     if file.generated or mark == "selector"}
+        declared = {}
+        for file in chip:
+            for name, (decl, derives, mark) in file.types.items():
+                if decl["kind"] == "enum":
+                    declared.setdefault(name, []).append((file, decl, derives, mark))
+        # Two processors in one crate have a selector of the same name each.
+        variants = {name: [(entry, variants_in(entry[0], entry[1])) for entry in entries
+                           if entry[0].generated or entry[3] == "selector"]
+                    for name, entries in declared.items()}
+        variants = {name: entries for name, entries in variants.items() if entries}
         constants = {name for file in chip for name in re.findall(
             r"\b(?:const|static)\s+(\w+)\s*:\s*(?:\w+::)*(?:[ui](?:8|16|32|64|128|size))\b",
             file.code)}
         selector_fields = {name for file in chip if not file.generated for name, ty in re.findall(
             rf"\b(\w+)\s*:\s*({IDENT_PATH})", file.code)
-            if path_parts(ty)[-1] in selectors}
+            if path_parts(ty)[-1] in variants}
         for file in chip:
             if file.generated:
                 continue
+            enums = visible_enums(file, declared)
+            selectors = {name: found for name, entries in variants.items()
+                         for entry, found in entries if entry is enums[name]}
+            inner = {name: enums[name][0].module[:-1] for name in selectors
+                     if len(declared[name]) > 1 and enums[name][0].module[:-1]}
             check_selectors(file, root, errors, selectors, enums, constants, selector_fields,
-                            exported)
+                            exported, inner)
 
 
-def check_selectors(file, root, errors, selectors, enums, constants, selector_fields, exported):
+def check_selectors(file, root, errors, selectors, enums, constants, selector_fields, exported,
+                    inner):
     rust = file.rust
     words = rust.words
     local_typed_names = {name for name, ty in re.findall(
@@ -2479,9 +2513,25 @@ def check_selectors(file, root, errors, selectors, enums, constants, selector_fi
         # A trait implementation may bind this crate's selector under its own name.
         if not associated or foreign or decl["name"] != path[-1]:
             file.report(errors, root, decl.start(), "type alias of a selector (D2)")
+
+    def outer(name, path):
+        """Whether a path names the outer one of two selectors called `name`."""
+        scope = inner[name]
+        return resolved_module(file, path)[:len(scope)] != scope
+
+    for path, name in imports(rust):
+        if path[-1] in inner and outer(path[-1], path):
+            file.report(errors, root, 0, f"import of another processor's selector {path[-1]} (D2)")
     for i, word in enumerate(words):
         if word not in selectors:
             continue
+        if word in inner and words[i + 1:i + 2] == ["::"] and words[i + 2:i + 3]:
+            start = i
+            while start >= 2 and words[start - 1] == "::" and re.fullmatch(r"\w+", words[start - 2]):
+                start -= 2
+            if start < i and words[i + 2][0].isupper() and outer(
+                    word, imported_name(file, "".join(words[start:i + 1]))):
+                report(i, f"variant of another processor's selector {word}")
         end = i + 1
         while words[end:end + 1] == [">"]:
             end += 1

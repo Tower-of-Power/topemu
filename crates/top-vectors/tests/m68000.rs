@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 
 use top_bus::CycleStatus;
-use top_m68000::M68000;
+use top_m68000::{Cpu, M68000, Scc68070};
 use top_vectors::{
     Corpus, CycleScript, M68000Registers, Registers, RowKind, Signals, SplitPlan, Trace,
     TransactionRow, Vector, Verdict, run_vector,
@@ -78,6 +78,8 @@ fn pass_all(vector: &Vector) {
     ] {
         let result = run_vector::<M68000>(vector, plan);
         assert_eq!(result, Verdict::Pass, "{plan:?} {result}");
+        let result = run_vector::<Cpu<Scc68070>>(vector, plan);
+        assert_eq!(result, Verdict::Pass, "SCC68070 {plan:?} {result}");
     }
 }
 

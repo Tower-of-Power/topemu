@@ -46,6 +46,18 @@ The processor follows the accepted design: `Cpu<Scc68070>`, chunk `SC70` in
 cycle repeated by `BERR` with `HALT` (P5), one more clock per external cycle
 while the MMU is on (P9), and the vectors of on-chip interrupts (P12).
 
+#### The processor: `Cpu<Scc68070>` with `top-scc68070`
+
+The family composes two units for the one chip. `top_m68000::Cpu<Scc68070>` is
+the bus master: it runs instructions and asks for bus cycles. The devices in
+`top-scc68070` answer the on-chip addresses, translate through the MMU, raise
+interrupt levels and own the DMA channels. Neither crate names the other; the
+board in `top-cdi` joins them, and `top-machine-cdi` schedules them. The saved
+state of the processor is `Scc68070Scalars`, chunk `SC70`, at path
+`[1, 0, 0, 0]`. The design is in `docs/research/cdi/m68000-68070-profile.md`.
+This is the shape the family is to have. The profile exists; the composition is
+a later pull request of that design.
+
 ### 2. Time
 
 Append `DomainId::Cdi = 21`. The grid has one rate for both television

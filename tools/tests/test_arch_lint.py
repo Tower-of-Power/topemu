@@ -1886,6 +1886,41 @@ class SelectorTests(FixtureCase):
                 self.assertTrue(any("type alias" in error for error in
                                     self.lint(self.EXHAUSTIVE, prefix)))
 
+    def lint_two(self, body):
+        """A crate of two processors, each with generated selectors."""
+        self.add_crate("top-m68000", top_arch("chip"), files={
+            "lib.rs": "mod tables; pub use tables::Act; mod scc68070;",
+            "tables.rs": "enum Act { Next, Gone }",
+            "actions.rs": "match act { Act::Next => a(), Act::Gone => b() }",
+            "scc68070/tables.rs": "enum Act { Next, Own }",
+            "scc68070/mod.rs": body,
+        })
+        return self.errors_of(arch_lint.check_action_matches)
+
+    def test_each_processor_dispatches_on_its_own_selector(self):
+        good = "match act { Act::Next => a(), Act::Own => b() }"
+        for body in (good, "use tables::Act;\n" + good, "use super::scc68070::tables::Act;\n" + good,
+                     good.replace("Act::", "crate::scc68070::tables::Act::"),
+                     "fn shared(act: Act) -> Option<crate::Act> { act.shared() }",
+                     "fn raw() -> Option<crate::Act> { crate::Act::from_raw(0) }",
+                     "use tables::Act;\nimpl Tables for Chip { type Act = Act; }"):
+            with self.subTest(body=body):
+                self.assertEqual(self.lint_two(body), [])
+        for body, reason in (
+            ("match act { Act::Next => a() }", "dispatch omits Own"),
+            ("match act { Act::Next => a(), Act::Gone => b() }", "dispatch omits Own"),
+            ("match act { Act::Next => a(), _ => b() }", "wildcard"),
+            ("fn f() { matches!(act, crate::Act::Gone) }", "another processor's selector"),
+            ("fn f() { matches!(act, super::tables::Act::Gone) }", "another processor's selector"),
+            ("use crate::tables;\nfn f() { matches!(act, tables::Act::Gone) }",
+             "another processor's selector"),
+            ("use crate::Act;", "import of another processor's selector"),
+            ("use super::Act;", "import of another processor's selector"),
+        ):
+            with self.subTest(body=body):
+                errors = self.lint_two(body)
+                self.assertTrue(any(reason in error for error in errors), errors)
+
     def test_variant_through_the_associated_type(self):
         for path in ("P::Phase", "Self::Phase", "Chip::Phase", "<P::Phase>",
                      "<P as Tables>::Phase", "<<P as Tables>::Phase>", "<Phase>",
