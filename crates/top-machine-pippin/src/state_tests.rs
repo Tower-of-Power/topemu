@@ -65,6 +65,7 @@ fn every_instance_is_registered_in_path_order() {
             ([6, 1, 0, 0], *b"PNPT"),
             ([6, 2, 0, 0], *b"PNPT"),
             ([7, 0, 0, 0], *b"PNAC"),
+            ([8, 0, 0, 0], *b"PNSC"),
             ([9, 0, 0, 0], *b"PNFL"),
             ([11, 0, 0, 0], *b"PNAP"),
         ]
@@ -175,12 +176,18 @@ fn an_impossible_state_is_refused() {
     assert!(check(CORE, |_| {}).is_err());
     let ahead = |s: &mut Scalars| {
         (s.board.clock, s.cuda.at, s.scsi.at) = (1, CORE, CORE);
+        s.serial.at = CORE;
         s.sound.frame = 1;
     };
     assert_eq!(check(CORE, ahead), Ok(()));
-    // The VIA with the Cuda, the disc and the sound have run to the cut.
-    let behind: [fn(&mut Scalars); 3] =
-        [|s| s.cuda.at = 0, |s| s.scsi.at = 0, |s| s.sound.frame = 0];
+    // The VIA with the Cuda, the disc, the serial controller and the sound have
+    // run to the cut.
+    let behind: [fn(&mut Scalars); 4] = [
+        |s| s.cuda.at = 0,
+        |s| s.scsi.at = 0,
+        |s| s.serial.at = 0,
+        |s| s.sound.frame = 0,
+    ];
     for change in behind {
         let mut scalars = machine.scalars();
         ahead(&mut scalars);
