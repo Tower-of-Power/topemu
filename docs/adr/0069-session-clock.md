@@ -174,6 +174,10 @@ pub fn resolve(
   with a number of seconds. A machine crate does not know `ClockStart`; it takes a
   `CivilTime` and a `u64` in its launch parameters. It never sees a stamp, a UTC
   value or the source.
+  *Note, 2026-12-24 (with step 2):* the seconds are an `Option<u64>`. `Some` means
+  "go on from your saved registers by this much". `None` means "take `now`": for a
+  clock without saved data, and for a saved one under `Fixed` or `Entered`. An `away`
+  of 0 alone could not tell a machine to replace the date.
 - S3. **What a clock does at power-on:**
 
   | Clock | `Host` | `Fixed` or `Entered` |
@@ -554,7 +558,7 @@ No other emulator was read for this text.
 | O1 | Do the state files of the Neo Geo and SNES fail as §1.1 reads? | steps 5 and 6, with a test written before the change |
 | O2 | How does another emulator treat a stamp in the future? K2 avoids the case and does not depend on it | nobody needs to |
 | O3 | Which machine's software asks for the date itself (S4), and which years does it accept? A firmware of 1994 may refuse 2026 | each family, in its ADR or its chip's header |
-| O4 | Does each Dreamcast memory unit have a clock? If so, A3, A7 and K7 cover it | the Dreamcast family |
+| O4 | Does each Dreamcast memory unit have a clock? *Settled 2026-12-24: yes. Each unit reports a clock function, and its date is set and read per port and unit (year in 16 bits, month, day, hour, minute, second, weekday from Monday = 0, in whole seconds). Source: KallistiOS, `kernel/arch/dreamcast/include/dc/maple/vmu.h` and `hardware/maple/vmu.c`. So A3, A7 and K7 apply to each unit. Not known: its date with an empty battery, and its crystal* | the Dreamcast family |
 | O5 | The seconds away change the guest's alarms: is the wake of a powered-off machine modelled? | the Neo Geo Pocket has [U-1333](../unknowns/U-1333-ngp-rtc-crystal-and-off-domain.md); no other family needs it now |
 | O6 | The `media` digest of a seat has the hashes of its saves | assigned to ADR-0070 by M2's principle: the `sha256` of a durable image leaves that digest |
 

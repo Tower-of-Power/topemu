@@ -25,8 +25,14 @@ use top_host_api::{
 
 use crate::save_names;
 
+mod intv;
+mod vb;
+
 /// The families that answer here. The others keep the mapping page they have.
-pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[];
+pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[
+    (Family::Intellivision, &intv::Intellivision),
+    (Family::VirtualBoy, &vb::VirtualBoy),
+];
 
 pub trait FamilyRuntime: Sync {
     /// The devices each port takes, the console's own controls included.

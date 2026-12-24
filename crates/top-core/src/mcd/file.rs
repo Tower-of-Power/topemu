@@ -228,12 +228,11 @@ impl System<MdCd> {
     /// # Errors
     /// Refuses unrepresentable directory and buffer sizes.
     pub fn cd_file_tools_with_session(&self, session_chunks: usize) -> Result<CdFileTools, Error> {
-        let mut scratch = Scratch::new(MdCd::scalar_seed(&self.machine.sys));
+        let mut scratch = Scratch::new(MdCd::scalar_seed(self.machine()));
         let (bound, chunks) = self
-            .machine
-            .sys
+            .machine()
             .config
-            .with_identity(|id| file::buffer_requirements(&self.machine, id, &mut scratch))?;
+            .with_identity(|id| file::buffer_requirements(self.state(), id, &mut scratch))?;
         Ok(CdFileTools {
             scratch,
             directory: Directory::try_new(
@@ -256,8 +255,8 @@ impl System<MdCd> {
         tools: &mut CdFileTools,
         session: &[SessionChunk<'_>],
     ) -> Result<usize, Error> {
-        self.machine.sys.config.with_identity(|id| {
-            file::encode_with_session(&self.machine, id, out, &mut tools.scratch, session)
+        self.machine().config.with_identity(|id| {
+            file::encode_with_session(self.state(), id, out, &mut tools.scratch, session)
         })
     }
 
@@ -268,19 +267,19 @@ impl System<MdCd> {
         input: &'a [u8],
         tools: &'a mut CdFileTools,
     ) -> Result<(LoadReport, impl Iterator<Item = SessionChunk<'a>> + use<'a>), Error> {
-        let config = self.machine.sys.config.clone();
-        let loaded = config.with_identity(|id| {
-            file::decode_with_session(
-                &mut self.machine,
-                id,
-                input,
-                &mut tools.scratch,
-                &mut tools.directory,
-                MediaPolicy::Require,
-            )
-        })?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(loaded)
+        let config = self.machine().config.clone();
+        self.access(&crate::md::OWNER_KEY).replace_state(|machine| {
+            config.with_identity(|id| {
+                file::decode_with_session(
+                    machine,
+                    id,
+                    input,
+                    &mut tools.scratch,
+                    &mut tools.directory,
+                    MediaPolicy::Require,
+                )
+            })
+        })
     }
     /// # Errors
     /// Validates media, configuration and continuations before replacing the cut.

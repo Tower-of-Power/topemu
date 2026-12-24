@@ -2,6 +2,12 @@
 //! The console board as one unit: the CPU, the two firmware chips, the slot,
 //! the panel and the video circuit, advanced one machine cycle at a time
 //! (crate header quirks 2 to 7, plan decisions D2 and D5).
+//!
+//! Order of events (ADR-0049 §4). A machine cycle has its effects at its
+//! end: the bus settles, every device takes the byte, latches change and
+//! pins are sampled. A scanline ends at its own clock, every 112 clocks.
+//! When both fall on the same clock the line comes first, so the retrace
+//! takes the latches from before the cycle (a choice, U-4082).
 
 use alloc::boxed::Box;
 
@@ -34,17 +40,36 @@ const SECOND_CHIP: PsuMask = PsuMask {
 const UNDRIVEN: u8 = 0xff;
 
 /// Board state that belongs to no chip.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct BoardState {
     /// The last byte on the data bus.
     #[id(1)]
     pub bus: u8,
-    /// CPU clocks elapsed in the current scanline.
+    /// CPU clocks since power-on.
     #[id(2)]
-    pub line_phi: u32,
-    /// More than one driver was on the data bus in the last cycle.
+    pub phi: u64,
+    /// CPU clocks since the machine cycle in progress began. The cycle has
+    /// had no effect yet.
     #[id(3)]
+    pub cycle_phi: u8,
+    /// More than one driver was on the data bus in the last cycle.
+    #[id(4)]
     pub conflict: bool,
+    /// The reset button was pressed; it acts when the machine cycle in
+    /// progress ends.
+    #[id(5)]
+    pub reset: bool,
+}
+
+impl BoardState {
+    /// Clock 0, before the first machine cycle.
+    pub const POWER_ON: Self = Self {
+        bus: 0,
+        phi: 0,
+        cycle_phi: 0,
+        conflict: false,
+        reset: false,
+    };
 }
 
 /// The first-board console without its cartridge.
@@ -69,8 +94,8 @@ impl Board {
             firmware: [Psu3851::new(FIRST_CHIP), Psu3851::new(SECOND_CHIP)],
             roms,
             video: Video::new(timing, cells),
-            envelope: Envelope::default(),
-            state: BoardState::default(),
+            envelope: Envelope::POWER_ON,
+            state: BoardState::POWER_ON,
         }
     }
 
@@ -79,7 +104,8 @@ impl Board {
         &self.cpu
     }
 
-    /// Reset button, savestate and debugger access.
+    /// Savestate and debugger access. The reset button is
+    /// [`Self::press_reset`].
     pub fn cpu_mut(&mut self) -> &mut F3850 {
         &mut self.cpu
     }
@@ -136,11 +162,72 @@ impl Board {
         tone::level(self.firmware[0].state().port[1], self.video.row_counter())
     }
 
-    /// Runs one machine cycle on the whole bus and returns it with a flag
-    /// that is true when the cycle closed an instruction. Time advances by
-    /// `cycle.length.phi()` CPU clocks.
+    /// The reset button. It drives the CPU's reset pin and nothing else
+    /// \[2] sheet 1, and acts at the end of the machine cycle in progress.
+    pub fn press_reset(&mut self) {
+        self.state.reset = true;
+    }
+
+    /// Runs to the end of the machine cycle in progress, with every event of
+    /// that clock, and returns the cycle with a flag that is true when it
+    /// closed an instruction.
     pub fn step_cycle(&mut self, cartridge: &mut impl Cartridge, panel: Panel) -> (Cycle, bool) {
         let cycle = self.cpu.request();
+        let (start, end) = self.span(cycle);
+        self.end_line(start, end, end + 1);
+        let closed = self.end_cycle(cycle, cartridge, panel);
+        self.state.phi = end;
+        self.state.cycle_phi = 0;
+        (cycle, closed)
+    }
+
+    /// Runs every event before the clock `target`, counted from power-on,
+    /// and stops there. The events of `target` itself wait for the next run.
+    /// A target in the past does nothing. Returns the number of machine
+    /// cycles that ended.
+    pub fn run_until(&mut self, target: u64, cartridge: &mut impl Cartridge, panel: Panel) -> u64 {
+        let mut cycles = 0;
+        while self.state.phi < target {
+            let (start, end) = self.span(self.cpu.request());
+            if end < target {
+                self.step_cycle(cartridge, panel);
+                cycles += 1;
+            } else {
+                self.end_line(start, end, target);
+                self.state.phi = target;
+                // At most the length of one machine cycle.
+                self.state.cycle_phi = u8::try_from(target - start).unwrap_or(u8::MAX);
+            }
+        }
+        cycles
+    }
+
+    /// First and last clock of the machine cycle in progress.
+    fn span(&self, cycle: Cycle) -> (u64, u64) {
+        let start = self.state.phi - u64::from(self.state.cycle_phi);
+        (start, start + u64::from(cycle.length.phi()))
+    }
+
+    /// Runs the retrace of a scanline that ends in a machine cycle after its
+    /// first clock, unless it already ran or falls on `before` or later.
+    fn end_line(&mut self, start: u64, end: u64, before: u64) {
+        let line_end = end - end % u64::from(self.timing.phi_per_line);
+        // A cycle is shorter than a line, so it meets one line end at most.
+        if line_end <= start || line_end < self.state.phi || line_end >= before {
+            return;
+        }
+        let ports = self.firmware[0].state().port;
+        let latches = WriteLatches {
+            port1: self.cpu.port_latch(1),
+            port4: ports[0],
+            port5: ports[1],
+        };
+        let _frame_wrapped = self.video.end_line(latches);
+        self.envelope.end_line();
+    }
+
+    /// The effects of a machine cycle, all at its end.
+    fn end_cycle(&mut self, cycle: Cycle, cartridge: &mut impl Cartridge, panel: Panel) -> bool {
         let port0 = self.cpu.port_latch(0);
         // Neither firmware chip has its interrupt pins wired, so their
         // requests reach nobody and they never answer an acknowledge.
@@ -186,25 +273,10 @@ impl Board {
             self.video.write_port0(latch);
         }
         self.envelope.write_port5(self.firmware[0].state().port[1]);
-        self.advance(phi);
-        (cycle, closed)
-    }
-
-    /// Moves the line position forward and runs the retrace of every
-    /// scanline that ended inside the cycle.
-    fn advance(&mut self, phi: u8) {
-        let per_line = self.timing.phi_per_line();
-        self.state.line_phi += u32::from(phi);
-        while self.state.line_phi >= per_line {
-            self.state.line_phi -= per_line;
-            let ports = self.firmware[0].state().port;
-            let latches = WriteLatches {
-                port1: self.cpu.port_latch(1),
-                port4: ports[0],
-                port5: ports[1],
-            };
-            let _frame_wrapped = self.video.end_line(latches);
-            self.envelope.end_line();
+        if self.state.reset {
+            self.state.reset = false;
+            self.cpu.reset();
         }
+        closed
     }
 }

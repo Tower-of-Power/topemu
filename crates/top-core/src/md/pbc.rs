@@ -1859,7 +1859,7 @@ mod tests {
         );
         assert_eq!(
             restored.import_save(&[]),
-            Err(top_cart::CartError::SaveLength)
+            Err(crate::EditError::Rejected(top_cart::CartError::SaveLength))
         );
         assert!(matches!(
             restored.cartridge_board(),
