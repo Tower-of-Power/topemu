@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Tests against the register table and timing charts of the data sheet.
 
+use top_state::{Pod, Put};
+
 use crate::{
     BUS_RELEASED, CYCLES_PER_SECOND, Control, HOUR10_24H, HOUR10_PM, LeapSelect, Msm58321,
     Register, Time,
@@ -422,8 +424,10 @@ fn a_deselected_reset_address_resets_nothing() {
     assert!(chip.busy());
 }
 
-fn reference(chip: &mut Msm58321) -> u8 {
-    select(chip, 0xe);
+const REFERENCES: [u8; 2] = [0xe, 0xf];
+
+fn reference(chip: &mut Msm58321, address: u8) -> u8 {
+    select(chip, address);
     chip.set_data(BUS_RELEASED);
     chip.set_control(READ);
     chip.data()
@@ -431,57 +435,65 @@ fn reference(chip: &mut Msm58321) -> u8 {
 
 #[test]
 fn reference_1024_hz_is_a_square_wave() {
-    let mut chip = Msm58321::new();
-    reference(&mut chip);
-    for cycle in 0..96u32 {
-        let high = cycle % 32 >= 16;
-        assert_eq!(chip.data() & 1, u8::from(high), "cycle {cycle}");
-        chip.clock(1);
+    for address in REFERENCES {
+        let mut chip = Msm58321::new();
+        reference(&mut chip, address);
+        for cycle in 0..96u32 {
+            let high = cycle % 32 >= 16;
+            assert_eq!(chip.data() & 1, u8::from(high), "cycle {cycle}");
+            chip.clock(1);
+        }
     }
 }
 
 #[test]
 fn reference_pulses_are_low_for_four_cycles() {
-    let mut chip = Msm58321::new();
-    reference(&mut chip);
-    chip.clock(11);
-    assert_eq!(chip.data(), 0b1110);
-    chip.clock(1);
-    assert_eq!(chip.data(), 0b1100, "1 Hz only");
-    chip.clock(3);
-    assert_eq!(chip.data(), 0b1100);
-    chip.clock(1);
-    assert_eq!(chip.data(), 0b1111, "ends as 1024 Hz rises");
+    for address in REFERENCES {
+        let mut chip = Msm58321::new();
+        reference(&mut chip, address);
+        chip.clock(11);
+        assert_eq!(chip.data(), 0b1110);
+        chip.clock(1);
+        assert_eq!(chip.data(), 0b1100, "1 Hz only");
+        chip.clock(3);
+        assert_eq!(chip.data(), 0b1100);
+        chip.clock(1);
+        assert_eq!(chip.data(), 0b1111, "ends as 1024 Hz rises");
+    }
 }
 
 #[test]
 fn reference_minute_and_hour_pulses_follow_their_carries() {
-    for (start, levels) in [
-        (time(0, 1, 1, 0, 0, 59), 0b1000),
-        (time(0, 1, 1, 0, 59, 59), 0b0000),
-    ] {
-        let mut chip = Msm58321::new();
-        chip.set_time(start);
-        reference(&mut chip);
-        chip.clock(12);
-        assert_eq!(chip.data(), levels);
-        chip.clock(4);
-        assert_eq!(chip.data(), 0b1111);
+    for address in REFERENCES {
+        for (start, levels) in [
+            (time(0, 1, 1, 0, 0, 59), 0b1000),
+            (time(0, 1, 1, 0, 59, 59), 0b0000),
+        ] {
+            let mut chip = Msm58321::new();
+            chip.set_time(start);
+            reference(&mut chip, address);
+            chip.clock(12);
+            assert_eq!(chip.data(), levels);
+            chip.clock(4);
+            assert_eq!(chip.data(), 0b1111);
+        }
     }
 }
 
 #[test]
 fn reference_needs_write_low_and_stop_blocks_the_pulse() {
-    let mut chip = Msm58321::new();
-    reference(&mut chip);
-    chip.set_control(Control {
-        write: true,
-        ..READ
-    });
-    assert_eq!(chip.data(), 0);
-    chip.set_control(Control { stop: true, ..READ });
-    chip.clock(12);
-    assert_eq!(chip.data(), 0b1110);
+    for address in REFERENCES {
+        let mut chip = Msm58321::new();
+        reference(&mut chip, address);
+        chip.set_control(Control {
+            write: true,
+            ..READ
+        });
+        assert_eq!(chip.data(), 0);
+        chip.set_control(Control { stop: true, ..READ });
+        chip.clock(12);
+        assert_eq!(chip.data(), 0b1110);
+    }
 }
 
 #[test]
@@ -506,4 +518,168 @@ fn one_long_advance_matches_single_cycles() {
     }
     assert_eq!(long, short);
     assert_eq!(long.time().second, 2);
+}
+
+#[test]
+fn stop_released_inside_the_pulse_counts() {
+    // The internal 1 Hz is high from divider value 12 up to 16.
+    for (released_at, second, minute, levels) in [
+        (12, 0, 1, 0b1000),
+        (15, 0, 1, 0b1000),
+        (16, 59, 0, 0b1111),
+        (20, 59, 0, 0b1111),
+    ] {
+        let mut chip = Msm58321::new();
+        chip.set_time(time(0, 1, 1, 0, 0, 59));
+        select(&mut chip, 0xe);
+        chip.set_control(STOP);
+        chip.clock(released_at);
+        assert_eq!(chip.time().second, 59);
+        chip.set_control(READ);
+        let now = chip.time();
+        assert_eq!((now.second, now.minute), (second, minute), "{released_at}");
+        assert_eq!(chip.data() | 1, levels | 1, "{released_at}");
+        assert!(chip.valid());
+    }
+}
+
+#[test]
+fn stop_released_before_the_pulse_counts_once() {
+    let mut chip = Msm58321::new();
+    chip.set_control(STOP);
+    chip.clock(11);
+    chip.set_control(IDLE);
+    assert_eq!(chip.time().second, 0);
+    chip.clock(1);
+    assert_eq!(chip.time().second, 1);
+}
+
+#[test]
+fn valid_refuses_states_that_cannot_happen() {
+    let good = Msm58321::new();
+    assert!(good.valid());
+    let refused = |change: fn(&mut Msm58321)| {
+        let mut chip = good;
+        change(&mut chip);
+        assert!(!chip.valid(), "{chip:?}");
+    };
+    refused(|c| c.digits[1] = 0x8);
+    refused(|c| c.digits[3] = 0x8);
+    refused(|c| c.digits[6] = 0x8);
+    refused(|c| c.digits[10] = 0x2);
+    refused(|c| c.digits[0] = 0x10);
+    refused(|c| c.digits[5] = HOUR10_24H | HOUR10_PM);
+    refused(|c| c.address = 16);
+    refused(|c| c.bus = 16);
+    refused(|c| c.divider = CYCLES_PER_SECOND);
+    refused(|c| c.carries = 2);
+    refused(|c| c.carries = 4);
+    refused(|c| {
+        c.armed = false;
+        c.carries = 1;
+    });
+    refused(|c| {
+        c.control = LATCH;
+        c.address = 3;
+    });
+
+    let mut held = good;
+    hold_reset(&mut held);
+    assert!(held.valid());
+    for change in [
+        (|c| c.armed = true) as fn(&mut Msm58321),
+        |c| c.divider = 1024,
+        |c| c.carries = 1,
+    ] {
+        let mut chip = held;
+        change(&mut chip);
+        assert!(!chip.valid(), "{chip:?}");
+    }
+}
+
+#[test]
+fn digits_a_guest_can_write_stay_valid() {
+    let mut chip = Msm58321::new();
+    for address in 0..0xd {
+        write(&mut chip, address, 0xf);
+        assert!(chip.valid(), "address {address:X}");
+    }
+}
+
+#[test]
+fn a_corrupt_state_does_not_overflow() {
+    for byte in [0x10, 0x7f, 0xff] {
+        let mut chip = Msm58321::new();
+        chip.digits = [byte; 13];
+        chip.address = byte;
+        chip.bus = byte;
+        chip.carries = byte;
+        chip.divider = u16::from_le_bytes([byte, byte]);
+        chip.control = READ;
+        let _ = (chip.time(), chip.data(), chip.busy(), chip.next_busy_edge());
+        chip.clock(2 * SECOND);
+        chip.set_control(WRITE);
+        let _ = chip.time();
+    }
+}
+
+struct Buffer {
+    bytes: [u8; 128],
+    len: usize,
+}
+
+impl Put for Buffer {
+    fn put(&mut self, bytes: &[u8]) {
+        self.bytes[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+        self.len += bytes.len();
+    }
+}
+
+#[test]
+fn a_state_saved_in_mid_second_resumes() {
+    let mut chip = Msm58321::new();
+    chip.set_time(time(99, 12, 31, 23, 59, 59));
+    select(&mut chip, 0xe);
+    chip.set_control(READ);
+    chip.clock(13);
+    let mut saved = Buffer {
+        bytes: [0; 128],
+        len: 0,
+    };
+    chip.put(&mut saved);
+    let mut loaded = Msm58321::new();
+    let mut source = &saved.bytes[..saved.len];
+    loaded.get(&mut source).expect("a saved state");
+    assert!(source.is_empty() && loaded.valid());
+    assert_eq!(loaded, chip);
+    loaded.clock(SECOND);
+    chip.clock(SECOND);
+    assert_eq!(loaded, chip);
+}
+
+#[test]
+fn every_state_of_a_long_mixed_run_is_valid() {
+    let mut chip = Msm58321::new();
+    // A fixed linear congruential sequence.
+    let mut seed = 1u32;
+    for step in 0..200_000u32 {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let [_, a, b, c] = seed.to_le_bytes();
+        let bit = |n: u8| b & (1 << n) != 0;
+        match a % 8 {
+            0..=2 => chip.set_control(Control {
+                cs1: bit(0) || bit(6),
+                cs2: bit(1) || bit(7),
+                address_write: bit(2),
+                write: bit(3),
+                read: bit(4),
+                stop: bit(5),
+            }),
+            3 | 4 => chip.set_data(c & 0xf),
+            5 => chip.clock(u64::from(c % 24)),
+            6 => chip.clock(SECOND * u64::from(b % 3) + u64::from(c) * 131 - u64::from(c % 7)),
+            _ => chip.set_time(time(b, c % 13, c % 32, b % 24, c % 60, 59)),
+        }
+        assert!(chip.valid(), "step {step}: {chip:?}");
+    }
 }

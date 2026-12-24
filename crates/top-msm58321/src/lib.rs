@@ -53,15 +53,18 @@
 //! | 1 | 0 | 2 |
 //! | 1 | 1 | 1 |
 //!
-//! One second of the divider, in crystal cycles counted from the release of a
-//! reset with the first ten divider stages at zero. \[1] pp. 14, 15, 18, 20.
+//! One second of the divider, in crystal cycles. A divider value of 0 is a
+//! wrap of the last stage. The second column counts from the release of a
+//! divider reset with the first ten stages at zero, as in Figure 13: the
+//! first pulse needs a whole wrap, then one comes every 32768 cycles.
+//! \[1] pp. 14, 15, 18, 20.
 //!
-//! | Cycle | `BUSY` pin | Internal 1 Hz | Event |
-//! |---|---|---|---|
-//! | 4 | falls | low | |
-//! | 12 | low | rises | digits count; reads and writes inhibited |
-//! | 16 | low | falls | |
-//! | 18 | rises | low | inhibit ends |
+//! | Divider | After release | `BUSY` pin | Internal 1 Hz | Event |
+//! |---|---|---|---|---|
+//! | 4 | 32772 | falls | low | |
+//! | 12 | 32780 | low | rises | digits count; reads and writes inhibited |
+//! | 16 | 32784 | low | falls | |
+//! | 18 | 32786 | rises | low | inhibit ends |
 //!
 //! ## Behaviour and quirks
 //!
@@ -87,7 +90,11 @@
 //! 6. **STOP.** While high, the 1 Hz signal is blocked and the digits hold.
 //!    The divider and `BUSY` go on. \[1] p. 16, block diagram p. 7. That the
 //!    seconds units hold too, that a blocked second is lost, and that the
-//!    1 Hz reference output is blocked with the count are `inferred`.
+//!    1 Hz reference output is blocked with the count are `inferred`. The
+//!    counters and the reference outputs take the same gated 1 Hz signal and
+//!    the count is on its rising edge (block diagram p. 7, p. 14), so STOP
+//!    released while the internal pulse is high makes that edge: the digits
+//!    count then, with the reference carries. `inferred`.
 //! 7. **Divider reset.** While address D is latched and WRITE is high (and
 //!    the chip is selected), the last five of the fifteen divider stages and
 //!    the `BUSY` circuit are held in reset: `BUSY` stays high and nothing
@@ -108,7 +115,9 @@
 //!     D0 is a 1024 Hz square wave (positive, 16 cycles high), and D1, D2 and
 //!     D3 are active-low pulses of 4 cycles at 1 Hz, once a minute and once
 //!     an hour. The pulses line up with the internal 1 Hz pulse and end where
-//!     D0 rises. \[1] p. 18.
+//!     D0 rises. \[1] p. 18. The sheet gives these only with WRITE low; that
+//!     all four lines are pulled low while READ and WRITE are both high is
+//!     `inferred`.
 //! 11. **Out-of-range digits.** The sheet does not say. This crate keeps the
 //!     bits written; at the next count a two-digit value at or past its last
 //!     one wraps to the first and carries, and a units digit of 9 or more
@@ -127,12 +136,15 @@
 //! - Month lengths are assumed.
 //! - STOP: whether the seconds units hold, whether a blocked second is
 //!   counted later, its effect on the 1 Hz reference and the write inhibit.
-//! - Data read in the inhibited window.
+//! - Data read in the inhibited window: the sheet gives no value, and this
+//!   crate keeps giving the current digit (`inferred`).
+//! - TEST pulses are not modelled: the level is recorded and counts nothing.
 //! - Exact position of the first pulse after a divider reset inside the
 //!   sheet's tolerance.
 //! - Bus behaviour with several strobes high at once: this crate latches the
-//!   board's levels, not the wired-AND with its own output, and drives the
-//!   addressed digit during READ even while WRITE is high.
+//!   board's levels, not the wired-AND with its own output. During READ with
+//!   WRITE high it drives the addressed digit, or all lines low at a
+//!   reference address (`inferred`).
 //! - Power-on contents: this crate starts at year 00, January 1, 00:00:00,
 //!   day of week 0, 24-hour form, leap selection 0, divider at 0.
 //!
@@ -423,8 +435,39 @@ impl Msm58321 {
 
     /// Applies new levels to the control pins.
     pub fn set_control(&mut self, control: Control) {
+        let was_stopped = self.stopped();
         self.control = control;
         self.settle();
+        // Releasing STOP inside the pulse is a rising edge (quirk 6).
+        if was_stopped && !self.stopped() && self.pulse() {
+            self.carries = self.count();
+        }
+    }
+
+    /// True when the fields are a state that running code can reach, for the
+    /// owning machine to check when it loads one.
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        let digits_fit = (0u8..)
+            .zip(self.digits)
+            .all(|(address, value)| value & !Register::at(address).stored_mask() == 0);
+        let form = HOUR10_24H | HOUR10_PM;
+        let latch_follows =
+            !(self.control.selected() && self.control.address_write) || self.address == self.bus;
+        let reset_held = !self.resetting() || (!self.armed && self.divider <= FREE_STAGES);
+        let carries_fit = match self.carries {
+            0 => true,
+            CARRY_MINUTE => self.armed,
+            both => self.armed && both == CARRY_MINUTE | CARRY_HOUR,
+        };
+        digits_fit
+            && self.digit(Register::Hour10) & form != form
+            && self.address < 16
+            && self.bus <= BUS_RELEASED
+            && self.divider < CYCLES_PER_SECOND
+            && latch_follows
+            && reset_held
+            && carries_fit
     }
 
     /// Applies the levels the board puts on D0 to D3. A released line is 1.
@@ -464,7 +507,7 @@ impl Msm58321 {
             | Register::Month1
             | Register::Month10
             | Register::Year1
-            | Register::Year10 => self.digits[self.address as usize],
+            | Register::Year10 => self.digits[(self.address & 0xf) as usize],
             Register::DividerReset => 0,
             Register::Reference => {
                 if self.control.write {
@@ -495,12 +538,13 @@ impl Msm58321 {
         if self.resetting() {
             return None;
         }
-        let cycles = if self.armed && self.divider < BUSY_START {
-            BUSY_START - self.divider
-        } else if self.armed && self.divider < BUSY_END {
-            BUSY_END - self.divider
+        let divider = self.divider % CYCLES_PER_SECOND;
+        let cycles = if self.armed && divider < BUSY_START {
+            BUSY_START - divider
+        } else if self.armed && divider < BUSY_END {
+            BUSY_END - divider
         } else {
-            CYCLES_PER_SECOND - self.divider + BUSY_START
+            CYCLES_PER_SECOND - divider + BUSY_START
         };
         Some(u64::from(cycles))
     }
@@ -508,6 +552,8 @@ impl Msm58321 {
     /// Advances by `cycles` of the 32768 Hz crystal. The work grows with the
     /// seconds covered, not with the cycles.
     pub fn clock(&mut self, mut cycles: u64) {
+        // No effect on a valid state; keeps a corrupt one from overflowing.
+        self.divider %= CYCLES_PER_SECOND;
         if self.resetting() {
             let free = u64::from(FREE_STAGES) + 1;
             self.divider = low16((u64::from(self.divider) + cycles % free) % free);
@@ -590,6 +636,11 @@ impl Msm58321 {
             && matches!(self.latched(), Register::DividerReset)
     }
 
+    /// True while the internal 1 Hz signal is high.
+    const fn pulse(&self) -> bool {
+        self.armed && self.divider >= COUNT && self.divider < PULSE_END
+    }
+
     /// True in the window where the clock refuses writes (quirk 5).
     const fn inhibited(&self) -> bool {
         !self.stopped() && self.busy() && self.divider >= COUNT
@@ -636,7 +687,7 @@ impl Msm58321 {
             | Register::Year10 => {}
             Register::DividerReset | Register::Reference => return,
         }
-        self.digits[self.address as usize] = value;
+        self.digits[(self.address & 0xf) as usize] = value;
     }
 
     /// Levels of the reference outputs (quirk 10).
@@ -645,8 +696,7 @@ impl Msm58321 {
         if self.divider & STAGE_1024_HZ != 0 {
             levels |= REFERENCE_1024_HZ;
         }
-        let pulse = self.armed && self.divider >= COUNT && self.divider < PULSE_END;
-        if pulse && !self.stopped() {
+        if self.pulse() && !self.stopped() {
             levels &= !REFERENCE_SECOND;
             if self.carries & CARRY_MINUTE != 0 {
                 levels &= !REFERENCE_MINUTE;
@@ -705,7 +755,7 @@ impl Msm58321 {
         let next = if value >= last {
             first
         } else if self.digit(units) >= 9 {
-            (value - self.digit(units)) + 10
+            (value - (self.digit(units) & units.digit_mask())) + 10
         } else {
             value + 1
         };
@@ -718,7 +768,7 @@ impl Msm58321 {
     }
 
     const fn pair(&self, units: Register, tens: Register) -> u8 {
-        (self.digit(tens) & tens.digit_mask()) * 10 + self.digit(units)
+        (self.digit(tens) & tens.digit_mask()) * 10 + (self.digit(units) & units.digit_mask())
     }
 
     /// Stores a value as two digits, keeping the selector bits of the tens.
