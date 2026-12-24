@@ -34,22 +34,10 @@ const START: u16 = 0x8000;
 
 /// Dot clocks. `official` nominal values; the exact ones are U-4705.
 const DOT_CLOCKS: [Rate; 4] = [
-    Rate {
-        hertz: 315_000_000,
-        divisor: 11,
-    },
-    Rate {
-        hertz: 270_000_000,
-        divisor: 11,
-    },
-    Rate {
-        hertz: 25_175_000,
-        divisor: 1,
-    },
-    Rate {
-        hertz: 21_052_500,
-        divisor: 1,
-    },
+    Rate::new(315_000_000, 11),
+    Rate::new(270_000_000, 11),
+    Rate::new(25_175_000, 1),
+    Rate::new(21_052_500, 1),
 ];
 
 /// Line rate that separates the 15 kHz modes from those of 24 and 31 kHz, in
@@ -80,8 +68,7 @@ impl Timing {
 
     /// A 24 or 31 kHz mode: two of its lines take one television line.
     const fn high_rate(self) -> bool {
-        let rate = self.rate();
-        rate.hertz as u64 >= self.line as u64 * HIGH_LINE_RATE * rate.divisor as u64
+        self.rate().is_at_least(self.line as u64 * HIGH_LINE_RATE)
     }
 }
 

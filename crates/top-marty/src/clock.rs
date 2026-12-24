@@ -43,11 +43,27 @@ pub const RTC_HZ: u32 = 32_768;
 /// Rate of a clock that the grid may not divide, `hertz / divisor` Hz.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rate {
-    pub hertz: u32,
-    pub divisor: u32,
+    hertz: u32,
+    divisor: u32,
 }
 
 impl Rate {
+    /// `hertz / divisor` Hz.
+    ///
+    /// # Panics
+    /// `divisor` is zero.
+    #[must_use]
+    pub const fn new(hertz: u32, divisor: u32) -> Self {
+        assert!(divisor != 0, "a rate needs a divisor");
+        Self { hertz, divisor }
+    }
+
+    /// Whether the rate is `hertz` or higher.
+    #[must_use]
+    pub const fn is_at_least(self, hertz: u64) -> bool {
+        self.hertz as u128 >= hertz as u128 * self.divisor as u128
+    }
+
     /// Whole periods in `ticks`. The count comes from the time, so it never
     /// drifts.
     #[must_use]
@@ -116,10 +132,7 @@ mod tests {
 
     #[test]
     fn a_rate_counts_every_period_of_eleven_seconds() {
-        let rate = Rate {
-            hertz: 315_000_000,
-            divisor: 11,
-        };
+        let rate = Rate::new(315_000_000, 11);
         assert_eq!(rate.periods(11 * GRID_HZ), 315_000_000);
         assert_eq!(rate.periods(11 * GRID_HZ - 1), 314_999_999);
         assert_eq!(rate.periods(GRID_HZ), 28_636_363);

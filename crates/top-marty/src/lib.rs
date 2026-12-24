@@ -171,8 +171,11 @@
 //!     as one, `official`.
 //! 29. **24 and 31 kHz modes.** From a line rate of 23 600 Hz, two controller
 //!     lines pass in one television line, and the counters start 22 television
-//!     lines into the field. The field bit alternates only if the field has an
-//!     odd number of half lines; below that rate it always does.
+//!     lines into the field. The horizontal window bits of register `1Eh` follow
+//!     the line that shows, which takes the whole television line, and the
+//!     window and field bits are zero until the counters start. The field bit
+//!     alternates only if the field has an odd number of half lines; below that
+//!     rate it always does.
 //!     `single-source (Geartowns)`, U-4704.
 //! 30. **Display windows.** A layer does not show in horizontal sync or after
 //!     the end of the line; the window bits of register `1Eh` follow the
