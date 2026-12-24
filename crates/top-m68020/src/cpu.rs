@@ -9,7 +9,8 @@
 //!
 //! A transfer runs its minimum clocks first, then waits for a grant.
 //! [`Cpu::complete_waiting_transfer`] is the clock at which the device
-//! sees the access, and it closes the transfer. (ADR-0057 section 5.2.)
+//! sees the access. It closes the cycle and, if bytes remain, opens the
+//! next cycle of the same operand. (ADR-0057 sections 5.2 and 5.3.)
 //!
 //! [`Cpu::run`] returns early only when a transfer opens. A later call
 //! while that transfer still waits lets the clocks pass and does the
