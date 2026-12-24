@@ -1921,6 +1921,53 @@ class SelectorTests(FixtureCase):
                 errors = self.lint_two(body)
                 self.assertTrue(any(reason in error for error in errors), errors)
 
+    def test_import_of_another_processors_selector_has_its_line(self):
+        errors = self.lint_two("mod tables;\n\nuse crate::Act;")
+        self.assertTrue(any("scc68070/mod.rs:3" in error for error in errors), errors)
+
+    def test_own_actions_follow_the_action_rules(self):
+        def lint(body):
+            self.add_crate("top-m68000", top_arch("chip"), files={
+                "tables.rs": "enum Act { Next }",
+                "scc68070/tables.rs": "enum Act { Next, Own } enum OwnAct { Own, Other }",
+                "scc68070/actions.rs": body,
+            })
+            return self.errors_of(arch_lint.check_action_matches)
+
+        self.assertEqual(lint("match act { OwnAct::Own => a(), OwnAct::Other => b() }"), [])
+        for body, reason in (
+            ("match act { OwnAct::Own => a(), _ => b() }", "wildcard"),
+            ("match act { OwnAct::Own => a() }", "omits Other"),
+            ("match act { OwnAct::Own => a(2), OwnAct::Other => b() }", "numeric literal"),
+        ):
+            with self.subTest(body=body):
+                self.assertTrue(any(reason in error for error in lint(body)))
+
+    def test_only_the_crate_root_names_a_left_out_directory(self):
+        def lint(body, listed="m68000 top-m68000 src/scc68070"):
+            write(self.root, arch_lint.LEFT_OUT, f"# section crate directory\n{listed}\n")
+            self.add_crate("top-m68000", top_arch("chip"), files={
+                "lib.rs": "mod engine;\nmod scc68070;\npub use scc68070::{Chip, State as Saved};\n",
+                "scc68070/mod.rs": "mod tables; use crate::scc68070::tables::Act;",
+                "scc68070/tables.rs": "pub enum Act { Own }",
+                "engine.rs": body,
+            })
+            return self.errors_of(arch_lint.check_left_out_directories)
+
+        for body in ("fn f() {}", "// scc68070\nfn f() { g(\"scc68070\") }", "use crate::State;",
+                     "#[cfg(test)] mod tests { use crate::Chip; }"):
+            with self.subTest(body=body):
+                self.assertEqual(lint(body), [])
+        for body in ("fn f() {}\nuse crate::scc68070::tables::Act;", "\nuse super::scc68070;",
+                     "\nfn f(act: crate::scc68070::tables::Act) {}", "\nfn f(_: crate::Chip) {}",
+                     "\nuse crate::Saved;"):
+            with self.subTest(body=body):
+                errors = lint(body)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn("engine.rs:2", errors[0])
+        # A row that names nothing would leave the rule without effect.
+        self.assertTrue(lint("fn f() {}", "m68000 top-m68000 src/gone"))
+
     def test_variant_through_the_associated_type(self):
         for path in ("P::Phase", "Self::Phase", "Chip::Phase", "<P::Phase>",
                      "<P as Tables>::Phase", "<<P as Tables>::Phase>", "<Phase>",

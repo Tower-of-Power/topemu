@@ -124,8 +124,11 @@ fn digest_arms(source: &str, actions: &Map<Action>) -> Result<Map<String>> {
             }
             require(!ended, || "check 6: action marker after end".into())?;
             if let Some(prior) = name.take() {
+                // `OwnAct` holds the actions that only a second processor has.
                 let expected = format!("Act::{prior} =>");
-                require(arm.trim_start().starts_with(&expected), || {
+                let head = arm.trim_start();
+                let head = head.strip_prefix("Own").unwrap_or(head);
+                require(head.starts_with(&expected), || {
                     format!("check 6: marker {prior} has no matching Act arm")
                 })?;
                 let mut digest = Digest::new();
@@ -197,6 +200,16 @@ fn source_files(chip: &Path, dir: &Path, files: &mut Map<PathBuf>) -> Result<()>
 // Hash the generator-owned remainder first, then the sorted path/content pairs.
 pub fn behaviour_digest(chip: &Path, output: &Path, digest: Digest) -> Result<String> {
     behaviour_digest_in(chip, &chip.join("src"), output, digest)
+}
+
+/// Directories under a crate that the section of `cpu` leaves out: only
+/// another section's processor compiles them, and that section hashes the whole
+/// tree. `tools/arch_lint.py` reads the same file.
+pub fn left_out(cpu: &str) -> impl Iterator<Item = &'static str> {
+    rows(include_str!("../left-out.txt")).filter_map(move |row| {
+        let mut cols = row.split_whitespace();
+        (cols.next() == Some(cpu)).then(|| cols.nth(1)).flatten()
+    })
 }
 
 /// The digest of a crate that holds more than one processor. `excluded` holds

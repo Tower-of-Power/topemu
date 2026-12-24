@@ -399,7 +399,7 @@ fn the_scc68070_section_hashes_the_whole_tree_and_the_m68000_skips_its_directory
     for input in ["scc68070.json", "scc68070.actions.txt"] {
         std::fs::copy(repo.join(input), chip.join(input)).unwrap();
     }
-    let own = chip.join(crate::scc68070::DIRECTORY).join("mod.rs");
+    let own = chip.join(crate::scc68070::directory()).join("mod.rs");
     let shared = chip.join("src/engine.rs");
     std::fs::create_dir(own.parent().unwrap()).unwrap();
     std::fs::write(&own, "// one\n").unwrap();

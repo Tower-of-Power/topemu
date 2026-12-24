@@ -35,6 +35,15 @@ three reads and `JMP (An)` one. The transcription is `docs/specs/cdi/scc68070-cl
 The machine starts with the MC68000's times and bus sequence. The clock totals of the chip are
 item P6 of the `top-scc68070` header, for a processor profile in `top-m68000`.
 
+The profile `Cpu<Scc68070>` keeps the MC68000's order of bus cycles and makes these choices where
+the chip does something else:
+
+- The format word is the last write of the short frame, after the PC and SR.
+- `RTE` reads the format word first, spends one idle of 2 clocks on it, then reads SR and the PC.
+- A format error stacks the address of the `RTE`, and leaves the refused frame on the stack.
+- `CLR` to memory does the prefetch and then the write, low word first, as the MC68000 does after
+  its read.
+
 ## How to resolve
 
 Logic capture of the address strobe on a real player running a known instruction sequence.

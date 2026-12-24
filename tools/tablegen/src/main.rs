@@ -147,9 +147,7 @@ fn generate(
     let continuations = continuations.text;
     let (generated, generated_behaviour) = generated.finish();
     let mut excluded = vec![output_file.clone()];
-    if cpu == "m68000" {
-        excluded.push(chip.join(scc68070::DIRECTORY));
-    }
+    excluded.extend(locks::left_out(cpu).map(|directory| chip.join(directory)));
     let behaviour = locks::behaviour_digest_excluding(&chip, &excluded, generated_behaviour)?;
     let actions = locks::action_lock(
         cpu,
