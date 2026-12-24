@@ -251,8 +251,9 @@ impl Pif {
     }
 
     /// The player presses the reset button. Only the press counts: a button
-    /// that is held since before the end of the boot phase does nothing
-    /// (`doc-verified` \[19], `boot`).
+    /// that is held since before the end of the boot phase does nothing. The
+    /// firmware drops an earlier request there (`doc-verified` \[19], `boot`);
+    /// that a button still held makes no new one is `derived`.
     pub fn press(&mut self) {
         if self.phase() == Phase::Running && !self.button {
             self.phase = Phase::Resetting as u8;
@@ -262,9 +263,12 @@ impl Pif {
         self.button = true;
     }
 
-    /// The player lets the reset button go.
-    pub const fn release(&mut self) {
+    /// The player lets the reset button go. Returns the same as
+    /// [`Pif::pass`]: a reset that waited for this comes now.
+    #[must_use]
+    pub fn release(&mut self) -> bool {
         self.button = false;
+        self.pass(0)
     }
 
     /// Tells the PIF that a write to its RAM is over (rule 5).
@@ -318,7 +322,7 @@ impl Pif {
     pub const fn next_event(&self) -> Option<u32> {
         match self.phase() {
             Phase::Program => Some(self.left),
-            Phase::Resetting if self.left > 0 || !self.button => Some(self.left),
+            Phase::Resetting if self.left > 0 => Some(self.left),
             _ => None,
         }
     }

@@ -98,7 +98,7 @@ fn the_reset_button() {
     command(&mut pif, 0x08);
     pif.press();
     assert_eq!(pif.phase(), Phase::Running);
-    pif.release();
+    assert!(!pif.release());
 
     // What the program leaves in the places that the PIF uses.
     pif.ram[0x24..0x28].copy_from_slice(&[0x11, 0x22, 0x33, 0x44]);
@@ -109,9 +109,7 @@ fn the_reset_button() {
     assert_eq!(u64::from(RESET_CYCLES), RCP_HZ / 2);
     assert!(!pif.pass(RESET_CYCLES));
     assert_eq!(pif.next_event(), None);
-    pif.release();
-    assert_eq!(pif.next_event(), Some(0));
-    assert!(pif.pass(0));
+    assert!(pif.release());
 
     assert!(pif.boot_rom_visible());
     assert!(!pif.reset_warning());
@@ -124,6 +122,14 @@ fn the_reset_button() {
     // The second command gave the old bytes back.
     assert_eq!(pif.ram[0x24..0x28], [0x11, 0x22, 0x33, 0x44]);
     assert_eq!(pif.ram[0x32..0x38], [0x55; 6]);
+
+    // A short press: the reset comes when the time is over.
+    command(&mut pif, 0x08);
+    pif.press();
+    assert!(!pif.release());
+    assert!(!pif.pass(RESET_CYCLES - 1));
+    assert_eq!(pif.next_event(), Some(1));
+    assert!(pif.pass(1));
 }
 
 #[test]
