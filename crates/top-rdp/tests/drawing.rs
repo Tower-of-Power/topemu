@@ -131,7 +131,7 @@ fn the_noise_moves_on_by_the_clocks_of_each_command() {
         // A texture image and a tile of 16 bits; a load from 4 bits stops.
         &[0x3d << 56 | 2 << 51 | 7 << 32],
         &[0x35 << 56 | 2 << 51 | 2 << 41],
-        &[0x34 << 56 | 28 << 12 | 12],
+        &[0x34 << 56 | 28 << 12 | 3 << 2],
         &[mode(0)],
         &rectangle_words(),
         &[mode(1)],
