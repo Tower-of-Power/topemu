@@ -122,7 +122,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// started.
     #[cfg(test)]
     pub(super) fn open(&mut self, rom: &Path) -> io::Result<()> {
-        self.open_source(&Source::file(rom))
+        self.open_source(Source::file(rom))
     }
 
     pub(super) fn open_source(&mut self, game: impl Into<Locator>) -> io::Result<()> {
@@ -1204,9 +1204,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 }
 
-/// The disc a staged launch mounts by itself, with no attached companion
-/// disc: a Mega CD, 32X CD, Neo Geo CD or Mega LD boot.
-#[allow(clippy::too_many_lines)] // One reading per disc system.
 /// The path of a file opened as a whole, not as one member of an archive.
 pub(super) fn whole_file(locator: &Locator) -> Option<std::path::PathBuf> {
     locator
@@ -1215,6 +1212,9 @@ pub(super) fn whole_file(locator: &Locator) -> Option<std::path::PathBuf> {
         .map(|file| file.path.clone())
 }
 
+/// The disc a staged launch mounts by itself, with no attached companion
+/// disc: a Mega CD, 32X CD, Neo Geo CD or Mega LD boot.
+#[allow(clippy::too_many_lines)] // One reading per disc system.
 pub(super) fn staged_disc(staged: &launch::Staged) -> Option<super::disc::Mounted> {
     let sega_cd = || {
         staged.sega_cd().map(|media| super::disc::Mounted {

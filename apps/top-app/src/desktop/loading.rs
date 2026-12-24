@@ -342,7 +342,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 if let Some(missing) = relink {
                     self.remove_missing_file(&missing);
                 }
-                self.request_open_source_traced(&Source::file(path), None, trace);
+                self.request_open_source_traced(Source::file(path), None, trace);
                 Ok(())
             }
             Ok(None) => {
@@ -359,7 +359,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     /// Queue a file. Nothing here fails silently: a refusal to even queue
     /// it is the same dialog as a refusal of its contents.
     pub(super) fn request_open(&mut self, rom: &Path) {
-        self.request_open_source(&Source::file(rom));
+        self.request_open_source(Source::file(rom));
     }
 
     pub(super) fn request_open_source(&mut self, game: impl Into<Locator>) {
@@ -842,7 +842,7 @@ mod desktop_tests {
         let rom = scratch.0.join("game.md");
         std::fs::write(&rom, synthetic_cartridge()).unwrap();
         let queued = crate::load_trace::Trace::for_test();
-        app.request_open_source_traced(&Source::file(&rom), None, queued.clone());
+        app.request_open_source_traced(Source::file(&rom), None, queued.clone());
         app.loading.as_mut().unwrap().wait_until_prepared();
 
         app.begin_game_picker();
@@ -862,7 +862,7 @@ mod desktop_tests {
         assert!(queued.step("still_queued_after_picker_failure").is_some());
 
         // A genuine new launch drops the queued result, even if it refuses.
-        app.open_source(&Source::file(scratch.0.join("missing.md")))
+        app.open_source(Source::file(scratch.0.join("missing.md")))
             .unwrap();
         assert!(app.loading.is_none());
         assert!(queued.step("superseded_queue").is_none());
@@ -871,7 +871,7 @@ mod desktop_tests {
         // than a later launch's synchronous refusal.
         let presenting = crate::load_trace::Trace::for_test();
         app.load_trace = presenting.clone();
-        app.open_source(&Source::file(scratch.0.join("missing-again.md")))
+        app.open_source(Source::file(scratch.0.join("missing-again.md")))
             .unwrap();
         assert!(presenting.step("unrelated_first_frame").is_some());
     }
@@ -1084,7 +1084,7 @@ mod desktop_tests {
             let trace = Trace::with_clock(move || {
                 start + Duration::from_millis(now.fetch_add(tick, Ordering::Relaxed))
             });
-            app.request_open_source_traced(&Source::file(&rom), None, trace);
+            app.request_open_source_traced(Source::file(&rom), None, trace);
             finish(&mut app);
             assert!(app.game.is_some());
             let log = launch_log(&app);
