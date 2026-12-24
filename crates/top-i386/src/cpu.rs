@@ -106,6 +106,8 @@ use crate::debug::{hits, instruction_hits};
 use crate::exception::{Exception, Outcome};
 use crate::execute::gate::{self, Call};
 use crate::execute::{Effect, Step, step};
+use crate::fetch::restart;
+use crate::prefetch::{LEAD_ENTRY, Queue};
 use crate::regs::{DR6_BD, DR6_BS, DR6_BT, DR7_GD, IF, Mode, RF, Registers, Seg, TF};
 use crate::timing::{self, Case, Source};
 use crate::translate::Tlb;
@@ -202,13 +204,12 @@ pub struct Cpu {
     /// Page translations.
     #[id(7)]
     tlb: Tlb,
-    /// The next instruction pays for the decoding of its components, because
-    /// the last one was a transfer.
-    #[id(8)]
-    follows: bool,
     /// Bus clocks that a repeated string has used of its next count.
     #[id(9)]
     spent: u32,
+    /// Code that is fetched already. Id 8 belonged to another field.
+    #[id(10)]
+    queue: Queue,
 }
 
 impl Cpu {
@@ -223,8 +224,8 @@ impl Cpu {
             nmi: false,
             in_nmi: false,
             tlb: Tlb::new(),
-            follows: false,
             spent: 0,
+            queue: Queue::new(),
         }
     }
 
@@ -238,16 +239,29 @@ impl Cpu {
     pub fn step<B: Bus>(&mut self, port: &mut Port<'_, B>, interrupt: bool) -> Event {
         #[cfg(feature = "census")]
         let before = self.registers;
-        port.follows = self.follows;
+        port.load(self.queue);
         port.spent = self.spent;
         let event = self.boundary(port, interrupt);
-        self.follows = port.follows;
+        if let Some(queue) = port.unload() {
+            self.queue = queue;
+        }
         self.spent = port.spent;
         #[cfg(feature = "census")]
         if let Event::Missing(feature) = event {
             port.note(|| Note::Missing(feature, &before));
         }
         event
+    }
+
+    /// Fill the queue with the next instructions, as if the one before had taken
+    /// long.
+    #[cfg(test)]
+    pub(crate) fn warm<B: Bus>(&mut self, bus: &mut B) {
+        let mut port = Port::new(bus);
+        port.load(Queue::new());
+        crate::fetch::restart(&self.registers, &self.tlb, &mut port, 0);
+        port.idle(100);
+        self.queue = port.unload().unwrap();
     }
 
     fn boundary<B: Bus>(&mut self, port: &mut Port<'_, B>, interrupt: bool) -> Event {
@@ -386,7 +400,7 @@ impl Cpu {
         if call.fault.is_some() {
             port.note(|| Note::Exception(call.vector));
         }
-        port.follows = false;
+        port.stop(port.clock());
         if call.source != Source::Bound {
             port.spent = 0;
         }
@@ -399,7 +413,10 @@ impl Cpu {
             port.note(|| Note::Handler(vector));
         }
         match event {
-            Event::Interrupt(_) => self.activity = Activity::Running,
+            Event::Interrupt(_) => {
+                self.activity = Activity::Running;
+                restart(&self.registers, &self.tlb, port, LEAD_ENTRY);
+            }
             Event::Shutdown => {
                 self.activity = Activity::Shutdown;
                 self.trap = 0;

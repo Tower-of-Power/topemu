@@ -23,6 +23,11 @@ pub trait Source {
     ///
     /// The fault that the fetch raised.
     fn next(&mut self) -> Result<u8, Self::Fault>;
+
+    /// The bytes since the last call are a component: a prefix, an opcode,
+    /// `ModRM` or `SIB` byte, a displacement or an immediate. The decoder takes a
+    /// clock for each.
+    fn component(&mut self) {}
 }
 
 /// Why decoding stopped.
@@ -81,6 +86,13 @@ pub struct Address {
 }
 
 impl Address {
+    /// Two registers in an address take one more clock (rule 1 of
+    /// [`crate::timing`]).
+    #[must_use]
+    pub const fn two_registers(&self) -> bool {
+        self.base.is_some() && self.index.is_some()
+    }
+
     /// Offset inside the segment.
     #[must_use]
     pub const fn offset(&self, registers: &[u32; 8]) -> u32 {
@@ -140,9 +152,6 @@ pub struct Instruction {
     pub second: u16,
     /// Bytes used, 1 to [`MAX_LENGTH`].
     pub length: u8,
-    /// Parts of which a transfer to this instruction pays the decoding: a whole
-    /// displacement, a whole immediate, and each other byte \[2, p. 80].
-    pub components: u8,
 }
 
 impl Instruction {
@@ -163,21 +172,20 @@ impl Instruction {
         immediate: 0,
         second: 0,
         length: 0,
-        components: 0,
     };
 }
 
 struct Reader<'a, S: Source> {
     source: &'a mut S,
     length: u8,
-    components: u8,
 }
 
 impl<S: Source> Reader<'_, S> {
     /// A byte that is a component.
     fn part(&mut self) -> Result<u8, Stop<S::Fault>> {
-        self.components += 1;
-        self.byte()
+        let byte = self.byte()?;
+        self.source.component();
+        Ok(byte)
     }
 
     fn byte(&mut self) -> Result<u8, Stop<S::Fault>> {
@@ -208,12 +216,14 @@ impl<S: Source> Reader<'_, S> {
 
     /// 16-bit address forms, from the shared library.
     fn address16(&mut self, form: Ea16) -> Result<Address, Stop<S::Fault>> {
-        self.components += u8::from(form.disp != Disp16::None);
         let displacement = match form.disp {
             Disp16::None => 0,
             Disp16::Byte => self.signed()?,
             Disp16::Word => u32::from(self.word()?),
         };
+        if form.disp != Disp16::None {
+            self.source.component();
+        }
         Ok(Address {
             base: match form.base {
                 Base16::None => None,
@@ -251,13 +261,15 @@ impl<S: Source> Reader<'_, S> {
         if absolute {
             base = None;
         }
-        self.components += u8::from(mode != 0 || absolute);
         let displacement = match mode {
             0 if absolute => self.sized(true)?,
             0 => 0,
             1 => self.signed()?,
             _ => self.sized(true)?,
         };
+        if mode != 0 || absolute {
+            self.source.component();
+        }
         Ok(Address {
             base,
             index,
@@ -283,11 +295,7 @@ impl<S: Source> Reader<'_, S> {
 ///
 /// [`Stop`]; the caller raises the exception at the start of the instruction.
 pub fn decode<S: Source>(source: &mut S, big: bool) -> Result<Instruction, Stop<S::Fault>> {
-    let mut reader = Reader {
-        source,
-        length: 0,
-        components: 0,
-    };
+    let mut reader = Reader { source, length: 0 };
     let mut prefixes = Prefixes::default();
     let mut opcode = reader.part()?;
     while form(Map::One, opcode) == Form::Prefix {
@@ -380,7 +388,9 @@ pub fn decode<S: Source>(source: &mut S, big: bool) -> Result<Instruction, Stop<
         Form::Offset => reader.sized(address32)?,
         Form::Rel8 => reader.signed()?,
         Form::Enter => {
+            // The data sheet calls the frame size a displacement.
             let frame = reader.word()?;
+            reader.source.component();
             second = u16::from(reader.byte()?);
             u32::from(frame)
         }
@@ -391,9 +401,9 @@ pub fn decode<S: Source>(source: &mut S, big: bool) -> Result<Instruction, Stop<
         }
         _ => 0,
     };
-    // The data sheet calls the frame size of ENTER a displacement.
-    let components =
-        reader.components + u8::from(reader.length != before) + u8::from(form == Form::Enter);
+    if reader.length != before {
+        reader.source.component();
+    }
     Ok(Instruction {
         prefixes,
         map,
@@ -404,7 +414,6 @@ pub fn decode<S: Source>(source: &mut S, big: bool) -> Result<Instruction, Stop<
         immediate,
         second,
         length: reader.length,
-        components,
     })
 }
 
@@ -415,7 +424,8 @@ mod lengths;
 mod tests {
     use super::*;
 
-    struct Bytes<'a>(&'a [u8]);
+    /// The bytes that are left, and the components so far.
+    struct Bytes<'a>(&'a [u8], u8);
 
     impl Source for Bytes<'_> {
         type Fault = ();
@@ -425,10 +435,14 @@ mod tests {
             self.0 = rest;
             Ok(*first)
         }
+
+        fn component(&mut self) {
+            self.1 += 1;
+        }
     }
 
     pub(super) fn run(bytes: &[u8], big: bool) -> Result<Instruction, Stop<()>> {
-        let mut source = Bytes(bytes);
+        let mut source = Bytes(bytes, 0);
         let result = decode(&mut source, big);
         if let Ok(instruction) = &result {
             assert_eq!(
@@ -472,7 +486,9 @@ mod tests {
             (&[0x9a, 0, 0, 0, 0], false, 2),
             (&[0xc8, 0, 0, 1], false, 3),
         ] {
-            assert_eq!(run(code, big).unwrap().components, components);
+            let mut source = Bytes(code, 0);
+            decode(&mut source, big).unwrap();
+            assert_eq!(source.1, components);
         }
     }
 

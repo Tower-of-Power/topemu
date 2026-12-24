@@ -1100,6 +1100,7 @@ fn the_census_counts_switches_and_forgets_undefined_flags() {
 
 fn clocks(mut w: World) -> u32 {
     w.cpu.registers = w.b.r;
+    w.cpu.warm(&mut w.b.ram);
     let mut port = Port::new(&mut w.b.ram);
     w.cpu.step(&mut port, w.line);
     port.clock()

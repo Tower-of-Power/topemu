@@ -705,6 +705,7 @@ fn page_walks_come_on_top_of_the_count() {
     b.r.eip = START;
     assert_eq!(b.clocks(), 4);
     assert!(accesses > 8);
-    // Every access but the one of the operand belongs to the walks.
-    assert_eq!(first, 4 + 2 * (accesses - 1));
+    // Every access but the one of the operand belongs to the walks. The last of
+    // the first walk is a write that the decoder does not wait for.
+    assert_eq!(first, 4 + 2 * (accesses - 1) - 1);
 }

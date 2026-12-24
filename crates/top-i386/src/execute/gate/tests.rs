@@ -557,10 +557,10 @@ fn a_frame_wraps_between_slots() {
     let mut m = Machine::new(&[0xcd, LINE], 0);
     m.gate(LINE, 0x86);
     m.b.r.gpr[gpr::ESP] = 2;
+    m.b.poke(0, 0x1000 + HANDLER, 0xcf, Width::Byte);
     m.enters(LINE);
     assert_eq!(m.b.r.gpr[gpr::ESP], 0xfffc);
     assert_eq!(m.b.peek(STACK, 0xfffc, Width::Word), START + 2);
-    m.b.poke(0, 0x1000 + HANDLER, 0xcf, Width::Byte);
     assert_eq!(m.step(), Event::Instruction);
     assert_eq!((m.b.r.gpr[gpr::ESP], m.b.r.eip), (2, START + 2));
 }
@@ -792,6 +792,7 @@ fn software_interrupts_in_virtual_8086_mode() {
 /// Clocks of a step that enters a handler.
 fn clocks(m: &mut Machine, vector: u8) -> u32 {
     m.cpu.registers = m.b.r;
+    m.cpu.warm(&mut m.b.ram);
     let mut port = Port::new(&mut m.b.ram);
     assert_eq!(m.cpu.step(&mut port, m.line), Event::Interrupt(vector));
     port.clock()

@@ -39,7 +39,8 @@
 //!    fill otherwise available slots until the decode and prefetch queues
 //!    fill. A taken transfer restarts the stream at its destination. Intel
 //!    specifies a jump after changing the paging mode to discard queued
-//!    bytes fetched under the old translation.
+//!    bytes fetched under the old translation. The `prefetch` module has the
+//!    clocks of the queue and of the decoder.
 //! 4. **Instruction counts** (official, \[2], table 9-1, pp. 81–94) are in
 //!    [`table`], with the page of each. The first column also applies in
 //!    virtual 8086 mode where permitted, except for port operations and
@@ -97,16 +98,21 @@
 //! 8. **Use of the counts** (inferred). The processor works on its bus cycles
 //!    from the start of an instruction, and the rest of the count passes after
 //!    the last one: the internal order is not documented. An instruction never
-//!    takes less than its bus cycles. Wait states come on top, and so do the
+//!    takes less than its bus cycles, but it does not wait for the end of a
+//!    write to memory (rule 5 of [`crate::access`]). Wait states come on top, and so do the
 //!    reads and writes of the page tables, which the assumptions of \[2, p. 80]
-//!    do not name. One star adds the extra cycles of the operand with the most
+//!    do not name, and the time that a data cycle waits for a fetch or for the
+//!    write of the instruction before. One star adds the extra cycles of the
+//!    operand with the most
 //!    of them, and two stars those of all operands: a read and a write of the
-//!    same place. The `m` of a transfer passes when the next instruction
-//!    starts. An event that comes in between does not pay it.
+//!    same place. The `m` of a transfer is the time that the decoder needs for
+//!    the next instruction, so it gets longer with wait states. An event that
+//!    comes in between does not pay it.
 //! 9. **Repeated strings** (inferred): each element pays its part, and the last
 //!    one the constant too, as does an instruction with a count of zero.
 //!    What an element needs for its bus cycles beyond its part comes off the
-//!    next one, unless an event comes between them.
+//!    next one, unless an event comes between them. A wait for the write of the
+//!    element before it does not.
 //! 10. **Bit scan**: the unit is a bit tested before the set one. A source of
 //!     zero counts all its bits (inferred, U-4727).
 //! 11. **Faults** (inferred, U-4726): an instruction that faults takes the bus
@@ -118,9 +124,8 @@
 //! # Known unknowns
 //!
 //! - U-4721 covers the sequence of split transfers. U-4725,
-//!   U-4726 and U-4727 cover the gaps below.
-//! - Exact queue refill boundaries and clock counts for blank entries are
-//!   unknown. This includes real RET and many far task switches. Neither reference distinguishes LOOP
+//!   U-4726 and U-4727 cover the gaps below. U-4737 covers the queue.
+//! - Clock counts for blank entries are unknown. This includes real RET and many far task switches. Neither reference distinguishes LOOP
 //!   fall-through timing (\[1], p. 17-104 and \[2], p. 89).
 //! - Measure multiply clocks at exact powers of two, and
 //!   verify whether the doubleword memory ranges already include the
@@ -257,10 +262,8 @@ impl Clocks {
     #[must_use]
     pub fn constant(&self, instruction: &Instruction) -> u32 {
         match instruction.modrm.map(|modrm| modrm.place) {
-            // Two registers in an address take one more clock (rule 1).
             Some(Place::Memory(address)) => {
-                let two = address.base.is_some() && address.index.is_some();
-                u32::from(self.memory) + u32::from(two)
+                u32::from(self.memory) + u32::from(address.two_registers())
             }
             _ => self.register.into(),
         }
