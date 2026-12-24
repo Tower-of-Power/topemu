@@ -83,6 +83,16 @@ a write \[SN] (`official` for the chip); on this board that stalls the Z80
 (`official` for the wiring \[TM] §III-1; the exact number of stalled clocks on
 this board is part of U-4001).
 
+**Reset button.** The button, the power-on network and one input of the
+expansion connector share a node that drives an active-low and an active-high
+reset signal. They reach the Z80A and the expansion connector, and nothing
+else: the video chip's reset pin has its own pull-up, and no reset reaches the
+sound chip, the controller latches or the cartridge slot \[SCH]
+(`single-source`; the 60 Hz and 50 Hz boards agree). Both chips and all RAM
+therefore keep their state. The Z80A clears its interrupt enable, program
+counter, I and R and selects interrupt mode 0 \[TM] (`official`). The delay
+after the button is released is U-4014.
+
 ### 1.3 Memory map
 
 Decoder U5 is a 74LS138 on A15–A13, gated by /MREQ and /RFSH. \[TM] "Memory"

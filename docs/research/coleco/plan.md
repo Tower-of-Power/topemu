@@ -89,7 +89,7 @@ reach the machine through `top-systems`).
 | M1 | L | M0, B2, C1, CART1, K1, K2 | `top-machine-coleco`: assembly, NMI from the video chip, wait states, runs the firmware to its title screen. **Kernel side in #3364**, with the state of M3; the title screen waits for a firmware image. |
 | M2 | S | M1 | Picture and sound path: fields of the `DiscreteTiVdp` source, PSG into `top-audio`. **Done in #3512**; the module's AY is silent until SGM2. |
 | M3 | M | M1 | State. Chunks, schema lock rows and restore at any cut are done in #3364; the pinned standalone ids and rewind remain. |
-| M4 | M | M1 | Session and input: family session, controller selection, keypad and spinner events (gap 7). **Done in #3522** with the host events that exist. The reset button is not modelled. |
+| M4 | M | M1 | Session and input: family session, controller selection, keypad and spinner events (gap 7). **Done in #3522** with the host events that exist. The reset button followed in #3651. |
 | SGM1 | S | M1 | Super Game Module RAM and firmware switch (U-4005). |
 | SGM2 | S | SGM1, gap 8 | AY wiring and mix (U-4002). |
 | PAL1 | S | M1 | 50 Hz console profile and European firmware (U-4000). |

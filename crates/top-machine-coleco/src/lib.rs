@@ -21,7 +21,7 @@
 //! ## Behaviour and quirks
 //!
 //! 1. **Order at one tick.** Video chip, then controller changes and encoder
-//!    steps, then the effect of the bus cycle,
+//!    steps, then the reset button, then the effect of the bus cycle,
 //!    then the interrupt lines, then the processor. A processor sample sees
 //!    the lines as they were before any change of its own tick. The sound
 //!    chips are taken to a tick only when a write or a cut needs them.
@@ -61,12 +61,23 @@
 //!     quadrature step at a time, at ticks that do not depend on where the
 //!     run is cut. Which rotation is forward on hardware is U-4009.
 //!
+//! 11. **Reset button.** It drives the processor's reset input and the reset
+//!     signal of the expansion connector, and nothing else. The processor
+//!     stops for as long as the button is held, and starts at `$0000` when
+//!     the line falls, [`RESET_RELEASE_TICKS`] after the release (U-4014). A
+//!     bus cycle under way still ends. The video chip, the sound chip, both
+//!     RAMs, the controller latch and the cartridge bank keep their state
+//!     (schematic redraw, issue #3651). A Super Game Module returns to its
+//!     power-on mapping and its sound chip is reset; its RAM stays (as the
+//!     reference emulator maps it, U-4005).
+//!
 //! ## Known unknowns
 //!
 //! - U-4001 — exact length of the sound chip stall.
 //! - U-4002 — Super Game Module sound chip clock and mix level.
 //! - U-4008 — hardware check of undriven reads and the latch at power-on.
 //! - U-4009 — encoder interrupt pulse lengths.
+//! - U-4014 — time the processor stays in reset after the button is released.
 //!
 //! ## References
 //!
@@ -84,6 +95,7 @@ mod machine;
 mod output;
 #[cfg(test)]
 mod output_tests;
+mod reset;
 mod run;
 #[cfg(test)]
 mod run_tests;
@@ -97,6 +109,7 @@ pub use input::{
 };
 pub use machine::{ColecoExt, Firmware, Machine};
 pub use output::{BoardSink, FieldTarget};
+pub use reset::{RESET_CAPACITY, RESET_RELEASE_TICKS};
 pub use run::{Coleco, FETCH_CLOCKS, PowerOnError, SOUND_HOLD_CLOCKS};
 pub use state::{Parameters, Scalars};
 pub use top_coleco::{
