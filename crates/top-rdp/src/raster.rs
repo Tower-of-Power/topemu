@@ -51,7 +51,7 @@ use top_state::pod_struct;
 
 /// The drawing half of the chip: the primitive in work and what stays in the
 /// pipeline between pixels, lines and primitives.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Rasterizer {
     /// A mode combination stopped the chip. Only a reset helps.
     pub hung: bool,
@@ -73,24 +73,6 @@ pub struct Rasterizer {
     past_delta: i32,
     /// Moves on with the clocks that the lines cost.
     pub noise: Noise,
-}
-
-impl Default for Rasterizer {
-    fn default() -> Self {
-        Self {
-            hung: false,
-            active: false,
-            walker: Walker::default(),
-            next: Line::default(),
-            ahead: false,
-            buffer: WriteBuffer::default(),
-            combined: [0; 4],
-            memory: [0; 4],
-            level: 0,
-            past_delta: 0,
-            noise: Noise::default(),
-        }
-    }
 }
 
 /// Slopes of a primitive in the forms that the pipeline uses.
