@@ -836,7 +836,7 @@ The guardian answered on 2026-12-24.
   tests. No family declares an entry yet: the Odyssey's cards are the rest of
   step 5.
 - Step 6 is built as a library, in `crates/top-runtime/src/attachment.rs`: the
-  stored form, the check of a file, the refusal as data and the stem. The host
+  stored form, the check of a cartridge file, the refusal as data and the stem. The host
   gives the search its candidates. No family uses it yet, so the text of B7, the
   "Attached" group and the lookup in the hash index come with step 7, their first
   user. Steps 7 to 9 and 10b are not built.

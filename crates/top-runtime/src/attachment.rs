@@ -318,6 +318,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::config::ConfigFile;
 
     const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const SECOND: &str = "cartridge.2";
@@ -389,6 +390,32 @@ mod tests {
         );
         assert!(Attachment::remove(&mut config, KEY, SECOND));
         assert!(config.game_options.is_empty());
+    }
+
+    /// A bare digest has a file of its own, the other keys share one.
+    #[test]
+    fn an_attachment_is_the_same_after_the_settings_are_saved() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.toml");
+        let attached = Attachment {
+            medium: medium(SECOND, b"second"),
+            hint: Some(Source {
+                path: r#"/jogos/coleção "2"/C:\set.zip"#.into(),
+                member: Some(MemberId::listed(3, r"two\b.bin".into(), true)),
+            }),
+        };
+        let mut file = ConfigFile::open_desktop(path.clone()).unwrap();
+        for key in [KEY, "tdo-empty"] {
+            attached.store(&mut file.settings, key);
+        }
+        file.save().unwrap();
+        drop(file);
+
+        let file = ConfigFile::open_desktop(path).unwrap();
+        for key in [KEY, "tdo-empty"] {
+            let stored = Attachment::stored(&file.settings, key, SECOND);
+            assert_eq!(stored, Ok(Some(attached.clone())), "{key}");
+        }
     }
 
     #[test]
