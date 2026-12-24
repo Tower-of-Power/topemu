@@ -36,7 +36,7 @@ Two facts make the time grid different from that of the other families:
 | `top-softfloat` | library | Floating-point arithmetic without host floats. |
 | `top-ppc` | chip | The processor, with FPU, MMU, time base and decrementer. |
 | `top-pippin` | family | Memory map, host bridge, I/O controller, video controller, flash, console models. |
-| `top-machine-pippin` | machine | The assembly: scheduling, state adapters, media, launch. Not started. |
+| `top-machine-pippin` | machine | The assembly: scheduling, state adapters, media, launch. |
 
 The SCSI, serial, VIA, Cuda, controller bus, audio codec and DMA crates of the
 plan are chips or libraries. No chip names another: the family connects them.
