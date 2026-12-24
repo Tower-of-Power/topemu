@@ -197,6 +197,7 @@ impl Run {
                 self.inspect.resume.replace(&stops);
                 stops
             }
+            RunOutcome::StateError(error) => panic!("the run failed: {error:?}"),
             _ => panic!("the run failed"),
         }
     }
@@ -351,8 +352,9 @@ fn stops_leave_the_output_and_the_state_as_they_were() {
     assert!(same, "the events differ");
 }
 
-/// The word reaches the memory at the clock where the next instruction starts. A stop there shows the store as done, and an edit there
-/// neither loses it nor is undone by it.
+/// The word reaches the memory at the clock where the next instruction starts.
+/// A stop there shows the store as done, and an edit there neither loses it nor
+/// is undone by it.
 #[test]
 fn a_stop_after_a_store_has_the_store() {
     let mut run = Run::new(Want::Pc(STORE));
