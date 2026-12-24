@@ -265,6 +265,7 @@ fn line_text(line: &ConsoleLine) -> String {
         DomainId::Psx => "PlayStation ticks",
         DomainId::Saturn => "Saturn ticks",
         DomainId::Dc => "Dreamcast ticks",
+        DomainId::Cd32 => "CD32 ticks",
         DomainId::Marty => "FM Towns Marty ticks",
         _ => "MD ticks",
     };

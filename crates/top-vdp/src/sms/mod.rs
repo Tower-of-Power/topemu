@@ -246,7 +246,7 @@ pub use raster::{
     DOT_TICKS, DOTS_PER_LINE, FIELD_TICKS, LINES_PER_FIELD, PAL_LINES_PER_FIELD, source_x,
 };
 pub use render::{
-    SOURCE_WIDTH, VideoAperture, VideoFrame, VideoSample, VideoSignal, vertical_blank,
+    SOURCE_WIDTH, VideoAperture, VideoFrame, VideoSample, VideoSignal, pixel_code, vertical_blank,
 };
 use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, pod_enum, pod_struct};
 

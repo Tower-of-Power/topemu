@@ -102,8 +102,10 @@ pub enum DomainId {
     Saturn = 22,
     /// Sega Dreamcast grid (ADR-0060).
     Dc = 23,
-    // 24 is the Amiga CD32 (ADR-0057), 25 the Nintendo 64 (ADR-0059), 26 the
-    // Pippin (ADR-0058).
+    /// Amiga CD32 grid with one rate for both video standards (ADR-0057):
+    /// 401.31 GHz ticks.
+    Cd32 = 24,
+    // 25 is the Nintendo 64 (ADR-0059), 26 the Pippin (ADR-0058).
     /// FM Towns Marty grid (ADR-0055).
     Marty = 27,
 }
@@ -115,6 +117,7 @@ pub struct Time {
 }
 
 mod a7800;
+mod cd32;
 mod dc;
 pub mod gba;
 mod jag;
@@ -127,6 +130,7 @@ mod psx;
 mod saturn;
 mod snes;
 pub use a7800::{A7800Timebase, A7800TimingProfile};
+pub use cd32::{Cd32Standard, Cd32Timebase};
 pub use dc::DcTimebase;
 pub use gba::{GbaCut, GbaTimebase};
 pub use jag::{JagStandard, JagTimebase};
@@ -176,6 +180,14 @@ impl Time {
     pub const fn dc(edge: u64) -> Self {
         Self {
             domain: DomainId::Dc,
+            edge,
+        }
+    }
+
+    #[must_use]
+    pub const fn cd32(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Cd32,
             edge,
         }
     }
@@ -2130,6 +2142,7 @@ mod ngcd_tests {
             DomainId::Psx,
             DomainId::Saturn,
             DomainId::Dc,
+            DomainId::Cd32,
             DomainId::Marty,
         ];
         for (grid, own) in [

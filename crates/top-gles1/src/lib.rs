@@ -14,7 +14,8 @@
 //!   (surface and context), [`consts`] (enumerant values) and [`limits`] (what this machine's
 //!   implementation offered).
 //! - Commands: [`set`] (those that only check and store, and the error flag), [`matrix`],
-//!   [`array`] (vertex arrays and draw checks), [`buffer`] and [`light`]. [`parameter`] converts the
+//!   [`array`] (vertex arrays and draw checks), [`buffer`], [`light`] and
+//!   [`texture`] (objects, images and completeness). [`parameter`] converts the
 //!   argument types of the fixed-point and float forms.
 //! - The vertex stage: [`transform`] takes a vertex to clip coordinates, with its colours from
 //!   the lighting equation ([`light`]) and its fog factor. [`assembly`] groups vertices
@@ -87,6 +88,10 @@
 //!     (equation 3.6), depth without it, as §3.5.1 demands. The weights are computed in
 //!     binary64 and each value is rounded once. A texture coordinate `q` of zero or less,
 //!     which the specification leaves undefined, goes through the same division.
+//! 23. A texture keeps the component widths it was given: a 5:6:5 image stays 5:6:5, and a
+//!     sub-image of another type is rounded to them. An image without data holds zeros. All
+//!     images together are limited to the machine's memory, counted as the program gave them,
+//!     and apart from the buffer objects ([`limits::BUFFER_BYTES`]).
 //!
 //! # Open rules (what the specification leaves to the implementation)
 //!
@@ -106,8 +111,7 @@
 //!   the larger and the sum of the two axis maxima (§3.7.7, equation 3.15).
 //! - O8. Texture filtering: the precision of the interpolation weights (equation 3.18), and
 //!   the filter of generated mipmap levels, for which a 2 × 2 box is recommended (§3.7.7).
-//! - O9. Texture images: the internal resolution chosen for each format (§3.7.1). The
-//!   conversion to it is not open: it rounds to nearest.
+//! - O9. Closed: rule 23.
 //! - O10. Closed: rules 4 and 18.
 //! - O11. Colour: the width of the components before the framebuffer, at least the
 //!   framebuffer's own (§2.12.8).
@@ -165,11 +169,13 @@ pub mod interpolate;
 pub mod light;
 pub mod limits;
 pub mod matrix;
+mod names;
 pub mod parameter;
 pub mod raster;
 mod real;
 pub mod set;
 pub mod state;
+pub mod texture;
 pub mod transform;
 pub mod window;
 
