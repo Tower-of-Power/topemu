@@ -626,3 +626,56 @@ fn the_console_panel_has_what_stays() {
     );
     assert_eq!(shown[0].level, ConsoleLevel::Knob { low: 0, high: 255 });
 }
+
+#[test]
+fn only_a_plugged_light_probe_takes_the_pointer() {
+    use top_host_api::{
+        DevicePath,
+        controls::{ControlKind, ControlSpec, DeviceControls, Hint, Rest},
+    };
+    use top_runtime::{
+        PortStatus,
+        family::{DeviceDecl, PortDecl},
+    };
+    const PROBE: DeviceControls = DeviceControls {
+        key: "probe",
+        controls: &[ControlSpec {
+            key: "light",
+            label: "Light",
+            kind: ControlKind::Absolute {
+                slot: 0,
+                low: 0,
+                high: 65_535,
+                rest: Rest::Springs(0),
+            },
+            hint: Hint::Light,
+        }],
+        motors: &[],
+    };
+    const PORTS: &[PortDecl] = &[PortDecl {
+        path: DevicePath::port(2),
+        label: "Port 3",
+        devices: &[
+            DeviceDecl {
+                id: 0,
+                label: "Nothing",
+                controls: None,
+                keys: None,
+            },
+            DeviceDecl {
+                id: 7,
+                label: "Probe",
+                controls: Some(&PROBE),
+                keys: None,
+            },
+        ],
+    }];
+    for (plugged, takes) in [(None, false), (Some(0), false), (Some(7), true)] {
+        let mut status = PortStatus::default();
+        status.devices[2] = plugged;
+        assert_eq!(
+            super::declared_controls::measures_light(PORTS, &status),
+            takes
+        );
+    }
+}

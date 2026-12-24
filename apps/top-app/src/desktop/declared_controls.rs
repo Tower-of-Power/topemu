@@ -19,7 +19,7 @@ use top_runtime::{
     input::{
         Button, Control, DeclaredBindings, HostSource, InputProvider,
         edit::{self, HostMove, MoveWatch, Way},
-        option_key,
+        has_light_probe, option_key,
     },
 };
 use top_ui::{
@@ -91,6 +91,18 @@ fn plugged(port: &PortDecl, status: &PortStatus) -> usize {
         .device(port.path)
         .and_then(|id| port.devices.iter().position(|device| device.id == id))
         .unwrap_or(0)
+}
+
+/// Whether a plugged device measures the light at the pointer.
+pub(super) fn measures_light(ports: &[PortDecl], status: &PortStatus) -> bool {
+    ports.iter().any(|port| {
+        let id = status.device(port.path);
+        port.devices
+            .iter()
+            .filter(|device| Some(device.id) == id)
+            .filter_map(|device| device.controls)
+            .any(has_light_probe)
+    })
 }
 
 /// By port, then the console and the units in a socket.
@@ -216,6 +228,8 @@ fn move_name(by: HostMove) -> String {
         HostMove::Mouse { axis, positive } => {
             t!("controls-source-mouse", way = direction(axis, positive))
         }
+        HostMove::PointerLight => t!("controls-source-pointer-light"),
+        HostMove::PointerPress => t!("controls-source-pointer-press"),
     }
 }
 
@@ -223,7 +237,10 @@ fn move_name(by: HostMove) -> String {
 const fn at_desk(by: HostMove) -> bool {
     matches!(
         by,
-        HostMove::Control(Control::Key(_)) | HostMove::Mouse { .. }
+        HostMove::Control(Control::Key(_))
+            | HostMove::Mouse { .. }
+            | HostMove::PointerLight
+            | HostMove::PointerPress
     )
 }
 
@@ -254,6 +271,20 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     .families
                     .iter()
                     .any(|(family, _)| *family == game.hardware_family)
+        })
+    }
+
+    /// Whether a device in the running game measures the light at the pointer.
+    pub(super) fn light_probe(&self) -> bool {
+        let Some(game) = self.game.as_ref().filter(|game| game.hosted.is_none()) else {
+            return false;
+        };
+        let family = self
+            .families
+            .iter()
+            .find(|(family, _)| *family == game.hardware_family);
+        family.is_some_and(|(_, family)| {
+            measures_light(family.ports(), &game.core.runtime.status().ports)
         })
     }
 

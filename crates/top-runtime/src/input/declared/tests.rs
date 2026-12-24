@@ -2,7 +2,9 @@
 use std::sync::{Arc, Mutex};
 
 use top_host_api::controls::{ControlSpec, PointerRole, Surface, admit_device};
-use top_host_api::{ControlError, GunInput, PortDevice, RumbleMotor, TrackballInput};
+use top_host_api::{
+    ControlError, GunInput, PixelFormat, PortDevice, Ratio, RumbleMotor, TrackballInput,
+};
 
 use super::super::{ControlChange, InputProvider, ProfileBindings};
 use super::*;
@@ -92,6 +94,17 @@ const CASE: DeviceControls = DeviceControls {
     motors: &[],
 };
 
+/// A rifle: light, a trigger and a pump, but no link to the screen.
+const PROBE: DeviceControls = DeviceControls {
+    key: "probe",
+    controls: &[
+        control("trigger", action(0, false), Hint::Pad(0)),
+        control("pump", action(1, false), Hint::Pad(8)),
+        control("light", axis(0, 0, 65_535, Rest::Springs(0)), Hint::Light),
+    ],
+    motors: &[],
+};
+
 /// A machine that holds the levels of its devices.
 #[derive(Default)]
 struct Machine {
@@ -177,6 +190,8 @@ struct Levels {
     triggers: Triggers,
     mouse: [i16; 2],
     gun: Option<GunInput>,
+    /// How often the pointer was sampled.
+    aims: usize,
 }
 
 #[derive(Clone, Default)]
@@ -194,7 +209,9 @@ impl InputProvider for Desk {
         self.0.lock().unwrap().triggers
     }
     fn gun(&mut self) -> Option<GunInput> {
-        self.0.lock().unwrap().gun
+        let mut levels = self.0.lock().unwrap();
+        levels.aims += 1;
+        levels.gun
     }
     fn mouse(&mut self) -> TrackballInput {
         TrackballInput {
@@ -277,7 +294,7 @@ const PAD_B: Control = Control::Gamepad(0, Button::B);
 
 #[test]
 fn the_test_devices_are_sound() {
-    for device in [EVERY, PLAIN, PACK, CASE] {
+    for device in [EVERY, PLAIN, PACK, CASE, PROBE] {
         assert_eq!(device.validate(), Ok(()));
     }
 }
@@ -787,4 +804,127 @@ fn every_port_reports_its_device_and_its_levels() {
     assert_eq!(speed(DevicePath::port(0)), None);
     assert_eq!(status.device(DevicePath::CONSOLE), None);
     assert_eq!(status.device(DevicePath::port(3)), Some(3));
+}
+
+/// A picture of one level.
+fn plain_picture(level: u8) -> Vec<u8> {
+    [level; 4].repeat(16)
+}
+
+fn picture(pixels: &[u8]) -> FrameRef<'_> {
+    FrameRef {
+        pixels,
+        width: 4,
+        height: 4,
+        pitch: 16,
+        format: PixelFormat::Xrgb8888,
+        aspect: Ratio {
+            numerator: 4,
+            denominator: std::num::NonZeroU64::new(3).unwrap(),
+        },
+        field: None,
+    }
+}
+
+impl Rig {
+    /// A field with the pointer over a picture of one level.
+    fn aimed(&mut self, level: u8, offscreen: bool, buttons: u8) -> DeviceInput {
+        self.desk.0.lock().unwrap().gun = Some(GunInput {
+            x: 1000,
+            y: 60_000,
+            offscreen,
+            buttons,
+        });
+        self.input
+            .observe_declared(&declared_devices(&self.machine));
+        let pixels = plain_picture(level);
+        self.input.observe_light(|| Some(picture(&pixels)));
+        self.state()
+    }
+}
+
+#[test]
+fn a_light_probe_sees_the_picture_and_the_pointer_fires_it() {
+    let mut rig = Rig::new(&[(PORT, &PROBE)]);
+    let grey = rig.aimed(0x40, false, 0);
+    assert_eq!((grey.axes[0], grey.actions), (0x4040, 0));
+    let shot = rig.aimed(0xff, false, 1);
+    assert_eq!((shot.axes[0], shot.actions), (65_535, 1));
+    // The other buttons of the pointer are not the trigger.
+    assert_eq!(rig.aimed(0xff, false, 0b110).actions, 0);
+    let miss = rig.aimed(0xff, true, 1);
+    assert_eq!((miss.axes[0], miss.actions), (0, 1));
+    // A field without a measure is dark, and holds no trigger.
+    let dark = rig.state();
+    assert_eq!((dark.axes[0], dark.actions), (0, 0));
+    // The pump keeps its button.
+    rig.press(Control::Gamepad(0, Button::A), true);
+    assert_eq!(rig.state().actions, 2);
+    // No pointer event goes with it.
+    assert_eq!(rig.machine.guns, []);
+}
+
+#[test]
+fn every_measured_level_reaches_the_machine_as_it_is() {
+    let full = f64::from(u16::MAX);
+    for level in 0..=u16::MAX {
+        let value = f64::from(level) / full;
+        let guest = quantise(value, 0, 65_535, Rest::Springs(0));
+        assert_eq!(guest, i32::from(level));
+    }
+}
+
+#[test]
+fn a_bound_button_is_a_lamp_and_a_bound_trigger_replaces_the_pointer() {
+    let trigger = option_key(PORT, "probe", "trigger");
+    let light = option_key(PORT, "probe", "light");
+    let source = |button| {
+        let source = HostSource::Control(Control::Gamepad(0, button));
+        serde_json::to_string(&source).unwrap()
+    };
+    let (fire, lamp) = (source(Button::X), source(Button::Y));
+    let mut rig = Rig::bound(&[(PORT, &PROBE)], &[(&trigger, &fire), (&light, &lamp)]);
+    assert_eq!(rig.aimed(0xff, false, 1), DeviceInput::default());
+    rig.press(Control::Gamepad(0, Button::X), true);
+    rig.press(Control::Gamepad(0, Button::Y), true);
+    let shot = rig.state();
+    assert_eq!((shot.axes[0], shot.actions), (65_535, 1));
+}
+
+#[test]
+fn a_device_without_a_probe_never_asks_for_the_picture() {
+    let mut rig = Rig::new(&[(PORT, &EVERY)]);
+    rig.field();
+    rig.input
+        .observe_light(|| panic!("the picture is not needed"));
+}
+
+#[test]
+fn the_page_names_the_pointer_and_can_clear_it() {
+    let mut rows = defaults(PORT, &PROBE, None, 0);
+    assert_eq!(
+        edit::moves(&rows[0], edit::Way::High),
+        [edit::HostMove::PointerPress]
+    );
+    assert_eq!(
+        edit::moves(&rows[2], edit::Way::High),
+        [edit::HostMove::PointerLight]
+    );
+    assert_eq!(edit::ways(PROBE.controls[2].kind), [edit::Way::High]);
+    for row in [0, 2] {
+        edit::clear(&mut rows[row], edit::Way::High);
+        assert_eq!(rows[row], []);
+    }
+}
+
+#[test]
+fn a_probe_and_a_pointer_share_one_sample_of_the_host() {
+    let mut rig = Rig::new(&[(PORT, &PROBE), (DevicePath::port(1), &EVERY)]);
+    let shot = rig.aimed(0xff, false, 1);
+    assert_eq!((shot.axes[0], shot.actions), (65_535, 1));
+    assert_eq!(rig.desk.0.lock().unwrap().aims, 1);
+    let [(1, aim)] = rig.machine.guns[..] else {
+        panic!("one pointer event: {:?}", rig.machine.guns);
+    };
+    assert_eq!((aim.x, aim.y, aim.buttons), (1000, 60_000, 1));
 }
