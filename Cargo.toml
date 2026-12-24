@@ -117,6 +117,7 @@ members = [
     "crates/top-arm",
     "crates/top-arm-v6",
     "crates/top-v810",
+    "crates/top-psx-gpu",
     "crates/top-vsu",
     "crates/top-vip",
     "crates/top-vb",

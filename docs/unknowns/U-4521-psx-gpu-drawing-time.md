@@ -13,4 +13,4 @@ filed_from: "[PlayStation research note](../research/psx/README.md)"
 - **Why it matters** — Software paces itself on the ready bits and on the end of the DMA transfer. Too fast or too slow drawing changes the frame rate and can break synchronisation.
 - **What the references say** — `psx-spx` calls the drawing time of polygons and of transfers unknown ("DMA Channels", "DMA Transfer Rates"; `doc (psx-spx)`).
 - **How it could be settled** — Hardware tests that measure the ready bits with a timer for each primitive, size and texture mode.
-- **Current implementation choice** — None yet: the graphics crate is not written.
+- **Current implementation choice** — No drawing time yet. The graphics crate lets its owner hold it busy for any time after each command. Both ready bits are clear while it is held and during a copy to the CPU.
