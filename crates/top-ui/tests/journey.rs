@@ -1395,6 +1395,9 @@ mod settings {
         fn dependent_edits(&self, key: &str, from: &str, to: &str) -> Vec<(&str, String)> {
             self.native.dependent_edits(key, from, to)
         }
+        fn redraws_held_picture(&self, key: &str) -> bool {
+            self.native.redraws_held_picture(key)
+        }
 
         fn categories(&self) -> &[OptionCategory] {
             &self.categories
@@ -1435,6 +1438,10 @@ mod settings {
             let mut s = Self::default();
             s.schema.categories = s.schema.native.categories().to_vec();
             s.schema.options = s.schema.native.schema().to_vec();
+            assert!(
+                s.schema
+                    .redraws_held_picture(top_session::S32X_VIDEO_VIEW_KEY)
+            );
             s.schema.categories.push(OptionCategory {
                 key: "empty".into(),
                 label: "Empty".into(),
