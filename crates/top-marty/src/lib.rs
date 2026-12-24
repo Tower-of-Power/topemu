@@ -29,7 +29,7 @@
 //! | [`timers`] | timer channels, free-running counter, second interval timer, wait port |
 //! | [`dma`] | DMA controller, its two devices, the high address byte |
 //! | [`cd`] | command interface of the CD controller |
-//! | [`video`] | television field generator, display controller |
+//! | [`video`] | television field generator, display controller, pixels of a layer |
 //! | [`firmware`] | parts, packagings, digests |
 //!
 //! # Behaviour and quirks
@@ -180,6 +180,9 @@
 //! 30. **Display windows.** A layer does not show in horizontal sync or after
 //!     the end of the line; the window bits of register `1Eh` follow the
 //!     programmed edges. `single-source (Geartowns)`.
+//! 31. **One-layer view.** The layer reads four bytes of page 0, then four of
+//!     page 1, `consensus` \[3]\[4]. A unit of the address registers is eight
+//!     bytes there and four in a two-layer mode, `official`.
 //!
 //! # Known unknowns
 //!
