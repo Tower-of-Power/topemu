@@ -96,7 +96,7 @@ impl Deemphasis {
 }
 
 /// Memory of the filter of one channel.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub(crate) struct FilterMemory {
     #[id(1)]
     sample: i16,
@@ -106,6 +106,12 @@ pub(crate) struct FilterMemory {
 }
 
 impl FilterMemory {
+    /// After a long silence.
+    pub(crate) const SILENT: Self = Self {
+        sample: 0,
+        result: 0,
+    };
+
     /// With no filter the memory follows the samples, so that turning it on
     /// makes no click.
     pub(crate) fn step(&mut self, sample: i16, filter: Option<&Deemphasis>) -> i16 {
@@ -172,10 +178,7 @@ impl SoundState {
         disc: false,
         low_rate: false,
         emphasis: false,
-        filters: [FilterMemory {
-            sample: 0,
-            result: 0,
-        }; 2],
+        filters: [FilterMemory::SILENT; 2],
         adpcm: Resampler::SILENT,
         ready: [[0; 2]; MAX_OUTPUTS],
         waiting: 0,

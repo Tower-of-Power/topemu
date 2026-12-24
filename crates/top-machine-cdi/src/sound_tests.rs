@@ -55,7 +55,7 @@ fn the_attenuator_mixes_both_sides_in_steps_of_a_decibel() {
 #[test]
 fn deemphasis_keeps_a_level_and_lowers_the_treble() {
     let filter = Some(&Deemphasis::DISC);
-    let mut memory = FilterMemory::default();
+    let mut memory = FilterMemory::SILENT;
     let mut last = 0;
     for _ in 0..200 {
         last = memory.step(i16::MIN, filter);
