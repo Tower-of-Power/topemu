@@ -310,6 +310,20 @@ pub struct State {
 
 type Outcome<T> = Result<T, u32>;
 
+/// The corner that a rectangle reaches, if it is not empty and fits the display.
+fn reach(rectangle: [i32; 4]) -> Outcome<[u32; 2]> {
+    let [x, y, width, height] = rectangle;
+    let end = |start: i32, size: i32, limit: u32| {
+        let end = start.checked_add(size).and_then(|n| u32::try_from(n).ok());
+        end.filter(|&end| start >= 0 && size > 0 && end <= limit)
+            .ok_or(error::BAD_PARAMETER)
+    };
+    Ok([
+        end(x, width, SURFACE_WIDTH)?,
+        end(y, height, SURFACE_HEIGHT)?,
+    ])
+}
+
 /// Take memory for a surface of this size.
 fn claim(objects: &mut Objects, size: [u32; 2]) -> Outcome<[u32; 2]> {
     framebuffer::claim(&mut objects.heap, Some(size))
@@ -332,6 +346,41 @@ impl State {
             error: error::SUCCESS,
             posted_frames: 0,
         }
+    }
+
+    /// Whether calls can bring EGL to this state. The counters may not be near their end, which
+    /// no run reaches.
+    pub(crate) fn is_possible(&self) -> bool {
+        let Self {
+            context, surface, ..
+        } = self;
+        let names = [context.name, surface.object.name];
+        let objects = [context, &surface.object].into_iter().all(|object| {
+            let absent = object.name == NONE;
+            let doomed = object.doomed;
+            // One that ends waits only while it is current, and one that is alive has a display.
+            object.name < self.next_name
+                && !(absent && doomed)
+                && !(doomed && !self.current)
+                && (absent || doomed || self.initialized)
+        });
+        let bound = !self.current || (self.context_used && !names.contains(&NONE));
+        let edge = |size: u32| i32::try_from(size).unwrap_or(i32::MAX);
+        let shape = if surface.scaled {
+            reach(surface.source) == Ok([surface.width, surface.height])
+                && reach(surface.destination).is_ok()
+        } else {
+            surface.source == [0, 0, edge(surface.width), edge(surface.height)]
+                && surface.destination == Surface::initial().destination
+        };
+        objects
+            && bound
+            && shape
+            && (names[0] != names[1] || names[0] == NONE)
+            && (1..1 << 31).contains(&self.next_name)
+            && self.swap_interval <= 1
+            && (error::SUCCESS..=error::CONTEXT_LOST).contains(&self.error)
+            && self.posted_frames < 1 << 63
     }
 
     /// Store how a call ended and hand its result on.
@@ -568,20 +617,6 @@ impl State {
         destination: [i32; 4],
         objects: &mut Objects,
     ) -> bool {
-        /// The corner that a rectangle reaches, if it is not empty and fits the display.
-        fn reach(rectangle: [i32; 4]) -> Outcome<[u32; 2]> {
-            let [x, y, width, height] = rectangle;
-            let end = |start: i32, size: i32, limit: u32| {
-                let end = start.checked_add(size).and_then(|n| u32::try_from(n).ok());
-                end.filter(|&end| start >= 0 && size > 0 && end <= limit)
-                    .ok_or(error::BAD_PARAMETER)
-            };
-            Ok([
-                end(x, width, SURFACE_WIDTH)?,
-                end(y, height, SURFACE_HEIGHT)?,
-            ])
-        }
-
         let checked = self.check_surface(display, surface).and_then(|()| {
             if self.current {
                 return Err(error::BAD_ACCESS);

@@ -72,3 +72,5 @@
 41593338 1 9f7117b0c6b30549
 # PowerPC 603 with an instruction open between two accesses (ADR-0058 §4).
 50363033 2 3f68fadcb2f905e0
+# OpenGL ES 1.x context, client state and EGL (ADR-0062, M-ZEEBO).
+474c5331 1 5a36611f008cb704
