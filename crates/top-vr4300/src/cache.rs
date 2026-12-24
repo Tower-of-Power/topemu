@@ -181,11 +181,16 @@ impl DataCache {
     }
 
     /// Brings the line of `place` in and returns the doubleword's position.
-    fn find(&mut self, port: &mut Port<'_, impl Bus>, place: Place) -> usize {
+    /// Returns `None` when another line had to be written back first: that was
+    /// the request of this part, and the next part fills the line.
+    fn find(&mut self, port: &mut Port<'_, impl Bus>, place: Place) -> Option<usize> {
         let line = Self::line(place);
         let start = line * DATA_WORDS;
         if !hits(self.tags[line], place) {
             self.clean(port, line);
+            if port.used {
+                return None;
+            }
             port.fill(
                 Access::DataFill,
                 place.physical & !(DATA_LINE - 1),
@@ -193,28 +198,36 @@ impl DataCache {
             );
             self.tags[line] = place.page() | VALID;
         }
-        start + (place.physical % DATA_LINE / 8) as usize
+        Some(start + (place.physical % DATA_LINE / 8) as usize)
     }
 
-    /// Loads `bytes` bytes into the low bits of the result.
-    pub(crate) fn read(&mut self, port: &mut Port<'_, impl Bus>, place: Place, bytes: u32) -> u64 {
-        let at = self.find(port, place);
+    /// Loads `bytes` bytes into the low bits of the result, or returns `None`
+    /// as [`Self::find`] does.
+    pub(crate) fn read(
+        &mut self,
+        port: &mut Port<'_, impl Bus>,
+        place: Place,
+        bytes: u32,
+    ) -> Option<u64> {
+        let at = self.find(port, place)?;
         let (shift, mask) = lane(place.physical, bytes);
-        self.data[at] >> shift & mask
+        Some(self.data[at] >> shift & mask)
     }
 
-    /// Stores the low `bytes` bytes of `value`.
+    /// Stores the low `bytes` bytes of `value`, or returns `None` as
+    /// [`Self::find`] does.
     pub(crate) fn write(
         &mut self,
         port: &mut Port<'_, impl Bus>,
         place: Place,
         bytes: u32,
         value: u64,
-    ) {
-        let at = self.find(port, place);
+    ) -> Option<()> {
+        let at = self.find(port, place)?;
         let (shift, mask) = lane(place.physical, bytes);
         self.data[at] = self.data[at] & !(mask << shift) | (value & mask) << shift;
         self.tags[at / DATA_WORDS] |= DIRTY;
+        Some(())
     }
 
     /// One `CACHE` operation, bits 20..18 of the instruction.

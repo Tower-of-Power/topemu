@@ -86,12 +86,15 @@
 //!    chip takes it from every global parameter, whatever the group enable
 //!    bit says. (homebrew \[2], confidence medium)
 //! 8. The floating colour layout combined with two volumes has no vertex
-//!    kind in reference 1 (U-5221): the selection functions return `None`.
+//!    kind in reference 1. It behaves like [`ColType::Intensity2`]: a test
+//!    program on the console stored previous face colours scaled by the
+//!    vertex words and saw no error interrupt. (measured by lxdream's author,
+//!    <https://github.com/lxdream/lxdream>, `test/testta2.data` case 2.9.3;
+//!    confidence medium, U-5221)
 //!
 //! ## Known unknowns
 //!
-//! U-5221 (floating colour with two volumes), U-5224 (TA behaviour after an
-//! illegal parameter and on overflow of the object-list or parameter area).
+//! U-5224 (TA behaviour after an illegal parameter).
 //!
 //! ## References
 //!
@@ -416,7 +419,8 @@ impl IspTspWord {
         bit(self.0, 22)
     }
 
-    /// Bit 21: cache bypass.
+    /// Bit 21: cache bypass. In a stored parameter the tile accelerator sets
+    /// it when the piece lies in one tile.
     #[must_use]
     pub const fn cache_bypass(self) -> bool {
         bit(self.0, 21)
@@ -694,22 +698,15 @@ pub enum PolygonKind {
 }
 
 impl PolygonKind {
-    /// Selects the layout from a polygon global parameter's PCW. `None`:
-    /// floating colour with two volumes (quirk 8).
+    /// Selects the layout from a polygon global parameter's PCW (quirk 8).
     #[must_use]
-    pub const fn select(pcw: Pcw) -> Option<Self> {
+    pub const fn select(pcw: Pcw) -> Self {
         match (pcw.col_type(), pcw.volume()) {
-            (ColType::Packed | ColType::Floating | ColType::Intensity2, false) => Some(Self::Type0),
-            (ColType::Intensity1, false) => {
-                if pcw.texture() && pcw.offset() {
-                    Some(Self::Type2)
-                } else {
-                    Some(Self::Type1)
-                }
-            }
-            (ColType::Packed | ColType::Intensity2, true) => Some(Self::Type3),
-            (ColType::Intensity1, true) => Some(Self::Type4),
-            (ColType::Floating, true) => None,
+            (ColType::Intensity1, false) if pcw.texture() && pcw.offset() => Self::Type2,
+            (ColType::Intensity1, false) => Self::Type1,
+            (_, false) => Self::Type0,
+            (ColType::Intensity1, true) => Self::Type4,
+            (_, true) => Self::Type3,
         }
     }
 
@@ -751,27 +748,26 @@ pub enum VertexKind {
 
 impl VertexKind {
     /// Selects the polygon vertex layout from the PCW of the *global*
-    /// parameter that precedes the vertices. `None`: floating colour with
-    /// two volumes (quirk 8).
+    /// parameter that precedes the vertices (quirk 8).
     #[must_use]
-    pub const fn select(pcw: Pcw) -> Option<Self> {
+    pub const fn select(pcw: Pcw) -> Self {
         let uv16 = pcw.uv16();
         match (pcw.texture(), pcw.volume(), pcw.col_type()) {
-            (false, false, ColType::Packed) => Some(Self::P0),
-            (false, false, ColType::Floating) => Some(Self::P1),
-            (false, false, ColType::Intensity1 | ColType::Intensity2) => Some(Self::P2),
-            (true, false, ColType::Packed) => Some(if uv16 { Self::P4 } else { Self::P3 }),
-            (true, false, ColType::Floating) => Some(if uv16 { Self::P6 } else { Self::P5 }),
-            (true, false, ColType::Intensity1 | ColType::Intensity2) => {
-                Some(if uv16 { Self::P8 } else { Self::P7 })
-            }
-            (false, true, ColType::Packed) => Some(Self::P9),
-            (false, true, ColType::Intensity1 | ColType::Intensity2) => Some(Self::P10),
-            (true, true, ColType::Packed) => Some(if uv16 { Self::P12 } else { Self::P11 }),
-            (true, true, ColType::Intensity1 | ColType::Intensity2) => {
-                Some(if uv16 { Self::P14 } else { Self::P13 })
-            }
-            (_, true, ColType::Floating) => None,
+            (false, false, ColType::Packed) => Self::P0,
+            (false, false, ColType::Floating) => Self::P1,
+            (false, false, _) => Self::P2,
+            (true, false, ColType::Packed) if uv16 => Self::P4,
+            (true, false, ColType::Packed) => Self::P3,
+            (true, false, ColType::Floating) if uv16 => Self::P6,
+            (true, false, ColType::Floating) => Self::P5,
+            (true, false, _) if uv16 => Self::P8,
+            (true, false, _) => Self::P7,
+            (false, true, ColType::Packed) => Self::P9,
+            (false, true, _) => Self::P10,
+            (true, true, ColType::Packed) if uv16 => Self::P12,
+            (true, true, ColType::Packed) => Self::P11,
+            (true, true, _) if uv16 => Self::P14,
+            (true, true, _) => Self::P13,
         }
     }
 

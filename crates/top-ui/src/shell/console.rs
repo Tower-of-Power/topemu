@@ -233,7 +233,10 @@ impl Shell {
                     ui.spacing_mut().item_spacing = egui::vec2(space::SM, space::XS);
                     ui.label(text::label(t!("shell-console-label")));
                     if ui
-                        .add(Button::secondary(&t!("shell-menu-power")).small())
+                        .add_enabled(
+                            Hotkey::Reset.enabled(model, self.slot),
+                            Button::secondary(&t!("shell-menu-power")).small(),
+                        )
                         .on_hover_text(self.switch_hint(
                             ui,
                             Hotkey::Reset,
