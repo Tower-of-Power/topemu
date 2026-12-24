@@ -96,6 +96,8 @@ pub use state::{Parameters, Scalars};
 /// The video and sound chip, for a debugger that reads its registers.
 pub use top_i8244 as video;
 pub use top_i8244::{CHARACTER_ROM_LEN, CharacterRom, HBLANK_START, LAST_PICTURE_LINE};
+/// The processor, for a debugger that reads its registers.
+pub use top_mcs48 as cpu;
 pub use top_odyssey2::{
     FIRMWARE_LEN, MACHINE_TAG,
     cartridge::Board,

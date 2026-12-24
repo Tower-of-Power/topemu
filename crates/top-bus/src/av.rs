@@ -514,6 +514,9 @@ pub enum SourceId {
     /// Philips CD-i `MCD212` mixer output as RGB888, 768 samples to a line
     /// (ADR-0054).
     CdiMcd212 = 30,
+    /// Nintendo 64 video interface, after its filters and gamma, as RGB888
+    /// (ADR-0059 §3).
+    N64Vi = 32,
     /// Fairchild Channel F cell picture, colour numbers 0 to 7 with the row's
     /// background resolved, 128 cells to a line (ADR-0049).
     ChannelfCells = 33,
@@ -539,9 +542,12 @@ impl SourceId {
     #[must_use]
     pub const fn layout(self) -> PixelLayout {
         match self {
-            Self::TdoClio | Self::JagTom | Self::PsxGpu | Self::CdiMcd212 | Self::PippinVideo => {
-                PixelLayout::Rgb888
-            }
+            Self::TdoClio
+            | Self::JagTom
+            | Self::PsxGpu
+            | Self::CdiMcd212
+            | Self::N64Vi
+            | Self::PippinVideo => PixelLayout::Rgb888,
             Self::VbVip | Self::OdysseySummer => PixelLayout::Light,
             Self::MegaDrive
             | Self::MasterSystem
@@ -1605,7 +1611,7 @@ mod tests {
 
     #[test]
     fn native_video_source_ids_are_stable_in_recordings() {
-        const SOURCES: [SourceId; 33] = [
+        const SOURCES: [SourceId; 34] = [
             SourceId::MegaDrive,
             SourceId::MasterSystem,
             SourceId::GameGear,
@@ -1637,6 +1643,7 @@ mod tests {
             SourceId::Stic,
             SourceId::OdysseySummer,
             SourceId::CdiMcd212,
+            SourceId::N64Vi,
             SourceId::ChannelfCells,
             SourceId::PippinVideo,
         ];
@@ -1651,14 +1658,14 @@ mod tests {
             SOURCES.map(|source| source as u8),
             [
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
-                23, 24, 25, 26, 27, 28, 29, 30, 33, 34
+                23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34
             ]
         );
     }
 
     /// The encodings and `VID2` bytes of the sources that predate the
-    /// Jaguar tags, of the `PlayStation`, of the CD-i and of the Pippin, written out by
-    /// hand (ADR-0005 §6).
+    /// Jaguar tags, of the `PlayStation`, of the CD-i, of the Nintendo 64 and of the
+    /// Pippin, written out by hand (ADR-0005 §6).
     #[test]
     fn existing_source_encodings_hash_unchanged() {
         let cases = [
@@ -1682,6 +1689,8 @@ mod tests {
             (SourceId::PsxGpu, 0x9900_0000),
             (SourceId::CdiMcd212, 0x1e12_3456),
             (SourceId::CdiMcd212, 0x9e00_0000),
+            (SourceId::N64Vi, 0x2012_3456),
+            (SourceId::N64Vi, 0xa000_0000),
             (SourceId::ChannelfCells, 0x2100_0007),
             (SourceId::ChannelfCells, 0x2104_0000),
             (SourceId::PippinVideo, 0x2212_3456),

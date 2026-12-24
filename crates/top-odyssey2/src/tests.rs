@@ -232,6 +232,32 @@ fn latched_board_follows_port_1_bit_0() {
 }
 
 #[test]
+fn a_bank_holds_every_offset_the_program_sees() {
+    for (board, len) in [
+        (Board::Standard, 0x1000),
+        (Board::DecodesA10, 0x1800),
+        (Board::DecodesA10Padded, 0x4000),
+        (Board::DataReadable, 0x1000),
+        (Board::Latched, 0x3000),
+    ] {
+        assert!(board.accepts(len));
+        for select in 0..4 {
+            for latch in 0..8 {
+                let port1 = RESET & !3 | select;
+                let bank = board.bank(len, port1, latch);
+                assert!((bank + 1) * board.bank_len() <= len);
+                for address in (0x400..0x1000).step_by(0x55) {
+                    let offset = board.offset(len, port1, latch, address);
+                    assert_eq!(offset, board.offset_in(bank, address));
+                    assert!(offset.is_none_or(|offset| offset / board.bank_len() == bank));
+                }
+            }
+        }
+    }
+    assert_eq!(Board::Standard.offset_in(1, 0x3ff), None);
+}
+
+#[test]
 fn latch_takes_writes_outside_the_ram() {
     let selected = RESET & !p1::RAM_N & !p1::COPY;
     assert!(Board::Latched.loads_latch(selected, 0x80));
