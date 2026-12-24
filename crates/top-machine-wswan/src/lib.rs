@@ -93,9 +93,18 @@
 //!     its end, so the machine can be ahead of its cut by less than the
 //!     longest step. Unit paths are those of ADR-0051 §3 and the layouts are
 //!     in `schemas/wswan.lock`; the processor's is in `schemas/shared.lock`.
-//!     The sound samples of a run are output and not state.
+//!     The sound samples of a run are output and not state. The ends of the
+//!     last two fields are state.
 //! 13. **Reset** is power off and on ([`Machine::reset`]): the console has no
 //!     reset button.
+//! 14. **Output** (ADR-0051 §6). A field is the picture at the end of line
+//!     144 or of a shorter frame: 144 rows of 224 dots, a row each line, from
+//!     the line after the one that composed it. Rows that a short frame did
+//!     not reach are white, at the time they would have had. The machine
+//!     delivers every field when it ends, so a field is always whole. Sound is
+//!     the 24 kHz output of the chip on a grid from power-on, each sample
+//!     twice. A power cycle starts a new window of the sound unit, and the
+//!     sound goes on without a gap.
 //!
 //! ## Known unknowns
 //!
@@ -123,6 +132,7 @@ pub mod board;
 pub mod boot;
 pub mod cartridge;
 mod machine;
+mod output;
 mod run;
 #[cfg(test)]
 mod run_tests;
@@ -133,6 +143,7 @@ mod tests;
 pub use board::Board;
 pub use cartridge::Cartridge;
 pub use machine::{Machine, TICKS_PER_CLOCK};
+pub use output::{FIELD_TICKS, ROW_DOTS, ROWS};
 pub use run::{PowerOnError, Wswan, WswanExt};
 pub use state::{Parameters, Scalars};
 pub use top_wswan::{

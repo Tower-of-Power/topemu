@@ -27,7 +27,7 @@ const ROM_BYTES: usize = 0x8_0000;
 const HANDLER: usize = 0x400;
 
 /// `MOV AL, value; OUT port, AL`.
-fn out(writes: &[(u8, u8)]) -> Vec<u8> {
+pub(crate) fn out(writes: &[(u8, u8)]) -> Vec<u8> {
     let codes = writes.iter();
     codes
         .flat_map(|&(port, value)| [0xB0, value, 0xE6, port])
@@ -35,7 +35,7 @@ fn out(writes: &[(u8, u8)]) -> Vec<u8> {
 }
 
 /// An image that starts `program` at its last bank, `F000:0000`.
-fn image(program: &[u8]) -> Box<[u8]> {
+pub(crate) fn image(program: &[u8]) -> Box<[u8]> {
     let mut rom: Vec<u8> = (0..ROM_BYTES).map(|at| (at >> 7 ^ at) as u8).collect();
     let bank = ROM_BYTES - 0x1_0000;
     rom[bank..bank + program.len()].copy_from_slice(program);
@@ -79,6 +79,7 @@ fn busy() -> Vec<u8> {
         &vector(0x14),
         &vector(0x18),
         &vector(0x1C),
+        &[0xC7, 0x06, 0x02, 0xFE, 0x23, 0x01], // MOV WORD [0xFE02], 0x0123
         &out(&[
             (0x60, 0x80),
             (0x01, 0x23),
@@ -86,6 +87,8 @@ fn busy() -> Vec<u8> {
             (0x04, 0x08),
             (0x06, 0x10),
             (0x00, 0x07),
+            (0x14, 0x01),
+            (0x1C, 0x50),
             // The wave of channel 1 is at 0x0200, where the counters are.
             (0x8F, 0x08),
             (0x80, 0x55),
@@ -123,6 +126,7 @@ fn busy() -> Vec<u8> {
             0xB9, 0x40, 0x00, 0xF3, 0xA5, // MOV CX, 0x40; REP MOVSW
             0xFB, 0xF4, // STI; HLT
             0xFF, 0x06, 0x00, 0x02, // INC WORD [0x0200]
+            0xA0, 0x00, 0x02, // MOV AL, [0x0200]
             0xE6, 0x10, 0xE6, 0x01, // OUT 0x10, AL; OUT 0x01, AL
         ],
     ]
@@ -136,11 +140,11 @@ fn ram(bytes: u32) -> SaveType {
     SaveType::Ram { bytes }
 }
 
-fn busy_slot() -> Cartridge {
+pub(crate) fn busy_slot() -> Cartridge {
     Cartridge::new(image(&busy()), Mapper::Bandai2003, ram(0x8000))
 }
 
-fn power_on(model: Model, cartridge: Cartridge) -> System<Wswan> {
+pub(crate) fn power_on(model: Model, cartridge: Cartridge) -> System<Wswan> {
     Wswan::power_on(model, cartridge, None, NonZeroU64::MIN).unwrap()
 }
 
@@ -159,7 +163,7 @@ fn hash(system: &mut System<Wswan>) -> StateHash {
     system.state_hash(&mut scratch, &mut cache).unwrap()
 }
 
-fn file(system: &System<Wswan>) -> Vec<u8> {
+pub(crate) fn file(system: &System<Wswan>) -> Vec<u8> {
     let mut scratch = system.state_scratch();
     let (bytes, _) = system.wswan_file_requirements(&mut scratch).unwrap();
     let mut file = vec![0; bytes];
@@ -170,7 +174,10 @@ fn file(system: &System<Wswan>) -> Vec<u8> {
     file
 }
 
-fn load(system: &mut System<Wswan>, file: &[u8]) -> Result<LoadReport, top_state::file::Error> {
+pub(crate) fn load(
+    system: &mut System<Wswan>,
+    file: &[u8],
+) -> Result<LoadReport, top_state::file::Error> {
     let mut scratch = system.state_scratch();
     let (_, entries) = system.wswan_file_requirements(&mut scratch).unwrap();
     system.wswan_load_file(file, &mut scratch, &mut Directory::new(entries))
@@ -193,7 +200,8 @@ fn kernel_run_matches_the_plain_loop() {
         assert_eq!(machine.board.picture.bytes(), plain.board.picture.bytes());
         let samples = plain.board.sound.samples();
         assert!(samples.iter().any(|&sample| sample != samples[0]));
-        assert_eq!(machine.board.sound.samples(), samples);
+        // A run hands its samples out.
+        assert!(machine.board.sound.samples().is_empty());
         // The program went round, and took its interrupts.
         let words = &plain.board.ram.bytes()[0x200..0x204];
         assert!(words[0] > 1 && words[2] > 1, "{words:?}");

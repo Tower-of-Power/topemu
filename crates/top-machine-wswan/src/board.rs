@@ -22,7 +22,12 @@ use top_wswan::{
 use crate::{
     boot,
     cartridge::{Cartridge, SerialEeprom, memory_id},
+    output::Output,
 };
+
+/// Clocks of a step that pass in one piece.
+const LONG_STEP: u32 = 0x4000;
+const _: () = assert!((LONG_STEP / timing::SAMPLE_DIVIDER) as usize <= sound::unit::SAMPLES / 2);
 
 /// Value of a memory read with nothing behind it: holes of the internal
 /// address space, an empty cartridge window. `single-source (Mesen2)`
@@ -82,6 +87,8 @@ pub struct Board {
     pub line_clock: u32,
     /// Clock at which the picture before the current one ended.
     pub(crate) field_start: u64,
+    /// And the one before that.
+    pub(crate) field_before: u64,
     /// The set-up time of the running general DMA is over.
     pub(crate) moving: bool,
     /// Wait-state clocks collected since the processor last asked.
@@ -164,6 +171,7 @@ impl Board {
             picture,
             line_clock: 0,
             field_start: 0,
+            field_before: 0,
             moving: false,
             wait: 0,
             code: CodeWindow::NONE,
@@ -260,7 +268,18 @@ impl Board {
 
     /// Lets the clocks of a step pass, then applies the line events that it
     /// reached, in time order.
-    pub fn pass(&mut self, clocks: u32) {
+    pub(crate) fn pass(&mut self, mut clocks: u32, output: &mut impl Output) {
+        // Only a stream of prefixes takes this long. Its samples would not
+        // fit in the sound unit.
+        while clocks > LONG_STEP {
+            clocks -= LONG_STEP;
+            self.pass_part(LONG_STEP, output);
+            self.drain_sound(output);
+        }
+        self.pass_part(clocks, output);
+    }
+
+    fn pass_part(&mut self, clocks: u32, output: &mut impl Output) {
         self.advance(clocks);
         let before = self.line_clock;
         self.line_clock += clocks;
@@ -269,7 +288,15 @@ impl Board {
         }
         while self.line_clock >= timing::CLOCKS_PER_LINE {
             self.line_clock -= timing::CLOCKS_PER_LINE;
+            let (last, start) = (self.line, self.field_start);
             self.begin_line();
+            if self.field_start != start {
+                let lines = u64::from(last) + 1;
+                let frame = self
+                    .field_start
+                    .saturating_sub(lines * u64::from(timing::CLOCKS_PER_LINE));
+                output.field(frame, self.field_start, &self.picture);
+            }
             if self.line_clock >= timing::HBLANK_CLOCK {
                 self.horizontal_blank();
             }
@@ -317,6 +344,33 @@ impl Board {
                 self.sound.dma_write(target, value);
             }
         }
+    }
+
+    /// Index of the first sample that was not handed out yet, on the 24 kHz
+    /// grid that starts at power-on.
+    pub(crate) fn next_sample(&self) -> u64 {
+        let ahead = u64::from(self.sound_ahead);
+        let behind = u64::from(self.sound_behind + self.sound.window_clock());
+        let ended = (self.clock() + ahead).saturating_sub(behind);
+        (ended / u64::from(timing::SAMPLE_DIVIDER))
+            .saturating_sub(self.sound.samples().len() as u64)
+    }
+
+    /// Hands out the samples that wait, at a step boundary.
+    pub(crate) fn drain_sound(&mut self, output: &mut impl Output) {
+        if self.sound.samples().is_empty() {
+            return;
+        }
+        for (index, &sample) in (self.next_sample()..).zip(self.sound.samples()) {
+            output.sample(index, sample);
+        }
+        self.sound.clear_samples();
+    }
+
+    /// Ends the sound at a power cycle. A sample that was already due waits
+    /// for the next run, so the output has no gap.
+    pub(crate) fn settle_sound(&mut self) {
+        self.run_sound(0);
     }
 
     /// The sound button of the console.
@@ -385,6 +439,7 @@ impl Board {
         {
             beam::finish(&regs, &mut self.picture);
             self.volume_icons = self.volume_icons.saturating_sub(1);
+            self.field_before = self.field_start;
             self.field_start = self.clock() - u64::from(self.line_clock);
         }
         self.beam.begin_line(&regs, self.video_mode());
