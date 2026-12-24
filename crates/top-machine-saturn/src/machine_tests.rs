@@ -503,6 +503,23 @@ fn a_vertical_blank_reaches_both_processors() {
 }
 
 #[test]
+fn a_request_that_is_masked_before_the_acknowledge_is_still_delivered() {
+    let rom = rom(false, |code| {
+        // Longer than a field, with the interrupts off in the processor.
+        code.load(2, 40_000).op(0x4210).op(0x8BFD); // dt r2; bf
+        code.poke(0x25FE_00A0, 0xBFFF);
+    });
+    let mut machine = machine(&rom);
+    until(&mut machine, |machine| {
+        let masked = machine.devices.scu.state().mask == 0xBFFF;
+        masked && machine.devices.hw.board.irl[0].level == 0
+    });
+    assert_eq!(word(&machine, MASTER_BLANKS), 0);
+    until(&mut machine, |machine| word(machine, MASTER_LOOPS) > 3);
+    assert_eq!(word(&machine, MASTER_BLANKS), 1);
+}
+
+#[test]
 fn a_clock_change_ends_with_one_nmi_and_keeps_the_line_time() {
     let rom = rom(false, |_| {});
     let mut machine = machine(&rom);
@@ -648,7 +665,8 @@ fn the_registered_layout_is_the_one_of_the_board() {
     let tag = u32::from_be_bytes(BOARD_CHUNK);
     let row = alloc::format!("{tag:08x} {BOARD_VERSION} {:016x}", hash.finish());
     let lock = include_str!("../../../schemas/saturn.lock");
-    assert_eq!(lock.lines().last(), Some(row.as_str()));
+    let newest = lock.lines().rfind(|line| line.starts_with(&row[..8]));
+    assert_eq!(newest, Some(row.as_str()));
 }
 
 /// Set up channel 0 of the DMA controller in the processor for `longs` long
