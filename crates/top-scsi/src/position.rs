@@ -52,7 +52,8 @@ pub fn bcd_msf(frame: u32) -> [u8; 3] {
 #[must_use]
 pub fn field(lba: u32, as_msf: bool) -> [u8; 4] {
     if as_msf {
-        let [m, s, f] = msf(lba + LEAD_IN_FRAMES).map(|v| u8::try_from(v).unwrap_or_default());
+        let [m, s, f] =
+            msf(lba.wrapping_add(LEAD_IN_FRAMES)).map(|v| u8::try_from(v).unwrap_or_default());
         [0, m, s, f]
     } else {
         lba.to_be_bytes()

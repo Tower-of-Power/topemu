@@ -66,14 +66,14 @@ pub fn reply(descriptor: Option<Descriptor>) -> Vec<u8> {
     bytes
 }
 
-/// Appends a page.
+/// Appends a page of at most 255 parameter bytes.
 pub fn push_page(reply: &mut Vec<u8>, code: u8, parameters: &[u8]) {
     reply.extend_from_slice(&[code, u8::try_from(parameters.len()).unwrap_or_default()]);
     reply.extend_from_slice(parameters);
 }
 
 /// Cuts the reply to the allocation length and sets its length byte, which
-/// counts the bytes that are sent.
+/// counts the bytes that are sent after it.
 pub fn finish(reply: &mut Vec<u8>, allocation: usize) {
     reply.truncate(allocation);
     let length = u8::try_from(reply.len().saturating_sub(1)).unwrap_or_default();
