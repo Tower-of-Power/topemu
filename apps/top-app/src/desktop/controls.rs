@@ -295,7 +295,7 @@ const fn input_layout(family: top_content::Family) -> Layout {
         top_content::Family::Lynx => Layout::Lynx,
         top_content::Family::Odyssey2 => Layout::Odyssey2,
         top_content::Family::Jaguar => Layout::Jaguar,
-        // Borrowed: the last five declare their ports, so their pages and bindings
+        // Borrowed: the last four declare their ports, so their pages and bindings
         // do not come from a layout.
         top_content::Family::Gamecom
         | top_content::Family::Intellivision
