@@ -4351,6 +4351,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-mesh"
+version = "0.1.0"
+dependencies = [
+ "top-scsi",
+ "top-state",
+]
+
+[[package]]
 name = "top-mikey"
 version = "0.1.0"
 dependencies = [
