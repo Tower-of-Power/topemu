@@ -545,7 +545,7 @@ pub struct Misc {
     /// Hints: perspective correction, point smooth, line smooth, fog, generate mipmap.
     #[id(5)]
     pub hints: [u32; 5],
-    /// The recorded error; cleared when read.
+    /// The recorded error; [`Context::get_error`] reads and clears it.
     #[id(6)]
     pub error: u32,
 }
