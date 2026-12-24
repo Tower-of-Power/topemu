@@ -53,6 +53,20 @@ impl Wide {
         Self(ENV.convert::<F32, F64>(F32(x)).0)
     }
 
+    pub fn from_int(value: i64) -> Self {
+        Self(ENV.from_signed::<F64>(value).0)
+    }
+
+    /// The nearest integer, the even one of two. Values out of range, and a NaN, give the
+    /// nearest end.
+    pub fn to_int(self) -> i64 {
+        match ENV.to_signed(self.0, 64).0 {
+            ToInt::Value(value) => value,
+            ToInt::OutOfRange { negative: true } | ToInt::Nan => i64::MIN,
+            ToInt::OutOfRange { negative: false } => i64::MAX,
+        }
+    }
+
     pub fn round(self) -> F {
         ENV.convert::<F64, F32>(self.0).0.0
     }
@@ -243,6 +257,11 @@ fn taylor_q60(x: i128, first: i128) -> i64 {
 /// True when `a` and `b` are equal numbers; zeros of both signs are equal.
 pub fn equal(a: F, b: F) -> bool {
     ENV.compare(F32(a), F32(b), false).0 == Some(core::cmp::Ordering::Equal)
+}
+
+/// False for an infinity or a NaN.
+pub fn is_finite(x: F) -> bool {
+    x & 0x7F80_0000 != 0x7F80_0000
 }
 
 /// True for a zero of either sign.

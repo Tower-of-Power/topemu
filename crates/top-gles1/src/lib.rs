@@ -18,7 +18,8 @@
 //!   argument types of the fixed-point and float forms.
 //! - The vertex stage: [`transform`] takes a vertex to clip coordinates, with its colours from
 //!   the lighting equation ([`light`]) and its fog factor. [`assembly`] groups vertices
-//!   into points, lines and triangles.
+//!   into points, lines and triangles, [`clip`] cuts them to the view volume, and [`window`]
+//!   gives window coordinates, facing and culling.
 //! - [`atitc`], the vendor's compressed texture blocks.
 //!
 //! # Numbered rules (choices the specification leaves to the implementation)
@@ -69,6 +70,13 @@
 //! 18. The fog distance is the distance to the eye, as §3.8 defines it, and not the `|z|` it
 //!     allows as an approximation. Linear fog with equal start and end, which the
 //!     specification leaves undefined, is clear before that distance and solid from it on.
+//! 19. Clipping is against the six planes of the view volume, in the order left, right,
+//!     bottom, top, near, far. A crossing is computed from the inner end of the edge, in
+//!     binary64 and rounded once, so two triangles with a common edge get the same point.
+//!     A primitive with a coordinate that is not finite, or with a corner in the eye itself
+//!     (`w` = 0: it is seen edge-on), is not drawn.
+//! 20. Window x and y have 4 fraction bits ([`limits::SUBPIXEL_BITS`]), rounded to nearest.
+//!     Facing uses these rounded coordinates, the ones that are rasterised.
 //!
 //! # Open rules (what the specification leaves to the implementation)
 //!
@@ -76,7 +84,7 @@
 //! here: the ticket that implements a stage picks one, moves it to the numbered rules above
 //! and says why. What the console does for each is U-5431.
 //!
-//! - O1. Window coordinates: sub-pixel precision, at least 4 bits (table 6.20).
+//! - O1. Closed: rule 20.
 //! - O2. Polygons: which of two triangles gets a fragment whose centre lies on their common
 //!   edge. Exactly one must (§3.5.1).
 //! - O3. Lines: any algorithm within one unit and one fragment of the diamond-exit rule, with
@@ -143,6 +151,7 @@ pub mod assembly;
 pub mod atitc;
 pub mod buffer;
 pub mod client;
+pub mod clip;
 pub mod consts;
 pub mod egl;
 mod fog;
@@ -154,6 +163,7 @@ mod real;
 pub mod set;
 pub mod state;
 pub mod transform;
+pub mod window;
 
 #[cfg(test)]
 mod tests;
