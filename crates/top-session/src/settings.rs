@@ -1624,6 +1624,9 @@ impl OptionSet for MdSettings {
     ) -> Vec<(&str, alloc::string::String)> {
         audio::dependent_edits(key, from, to)
     }
+    fn redraws_held_picture(&self, key: &str) -> bool {
+        key == crate::S32X_VIDEO_VIEW_KEY
+    }
     /// "Automatic" names the region the host read from the game, once a game
     /// has been examined.
     fn label_context(&self, key: &str, value: Option<&str>) -> Option<&str> {
@@ -2957,6 +2960,16 @@ mod tests {
             schema.filter(|def| def.key.starts_with("HACK-")).count()
         };
         assert_eq!((hacks(&sc), hacks(&sg)), (1, 0));
+    }
+
+    #[test]
+    fn only_the_32x_view_redraws_the_held_picture() {
+        let md = MdSettings::default();
+        assert!(md.redraws_held_picture(crate::S32X_VIDEO_VIEW_KEY));
+        // The view is not a row of the schema: the desktop has a control for it.
+        for row in md.schema() {
+            assert!(!md.redraws_held_picture(&row.key), "{}", row.key);
+        }
     }
 
     #[test]

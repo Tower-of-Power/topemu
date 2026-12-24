@@ -121,8 +121,13 @@
 //!     modelled.
 //! 25. **DMA of the disc.** Channel 10 and the SCSI controller move at most
 //!     one byte in a round (`choice`; the reference moves two).
-//! 26. **Drive.** It has no disc, and nothing can put one in yet. `disc.rs`
-//!     has its identity (U-5056).
+//! 26. **Drive.** `disc.rs` has its identity (U-5056). The first disc of the
+//!     launch is in it at power on. The user opens and closes the tray at a
+//!     cut and changes the disc while it is open; a program can open it too,
+//!     and can lock it against the button. The reset button and the power
+//!     switch leave the tray as it is (`choice`). When the host cannot read
+//!     the disc, the run ends before the part that needed it, and it can go
+//!     on from there once the disc can be read.
 //! 27. **Samples.** The codec takes a sample at each whole multiple of its
 //!     present sample period since power on, so a new rate starts at the next
 //!     multiple of the new period (`choice`). Each channel has a buffer of one
@@ -226,7 +231,7 @@ mod tests;
 pub use beam::Beam;
 pub use board::Board;
 pub use desktop::Desktop;
-pub use disc::Disc;
+pub use disc::{Disc, TrayError};
 pub use flash::Storage;
 pub use machine::{BuildError, Launch, Machine, Stop};
 pub use reach::{Master, Reach, Refusal, Refused, reach};

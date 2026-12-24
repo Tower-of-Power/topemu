@@ -99,7 +99,7 @@ pub enum Global {
 }
 
 /// What the TA input stage remembers between units.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct InputState {
     /// The list that is open.
     #[id(1)]
@@ -122,6 +122,27 @@ pub struct InputState {
     /// Kind of the last global parameter of this list.
     #[id(7)]
     pub global: Global,
+}
+
+impl InputState {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            list: None,
+            lists_done: 0,
+            global_pcw: 0,
+            user_clip: TileRect::blank(),
+            second_half: false,
+            held: [0; UNIT_WORDS],
+            global: Global::None,
+        }
+    }
+}
+
+impl Default for InputState {
+    fn default() -> Self {
+        Self::blank()
+    }
 }
 
 /// The interrupt that reports the end of a list, a bit of `SB_ISTNRM`.

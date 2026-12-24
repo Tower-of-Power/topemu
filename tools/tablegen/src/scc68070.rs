@@ -43,7 +43,7 @@ pub fn merge(mut base: Description, overlay: Description) -> Result<Description>
 }
 
 /// The cycle orders and totals that the overlay must match. They are the
-/// MC68000's, changed by the rules P1, P3, P8 and P10 of the design, so a wrong
+/// MC68000's, changed by the rules P1, P2, P3, P8 and P10 of the design, so a wrong
 /// or missing form of the overlay fails the comparison.
 pub fn reference(mut extract: Extract) -> Result<Extract> {
     let mut derived = Vec::new();
@@ -121,15 +121,42 @@ pub fn reference(mut extract: Extract) -> Result<Extract> {
             format!("{own:?} has two totals")
         })?;
     }
-    // P3: RTE reads the format word, looks at it for one idle, and returns or
+    own_orders(&mut extract)?;
+    Ok(extract)
+}
+
+/// The orders that do not follow from one of the MC68000's.
+fn own_orders(extract: &mut Extract) -> Result<()> {
+    // P2: bus and address errors stack 17 words.
+    let long = "i*4 wPCl wSR wPCh wFV wSSW wFV*5 wAH wAL wFV*5 vh vl p i !p";
+    for name in ["addressError", "busError"] {
+        let order = extract.entries.get_mut(name);
+        *order.ok_or_else(|| format!("no entry {name}"))? = long.into();
+    }
+    add_order(extract, long.into(), [94, 4, 17].map(Formula::Constant))?;
+    // P3: RTE reads the format word, looks at it for two idles, and returns or
     // raises vector 14. P10: RESET takes 154 clocks.
     for (form, path, order, totals) in [
-        ("RTE.-", "formatShort", "rs i rs rs rs p !p", [26, 6, 0]),
+        ("RTE.-", "formatShort", "rs i i rs rs rs p !p", [28, 6, 0]),
+        // P3 with the long frame: the special status word decides. 17 words and
+        // two fetches, or the exception.
+        (
+            "RTE.-",
+            "longReturn",
+            "rs i rs i rs*12 rs rs rs p !p",
+            [80, 19, 0],
+        ),
+        (
+            "RTE.-",
+            "longRerun",
+            "rs i rs i i wPCl wSR wPCh wFV vh vl p i !p",
+            [48, 6, 4],
+        ),
         (
             "RTE.-",
             "formatError",
-            "rs i i wPCl wSR wPCh wFV vh vl p i !p",
-            [42, 5, 4],
+            "rs i i i wPCl wSR wPCh wFV vh vl p i !p",
+            [44, 5, 4],
         ),
         ("RESET.-", "normal", "i*75 !p", [154, 1, 0]),
     ] {
@@ -142,9 +169,9 @@ pub fn reference(mut extract: Extract) -> Result<Extract> {
             paths.clear();
         }
         paths.insert(path.into(), order.into());
-        add_order(&mut extract, order.into(), totals.map(Formula::Constant))?;
+        add_order(extract, order.into(), totals.map(Formula::Constant))?;
     }
-    Ok(extract)
+    Ok(())
 }
 
 fn add_order(extract: &mut Extract, order: String, totals: [Formula; 3]) -> Result<()> {

@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use super::{Div, div_l, div_w, mul_l, mul_w};
+use crate::state::{CCR_C as C, CCR_N as N, CCR_V as V, CCR_X as X, CCR_Z as Z};
+
+#[test]
+fn word_products_use_all_32_bits_for_result_and_flags() {
+    for (src, dst, signed, product, flags) in [
+        (0, 0xffff, false, 0, X | Z),
+        (0xffff, 0xffff, false, 0xfffe_0001, X | N),
+        (0xffff, 2, true, 0xffff_fffe, X | N),
+        (0x8000, 0x8000, true, 0x4000_0000, X),
+    ] {
+        assert_eq!(mul_w(src, dst, signed, X | N | Z | V | C), (product, flags));
+    }
+}
+
+#[test]
+fn long_products_use_the_selected_width_and_return_both_halves() {
+    for (src, dst, signed, wide, expected) in [
+        (0, u32::MAX, false, true, (0, 0, Z)),
+        (u32::MAX, 1, false, false, (0, u32::MAX, N)),
+        (0x8000_0000, 2, false, false, (1, 0, Z | V)),
+        (0x8000_0000, 2, true, false, (u32::MAX, 0, Z | V)),
+        (0x8000_0000, 1, true, false, (u32::MAX, 0x8000_0000, N)),
+        (0x8000_0000, 2, false, true, (1, 0, 0)),
+        (0x8000_0000, 2, true, true, (u32::MAX, 0, N)),
+        (u32::MAX, u32::MAX, false, true, (0xffff_fffe, 1, N)),
+    ] {
+        assert_eq!(mul_l(src, dst, signed, wide, N | Z | V | C), expected);
+    }
+}
+
+const fn ok(quotient: u32, remainder: u32, ccr: u16) -> Div {
+    Div::Ok {
+        quotient,
+        remainder,
+        ccr,
+    }
+}
+
+const fn overflow(ccr: u16) -> Div {
+    Div::Overflow { ccr }
+}
+
+const fn zero(ccr: u16) -> Div {
+    Div::DivideByZero { ccr }
+}
+
+#[test]
+fn word_division_uses_quotient_width_and_dividend_remainder_sign() {
+    for (dividend, divisor, signed, expected) in [
+        (3, 5, false, ok(0, 3, Z | X)),
+        (0x0001_fffe, 2, false, ok(0xffff, 0, N | X)),
+        (0xffff_fff9, 3, true, ok(0xfffe, 0xffff, N | X)),
+        (7, 0xfffd, true, ok(0xfffe, 1, N | X)),
+        (0xffff_8000, 1, true, ok(0x8000, 0, N | X)),
+    ] {
+        assert_eq!(
+            div_w(dividend, divisor, signed, X | N | Z | V | C),
+            expected
+        );
+    }
+}
+
+#[test]
+fn word_divide_by_zero_bit_patterns_match_68020_profile() {
+    for (dividend, signed, expected) in [
+        (0x8000_0001, true, zero(X | Z)),
+        (0x8000_0001, false, zero(X | N | V)),
+        (0x0000_0001, false, zero(X | Z | V)),
+        (0x0001_0000, false, zero(X | V)),
+    ] {
+        assert_eq!(div_w(dividend, 0, signed, X | N | Z | V | C), expected);
+    }
+}
+
+#[test]
+fn word_quotient_overflow_bit_patterns_match_68020_profile() {
+    for (dividend, divisor, signed, expected) in [
+        (0x8000_0000, 1, false, overflow(X | V | N)),
+        (0x0001_0000, 1, false, overflow(X | V)),
+        (0x0000_8000, 1, true, overflow(X | V | Z)),
+        (0x0000_8080, 1, true, overflow(X | V | N)),
+        (0x0001_0000, 1, true, overflow(X | V)),
+        (0x8000_0000, 0xffff, true, overflow(X | V)),
+    ] {
+        assert_eq!(div_w(dividend, divisor, signed, X | N | Z | C), expected);
+    }
+}
+
+#[test]
+fn long_division_supports_quotient_only_and_both_remainder_forms() {
+    for (high, low, divisor, signed, wide, keep, expected) in [
+        (0, 7, 3, false, false, false, ok(2, 0, X)),
+        (u32::MAX, 7, 3, false, false, true, ok(2, 1, X)),
+        (
+            0,
+            0xffff_fff9,
+            3,
+            true,
+            false,
+            true,
+            ok(0xffff_fffe, u32::MAX, X | N),
+        ),
+        (
+            0,
+            0xffff_fff9,
+            3,
+            true,
+            false,
+            false,
+            ok(0xffff_fffe, 0, X | N),
+        ),
+        (1, 1, 2, false, true, true, ok(0x8000_0000, 1, X | N)),
+        (
+            u32::MAX,
+            0xffff_fffb,
+            2,
+            true,
+            true,
+            true,
+            ok(0xffff_fffe, u32::MAX, X | N),
+        ),
+        (0, 2, 3, true, true, true, ok(0, 2, X | Z)),
+    ] {
+        assert_eq!(
+            div_l(high, low, divisor, signed, wide, keep, X | N | Z | V | C),
+            expected
+        );
+    }
+}
+
+#[test]
+fn long_divide_by_zero_uses_low_half_and_preserves_signed_v() {
+    for (low, signed, wide, ccr, expected) in [
+        (0x8000_0000, false, false, X | Z | C, zero(X | N | V)),
+        (0, false, true, X | N | C, zero(X | Z | V)),
+        (7, true, false, X | V | C, zero(X | V | Z)),
+        (0, true, true, X | N | C, zero(X | Z)),
+    ] {
+        assert_eq!(div_l(u32::MAX, low, 0, signed, wide, true, ccr), expected);
+    }
+}
+
+#[test]
+fn long_unsigned_and_narrow_signed_overflow_use_low_half_for_nz() {
+    for (high, low, divisor, signed, wide, expected) in [
+        (1, 0, 1, false, true, overflow(X | Z | V)),
+        (1, 0x8000_0000, 1, false, true, overflow(X | N | V)),
+        (0, 0x8000_0000, u32::MAX, true, false, overflow(X | N | V)),
+    ] {
+        assert_eq!(
+            div_l(high, low, divisor, signed, wide, true, X | C),
+            expected
+        );
+    }
+}
+
+#[test]
+fn signed_wide_overflow_tracks_half_signs_and_keeps_incoming_z() {
+    for (high, low, divisor, ccr, expected) in [
+        (0, 0x8000_0000, 1, X | N | Z, overflow(X | Z | V)),
+        (1, 0x8000_0000, 1, X | C, overflow(X | N | V)),
+        (0xffff_fffe, 1, 0xffff_fffd, X | N | C, overflow(X | V)),
+        (0x8000_0000, 0, u32::MAX, X | N | Z, overflow(X | Z | V)),
+    ] {
+        assert_eq!(div_l(high, low, divisor, true, true, true, ccr), expected);
+    }
+}

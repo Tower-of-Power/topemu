@@ -419,3 +419,29 @@ fn impossible_positions_are_refused() {
         assert!(refused(micro), "{micro:?}");
     }
 }
+
+#[test]
+fn the_next_cycle_is_named_before_it_runs() {
+    // EIS; NOP
+    let (mut cpu, mut memory) = start(&[0x0002, 0x0034]);
+    let request = Lines {
+        intrm: true,
+        ..QUIET
+    };
+    let bus = Lines {
+        busrq: true,
+        ..request
+    };
+    // Nothing is taken before EIS, nor right after it.
+    assert_eq!(cpu.upcoming(bus), Activity::Instruction);
+    cpu.step(&mut memory, request);
+    assert_eq!(cpu.upcoming(bus), Activity::Instruction);
+    cpu.step(&mut memory, request);
+    let before = cpu;
+    assert_eq!(cpu.upcoming(QUIET), Activity::Instruction);
+    assert_eq!(cpu.upcoming(request), Activity::MaskableInterrupt);
+    assert_eq!(cpu.upcoming(bus), Activity::Released);
+    assert_eq!(cpu, before);
+    cpu.cycle(&mut memory, request);
+    assert_eq!(cpu.upcoming(bus), Activity::MaskableInterrupt);
+}

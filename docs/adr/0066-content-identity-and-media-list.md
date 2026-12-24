@@ -409,6 +409,8 @@ a hash for that combination. ADR-0022 decides that, not this list.
   entry has no path, no size, no "show in folder" and no file hash. Those
   commands are absent, not disabled with a fake value. The fake
   `Source::file("Mega CD")` of the empty tray is not copied.
+  An entry may name a message with what its original package held. The game's
+  details show it (2026-12-24).
 - B3. Their recent, favourite and date go to a separate table `builtin` in
   `library-meta.toml`, with the id as key. The table `games` is unchanged. An
   older version of the program ignores `builtin` when it reads the file and

@@ -1,0 +1,7 @@
+family coleco coleco.colecovision layout=MegaDrive recording=coleco disc=coleco
+files coleco data/Saves/coleco-<key>.sav data/States/coleco-<key>.slot1.state
+system coleco.colecovision "Coleco - ColecoVision" "ColecoVision" CV 88ac7c catalog
+page coleco.colecovision shader.coleco.colecovision layout=MegaDrive console=- controls=- enhanced-psg=false
+options coleco.colecovision shader=off
+bios coleco.colecovision coleco-bios
+bios-row coleco-bios "ColecoVision BIOS"

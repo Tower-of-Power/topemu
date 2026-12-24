@@ -2,6 +2,8 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
+use top_state::MemId;
+
 use super::*;
 
 /// Bytes in a turn: 2HD and 2DD at double density, 2DD at single density.
@@ -463,6 +465,15 @@ const HEAD_2HD: Head = Head {
     rpm: 360,
 };
 
+const ID: MemId = MemId {
+    path: [1, 2, 3, 4],
+    key: 1,
+};
+
+fn drive(image: FloppyImage) -> FloppyDisk {
+    FloppyDisk::new(ID, Some(image))
+}
+
 fn read(disk: &FloppyDisk, head: Head) -> Vec<Cell> {
     (0..head.cells() + 2)
         .map(|at| disk.cell(head, at))
@@ -492,7 +503,7 @@ fn bytes_in_a_turn() {
 #[test]
 fn a_write_replaces_its_bytes_only() {
     let image = open_one(&vec![7; 1_261_568]);
-    let mut disk = FloppyDisk::new(image.clone());
+    let mut disk = drive(image.clone());
     let others = [
         Head {
             side: 0,
@@ -517,14 +528,14 @@ fn a_write_replaces_its_bytes_only() {
     assert_eq!(read(&disk, HEAD_2HD), expected);
     assert_eq!(others.map(|head| read(&disk, head)), neighbours);
     assert!(disk.changed());
-    assert_eq!(disk.image(), &image);
+    assert_eq!(disk.image(), Some(&image));
 }
 
 #[test]
 fn a_written_track_has_the_settings_of_its_write() {
     let image = open_one(&vec![7; 1_261_568]);
     let blank = |head: Head| vec![plain(gap(head.double_density)); head.cells() + 2];
-    let mut disk = FloppyDisk::new(image);
+    let mut disk = drive(image);
     disk.write(HEAD_2HD, 0, plain(1));
     let single = Head {
         double_density: false,
@@ -556,7 +567,7 @@ fn a_written_track_has_the_settings_of_its_write() {
 
 #[test]
 fn a_2dd_disk_takes_its_own_speed_only() {
-    let mut disk = FloppyDisk::new(open_one(&vec![7; 655_360]));
+    let mut disk = drive(open_one(&vec![7; 655_360]));
     let head = Head {
         high_rate: false,
         rpm: 300,
@@ -573,7 +584,7 @@ fn a_2dd_disk_takes_its_own_speed_only() {
 
 /// A disk with a track of each density and one without a format.
 fn written() -> FloppyDisk {
-    let mut disk = FloppyDisk::new(open_one(&vec![7; 1_261_568]));
+    let mut disk = drive(open_one(&vec![7; 1_261_568]));
     let single = Head {
         side: 0,
         double_density: false,
@@ -603,18 +614,85 @@ fn exported_writes_come_back() {
     assert_eq!(second[5 + 92..][..4], [0xc2, 0xc2, 0xc2, 0xfc]);
     assert_eq!(second[5 + HIGH + 11], 0x70);
 
-    let mut copy = FloppyDisk::new(disk.image().clone());
+    let mut copy = drive(disk.image().expect("a disk").clone());
     assert_eq!(copy.export(), [1]);
     assert_eq!(copy.import(&bytes), Ok(()));
-    assert_eq!(copy, disk);
+    assert_eq!(copy.tracks(), disk.tracks());
+    assert_eq!(copy.block().bytes(), disk.block().bytes());
     assert_eq!(copy.import(&[1]), Ok(()));
     assert!(!copy.changed());
+    assert!(copy.block().bytes().iter().all(|byte| *byte == 0));
+}
+
+#[test]
+fn a_state_has_the_writes_and_nothing_of_the_image() {
+    let mut disk = written();
+    // Bytes that are written as they were change nothing.
+    let other = Head {
+        cylinder: 9,
+        ..HEAD_2HD
+    };
+    let turn = read(&disk, other);
+    for (at, cell) in turn.iter().enumerate() {
+        disk.write(other, at, *cell);
+    }
+    let place = 9 * 2 + 1;
+    let stride = disk.block().len() / (83 * 2);
+    let bytes = &disk.block().bytes()[place * stride..][..stride];
+    assert!(bytes.iter().all(|byte| *byte == 0));
+
+    let mut copy = drive(disk.image().expect("a disk").clone());
+    copy.restore(*disk.tracks());
+    assert!(copy.block_mut().write(0, disk.block().bytes()));
+    assert_eq!(copy.export(), disk.export());
+    assert_eq!(read(&copy, other), turn);
+    assert_eq!(copy.tracks().validate(), Ok(()));
+}
+
+#[test]
+fn a_damaged_block_does_not_reach_an_untouched_track() {
+    let mut disk = drive(open_one(&vec![7; 1_261_568]));
+    let turn = read(&disk, HEAD_2HD);
+    let len = disk.block().len();
+    assert!(disk.block_mut().fill(0, len, 0x5a));
+    assert_eq!(read(&disk, HEAD_2HD), turn);
+    disk.write(HEAD_2HD, 0, plain(1));
+    assert_eq!(disk.cell(HEAD_2HD, 0), plain(1));
+    assert_eq!(read(&disk, HEAD_2HD)[1..], turn[1..]);
+}
+
+#[test]
+fn an_empty_drive_and_a_place_without_a_track_take_nothing() {
+    let mut empty = FloppyDisk::new(ID, None);
+    empty.write(HEAD_2HD, 0, plain(1));
+    assert_eq!(empty.cell(HEAD_2HD, 0), plain(0x4e));
+    assert!(!empty.changed());
+    assert_eq!(empty.export(), [1]);
+    assert_eq!(empty.import(&[1]), Err(ImageError::Inconsistent));
+
+    let mut disk = drive(open_one(&vec![7; 1_261_568]));
+    let head = |cylinder, rpm| Head {
+        cylinder,
+        rpm,
+        ..HEAD_2HD
+    };
+    disk.write(head(83, 360), 0, plain(1));
+    assert!(!disk.changed());
+    // The last byte of the longest turn in the last place.
+    disk.write(head(82, 300), 12_499, plain(1));
+    assert_eq!(disk.cell(head(82, 300), 12_499), plain(1));
+    let bytes = disk.export();
+    assert_eq!(disk.import(&bytes), Ok(()));
+    assert_eq!(disk.export(), bytes);
+    let mut outside = bytes;
+    outside[1] = 83;
+    assert_eq!(disk.import(&outside), Err(ImageError::Inconsistent));
 }
 
 #[test]
 fn wrong_writes_are_refused() {
     let mut disk = written();
-    let before = disk.clone();
+    let before = disk.export();
     let whole = disk.export();
     let second = 1 + 5 + 5_208 + 651;
     let third = second + 5 + HIGH + 1_302;
@@ -638,15 +716,15 @@ fn wrong_writes_are_refused() {
     assert_eq!(change(third, 2), bad);
     assert_eq!(change(third + 1, 2), bad);
     assert_eq!(change(third + 2, 5), bad);
-    assert_eq!(disk, before);
+    assert_eq!(disk.export(), before);
     let mut stopped = whole.clone();
     stopped[third + 3..].fill(0);
     assert_eq!(disk.import(&stopped), bad);
-    assert_eq!(disk, before);
+    assert_eq!(disk.export(), before);
 
     // A 2DD disk has no bytes at this rate, and a turn that ends in the
     // middle of a byte of clocks has no bits after it.
-    let mut other = FloppyDisk::new(open_one(&vec![7; 655_360]));
+    let mut other = drive(open_one(&vec![7; 655_360]));
     assert_eq!(other.import(&whole), bad);
     let head = Head {
         high_rate: false,

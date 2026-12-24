@@ -20,6 +20,9 @@
 //! | `schedule` | the ticks of the parts and the durations |
 //! | `events` | what happens at a tick |
 //! | `maple` | the exchange with a controller port |
+//! | `output` | lines, fields and sound for the host |
+//! | [`run`] | the machine on the kernel, host access at a cut |
+//! | [`state`] | saved states |
 //!
 //! # Register / port map
 //!
@@ -58,6 +61,22 @@
 //! 10. **Reset.** The program's system reset puts the processor and the board
 //!     back at the end of the part that asks for it. The memories, the clock and
 //!     the controllers stay.
+//! 11. **Saved states** hold everything at a cut but the boot ROM, whose hash is
+//!     in the identity, and the sound that the host has not taken. The profile
+//!     is part of the identity too: another cable is another machine.
+//! 12. **Picture.** A line goes to the host when it ends, with the registers and
+//!     the frame buffer of that moment. It is the whole line: no colour during
+//!     blanking, then the border and the picture in pixels of the frame buffer.
+//!     A pixel that the end of its part cuts is shorter. Where a pixel buffer
+//!     inside the chip would make an earlier change visible is not modelled.
+//!     (simplification)
+//! 13. **Fields.** Field 1 of an interlaced frame is the even one, because its
+//!     first line is the first of the frame buffer. A reset ends the line and
+//!     the field. A new pixel clock starts inside its period. (`choice`)
+//! 14. **Sound.** The host gets 48,000 frames a second through the filter of
+//!     `top_audio::CdResampler`. Frame `n` is the one at tick `n` of that grid.
+//! 15. **A run** stops in front of an instruction that the processor crate does
+//!     not have.
 //!
 //! # Known unknowns
 //!
@@ -84,10 +103,19 @@ mod console;
 mod events;
 pub mod machine;
 mod maple;
+mod output;
+pub mod run;
 mod schedule;
+pub mod state;
 
 pub use machine::{BuildError, Halt, Machine, Setup};
+pub use top_dc::{Broadcast, Cable, ConsoleProfile, ConsoleRegion, Language};
+pub use top_maple::ControllerCondition;
+pub use run::{Dc, DcExt, HostError, PowerOnError};
 
+/// Behaviour of the machine as saved states see it. A change that a state
+/// could notice is a new epoch.
+pub const BEHAVIOUR_EPOCH: u16 = 2;
 /// Machine tag of saved states (ADR-0060 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"DCST";
 /// Order of events on one tick (ADR-0060 §4). A change is a new revision.

@@ -65,9 +65,10 @@
 //!     interval of the 48 kHz grid that starts at power-on. The stream is
 //!     unipolar. The open interval is saved.
 //!
+//! 11. **Debugger.** Module [`debug`] has the events and the stops.
+//!
 //! ## Not yet wired (explicit, not silent)
 //!
-//! - The session and the desktop (plan ticket F1).
 //! - Intellivoice and ECS units (plan tickets H2, H3).
 //!
 //! ## Provenance
@@ -82,11 +83,14 @@ extern crate alloc;
 
 mod board;
 mod cartridge;
+pub mod debug;
 mod machine;
 mod output;
 mod run;
 mod state;
 
+#[cfg(test)]
+mod debug_tests;
 #[cfg(test)]
 mod tests;
 
@@ -103,7 +107,7 @@ pub use top_intv::{
         BoardProfile, FIRMWARE, FirmwareIdentity, FirmwareRole, LaunchError, Model, VideoStandard,
     },
 };
-pub use top_stic::palette;
+pub use top_stic as stic;
 
 /// Revision of the machine's timing and behaviour. A change that makes an old
 /// state or movie continue differently raises it.

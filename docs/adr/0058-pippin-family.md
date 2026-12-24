@@ -245,7 +245,8 @@ Nothing replaces the ROM or its system calls, and nothing patches it.
 
 Each of these is a later ticket of the plan:
 
-- reading a disc, disc audio and the check that the ROM makes on a disc
+- the sound of a disc in the output of the codec, and the check that the ROM
+  makes on a disc
 - television output and its filter
 - the modem, the floppy drive of the dock, external SCSI and expansion cards
 - the Play profile, with its cached interpreter and recompiler

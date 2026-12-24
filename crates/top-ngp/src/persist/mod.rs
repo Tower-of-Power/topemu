@@ -33,8 +33,9 @@
 //! ```
 //!
 //! `NPRF` v1 holds the profile body: model u8 (0 Pocket, 1 Color), host
-//! anchor u64 (seconds since the Unix epoch of the confirmed image, never
-//! sampled again on retry), work RAM (u32 length, 12 KiB), shared RAM (u32
+//! anchor u64 (the host time that belongs to the calendar, in seconds since the
+//! Unix epoch, never sampled again on retry; 0 if no calendar was saved),
+//! work RAM (u32 length, 12 KiB), shared RAM (u32
 //! length, 4 KiB) and the 18 battery bytes of [`crate::rtc::Backup`]. `NPFD`
 //! v1 holds the flash body defined in `top-cart::ngp`, which this module
 //! treats as opaque bytes plus the 32-byte cartridge key. `NPMF` v1 is the
@@ -271,7 +272,8 @@ impl<'a> Cursor<'a> {
 pub struct ProfileBody {
     /// 0 for the monochrome Pocket, 1 for the Color model.
     pub model: u8,
-    /// Host seconds since the Unix epoch of the confirmed image.
+    /// The host time that belongs to `rtc`, in seconds since the Unix epoch, or
+    /// 0 if no calendar was saved (ADR-0069 K2, S9).
     pub anchor: u64,
     pub work: Vec<u8>,
     pub shared: Vec<u8>,

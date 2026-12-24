@@ -7,6 +7,8 @@ pub mod a8;
 /// The Atari 5200 cold-entry types its hosts name.
 pub use top_core::a5200 as a5200_board;
 pub mod channelf;
+/// `ColecoVision`: board, firmware image and controllers.
+pub mod coleco;
 pub mod gamecom;
 pub mod gb;
 pub mod gba;
@@ -16,4 +18,5 @@ pub mod lynx;
 pub mod md;
 pub mod odyssey;
 pub mod odyssey2;
+pub mod psx;
 pub mod vb;

@@ -608,6 +608,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if launch::ngcd::game_key(&key)
             || launch::tdo::game_key(&key)
             || launch::pcfx::game_key(&key)
+            || launch::psx::game_key(&key)
             || launch::a8::console_key(&key)
             || launch::mld::is_game_key(&key)
             || launch::jag::cd_game_key(&key)
@@ -758,6 +759,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     } else if resolution.family == Family::Jaguar {
                         (page.in_use, page.problem) =
                             launch::jag::cartridge_status(config, &key, &bytes, &source);
+                    } else if resolution.family == Family::Coleco {
+                        (page.in_use, page.problem) = launch::coleco::cartridge_status(&bytes);
                     } else if resolution.family == Family::Lynx {
                         (page.in_use, page.problem) =
                             launch::lynx::cartridge_status(config, &key, &bytes);
@@ -1378,6 +1381,8 @@ pub(super) fn running_system(game: &Running) -> System {
         System::Tdo
     } else if launch::pcfx::game_key(&game.key) {
         System::PcFx
+    } else if launch::psx::game_key(&game.key) {
+        System::Psx
     } else if launch::jag::cd_game_key(&game.key) {
         System::JaguarCd
     } else if game.ngcd {

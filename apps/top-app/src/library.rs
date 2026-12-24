@@ -103,6 +103,7 @@ pub(crate) enum ListedDisc {
     NeoGeoCd,
     Tdo,
     PcFx,
+    Psx,
     MegaLd,
     PceLd,
     PceCd,
@@ -387,8 +388,8 @@ fn inspect_disc(
         Err(error) => return Err(error),
     };
     let mut sega = false;
-    // A playlist whose first disc is a PC-FX disc is a PC-FX set.
-    let mut pcfx = false;
+    // The first disc of a playlist says whether it is a set of these systems.
+    let mut other = None;
     for (index, member) in paths.into_iter().enumerate() {
         if primary.as_ref().is_some_and(|(path, _)| *path == member) {
             continue;
@@ -411,10 +412,14 @@ fn inspect_disc(
                 continue;
             }
         };
-        pcfx |= playlist
-            && index == 0
-            && evidence.identification == DiscIdentification::Identified(DiscFamily::PcFx);
-        if pcfx {
+        if playlist && index == 0 {
+            other = match evidence.identification {
+                DiscIdentification::Identified(DiscFamily::PcFx) => Some(ListedDisc::PcFx),
+                DiscIdentification::Identified(DiscFamily::PlayStation) => Some(ListedDisc::Psx),
+                _ => None,
+            };
+        }
+        if other.is_some() {
             continue;
         }
         if playlist && !evidence.allows_sega_tray() {
@@ -426,8 +431,8 @@ fn inspect_disc(
             evidence.sega_target_hint,
         ));
     }
-    if pcfx {
-        game.disc = Some(ListedDisc::PcFx);
+    if other.is_some() {
+        game.disc = other;
         return Ok(Some(game));
     }
     if playlist && !sega {
@@ -447,10 +452,9 @@ fn listed_disc(identification: top_content::DiscIdentification) -> Option<Listed
         Identified(DiscFamily::PceCd) => Some(ListedDisc::PceCd),
         Identified(DiscFamily::JaguarCd) => Some(ListedDisc::JaguarCd),
         Identified(DiscFamily::PcFx) => Some(ListedDisc::PcFx),
+        Identified(DiscFamily::PlayStation) => Some(ListedDisc::Psx),
         Ambiguous { .. } => Some(ListedDisc::Ambiguous),
-        Identified(
-            DiscFamily::Cdi | DiscFamily::PlayStation | DiscFamily::Saturn | DiscFamily::Dreamcast,
-        )
+        Identified(DiscFamily::Cdi | DiscFamily::Saturn | DiscFamily::Dreamcast)
         | Unidentified
         | AudioOnly
         | Empty => None,
@@ -659,9 +663,8 @@ const fn disc_system(family: DiscFamily) -> Option<System> {
         DiscFamily::JaguarCd => System::JaguarCd,
         DiscFamily::PceCd => System::PcEngineCd,
         DiscFamily::PcFx => System::PcFx,
-        DiscFamily::Cdi | DiscFamily::PlayStation | DiscFamily::Saturn | DiscFamily::Dreamcast => {
-            return None;
-        }
+        DiscFamily::PlayStation => System::Psx,
+        DiscFamily::Cdi | DiscFamily::Saturn | DiscFamily::Dreamcast => return None,
     })
 }
 
