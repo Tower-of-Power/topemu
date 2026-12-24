@@ -299,16 +299,16 @@ is a project of its own and is not proposed.
 | 68000 instruction set, flags, addressing | `top-m68000` | micro-program for the MC68000 bus sequence; frames and timing differ (see [scc68070.md](scc68070.md)) |
 | Scheduler, clocks as rationals, bus protocol | `top-time`, `top-bus` | reused as is |
 | Save states | `top-state`, `top-state-derive` | reused as is |
-| CD image reading, layout, Mode 1 correction, ISO 9660 | `top-disc` | sector kinds are Mode 1 and Audio only; Mode 2 kinds are missing |
-| MPEG-1 video and system stream | `top-mpeg1` | reused for the cartridge; MPEG-1 audio is missing |
+| CD image reading, layout, Mode 1 correction, ISO 9660 | `top-disc` | reused; its `mode2` module reads Mode 2 sectors from the raw bytes |
+| MPEG-1 video and system stream | `top-mpeg1` | reused for the cartridge; `top-mpeg1-audio` decodes its sound |
 | Audio output and resampling | `top-audio` | reused |
 | Disc import and classification | `top-content` | needs a CD-i label probe |
 | CD sector decoder knowledge (Mode 2 forms, subheaders) | `top-mcd` (LC8951 header) | reference for wording only; the chip differs |
 
 New: the SCC68070 processor and its peripherals, the MCD212, the CDIC, the
 CD-ROM XA ADPCM decoder, the SLAVE (low-level 68HC05 or high-level), the
-timekeeper NVRAM, MPEG-1 audio layers I and II, the cartridge board, the CD-i
-file-system reader for the content layer.
+timekeeper NVRAM, the cartridge board, the CD-i file-system reader for the
+content layer.
 
 ## Test software
 
