@@ -3641,6 +3641,9 @@ version = "0.1.0"
 [[package]]
 name = "top-floppy"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-gamecom"
@@ -4109,6 +4112,8 @@ dependencies = [
  "sha2 0.10.9",
  "top-aica",
  "top-arm",
+ "top-audio",
+ "top-bus",
  "top-core",
  "top-dc",
  "top-gdrom",
@@ -4589,6 +4594,7 @@ version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
  "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -4936,6 +4942,7 @@ dependencies = [
 name = "top-session"
 version = "0.1.0"
 dependencies = [
+ "lz4_flex",
  "sha1",
  "sha2 0.10.9",
  "top-cheats",
@@ -5150,6 +5157,7 @@ dependencies = [
  "top-machine-cdi",
  "top-machine-channelf",
  "top-machine-coleco",
+ "top-machine-dc",
  "top-machine-gamecom",
  "top-machine-intv",
  "top-machine-marty",

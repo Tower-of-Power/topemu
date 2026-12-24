@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Processor: saved continuation, the two machine calls, and the
-//! effective-address sequencer of C-3.
+//! effective-address sequencer of C-3 and C-4.
 //!
 //! The machine calls [`Cpu::run`] and [`Cpu::complete_waiting_transfer`].
 //! The open transfer lives in [`Cpu::bus`]. A cut saves [`Cpu`]; resume
@@ -482,6 +482,13 @@ impl Cpu {
         }
         if !transfer.write && self.pending.exception_step == crate::pending::EXCEPTION_RTE {
             self.finish_rte_read(transfer.data, transfer.size);
+            return;
+        }
+        if !transfer.write
+            && transfer.purpose == crate::bus::PURPOSE_DATA
+            && self.sequencer.place == PLACE_RESOLVE
+        {
+            self.finish_indirect(transfer.data);
         }
     }
 
@@ -677,7 +684,17 @@ impl Cpu {
     }
 
     /// False when the sequencer must wait for a word or a transfer.
+    /// A prefetch may stay open: taking a word and computing an address
+    /// do not need the bus. A pointer read does, so that step waits.
     fn step_resolve(&mut self) -> bool {
+        if self
+            .bus
+            .transfer
+            .as_ref()
+            .is_some_and(|transfer| transfer.purpose == crate::bus::PURPOSE_DATA)
+        {
+            return false;
+        }
         if usize::from(self.sequencer.word_count) < usize::from(self.sequencer.words_needed) {
             let Some((word, address)) = self.take_word() else {
                 return false;
@@ -686,11 +703,37 @@ impl Cpu {
             self.sequencer.words[index] = word;
             self.sequencer.word_addresses[index] = address;
             self.sequencer.word_count += 1;
+            self.note_full_words();
             self.sequencer.clocks_left = INTERNAL_STEP_CLOCKS;
             return true;
         }
         self.compute_effective();
-        true
+        self.bus.transfer.is_none()
+    }
+
+    /// After the first word of an indexed mode, a full extension may
+    /// need further displacement words.
+    fn note_full_words(&mut self) {
+        if self.sequencer.word_count != 1 {
+            return;
+        }
+        let Some(mode) = Mode::decode(u16::from(self.sequencer.mode_field)) else {
+            return;
+        };
+        if !mode.has_index_extension() {
+            return;
+        }
+        match Extension::decode(self.sequencer.words[0]) {
+            Some(Extension::Full {
+                base_displacement,
+                indirect,
+                ..
+            }) => {
+                self.sequencer.words_needed = 1 + ea::full_extra_words(base_displacement, indirect);
+            }
+            Some(Extension::Brief { .. }) => {}
+            None => self.sequencer.place = PLACE_UNSUPPORTED,
+        }
     }
 
     fn compute_effective(&mut self) {
@@ -722,12 +765,9 @@ impl Cpu {
                     self.registers.a[usize::from(register)].wrapping_add(displacement);
             }
             Mode::Indexed(register) => {
-                let Some(address) = self.brief_address(self.registers.a[usize::from(register)])
-                else {
-                    self.sequencer.place = PLACE_UNSUPPORTED;
+                if !self.resolve_indexed(self.registers.a[usize::from(register)], false) {
                     return;
-                };
-                self.sequencer.address = address;
+                }
             }
             Mode::AbsoluteShort => {
                 self.sequencer.address = ea::sign_extend_word(self.sequencer.words[0]);
@@ -742,11 +782,9 @@ impl Cpu {
                     self.sequencer.word_addresses[0].wrapping_add(displacement);
             }
             Mode::PcIndexed => {
-                let Some(address) = self.brief_address(self.sequencer.word_addresses[0]) else {
-                    self.sequencer.place = PLACE_UNSUPPORTED;
+                if !self.resolve_indexed(self.sequencer.word_addresses[0], true) {
                     return;
-                };
-                self.sequencer.address = address;
+                }
             }
             Mode::Immediate => {
                 self.sequencer.operand = match size {
@@ -762,7 +800,9 @@ impl Cpu {
         self.sequencer.place = PLACE_DONE;
     }
 
-    fn brief_address(&self, base: u32) -> Option<u32> {
+    /// Resolves an indexed mode. False when a memory-indirect read is
+    /// open, or when the extension is reserved (`U-4960`).
+    fn resolve_indexed(&mut self, base: u32, program: bool) -> bool {
         match Extension::decode(self.sequencer.words[0]) {
             Some(Extension::Brief {
                 index,
@@ -771,14 +811,89 @@ impl Cpu {
                 let [byte] = displacement.to_be_bytes();
                 let fill = if displacement < 0 { 0xFF } else { 0 };
                 let disp = u32::from_be_bytes([fill, fill, fill, byte]);
-                Some(
-                    base.wrapping_add(disp)
-                        .wrapping_add(ea::scaled_index(index, &self.registers)),
-                )
+                self.sequencer.address = base
+                    .wrapping_add(disp)
+                    .wrapping_add(ea::scaled_index(index, &self.registers));
+                true
             }
-            // Full format is C-4. Reserved encodings are `U-4960`.
-            Some(Extension::Full { .. }) | None => None,
+            Some(Extension::Full {
+                index,
+                base_suppressed,
+                base_displacement,
+                indirect,
+            }) => {
+                let (base_disp, _) =
+                    ea::take_displacement(&self.sequencer.words, 1, base_displacement);
+                let base = if base_suppressed { 0 } else { base };
+                let index = index.map_or(0, |index| ea::scaled_index(index, &self.registers));
+                let start = base.wrapping_add(base_disp);
+                match indirect {
+                    crate::ext::Indirect::None => {
+                        self.sequencer.address = start.wrapping_add(index);
+                        true
+                    }
+                    crate::ext::Indirect::PreIndexed(_) => {
+                        let _ = self.open_indirect(start.wrapping_add(index), program);
+                        false
+                    }
+                    crate::ext::Indirect::PostIndexed(_) | crate::ext::Indirect::Unindexed(_) => {
+                        let _ = self.open_indirect(start, program);
+                        false
+                    }
+                }
+            }
+            None => {
+                self.sequencer.place = PLACE_UNSUPPORTED;
+                false
+            }
         }
+    }
+
+    /// Opens the long pointer read of a memory-indirect mode. False
+    /// when a prefetch still holds the bus; the address stays ready
+    /// and the read opens on a later step.
+    fn open_indirect(&mut self, address: u32, program: bool) -> bool {
+        self.sequencer.address = address;
+        if self.bus.transfer.is_some() {
+            return false;
+        }
+        let space = if program {
+            BusUnit::program_space(&self.registers)
+        } else {
+            BusUnit::data_space(&self.registers)
+        };
+        self.bus
+            .open(BusUnit::read_request(address, Size::Long, space));
+        true
+    }
+
+    /// Adds the fetched pointer, the index of a postindexed mode and
+    /// the outer displacement.
+    fn finish_indirect(&mut self, pointer: u32) {
+        let Some(Extension::Full {
+            index,
+            base_displacement,
+            indirect,
+            ..
+        }) = Extension::decode(self.sequencer.words[0])
+        else {
+            self.sequencer.place = PLACE_UNSUPPORTED;
+            return;
+        };
+        let (_, next) = ea::take_displacement(&self.sequencer.words, 1, base_displacement);
+        let (outer, _) = ea::take_displacement(
+            &self.sequencer.words,
+            next,
+            ea::outer_displacement(indirect),
+        );
+        let index = match indirect {
+            crate::ext::Indirect::PostIndexed(_) => {
+                index.map_or(0, |index| ea::scaled_index(index, &self.registers))
+            }
+            _ => 0,
+        };
+        self.sequencer.address = pointer.wrapping_add(index).wrapping_add(outer);
+        self.sequencer.place = PLACE_DONE;
     }
 }
 

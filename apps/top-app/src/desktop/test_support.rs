@@ -3,7 +3,22 @@ fn desktop(root: &Path) -> Desktop {
     desktop_with_input(root, SdlInput::default())
 }
 
+/// A desktop whose library has files only. The titles of the build are taken
+/// out, so that a test about files does not change with each family that
+/// declares some. A test about them adds its own, or uses
+/// [`desktop_as_started`].
 fn desktop_with_input<I: input::InputProvider + Clone + 'static>(
+    root: &Path,
+    input: I,
+) -> Desktop<I> {
+    let mut app = desktop_as_started(root, input);
+    app.library.forget_built_in();
+    app.publish_library();
+    app
+}
+
+/// A desktop as the program starts it, with the titles of the build.
+fn desktop_as_started<I: input::InputProvider + Clone + 'static>(
     root: &Path,
     input: I,
 ) -> Desktop<I> {

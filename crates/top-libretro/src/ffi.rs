@@ -324,6 +324,7 @@ impl Core {
                 | Family::PcEngine
                 | Family::SuperGrafx
                 | Family::Jaguar
+                | Family::Odyssey
                 | Family::Odyssey2
                 | Family::Channelf => {
                     let error = top_session::UnsupportedCartridgeFamily(payload.family.label());

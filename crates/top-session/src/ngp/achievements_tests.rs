@@ -2,13 +2,14 @@
 //! Boundary tests of the achievement map (#342) on project-authored bytes:
 //! the paired reset stub and a tiny guest program that stores marker bytes.
 use super::{
-    NGP_ACHIEVEMENT_GUEST_BASE, NGP_ACHIEVEMENT_LEN, NgpFirmwareClass, NgpSession, RtcChoice,
+    NGP_ACHIEVEMENT_GUEST_BASE, NGP_ACHIEVEMENT_LEN, NgpFirmwareClass, NgpSession,
     ngp_achievement_guest, ngp_achievement_offset,
     tests::{bios, boot_with, cart, cartridge, run_retained_field},
 };
 use crate::IntegrityClaim;
 use alloc::vec;
-use top_core::ngp::{Inputs, Model, NgpEditExt, NgpExt, NgpMemory};
+use top_core::ngp::{Model, NgpEditExt, NgpExt, NgpMemory};
+use top_host_api::clock::{CivilTime, ClockChoice};
 
 /// Guest addresses that straddle every edge of the map, with their markers.
 const MARKERS: [(u32, u8); 8] = [
@@ -23,7 +24,7 @@ const MARKERS: [(u32, u8); 8] = [
 ];
 
 /// A session whose cartridge stores every marker, then loops, run for a field.
-fn marked(rtc: RtcChoice) -> NgpSession {
+fn marked(clock: ClockChoice) -> NgpSession {
     // The reset stub parks the stack pointer at $6C00, so an interrupt frame
     // pushed from the idle loop would overwrite $6BFC..$6BFF. Move the stack
     // to $6800 first (the stub's own `LD XSP,imm32` encoding) so the markers
@@ -35,7 +36,7 @@ fn marked(rtc: RtcChoice) -> NgpSession {
     }
     program.extend([0x68, 0xfe]);
     let game = cartridge(cart(b"TOPEMU GAME1", &program));
-    let mut session = boot_with(Model::Ngpc, bios(false), game, rtc, None);
+    let mut session = boot_with(Model::Ngpc, bios(false), game, clock, None);
     run_retained_field(&mut session);
     session
 }
@@ -75,7 +76,7 @@ fn offsets_and_guest_addresses_agree_at_every_edge() {
 
 #[test]
 fn guest_stores_land_at_their_offsets_across_the_work_to_shared_seam() {
-    let session = marked(RtcChoice::Fixed(Inputs::FIXED.seed));
+    let session = marked(ClockChoice::Fixed(CivilTime::Y2000));
     for (guest, value) in MARKERS {
         let offset = ngp_achievement_offset(guest).unwrap();
         assert_eq!(
@@ -102,7 +103,7 @@ fn guest_stores_land_at_their_offsets_across_the_work_to_shared_seam() {
 
 #[test]
 fn the_whole_map_equals_the_guest_view_with_no_hole() {
-    let session = marked(RtcChoice::Fixed(Inputs::FIXED.seed));
+    let session = marked(ClockChoice::Fixed(CivilTime::Y2000));
     let mut map = vec![0; NGP_ACHIEVEMENT_LEN as usize];
     session.read_achievement_memory(0, &mut map).unwrap();
     for (offset, byte) in map.iter().enumerate() {
@@ -118,7 +119,7 @@ fn the_whole_map_equals_the_guest_view_with_no_hole() {
 
 #[test]
 fn reads_past_the_end_are_refused_whole() {
-    let session = marked(RtcChoice::Fixed(Inputs::FIXED.seed));
+    let session = marked(ClockChoice::Fixed(CivilTime::Y2000));
     let mut out = [0x5a; 4];
     // Ends exactly on the last byte: admitted. One byte further: refused.
     assert_eq!(session.read_achievement_memory(0x3ffc, &mut out), Some(()));
@@ -142,7 +143,7 @@ fn hardcore_is_admitted_with_the_map_and_the_map_stays_readable_under_it() {
         Model::Ngpc,
         bios(false),
         cartridge(cart(b"TOPEMU GAME1", &[0x68, 0xfe])),
-        RtcChoice::Fixed(Inputs::FIXED.seed),
+        ClockChoice::Fixed(CivilTime::Y2000),
         None,
     );
     session.identity.firmware = NgpFirmwareClass::Stock;
@@ -179,7 +180,7 @@ fn hardcore_is_admitted_with_the_map_and_the_map_stays_readable_under_it() {
 fn trait_impl_reports_console_clamps_end_and_preserves_claim() {
     use top_host_api::{AchievementConsole, AchievementMemory};
 
-    let marked_session = marked(RtcChoice::Fixed(Inputs::FIXED.seed));
+    let marked_session = marked(ClockChoice::Fixed(CivilTime::Y2000));
     assert_eq!(
         marked_session.achievement_console(),
         Some(AchievementConsole::NeoGeoPocket)
@@ -204,7 +205,7 @@ fn trait_impl_reports_console_clamps_end_and_preserves_claim() {
         Model::Ngpc,
         bios(false),
         cartridge(cart(b"TOPEMU GAME1", &[0x68, 0xfe])),
-        RtcChoice::Fixed(Inputs::FIXED.seed),
+        ClockChoice::Fixed(CivilTime::Y2000),
         None,
     );
     cold.identity.firmware = NgpFirmwareClass::Stock;

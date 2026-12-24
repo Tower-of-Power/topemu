@@ -57,6 +57,7 @@ pub(crate) mod neogeo;
 pub(crate) mod nes;
 pub(crate) mod ngcd;
 pub(crate) mod ngp;
+pub(crate) mod odyssey;
 pub(crate) mod odyssey2;
 pub(crate) mod overlay;
 pub(crate) mod pce;
@@ -438,6 +439,7 @@ enum Launch {
     Gba(Box<gba::GbaStart>),
     Lynx(Box<lynx::LynxStart>),
     Gamecom(Box<gamecom::GamecomStart>),
+    Odyssey(Box<odyssey::OdysseyStart>),
     Odyssey2(Box<odyssey2::Odyssey2Start>),
     Intv(Box<intv::IntvStart>),
     Vb(vb::VbStart),
@@ -810,6 +812,7 @@ pub(crate) fn sms_settings(
         | Family::GameBoyColor
         | Family::Lynx
         | Family::Gamecom
+        | Family::Odyssey
         | Family::Odyssey2
         | Family::Intellivision
         | Family::Psx
@@ -2632,6 +2635,7 @@ impl Staged {
                 info.region = Some(lynx.model_label().into());
                 info.firmware.push(lynx.diagnostic_firmware());
             }
+            Launch::Odyssey(start) => info.region = Some(start.board_label().into()),
             Launch::Odyssey2(start) => {
                 info.region = Some(start.model_name().into());
                 info.firmware.extend(start.diagnostic_firmware());
@@ -3010,6 +3014,7 @@ impl Staged {
             | Launch::Jag(_)
             | Launch::Lynx(_)
             | Launch::Gamecom(_)
+            | Launch::Odyssey(_)
             | Launch::Intv(_)
             | Launch::Vb(_)
             | Launch::Channelf(_)
@@ -3285,6 +3290,7 @@ impl Staged {
             | Launch::Jag(_)
             | Launch::Lynx(_)
             | Launch::Gamecom(_)
+            | Launch::Odyssey(_)
             | Launch::Odyssey2(_)
             | Launch::Intv(_)
             | Launch::Vb(_)
@@ -3326,6 +3332,7 @@ impl Staged {
             | Launch::Jag(_)
             | Launch::Lynx(_)
             | Launch::Gamecom(_)
+            | Launch::Odyssey(_)
             | Launch::Odyssey2(_)
             | Launch::Intv(_)
             | Launch::Vb(_)
@@ -3505,6 +3512,17 @@ impl Staged {
             }
             return start
                 .spawn(clock, options, bytes)
+                .map(GameRuntime::new)
+                .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::Odyssey(start) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "An Odyssey card cannot start with a companion disc.",
+                )));
+            }
+            return start
+                .spawn(clock, options)
                 .map(GameRuntime::new)
                 .map_err(|error| self.refusal(&error));
         }

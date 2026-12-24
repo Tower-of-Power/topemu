@@ -176,13 +176,17 @@ impl MemBlock {
 
     /// The pages in order, without touching memory that was never written.
     pub(crate) fn pages(&self) -> impl Iterator<Item = &[u8]> {
-        self.data.chunks(PAGE).enumerate().map(|(page, bytes)| {
-            if self.stamp[page] == 0 {
-                origin(self.base.as_ref(), page, bytes.len())
-            } else {
-                bytes
-            }
-        })
+        (0..self.stamp.len()).map(|page| self.page(page))
+    }
+
+    pub(crate) fn page(&self, page: usize) -> &[u8] {
+        let start = page * PAGE;
+        let len = PAGE.min(self.data.len() - start);
+        if self.stamp[page] == 0 {
+            origin(self.base.as_ref(), page, len)
+        } else {
+            &self.data[start..][..len]
+        }
     }
 
     /// Replaces one page and stamps it. `None` is its origin, which a page
