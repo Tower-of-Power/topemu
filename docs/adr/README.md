@@ -61,7 +61,6 @@ same one. A row leaves the table when its ADR merges. The slug is the one in
 | 0049 | Fairchild Channel F family | `channelf` |
 | 0050 | Intellivision family | `intv` |
 | 0051 | WonderSwan family | `wswan` |
-| 0052 | Game.com family | `gamecom` |
 | 0053 | PlayStation family | `psx` |
 | 0054 | CD-i family | `cdi` |
 | 0055 | FM Towns Marty family | `marty` |

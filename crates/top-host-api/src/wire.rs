@@ -515,6 +515,7 @@ tagged!(DomainId {
     16 Pcfx;
     17 A7800;
     18 Odyssey2;
+    19 Gamecom;
 });
 
 records! {
