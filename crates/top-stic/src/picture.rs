@@ -235,7 +235,7 @@ impl FrameState {
             let line = Line {
                 y,
                 cards: &cards,
-                shown_line: usize::try_from((y - start) >> 1)
+                shown: usize::try_from((y - start) >> 1)
                     .ok()
                     .filter(|line| y >= start && *line < CARD_SIZE),
                 blank: if y <= start { previous } else { cards.backdrop },
@@ -256,14 +256,14 @@ struct Line<'a> {
     y: i16,
     cards: &'a CardRow,
     /// Line of the card row shown here, or none above and below the cards.
-    shown_line: Option<usize>,
+    shown: Option<usize>,
     /// Colour where the delays leave no card.
     blank: u8,
 }
 
 impl Line<'_> {
     fn background_set(&self, setup: &Setup, x: i16) -> u16 {
-        self.shown_line
+        self.shown
             .map_or(0, |line| window(&self.cards.set[line], x - setup.left))
     }
 
@@ -308,7 +308,7 @@ impl Line<'_> {
 
     fn draw(&self, setup: &Setup, sprites: &[Option<Sprite>; OBJECTS], pixels: &mut [u8; WIDTH]) {
         let mut background = [self.blank; WIDTH];
-        if let Some(line) = self.shown_line {
+        if let Some(line) = self.shown {
             let left = usize::from(setup.left.unsigned_abs());
             for (pixel, colour) in background
                 .iter_mut()
