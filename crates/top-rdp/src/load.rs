@@ -20,9 +20,14 @@
 //! - A load from a 4-bit image and a palette load of more than one row stop
 //!   the chip (`reference` \[4]). [`Attributes::load_stops`] tells so.
 //!
-//! The image command gives the texel size in main memory and the tile gives
-//! the layout in texture memory. The two should agree; what happens when they
-//! do not is U-5136.
+//! - The image command gives the texel size in main memory, so how many texels
+//!   the eight bytes of a read hold. The tile gives the place of a texel in
+//!   texture memory. The two should agree (`doc-verified` \[2]). When they do
+//!   not, reads overlap or leave gaps (`reference` \[4], U-5136).
+//! - `LoadBlock` adds the line of the tile for each row that it counts. The
+//!   line is 0 in normal use (`reference` \[4]).
+//! - Only 32-bit RGBA and YUV tiles are split. Other 32-bit tiles store whole
+//!   words (`reference` \[4]).
 
 use crate::command::{Image, Opcode, block_load, tile_index};
 use crate::cost::load_row;
@@ -30,12 +35,14 @@ use crate::state::{Attributes, TMEM_BYTES, Tile, Tmem};
 
 /// Size code of 32-bit texels.
 const SIZE_32: u32 = 3;
+/// Format code of RGBA texels.
+const FORMAT_RGBA: u32 = 0;
 /// Format code of YUV texels.
 const FORMAT_YUV: u32 = 1;
 /// Most texels one `LoadBlock` moves.
 const BLOCK_TEXELS: u32 = 2048;
-/// Words of texture memory.
-const WORDS: u32 = (TMEM_BYTES / 8) as u32;
+/// Halfwords of texture memory.
+const HALVES: u32 = (TMEM_BYTES / 2) as u32;
 
 /// Main memory, as the load commands see it.
 pub trait TextureSource {
@@ -47,7 +54,8 @@ impl Tile {
     /// Texels with two halves in the two halves of texture memory.
     #[must_use]
     pub const fn is_split(&self) -> bool {
-        self.texel_size() == SIZE_32 || self.format() == FORMAT_YUV
+        (self.texel_size() == SIZE_32 && self.format() == FORMAT_RGBA)
+            || self.format() == FORMAT_YUV
     }
 }
 
@@ -81,33 +89,53 @@ impl Tmem {
         }
     }
 
-    /// Stores eight bytes of a load at a word address.
-    fn put(&mut self, word: u32, value: [u8; 8], odd: bool) {
-        let start = 8 * (word % WORDS) as usize;
-        for (index, byte) in value.into_iter().enumerate() {
-            self.bytes[start + (index ^ if odd { 4 } else { 0 })] = byte;
-        }
+    fn put_half(&mut self, half: u32, value: [u8; 2]) {
+        let start = 2 * (half % HALVES) as usize;
+        self.bytes[start..start + 2].copy_from_slice(&value);
     }
 
-    /// Stores the sixteen bytes that fill one word in each half.
-    fn put_split(&mut self, word: u32, value: [u8; 16], yuv: bool, odd: bool) {
-        // Bytes that go to the lower half, in order.
-        let (low, high): ([usize; 8], [usize; 8]) = if yuv {
-            // Chroma, luma, chroma, luma ...
-            (
-                core::array::from_fn(|index| 2 * index),
-                core::array::from_fn(|index| 2 * index + 1),
-            )
-        } else {
-            // Red, green, blue, alpha ...
-            (
-                core::array::from_fn(|index| index / 2 * 4 + index % 2),
-                core::array::from_fn(|index| index / 2 * 4 + index % 2 + 2),
-            )
+    /// Stores the eight bytes of one read at a texel of a tile, counted from
+    /// the first texel of the load. The position follows the tile's size.
+    fn put(&mut self, tile: &Tile, texel: u32, row: u32, value: [u8; 8]) {
+        let yuv = tile.format() == FORMAT_YUV;
+        let offset = match tile.texel_size() {
+            _ if yuv => texel >> 1,
+            0 => texel >> 2,
+            1 => texel >> 1,
+            _ => texel,
         };
-        let word = word % (WORDS / 2);
-        self.put(word, low.map(|index| value[index]), odd);
-        self.put(word + WORDS / 2, high.map(|index| value[index]), odd);
+        let base = tile
+            .address()
+            .wrapping_add(tile.line().wrapping_mul(row))
+            .wrapping_mul(4);
+        // A word has four halfwords, one for each bank. The start may be odd
+        // but not in the second pair of a word.
+        let first = base.wrapping_add(offset) & (HALVES - 1) & !2;
+        let turn = (row & 1) << 1;
+        let place = |bank: u32| {
+            let next = if first & 1 != 0 && bank == 0 { 4 } else { 0 };
+            ((first & !1) + bank + next) % (HALVES / 2) ^ turn
+        };
+        let upper = HALVES / 2;
+        let [a, b, c, d, e, f, g, h] = value;
+        if tile.is_split() {
+            let (low, high) = if yuv {
+                // Chroma, luma, chroma, luma ...
+                ([[a, c], [e, g]], [[b, d], [f, h]])
+            } else {
+                // Red, green, blue, alpha ...
+                ([[a, b], [e, f]], [[c, d], [g, h]])
+            };
+            let pair = offset & 2;
+            for (bank, (low, high)) in (pair..).zip(low.into_iter().zip(high)) {
+                self.put_half(place(bank), low);
+                self.put_half(place(bank) + upper, high);
+            }
+        } else {
+            for (bank, half) in (0..).zip([[a, b], [c, d], [e, f], [g, h]]) {
+                self.put_half(place(bank) + (first & upper), half);
+            }
+        }
     }
 }
 
@@ -118,33 +146,23 @@ const fn texel_address(image: Image, s: u32, t: u32) -> u32 {
         .wrapping_add((t * image.width as u32 + s) << image.size >> 1)
 }
 
-/// Loads `bytes` consecutive bytes. `odd` tells for each word counted from
-/// zero whether it belongs to an odd row. Returns the number of words.
+/// Loads `bytes` consecutive bytes. `row` gives the row of each word, counted
+/// from zero. Returns the number of words.
 fn run(
     tmem: &mut Tmem,
     memory: &mut impl TextureSource,
     tile: &Tile,
-    word: u32,
+    image: Image,
     from: u32,
     bytes: u32,
-    odd: impl Fn(u32) -> bool,
+    row: impl Fn(u32) -> u32,
 ) -> u32 {
-    if tile.is_split() {
-        for index in 0..bytes.div_ceil(16) {
-            let mut value = [0; 16];
-            value[..8].copy_from_slice(&memory.read(from.wrapping_add(16 * index)));
-            value[8..].copy_from_slice(&memory.read(from.wrapping_add(16 * index + 8)));
-            // The counter of `LoadBlock` advances for each word read.
-            let yuv = tile.format() == FORMAT_YUV;
-            tmem.put_split(word + index, value, yuv, odd(2 * index));
-        }
-    } else {
-        for index in 0..bytes.div_ceil(8) {
-            let value = memory.read(from.wrapping_add(8 * index));
-            tmem.put(word + index, value, odd(index));
-        }
+    let words = bytes.div_ceil(8);
+    for index in 0..words {
+        let value = memory.read(from.wrapping_add(8 * index));
+        tmem.put(tile, index * (16 >> image.size), row(index), value);
     }
-    bytes.div_ceil(8)
+    words
 }
 
 /// The three loads return their cost in RCP clocks without that of the
@@ -175,11 +193,8 @@ impl Attributes {
         let mut clocks = 0;
         for (row, t) in (t..=last_t).enumerate() {
             let row = row as u32;
-            let start = tile.address() + tile.line() * row;
             let from = texel_address(image, s, t);
-            clocks += load_row(run(tmem, memory, &tile, start, from, bytes, |_| {
-                row & 1 != 0
-            }));
+            clocks += load_row(run(tmem, memory, &tile, image, from, bytes, |_| row));
         }
         clocks
     }
@@ -196,15 +211,9 @@ impl Attributes {
         let bytes = ((last - s + 1) << image.size).div_ceil(2);
         let from = texel_address(image, s, u32::from(block.t));
         let dxt = u32::from(block.dxt);
-        load_row(run(
-            tmem,
-            memory,
-            &tile,
-            tile.address(),
-            from,
-            bytes,
-            |index| (index * dxt) >> 11 & 1 != 0,
-        ))
+        load_row(run(tmem, memory, &tile, image, from, bytes, |index| {
+            (index * dxt) >> 11
+        }))
     }
 
     /// `LoadTlut`: a palette of 16-bit entries.
@@ -221,7 +230,7 @@ impl Attributes {
         for index in 0..entries {
             let [upper, lower, ..] = memory.read(from.wrapping_add(2 * index));
             let value = core::array::from_fn(|byte| if byte % 2 == 0 { upper } else { lower });
-            tmem.put(tile.address() + index, value, false);
+            tmem.put(&tile, 16 * index, 0, value);
         }
         // An entry counts as a word.
         load_row(entries)

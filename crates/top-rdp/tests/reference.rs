@@ -277,7 +277,6 @@ const GROUPS: [Group; 14] = [
         special: true,
         wild: true,
         digest: 0x7bf8_34f0_8c23_ccad,
-        ..PLAIN
     },
 ];
 

@@ -490,7 +490,7 @@ impl Sampler {
                 let index = self.copy_index(low[lane], chroma[lane]);
                 tmem.half(HIGH | (index << 2 | lane as u32) << 1)
             })
-        } else if self.tile.is_split() && (format == YUV || format == RGBA) {
+        } else if self.tile.is_split() {
             low
         } else {
             let high = read(&direct, HIGH);
