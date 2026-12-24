@@ -40,7 +40,6 @@ use std::{
 };
 
 use sha2::{Digest as _, Sha256};
-use top_host_api::SaveId;
 use top_session::{
     WriteAck,
     save_set::{DetachReason, SaveKey, SaveSet, UnitTag, Waiting},
@@ -368,7 +367,7 @@ impl SaveStore {
                 for order in inbox {
                     let done = match order {
                         Order::Open(key, medium) => {
-                            self.media.insert(key, medium);
+                            self.media.insert(key, *medium);
                             continue;
                         }
                         Order::Close(key) => {
@@ -418,7 +417,7 @@ type Replace = dyn FnMut(&Path, &[u8]) -> io::Result<()> + Send;
 /// What the thread does, in this order.
 enum Order {
     /// From now on the thread has this medium. There is no answer.
-    Open(SaveKey, Medium),
+    Open(SaveKey, Box<Medium>),
     /// Let go of the medium and its lock.
     Close(SaveKey),
     Write(Job),
@@ -566,7 +565,7 @@ impl SaveMedia {
         }
         let (medium, found) = Medium::open(&self.dir, &unit.files, unit.size)?;
         self.orders
-            .send(Order::Open(key, medium))
+            .send(Order::Open(key, Box::new(medium)))
             .map_err(worker_gone)?;
         self.units.insert(unit.tag);
         Ok(found)

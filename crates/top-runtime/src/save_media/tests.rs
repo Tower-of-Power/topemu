@@ -2,7 +2,7 @@
 use std::{num::NonZeroU64, sync::Mutex};
 
 use top_host_api::{
-    CoreSession, DevicePath, SaveDecl, Time,
+    CoreSession, DevicePath, SaveDecl, SaveId, Time,
     saves::{ClockPart, FirstImage, SaveForm, SaveOwner, SaveSize},
 };
 use top_test_pattern::TestPatternSession;
