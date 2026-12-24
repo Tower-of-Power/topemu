@@ -50,8 +50,8 @@
 //!    timer A underflows while `CNT` is high. (Official \[1].)
 //! 4. The event counter is binary, not BCD as in the 6526. Reading the
 //!    high byte latches all three bytes until the low byte is read;
-//!    writing the high byte stops the counter until the low byte is
-//!    written. With `ALARM` set in `CRB`, writes go to the alarm.
+//!    writing the middle or the high byte stops the counter until the low
+//!    byte is written. With `ALARM` set in `CRB`, writes go to the alarm.
 //!    (Official \[1].)
 //! 5. Reading `ICR` returns the pending sources with bit 7 set when an
 //!    enabled source is pending, and clears them. Writing sets or clears
@@ -77,6 +77,9 @@
 #![deny(clippy::float_arithmetic)]
 
 use top_state::pod_struct;
+
+#[cfg(test)]
+mod tests;
 
 /// Control A and B: timer running.
 pub const CR_START: u8 = 0x01;
@@ -224,7 +227,7 @@ pub struct CiaState {
     pub tod_latch: u32,
     /// A read of the high byte closed the read latch (quirk 4).
     pub tod_latched: bool,
-    /// A write to the high byte stopped the counter (quirk 4).
+    /// A write to an upper byte stopped the counter (quirk 4).
     pub tod_stopped: bool,
     /// Serial data register.
     pub serial: u8,
