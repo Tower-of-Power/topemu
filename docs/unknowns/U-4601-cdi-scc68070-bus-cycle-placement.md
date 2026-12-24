@@ -26,6 +26,10 @@ clock total per instruction and addressing mode, and state that a bus cycle take
 (official). No bus-cycle-level sequence is published, and no micro-program description was
 found.
 
+The same tables print the number of read and write cycles of each entry. An instruction that
+changes the flow is printed with one instruction fetch fewer than the MC68000 makes: `RTS` has
+three reads and `JMP (An)` one. The transcription is `docs/specs/cdi/scc68070-clocks.tsv`.
+
 ## Current behaviour
 
 The machine starts with the MC68000's times and bus sequence. The clock totals of the chip are
