@@ -208,23 +208,20 @@ impl Panel<'_> {
             if play.clicked() {
                 command = Some(GameListCommand::Launch(game.id));
             }
-            let more = (!game.details.built_in).then(|| {
-                let more = self.button(ui, "more", Button::secondary("…").min_width(42.), false);
-                more.widget_info(|| {
-                    WidgetInfo::labeled(egui::Role::Button, true, t!("library-more-actions"))
-                });
-                more
+            let more = self.button(ui, "more", Button::secondary("…").min_width(42.), false);
+            more.widget_info(|| {
+                WidgetInfo::labeled(egui::Role::Button, true, t!("library-more-actions"))
             });
             if self.state.enter && !ui.is_sizing_pass() {
                 self.state.enter = false;
                 if play.enabled() {
                     play.request_focus();
-                } else if let Some(more) = &more {
+                } else {
                     more.request_focus();
                 }
                 ui.ctx().request_repaint();
             }
-            if let Some(action) = more.and_then(|more| more_menu(ui, &more, model)) {
+            if let Some(action) = more_menu(ui, &more, model) {
                 command = Some(action);
             }
         });
@@ -946,6 +943,14 @@ fn more_menu(ui: &Ui, trigger: &Response, model: &Model<'_>) -> Option<GameListC
                     .clicked()
                 {
                     action = Some(GameListCommand::GameSettings(game.id));
+                }
+                // The rest of the menu needs a file.
+                if game.details.built_in {
+                    if action.is_some() {
+                        trigger.request_focus();
+                        ui.close();
+                    }
+                    return action;
                 }
                 if ui
                     .add_enabled(

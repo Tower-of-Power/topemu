@@ -109,6 +109,8 @@ pub mod channelf;
 pub use channelf::ChannelFSession;
 pub mod coleco;
 pub use coleco::ColecoSession;
+pub mod dc;
+pub use dc::DcSession;
 pub mod intv;
 pub use intv::IntvSession;
 mod hd;

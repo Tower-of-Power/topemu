@@ -65,7 +65,8 @@ pub struct FamilyDecl {
     /// ADR-0027.
     pub frame_cut: u8,
     /// Whether one file can be a game of the family, so that the system picker
-    /// offers it. A family of discs says no: its discs are recognised.
+    /// offers it. A family of discs says no, as its discs are recognised, and so
+    /// does one whose titles are in the build.
     pub single_file: bool,
 }
 

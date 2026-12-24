@@ -65,7 +65,7 @@ have that.
 
 | Machine | Memory in a state | Pages | Source |
 | --- | ---: | ---: | --- |
-| FM Towns Marty | about 2.7 MiB | about 690 | ADR-0055 |
+| FM Towns Marty | 5 MiB, 2.2 MiB of them for writes on a floppy (corrected 2026-12-24, #4240; the text had 2.7 MiB) | 1,270 | ADR-0055 |
 | Saturn | 5 MiB | 1,280 | ADR-0056 |
 | Pippin | 6 to 37 MiB | 1,536 to 9,472 | ADR-0058, plan K5 |
 | Neo Geo CD, **on main** | 7.25 MiB | 1,856 | `crates/top-core/src/ngcd/board.rs:1008` |

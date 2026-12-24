@@ -37,6 +37,7 @@ mod channelf;
 mod coleco;
 mod gamecom;
 mod intv;
+mod odyssey;
 mod psx;
 mod vb;
 
@@ -48,6 +49,7 @@ pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[
     (Family::Coleco, &coleco::ColecoVision),
     (Family::Gamecom, &gamecom::Gamecom),
     (Family::Intellivision, &intv::Intellivision),
+    (Family::Odyssey, &odyssey::Odyssey),
     (Family::Psx, &psx::PlayStation),
     (Family::VirtualBoy, &vb::VirtualBoy),
 ];
