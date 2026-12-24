@@ -115,6 +115,8 @@
 //!   `disk.cpp:4320-4440`, `disk.cpp:4599-4630` and `disk.cpp:4850-4880`.
 //! - \[5] vAmiga, `Core/Components/Paula`: `StateMachine*.cpp`, `UART*.cpp`
 //!   and `DiskController*.cpp`.
+//! - \[6] Keith, "From flux to filenames: 335 ms inside Paula",
+//!   techtravels.org, 2026-08-17: capture of the pins of Paula in a PAL A500.
 //!
 //! The revisions of \[4] and \[5] are pinned in
 //! `docs/research/cd32/references.md`. They were read for the behaviour
@@ -405,6 +407,17 @@ impl PaulaState {
     /// Reads `DSKBYTR`.
     pub const fn read_dskbytr(&mut self) -> u16 {
         self.disk.read_byte(self.dmacon & DMA_DISK != 0)
+    }
+
+    /// The disk slots that Paula wants in this line, bit 0 for the first of
+    /// the three. Alice samples it with the audio requests and calls
+    /// [`Self::take_disk_word`] in each slot it grants. It changes nothing.
+    #[must_use]
+    pub const fn disk_slots_wanted(&self) -> u8 {
+        if self.dmacon & DMA_DISK == 0 {
+            return 0;
+        }
+        self.disk.slots_wanted()
     }
 
     /// The word Alice moves for the disk in one of its three slots of a
