@@ -186,8 +186,9 @@ fn a_detached_save_comes_back_after_the_loaded_slot_notice() {
     use top_session::save_set::DetachReason;
     let dir = tempfile::tempdir().unwrap();
     let mut app = desktop(dir.path());
-    let first = write(dir.path(), "first.md", &synthetic_cartridge());
-    let second = write(dir.path(), "second.md", &synthetic_cartridge());
+    // Screen 2 refuses the game that is already on screen 1.
+    let first = write(dir.path(), "first.bin", &counter(b'A'));
+    let second = write(dir.path(), "second.bin", &counter(b'B'));
     app.open(&first).unwrap();
     app.open_compare(&top_content::Source::file(second));
     assert!(app.compare.is_some(), "screen 2 started");
