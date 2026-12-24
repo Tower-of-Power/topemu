@@ -27,6 +27,7 @@ commit that was read.
 | [vAmigaTS](https://github.com/dirkwhoffmann/vAmigaTS) | [`119af0adc097a93ce5b6d3bfd30f72efd44f0fa8`](https://github.com/dirkwhoffmann/vAmigaTS/commit/119af0adc097a93ce5b6d3bfd30f72efd44f0fa8) | GPL-3.0 |
 | [MAME](https://github.com/mamedev/mame) | [`3bb9f4c7386c6b67e9a929e66a16f8b823b94c42`](https://github.com/mamedev/mame/commit/3bb9f4c7386c6b67e9a929e66a16f8b823b94c42) | BSD-3-Clause for the files used here |
 | [Minimig-AGA for MiSTer](https://github.com/MiSTer-devel/Minimig-AGA_MiSTer) | [`375e34427c1076298454fb553680e5c1afa62f77`](https://github.com/MiSTer-devel/Minimig-AGA_MiSTer/commit/375e34427c1076298454fb553680e5c1afa62f77) | GPL-3.0 |
+| [AROS](https://github.com/aros-development-team/AROS) | [`8ccf1f68268d68287c432f438a67c98fde200d74`](https://github.com/aros-development-team/AROS/commit/8ccf1f68268d68287c432f438a67c98fde200d74) | AROS Public License 1.1 |
 
 A licence never limits reading. No code is copied from any of them.
 
@@ -46,7 +47,7 @@ second opinion on it.
 | 8520 interface adapters | R9, then vAmiga | WinUAE (`cia.cpp`) | wiring: both model the computers unless told otherwise |
 | Board wiring of the console | WinUAE with its CD32 preset | MAME (`cd32_state` in `amiga.cpp`); Minimig-AGA | anything about a unit that the board does not have |
 | Akiko: registers, converter, serial lines, buffers | R14 for the converter, then WinUAE (`akiko.cpp`) | MAME (`akiko.cpp`), Minimig-AGA (`akiko.v`) | times between a command and its answer: WinUAE uses round counts of lines |
-| Drive: commands and replies | WinUAE (`akiko.cpp`) | MAME, Minimig-AGA | seek and spin-up times. See below |
+| Drive: commands and replies | WinUAE (`akiko.cpp`) | the CD driver of AROS (`cd32.c`, `chinon.h`); MAME, Minimig-AGA | seek and spin-up times. See below |
 | Save EEPROM | R12, then WinUAE | MAME | — |
 | FMV module | R10, then WinUAE (`cd32_fmv.cpp`) | none at these commits | Out of the plan until the owner decides |
 
@@ -77,6 +78,9 @@ extended ROM, so it no longer runs the original program.
 3. **Akiko may have one source.** The implementations in MAME and Minimig-AGA do
    not name their sources. Agreement between them and WinUAE is recorded with
    all three names, and does not count as independent evidence.
+4. **AROS is software, not a model.** It shows what a driver sends and expects.
+   It does not show what the hardware does when a driver does something else, and
+   its source does not say on which machine each part was tried.
 
 ## How a disagreement is recorded
 
