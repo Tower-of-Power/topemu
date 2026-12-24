@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::clocks::{Clocks, Long};
 use crate::graph::{Graph, Target};
 use crate::model::{
     Contract, Description, Extract, Form, Kind, Map, POLL, Result, Term, require, signature, totals,
@@ -28,6 +29,8 @@ pub struct Entry {
     pub dst: Option<String>,
     pub graph: Graph,
     pub continuation: u64,
+    /// Paths that run longer than the clock table says.
+    pub long: Vec<Long>,
 }
 
 #[derive(Clone, Copy)]
@@ -238,6 +241,7 @@ fn continuation(
         identity,
         actions,
         behaviour: behaviour_rev,
+        clocks,
     } = revisions;
     // Relative PCs are deliberately local to the form's segments. Table packing
     // and unrelated forms may change without changing the saved meaning.
@@ -260,6 +264,9 @@ fn continuation(
                 "{:?}:{}:{rev}:{:?}:{:?}\n",
                 n.op, n.action, n.edges, n.fault
             ));
+            if clocks.is_some() {
+                digest.add(&format!("clocks:{}\n", n.clocks));
+            }
         }
     }
     if exec.starts.len() > 1 {
@@ -361,6 +368,7 @@ fn parse_shared(desc: &Description, name: &str) -> Result<Vec<Term>> {
 fn shared<'a>(
     desc: &Description,
     form: &Form,
+    clocks: Option<&Clocks>,
     bank: &'a mut BTreeMap<(String, bool), Graph>,
 ) -> Result<Vec<&'a Graph>> {
     let mut keys = Vec::new();
@@ -370,7 +378,11 @@ fn shared<'a>(
     {
         let key = (name.clone(), keys.is_empty());
         if let std::collections::btree_map::Entry::Vacant(slot) = bank.entry(key.clone()) {
-            slot.insert(Graph::segment(name, &parse_shared(desc, name)?, key.1)?);
+            let mut graph = Graph::segment(name, &parse_shared(desc, name)?, key.1)?;
+            if let Some(clocks) = clocks {
+                clocks.segment(name, &mut graph)?;
+            }
+            slot.insert(graph);
         }
         keys.push(key);
     }
@@ -385,6 +397,9 @@ pub struct Revisions<'a> {
     /// No revisions means that the actions are only being listed.
     pub actions: &'a Map<u16>,
     pub behaviour: u16,
+    /// The processor's own times. Without them an idle has 2 clocks and a bus
+    /// cycle 4.
+    pub clocks: Option<&'a Clocks>,
 }
 
 pub fn validate(
@@ -397,6 +412,7 @@ pub fn validate(
         identity: "m68000.v2",
         actions: revs,
         behaviour: behaviour_rev,
+        clocks: None,
     };
     validate_as(desc, extract, revisions)
 }
@@ -516,7 +532,7 @@ fn build_entry(
         !form.paths.is_empty() && (expected.is_empty() || expected.keys().eq(form.paths.keys())),
         || "check 2: wrong set of outcomes".into(),
     )?;
-    let operands = shared(desc, form, ea)?;
+    let operands = shared(desc, form, revisions.clocks, ea)?;
     let mut prefix = Vec::new();
     for graph in &operands {
         let (steps, end) = graph.walk("normal")?;
@@ -530,7 +546,7 @@ fn build_entry(
         .iter()
         .map(|(name, p)| Ok((name.clone(), (Term::parse(&p.code, false)?, p.contract))))
         .collect::<Result<_>>()?;
-    let graph = Graph::compile(
+    let mut graph = Graph::compile(
         &form.family,
         &paths,
         count,
@@ -548,6 +564,10 @@ fn build_entry(
         }
         sample_contract(&full, p.contract, end)?;
     }
+    let long = match revisions.clocks {
+        Some(clocks) => clocks.form(form, &mut graph, &operands)?,
+        None => Vec::new(),
+    };
     let continuation = if revisions.actions.is_empty() {
         0
     } else {
@@ -564,5 +584,6 @@ fn build_entry(
         dst: form.dst.clone(),
         graph,
         continuation,
+        long,
     })
 }
