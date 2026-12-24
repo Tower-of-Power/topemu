@@ -89,9 +89,9 @@ pub struct Registers {
 #[repr(u8)]
 pub enum Standby {
     Running = 0,
-    /// After HALT. What wakes it is U-4427.
+    /// After HALT. An enabled request ends it, at the board.
     Halted = 1,
-    /// After STOP. What wakes it is U-4427.
+    /// After STOP. As for HALT, with a warm-up.
     Stopped = 2,
 }
 

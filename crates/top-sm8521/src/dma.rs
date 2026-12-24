@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The block-copy unit (crate header, quirks 10 and 11).
 //!
-//! `single-source (MAME)` \[4]. How long a copy takes, and whether the
+//! The registers are `official` \[2] pp. 35 to 40; line lengths and wrapping
+//! are `single-source (MAME)` \[4]. How long a copy takes, and whether the
 //! core stops for it, is U-4433.
 
 use top_state::Pod;

@@ -1,7 +1,7 @@
 ---
 system: cdi
 component: "CD-i system ROM"
-question: "What is the size and layout of the system ROM per player model, and how is a ROM smaller than the select range mirrored?"
+question: "How is the system ROM mirrored in the select range, and on which board generation does each known image run?"
 impact: medium
 impact_note: "firmware identification and reads beyond the populated ROM"
 filed_from: "[CD-i board](../../crates/top-cdi/src/lib.rs)"
@@ -11,27 +11,30 @@ filed_from: "[CD-i board](../../crates/top-cdi/src/lib.rs)"
 
 ## Question
 
-What is the size and layout of the system ROM per player model, and how is a ROM smaller than
-the select range mirrored?
+How is the system ROM mirrored in the select range, and on which board generation does each
+known image run?
 
 ## Why it matters
 
-The firmware table needs one size and one SHA-1 per model, and a read past the end of a small
-ROM must return what the board returns.
+A read past the end of the ROM must return what the board returns, and the machine must not
+start an image on the wrong board.
 
 ## What the references say
 
-The MCD212 datasheet gives the ROM select range `0x400000`–`0x4FFBFF` (official). Public
-emulator documentation lists ROM file names and digests of another type for a few models,
-without sizes (single source each). No SHA-1 list from a documentation-class source was found,
-and no firmware is in the project's pool.
+The MCD212 datasheet gives the ROM select range `0x400000`–`0x4FFBFF` (official). The
+reference emulator lists nine system ROMs with SHA-1, all of 512 KB (`src/mame/philips/cdi.cpp`
+lines 645–716 at commit `6d6de13e5f388ada44a7a1aa39e3ea1d6876563a`, single source). It maps the
+first 512 KB of the range and nothing above (line 98). It runs the images of the
+CD-i 490 and of the GPI 1200 on its Mono-I and marks both as not working; the CD-i 910 has a
+board definition of its own, also marked as not working. No firmware is in the project's pool.
 
 ## Current behaviour
 
-`board::Device::Rom` reports the offset from `0x400000` and leaves size and mirroring to the
-firmware table, which does not exist yet.
+`board::Device::Rom` reports the offset from `0x400000`. `firmware::KNOWN` has the size and the
+digest of each image, and `Board::Unknown` for the CD-i 490, the GPI 1200 and the two CD-i 910
+images. Mirroring is not modelled.
 
 ## How to resolve
 
-Record size and SHA-1 from the owner's dumps when they arrive; read the service manuals for the
-ROM part per model.
+Check the digests against the owner's dumps when they arrive; read the service manuals for the
+ROM address lines and the board of each model.

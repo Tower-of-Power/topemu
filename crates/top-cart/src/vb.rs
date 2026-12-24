@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The Virtual Boy game pak: ROM, optional battery RAM and the header.
 //!
+//! # Used in
+//!
+//! Nintendo Virtual Boy (`top-machine-vb`).
+//!
 //! # Overview
 //!
 //! A pak carries a ROM and, in some titles, a battery-backed RAM. Both
@@ -29,7 +33,9 @@
 //! 2. An access to pak RAM without RAM fitted reads zero here; the value
 //!    on hardware is open bus and is not documented in \[1].
 //! 3. The RAM size is not in the header. It comes from identification of
-//!    the content (plan D10).
+//!    the content; an image nobody identified gets [`DEFAULT_RAM_BYTES`]
+//!    (`docs/research/vb/plan.md`, D10). The size changes what software
+//!    sees only through the mirrors.
 //!
 //! # References
 //!
@@ -45,6 +51,10 @@ pub const HEADER_FROM_END: usize = 0x220;
 pub const HEADER_BYTES: usize = 32;
 /// The largest ROM or RAM the region can address.
 pub const REGION_BYTES: usize = 0x0100_0000;
+
+/// Battery RAM given to an image that is not identified (behaviour 3). A
+/// project choice.
+pub const DEFAULT_RAM_BYTES: usize = 0x2000;
 
 /// The identification block of a ROM.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -106,12 +116,15 @@ pub struct Pak {
 }
 
 impl Pak {
-    /// Build a pak from a ROM image and a RAM size in bytes.
+    /// Build a pak from a ROM image and its battery RAM size in bytes: zero
+    /// for a pak known to have none, `None` when the image is not
+    /// identified (behaviour 3).
     ///
     /// # Errors
     ///
     /// Rejects sizes the address decode cannot repeat (see [`PakError`]).
-    pub fn new(rom: Box<[u8]>, ram_bytes: usize) -> Result<Self, PakError> {
+    pub fn new(rom: Box<[u8]>, ram_bytes: Option<usize>) -> Result<Self, PakError> {
+        let ram_bytes = ram_bytes.unwrap_or(DEFAULT_RAM_BYTES);
         let rom_len = rom.len();
         if !rom_len.is_power_of_two() || !(HEADER_FROM_END..=REGION_BYTES).contains(&rom_len) {
             return Err(PakError::RomSize(rom_len));
@@ -171,5 +184,73 @@ impl Pak {
         }
         let at = offset as usize & (self.ram.len() - 1);
         self.ram[at] = value;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A synthetic image with a header and a mark in its last bytes.
+    fn image(bytes: usize) -> Box<[u8]> {
+        let mut rom = vec![0_u8; bytes].into_boxed_slice();
+        let header = bytes - HEADER_FROM_END;
+        rom[header..header + 4].copy_from_slice(b"TEST");
+        rom[header + 25..header + HEADER_BYTES].copy_from_slice(b"ZZVABC\x07");
+        rom[bytes - 0x10] = 0x42;
+        rom
+    }
+
+    #[test]
+    fn the_header_is_0x220_bytes_before_the_end() {
+        for bytes in [0x400, 0x800, 0x10_0000] {
+            let pak = Pak::new(image(bytes), Some(0)).expect("a power of two");
+            let header = pak.header().expect("the image holds a header");
+            assert_eq!(&header.title[..5], b"TEST\0");
+            assert_eq!((&header.maker, &header.game), (b"ZZ", b"VABC"));
+            assert_eq!(header.version, 7);
+        }
+        assert_eq!(Header::parse(&[0; HEADER_FROM_END - 1]), None);
+    }
+
+    #[test]
+    fn the_rom_repeats_through_its_region() {
+        let pak = Pak::new(image(0x800), Some(0)).expect("a power of two");
+        for offset in [0x7f0, 0xff0, 0x7f_fff0, 0xff_fff0] {
+            assert_eq!(pak.read_rom(offset), 0x42, "{offset:#x}");
+        }
+        assert_eq!(pak.read_rom(0xff_ffef), 0);
+    }
+
+    #[test]
+    fn the_ram_repeats_and_is_absent_when_size_is_zero() {
+        let mut pak = Pak::new(image(0x800), Some(0x100)).expect("powers of two");
+        pak.write_ram(0x305, 9);
+        assert_eq!((pak.read_ram(5), pak.read_ram(0xff_ff05)), (9, 9));
+        assert_eq!((pak.ram().len(), pak.ram()[5]), (0x100, 9));
+        pak.ram_mut()[6] = 7;
+        assert_eq!(pak.read_ram(0x106), 7);
+
+        let mut bare = Pak::new(image(0x800), Some(0)).expect("no RAM");
+        bare.write_ram(5, 9);
+        assert_eq!((bare.read_ram(5), bare.ram().len()), (0, 0));
+    }
+
+    #[test]
+    fn an_unidentified_image_gets_the_default_ram() {
+        let pak = Pak::new(image(0x800), None).expect("a power of two");
+        assert_eq!(pak.ram().len(), DEFAULT_RAM_BYTES);
+    }
+
+    #[test]
+    fn sizes_the_decode_cannot_repeat_are_rejected() {
+        for bytes in [0, 0x200, 0x801, 0xc00, 2 * REGION_BYTES] {
+            let rom = vec![0; bytes].into_boxed_slice();
+            assert_eq!(Pak::new(rom, None).err(), Some(PakError::RomSize(bytes)));
+        }
+        for bytes in [3, 0x1800, 2 * REGION_BYTES] {
+            let error = Pak::new(image(0x800), Some(bytes)).err();
+            assert_eq!(error, Some(PakError::RamSize(bytes)));
+        }
     }
 }

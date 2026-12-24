@@ -46,12 +46,12 @@ impl Bus for Board {
         self.changes += 1;
     }
 
-    fn port_in(&mut self, _: u16, _: bool, _: u32) -> Reply {
-        unreachable!()
+    fn port_in(&mut self, port: u16, word: bool, clock: u32) -> Reply {
+        self.read(port.into(), word, Purpose::Data, clock)
     }
 
-    fn port_out(&mut self, _: u16, _: u16, _: bool, _: u32) -> u32 {
-        unreachable!()
+    fn port_out(&mut self, port: u16, value: u16, word: bool, clock: u32) -> u32 {
+        self.write(port.into(), value, word, Purpose::Data, clock)
     }
 
     fn interrupt_acknowledge(&mut self, _: bool, _: u32) -> Reply {
@@ -255,4 +255,37 @@ fn registers_by_width() {
     assert_eq!(r.gpr[gpr::ESP], 0x1122_dddd);
     r.set_general(0, Width::Dword, 1);
     assert_eq!(r.gpr[gpr::EAX], 1);
+}
+
+#[test]
+fn port_operands_are_cut_into_cycles() {
+    let mut board = Board {
+        wait: 1,
+        ..Board::default()
+    };
+    let mut port = Port::new(&mut board);
+    assert_eq!(port.input(0x21, Width::Word), 0x2221);
+    assert_eq!((port.clock(), port.waits()), (6, 2));
+    port.output(0x40, 0x4433_2211, Width::Dword);
+    assert_eq!((port.clock(), port.waits()), (12, 4));
+    let expected = [
+        (0x21, 0xee21, false, false, 0),
+        (0x22, 0xee22, false, false, 3),
+        (0x40, 0x2211, true, true, 6),
+        (0x42, 0x4433, true, true, 9),
+    ];
+    assert_eq!(board.log, expected);
+    let holds = [(false, 0), (true, 6), (false, 6), (true, 12)];
+    assert_eq!(board.holds, holds);
+}
+
+#[test]
+fn a_port_operand_wraps_past_the_last_port() {
+    let mut board = Board::default();
+    let mut port = Port::new(&mut board);
+    assert_eq!(port.input(0xffff, Width::Word), 0x00ff);
+    port.output(0xfffe, 0x4433_2211, Width::Dword);
+    let ports = board.log.map(|entry| (entry.0, entry.2));
+    let expected = [(0xffff, false), (0, false), (0xfffe, true), (0, true)];
+    assert_eq!(ports, expected);
 }

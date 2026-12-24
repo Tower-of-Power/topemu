@@ -7,7 +7,7 @@ What each document proves is the *format*. That the files of real titles follow 
 
 | Format | Where the specification is |
 | --- | --- |
-| IMA (DVI) ADPCM | Section 1; the decoder's crate header when ticket S-01 lands |
+| IMA (DVI) ADPCM | Section 1, and the header of `crates/top-ima-adpcm` |
 | QCELP, 13 kbit/s, full rate | Section 2: frame layout; the arithmetic stays in [QCELP] |
 | QCP, the file around QCELP | Section 3 |
 | CMX / PMD, taken to be CMF | Section 4 |

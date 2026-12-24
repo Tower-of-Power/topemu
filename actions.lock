@@ -1383,7 +1383,7 @@ XorByteIndexAddressStep3 1 7429b834501b9c8d
 XorByteOpcodeStep1 1 e1b6e9f3cb4c4627
 # tlcs900 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
-behaviour_rev 4 d800ed85bfcd8527
+behaviour_rev 4 de9a7aa4d4689251
 Adc 1 68ca01f27e49357e
 Add 1 1494cfb11195fa78
 And 1 191258950077e4b0
@@ -1475,15 +1475,15 @@ Xorcf 2 5744c9ebf11cb872
 Zcf 1 68e2455208eba36c
 # sh7604 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
-behaviour_rev 10 484ef89e24efd017
+behaviour_rev 10 34369a56e99f6fe2
 Dma 4 849dba64c14e6231
 Instruction 1 9b95a9142d912661
 Transfer 7 489cd36c3ffbfc00
 # arm60 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
-behaviour_rev 1 79dd4a685576cff7
+behaviour_rev 1 f7d5f1a247732d10
 Bus 1 bf655badc53e36a9
-Core 1 b23d35695434c500
+Core 1 dfba9bf3503fea7b
 Decode 1 c1e735393b960dc0
 Execute 1 5eeabc56a8455c31
 # v810 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
@@ -1497,7 +1497,7 @@ String 1 c1ea663a3dba885c
 Transfer 1 6bd0bdefeb32b3ed
 # huc6280 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
-behaviour_rev 1 737fb4185521589b
+behaviour_rev 1 70300481bd369741
 Alu 1 2263a1b6f7935142
 Bus 1 c4cdfcfe272676fa
 Core 1 2857cbc76b5770c8

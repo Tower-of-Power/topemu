@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-machine-odyssey2"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Magnavox Odyssey² / Philips Videopac machine assembly for TopEmu"
+
+[lints]
+workspace = true
+
+[dependencies]
+sha2 = { version = "0.10", default-features = false }
+top-core = { path = "../top-core", default-features = false }
+top-i8244 = { path = "../top-i8244" }
+top-mcs48 = { path = "../top-mcs48" }
+top-odyssey2 = { path = "../top-odyssey2" }
+top-state = { path = "../top-state" }
+top-time = { path = "../top-time" }
+
+[package.metadata.top-arch]
+layer = "machine"
+deps = ["top-core", "top-i8244", "top-mcs48", "top-odyssey2"]

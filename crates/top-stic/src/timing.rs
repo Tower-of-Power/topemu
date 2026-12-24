@@ -1,31 +1,43 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Frame timing constants, in processor machine cycles (lib.rs note 1).
 //!
-//! Every count here that is not a plain product of lines and cycles per
-//! line is single-sourced: U-4300 for NTSC, U-4305 for PAL.
+//! Sources and confidence per value: lib.rs note 1. U-4300 covers what is
+//! still open for NTSC, U-4305 covers PAL.
 
 use top_state::Pod;
 
 /// Pixels (crystal periods) per machine cycle.
 pub const PIXELS_PER_CYCLE: u32 = 4;
 
-/// The timing of one television standard.
+/// The timing of one television standard. Positions are machine cycles from
+/// the start of vertical blank, where the interrupt is requested.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct Timing {
     /// Machine cycles per scan line.
     pub cycles_per_line: u16,
     /// Scan lines per frame.
     pub lines: u16,
-    /// Cycles the interrupt request stays asserted.
-    pub interrupt_cycles: u16,
-    /// Cycles from the interrupt during which the registers are reachable.
+    /// Cycles the interrupt request stays asserted when it is not
+    /// acknowledged.
+    pub interrupt_hold: u16,
+    /// End of the register window, and the moment the display-enable strobe
+    /// is evaluated.
     pub register_window: u16,
-    /// Cycles from the interrupt during which GROM and GRAM are reachable.
+    /// End of the GROM and GRAM window. The first, short bus request
+    /// follows at once.
     pub graphics_window: u16,
-    /// Cycles one bus request lasts.
-    pub bus_request_cycles: u16,
-    /// Cycles within which the processor must grant a bus request.
-    pub bus_grant_deadline: u16,
+    /// Cycles from the end of the graphics window to the bus request of card
+    /// row 0 with both delay registers at zero.
+    pub first_row_offset: u16,
+    /// Cycles the short bus request before card row 0 lasts.
+    pub first_request_hold: u8,
+    /// Cycles the bus request of a card row lasts.
+    pub row_request_hold: u8,
+    /// Cycles the bus request after the last card row lasts. It happens only
+    /// with a vertical delay of zero.
+    pub last_request_hold: u8,
+    /// Latest cycle of a row request at which a grant still counts.
+    pub grant_deadline: u8,
 }
 
 impl Timing {
@@ -33,23 +45,22 @@ impl Timing {
     pub const NTSC: Self = Self {
         cycles_per_line: 57,
         lines: 262,
-        interrupt_cycles: 3791,
+        interrupt_hold: 2920,
         register_window: 2900,
         graphics_window: 3796,
-        bus_request_cycles: 114,
-        bus_grant_deadline: 57,
+        first_row_offset: 120,
+        first_request_hold: 68,
+        row_request_hold: 108,
+        last_request_hold: 38,
+        grant_deadline: 68,
     };
 
-    /// PAL and SECAM boards. Only the line structure has a source; the
-    /// window lengths repeat the NTSC values and are provisional (U-4305).
+    /// PAL and SECAM boards. Only the line structure has a source; every
+    /// other value repeats NTSC and is provisional (U-4305).
     pub const PAL: Self = Self {
         cycles_per_line: 64,
         lines: 312,
-        interrupt_cycles: 3791,
-        register_window: 2900,
-        graphics_window: 3796,
-        bus_request_cycles: 114,
-        bus_grant_deadline: 57,
+        ..Self::NTSC
     };
 
     /// Machine cycles per frame.
@@ -58,17 +69,20 @@ impl Timing {
         u32::from(self.cycles_per_line) * u32::from(self.lines)
     }
 
-    /// What the processor can reach `cycle` machine cycles after the
-    /// interrupt.
+    /// Machine cycles per card row: eight pixel rows of two lines.
     #[must_use]
-    pub fn window(&self, cycle: u32) -> Window {
-        if cycle < u32::from(self.register_window) {
-            Window::Registers
-        } else if cycle < u32::from(self.graphics_window) {
-            Window::Graphics
-        } else {
-            Window::Display
-        }
+    pub fn cycles_per_row(&self) -> u32 {
+        u32::from(self.cycles_per_line) * 16
+    }
+
+    /// Position of the bus request of card row 0 under the two delay
+    /// registers. Row `n` follows `n` times [`Self::cycles_per_row`] later.
+    #[must_use]
+    pub fn first_row_request(&self, horizontal_delay: u8, vertical_delay: u8) -> u32 {
+        u32::from(self.graphics_window)
+            + u32::from(self.first_row_offset)
+            + u32::from(self.cycles_per_line) * 2 * u32::from(vertical_delay)
+            + u32::from(horizontal_delay)
     }
 }
 
@@ -82,40 +96,4 @@ pub enum Window {
     Graphics = 1,
     /// The chip owns the graphics memories.
     Display = 2,
-}
-
-/// Position in the frame sequence and the latches it carries. The
-/// sequencer that advances it is plan ticket B3.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Pod)]
-pub struct FrameState {
-    /// Machine cycles since the interrupt was asserted.
-    #[id(1)]
-    pub cycle: u32,
-    /// The display-enable strobe was seen for the frame being drawn.
-    #[id(2)]
-    pub enabled: bool,
-    /// Card row whose words are in the row buffer.
-    #[id(3)]
-    pub row: u8,
-    /// A bus request is asserted and not yet granted.
-    #[id(4)]
-    pub request_pending: bool,
-    /// Current entry of the colour stack, 0..=3.
-    #[id(5)]
-    pub stack_index: u8,
-    /// The twenty background words of the current row.
-    #[id(6)]
-    pub row_buffer: [u16; 20],
-}
-
-impl FrameState {
-    /// The state at the first interrupt after power-on.
-    pub const COLD: Self = Self {
-        cycle: 0,
-        enabled: false,
-        row: 0,
-        request_pending: false,
-        stack_index: 0,
-        row_buffer: [0; 20],
-    };
 }

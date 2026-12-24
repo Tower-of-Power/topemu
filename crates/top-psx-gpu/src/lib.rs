@@ -16,16 +16,18 @@
 //! returns the status \[1].
 //!
 //! This crate holds the command intake, the environment and display
-//! registers, the status word, the fill and the three copies. A drawing
-//! command comes out of [`Gpu::step`] as a [`Packet`]; the rasteriser is a
-//! later ticket. The chip has no clock here: the owner calls
+//! registers, the status word, the fill, the three copies and the
+//! rasteriser. A drawing command comes out of [`Gpu::step`] as a
+//! [`Packet`]. [`Gpu::primitive`] turns it into vertices and pixel rules,
+//! and [`Gpu::draw`] draws those into video memory. The chip has no clock here: the owner calls
 //! [`Gpu::step`], and holds the chip with [`Gpu::set_busy`] for the time
 //! a command takes (U-4521). Video memory belongs to the owner and is
 //! passed in.
 //!
 //! Evidence labels: `doc (psx-spx)` is the community hardware
 //! specification \[1]. Everything below carries that label unless a line
-//! says `open` or `choice`.
+//! says `open`, `choice` or `single-source (Mednafen)`, which is the
+//! reference emulator \[2].
 //!
 //! # Register / port map
 //!
@@ -132,12 +134,70 @@
 //!     uses three index bits, the later one four.
 //! 11. A display reset does not change the 2 MiB setting.
 //!
+//! ## Drawing
+//!
+//! 12. **Size limit.** Vertex positions are signed 11-bit numbers plus the
+//!     drawing offset. A triangle or line with two corners 1024 or more
+//!     columns apart, or 512 or more lines apart, is not drawn. Each
+//!     triangle of a quad is tested by itself.
+//! 13. **Quads** are two triangles: corners 1, 2, 3, then 2, 3, 4.
+//! 14. **Rectangles.** The position with the offset added is cut to signed
+//!     11 bits. Sizes are 1, 8, 16, or up to 1023 x 511. Texture
+//!     coordinates step by one per pixel and wrap at 256. The flip bits make
+//!     them step backwards; u then starts with its lowest bit set
+//!     (`single-source (Mednafen)`). An odd first u without a flip may
+//!     behave differently on the chip (U-4525).
+//! 15. **Triangle coverage.** A triangle covers the lines from its top
+//!     corner up to but not including its bottom corner. On each line it
+//!     covers the columns x with `left <= x < right`, where both edges are
+//!     exact, so shared edges are drawn once. The exactness is
+//!     `single-source (Mednafen)`: its fixed-point walk gives the same
+//!     columns for every size the chip draws. The line, and the first column
+//!     of a span, wrap as signed 11-bit numbers; the rest of the span
+//!     follows from the first column.
+//! 16. **Interpolation** (`single-source (Mednafen)`). Colour and texture
+//!     coordinates have 12 fraction bits. The change per column and per line
+//!     is the slope of the plane through the three corners, cut towards
+//!     zero. The value starts at the leftmost corner with one half added.
+//!     When corners share the leftmost column, the second is taken before
+//!     the first, and the third before the second, but the first before the
+//!     third. Only the eight integer bits count, so values wrap. A triangle
+//!     without area draws nothing.
+//! 17. **Lines** include both ends; two equal ends give one dot. The walk
+//!     (`single-source (Mednafen)`) goes from the left end to the right end,
+//!     or in command order if both are in one column, in as many steps as
+//!     the longer side has. Positions are rounded to the nearest pixel. A
+//!     tie goes to the left in x, and in the direction of the walk in y.
+//!     Colours have 12 fraction bits, start with one half added, and their
+//!     step is cut towards zero.
+//! 18. **Texture.** Coordinates pass the texture window, then address the
+//!     page. Four- and eight-bit texels are an index into the palette. The
+//!     value zero is not drawn at all. Reads wrap at the edges of video
+//!     memory. The texture cache is not modelled (U-4524).
+//! 19. **Modulation.** The later chip computes `colour * texel / 16`, the
+//!     early one `(colour / 8) * texel / 2`, both on an 8-bit scale, with
+//!     colour `0x80` as one. The texel keeps its bit 15.
+//! 20. **Semi-transparency** works on 5-bit parts: `B/2 + F/2`, `B + F`,
+//!     `B - F` or `B + F/4`, limited to 0..31. The first is half of the sum
+//!     and the last drops the remainder of the quarter
+//!     (`single-source (Mednafen)`). A textured pixel mixes only if bit 15
+//!     of its texel is set.
+//! 21. **Dither.** An offset by line and column modulo 4 is added to the
+//!     8-bit parts, which are limited to 0..255 and cut to five bits. It
+//!     applies to shaded or modulated polygons and to all lines, never to
+//!     rectangles. A pixel without a texture is written with bit 15 clear
+//!     before the mask setting acts.
+//! 22. Lines of the shown field are drawn too: leaving them out in
+//!     interlaced modes (draw mode bit 10) belongs to the display timing.
+//!
 //! # Known unknowns
 //!
 //! - U-4520: line length.
 //! - U-4521: drawing time and the exact moment the ready bits change.
 //! - U-4522: differences between the two generations.
 //! - U-4523: pixel order of a copy inside video memory.
+//! - U-4524: contents of the texture cache after video memory changed.
+//! - U-4525: textured rectangles with an odd first u.
 //!
 //! # References
 //!
@@ -145,6 +205,10 @@
 //!    <https://psx-spx.consoledev.net/graphicsprocessingunitgpu/>.
 //!    Community hardware specification. Confidence: high for registers and
 //!    command formats, medium for the ready bits.
+//! 2. Mednafen `psx`, software renderer:
+//!    `ref: beetle-psx-libretro@afb665d0b73fe47baac70106baf85802ac0f57a2:mednafen/psx/`
+//!    `gpu_polygon.c`, `gpu_line.c`, `gpu_sprite.c`, `gpu_common.h` and
+//!    `gpu_uv_phase.h`. Read for behaviour. Confidence: medium, one source.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -152,16 +216,21 @@
 #![allow(
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
     reason = "register fields are explicit fixed-width bit patterns"
 )]
 #![allow(clippy::doc_markdown, reason = "product and signal names in prose")]
 
 mod framing;
 mod gpu;
+mod pixel;
+mod raster;
+mod setup;
 mod vram;
 
 pub use framing::Framing;
 pub use gpu::{Display, Environment, Generation, Gpu, Packet, State, Step};
+pub use setup::{Blend, Depth, Paint, Primitive, Shape, Texture, Vertex};
 pub use vram::{HEIGHT, PIXELS, Transfer, VideoMemory, WIDTH, colour15};
 
 /// Bus address of port 0.

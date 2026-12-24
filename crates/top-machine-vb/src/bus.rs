@@ -2,10 +2,10 @@
 //! The parts on the Virtual Boy bus and the routing of one processor beat
 //! (behaviours 2 to 5 of the crate header).
 
+use top_cart::vb::Pak;
 use top_v810::{Beat, BusResult, Width};
 use top_vb::board::Board;
 use top_vb::map::{Region, decode, hardware_register};
-use top_vb::pak::Pak;
 use top_vip::Vip;
 use top_vsu::Vsu;
 

@@ -33,9 +33,9 @@ listing \[10].
 
 **Not read, and they matter most:**
 
-- The **Sharp SM8521 datasheet**. Every public host tried refused the download. Only a search
-  snippet of it was seen \[11]. The register map of the LCD controller, the DMA unit, the sound
-  generator, the MMU and the interrupt table of this part is therefore **not in this note**.
+- The **Sharp SM8521 data sheet** was obtained after this note was written, on 2026-12-24
+  \[11]. The register map and the behaviour of the peripherals are in the header of
+  `crates/top-sm8521/src/lib.rs`, with page numbers, and take precedence over this note.
 - The **Sharp SM8500 series instruction manual** (the document with the official opcode map and
   cycle counts). Not found. The data book \[1] gives the instruction list and the addressing
   modes, not the encodings.
@@ -313,4 +313,7 @@ had an internal emulator that was never released. The reference is therefore MAM
 9. Retro Reversing, "Game.com", <https://www.retroreversing.com/gamecom>. Says it summarises an
    emulator driver.
 10. Retrobios firmware listing, <https://abdess.github.io/retrobios/emulators/mame-files-2/>.
-11. Sharp, *SM8521 8-Bit Single-Chip Microcomputer* datasheet. Seen as a search snippet only.
+11. Sharp, *SM8521 8-Bit Single-Chip Microcomputer* data sheet, 56 pages, 1997,
+    <https://jp.sharp/ic/datasheet/micon/pdf/sm8521.pdf>. SHA-1
+    `ddc2db232633a036daf5c2937f2ec6a848435a94`. When this note was written, only a search
+    snippet of it had been seen.

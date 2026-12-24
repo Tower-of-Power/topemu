@@ -1,0 +1,390 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The assembled console and its run loop. Note numbers refer to the crate
+//! header.
+
+use alloc::{boxed::Box, vec::Vec};
+
+use top_i8244::{CharacterRom, I8244};
+use top_mcs48::{
+    Bus, EXTERNAL_STATES, ExpanderOp, Fetch, Inputs, Mcs48, Port, ProgramSource, SAMPLE_STATES,
+};
+use top_odyssey2::{
+    CARTRIDGE_BASE, FIRMWARE_LEN,
+    cartridge::Board,
+    controls::{ExternalRam, Joysticks, Key, Keyboard},
+    ports::{ReadTarget, WriteTarget, p1, read_target, write_target},
+    profile::{Clock, Model, VideoStandard},
+};
+use top_time::{Odyssey2Timebase, Odyssey2TimingProfile};
+
+use crate::state::Parameters;
+
+/// States per machine cycle.
+const STATES: u32 = 5;
+/// Bright bit of a colour index.
+const BRIGHT: u8 = 0x08;
+
+/// The 1 KiB inside the 8048.
+pub type Firmware = [u8; FIRMWARE_LEN];
+
+/// A cartridge: its board and its dump.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Cartridge {
+    board: Board,
+    dump: Vec<u8>,
+}
+
+impl Cartridge {
+    /// A cartridge whose board is known.
+    ///
+    /// # Errors
+    /// Refuses a length that the board cannot have.
+    pub fn new(board: Board, dump: Vec<u8>) -> Result<Self, LaunchError> {
+        if board.accepts(dump.len()) {
+            Ok(Self { board, dump })
+        } else {
+            Err(LaunchError::CartridgeLength(dump.len()))
+        }
+    }
+
+    /// A cartridge of unknown identity, with the board its length suggests.
+    ///
+    /// # Errors
+    /// Refuses a length that no board explains.
+    pub fn from_dump(dump: Vec<u8>) -> Result<Self, LaunchError> {
+        let board = Board::from_len(dump.len());
+        match board {
+            Some(board) => Self::new(board, dump),
+            None => Err(LaunchError::CartridgeLength(dump.len())),
+        }
+    }
+
+    /// The board.
+    #[must_use]
+    pub const fn board(&self) -> Board {
+        self.board
+    }
+
+    pub(crate) fn dump(&self) -> &[u8] {
+        &self.dump
+    }
+
+    fn byte(&self, offset: Option<usize>) -> Option<u8> {
+        self.dump.get(offset?).copied()
+    }
+}
+
+/// Why a console could not be assembled.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LaunchError {
+    /// The dump's length does not fit the cartridge board.
+    CartridgeLength(usize),
+}
+
+/// Receiver of picture and sound.
+pub trait Sink {
+    /// One half dot outside blanking, in raster order. The colour index has
+    /// red, green, blue and bright in bits 0 to 3.
+    fn half_dot(&mut self, line: u16, half_dot: u16, colour: u8);
+
+    /// The sound output changed to `level`, 0 to 15, at a tick.
+    fn sound(&mut self, tick: u64, level: u8) {
+        let _ = (tick, level);
+    }
+
+    /// Vertical blank began: the picture is complete.
+    fn field(&mut self, tick: u64) {
+        let _ = tick;
+    }
+}
+
+/// Everything around the processor.
+pub(crate) struct Console {
+    clock: Clock,
+    firmware: Box<Firmware>,
+    cartridge: Option<Cartridge>,
+    pub(crate) video: I8244,
+    pub(crate) ram: ExternalRam,
+    pub(crate) keyboard: Keyboard,
+    pub(crate) joysticks: Joysticks,
+    /// The cartridge board's bank latch.
+    pub(crate) bank_latch: u8,
+    pub(crate) port1: u8,
+    pub(crate) port2: u8,
+    /// Tick at which the current machine cycle began.
+    pub(crate) cycle: u64,
+    /// Tick of the next half dot.
+    pub(crate) next_half_dot: u64,
+    pub(crate) vblank: bool,
+    pub(crate) sound: u8,
+}
+
+impl Console {
+    /// Runs the video chip through every half dot up to and including
+    /// `tick`.
+    fn run_video(&mut self, tick: u64, sink: &mut (impl Sink + ?Sized)) {
+        while self.next_half_dot <= tick {
+            let at = self.next_half_dot;
+            self.next_half_dot += u64::from(self.clock.half_dot);
+            if let Some(colour) = self.video.half_clock() {
+                let bright = if self.port1 & p1::LUMINANCE == 0 {
+                    BRIGHT
+                } else {
+                    0
+                };
+                let position = self.video.registers();
+                sink.half_dot(position.line, position.half_dot, colour | bright);
+            }
+            let signals = self.video.signals();
+            if signals.sound != self.sound {
+                self.sound = signals.sound;
+                sink.sound(at, signals.sound);
+            }
+            if signals.vblank && !self.vblank {
+                sink.field(at);
+            }
+            self.vblank = signals.vblank;
+        }
+    }
+
+    /// Runs the video chip to a position in the current machine cycle.
+    fn run_states(&mut self, states: u8, sink: &mut (impl Sink + ?Sized)) {
+        let ticks = u64::from(self.clock.machine_cycle / STATES) * u64::from(states);
+        self.run_video(self.cycle + ticks, sink);
+    }
+}
+
+/// The console and a receiver, as the processor sees them.
+struct Wiring<'a, S: Sink + ?Sized> {
+    console: &'a mut Console,
+    sink: &'a mut S,
+}
+
+impl<S: Sink + ?Sized> Bus for Wiring<'_, S> {
+    fn inputs(&mut self) -> Inputs {
+        self.console.run_states(SAMPLE_STATES, self.sink);
+        let signals = self.console.video.signals();
+        Inputs {
+            t0: false,
+            t1: signals.t1,
+            int_low: signals.int_low,
+        }
+    }
+
+    fn program(&mut self, address: u16, _: Fetch, _: ProgramSource) -> u8 {
+        let console = &*self.console;
+        if address < CARTRIDGE_BASE {
+            return console.firmware[usize::from(address)];
+        }
+        let byte = console.cartridge.as_ref().and_then(|cartridge| {
+            cartridge.byte(cartridge.board.offset(
+                cartridge.dump.len(),
+                console.port1,
+                console.bank_latch,
+                address,
+            ))
+        });
+        byte.unwrap_or(0xff)
+    }
+
+    fn read_external(&mut self, address: u8) -> u8 {
+        self.console.run_states(EXTERNAL_STATES, self.sink);
+        let console = &mut *self.console;
+        // Whatever answers pulls lines low (`top-odyssey2` notes 4 and 9).
+        let mut data = 0xff;
+        if let Some(cartridge) = &console.cartridge {
+            let offset = cartridge
+                .board
+                .data_offset(console.port1, console.port2, address);
+            data &= cartridge.byte(offset).unwrap_or(0xff);
+        }
+        let target = read_target(console.port1);
+        if matches!(target, ReadTarget::Ram | ReadTarget::Both) {
+            data &= console.ram.read(address).unwrap_or(0xff);
+        }
+        if matches!(target, ReadTarget::Video | ReadTarget::Both) {
+            data &= console.video.read(address);
+        }
+        data
+    }
+
+    fn write_external(&mut self, address: u8, data: u8) {
+        self.console.run_states(EXTERNAL_STATES, self.sink);
+        let console = &mut *self.console;
+        let target = write_target(console.port1);
+        if matches!(target, WriteTarget::Ram | WriteTarget::Both) {
+            console.ram.write(address, data);
+        }
+        if matches!(target, WriteTarget::Video | WriteTarget::Both) {
+            console.video.write(address, data);
+        }
+        if let Some(cartridge) = &console.cartridge {
+            if cartridge.board.loads_latch(console.port1, address) {
+                console.bank_latch = data;
+            }
+        }
+    }
+
+    fn read_bus(&mut self) -> u8 {
+        let console = &*self.console;
+        console
+            .joysticks
+            .bus(console.port1, console.port2)
+            .unwrap_or(0xff)
+    }
+
+    fn write_bus(&mut self, _: u8, _: u8) {}
+
+    fn read_port(&mut self, port: Port) -> u8 {
+        let console = &*self.console;
+        match port {
+            Port::P1 => 0xff,
+            Port::P2 => console.keyboard.port2_pins(console.port1, console.port2),
+        }
+    }
+
+    fn write_port(&mut self, port: Port, latch: u8, states: u8) {
+        self.console.run_states(states, self.sink);
+        match port {
+            Port::P1 => self.console.port1 = latch,
+            Port::P2 => self.console.port2 = latch,
+        }
+    }
+
+    fn expander(&mut self, _: ExpanderOp, _: u8, _: u8) -> u8 {
+        // Only the Videopac+ has an expander.
+        0x0f
+    }
+}
+
+/// An Odyssey², Videopac G7000, C52 or Brazilian Odyssey.
+pub struct Machine {
+    pub(crate) params: Parameters,
+    pub(crate) cpu: Mcs48,
+    pub(crate) console: Console,
+}
+
+/// The clock grid of a model.
+pub(crate) const fn timebase(model: Model) -> Odyssey2Timebase {
+    Odyssey2Timebase::new(match model {
+        Model::Odyssey2 | Model::OdysseyBrazil => Odyssey2TimingProfile::Ntsc,
+        Model::VideopacG7000 => Odyssey2TimingProfile::Pal,
+        Model::PhilipsC52 => Odyssey2TimingProfile::C52,
+    })
+}
+
+/// The video chip of a model.
+pub(crate) const fn video_model(model: Model) -> top_i8244::Model {
+    match model.video_standard() {
+        VideoStandard::Ntsc | VideoStandard::PalM => top_i8244::Model::I8244,
+        VideoStandard::Pal => top_i8244::Model::I8245,
+    }
+}
+
+impl Machine {
+    /// Assembles a console and switches it on.
+    #[must_use]
+    pub fn new(
+        model: Model,
+        firmware: Box<Firmware>,
+        characters: CharacterRom,
+        cartridge: Option<Cartridge>,
+    ) -> Self {
+        let params = Parameters::new(model, &firmware, &characters, cartridge.as_ref());
+        let video = I8244::new(video_model(model), characters);
+        Self {
+            params,
+            cpu: Mcs48::new(top_mcs48::Model::I8048),
+            console: Console {
+                clock: model.clock(),
+                firmware,
+                cartridge,
+                vblank: video.signals().vblank,
+                video,
+                ram: ExternalRam::new(),
+                keyboard: Keyboard::new(),
+                joysticks: Joysticks::new(),
+                bank_latch: 0,
+                port1: 0xff,
+                port2: 0xff,
+                cycle: 0,
+                next_half_dot: 0,
+                sound: 0,
+            },
+        }
+    }
+
+    /// The model.
+    #[must_use]
+    pub const fn model(&self) -> Model {
+        self.params.model
+    }
+
+    /// The clock grid of the model.
+    #[must_use]
+    pub const fn timebase(&self) -> Odyssey2Timebase {
+        timebase(self.params.model)
+    }
+
+    /// The processor.
+    #[must_use]
+    pub const fn cpu(&self) -> &Mcs48 {
+        &self.cpu
+    }
+
+    /// The video chip.
+    #[must_use]
+    pub const fn video(&self) -> &I8244 {
+        &self.console.video
+    }
+
+    /// The external RAM.
+    #[must_use]
+    pub const fn external_ram(&self) -> &ExternalRam {
+        &self.console.ram
+    }
+
+    /// Tick at which the next machine cycle begins.
+    #[must_use]
+    pub const fn now(&self) -> u64 {
+        self.console.cycle
+    }
+
+    /// Presses or releases a key.
+    pub fn set_key(&mut self, key: Key, pressed: bool) {
+        self.console.keyboard.set_key(key, pressed);
+    }
+
+    /// Sets the closed contacts of joystick 0 (left) or 1 (right), bits as
+    /// in [`crate::stick`].
+    pub fn set_joystick(&mut self, joystick: usize, closed: u8) {
+        self.console.joysticks.set(joystick, closed);
+    }
+
+    /// The RESET key (note 4).
+    pub fn reset(&mut self) {
+        self.cpu.reset();
+        self.console.port1 = 0xff;
+        self.console.port2 = 0xff;
+    }
+
+    /// Runs one machine cycle of the processor.
+    pub fn cycle(&mut self, sink: &mut (impl Sink + ?Sized)) {
+        self.cpu.cycle(&mut Wiring {
+            console: &mut self.console,
+            sink,
+        });
+        // The end of this cycle is the start of the next, whose first half
+        // dot belongs to the next.
+        self.console.cycle += u64::from(self.console.clock.machine_cycle);
+        self.console.run_video(self.console.cycle - 1, sink);
+    }
+
+    /// Runs whole machine cycles until the next would begin at or after
+    /// `tick`.
+    pub fn run_until(&mut self, tick: u64, sink: &mut (impl Sink + ?Sized)) {
+        while self.now() < tick {
+            self.cycle(sink);
+        }
+    }
+}

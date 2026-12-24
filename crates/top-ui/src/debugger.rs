@@ -1182,6 +1182,8 @@ impl Debugger {
             }
             let console = if pce {
                 t!("shell-debugger-pce-console")
+            } else if console::is_jag(cpus) {
+                t!("debug-jag-console")
             } else {
                 "KDebug console".into()
             };

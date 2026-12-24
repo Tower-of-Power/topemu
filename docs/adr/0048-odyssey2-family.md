@@ -76,12 +76,17 @@ a saved rational remainder.
 
 | Path | Unit |
 | --- | --- |
-| `[0, 0, 0, 0]` | Board: external RAM and the position inside a machine cycle |
+| `[0, 0, 0, 0]` | Board: external RAM and the tick at which the next machine cycle begins |
 | `[1, 0, 0, 0]` | 8048 |
 | `[2, 0, 0, 0]` | 8244 or 8245 |
 | `[3, 0, 0, 0]` | Cartridge slot and its bank latch. A pass-through unit there extends the path: The Voice is `[3, 1, 0, 0]`, its processor `[3, 1, 1, 0]` and the cartridge in it `[3, 1, 2, 0]` |
 | `[4, 0, 0, 0]` | Keyboard and joysticks |
 | `[5, 0, 0, 0]` | Audio path |
+
+A cut falls on the start of a machine cycle: the processor runs whole cycles,
+so the machine rounds a host target up to the next one. Both cycles of an
+instruction can be cut apart. (Wording of this paragraph and of the board row
+corrected on 2026-12-24, with the first saved layout.)
 
 ### 4. Order inside a machine cycle
 

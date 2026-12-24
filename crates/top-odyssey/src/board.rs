@@ -272,6 +272,12 @@ impl Board {
             } else {
                 params.trimmers.wall_height
             };
+        self.spots[SpotId::Wall.index()].width_ticks = if wiring.flags & flag::WALL_WIDTH_BIAS != 0
+        {
+            params.trimmers.wall_thin_width
+        } else {
+            params.trimmers.wall_width
+        };
 
         let (target, tau) = match wiring.ball_source {
             BallSource::Open => (
@@ -487,8 +493,9 @@ mod tests {
         // Both units centred: the two player spots coincide on the chase
         // card, whose links fire the crowbar and name player 2 its victim.
         let mut board = board(Card::Card4);
+        // They come in from the corner while their capacitors charge.
         let mut touched = false;
-        for _ in 0..LOCKED_LINES {
+        for _ in 0..60 * LOCKED_LINES {
             touched |= board.step_line().touching & coincidence::PLAYERS != 0;
         }
         assert!(touched);
@@ -584,7 +591,6 @@ mod tests {
     fn the_wall_returns_a_ball_served_at_it() {
         let mut board = ready(Card::Card8);
         // Both players stand at the right of the wall.
-        board.panel.center = 20_000;
         board.players[0].horizontal = 50_972;
         assert!(!board.ball_flip_flop.high);
         board.players[0].reset = true;

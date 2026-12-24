@@ -30,10 +30,13 @@ const SECOND_CHIP: PsuMask = PsuMask {
     vector: 0,
 };
 
+/// The data bus when nobody drives it (U-4084).
+const UNDRIVEN: u8 = 0xff;
+
 /// Board state that belongs to no chip.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
 pub struct BoardState {
-    /// The last byte on the data bus. An undriven cycle keeps it (U-4084).
+    /// The last byte on the data bus.
     #[id(1)]
     pub bus: u8,
     /// CPU clocks elapsed in the current scanline.
@@ -136,15 +139,15 @@ impl Board {
             self.firmware[1].drive(cycle.romc, &self.roms[1], second),
             cartridge.drive(cycle.romc),
         ];
-        // Several drivers combine as a wired AND; none leaves the last byte
-        // on the bus. Both are placeholders (U-4063, U-4084).
+        // An undriven bus reads all ones, as in the references. Several
+        // drivers combine as a wired AND, a placeholder (U-4063, U-4084).
         let drivers = driven.iter().flatten().count();
         let data = driven
             .iter()
             .flatten()
             .copied()
             .reduce(|held, byte| held & byte)
-            .unwrap_or(self.state.bus);
+            .unwrap_or(UNDRIVEN);
         self.state.conflict = drivers > 1;
         self.state.bus = data;
 

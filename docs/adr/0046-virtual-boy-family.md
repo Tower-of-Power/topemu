@@ -90,9 +90,18 @@ behaviour epoch goes up. The grid stays.
 ### 4. Picture
 
 1. **Pixel code.** Bits 0–13 are the time the LED is lit in this display frame,
-   in units of 5 ns, 0 to 10,240. Bits 14–23 and bit 31 are zero and bits 24–30
-   are the source tag. The source is not RGB888. The red of the display and any
+   in units of 5 ns, 0 to 10,240. Bits 14–23 are zero, bits 24–30 are the source
+   tag, and bit 31 is the blank flag and is always clear. The source is not RGB888. The red of the display and any
    other tint are presentation profiles.
+
+   *Note, 2026-12-24:* this is the `Light` layout of
+   [ADR-0063](0063-video-frame-contract-views-interlace-rasters.md) §6. Bit 31 is
+   the blank flag of `Light`. A source with no blanking inside its delivered rows
+   never sets it. Here, dark is light 0 with bit 31 clear: an unlit pixel, a
+   display that is off and a frame that is not shown are all code 0. No number
+   changes. The code is proportional to time and 10,240 is the longest column,
+   not full brightness. The brightness profile saturates near 128; it belongs to
+   the session (ADR-0063 §6, U-4126).
 
    | Registers | Meaning | Unit |
    | --- | --- | --- |

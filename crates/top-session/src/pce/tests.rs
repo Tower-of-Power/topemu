@@ -812,6 +812,39 @@ fn debugger_steps_over_out_line_and_field() {
 }
 
 #[test]
+fn a_freeze_arms_the_probe_and_a_search_does_not() {
+    use top_host_api::{
+        MemorySearchEndian, MemorySearchFormat, MemorySearchInitial, MemorySearchRequest,
+        MemorySearchSignedness, MemorySearchWidth, Probe as _,
+    };
+
+    let mut session = boot();
+    frame(&mut session, &mut Audio::default());
+    assert!(!session.armed());
+    let request = MemorySearchRequest {
+        space: PCE_WRAM_SPACE,
+        address: 7,
+        len: 32,
+        format: MemorySearchFormat {
+            width: MemorySearchWidth::Byte,
+            endian: MemorySearchEndian::Little,
+            signedness: MemorySearchSignedness::Unsigned,
+        },
+        initial: MemorySearchInitial::Unknown,
+    };
+    session.memory_search_start(request).unwrap();
+    assert!(session.memory_search_page(0, 1).is_ok());
+    assert!(!session.armed());
+
+    let id = session.add_freeze(PCE_WRAM_SPACE, 7, 1).unwrap();
+    assert!(session.armed());
+    frame(&mut session, &mut Audio::default());
+    assert!(session.armed());
+    session.remove_freeze(id).unwrap();
+    assert!(!session.armed());
+}
+
+#[test]
 fn debugger_freezes_a_current_physical_search_result() {
     use top_host_api::{
         DebugError, MemorySearchEndian, MemorySearchFormat, MemorySearchInitial,

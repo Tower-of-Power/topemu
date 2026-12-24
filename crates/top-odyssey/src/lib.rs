@@ -62,8 +62,9 @@
 //!    falls as the control voltage rises, and the end of the delay starts a
 //!    fixed-size pulse. A spot is lit while both pulses are active \[1].
 //!    Control ranges printed on the schematic: 3.6 V (left) to 1.8 V
-//!    (right), 4 V (top) to 2 V (bottom) \[1]. The delay curve and the
-//!    nominal sizes are not published (U-4242).
+//!    (right), 4 V (top) to 2 V (bottom) \[1]. The delay curve is derived
+//!    from the printed parts, the nominal sizes are factory adjustments
+//!    (U-4242).
 //! 3. **Vertical lock.** The BLAK oscillators are not coupled, so a field
 //!    is about 262.2 lines and drifts; BK12 adds a network that appears to
 //!    lock them (U-4243). Both forms are modelled.
@@ -96,7 +97,7 @@
 //!
 //! - U-4240: continuity of the card connector pins on a real board.
 //! - U-4241: sync pulse widths and shape.
-//! - U-4242: delay curve of the spot generator and nominal spot sizes.
+//! - U-4242: check of the derived delay curve, and the nominal spot sizes.
 //! - U-4243: vertical lock and lines per field on each run.
 //! - U-4244: ball time constants and end stops.
 //! - U-4246: flip-flop state at power-on and with both buttons held.
@@ -126,6 +127,7 @@ pub mod ball;
 pub mod board;
 pub mod card;
 pub mod controls;
+pub mod derived;
 pub mod logic;
 pub mod profile;
 pub mod rifle;

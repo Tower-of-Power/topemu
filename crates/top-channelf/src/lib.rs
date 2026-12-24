@@ -72,7 +72,8 @@
 //! 5. The frame buffer cannot be read back. Each row's background comes from
 //!    its cells in columns 125 and 126; on the black background every
 //!    foreground colour shows white. About 102×58 cells are visible. \[1]\[4]
-//!    The bit encoding and the colour values are U-4081.
+//!    Bit 1 of the two cells selects the background ([`video::Video::background`]);
+//!    encoding and colour values are the references' \[6]\[7] (consensus, U-4081).
 //! 6. Tone: the multiplexer output follows a row-counter tap ([`tone`]), so
 //!    the two higher tones have one stretched phase per frame and the low
 //!    tone is two pulses per frame. An RC stage lets the sound decay in
@@ -82,19 +83,21 @@
 //! 7. The cartridge connector has no address bus: data, the five ROMC lines,
 //!    the two clocks, INT REQ and power. A cartridge is a set of F8 memory
 //!    devices ([`slot::Cartridge`]): a row of 3851 chips ([`slot::PsuSet`])
-//!    or a 3853 with ordinary memory behind it ([`smi_board::SmiBoard`]).
+//!    with or without a 1-bit RAM on two ports ([`ram_board::RamBoard`]), or
+//!    a 3853 with ordinary memory behind it ([`smi_board::SmiBoard`]).
 //!    [`board::Board`] walks the CPU, the two firmware chips and the
-//!    cartridge in every machine cycle. Neither
-//!    firmware chip has its interrupt pins wired; INT REQ comes only from the
-//!    connector. \[2] sheet 1 (derived), \[4] `Pinouts`.
+//!    cartridge in every machine cycle. Neither firmware chip has its
+//!    interrupt pins wired; INT REQ comes only from the connector. \[2] sheet 1 (derived), \[4] `Pinouts`.
 //!
 //! # Known unknowns
 //!
 //! - U-4080 — Clocks and video timing of the second board and of both PAL generations. [`Model::timing`] returns `None` for them.
-//! - U-4081 — Row palette encoding and the colour values.
+//! - U-4081 — Row palette encoding and the colour values: the references' table, not measured.
 //! - U-4082 — Write sequencer: the retrace phase in which the cell is written and what happens to overlapping requests.
 //! - U-4083 — 65 or 66 rows per frame on the first NTSC board. Use 66.
-//! - U-4084 — The data bus value when no device drives or several do, and the firmware chips' priority input.
+//! - U-4084 — The data bus value when no device drives or several do, and the firmware chips' priority input. Undriven reads give `FF`.
+//! - U-4100 — Port wiring of the 1-bit RAM boards. See [`ram_board`].
+//! - U-4101 — The addresses that switch the light of the 3853 board. See [`smi_board`].
 //!
 //! # References
 //!
@@ -108,6 +111,11 @@
 //!    `Reading_Controllers`, `VRAM`, `Accessing_VRAM`, `Resolution`,
 //!    `Outputting_Sound`.
 //! 5. `TopEmu`, `docs/research/channelf/hardware.md` and `plan.md`.
+//! 6. MAME at commit `43299ee947b34307404b8c726a19cefd1357d1ad`,
+//!    `src/mame/fairchild/channelf_v.cpp:9` and `:46`, read for behaviour only.
+//! 7. `BizHawk` at commit `b477505714cbfb0656f2022e3c904c007dbe2ab1`,
+//!    `src/BizHawk.Emulation.Cores/Consoles/Fairchild/ChannelF/ChannelF.IVideoProvider.cs:13`,
+//!    read for behaviour only.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -117,6 +125,7 @@ extern crate alloc;
 
 pub mod board;
 pub mod ports;
+pub mod ram_board;
 pub mod slot;
 pub mod smi_board;
 pub mod timing;

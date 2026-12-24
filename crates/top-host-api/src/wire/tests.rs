@@ -558,3 +558,23 @@ fn unknown_kinds_and_classes_are_refused() {
         Err(WireError::Truncated)
     );
 }
+
+/// ADR-0052: appending a domain moves no earlier tag.
+#[test]
+fn domain_tags_are_the_enum_values() {
+    for tag in 0..=19u16 {
+        let mut wire = Vec::new();
+        tag.put(&mut wire);
+        let domain = DomainId::get(&mut wire.as_slice()).unwrap();
+        assert_eq!(domain as u16, tag);
+        let mut again = Vec::new();
+        domain.put(&mut again);
+        assert_eq!(again, wire);
+    }
+    for tag in [20u16, u16::MAX] {
+        let mut wire = Vec::new();
+        tag.put(&mut wire);
+        let refused = DomainId::get(&mut wire.as_slice());
+        assert!(matches!(refused, Err(WireError::UnknownTag(found)) if found == tag));
+    }
+}

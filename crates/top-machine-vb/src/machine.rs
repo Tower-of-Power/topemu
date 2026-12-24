@@ -5,9 +5,9 @@
 //! sound as kernel outputs and the state chunks are listed as not written in the
 //! crate header.
 
+use top_cart::vb::Pak;
 use top_v810::{Bus, Cpu, Event, Grant, InterruptLines, Space, WordBus};
 use top_vb::map::{Interrupt, Requests};
-use top_vb::pak::Pak;
 use top_vip::Column;
 use top_vsu::CPU_CLOCKS_PER_CLOCK;
 

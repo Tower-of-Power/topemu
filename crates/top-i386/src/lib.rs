@@ -3,8 +3,12 @@
 //!
 //! Used in: Fujitsu FM Towns Marty (80386SX at 16 MHz, no coprocessor).
 //!
-//! **State.** The crate holds the data model and the decoder; execution
-//! arrives with the CPU tickets of `docs/research/marty/plan.md`.
+//! **State.** The crate holds the data model, the decoder, the executor of the
+//! instructions that need no privilege machinery, and the processor around it
+//! ([`Cpu`]) with real-mode interrupts and exceptions. Protected-mode transfers,
+//! system instructions, paging and instruction clocks arrive with the CPU
+//! tickets of `docs/research/marty/plan.md`; until then such an instruction
+//! reports [`Event::Missing`].
 //!
 //! # Overview
 //!
@@ -28,6 +32,9 @@
 //! | [`table`] | form of every opcode, register field and `LOCK` rules |
 //! | [`mod@fetch`] | instruction fetch through the code segment |
 //! | [`mod@decode`] | instruction decoder |
+//! | [`Cpu`] | interrupts, exceptions, single step, halt, shutdown |
+//! | `execute` | execution of one instruction |
+//! | [`disasm`] | text of one instruction |
 //! | [timing] | instruction clocks, bus and prefetch |
 //!
 //! # Register map
@@ -484,9 +491,12 @@
 
 pub mod access;
 mod bus;
+mod cpu;
 pub mod decode;
 pub mod descriptor;
+pub mod disasm;
 pub mod exception;
+mod execute;
 pub mod fetch;
 pub mod paging;
 pub mod regs;
@@ -495,7 +505,9 @@ pub mod timing;
 
 pub use access::{Fault, Intent, Port};
 pub use bus::{Bus, Cycle, Purpose, Reply, cycles};
+pub use cpu::{Cpu, Event};
 pub use decode::{Instruction, Source, Stop, decode};
+pub use disasm::{Line, disassemble};
 pub use exception::Exception;
 pub use fetch::fetch;
 pub use regs::{Mode, Registers, Seg, Segment};

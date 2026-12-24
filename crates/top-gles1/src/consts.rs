@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Enumerant values used by the state tables. Values are those of the public Khronos `gl.h`
-//! for OpenGL ES 1.1; names drop the `GL_` prefix. Only what [`crate::state`] needs is
-//! listed: the full enumerant set arrives with the entry points (ticket G-01).
+//! for OpenGL ES 1.1; names drop the `GL_` prefix. Only what [`crate::state`]
+//! and [`crate::set`] need is listed; the rest arrives with the entry points (ticket G-03).
 
 /// Error codes (`glGetError`).
 pub mod error {
@@ -12,6 +12,42 @@ pub mod error {
     pub const STACK_OVERFLOW: u32 = 0x0503;
     pub const STACK_UNDERFLOW: u32 = 0x0504;
     pub const OUT_OF_MEMORY: u32 = 0x0505;
+}
+
+/// Capabilities (`glEnable`, `glDisable`, `glIsEnabled`).
+pub mod capability {
+    pub const POINT_SMOOTH: u32 = 0x0B10;
+    pub const LINE_SMOOTH: u32 = 0x0B20;
+    pub const CULL_FACE: u32 = 0x0B44;
+    pub const LIGHTING: u32 = 0x0B50;
+    pub const COLOR_MATERIAL: u32 = 0x0B57;
+    pub const FOG: u32 = 0x0B60;
+    pub const DEPTH_TEST: u32 = 0x0B71;
+    pub const STENCIL_TEST: u32 = 0x0B90;
+    pub const NORMALIZE: u32 = 0x0BA1;
+    pub const ALPHA_TEST: u32 = 0x0BC0;
+    pub const DITHER: u32 = 0x0BD0;
+    pub const BLEND: u32 = 0x0BE2;
+    pub const COLOR_LOGIC_OP: u32 = 0x0BF2;
+    pub const SCISSOR_TEST: u32 = 0x0C11;
+    pub const TEXTURE_2D: u32 = 0x0DE1;
+    /// Clip plane `n` is `CLIP_PLANE0 + n`.
+    pub const CLIP_PLANE0: u32 = 0x3000;
+    /// Light `n` is `LIGHT0 + n`.
+    pub const LIGHT0: u32 = 0x4000;
+    pub const POLYGON_OFFSET_FILL: u32 = 0x8037;
+    pub const RESCALE_NORMAL: u32 = 0x803A;
+    pub const MULTISAMPLE: u32 = 0x809D;
+    pub const SAMPLE_ALPHA_TO_COVERAGE: u32 = 0x809E;
+    pub const SAMPLE_ALPHA_TO_ONE: u32 = 0x809F;
+    pub const SAMPLE_COVERAGE: u32 = 0x80A0;
+    pub const POINT_SPRITE_OES: u32 = 0x8861;
+}
+
+/// Pixel storage parameters (`glPixelStorei`).
+pub mod pixel_store {
+    pub const UNPACK_ALIGNMENT: u32 = 0x0CF5;
+    pub const PACK_ALIGNMENT: u32 = 0x0D05;
 }
 
 /// Comparison functions (alpha, depth and stencil tests).
@@ -152,6 +188,15 @@ pub mod hint {
     pub const DONT_CARE: u32 = 0x1100;
     pub const FASTEST: u32 = 0x1101;
     pub const NICEST: u32 = 0x1102;
+}
+
+/// Hint targets.
+pub mod hint_target {
+    pub const PERSPECTIVE_CORRECTION_HINT: u32 = 0x0C50;
+    pub const POINT_SMOOTH_HINT: u32 = 0x0C51;
+    pub const LINE_SMOOTH_HINT: u32 = 0x0C52;
+    pub const FOG_HINT: u32 = 0x0C54;
+    pub const GENERATE_MIPMAP_HINT: u32 = 0x8192;
 }
 
 /// First texture unit selector (`GL_TEXTURE0`); unit `n` is `TEXTURE0 + n`.

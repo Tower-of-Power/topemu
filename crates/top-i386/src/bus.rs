@@ -9,7 +9,7 @@ pub enum Purpose {
     Fetch,
     /// Program data.
     Data,
-    /// Descriptor, task state or page table entry.
+    /// Interrupt table entry, descriptor, task state or page table entry.
     System,
 }
 
