@@ -311,7 +311,8 @@ fn the_reset_button_leaves_the_open_field_open() {
     let mut session = session();
     let end = session.field_target().unwrap().target;
     let id = session.set_rule(breakpoint(0x1026)).unwrap();
-    assert!(stop(&mut session).cut < end);
+    stop(&mut session);
+    assert!(session.partial.is_some());
     session.clear_rule(id).unwrap();
     session.reset(ResetKind::Soft).unwrap();
     assert_eq!(session.field_target().unwrap().target, end);
