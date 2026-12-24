@@ -58,12 +58,11 @@ pub fn disassemble(bytes: &[u8], address: u32) -> Disassembly {
             }
             other => other,
         });
-    let text = match result {
-        Ok(text) => text,
-        Err(_) => {
-            input.pos = bytes.len();
-            "<truncated>".into()
-        }
+    let text = if let Ok(text) = result {
+        text
+    } else {
+        input.pos = bytes.len();
+        "<truncated>".into()
     };
     Disassembly {
         text,
@@ -173,9 +172,9 @@ impl Input<'_> {
         Ok(i32::from_be_bytes(self.long()?.to_be_bytes()))
     }
 
-    fn position(&self) -> u32 {
-        // Only instruction words count towards this offset.
-        self.address.wrapping_add(self.pos as u32)
+    fn position(&self) -> Result<u32> {
+        let offset = u32::try_from(self.pos).map_err(|_| DecodeError::Short)?;
+        Ok(self.address.wrapping_add(offset))
     }
 
     fn immediate(&mut self, size: Size) -> Result<String> {
@@ -195,7 +194,7 @@ impl Input<'_> {
     }
 
     fn indexed(&mut self, register: Option<u8>) -> Result<String> {
-        let pc = self.position();
+        let pc = self.position()?;
         let base = register.map_or_else(|| "pc".into(), |reg| format!("a{reg}"));
         let extension = Extension::decode(self.word()?).ok_or(DecodeError::Reserved)?;
         let Extension::Full {
@@ -265,7 +264,7 @@ impl Input<'_> {
             Mode::AbsoluteShort => format!("${:04x}.w", self.word()?),
             Mode::AbsoluteLong => format!("${:08x}.l", self.long()?),
             Mode::PcDisplacement => {
-                let base = self.position();
+                let base = self.position()?;
                 format!("(${:06x},pc)", target(base, self.signed_word()?.into()))
             }
             Mode::PcIndexed => self.indexed(None)?,
@@ -277,8 +276,8 @@ impl Input<'_> {
         self.ea(Mode::decode(op).ok_or(DecodeError::Reserved)?, size)
     }
 
+    #[allow(clippy::too_many_lines)] // One exhaustive match on the shared opcode decoder.
     fn instruction(&mut self, op: u16, family: Mnemonic) -> Result<String> {
-        use Mnemonic::*;
         use Size::{Byte, Long, Word};
 
         let reg = op & 7;
@@ -288,9 +287,22 @@ impl Input<'_> {
         let name = || format!("{family:?}").to_ascii_lowercase();
         let [_, low] = op.to_be_bytes();
         Ok(match family {
-            Undefined | LineA | LineF => return Err(DecodeError::Reserved),
-            Illegal | Reset | Nop | Rte | Rts | Trapv | Rtr => name(),
-            Ori | Andi | Eori | Subi | Addi | Cmpi => {
+            Mnemonic::Undefined | Mnemonic::LineA | Mnemonic::LineF => {
+                return Err(DecodeError::Reserved);
+            }
+            Mnemonic::Illegal
+            | Mnemonic::Reset
+            | Mnemonic::Nop
+            | Mnemonic::Rte
+            | Mnemonic::Rts
+            | Mnemonic::Trapv
+            | Mnemonic::Rtr => name(),
+            Mnemonic::Ori
+            | Mnemonic::Andi
+            | Mnemonic::Eori
+            | Mnemonic::Subi
+            | Mnemonic::Addi
+            | Mnemonic::Cmpi => {
                 let size = normal_size()?;
                 binary(
                     &name(),
@@ -299,10 +311,15 @@ impl Input<'_> {
                     self.operand(op, size)?,
                 )
             }
-            OriToCcr | OriToSr | AndiToCcr | AndiToSr | EoriToCcr | EoriToSr => {
+            Mnemonic::OriToCcr
+            | Mnemonic::OriToSr
+            | Mnemonic::AndiToCcr
+            | Mnemonic::AndiToSr
+            | Mnemonic::EoriToCcr
+            | Mnemonic::EoriToSr => {
                 let name = match family {
-                    OriToCcr | OriToSr => "ori",
-                    AndiToCcr | AndiToSr => "andi",
+                    Mnemonic::OriToCcr | Mnemonic::OriToSr => "ori",
+                    Mnemonic::AndiToCcr | Mnemonic::AndiToSr => "andi",
                     _ => "eori",
                 };
                 let (size, dest) = if op & 0x0040 == 0 {
@@ -312,7 +329,7 @@ impl Input<'_> {
                 };
                 binary(name, size, self.immediate(size)?, dest)
             }
-            Btst | Bchg | Bclr | Bset => {
+            Mnemonic::Btst | Mnemonic::Bchg | Mnemonic::Bclr | Mnemonic::Bset => {
                 let size = if op & 0x0038 == 0 { Long } else { Byte };
                 let bit = if direction {
                     format!("d{dest}")
@@ -321,7 +338,7 @@ impl Input<'_> {
                 };
                 binary(&name(), size, bit, self.operand(op, size)?)
             }
-            Movep => {
+            Mnemonic::Movep => {
                 let size = if op & 0x0040 == 0 { Word } else { Long };
                 let memory = format!("({},a{reg})", self.signed_word()?);
                 if op & 0x0080 == 0 {
@@ -330,47 +347,52 @@ impl Input<'_> {
                     binary("movep", size, data(dest), memory)
                 }
             }
-            Move | Movea => {
+            Mnemonic::Move | Mnemonic::Movea => {
                 let size = Size::from_move_field(op >> 12).ok_or(DecodeError::Reserved)?;
                 let dest = move_destination(op).ok_or(DecodeError::Reserved)?;
                 binary(&name(), size, self.operand(op, size)?, self.ea(dest, size)?)
             }
-            Negx | Clr | Neg | Not | Tst => {
+            Mnemonic::Negx | Mnemonic::Clr | Mnemonic::Neg | Mnemonic::Not | Mnemonic::Tst => {
                 let size = normal_size()?;
                 sized(&name(), size, self.operand(op, size)?)
             }
-            MoveFromSr | MoveFromCcr | MoveToSr | MoveToCcr => {
-                let special = if matches!(family, MoveFromCcr | MoveToCcr) {
+            Mnemonic::MoveFromSr
+            | Mnemonic::MoveFromCcr
+            | Mnemonic::MoveToSr
+            | Mnemonic::MoveToCcr => {
+                let special = if matches!(family, Mnemonic::MoveFromCcr | Mnemonic::MoveToCcr) {
                     "ccr"
                 } else {
                     "sr"
                 };
                 let operand = self.operand(op, Word)?;
-                if matches!(family, MoveFromSr | MoveFromCcr) {
+                if matches!(family, Mnemonic::MoveFromSr | Mnemonic::MoveFromCcr) {
                     binary("move", Word, special, operand)
                 } else {
                     binary("move", Word, operand, special)
                 }
             }
-            Nbcd | Tas => format!("{} {}", name(), self.operand(op, Byte)?),
-            LinkLong => binary(
+            Mnemonic::Nbcd | Mnemonic::Tas => format!("{} {}", name(), self.operand(op, Byte)?),
+            Mnemonic::LinkLong => binary(
                 "link",
                 Long,
                 addr(reg),
                 format_args!("#{}", self.signed_long()?),
             ),
-            Link => binary(
+            Mnemonic::Link => binary(
                 "link",
                 Word,
                 addr(reg),
                 format_args!("#{}", self.signed_word()?),
             ),
-            Swap => format!("swap d{reg}"),
-            Bkpt => format!("bkpt #{reg}"),
-            Pea | Jsr | Jmp => format!("{} {}", name(), self.operand(op, Long)?),
-            Ext => sized("ext", if op & 0x0040 == 0 { Word } else { Long }, data(reg)),
-            Extb => sized("extb", Long, data(reg)),
-            MovemToMemory | MovemToRegisters => {
+            Mnemonic::Swap => format!("swap d{reg}"),
+            Mnemonic::Bkpt => format!("bkpt #{reg}"),
+            Mnemonic::Pea | Mnemonic::Jsr | Mnemonic::Jmp => {
+                format!("{} {}", name(), self.operand(op, Long)?)
+            }
+            Mnemonic::Ext => sized("ext", if op & 0x0040 == 0 { Word } else { Long }, data(reg)),
+            Mnemonic::Extb => sized("extb", Long, data(reg)),
+            Mnemonic::MovemToMemory | Mnemonic::MovemToRegisters => {
                 let size = if op & 0x0040 == 0 { Word } else { Long };
                 let mode = Mode::decode(op).ok_or(DecodeError::Reserved)?;
                 let mask = self.word()?;
@@ -380,24 +402,24 @@ impl Input<'_> {
                     mask
                 });
                 let memory = self.ea(mode, size)?;
-                if family == MovemToMemory {
+                if family == Mnemonic::MovemToMemory {
                     binary("movem", size, list, memory)
                 } else {
                     binary("movem", size, memory, list)
                 }
             }
-            Trap => format!("trap #{}", op & 15),
-            Unlk => format!("unlk a{reg}"),
-            MoveUsp if op & 8 == 0 => binary("move", Long, addr(reg), "usp"),
-            MoveUsp => binary("move", Long, "usp", addr(reg)),
-            Stop => format!("stop {}", self.immediate(Word)?),
-            Rtd => format!("rtd #{}", self.signed_word()?),
-            Chk => {
+            Mnemonic::Trap => format!("trap #{}", op & 15),
+            Mnemonic::Unlk => format!("unlk a{reg}"),
+            Mnemonic::MoveUsp if op & 8 == 0 => binary("move", Long, addr(reg), "usp"),
+            Mnemonic::MoveUsp => binary("move", Long, "usp", addr(reg)),
+            Mnemonic::Stop => format!("stop {}", self.immediate(Word)?),
+            Mnemonic::Rtd => format!("rtd #{}", self.signed_word()?),
+            Mnemonic::Chk => {
                 let size = if op & 0x0080 == 0 { Long } else { Word };
                 binary("chk", size, self.operand(op, size)?, data(dest))
             }
-            Lea => format!("lea {},a{dest}", self.operand(op, Long)?),
-            Addq | Subq => {
+            Mnemonic::Lea => format!("lea {},a{dest}", self.operand(op, Long)?),
+            Mnemonic::Addq | Mnemonic::Subq => {
                 let size = normal_size()?;
                 let count = quick(dest);
                 binary(
@@ -407,9 +429,19 @@ impl Input<'_> {
                     self.operand(op, size)?,
                 )
             }
-            Scc | Dbcc | Trapcc | Bra | Bsr | Bcc => self.conditional(op, family)?,
-            Moveq => format!("moveq #{},d{dest}", i8::from_be_bytes([low])),
-            Or | Sub | Cmp | Eor | And | Add => {
+            Mnemonic::Scc
+            | Mnemonic::Dbcc
+            | Mnemonic::Trapcc
+            | Mnemonic::Bra
+            | Mnemonic::Bsr
+            | Mnemonic::Bcc => self.conditional(op, family)?,
+            Mnemonic::Moveq => format!("moveq #{},d{dest}", i8::from_be_bytes([low])),
+            Mnemonic::Or
+            | Mnemonic::Sub
+            | Mnemonic::Cmp
+            | Mnemonic::Eor
+            | Mnemonic::And
+            | Mnemonic::Add => {
                 let size = normal_size()?;
                 let operand = self.operand(op, size)?;
                 if direction {
@@ -418,37 +450,46 @@ impl Input<'_> {
                     binary(&name(), size, operand, data(dest))
                 }
             }
-            Suba | Cmpa | Adda => {
+            Mnemonic::Suba | Mnemonic::Cmpa | Mnemonic::Adda => {
                 let size = if direction { Long } else { Word };
                 binary(&name(), size, self.operand(op, size)?, addr(dest))
             }
-            Divu | Divs | Mulu | Muls => binary(&name(), Word, self.operand(op, Word)?, data(dest)),
-            Sbcd | Abcd | Pack | Unpk | Subx | Addx => {
+            Mnemonic::Divu | Mnemonic::Divs | Mnemonic::Mulu | Mnemonic::Muls => {
+                binary(&name(), Word, self.operand(op, Word)?, data(dest))
+            }
+            Mnemonic::Sbcd
+            | Mnemonic::Abcd
+            | Mnemonic::Pack
+            | Mnemonic::Unpk
+            | Mnemonic::Subx
+            | Mnemonic::Addx => {
                 let regs = if op & 8 == 0 {
                     format!("d{reg},d{dest}")
                 } else {
                     format!("-(a{reg}),-(a{dest})")
                 };
                 match family {
-                    Pack | Unpk => format!("{} {regs},{}", name(), self.immediate(Word)?),
-                    Subx | Addx => sized(&name(), normal_size()?, regs),
+                    Mnemonic::Pack | Mnemonic::Unpk => {
+                        format!("{} {regs},{}", name(), self.immediate(Word)?)
+                    }
+                    Mnemonic::Subx | Mnemonic::Addx => sized(&name(), normal_size()?, regs),
                     _ => format!("{} {regs}", name()),
                 }
             }
-            Cmpm => sized("cmpm", normal_size()?, format_args!("(a{reg})+,(a{dest})+")),
-            Exg => match (op >> 3) & 31 {
+            Mnemonic::Cmpm => sized("cmpm", normal_size()?, format_args!("(a{reg})+,(a{dest})+")),
+            Mnemonic::Exg => match (op >> 3) & 31 {
                 8 => format!("exg d{dest},d{reg}"),
                 9 => format!("exg a{dest},a{reg}"),
                 _ => format!("exg d{dest},a{reg}"),
             },
-            ShiftRegister | ShiftMemory => {
-                let kind = if family == ShiftMemory {
+            Mnemonic::ShiftRegister | Mnemonic::ShiftMemory => {
+                let kind = if family == Mnemonic::ShiftMemory {
                     (op >> 9) & 3
                 } else {
                     (op >> 3) & 3
                 };
                 let name = shift(kind, direction);
-                if family == ShiftMemory {
+                if family == Mnemonic::ShiftMemory {
                     sized(name, Word, self.operand(op, Word)?)
                 } else {
                     let count = if op & 0x0020 == 0 {
@@ -459,31 +500,41 @@ impl Input<'_> {
                     binary(name, normal_size()?, count, data(reg))
                 }
             }
-            Chk2Cmp2 | Callm | Rtm | Cas | Cas2 | Moves | MulLong | DivLong | Movec => {
-                self.extended(op, family)?
-            }
-            Bftst | Bfextu | Bfchg | Bfexts | Bfclr | Bfffo | Bfset | Bfins => {
-                self.bit_field(op, family, &name())?
-            }
+            Mnemonic::Chk2Cmp2
+            | Mnemonic::Callm
+            | Mnemonic::Rtm
+            | Mnemonic::Cas
+            | Mnemonic::Cas2
+            | Mnemonic::Moves
+            | Mnemonic::MulLong
+            | Mnemonic::DivLong
+            | Mnemonic::Movec => self.extended(op, family)?,
+            Mnemonic::Bftst
+            | Mnemonic::Bfextu
+            | Mnemonic::Bfchg
+            | Mnemonic::Bfexts
+            | Mnemonic::Bfclr
+            | Mnemonic::Bfffo
+            | Mnemonic::Bfset
+            | Mnemonic::Bfins => self.bit_field(op, family, &name())?,
         })
     }
 
     fn conditional(&mut self, op: u16, family: Mnemonic) -> Result<String> {
-        use Mnemonic::*;
         const CONDITIONS: [&str; 16] = [
             "t", "f", "hi", "ls", "cc", "cs", "ne", "eq", "vc", "vs", "pl", "mi", "ge", "lt", "gt",
             "le",
         ];
         let condition = CONDITIONS[usize::from((op >> 8) & 15)];
-        let base = self.position();
+        let base = self.position()?;
         Ok(match family {
-            Scc => format!("s{condition} {}", self.operand(op, Size::Byte)?),
-            Dbcc => format!(
+            Mnemonic::Scc => format!("s{condition} {}", self.operand(op, Size::Byte)?),
+            Mnemonic::Dbcc => format!(
                 "db{condition} d{},${:06x}",
                 op & 7,
                 target(base, self.signed_word()?.into())
             ),
-            Trapcc => {
+            Mnemonic::Trapcc => {
                 let name = format!("trap{condition}");
                 match op & 7 {
                     2 => sized(&name, Size::Word, self.immediate(Size::Word)?),
@@ -493,8 +544,8 @@ impl Input<'_> {
             }
             _ => {
                 let name = match family {
-                    Bra => "bra".into(),
-                    Bsr => "bsr".into(),
+                    Mnemonic::Bra => "bra".into(),
+                    Mnemonic::Bsr => "bsr".into(),
                     _ => format!("b{condition}"),
                 };
                 let (size, offset) = match op.to_be_bytes()[1] {
@@ -517,21 +568,20 @@ impl Input<'_> {
     }
 
     fn extended(&mut self, op: u16, family: Mnemonic) -> Result<String> {
-        use Mnemonic::*;
         use Size::Long;
         Ok(match family {
-            Rtm => {
+            Mnemonic::Rtm => {
                 let register = Register {
                     address: op & 8 != 0,
                     number: op & 7,
                 };
                 format!("rtm {register}")
             }
-            Callm => {
+            Mnemonic::Callm => {
                 let count = module_arguments(self.checked_word(0xff00)?);
                 format!("callm #{count},{}", self.operand(op, Long)?)
             }
-            Chk2Cmp2 => {
+            Mnemonic::Chk2Cmp2 => {
                 let check = BoundsCheck::from_word(self.checked_word(0x07ff)?);
                 let name = if check.trap { "chk2" } else { "cmp2" };
                 let size = Size::from_field(op >> 9).ok_or(DecodeError::Reserved)?;
@@ -542,7 +592,7 @@ impl Input<'_> {
                     Register::from(check.register),
                 )
             }
-            Cas => {
+            Mnemonic::Cas => {
                 let swap = CompareAndSwap::from_word(self.checked_word(0xfe38)?);
                 let size = cas_size(op);
                 sized(
@@ -556,7 +606,7 @@ impl Input<'_> {
                     ),
                 )
             }
-            Cas2 => {
+            Mnemonic::Cas2 => {
                 let first = self.checked_word(0x0e38)?;
                 let second = self.checked_word(0x0e38)?;
                 let left = CompareAndSwap::from_word(first);
@@ -572,7 +622,7 @@ impl Input<'_> {
                     ),
                 )
             }
-            Moves => {
+            Mnemonic::Moves => {
                 let movement = AlternateMove::from_word(self.checked_word(0x07ff)?);
                 let size = Size::from_field(op >> 6).ok_or(DecodeError::Reserved)?;
                 let address = self.operand(op, size)?;
@@ -583,7 +633,7 @@ impl Input<'_> {
                     binary("moves", size, address, register)
                 }
             }
-            Movec => {
+            Mnemonic::Movec => {
                 let movement = ControlMove::from_word(self.word()?).ok_or(DecodeError::Reserved)?;
                 let name = match movement.control {
                     ControlRegister::Sfc => "sfc",
@@ -602,33 +652,43 @@ impl Input<'_> {
                     format!("movec {register},{name}")
                 }
             }
-            MulLong | DivLong => {
-                let arithmetic = LongArithmetic::from_word(self.checked_word(0x83f8)?);
-                let divide = family == DivLong;
-                let pair = arithmetic.wide || (divide && arithmetic.high != arithmetic.low);
-                let name = match (divide, arithmetic.signed, pair && !arithmetic.wide) {
-                    (false, false, _) => "mulu",
-                    (false, true, _) => "muls",
-                    (true, false, false) => "divu",
-                    (true, true, false) => "divs",
-                    (true, false, true) => "divul",
-                    (true, true, true) => "divsl",
-                };
-                let low = arithmetic.low;
-                let dest = if pair {
-                    format!("d{}:d{low}", arithmetic.high)
-                } else {
-                    format!("d{low}")
-                };
-                binary(name, Long, self.operand(op, Long)?, dest)
+            Mnemonic::MulLong | Mnemonic::DivLong => {
+                self.long_arithmetic(op, family == Mnemonic::DivLong)?
             }
             _ => return Err(DecodeError::Reserved),
         })
     }
 
+    fn long_arithmetic(&mut self, op: u16, divide: bool) -> Result<String> {
+        let arithmetic = LongArithmetic::from_word(self.checked_word(0x83f8)?);
+        let pair = arithmetic.wide || (divide && arithmetic.high != arithmetic.low);
+        let name = match (divide, arithmetic.signed, pair && !arithmetic.wide) {
+            (false, false, _) => "mulu",
+            (false, true, _) => "muls",
+            (true, false, false) => "divu",
+            (true, true, false) => "divs",
+            (true, false, true) => "divul",
+            (true, true, true) => "divsl",
+        };
+        let low = arithmetic.low;
+        let dest = if pair {
+            format!("d{}:d{low}", arithmetic.high)
+        } else {
+            format!("d{low}")
+        };
+        Ok(binary(
+            name,
+            Size::Long,
+            self.operand(op, Size::Long)?,
+            dest,
+        ))
+    }
+
     fn bit_field(&mut self, op: u16, family: Mnemonic, name: &str) -> Result<String> {
-        use Mnemonic::*;
-        let has_register = matches!(family, Bfextu | Bfexts | Bfffo | Bfins);
+        let has_register = matches!(
+            family,
+            Mnemonic::Bfextu | Mnemonic::Bfexts | Mnemonic::Bfffo | Mnemonic::Bfins
+        );
         let word = self.checked_word(if has_register { 0x8000 } else { 0xf000 })?;
         // In the register forms, only three bits name the data register.
         if (word & 0x0800 != 0 && word & 0x0600 != 0) || (word & 0x0020 != 0 && word & 0x0018 != 0)
@@ -642,7 +702,7 @@ impl Input<'_> {
         let reg = bits.register;
         let field = format!("{operand}{{{offset}:{width}}}");
         Ok(match family {
-            Bfins => format!("{name} d{reg},{field}"),
+            Mnemonic::Bfins => format!("{name} d{reg},{field}"),
             _ if has_register => format!("{name} {field},d{reg}"),
             _ => format!("{name} {field}"),
         })
