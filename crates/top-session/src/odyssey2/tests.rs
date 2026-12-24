@@ -354,7 +354,7 @@ fn codes_reach_both_rams_and_the_cartridge() {
     assert_eq!(session.cheats(), &all);
 
     // The codes outlive the power switch and are no part of a state's launch.
-    session.reset(ResetKind::Hard).unwrap();
+    session.reset(ResetKind::PowerOn).unwrap();
     run(&mut session);
     assert_eq!([3, 0x20, 0x40, 0xbf].map(|at| byte(&session, at)), patched);
     let bytes = session.save_bytes(StateContext::File).unwrap();
