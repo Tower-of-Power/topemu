@@ -14,37 +14,37 @@ use crate::level::WithCoprocessor;
 extern crate alloc;
 
 /// Flat little-endian RAM that logs every cycle.
-struct Ram {
-    mem: Vec<u8>,
-    log: Vec<Cycle>,
+pub(crate) struct Ram {
+    pub(crate) mem: Vec<u8>,
+    pub(crate) log: Vec<Cycle>,
 }
 
 impl Ram {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             mem: alloc::vec![0; 0x1_0000],
             log: Vec::new(),
         }
     }
 
-    fn put32(&mut self, addr: u32, value: u32) {
+    pub(crate) fn put32(&mut self, addr: u32, value: u32) {
         let a = addr as usize;
         self.mem[a..a + 4].copy_from_slice(&value.to_le_bytes());
     }
 
-    fn get32(&self, addr: u32) -> u32 {
+    pub(crate) fn get32(&self, addr: u32) -> u32 {
         let a = addr as usize;
         u32::from_le_bytes(self.mem[a..a + 4].try_into().unwrap())
     }
 
     /// Place ARM opcodes from `addr` on.
-    fn arm(&mut self, addr: u32, ops: &[u32]) {
+    pub(crate) fn arm(&mut self, addr: u32, ops: &[u32]) {
         for (i, op) in ops.iter().enumerate() {
             self.put32(addr + 4 * i as u32, *op);
         }
     }
 
-    fn thumb(&mut self, addr: u32, ops: &[u16]) {
+    pub(crate) fn thumb(&mut self, addr: u32, ops: &[u16]) {
         for (i, op) in ops.iter().enumerate() {
             let a = addr as usize + 2 * i;
             self.mem[a..a + 2].copy_from_slice(&op.to_le_bytes());
