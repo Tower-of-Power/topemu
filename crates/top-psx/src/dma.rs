@@ -8,8 +8,8 @@
 //!
 //! # Overview
 //!
-//! Seven channels move 32-bit words between main RAM and a device while the
-//! CPU is stopped. Each channel has a base address, a block control and a
+//! Seven channels move 32-bit words between main RAM and a device. The CPU
+//! is modelled as stopped meanwhile (`consensus`, U-4587). Each channel has a base address, a block control and a
 //! channel control register; two shared registers hold priorities, enables
 //! and the interrupt state \[1] (`doc (psx-spx)`).
 //!
@@ -92,8 +92,13 @@
 //! 8. `DICR` bits 6..0 select interrupts after every block or list node
 //!    instead of at completion. Bit 15 is set by a bus error and by
 //!    software \[1].
-//! 9. The time one word takes differs per channel and device (U-4580). No
-//!    timing is computed here.
+//! 9. **Time.** One word takes 1 clock to or from the motion decoder, the
+//!    graphics chip and channel 6, 4 clocks for sound and 20 for the
+//!    expansion port. CD-ROM takes 24 clocks with the bus settings of the
+//!    firmware and 40 with those most programs choose. RAM adds one clock
+//!    per 16 words, and one per 8 words for sound \[1]. \[1] doubts its
+//!    figure for sound, and a list header costs 10 clocks, or 15 if words
+//!    follow (`single-source (Mednafen)` \[3]). U-4580.
 //! 10. A zero size or count means `0x1_0000` in every mode. Chopping in
 //!     request mode hangs the channel \[1]. Sync mode 3 is reserved
 //!     (U-4585).
@@ -106,6 +111,7 @@
 //! - U-4580: clocks per word on each channel.
 //! - U-4584: what a bus error does to the channel that caused it.
 //! - U-4585: sync mode 3, and bit 8 in linked-list mode.
+//! - U-4587: how far the CPU runs during a transfer.
 //!
 //! # References
 //!
@@ -113,6 +119,9 @@
 //!    Community specification.
 //! 2. `psx-spx`, "Memory Map", section "Memory Mirrors",
 //!    <https://psx-spx.consoledev.net/memorymap/>.
+//! 3. Mednafen `psx`:
+//!    `ref: beetle-psx-libretro@afb665d0b73fe47baac70106baf85802ac0f57a2:mednafen/psx/dma.c:605-616`.
+//!    Read for behaviour.
 
 use top_state::pod_struct;
 
@@ -368,6 +377,32 @@ pub const fn list_header(word: u32) -> (u32, u32) {
 #[must_use]
 pub const fn list_ends(next: u32) -> bool {
     next & MADR_MASK == LIST_END
+}
+
+/// Clocks of a CD-ROM word with the bus settings of the firmware (quirk 9).
+pub const CD_WORD_CLOCKS_FIRMWARE: u32 = 24;
+/// Clocks of a CD-ROM word with the bus settings most programs choose.
+pub const CD_WORD_CLOCKS_USUAL: u32 = 40;
+
+/// System clocks a run of `words` words takes on a channel, without the
+/// time its device needs (quirk 9). `cd_word` is the time of a CD-ROM word.
+#[must_use]
+pub const fn transfer_clocks(device: Device, words: u32, cd_word: u32) -> u32 {
+    match device {
+        Device::MdecIn | Device::MdecOut | Device::Gpu | Device::OrderingTable => {
+            words + words.div_ceil(16)
+        }
+        Device::Spu => words * 4 + words.div_ceil(8),
+        Device::Cdrom => words * cd_word,
+        Device::Expansion => words * 20,
+    }
+}
+
+/// System clocks to read a list header that announces `words` words
+/// (quirk 9).
+#[must_use]
+pub const fn list_header_clocks(words: u32) -> u32 {
+    if words == 0 { 10 } else { 15 }
 }
 
 /// The word channel 6 writes at `address`: a pointer to the word below, or
