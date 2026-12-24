@@ -12,24 +12,39 @@ use top_x86::{Disp16, ea16};
 use crate::{
     alu,
     bus::Bus,
-    regs::{AF, CF, DF, IF, OF, PF, Registers, SF, Seg, TF, ZF, gpr},
+    regs::{AF, CF, DF, IF, MD, OF, PF, Registers, SF, Seg, TF, ZF, gpr},
 };
 
 /// Vector of the non-maskable interrupt \[3].
 pub const NMI_VECTOR: u8 = 2;
 
-/// Clocks charged for entering an interrupt that was not started by an `INT`
-/// instruction. \[4] leaves the figure open; this is the count of `INT n`,
-/// used as a stand-in (U-4360).
-pub const INTERRUPT_ENTRY_CLOCKS: u32 = 10;
+/// Clocks of an interrupt entry: external, non-maskable, single step or
+/// exception. \[4] leaves the figure open. `single-source (Mesen2)` \[9]:
+/// thirty internal clocks, five bus accesses and the refill of the prefetch
+/// queue (U-4360).
+pub const INTERRUPT_ENTRY_CLOCKS: u32 = 36;
+
+/// What the same entry adds to the counts \[4] lists for `INT`, `INTO` and
+/// `BOUND`, which leave the interrupt processing out. From the totals of
+/// \[9] (U-4360).
+pub const INTERRUPT_SEQUENCE_CLOCKS: u32 = 32;
 
 /// Clocks charged for a segment, `LOCK` or repeat prefix. \[4] says "0 or 1"
-/// without the rule (U-4374).
+/// without the rule. In \[9] a prefix costs a clock only when the prefetch
+/// queue is short of bytes, which this core does not model (U-4374).
 pub const PREFIX_CLOCKS: u32 = 0;
 
-/// Clocks charged for opcodes with no documented count: the undefined
-/// opcodes, the coprocessor escapes and `SALC` (U-4360, U-4361).
+/// Clocks charged for the undefined opcodes and the coprocessor escapes.
+/// `single-source (Mesen2)` \[9].
 pub const UNLISTED_CLOCKS: u32 = 1;
+
+/// Clocks of `SALC`, which \[4] does not count. `single-source (Mesen2)` \[9].
+pub const SALC_CLOCKS: u32 = 8;
+
+/// Clocks a repeat prefix adds before the first element, also when the count
+/// is zero, and again when an interrupted instruction resumes.
+/// `single-source (Mesen2)` \[9].
+pub const REPEAT_SETUP_CLOCKS: u32 = 5;
 
 /// Shift counts are taken modulo 32, the 80186 rule. `inferred` from the
 /// statement of \[1] that the core follows the 80186.
@@ -69,6 +84,10 @@ pub struct Step {
 /// survives an instruction boundary, so a snapshot can be taken between any
 /// two steps.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is an independent latch of the processor and a savestate field"
+)]
 pub struct Cpu {
     #[id(1)]
     pub regs: Registers,
@@ -84,6 +103,13 @@ pub struct Cpu {
     /// Latched non-maskable interrupt request.
     #[id(5)]
     pub nmi: bool,
+    /// The last step left elements of a repeated string instruction to do.
+    #[id(6)]
+    pub repeating: bool,
+    /// Carry of the last multiply. Byte divides and `AAM` show it in their
+    /// undefined flags \[9].
+    #[id(7)]
+    pub multiply_carry: bool,
 }
 
 impl Cpu {
@@ -95,6 +121,8 @@ impl Cpu {
             halted: false,
             defer: false,
             nmi: false,
+            repeating: false,
+            multiply_carry: false,
         }
     }
 
@@ -112,13 +140,19 @@ impl Cpu {
     pub fn step<B: Bus>(&mut self, bus: &mut B, irq: bool) -> Step {
         let deferred = self.defer;
         self.defer = false;
+        let resumed = self.repeating;
+        self.repeating = false;
+        // A pending request ends a halt even with `IF` clear \[9].
+        self.halted &= !irq;
         let mut run = Run {
             cpu: self,
             bus,
             clocks: 0,
             seg: None,
             rep: Rep::None,
+            resumed,
             defer: false,
+            defer_trap: false,
         };
         let mut event = Event::Executed;
         let mut entered = false;
@@ -144,7 +178,6 @@ impl Cpu {
                 event: Event::Halted,
             };
         } else {
-            let trap = run.cpu.regs.flag(TF);
             let start = run.cpu.regs.ip;
             // A stream made only of prefixes never ends here, as on the chip.
             let opcode = loop {
@@ -160,7 +193,8 @@ impl Cpu {
             };
             if let Some(vector) = run.execute(opcode, start) {
                 event = Event::Interrupt(vector);
-            } else if trap {
+            } else if run.cpu.regs.flag(TF) && !run.defer_trap {
+                run.cpu.repeating = false;
                 run.enter(1);
                 run.clocks += INTERRUPT_ENTRY_CLOCKS;
                 event = Event::Interrupt(1);
@@ -200,7 +234,11 @@ struct Run<'a, B: Bus> {
     clocks: u32,
     seg: Option<Seg>,
     rep: Rep,
+    /// This step continues a repeated string instruction.
+    resumed: bool,
     defer: bool,
+    /// No single-step interrupt after this instruction.
+    defer_trap: bool,
 }
 
 impl<B: Bus> Run<'_, B> {
@@ -373,13 +411,14 @@ impl<B: Bus> Run<'_, B> {
     }
 
     /// Interrupt entry: push flags, `CS` and `IP`, clear `IF` and `TF`, load
-    /// the far pointer at `vector * 4` \[3].
+    /// the far pointer at `vector * 4` \[3]. The mode flag is set \[9].
     fn enter(&mut self, vector: u8) {
         let flags = self.cpu.regs.flags;
         let cs = self.cpu.regs.seg(Seg::Cs);
         let ip = self.cpu.regs.ip;
         self.push(flags);
         self.cpu.regs.set_flag(IF | TF, false);
+        self.cpu.regs.set_flag(MD, true);
         self.push(cs);
         self.push(ip);
         let table = u32::from(vector) * 4;
@@ -387,10 +426,59 @@ impl<B: Bus> Run<'_, B> {
         for (index, byte) in (0u32..).zip(pointer.iter_mut()) {
             *byte = self.bus.read(table + index, self.clocks);
         }
-        self.cpu
-            .regs
-            .set_seg(Seg::Cs, u16::from_le_bytes([pointer[2], pointer[3]]));
-        self.cpu.regs.ip = u16::from_le_bytes([pointer[0], pointer[1]]);
+        let segment = u16::from_le_bytes([pointer[2], pointer[3]]);
+        self.jump_far(segment, u16::from_le_bytes([pointer[0], pointer[1]]));
+    }
+
+    /// Load the flag word from the stack. Turning `IF` or `TF` on puts the
+    /// interrupt it allows off by one instruction \[3]\[9].
+    fn pop_flags(&mut self) {
+        let before = self.cpu.regs.flags;
+        let value = self.pop();
+        self.cpu.regs.set_flags(value);
+        let raised = self.cpu.regs.flags & !before;
+        self.defer |= raised & (IF | TF) != 0;
+        self.defer_trap |= raised & TF != 0;
+    }
+
+    /// Address operand of the instructions that need one: `LEA`, `LDS`,
+    /// `LES` and the far forms of `0xFF`. The manuals do not define their
+    /// register encodings; the chip still forms an address, from another set
+    /// of register pairs. `single-source (Mesen2)` \[9] (U-4361).
+    fn pointer(&self, place: Place) -> (Seg, u16) {
+        let index = match place {
+            Place::Mem(seg, offset) => return (seg, offset),
+            Place::Reg(index) => index,
+        };
+        let (a, b, seg) = match index {
+            0 => (gpr::BX, gpr::AX, Seg::Ds),
+            1 => (gpr::BX, gpr::CX, Seg::Ds),
+            2 => (gpr::BP, gpr::DX, Seg::Ss),
+            3 => (gpr::BP, gpr::BX, Seg::Ss),
+            4 => (gpr::SP, gpr::SI, Seg::Ds),
+            5 => (gpr::BP, gpr::DI, Seg::Ds),
+            6 => (gpr::BP, gpr::SI, Seg::Ss),
+            _ => (gpr::BX, gpr::DI, Seg::Ds),
+        };
+        let r = &self.cpu.regs.gpr;
+        (self.seg.unwrap_or(seg), r[a].wrapping_add(r[b]))
+    }
+
+    /// Read a far pointer: offset word, then segment word.
+    fn read_far(&mut self, place: Place) -> (u16, u16) {
+        let (seg, offset) = self.pointer(place);
+        let ip = self.read16(seg, offset);
+        (self.read16(seg, offset.wrapping_add(2)), ip)
+    }
+
+    /// Flags after a multiply. Carry and overflow tell whether the high half
+    /// is used; the manuals leave the others undefined and \[9] clears them,
+    /// the zero flag apart.
+    fn multiply_flags(&mut self, spill: bool, zero: bool) {
+        self.cpu.multiply_carry = spill;
+        self.cpu.regs.set_flag(AF | PF | SF, false);
+        self.cpu.regs.set_flag(CF | OF, spill);
+        self.cpu.regs.set_flag(ZF, zero);
     }
 
     fn condition(&self, code: u8) -> bool {
@@ -477,7 +565,7 @@ impl<B: Bus> Run<'_, B> {
                 let seg = Seg::from_bits(opcode >> 3);
                 let value = self.pop();
                 self.cpu.regs.set_seg(seg, value);
-                self.defer |= seg == Seg::Ss;
+                self.load_stack_segment(seg);
                 self.clocks += 3;
             }
             0x27 => self.decimal_adjust(false),
@@ -493,7 +581,7 @@ impl<B: Bus> Run<'_, B> {
                 self.clocks += 1;
             }
             // PUSH register. PUSH SP stores the decremented value, the 80186
-            // rule: `inferred` from \[1], to be confirmed by \[6].
+            // rule \[1]\[9].
             0x50..=0x57 => {
                 let index = opcode & 7;
                 let value = if usize::from(index) == gpr::SP {
@@ -530,15 +618,17 @@ impl<B: Bus> Run<'_, B> {
             // BOUND: exception 5 when the register is outside the signed pair.
             0x62 => {
                 let m = self.modrm();
-                if let Place::Mem(seg, offset) = m.place {
-                    let low = self.read16(seg, offset) as i16;
-                    let high = self.read16(seg, offset.wrapping_add(2)) as i16;
-                    let value = self.cpu.regs.reg16(m.reg) as i16;
-                    if !(low..=high).contains(&value) {
-                        self.clocks += 20;
-                        self.enter(5);
-                        return Some(5);
-                    }
+                let low = self.get(m.place, true) as i16;
+                let high = match m.place {
+                    Place::Mem(seg, offset) => self.read16(seg, offset.wrapping_add(2)) as i16,
+                    // Undefined: the register is both limits \[9] (U-4361).
+                    Place::Reg(_) => low,
+                };
+                let value = self.cpu.regs.reg16(m.reg) as i16;
+                if !(low..=high).contains(&value) {
+                    self.clocks += 20 + INTERRUPT_SEQUENCE_CLOCKS;
+                    self.enter(5);
+                    return Some(5);
                 }
                 self.clocks += 13;
             }
@@ -563,8 +653,7 @@ impl<B: Bus> Run<'_, B> {
                 };
                 let b = operand as i16;
                 let product = i32::from(a) * i32::from(b);
-                let fits = product == i32::from(product as i16);
-                self.cpu.regs.set_flag(CF | OF, !fits);
+                self.multiply_flags(product != i32::from(product as i16), true);
                 self.cpu.regs.set_reg16(m.reg, product as u16);
                 self.clocks += match m.place {
                     Place::Reg(_) => 3,
@@ -638,13 +727,11 @@ impl<B: Bus> Run<'_, B> {
                     Place::Mem(..) => 3,
                 };
             }
-            // LEA. A register operand has no address; the register is left
-            // unchanged (U-4361).
+            // LEA.
             0x8d => {
                 let m = self.modrm();
-                if let Place::Mem(_, offset) = m.place {
-                    self.cpu.regs.set_reg16(m.reg, offset);
-                }
+                let (_, offset) = self.pointer(m.place);
+                self.cpu.regs.set_reg16(m.reg, offset);
                 self.clocks += 1;
             }
             0x8e => {
@@ -652,7 +739,7 @@ impl<B: Bus> Run<'_, B> {
                 let value = self.get(m.place, true);
                 let seg = Seg::from_bits(m.reg);
                 self.cpu.regs.set_seg(seg, value);
-                self.defer |= seg == Seg::Ss;
+                self.load_stack_segment(seg);
                 self.clocks += match m.place {
                     Place::Reg(_) => 2,
                     Place::Mem(..) => 3,
@@ -706,10 +793,7 @@ impl<B: Bus> Run<'_, B> {
                 self.clocks += 2;
             }
             0x9d => {
-                let enabled = self.cpu.regs.flag(IF);
-                let value = self.pop();
-                self.cpu.regs.set_flags(value);
-                self.defer |= !enabled && self.cpu.regs.flag(IF);
+                self.pop_flags();
                 self.clocks += 3;
             }
             // SAHF.
@@ -783,13 +867,10 @@ impl<B: Bus> Run<'_, B> {
             // LES / LDS.
             0xc4 | 0xc5 => {
                 let m = self.modrm();
-                if let Place::Mem(seg, offset) = m.place {
-                    let value = self.read16(seg, offset);
-                    let segment = self.read16(seg, offset.wrapping_add(2));
-                    self.cpu.regs.set_reg16(m.reg, value);
-                    let target = if opcode == 0xc4 { Seg::Es } else { Seg::Ds };
-                    self.cpu.regs.set_seg(target, segment);
-                }
+                let (segment, value) = self.read_far(m.place);
+                self.cpu.regs.set_reg16(m.reg, value);
+                let target = if opcode == 0xc4 { Seg::Es } else { Seg::Ds };
+                self.cpu.regs.set_seg(target, segment);
                 self.clocks += 6;
             }
             0xc6 | 0xc7 => {
@@ -842,17 +923,17 @@ impl<B: Bus> Run<'_, B> {
             }
             0xcc => {
                 self.enter(3);
-                self.clocks += 9;
+                self.clocks += 9 + INTERRUPT_SEQUENCE_CLOCKS;
             }
             0xcd => {
                 let vector = self.fetch8();
                 self.enter(vector);
-                self.clocks += 10;
+                self.clocks += 10 + INTERRUPT_SEQUENCE_CLOCKS;
             }
             0xce => {
                 if self.cpu.regs.flag(OF) {
                     self.enter(4);
-                    self.clocks += 13;
+                    self.clocks += 13 + INTERRUPT_SEQUENCE_CLOCKS;
                 } else {
                     self.clocks += 6;
                 }
@@ -861,20 +942,24 @@ impl<B: Bus> Run<'_, B> {
             0xcf => {
                 let ip = self.pop();
                 let segment = self.pop();
-                let flags = self.pop();
-                self.cpu.regs.set_flags(flags);
+                self.pop_flags();
                 self.jump_far(segment, ip);
                 self.clocks += 10;
             }
             // AAM: divide AL by the operand; a zero operand is a divide error.
             0xd4 => {
                 let base = self.fetch8();
-                self.clocks += 16;
-                if base == 0 {
-                    self.enter(0);
-                    return Some(0);
-                }
                 let al = self.cpu.regs.reg8(0);
+                // Undefined flags as \[9] has them (U-4372).
+                self.cpu.regs.set_flag(AF | CF | OF, false);
+                if base == 0 {
+                    self.cpu.regs.set_flag(PF | SF, false);
+                    self.cpu.regs.set_flag(ZF, al < 0x40);
+                    self.cpu.regs.set_flag(CF | OF, self.cpu.multiply_carry);
+                    self.clocks += 12;
+                    return Some(self.divide_error());
+                }
+                self.clocks += 16;
                 self.cpu.regs.set_reg8(4, al / base);
                 self.cpu.regs.set_reg8(0, al % base);
                 alu::set_szp(&mut self.cpu.regs, u32::from(al % base), false);
@@ -894,7 +979,7 @@ impl<B: Bus> Run<'_, B> {
             0xd6 => {
                 let value = if self.cpu.regs.flag(CF) { 0xff } else { 0 };
                 self.cpu.regs.set_reg8(0, value);
-                self.clocks += UNLISTED_CLOCKS;
+                self.clocks += SALC_CLOCKS;
             }
             // XLAT.
             0xd7 => {
@@ -904,10 +989,10 @@ impl<B: Bus> Run<'_, B> {
                 self.cpu.regs.set_reg8(0, value);
                 self.clocks += 5;
             }
-            // Coprocessor escapes: no operation, the `ModRM` bytes are consumed
-            // \[3]. Whether the operand is read is not documented (U-4361).
+            // Coprocessor escapes: no operation \[3], always two bytes long;
+            // a displacement is not consumed \[9] (U-4361).
             0xd8..=0xdf => {
-                let _ = self.modrm();
+                self.fetch8();
                 self.clocks += UNLISTED_CLOCKS;
             }
             // LOOPNE, LOOPE, LOOP.
@@ -1003,35 +1088,35 @@ impl<B: Bus> Run<'_, B> {
             }
             0xfe | 0xff => self.group45(wide),
             // Undefined opcodes act as no-operations \[3]\[6]: 0x0F,
-            // 0x63-0x67 and 0xF1. Their lengths and 0xF1's behaviour are not
-            // documented (U-4361); one byte is consumed.
+            // 0x63-0x67 and 0xF1. One byte is consumed \[9] (U-4361).
             _ => self.clocks += UNLISTED_CLOCKS,
         }
         None
     }
 
     /// `DAA` (`subtract` false) and `DAS`: documented 8086 rules. The
-    /// overflow flag is undefined and left unchanged (U-4372).
+    /// overflow flag is undefined in the manuals; it is set when one of the
+    /// two steps overflows as a signed byte \[9] (U-4372).
     fn decimal_adjust(&mut self, subtract: bool) {
         let al = self.cpu.regs.reg8(0);
         let low = al & 0x0f > 9 || self.cpu.regs.flag(AF);
         let high = al > 0x99 || self.cpu.regs.flag(CF);
-        let mut value = al;
-        if low {
-            value = if subtract {
-                value.wrapping_sub(6)
-            } else {
-                value.wrapping_add(6)
-            };
+        let mut value = al as i8;
+        let mut overflow = false;
+        for (step, applies) in [(0x06, low), (0x60, high)] {
+            if applies {
+                let (next, signed) = if subtract {
+                    value.overflowing_sub(step)
+                } else {
+                    value.overflowing_add(step)
+                };
+                value = next;
+                overflow |= signed;
+            }
         }
-        if high {
-            value = if subtract {
-                value.wrapping_sub(0x60)
-            } else {
-                value.wrapping_add(0x60)
-            };
-        }
+        let value = value as u8;
         self.cpu.regs.set_reg8(0, value);
+        self.cpu.regs.set_flag(OF, overflow);
         self.cpu.regs.set_flag(AF, low);
         self.cpu.regs.set_flag(CF, high);
         alu::set_szp(&mut self.cpu.regs, u32::from(value), false);
@@ -1039,7 +1124,8 @@ impl<B: Bus> Run<'_, B> {
     }
 
     /// `AAA` (`subtract` false) and `AAS`: documented 8086 rules. Sign, zero,
-    /// parity and overflow are undefined and left unchanged (U-4372).
+    /// parity and overflow are undefined in the manuals and follow \[9]: they
+    /// tell only whether the adjustment took place (U-4372).
     fn ascii_adjust(&mut self, subtract: bool) {
         let al = self.cpu.regs.reg8(0);
         let ah = self.cpu.regs.reg8(4);
@@ -1056,22 +1142,27 @@ impl<B: Bus> Run<'_, B> {
         }
         self.cpu.regs.set_reg8(0, al & 0x0f);
         self.cpu.regs.set_reg8(4, ah);
-        self.cpu.regs.set_flag(AF | CF, adjust);
+        self.cpu.regs.set_flag(AF | CF | ZF, adjust);
+        self.cpu.regs.set_flag(SF, !adjust);
+        self.cpu.regs.set_flag(PF, true);
+        self.cpu.regs.set_flag(OF, false);
         self.clocks += 9;
     }
 
-    /// Group 3 (`0xF6`, `0xF7`): `TEST`, `TEST`, `NOT`, `NEG`, `MUL`, `IMUL`,
-    /// `DIV`, `IDIV` by the register field.
+    /// Group 3 (`0xF6`, `0xF7`): `TEST`, an undefined encoding, `NOT`, `NEG`,
+    /// `MUL`, `IMUL`, `DIV`, `IDIV` by the register field.
     fn group3(&mut self, wide: bool) -> Option<u8> {
         let m = self.modrm();
         let memory = matches!(m.place, Place::Mem(..));
         let value = self.get(m.place, wide);
         match m.reg {
-            0 | 1 => {
+            0 => {
                 let b = self.immediate(wide);
                 alu::logic(&mut self.cpu.regs, value & b, wide);
                 self.clocks += if memory { 2 } else { 1 };
             }
+            // Undefined: no operation, and no immediate \[9] (U-4361).
+            1 => self.clocks += if memory { 2 } else { 1 },
             2 => {
                 let mask = alu::mask(wide) as u16;
                 self.set(m.place, !value & mask, wide);
@@ -1083,10 +1174,8 @@ impl<B: Bus> Run<'_, B> {
                 self.clocks += if memory { 3 } else { 1 };
             }
             4 => {
-                // Unsigned multiply. Carry and overflow tell whether the high
-                // half is used. The zero flag is cleared on ASWAN and set on
-                // SPHINX \[6]; the other undefined flags are left unchanged
-                // (U-4372).
+                // Unsigned multiply. The zero flag is cleared on ASWAN and set
+                // on SPHINX \[6].
                 let high = if wide {
                     let product = u32::from(self.cpu.regs.gpr[gpr::AX]) * u32::from(value);
                     self.cpu.regs.gpr[gpr::AX] = product as u16;
@@ -1097,14 +1186,11 @@ impl<B: Bus> Run<'_, B> {
                     self.cpu.regs.gpr[gpr::AX] = product;
                     product >> 8 != 0
                 };
-                self.cpu.regs.set_flag(CF | OF, high);
-                self.cpu.regs.set_flag(ZF, self.cpu.chip == Chip::Sphinx);
+                self.multiply_flags(high, self.cpu.chip == Chip::Sphinx);
                 self.clocks += if memory { 4 } else { 3 };
             }
             5 => {
-                // Signed multiply. Carry and overflow tell whether the result
-                // needs the high half. Other flags are left unchanged
-                // (U-4372).
+                // Signed multiply. The zero flag is set on every chip \[9].
                 let spill = if wide {
                     let a = i32::from(self.cpu.regs.gpr[gpr::AX] as i16);
                     let product = a * i32::from(value as i16);
@@ -1117,150 +1203,207 @@ impl<B: Bus> Run<'_, B> {
                     self.cpu.regs.gpr[gpr::AX] = product as u16;
                     product != i16::from(product as i8)
                 };
-                self.cpu.regs.set_flag(CF | OF, spill);
+                self.multiply_flags(spill, true);
                 self.clocks += if memory { 4 } else { 3 };
             }
             signed => {
                 // Divide. The memory forms take one clock more \[4].
+                // A divisor of zero is found before the division starts \[9].
                 let signed = signed == 7;
                 self.clocks += match (signed, wide) {
+                    (false, _) if value == 0 => 12,
+                    (true, _) if value == 0 => 15,
                     (false, false) => 15,
                     (false, true) => 23,
                     (true, false) => 17,
                     (true, true) => 24,
                 } + u32::from(memory);
-                if !self.divide(value, wide, signed) {
-                    // The saved address is the next instruction, the 8086 and
-                    // V30 rule; flags after a divide error are per chip
-                    // (U-4372).
-                    self.enter(0);
-                    return Some(0);
+                let done = if signed {
+                    self.divide_signed(value, wide)
+                } else {
+                    self.divide_unsigned(value, wide)
+                };
+                if !done {
+                    return Some(self.divide_error());
                 }
             }
         }
         None
     }
 
-    /// Divide the accumulator pair by `divisor`. Returns false on a divide
-    /// error. The accepted range of a signed quotient is the full two's
-    /// complement range (U-4372).
-    fn divide(&mut self, divisor: u16, wide: bool, signed: bool) -> bool {
+    /// Enter vector 0 and return it. The saved address is the next
+    /// instruction, the 8086 and V30 rule.
+    fn divide_error(&mut self) -> u8 {
+        self.clocks += INTERRUPT_ENTRY_CLOCKS;
+        self.enter(0);
+        0
+    }
+
+    /// The accumulator pair a divide starts from.
+    fn dividend(&self, wide: bool) -> u32 {
+        let ax = u32::from(self.cpu.regs.gpr[gpr::AX]);
+        if wide {
+            u32::from(self.cpu.regs.gpr[gpr::DX]) << 16 | ax
+        } else {
+            ax
+        }
+    }
+
+    fn set_quotient(&mut self, quotient: u16, remainder: u16, wide: bool) {
+        if wide {
+            self.cpu.regs.gpr[gpr::AX] = quotient;
+            self.cpu.regs.gpr[gpr::DX] = remainder;
+        } else {
+            self.cpu.regs.set_reg8(0, quotient as u8);
+            self.cpu.regs.set_reg8(4, remainder as u8);
+        }
+    }
+
+    /// `DIV`. Returns false on a divide error. All flags are undefined in the
+    /// manuals and follow \[9]: a byte divide shows the carry of the last
+    /// multiply, and the zero flag, kept on an error, tells an exact division
+    /// with an odd quotient (U-4372).
+    fn divide_unsigned(&mut self, divisor: u16, wide: bool) -> bool {
+        let latch = !wide && self.cpu.multiply_carry;
+        self.cpu.regs.set_flag(AF | PF | SF, false);
+        self.cpu.regs.set_flag(CF | OF, latch);
         if divisor == 0 {
             return false;
         }
-        let ax = self.cpu.regs.gpr[gpr::AX];
-        let dx = self.cpu.regs.gpr[gpr::DX];
-        if signed {
-            let (dividend, divisor, low, high) = if wide {
-                let pair = (u32::from(dx) << 16) | u32::from(ax);
-                (
-                    i64::from(pair as i32),
-                    i64::from(divisor as i16),
-                    i64::from(i16::MIN),
-                    i64::from(i16::MAX),
-                )
-            } else {
-                (
-                    i64::from(ax as i16),
-                    i64::from(divisor as u8 as i8),
-                    i64::from(i8::MIN),
-                    i64::from(i8::MAX),
-                )
-            };
-            let quotient = dividend / divisor;
-            let remainder = dividend % divisor;
-            if !(low..=high).contains(&quotient) {
-                return false;
-            }
-            if wide {
-                self.cpu.regs.gpr[gpr::AX] = quotient as u16;
-                self.cpu.regs.gpr[gpr::DX] = remainder as u16;
-            } else {
-                self.cpu.regs.set_reg8(0, quotient as u8);
-                self.cpu.regs.set_reg8(4, remainder as u8);
-            }
+        let (dividend, divisor) = (self.dividend(wide), u32::from(divisor));
+        let (quotient, remainder) = (dividend / divisor, dividend % divisor);
+        if quotient > alu::mask(wide) {
+            return false;
+        }
+        self.set_quotient(quotient as u16, remainder as u16, wide);
+        let exact = remainder == 0 && quotient & 1 != 0;
+        self.cpu.regs.set_flag(ZF, exact);
+        true
+    }
+
+    /// `IDIV`. Returns false on a divide error. The most negative quotient is
+    /// one: the accepted range is symmetric. Flags, all undefined in the
+    /// manuals, and the case of the most negative dividend follow \[9]
+    /// (U-4372).
+    fn divide_signed(&mut self, divisor: u16, wide: bool) -> bool {
+        let latch = !wide && self.cpu.multiply_carry;
+        self.cpu.regs.set_flag(AF | PF | SF, false);
+        self.cpu.regs.set_flag(CF | OF, latch);
+        let (dividend, divisor, limit) = if wide {
+            (
+                i64::from(self.dividend(true) as i32),
+                i64::from(divisor as i16),
+                i64::from(i16::MAX),
+            )
         } else {
-            let dividend = if wide {
-                (u32::from(dx) << 16) | u32::from(ax)
+            (
+                i64::from(self.dividend(false) as i16),
+                i64::from(divisor as u8 as i8),
+                i64::from(i8::MAX),
+            )
+        };
+        if divisor == 0 {
+            // The most negative dividend over zero raises no error.
+            let lowest = if wide {
+                i64::from(i32::MIN)
             } else {
-                u32::from(ax)
+                i64::from(i16::MIN)
             };
-            let divisor = u32::from(divisor);
-            let quotient = dividend / divisor;
-            let remainder = dividend % divisor;
-            if quotient > alu::mask(wide) {
+            if dividend != lowest {
                 return false;
             }
             if wide {
-                self.cpu.regs.gpr[gpr::AX] = quotient as u16;
-                self.cpu.regs.gpr[gpr::DX] = remainder as u16;
+                self.set_quotient(0x8001, 0, true);
+                self.cpu.regs.set_flag(ZF, true);
             } else {
-                self.cpu.regs.set_reg8(0, quotient as u8);
-                self.cpu.regs.set_reg8(4, remainder as u8);
+                self.set_quotient(0x81, 0, false);
+                self.cpu.regs.set_flag(CF | OF | ZF, false);
+                self.cpu.regs.set_flag(PF | SF, true);
             }
+            return true;
+        }
+        let (quotient, remainder) = (dividend / divisor, dividend % divisor);
+        if !(-limit..=limit).contains(&quotient) {
+            return false;
+        }
+        self.set_quotient(quotient as u16, remainder as u16, wide);
+        if wide {
+            let exact = remainder == 0 && quotient & 1 != 0;
+            self.cpu.regs.set_flag(ZF, exact);
+        } else {
+            self.cpu.regs.set_flag(CF | OF, false);
+            alu::set_szp(&mut self.cpu.regs, quotient as u32, false);
         }
         true
     }
 
-    /// Groups 4 and 5 (`0xFE`, `0xFF`): `INC`, `DEC`, and for the word form
-    /// `CALL`, `CALL` far, `JMP`, `JMP` far, `PUSH`.
+    /// A load of `SS` puts every interrupt off by one instruction \[3].
+    fn load_stack_segment(&mut self, seg: Seg) {
+        self.defer |= seg == Seg::Ss;
+        self.defer_trap |= seg == Seg::Ss;
+    }
+
+    /// Groups 4 and 5 (`0xFE`, `0xFF`): `INC`, `DEC`, `CALL`, `CALL` far,
+    /// `JMP`, `JMP` far, `PUSH`. Only the first two have a byte form; the
+    /// others, undefined under `0xFE`, act on words there too \[9] (U-4361).
     fn group45(&mut self, wide: bool) {
         let m = self.modrm();
         let memory = matches!(m.place, Place::Mem(..));
-        match (m.reg, wide) {
-            (0 | 1, _) => {
+        match m.reg {
+            0 | 1 => {
                 let value = self.get(m.place, wide);
                 let value = alu::step(&mut self.cpu.regs, value, m.reg == 1, wide);
                 self.set(m.place, value, wide);
                 self.clocks += if memory { 3 } else { 1 };
             }
-            (2, true) => {
+            2 => {
                 let target = self.get(m.place, true);
                 let ret = self.cpu.regs.ip;
                 self.push(ret);
                 self.jump(target);
                 self.clocks += if memory { 6 } else { 5 };
             }
-            (4, true) => {
+            3 => {
+                let cs = self.cpu.regs.seg(Seg::Cs);
+                let ret = self.cpu.regs.ip;
+                self.push(cs);
+                self.push(ret);
+                let (segment, ip) = self.read_far(m.place);
+                self.jump_far(segment, ip);
+                self.clocks += 12;
+            }
+            4 => {
                 let target = self.get(m.place, true);
                 self.jump(target);
                 self.clocks += if memory { 5 } else { 4 };
             }
-            (3 | 5, true) => {
-                // Far forms need a memory operand; with a register operand
-                // the result is not documented (U-4361) and nothing is done.
-                if let Place::Mem(seg, offset) = m.place {
-                    let ip = self.read16(seg, offset);
-                    let segment = self.read16(seg, offset.wrapping_add(2));
-                    if m.reg == 3 {
-                        let cs = self.cpu.regs.seg(Seg::Cs);
-                        let ret = self.cpu.regs.ip;
-                        self.push(cs);
-                        self.push(ret);
-                    }
-                    self.jump_far(segment, ip);
-                }
-                self.clocks += if m.reg == 3 { 12 } else { 10 };
+            5 => {
+                let (segment, ip) = self.read_far(m.place);
+                self.jump_far(segment, ip);
+                self.clocks += 10;
             }
-            (6, true) => {
+            6 => {
                 let value = self.get(m.place, true);
                 self.push(value);
                 self.clocks += if memory { 2 } else { 1 };
             }
-            // Undefined encodings: no operation (U-4361).
+            // Undefined: no operation \[9] (U-4361).
             _ => self.clocks += UNLISTED_CLOCKS,
         }
     }
 
     /// One element of a string instruction. With a repeat prefix the count in
     /// `CX` is checked first and `IP` is put back to `start` while elements
-    /// remain, so interrupts are taken between elements. The per-element
-    /// counts are those of \[4]; the cost of the prefix and of a zero count is
-    /// not documented (U-4374).
+    /// remain, so interrupts are taken between elements. The counts of a
+    /// single element are those of \[4], the ones under a repeat prefix are
+    /// `single-source (Mesen2)` \[9] (U-4374).
     fn string(&mut self, opcode: u8, start: u16) {
         let wide = opcode & 1 != 0;
-        if self.rep != Rep::None && self.cpu.regs.gpr[gpr::CX] == 0 {
-            self.clocks += UNLISTED_CLOCKS;
+        let repeated = self.rep != Rep::None;
+        if repeated && !self.resumed {
+            self.clocks += REPEAT_SETUP_CLOCKS;
+        }
+        if repeated && self.cpu.regs.gpr[gpr::CX] == 0 {
             return;
         }
         let size: u16 = if wide { 2 } else { 1 };
@@ -1280,14 +1423,14 @@ impl<B: Bus> Run<'_, B> {
                 let value = self.port_read(dx, wide);
                 self.write(Seg::Es, di, value, wide);
                 to_target = true;
-                self.clocks += 5;
+                self.clocks += if repeated { 6 } else { 5 };
             }
             // OUTS.
             0x6e => {
                 let value = self.read(source, si, wide);
                 self.port_write(dx, value, wide);
                 from_source = true;
-                self.clocks += 5;
+                self.clocks += if repeated { 6 } else { 5 };
             }
             // MOVS.
             0xa4 => {
@@ -1295,7 +1438,7 @@ impl<B: Bus> Run<'_, B> {
                 self.write(Seg::Es, di, value, wide);
                 from_source = true;
                 to_target = true;
-                self.clocks += 5;
+                self.clocks += if repeated { 7 } else { 5 };
             }
             // CMPS.
             0xa6 => {
@@ -1305,21 +1448,21 @@ impl<B: Bus> Run<'_, B> {
                 from_source = true;
                 to_target = true;
                 compare = true;
-                self.clocks += 6;
+                self.clocks += if repeated { 10 } else { 6 };
             }
             // STOS.
             0xaa => {
                 let value = self.reg(0, wide);
                 self.write(Seg::Es, di, value, wide);
                 to_target = true;
-                self.clocks += 3;
+                self.clocks += if repeated { 6 } else { 3 };
             }
             // LODS.
             0xac => {
                 let value = self.read(source, si, wide);
                 self.set_reg(0, value, wide);
                 from_source = true;
-                self.clocks += 3;
+                self.clocks += if repeated { 6 } else { 3 };
             }
             // SCAS.
             _ => {
@@ -1328,7 +1471,7 @@ impl<B: Bus> Run<'_, B> {
                 alu::sub(&mut self.cpu.regs, a, b, false, wide);
                 to_target = true;
                 compare = true;
-                self.clocks += 4;
+                self.clocks += if repeated { 9 } else { 4 };
             }
         }
         if from_source {
@@ -1337,12 +1480,13 @@ impl<B: Bus> Run<'_, B> {
         if to_target {
             self.cpu.regs.gpr[gpr::DI] = di.wrapping_add(delta);
         }
-        if self.rep != Rep::None {
+        if repeated {
             let cx = self.cpu.regs.gpr[gpr::CX].wrapping_sub(1);
             self.cpu.regs.gpr[gpr::CX] = cx;
             let matched = self.cpu.regs.flag(ZF) == (self.rep == Rep::Equal);
             if cx != 0 && (!compare || matched) {
                 self.cpu.regs.ip = start;
+                self.cpu.repeating = true;
             }
         }
     }

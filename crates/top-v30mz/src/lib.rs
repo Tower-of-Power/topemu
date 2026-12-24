@@ -44,55 +44,77 @@
 //! 1. **Undefined opcodes do not trap.** Vectors 6 and 7 of the 80186 are
 //!    never raised: undefined opcodes and the coprocessor escapes
 //!    (`0xD8-0xDF`) run as no-operations \[3]\[6]. `single-source (WSdev)`,
-//!    `test-measured` \[6]. Their lengths and the behaviour of `0xF1` are not
-//!    documented (U-4361).
+//!    `test-measured` \[6]. `0x0F`, `0x63-0x67` and `0xF1` are one byte long
+//!    and the escapes two, whatever the second byte says \[9]. Undefined
+//!    encodings of the groups have effects of their own, listed in U-4361.
+//!    `single-source (Mesen2)`.
 //! 2. **`SALC` exists** at `0xD6` \[1]. `single-source (WSdev)`.
 //! 3. **Delayed interrupt recognition.** An interrupt is not taken at the
 //!    boundary after a move or pop into `SS`, after a prefix, after `STI` or
 //!    `POPF` that turns `IF` on, or (single step only) after an instruction
-//!    that turns `TF` on \[3]. `single-source (WSdev)`.
+//!    that turns `TF` on \[3]. `single-source (WSdev)`. `IRET` counts as
+//!    `POPF` \[9]. The single-step interrupt follows an instruction that ends
+//!    with `TF` set, so not one that clears it. `single-source (Mesen2)` \[9].
 //! 4. **`WAIT` always completes.** The poll input is tied on the WonderSwan,
-//!    so the instruction takes its ten clocks and continues \[4].
+//!    so the instruction takes its ten clocks and continues \[4]\[9].
+//!    `consensus`.
 //! 5. **Clock counts.** Totals per instruction are those of \[4], which marks
-//!    several as differing from the NEC data sheet. On top of them,
+//!    several as differing from the NEC data sheet. `single-source (WSdev)`.
+//!    On top of them,
 //!    `test-measured` on a WonderSwan Color \[7]: one clock for a word access
 //!    at an odd address, two clocks for an effective address that adds two
 //!    registers, one clock for a transfer to an odd address, plus the wait
 //!    states of the bus being accessed.
-//! 6. **Interrupt entry cost is not published** \[4]. The count of `INT n` is
-//!    used as a stand-in (U-4360). The position of each bus access inside an
-//!    instruction is not documented either; accesses are reported with the
-//!    running clock count.
-//! 7. **Prefix and repeat cost.** \[4] gives "0 or 1" for prefixes and leaves
-//!    the repeat section empty (U-4374). Repeated string instructions run one
-//!    element per step so that interrupts are taken between elements.
-//! 8. **Per-chip undefined flags.** After an unsigned multiply the zero flag
-//!    is clear on ASWAN and set on SPHINX and SPHINX2 \[6]. `test-measured`.
-//!    The other results that the manuals leave undefined are not tabulated
-//!    yet (U-4372).
-//! 9. **80186 rules taken on the strength of \[1]** (`inferred`, each to be
-//!    confirmed with \[6]): shift counts modulo 32, `PUSH SP` storing the
-//!    decremented value, `AAD` and `AAM` using their operand byte, the divide
-//!    error saving the address of the next instruction.
+//! 6. **Interrupt entry takes 36 clocks**, and the counts \[4] lists for
+//!    `INT`, `INTO` and `BOUND` leave 32 of them out \[9]. `single-source
+//!    (Mesen2)` (U-4360). The position of each bus access inside an
+//!    instruction is not documented; accesses are reported with the running
+//!    clock count.
+//! 7. **Repeated string instructions** run one element per step so that
+//!    interrupts are taken between elements. The prefix costs five clocks
+//!    before the first element, also for a count of zero, and an element
+//!    costs 7 (`MOVS`), 6 (`STOS`, `LODS`, `INS`, `OUTS`), 9 (`SCAS`) or 10
+//!    (`CMPS`), more than the same instruction alone \[9]. `single-source
+//!    (Mesen2)` (U-4374).
+//! 8. **Undefined flags.** After an unsigned multiply the zero flag is clear
+//!    on ASWAN and set on SPHINX and SPHINX2 \[6]. `test-measured`. The
+//!    results of the other instructions are those of \[9], the same on every
+//!    chip: see `alu` for the shifts and `cpu` for multiply, divide and the
+//!    adjustments. `single-source (Mesen2)` (U-4372).
+//! 9. **80186 rules** \[1], as \[9] has them too (`consensus`): shift counts
+//!    modulo 32, `PUSH SP` storing the decremented value, `AAD` and `AAM`
+//!    using their operand byte, the divide error saving the address of the
+//!    next instruction.
 //! 10. **The NMI input** is the low-battery detector of the system chip,
-//!     enabled by its port `0xB7` \[3].
+//!     enabled by its port `0xB7` \[3]. `single-source (WSdev)`.
+//! 11. **Halt.** `HLT` ends with any pending request. With `IF` clear the
+//!     processor goes on with the next instruction instead of taking the
+//!     interrupt \[9]. `single-source (Mesen2)`.
+//! 12. **Signed divide** refuses the most negative quotient, and the most
+//!     negative dividend over zero raises no error: it leaves `AL = 0x81`,
+//!     `AH = 0`, or `AX = 0x8001`, `DX = 0` \[9]. `single-source (Mesen2)`
+//!     (U-4372).
+//!
+//! # Not modelled
+//!
+//! The 16-byte prefetch queue \[9]. The counts of \[4] assume that the queue
+//! keeps up; long instructions that take one clock run faster here than on
+//! the chip (U-4360).
 //!
 //! # Sharing with a later 80386 core
 //!
-//! Kept separate on purpose (plan decision D2). Candidates for a shared crate
-//! once a second 8086-family core exists: the 16-bit `ModRM` effective
-//! address decode, the flag arithmetic of `alu`, the string-element frame and
-//! the encoding table of `table`. Timing, prefetch and protected mode share
-//! nothing.
+//! The 16-bit `ModRM` forms and the flag arithmetic are in `top-x86`. Timing,
+//! prefetch and protected mode share nothing (plan decision D2).
 //!
 //! # Known unknowns
 //!
-//! - U-4360: clock counts missing from the published table (interrupt entry,
-//!   `SALC`) and the position of bus accesses.
-//! - U-4361: lengths and effects of the undefined opcodes, `0xF1`, and the
-//!   undefined encodings of the groups.
-//! - U-4372: per-chip values of the flags the manuals leave undefined, and
-//!   the accepted quotient range of signed divide.
+//! Each is settled by the reference emulator \[9] and waits for a check on
+//! hardware.
+//!
+//! - U-4360: clock counts missing from the published table, the rows where
+//!   \[9] differs from it, and the position of bus accesses.
+//! - U-4361: undefined opcodes and undefined encodings of the groups.
+//! - U-4372: flags the manuals leave undefined, and signed divide.
 //! - U-4374: cost of prefixes and of the repeat prefixes per element.
 //!
 //! # References
@@ -111,6 +133,10 @@
 //! 6. `WSCpuTest` README, v0.7.6, <https://github.com/FluBBaOfWard/WSCpuTest>.
 //! 7. `WSTimingTest` README, v0.4.0, <https://github.com/FluBBaOfWard/WSTimingTest>.
 //! 8. WSdev wiki, "Timing", <https://ws.nesdev.org/wiki/Timing>.
+//! 9. Mesen2 at `b9fa69ddc6d0a331fb103fdb5eef6904305703c2`, the reference
+//!    emulator of this system (`docs/process/CLEAN-ROOM.md`):
+//!    `Core/WS/WsCpu.cpp` and `Core/WS/WsCpuPrefetch.cpp`. Lines per topic
+//!    are in the unknowns above.
 //!
 //! The project research with the wider context is
 //! `docs/research/wswan/README.md`.
@@ -140,8 +166,8 @@ mod tests;
 
 pub use bus::Bus;
 pub use cpu::{
-    Chip, Cpu, Event, INTERRUPT_ENTRY_CLOCKS, NMI_VECTOR, PREFIX_CLOCKS, SHIFT_COUNT_MASK, Step,
-    UNLISTED_CLOCKS,
+    Chip, Cpu, Event, INTERRUPT_ENTRY_CLOCKS, INTERRUPT_SEQUENCE_CLOCKS, NMI_VECTOR, PREFIX_CLOCKS,
+    REPEAT_SETUP_CLOCKS, SALC_CLOCKS, SHIFT_COUNT_MASK, Step, UNLISTED_CLOCKS,
 };
 pub use regs::{Registers, Seg};
 pub use table::{FORMS, Form};

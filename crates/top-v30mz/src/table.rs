@@ -28,15 +28,17 @@ pub enum Form {
     /// `ModRM`, then a 16-bit immediate (`0x69`).
     RmImm16,
     /// `ModRM`; an immediate of the operand size follows only when the
-    /// register field is 0 or 1 (`TEST`).
+    /// register field is 0 (`TEST`).
     Group3,
     /// Immediate of the operand size (opcode bit 0) for the accumulator.
     AccImm,
     /// Immediate for the register in the low three opcode bits; a word when
     /// opcode bit 3 is set.
     RegImm,
-    /// One immediate byte: interrupt number, port, `AAM` / `AAD` base or a
-    /// sign-extended value for `PUSH`.
+    /// One immediate byte: interrupt number, port, `AAM` / `AAD` base, a
+    /// sign-extended value for `PUSH`, or the second byte of a coprocessor
+    /// escape. That byte has the shape of a `ModRM` byte, but no displacement
+    /// follows it \[9] (U-4361).
     Imm8,
     /// One immediate word.
     Imm16,
@@ -50,8 +52,8 @@ pub enum Form {
     Far,
     /// `ENTER`: a word, then a byte.
     Enter,
-    /// Not defined by the instruction set. Runs as a no-operation \[3]\[6];
-    /// its real length is not documented (U-4361).
+    /// Not defined by the instruction set. Runs as a no-operation \[3]\[6] of
+    /// one byte \[9] (U-4361).
     Undefined,
 }
 
@@ -82,7 +84,7 @@ pub const fn trailing_bytes(opcode: u8, modrm_reg: u8) -> u8 {
         Form::Implied | Form::Prefix | Form::RmReg | Form::RegRm | Form::Rm | Form::Undefined => 0,
         Form::RmImm | Form::AccImm => sized,
         Form::Group3 => {
-            if modrm_reg < 2 {
+            if modrm_reg == 0 {
                 sized
             } else {
                 0
@@ -132,7 +134,7 @@ pub const FORMS: [Form; 256] = [
     MO, MO, MO, MO, IM, IM, IM, IM, AI, AI, IM, IM, IM, IM, IM, IM, // 0xA0
     RI, RI, RI, RI, RI, RI, RI, RI, RI, RI, RI, RI, RI, RI, RI, RI, // 0xB0
     E8, E8, IW, IM, RM, RM, EI, EI, EN, IM, IW, IM, IM, I8, IM, IM, // 0xC0
-    RM, RM, RM, RM, I8, I8, IM, IM, RM, RM, RM, RM, RM, RM, RM, RM, // 0xD0
+    RM, RM, RM, RM, I8, I8, IM, IM, I8, I8, I8, I8, I8, I8, I8, I8, // 0xD0
     J8, J8, J8, J8, I8, I8, I8, I8, JW, JW, FP, J8, IM, IM, IM, IM, // 0xE0
     PX, UD, PX, PX, IM, IM, G3, G3, IM, IM, IM, IM, IM, IM, RM, RM, // 0xF0
 ];

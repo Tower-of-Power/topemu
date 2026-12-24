@@ -85,7 +85,8 @@
 //!    new bit 0, the tap chosen from eight positions \[13]\[17].
 //!    `single-source (WSdev)`, sequence lengths `test-measured`.
 //! 10. **Open bus.** An unmapped port reads `0x90` on ASWAN and on the colour
-//!     chips in monochrome mode \[4]. `single-source (WSdev)`.
+//!     chips in monochrome mode \[4], `single-source (WSdev)`, and `0x00` in
+//!     colour mode, `single-source (Mesen2)` (U-4376).
 //! 11. **Internal EEPROM.** The port interface moves whole 16-bit words. The
 //!     protect bit cannot be cleared and blocks writes from word `0x30`
 //!     \[15]. `single-source (WSdev)`.

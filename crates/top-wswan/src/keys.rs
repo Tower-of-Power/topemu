@@ -46,8 +46,8 @@ impl Held {
 ///
 /// The Y and X groups are plain on the page. For the third group the page's
 /// drawing puts Start on bit 1, A on bit 2 and B on bit 3, while its mask
-/// convention lists them one bit lower; the drawing is followed here and the
-/// question is U-4373.
+/// convention lists them one bit lower; the drawing is followed here, as
+/// the reference emulator does (U-4373).
 pub const MATRIX: [[Option<Button>; 4]; 3] = [
     [
         Some(Button::Y1),
@@ -64,8 +64,8 @@ pub const MATRIX: [[Option<Button>; 4]; 3] = [
     [None, Some(Button::Start), Some(Button::A), Some(Button::B)],
 ];
 
-/// A held button reads as one. The page does not state the polarity; this
-/// is a stand-in until U-4373 is settled, not a measurement.
+/// A held button reads as one. The page does not state the polarity;
+/// `single-source (Mesen2)` (U-4373).
 pub const PRESSED_READS_ONE: bool = true;
 
 /// Read of port `0xB5`: bits 6..4 return the group select as written, bits

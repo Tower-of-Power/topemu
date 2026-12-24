@@ -2,13 +2,13 @@
 //! Flag arithmetic on the register file: `top-x86` at this core's two operand
 //! widths. Operands of byte operations arrive already limited to eight bits.
 //!
-//! The results the manuals leave undefined are measured per chip by \[6] and
-//! not yet tabulated here (U-4372). Until then this core keeps the fixed
-//! rules of `top-x86`; a correction for one chip belongs in this module.
+//! The results the manuals leave undefined follow \[9], `single-source
+//! (Mesen2)` (U-4372). Where they differ from the fixed rules of `top-x86`
+//! they are corrected here.
 
 use top_x86::{Flagged, Width};
 
-use crate::regs::Registers;
+use crate::regs::{AF, CF, OF, Registers};
 
 const fn width(wide: bool) -> Width {
     if wide { Width::Word } else { Width::Byte }
@@ -62,9 +62,32 @@ pub(crate) fn step(r: &mut Registers, value: u16, down: bool, wide: bool) -> u16
 }
 
 /// The shift and rotate group. `count` is the count after the processor's
-/// masking.
+/// masking. Beyond the manuals, this core \[9]
+///
+/// - answers zero for the undefined operation 6 and keeps the flags,
+/// - computes the overflow flag for a count of zero too, and with it the
+///   sign, zero and parity flags of a shift,
+/// - clears the auxiliary carry in a shift.
 pub(crate) fn shift(r: &mut Registers, op: u8, value: u16, count: u8, wide: bool) -> u16 {
+    let op = op & 7;
+    if op == 6 {
+        return 0;
+    }
     let flags = u32::from(r.flags);
     let result = top_x86::shift(flags, op, u32::from(value), count, width(wide));
-    commit(r, result)
+    let value = commit(r, result);
+    if count == 0 {
+        let sign = width(wide).sign();
+        let bits = result.value;
+        let overflow = match op {
+            0 | 2 | 4 => (bits & sign != 0) != r.flag(CF),
+            _ => (bits ^ (bits << 1)) & sign != 0,
+        };
+        r.set_flag(OF, overflow);
+    }
+    if op >= 4 {
+        set_szp(r, result.value, wide);
+        r.set_flag(AF, false);
+    }
+    value
 }

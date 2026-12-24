@@ -495,18 +495,19 @@ hash; they are never committed.
 
 ## 15. Reference emulator candidates
 
-Named from their public documentation only; no source was read.
+Chosen from their public documentation. Mesen2 was then pinned in
+[CLEAN-ROOM.md](../../process/CLEAN-ROOM.md) and read for the open questions.
 
 | Emulator | Licence | Trusted for |
 |---|---|---|
-| Mesen2 (and its successor MesenCE) | GPL-3.0 | proposed reference: debugger-grade core by the same author as the NES / SNES / PCE references already used here |
+| Mesen2 (and its successor MesenCE) | GPL-3.0 | reference: debugger-grade core by the same author as the NES / SNES / PCE references already used here |
 | ares | ISC | second voice; reference for how systems compose |
 | MiSTer WonderSwan core | open HDL | third voice, verified against hardware with its own test programs |
 | Mednafen `wswan` | GPL-2.0 | legacy comparison only: its documentation states that it lacks prefetch emulation and patches one title for it |
 | MAME | GPL-2.0+ / BSD-3-Clause files | comparison for mapper and accessory coverage |
 
-The guardian confirms the reference row before the first behaviour spec is
-written.
+What the reference does for each open question is in the file of that
+unknown, with its lines.
 
 ## Open questions
 
