@@ -147,8 +147,12 @@ fn current_values_and_texture_selectors() {
 #[test]
 fn viewport_and_rasterisation() {
     accepts(
-        |c| c.viewport(-5, 7, 0, 100_000),
-        |c| c.raster.viewport = [-5, 7, 0, 100_000],
+        |c| c.viewport(-5, 7, 0, 4096),
+        |c| c.raster.viewport = [-5, 7, 0, 4096],
+    );
+    accepts(
+        |c| c.viewport(1, 2, 4097, 100_000),
+        |c| c.raster.viewport = [1, 2, 4096, 4096],
     );
     rejects(error::INVALID_VALUE, |c| c.viewport(0, 0, -1, 1));
     rejects(error::INVALID_VALUE, |c| c.viewport(0, 0, 1, -1));

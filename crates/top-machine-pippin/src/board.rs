@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The units behind the processor and the routing of each access.
+
+use top_pippin::{
+    dma::Channel,
+    interrupt::InterruptController,
+    map::{DmaChannel, Interrupt, Region, Unit},
+    memory::Memory,
+};
+use top_ppc::{Access, Bus, BusFault, Size};
+
+use crate::reach::{Master, Reach, Refusal, reach};
+
+/// The interrupt source of each DMA channel.
+const SOURCES: [Interrupt; 11] = [
+    Interrupt::DmaScsi,
+    Interrupt::DmaFloppy,
+    Interrupt::DmaEthernetTransmit,
+    Interrupt::DmaEthernetReceive,
+    Interrupt::DmaSerialATransmit,
+    Interrupt::DmaSerialAReceive,
+    Interrupt::DmaSerialBTransmit,
+    Interrupt::DmaSerialBReceive,
+    Interrupt::DmaAudioOut,
+    Interrupt::DmaAudioIn,
+    Interrupt::DmaScsiFast,
+];
+/// Number of DMA channels.
+pub(crate) const CHANNELS: usize = SOURCES.len();
+
+/// Everything on the board but the processor.
+pub struct Board {
+    pub(crate) memory: Memory,
+    pub(crate) interrupts: InterruptController,
+    pub(crate) channels: [Channel; CHANNELS],
+    /// The access that stops the run, until the machine takes it.
+    pub(crate) refusal: Option<Refusal>,
+    /// Stores by a channel inside an access of the processor, which cannot
+    /// see them until its part ends: address and bytes.
+    pub(crate) stored: [Option<(u32, u32)>; 2],
+}
+
+/// The bus as a DMA channel sees it. `stored` hears of each store to memory.
+struct ChannelBus<'a, F> {
+    memory: &'a mut Memory,
+    refusal: &'a mut Option<Refusal>,
+    channel: u8,
+    stored: F,
+}
+
+impl<F> ChannelBus<'_, F> {
+    /// No device answers a channel: whether one can is not known.
+    fn refuses(&mut self, address: u32, size: Size, write: bool) -> bool {
+        let Region::Device(unit, _) = self.memory.region(address, size) else {
+            return false;
+        };
+        let master = Master::Channel(self.channel);
+        self.refusal
+            .get_or_insert(access(unit, address, size, write, master));
+        true
+    }
+}
+
+impl<F: FnMut(u32, u32)> Bus for ChannelBus<'_, F> {
+    fn read(&mut self, address: u32, size: Size, kind: Access) -> Result<u64, BusFault> {
+        if self.refuses(address, size, false) {
+            return Err(BusFault);
+        }
+        self.memory.read(address, size, kind)
+    }
+
+    fn write(&mut self, address: u32, size: Size, value: u64) -> Result<(), BusFault> {
+        if self.refuses(address, size, true) {
+            return Err(BusFault);
+        }
+        (self.stored)(address, size.bytes());
+        self.memory.write(address, size, value)
+    }
+}
+
+const fn access(unit: Unit, address: u32, size: Size, write: bool, master: Master) -> Refusal {
+    Refusal::Access {
+        unit,
+        address,
+        size,
+        write,
+        master,
+    }
+}
+
+/// The channel and the register that an offset in the I/O controller
+/// selects.
+fn channel_register(offset: u32) -> Option<(usize, u32)> {
+    let inside = offset.checked_sub(DmaChannel::Scsi.registers())?;
+    let channel = (inside >> 8) as usize;
+    (channel < CHANNELS).then_some((channel, inside & 0xFF))
+}
+
+impl Board {
+    pub(crate) const fn new(memory: Memory) -> Self {
+        Self {
+            memory,
+            interrupts: InterruptController::new(),
+            channels: [const { Channel::new() }; CHANNELS],
+            refusal: None,
+            stored: [None; 2],
+        }
+    }
+
+    /// The memories and the host bridge.
+    #[must_use]
+    pub const fn memory(&self) -> &Memory {
+        &self.memory
+    }
+
+    #[must_use]
+    pub const fn interrupts(&self) -> &InterruptController {
+        &self.interrupts
+    }
+
+    /// The DMA channels by number.
+    #[must_use]
+    pub const fn channels(&self) -> &[Channel; CHANNELS] {
+        &self.channels
+    }
+
+    /// Crate note 9.
+    pub(crate) fn reset(&mut self) {
+        self.memory.bridge = top_pippin::bridge::HostBridge::new();
+        self.interrupts = InterruptController::new();
+        for channel in &mut self.channels {
+            channel.reset();
+        }
+    }
+
+    /// Lets every channel do one step, in the order of their numbers.
+    /// `stored` hears of each store.
+    pub(crate) fn serve_channels(&mut self, mut stored: impl FnMut(u32, u32)) {
+        for (number, channel) in self.channels.iter_mut().enumerate() {
+            let mut bus = ChannelBus {
+                memory: &mut self.memory,
+                refusal: &mut self.refusal,
+                channel: number as u8,
+                stored: &mut stored,
+            };
+            let progress = channel.step(&mut bus);
+            if progress == (top_pippin::dma::Progress::Ran { interrupt: true }) {
+                self.interrupts.drive(SOURCES[number], true);
+            }
+        }
+    }
+
+    /// The little-endian register at the word `offset` of the I/O
+    /// controller.
+    fn io_register(&self, offset: u32) -> Option<u32> {
+        match channel_register(offset) {
+            Some((channel, register)) => self.channels[channel].read(register),
+            None => self.interrupts.read(offset),
+        }
+    }
+
+    /// Reads `size` bytes at `offset`, or `None` when no register is there.
+    fn io_read(&self, offset: u32, size: Size) -> Option<u64> {
+        let first = (offset & 3) as usize;
+        let bytes = self.io_register(offset & !3)?.to_le_bytes();
+        let lanes = bytes.get(first..first + size.bytes() as usize)?;
+        Some(
+            lanes
+                .iter()
+                .fold(0, |value, &byte| value << 8 | u64::from(byte)),
+        )
+    }
+
+    /// Writes a whole register. Returns `false` when there is none.
+    fn io_write(&mut self, offset: u32, size: Size, value: u64) -> bool {
+        if size != Size::Word || offset & 3 != 0 {
+            return false;
+        }
+        let value = (value as u32).swap_bytes();
+        let Some((number, register)) = channel_register(offset) else {
+            return self.interrupts.write(offset, value);
+        };
+        let stored = &mut self.stored;
+        let mut bus = ChannelBus {
+            memory: &mut self.memory,
+            refusal: &mut self.refusal,
+            channel: number as u8,
+            stored: |address, bytes| {
+                // A register write stores a status and a count at most.
+                if let Some(free) = stored.iter_mut().find(|entry| entry.is_none()) {
+                    *free = Some((address, bytes));
+                }
+            },
+        };
+        let requests = self.channels[number].write(&mut bus, register, value);
+        if requests == Some(true) {
+            self.interrupts.drive(SOURCES[number], true);
+        }
+        requests.is_some()
+    }
+}
+
+/// The bus of the processor. An access that is refused ends without an
+/// effect; the machine then drops the whole part.
+impl Bus for Board {
+    fn read(&mut self, address: u32, size: Size, kind: Access) -> Result<u64, BusFault> {
+        let Region::Device(unit, offset) = self.memory.region(address, size) else {
+            return self.memory.read(address, size, kind);
+        };
+        let value = match reach(unit) {
+            Reach::Bridge => return self.memory.read(address, size, kind),
+            Reach::IoController => self.io_read(offset, size),
+            Reach::Refused(_) => None,
+        };
+        Ok(value.unwrap_or_else(|| {
+            self.refusal = Some(access(unit, address, size, false, Master::Processor));
+            0
+        }))
+    }
+
+    fn write(&mut self, address: u32, size: Size, value: u64) -> Result<(), BusFault> {
+        let Region::Device(unit, offset) = self.memory.region(address, size) else {
+            return self.memory.write(address, size, value);
+        };
+        let done = match reach(unit) {
+            Reach::Bridge => return self.memory.write(address, size, value),
+            Reach::IoController => self.io_write(offset, size, value),
+            Reach::Refused(_) => false,
+        };
+        if !done {
+            self.refusal = Some(access(unit, address, size, true, Master::Processor));
+        }
+        Ok(())
+    }
+}

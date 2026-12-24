@@ -49,7 +49,11 @@ fn field_cost(field: u64, percent: u64) -> Duration {
 }
 
 pub(crate) struct ScriptedPattern {
+    /// The field rate is `fps / fps_divisor`.
     pub(crate) fps: u64,
+    pub(crate) fps_divisor: NonZeroU64,
+    /// Stereo frames of sound in each field, at most `FIELD`.
+    pub(crate) samples: u64,
     pub(crate) fixture: TestPatternSession,
     pub(crate) mark_audio: bool,
     pub(crate) pad_events: mpsc::Sender<(u64, HostEvent)>,
@@ -81,7 +85,14 @@ impl RuntimeSession for ScriptedPattern {
     }
 
     fn ticks_per_second(&self) -> NonZeroU64 {
-        NonZeroU64::new(self.fps * FIELD).unwrap()
+        NonZeroU64::new(self.fps * FIELD / self.fps_divisor).unwrap()
+    }
+
+    fn ticks_per_second_ratio(&self) -> Ratio {
+        Ratio {
+            numerator: self.fps * FIELD,
+            denominator: self.fps_divisor,
+        }
     }
 
     fn debugger_status(&mut self) -> (bool, bool) {
@@ -157,8 +168,11 @@ impl CoreSession for ScriptedPattern {
     }
     fn av_info(&self) -> AvInfo {
         let mut av = self.fixture.av_info();
-        av.fps.numerator = self.fps;
-        av.sample_rate.numerator = self.fps * FIELD;
+        av.fps = Ratio {
+            numerator: self.fps,
+            denominator: self.fps_divisor,
+        };
+        av.sample_rate.numerator = self.fps * self.samples / self.fps_divisor;
         av
     }
     fn options(&mut self) -> &mut dyn OptionSet {
@@ -228,6 +242,7 @@ impl CoreSession for ScriptedPattern {
             inner: out.audio,
             mark_audio: self.mark_audio,
             rate: self.av_info().sample_rate,
+            samples: self.samples,
             hash: DefaultHasher::new(),
         };
         let mut fixture_out = FrameOutputs {
@@ -251,20 +266,26 @@ struct DigestAudio<'a> {
     inner: &'a mut dyn AudioSink,
     mark_audio: bool,
     rate: Ratio,
+    samples: u64,
     hash: DefaultHasher,
 }
 
 impl AudioSink for DigestAudio<'_> {
     fn push(&mut self, batch: PcmBatch<'_>) {
+        let len = batch
+            .frames
+            .len()
+            .min(usize::try_from(self.samples).unwrap());
         let batch = PcmBatch {
+            first: batch.first / FIELD * self.samples,
             rate: self.rate,
-            ..batch
+            frames: &batch.frames[..len],
         };
         top_core::av::audio_digest(batch.first, batch.frames).hash(&mut self.hash);
         batch.rate.numerator.hash(&mut self.hash);
         batch.rate.denominator.hash(&mut self.hash);
         if self.mark_audio {
-            let code = i16::try_from(batch.first / FIELD + 1).unwrap();
+            let code = i16::try_from(batch.first / self.samples + 1).unwrap();
             let frames = vec![[code, -code]; batch.frames.len()];
             self.inner.push(PcmBatch {
                 frames: &frames,
@@ -324,6 +345,8 @@ impl Rig {
         let (runtime, frames) = Runtime::spawn_with(clock.clone(), None, options, move |_| {
             Ok(ScriptedPattern {
                 fps,
+                fps_divisor: NonZeroU64::MIN,
+                samples: FIELD,
                 fixture: TestPatternSession::new(),
                 mark_audio,
                 clock: fixture_clock,

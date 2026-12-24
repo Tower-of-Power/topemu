@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The console on the kernel: composition, power on and host access at a cut.
+
+use alloc::boxed::Box;
+use core::{fmt, num::NonZeroU64};
+
+use top_core::{
+    Composition, Exec, Execution, MachineOwner, Resource, ResourceTable, RunFault, System,
+    TableKind,
+};
+use top_pippin::model::Model;
+use top_state::{
+    Scratch, StateError, Synced,
+    file::{self, Directory, LoadReport, MediaPolicy},
+    xxh64,
+};
+use top_time::{DomainId, PippinTimebase, Time};
+
+use crate::{
+    machine::{BuildError, Machine, Stop},
+    reach::Refused,
+    state::Scalars,
+};
+
+/// The processor, the only master.
+const CPU: u8 = 0;
+
+static TABLE: ResourceTable =
+    ResourceTable::exact::<1, { Resource::Global as usize + 1 }>(|seed| {
+        xxh64(seed, b"PIPN PowerPC 603, tie revision 1")
+    });
+
+/// The static Pippin composition.
+pub struct Pippin;
+
+/// Construction failed before the machine reached its first edge.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PowerOnError {
+    Build(BuildError),
+    State(StateError),
+}
+
+impl fmt::Display for PowerOnError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Build(error) => error.fmt(f),
+            Self::State(error) => write!(f, "the machine cannot start: {error:?}"),
+        }
+    }
+}
+
+impl core::error::Error for PowerOnError {}
+
+impl Pippin {
+    /// Powers a console on at tick zero, with a memory module of
+    /// `module_mib` mebibytes, 0 for none. The caller has identified the ROM
+    /// image.
+    ///
+    /// # Errors
+    /// As [`Machine::new`], or a state layout the kernel cannot represent.
+    pub fn power_on(
+        model: Model,
+        module_mib: usize,
+        rom: Box<[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, PowerOnError> {
+        let machine = Machine::new(model, module_mib, rom).map_err(PowerOnError::Build)?;
+        let identity = machine.identity();
+        let mut synced = Synced::new(machine, instance, &identity).map_err(PowerOnError::State)?;
+        synced.set_cut(Time::pippin(0));
+        Ok(System::from_synced(synced))
+    }
+}
+
+impl Composition for Pippin {
+    type Machine = Machine;
+    const REFERENCE_DOMAIN: DomainId = DomainId::Pippin;
+
+    fn table(_: TableKind) -> &'static ResourceTable {
+        &TABLE
+    }
+
+    /// An access to a unit that is not modelled stops the run.
+    fn device_can_stop(_: &Machine) -> bool {
+        true
+    }
+
+    fn scalar_seed(machine: &Machine) -> Scalars {
+        machine.scalars()
+    }
+
+    /// The next core clock, where a part can start (ADR-0058 §4).
+    fn normalize_target(_: &Machine, target: Time) -> Option<Time> {
+        let edge = target
+            .edge
+            .checked_next_multiple_of(PippinTimebase::CORE_CLOCK)?;
+        Some(Time { edge, ..target })
+    }
+
+    fn reference_bounds(_: &Machine, from: Time, target: Time) -> Option<(u64, u64)> {
+        PippinTimebase.reference_bounds(from, target)
+    }
+
+    fn run_interval<X: Exec>(
+        machine: &mut Machine,
+        exec: &mut Execution<'_, X>,
+        _: u64,
+        _: Time,
+    ) -> Result<(), (Time, RunFault)> {
+        let target = exec.target();
+        while machine.now().edge < target {
+            match machine.advance() {
+                Ok(()) => {}
+                Err(Stop::Refused(refused)) => {
+                    let evidence = refused.refusal.evidence();
+                    return Err((machine.now(), RunFault::UnknownHardware(evidence)));
+                }
+                Err(Stop::Horizon) => {
+                    unreachable!("a target is before the end of emulated time")
+                }
+            }
+            exec.count(|counters| counters.masters[usize::from(CPU)].steps += 1);
+            exec.note_commit(CPU, machine.now().edge);
+        }
+        Ok(())
+    }
+
+    fn run<X: Exec>(_: &mut Machine, _: &mut Execution<'_, X>, _: u64) {
+        unreachable!("this composition runs through run_interval")
+    }
+}
+
+pub(crate) mod owner {
+    pub struct Key(());
+    pub(crate) const KEY: Key = Key(());
+}
+
+impl MachineOwner for Pippin {
+    type Key = owner::Key;
+}
+
+impl Machine {
+    /// The one static table of this board.
+    #[must_use]
+    pub const fn resource_table() -> &'static ResourceTable {
+        &TABLE
+    }
+}
+
+/// Host access to a Pippin system at its published cut.
+pub trait PippinExt {
+    /// Presses the reset button (crate note 9).
+    ///
+    /// # Errors
+    /// Refuses a provisional machine.
+    fn pippin_reset(&mut self) -> Result<(), StateError>;
+
+    /// The unit, the address and the program behind a run that ended with
+    /// `UnknownHardware` at this cut.
+    fn pippin_refused(&self) -> Option<Refused>;
+
+    /// Buffer length and directory entries of a state file.
+    ///
+    /// # Errors
+    /// Returns the file codec's capacity or layout error.
+    fn pippin_file_requirements(
+        &self,
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(usize, usize), file::Error>;
+
+    /// Writes a state file and returns its length.
+    ///
+    /// # Errors
+    /// Refuses a short buffer or a provisional machine.
+    fn pippin_save_file(
+        &self,
+        output: &mut [u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<usize, file::Error>;
+
+    /// Replaces the machine's state with a state file.
+    ///
+    /// # Errors
+    /// Refuses an incompatible or invalid state and leaves the machine
+    /// alone.
+    fn pippin_load_file(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<Machine>,
+        directory: &mut Directory,
+    ) -> Result<LoadReport, file::Error>;
+}
+
+impl PippinExt for System<Pippin> {
+    fn pippin_reset(&mut self) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            machine.reset();
+            Ok(())
+        })
+    }
+
+    fn pippin_refused(&self) -> Option<Refused> {
+        self.machine().refused()
+    }
+
+    fn pippin_file_requirements(
+        &self,
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(usize, usize), file::Error> {
+        self.machine()
+            .params
+            .with_file_identity(|id| file::buffer_requirements(self.state(), id, scratch))
+    }
+
+    fn pippin_save_file(
+        &self,
+        output: &mut [u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<usize, file::Error> {
+        self.machine()
+            .params
+            .with_file_identity(|id| file::encode(self.state(), id, output, scratch))
+    }
+
+    fn pippin_load_file(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<Machine>,
+        directory: &mut Directory,
+    ) -> Result<LoadReport, file::Error> {
+        let params = self.machine().params.detached();
+        params.with_file_identity(|id| {
+            self.access(&owner::KEY).replace_state(|state| {
+                file::decode(state, id, input, scratch, directory, MediaPolicy::Require)
+            })
+        })
+    }
+}

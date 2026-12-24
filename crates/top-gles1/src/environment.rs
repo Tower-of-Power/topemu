@@ -3,6 +3,7 @@
 //! rule 25).
 
 use crate::consts::{TEXTURE0, blend, error, format, tex_env, tex_env_name as name};
+use crate::fixed::{self, ONE, UNIT_BITS, rounded};
 use crate::limits::TEXTURE_UNITS;
 use crate::parameter::Values;
 use crate::real::{Wide, clamp01, is_zero};
@@ -15,7 +16,7 @@ pub struct Sample {
     /// The base internal format, one of [`crate::consts::format`].
     pub format: u32,
     /// From [`crate::sample::Sampler::sample`].
-    pub color: [F; 4],
+    pub color: [i64; 4],
 }
 
 /// How many values the `v` form of `glTexEnv` reads for `name`.
@@ -78,19 +79,26 @@ impl Context {
         }
     }
 
-    /// Take a fragment's colour through all texture units. A unit that is disabled or has no
-    /// usable texture has no sample.
+    /// The texture units made ready for the fragments of one draw.
     #[must_use]
-    pub fn texture_color(
-        &self,
-        primary: [F; 4],
-        samples: &[Option<Sample>; TEXTURE_UNITS],
-    ) -> [F; 4] {
+    pub fn combiners(&self) -> Combiners<'_> {
+        Combiners(self.units.each_ref().map(Combiner::new))
+    }
+}
+
+/// The texture functions of all units.
+pub struct Combiners<'a>([Combiner<'a>; TEXTURE_UNITS]);
+
+impl Combiners<'_> {
+    /// Take a fragment's colour through all texture units. A unit that is disabled or has no
+    /// usable texture has no sample. Colours are in the format of [`crate::fixed`].
+    #[must_use]
+    pub fn color(&self, primary: [i64; 4], samples: &[Option<Sample>; TEXTURE_UNITS]) -> [i64; 4] {
         let mut previous = primary;
-        for (n, unit) in self.units.iter().enumerate() {
+        for (n, combiner) in self.0.iter().enumerate() {
             if let Some(sample) = samples[n] {
                 let inputs = Inputs {
-                    unit,
+                    combiner,
                     own: sample,
                     samples,
                     primary,
@@ -100,6 +108,27 @@ impl Context {
             }
         }
         previous
+    }
+}
+
+/// One texture unit, with its numbers in the format of a fragment.
+struct Combiner<'a> {
+    unit: &'a TextureUnit,
+    constant: [i64; 4],
+    scale_rgb: i64,
+    scale_alpha: i64,
+}
+
+impl<'a> Combiner<'a> {
+    fn new(unit: &'a TextureUnit) -> Self {
+        let [scale_rgb, scale_alpha] =
+            [unit.scale_rgb, unit.scale_alpha].map(|scale| Wide::from(scale).to_int());
+        Self {
+            unit,
+            constant: unit.env_color.map(fixed::unit),
+            scale_rgb,
+            scale_alpha,
+        }
     }
 }
 
@@ -197,64 +226,67 @@ fn scale(values: Values) -> Result<F, u32> {
     }
 }
 
-type Color = [Wide; 4];
+type Color = [i64; 4];
 
 /// What the texture function of one unit works on.
 struct Inputs<'a> {
-    unit: &'a TextureUnit,
+    combiner: &'a Combiner<'a>,
     own: Sample,
     samples: &'a [Option<Sample>; TEXTURE_UNITS],
-    primary: [F; 4],
-    previous: [F; 4],
+    primary: Color,
+    previous: Color,
 }
 
 impl Inputs<'_> {
-    fn result(&self) -> [F; 4] {
-        if self.unit.env_mode == tex_env::COMBINE {
-            let combined = self.combined();
-            return combined.map_or(self.previous, |color| color.map(Wide::round).map(clamp01));
-        }
-        self.classic().map(Wide::round).map(clamp01)
+    fn result(&self) -> Color {
+        let products = if self.combiner.unit.env_mode == tex_env::COMBINE {
+            self.combined()
+        } else {
+            Some(self.classic())
+        };
+        products.map_or(self.previous, |color| {
+            color.map(|product| rounded(product, UNIT_BITS).clamp(0, ONE))
+        })
     }
 
-    /// Tables 3.15 and 3.16. The source colour of table 3.14 is the sample itself: a format
-    /// without alpha has 1 there, which leaves the previous alpha as it is.
+    /// Tables 3.15 and 3.16, each result times [`ONE`]. The source colour of table 3.14 is the
+    /// sample itself: a format without alpha has 1 there, which leaves the previous alpha as
+    /// it is.
     fn classic(&self) -> Color {
-        let previous = self.previous.map(Wide::from);
-        let source = self.own.color.map(Wide::from);
-        let constant = self.unit.env_color.map(Wide::from);
-        let mode = self.unit.env_mode;
+        let (previous, source) = (&self.previous, &self.own.color);
+        let constant = &self.combiner.constant;
+        let mode = self.combiner.unit.env_mode;
         let has_color = self.own.format != format::ALPHA;
         let has_alpha = !matches!(self.own.format, format::RGB | format::LUMINANCE);
         let is_rgb = matches!(self.own.format, format::RGB | format::RGBA);
         core::array::from_fn(|i| {
             let (p, s) = (previous[i], source[i]);
-            let mix =
-                |a: Wide, b: Wide, part: Wide| a.times(Wide::ONE.minus(part)).plus(b.times(part));
+            let mix = |a: i64, b: i64, part: i64| a * (ONE - part) + b * part;
             if i == 3 {
                 return match mode {
-                    tex_env::REPLACE if has_alpha => s,
-                    tex_env::DECAL | tex_env::REPLACE => p,
-                    _ => p.times(s),
+                    tex_env::REPLACE if has_alpha => s * ONE,
+                    tex_env::DECAL | tex_env::REPLACE => p * ONE,
+                    _ => p * s,
                 };
             }
             match mode {
                 tex_env::DECAL if is_rgb => mix(p, s, source[3]),
-                tex_env::DECAL => p,
-                _ if !has_color => p,
-                tex_env::REPLACE => s,
+                tex_env::DECAL => p * ONE,
+                _ if !has_color => p * ONE,
+                tex_env::REPLACE => s * ONE,
                 tex_env::BLEND => mix(p, constant[i], s),
-                tex_env::ADD => p.plus(s),
-                _ => p.times(s),
+                tex_env::ADD => (p + s) * ONE,
+                _ => p * s,
             }
         })
     }
 
-    /// Table 3.17. `None` when an argument names a unit that has no sample.
+    /// Table 3.17, each result times [`ONE`]. `None` when an argument names a unit that has no
+    /// sample.
     fn combined(&self) -> Option<Color> {
-        let unit = self.unit;
-        let mut color = [[Wide::ZERO; 4]; 3];
-        let mut alpha = [Wide::ZERO; 3];
+        let unit = self.combiner.unit;
+        let mut color = [[0; 4]; 3];
+        let mut alpha = [0; 3];
         for n in 0..3 {
             if n < arguments(unit.combine_rgb) {
                 let source = self.source(unit.source_rgb[n])?;
@@ -265,33 +297,29 @@ impl Inputs<'_> {
                 alpha[n] = operand(&source, unit.operand_alpha[n], 3);
             }
         }
-        let [scale_rgb, scale_alpha] = [unit.scale_rgb, unit.scale_alpha].map(Wide::from);
-        let half = Wide::ONE.divided_by(Wide::from_int(2));
+        let (scale_rgb, scale_alpha) = (self.combiner.scale_rgb, self.combiner.scale_alpha);
         let dot = || {
-            let term = |i: usize| color[0][i].minus(half).times(color[1][i].minus(half));
-            Wide::from_int(4).times(term(0).plus(term(1)).plus(term(2)))
+            let term = |i: usize| (color[0][i] - ONE / 2) * (color[1][i] - ONE / 2);
+            4 * (term(0) + term(1) + term(2))
         };
         let is_dot = matches!(unit.combine_rgb, tex_env::DOT3_RGB | tex_env::DOT3_RGBA);
         Some(core::array::from_fn(|i| match i {
-            3 if unit.combine_rgb == tex_env::DOT3_RGBA => dot().times(scale_alpha),
-            3 => combine(unit.combine_alpha, alpha).times(scale_alpha),
-            _ if is_dot => dot().times(scale_rgb),
-            _ => {
-                combine(unit.combine_rgb, [color[0][i], color[1][i], color[2][i]]).times(scale_rgb)
-            }
+            3 if unit.combine_rgb == tex_env::DOT3_RGBA => dot() * scale_alpha,
+            3 => combine(unit.combine_alpha, alpha) * scale_alpha,
+            _ if is_dot => dot() * scale_rgb,
+            _ => combine(unit.combine_rgb, [color[0][i], color[1][i], color[2][i]]) * scale_rgb,
         }))
     }
 
     /// The colour that a source name stands for (table 3.18, and the crossbar).
     fn source(&self, name: u32) -> Option<Color> {
-        let color = match name {
+        Some(match name {
             tex_env::TEXTURE => self.own.color,
-            tex_env::CONSTANT => self.unit.env_color,
+            tex_env::CONSTANT => self.combiner.constant,
             tex_env::PRIMARY_COLOR => self.primary,
             tex_env::PREVIOUS => self.previous,
             _ => self.samples[index(name, TEXTURE0, TEXTURE_UNITS)?]?.color,
-        };
-        Some(color.map(Wide::from))
+        })
     }
 }
 
@@ -305,24 +333,24 @@ const fn arguments(function: u32) -> usize {
 }
 
 /// Component `i` of a combiner argument.
-fn operand(source: &Color, operand: u32, i: usize) -> Wide {
+fn operand(source: &Color, operand: u32, i: usize) -> i64 {
     match operand {
         blend::SRC_COLOR => source[i],
-        blend::ONE_MINUS_SRC_COLOR => Wide::ONE.minus(source[i]),
+        blend::ONE_MINUS_SRC_COLOR => ONE - source[i],
         blend::SRC_ALPHA => source[3],
-        _ => Wide::ONE.minus(source[3]),
+        _ => ONE - source[3],
     }
 }
 
-/// The functions that treat every component alike.
-fn combine(function: u32, [a, b, c]: [Wide; 3]) -> Wide {
+/// The functions that treat every component alike, times [`ONE`].
+fn combine(function: u32, [a, b, c]: [i64; 3]) -> i64 {
     match function {
-        tex_env::REPLACE => a,
-        tex_env::ADD => a.plus(b),
-        tex_env::ADD_SIGNED => a.plus(b).minus(Wide::ONE.divided_by(Wide::from_int(2))),
-        tex_env::INTERPOLATE => a.times(c).plus(b.times(Wide::ONE.minus(c))),
-        tex_env::SUBTRACT => a.minus(b),
-        _ => a.times(b),
+        tex_env::REPLACE => a * ONE,
+        tex_env::ADD => (a + b) * ONE,
+        tex_env::ADD_SIGNED => (a + b - ONE / 2) * ONE,
+        tex_env::INTERPOLATE => a * c + b * (ONE - c),
+        tex_env::SUBTRACT => (a - b) * ONE,
+        _ => a * b,
     }
 }
 
