@@ -562,7 +562,7 @@ mod class_tests {
             }
             for slot in [None, Some(0x0600_0100)] {
                 let mut regs = Registers {
-                    r: core::array::from_fn(|i| 0x8123_4567_u32.rotate_left(i as u32)),
+                    r: [0x8123_4567; 16],
                     pc: 0x0600_0000,
                     sr: 0x51,
                     pr: 1,
