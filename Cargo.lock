@@ -4053,6 +4053,8 @@ dependencies = [
 name = "top-marty"
 version = "0.1.0"
 dependencies = [
+ "top-i8253",
+ "top-i8259",
  "top-state",
 ]
 

@@ -3,6 +3,9 @@
 
 use super::{Acknowledge, I8259, Poll, Role, acknowledge_cascade};
 
+/// Master input wired to the slave in these tests.
+const CASCADE: u8 = 2;
+
 fn single(level: bool, aeoi: bool) -> I8259 {
     let mut pic = I8259::new(Role::Master);
     pic.write(false, if level { 0x1b } else { 0x13 });
@@ -279,14 +282,24 @@ fn poll_consumes_request_and_peek_does_not() {
     pic.set_line(4, true);
     pic.write(false, 0x0c);
     assert!(pic.int_output());
-    assert_eq!(pic.peek(false), 0x84);
-    assert_eq!(pic.peek(true), 0x84);
+    assert_eq!(pic.peek(false), 0xbc);
+    assert_eq!(pic.peek(true), 0xbc);
     pic.set_line(1, true); // Arrived after the priority decision froze.
-    assert_eq!(pic.read(true), 0x84);
+    assert_eq!(pic.read(true), 0xbc);
     assert_eq!(pic.read(false), 0x10); // Poll sets ISR even with AEOI.
     pic.write(false, 0x0a);
     assert_eq!(pic.read(false), 0x02);
     assert!(pic.int_output());
+}
+
+#[test]
+fn poll_word_has_the_measured_open_bits() {
+    let mut pic = single(false, false);
+    pic.write(false, 0x0c);
+    assert_eq!(pic.read(false), 0x3f);
+    pic.set_line(6, true);
+    pic.write(false, 0x0c);
+    assert_eq!(pic.read(false), 0xbe);
 }
 
 #[test]
@@ -298,7 +311,7 @@ fn empty_poll_does_not_acknowledge_default_ir7_or_a_later_request() {
     assert_eq!(pic.read(false), 0);
     assert!(pic.int_output());
     pic.write(false, 0x0c);
-    assert_eq!(pic.read(false), 0x87);
+    assert_eq!(pic.read(false), 0xbf);
     assert_eq!(pic.read(false), 0x80);
 }
 
@@ -309,7 +322,7 @@ fn poll_preserves_a_new_edge_on_its_selected_line() {
     pic.write(false, 0x0c);
     pic.set_line(3, false);
     pic.set_line(3, true);
-    assert_eq!(pic.read(false), 0x83);
+    assert_eq!(pic.read(false), 0xbb);
     assert!(!pic.int_output());
     pic.write(false, 0x20);
     assert!(pic.int_output());
@@ -365,7 +378,7 @@ fn cascade_fully_nested_and_special_fully_nested() {
         slave.set_line(5, true);
         master.set_line(2, slave.int_output());
         assert_eq!(
-            acknowledge_cascade(&mut master, &mut slave),
+            acknowledge_cascade(&mut master, &mut slave, CASCADE),
             Acknowledge::Vector(0x2d)
         );
         master.set_line(2, slave.int_output());
@@ -382,7 +395,7 @@ fn cascade_fully_nested_and_special_fully_nested() {
             master.write(false, 0x60);
             assert!(master.int_output());
             assert_eq!(
-                acknowledge_cascade(&mut master, &mut slave),
+                acknowledge_cascade(&mut master, &mut slave, CASCADE),
                 Acknowledge::Vector(0x29)
             );
             assert_eq!(slave.read(false), 0x22);
@@ -406,7 +419,7 @@ fn cascade_distinguishes_default_slave_ir7_from_real_master_service() {
     master.set_line(2, slave.int_output());
     slave.set_line(5, false); // Master has accepted INT, slave has lost its source.
     assert_eq!(
-        acknowledge_cascade(&mut master, &mut slave),
+        acknowledge_cascade(&mut master, &mut slave, CASCADE),
         Acknowledge::Vector(0x2f)
     );
     assert_eq!(isr(&mut slave), 0);
@@ -425,7 +438,7 @@ fn cascade_selection_checks_slave_id_and_buffered_role() {
     slave.set_line(0, true);
     master.set_line(2, true);
     assert_eq!(
-        acknowledge_cascade(&mut master, &mut slave),
+        acknowledge_cascade(&mut master, &mut slave, CASCADE),
         Acknowledge::Slave(2)
     );
     assert!(slave.int_output());
@@ -467,7 +480,7 @@ fn cascade_propagates_slave_int_drop_with_two_pending_edge_requests() {
         slave.set_line(1, true);
         master.set_line(2, slave.int_output());
         assert_eq!(
-            acknowledge_cascade(&mut master, &mut slave),
+            acknowledge_cascade(&mut master, &mut slave, CASCADE),
             Acknowledge::Vector(0x28)
         );
         assert_eq!(slave.int_output(), aeoi);
@@ -479,7 +492,7 @@ fn cascade_propagates_slave_int_drop_with_two_pending_edge_requests() {
         master.write(false, 0x20);
         assert!(master.int_output());
         assert_eq!(
-            acknowledge_cascade(&mut master, &mut slave),
+            acknowledge_cascade(&mut master, &mut slave, CASCADE),
             Acknowledge::Vector(0x29)
         );
     }
@@ -492,7 +505,7 @@ fn inta_during_poll_does_not_restore_a_served_new_edge() {
     pic.write(false, 0x0c);
     pic.set_line(1, true);
     assert_eq!(pic.acknowledge(), Acknowledge::Vector(0x21));
-    assert_eq!(pic.read(false), 0x85);
+    assert_eq!(pic.read(false), 0xbd);
     assert_eq!(pic.read(false), 0);
     assert_eq!(isr(&mut pic), 0x20);
     assert!(!pic.int_output());
@@ -505,9 +518,9 @@ fn inta_of_frozen_request_makes_poll_resolve_again_at_read() {
         pic.set_line(2, true);
         pic.write(false, 0x0c);
         assert_eq!(pic.acknowledge(), Acknowledge::Vector(0x22));
-        assert_eq!(pic.peek(false), 0);
+        assert_eq!(pic.peek(false), 0x3f);
         pic.set_line(3, later_request);
-        let expected = if later_request { 0x83 } else { 0 };
+        let expected = if later_request { 0xbb } else { 0x3f };
         assert_eq!(pic.peek(false), expected);
         assert_eq!(pic.read(false), expected);
         assert_eq!(isr(&mut pic), if later_request { 0x08 } else { 0 });
@@ -520,7 +533,7 @@ fn ocw3_with_p_clear_preserves_the_pending_poll() {
     pic.set_line(3, true);
     pic.write(false, 0x0c);
     pic.write(false, 0x0b);
-    assert_eq!(pic.read(false), 0x83);
+    assert_eq!(pic.read(false), 0xbb);
     assert_eq!(pic.read(false), 0x08);
 }
 
@@ -555,7 +568,7 @@ fn special_fully_nested_mode_respects_rotated_master_priority() {
     slave.set_line(5, true);
     master.set_line(2, slave.int_output());
     assert_eq!(
-        acknowledge_cascade(&mut master, &mut slave),
+        acknowledge_cascade(&mut master, &mut slave, CASCADE),
         Acknowledge::Vector(0x2d)
     );
 
@@ -567,7 +580,7 @@ fn special_fully_nested_mode_respects_rotated_master_priority() {
     master.write(false, 0x64);
     assert!(master.int_output());
     assert_eq!(
-        acknowledge_cascade(&mut master, &mut slave),
+        acknowledge_cascade(&mut master, &mut slave, CASCADE),
         Acknowledge::Vector(0x29)
     );
 }
