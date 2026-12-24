@@ -138,6 +138,9 @@
 //!     run.
 //! 29. **Not there yet.** The codec asks for no interrupt, and no sound of a
 //!     disc reaches it.
+//! 30. **Flash storage.** `flash.rs` has its wires (U-5080). It keeps its
+//!     power through the reset button and the power off command, so an erase
+//!     goes on and a mode stays (`choice`; the chip has no reset line).
 //!
 //! # How a run refuses
 //!
@@ -164,6 +167,7 @@
 //! - U-5055: which controller has the drive. U-5056: identity of the drive.
 //! - U-5058: how long the DMA channels hold the bus.
 //! - U-5066: details of the `AppleJack`.
+//! - U-5080: wires and use of the flash storage.
 //!
 //! # References
 //!
@@ -187,6 +191,7 @@ mod board;
 mod clock;
 mod desktop;
 mod disc;
+mod flash;
 mod machine;
 mod output;
 mod reach;
@@ -203,6 +208,7 @@ pub use beam::Beam;
 pub use board::Board;
 pub use desktop::Desktop;
 pub use disc::Disc;
+pub use flash::Storage;
 pub use machine::{BuildError, Launch, Machine, Stop};
 pub use reach::{Master, Reach, Refusal, Refused, reach};
 pub use run::{Pippin, PippinExt, PowerOnError};
