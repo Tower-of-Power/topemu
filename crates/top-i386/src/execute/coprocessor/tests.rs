@@ -51,6 +51,18 @@ fn every_control_combination() {
 }
 
 #[test]
+fn a_trapped_status_read_leaves_the_board_alone() {
+    for cr0 in [CR0_EM, CR0_TS] {
+        let mut b = Bench::new(&[0xdf, 0xe0]);
+        b.r.cr0 |= cr0;
+        b.r.gpr[gpr::EAX] = 0x1234_5678;
+        b.ram.operand_port = 0xffff;
+        b.faults(Exception::CoprocessorNotAvailable);
+        assert_eq!((b.r.gpr[gpr::EAX], b.ram.accesses), (0x1234_5678, 0));
+    }
+}
+
+#[test]
 fn a_program_that_looks_for_a_coprocessor_finds_none() {
     // FNINIT; FNSTSW [40h]; FNSTCW [42h]
     let mut b = Bench::new(&[0xdb, 0xe3, 0xdd, 0x3e, 0x40, 0, 0xd9, 0x3e, 0x42, 0]);
