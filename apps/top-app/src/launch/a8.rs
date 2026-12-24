@@ -66,6 +66,7 @@ pub(crate) fn entries() -> Vec<Entry> {
         id,
         key: key.into(),
         name,
+        box_contents: None,
         content: ContentId {
             profile,
             media: Vec::new(),

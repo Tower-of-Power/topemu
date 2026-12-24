@@ -216,16 +216,16 @@ fn a_cut_changes_nothing_and_a_forged_processor_is_refused() {
         same(&copy, &machine);
     }
     let time = machine.devices.time;
-    let refused = |forge: &dyn Fn(&mut crate::machine::MachineScalars)| {
+    let refused = |forge: &dyn Fn(&mut crate::state::Scalars)| {
         let mut scalars = machine.scalars();
-        assert!(machine.validate(&scalars).is_ok());
+        assert!(Machine::validate(&scalars, &machine.params).is_ok());
         forge(&mut scalars);
-        machine.validate(&scalars).is_err()
+        Machine::validate(&scalars, &machine.params).is_err()
     };
     let position = |tick: u64| {
         let mut cpu = sound::processor(time);
         cpu.skip_to(tick);
-        move |scalars: &mut crate::machine::MachineScalars| {
+        move |scalars: &mut crate::state::Scalars| {
             cpu.save_scalars(&mut scalars.sound_cpu);
         }
     };

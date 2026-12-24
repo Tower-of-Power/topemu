@@ -52,28 +52,80 @@ debug-odyssey-contact = 接触: { $first } と { $second }
 debug-odyssey-no-contact = このラインでは図形は接触していません
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-1 = カード01: Table Tennis
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-1 =
+    Table Tennis：ほかに必要なものはありません。
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-2 = カード02: Ski, Simon Says, Fun Zoo, Percepts
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-2 =
+    Ski：画面用シート。
+    Simon Says：画面用シートとカード28枚。
+    Fun Zoo：画面用シートとカード28枚。
+    Percepts：画面用シートと15枚組のカード2組。
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-3 = カード03: Tennis, Hockey, Football, Baseball, Soccer, Analogic, Brain Wave
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-3 =
+    Tennis、Hockey、Analogic：それぞれの画面用シート。
+    Football：画面用シート、フィールド盤、得点板、コマ、プレーカード。ランプレーにはカード04を使います。
+    Baseball：画面用シート、ゲーム盤、得点板、打順カード26枚、Powerカード10枚、Big Breakカード10枚、走者のコマ12個、サイコロ。
+    Brain Wave：画面用シート、ゲーム盤、タイル96枚、メモリーバンク2つ、マーカー、サイコロ。
+    Soccer：画面用シート。カード05も使います。
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-4 = カード04: Cat and Mouse, Haunted House, Football, Invasion, Win
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-4 =
+    Cat and Mouse：画面用シート。
+    Haunted House：画面用シート、手がかりカード30枚、秘密のメッセージカード13枚。
+    Football：ランプレー用です。ほかの内容はカード03にあります。
+    Invasion：画面用シート、ゲーム盤、財宝カード40枚、軍隊のコマ300個、チップ、サイコロ。カード05と06も使います。
+    Win：画面用シート、カード45枚、石板4枚、クレヨン。
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-5 = カード05: Submarine, Wipeout, Soccer, Invasion
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-5 =
+    Submarine：画面用シート。
+    Wipeout：画面用シート、ゲーム盤、ピットストップカード25枚、車4台。
+    SoccerとInvasionは途中でこのカードに替えます。カード03と04を見てください。
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-6 = カード06: Roulette, States, Invasion
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-6 =
+    Roulette：画面用シート、賭け盤、チップ、おもちゃの紙幣。
+    States：画面用シート、カード50枚、学習用の地図、解答集。
+    Invasionは途中でこのカードに替えます。カード04を見てください。
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-7 = カード07: Volleyball
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-7 =
+    Volleyball：画面用シート。
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-8 = カード08: Handball, Basketball
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-8 =
+    Handball：画面用シート。
+    Basketball：画面用シートと得点板。
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-9 = カード09: Shootout, Dogfight, Prehistoric Safari
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-9 =
+    Shootout、Dogfight、Prehistoric Safari：光線銃とそれぞれの画面用シート。
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-10 = カード10: Shooting Gallery
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-10 =
+    Shooting Gallery：光線銃と画面用シート。
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the card was planned and never sold. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-11 = カード11: 未発売
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-11 =
+    Basketball用に計画されましたが、実際にはカード08で発売されました。
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-12 = カード12: Interplanetary Voyage
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-12 =
+    Interplanetary Voyage：画面用シート、ゲーム盤、任務カード40枚、知識カード72枚、宇宙船4機、メッセージチップ。
 # Context: Magnavox Odyssey setting: which version of the console's circuit board is used. Room: ~28 characters.
 option-odyssey-run = 基板
     .help = 本体の種類です。ボールの速さと大きさが変わります。次にゲームを起動したときに反映されます。

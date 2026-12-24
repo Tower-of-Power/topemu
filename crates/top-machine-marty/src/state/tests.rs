@@ -8,6 +8,8 @@ use top_state::{Scratch, Slot, Synced};
 
 use super::*;
 use crate::board::tests::{DEMAND, SINGLE};
+use crate::disk::Disk;
+use crate::disk::tests::{check_read, image, writing, writing_launch};
 use crate::machine::tests::{assert_same, copies, everything, run, show, show_launch};
 use crate::testing::{Code, Log, launch, peek};
 
@@ -62,6 +64,7 @@ fn every_instance_is_registered_in_path_order() {
             ([6, 3, 1, 0], *b"M878"),
             ([7, 0, 0, 0], *b"MTCD"),
             ([8, 0, 0, 0], *b"MTFD"),
+            ([8, 1, 0, 0], *b"MTDK"),
             ([9, 0, 0, 0], *b"MTPO"),
             ([9, 1, 0, 0], *b"MTPU"),
             ([9, 2, 0, 0], *b"MTPU"),
@@ -97,12 +100,13 @@ fn the_blocks_are_the_memories_of_the_console() {
         ([1, 1, 0, 0], 1, record),
         ([5, 0, 0, 0], 1, 0x8_0000),
         ([6, 2, 0, 0], 1, 0x1_0000),
+        ([8, 1, 0, 0], 1, 2_334_458),
         ([13, 0, 0, 0], 1, 0x2000),
         ([13, 0, 0, 0], 2, 0x6000),
     ];
     assert_eq!(blocks, expected);
-    // The row of ADR-0071, section 5.4.
-    assert!(blocks.iter().map(|block| block.2).sum::<usize>() <= 4 << 20);
+    // The row of ADR-0071, section 5.4: more than 4 MiB.
+    assert_eq!(blocks.iter().map(|block| block.2).sum::<usize>() >> 20, 4);
 }
 
 #[test]
@@ -221,6 +225,7 @@ fn every_unit_is_checked() {
         volume1,
         cd,
         floppy,
+        disk,
         unit1,
         unit2,
         keyboard_port,
@@ -322,16 +327,80 @@ fn a_state_belongs_to_the_cut_of_its_run() {
 }
 
 #[test]
-fn a_state_with_a_disk_needs_the_disk() {
-    use top_floppy::{FloppyDisk, FloppyImage};
+fn a_state_needs_the_floppy_that_it_had() {
+    let start = |fill: Option<u8>, protected| {
+        let mut launch = launch(&[(0, &Code::default())]);
+        launch.floppy = fill.map(|fill| Disk::new(image(fill), protected));
+        Machine::new(launch)
+    };
+    let fills = [None, Some(1), Some(2)].into_iter();
+    let machines: Vec<_> = fills.map(|fill| start(fill, false)).collect();
+    for (index, machine) in machines.iter().enumerate() {
+        let s = machine.scalars();
+        assert_eq!(Machine::validate(&s, &machine.params), Ok(()));
+        // The floppy is not part of the identity.
+        assert_eq!(
+            machine.identity().fingerprint,
+            machines[0].identity().fingerprint
+        );
+        for (other, machine) in machines.iter().enumerate() {
+            let taken = machine.validate_attachments(&s).is_ok();
+            assert_eq!(taken, index == other, "{index} {other}");
+        }
+    }
+    // The switch of the player comes with the state.
+    let protected = start(Some(1), true).scalars();
+    assert_eq!(machines[1].validate_attachments(&protected), Ok(()));
+    // The drive and the floppy of a state do not agree.
+    let mut mixed = machines[1].scalars();
+    mixed.floppy = machines[0].scalars().floppy;
+    assert!(machines[1].validate_attachments(&mixed).is_err());
+}
 
-    let machine = machine();
-    let mut s = machine.scalars();
-    assert_eq!(machine.validate_attachments(&s), Ok(()));
-    let image = FloppyImage::open(&vec![0; 1_261_568]).unwrap().remove(0);
-    s.floppy.insert(Some(&FloppyDisk::new(image)), false);
-    assert_eq!(Machine::validate(&s, &machine.params), Ok(()));
-    assert!(machine.validate_attachments(&s).is_err());
+#[test]
+fn a_restored_write_is_the_same_write() {
+    let end = writing().time() + 3000 * MICROSECOND;
+    check_slots(writing, end, 1 << 18);
+}
+
+#[test]
+fn a_file_from_inside_a_write_goes_on_in_another_machine() {
+    let mut source = synced(writing());
+    let written = source.sys.disk().writes();
+    let mut scratch = Scratch::new(source.sys.scalars());
+    let params = source.sys.params.detached();
+    let (bytes, chunks) = params
+        .with_file_identity(|id| file::buffer_requirements(&source, id, &mut scratch))
+        .unwrap();
+    let mut buffer = vec![0; bytes];
+    let length = params
+        .with_file_identity(|id| file::encode(&source, id, &mut buffer, &mut scratch))
+        .unwrap();
+    // The floppy has bytes of 7 only: none of its sectors is in the file.
+    assert!(!buffer[..length].windows(64).any(|bytes| bytes == [7; 64]));
+
+    let mut start = writing_launch();
+    let mut other = synced(Machine::new(start));
+    let mut directory = Directory::new(chunks);
+    let mut load = |into: &mut Synced<Machine>| {
+        params.with_file_identity(|id| {
+            let (input, policy) = (&buffer[..length], MediaPolicy::Require);
+            file::decode(into, id, input, &mut scratch, &mut directory, policy).map(|_| ())
+        })
+    };
+    load(&mut other).unwrap();
+    assert_eq!(other.sys.disk().writes(), written);
+    check_read(&mut other.sys);
+    check_read(&mut source.sys);
+    assert_same(&everything(&other.sys), &everything(&source.sys), "the end");
+
+    // An empty drive refuses it and stays as it was.
+    start = writing_launch();
+    start.floppy = None;
+    let mut empty = synced(Machine::new(start));
+    let before = everything(&empty.sys);
+    assert!(load(&mut empty).is_err());
+    assert_same(&everything(&empty.sys), &before, "refused");
 }
 
 fn synced(machine: Machine) -> Synced<Machine> {

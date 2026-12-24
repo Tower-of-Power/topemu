@@ -5,8 +5,9 @@ use top_state::Stateful;
 use top_time::civil::{Civil, CivilTime};
 
 use crate::{
-    CONTROL, CONTROL_READ, CONTROL_WRITE, DATE, DAY, HOURS, M48t08, MINUTES, MONTH, SECONDS,
-    SECONDS_STOP, SIZE, State, Time, YEAR, last_date,
+    CONTROL, CONTROL_CALIBRATION, CONTROL_READ, CONTROL_SIGN, CONTROL_WRITE, DATE, DAY,
+    DAY_FREQUENCY_TEST, HOURS, M48t08, MINUTES, MONTH, SECONDS, SECONDS_STOP, SIZE, State, Time,
+    YEAR, last_date,
 };
 
 const NEW_YEARS_EVE: Time = Time {
@@ -320,4 +321,45 @@ fn a_halt_loses_no_time_in_the_battery_image() {
             assert_eq!((read(&other, HOURS), read(&other, SECONDS)), (1, 3));
         }
     }
+}
+
+#[test]
+fn time_alone_is_no_change_of_the_battery_file() {
+    let mut chip = running();
+    let earlier = chip.image();
+    chip.advance(400 * 24 * 3600 + 3_725);
+    assert_ne!(chip.image(), earlier);
+    assert!(!chip.changed_since(&earlier));
+    // Software looks at the time.
+    write(&mut chip, CONTROL, CONTROL_READ);
+    assert!(!chip.changed_since(&earlier));
+    write(&mut chip, CONTROL, 0);
+
+    for (cell, value) in [
+        (0, 1),
+        (CONTROL - 1, 1),
+        (CONTROL, CONTROL_CALIBRATION),
+        (CONTROL, CONTROL_SIGN),
+        (SECONDS, SECONDS_STOP),
+        (DAY, DAY_FREQUENCY_TEST),
+    ] {
+        let mut other = running();
+        write(&mut other, cell, value);
+        assert!(other.changed_since(&earlier), "{cell:#x}");
+    }
+    assert!(chip.changed_since(&earlier[1..]));
+    assert!(chip.changed_since(&[]));
+}
+
+#[test]
+fn a_power_cycle_keeps_the_battery_and_the_count() {
+    let mut chip = running();
+    write(&mut chip, 5, 0x5a);
+    write(&mut chip, CONTROL, CONTROL_WRITE);
+    write(&mut chip, MINUTES, 0x34);
+    write(&mut chip, CONTROL, 0);
+    let again = chip.power_cycled();
+    assert_eq!(again.image(), chip.image());
+    assert_eq!(again.counters(), chip.counters());
+    assert_eq!(again.date_writes(), 1);
 }
