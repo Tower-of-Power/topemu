@@ -96,6 +96,7 @@ members = [
     "crates/top-pia",
     "crates/top-pokey",
     "crates/top-arm",
+    "crates/top-arm-v6",
     "crates/top-v810",
     "crates/top-psx-cdc",
     "crates/top-huc6272",

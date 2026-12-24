@@ -101,7 +101,10 @@ pub const fn pkhbt(rn: u32, rm: u32, imm: u32) -> u32 {
 /// means 32 (crate header, quirk 6).
 #[must_use]
 pub const fn pkhtb(rn: u32, rm: u32, imm: u32) -> u32 {
-    let amount = if imm & 31 == 0 { 31 } else { imm & 31 };
+    let amount = match imm & 31 {
+        0 => 31,
+        n => n,
+    };
     (rn & 0xFFFF_0000) | ((((rm as i32) >> amount) as u32) & 0x0000_FFFF)
 }
 
