@@ -31,9 +31,8 @@ mod tests {
 
     /// The ticks at which frame steps end, for fields of `length` ticks.
     fn ends(from: u64, length: u64, until: u64) -> Vec<u64> {
-        (0..)
+        (0..(until - from) / length)
             .map(|n| from + n * length)
-            .take_while(|start| start + length <= until)
             .filter(|&start| ends_frame_step(start, start + length, NOMINAL))
             .map(|start| start + length)
             .collect()
