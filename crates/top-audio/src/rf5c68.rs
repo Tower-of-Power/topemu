@@ -47,8 +47,9 @@
 //! **References**
 //!
 //! \[1] *FM TOWNS Technical Databook*, 3rd ed., pp. 169–189.
-//! \[2] Geartowns `src/audio/rf5c68.cpp`, `rf5c68_inline.h` at c2fcd462.
-//! \[3] `Marty_MiSTer` `rtl/chips/rf5c68/rf5c68.sv` at 06075787.
+//! \[2] Geartowns `src/audio/rf5c68.cpp:36–122,228–338`,
+//! `rf5c68_inline.h:49–75` at c2fcd462.
+//! \[3] `Marty_MiSTer` `rtl/chips/rf5c68/rf5c68.sv:135–308` at 06075787.
 //!
 //! The sources were read for behaviour; no code is taken from them.
 
@@ -307,6 +308,10 @@ mod tests {
         assert_eq!(run([DOWN; 8]), i16::MIN);
         assert_eq!(run([UP, UP, UP, DOWN, DOWN, DOWN, ZERO, ZERO]), 0x7fc0);
         assert_eq!(run([DOWN, DOWN, DOWN, UP, UP, UP, ZERO, ZERO]), i16::MIN);
+        // The last overflow counts. A small third sample just passes the first
+        // limit, which leaves room to pass the other one.
+        assert_eq!(run([DOWN, DOWN, 0x17, UP, UP, UP, UP, UP]), 0x7fc0);
+        assert_eq!(run([UP, UP, 0x97, DOWN, DOWN, DOWN, DOWN, DOWN]), i16::MIN);
         // The order matters: this sum never leaves the range.
         assert_eq!(run([UP, DOWN, UP, DOWN, UP, DOWN, ZERO, ZERO]), 0);
     }

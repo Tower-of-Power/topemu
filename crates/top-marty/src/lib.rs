@@ -264,8 +264,8 @@
 //!     writes of the processor are further apart. The busy flag shows
 //!     0.75 to 1.5 µs after the write and lasts 32 slots, so a read right after
 //!     a write can miss it, U-4739.
-//! 46. **PCM ports.** Registers 0 to 8 of the chip are at `04F0h`-`04F8h` and
-//!     cannot be read. `consensus` \[3]\[4]. The chip runs at 8 MHz, so a
+//! 46. **PCM ports.** Registers 0 to 8 of the chip are at `04F0h`-`04F8h`,
+//!     `consensus` \[3]\[4], and read as `FFh`, `single-source (FMT)`. The chip runs at 8 MHz, so a
 //!     sample lasts 384 clocks, 48 µs. `single-source (FMT)`. The behaviour of
 //!     the chip is in `top_audio::rf5c68`.
 //! 47. **Wave memory.** The window shows 4 KiB of the 64 KiB; the bank is in
