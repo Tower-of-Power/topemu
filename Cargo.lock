@@ -3340,6 +3340,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-cdic"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-cheats"
 version = "0.1.0"
 

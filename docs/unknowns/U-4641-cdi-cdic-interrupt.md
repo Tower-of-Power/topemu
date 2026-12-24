@@ -23,9 +23,15 @@ cdifan, *cdichips*, `ims66490cdic.md` is the only public description. It was mad
 the players' disc drivers, says that no datasheet or technical summary is public, and leaves
 its register description section unwritten. It names an interrupt vector register and says nothing about causes, level or acknowledge (write-up, single source). The board wiring is U-4605.
 
+MAME, `src/mame/philips/cdicdic.cpp:568-574` at commit
+`6d6de13e5f388ada44a7a1aa39e3ea1d6876563a` (emulator, single source): the
+output is active while bit 15 of ABUF or XBUF is set. A stored sector sets XBUF, a new audio-map
+buffer sets ABUF, and reading a register clears its bit. The acknowledge cycle returns the low
+byte of IVEC. The board connects the output to `IN4`.
+
 ## Current behaviour
 
-No interrupt is raised.
+`top_cdic::Cdic::interrupt` and `vector` follow the reference.
 
 ## How to resolve
 
