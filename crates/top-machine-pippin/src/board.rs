@@ -5,7 +5,7 @@ use top_pippin::{
     clock::ClockGenerator,
     dma::{Channel, Direction, Progress},
     interrupt::InterruptController,
-    map::{DmaChannel, Interrupt, Region, Unit},
+    map::{DmaChannel, Interrupt, Region, Unit, VIDEO_INTERRUPT},
     memory::Memory,
     video::{Unmodelled, VideoController},
 };
@@ -377,13 +377,23 @@ impl Board {
         while self.beam.line_ends_by(now) {
             self.picture
                 .read(&self.beam, &self.video, self.memory.frame_buffer().bytes());
+            let blank = self.beam.in_vertical_blank();
             self.beam.next_line(self.generator.clock());
+            if self.beam.in_vertical_blank() && !blank {
+                self.video.enter_blank();
+                self.drive_video_line();
+            }
         }
+    }
+
+    const fn drive_video_line(&mut self) {
+        self.interrupts
+            .drive(VIDEO_INTERRUPT, self.video.interrupt());
     }
 
     fn write_video(&mut self, address: u32, offset: u32, size: Size, value: u32) {
         match self.video.write(offset, size, value) {
-            Ok(false) => {}
+            Ok(false) => self.drive_video_line(),
             Ok(true) => {
                 let timing = self.video.timing();
                 if self.beam.program(self.now, timing, self.generator.clock()) {

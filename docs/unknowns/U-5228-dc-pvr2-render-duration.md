@@ -13,4 +13,4 @@ filed_from: "[hardware research](../research/dc/README.md)"
 - **Why it matters** — Programs pace themselves on these interrupts, and a render that ends too early or too late changes which frame is shown.
 - **What the references say** — The system architecture document names the three interrupts, not their timing. It says that a start before the end-of-TSP interrupt needs a CORE reset (§8.4.2), not what happens without one.
 - **How it could be settled** — Timing probes on a console with scenes of known size; the reference emulator's model as contract meanwhile.
-- **Current implementation choice** — The board gives the three times when it starts a render (`crates/top-holly/src/render.rs`); no board code exists yet. A start before the end of the TSP does nothing. A CORE reset ends the render without interrupts.
+- **Current implementation choice** — `top-machine-dc` ends all three stages after 1,024 bus clocks for each entry of the region array, one pixel per clock. The pixels are in memory from the start on. A start before the end of the TSP does nothing. A CORE reset ends the render without interrupts.

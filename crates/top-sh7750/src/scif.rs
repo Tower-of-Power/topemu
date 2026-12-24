@@ -178,25 +178,31 @@ pub struct Scif {
 pod_struct!(Scif {
     1 => rx: [u16; FIFO_DEPTH],
     2 => tx: [u8; FIFO_DEPTH],
-    3 => rx_count: u32,
-    4 => tx_count: u32,
+    3 => rx_count: u32 => 0..17,
+    4 => tx_count: u32 => 0..17,
     5 => smr: u32,
-    6 => brr: u32,
+    6 => brr: u32 => 0..0x100,
     7 => scr: u32,
     8 => fcr: u32,
     9 => sptr: u32,
     10 => flags: u32,
     11 => seen: u32,
-    12 => phase: u32,
+    12 => phase: u32 => 0..4,
     13 => shift: u32,
-    14 => left: u32,
-    15 => quiet: u32,
+    14 => left: u32 => 0..0x1000,
+    15 => quiet: u32 => 0..0x1000,
     16 => clock: u32,
     17 => cts: u32,
     18 => rxd: u32,
 });
 
 impl Scif {
+    /// Whether the clocks fit the settings. A saved state is checked with it.
+    #[must_use]
+    pub const fn is_valid(&self) -> bool {
+        self.clock < self.divider() && (self.phase == IDLE || self.left != 0)
+    }
+
     /// State after a power-on reset, with an idle line and a ready peer.
     #[must_use]
     pub const fn new() -> Self {
