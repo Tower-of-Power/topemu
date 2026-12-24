@@ -28,7 +28,7 @@ impl SecondSlot {
             second: game_key(&second),
         };
         this.scan();
-        let [game, other] = [&this.game, &other].map(|path| this.id(path));
+        let [game, other] = [this.game.clone(), other].map(|path| this.id(&path));
         let source = this.app.library.source_of(other).unwrap().clone();
         let slot = &crate::attached::slots(Some(top_content::Family::Gamecom))[0];
         let target = super::attached::Target {
@@ -50,7 +50,7 @@ impl SecondSlot {
         });
     }
 
-    fn id(&self, path: &Path) -> GameId {
+    fn id(&mut self, path: &Path) -> GameId {
         let listed = self.app.library.listed().into_iter();
         let mut found = listed.filter(|(_, game)| game.source.path == path);
         found.next().expect("a listed cartridge").0

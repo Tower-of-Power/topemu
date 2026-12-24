@@ -13,6 +13,7 @@ use std::{
 };
 
 use top_content::{Locator, Source};
+use top_i18n::LocaleSnapshot;
 use top_runtime::{
     attachment::{Attachment, digest_text, read_image},
     config::Config,
@@ -20,7 +21,7 @@ use top_runtime::{
 };
 use top_ui::game_list::{AttachChoice, AttachedSlot, GameId};
 
-use super::{Desktop, FileChoice};
+use super::{Desktop, FileChoice, library_data::LocalGame};
 use crate::{
     attached::{Candidates, Slot, slots},
     library::Listed,
@@ -71,47 +72,39 @@ impl State {
     }
 }
 
-impl<I: InputProvider + Clone + 'static> Desktop<I> {
-    /// The slots of a listed game, with what is in each.
-    pub(super) fn attached_slots(
-        &self,
-        id: GameId,
-        game: &Listed,
-        titles: &HashMap<String, String>,
-    ) -> Vec<AttachedSlot> {
-        let slots = slots(game.family);
-        if slots.is_empty() || game.disc.is_some() {
-            return Vec::new();
-        }
-        let local = self.library_data.local(id);
-        slots
-            .iter()
-            .map(|slot| {
-                let stored = local.as_ref().map_or(Ok(None), |local| {
-                    Attachment::stored(&self.config.settings, &local.save_key, slot.role)
-                });
-                let current =
-                    match stored {
-                        Ok(None) => None,
-                        Ok(Some(attachment)) => {
-                            let digest = digest_text(&attachment.medium);
-                            Some(titles.get(&digest).cloned().unwrap_or_else(|| {
-                                attachment.hint.map_or(digest, |hint| hint.title())
-                            }))
-                        }
-                        Err(_) => Some(self.bridge.locale().t("library-attached-unknown")),
-                    };
-                AttachedSlot {
-                    label: slot.label,
-                    current,
-                }
-            })
-            .collect()
+/// The slots of a listed game, with what is in each.
+pub(super) fn listed_slots(
+    config: &Config,
+    locale: &LocaleSnapshot,
+    game: &Listed,
+    local: Option<&LocalGame>,
+    titles: &HashMap<String, String>,
+) -> Vec<AttachedSlot> {
+    if game.disc.is_some() {
+        return Vec::new();
     }
+    let current = |slot: &Slot| {
+        let Ok(stored) = Attachment::stored(config, &local?.save_key, slot.role) else {
+            return Some(locale.t("library-attached-unknown"));
+        };
+        let attachment = stored?;
+        let digest = digest_text(&attachment.medium);
+        let listed = titles.get(&digest).cloned();
+        Some(listed.unwrap_or_else(|| attachment.hint.map_or(digest, |hint| hint.title())))
+    };
+    slots(game.family)
+        .iter()
+        .map(|slot| AttachedSlot {
+            label: slot.label,
+            current: current(slot),
+        })
+        .collect()
+}
 
+impl<I: InputProvider + Clone + 'static> Desktop<I> {
     /// The titles of the library's files by digest, for the names of what is
     /// attached. Empty while nothing is attached to any game.
-    pub(super) fn attached_titles(&self) -> HashMap<String, String> {
+    pub(super) fn attached_titles(&mut self) -> HashMap<String, String> {
         if Attachment::media(&self.config.settings).next().is_none() {
             return HashMap::new();
         }
@@ -127,7 +120,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
 
     /// Where the library has files that may be a medium attached to a game: by
     /// their hash, or by their size while the hash is not known yet.
-    pub(super) fn attached_candidates(&self) -> Candidates {
+    pub(super) fn attached_candidates(&mut self) -> Candidates {
         let mut candidates = Candidates::new();
         for medium in Attachment::media(&self.config.settings) {
             let digest = digest_text(&medium);
@@ -284,7 +277,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let (start, _) = self.attach.work.take().expect("polled work");
         let stored = match read {
             Ok((key, attachment)) => self.edit_attached(|config| attachment.store(config, &key)),
-            Err(problem) => Err(io::Error::other(problem.message_in(&self.bridge.locale()))),
+            Err(problem) => Err(io::Error::other(problem.message_in(self.bridge.locale()))),
         };
         match stored {
             Ok(_) => {

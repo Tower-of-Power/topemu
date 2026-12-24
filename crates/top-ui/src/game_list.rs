@@ -143,7 +143,7 @@ pub struct CartridgeDetails {
 
 /// A slot of the machine that takes a medium beside the game (ADR-0066 rule
 /// B5).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AttachedSlot {
     /// The catalogue message that names the slot.
     pub label: &'static str,
@@ -1452,7 +1452,7 @@ impl GameList {
     }
 
     /// The entries of the game's own system, for the slots beside its own.
-    fn attachable(&self, game: &Game) -> Vec<(GameId, &str)> {
+    fn attachable(&self, game: &Game) -> Vec<(GameId, String)> {
         if game.details.attached.is_empty() {
             return Vec::new();
         }
@@ -1465,9 +1465,9 @@ impl GameList {
                     && entry.game.catalogue_system == game.catalogue_system
                     && !(details.missing || details.built_in || details.recent_only)
             })
-            .map(|(&id, entry)| (id, entry.game.title.as_str()))
+            .map(|(&id, entry)| (id, entry.game.title.clone()))
             .collect();
-        titles.sort_by_key(|&(id, title)| (title, id));
+        titles.sort_by(|(a, first), (b, second)| (first, a).cmp(&(second, b)));
         titles
     }
 

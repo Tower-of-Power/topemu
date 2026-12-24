@@ -64,6 +64,8 @@ pub(crate) enum ProblemKind {
     Odyssey2Firmware(top_runtime::launch::odyssey2::Odyssey2FirmwareError),
     IntvFirmware(top_runtime::launch::intv::FirmwareError),
     IntvCartridge(top_content::intv::ContentError),
+    ChannelfFirmware(top_runtime::launch::channelf::FirmwareError),
+    ChannelfCartridge(top_content::channelf::ImageError),
     /// The bytes of a file no Virtual Boy cartridge can have.
     VbCartridge(usize),
     GbaFirmware(top_runtime::launch::gba::GbaBiosError),
@@ -281,6 +283,10 @@ impl ProblemKind {
             Self::Odyssey2Firmware(error) => odyssey2_firmware_text(locale, error),
             Self::IntvFirmware(error) => intv_firmware_text(locale, error),
             Self::IntvCartridge(error) => crate::launch::intv::cartridge_text(locale, *error),
+            Self::ChannelfFirmware(error) => channelf_firmware_text(locale, error),
+            Self::ChannelfCartridge(error) => {
+                crate::launch::channelf::cartridge_text(locale, *error)
+            }
             Self::VbCartridge(size) => {
                 t!(locale => "error-vb-cart-size", size = size.to_string())
             }
@@ -529,6 +535,33 @@ fn odyssey2_firmware_text(
             locale => "error-odyssey2-firmware-unreadable",
             slot = slot.as_str(),
             detail = kind.to_string()
+        ),
+    }
+}
+
+fn channelf_firmware_text(
+    locale: &LocaleSnapshot,
+    error: &top_runtime::launch::channelf::FirmwareError,
+) -> String {
+    use top_runtime::launch::channelf::{FirmwareError, accepted};
+    let name = |slot| {
+        let label = slot_name(locale, slot);
+        t!(
+            locale => "error-channelf-firmware-image",
+            slot = label.as_str(),
+            size = slot.size().to_string(),
+            images = accepted(slot)
+        )
+    };
+    match error {
+        FirmwareError::Missing(slots) => {
+            let names: Vec<_> = slots.iter().map(|&slot| name(slot)).collect();
+            t!(locale => "error-channelf-firmware-missing", images = names.join("; "))
+        }
+        FirmwareError::Unusable { slot, detail } => t!(
+            locale => "error-channelf-firmware-unusable",
+            image = name(*slot),
+            detail = detail.as_str()
         ),
     }
 }
@@ -1011,6 +1044,23 @@ impl Problem {
             firmware_system: Some(top_ui::game_list::System::Odyssey2),
             ..Self::typed(ProblemKind::Odyssey2Firmware(error), "", detail)
         }
+    }
+
+    pub(crate) fn channelf_firmware(error: top_runtime::launch::channelf::FirmwareError) -> Self {
+        let detail = error.to_string();
+        Self {
+            firmware: true,
+            firmware_system: Some(top_ui::game_list::System::Channelf),
+            ..Self::typed(ProblemKind::ChannelfFirmware(error), "", detail)
+        }
+    }
+
+    pub(crate) fn channelf_cartridge(error: top_content::channelf::ImageError) -> Self {
+        Self::typed(
+            ProblemKind::ChannelfCartridge(error),
+            "",
+            format!("Channel F cartridge: {error}"),
+        )
     }
 
     pub(crate) fn intv_firmware(error: top_runtime::launch::intv::FirmwareError) -> Self {
@@ -2186,6 +2236,10 @@ pub(crate) mod tests {
             ProblemKind::VbCartridge(1025),
             ProblemKind::AttachedUnreadable(&crate::launch::gamecom::SLOTS[0]),
             ProblemKind::GamecomNoSlot(&crate::launch::gamecom::SLOTS[0]),
+            ProblemKind::ChannelfCartridge(top_content::channelf::ImageError::Empty),
+            ProblemKind::ChannelfCartridge(top_content::channelf::ImageError::TooLong),
+            ProblemKind::ChannelfCartridge(top_content::channelf::ImageError::Truncated),
+            ProblemKind::ChannelfCartridge(top_content::channelf::ImageError::Unsupported),
             ProblemKind::MissingFile,
             ProblemKind::PermissionDenied,
             ProblemKind::Folder,

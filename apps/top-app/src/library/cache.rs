@@ -254,6 +254,8 @@ pub(super) struct Details {
     // Filled from the settings when the library is published.
     #[serde(skip)]
     disc_target: Option<top_ui::game_list::DiscTargetChoice>,
+    #[serde(skip)]
+    attached: Vec<top_ui::game_list::AttachedSlot>,
     #[serde(default)]
     console_badge: Option<String>,
     header_name: Option<String>,

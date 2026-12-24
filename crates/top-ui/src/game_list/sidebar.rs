@@ -208,7 +208,7 @@ pub(super) struct Model<'a> {
     pub can_set_backdrop: bool,
     pub versions: &'a [VersionChoice],
     /// The library entries that a slot of the game takes, by title.
-    pub attachable: &'a [(GameId, &'a str)],
+    pub attachable: &'a [(GameId, String)],
     /// Guest diagnostics this game reported in this session (UX-A1).
     pub developer_notes: &'a [crate::shell::GuestCard],
     /// The interface's view: the Technical section starts folded in the

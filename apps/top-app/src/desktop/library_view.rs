@@ -353,6 +353,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.library.place(|source| meta.system(source));
         }
         let titles = self.attached_titles();
+        let locale = self.bridge.locale();
         let mut games: Vec<_> = self
             .library
             .listed()
@@ -380,7 +381,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     .or(details.disc);
                 details.disc_target = (game.disc == Some(ListedDisc::MegaCd))
                     .then(|| crate::disc_target::choice(&game.disc_members, &self.config.settings));
-                details.attached = self.attached_slots(id, game, &titles);
+                details.attached = super::attached::listed_slots(
+                    &self.config.settings,
+                    locale,
+                    game,
+                    local.as_ref(),
+                    &titles,
+                );
                 Some(Game {
                     id,
                     title: game.title(),
@@ -399,7 +406,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 })
             })
             .collect();
-        let locale = self.bridge.locale();
         for (id, entry) in self.library.built_in() {
             // No path, size or hash: the row has none, and the commands that
             // need a file are absent (ADR-0066 rule B2).
