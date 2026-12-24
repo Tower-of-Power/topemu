@@ -46,7 +46,7 @@ use top_host_api::{
     AccessFilter, AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugCpu, DebugError,
     DebugStop, ListingLine, Location, Probe, Register, RegisterPoke, Rule, RuleAction, RuleHit,
     RuleHitCategory, RuleId, RuleOptions, RuleSelector, RuleStatus, RuleTrigger, SourceId,
-    StepUnit, StopDetail, StopReason,
+    StepUnit, StopDetail, StopReason, VbProbeExt,
 };
 use top_probe::v810;
 
@@ -748,6 +748,14 @@ impl VbSession {
 }
 
 impl Probe for VbSession {
+    fn vb_ext(&self) -> Option<&dyn VbProbeExt> {
+        Some(self)
+    }
+
+    fn vb_ext_mut(&mut self) -> Option<&mut dyn VbProbeExt> {
+        Some(self)
+    }
+
     fn cpus(&self) -> &[DebugCpu] {
         CPUS
     }
