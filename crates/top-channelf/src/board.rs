@@ -12,7 +12,7 @@ use crate::{
     ports::Panel,
     slot::Cartridge,
     timing::Timing,
-    tone,
+    tone::{self, Envelope},
     video::{Video, WriteLatches},
 };
 
@@ -54,6 +54,7 @@ pub struct Board {
     firmware: [Psu3851; 2],
     roms: [Box<[u8; ROM_LEN]>; 2],
     video: Video,
+    envelope: Envelope,
     state: BoardState,
 }
 
@@ -68,6 +69,7 @@ impl Board {
             firmware: [Psu3851::new(FIRST_CHIP), Psu3851::new(SECOND_CHIP)],
             roms,
             video: Video::new(timing, cells),
+            envelope: Envelope::default(),
             state: BoardState::default(),
         }
     }
@@ -110,6 +112,22 @@ impl Board {
     /// Savestate and debugger access.
     pub fn state_mut(&mut self) -> &mut BoardState {
         &mut self.state
+    }
+
+    #[must_use]
+    pub const fn envelope(&self) -> &Envelope {
+        &self.envelope
+    }
+
+    /// Savestate and debugger access.
+    pub fn envelope_mut(&mut self) -> &mut Envelope {
+        &mut self.envelope
+    }
+
+    /// The sound output now, from 0 to 65535.
+    #[must_use]
+    pub fn sound(&self) -> u16 {
+        self.envelope.output(self.tone_level())
     }
 
     /// The tone multiplexer output now.
@@ -167,6 +185,7 @@ impl Board {
         if latch != port0 {
             self.video.write_port0(latch);
         }
+        self.envelope.write_port5(self.firmware[0].state().port[1]);
         self.advance(phi);
         (cycle, closed)
     }
@@ -185,6 +204,7 @@ impl Board {
                 port5: ports[1],
             };
             let _frame_wrapped = self.video.end_line(latches);
+            self.envelope.end_line();
         }
     }
 }

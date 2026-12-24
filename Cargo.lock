@@ -3401,6 +3401,7 @@ dependencies = [
 name = "top-channelf"
 version = "0.1.0"
 dependencies = [
+ "top-cart",
  "top-f8",
  "top-state",
 ]
