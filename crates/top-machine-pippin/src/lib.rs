@@ -25,13 +25,12 @@
 //! 1. **Order** (ADR-0058 §4, tie revision 1; a `choice`). The machine runs
 //!    one part of an instruction at a time. Each part starts on a core clock
 //!    and makes at most one access, at its start. Before it, on the same
-//!    clock, the raster runs, then the audio codec, the CD-ROM drive, the
-//!    SCSI controller, the Cuda, the VIA and the DMA channels from 0 to 10,
-//!    then the processor samples its interrupt input. The disc and the codec
-//!    have no line to the raster, the Cuda, the VIA or each other, so the
-//!    code runs the disc before those and the codec after them.
-//!    [`Machine::advance`] is the one place with this order; a unit that
-//!    joins takes its place in the list of ADR-0058 §4.
+//!    clock, the devices run, then the DMA channels from 0 to 10, then the
+//!    processor samples its interrupt input. Among the devices the raster
+//!    comes before the Cuda and the VIA, and the CD-ROM drive before its SCSI
+//!    controller. No other two have a line to each other, so nothing can tell
+//!    their order. [`Machine::advance`] is the one place with this order; a
+//!    unit that joins takes its place in the list of ADR-0058 §4.
 //!    A cut ends the run before the first part that starts at or after it,
 //!    so the last part may be waiting beyond it.
 //! 2. **Time of an instruction.** The latency of the table in
@@ -56,7 +55,7 @@
 //!    instruction that the core does not implement. The kernel leaves the
 //!    machine at the start of the part that was refused.
 //! 7. **I/O controller.** Its registers are little-endian words. A load can
-//!    be narrower than a word.
+//!    be narrower than a word. The same holds for the audio codec.
 //! 8. **Checkstop.** The processor and its time base stand still until a
 //!    reset; the DMA channels go on.
 //! 9. **Reset button** (`choice`). The processor, the bridge, the interrupt
