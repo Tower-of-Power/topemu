@@ -3784,6 +3784,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-i8253"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-i8259"
 version = "0.1.0"
 dependencies = [
