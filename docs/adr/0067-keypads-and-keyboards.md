@@ -535,7 +535,8 @@ numeric `+`. That is what the Jaguar has today for its two ports.
 
 | Path | Keys |
 | --- | --- |
-| Ports 0 and 1: Hand Controller, Super Action Controller, Roller Controller | Codes 0 to 9 the digits, 10 `*`, 11 `#`. Pad, all quick, levels, tap 2 |
+| Ports 0 and 1: `coleco-hand` or `coleco-super-action` | Codes 0 to 9 the digits, 10 `*`, 11 `#`. Pad, all quick, levels, tap 2 |
+| Port 0: `coleco-roller` | The same table, for the hand controller in its first cradle. Port 1 is then a `coleco-hand` |
 | Port 0: Expansion Module #2 | None. The controller in port 1 keeps its own |
 
 The three devices have their own keys in settings and share one table. Purple and

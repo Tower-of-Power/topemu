@@ -32,6 +32,7 @@ use crate::{
 
 mod devices;
 mod input;
+mod keys;
 #[cfg(test)]
 mod tests;
 
@@ -40,6 +41,7 @@ pub use input::{
     COLECO_DRIVING, COLECO_HAND, COLECO_NONE, COLECO_ROLLER, COLECO_SUPER_ACTION,
     MAX_STEPS_PER_FIELD,
 };
+pub use keys::{HAND_KEYS, ROLLER_KEYS, SUPER_ACTION_KEYS};
 
 const MAGIC: &[u8; 8] = b"TOPCLCO\x01";
 const LINE_TICKS: u16 = 10_260;
