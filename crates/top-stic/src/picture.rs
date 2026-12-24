@@ -23,10 +23,10 @@ use crate::{
 /// Scan lines of the displayed area.
 pub const HEIGHT: usize = ROWS * CARD_SIZE * 2;
 
-/// The displayed area as colour numbers 0..=15, one row per scan line. The
+/// The displayed area as colour numbers 0..=15, [`HEIGHT`] scan lines. The
 /// last pixel of a line is outside the displayed area and holds the border
 /// colour.
-pub type Picture = [[u8; WIDTH]; HEIGHT];
+pub type Picture = [[u8; WIDTH]];
 
 /// The border column to the right of the displayed area. The one on the left
 /// is -1, and the border lines above and below are -1 and [`BELOW`].
@@ -235,7 +235,7 @@ impl FrameState {
             let line = Line {
                 y,
                 cards: &cards,
-                card_line: usize::try_from((y - start) >> 1)
+                shown_line: usize::try_from((y - start) >> 1)
                     .ok()
                     .filter(|line| y >= start && *line < CARD_SIZE),
                 blank: if y <= start { previous } else { cards.backdrop },
@@ -256,14 +256,14 @@ struct Line<'a> {
     y: i16,
     cards: &'a CardRow,
     /// Line of the card row shown here, or none above and below the cards.
-    card_line: Option<usize>,
+    shown_line: Option<usize>,
     /// Colour where the delays leave no card.
     blank: u8,
 }
 
 impl Line<'_> {
     fn background_set(&self, setup: &Setup, x: i16) -> u16 {
-        self.card_line
+        self.shown_line
             .map_or(0, |line| window(&self.cards.set[line], x - setup.left))
     }
 
@@ -308,7 +308,7 @@ impl Line<'_> {
 
     fn draw(&self, setup: &Setup, sprites: &[Option<Sprite>; OBJECTS], pixels: &mut [u8; WIDTH]) {
         let mut background = [self.blank; WIDTH];
-        if let Some(line) = self.card_line {
+        if let Some(line) = self.shown_line {
             let left = usize::from(setup.left.unsigned_abs());
             for (pixel, colour) in background
                 .iter_mut()
@@ -366,5 +366,5 @@ impl Line<'_> {
 
 /// The picture of a frame without the display-enable strobe.
 pub fn blank(registers: &Registers, picture: &mut Picture) {
-    *picture = [[register(registers, BORDER_COLOUR); WIDTH]; HEIGHT];
+    picture.fill([register(registers, BORDER_COLOUR); WIDTH]);
 }

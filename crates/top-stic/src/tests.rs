@@ -11,7 +11,7 @@ use crate::{
     compose::{Graphics, WIDTH, card_row},
     decode::{self, Target},
     object,
-    picture::{self, HEIGHT, Picture},
+    picture::{self, HEIGHT},
     registers::{DISPLAY_ENABLE, HORIZONTAL_DELAY, Mode, Registers, VERTICAL_DELAY},
     sequencer::{FrameState, Tick},
     timing::{Timing, Window},
@@ -283,21 +283,21 @@ fn object_fields() {
 
 /// GROM card 1 is a diagonal, GROM card 255 is solid; GRAM card 2 has only
 /// its leftmost pixels set.
-fn graphics(grom: &mut [u8; 2048], gram: &mut [u8; 512]) {
+fn graphics(fixed: &mut [u8; 2048], loaded: &mut [u8; 512]) {
     for line in 0..8 {
-        grom[8 + line] = 0x80 >> line;
-        grom[255 * 8 + line] = 0xff;
-        gram[16 + line] = 0x80;
+        fixed[8 + line] = 0x80 >> line;
+        fixed[255 * 8 + line] = 0xff;
+        loaded[16 + line] = 0x80;
     }
 }
 
 #[test]
 fn colour_stack_row_advances_before_drawing_and_wraps() {
-    let (mut grom, mut gram) = ([0; 2048], [0; 512]);
-    graphics(&mut grom, &mut gram);
+    let (mut fixed, mut loaded) = ([0; 2048], [0; 512]);
+    graphics(&mut fixed, &mut loaded);
     let memories = Graphics {
-        grom: &grom,
-        gram: &gram,
+        grom: &fixed,
+        gram: &loaded,
     };
     let mut registers = Registers::COLD;
     for (index, colour) in (0x28..0x2c).zip([10, 11, 12, 13]) {
@@ -342,11 +342,11 @@ fn squares_show_the_stack_colour_for_seven_and_do_not_advance() {
 
 #[test]
 fn foreground_background_row_takes_both_colours_from_the_word() {
-    let (mut grom, mut gram) = ([0; 2048], [0; 512]);
-    graphics(&mut grom, &mut gram);
+    let (mut fixed, mut loaded) = ([0; 2048], [0; 512]);
+    graphics(&mut fixed, &mut loaded);
     let memories = Graphics {
-        grom: &grom,
-        gram: &gram,
+        grom: &fixed,
+        gram: &loaded,
     };
     let mut registers = Registers::COLD;
     registers.write(0x21, 0);
@@ -362,7 +362,7 @@ fn foreground_background_row_takes_both_colours_from_the_word() {
 
 /// A solid eight by eight picture in GRAM card 0, one pixel at the top left
 /// of GRAM card 1, blank GROM.
-fn draw(registers: &mut Registers, words: [u16; 240]) -> Vec<[u8; WIDTH]> {
+fn draw(registers: &mut Registers, words: &[u16; 240]) -> Vec<[u8; WIDTH]> {
     let mut gram = [0u8; 512];
     gram[..8].fill(0xff);
     gram[8] = 0x80;
@@ -371,14 +371,14 @@ fn draw(registers: &mut Registers, words: [u16; 240]) -> Vec<[u8; WIDTH]> {
         gram: &gram,
     };
     let mut frame = FrameState::COLD;
-    let mut picture: Picture = [[0x55; WIDTH]; HEIGHT];
+    let mut picture = vec![[0x55; WIDTH]; HEIGHT];
     for (row, line) in (0u8..).zip(words.chunks_exact(20)) {
         frame.row = row;
         frame.row_buffer.copy_from_slice(line);
         frame.draw_row(registers, graphics, &mut picture);
     }
     assert!(picture.iter().flatten().all(|colour| *colour < 16));
-    picture.to_vec()
+    picture
 }
 
 const GRAM_SOLID: u16 = 0x0800;
@@ -410,7 +410,7 @@ fn extent(picture: &[[u8; WIDTH]], colour: u8) -> Option<(usize, usize, usize, u
 fn objects_are_placed_sized_and_clipped() {
     let mut registers = coloured();
     // Normal size: eight scan lines at (12, 10).
-    registers.write(0x00, VISIBLE | 20);
+    registers.write(0x00, VISIBLE + 20);
     registers.write(0x08, 18);
     registers.write(0x10, GRAM_SOLID | 6);
     // Double width and eight times the height, partly above and left.
@@ -420,7 +420,7 @@ fn objects_are_placed_sized_and_clipped() {
     // At X = 0 an object is off.
     registers.write(0x02, VISIBLE);
     registers.write(0x12, GRAM_SOLID | 7);
-    let picture = draw(&mut registers, [0; 240]);
+    let picture = draw(&mut registers, &[0; 240]);
     assert_eq!(extent(&picture, 6), Some((20, 27, 12, 19)));
     assert_eq!(extent(&picture, 5), Some((0, 55, 0, 9)));
     assert_eq!(extent(&picture, 7), None);
@@ -436,11 +436,11 @@ fn objects_mirror_and_join_two_cards() {
     registers.write(0x00, VISIBLE | 8);
     registers.write(0x08, 0x0080 | 8);
     registers.write(0x10, GRAM_DOT | 6);
-    let picture = draw(&mut registers, [0; 240]);
+    let picture = draw(&mut registers, &[0; 240]);
     assert_eq!(extent(&picture, 6), Some((0, 8, 0, 7)));
     assert_eq!(picture[8][..2], [6, 1]);
     registers.write(0x08, 0x0c80 | 8);
-    let picture = draw(&mut registers, [0; 240]);
+    let picture = draw(&mut registers, &[0; 240]);
     assert_eq!(extent(&picture, 6), Some((7, 15, 0, 7)));
     assert_eq!(picture[7][..8], [1, 1, 1, 1, 1, 1, 1, 6]);
 }
@@ -456,7 +456,7 @@ fn the_lowest_object_wins_and_then_yields_to_the_background() {
     registers.write(0x11, GRAM_SOLID | 6);
     let mut words = [0; 240];
     words[0] = GRAM_DOT | 7;
-    let picture = draw(&mut registers, words);
+    let picture = draw(&mut registers, &words);
     // The set pixel shows the background, not the object below.
     assert_eq!(picture[0][..3], [7, 5, 5]);
     assert_eq!(picture[2][..3], [5, 5, 5]);
@@ -474,7 +474,7 @@ fn delays_move_everything_and_uncover_the_last_backdrop() {
     let mut words = [0; 240];
     words[20] = 0x2000; // The second row advances to colour 2.
     words[25] = GRAM_SOLID | 7;
-    let picture = draw(&mut registers, words);
+    let picture = draw(&mut registers, &words);
     assert_eq!(extent(&picture, 6), Some((4, 11, 3, 10)));
     assert_eq!(extent(&picture, 7), Some((20, 35, 43, 50)));
     // Above the cards: the colour carried in. On the first line of the
@@ -490,7 +490,7 @@ fn delays_move_everything_and_uncover_the_last_backdrop() {
 fn border_extension_hides_the_first_column_and_row() {
     let mut registers = coloured();
     registers.write(0x32, 3);
-    let picture = draw(&mut registers, [0; 240]);
+    let picture = draw(&mut registers, &[0; 240]);
     assert_eq!(picture[15], [9; WIDTH]);
     assert_eq!(picture[16][..9], [9, 9, 9, 9, 9, 9, 9, 9, 1]);
     assert_eq!(picture[16][159], 9);
@@ -500,13 +500,13 @@ fn border_extension_hides_the_first_column_and_row() {
 fn collisions_between_objects_need_a_common_pixel_and_both_bits() {
     let place = |second: u16, bits: u16| {
         let mut registers = coloured();
-        registers.write(0x02, INTERACTS | 50);
+        registers.write(0x02, INTERACTS + 50);
         registers.write(0x0a, 40);
         registers.write(0x12, GRAM_SOLID);
         registers.write(0x05, bits | second);
         registers.write(0x0d, 40);
         registers.write(0x15, GRAM_SOLID);
-        draw(&mut registers, [0; 240]);
+        draw(&mut registers, &[0; 240]);
         (registers.raw[0x1a], registers.raw[0x1d])
     };
     assert_eq!(place(57, INTERACTS), (1 << 5, 1 << 2));
@@ -525,7 +525,7 @@ fn collisions_with_the_background_and_the_border() {
         registers.write(0x10, GRAM_SOLID);
         let mut words = [0; 240];
         words[21] = GRAM_SOLID;
-        draw(&mut registers, words);
+        draw(&mut registers, &words);
         registers.raw[0x18]
     };
     // The set card covers x 8..=15 and lines 16..=31.
@@ -550,7 +550,7 @@ fn collisions_with_the_background_and_the_border() {
 
 #[test]
 fn a_frame_without_a_picture_is_all_border() {
-    let mut screen: Picture = [[0; WIDTH]; HEIGHT];
+    let mut screen = vec![[0; WIDTH]; HEIGHT];
     picture::blank(&coloured(), &mut screen);
     assert!(screen.iter().flatten().all(|colour| *colour == 9));
 }

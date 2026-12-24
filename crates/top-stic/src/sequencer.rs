@@ -33,6 +33,7 @@ pub enum Tick {
 }
 
 /// Position in the frame sequence and the latches it carries.
+#[allow(clippy::struct_excessive_bools, reason = "independent latches")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Pod)]
 pub struct FrameState {
     /// Machine cycles since the start of vertical blank.

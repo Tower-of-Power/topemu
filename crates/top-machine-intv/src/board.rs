@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Everything on the bus except the processor (lib.rs wiring notes).
 
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec};
 
 use top_cp1610::{Bus, Lines, Phase};
 use top_intv::{
@@ -114,7 +114,7 @@ impl Board {
             firmware,
             cartridge,
             reset_vector: true,
-            picture: Box::new([[0; WIDTH]; HEIGHT]),
+            picture: vec![[0; WIDTH]; HEIGHT].into_boxed_slice(),
             cycles: 0,
         })
     }
