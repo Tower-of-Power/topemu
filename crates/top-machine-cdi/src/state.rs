@@ -2,16 +2,19 @@
 //! Saved state: one scalar instance per unit on the paths of ADR-0054 §3.
 //! The processor's goes between the board's and the on-chip devices'.
 
-use top_bus::RecordPhase;
-use top_cdi::slave::{POINTER_MAX_X, POINTER_MAX_Y};
+use top_bus::{CycleKind, RecordPhase, SampleAt, Size, Transaction};
+use top_cdi::{
+    board::ADDRESS_MASK,
+    slave::{POINTER_MAX_X, POINTER_MAX_Y},
+};
 use top_cdic::Cdic;
 use top_m48t08::M48t08;
 use top_m68000::{Scalars as CpuScalars, Scc68070Scalars};
 use top_mcd212::{Mcd212, Mcd212State};
-use top_scc68070::Peripherals;
+use top_scc68070::{Peripherals, map};
 use top_state::{
     MemBlock, Pod, Put, StateError, Stateful,
-    file::{self, Schema, Visitor},
+    file::{self, FileMachine, Schema, Visitor},
     scalar_hash,
 };
 use top_time::{CdiTimebase, DomainId, Time};
@@ -77,6 +80,36 @@ const fn passed(cut: u64, period: u64) -> u64 {
     cut.saturating_sub(1) / period
 }
 
+/// Whether the board grants such a cycle: who answers belongs to the address,
+/// and the length to the charge.
+fn granted_valid(record: &Transaction, physical: u32, clock: u64, cut: u64) -> bool {
+    let req = record.req();
+    let timing = record.timing();
+    let Some(target) = Target::from_id(record.target()) else {
+        return false;
+    };
+    let answers = match target {
+        Target::ResetPin => req.kind == CycleKind::Pin && physical == 0,
+        Target::Acknowledge => req.kind == CycleKind::Iack && physical == req.addr,
+        _ if matches!(req.kind, CycleKind::Pin | CycleKind::Iack) => false,
+        Target::OnChip => map::is_on_chip(req.addr, req.fc & 4 != 0) && physical == req.addr,
+        Target::Refused => physical == req.addr & ADDRESS_MASK,
+        external => Target::of_external(physical) == external,
+    };
+    // Only an address that nobody answers can hold the bus for ever.
+    let length = match timing.end {
+        Some(end) => end - timing.grant == u64::from(record.charged()) * clock,
+        None => target == Target::Nobody && record.charged() == 1,
+    };
+    answers
+        && length
+        && timing.effect == timing.end
+        && timing.sample == SampleAt::None
+        && timing.grant < cut
+        && timing.grant % clock == 0
+        && req.size != Size::Long
+}
+
 fn wires_valid(grid: CdiTimebase, wires: &Wires, cut: u64) -> bool {
     let clock = grid.processor_clock();
     let at = &wires.at;
@@ -97,7 +130,7 @@ fn wires_valid(grid: CdiTimebase, wires: &Wires, cut: u64) -> bool {
             RecordPhase::Idle => true,
             RecordPhase::Posted => wires.dma_cycle.is_some(),
             RecordPhase::Granted => {
-                Target::from_id(record.target()).is_some()
+                granted_valid(record, wires.physical, clock, cut)
                     && due(record.pending_effect())
                     && wires.dma_cycle.is_none()
                     && !wires.locked
@@ -200,29 +233,6 @@ impl Board {
         } else {
             Err(StateError::InvalidScalar)
         }
-    }
-
-    /// Gives each instance to a state file visitor, in path order.
-    ///
-    /// # Errors
-    ///
-    /// Returns the visitor's error.
-    pub fn visit<V: Visitor>(s: &mut BoardScalars, visitor: &mut V) -> Result<(), file::Error> {
-        macro_rules! visit {
-            ($field:ident, $path:expr, $tag:expr, $version:expr) => {
-                visitor.instance(
-                    $path,
-                    &Schema {
-                        tag: $tag,
-                        version: $version,
-                        previous: None,
-                    },
-                    &mut s.$field,
-                )?;
-            };
-        }
-        instances!(visit);
-        Ok(())
     }
 
     /// The memories, in the order of their identities.
@@ -367,5 +377,25 @@ impl Stateful for Machine {
                 scalar_hash(CPU_PATH, Processor::CHUNK, &s.processor)
             )
         );
+    }
+}
+
+impl FileMachine for Machine {
+    fn visit<V: Visitor>(s: &mut Scalars, visitor: &mut V) -> Result<(), file::Error> {
+        macro_rules! visit {
+            ($field:ident, $path:expr, $tag:expr, $version:expr) => {
+                visitor.instance(
+                    $path,
+                    &Schema {
+                        tag: $tag,
+                        version: $version,
+                        previous: None,
+                    },
+                    &mut s.board.$field,
+                )?;
+            };
+        }
+        instances!(visit, s.processor.visit_file(CPU_PATH, visitor)?);
+        Ok(())
     }
 }

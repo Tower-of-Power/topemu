@@ -9,13 +9,20 @@ use core::num::NonZeroU64;
 
 use sha2::{Digest, Sha256};
 use top_bus::Observer;
+use top_cdi::firmware::SYSTEM_ROM_BYTES;
 use top_core::{
     Composition, Exec, Execution, MachineOwner, ResourceTable, Rewind, RunOutcome, System,
     TableKind,
 };
 use top_m48t08::SIZE as BATTERY_BYTES;
 use top_m68000::{Config as CpuConfig, Cpu, Registers, Scc68070};
-use top_state::{MachineIdentity, Slot, StateError, Stateful, Synced};
+use top_state::{
+    MachineIdentity, Scratch, Slot, StateError, Stateful, Synced,
+    file::{
+        self, Directory, FillProfile, Identity, IdentityField, LoadReport, MediaPolicy, Medium,
+        PowerOn,
+    },
+};
 use top_time::{CdiStandard, CdiTimebase, ClockDef, DomainId, Ratio, Time, civil::CivilTime};
 
 use crate::{
@@ -27,6 +34,12 @@ use crate::{
 
 pub(crate) const POSITIONAL_REVISION: u16 = 1;
 const WIRING: &[u8] = b"CD-i Mono-I: SCC68070, MCD212 with 1 MiB, CDIC without a disc, SLAVE messages, 8 KiB battery RAM";
+
+/// The DRAM starts clear (note 13), whatever the host's fill choice.
+const POWER: PowerOn = PowerOn {
+    seed: 0,
+    profile: FillProfile::Zeros,
+};
 
 /// The processor of the board, without the devices on its chip.
 pub type Processor = Cpu<Scc68070>;
@@ -52,30 +65,64 @@ pub struct Launch<'a> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Parameters {
     pub(crate) config: Config,
+    system_rom: [u8; 32],
     fingerprint: [u8; 16],
+}
+
+const fn geometry(config: Config) -> [u8; 1] {
+    [match config.standard {
+        CdiStandard::Hz50 => 0,
+        CdiStandard::Hz60 => 1,
+    }]
 }
 
 impl Parameters {
     fn new(config: Config, system_rom: &[u8], processor: [u8; 4]) -> Self {
+        let system_rom = Sha256::digest(system_rom).into();
         let mut hash = Sha256::new();
         hash.update(MACHINE_TAG);
         hash.update(WIRING);
         hash.update(processor);
-        hash.update([match config.standard {
-            CdiStandard::Hz50 => 0,
-            CdiStandard::Hz60 => 1,
-        }]);
+        hash.update(geometry(config));
         hash.update(CdiTimebase::TICKS_PER_SECOND.to_be_bytes());
         hash.update(resource_table().fingerprint().to_be_bytes());
         hash.update(BEHAVIOUR_EPOCH.to_be_bytes());
         hash.update(POSITIONAL_REVISION.to_be_bytes());
-        hash.update(Sha256::digest(system_rom));
+        hash.update(system_rom);
         let mut fingerprint = [0; 16];
         fingerprint.copy_from_slice(&hash.finalize()[..16]);
         Self {
             config,
+            system_rom,
             fingerprint,
         }
+    }
+
+    /// Passes the launch identity to the state file codec.
+    fn with_file_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
+        f(&Identity {
+            major: 0,
+            release: u32::from(BEHAVIOUR_EPOCH),
+            power: POWER,
+            fields: &[
+                IdentityField {
+                    name: "composition",
+                    bytes: WIRING,
+                },
+                IdentityField {
+                    name: "geometry",
+                    bytes: &geometry(self.config),
+                },
+                IdentityField {
+                    name: "Exact table",
+                    bytes: &resource_table().fingerprint().to_be_bytes(),
+                },
+            ],
+            manifest: &[Medium {
+                hash: self.system_rom,
+                len: SYSTEM_ROM_BYTES as u64,
+            }],
+        })
     }
 }
 
@@ -222,7 +269,7 @@ impl MachineOwner for Cdi {
     type Key = owner::Key;
 }
 
-/// Runs of a CD-i system that deliver what the board shows.
+/// Host access to a CD-i system at its published cut.
 pub trait CdiExt {
     /// Runs to the cut `target`. Stops of a debugger are not supported yet.
     fn run_cdi_with_output<X: Exec>(
@@ -234,6 +281,39 @@ pub trait CdiExt {
     ) -> RunOutcome<<X::Obs as Observer>::Reason>
     where
         X::Obs: Rewind;
+
+    /// Buffer length and directory entries of a state file.
+    ///
+    /// # Errors
+    ///
+    /// Returns the file codec's capacity or layout error.
+    fn cdi_file_requirements(
+        &self,
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(usize, usize), file::Error>;
+
+    /// Writes a state file and returns its length.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a short buffer or a provisional machine.
+    fn cdi_save_file(
+        &self,
+        output: &mut [u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<usize, file::Error>;
+
+    /// Replaces the state of the machine with a state file.
+    ///
+    /// # Errors
+    ///
+    /// Refuses an incompatible or invalid state and leaves the machine alone.
+    fn cdi_load_file(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<Machine>,
+        directory: &mut Directory,
+    ) -> Result<LoadReport, file::Error>;
 }
 
 impl CdiExt for System<Cdi> {
@@ -279,5 +359,38 @@ impl CdiExt for System<Cdi> {
         let cut = Time::cdi(run.stop_at());
         pass.commit(cut);
         RunOutcome::Reached(cut)
+    }
+
+    fn cdi_file_requirements(
+        &self,
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(usize, usize), file::Error> {
+        self.machine()
+            .params
+            .with_file_identity(|id| file::buffer_requirements(self.state(), id, scratch))
+    }
+
+    fn cdi_save_file(
+        &self,
+        output: &mut [u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<usize, file::Error> {
+        self.machine()
+            .params
+            .with_file_identity(|id| file::encode(self.state(), id, output, scratch))
+    }
+
+    fn cdi_load_file(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<Machine>,
+        directory: &mut Directory,
+    ) -> Result<LoadReport, file::Error> {
+        let params = self.machine().params;
+        params.with_file_identity(|id| {
+            self.access(&owner::KEY).replace_state(|state| {
+                file::decode(state, id, input, scratch, directory, MediaPolicy::Require)
+            })
+        })
     }
 }

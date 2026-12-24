@@ -4,21 +4,25 @@
 
 extern crate alloc;
 
-use alloc::{sync::Arc, vec};
+use alloc::{sync::Arc, vec, vec::Vec};
 use core::num::NonZeroU64;
 
 use top_bus::{
-    Transaction,
+    RecordPhase, Timing, Transaction,
     av::{FieldWriter, PixelCode, SourceLine, SourceSpan},
 };
 use top_core::{Play, RunOutcome, System};
 use top_m68000::Scc68070Scalars;
 use top_mcd212::regs::Channel;
-use top_state::{StateHash, Stateful};
+use top_state::{
+    Pod, StateHash, Stateful,
+    file::{self, Directory, FileMachine, Schema, Visitor},
+};
 use top_time::{CdiTimebase, Time, civil::CivilTime};
 
 use super::*;
 use crate::{
+    board::Target,
     machine::{REGISTERS, processor},
     tests::{CLOCK, HZ50, HZ60, busy, run},
 };
@@ -70,6 +74,24 @@ fn hash(player: &mut Player) -> StateHash {
     player.state_hash(&mut scratch, &mut cache).unwrap()
 }
 
+fn save_file(player: &Player) -> Vec<u8> {
+    let mut scratch = player.state_scratch();
+    let (bytes, _) = player.cdi_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; bytes];
+    let length = player.cdi_save_file(&mut file, &mut scratch).unwrap();
+    file.truncate(length);
+    file
+}
+
+fn load_file(player: &mut Player, file: &[u8]) -> bool {
+    let mut scratch = player.state_scratch();
+    let (_, entries) = player.cdi_file_requirements(&mut scratch).unwrap();
+    let mut directory = Directory::new(entries);
+    player
+        .cdi_load_file(file, &mut scratch, &mut directory)
+        .is_ok()
+}
+
 #[test]
 fn the_kernel_run_equals_the_plain_run() {
     for config in [HZ50, HZ60] {
@@ -102,7 +124,7 @@ fn a_saved_state_goes_on_as_the_run_did() {
 
     let mut player = numbered(HZ60, 2);
     let mut other = numbered(HZ60, 3);
-    let (mut inside, mut between) = (0, 0);
+    let (mut inside, mut between, mut turns) = (0, 0, 0);
     let mut from = 0;
     // Steps of a prime number of ticks fall anywhere in a cycle.
     let mut length = 7_919;
@@ -115,9 +137,16 @@ fn a_saved_state_goes_on_as_the_run_did() {
         between += u32::from(pending.is_none());
         let mut slot = player.slot();
         player.save(&mut slot).unwrap();
-        // The other machine takes over, from a state of its own.
+        let file = save_file(&player);
+        // The other machine takes over, from a state of its own: by turns
+        // from the slot and from the file.
         run_to(&mut player, from + CLOCK);
-        other.load(&mut slot).unwrap();
+        turns += 1;
+        if turns % 2 == 0 {
+            other.load(&mut slot).unwrap();
+        } else {
+            assert!(load_file(&mut other, &file), "the file at {from}");
+        }
         assert_eq!(other.cut(), Time::cdi(from));
         core::mem::swap(&mut player, &mut other);
     }
@@ -273,4 +302,122 @@ fn a_launch_gives_the_battery_ram_and_the_date() {
         Machine::new(missing),
         Err(LaunchError::NoSystemRom)
     ));
+}
+
+#[test]
+fn every_instance_is_registered_in_path_order() {
+    struct Witness(Vec<([u8; 4], [u8; 4])>);
+
+    impl Visitor for Witness {
+        fn instance<T: Pod>(
+            &mut self,
+            path: [u8; 4],
+            schema: &Schema<T>,
+            _: &mut T,
+        ) -> Result<(), file::Error> {
+            file::assert_locked_layout(schema.tag, schema.version, file::layout::<T>());
+            self.0.push((path, schema.tag));
+            Ok(())
+        }
+
+        fn reading(&self) -> bool {
+            false
+        }
+
+        fn migrated(&mut self) {
+            panic!("writing the registered layout should not migrate")
+        }
+    }
+
+    let player = power_on(HZ50);
+    let machine = player.machine();
+    let mut seen = Witness(Vec::new());
+    Machine::visit(&mut machine.scalars(), &mut seen).unwrap();
+    assert_eq!(
+        seen.0,
+        [
+            ([0, 0, 0, 0], *b"CIBD"),
+            ([1, 0, 0, 0], *b"SC70"),
+            ([1, 1, 0, 0], *b"CICH"),
+            ([2, 0, 0, 0], *b"M212"),
+            ([3, 0, 0, 0], *b"CDIC"),
+            ([4, 0, 0, 0], *b"CISL"),
+            ([4, 1, 0, 0], *b"CIPT"),
+            ([4, 2, 0, 0], *b"CIPT"),
+            ([5, 0, 0, 0], *b"M48T"),
+            ([7, 0, 0, 0], *b"CIAU"),
+        ]
+    );
+    let mut blocks = Vec::new();
+    machine.blocks(|block| blocks.push(block.id()));
+    assert!(blocks.is_sorted_by_key(|id| (id.path, id.key)));
+}
+
+#[test]
+fn a_file_of_another_launch_or_a_damaged_one_is_refused() {
+    let mut player = power_on(HZ50);
+    run_to(&mut player, SECOND / 9_000);
+    let file = save_file(&player);
+    let before = hash(&mut player);
+    let mut patched = busy();
+    *patched.last_mut().unwrap() ^= 1;
+    let load = |config, rom: Arc<[u8]>, file: &[u8]| {
+        let machine = Machine::new(launch(config, &rom)).unwrap();
+        let mut other = Cdi::power_on(machine, NonZeroU64::new(2).unwrap()).unwrap();
+        let fresh = hash(&mut other);
+        let loaded = load_file(&mut other, file);
+        let after = hash(&mut other);
+        assert_eq!(after, if loaded { before } else { fresh });
+        loaded
+    };
+    assert!(load(HZ50, busy().into(), &file));
+    assert!(!load(HZ60, busy().into(), &file));
+    assert!(!load(HZ50, patched.into(), &file));
+    assert!(!load(HZ50, busy().into(), &file[..file.len() - 1]));
+    let mut damaged = file.clone();
+    damaged[file.len() / 2] ^= 1;
+    assert!(!load(HZ50, busy().into(), &damaged));
+}
+
+#[test]
+fn a_bus_cycle_the_board_does_not_grant_is_refused() {
+    let mut player = power_on(HZ50);
+    let mut clocks = 0;
+    while player.machine().board().wires.transaction.phase() != RecordPhase::Granted {
+        clocks += 1;
+        assert!(clocks < 100, "the processor fetches nothing");
+        run_to(&mut player, clocks * CLOCK);
+    }
+    let good = player.machine().scalars();
+    let params = &player.machine().params;
+    let record = good.board.wires.transaction;
+    let timing = record.timing();
+    let check = |target, timing, charged, physical| {
+        let mut other = good;
+        let mut record = Transaction::posted(*record.req());
+        assert!(record.grant(target, timing, charged));
+        other.board.wires.transaction = record;
+        other.board.wires.physical = physical;
+        Machine::validate_cut(&other, params, player.cut()).is_ok()
+    };
+    let (target, charged) = (record.target(), record.charged());
+    let physical = good.board.wires.physical;
+    assert!(check(target, timing, charged, physical));
+    // An answer from another device, or from another address.
+    assert!(!check(Target::Dram as u16, timing, charged, physical));
+    assert!(!check(
+        Target::Acknowledge as u16,
+        timing,
+        charged,
+        physical
+    ));
+    assert!(!check(target, timing, charged, 0));
+    // A length that was not charged, and a cycle without an end.
+    assert!(!check(target, timing, charged + 1, physical));
+    let endless = Timing {
+        effect: None,
+        end: None,
+        ..timing
+    };
+    assert!(!check(target, endless, 1, physical));
 }

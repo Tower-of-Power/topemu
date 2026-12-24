@@ -17,9 +17,11 @@
 //! board with its own processor, `Cpu<Scc68070>`, and [`Cdi`] runs it on the
 //! kernel. That profile still runs as a plain 68000: the addresses above
 //! 16 MiB, with them the devices on the chip, and the long exception frame
-//! come with the next steps of #3384. **Not written yet:** state files,
-//! sound, and everything that needs a disc or a cartridge. No system ROM has
-//! been run on it.
+//! come with the next steps of #3384. **Not written yet:** sound,
+//! and everything that needs a disc or a cartridge. No system ROM has been
+//! run on it. State files work, but none is meant to last: the processor's
+//! behaviour, and with it what its chunk means, still changes until #3384 is
+//! done.
 //!
 //! ## Behaviour and quirks
 //!
