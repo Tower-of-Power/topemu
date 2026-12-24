@@ -499,7 +499,7 @@ def text_of(program):
     for address, count, seed, keep, add in program.noise:
         out += "            Noise {\n"
         out += f"                address: {grouped(address, 8)},\n"
-        out += f"                count: {count},\n                seed: {seed},\n"
+        out += f"                count: {count:_},\n                seed: {seed},\n"
         out += f"                keep: 0x{keep:02x},\n                add: 0x{add:02x},\n"
         out += "            },\n"
     out += "        ],\n"

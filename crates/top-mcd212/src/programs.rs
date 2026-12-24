@@ -76,7 +76,7 @@ pub const PROGRAMS: &[Program] = &[
         noise: &[
             Noise {
                 address: 0x0002_0000,
-                count: 110000,
+                count: 110_000,
                 seed: 1,
                 keep: 0xff,
                 add: 0x00,
@@ -173,14 +173,14 @@ pub const PROGRAMS: &[Program] = &[
         noise: &[
             Noise {
                 address: 0x0002_0000,
-                count: 110000,
+                count: 110_000,
                 seed: 2,
                 keep: 0xff,
                 add: 0x00,
             },
             Noise {
                 address: 0x0022_0000,
-                count: 110000,
+                count: 110_000,
                 seed: 3,
                 keep: 0xff,
                 add: 0x00,
@@ -295,14 +295,14 @@ pub const PROGRAMS: &[Program] = &[
         noise: &[
             Noise {
                 address: 0x0002_0000,
-                count: 110000,
+                count: 110_000,
                 seed: 4,
                 keep: 0xff,
                 add: 0x00,
             },
             Noise {
                 address: 0x0022_0000,
-                count: 220000,
+                count: 220_000,
                 seed: 5,
                 keep: 0x77,
                 add: 0x00,
@@ -414,14 +414,14 @@ pub const PROGRAMS: &[Program] = &[
         noise: &[
             Noise {
                 address: 0x0002_0000,
-                count: 110000,
+                count: 110_000,
                 seed: 6,
                 keep: 0xff,
                 add: 0x00,
             },
             Noise {
                 address: 0x0022_0000,
-                count: 110000,
+                count: 110_000,
                 seed: 7,
                 keep: 0xff,
                 add: 0x00,
@@ -612,7 +612,7 @@ pub const PROGRAMS: &[Program] = &[
         noise: &[
             Noise {
                 address: 0x0002_0000,
-                count: 220000,
+                count: 220_000,
                 seed: 9,
                 keep: 0xff,
                 add: 0x00,
@@ -700,14 +700,14 @@ pub const PROGRAMS: &[Program] = &[
         noise: &[
             Noise {
                 address: 0x0002_0000,
-                count: 110000,
+                count: 110_000,
                 seed: 10,
                 keep: 0xff,
                 add: 0x00,
             },
             Noise {
                 address: 0x0022_0000,
-                count: 110000,
+                count: 110_000,
                 seed: 11,
                 keep: 0xff,
                 add: 0x00,
@@ -807,14 +807,14 @@ pub const PROGRAMS: &[Program] = &[
         noise: &[
             Noise {
                 address: 0x0002_0000,
-                count: 110000,
+                count: 110_000,
                 seed: 12,
                 keep: 0xff,
                 add: 0x00,
             },
             Noise {
                 address: 0x0022_0000,
-                count: 110000,
+                count: 110_000,
                 seed: 13,
                 keep: 0xff,
                 add: 0x00,
@@ -910,7 +910,7 @@ pub const PROGRAMS: &[Program] = &[
         noise: &[
             Noise {
                 address: 0x0002_0000,
-                count: 110000,
+                count: 110_000,
                 seed: 15,
                 keep: 0xff,
                 add: 0x00,
@@ -1030,7 +1030,7 @@ pub const PROGRAMS: &[Program] = &[
         noise: &[
             Noise {
                 address: 0x0022_0000,
-                count: 110000,
+                count: 110_000,
                 seed: 17,
                 keep: 0xff,
                 add: 0x00,
