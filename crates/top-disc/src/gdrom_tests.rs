@@ -262,15 +262,16 @@ fn build_chd() -> Vec<u8> {
             chgd(2, "AUDIO", 44_996, 44_992, 0, "MODE1"),
             chgd(3, "MODE1", 4, 0, 0, "MODE1"),
         ],
-        b"CHGD",
+        *b"CHGD",
     )
 }
 
-fn write_chd(units: &[Option<[u8; 2448]>], tracks: &[Vec<u8>], tag: &[u8; 4]) -> Vec<u8> {
+fn write_chd(units: &[Option<[u8; 2448]>], tracks: &[Vec<u8>], tag: [u8; 4]) -> Vec<u8> {
     let hunk_bytes = 2448u32;
     let logical = (units.len() as u64) * 2448;
     let header_len = 124u64;
-    let data_off = 2448u64;
+    let map_end = 124 + units.len() * 4;
+    let data_off = u64::try_from(map_end.div_ceil(2448) * 2448).unwrap();
     let stored = units.iter().filter(|unit| unit.is_some()).count() as u64;
     let meta_off = data_off + stored * 2448;
 
@@ -397,7 +398,7 @@ fn chd_virtual_pregap_moves_index_one() {
             chgd(3, "MODE1", 4, 0, 150, "MODE1"),
             chgd(4, "MODE1", 4, 0, 0, "MODE1"),
         ],
-        b"CHGD",
+        *b"CHGD",
     );
     let chd = open_chd(&bytes).expect("chd");
     let track = chd.layout().expect("layout").track(3).expect("track 3");
