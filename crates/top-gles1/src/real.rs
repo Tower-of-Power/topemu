@@ -4,7 +4,7 @@
 
 use top_softfloat::{Env, F32, F64, ToInt};
 
-use crate::state::F;
+use crate::state::{F, F_ONE, F_ZERO};
 
 const ENV: Env = Env::new();
 
@@ -46,10 +46,35 @@ pub fn to_int(x: F) -> Option<i32> {
 pub struct Wide(F64);
 
 impl Wide {
+    pub const ZERO: Self = Self(F64(0));
     pub const ONE: Self = Self(F64(0x3FF0_0000_0000_0000));
 
     pub fn from(x: F) -> Self {
         Self(ENV.convert::<F32, F64>(F32(x)).0)
+    }
+
+    pub fn from_int(value: i64) -> Self {
+        Self(ENV.from_signed::<F64>(value).0)
+    }
+
+    /// An integer below 2^84 in magnitude, rounded once.
+    pub fn from_wide_int(value: i128) -> Self {
+        /// 2^32 in binary64.
+        const HIGH: Wide = Wide(F64((1023 + 32) << 52));
+        // Both parts are exact, so only their sum rounds.
+        let high = i64::try_from(value >> 32).unwrap_or(0);
+        let low = i64::try_from(value & 0xFFFF_FFFF).unwrap_or(0);
+        Self::from_int(high).times(HIGH).plus(Self::from_int(low))
+    }
+
+    /// The nearest integer, the even one of two. Values out of range, and a NaN, give the
+    /// nearest end.
+    pub fn to_int(self) -> i64 {
+        match ENV.to_signed(self.0, 64).0 {
+            ToInt::Value(value) => value,
+            ToInt::OutOfRange { negative: true } | ToInt::Nan => i64::MIN,
+            ToInt::OutOfRange { negative: false } => i64::MAX,
+        }
     }
 
     pub fn round(self) -> F {
@@ -85,11 +110,93 @@ impl Wide {
         Self(F64(self.0.0 ^ 1 << 63))
     }
 
+    pub fn is_zero(self) -> bool {
+        self.0.0 << 1 == 0
+    }
+
+    /// `self < b`; false for a NaN.
+    pub fn is_below(self, b: Self) -> bool {
+        ENV.compare(self.0, b.0, false).0 == Some(core::cmp::Ordering::Less)
+    }
+
+    /// The larger of `self` and 0. A NaN stays one.
+    pub fn or_zero(self) -> Self {
+        if self.is_below(Self::ZERO) {
+            Self::ZERO
+        } else {
+            self
+        }
+    }
+
+    /// `self` to the power `exponent`, for a base of zero or more. The power 0 of any base is 1.
+    pub fn power(self, exponent: Self) -> Self {
+        if exponent.is_zero() {
+            Self::ONE
+        } else if Self::ZERO.is_below(self) {
+            exp2_q48(self.log2_q48().times(exponent))
+        } else {
+            Self::ZERO
+        }
+    }
+
+    /// e to the power `self`.
+    pub fn exp(self) -> Self {
+        /// log2(e) in binary64, rounded to nearest, times 2^48.
+        const LOG2_E_Q48: Wide = Wide(F64(0x3FF7_1547_652B_82FE + (48 << 52)));
+        exp2_q48(self.times(LOG2_E_Q48))
+    }
+
+    /// The base 2 logarithm of a normal positive number, times 2^48 and rounded down.
+    fn log2_q48(self) -> Self {
+        let bits = self.0.0;
+        let exponent = i64::try_from(bits >> 52).unwrap_or(0) - 1023;
+        // The significand, in [1, 2) with 62 fraction bits. Squaring it doubles its logarithm,
+        // whose integer part is the next bit of the fraction.
+        let mut significand = (bits << 12 >> 2) | 1 << 62;
+        let mut log = exponent;
+        for _ in 0..48 {
+            let square = (u128::from(significand) * u128::from(significand)) >> 62;
+            let carry = square >> 63;
+            significand = u64::try_from(square >> carry).unwrap_or(u64::MAX);
+            log = log << 1 | i64::from(carry == 1);
+        }
+        Self(ENV.from_signed::<F64>(log).0)
+    }
+
     /// `value / 2^60`.
     fn from_q60(value: i64) -> Self {
         let scale = F64((1023 - 60) << 52);
         Self(ENV.from_signed::<F64>(value).0).times(Self(scale))
     }
+}
+
+/// 2 to the power `y / 2^48`. Exponents beyond ±1000 are taken as ±1000, which no binary32
+/// result can tell apart.
+fn exp2_q48(y: Wide) -> Wide {
+    const FRACTION: u32 = 48;
+    const LIMIT: i64 = 1000 << FRACTION;
+    /// ln 2 with 60 fraction bits, rounded to nearest.
+    const LN2_Q60: i128 = 0x0B17_217F_7D1C_F79B;
+
+    let y = match ENV.to_signed(y.0, 64).0 {
+        ToInt::Value(value) => value.clamp(-LIMIT, LIMIT),
+        ToInt::OutOfRange { negative: true } => -LIMIT,
+        ToInt::OutOfRange { negative: false } => LIMIT,
+        ToInt::Nan => return Wide(ENV.default_nan()),
+    };
+    let whole = y >> FRACTION;
+    let x = (i128::from(y & ((1 << FRACTION) - 1)) * LN2_Q60) >> FRACTION;
+    // The exponential series, until its terms are below 2^-60.
+    let mut term: i128 = 1 << 60;
+    let mut sum = 0;
+    let mut n = 0;
+    while term != 0 {
+        sum += term;
+        n += 1;
+        term = ((term * x) >> 60) / n;
+    }
+    let scale = u64::try_from(1023 + whole).unwrap_or(0) << 52;
+    Wide::from_q60(i64::try_from(sum).unwrap_or(i64::MAX)).times(Wide(F64(scale)))
 }
 
 /// Sine and cosine of an angle in degrees.
@@ -162,9 +269,24 @@ pub fn equal(a: F, b: F) -> bool {
     ENV.compare(F32(a), F32(b), false).0 == Some(core::cmp::Ordering::Equal)
 }
 
+/// False for an infinity or a NaN.
+pub fn is_finite(x: F) -> bool {
+    x & 0x7F80_0000 != 0x7F80_0000
+}
+
 /// True for a zero of either sign.
 pub fn is_zero(x: F) -> bool {
     x << 1 == 0
+}
+
+/// `x` clamped to [0, 1]; a NaN becomes 0 (crate header, rule 8).
+pub fn clamp01(x: F) -> F {
+    if is_positive(x) {
+        // Positive singles order as their bit patterns do.
+        x.min(F_ONE)
+    } else {
+        F_ZERO
+    }
 }
 
 /// True for a number above zero, infinity included; false for a NaN.
@@ -172,3 +294,6 @@ pub fn is_positive(x: F) -> bool {
     const INFINITY: F = 0x7F80_0000;
     (1..=INFINITY).contains(&x)
 }
+
+#[cfg(test)]
+mod tests;

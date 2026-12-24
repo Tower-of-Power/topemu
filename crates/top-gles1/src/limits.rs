@@ -30,6 +30,9 @@ pub const DEPTH_BITS: u8 = 16;
 pub const STENCIL_BITS: u8 = 4;
 /// Stencil value mask for [`STENCIL_BITS`].
 pub const STENCIL_MASK: u32 = (1 << STENCIL_BITS) - 1;
+/// Fraction bits of window coordinates: the specification minimum of table 6.20, because the
+/// console's own precision is not documented (crate header, rule 2).
+pub const SUBPIXEL_BITS: u32 = 4;
 /// Bytes all buffer objects may hold together: the memory of the whole machine, 128 MB and
 /// 32 MB (developer guide). The driver's own limit was lower and is not documented.
 pub const BUFFER_BYTES: usize = 160 << 20;

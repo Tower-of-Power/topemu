@@ -179,6 +179,36 @@ pub mod fog_name {
     pub const COLOR: u32 = 0x0B66;
 }
 
+/// Parameter names of `glLight`.
+pub mod light_name {
+    pub const AMBIENT: u32 = 0x1200;
+    pub const DIFFUSE: u32 = 0x1201;
+    pub const SPECULAR: u32 = 0x1202;
+    pub const POSITION: u32 = 0x1203;
+    pub const SPOT_DIRECTION: u32 = 0x1204;
+    pub const SPOT_EXPONENT: u32 = 0x1205;
+    pub const SPOT_CUTOFF: u32 = 0x1206;
+    pub const CONSTANT_ATTENUATION: u32 = 0x1207;
+    pub const LINEAR_ATTENUATION: u32 = 0x1208;
+    pub const QUADRATIC_ATTENUATION: u32 = 0x1209;
+}
+
+/// Parameter names of `glMaterial`.
+pub mod material_name {
+    pub const AMBIENT: u32 = 0x1200;
+    pub const DIFFUSE: u32 = 0x1201;
+    pub const SPECULAR: u32 = 0x1202;
+    pub const EMISSION: u32 = 0x1600;
+    pub const SHININESS: u32 = 0x1601;
+    pub const AMBIENT_AND_DIFFUSE: u32 = 0x1602;
+}
+
+/// Parameter names of `glLightModel`.
+pub mod light_model_name {
+    pub const TWO_SIDE: u32 = 0x0B52;
+    pub const AMBIENT: u32 = 0x0B53;
+}
+
 /// Parameter names of `glPointParameter`.
 pub mod point_name {
     pub const SIZE_MIN: u32 = 0x8126;
