@@ -125,3 +125,29 @@ debug-odyssey2-video-interrupt = Video interrupt: { $enabled } · Request: { $re
 debug-odyssey2-in-service = An interrupt is in service.
 # Context: Odyssey² debugger, processor page, the two output ports in hexadecimal. $pins has the levels on the pins of port 2, where the keyboard answers. Room: a line.
 debug-odyssey2-ports = Port 1: { $port1 } · Port 2: { $port2 } · Port 2 pins: { $pins }
+# Context: Odyssey² debugger, tab for the objects in the picture and the writes to the video chip. Room: ~16 characters.
+debug-odyssey2-picture = Picture
+# Context: Odyssey² debugger, page of the picture and the writes to the video chip, button that starts keeping the writes. Room: ~24 characters.
+debug-odyssey2-log-start = Start the log
+# Context: Odyssey² debugger, page of the picture and the writes to the video chip, button that stops keeping the writes and discards them. Room: ~24 characters.
+debug-odyssey2-log-stop = Stop the log
+# Context: Odyssey² debugger, page of the picture and the writes to the video chip, shown while no writes are kept. Room: a line.
+debug-odyssey2-log-off = Start the log, then run a frame to see its objects and register writes.
+# Context: Odyssey² debugger, page of the picture and the writes to the video chip, legend: the colour of places where two or more objects lie on each other. Room: ~24 characters.
+debug-odyssey2-overlap = Overlap
+# Context: Odyssey² debugger, page of the picture and the writes to the video chip, the place under the mouse pointer. $line counts lines from the top, $dot is the pixel from the left, $objects lists the objects there or is a dash. Room: a line.
+debug-odyssey2-place = Line { $line }, dot { $dot }: { $objects }
+# Context: Odyssey² debugger, page of the picture and the writes to the video chip, heading over the list of register writes in one frame. $count is their number. Room: ~32 characters.
+debug-odyssey2-writes = Register writes: { $count }
+# Context: Odyssey² debugger, page of the picture and the writes to the video chip, column heading: the line of the picture. Room: ~10 characters.
+debug-odyssey2-write-line = Line
+# Context: Odyssey² debugger, page of the picture and the writes to the video chip, column heading: the pixel on the line. Room: ~10 characters.
+debug-odyssey2-write-dot = Dot
+# Context: Odyssey² debugger, page of the picture and the writes to the video chip, column heading: the address of the register. Room: ~12 characters.
+debug-odyssey2-write-register = Register
+# Context: Odyssey² debugger, page of the picture and the writes to the video chip, column heading: the value written. Room: ~10 characters.
+debug-odyssey2-write-value = Value
+# Context: Odyssey² debugger, page of the picture and the writes to the video chip, column heading: the address of the instruction that wrote. Room: ~12 characters.
+debug-odyssey2-write-from = Instruction
+# Context: Odyssey² debugger, page of the picture and the writes to the video chip, after a write that had no effect, because the chip locks the registers of what it is showing. Room: ~32 characters.
+debug-odyssey2-write-ignored = Ignored: shown objects are locked

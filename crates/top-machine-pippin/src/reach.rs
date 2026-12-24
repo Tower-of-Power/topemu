@@ -18,6 +18,9 @@ pub enum Reach {
     /// The interrupt controller and the DMA channels. Both are at the
     /// position of the access: the channels run before each part of a step.
     IoController,
+    /// The audio codec. It runs before each part of a step, so it is at the
+    /// position of the access.
+    Sound,
     /// The video controller. The raster runs to the start of each part of a
     /// step, so it is at the position of the access. A write starts or stops
     /// it.
@@ -30,6 +33,10 @@ pub enum Reach {
     /// The SCSI controller of the CD-ROM drive, and the drive. Both run to the
     /// position of the access.
     Disc,
+    /// The serial controller. It runs to the position of the access.
+    Serial,
+    /// The flash storage. It runs to the position of the access.
+    Flash,
     /// A unit that is decoded and not modelled, by the name of its error.
     Refused(&'static str),
 }
@@ -51,12 +58,11 @@ pub const fn reach(unit: Unit) -> Reach {
         Unit::Ethernet | Unit::EthernetRom => {
             Reach::Refused("Pippin Ethernet controller is not modelled")
         }
-        Unit::Serial | Unit::SerialCompact => {
-            Reach::Refused("Pippin serial controller is not modelled")
-        }
-        Unit::Audio => Reach::Refused("Pippin audio codec is not modelled"),
+        Unit::Serial | Unit::SerialCompact => Reach::Serial,
+        Unit::Audio => Reach::Sound,
         Unit::Floppy => Reach::Refused("Pippin floppy controller is not modelled"),
         Unit::Via => Reach::Via,
+        Unit::Flash => Reach::Flash,
         Unit::ChipSelect(_) => Reach::Refused("Pippin I/O chip select is not modelled"),
     }
 }
@@ -98,7 +104,12 @@ impl Refusal {
             Self::Access { unit, master, .. } => match reach(*unit) {
                 Reach::Refused(name) => name,
                 Reach::Bridge => "Pippin host bridge does not answer DMA in this model",
+                Reach::Flash => "Pippin flash storage does not answer DMA in this model",
                 Reach::IoController => "Pippin I/O controller register is not modelled",
+                Reach::Sound => match master {
+                    Master::Processor => "Pippin audio codec register is not modelled",
+                    Master::Channel(_) => "Pippin audio codec does not answer DMA in this model",
+                },
                 Reach::Via => match master {
                     Master::Processor => "Pippin VIA answers single bytes only in this model",
                     Master::Channel(_) => "Pippin VIA does not answer DMA in this model",
@@ -107,6 +118,12 @@ impl Refusal {
                     Master::Processor => "Pippin SCSI controller register is not modelled",
                     Master::Channel(_) => {
                         "Pippin SCSI controller does not answer DMA in this model"
+                    }
+                },
+                Reach::Serial => match master {
+                    Master::Processor => "Pippin serial controller register is not modelled",
+                    Master::Channel(_) => {
+                        "Pippin serial controller does not answer DMA in this model"
                     }
                 },
                 Reach::Video | Reach::ColourTable => match master {

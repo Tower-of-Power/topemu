@@ -28,10 +28,14 @@ impl Scalars {
             OwnAct::DivsShortFrameIr => self.format_word(),
             // tablegen: DivsShortFramePcLow
             OwnAct::DivsShortFramePcLow => self.open_short_frame(),
+            // tablegen: DivsWaitIdle
+            OwnAct::DivsWaitIdle => Cond::Next,
             // tablegen: DivuShortFrameIr
             OwnAct::DivuShortFrameIr => self.format_word(),
             // tablegen: DivuShortFramePcLow
             OwnAct::DivuShortFramePcLow => self.open_short_frame(),
+            // tablegen: DivuWaitIdle
+            OwnAct::DivuWaitIdle => Cond::Next,
             // tablegen: EntryChkNegativeShortFrameIr
             OwnAct::EntryChkNegativeShortFrameIr => self.format_word(),
             // tablegen: EntryChkNegativeShortFramePcLow

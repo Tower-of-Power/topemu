@@ -365,10 +365,23 @@ pub const fn triangle_header(word: u64) -> TriangleHeader {
 /// the low, high (major) and middle edges in that order, position in the
 /// upper half and slope in the lower half. The low edge starts at `ym`, the
 /// other two at `yh` rounded down to a whole line.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Edge {
     pub x: i32,
     pub dxdy: i32,
+}
+
+impl Default for Edge {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Edge {
+    /// The value before anything has happened.
+    pub(crate) const fn blank() -> Self {
+        Self { x: 0, dxdy: 0 }
+    }
 }
 
 /// Fields of an edge word.

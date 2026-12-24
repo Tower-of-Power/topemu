@@ -368,6 +368,10 @@ each next opcode, costs both of them something for each instruction.
   is a small bench target of `top-arm` itself, so its release build compiles this
   crate and the few it depends on, and not the emulator. A row of `top-bench` may
   wrap the same program later. The bar is the small one.
+  *2026-12-24:* the program is the example `arm_v4t` of `top-vectors`. The
+  architecture lint allows no external crate in a chip crate, not even for a bench,
+  and the count needs one. `top-vectors` already tests this core and builds a dozen
+  small crates.
 - `arm-v4t` is measured in every step that §9 marks. `gba-heavy` and `tdo-dspp` need
   a release build of `top-bench`, so they are measured in steps 1, 2, 4 and 7, and
   in any other step that edits something `GbaCpu` or `Arm60` borrows (§1.2). A step

@@ -12,6 +12,7 @@ pub use top_machine_channelf as channelf;
 pub use top_machine_coleco as coleco;
 pub use top_machine_gamecom as gamecom;
 pub use top_machine_intv as intv;
+pub use top_machine_n64 as n64;
 pub use top_machine_odyssey as odyssey;
 pub use top_machine_odyssey2 as odyssey2;
 pub use top_machine_pippin as pippin;

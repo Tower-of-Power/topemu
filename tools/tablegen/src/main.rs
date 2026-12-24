@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 mod arm60;
+mod clocks;
 mod emit;
 mod graph;
 mod group0;
