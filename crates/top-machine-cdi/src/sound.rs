@@ -36,17 +36,17 @@ const GAIN_SHIFT: u32 = 16;
 const FILTER_SHIFT: u32 = 16;
 const MEMORY_SHIFT: u32 = 8;
 
-/// 10^(-1/20), one decibel less, with 32 fraction bits.
-const DECIBEL: u64 = 3_827_893_632;
+/// 1 - 10^(-1/20), what a decibel takes away, with 32 fraction bits.
+const DECIBEL: i64 = 467_073_664;
 
 /// Gain of every attenuation step that is heard.
 const GAINS: [i64; ATTENUATION_SILENT as usize] = {
     let mut gains = [0; ATTENUATION_SILENT as usize];
-    let mut gain: u64 = 1 << 32;
+    let mut gain: i64 = 1 << 32;
     let mut step = 0;
     while step < gains.len() {
-        gains[step] = ((gain + (1 << 15)) >> (32 - GAIN_SHIFT)) as i64;
-        gain = ((gain as u128 * DECIBEL as u128) >> 32) as u64;
+        gains[step] = (gain + (1 << 15)) >> (32 - GAIN_SHIFT);
+        gain -= (gain * DECIBEL) >> 32;
         step += 1;
     }
     gains
@@ -130,14 +130,14 @@ impl FilterMemory {
             sample,
             // The answer to one sample is never negative and adds up to
             // one, so the result stays in the range of the samples.
-            result: result as i32,
+            result: i32::try_from(result).unwrap_or_default(),
         };
         clamp((result + (1 << (MEMORY_SHIFT - 1))) >> MEMORY_SHIFT)
     }
 }
 
 fn clamp(value: i64) -> i16 {
-    value.clamp(i16::MIN.into(), i16::MAX.into()) as i16
+    i16::try_from(value.clamp(i16::MIN.into(), i16::MAX.into())).unwrap_or_default()
 }
 
 /// What the path remembers beside the samples of the sector that plays.
@@ -312,7 +312,7 @@ impl Sound {
             let outputs = self.state.adpcm.push(pair, low_rate);
             let outputs = outputs.as_slice();
             self.state.ready[..outputs.len()].copy_from_slice(outputs);
-            self.state.waiting = outputs.len() as u8;
+            self.state.waiting = u8::try_from(outputs.len()).unwrap_or_default();
         }
         let state = &mut self.state;
         let mut sum = disc.map(i32::from);
