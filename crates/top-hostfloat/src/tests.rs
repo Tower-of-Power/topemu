@@ -249,7 +249,7 @@ impl Proof {
             oracle.is_some_and(Ordering::is_ge),
         );
         assert_eq!(ours, expected, "compare {a:x?} {b:x?}");
-        self.word(oracle.map_or(3, |order| order as i8 as u8 as u64));
+        self.word(oracle.map_or(3, |order| u64::from(order as i8 as u8)));
     }
 
     fn operations<N: Number>(&mut self, a: N::Bits, b: N::Bits) {
@@ -260,7 +260,7 @@ impl Proof {
         self.compare::<N>(a, b);
     }
 
-    fn from_integer<N: Number>(&mut self, value: i64) {
+    fn convert_integer<N: Number>(&mut self, value: i64) {
         self.number(
             "from i64",
             &value,
@@ -276,7 +276,7 @@ impl Proof {
         );
     }
 
-    fn to_integer<N: Number>(&mut self, a: N::Bits) {
+    fn cut_to_integer<N: Number>(&mut self, a: N::Bits) {
         let cut = ORACLE.with_rounding(Rounding::Zero);
         let expected = |width: u32| {
             let high = i64::MAX >> (64 - width);
@@ -338,7 +338,7 @@ fn edges<F: Float>() -> Vec<F> {
         power::<F>(1),
         power::<F>(-1),
         one | quiet,
-        one | fraction_mask::<F>() / 3,
+        one | (fraction_mask::<F>() / 3),
         power::<F>(digits),
         power::<F>(digits + 1),
         power::<F>(digits + 1) - 1,
@@ -405,7 +405,7 @@ fn ties<N: Number>(proof: &mut Proof, random: &mut Random) {
         let scaled = |value: u64, random: &mut Random| {
             let exact: N::Bits = ORACLE.from_signed(value as i64).0;
             let shift = random.below(40) << N::Bits::FRACTION;
-            N::Bits::from_raw(exact.raw() + shift | random.next() & sign_bit::<N::Bits>())
+            N::Bits::from_raw((exact.raw() + shift) | (random.next() & sign_bit::<N::Bits>()))
         };
         let (x, y) = (scaled(x, random), scaled(y, random));
         tie(
@@ -464,7 +464,7 @@ fn conversions<N: Number>(proof: &mut Proof) {
             base.wrapping_add(half).wrapping_add(1),
             base.wrapping_neg().wrapping_sub(1),
         ] {
-            proof.from_integer::<N>(value);
+            proof.convert_integer::<N>(value);
         }
     }
     let exponents = [
@@ -482,11 +482,11 @@ fn conversions<N: Number>(proof: &mut Proof) {
             size - 1,
             *size,
             size + 1,
-            size | fraction_mask::<N::Bits>() / 3,
+            size | (fraction_mask::<N::Bits>() / 3),
         ] {
             for sign in [0, sign_bit::<N::Bits>()] {
                 let value = N::Bits::from_raw(value | sign);
-                proof.to_integer::<N>(value);
+                proof.cut_to_integer::<N>(value);
                 proof.convert::<N>(value);
             }
         }
@@ -521,11 +521,11 @@ fn random_cases<N: Number>(proof: &mut Proof, random: &mut Random) {
     for _ in 0..RANDOM_CASES {
         let (a, b) = (random.operand(), random.operand());
         proof.operations::<N>(a, b);
-        proof.to_integer::<N>(a);
+        proof.cut_to_integer::<N>(a);
         proof.convert::<N>(a);
         proof.encoding::<N>(a);
         let value = random.next() as i64 >> random.below(64);
-        proof.from_integer::<N>(value);
+        proof.convert_integer::<N>(value);
     }
 }
 
@@ -538,7 +538,7 @@ fn format_cases<N: Number>(seed: u64) -> Proof {
             proof.operations::<N>(a, b);
         }
         proof.encoding::<N>(a);
-        proof.to_integer::<N>(a);
+        proof.cut_to_integer::<N>(a);
         proof.convert::<N>(a);
     }
     let mut random = Random(seed);
@@ -552,8 +552,8 @@ fn format_cases<N: Number>(seed: u64) -> Proof {
 /// The digest over both formats.
 fn all_cases<S: Number<Bits = F32>, D: Number<Bits = F64>>(path: &str) -> u64 {
     let (single, double) = thread::scope(|scope| {
-        let single = scope.spawn(|| format_cases::<S>(0x68_32));
-        let mut double = format_cases::<D>(0x68_64);
+        let single = scope.spawn(|| format_cases::<S>(0x6832));
+        let mut double = format_cases::<D>(0x6864);
         narrowing::<D>(&mut double);
         (single.join().expect("binary32"), double)
     });
