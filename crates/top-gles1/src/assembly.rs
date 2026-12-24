@@ -27,12 +27,11 @@ impl Primitive {
 /// [`crate::consts::primitive`]. Vertices left over at the end make nothing.
 pub fn primitives(mode: u32, count: u32) -> impl Iterator<Item = Primitive> {
     let total = match mode {
-        primitive::POINTS => count,
         primitive::LINES => count / 2,
         primitive::LINE_STRIP => count.saturating_sub(1),
         // One vertex makes no strip, so there is nothing to close.
         primitive::LINE_LOOP if count < 2 => 0,
-        primitive::LINE_LOOP => count,
+        primitive::POINTS | primitive::LINE_LOOP => count,
         primitive::TRIANGLES => count / 3,
         primitive::TRIANGLE_STRIP | primitive::TRIANGLE_FAN => count.saturating_sub(2),
         _ => 0,

@@ -366,17 +366,18 @@ fn values_outside_table_2_8_change_nothing() {
 
 #[test]
 fn lengths_match_the_commands() {
+    type Command<'a> = &'a dyn Fn(&mut Context, Values);
     // One value short of the length is refused, the length itself is not.
     let ones = [F_ONE; 4];
-    let accepted = |call: &dyn Fn(&mut Context, Values), count: usize| {
+    let accepted = |call: Command, count: usize| {
         let mut c = Context::initial();
         call(&mut c, Values::Float(&ones[..count]));
         c.get_error() == error::NO_ERROR
     };
     for name in 0..0x2000 {
-        let calls: [(Option<usize>, &dyn Fn(&mut Context, Values)); 3] = [
+        let calls: [(Option<usize>, Command); 3] = [
             (light_length(name), &|c, v| {
-                c.light(capability::LIGHT0, name, v)
+                c.light(capability::LIGHT0, name, v);
             }),
             (material_length(name), &|c, v| {
                 c.material(face::FRONT_AND_BACK, name, v);

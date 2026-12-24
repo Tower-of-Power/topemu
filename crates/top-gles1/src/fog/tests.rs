@@ -20,9 +20,9 @@ fn fog(mode: u32, density: f32, start: f32, end: f32) -> Fog {
     }
 }
 
-/// The factor `distance` in front of the eye.
+/// The factor `distance` in front of the eye. The view is along -z.
 fn at(fog: &Fog, distance: f32) -> F {
-    fog.factor(&[F_ZERO, F_ZERO, f(-distance), F_ONE])
+    fog.factor(&[F_ZERO, F_ZERO, f(distance) | 1 << 31, F_ONE])
 }
 
 #[test]

@@ -155,7 +155,7 @@ impl Wide {
         let mut significand = (bits << 12 >> 2) | 1 << 62;
         let mut log = exponent;
         for _ in 0..48 {
-            let square = u128::from(significand) * u128::from(significand) >> 62;
+            let square = (u128::from(significand) * u128::from(significand)) >> 62;
             let carry = square >> 63;
             significand = u64::try_from(square >> carry).unwrap_or(u64::MAX);
             log = log << 1 | i64::from(carry == 1);

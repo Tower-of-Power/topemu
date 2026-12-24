@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Expected values are worked out by hand from §2.11 and §2.12.7.
 
+#![allow(
+    clippy::float_arithmetic,
+    reason = "positions are written as decimals, exact in binary"
+)]
+
 use super::*;
 use crate::limits::TEXTURE_UNITS;
 use crate::state::{F_ONE, F_ZERO};
