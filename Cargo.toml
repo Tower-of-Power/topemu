@@ -129,6 +129,7 @@ members = [
     "crates/top-vb",
     "crates/top-r3000",
     "crates/top-psx",
+    "crates/top-machine-psx",
     "crates/top-mdec",
     "crates/top-gte",
     "crates/top-psx-cdc",

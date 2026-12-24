@@ -1001,3 +1001,13 @@ fn serial_port_with_nothing_attached() {
     port.write_control(0x0040);
     assert_eq!(port, SerialPort::new());
 }
+
+/// Quirk 1 of the memory control: the firmware runs before it sets its own
+/// window.
+#[test]
+fn the_firmware_is_reachable_at_power_on() {
+    let control = MemoryControl::new();
+    assert!(control.in_window(Region::Firmware(0)));
+    assert!(control.in_window(Region::Firmware(0x7_fffc)));
+    assert!(!control.in_window(Region::Firmware(0x8_0000)));
+}
