@@ -81,10 +81,13 @@
 //!     as incomplete. The number of the field is machine state, since
 //!     fields differ in length.
 //! 13. **Power on.** DRAM starts clear (`choice`; real cells come up with
-//!     something else). The battery RAM keeps what the host gives, and the
-//!     date comes from the host too, since the player's clock runs while it
-//!     is off (ADR-0054 §2). Neither is part of the launch identity: the
-//!     standard, the system ROM and the kind of processor are.
+//!     something else). The battery RAM keeps what the host gives, and its
+//!     clock goes on by the seconds the player was off. A clock without saved
+//!     data starts at the session's date and runs, although the part is
+//!     shipped with its oscillator stopped (`choice`; ADR-0054 §2). What
+//!     system software makes of a year after 1999 is U-4677. None of this is
+//!     part of the launch identity: the standard, the system ROM and the
+//!     kind of processor are.
 //!
 //! ## Known unknowns
 //!
@@ -95,6 +98,7 @@
 //! - U-4642 — handshake of the CDIC with DMA, and its own wait states.
 //! - U-4675 — processor clocks of a DRAM and of a ROM access.
 //! - U-4676 — what the reset line reaches, and for how long.
+//! - U-4677 — the years that system software accepts from the clock.
 //!
 //! ## References
 //!
