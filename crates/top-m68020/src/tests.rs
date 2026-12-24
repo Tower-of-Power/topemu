@@ -167,11 +167,11 @@ fn second_words() {
     );
     let moves = AlternateMove::from_word(0xF800);
     assert_eq!((moves.register, moves.to_memory), (register(true, 7), true));
-    let movec = ControlMove {
+    let control = ControlMove {
         register: register(false, 1),
         control: ControlRegister::Vbr,
     };
-    assert_eq!(ControlMove::from_word(0x1801), Some(movec));
+    assert_eq!(ControlMove::from_word(0x1801), Some(control));
     // The 68040 has a register at this code, the 68020 has not.
     assert_eq!(ControlMove::from_word(0x1003), None);
     let swap = CompareAndSwap {
