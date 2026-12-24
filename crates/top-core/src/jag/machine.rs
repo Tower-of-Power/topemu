@@ -1105,6 +1105,13 @@ impl System<Jag> {
         self.machine.sys.params.cart_board
     }
 
+    /// Whether the cartridge hands text from the program to a connected
+    /// computer, through [`top_bus::av::FrameSink::debug_log`].
+    #[must_use]
+    pub fn jag_sends_text(&self) -> bool {
+        self.machine.sys.params.sends_text()
+    }
+
     /// Whether the upload has replaced the console ROM's execution.
     #[must_use]
     pub fn jag_sideload_applied(&self) -> bool {

@@ -225,6 +225,12 @@ impl Segment {
         Kind::from_access(self.access)
     }
 
+    /// Privilege level of the descriptor.
+    #[must_use]
+    pub const fn dpl(&self) -> u8 {
+        (self.access >> 5) & 3
+    }
+
     /// Whether `bytes` (at least 1) starting at `offset` are all inside the
     /// limit. No operand wraps around the end of the offset range.
     ///

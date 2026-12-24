@@ -13,7 +13,7 @@ filed_from: "[research note](../research/marty/README.md)"
 
 **Why it matters** — Wrong position, height or raster effects in 640 × 480 and 640 × 400 modes.
 
-**What the references say** — the public hardware tests (`ref: fmtowns-tests@248c37a0385aa92ca4736249ea8e3d1bfe500ee0`) proves that the field, vertical sync and its interrupt keep NTSC timing in 39 modes. Geartowns (`ref: Geartowns@c2fcd462ea2c471ac5675fb8b00b38a5607a2acc`) shows every other controller line for a whole television line and starts the controller 22 lines into the field; it also shows palette writes lower than the counters say, by a fitted amount.
+**What the references say** — the public hardware tests (`ref: fmtowns-tests@248c37a0385aa92ca4736249ea8e3d1bfe500ee0`) proves that the field, vertical sync and its interrupt keep NTSC timing in 39 modes. Geartowns (`ref: Geartowns@c2fcd462ea2c471ac5675fb8b00b38a5607a2acc`) shows every other controller line for a whole television line and starts the controller 22 lines into the field; it also shows palette writes lower than the counters say, by a fitted amount. The FPGA core (`ref: Marty_MiSTer@06075787a98427c88db447717e09fb4b066de097`, `rtl/gatearray/marty_video_out.sv`) disagrees with Geartowns: it averages two adjacent lines for each television line of a 400-line picture, and reduces a 480-line picture by 6:5 with three weighted lines, to 200 lines a field. Its first picture line is field line 38 for both. It gives no source for these filters.
 
 **How it could be settled** — Photographs of the mode cards of the public test discs on a real console, and a test that changes a colour at a known line.
 

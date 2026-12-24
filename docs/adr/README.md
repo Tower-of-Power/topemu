@@ -57,17 +57,9 @@ same one. A row leaves the table when its ADR merges. The slug is the one in
 
 | Number | Reserved for | Slug |
 | --- | --- | --- |
-| 0046 | Virtual Boy family | `vb` |
-| 0047 | Magnavox Odyssey family | `odyssey` |
-| 0048 | Odyssey² and Videopac family | `odyssey2` |
 | 0049 | Fairchild Channel F family | `channelf` |
-| 0050 | Intellivision family | `intv` |
 | 0051 | WonderSwan family | `wswan` |
-| 0052 | Game.com family | `gamecom` |
-| 0053 | PlayStation family | `psx` |
-| 0054 | CD-i family | `cdi` |
 | 0055 | FM Towns Marty family | `marty` |
-| 0056 | Saturn family | `saturn` |
 | 0057 | Amiga CD32 family | `cd32` |
 | 0058 | Pippin family | `pippin` |
 | 0059 | Nintendo 64 family | `n64` |
@@ -79,4 +71,4 @@ A family ADR fixes, for its family: the time domain (an existing
 `DomainId` when the master clock lies on a grid that already has one, a new
 one otherwise), the machine tag, the lock file, the crates and their layers,
 what the first milestone composes, and what is out of scope. The next free
-number for any other ADR is 0063.
+number for any other ADR is 0064.

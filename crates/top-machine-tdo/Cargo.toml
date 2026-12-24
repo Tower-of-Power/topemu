@@ -24,7 +24,6 @@ top-time = { path = "../top-time" }
 
 [dev-dependencies]
 sha1 = { version = "0.10", default-features = false }
-tempfile = "3"
 
 [package.metadata.top-arch]
 layer = "machine"

@@ -15,6 +15,8 @@ filed_from: "[top-wswan](../../crates/top-wswan/src/eeprom.rs)"
 
 **What the references say** — The WSdev wiki ("EEPROM", https://ws.nesdev.org/wiki/EEPROM, single-source) describes the command word, the three operations, the status bits and the protect bit, and gives no duration and no power-on write-enable state. It notes that on ASWAN byte accesses to the odd command port read open bus.
 
+**What the reference emulator does** — `single-source (Mesen2)`. Every operation takes about ten master clocks, which the reference marks as provisional `ref: Mesen2@b9fa69dd:Core/WS/WsEeprom.cpp:127-161`. The chip is write-disabled at power-on, and the boot ROM leaves the internal one enabled `ref: Mesen2@b9fa69dd:Core/WS/WsEeprom.cpp:19-25`. Nothing happens when the command does not fit the control bit or when more than one control bit is set `ref: Mesen2@b9fa69dd:Core/WS/WsEeprom.cpp:176-239`. Protection covers words from `0x30` up `ref: Mesen2@b9fa69dd:Core/WS/WsEeprom.cpp:74-85`. A read clears the data-ready bit on the internal chip only: on the cartridge port the bit stays set `ref: Mesen2@b9fa69dd:Core/WS/WsEeprom.cpp:199-215`.
+
 **How it could be settled** — Time the ready bit with the line counter on hardware; write without a write-enable command after power-up.
 
-**Current implementation choice** — `eeprom::Port` completes every operation at once, starts write-disabled, and ignores a command that does not fit the control bit. The pin-level model of `top-cart` replaces the instant completion at integration.
+**Current implementation choice** — `eeprom::Port` completes every operation at once, starts write-disabled, and ignores a command that does not fit the control bit. The pin-level model of `top-cart` replaces the instant completion at integration. The duration stays open: the reference does not claim to know it.

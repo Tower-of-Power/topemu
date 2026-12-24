@@ -11,9 +11,20 @@ use crate::simd::{Op, Prefix, parallel};
 use crate::{psr, simd};
 
 const ARM_SAMPLES: &[(u32, &str)] = &[
+    (0xFE32_15C4, "CDP2"),
+    (0xFE62_15D4, "MCR2"),
+    (0xFE72_15D4, "MRC2"),
+    (0xFD92_1504, "LDC2 offset or pre-indexed"),
+    (0xFC72_1504, "LDC2 downward"),
+    (0xFC92_1507, "LDC2 upward"),
+    (0xFD22_1504, "STC2 offset or pre-indexed"),
+    (0xFCE2_1504, "STC2 upward"),
+    (0xFC22_1504, "STC2 downward"),
+    (0xFC42_1534, "MCRR2"),
+    (0xFC52_1534, "MRRC2"),
     (0xFA00_0004, "BLX imm"),
-    (0xF551_F004, "PLD"),
-    (0xF7D1_F102, "PLD"),
+    (0xF551_F004, "PLD immediate"),
+    (0xF7D1_F102, "PLD register"),
     (0xF101_0200, "SETEND"),
     (0xF10A_01D3, "CPS"),
     (0xF10C_0080, "CPS"),
@@ -167,6 +178,19 @@ fn lookup_respects_level_condition_and_unallocated_space() {
     // Parallel prefix 000 and operation 101 are unallocated.
     assert_eq!(lookup_arm(0xE602_1F13, Level::V6K), None);
     assert_eq!(lookup_arm(0xE612_1FB3, Level::V6K), None);
+    // LDRD and STRD with an odd Rd are undefined (A4.1.26, A4.1.102).
+    assert_eq!(name(lookup_arm(0xE1E4_20D8, Level::V6K)), Some("LDRD"));
+    assert_eq!(lookup_arm(0xE1E4_30D8, Level::V6K), None);
+    assert_eq!(lookup_arm(0xE004_30F6, Level::V6K), None);
+    // Coprocessor space with P, U, N and W clear, and the space above CDP2.
+    assert_eq!(lookup_arm(0xFC12_1504, Level::V6K), None);
+    assert_eq!(lookup_arm(0xFF00_0000, Level::V6K), None);
+    // PLD with a register offset has bit 4 clear (addressing mode 2).
+    assert_eq!(
+        name(lookup_arm(0xF7D1_F102, Level::V6K)),
+        Some("PLD register")
+    );
+    assert_eq!(lookup_arm(0xF7D1_F112, Level::V6K), None);
     // A Thumb BLX suffix with bit 0 set is undefined.
     assert_eq!(lookup_thumb(0xE801, Level::V6K), None);
     // ARMv4T instructions are not additions: MOV r0, r0; MUL; LDRH; BX.
@@ -391,4 +415,116 @@ fn dual_multiplies() {
     assert_eq!(smlald(min, min, (0, 0), false, false), (0x8000_0000, 0));
     assert_eq!(smlald(rm, rs, (0, 0), false, true), (0xFFFF_FFF5, u32::MAX));
     assert_eq!(smlald(rm, rs, (u32::MAX, u32::MAX), false, false), (30, 0));
+}
+
+/// One lane of the parallel family, as chapter A4 defines it, in the lane's own integer types:
+/// the stored bits and the GE value, for an addition and for a subtraction.
+macro_rules! lane_model {
+    ($name:ident, $signed:ty, $unsigned:ty) => {
+        fn $name(prefix: Prefix, add: bool, a: $unsigned, b: $unsigned) -> (u32, Option<bool>) {
+            let (sa, sb) = (a as $signed, b as $signed);
+            let half = |x: i32, y: i32| (if add { x + y } else { x - y }).div_euclid(2);
+            let modulo = if add {
+                a.wrapping_add(b)
+            } else {
+                a.wrapping_sub(b)
+            };
+            let (stored, ge) = match (prefix, add) {
+                // A sum that overflows has the sign of its operands.
+                (Prefix::Signed, true) => (
+                    modulo,
+                    Some(sa.checked_add(sb).map_or(sa >= 0, |sum| sum >= 0)),
+                ),
+                (Prefix::Signed, false) => (modulo, Some(sa >= sb)),
+                (Prefix::Unsigned, true) => (modulo, Some(a.checked_add(b).is_none())),
+                (Prefix::Unsigned, false) => (modulo, Some(a >= b)),
+                (Prefix::SignedSaturating, true) => (sa.saturating_add(sb) as $unsigned, None),
+                (Prefix::SignedSaturating, false) => (sa.saturating_sub(sb) as $unsigned, None),
+                (Prefix::UnsignedSaturating, true) => (a.saturating_add(b), None),
+                (Prefix::UnsignedSaturating, false) => (a.saturating_sub(b), None),
+                (Prefix::SignedHalving, _) => (half(sa.into(), sb.into()) as $unsigned, None),
+                (Prefix::UnsignedHalving, _) => (half(a.into(), b.into()) as $unsigned, None),
+            };
+            (stored.into(), ge)
+        }
+    };
+}
+
+lane_model!(byte_lane, i8, u8);
+lane_model!(half_lane, i16, u16);
+
+fn prefixes() -> impl Iterator<Item = Prefix> {
+    (0..8).filter_map(Prefix::from_bits)
+}
+
+/// Every pair of bytes, in each lane, with other values beside it.
+#[test]
+fn every_byte_pair_in_every_lane() {
+    let pairs = (0..=u8::MAX).flat_map(|a| (0..=u8::MAX).map(move |b| (a, b)));
+    for (a, b) in pairs {
+        let rn = [a, b, !a, 0x80];
+        let rm = [b, a, 0x7F, !b];
+        for prefix in prefixes() {
+            for (op, add) in [(Op::Add8, true), (Op::Sub8, false)] {
+                let (mut rd, mut ge) = (0, None);
+                for i in 0..4 {
+                    let (bits, flag) = byte_lane(prefix, add, rn[i], rm[i]);
+                    rd |= bits << (8 * i);
+                    if let Some(flag) = flag {
+                        *ge.get_or_insert(0) |= u8::from(flag) << i;
+                    }
+                }
+                let got = parallel(prefix, op, u32::from_le_bytes(rn), u32::from_le_bytes(rm));
+                assert_eq!(got, (rd, ge), "{prefix:?} {op:?} {rn:02x?} {rm:02x?}");
+            }
+        }
+    }
+}
+
+/// Edge values in both halves, straight and exchanged. A half writes two GE bits.
+#[test]
+fn halfword_edges_in_both_lanes() {
+    const EDGES: [u16; 8] = [0, 1, 2, 0x7FFE, 0x7FFF, 0x8000, 0x8001, 0xFFFF];
+    // Operation, Rm exchanged, high lane adds, low lane adds.
+    let ops = [
+        (Op::Add16, false, true, true),
+        (Op::AddSubX, true, true, false),
+        (Op::SubAddX, true, false, true),
+        (Op::Sub16, false, false, false),
+    ];
+    for i in 0..8_usize.pow(4) {
+        let [n_hi, n_lo, m_hi, m_lo] = [i >> 9, i >> 6, i >> 3, i].map(|e| EDGES[e & 7]);
+        let word = |hi, lo| u32::from(hi) << 16 | u32::from(lo);
+        for prefix in prefixes() {
+            for (op, exchanged, add_hi, add_lo) in ops {
+                let (b_hi, b_lo) = if exchanged {
+                    (m_lo, m_hi)
+                } else {
+                    (m_hi, m_lo)
+                };
+                let (hi, ge_hi) = half_lane(prefix, add_hi, n_hi, b_hi);
+                let (lo, ge_lo) = half_lane(prefix, add_lo, n_lo, b_lo);
+                let ge = ge_hi
+                    .zip(ge_lo)
+                    .map(|(hi, lo)| (u8::from(hi) * 0b1100) | (u8::from(lo) * 0b0011));
+                let got = parallel(prefix, op, word(n_hi, n_lo), word(m_hi, m_lo));
+                assert_eq!(
+                    got,
+                    (hi << 16 | lo, ge),
+                    "{prefix:?} {op:?} {n_hi:04x} {n_lo:04x} {m_hi:04x} {m_lo:04x}"
+                );
+            }
+        }
+    }
+}
+
+// A4.1.66: each GE bit chooses its own byte.
+#[test]
+fn selection_by_every_flag_pattern() {
+    let (rn, rm) = ([1, 2, 3, 4], [5, 6, 7, 8]);
+    for ge in 0..16_u8 {
+        let want = core::array::from_fn(|i| if ge >> i & 1 == 1 { rn[i] } else { rm[i] });
+        let got = sel(ge, u32::from_le_bytes(rn), u32::from_le_bytes(rm));
+        assert_eq!(got, u32::from_le_bytes(want), "GE {ge:04b}");
+    }
 }

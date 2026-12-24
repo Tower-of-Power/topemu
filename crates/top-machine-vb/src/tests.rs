@@ -3,25 +3,36 @@
 
 use alloc::vec;
 
+use top_cart::vb::Pak;
 use top_v810::Event;
-use top_vb::pak::Pak;
 use top_vip::Column;
 
 use crate::machine::{Machine, Output};
 
-/// A pak whose reset vector stores `0x1234` in work RAM and halts.
+/// A pak whose program stores `0x1234` in work RAM and halts.
 fn pak() -> Pak {
-    let program: [u16; 7] = [
+    pak_with(&[
         0xbc20, 0x0500, // MOVHI 0x0500, r0, r1
         0xa040, 0x1234, // MOVEA 0x1234, r0, r2
         0xd441, 0x0010, // ST.H r2, 0x10[r1]
         0x6800, // HALT
+    ])
+}
+
+/// A pak with a program at its start and a jump to it at the reset vector.
+/// Only 16 bytes follow the vector.
+fn pak_with(program: &[u16]) -> Pak {
+    let vector = [
+        0xbfe0, 0x0700, // MOVHI 0x0700, r0, r31
+        0x181f, // JMP [r31]
     ];
     let mut rom = vec![0_u8; 0x400].into_boxed_slice();
-    for (bytes, word) in rom[0x3f0..].chunks_exact_mut(2).zip(program) {
-        bytes.copy_from_slice(&word.to_le_bytes());
+    for (at, code) in [(0, program), (0x3f0, &vector[..])] {
+        for (bytes, word) in rom[at..].chunks_exact_mut(2).zip(code) {
+            bytes.copy_from_slice(&word.to_le_bytes());
+        }
     }
-    Pak::new(rom, 0).expect("the sizes are powers of two")
+    Pak::new(rom, Some(0)).expect("the sizes are powers of two")
 }
 
 #[derive(Default)]
@@ -64,6 +75,20 @@ fn the_processor_runs_from_the_pak_and_time_passes_while_halted() {
 }
 
 #[test]
+fn a_byte_store_gives_the_video_chip_the_whole_halfword() {
+    let mut machine = Machine::new(pak_with(&[
+        0xbc20, 0x0006, // MOVHI 0x0006, r0, r1
+        0xa040, 0x0120, // MOVEA 0x0120, r0, r2
+        0xf840, 0x2000, // XB r2, only in the console's processor
+        0xd041, 0xf802, // ST.B r2, -0x7fe[r1], which is INTENB
+        0x6800, // HALT
+    ]));
+    let halted = (0..10_000).any(|_| matches!(machine.step(&mut ()), Event::Halted(_)));
+    assert!(halted);
+    assert_eq!(machine.parts().read_half(0x0005_f802), 0x2001);
+}
+
+#[test]
 fn every_region_is_routed() {
     let mut machine = Machine::new(pak());
     let parts = machine.parts_mut();
@@ -78,8 +103,8 @@ fn every_region_is_routed() {
     assert_eq!(parts.read_byte(0x0200_0025), 0);
     parts.write_byte(0x0500_0000, 9);
     assert_eq!(parts.read_byte(0x0501_0000), 9);
-    parts.write_half(0x0700_03f0, 0);
-    assert_eq!(parts.read_half(0x0700_03f0), 0xbc20);
+    parts.write_half(0x0700_0000, 0);
+    assert_eq!(parts.read_half(0x0700_0000), 0xbc20);
     assert_eq!(parts.read_half(0x0300_0000), 0);
 }
 

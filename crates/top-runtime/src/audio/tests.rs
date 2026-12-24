@@ -703,6 +703,44 @@ fn a_warm_machine_that_drops_to_half_speed_is_followed_within_a_few_fields() {
     }
 }
 
+/// A machine that is slow from its first field has only the priming target in
+/// the queue. Half speed plays that out in exactly three fields.
+#[test]
+fn a_machine_that_starts_slow_is_followed_from_the_end_of_priming() {
+    // Without the slow start of rule 4 a model of this loop gives one or two
+    // shortages in 6 of these 24 cases.
+    for pull in PULL_SIZES {
+        for cost in [185, 197, 208, 222, 250, 292, 334, 417] {
+            let mut play = Loop::new(pull);
+            for _ in 0..300 {
+                play.field(ms(cost));
+            }
+            let status = play.audio.status();
+            assert_eq!(status.band, AudioBand::PitchChanging, "{pull}, {cost}");
+            assert_eq!((status.dropped, status.underruns), (0, 0), "{pull}, {cost}");
+        }
+    }
+}
+
+#[test]
+fn late_fields_while_priming_do_not_count_as_a_slow_start() {
+    for pull in PULL_SIZES {
+        // Every field but one is late, on a machine that then holds full speed.
+        // The first field only sets the origin of the intervals.
+        for on_time in 1..5 {
+            let mut play = Loop::new(pull);
+            for field in 0..5 {
+                play.field(ms(if field == on_time { 110 } else { 200 }));
+                assert!(play.audio.slowdown < 0.1, "{pull}, {on_time}");
+            }
+            for _ in 0..120 {
+                play.field(ms(110));
+            }
+            assert_eq!(play.audio.band, AudioBand::Dynamic, "{pull}, {on_time}");
+        }
+    }
+}
+
 /// Costs shaped like the report behind issue #230: a machine that wanders
 /// between 97 and 101 % of real time, with uneven fields and one long field
 /// in 41.

@@ -70,7 +70,9 @@
 //! 1. The values in the register table are what the firmware writes. At
 //!    power-on every region has the longest read and write delay \[1]. The
 //!    other power-on values, and some of the writable bits, are not
-//!    documented (U-4583).
+//!    documented (U-4583). The firmware window must hold the first
+//!    instructions, which run before any register is written, so it covers
+//!    the whole ROM from the start (`inferred`).
 //! 2. **Access time.** An access wider than the data bus becomes a sequence
 //!    of bus cycles. \[1] gives a formula for the first cycle and for each
 //!    following one and marks it "somewhat like so"; [`AccessTime`]
@@ -384,14 +386,17 @@ impl Default for MemoryControl {
 }
 
 impl MemoryControl {
-    /// The power-on state: the longest delays (quirk 1). Every field that
-    /// is not documented is zero (U-4583).
+    /// The power-on state: the longest delays, and a firmware window that
+    /// covers the ROM (quirk 1). Every other field that is not documented is
+    /// zero (U-4583).
     #[must_use]
     pub const fn new() -> Self {
         const SLOWEST: u32 = 0xff;
+        // 1 << 19 is 512 KiB.
+        const FIRMWARE: u32 = SLOWEST | 19 << 16;
         Self {
             registers: [
-                BASE_FIXED, BASE_FIXED, SLOWEST, SLOWEST, SLOWEST, SLOWEST, SLOWEST, SLOWEST, 0,
+                BASE_FIXED, BASE_FIXED, SLOWEST, SLOWEST, FIRMWARE, SLOWEST, SLOWEST, SLOWEST, 0,
             ],
             ram_size: 0,
         }

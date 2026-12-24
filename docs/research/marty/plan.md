@@ -314,5 +314,5 @@ outside the workspace. The INT0 tickets make them members.
 5. **CD command set** is not in the databook. Two independent emulators agree on the codes; four commands stay unexplained (U-4709) and seek times are fitted (U-4708).
 6. **Compatibility is not documented.** There is no public list of titles that run on the console, so failures cannot be told from hardware limits without the reference emulator.
 7. **Speed.** A 16 MHz 386 with a device catch-up on every access may be slow in the exact profile. PERF1 decides; no figure is claimed before it.
-8. **Test licences.** The instruction vectors state no licence and the self-checking image is GPL-3.0. Both are read or run locally and never enter the repository.
+8. **Test licences.** The instruction vectors are in the public domain unless noted and the self-checking image is GPL-3.0. Both are read or run locally and never enter the repository.
 9. **Skeletons outside the workspace.** Continuous integration does not see them until the INT0 tickets, which come first for this reason.

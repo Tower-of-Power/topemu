@@ -11,6 +11,7 @@ description = "Virtual Boy machine assembly for TopEmu"
 workspace = true
 
 [dependencies]
+top-cart = { path = "../top-cart", default-features = false }
 top-v810 = { path = "../top-v810" }
 top-vb = { path = "../top-vb" }
 top-vip = { path = "../top-vip" }
@@ -18,4 +19,4 @@ top-vsu = { path = "../top-vsu" }
 
 [package.metadata.top-arch]
 layer = "machine"
-deps = ["top-v810", "top-vb", "top-vip", "top-vsu"]
+deps = ["top-cart", "top-v810", "top-vb", "top-vip", "top-vsu"]

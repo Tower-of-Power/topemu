@@ -117,15 +117,72 @@ pub mod spr {
     pub const IABR: u32 = 1010;
 }
 
-/// Upper half of the processor version register for the 603 \[1] ch. 2.
+/// Implemented bits of the external access register: enable (bit 0) and
+/// four of the six device bits \[1] p. 2-6.
+pub const EAR_IMPLEMENTED: u32 = 0x8000_000F;
+
+/// Bits of `HID0` that this core reads.
+pub mod hid0 {
+    /// Data cache lock \[1] table 2-2.
+    pub const DLOCK: u32 = 0x0000_1000;
+}
+
+/// `FPSCR` bits (`fpu` header).
+pub mod fpscr {
+    /// Some exception bit changed from 0 to 1.
+    pub const FX: u32 = 0x8000_0000;
+    /// Some enabled exception bit is set.
+    pub const FEX: u32 = 0x4000_0000;
+    /// Some `VX*` bit is set.
+    pub const VX: u32 = 0x2000_0000;
+    pub const OX: u32 = 0x1000_0000;
+    pub const UX: u32 = 0x0800_0000;
+    pub const ZX: u32 = 0x0400_0000;
+    pub const XX: u32 = 0x0200_0000;
+    pub const VXSNAN: u32 = 0x0100_0000;
+    pub const VXISI: u32 = 0x0080_0000;
+    pub const VXIDI: u32 = 0x0040_0000;
+    pub const VXZDZ: u32 = 0x0020_0000;
+    pub const VXIMZ: u32 = 0x0010_0000;
+    pub const VXVC: u32 = 0x0008_0000;
+    /// The last rounding increased the magnitude.
+    pub const FR: u32 = 0x0004_0000;
+    /// The last result was inexact.
+    pub const FI: u32 = 0x0002_0000;
+    /// Class of the last result.
+    pub const FPRF: u32 = 0x0001_F000;
+    /// The part of `FPRF` a compare writes.
+    pub const FPCC: u32 = 0x0000_F000;
+    pub const VXSOFT: u32 = 0x0000_0400;
+    pub const VXSQRT: u32 = 0x0000_0200;
+    pub const VXCVI: u32 = 0x0000_0100;
+    pub const VE: u32 = 0x0000_0080;
+    pub const OE: u32 = 0x0000_0040;
+    pub const UE: u32 = 0x0000_0020;
+    pub const ZE: u32 = 0x0000_0010;
+    pub const XE: u32 = 0x0000_0008;
+    pub const NI: u32 = 0x0000_0004;
+    /// Rounding: 0 nearest, 1 toward zero, 2 up, 3 down.
+    pub const RN: u32 = 0x0000_0003;
+
+    /// Every reason of an invalid operation.
+    pub const ANY_VX: u32 = VXSNAN | VXISI | VXIDI | VXZDZ | VXIMZ | VXVC | VXSOFT | VXSQRT | VXCVI;
+    /// The sticky exception bits.
+    pub const EXCEPTIONS: u32 = OX | UX | ZX | XX | ANY_VX;
+    pub const ENABLES: u32 = VE | OE | UE | ZE | XE;
+    /// What software can write; `FEX` and `VX` are computed and bit 20 is
+    /// reserved.
+    pub const IMPLEMENTED: u32 = FX | EXCEPTIONS | FR | FI | FPRF | ENABLES | NI | RN;
+}
+
+/// Upper half of the processor version register for the 603 \[1] p. 4-19.
 pub const PVR_603_VERSION: u32 = 0x0003_0000;
 
 /// Address of the first instruction after a hard reset: the system reset
 /// vector under the `0xFFF` prefix.
 pub const RESET_PC: u32 = 0xFFF0_0100;
 
-/// Bus clocks per step of the time base and the decrementer \[1] ch. 2
-/// (manual, recalled).
+/// Bus clocks per step of the time base and the decrementer \[1] p. 2-6.
 pub const BUS_CLOCKS_PER_TIMEBASE_TICK: u32 = 4;
 
 /// Architectural registers. Everything a savestate needs for the
@@ -204,7 +261,7 @@ pub struct Registers {
     /// while it is clear, GPR0-3 while it is set.
     #[id(31)]
     pub shadow: [u32; 4],
-    /// Reservation address of `lwarx` (U-5005 for its granularity).
+    /// Physical address of the 32-byte block that `lwarx` reserved.
     #[id(32)]
     pub reserve_address: u32,
     #[id(33)]

@@ -86,10 +86,11 @@ fn command_lengths() {
 
 #[test]
 fn controller_answer() {
-    let pad = Controller {
+    let mut pad = Controller {
         buttons: button::A | button::START | button::C_RIGHT,
         stick_x: 0x7f,
         stick_y: 0x80,
+        ..Controller::default()
     };
     assert_eq!(pad.state(), [0x90, 0x01, 0x7f, 0x80]);
 }

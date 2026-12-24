@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Operand extraction and generated PC-FX instruction forms.
+//! Operand extraction and generated instruction forms.
+
+use crate::profile::{PcFx, Profile};
 
 /// Instruction encoding format (spec §1).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -79,8 +81,8 @@ pub struct Form {
     pub implicit: Implicit,
 }
 
-#[derive(Clone, Copy)]
-enum Selector {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Selector {
     Form(Op),
     String,
     Float,
@@ -97,6 +99,7 @@ pub struct Instruction {
 }
 
 /// Number of bytes fetched for this primary halfword, including illegal forms.
+/// It is the same in every profile.
 #[must_use]
 pub const fn instruction_len(first: u16) -> u8 {
     match PRIMARY[(first >> 10) as usize] {
@@ -109,13 +112,20 @@ pub const fn instruction_len(first: u16) -> u8 {
     }
 }
 
-/// Decode a complete instruction. The extension is ignored for short forms.
+/// Decode a complete PC-FX instruction. The extension is ignored for short
+/// forms.
 #[must_use]
 pub const fn decode(first: u16, extension: u16) -> Instruction {
-    let op = match PRIMARY[(first >> 10) as usize] {
+    decode_as::<PcFx>(first, extension)
+}
+
+/// Decode a complete instruction of one profile.
+#[must_use]
+pub const fn decode_as<P: Profile>(first: u16, extension: u16) -> Instruction {
+    let op = match P::PRIMARY[(first >> 10) as usize] {
         Selector::Form(op) => op,
         Selector::String => STRING[(first & 31) as usize],
-        Selector::Float => FLOAT[(extension >> 10) as usize],
+        Selector::Float => P::FLOAT[(extension >> 10) as usize],
     };
     Instruction {
         first,

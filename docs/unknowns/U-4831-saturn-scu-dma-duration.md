@@ -13,4 +13,4 @@ filed_from: "[SCU](../../crates/top-scu/src/lib.rs)"
 - **Why it matters** — Programs send several hundred kilobytes a frame with these transfers and wait for the end interrupt.
 - **What the references say** — The SCU manual gives the peak clock rates of the buses and rules for use, not the time of a transfer (official for the rates, unknown for the rest).
 - **How it could be settled** — The reference emulator first (plan ticket R-04); then a console program that times transfers of several sizes while the slave runs a counting loop.
-- **Current implementation choice** — The crate stores the registers and moves no data yet.
+- **Current implementation choice** — The chip moves one unit per step and the board decides how long a step takes.

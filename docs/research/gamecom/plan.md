@@ -174,9 +174,9 @@ handhelds do.
 
 ## 8. Risks
 
-1. **The documents are missing.** The datasheet of the exact part and the instruction manual
-   were not obtained. The contract will be one emulator whose timing, sound and serial port are
-   reported as unresolved. A wrong cycle table gives wrong pitch on every title, because sound
+1. **The instruction manual is missing.** The data sheet of the exact part settles the
+   peripherals (2026-12-24), but not the opcode map or the cycle counts. Those come from one
+   emulator that calls its counts guesses. A wrong cycle table gives wrong pitch on every title, because sound
    is software-timed DAC output.
 2. **Nothing can measure correctness.** No test ROM exists. Without a hardware owner and a flash
    cartridge, the result is "matches the reference", not "matches the console".
@@ -191,17 +191,16 @@ The eleven measurements in §17 of the research note. The first three in value: 
 
 ## 10. State (2026-12-24)
 
-Three crates are workspace members. Each one compiles and passes Clippy and its unit tests. The
-core runs synthetic programs through the board bus. No firmware or cartridge code has run yet,
-and there is no machine crate.
+Four crates are workspace members. Each one compiles and passes Clippy and its unit tests. The
+core runs synthetic programs through the board bus. No firmware or cartridge code has run yet.
 
 | Crate | Content | Missing |
 |---|---|---|
-| `top-sm85` | The whole instruction set except `2D` and `3D`, which stop with a diagnostic. Flags, cycle counts, interrupt entry, illegal-instruction entry. | Disassembler (CPU6), generated tests (CPU7). |
-| `top-sm8521` | Register file, clock and time base, interrupt scheme, 8-bit timers, clock timer, MMU, LCD registers and frame-buffer layout, DMA copy. | Watchdog, sound, UART, port directions, LCD timing and its interrupt. |
-| `top-gamecom` | The bus with the core, peripherals and memories, cartridge slots, keys and touch on the ports, models, firmware by SHA-1. | Savestate chunks, saving the extended RAM to the host. |
+| `top-sm85` | The whole instruction set except `2D` and `3D`, which stop with a diagnostic. Flags, cycle counts, interrupt entry, illegal-instruction entry, disassembler. | Generated tests (CPU7). |
+| `top-sm8521` | Everything in the data sheet: register file, clocks and standby, interrupts, timers, clock timer, watchdog, MMU, LCD controller, DMA copy, wave channels, D/A register, UART, ports. | The sound of the noise channel (U-4441), the port interrupt (U-4428), the duration of a copy (U-4433). |
+| `top-gamecom` | The bus with the core, peripherals and memories, cartridge slots, keys and touch on the ports, models, firmware by SHA-1. | Saving the extended RAM to the host. |
+| `top-machine-gamecom` | The console on the kernel: the time grid of ADR-0052, a picture and a sound stream, saved states. | Input at a chosen tick, debugger stops and bus events, 48 kHz sound, launch by digest. |
 
-`top-machine-gamecom` is not started. It needs the kernel integration numbers.
 
 ### What the reference read (R-REF) settled
 
@@ -214,14 +213,26 @@ from it is marked `single-source (MAME)` in the module headers.
 - U-4421, cycle counts: **still open.** MAME has a count for every form but calls its counts
   guesses and says that the system runs too slowly. The crate uses them as named tables.
 
+### What the data sheet settled
+
+Sharp's SM8521 data sheet was obtained on 2026-12-24. It replaced a reading taken from MAME in
+these places:
+
+- timers count the main oscillator, not the system clock;
+- a clock selection counts at the STOP instruction, not at the register write;
+- the LCD timing has a formula, which gives 83.5 Hz at the values software writes (U-4430);
+- the clock timer counts seconds, also in minute mode;
+- wave samples are signed, and four times as fast (U-4440, sources disagree);
+- ports have directions, and their latches are zero after reset;
+- a write to MMU0 replaces the internal ROM.
+
 ### Unknown files
 
 Every number planned in §3 has a file, except U-4424: the illegal-instruction details are inside
-U-4425.
+U-4425. U-4428 (port interrupt) and U-4429 (timer 1 output on P37) came from the data sheet.
 
 ### The next steps
 
-1. MAC0, the machine crate, once the integration numbers are assigned.
-2. R-DS: a person downloads the SM8521 datasheet with a browser (the hosts refuse scripted
-   clients). It would settle U-4421, U-4433, U-4440 and U-4441.
-3. CPU6, CPU7 and the remaining peripherals (MCU4, MCU7, MCU8, MCU9).
+1. Session, content identification and input mapping for `top-machine-gamecom`.
+2. R-DS: find the SM8500 series instruction manual. It would settle U-4421, U-4422 and U-4423.
+3. CPU7, the generated instruction tests.

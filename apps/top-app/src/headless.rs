@@ -2514,7 +2514,11 @@ fn mdplus_folder_rule_only_checks_direct_paths() {
     assert!(find().unwrap().is_none());
     let matching = dir.path().join("game.CUE");
     fs::write(&matching, []).unwrap();
-    assert_eq!(find().unwrap(), Some(matching.clone()));
+    // A file system that ignores case finds the same file under either name.
+    assert_eq!(
+        fs::canonicalize(find().unwrap().unwrap()).unwrap(),
+        fs::canonicalize(&matching).unwrap()
+    );
     let collision = dir.path().join("game.cue");
     if !collision.exists() {
         fs::write(collision, []).unwrap();

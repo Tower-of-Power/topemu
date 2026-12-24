@@ -5372,12 +5372,14 @@ current 34 Setf 995d97e0667c7ca8
 current 35 CmpImm f1abb4c6b4a426b2
 current 36 ShlImm 0398d86c0b201f7c
 current 37 ShrImm 458579f2e8fe2140
+current 38 Cli cb78b699c1fce92b
 current 39 SarImm 3d4fd75eb7a071de
 current 40 Trap 1a0caddf19ec88a9
 current 41 Reti bd0c214c7c8be02e
 current 42 Halt 11232660d66aafe6
 current 44 Ldsr 82fb44eb43e20ef7
 current 45 Stsr 8aaafcc7066ae5b6
+current 46 Sei c117f7446eedd997
 current 48 Bcond cece627aa8f55736
 current 56 Movea b65a3fdcc54a918a
 current 57 Addi d571459ba778cc5f
@@ -5419,7 +5421,11 @@ current 144 Addf 1c1059c4a097247e
 current 145 Subf 4821ac8ed5dbb3e1
 current 146 Mulf 7c27d1907ea81f51
 current 147 Divf 2522ef96e92d6f26
+current 148 Xb 853252a90373d5c8
+current 149 Xh e4900ffa8686f5b5
+current 150 Rev 4ca2d7c4da5d73a1
 current 151 TrncSw b6f1f2e4acc8e191
+current 152 Mpyhw 65d1b3eb292917b1
 # huc6280 form id, stable name and continuation FNV-1a digest
 # Released rows are retained until a major-version boundary.
 current 0 Op00 aefd71bedbb975d8

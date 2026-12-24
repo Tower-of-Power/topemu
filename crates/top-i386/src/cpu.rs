@@ -1,0 +1,377 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The processor between instructions: interrupts, exceptions, single step,
+//! halt and shutdown.
+//!
+//! # Rules
+//!
+//! 1. **Boundary.** A call of [`Cpu::step`] does one thing: it delivers one
+//!    pending event, or it runs one instruction (one element of a repeated
+//!    string instruction). An instruction that faults, or that is a software
+//!    interrupt, enters its handler in the same call.
+//! 2. **Order** \[2, table 2.6]: the debug trap of the last instruction, then a
+//!    non-maskable interrupt, then a maskable one, then the faults of the next
+//!    instruction. An event that waits is still there at the next boundary.
+//!    Entering a handler clears `IF`, so a maskable interrupt also waits for
+//!    that handler.
+//! 3. **Single step** \[1, 12.3.1.4]: `TF` counts as it was when the
+//!    instruction started. An instruction that faults, or that is a software
+//!    interrupt, makes no trap. The trap sets `BS` in `DR6` and ends a halt
+//!    (`inferred`).
+//! 4. **Holds** \[1, 9.2.4 and `STI`]: after `MOV` or `POP` to `SS` no interrupt
+//!    comes in at the next boundary, and the debug trap of that load is lost
+//!    (`inferred`: the next instruction makes its own). After an `STI` that
+//!    sets a clear `IF`, maskable interrupts wait one more instruction. `STI`
+//!    with `IF` already set holds nothing (`inferred`).
+//! 5. **Non-maskable interrupt** \[2, pp. 18 and 44]: the input is an edge. From
+//!    its entry to the next `IRET` another edge waits, and only one is
+//!    remembered. \[2] says on p. 18 that maskable requests wait for the `IRET`
+//!    as well, but also that they are served if the handler has them enabled.
+//!    Here only `IF` holds them, as in \[1, 9.2.2]. An `IRET` that faults also
+//!    lets the next edge in (`inferred`, U-4732: \[1, 9.2.1] asks only that it is
+//!    executed).
+//! 6. **Entry in real mode** \[1, 14.3 and `INT`]: push `FLAGS`, `CS` and `IP`
+//!    as words, clear `IF` and `TF`, and load `CS:IP` from the entry at
+//!    `IDTR.base + 4 * vector`. One doubleword read gets the entry before the
+//!    pushes (`single-source (SingleStepTests)`). The operand size has no effect.
+//! 7. **Entry outside the table** \[1, 14.3]\[2, table 3.1]: exception 8
+//!    instead, which returns to the start of the instruction, for a software
+//!    interrupt too.
+//! 8. **Shutdown** \[2, 3.4]: when exception 8 has no entry either, or the
+//!    stack has no room, as with `SP` 1, 3 or 5 \[1, `INT`]. A second handler
+//!    would use the same stack, so there is no attempt to enter one. Nothing is
+//!    written (`inferred`). A non-maskable interrupt ends a shutdown if the
+//!    limit of the table is at least `0Fh` and `SP` is above 5. During the
+//!    handler of another one it does not (`inferred`).
+//!    In protected mode any fault during the delivery of exception 8 shuts the
+//!    processor down \[1, 9.8.8]. The table and the stack that a non-maskable
+//!    interrupt needs to end this shutdown are those of its own entry
+//!    (`inferred`).
+//! 9. **Halt** \[1, `HLT`]: any event that is delivered ends it and returns to
+//!    the instruction after `HLT`.
+//! 10. **Restart flag** \[1, 12.3]: a complete instruction clears `RF`, except
+//!     `IRET` and `POPF`; a repeated one with its last element. A software
+//!     interrupt clears it once it is in its handler (`inferred`).
+//! 11. **Entry in protected mode** is in `execute/gate.rs`. A fault during the
+//!     delivery of another exception goes by \[1, table 9-4]: one after the
+//!     other, exception 8, or shutdown. An interrupt or a trap counts as the
+//!     benign class. The handler of such a fault returns to the point where the
+//!     event came in (`inferred` for exception 8, U-4732). The external bit is
+//!     clear only for a software interrupt (`inferred` for an earlier exception,
+//!     U-4732: \[1, 9.7] speaks of events outside the program).
+//!
+//! # Not here yet
+//!
+//! Delivery through a task gate and in virtual 8086 mode, breakpoints, the
+//! clocks of an entry other than its bus cycles, and the bus cycles that tell
+//! the board of a halt or a shutdown \[2, 5.4]: [`Event::Halted`] and
+//! [`Event::Shutdown`] tell it for now.
+
+use top_state::Pod;
+use top_x86::Width;
+
+use crate::access::{Fault, Port};
+use crate::bus::{Bus, Purpose};
+use crate::exception::{Exception, Outcome};
+use crate::execute::gate::{self, Call};
+use crate::execute::{Effect, Step, step};
+use crate::regs::{DR6_BS, IF, Mode, RF, Registers, Seg, TF};
+use crate::translate::Tlb;
+
+/// Lowest limit of the interrupt table with which an NMI ends a shutdown.
+const SHUTDOWN_EXIT_LIMIT: u16 = 0x0f;
+
+/// Highest stack pointer with which an NMI does not end a shutdown.
+const SHUTDOWN_STACK: u32 = 5;
+
+/// The delivery of an exception that returns to the instruction at `next`.
+const fn fault_call(fault: Fault, next: u32) -> Call {
+    Call {
+        vector: fault.exception.vector(),
+        next,
+        fault: Some(fault),
+        software: false,
+        external: true,
+    }
+}
+
+/// What the processor does between events.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+#[repr(u8)]
+enum Activity {
+    Running = 0,
+    Halted = 1,
+    Shutdown = 2,
+}
+
+/// Events that wait for one more instruction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+#[repr(u8)]
+enum Hold {
+    None = 0,
+    Maskable = 1,
+    All = 2,
+}
+
+/// What one call of [`Cpu::step`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// An instruction is complete, or one element of a repeated one.
+    Instruction,
+    /// The processor entered the handler of this vector.
+    Interrupt(u8),
+    /// Nothing: the processor waits for an interrupt.
+    Halted,
+    /// Nothing: the processor waits for a reset or a non-maskable interrupt.
+    Shutdown,
+    /// The next thing to do is not implemented. No register changed.
+    Missing,
+}
+
+/// The processor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+pub struct Cpu {
+    /// Programmer-visible state.
+    #[id(1)]
+    pub registers: Registers,
+    #[id(2)]
+    activity: Activity,
+    #[id(3)]
+    hold: Hold,
+    /// The last instruction ran with `TF` set.
+    #[id(4)]
+    trap: bool,
+    /// An edge on the non-maskable input waits.
+    #[id(5)]
+    nmi: bool,
+    /// The handler of a non-maskable interrupt has not returned.
+    #[id(6)]
+    in_nmi: bool,
+    /// Page translations.
+    #[id(7)]
+    tlb: Tlb,
+}
+
+impl Cpu {
+    /// State after the reset input.
+    #[must_use]
+    pub const fn reset() -> Self {
+        Self {
+            registers: Registers::reset(),
+            activity: Activity::Running,
+            hold: Hold::None,
+            trap: false,
+            nmi: false,
+            in_nmi: false,
+            tlb: Tlb::new(),
+        }
+    }
+
+    /// A rising edge on the non-maskable interrupt input.
+    pub const fn nmi(&mut self) {
+        self.nmi = true;
+    }
+
+    /// Deliver the first pending event or run one instruction. `interrupt` is
+    /// the level of the maskable interrupt input.
+    pub fn step<B: Bus>(&mut self, port: &mut Port<'_, B>, interrupt: bool) -> Event {
+        let nmi = self.nmi && !self.in_nmi && self.hold != Hold::All;
+        if self.activity == Activity::Shutdown {
+            if nmi && self.can_end_shutdown() {
+                return self.non_maskable(port);
+            }
+            return Event::Shutdown;
+        }
+        if self.trap {
+            return self.single_step(port);
+        }
+        if nmi {
+            return self.non_maskable(port);
+        }
+        if interrupt && self.hold == Hold::None && self.registers.flag(IF) {
+            if self.registers.mode() == Mode::Virtual8086 {
+                return Event::Missing;
+            }
+            let vector = port.acknowledge();
+            return self.deliver(port, self.external(vector));
+        }
+        if self.activity == Activity::Halted {
+            return Event::Halted;
+        }
+        self.instruction(port)
+    }
+
+    fn instruction<B: Bus>(&mut self, port: &mut Port<'_, B>) -> Event {
+        let before = self.registers;
+        let (step, effect) = step(&mut self.registers, &mut self.tlb, port);
+        match step {
+            Step::Done => {}
+            Step::Fault(fault) => {
+                let in_nmi = self.in_nmi;
+                self.in_nmi &= effect != Effect::EndNmi;
+                let event = self.deliver(port, fault_call(fault, before.eip));
+                if event == Event::Missing {
+                    // `POPA` changes registers before it faults.
+                    self.registers = before;
+                    self.in_nmi = in_nmi;
+                }
+                return event;
+            }
+            Step::Interrupt { vector, next } => {
+                return self.deliver(
+                    port,
+                    Call {
+                        vector,
+                        next,
+                        fault: None,
+                        software: true,
+                        external: false,
+                    },
+                );
+            }
+            Step::Missing => return Event::Missing,
+        }
+        self.hold = match effect {
+            Effect::HoldAll => Hold::All,
+            Effect::HoldMaskable if !before.flag(IF) => Hold::Maskable,
+            _ => Hold::None,
+        };
+        match effect {
+            Effect::Halt => self.activity = Activity::Halted,
+            Effect::EndNmi => self.in_nmi = false,
+            _ => {}
+        }
+        if !matches!(effect, Effect::EndNmi | Effect::KeepRestart) {
+            self.registers.eflags &= !RF;
+        }
+        self.trap = before.flag(TF) && self.hold != Hold::All;
+        Event::Instruction
+    }
+
+    fn single_step<B: Bus>(&mut self, port: &mut Port<'_, B>) -> Event {
+        let event = self.deliver(port, self.external(Exception::Debug.vector()));
+        if event != Event::Missing {
+            self.trap = false;
+            self.registers.dr6 |= DR6_BS;
+        }
+        event
+    }
+
+    fn non_maskable<B: Bus>(&mut self, port: &mut Port<'_, B>) -> Event {
+        let event = self.deliver(port, self.external(Exception::Nmi.vector()));
+        if event != Event::Missing {
+            self.nmi = false;
+            self.in_nmi = true;
+        }
+        event
+    }
+
+    /// An event between two instructions.
+    const fn external(&self, vector: u8) -> Call {
+        Call {
+            vector,
+            next: self.registers.eip,
+            fault: None,
+            software: false,
+            external: true,
+        }
+    }
+
+    /// Enter the handler of an event, or do what replaces it.
+    fn deliver<B: Bus>(&mut self, port: &mut Port<'_, B>, call: Call) -> Event {
+        let event = match self.registers.mode() {
+            Mode::Real => self.deliver_real(port, &call),
+            Mode::Protected => self.deliver_protected(port, call),
+            Mode::Virtual8086 => Event::Missing,
+        };
+        match event {
+            Event::Interrupt(_) => self.activity = Activity::Running,
+            Event::Shutdown => self.activity = Activity::Shutdown,
+            _ => return event,
+        }
+        self.hold = Hold::None;
+        event
+    }
+
+    fn deliver_real<B: Bus>(&mut self, port: &mut Port<'_, B>, call: &Call) -> Event {
+        let found = self.in_table(call.vector);
+        let (vector, next) = if found {
+            (call.vector, call.next)
+        } else {
+            (Exception::DoubleFault.vector(), self.registers.eip)
+        };
+        if !self.in_table(vector) || !self.enter(port, vector, next) {
+            return Event::Shutdown;
+        }
+        if call.software && found {
+            self.registers.eflags &= !RF;
+        }
+        Event::Interrupt(vector)
+    }
+
+    /// Follow the faults of the delivery itself until a handler runs or the
+    /// processor shuts down.
+    fn deliver_protected<B: Bus>(&mut self, port: &mut Port<'_, B>, mut call: Call) -> Event {
+        let restart = self.registers.eip;
+        loop {
+            let second = match gate::call(&mut self.registers, &mut self.tlb, port, &call) {
+                Step::Done => {
+                    if call.software {
+                        self.registers.eflags &= !RF;
+                    }
+                    return Event::Interrupt(call.vector);
+                }
+                Step::Fault(fault) => fault,
+                _ => return Event::Missing,
+            };
+            let first = call.fault.map(|fault| fault.exception);
+            let fault = match first.map_or(Outcome::Serial, |e| e.followed_by(second.exception)) {
+                Outcome::Serial => second,
+                Outcome::Double => Fault::new(Exception::DoubleFault),
+                Outcome::Shutdown => return Event::Shutdown,
+            };
+            call = fault_call(fault, restart);
+        }
+    }
+
+    /// Whether a non-maskable interrupt ends a shutdown. In protected mode its
+    /// own checks decide.
+    fn can_end_shutdown(&self) -> bool {
+        self.registers.mode() != Mode::Real
+            || self.registers.idtr.limit >= SHUTDOWN_EXIT_LIMIT
+                && self.registers.stack_pointer() > SHUTDOWN_STACK
+    }
+
+    /// Whether the whole real-mode entry of a vector is inside the table.
+    const fn in_table(&self, vector: u8) -> bool {
+        4 * vector as u16 + 3 <= self.registers.idtr.limit
+    }
+
+    /// Save the return address and jump through the table. Returns false, with
+    /// nothing changed, when the stack has no room.
+    fn enter<B: Bus>(&mut self, port: &mut Port<'_, B>, vector: u8, next: u32) -> bool {
+        let r = &mut self.registers;
+        let mut pointer = r.stack_pointer();
+        let mut slots = [0; 3];
+        for slot in &mut slots {
+            let Ok((address, after)) = r.push_slot(pointer, Width::Word) else {
+                return false;
+            };
+            *slot = address;
+            pointer = after;
+        }
+        let entry = r.idtr.base.wrapping_add(4 * u32::from(vector));
+        let target = port.read(entry, Width::Dword, Purpose::System);
+        let selector = r.seg[Seg::Cs as usize].selector;
+        for (slot, value) in slots.into_iter().zip([r.eflags, selector.into(), next]) {
+            port.write(slot, value, Width::Word, Purpose::Data);
+        }
+        r.set_stack_pointer(pointer);
+        r.eflags &= !(IF | TF);
+        r.load_real(Seg::Cs, (target >> 16) as u16);
+        r.eip = target & 0xffff;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests;

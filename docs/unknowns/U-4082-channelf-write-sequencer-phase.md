@@ -13,7 +13,7 @@ filed_from: "[Channel F board specification](../../crates/top-channelf/src/lib.r
 
 **Why it matters** — The firmware and every game draw through this path with fixed delay loops. A different latency changes which cells appear, most visibly on the faster PAL clock.
 
-**What the references say** — The patent states that one cell is written per scanline, during the horizontal retrace (official). The schematic shows a four-bit shift register held in reset by the port bit and clocked from the horizontal counter (derived, sheet 2); its exact step sequence was not traced. The hardware wiki says software must wait and that cells go missing otherwise (wiki).
+**What the references say** — The patent states that one cell is written per scanline, during the horizontal retrace (official). The schematic shows a four-bit shift register held in reset by the port bit and clocked from the horizontal counter (derived, sheet 2); its exact step sequence was not traced. The hardware wiki says software must wait and that cells go missing otherwise (wiki). MAME and ChannelFHawk do not model the sequencer: both store the cell at once when the program sets the bit, so neither can answer.
 
 **How it could be settled** — Tracing the sequencer on sheet 2 state by state; a test program that sweeps the delay between two requests one CPU cycle at a time and shows which cells land.
 

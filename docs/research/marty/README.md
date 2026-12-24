@@ -196,7 +196,8 @@ at power-on (`single-source (Geartowns)`).
 
 **Second interval timer** (console, `single-source (FMT)`). `006Ah`/`006Bh` hold a
 period in microseconds. It requests interrupt 0. `0068h` bit 7 disables it,
-bit 6 is the request, bit 5 is set with it; reading clears the request.
+bit 6 is the request, bit 5 says that another interval ended while the request
+waited (`single-source (Geartowns)`); reading clears both.
 Counting starts at the enable, and a new period applies from the next
 interval. Disabling drops a pending request.
 
@@ -429,7 +430,7 @@ every timing table.
 | Suite | Content | Licence | Revision |
 |---|---|---|---|
 | \[FMT] `drhelius/fmtowns-tests` | Five boot discs; disc 5 is pass/fail against values that its author measured on a Marty 2: bus, timers, vector protect, flags, exceptions, sync, CRTC, sprites, sound, CD, floppy, ports | MIT | `248c37a0385aa92ca4736249ea8e3d1bfe500ee0` |
-| \[T-SST] `SingleStepTests/80386` | One-instruction vectors from a 386EX, about 580 MB | not stated: read locally, never redistribute | `96d4dca7dca4111928391204e0bec7b15ebae757` |
+| \[T-SST] `SingleStepTests/80386` | One-instruction vectors from a 386EX, about 580 MB | software MIT, data files public domain unless noted: read locally, never committed | `96d4dca7dca4111928391204e0bec7b15ebae757` |
 | \[T-386] `barotto/test386.asm` | Self-checking image in place of the system ROM: protected mode, paging, virtual 8086, tasks | GPL-3.0: run as a program, never copy | `cfd052d1e64d5375dea5a681c1eadeed64ceda2c` |
 
 The test discs still need the console's firmware to boot. The two processor
@@ -447,7 +448,7 @@ suites do not, so the processor can be finished first.
 |---|---|
 | Tsugaru (`captainys/TOWNSEMU`, BSD-3-Clause, `778cfd689891dbc055a0403b5ea31cc10bae3410`) | Independent; CD commands, system software behaviour; has a Marty model |
 | MAME `fmtmarty` (`938df4c2bfd607a4632619e2fa91a1e5145cda25`) | Maps, media hashes; marked not working |
-| `MiSTer-devel/Marty_MiSTer` (GPL-2.0, `06075787a98427c88db447717e09fb4b066de097`) | FPGA core; not read yet |
+| `MiSTer-devel/Marty_MiSTer` (GPL-2.0, `06075787a98427c88db447717e09fb4b066de097`) | FPGA core; read for U-4701, U-4702, U-4704, U-4705 and U-4710. Its memory map cites MAME and Tsugaru, and its wait states are calculated, not measured |
 
 ## Unknowns filed
 

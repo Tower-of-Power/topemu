@@ -100,6 +100,43 @@ pub const fn port_owner(port: u16) -> PortOwner {
     }
 }
 
+/// Whether a system chip port has a register behind it. The page \[4] marks
+/// the ports of the colour chips; the holes between the registers are those
+/// of the reference emulator, `single-source (Mesen2)` (U-4376). A port
+/// without a register reads the open bus value and ignores writes.
+#[must_use]
+pub const fn soc_port_exists(model: Model, index: u8) -> bool {
+    match index {
+        0x18
+        | 0x19
+        | 0x54..=0x5F
+        | 0x61
+        | 0x63
+        | 0x68
+        | 0x6C..=0x6F
+        | 0x78..=0x7F
+        | 0x9C
+        | 0x9D
+        | 0x9F
+        | 0xA1
+        | 0xAC..=0xAF
+        | 0xB8..=0xFF => false,
+        0x40..=0x53 => model.has_dma(),
+        0x60 | 0x62 | 0x9E => model.is_colour(),
+        0x64..=0x67 | 0x69..=0x6B => model.has_hyper_voice(),
+        0x70..=0x77 => matches!(model, Model::Sphinx2),
+        _ => true,
+    }
+}
+
+/// Whether a read of an existing system chip port answers with the open bus
+/// value because the register can only be written: the Hyper Voice sample
+/// ports \[4], `single-source (Mesen2)`.
+#[must_use]
+pub const fn soc_port_write_only(index: u8) -> bool {
+    matches!(index, 0x64..=0x69)
+}
+
 /// Port numbers \[4]. 16-bit registers are named at their low byte.
 pub mod port {
     pub const DISPLAY_CONTROL: u8 = 0x00;

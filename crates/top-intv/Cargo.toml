@@ -11,6 +11,7 @@ description = "Mattel Intellivision hardware modules for TopEmu"
 workspace = true
 
 [dependencies]
+top-cart = { path = "../top-cart", default-features = false }
 top-cp1610 = { path = "../top-cp1610" }
 top-state = { path = "../top-state" }
 

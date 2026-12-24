@@ -33,8 +33,9 @@
 //! counts in this header include that closing fetch, as the manuals' do.
 //!
 //! Evidence tags follow `docs/process/CLEAN-ROOM.md`. Everything here comes
-//! from the manufacturer's documents \[1]\[2]\[3] unless a tag says otherwise;
-//! no emulator source and no firmware listing was read for it.
+//! from the manufacturer's documents \[1]\[2]\[3] unless a tag says otherwise.
+//! Emulators were read afterwards for the gaps \[5]\[6]; no firmware listing
+//! was read.
 //!
 //! # Register / port map
 //!
@@ -77,7 +78,7 @@
 //! 0D    S    PC1 <- PC0 + 1
 //! 0E    L    DB <- (PC0); DC0 low <- DB
 //! 0F    L    DB <- vector low; PC1 <- PC0; PC0 low <- DB
-//! 10    ?    freeze the interrupt priority chain   (length: U-4062)
+//! 10    L*   freeze the interrupt priority chain   (* the core uses S: U-4062)
 //! 11    L    DB <- (PC0); DC0 high <- DB
 //! 12    L    PC1 <- PC0; PC0 low <- DB
 //! 13    L    DB <- vector high; PC0 high <- DB; the device drops its request
@@ -222,9 +223,8 @@
 //!
 //! `2D`–`2F`, the `r = 15` codes (`3F 4F 5F CF DF EF FF`) and ports 2 and 3
 //! of `INS`/`OUTS` (`A2 A3 B2 B3`) are absent from the instruction tables.
-//! The core runs the first two groups as a one-cycle no-operation and gives
-//! ports 2 and 3 the long sequence of ports 4 to 15; both choices are
-//! placeholders (U-4060).
+//! The core runs all of them as a one-cycle no-operation, as the two
+//! reference emulators do \[5]\[6] (consensus; not measured, U-4060).
 //!
 //! ## 4. Arithmetic and status
 //!
@@ -237,7 +237,8 @@
 //! 4. `ASD` and `AMD` expect the program to have added `66` to one operand.
 //!    They add in binary, record the status, then add ten to each digit that
 //!    produced no carry, without a carry between the digits. \[2] §6.4, §6.6.
-//!    The manual calls only CARRY and ZERO meaningful afterwards (U-4061).
+//!    The manual calls only CARRY and ZERO meaningful afterwards. All four
+//!    bits come from the binary sum, as in \[5] and \[6] (consensus, U-4061).
 //! 5. `LR W,J` loads all five bits of W, ICB included; `LR J,W` stores them.
 //!    `PI` and `JMP` overwrite A with the high byte of the address.
 //!
@@ -259,9 +260,10 @@
 //!    2-7 starts the list at 1C (official-doc, internally inconsistent: the
 //!    length of the 10 cycle and the instant INT REQ is sampled are U-4062).
 //! 2. No request is acknowledged at the end of a privileged instruction:
-//!    `PK PI POP JMP OUT EI`, `LR W,J` and `OUTS` to ports other than 0 and
-//!    1. \[2] §8.2.1. The first instruction of a service routine and the
-//!    first instruction after reset always run as well, because ICB is 0.
+//!    `PK PI POP JMP OUT EI`, `LR W,J` and `OUTS` to any port other than
+//!    ports 0 and 1. \[2] §8.2.1. The first instruction of a service routine
+//!    and the first instruction after reset always run as well, because ICB
+//!    is 0.
 //! 3. The core uses the INT REQ level sampled at the end of the previous
 //!    cycle to decide in the closing cycle (single-source (model choice),
 //!    U-4062).
@@ -294,7 +296,7 @@
 //! - U-4062 — Interrupt acknowledge: length of the state-10 cycle and the INT REQ sample instant. Use §6.1 and §6.3.
 //! - U-4063 — DC0 divergence between devices with and without DC1 after `XDC`, and the bus value when two devices answer. Use §2.4.
 //! - U-4064 — Power-on contents of the CPU and address registers, and the unused bits of `LR A,IS` and `LR J,W`. Use zero.
-//! - U-4065 — 3851 details (divider phase after a load, both latches set, reads of write-only ports, power-on). See the `psu` module.
+//! - U-4065 — 3851 details (a timer load right after a time-out, reads of write-only ports, power-on). See the `psu` module.
 //!
 //! # References
 //!
@@ -313,6 +315,13 @@
 //!    Table 3 (instruction execution), Table 5 (ROMC states), Table 7 (port
 //!    characteristics).
 //! 4. `TopEmu`, `docs/research/channelf/hardware.md` and `plan.md`.
+//! 5. MAME at commit `43299ee947b34307404b8c726a19cefd1357d1ad`,
+//!    `src/devices/cpu/f8/f8.cpp:227` (decimal add), `:636` and `:1684`
+//!    (undefined codes), read for behaviour only.
+//! 6. `BizHawk` at commit `b477505714cbfb0656f2022e3c904c007dbe2ab1`,
+//!    `src/BizHawk.Emulation.Cores/CPUs/FairchildF8/F3850.Execute.cs:81` and
+//!    `:210` (undefined codes), `F3850.Operations.cs:143` (decimal add), read
+//!    for behaviour only.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
@@ -333,7 +342,7 @@ pub use backplane::{AddressRegisters, BusUse};
 pub use cpu::{Bus, Cycle, F3850, Inputs, Registers, Snapshot};
 pub use decode::{DECODE, Op, Reg, decode};
 pub use disasm::Instruction;
-pub use interrupt::{InterruptLogic, SOURCE_EXTERNAL, SOURCE_NONE, SOURCE_TIMER};
+pub use interrupt::InterruptLogic;
 pub use psu::{Psu3851, PsuMask, PsuPins, PsuState, ROM_LEN};
 pub use romc::{CycleLength, Romc};
 pub use smi::{Smi3853, SmiPins, SmiState};

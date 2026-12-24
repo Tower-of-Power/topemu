@@ -14,6 +14,27 @@ const VRAM_SP: AddressSpace = AddressSpace(5);
 const CRAM_SP: AddressSpace = AddressSpace(6);
 const SRAM_SP: AddressSpace = AddressSpace(8);
 
+#[test]
+fn a_palette_lock_arms_the_probe_until_it_is_released() {
+    let mut session = debug_session(&bra_rom(&[]), 1);
+    let edit = |locked| PaletteEdit::Set {
+        index: 3,
+        word: 0x0666,
+        locked,
+    };
+    assert!(!session.armed());
+    // An edit that is not locked holds nothing.
+    session.edit_palette(edit(false)).unwrap();
+    assert!(!session.armed());
+
+    session.edit_palette(edit(true)).unwrap();
+    assert!(session.armed());
+    assert_eq!(frame(&mut session, &mut sink()), RunOutcome::FrameDone);
+    assert!(session.armed());
+    session.edit_palette(PaletteEdit::ResetLocks).unwrap();
+    assert!(!session.armed());
+}
+
 fn bra_rom(extra_words: &[u16]) -> Vec<u8> {
     let mut rom = fixture::header();
     fixture::emit(&mut rom, extra_words);

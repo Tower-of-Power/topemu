@@ -16,15 +16,15 @@
 //! to it over a 32-bit multiplexed bus, so a 64-bit access is two beats
 //! \[1]\[2].
 //!
-//! This crate is a skeleton: the register model, CP0 with its write masks and
-//! timer, the exception entry rule, the translation buffer with its lookup, the
-//! instruction decode table, the integer instructions (module `alu`),
-//! jumps, branches and traps (module `branch`) and load and store addressing
-//! with the unaligned merges (module `memory`), and the operating modes
-//! with the 32-bit segments (module `segment`). The dispatcher that calls
-//! them, the bus access itself, the 64-bit segments, the caches and the
-//! floating-point unit are later tickets of the family plan
-//! (`docs/research/n64/plan.md`, group CPU).
+//! [`Cpu::step`] executes one instruction or takes one exception (module
+//! `step`). It joins the register model, CP0 with its write masks and timer,
+//! the translation buffer, the integer instructions (module `alu`), jumps,
+//! branches and traps (module `branch`), load and store addressing with the
+//! unaligned merges (module `memory`), the floating-point unit (module
+//! `fpu`), and the operating modes with their address segments (module
+//! `segment`), and both caches (module `cache`). [`Instruction`] prints a word
+//! as text. Module `interlock` has the waits between neighbouring
+//! instructions and module `bus` the requests to memory.
 //!
 //! Evidence labels: `official` means NEC's manual \[1], read for this crate.
 //! `official-recalled` is the same document stated from knowledge and still to
@@ -87,10 +87,10 @@
 //!    (`official` \[1] table 3-12). See [`clocks`].
 //! 6. The floating-point unit shares the integer data path. Its operations
 //!    stall the pipeline for their whole duration, and operand classes the
-//!    hardware does not handle raise the unimplemented-operation exception
-//!    (`official-recalled` \[1] ch. 7; the exact classes are U-5100).
+//!    hardware does not handle raise the unimplemented operation exception
+//!    (`official` \[1] table 7-14 and `hardware-verified` \[3]). See [`fpu`].
 //! 7. An instruction that uses the result of the load just before it waits one
-//!    clock (`official-recalled` \[1] ch. 4). Not modelled yet.
+//!    clock (`official` \[1] section 4.6). See module `interlock`.
 //! 8. Vectors: reset and non-maskable interrupt at `0xBFC0_0000`; with
 //!    `Status.BEV` clear the base is `0x8000_0000`, with it set
 //!    `0xBFC0_0200`; offsets `0x000` (32-bit refill), `0x080` (64-bit refill)
@@ -99,14 +99,16 @@
 //!
 //! # Known unknowns
 //!
-//! - U-5100: operand classes that raise the unimplemented-operation exception.
 //! - U-5101: latency of each CP0 write as software observes it.
 //! - U-5102: whether an instruction that stalls the pipeline steps `Random`
 //!   once or once per clock.
-//! - U-5104: coprocessor 2 load and store forms.
+//! - U-5103: how long memory takes to answer.
+//! - U-5104: coprocessor 2 load and store forms, and the `CACHE` codes
+//!   without a documented operation.
 //! - U-5105: 32-bit operations other than `SRA` on operands that are not
 //!   sign-extended.
 //! - U-5106: `LWR` with 32-bit addressing.
+//! - U-5107: `CFC1` of a control register that does not exist.
 //!
 //! # References
 //!
@@ -115,7 +117,8 @@
 //!    section "CPU" (clock value read 2026-12-23).
 //! 3. n64-systemtest (MIT), <https://github.com/lemmy-64/n64-systemtest>,
 //!    commit `196f5421173220eb2f63a7a99c64795dc0ea0698`, `src/tests/cop0`,
-//!    `src/tests/tlb`, `src/tests/arithmetic`, `src/tests/cop_unusable`.
+//!    `src/tests/tlb`, `src/tests/arithmetic`, `src/tests/cop_unusable`,
+//!    `src/tests/cop1`.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -129,22 +132,33 @@
 
 pub mod alu;
 pub mod branch;
+pub mod bus;
+pub mod cache;
 pub mod cp0;
 mod decode;
+mod disassemble;
 mod exception;
+pub mod fpu;
+pub mod interlock;
 pub mod memory;
 pub mod segment;
 mod state;
+mod step;
 mod tlb;
 
+pub use bus::{Access, Bus};
+pub use cache::{DataCache, InstructionCache};
 pub use cp0::{Cp0, Register};
 pub use decode::{
     Format, Op, clocks, decode, float_clocks, format, funct, immediate, opcode, rd, rs, rt, sa,
-    signed_immediate, target,
+    signed_immediate, target, word_clocks,
 };
+pub use disassemble::Instruction;
 pub use exception::{Exception, Vector};
+pub use interlock::{EXCEPTION_CLOCKS, Interlock};
 pub use state::{Delay, Registers};
-pub use tlb::{TLB_ENTRIES, Tlb, TlbEntry, TlbFault};
+pub use step::{Cpu, Step};
+pub use tlb::{TLB_ENTRIES, Tlb, TlbEntry, TlbFault, Translation};
 
 /// Address of the first instruction after a cold reset, a soft reset or a
 /// non-maskable interrupt, sign-extended (`official` \[1] ch. 6).
@@ -152,15 +166,3 @@ pub const RESET_VECTOR: u64 = 0xffff_ffff_bfc0_0000;
 
 /// Pipeline clock on the Nintendo 64 in hertz: 62.5 MHz times 3/2 \[2].
 pub const N64_CLOCK_HZ: u32 = 93_750_000;
-
-/// Instruction-cache size in bytes (`official` \[1] ch. 11).
-pub const ICACHE_BYTES: usize = 16 * 1024;
-
-/// Instruction-cache line size in bytes (`official` \[1] ch. 11).
-pub const ICACHE_LINE_BYTES: usize = 32;
-
-/// Data-cache size in bytes (`official` \[1] ch. 11).
-pub const DCACHE_BYTES: usize = 8 * 1024;
-
-/// Data-cache line size in bytes (`official` \[1] ch. 11).
-pub const DCACHE_LINE_BYTES: usize = 16;

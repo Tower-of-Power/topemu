@@ -601,6 +601,17 @@ impl Cartridge {
         }
     }
 
+    /// ROM image on the inserted board, for the launch identity.
+    #[must_use]
+    pub fn rom(&self) -> Option<&[u8]> {
+        match self {
+            Self::Empty => None,
+            Self::Standard(board) => Some(&board.rom),
+            Self::MegaCart(board) => Some(&board.rom),
+            Self::Activision(board) => Some(&board.rom),
+        }
+    }
+
     /// Do one bus access in `$8000–FFFF`. A `None` read is not driven by the
     /// cartridge. `sda_in` is ignored by boards without an EEPROM.
     pub fn access(&mut self, address: u16, access: Access, sda_in: bool) -> Option<u8> {

@@ -14,7 +14,7 @@
 //! under a resistive touch panel, eleven keys, a serial connector, a
 //! speaker and a headphone jack \[8]\[9]. The processor core is
 //! `top-sm85` and its on-chip peripherals are `top-sm8521`. The machine
-//! assembly will be `top-machine-gamecom` (plan §2).
+//! assembly is `top-machine-gamecom`.
 //!
 //! Evidence tags: `official (family)` = the Sharp data book for the
 //! sibling parts \[1]; `single-source` = one community document;
@@ -61,17 +61,22 @@
 //!    \[8]\[9] (U-4445). The host side is a pointer over the picture, in
 //!    the shape the project's light guns already use.
 //! 5. **Screen.** 200 x 160, four grey levels at a time \[8]\[9]. The
-//!    frame layout is in `top-sm8521`. The refresh rate is U-4430.
+//!    frame layout and the timing are in `top-sm8521` (U-4430).
 //! 6. **Firmware.** The internal ROM of the microcomputer and the system
 //!    ROM are both required and are matched by SHA-1 \[6].
 //! 7. **Save memory.** Scores and the built-in applications' data stay
 //!    in the console, kept by a lithium cell \[8]. The reference has 8 KiB
 //!    of extended RAM at `E000h` for it \[11] (U-4451).
-//! 8. **Reads of video RAM.** The core reads zero there; only the LCD
-//!    controller and the DMA unit read the content \[11].
+//! 8. **Reads of video RAM.** The core can only write there \[3] p. 20 and
+//!    reads zero \[11]; the LCD controller and the DMA unit read it.
 //! 9. **Standby.** Any enabled request ends HALT and STOP, accepted or
-//!    not, and a block copy runs only in HALT \[11]. In STOP only the sub
-//!    oscillator runs (`inferred`, U-4427).
+//!    not, and a block copy runs only in HALT. In STOP only the sub
+//!    oscillator runs, and a warm-up follows it \[3] pp. 25, 28, 37.
+//! 10. **Port directions.** A select line works only while its port
+//!     control bits make it an output, and P3 selects a slot the same way
+//!     \[3] p. 29. The reference ignores the directions \[11].
+//! 11. **Watchdog.** An overflow resets the board as the reset button
+//!     does, or takes the watchdog vector \[3] pp. 23, 32.
 //!
 //! # Known unknowns
 //!
@@ -85,8 +90,8 @@
 //! 1. Sharp, *1996 Microcomputer Data Book*, chapter
 //!    "SM8502/SM8503/SM8504/SM8505/SM8506".
 //! 2. Project research note, `docs/research/gamecom/README.md`.
-//! 3. Sharp, *SM8521 8-Bit Single-Chip Microcomputer* datasheet. Not
-//!    obtained.
+//! 3. Sharp, *SM8521 8-Bit Single-Chip Microcomputer* data sheet,
+//!    <https://jp.sharp/ic/datasheet/micon/pdf/sm8521.pdf>.
 //! 4. The same datasheet, as quoted in a search snippet (ROM size).
 //! 5. Retro Reversing, "Game.com", <https://www.retroreversing.com/gamecom>.
 //! 6. Retrobios firmware listing,
@@ -104,6 +109,9 @@
 #![forbid(unsafe_code)]
 
 extern crate alloc;
+
+/// Machine tag in saved states (ADR-0052 §3).
+pub const MACHINE_TAG: [u8; 4] = *b"GCOM";
 
 pub mod board;
 pub mod cartridge;

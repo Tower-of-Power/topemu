@@ -52,20 +52,28 @@
 //!    to [`EDC_POLYNOMIAL`]. In Form 2 the last four bytes are reserved:
 //!    they hold the same code or zero. Official \[1] II.4.7.2, II.4.8.2.
 //!    The bytes the Form 2 code covers are not stated in the text read.
-//! 5. **Ranges not read.** Valid file and channel numbers, and the coding
-//!    information of data and video sectors, are defined in chapters and an
-//!    appendix that were not read ([U-4695]). The audio coding information
-//!    is in `top-xa-adpcm`.
+//! 5. **File numbers.** All sectors of a file carry its number. File 0 is
+//!    only read consecutively; files 1–255 may be interleaved. Official \[1]
+//!    III.4.4.2.
+//! 6. **Channels.** Numbers 0–31, and 0–15 for audio; the rest is reserved.
+//!    A 32-bit register selects the channels to deliver. A second, 16-bit
+//!    register sends an audio channel to the audio processor instead of to
+//!    memory. Official \[1] appendix II.1.2. What a player does with a
+//!    reserved number is a matter of the disc interface (`top-cdic`).
+//! 7. **Coding information.** Audio: in `top-xa-adpcm`. Video: see
+//!    [`VideoCoding`]. Data: reserved. Official \[1] V.6.3.1, VI.4.2.
 //!
 //! ## Known unknowns
 //!
-//! - [U-4695]: label fields, bridge layout, file and channel ranges.
+//! - [U-4695]: bridge and ready-disc layouts.
 //! - [U-4696]: which subheader copy is used when the two differ.
 //!
 //! ## References
 //!
 //! - \[1] *CD-i Full Functional Specification* (Green Book), chapter II,
-//!   §4. <https://icdia.co.uk/docs/GRNBK/BY_NUMBER/chap2>
+//!   §4, appendix II.1, and the sections named above.
+//!   <https://icdia.co.uk/docs/GRNBK/BY_NUMBER/chap2>,
+//!   <https://icdia.co.uk/docs/GRNBK/BY_NUMBER/app2>
 //!
 //! [U-4695]: ../../../docs/unknowns/U-4695-cdi-disc-label-and-ranges.md
 //! [U-4696]: ../../../docs/unknowns/U-4696-cdi-subheader-copies.md
@@ -165,6 +173,78 @@ impl Submode {
     }
 }
 
+/// How the pixels of a video sector are coded (\[1] V.6.3.1, bits 3–0).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PixelCoding {
+    Clut4,
+    Clut7,
+    Clut8,
+    RunLength3,
+    RunLength7,
+    Dyuv,
+    /// Low bytes of an RGB555 image.
+    RgbLower,
+    /// High bytes of an RGB555 image.
+    RgbUpper,
+    /// The luminance half steps of high-resolution DYUV.
+    Qhy,
+}
+
+/// Resolution of a video sector's image (bits 5–4).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Resolution {
+    Normal,
+    Double,
+    High,
+}
+
+/// The coding information byte of a video sector.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VideoCoding(pub u8);
+
+impl VideoCoding {
+    /// Bit 7: only the application knows the coding.
+    pub const APPLICATION: u8 = 0x80;
+    /// Bit 6: the sector holds the odd lines of an image split for error
+    /// concealment.
+    pub const ODD_LINES: u8 = 0x40;
+
+    /// True when every bit of `bits` is set.
+    #[must_use]
+    pub const fn has(self, bits: u8) -> bool {
+        self.0 & bits == bits
+    }
+
+    /// `None` for the reserved code.
+    #[must_use]
+    pub const fn resolution(self) -> Option<Resolution> {
+        match (self.0 >> 4) & 3 {
+            0 => Some(Resolution::Normal),
+            1 => Some(Resolution::Double),
+            3 => Some(Resolution::High),
+            _ => None,
+        }
+    }
+
+    /// `None` for the reserved codes. Without meaning when
+    /// [`Self::APPLICATION`] is set.
+    #[must_use]
+    pub const fn pixels(self) -> Option<PixelCoding> {
+        Some(match self.0 & 15 {
+            0 => PixelCoding::Clut4,
+            1 => PixelCoding::Clut7,
+            2 => PixelCoding::Clut8,
+            3 => PixelCoding::RunLength3,
+            4 => PixelCoding::RunLength7,
+            5 => PixelCoding::Dyuv,
+            6 => PixelCoding::RgbLower,
+            7 => PixelCoding::RgbUpper,
+            8 => PixelCoding::Qhy,
+            _ => return None,
+        })
+    }
+}
+
 /// One copy of the subheader.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Subheader {
@@ -183,6 +263,18 @@ impl Subheader {
             channel: bytes[1],
             submode: Submode(bytes[2]),
             coding: bytes[3],
+        }
+    }
+
+    /// True when the channel number is one the sector's class may use
+    /// (quirk 6).
+    #[must_use]
+    pub const fn channel_in_range(self) -> bool {
+        match self.submode.class() {
+            Some(Class::Audio) => self.channel < 16,
+            Some(Class::EmptyOrMessage) => self.channel == 0,
+            Some(_) => self.channel < 32,
+            None => false,
         }
     }
 

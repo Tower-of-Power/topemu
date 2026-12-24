@@ -3302,8 +3302,10 @@ impl Probe for SnesDebugSession {
             .collect()
     }
 
+    /// A held freeze counts because it changes the machine. A memory search does
+    /// not, because it only reads.
     fn armed(&self) -> bool {
-        self.is_observing()
+        self.is_observing() || !self.tools.freezes.is_empty()
     }
 
     fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError> {

@@ -441,3 +441,113 @@ pub const fn depth_coefficients(words: &[u64; 2]) -> DepthCoefficients {
         dy: words[1] as i32,
     }
 }
+
+/// Fields of `LoadBlock`. The corner is in whole texels, unlike the other
+/// tile commands.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct BlockLoad {
+    pub s: u16,
+    pub t: u16,
+    pub last_s: u16,
+    /// Lines per 64-bit word, unsigned 1.11.
+    pub dxt: u16,
+}
+
+/// Fields of `LoadBlock`; the tile number is [`tile_index`].
+#[must_use]
+pub const fn block_load(word: u64) -> BlockLoad {
+    BlockLoad {
+        s: bits(word, 55, 44) as u16,
+        t: bits(word, 43, 32) as u16,
+        last_s: bits(word, 23, 12) as u16,
+        dxt: bits(word, 11, 0) as u16,
+    }
+}
+
+/// Chroma key of one colour channel.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Key {
+    /// Half width of the window, unsigned 4.8.
+    pub width: u16,
+    pub center: u8,
+    pub scale: u8,
+}
+
+/// Fields of `SetKeyGb`: the green and the blue channel.
+#[must_use]
+pub const fn key_gb(word: u64) -> [Key; 2] {
+    [
+        Key {
+            width: bits(word, 55, 44) as u16,
+            center: bits(word, 31, 24) as u8,
+            scale: bits(word, 23, 16) as u8,
+        },
+        Key {
+            width: bits(word, 43, 32) as u16,
+            center: bits(word, 15, 8) as u8,
+            scale: bits(word, 7, 0) as u8,
+        },
+    ]
+}
+
+/// Fields of `SetKeyR`.
+#[must_use]
+pub const fn key_r(word: u64) -> Key {
+    Key {
+        width: bits(word, 27, 16) as u16,
+        center: bits(word, 15, 8) as u8,
+        scale: bits(word, 7, 0) as u8,
+    }
+}
+
+/// Fields of `SetConvert`: the constants K0 to K5, nine raw bits each. The
+/// stage that uses a constant decides how its sign is read.
+#[must_use]
+pub const fn convert(word: u64) -> [u16; 6] {
+    [
+        bits(word, 53, 45) as u16,
+        bits(word, 44, 36) as u16,
+        bits(word, 35, 27) as u16,
+        bits(word, 26, 18) as u16,
+        bits(word, 17, 9) as u16,
+        bits(word, 8, 0) as u16,
+    ]
+}
+
+/// Fields of `SetPrimDepth`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PrimitiveDepth {
+    /// Integer part of the depth; the fraction is zero.
+    pub z: u16,
+    pub dz: u16,
+}
+
+/// Fields of `SetPrimDepth`.
+#[must_use]
+pub const fn primitive_depth(word: u64) -> PrimitiveDepth {
+    PrimitiveDepth {
+        z: bits(word, 31, 16) as u16,
+        dz: bits(word, 15, 0) as u16,
+    }
+}
+
+/// Fields of `SetPrimColor`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PrimitiveColor {
+    /// Lower bound of the level-of-detail value.
+    pub min_level: u8,
+    /// Combiner input; the level-of-detail stage does not use it.
+    pub lod_fraction: u8,
+    /// Red, green, blue, alpha.
+    pub color: [u8; 4],
+}
+
+/// Fields of `SetPrimColor`.
+#[must_use]
+pub const fn primitive_color(word: u64) -> PrimitiveColor {
+    PrimitiveColor {
+        min_level: bits(word, 47, 40) as u8,
+        lod_fraction: bits(word, 39, 32) as u8,
+        color: (word as u32).to_be_bytes(),
+    }
+}

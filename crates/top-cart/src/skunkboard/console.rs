@@ -40,10 +40,13 @@
 use alloc::vec::Vec;
 use top_state::Pod;
 
-use super::{Mode, Skunkboard};
+use super::{Mode, Skunkboard, ticks};
 
 /// The largest block.
 pub const BLOCK_LEN: usize = 0xfe0;
+
+/// Time between two polls: a USB frame. A program waits far longer.
+pub(super) const POLL_MICROS: u64 = 1000;
 
 const BUFFERS: [usize; 2] = [0x1800, 0x2800];
 const STATUS: usize = 0xfea;
@@ -130,6 +133,44 @@ fn file_name(payload: &[u8]) -> Vec<u8> {
 }
 
 impl Skunkboard {
+    /// Put a host with a console on the USB side. It shows text, answers a
+    /// request for a line with an empty one, and has no files: a file it is
+    /// asked to write is lost and one it is asked to read is empty.
+    pub fn attach_host(&mut self) {
+        self.state.poll = Some(ticks(self.rate, POLL_MICROS));
+    }
+
+    /// Text since the last call, each byte with the edge of its poll.
+    pub fn take_text(&mut self) -> Vec<(u64, u8)> {
+        self.text.take()
+    }
+
+    pub(super) fn poll_until(&mut self, at: u64) {
+        let Some(due) = self.state.poll.filter(|&due| due <= at) else {
+            return;
+        };
+        let period = ticks(self.rate, POLL_MICROS);
+        self.state.poll =
+            Some(due.saturating_add(((at - due) / period + 1).saturating_mul(period)));
+        let mut session = self.state.session;
+        while let Some(block) = self.poll_host(&mut session) {
+            let reply: &[u8] = match block {
+                Block::Text(text) => {
+                    self.text.extend(due, &text);
+                    continue;
+                }
+                Block::ReadLine => &[0],
+                Block::Read(_) => &[],
+                _ => continue,
+            };
+            // The next poll looks at the reply, not this one: a length of 0
+            // has to stay in place for the program.
+            self.reply(&mut session, reply);
+            break;
+        }
+        self.state.session = session;
+    }
+
     fn status(&self, buffer: usize) -> u16 {
         self.ram
             .bytes()
@@ -253,6 +294,40 @@ mod tests {
         board.set_status(0, 0x0fff);
         let text = Some(Block::Text(vec![b'x'; BLOCK_LEN]));
         assert_eq!(board.poll_host(&mut session), text);
+    }
+
+    #[test]
+    fn an_attached_host_polls_on_time_and_answers() {
+        let (mut board, _) = started();
+        assert_eq!(board.deadline(), None);
+        board.attach_host();
+        assert_eq!(board.deadline(), Some(1000));
+        // Both buffers in one poll, the older one first.
+        send(&mut board, 0, b"one\0");
+        send(&mut board, 1, b"two\0");
+        board.advance(999);
+        assert_eq!(board.take_text(), []);
+        board.advance(1000);
+        let text: Vec<u8> = board.take_text().iter().map(|&(_, byte)| byte).collect();
+        assert_eq!(text, b"onetwo");
+        assert_eq!(board.deadline(), Some(2000));
+
+        // An empty file block stays until the poll after it.
+        send(&mut board, 0, &[0xff, 0xff, 0, 6]);
+        board.advance(2000);
+        assert_eq!([board.status(0), board.status(1)], [FREE, 0]);
+        let state = board.state();
+        assert!(state.valid_at(2000, 1_000_000));
+        assert!(!state.valid_at(1999, 1_000_000));
+        board.advance(5500);
+        assert_eq!(board.status(1), FREE);
+        assert_eq!(board.deadline(), Some(6000));
+
+        send(&mut board, 0, &[0xff, 0xff, 0, 2]);
+        board.advance(6000);
+        assert_eq!(board.status(1), 1);
+        assert_eq!(board.ram.bytes()[BUFFERS[1]], 0);
+        assert_eq!(board.take_text(), []);
     }
 
     #[test]

@@ -31,7 +31,8 @@
 //!    text). The `CSR2R` bit text states the opposite sense for `DI`; this
 //!    crate follows §3.8 and records the conflict in [U-4623].
 //! 5. **Status.** `DA` is high during the active lines of the field, not per
-//!    line. `PA` is 1 during the odd field. The exact edges are [U-4620].
+//!    line. `PA` is 1 during the odd field. Both follow the counters in
+//!    [`beam`](crate::beam); the exact edges are [U-4620].
 //! 6. **`CSR1W` system bits.** `ST` selects the standard (360-pixel class)
 //!    window. `TD` changes the DRAM bank decode. `DD` with `DD1`,`DD2` selects
 //!    a shorter ROM acknowledge delay. `BE` enables the bus-error timer.

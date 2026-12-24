@@ -4,7 +4,7 @@ use super::{Command, Debugger, View};
 use egui::{Label, RichText, Role, ScrollArea, TextStyle, Ui, Window, accesskit::Live};
 use std::fmt::Write as _;
 use top_host_api::{
-    ConsoleLine, ConsoleView, DomainId, PceCodeAddress, Probe as _, WorkspaceCommand,
+    ConsoleLine, ConsoleView, DebugCpu, DomainId, PceCodeAddress, Probe as _, WorkspaceCommand,
 };
 use top_i18n::t;
 
@@ -28,11 +28,15 @@ impl Debugger {
             .cpus()
             .iter()
             .any(|cpu| cpu.name == top_host_api::PCE_CPU_NAME);
+        let is_jag = is_jag(view.cpus());
         let print_input = &mut self.pce_print_input;
         let print_invalid = &mut self.pce_print_invalid;
+        let label = capture_label(is_gb, is_gba, is_jag);
         let mut command = None;
         Window::new(if is_pce {
             t!("shell-debugger-pce-console")
+        } else if is_jag {
+            t!("debug-jag-console")
         } else {
             "Console".into()
         })
@@ -45,7 +49,7 @@ impl Debugger {
             if is_pce {
                 command = pce_controls(ui, view.pce_print_address, print_input, print_invalid);
             }
-            if let Some(action) = console_buttons(ui, console, is_pce, is_gb, is_gba) {
+            if let Some(action) = console_buttons(ui, console, is_pce, label) {
                 command = Some(action);
             }
             if console.dropped != 0 {
@@ -68,6 +72,8 @@ impl Debugger {
                     "Waiting for Game Boy debug output.".into()
                 } else if is_gba {
                     "Waiting for GBA debug log output.".into()
+                } else if is_jag {
+                    t!("debug-jag-console-waiting")
                 } else {
                     "Waiting for KDebug output.".into()
                 });
@@ -81,6 +87,8 @@ impl Debugger {
                         "Game Boy debug output with GB tick timestamps".into()
                     } else if is_gba {
                         "GBA debug log output with GBA edge timestamps".into()
+                    } else if is_jag {
+                        t!("debug-jag-console")
                     } else {
                         "KDebug output with MD tick timestamps".into()
                     });
@@ -106,23 +114,27 @@ impl Debugger {
     }
 }
 
+fn capture_label(is_gb: bool, is_gba: bool, is_jag: bool) -> String {
+    if is_gb {
+        "Capture GB debug console".into()
+    } else if is_gba {
+        "Capture GBA debug log".into()
+    } else if is_jag {
+        t!("debug-jag-console-capture")
+    } else {
+        "Capture KDebug output".into()
+    }
+}
+
 fn console_buttons(
     ui: &mut Ui,
     console: &ConsoleView,
     is_pce: bool,
-    is_gb: bool,
-    is_gba: bool,
+    capture_label: String,
 ) -> Option<Command> {
     ui.horizontal(|ui| {
         let mut capture = console.enabled;
         let mut command = None;
-        let capture_label = if is_gb {
-            "Capture GB debug console"
-        } else if is_gba {
-            "Capture GBA debug log"
-        } else {
-            "Capture KDebug output"
-        };
         if !is_pce && ui.checkbox(&mut capture, capture_label).changed() {
             command = Some(Command::SetKDebugConsole(capture));
         }
@@ -213,6 +225,11 @@ fn pce_controls(
     command
 }
 
+/// The Jaguar's development cartridges send plain text.
+pub(super) fn is_jag(cpus: &[DebugCpu]) -> bool {
+    cpus.iter().any(|cpu| cpu.name == "GPU") && cpus.iter().any(|cpu| cpu.name == "DSP")
+}
+
 fn is_gb_console(view: &View, console: &ConsoleView) -> bool {
     view.cpus().iter().any(|cpu| cpu.name == "SM83")
         || console
@@ -241,7 +258,11 @@ fn line_text(line: &ConsoleLine) -> String {
     let unit = match line.at.domain {
         DomainId::Gb => "GB ticks",
         DomainId::Gba => "GBA edges",
+        DomainId::Jag => "Jaguar ticks",
         DomainId::A7800 => "Atari 7800 ticks",
+        DomainId::Odyssey2 => "Odyssey² ticks",
+        DomainId::Gamecom => "Game.com ticks",
+        DomainId::Psx => "PlayStation ticks",
         _ => "MD ticks",
     };
     format!("[{} {unit}] {}", line.at.edge, line.text)

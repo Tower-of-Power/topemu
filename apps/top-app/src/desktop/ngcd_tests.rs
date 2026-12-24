@@ -290,6 +290,9 @@ fn ngcd_settings_and_firmware_refusal_render_offscreen() {
         sms_ui_click(&tree, "Open settings…"),
         None,
     );
+    // The window's pages follow the click. egui measures them on the first
+    // pass and shows them on the second.
+    render_ngcd_ui(&mut app, &mut time, Vec::new(), None);
     let tree = render_ngcd_ui(&mut app, &mut time, Vec::new(), None);
     render_ngcd_ui(&mut app, &mut time, sms_ui_click(&tree, "Neo Geo CD"), None);
     let tree = render_ngcd_ui(

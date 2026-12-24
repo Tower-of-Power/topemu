@@ -424,8 +424,10 @@ exists; this list reserves the questions.
 | U-5136 | Texture-load edge cases that the GPU reference lists as gaps |
 | U-5137 | Chroma-key combiner behaviour |
 | U-5155 | VI behaviour for out-of-specification register values (width below 8, scale errata) |
-| U-5156 | AI DMA address carry defect: exact condition |
-| U-5165 | PI DMA with odd length or misaligned address: bytes actually transferred |
+| U-5156 | AI DMA address carry defect: exact condition (settled, `ai.rs`) |
+| U-5157 | AI length written with two buffers held, or zero |
+| U-5158 | SI 4-byte transfers and register readback |
+| U-5165 | PI DMA with odd length or misaligned address: settled towards memory (`pi.rs`), open towards the bus |
 | U-5166 | PIF timing: joybus frame duration and the five-second boot window in RCP cycles |
 | U-5167 | MPAL PIF ROM identity |
 | U-5180 | FlashRAM command timing and the manufacturer identifiers games accept |

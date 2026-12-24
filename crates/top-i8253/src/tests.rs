@@ -292,7 +292,7 @@ fn power_on_and_unspecified_accesses_are_deterministic() {
     chip.write(0, 5);
     chip.set_gate(0, true);
     assert_eq!(chip.read(0), 0xff);
-    assert!(!chip.output(0));
+    assert!(chip.output(0));
     assert_eq!(chip.next_edge(0), None);
     assert_eq!(chip.clock(3, u64::MAX).next(), None);
 

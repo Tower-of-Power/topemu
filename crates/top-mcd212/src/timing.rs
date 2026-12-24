@@ -14,7 +14,7 @@
 //!
 //! | `FD` | Lines per field | Active lines |
 //! |---|---|---|
-//! | 0 (50 Hz) | 312, or 312.5 with interlace | 280 |
+//! | 0 (50 Hz) | 312, or 312.5 with interlace | 280, or 240 with `ST` = 1 |
 //! | 1 (60 Hz) | 262, or 262.5 with interlace | 240 |
 //!
 //! # Behaviour and quirks
@@ -28,17 +28,15 @@
 //! 3. **Standard window.** `ST` = 1 removes 20 lines at the top and bottom at
 //!    50 Hz and masks 12 normal pixels on each side at 30 MHz. At 28 MHz the
 //!    picture stays 360 wide while 384 pixels are fetched.
-//! 4. **Interlace.** With `SM` = 1 a field has a half line more. Which field
-//!    carries it, and where the half line falls, is part of [U-4620].
+//! 4. **Interlace.** With `SM` = 1 a field has a half line more. Where it
+//!    falls is in [`beam`](crate::beam), quirk 1.
 //! 5. **DRAM slots.** While video is fetching, every 32-CLK period is split
 //!    into four slots in the order channel 1, system, channel 2, system. A
 //!    video slot takes 11 CLK (four words), a system slot 5 CLK, so the
 //!    processor gets one access per 16 CLK. When video is idle the processor
 //!    has free access. Official \[1] §4.2.
-//! 6. **ROM acknowledge.** 11–12 CLK by default. With `DD` = 1 the delay is
-//!    3–4, 5–6, 7–8 or 9–10 CLK chosen by `DD1`,`DD2`. Official \[1] §3; the
-//!    code-to-delay order is transcribed with the memory-control ticket and
-//!    is not assumed here.
+//! 6. **ROM acknowledge.** 11–12 CLK by default; the codes of `DD1`,`DD2` are
+//!    in [`memory`](crate::memory), quirk 5. Official \[1] §3.
 //! 7. **Boot overlay.** The first four word accesses after reset are steered
 //!    to the ROM, whatever their address. Official \[1] §3.
 //! 8. **Bus error.** With `BE` = 1, an access left without acknowledge for at
@@ -47,8 +45,8 @@
 //!
 //! # Known unknowns
 //!
-//! - [U-4620]: position of the DCA fetch, of the `DA` edges, of the interrupt
-//!   and of the interlace half line.
+//! - [U-4620]: position of the DCA fetch, of the `DA` edges and of the
+//!   interrupt inside the line.
 //! - [U-4670]: crystal value per board (board-level unknown, filed with the
 //!   board crate).
 //!
@@ -59,7 +57,7 @@
 //!
 //! [U-4620]: ../../../docs/unknowns/U-4620-cdi-mcd212-fetch-positions.md
 
-use crate::regs::{DCR_CF, DCR_FD, DCR_SM};
+use crate::regs::{CSR1W_ST, DCR_CF, DCR_FD, DCR_SM};
 
 /// Crystal frequencies as exact rationals in hertz, numerator then
 /// denominator.
@@ -102,8 +100,9 @@ pub const BOOT_OVERLAY_WORD_READS: u8 = 4;
 /// Quirk 9.
 pub const REFRESH_ROWS_PER_LINE: u32 = 8;
 
-/// The raster format selected by `DCR1`.
+/// The raster format selected by `DCR1` and `CSR1W`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[expect(clippy::struct_excessive_bools, reason = "one field per register bit")]
 pub struct Raster {
     /// `CF`: true = 30 MHz class crystal.
     pub cf: bool,
@@ -111,16 +110,19 @@ pub struct Raster {
     pub fd: bool,
     /// `SM`: true = interlace.
     pub sm: bool,
+    /// `ST`: true = standard window.
+    pub st: bool,
 }
 
 impl Raster {
-    /// Reads the three bits from a `DCR1` value.
+    /// Reads the bits from a `DCR1` and a `CSR1W` value.
     #[must_use]
-    pub const fn from_dcr1(dcr: u16) -> Self {
+    pub const fn from_registers(dcr: u16, csr: u16) -> Self {
         Self {
             cf: dcr & DCR_CF != 0,
             fd: dcr & DCR_FD != 0,
             sm: dcr & DCR_SM != 0,
+            st: csr & CSR1W_ST != 0,
         }
     }
 
@@ -133,15 +135,34 @@ impl Raster {
         }
     }
 
-    /// Field length in half lines, so that interlace stays an integer.
-    #[must_use]
-    pub const fn half_lines_per_field(self) -> u32 {
-        let lines = if self.fd {
+    /// Lines of a field without interlace.
+    const fn lines_per_field(self) -> u32 {
+        if self.fd {
             LINES_PER_FIELD_60HZ
         } else {
             LINES_PER_FIELD_50HZ
-        };
-        if self.sm { lines * 2 + 1 } else { lines * 2 }
+        }
+    }
+
+    /// Whole lines from the end of one active area to the end of the next:
+    /// the even field of an interlaced frame has one more
+    /// ([`beam`](crate::beam), quirk 1).
+    #[must_use]
+    pub const fn lines_in_field(self, odd_field: bool) -> u32 {
+        self.lines_per_field() + (self.sm && !odd_field) as u32
+    }
+
+    /// Lines of vertical retrace before the active lines of a field.
+    #[must_use]
+    pub const fn retrace_lines(self, odd_field: bool) -> u32 {
+        self.lines_in_field(odd_field) - self.active_lines()
+    }
+
+    /// Field length in half lines from vertical sync to vertical sync, so
+    /// that interlace stays an integer.
+    #[must_use]
+    pub const fn half_lines_per_field(self) -> u32 {
+        self.lines_per_field() * 2 + self.sm as u32
     }
 
     /// CLK periods in one field.
@@ -154,6 +175,9 @@ impl Raster {
     pub const fn active_lines(self) -> u32 {
         if self.fd {
             ACTIVE_LINES_60HZ
+        } else if self.st {
+            // Quirk 3.
+            ACTIVE_LINES_50HZ - 2 * STANDARD_WINDOW_LINES_CUT_50HZ
         } else {
             ACTIVE_LINES_50HZ
         }
@@ -169,6 +193,36 @@ impl Raster {
         }
     }
 
+    /// Horizontal extent of a line on the double-resolution grid.
+    #[must_use]
+    pub const fn window(self) -> Window {
+        let full = (2 * self.active_normal_pixels()) as usize;
+        let cut = (2 * STANDARD_WINDOW_PIXELS_CUT_30) as usize;
+        match (self.cf, self.st) {
+            (true, true) => Window {
+                masked: cut,
+                shown: full - 2 * cut,
+                coded: full - 2 * cut,
+            },
+            (false, true) => Window {
+                masked: 0,
+                shown: full,
+                coded: (2 * ACTIVE_NORMAL_PIXELS_30) as usize,
+            },
+            (_, false) => Window {
+                masked: 0,
+                shown: full,
+                coded: full,
+            },
+        }
+    }
+
+    /// Level of every component during blanking. Official \[1] §8.5.
+    #[must_use]
+    pub const fn blank_level(self) -> u8 {
+        if self.fd { 0 } else { 16 }
+    }
+
     #[must_use]
     pub const fn dca_instructions(self) -> u32 {
         if self.cf {
@@ -177,6 +231,17 @@ impl Raster {
             DCA_INSTRUCTIONS_28
         }
     }
+}
+
+/// Horizontal extent of a line, in double-resolution positions (quirk 3).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Window {
+    /// Masked with the blanking level on each side.
+    pub masked: usize,
+    /// Shown between the masks.
+    pub shown: usize,
+    /// Decoded from memory, starting at the first shown position.
+    pub coded: usize,
 }
 
 /// Owner of a DRAM slot (quirk 5).

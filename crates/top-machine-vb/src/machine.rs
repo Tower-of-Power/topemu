@@ -5,9 +5,9 @@
 //! sound as kernel outputs and the state chunks are listed as not written in the
 //! crate header.
 
-use top_v810::{Bus, Cpu, Event, Grant, InterruptLines, Space, WordBus};
+use top_cart::vb::Pak;
+use top_v810::{Bus, Event, Grant, InterruptLines, NvcCpu, Space, WordBus};
 use top_vb::map::{Interrupt, Requests};
-use top_vb::pak::Pak;
 use top_vip::Column;
 use top_vsu::CPU_CLOCKS_PER_CLOCK;
 
@@ -41,7 +41,7 @@ impl Output for () {
 /// One console with a game pak inserted.
 #[derive(Clone, Debug)]
 pub struct Machine {
-    cpu: Cpu,
+    cpu: NvcCpu,
     parts: Parts,
     /// Processor clocks since power-on.
     clock: u64,
@@ -60,7 +60,7 @@ impl Machine {
     pub fn new(pak: Pak) -> Self {
         let parts = Parts::new(pak);
         Self {
-            cpu: Cpu::new(),
+            cpu: NvcCpu::new(),
             parts,
             clock: 0,
             token: 0,
@@ -71,7 +71,7 @@ impl Machine {
 
     /// The processor.
     #[must_use]
-    pub const fn cpu(&self) -> &Cpu {
+    pub const fn cpu(&self) -> &NvcCpu {
         &self.cpu
     }
 
@@ -136,9 +136,10 @@ impl Machine {
                     token: self.token,
                 };
                 self.token += 1;
+                let register = self.cpu.store_register();
                 let granted = self.cpu.grant(grant);
                 debug_assert!(granted.is_ok());
-                let result = self.parts.apply(beat);
+                let result = self.parts.apply(beat, register);
                 let delivered = self.cpu.complete_bus(grant, result);
                 debug_assert!(delivered.is_ok());
             }

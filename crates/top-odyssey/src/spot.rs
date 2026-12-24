@@ -9,11 +9,20 @@
 //! 1. A higher control voltage is a shorter delay. Printed ranges: 3.6 V at
 //!    the left edge to 1.8 V at the right, about 4 V at the top to 2 V at
 //!    the bottom (6500-9).
-//! 2. The production delay curve is not published. [`DelayCurve`] is linear
-//!    between two end points taken from the prototype ranges of US patent
-//!    3,728,480 (9 to 57 µs, 1.5 to 15.5 ms). This is provisional: U-4242.
-//! 3. Width and height are factory trimmers with no printed nominal value;
-//!    the defaults in [`crate::profile`] are RC estimates (U-4242).
+//! 2. The delay starts when the sync pulse ends. The falling edge leaves
+//!    the timing capacitor to the control voltage, and the transistor stays
+//!    off until the current through the capacitor has decayed: a logarithm
+//!    of the control voltage. `tools/odyssey_derive.py` has the netlist and
+//!    writes [`crate::derived`]. The printed voltages then land at 8.6 and
+//!    54.6 µs, and at 0.9 and 14.6 ms after the start of sync, close to the
+//!    prototype ranges of US patent 3,728,480 (9 to 57 µs, 1.5 to 15.5 ms).
+//!    A time-stepped simulation with exponential junctions gives delays up
+//!    to 1.6 µs and 0.6 ms shorter. Not measured on a console: U-4242.
+//! 3. Outside the printed range a spot leaves the picture. Below about 1.3 V
+//!    the horizontal delay is longer than the line. Above 3.75 V, or 4.07 V
+//!    on the vertical input, the transistor never turns off: there is no
+//!    delay, no size pulse and no spot. Width and height are factory
+//!    trimmers with no printed nominal value ([`crate::profile`], U-4242).
 //! 4. The wall is the same module with no resistor of its own in the
 //!    height network. Its height pulse then never ends before the next
 //!    field starts it again, and the wall is lit from top to bottom. A card
@@ -26,7 +35,10 @@
 //! 6. Module pin 8 is a disable input: the crowbar pulls it low and the
 //!    spot vanishes.
 
-use crate::timing::{SyncTiming, Window, nanoseconds};
+use crate::{
+    derived,
+    timing::{SyncTiming, Window},
+};
 
 /// The four spot generators, in the order of the state arrays.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, top_state::Pod)]
@@ -58,45 +70,30 @@ impl SpotId {
 /// Delay of a one-shot as a function of its control voltage.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DelayCurve {
-    /// Lowest control voltage of the range, in millivolts (longest delay).
-    pub low_mv: u16,
-    /// Highest control voltage of the range, in millivolts (shortest delay).
-    pub high_mv: u16,
-    /// Delay at `low_mv`, in ticks.
-    pub long_ticks: u64,
-    /// Delay at `high_mv`, in ticks.
-    pub short_ticks: u64,
+    table: &'static [i32],
 }
 
 impl DelayCurve {
-    /// Provisional horizontal curve: 1.8 V gives 57 µs, 3.6 V gives 9 µs.
+    /// The horizontal delay stage: 3.6 V gives 4.6 µs, 1.8 V gives 50.6 µs.
     pub const HORIZONTAL: Self = Self {
-        low_mv: 1_800,
-        high_mv: 3_600,
-        long_ticks: nanoseconds(57_000),
-        short_ticks: nanoseconds(9_000),
+        table: &derived::HORIZONTAL_DELAY,
     };
 
-    /// Provisional vertical curve: 2 V gives 15.5 ms, 4 V gives 1.5 ms.
+    /// The vertical delay stage: 4 V gives 0.54 ms, 2 V gives 14.2 ms.
     pub const VERTICAL: Self = Self {
-        low_mv: 2_000,
-        high_mv: 4_000,
-        long_ticks: nanoseconds(15_500_000),
-        short_ticks: nanoseconds(1_500_000),
+        table: &derived::VERTICAL_DELAY,
     };
 
-    /// Delay for a control voltage. Voltages outside the range take the
-    /// nearest end; the real module keeps moving a little further, which
-    /// the derived table of plan ticket T11 will carry (U-4242).
+    /// Ticks from the end of the sync pulse to the start of the size pulse,
+    /// or `None` when the control voltage is too high to start the stage.
     #[must_use]
-    pub fn delay(&self, control_mv: u16) -> u64 {
-        if self.high_mv <= self.low_mv || self.long_ticks < self.short_ticks {
-            return self.long_ticks;
-        }
-        let mv = control_mv.clamp(self.low_mv, self.high_mv);
-        let above = u64::from(mv - self.low_mv);
-        let span = u64::from(self.high_mv - self.low_mv);
-        self.long_ticks - (self.long_ticks - self.short_ticks) * above / span
+    pub fn delay(&self, control_mv: u16) -> Option<u64> {
+        let index = usize::from(control_mv / derived::STEP_MV);
+        let below = *self.table.get(index)?;
+        let above = *self.table.get(index + 1)?;
+        let part = i32::from(control_mv % derived::STEP_MV);
+        let delay = below - (below - above) * part / i32::from(derived::STEP_MV);
+        u64::try_from(delay).ok().filter(|ticks| *ticks > 0)
     }
 }
 
@@ -121,8 +118,10 @@ impl SpotGenerator {
     /// The horizontal pulse of the line that starts at `line_start`.
     #[must_use]
     pub fn h_window(&self, line_start: u64, timing: &SyncTiming) -> Window {
-        let delay = DelayCurve::HORIZONTAL.delay(self.h_control_mv);
-        let start = line_start + delay;
+        let Some(delay) = DelayCurve::HORIZONTAL.delay(self.h_control_mv) else {
+            return Window::EMPTY;
+        };
+        let start = line_start + timing.h_sync_width + delay;
         Window::new(start, start + self.width_ticks)
             .intersect(Window::new(line_start, line_start + timing.line_ticks))
     }
@@ -135,8 +134,10 @@ impl SpotGenerator {
         if self.height_ticks >= timing.field_ticks {
             return Window::new(field_start, field_start + timing.field_ticks);
         }
-        let delay = DelayCurve::VERTICAL.delay(self.v_control_mv);
-        let start = field_start + delay;
+        let Some(delay) = DelayCurve::VERTICAL.delay(self.v_control_mv) else {
+            return Window::EMPTY;
+        };
+        let start = field_start + timing.v_sync_width + delay;
         Window::new(start, start + self.height_ticks)
             .intersect(Window::new(field_start, field_start + timing.field_ticks))
     }
@@ -154,7 +155,12 @@ impl SpotGenerator {
 #[cfg(test)]
 mod tests {
     use super::{DelayCurve, SpotGenerator, SpotId};
-    use crate::timing::{Beam, FREE_FIELD_TICKS, LINE_TICKS, SyncTiming, VerticalLock, Window};
+    use crate::{
+        derived,
+        timing::{
+            Beam, FREE_FIELD_TICKS, LINE_TICKS, SyncTiming, VerticalLock, Window, nanoseconds,
+        },
+    };
 
     const BOTH: [VerticalLock; 2] = [VerticalLock::Locked, VerticalLock::Free];
 
@@ -175,17 +181,14 @@ mod tests {
     fn a_spot_running_past_the_line_is_cut_at_its_end() {
         let timing = SyncTiming::nominal(VerticalLock::Locked);
         let spot = SpotGenerator {
-            h_control_mv: DelayCurve::HORIZONTAL.low_mv,
+            h_control_mv: 1_800,
             width_ticks: LINE_TICKS,
             ..SpotGenerator::default()
         };
         let window = spot.h_window(5 * LINE_TICKS, &timing);
         assert_eq!(
             window,
-            Window::new(
-                5 * LINE_TICKS + DelayCurve::HORIZONTAL.long_ticks,
-                6 * LINE_TICKS
-            )
+            Window::new(5 * LINE_TICKS + derived::H_SYNC + 8_154, 6 * LINE_TICKS)
         );
     }
 
@@ -194,7 +197,7 @@ mod tests {
         for lock in BOTH {
             let timing = SyncTiming::nominal(lock);
             let spot = SpotGenerator {
-                h_control_mv: DelayCurve::HORIZONTAL.high_mv,
+                h_control_mv: 3_600,
                 v_control_mv: 3_000,
                 width_ticks: LINE_TICKS,
                 height_ticks: 10 * LINE_TICKS + 7,
@@ -223,12 +226,12 @@ mod tests {
         for lock in BOTH {
             let timing = SyncTiming::nominal(lock);
             let spot = SpotGenerator {
-                v_control_mv: DelayCurve::VERTICAL.low_mv,
-                height_ticks: FREE_FIELD_TICKS / 8,
+                v_control_mv: 2_000,
+                height_ticks: FREE_FIELD_TICKS / 4,
                 ..SpotGenerator::default()
             };
             let window = spot.v_window(0, &timing);
-            assert_eq!(window.start, DelayCurve::VERTICAL.long_ticks);
+            assert_eq!(window.start, derived::V_SYNC + 2_288_889);
             assert_eq!(window.end, timing.field_ticks);
         }
     }
@@ -254,11 +257,54 @@ mod tests {
     #[test]
     fn higher_voltage_is_a_shorter_delay() {
         let curve = DelayCurve::HORIZONTAL;
-        assert_eq!(curve.delay(1_800), curve.long_ticks);
-        assert_eq!(curve.delay(3_600), curve.short_ticks);
-        assert!(curve.delay(3_000) < curve.delay(2_000));
-        assert_eq!(curve.delay(0), curve.long_ticks);
-        assert_eq!(curve.delay(u16::MAX), curve.short_ticks);
+        assert_eq!(curve.delay(1_800), Some(8_154));
+        assert_eq!(curve.delay(1_850), Some(7_973));
+        assert_eq!(curve.delay(3_600), Some(746));
+        for curve in [DelayCurve::HORIZONTAL, DelayCurve::VERTICAL] {
+            let mut previous = u64::MAX;
+            for delay in (0..=4_200).map_while(|mv| curve.delay(mv)) {
+                assert!(delay <= previous);
+                previous = delay;
+            }
+        }
+    }
+
+    #[test]
+    fn the_curve_covers_the_ranges_of_the_prototype() {
+        // US patent 3,728,480: 9 to 57 µs and 1.5 to 15.5 ms, from the start
+        // of sync, for the voltages the production manual prints.
+        let at = |curve: DelayCurve, sync, mv| sync + curve.delay(mv).unwrap();
+        let near = |ticks: u64, ns, slack| ticks.abs_diff(nanoseconds(ns)) < nanoseconds(slack);
+        let horizontal = |mv| at(DelayCurve::HORIZONTAL, derived::H_SYNC, mv);
+        let vertical = |mv| at(DelayCurve::VERTICAL, derived::V_SYNC, mv);
+        assert!(near(horizontal(3_600), 9_000, 3_000));
+        assert!(near(horizontal(1_800), 57_000, 3_000));
+        assert!(near(vertical(4_000), 1_500_000, 1_000_000));
+        assert!(near(vertical(2_000), 15_500_000, 1_000_000));
+    }
+
+    #[test]
+    fn a_control_outside_the_range_puts_the_spot_off_the_picture() {
+        let timing = SyncTiming::nominal(VerticalLock::Locked);
+        let spot = |h_control_mv, v_control_mv| SpotGenerator {
+            h_control_mv,
+            v_control_mv,
+            width_ticks: 700,
+            height_ticks: 200_000,
+        };
+        for (h, v, seen) in [
+            (2_700, 3_000, true),
+            (0, 3_000, false),
+            (3_800, 3_000, false),
+            (u16::MAX, 3_000, false),
+            (2_700, 0, false),
+            (2_700, 4_100, false),
+        ] {
+            let spot = spot(h, v);
+            let lit =
+                !spot.h_window(0, &timing).is_empty() && !spot.v_window(0, &timing).is_empty();
+            assert_eq!(lit, seen, "{h} {v}");
+        }
     }
 
     #[test]

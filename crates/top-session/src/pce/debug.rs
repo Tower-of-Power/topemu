@@ -952,8 +952,10 @@ impl Probe for PceSession {
             .ok_or(DebugError::InvalidTarget)
     }
 
+    /// A held freeze counts because it changes the machine. A memory search does
+    /// not, because it only reads.
     fn armed(&self) -> bool {
-        self.debugger.armed()
+        self.debugger.armed() || self.debugger.has_freezes()
     }
 
     fn supports_navigation(&self, master: SourceId) -> bool {

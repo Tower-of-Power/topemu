@@ -54,6 +54,17 @@ pub const DESC: u16 = 0x0002;
 /// `BLTCON1`: line mode.
 pub const LINE: u16 = 0x0001;
 
+/// `BLTCON1`, line mode: the error term is negative.
+pub const SIGN: u16 = 0x0040;
+/// `BLTCON1`, line mode: the major axis is horizontal.
+pub const SUD: u16 = 0x0010;
+/// `BLTCON1`, line mode: the minor axis moves up or left.
+pub const SUL: u16 = 0x0008;
+/// `BLTCON1`, line mode: the major axis moves up or left.
+pub const AUL: u16 = 0x0004;
+/// `BLTCON1`, line mode: one pixel for each row of the picture.
+pub const SING: u16 = 0x0002;
+
 /// The shift count in bits 15 to 12 of either control register.
 #[must_use]
 pub fn shift(control: u16) -> u32 {

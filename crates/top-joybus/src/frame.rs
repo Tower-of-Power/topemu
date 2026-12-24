@@ -109,3 +109,87 @@ pub fn parse(ram: &[u8; PIF_RAM_BYTES]) -> Frame {
     }
     frame
 }
+
+/// Room for the longest answer that a receive length can ask for.
+pub type Reply = [u8; marker::LENGTH as usize];
+
+/// What the PIF asks of the device on a channel.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Request<'a> {
+    /// The reset signal: the line is held low for a millisecond.
+    Reset,
+    /// The bytes sent, the command first.
+    Command(&'a [u8]),
+}
+
+/// How a device answers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Answer {
+    /// Nothing is connected to the channel.
+    NoDevice,
+    /// The device is there and stays silent, as it does on a command that
+    /// it does not know.
+    Silent,
+    /// The device sent this many bytes.
+    Bytes(usize),
+}
+
+impl From<Option<usize>> for Answer {
+    /// The answer of a connected device.
+    fn from(length: Option<usize>) -> Self {
+        length.map_or(Self::Silent, Self::Bytes)
+    }
+}
+
+/// Runs a parsed frame: asks `device` for each channel from 4 down to 0
+/// (quirk 6) and writes the answers and error flags into the RAM.
+///
+/// A device that sends fewer bytes than the frame asks for leaves the bytes
+/// that came and the timeout flag. Further bytes than asked for are not
+/// taken. Both flags are cleared before a transfer runs (`doc-verified`
+/// \[2], "RX byte: special flags").
+///
+/// A set reset flag resets the device and sends no command; the page does
+/// not say whether the command follows (U-5168).
+pub fn run(
+    frame: &Frame,
+    ram: &mut [u8; PIF_RAM_BYTES],
+    mut device: impl FnMut(usize, Request<'_>, &mut Reply) -> Answer,
+) {
+    let mut reply = [0; marker::LENGTH as usize];
+    for channel in (0..CHANNELS).rev() {
+        if frame.resets & 1 << channel != 0 {
+            device(channel, Request::Reset, &mut reply);
+            continue;
+        }
+        let Some(transfer) = frame.transfers[channel] else {
+            continue;
+        };
+        let flags = ram[usize::from(transfer.send_length_at)];
+        if flags & marker::SKIP_FLAG != 0 {
+            continue;
+        }
+        let status = usize::from(transfer.receive_length_at);
+        ram[status] &= marker::LENGTH;
+        if flags & marker::RESET_FLAG != 0 {
+            device(channel, Request::Reset, &mut reply);
+            continue;
+        }
+        let send_at = usize::from(transfer.send_at);
+        let sent = &ram[send_at..send_at + usize::from(transfer.send_bytes)];
+        let wanted = usize::from(transfer.receive_bytes);
+        let came = match device(channel, Request::Command(sent), &mut reply) {
+            Answer::NoDevice => {
+                ram[status] |= marker::NO_DEVICE;
+                continue;
+            }
+            Answer::Silent => 0,
+            Answer::Bytes(length) => length.min(wanted),
+        };
+        let receive_at = usize::from(transfer.receive_at);
+        ram[receive_at..receive_at + came].copy_from_slice(&reply[..came]);
+        if came < wanted {
+            ram[status] |= marker::TIMEOUT;
+        }
+    }
+}

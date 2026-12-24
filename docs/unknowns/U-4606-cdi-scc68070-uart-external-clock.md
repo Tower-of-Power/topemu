@@ -28,7 +28,7 @@ service manuals, which were not read.
 
 ## Current behaviour
 
-`serial::Uart::external_clock` reports the selection; no rate is computed.
+`serial::Uart` takes the edges of the pin from its caller, which has no source for them yet.
 
 ## How to resolve
 

@@ -1,8 +1,35 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Peripheral interface: the cartridge bus (`doc-verified` \[5]). Registers
 //! start at `0x0460_0000`, four bytes apart, in the order of [`Register`].
+//!
+//! # Transfers from the bus to main memory
+//!
+//! The rules below reproduce every one of the 24 512 transfers recorded on a
+//! console by \[8] (`hardware-verified`): 64 memory addresses in the last 128
+//! bytes of a page, 383 lengths each, with the bytes written, both address
+//! registers, the length register, and a second transfer that continues from
+//! the registers.
+//!
+//! 1. A transfer is cut into blocks. A block ends after 128 bytes, at the end
+//!    of a 2 KiB page of main memory, or with the transfer.
+//! 2. The internal buffer holds 128 bytes and is filled from the index that
+//!    equals the misalignment `m` of the memory address (its low three
+//!    bits), so the first block has at most `128 - m` bytes. When the page
+//!    ends less than 8 bytes after the address, the second block has that
+//!    limit too, although its own address is aligned.
+//! 3. The bus moves 16-bit words, so an odd block reads one byte more. Every
+//!    block after the first writes that byte.
+//! 4. The first block writes `m` bytes less than its length, because the
+//!    count starts at the start of the buffer. An odd length is exact here.
+//! 5. A first block that fills the buffer to its last two bytes, or that ends
+//!    at the page end, writes the extra byte of rule 3 as well.
+//! 6. The memory address then moves past the bytes written and up to the
+//!    next multiple of 8. The bus address moves past the words read.
 
 use top_state::pod_struct;
+
+use crate::mi::Interrupt;
+use crate::ram::Ram;
 
 /// Register index: the offset from the base divided by four.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -23,6 +50,50 @@ pub enum Register {
     Dom2Pwd = 10,
     Dom2Pgs = 11,
     Dom2Rls = 12,
+}
+
+/// Writable bits of the memory address: 24 bits, even
+/// (`hardware-verified` \[7], `cart_memory/dma.rs`).
+pub const DRAM_ADDRESS_MASK: u32 = 0x00ff_fffe;
+
+/// Writable bits of the bus address: even (`hardware-verified` \[7]).
+pub const CART_ADDRESS_MASK: u32 = 0xffff_fffe;
+
+/// Writable bits of the length registers.
+pub const LENGTH_MASK: u32 = 0x00ff_ffff;
+
+/// Status register bits as read.
+pub mod status {
+    pub const DMA_BUSY: u32 = 1 << 0;
+    /// A processor write is still on the bus.
+    pub const IO_BUSY: u32 = 1 << 1;
+    /// A register was written during a transfer.
+    pub const DMA_ERROR: u32 = 1 << 2;
+    pub const INTERRUPT: u32 = 1 << 3;
+    /// As written: stops the interface.
+    pub const RESET: u32 = 1 << 0;
+    /// As written: acknowledges the interrupt.
+    pub const CLEAR_INTERRUPT: u32 = 1 << 1;
+}
+
+/// RCP cycles that a block costs besides its bus words and addresses:
+/// `derived` from the times recorded by \[8], where each further block adds
+/// about that much. Those times are taken by a polling processor, so the
+/// constant is good to a few cycles only.
+const BLOCK_CYCLES: u32 = 25;
+
+/// Devices on the cartridge bus. Addresses are even.
+pub trait CartridgeBus {
+    fn read(&mut self, address: u32) -> u16;
+    fn write(&mut self, address: u32, value: u16);
+}
+
+/// What a read returns where no device drives the bus: the low half of the
+/// address, which is still on the shared lines (`doc-verified`).
+#[must_use]
+pub const fn open_bus(address: u32) -> u16 {
+    let [_, _, high, low] = address.to_be_bytes();
+    u16::from_be_bytes([high, low])
 }
 
 /// Bus timing of one domain. Times are in RCP clocks minus one.
@@ -52,21 +123,256 @@ impl Domain {
     pub fn page_bytes(self) -> u32 {
         1 << (u32::from(self.page) + 2)
     }
+
+    /// RCP cycles that `words` 16-bit words from `address` on take on the
+    /// bus. The address is sent at the start and again at every page. A
+    /// burst that `continues` an earlier one sends none until the next page.
+    #[must_use]
+    pub fn cycles(self, address: u32, words: u32, continues: bool) -> u32 {
+        let page = self.page_bytes();
+        let offset = address & (page - 1);
+        let mut pages = (offset + 2 * words).div_ceil(page);
+        if continues && offset != 0 {
+            pages -= 1;
+        }
+        let word = u32::from(self.pulse) + u32::from(self.release) + 2;
+        pages * (u32::from(self.latch) + 1) + words * word
+    }
+
+    const fn read(self, index: u32) -> u32 {
+        (match index {
+            0 => self.latch,
+            1 => self.pulse,
+            2 => self.page,
+            _ => self.release,
+        }) as u32
+    }
+
+    const fn write(&mut self, index: u32, value: u32) {
+        let byte = value.to_le_bytes()[0];
+        match index {
+            0 => self.latch = byte,
+            1 => self.pulse = byte,
+            2 => self.page = byte & 0xf,
+            _ => self.release = byte & 3,
+        }
+    }
 }
 
 /// Interface state.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the flags are independent bits of the hardware"
+)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Pi {
     /// Main-memory address; bit 0 is fixed at zero.
     pub dram_address: u32,
     pub cart_address: u32,
-    pub status: u32,
+    pub error: bool,
     pub domain1: Domain,
     pub domain2: Domain,
+    /// Bytes left of the transfer in progress; 0 when there is none.
+    pub remaining: u32,
+    /// The transfer goes from main memory to the bus.
+    pub to_bus: bool,
+    /// No block of the transfer has moved yet.
+    pub first: bool,
+    /// Bytes that the buffer takes in the next block.
+    pub limit: u32,
+    /// What the length registers read.
+    pub length: u32,
+    /// A processor write is on the bus, with this word.
+    pub io_busy: bool,
+    pub io_word: u32,
+}
+
+impl Pi {
+    /// The bus domain of an address (`doc-verified`): the disk drive
+    /// registers and the save memory are in domain 2.
+    #[must_use]
+    pub const fn domain(&self, address: u32) -> Domain {
+        match address >> 24 {
+            0x05 | 0x08..=0x0f => self.domain2,
+            _ => self.domain1,
+        }
+    }
+
+    /// Reads a register by its index. `interrupt` is the interface's latch
+    /// in the MIPS interface.
+    #[must_use]
+    pub const fn read(&self, index: u32, interrupt: bool) -> u32 {
+        match index {
+            0 => self.dram_address,
+            1 => self.cart_address,
+            2 | 3 => self.length,
+            4 => {
+                let mut value = 0;
+                if self.remaining != 0 {
+                    value |= status::DMA_BUSY;
+                }
+                if self.io_busy {
+                    value |= status::IO_BUSY;
+                }
+                if self.error {
+                    value |= status::DMA_ERROR;
+                }
+                if interrupt {
+                    value |= status::INTERRUPT;
+                }
+                value
+            }
+            5..=8 => self.domain1.read(index - 5),
+            9..=12 => self.domain2.read(index - 9),
+            _ => 0,
+        }
+    }
+
+    /// Writes a register by its index. A write to a length register starts a
+    /// transfer, whose blocks [`Pi::block`] moves.
+    ///
+    /// A write other than to the status during a transfer changes nothing
+    /// and sets the error bit (`doc-recalled` \[5]).
+    pub fn write(&mut self, index: u32, value: u32) -> Interrupt {
+        if index == Register::Status as u32 {
+            if value & status::RESET != 0 {
+                self.remaining = 0;
+                self.io_busy = false;
+                self.error = false;
+            }
+            return if value & status::CLEAR_INTERRUPT != 0 {
+                Interrupt::Clear
+            } else {
+                Interrupt::Unchanged
+            };
+        }
+        if self.remaining != 0 {
+            self.error = true;
+            return Interrupt::Unchanged;
+        }
+        match index {
+            0 => self.dram_address = value & DRAM_ADDRESS_MASK,
+            1 => self.cart_address = value & CART_ADDRESS_MASK,
+            2 | 3 => {
+                self.remaining = (value & LENGTH_MASK) + 1;
+                self.to_bus = index == Register::RdLen as u32;
+                self.first = true;
+                self.limit = 128 - (self.dram_address & 7);
+            }
+            5..=8 => self.domain1.write(index - 5, value),
+            9..=12 => self.domain2.write(index - 9, value),
+            _ => {}
+        }
+        Interrupt::Unchanged
+    }
+
+    /// Moves one block of the transfer in progress and returns the RCP
+    /// cycles that it takes. The transfer is over, and the caller raises the
+    /// interrupt after those cycles, when `remaining` is zero.
+    pub fn block(&mut self, bus: &mut impl CartridgeBus, ram: &mut impl Ram) -> u32 {
+        let misalignment = self.dram_address & 7;
+        let page = 0x800 - (self.dram_address & 0x7ff);
+        let size = self.remaining.min(page).min(self.limit);
+        if size == 0 {
+            return 0;
+        }
+        let words = size.div_ceil(2);
+        let mut buffer = [0; 128];
+        let bytes = &mut buffer[..2 * words as usize];
+        self.length = 0x7f;
+        if self.remaining <= 8 {
+            self.length -= misalignment;
+        }
+        self.limit = 128;
+        let written = if self.to_bus {
+            // Not measured by [8]: whole blocks, U-5165.
+            ram.read(self.dram_address, bytes);
+            let mut address = self.cart_address;
+            for word in bytes.chunks_exact(2) {
+                bus.write(address, u16::from_be_bytes([word[0], word[1]]));
+                address = address.wrapping_add(2);
+            }
+            2 * words
+        } else {
+            let mut address = self.cart_address;
+            for word in bytes.chunks_exact_mut(2) {
+                word.copy_from_slice(&bus.read(address).to_be_bytes());
+                address = address.wrapping_add(2);
+            }
+            let written = if self.first {
+                if page < 8 {
+                    self.limit = 128 - misalignment;
+                }
+                let full = size == page || size + misalignment >= 126;
+                let count = if full { 2 * words } else { size };
+                count.saturating_sub(misalignment)
+            } else {
+                2 * words
+            };
+            ram.write(self.dram_address, &bytes[..written as usize]);
+            written
+        };
+        let cycles = self
+            .domain(self.cart_address)
+            .cycles(self.cart_address, words, !self.first);
+        self.first = false;
+        self.dram_address = (self.dram_address + written).next_multiple_of(8) & DRAM_ADDRESS_MASK;
+        self.cart_address = self.cart_address.wrapping_add(2 * words);
+        self.remaining -= size;
+        cycles + BLOCK_CYCLES
+    }
+
+    /// A processor write to the bus. `word` is the whole bus word, see
+    /// [`crate::ram::bus_word`]. Returns the RCP cycles until the write is
+    /// over and [`Pi::finish_write`] is due, or `None` when an earlier write
+    /// still holds the bus and this one is lost.
+    ///
+    /// Both rules are `hardware-verified` \[7], `cart_memory/write.rs`.
+    pub fn write_bus(
+        &mut self,
+        bus: &mut impl CartridgeBus,
+        address: u32,
+        word: u32,
+    ) -> Option<u32> {
+        if self.io_busy {
+            return None;
+        }
+        let address = address & !3;
+        self.io_busy = true;
+        self.io_word = word;
+        let [a, b, c, d] = word.to_be_bytes();
+        bus.write(address, u16::from_be_bytes([a, b]));
+        bus.write(address | 2, u16::from_be_bytes([c, d]));
+        self.cart_address = address.wrapping_add(4);
+        Some(self.domain(address).cycles(address, 2, false))
+    }
+
+    /// The processor write has left the bus.
+    pub const fn finish_write(&mut self) {
+        self.io_busy = false;
+    }
+
+    /// A processor read of the bus: the aligned word at `address`, and the
+    /// RCP cycles of the access. A read while a write holds the bus returns
+    /// the written word whatever the address, and ends the wait
+    /// (`hardware-verified` \[7]).
+    pub fn read_bus(&mut self, bus: &mut impl CartridgeBus, address: u32) -> (u32, u32) {
+        let address = address & !3;
+        let cycles = self.domain(address).cycles(address, 2, false);
+        if self.io_busy {
+            self.io_busy = false;
+            return (self.io_word, cycles);
+        }
+        let high = u32::from(bus.read(address));
+        let low = u32::from(bus.read(address | 2));
+        self.cart_address = address.wrapping_add(4);
+        (high << 16 | low, cycles)
+    }
 }
 
 pod_struct!(Domain { 1 => latch: u8, 2 => pulse: u8, 3 => page: u8, 4 => release: u8 });
 pod_struct!(Pi {
-    1 => dram_address: u32, 2 => cart_address: u32, 3 => status: u32, 4 => domain1: Domain,
-    5 => domain2: Domain,
+    1 => dram_address: u32, 2 => cart_address: u32, 3 => error: bool, 4 => domain1: Domain,
+    5 => domain2: Domain, 6 => remaining: u32, 7 => to_bus: bool, 8 => first: bool,
+    9 => limit: u32, 10 => length: u32, 11 => io_busy: bool, 12 => io_word: u32,
 });

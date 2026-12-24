@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Entry into an interrupt procedure in protected mode.
+//!
+//! The order of the checks and the error codes are those of the operation
+//! listing of \[1, `INT`]; the table in the crate header gives them in one
+//! place.
+//!
+//! 1. **Gate**: entry `vector` of the interrupt table, eight bytes. Its level
+//!    counts only for a software interrupt.
+//! 2. **Target**: code at the current level or an inner one. Conforming code
+//!    keeps the level. The `RPL` of the selector in the gate does not count.
+//! 3. **Frame**: the old stack pointer if the level changes, then the flags,
+//!    the return address and the error code. The format of the gate gives the
+//!    width of each slot, that of the error code too \[1, figure 9-5]. The room
+//!    for all of it is checked before anything is written, slot by slot: with a
+//!    16-bit stack the frame wraps between slots (`inferred`, U-4731). Its pages
+//!    are checked after the limit of the new code segment (`inferred`).
+//! 4. **Flags**: `TF` and `NT` become 0, and `IF` too behind an interrupt gate.
+//!    The image on the stack has `RF` set for a fault \[1, 12.3], which only a
+//!    32-bit frame can hold.
+//! 5. **External bit** \[1, 9.7]: bit 0 of the codes that name a gate or a
+//!    selector, and of the code for a null selector. The codes of a full stack
+//!    and of an offset past the limit are 0, as in the listing.
+//!
+//! Task gates belong to the task switch, and an entry from virtual 8086 mode
+//! has its own ticket: both report [`super::Step::Missing`].
+//!
+//! \[1] Intel, *80386 Programmer's Reference Manual* (1986).
+
+use top_x86::Width;
+
+use super::far::{Stack, check, enter, width};
+use super::{Checked, Effect, Execution, Exit, Step};
+use crate::access::{Fault, Port};
+use crate::bus::Bus;
+use crate::decode::Instruction;
+use crate::descriptor::{Descriptor, Kind};
+use crate::exception::{Exception, gate_error};
+use crate::regs::{IF, Mode, NT, RF, Registers, Seg, TF, gpr};
+use crate::translate::Tlb;
+
+/// An event that calls an interrupt procedure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Call {
+    pub vector: u8,
+    /// `EIP` to which the procedure returns.
+    pub next: u32,
+    /// The exception to deliver, unless this is an interrupt or a trap.
+    pub fault: Option<Fault>,
+    /// `INT n`, `INT 3` or `INTO`.
+    pub software: bool,
+    /// The program did not cause it.
+    pub external: bool,
+}
+
+/// Deliver an event through the interrupt table of protected mode. Any result
+/// but [`Step::Done`] changes no
+/// register but `CR2`, by a page fault.
+pub(crate) fn call<B: Bus>(
+    registers: &mut Registers,
+    tlb: &mut Tlb,
+    port: &mut Port<'_, B>,
+    call: &Call,
+) -> Step {
+    let mut execution = Execution {
+        registers,
+        tlb,
+        port,
+        instruction: Instruction::NONE,
+        effect: Effect::None,
+    };
+    match execution.gate(call) {
+        Ok(()) => Step::Done,
+        Err(Exit::Fault(fault)) => Step::Fault(fault),
+        Err(_) => Step::Missing,
+    }
+}
+
+impl<B: Bus> Execution<'_, '_, B> {
+    fn gate(&mut self, call: &Call) -> Checked<()> {
+        if self.registers.mode() != Mode::Protected {
+            return Err(Exit::Missing);
+        }
+        let level = self.registers.cpl();
+        let descriptor = self.gate_entry(call)?;
+        let (wide, cleared) = match descriptor.kind() {
+            Kind::InterruptGate { wide } => (wide, IF | TF | NT),
+            Kind::TrapGate { wide } => (wide, TF | NT),
+            _ => return Err(Exit::Missing),
+        };
+        let size = width(wide);
+        let gate = descriptor.gate();
+
+        let external = |exit| match exit {
+            // The code of a page fault has other bits.
+            Exit::Fault(Fault { exception, code }) if exception != Exception::PageFault => {
+                Exit::Fault(Fault {
+                    exception,
+                    code: code | u16::from(call.external),
+                })
+            }
+            other => other,
+        };
+        let refuse = |passed, exception| check(passed, exception, gate.selector).map_err(external);
+        let code = self.far_entry(gate.selector).map_err(external)?;
+        let target = code.descriptor;
+        let Kind::Code { conforming, .. } = target.kind() else {
+            return refuse(false, Exception::GeneralProtection);
+        };
+        refuse(target.present(), Exception::NotPresent)?;
+        refuse(target.dpl() <= level, Exception::GeneralProtection)?;
+
+        let old = *self.registers;
+        let inner = target.dpl() < level && !conforming;
+        let level = if inner { target.dpl() } else { level };
+        let (entry, mut stack) = if inner {
+            let (entry, pointer) = self
+                .inner_stack(level, Exception::GeneralProtection)
+                .map_err(external)?;
+            (Some(entry), Stack::new(&entry, pointer))
+        } else {
+            let segment = old.seg[Seg::Ss as usize];
+            let pointer = old.stack_pointer();
+            (None, Stack { segment, pointer })
+        };
+        let restart = if call.fault.is_some_and(|fault| fault.exception.restarts()) {
+            RF
+        } else {
+            0
+        };
+        let error = call.fault.filter(|fault| fault.exception.has_error_code());
+        // In the order of the pushes.
+        let values = [
+            old.seg[Seg::Ss as usize].selector.into(),
+            old.gpr[gpr::ESP],
+            old.eflags | restart,
+            old.seg[Seg::Cs as usize].selector.into(),
+            call.next,
+            error.map_or(0, |fault| fault.code.into()),
+        ];
+        let first = if inner { 0 } else { 2 };
+        let last = if error.is_some() { 6 } else { 5 };
+        let mut slots = [0; 6];
+        for slot in &mut slots[first..last] {
+            *slot = stack.push_slot(size)?;
+        }
+        enter(&code, gate.offset)?;
+        let frame = self.frame(&slots[first..last], size, !inner && level == 3)?;
+
+        let segment = entry.map(|entry| self.accept(entry, level)).transpose()?;
+        let code = self.accept(code, level)?;
+        self.fill(&frame, &values[first..last], size);
+        let segment = segment.unwrap_or(stack.segment);
+        self.switch_level(level, code, segment, stack.pointer);
+        self.registers.eip = gate.offset;
+        self.registers.eflags &= !cleared;
+        Ok(())
+    }
+
+    /// Checked entry of the interrupt table.
+    fn gate_entry(&mut self, call: &Call) -> Checked<Descriptor> {
+        let refuse = |passed, exception| {
+            if passed {
+                return Ok(());
+            }
+            let code = gate_error(call.vector, call.external);
+            Err(Exit::Fault(Fault { exception, code }))
+        };
+        let table = self.registers.idtr;
+        let offset = 8 * u16::from(call.vector);
+        refuse(offset + 7 <= table.limit, Exception::GeneralProtection)?;
+        let at = table.base.wrapping_add(offset.into());
+        let low = self.read_system(at, Width::Dword)?;
+        let at = at.wrapping_add(4);
+        let high = self.read_system(at, Width::Dword)?;
+        let descriptor = Descriptor { low, high };
+        let gate = matches!(
+            descriptor.kind(),
+            Kind::InterruptGate { .. } | Kind::TrapGate { .. } | Kind::TaskGate
+        );
+        let open = !call.software || self.registers.cpl() <= descriptor.dpl();
+        refuse(gate && open, Exception::GeneralProtection)?;
+        refuse(descriptor.present(), Exception::NotPresent)?;
+        Ok(descriptor)
+    }
+}
+
+#[cfg(test)]
+mod tests;

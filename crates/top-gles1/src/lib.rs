@@ -10,15 +10,16 @@
 //! This cut holds the state only: [`consts`] (the enumerant values used by the state),
 //! [`limits`] (what this machine's implementation offered) and [`state`] (every table of
 //! the specification's state chapter as a savestate structure with its initial value).
+//! [`atitc`] decodes the vendor's compressed texture blocks.
 //! [`client`] holds the vertex array state and [`egl`] the surface and context state.
-//! There is no entry point, no transform and no rasteriser yet (phase G of the plan).
+//! [`set`] holds the setters that only check and store, and the error flag; [`matrix`] the
+//! matrix stacks and commands. The other entry points, the transform and the rasteriser do
+//! not exist yet (phase G of the plan).
 //!
 //! # Numbered rules (choices the specification leaves to the implementation)
 //!
 //! 1. State scalars are held as the bit pattern of an IEEE 754 single ([`state::F`]). A
-//!    fixed-point entry point stores `value / 65536` (specification §2.3). Whether the
-//!    pipeline then computes in software floating point or host floating point is ticket
-//!    G-03; no arithmetic on [`state::F`] exists in this cut.
+//!    fixed-point entry point stores `value / 65536` (specification §2.3).
 //! 2. Stack depths are the specification minimums ([`limits`]): the depths of the console's
 //!    driver are not documented.
 //! 3. Colour buffer 5:6:5, depth 16 bits, stencil 4 bits, two texture units, textures up to
@@ -31,14 +32,63 @@
 //!    entry points must not reach it.
 //! 6. The guide's 10 mipmap levels are one short of a full chain for a 1024-texel edge,
 //!    which has 11. What the driver did with the last level is not documented.
+//! 7. No maximum is applied to the viewport size. The specification asks for one at least
+//!    as large as the display (§2.10.1); the console's is not documented, and a wrong limit
+//!    would change pictures that no limit leaves right.
+//! 8. A NaN given to a clamped argument is stored as 0, and one given where the
+//!    specification asks for a positive or non-negative number is `INVALID_VALUE`. The
+//!    specification does not define either case.
+//! 9. One error flag (§2.5 allows several).
+//! 10. Arithmetic is IEEE 754 in software (`top-softfloat`), rounded to nearest, so every host
+//!     gets the same bits. The specification asks for about one part in 10^5 (§2.1.1) and
+//!     leaves the rest open. State is binary32 and a matrix product rounds after each step. A
+//!     command that computes a matrix (rotation, frustum, orthographic) works in binary64 and
+//!     rounds each element once. Angles are reduced exactly, so quarter turns are exact.
+//! 11. A rotation about an axis of zero length changes nothing. The specification divides by
+//!     that length and does not say what follows.
+//!
+//! # Open rules (what the specification leaves to the implementation)
+//!
+//! Section numbers are those of the OpenGL ES 1.1.12 specification. No choice is made
+//! here: the ticket that implements a stage picks one, moves it to the numbered rules above
+//! and says why. What the console does for each is U-5431.
+//!
+//! - O1. Window coordinates: sub-pixel precision, at least 4 bits (table 6.20).
+//! - O2. Polygons: which of two triangles gets a fragment whose centre lies on their common
+//!   edge. Exactly one must (§3.5.1).
+//! - O3. Lines: any algorithm within one unit and one fragment of the diamond-exit rule, with
+//!   one fragment per major-axis step and no gap or double at a shared end (§3.4.1).
+//! - O4. Points and lines: the size and width ranges, and the gradations of the smooth ones
+//!   (§3.3, §3.4.2, table 6.21); how coverage of smooth primitives is computed (§3.2).
+//! - O5. Interpolation: whether attributes are divided by `w` (equations 3.4, 3.6) or
+//!   interpolated linearly in window space. The specification allows the second and warns
+//!   about the distortion.
+//! - O6. Depth: the smallest resolvable difference `r` used by the polygon offset (§3.5.2).
+//! - O7. Level of detail: the function that stands for the ideal scale factor, bounded by
+//!   the larger and the sum of the two axis maxima (§3.7.7, equation 3.15).
+//! - O8. Texture filtering: the precision of the interpolation weights (equation 3.18), and
+//!   the filter of generated mipmap levels, for which a 2 × 2 box is recommended (§3.7.7).
+//! - O9. Texture images: the internal resolution chosen for each format (§3.7.1). The
+//!   conversion to it is not open: it rounds to nearest.
+//! - O10. Fog: whether the distance is the true eye distance or `|z|` (§3.8). The other
+//!   choice of that section, per vertex or per fragment, is rule 4.
+//! - O11. Colour: the width of the components before the framebuffer, at least the
+//!   framebuffer's own (§2.12.8).
+//! - O12. Dithering: the choice between the two neighbouring values, which may depend only on
+//!   the incoming value and the pixel's x and y (§4.1.8). Without dithering the component is
+//!   truncated, which is not open.
+//! - O13. Results the specification calls undefined: an attenuated point size with minimum
+//!   above maximum (§3.3), linear fog with equal start and end (§3.8), a texture
+//!   coordinate `q` of zero or less in the interpolation (§3.4.1, §3.5.1), pixels read
+//!   from outside the framebuffer (§4.3.1), and the first contents of every buffer (chapter 4).
 //!
 //! # Known unknowns
 //!
-//! - U-5431: rasterisation rules below the specification (sub-pixel bits, dither matrix,
-//!   level-of-detail rounding, blend and truncation order). Nothing in this cut depends on
-//!   them; the rasteriser tickets must number each choice here.
-//! - The vendor compressed texture format is named in the guide but its bit layout was not
-//!   sourced in this session; no constant for it is defined (ticket R-17).
+//! - U-5431: what the console's graphics core does for each open rule above. Nothing in this
+//!   cut depends on it.
+//! - The vendor's compressed texture formats are decoded as the vendor's own tool does
+//!   ([`atitc`]). Whether the graphics core rounds in the same way is part of U-5431.
+//! - The console's maximum viewport size (rule 7) is not documented.
 //! - Which state queries the console answers ("some", per the guide) is not listed.
 //!
 //! # References
@@ -47,8 +97,9 @@
 //!   (operation), chapter 3 (rasterisation), chapter 4 (per-fragment operations), chapter 6
 //!   (state tables 6.3 to 6.24: initial values).
 //! - Khronos Group, `gl.h` for OpenGL ES 1.1 (public header: enumerant values).
+//! - Khronos Group, *Native Platform Graphics Interface* (EGL) 1.1.02: §3.1 (errors).
 //! - Khronos extension registry: `OES_draw_texture`, `OES_matrix_palette`,
-//!   `OES_point_sprite`, `OES_point_size_array`.
+//!   `OES_point_sprite`, `OES_point_size_array`, `AMD_compressed_ATC_texture`.
 //! - `docs/research/zeebo/README.md` §2.4, §2.5; `docs/research/zeebo/plan.md` D8, phase G.
 
 #![no_std]
@@ -63,10 +114,14 @@
     reason = "surface dimensions are small positive constants stored in the signed fields of the specification"
 )]
 
+pub mod atitc;
 pub mod client;
 pub mod consts;
 pub mod egl;
 pub mod limits;
+pub mod matrix;
+mod real;
+pub mod set;
 pub mod state;
 
 #[cfg(test)]

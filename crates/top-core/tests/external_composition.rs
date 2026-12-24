@@ -14,7 +14,8 @@ use top_core::{
     StopRequest, StopSite, SubmitError, System, TableKind, Time,
 };
 use top_state::{
-    Form, MachineIdentity, MemBlock, MemClass, MemId, PageImportError, Pod, Stateful, Synced,
+    Cursor, DeltaSink, Form, MachineIdentity, MemBlock, MemClass, MemId, PAGE, PageImportError,
+    Pod, Stateful, Synced, ack,
 };
 
 mod owner {
@@ -151,12 +152,16 @@ fn time(edge: u64) -> Time {
 }
 
 fn system(instance: u64) -> System<Synthetic> {
+    system_with_block(instance, 2)
+}
+
+fn system_with_block(instance: u64, len: usize) -> System<Synthetic> {
     let machine = Machine {
         scalars: Scalars {
             value: 0,
             events: 0,
         },
-        bytes: MemBlock::new(BLOCK, MemClass::Volatile, 2),
+        bytes: MemBlock::new(BLOCK, MemClass::Volatile, len),
         auxiliary: false,
         state_blocked: false,
     };
@@ -393,6 +398,89 @@ fn page_patch_uses_tracked_writes_and_keeps_history() {
         system.state_hash(&mut scratch, &mut cache).unwrap(),
         initial_hash
     );
+}
+
+/// What one delta offered.
+#[derive(Default)]
+struct Offered {
+    scalars: Vec<u8>,
+    pages: Vec<(MemId, usize, Vec<u8>)>,
+}
+
+impl DeltaSink<Machine> for Offered {
+    fn scalars(&mut self, values: &Scalars) {
+        self.scalars.push(values.value);
+    }
+
+    fn page(&mut self, id: MemId, _: MemClass, page: usize, bytes: &[u8]) {
+        self.pages.push((id, page, bytes.to_vec()));
+    }
+}
+
+#[test]
+fn a_delta_offers_only_the_pages_changed_since_the_acknowledged_one() {
+    let mut system = system_with_block(4, 3 * PAGE);
+    let update = announce(&mut system, time(4), |run| {
+        run.announce_boundary(0, 9, None);
+    });
+    assert!(system.access(&KEY).accept_receipts(&update));
+    system
+        .access(&KEY)
+        .admit::<_, StateError>(|_| Ok(()))
+        .unwrap();
+    let mut scratch = system.state_scratch();
+    let mut cursor = Cursor::default();
+
+    let before = system.history_stamp();
+    let mut all = Offered::default();
+    let pending = system
+        .access(&KEY)
+        .delta(&cursor, &mut all, &mut scratch)
+        .unwrap();
+    assert_eq!(all.scalars, [0]);
+    let pages: Vec<_> = all.pages.iter().map(|page| page.1).collect();
+    assert_eq!(pages, [0, 1, 2]);
+    // The debug epoch, the admission count, the cut and the receipts stay.
+    assert!(system.history_stamp() == before);
+    assert_eq!(system.cut(), time(4));
+    assert!(system.receipts().instruction_end_announced(0));
+    ack(&mut cursor, pending);
+
+    let changed = vec![7; PAGE];
+    assert_eq!(
+        system.access(&KEY).import_page(BLOCK, 1, &changed),
+        Ok(true)
+    );
+    // A delta that was not acknowledged is offered again.
+    for _ in 0..2 {
+        let before = system.history_stamp();
+        let mut next = Offered::default();
+        let _ = system
+            .access(&KEY)
+            .delta(&cursor, &mut next, &mut scratch)
+            .unwrap();
+        assert_eq!(next.pages, [(BLOCK, 1, changed.clone())]);
+        assert!(system.history_stamp() == before);
+    }
+}
+
+#[test]
+fn a_provisional_machine_offers_no_delta() {
+    let mut system = system(4);
+    let mut scratch = system.state_scratch();
+    let before = system.history_stamp();
+    // Dropping the guard leaves the machine provisional.
+    let _ = system.access(&KEY).begin_pass();
+    let mut offered = Offered::default();
+    assert_eq!(
+        system
+            .access(&KEY)
+            .delta(&Cursor::default(), &mut offered, &mut scratch)
+            .err(),
+        Some(StateError::Provisional)
+    );
+    assert!(offered.scalars.is_empty() && offered.pages.is_empty());
+    assert!(system.history_stamp() == before);
 }
 
 #[test]

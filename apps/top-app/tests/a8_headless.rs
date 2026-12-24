@@ -64,7 +64,7 @@ fn mcp_load_uses_xegs_options_and_keeps_playing_after_a_refused_replacement() {
         {"tool":"session.load_rom", "arguments":{"path":"cart.car","system":"a8",
             "a8":{"testboot":"os.bin","cart_type":1,"video":"pal","seed":"4711",
                 "port1":"joystick","port2":"paddles","rom_cheats":["100:12"],"frames":1}},
-            "expect":{"system":"Atari XEGS","debugger":false}},
+            "expect":{"system":"Atari XEGS","debugger":true}},
         {"tool":"session.load_rom", "arguments":{"path":"-","system":"a8",
             "a8":{"testboot":"os.bin","port2":"invalid"}}, "expect_error":"paddles"},
         {"tool":"run.step_frames", "arguments":{"frames":2},"expect":{"frames":2,"startFrame":1,"targetFrame":3}}

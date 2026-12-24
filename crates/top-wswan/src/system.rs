@@ -2,6 +2,8 @@
 //! System control registers. Bit layouts from crate header \[1]\[4]\[5],
 //! `single-source (WSdev)`.
 
+use crate::model::Model;
+
 /// Port `0xA0`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SystemControl(pub u8);
@@ -32,13 +34,13 @@ impl SystemControl {
     pub const fn cartridge_ok(self) -> bool {
         self.0 & 0x80 != 0
     }
-    /// Applies a write: the lock-out bit can only be set, and the two status
-    /// bits (7 and 1) keep their value. `inferred`: \[1] and \[4] describe the
-    /// bits without saying which of them a program can change.
+    /// Applies a write: the lock-out bit can only be set, the two status bits
+    /// (7 and 1) keep their value, and bits 6 to 4 are not stored. \[1] and
+    /// \[4] describe the bits without saying which of them a program can
+    /// change; `single-source (Mesen2)`.
     #[must_use]
     pub const fn written(self, value: u8) -> Self {
-        const STATUS: u8 = 0x82;
-        Self((value & !STATUS) | (self.0 & (STATUS | 0x01)))
+        Self((value & 0x0D) | (self.0 & 0x83))
     }
 }
 
@@ -47,6 +49,12 @@ impl SystemControl {
 pub struct SystemControl2(pub u8);
 
 impl SystemControl2 {
+    /// The register after a write: bit 4 is not stored.
+    /// `single-source (Mesen2)`.
+    #[must_use]
+    pub const fn written(value: u8) -> Self {
+        Self(value & 0xEF)
+    }
     /// Bit 0: cartridge clock speed. Meaning uncertain (U-4371).
     #[must_use]
     pub const fn cartridge_clock_fast(self) -> bool {
@@ -84,6 +92,17 @@ impl SystemControl2 {
 pub struct SystemControl3(pub u8);
 
 impl SystemControl3 {
+    /// The register after a write: only the request is stored, and bit 7
+    /// tells the chip.
+    #[must_use]
+    pub const fn written(model: Model, value: u8) -> Self {
+        let chip = if matches!(model, Model::Sphinx2) {
+            0x80
+        } else {
+            0
+        };
+        Self(value & 0x01 | chip)
+    }
     /// Bit 0: power-off request; a halt after it shuts the console down.
     #[must_use]
     pub const fn power_off(self) -> bool {
@@ -102,6 +121,12 @@ impl SystemControl3 {
 pub struct SystemTest(pub u8);
 
 impl SystemTest {
+    /// The register after a write: four bits are stored.
+    /// `single-source (Mesen2)`.
+    #[must_use]
+    pub const fn written(value: u8) -> Self {
+        Self(value & 0x0F)
+    }
     /// Bit 0: horizontal blank timer test.
     #[must_use]
     pub const fn hblank_timer_test(self) -> bool {
@@ -124,6 +149,12 @@ impl SystemTest {
 pub struct NmiControl(pub u8);
 
 impl NmiControl {
+    /// The register after a write: one bit is stored.
+    /// `single-source (Mesen2)`.
+    #[must_use]
+    pub const fn written(value: u8) -> Self {
+        Self(value & 0x10)
+    }
     /// Bit 4: raise the non-maskable interrupt when the battery is low.
     #[must_use]
     pub const fn low_battery(self) -> bool {

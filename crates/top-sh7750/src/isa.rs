@@ -39,7 +39,8 @@
 //! # Known unknowns
 //!
 //! - U-5202 for the precision-restricted forms above.
-//! - No arithmetic FPU form, no memory form and no branch is implemented.
+//! - The FPU arithmetic is in [`crate::fpu`], the memory forms in
+//!   [`crate::mem`], the branches in [`crate::cpu`].
 //!
 //! # References
 //!

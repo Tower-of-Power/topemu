@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The block-copy unit (crate header, quirks 10 and 11).
 //!
-//! `single-source (MAME)` \[4]. How long a copy takes, and whether the
+//! The registers are `official` \[2] pp. 35 to 40; line lengths and wrapping
+//! are `single-source (MAME)` \[4]. How long a copy takes, and whether the
 //! core stops for it, is U-4433.
 
 use top_state::Pod;
@@ -38,7 +39,7 @@ pub trait DmaBus {
 }
 
 /// The registers `0034h..003Dh`.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Pod)]
 pub struct Dma {
     /// DMC: start, directions, transfer mode and overwrite.
     #[id(1)]
@@ -62,6 +63,19 @@ pub struct Dma {
     /// destination page.
     #[id(7)]
     pub pages: u8,
+}
+
+impl Dma {
+    /// The state after a hardware reset.
+    pub const RESET: Self = Self {
+        control: 0,
+        source: [0; 2],
+        size: [0; 2],
+        destination: [0; 2],
+        palette: 0,
+        bank: 0,
+        pages: 0,
+    };
 }
 
 /// One end of a copy: where a block lies in a space.

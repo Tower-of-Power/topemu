@@ -58,7 +58,9 @@
 //! 5. Poll freezes selection from the OCW3 write until the next read. The
 //!    read consumes the selected request and sets its ISR bit when valid.
 //!    An empty poll has bit 7 clear. INT still operates during polling.
-//!    \[1] pp. 16–17. See inferred poll details below.
+//!    \[1] pp. 16–17. The sheet leaves the other bits open: 5-3 read as ones,
+//!    6 as zero, and an empty poll names line 7, `single-source (FMT)` \[2].
+//!    See inferred poll details below.
 //! 6. The 8086 sequence resolves and enters service at the first INTA
 //!    pulse, then supplies (ICW2 & F8h) OR the line number on the second.
 //!    AEOI ends service at the second pulse and can rotate priority.
@@ -84,8 +86,7 @@
 //!   AEOI rotation. Pin levels and the previous ICW4 bits are retained
 //!   until replaced, except ICW4 is cleared immediately when skipped.
 //!   Input transitions after ICW1 can be pending when the sequence ends.
-//! - Poll (inferred, \[1] pp. 16–17): unused reply bits are zero, polling
-//!   leaves the status selector in place unless RR updates it, and AEOI
+//! - Poll (inferred, \[1] pp. 16–17): polling leaves the status selector in place unless RR updates it, and AEOI
 //!   applies to INTA pulses only. The precise visibility of pin changes
 //!   during freeze is unspecified. INT follows live resolution, poll
 //!   returns the frozen selection, and a fresh edge after the poll write
@@ -106,6 +107,9 @@
 //! - \[1] Intel, *8259A Programmable Interrupt Controller*, 231468-003,
 //!   December 1988, pp. 2, 7–19. [Datasheet archive, University of Texas
 //!   at Austin](https://www.cs.utexas.edu/~dahlin/Classes/439/ref/hardware/8259A.pdf).
+//! - \[2] `fmtowns-tests`, commit `248c37a0`: `disc5-pass-fail/c44_drive.c`,
+//!   poll word of the controller in a Marty 2, `3Fh` when empty and `BEh` for
+//!   line 6.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
@@ -143,6 +147,8 @@ const OCW3_POLL: u8 = 0x04;
 const OCW3_SELECT_READ: u8 = 0x02;
 const OCW3_READ_ISR: u8 = 0x01;
 const POLL_VALID: u8 = 0x80;
+/// Bits 5-3 of a poll response, which the sheet leaves open (quirk 5).
+const POLL_OPEN: u8 = 0x38;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Init {
@@ -343,7 +349,7 @@ impl I8259 {
             Poll::Frozen => (self.poll_line != NO_LINE).then_some(self.poll_line),
             Poll::Reselect => self.request(),
         };
-        line.map_or(0, |line| POLL_VALID | line)
+        POLL_OPEN | line.map_or(LINE_MASK, |line| POLL_VALID | line)
     }
 
     /// Writes a command or initialization byte selected by A0 (quirks 1, 3–5).
@@ -359,6 +365,12 @@ impl I8259 {
                 self.write_ocw3(value);
             }
         }
+    }
+
+    /// Whether the next read answers a poll command (quirk 5).
+    #[must_use]
+    pub fn poll_pending(&self) -> bool {
+        self.poll != Poll::Idle
     }
 
     /// Reports the current active-high interrupt output (quirks 2–5, 7).
@@ -573,19 +585,23 @@ impl I8259 {
 }
 
 /// Acknowledges a master and forwards any cascade selection to one slave.
-/// For a completed slave acknowledge, propagates its INT drop and settled
-/// level to the master. The board drives the request input when the slave's
-/// INT changes at other times.
+/// `input` is the master input that the board wires to the slave's INT; the
+/// programmed cascade line can differ from it. For a completed slave
+/// acknowledge, that input gets the INT drop and then the settled level. The
+/// board drives it when the slave's INT changes at other times.
 /// A selection that the supplied slave cannot answer is returned as-is.
-pub fn acknowledge_cascade(master: &mut I8259, slave: &mut I8259) -> Acknowledge {
+///
+/// A master without a request still signals IR7 on the cascade lines
+/// (quirk 6), so a slave with that ID acknowledges its own request.
+pub fn acknowledge_cascade(master: &mut I8259, slave: &mut I8259, input: u8) -> Acknowledge {
     match master.acknowledge() {
         Acknowledge::Slave(id) => {
             let result = slave
                 .acknowledge_slave(id)
                 .unwrap_or(Acknowledge::Slave(id));
             if matches!(result, Acknowledge::Vector(_)) {
-                master.set_line(id, false);
-                master.set_line(id, slave.int_output());
+                master.set_line(input, false);
+                master.set_line(input, slave.int_output());
             }
             result
         }

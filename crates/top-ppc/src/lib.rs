@@ -6,11 +6,11 @@
 //! parameters of the same core, not as copies (plan decision D1 in
 //! `docs/research/pippin/plan.md`).
 //!
-//! **State of this crate: skeleton.** The register model, the exception
-//! model and the address-translation structures are written from recalled
-//! manual content. The opcode numbers, the special-purpose register
-//! numbers and the `MSR` bits are checked against public tools \[3] \[4]. The executor covers the integer, branch and
-//! system instructions and reports everything else as
+//! The instructions, the exception conditions and the `FPSCR` rules were
+//! checked against the manuals \[1] \[2] \[3]; "Not verified" below lists
+//! what the manuals do not settle. The opcode numbers, the special-purpose
+//! register numbers and the `MSR` bits are also checked against public
+//! tools \[4] \[5]. What the executor does not implement it reports as
 //! [`Step::Unimplemented`]; it never guesses. The disassembler prints base
 //! mnemonics.
 //!
@@ -30,8 +30,9 @@
 //! \[1] ch. 1, \[2] ch. 1.
 //!
 //! The time base (64 bits) and the decrementer (32 bits) step once every
-//! four cycles of the bus clock \[1] ch. 2 (divider recalled; the bus
-//! clock of each board is a board fact, see U-5020).
+//! four cycles of the bus clock \[1] p. 2-6 (the bus clock of each board is
+//! a board fact, see U-5020). Bit 0 of the decrementer going from 0 to 1
+//! requests its exception, by counting or by `mtspr` \[2] p. 6-32.
 //!
 //! ## Register map
 //!
@@ -49,9 +50,9 @@
 //! DEC          SPR 22   supervisor
 //! SDR1         SPR 25   supervisor   HTABORG (bits 0-15), HTABMASK (bits 23-31)
 //! SRR0, SRR1   SPR 26, 27  supervisor
-//! TBL, TBU     SPR 268, 269 read (mftb); 284, 285 write (mtspr)
+//! TBL, TBU     SPR 268, 269 read, user; 284, 285 write, supervisor
 //! SPRG0-3      SPR 272-275 supervisor
-//! EAR          SPR 282  supervisor
+//! EAR          SPR 282  supervisor   E (bit 0), RID (bits 28-31); the rest read 0
 //! PVR          SPR 287  supervisor, read only; upper half 0x0003 on the 603
 //! IBAT0U..3L   SPR 528-535 supervisor
 //! DBAT0U..3L   SPR 536-543 supervisor
@@ -70,54 +71,108 @@
 //!    registers and the TLB raises an instruction miss, a data-load miss or
 //!    a data-store miss exception. The processor prepares `IMISS`/`ICMP` or
 //!    `DMISS`/`DCMP` and both hash addresses (`HASH1`, `HASH2`), sets
-//!    `MSR[TGPR]` and records the access kind, the protection key and the
-//!    way to replace in `SRR1` \[1] ch. 5 (manual, recalled).
+//!    `MSR[TGPR]` and records the access kind and the way to replace in
+//!    `SRR1` \[1] p. 4-11. The protection key in `SRR1` came with the 603e
+//!    \[1] p. C-15. The way is the least recently used one \[1] p. 5-28.
 //! 2. **Changed bit.** A store through a TLB entry whose changed bit is
 //!    clear raises the data-store miss exception, so that software sets the
-//!    bit in the page table and reloads the entry \[1] ch. 5 (manual,
-//!    recalled).
+//!    bit in the page table and reloads the entry \[1] p. 5-24.
 //! 3. **`tlbld` and `tlbli`** load the data or instruction TLB entry for
 //!    the effective address in `rB` from `DCMP`/`ICMP` and `RPA`, into the
-//!    way named by `SRR1[WAY]` \[1] ch. 5 (manual, recalled).
+//!    way named by `SRR1[WAY]` \[1] ch. 5.
 //! 4. **Exception entry** saves the resume address in `SRR0`, a mix of
 //!    `MSR` bits and cause bits in `SRR1`, clears most of `MSR` and jumps to
 //!    the vector, at prefix `0x000` or `0xFFF` by `MSR[IP]` \[2] ch. 6.
 //! 5. **Optional instructions.** The 603 implements `fres`, `frsqrte`,
 //!    `fsel`, `stfiwx`, `eciwx` and `ecowx`. It does not implement the
-//!    square-root instructions \[1] ch. 2 (manual, recalled). `tlbia` is
-//!    decoded but its presence on the 603 is U-5004.
-//! 6. **Reservation.** `lwarx` sets a reservation that `stwcx.` consumes.
-//!    The granularity of the reservation address is U-5005.
+//!    square-root instructions \[1] ch. 2. `tlbia` is illegal \[1] p. 2-44,
+//!    5-17; the decoder keeps it for the disassembler. `mftb` and `mfspr`
+//!    are the same instruction \[1] p. 2-38.
+//! 6. **Reservation.** `lwarx` reserves the 32-byte block of its physical
+//!    address. `stwcx.` stores if any reservation exists, whatever its own
+//!    address, and clears it. A write into the block by another device
+//!    clears it too ([`Cpu::snoop_write`]) \[1] p. 2-37, 2-38.
 //! 7. **Reset state.** `MSR` = `0x00000040` (`IP` set), execution starts at
-//!    `0xFFF00100` \[1] ch. 2 (manual, recalled).
+//!    `0xFFF00100` \[1] p. 4-19.
+//! 8. **Alignment.** Integer loads and stores accept any address. `lmw`,
+//!    `stmw`, `lwarx`, `stwcx.` and the floating-point loads and stores need
+//!    a word-aligned one, and `dcbz` needs memory that the unlocked data
+//!    cache can hold \[1] p. 4-26 to 4-29, 5-16.
+//! 9. **Bus errors.** A data access takes the machine check, with bit 13 of
+//!    `SRR1` set \[1] p. 4-11, 4-22. An instruction fetch stops the
+//!    processor \[3] p. C-21.
+//! 10. **External control.** `eciwx` and `ecowx` raise DSI while `EAR[E]` is
+//!     clear \[1] p. 5-17.
 //!
 //! ## Known unknowns
 //!
 //! - U-5001: revision half of `PVR` on the consoles.
 //! - U-5002: a public per-instruction test vector set.
-//! - U-5003: the exact rule that chooses the TLB way to replace.
-//! - U-5004: whether `tlbia` is implemented on the 603.
-//! - U-5005: reservation granularity and which events clear it.
+//! - U-5003: whether loading a TLB entry counts as a use of its way.
+//! - U-5006: reserved instruction bits. U-5009: undefined quotients.
+//! - U-5008: the bus protocol of direct-store segments.
+//! - U-5010: stores that cross a page boundary.
+//! - U-5011: undefined halves after `mffs` and `fctiw`. U-5012: denormal
+//!   operands and status bits in `NI` mode.
+//! - U-5013: estimate tables of `fres` and `frsqrte`.
 //! - U-5020: bus clock of the board (time base and decrementer rate).
+//!
+//! ## Not verified
+//!
+//! UNVERIFIED: the manual of the plain 603 was not found. \[1] and \[3]
+//! describe the 603e and list the differences of the 603 in appendix C, so
+//! a difference missing from that list is missing here. The manuals leave
+//! these points open or contradict themselves:
+//!
+//! 1. `lwarx` and `stwcx.` to write-through memory: \[1] p. 2-38 says no
+//!    exception, table 5-4 (p. 5-16) says DSI. This core raises none.
+//! 2. \[3] p. C-19 can be read as DSI for the reservation instructions
+//!    whenever `MSR[DR]` is clear, and p. C-17 as direct-store segments
+//!    applying then too. Here `MSR[DR]` = 0 is real mode for all.
+//! 3. A halfword or word that crosses a page "can" raise the alignment
+//!    exception \[1] p. 4-26. This core splits the access (U-5010).
+//! 4. `dcbz` with a locked cache: \[1] p. 5-16 also names the lock bit of
+//!    the instruction cache. Only `HID0[DLOCK]` is used.
+//! 5. A fetch that is both guarded and protected: the order of the two
+//!    causes is not given. A block reports the protection, a page the
+//!    guard.
+//! 6. An unknown special-purpose register in supervisor state is "illegal
+//!    or boundedly undefined". This core raises the illegal cause.
+//! 7. `FPSCR[FR]` after an overflow with its exception disabled is
+//!    undefined.
+//! 8. Writes to `HASH1`, `HASH2`, `DMISS`, `IMISS` and `PVR`: the effect is
+//!    not described.
+//!
+//! Described by the manuals and not modelled: the exception that an `MSR`
+//! write raises for a pending floating-point condition \[2] p. 6-30, trace
+//! and instruction breakpoint \[1] p. 4-32, 4-35, little-endian mode, and
+//! `HID0[NOOPTI]`.
 //!
 //! ## References
 //!
-//! - \[1] Motorola / IBM, *`PowerPC` 603 RISC Microprocessor User's Manual*
-//!   (MPC603UM/AD) and *`MPC603e` & `EC603e` RISC Microprocessors User's
-//!   Manual*: ch. 2 registers and instruction set, ch. 4 exceptions, ch. 5
-//!   memory management.
-//! - \[2] Motorola / IBM, *`PowerPC` Microprocessor Family: The Programming
-//!   Environments for 32-Bit Microprocessors* (MPCFPE32B/AD): ch. 2, 6, 7,
-//!   8 and appendix A (opcode tables).
+//! Page numbers are the printed ones.
 //!
-//! - \[3] LLVM 23.1.5 `llvm-mc` for the encodings in `tests/encodings.txt`,
+//! - \[1] Motorola / IBM, *`PowerPC` 603e RISC Microprocessor User's Manual*
+//!   (MPC603EUM/AD, 1995): registers p. 2-1 to 2-8, floating-point modes
+//!   p. 2-24, reservation p. 2-37, 2-38, `tlbia` p. 2-44, exception
+//!   priorities p. 4-8, `SRR1` p. 4-11, reset p. 4-19, machine check
+//!   p. 4-22, alignment p. 4-26 to 4-29, translation exceptions p. 5-15 to
+//!   5-17, cache instructions and page history p. 5-22 to 5-24, TLB
+//!   p. 5-28, differences of the 603 p. C-15.
+//! - \[2] Motorola / IBM, *`PowerPC` Microprocessor Family: The Programming
+//!   Environments for 32-Bit Microprocessors* (MPCFPE32B, Rev. 2, 2001;
+//!   ch. 3 also in Rev. 1, 1997): `FPSCR` ch. 2 and 3 (non-IEEE mode
+//!   p. 3-31), ISI p. 6-23, alignment `DSISR` p. 6-28, program p. 6-30,
+//!   decrementer p. 6-32, translation ch. 7, instructions ch. 8, opcode
+//!   tables app. A, conversions p. D-9 to D-16.
+//! - \[3] Motorola, *`MPC603e` & `EC603e` RISC Microprocessors User's Manual*
+//!   (Rev. 1, 1997): differences of the 603, direct-store segments p. C-16
+//!   to C-19, bus errors p. C-21.
+//! - \[4] LLVM 23.1.5 `llvm-mc` for the encodings in `tests/encodings.txt`,
 //!   and GNU binutils `opcodes/ppc-opc.c` for the instructions LLVM does
 //!   not encode for the 603 and for the special-purpose register numbers.
-//! - \[4] Linux 6.1 `arch/powerpc/include/asm/reg.h`: `MSR` bits and
+//! - \[5] Linux 6.1 `arch/powerpc/include/asm/reg.h`: `MSR` bits and
 //!   special-purpose register numbers.
-//!
-//! \[1] and \[2] were recalled, not re-read. The semantics are to be
-//! checked against them by the instruction tests (plan ticket C-26).
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -137,13 +192,14 @@ pub mod decode;
 pub mod disasm;
 pub mod exception;
 pub mod exec;
+pub mod fpu;
 pub mod mmu;
 pub mod reg;
 
 pub use bus::{Access, Bus, BusFault, Size};
 pub use decode::{Insn, Op, decode};
 pub use disasm::disassemble;
-pub use exception::{Exception, ProgramCause, TlbMiss};
+pub use exception::{Exception, Fault, ProgramCause, TlbMiss};
 pub use exec::{Cpu, Lines, Step};
 pub use mmu::{Tlb, TlbEntry};
 pub use reg::Registers;

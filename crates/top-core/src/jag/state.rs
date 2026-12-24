@@ -89,6 +89,7 @@ pub struct Parameters {
     eeprom: Option<Part>,
     memory_track: Option<MemoryTrack>,
     pub(super) cart_board: CartridgeBoard,
+    host_console: bool,
     seed: u64,
     geometry: [u8; 42],
     media: Vec<Medium>,
@@ -132,6 +133,13 @@ impl Parameters {
                 len: seed.len() as u64,
             });
         }
+        let host_console = cart.is_some_and(Cartridge::has_host_console);
+        if host_console {
+            media.push(Medium {
+                hash: Sha256::digest(b"jag-skunkboard-host-console").into(),
+                len: 0,
+            });
+        }
         media.extend(discs.iter().map(disc_medium));
         media.extend(sideload.map(Sideload::medium));
         let cart_profile = cart.map(Cartridge::profile);
@@ -170,6 +178,7 @@ impl Parameters {
             eeprom,
             memory_track,
             cart_board: cart.map(Cartridge::board).unwrap_or_default(),
+            host_console,
             grid,
             options,
             seed,
@@ -186,6 +195,11 @@ impl Parameters {
 
     fn has_skunkboard(&self) -> bool {
         self.cart_board == CartridgeBoard::Skunkboard
+    }
+
+    /// Whether text from the program reaches a connected computer.
+    pub(super) fn sends_text(&self) -> bool {
+        self.host_console || self.has_gamedrive()
     }
 
     fn has_gamedrive(&self) -> bool {
@@ -537,6 +551,8 @@ impl Stateful for JagMachine {
         if s.cd.is_some() != config.has_cd()
             || s.skunkboard.is_some() != config.has_skunkboard()
             || s.gamedrive.is_some() != config.has_gamedrive()
+            || s.skunkboard
+                .is_some_and(|board| board.host_attached() != config.host_console)
         {
             return Err(StateError::InvalidScalar);
         }
@@ -867,6 +883,7 @@ impl System<Jag> {
             eeprom: src.eeprom,
             memory_track: src.memory_track,
             cart_board: src.cart_board,
+            host_console: src.host_console,
             seed: src.seed,
             geometry: src.geometry,
             media: src

@@ -4,7 +4,7 @@
 - **Date:** 2026-12-23
 - **Status:** in execution. Epic [#2808](https://github.com/Tower-of-Power/topemu/issues/2808); the tickets of milestone 1 (chips and board) are its sub-issues, later milestones are in its checklist.
 - **Research:** [README.md](README.md). **Unknown range:** U-4120..U-4179 (U-4120..U-4132 filed).
-- **State (2026-12-24):** `top-vsu`, `top-vip`, `top-vb` and `top-machine-vb` are workspace members with unit tests. The chips and the board units are complete to the documentation; what is left of milestone 1 is VB-CART. The machine runs on the PC-FX processor profile, so it cannot run console software before K5.
+- **State (2026-12-24):** `top-vsu`, `top-vip`, `top-vb` and `top-machine-vb` are workspace members with unit tests. The chips and the board units are complete to the documentation, and the game pak is `top_cart::vb`. Milestone 1 is done. K5 is done: `top-machine-vb` runs on the console profile of `top-v810`. Registers 29 and 31 of the processor (U-4122) and the wait states (U-4121) are open. The machine is not in the kernel yet, and no console software has been run.
 
 ## 1. Scope
 
@@ -29,7 +29,7 @@ head-mounted output (later, see D3), and any firmware (the console has none).
 | D7 | **Display frame of 400,000 ticks** held in one constant of `top-vip` until U-4120 settles. | Model the mirror as a resonator: no evidence it is software-visible beyond the documented status bits. |
 | D8 | **Exact profile only at first.** A Play profile is decided by measurement after the machine runs (ticket VB-PERF). | Design a fast path now: the workload is one 20 MHz processor and two small chips. |
 | D9 | **The VSU emits native samples at 125,000/3 Hz**, 10 bits per side, through its own sound source; resampling is the shared path. | Generate 48 kHz directly in the chip: breaks the project rule that chips emit native samples. |
-| D10 | **Battery RAM size comes from the cartridge identification** (hash table first, 8 KiB default when a pak writes to the RAM region and is unknown). | Always allocate 16 MiB: wasteful in savestates. |
+| D10 | **Battery RAM size comes from the cartridge identification** (hash table first; 8 KiB for an unknown image, fitted from the start. The table comes with VB-SESS). | Always allocate 16 MiB: wasteful in savestates. |
 | D11 | **The link port is modelled as unconnected hardware** in `top-vb`: registers read and write, an internal-clock transfer completes after 160 µs and receives all ones, an external-clock transfer never completes. | Leave the registers unmapped: homebrew that probes the port would hang differently from hardware. |
 | D12 | **Controller mapping:** left pad to the host pad's direction pad and left stick, right pad to the right stick and face buttons as an option. The low-battery bit is a debugger switch, off by default. | Expose the battery flag as a player setting: it has no player value. |
 | D13 | **Machine tag `VBOY`** for chunked state files; domain id, source ids and schema lock rows are assigned at integration by the guardian. | Pick numbers now: parallel plans collided on numbers before. |

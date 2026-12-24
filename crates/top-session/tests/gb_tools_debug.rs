@@ -191,6 +191,43 @@ fn banked_memory_viewer_reads_every_region_and_bank_without_side_effects() {
 }
 
 #[test]
+fn a_freeze_arms_the_probe_and_a_search_does_not() {
+    use top_host_api::{
+        MemorySearchEndian, MemorySearchFormat, MemorySearchInitial, MemorySearchRequest,
+        MemorySearchSignedness, MemorySearchWidth, Probe as _,
+    };
+
+    let rom = make_rom(2, 0x00, 0x00, 0x00, 0x00, &[0x18, 0xfe]);
+    let mut session =
+        GbSession::boot(GbConfig::dmg_handover(), rom.into_boxed_slice(), INSTANCE).unwrap();
+    session.attach_debugger().unwrap();
+    session.set_mutation_allowed(true).unwrap();
+    session.set_freeze_allowed(true).unwrap();
+    assert!(!session.armed());
+    let request = MemorySearchRequest {
+        space: GB_WRAM,
+        address: 0x10,
+        len: 32,
+        format: MemorySearchFormat {
+            width: MemorySearchWidth::Byte,
+            endian: MemorySearchEndian::Little,
+            signedness: MemorySearchSignedness::Unsigned,
+        },
+        initial: MemorySearchInitial::Unknown,
+    };
+    session.memory_search_start(request).unwrap();
+    assert!(session.memory_search_page(0, 1).is_ok());
+    assert!(!session.armed());
+
+    let id = session.add_freeze(GB_WRAM, 0x10, 1).unwrap();
+    assert!(session.armed());
+    assert_eq!(run_debug_frame(&mut session), RunOutcome::FrameDone);
+    assert!(session.armed());
+    session.remove_freeze(id).unwrap();
+    assert!(!session.armed());
+}
+
+#[test]
 fn memory_search_refinement_and_gated_freeze_work_end_to_end() {
     let code: &[u8] = &[
         0x21, 0x10, 0xc0, // $0150: LD HL, $C010

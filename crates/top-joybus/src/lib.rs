@@ -14,9 +14,10 @@
 //! for the answer. The PIF runs the frame over one-wire serial links and
 //! writes the answers back. The first transmitted byte is the command \[1].
 //!
-//! This crate is a skeleton: the command table with its lengths, the device
-//! identifiers, the frame parser, the two checks of the pak commands and the
-//! controller state. Device behaviour (paks, EEPROM, clock) is plan group JOY
+//! This crate holds the command table with its lengths, the device
+//! identifiers, the frame parser and runner, the two checks of the pak
+//! commands, and the standard controller, the mouse and the cartridge EEPROM
+//! as devices. Paks, the clock and the other devices are plan group JOY
 //! (`docs/research/n64/plan.md`).
 //!
 //! Evidence labels: `doc-verified` means read in the cited page on
@@ -71,6 +72,13 @@
 //!    the PIF listens for the answer (`doc-verified` \[1]\[2]).
 //! 8. An EEPROM of 4 kbit ignores the upper two bits of the block number,
 //!    and the cartridge clock the upper six (`doc-verified` \[1]).
+//! 9. L, R and Start held together make the present stick position the
+//!    centre. The answer then has the reset bit set, Start released and the
+//!    stick at zero (`doc-verified` \[1]). The reset command recentres too.
+//! 10. A pak that was just inserted does not answer until an info command
+//!     has announced it. A controller answers for a missing pak, and for a
+//!     wrong address check, with zeroes and a complemented CRC
+//!     (`doc-verified` \[1]).
 //!
 //! # Known unknowns
 //!
@@ -90,18 +98,25 @@
 #![deny(clippy::float_arithmetic)]
 #![allow(
     clippy::cast_possible_truncation,
-    reason = "frame offsets are below 64 and checks are explicit 5- and 8-bit patterns"
+    reason = "frame offsets are below 64, the rest are explicit bit patterns"
 )]
 
 mod check;
 mod command;
 mod controller;
+mod eeprom;
 mod frame;
+mod mouse;
 
 pub use check::{NO_PAK_CRC, address_check, address_valid, address_word, data_crc};
 pub use command::{Command, EEPROM_BUSY, clock_status, controller_status, identifier};
-pub use controller::{Controller, button};
-pub use frame::{CHANNELS, FRAME_BYTES, Frame, PIF_RAM_BYTES, Transfer, marker, parse};
+pub use controller::{Controller, Pak, button};
+pub use eeprom::Eeprom;
+pub use frame::{
+    Answer, CHANNELS, FRAME_BYTES, Frame, PIF_RAM_BYTES, Reply, Request, Transfer, marker, parse,
+    run,
+};
+pub use mouse::Mouse;
 
 /// Bytes in one pak block.
 pub const PAK_BLOCK_BYTES: usize = 32;

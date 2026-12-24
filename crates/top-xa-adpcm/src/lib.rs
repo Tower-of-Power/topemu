@@ -79,6 +79,10 @@
 //! 8. **Emphasis.** The flag is exposed; the de-emphasis filter belongs to
 //!    the audio output stage and is not modelled here.
 //!
+//! The decoder is checked for every filter and range against vectors that
+//! `tools/xa_adpcm_vectors.py` computes from the published equations, with the
+//! rounding of quirk 4.
+//!
 //! ## Known unknowns
 //!
 //! - [U-4644]: rounding, feedback value, differing copies and reserved
@@ -101,6 +105,8 @@
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod vectors;
 
 use top_state::pod_struct;
 

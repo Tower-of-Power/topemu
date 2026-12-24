@@ -59,8 +59,8 @@
 //!    In an interlaced frame the odd field uses those addresses and the even
 //!    field starts four bytes later. Official \[1] §5.4.
 //! 2. **ICA length.** The ICA has no fixed length: it runs for as long as the
-//!    vertical retrace lasts. The clock cost of one instruction is not stated
-//!    beyond an example ([U-4621]).
+//!    vertical retrace lasts, at the rate given in
+//!    [`beam`](crate::beam), quirk 3 ([U-4621]).
 //! 3. **DCA length.** Each line owns 64 bytes and the DCA pointer advances by
 //!    64 per line. At 30 MHz (`CF` = 1) the chip fetches 16 instructions, at
 //!    28 MHz (`CF` = 0) it fetches 8; then it stops by itself. Official \[1]
@@ -72,8 +72,8 @@
 //!    of instructions. Official \[1] §5.4. What the chip does otherwise is
 //!    [U-4624].
 //! 6. **Stop in the DCA.** The datasheet's DCA table repeats "until next
-//!    field". This crate reads it as a stop for the line only. Inferred, not
-//!    confirmed ([U-4624]).
+//!    field". This crate reads it as a stop for the line only, as \[3] does.
+//!    Inferred ([U-4624]).
 //! 7. **Pointer width.** Reload operations carry the address in the low 22
 //!    bits, matching the 22-bit pointer registers (`A21`–`A0`). Inferred from
 //!    the register widths in \[1] §9; bits 23–22 are ignored here.
@@ -96,6 +96,7 @@
 //! - \[1] Motorola, *MCD212 Video Decoder and System Controller*, MCD212/D
 //!   rev 0, 1995, §5.4 (control program), §5.4.4 (register table), §9.
 //! - \[2] *CD-i Full Functional Specification* (Green Book), chapter V.
+//! - \[3] MAME at commit `6d6de13e5f38`, `src/mame/philips/mcd212.cpp:383`.
 //!
 //! [U-4621]: ../../../docs/unknowns/U-4621-cdi-mcd212-instruction-cost.md
 //! [U-4624]: ../../../docs/unknowns/U-4624-cdi-mcd212-undefined-inputs.md
@@ -510,8 +511,7 @@ pub struct CursorControl {
     pub on_period: u8,
     /// `COF`: off period, in units of 12 fields; 0 = always on.
     pub off_period: u8,
-    /// `CUW`: cursor resolution select. Its two meanings are in \[1] §5.4.4
-    /// and are transcribed with the cursor ticket, not assumed here.
+    /// `CUW`: cursor resolution, false = normal, true = double.
     pub cuw: bool,
     /// Colour, one bit each for intensity, red, green, blue (bit 3 to 0).
     pub color: u8,
@@ -519,7 +519,7 @@ pub struct CursorControl {
 
 impl CursorControl {
     /// Fields per unit of the blink periods.
-    pub const BLINK_UNIT_FIELDS: u32 = 12;
+    pub const BLINK_UNIT_FIELDS: u8 = 12;
 
     /// Reads the fields from a 24-bit parameter.
     #[must_use]

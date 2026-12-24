@@ -56,6 +56,12 @@ impl Cartridge {
         Ok(Self { rom })
     }
 
+    /// The ROM image.
+    #[must_use]
+    pub fn rom(&self) -> &[u8] {
+        &self.rom
+    }
+
     /// The length of the ROM in bytes.
     #[must_use]
     pub fn len(&self) -> usize {

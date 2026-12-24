@@ -648,8 +648,10 @@ impl Probe for TdoSession {
         false
     }
 
+    /// A held freeze counts because it changes the machine. A memory search does
+    /// not, because it only reads.
     fn armed(&self) -> bool {
-        self.debug.state.armed()
+        self.debug.state.armed() || !self.debug.freezes.is_empty()
     }
 
     fn rules(&self) -> Vec<(RuleId, Rule)> {

@@ -119,6 +119,8 @@ impl Raster {
 
 #[derive(Default)]
 pub(super) struct Video {
+    /// Program text of the last run, with its edges.
+    pub text: Vec<(u64, u8)>,
     enabled: bool,
     clock: u64,
     open: Raster,
@@ -274,6 +276,10 @@ impl Video {
 impl av::FrameSink for Video {
     fn wants_pixels(&self) -> bool {
         self.enabled
+    }
+
+    fn debug_log(&mut self, edge: u64, _level: Option<u8>, text: &[u8]) {
+        self.text.extend(text.iter().map(|&byte| (edge, byte)));
     }
 
     fn span(&mut self, span: av::Span, codes: &[av::PixelCode]) {

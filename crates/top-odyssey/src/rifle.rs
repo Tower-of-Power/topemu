@@ -14,8 +14,11 @@
 //! 2. The level is supplied by the front end for the aimed point. Its unit
 //!    is the front end's own 0 to 65,535 scale; `threshold` stands for the
 //!    LDR bias trimmer R11 (U-4248).
-//! 3. The length of the trigger window and the two seconds the manual asks
-//!    between shots are not modelled (U-4248).
+//! 3. The trigger window follows from C3, R9 and R10: 15.9 ms, just under a
+//!    field, so a lit target passes the resistor about once. The model takes one
+//!    light level per shot. C3 needs time to empty after a shot, which is
+//!    why the manual asks for two seconds between shots; a faster second
+//!    shot has a shorter window. That is not modelled (U-4248).
 //! 4. The rifle works only when the card links pin 24 to the supply.
 
 /// The rifle as fitted to the accessory socket.

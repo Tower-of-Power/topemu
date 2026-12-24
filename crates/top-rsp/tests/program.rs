@@ -45,21 +45,11 @@ struct Board {
 
 impl Interface for Board {
     fn read(&mut self, index: u32) -> u32 {
-        match index {
-            4 => self.sp.status,
-            7 => u32::from(self.sp.read_semaphore()),
-            _ => 0,
-        }
+        self.sp.read(index)
     }
 
     fn write(&mut self, index: u32, value: u32) {
-        match index {
-            4 => {
-                let _ = self.sp.write_status(value);
-            }
-            7 => self.sp.semaphore = false,
-            _ => {}
-        }
+        let _ = self.sp.write(index, value);
     }
 }
 
@@ -630,6 +620,134 @@ fn loads_and_stores_at_every_alignment() {
                     expected[a + index] = register[(e + index) % 16];
                 }
                 assert_eq!(stored(form as u32, e as u32, 0x800 + a as u32), expected);
+            }
+        }
+    }
+}
+
+/// One vector transfer at `address`. Byte `j` of register `i` starts as
+/// `16 * i + j` and byte `n` of data memory as the complement of `n`.
+fn transferred(row: u32, form: u32, vt: u32, e: u32, address: u32) -> Machine {
+    let program = [vector_transfer(row, form, vt, e, 0, 4), BREAK];
+    let mut machine = Machine::new(0, &program);
+    for (index, byte) in machine.data.iter_mut().enumerate() {
+        *byte = !(index as u8);
+    }
+    machine.core.vector.registers = registers();
+    machine.core.registers.set(4, address);
+    machine.run();
+    machine
+}
+
+fn registers() -> [Vector; 32] {
+    std::array::from_fn(|index| from_bytes(std::array::from_fn(|byte| (16 * index + byte) as u8)))
+}
+
+#[test]
+fn fourth_transfers_at_every_alignment() {
+    // op_vector_loads.rs `LFV`, op_vector_stores.rs `SFV`.
+    for a in 0..16usize {
+        let (block, skew) = (0x40 + (a & 8), a & 7);
+        for e in 0..16usize {
+            let from = |position: usize| u16::from(!((block + (skew + position) % 16) as u8)) << 7;
+            let elements = to_bytes([
+                from(e),
+                from(20 - e),
+                from(24 - e),
+                from(28 - e),
+                from(24 - e),
+                from(28 - e),
+                from(16 - e),
+                from(20 - e),
+            ]);
+            let mut expected = registers();
+            expected[1] = from_bytes(std::array::from_fn(|byte| {
+                if (e..e + 8).contains(&byte) {
+                    elements[byte]
+                } else {
+                    16 + byte as u8
+                }
+            }));
+            let machine = transferred(50, 9, 1, e as u32, 0x40 + a as u32);
+            assert_eq!(machine.core.vector.registers, expected, "load {e} {a}");
+
+            // First element; the next three stay in the same half.
+            let first = match e {
+                0 | 15 => Some(0),
+                1 => Some(6),
+                4 => Some(1),
+                5 => Some(7),
+                8 => Some(4),
+                11 => Some(3),
+                12 => Some(5),
+                _ => None,
+            };
+            let mut expected: [u8; 64] = std::array::from_fn(|index| !(0x40 + index as u8));
+            for index in 0..4 {
+                expected[block - 0x40 + (skew + 4 * index) % 16] = first.map_or(0, |first| {
+                    (registers()[1][(first & 4) | ((first + index) & 3)] >> 7) as u8
+                });
+            }
+            let machine = transferred(58, 9, 1, e as u32, 0x40 + a as u32);
+            assert_eq!(machine.data[0x40..0x80], expected, "store {e} {a}");
+        }
+    }
+}
+
+#[test]
+fn transposed_transfers_at_every_alignment() {
+    // op_vector_loads.rs `LTV`, op_vector_stores.rs `STV`.
+    for a in 0..16usize {
+        let (block, half) = (0x40 + (a & 8), a & 8);
+        for e in 0..16usize {
+            for vt in [0, 1, 7, 13, 18, 31] {
+                let group = vt & !7;
+                let mut expected = registers().map(to_bytes);
+                for index in 0..16 {
+                    expected[group + (e / 2 + index / 2) % 8][index] =
+                        !((block + (half + e + index) % 16) as u8);
+                }
+                let machine = transferred(50, 11, vt as u32, e as u32, 0x40 + a as u32);
+                assert_eq!(
+                    machine.core.vector.registers.map(to_bytes),
+                    expected,
+                    "load {vt} {e} {a}"
+                );
+
+                let mut expected: [u8; 64] = std::array::from_fn(|index| !(0x40 + index as u8));
+                for index in 0..16 {
+                    let register = group + (index / 2 + half / 2 + e / 2) % 8;
+                    expected[block - 0x40 + (a + index) % 16] =
+                        (16 * register + (index + half) % 16) as u8;
+                }
+                let machine = transferred(58, 11, vt as u32, e as u32, 0x40 + a as u32);
+                assert_eq!(machine.data[0x40..0x80], expected, "store {vt} {e} {a}");
+            }
+        }
+    }
+}
+
+#[test]
+fn rest_and_packed_stores_at_every_alignment() {
+    // op_vector_stores.rs `SRV`, `SPV`, `SUV`.
+    for a in 0..16usize {
+        for e in 0..16usize {
+            let source = to_bytes(registers()[1]);
+            let before: [u8; 64] = std::array::from_fn(|index| !(0x40 + index as u8));
+            let mut rest = before;
+            for index in 0..a {
+                rest[index] = source[(e + 16 - a + index) % 16];
+            }
+            let machine = transferred(58, 5, 1, e as u32, 0x40 + a as u32);
+            assert_eq!(machine.data[0x40..0x80], rest, "rest {e} {a}");
+            for (form, low, high) in [(6, 8, 7), (7, 7, 8)] {
+                let mut packed = before;
+                for index in 0..8 {
+                    let shift = if (e + index) & 8 == 0 { low } else { high };
+                    packed[a + index] = (registers()[1][(e + index) % 8] >> shift) as u8;
+                }
+                let machine = transferred(58, form, 1, e as u32, 0x40 + a as u32);
+                assert_eq!(machine.data[0x40..0x80], packed, "{form} {e} {a}");
             }
         }
     }

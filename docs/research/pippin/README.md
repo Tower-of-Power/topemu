@@ -10,8 +10,8 @@
 source, no vendor source and no firmware disassembly. In this session the
 Pippin developer documents on the usual archive mirrors and the community wiki
 refused automated fetches (HTTP 402, 403, 404), so only the encyclopedia
-article \[R1] was re-read. Claims about the PowerPC 603 are recalled from the
-manufacturer manuals \[R2]\[R3]. Claims about the board are recalled from the
+article \[R1] was re-read. Claims about the PowerPC 603 were later checked
+against the manufacturer manuals \[R2]\[R3]. Claims about the board are recalled from the
 Apple developer notes and community hardware write-ups \[R4]\[R5]\[R6] and
 are marked `recalled`. **A first-hand re-read of \[R4] and \[R5] is the first
 research ticket of the plan (R-DOCS)**, and every `recalled` row is an input
@@ -60,7 +60,7 @@ boot are.
 | MMU | Block translation (BAT), segmented pages with a hashed page table in memory, 64-entry two-way instruction and data TLBs. The 603 does **not** walk the page table in hardware: a TLB miss raises one of three exceptions and system software loads the TLB with `tlbld` / `tlbli`. `MSR[TGPR]` swaps GPR0–3 for four temporaries during the handler | `manual` \[R2] ch. 5 |
 | Caches | 8 KiB instruction and 8 KiB data, two-way, 32-byte lines | `manual` \[R2] ch. 3 |
 | FPU | IEEE 754 single and double, with `fmadd`-class fused operations and the optional `fres`, `frsqrte`, `fsel`, `stfiwx`. No `fsqrt` | `manual` \[R2] ch. 2 |
-| Timers | 64-bit time base and 32-bit decrementer, both stepped once per four bus clocks | `manual` \[R2] ch. 2; divider recalled |
+| Timers | 64-bit time base and 32-bit decrementer, both stepped once per four bus clocks | `manual` \[R2] p. 2-6 |
 | Exceptions | Vectors at `0x00100`..`0x01400` with prefix `0xFFF` when `MSR[IP]` is set: reset, machine check, DSI, ISI, external, alignment, program, FP unavailable, decrementer, system call, trace, and the 603 additions (ITLB miss `0x1000`, DTLB load miss `0x1100`, DTLB store miss `0x1200`, instruction address breakpoint `0x1300`, system management `0x1400`) | `manual` \[R2] ch. 4 |
 | Version | `PVR` upper half `0x0003` for the 603. The revision half of the fitted part is not known: U-5001 | `manual` \[R2]; revision `unknown` |
 
@@ -268,8 +268,8 @@ the phase-3 skeleton has not read any of them.
 ## References
 
 - \[R1] "Apple Pippin", Wikipedia, <https://en.wikipedia.org/wiki/Apple_Pippin>, read 2026-12-23 (partially: the first part verbatim, the rest through a summary).
-- \[R2] Motorola / IBM, *PowerPC 603 RISC Microprocessor User's Manual* (MPC603UM/AD), and its successor *MPC603e & EC603e RISC Microprocessors User's Manual*: ch. 2 (registers, instruction set), ch. 3 (caches), ch. 4 (exceptions), ch. 5 (memory management). Recalled.
-- \[R3] Motorola / IBM, *PowerPC Microprocessor Family: The Programming Environments for 32-Bit Microprocessors* (MPCFPE32B/AD): ch. 2 (register set), ch. 3 (operand conventions), ch. 6 (exceptions), ch. 7 (memory management), ch. 8 (instruction set), appendix A (opcode tables). Recalled.
+- \[R2] Motorola / IBM, *PowerPC 603 RISC Microprocessor User's Manual* (MPC603UM/AD), and its successor *MPC603e & EC603e RISC Microprocessors User's Manual*: ch. 2 (registers, instruction set), ch. 3 (caches), ch. 4 (exceptions), ch. 5 (memory management). Read: the 603e manuals of 1995 and 1997, whose appendix C lists the differences of the 603. The manual of the plain 603 was not found.
+- \[R3] Motorola / IBM, *PowerPC Microprocessor Family: The Programming Environments for 32-Bit Microprocessors* (MPCFPE32B/AD): ch. 2 (register set), ch. 3 (operand conventions), ch. 6 (exceptions), ch. 7 (memory management), ch. 8 (instruction set), appendix A (opcode tables). Read: revisions 1 (1997) and 2 (2001).
 - \[R4] Apple Computer, Pippin developer documentation ("Pippin Technical Notes", the Pippin SDK documents, "The 66 Most Asked Questions Regarding Pippin", March 1995). Not fetched in this session.
 - \[R5] Apple Computer, *Developer Note* series for the PCI Power Macintosh boards and *Macintosh Technology in the Common Hardware Reference Platform* (I/O controller, DMA, Cuda, SCC, SCSI, audio). Not fetched in this session.
 - \[R6] Pippin community wiki (<https://pippin.fandom.com/>): ROM revisions, memory modules, logic board. Search extracts only; the pages refused automated fetches.
