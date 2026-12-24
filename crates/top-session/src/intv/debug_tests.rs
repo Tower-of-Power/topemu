@@ -302,6 +302,23 @@ fn a_reset_keeps_the_rules_and_drops_the_open_field() {
     assert_eq!(counts(&session), [0, 1]);
 }
 
+/// The button resets only the processor: the raster and the sound run on, so
+/// the open field has what came before it and what comes after.
+#[test]
+fn the_reset_button_leaves_the_open_field_open() {
+    let mut plain = session();
+    let (_, frames) = run(&mut plain);
+    let mut session = session();
+    let end = session.field_target().unwrap().target;
+    let id = session.set_rule(breakpoint(0x1026)).unwrap();
+    assert!(stop(&mut session).cut < end);
+    session.clear_rule(id).unwrap();
+    session.reset(ResetKind::Soft).unwrap();
+    assert_eq!(session.field_target().unwrap().target, end);
+    assert_eq!(run(&mut session), (None, frames));
+    assert_eq!(session.cut(), end);
+}
+
 #[test]
 fn what_the_machine_cannot_report_is_refused() {
     let mut session = session();
