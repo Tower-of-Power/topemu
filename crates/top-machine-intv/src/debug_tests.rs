@@ -407,7 +407,7 @@ fn a_peek_changes_nothing_and_ignores_the_access_windows() {
     assert_eq!(words[2..5], [0x0038, 0x00ff, 0x005a]);
     assert_eq!(words[5..], [0x0280, 0x0123, 0xffff]);
     for address in 0..=u16::MAX {
-        board.peek(address);
+        let _ = board.peek(address);
     }
     assert_eq!(hash(&mut system), before);
 }

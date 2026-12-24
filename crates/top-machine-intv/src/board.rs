@@ -253,7 +253,7 @@ impl Board {
         }
         match self.region(address) {
             // A copy, because a read moves the select latch of the chip.
-            Some(Region::Psg(offset)) => read_sound(&mut { self.sound }, &self.controllers, offset),
+            Some(Region::Psg(offset)) => read_sound(&mut { self.sound }, self.controllers, offset),
             Some(region) => self.read_memory(region),
             None => self.read_cartridge(address),
         }
@@ -411,7 +411,7 @@ impl Board {
             Some(Target::ModeStrobe) | None => {}
         }
         match self.region(address) {
-            Some(Region::Psg(offset)) => read_sound(&mut self.sound, &self.controllers, offset),
+            Some(Region::Psg(offset)) => read_sound(&mut self.sound, self.controllers, offset),
             Some(region) => self.read_memory(region),
             None => self.read_cartridge(address),
         }
@@ -591,7 +591,7 @@ impl Board {
 
 /// Reads a sound chip register. A port set as input reads its hand
 /// controller.
-fn read_sound(sound: &mut AyChip, controllers: &[Contacts; 2], offset: u16) -> u16 {
+fn read_sound(sound: &mut AyChip, controllers: [Contacts; 2], offset: u16) -> u16 {
     let Some(register) = psg::REGISTER_ORDER.as_slice().get(usize::from(offset)) else {
         return FLOATING_BUS;
     };
