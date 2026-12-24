@@ -19,7 +19,7 @@
 //! family <key> <system key> layout=<..> recording=<..> disc=<..>
 //! files <key> <save file> <first state slot>
 //! files-pbc <key> <the same through a Power Base Converter>
-//! play <key> cheats=<system key or -> advance=<field or debugger>
+//! play <key> cheats=<code system or None> advance=<field or debugger>
 //! ```
 //!
 //! One kind is not compared but used. `settings_ui_tests` opens the settings of
@@ -284,9 +284,9 @@ fn cheats_and_field_advance_are_the_recorded_ones() {
         "play",
         families().map(|family| {
             format!(
-                "play {} cheats={} advance={}",
+                "play {} cheats={:?} advance={}",
                 family.key(),
-                cheats::cheat_system(family).map_or("-", |system| system.info().key),
+                cheats::cheat_system(family),
                 if game_runtime::advances_by_field(family) {
                     "field"
                 } else {

@@ -7,10 +7,7 @@ use std::{
     sync::mpsc::{self, Receiver, Sender},
 };
 
-use top_content::{
-    PcfxBoard,
-    firmware::{channelf, intv},
-};
+use top_content::PcfxBoard;
 use top_host_api::{OptionDef, OptionSet, OptionValue};
 use top_i18n::t;
 use top_platform_sdl::{Window, choose_firmware, choose_folder};

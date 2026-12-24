@@ -6,5 +6,5 @@ options tiger.gamecom gamecom_model=original gamecom_palette=lcd shader=off
 bios tiger.gamecom gamecom-internal gamecom-system
 bios-row gamecom-internal "Game.com internal ROM"
 bios-row gamecom-system "Game.com system ROM"
-play gamecom cheats=- advance=field
+play gamecom cheats=None advance=field
 sample gamecom a.tgc 32768 ea

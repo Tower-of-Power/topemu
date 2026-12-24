@@ -7,4 +7,4 @@ bios atari.7800 a7800-ntsc-bios a7800-pal-bios a7800-hsc-rom
 bios-row a7800-hsc-rom "Atari 7800 High Score Cartridge ROM"
 bios-row a7800-ntsc-bios "Atari 7800 NTSC BIOS"
 bios-row a7800-pal-bios "Atari 7800 PAL BIOS"
-play a78 cheats=atari.7800 advance=debugger
+play a78 cheats=Some(Atari7800) advance=debugger

@@ -6,4 +6,4 @@ options sega.md md_region=auto md_board=region md_pad_1=3 md_pad_2=3 md_strict_v
 bios sega.md tmss svp
 bios-row svp "SVP internal ROM"
 bios-row tmss "Mega Drive TMSS boot ROM"
-play md cheats=sega.md advance=debugger
+play md cheats=Some(MegaDrive) advance=debugger

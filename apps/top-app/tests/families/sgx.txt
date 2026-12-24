@@ -4,5 +4,5 @@ system nec.sgx "NEC - SuperGrafx" "SuperGrafx" SGX c45c74 catalog
 page nec.sgx shader.nec.sgx layout=PcEngine console=- controls=- enhanced-psg=false
 options nec.sgx pce.model=auto pce.encoding=auto pce.tennokoe2=off pce.memory_base=off pce.port=pad pce.tap1=pad pce.tap2=pad pce.tap3=pad pce.tap4=pad pce.tap5=pad pce.turbo_i=off pce.turbo_ii=off pce.avenue3_switch=select pce.avenue6_mode=six pce.viewport=active pce.run_ahead=off pce.lcd=off shader=off
 bios nec.sgx
-play sgx cheats=nec.pce advance=field
+play sgx cheats=Some(PcEngine) advance=field
 sample sgx a.sgx 32768 ea

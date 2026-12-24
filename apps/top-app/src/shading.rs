@@ -833,7 +833,11 @@ impl DesktopOptions {
         self.resolve(system).0
     }
 
-    #[allow(clippy::too_many_lines)] // One arm per system.
+    #[allow(
+        clippy::too_many_lines,
+        clippy::match_wildcard_for_single_variants,
+        reason = "One arm per system, and one for every system without options."
+    )]
     pub fn resolve(&self, system: System) -> (&dyn OptionSet, SettingsSystem) {
         const MD_SHARED: &str = "Shared with Mega Drive, Mega CD, 32X, 32X CD and Mega LD.";
         const SMS_SHARED_CONTROLS: &str = "Shared with Master System, SG-1000 and SC-3000.";

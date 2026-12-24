@@ -5,5 +5,5 @@ page atari.5200 shader.atari.5200 layout=Atari5200 console=- controls=- enhanced
 options atari.5200 a5200.model=four a5200.bios=auto a5200.port1=cx52 a5200.port1.input=analog a5200.port1.deadzone=15 a5200.port2=cx52 a5200.port2.input=analog a5200.port2.deadzone=15 a5200.port3=cx52 a5200.port3.input=analog a5200.port3.deadzone=15 a5200.port4=cx52 a5200.port4.input=analog a5200.port4.deadzone=15 a5200.palette=measured a5200.artifact=off a5200.crop=active a5200.aspect=television shader=off
 bios atari.5200 a5200-stock-bios
 bios-row a5200-stock-bios "Atari 5200 stock BIOS"
-play a52 cheats=atari.5200 advance=field
+play a52 cheats=Some(Atari5200) advance=field
 sample a52 a.a52 32768 ea

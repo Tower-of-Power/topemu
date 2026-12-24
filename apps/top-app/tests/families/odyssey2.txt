@@ -7,5 +7,5 @@ bios magnavox.odyssey2 odyssey2-firmware odyssey2-c52-firmware odyssey2-characte
 bios-row odyssey2-c52-firmware "Videopac C52 firmware"
 bios-row odyssey2-characters "Odyssey² / Videopac character ROM"
 bios-row odyssey2-firmware "Odyssey² / Videopac G7000 firmware"
-play odyssey2 cheats=magnavox.odyssey2 advance=field
+play odyssey2 cheats=Some(Odyssey2) advance=field
 sample odyssey2 a.o2 2048 ea

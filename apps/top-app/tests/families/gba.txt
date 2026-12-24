@@ -6,5 +6,5 @@ options nintendo.gba gba.bios=auto gba.boot=intro gba.save_type=auto gba.clock=a
 bios nintendo.gba gba-bios
 bios-row gb-agb "Game Boy Advance (AGB) boot ROM"
 bios-row gba-bios "Game Boy Advance BIOS"
-play gba cheats=nintendo.gba advance=field
+play gba cheats=Some(GameBoyAdvance) advance=field
 sample gba a.gba 1024 00

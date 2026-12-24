@@ -8,4 +8,4 @@ bios-row neogeo-bios "Neo Geo · System BIOS"
 bios-row neogeo-lo "Neo Geo · Zoom ROM (L0)"
 bios-row neogeo-sfix "Neo Geo · Fix ROM (SFIX)"
 bios-row neogeo-sm1 "Neo Geo · Z80 System ROM (SM1)"
-play neogeo cheats=snk.neogeo advance=debugger
+play neogeo cheats=Some(NeoGeo) advance=debugger

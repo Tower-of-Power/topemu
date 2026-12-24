@@ -6,5 +6,5 @@ options fairchild.channelf shader=off
 bios fairchild.channelf channelf-1 channelf-2
 bios-row channelf-1 "Channel F first firmware ROM"
 bios-row channelf-2 "Channel F second firmware ROM"
-play channelf cheats=- advance=field
+play channelf cheats=None advance=field
 sample channelf a.chf 2048 00
