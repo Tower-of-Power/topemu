@@ -15,7 +15,7 @@ use std::{
 };
 use top_content::{Source, patch, pce::Options as PceCard};
 use top_host_api::wire::Entry;
-use top_runtime::{config::Config, content::family_key, input::InputProvider};
+use top_runtime::{config::Config, input::InputProvider};
 use top_ui::{
     Ui,
     game_list::GameId,
@@ -209,7 +209,7 @@ fn worker(
         card,
     } = Base::read(target, config)?;
     let hash = games_index::rom_sha1(&bytes);
-    let entries = games_index::lookup(cache, family_key(family), &hash)?;
+    let entries = games_index::lookup(cache, family.key(), &hash)?;
     if results
         .send(Update::List(hash.clone(), entries.clone()))
         .is_err()

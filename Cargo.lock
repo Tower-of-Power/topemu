@@ -3361,6 +3361,7 @@ dependencies = [
  "sha2 0.10.9",
  "top-bus",
  "top-cheats",
+ "top-families",
  "top-state",
  "top-time",
 ]
@@ -3453,6 +3454,7 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "top-cart",
  "top-disc",
+ "top-families",
  "top-floppy",
  "top-mmi-synth",
  "top-music",
@@ -3611,6 +3613,10 @@ version = "0.1.0"
 dependencies = [
  "top-state",
 ]
+
+[[package]]
+name = "top-families"
+version = "0.1.0"
 
 [[package]]
 name = "top-floppy"
@@ -5114,6 +5120,7 @@ dependencies = [
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
  "top-cheats",
+ "top-families",
  "top-gfx",
  "top-host-api",
  "top-i18n",
