@@ -4157,6 +4157,7 @@ dependencies = [
  "top-disc",
  "top-i8253",
  "top-i8259",
+ "top-opn2",
  "top-state",
  "top-upd71071",
 ]

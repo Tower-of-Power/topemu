@@ -29,6 +29,7 @@
 //! | [`timers`] | timer channels, free-running counter, second interval timer, wait port |
 //! | [`dma`] | DMA controller, its two devices, the high address byte |
 //! | [`cd`] | command interface of the CD controller |
+//! | [`fm`] | FM chip: clock, ports, output samples |
 //! | [`video`] | television field generator, display controller, pixels of a layer, output control and palettes, access to video memory |
 //! | [`firmware`] | parts, packagings, digests |
 //!
@@ -252,6 +253,16 @@
 //!     `21 80` after 2.65 s, and a sector that cannot be read or is audio after
 //!     two turns of the disc. One that starts before frame 150 gets no more
 //!     answer, and one without a disc gets `21 09`. `single-source (Geartowns)`.
+//! 44. **FM ports.** `04D8h` gives the live status and latches it. The other
+//!     three ports give the latch, for about 30 s, and then zero. A data write
+//!     makes the chip busy for 24 µs, quirk 45; an address write does not.
+//!     `single-source (FMT)`; the 30 s are `single-source (Geartowns)`.
+//! 45. **FM clock.** The chip runs at 8 MHz, so a sample lasts 144 clocks,
+//!     18 µs. It takes a write at the end of a slot of 0.75 µs: an address and
+//!     its data in the same slot would both see the data (`inferred`). Two port
+//!     writes of the processor are further apart. The busy flag shows
+//!     0.75 to 1.5 µs after the write and lasts 32 slots, so a read right after
+//!     a write can miss it, U-4739.
 //!
 //! # Known unknowns
 //!
@@ -267,6 +278,7 @@
 //! - U-4716: which mask ROM digests belong to good dumps.
 //! - U-4722: where the console shows the 20-dot font.
 //! - U-4738: half brightness in output control.
+//! - U-4739: a status read of the FM chip right after a data write.
 //!
 //! # References
 //!
@@ -278,12 +290,12 @@
 //!    `disc5-pass-fail/c24_crtc.c`, `disc5-pass-fail/c21_sync.c`, `disc1-cpu-board/t13_bus.c`,
 //!    `disc1-cpu-board/t14_timer2.c`, `disc5-pass-fail/c14_timer2.c`,
 //!    `disc5-pass-fail/c23_irq.c`, `disc5-pass-fail/c44_drive.c`,
-//!    `disc5-pass-fail/c310_errors.c`.
+//!    `disc5-pass-fail/c310_errors.c`, `disc3-sound-cd/t33_ym.c`.
 //! 3. Geartowns, commit `c2fcd462`: `system/memory.cpp`,
 //!    `system/machine_profiles.h`, `system/system_control.cpp`,
 //!    `system/io.cpp`, `system/pit.cpp`, `system/pic.cpp`,
-//!    `system/upd71071.cpp`, `cdrom/cdrom.cpp`, `video/video.cpp`, the
-//!    wave window of `audio.cpp`.
+//!    `system/upd71071.cpp`, `cdrom/cdrom.cpp`, `video/video.cpp`,
+//!    `audio/ym3438.cpp`, the wave window of `audio.cpp`.
 //! 4. `Marty_MiSTer`, commit `06075787`: `rtl/mainboard/towns_memmap.sv`,
 //!    `rtl/mainboard/marty_mainboard.sv`, `rtl/cdrom/towns_cdc.sv`,
 //!    `rtl/cdrom/cd_sub_mpu.sv`, `rtl/gatearray/towns_crtc.sv`.
@@ -309,6 +321,7 @@ pub mod cd;
 pub mod clock;
 pub mod dma;
 pub mod firmware;
+pub mod fm;
 pub mod interrupt;
 pub mod map;
 pub mod memory;

@@ -14,9 +14,10 @@ workspace = true
 top-disc = { path = "../top-disc" }
 top-i8253 = { path = "../top-i8253" }
 top-i8259 = { path = "../top-i8259" }
+top-opn2 = { path = "../top-opn2" }
 top-state = { path = "../top-state" }
 top-upd71071 = { path = "../top-upd71071" }
 
 [package.metadata.top-arch]
 layer = "family"
-deps = ["top-disc", "top-i8253", "top-i8259", "top-upd71071"]
+deps = ["top-disc", "top-i8253", "top-i8259", "top-opn2", "top-upd71071"]
