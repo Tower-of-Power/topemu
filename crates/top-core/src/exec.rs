@@ -5,7 +5,9 @@ use core::{cmp::Ordering, num::NonZeroU32};
 use top_bus::{
     Apply, Class, CycleReq, CycleStatus, Event, Flow, Observer, ProbeEvent, Reservation,
 };
-use top_state::{Cursor, HashCache, Pending, Put, Scratch, Slot, StateError, Stateful, Synced};
+use top_state::{
+    Cursor, HashCache, Pending, Put, Scratch, Slot, StateError, Stateful, Synced, UndoRecord,
+};
 use top_time::{DomainId, DomainTimebase, Time, Timebase};
 
 use crate::{
