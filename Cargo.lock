@@ -3376,6 +3376,7 @@ dependencies = [
 name = "top-cdi"
 version = "0.1.0"
 dependencies = [
+ "top-disc",
  "top-mcd212",
  "top-scc68070",
  "top-state",
