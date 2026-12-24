@@ -46,6 +46,9 @@ pub struct Launch<'a> {
     pub rom: Box<[u8]>,
     /// What the battery kept. A new console has an empty parameter memory.
     pub kept: Option<&'a Kept>,
+    /// What the flash storage holds, 128 KiB in the order of the chip. A new
+    /// console has an erased one (crate note 30).
+    pub flash: Option<&'a [u8]>,
     /// Date and time at tick zero, for a clock that does not go on from
     /// `kept` (ADR-0069 §3).
     pub now: CivilTime,
@@ -63,6 +66,7 @@ impl Launch<'_> {
             module_mib: 0,
             rom,
             kept: None,
+            flash: None,
             now,
             away: None,
         }
@@ -77,6 +81,8 @@ pub enum BuildError {
     Memory { model: Model, module_mib: usize },
     /// The ROM image does not have 4 MiB.
     RomSize,
+    /// The image of the flash storage does not have 128 KiB.
+    FlashSize,
 }
 
 impl fmt::Display for BuildError {
@@ -87,6 +93,7 @@ impl fmt::Display for BuildError {
                 "the memory of the {model:?} with a module of {module_mib} MiB is not known"
             ),
             Self::RomSize => f.write_str("the ROM image does not have 4 MiB"),
+            Self::FlashSize => f.write_str("the image of the flash storage does not have 128 KiB"),
         }
     }
 }
@@ -153,6 +160,7 @@ impl Machine {
             module_mib,
             rom,
             kept,
+            flash,
             now,
             away,
         } = launch;
@@ -166,6 +174,9 @@ impl Machine {
         power_on(memory.ram_mut());
         power_on(memory.frame_buffer_mut());
         let mut board = Board::new(memory);
+        if flash.is_some_and(|image| !board.flash.set_image(image)) {
+            return Err(BuildError::FlashSize);
+        }
         let cuda = &mut board.desktop.cuda;
         if let Some(kept) = kept {
             cuda.restore(kept);

@@ -15,6 +15,7 @@ use crate::{
     beam::Beam,
     desktop::Desktop,
     disc::Disc,
+    flash::Storage,
     output::Picture,
     reach::{Master, Reach, Refusal, reach},
     sound::Sound,
@@ -54,6 +55,7 @@ pub struct Board {
     pub(crate) desktop: Desktop,
     pub(crate) disc: Disc,
     pub(crate) sound: Sound,
+    pub(crate) flash: Storage,
     /// Tick up to which the raster has run: the start of the present part.
     pub(crate) now: u64,
     /// The access that stops the run, until the machine takes it.
@@ -142,6 +144,7 @@ impl Board {
             desktop: Desktop::new(),
             disc: Disc::new(),
             sound: Sound::new(),
+            flash: Storage::new(),
             now: 0,
             refusal: None,
             stored: [None; 2],
@@ -191,6 +194,12 @@ impl Board {
         &self.disc
     }
 
+    /// The flash storage.
+    #[must_use]
+    pub const fn flash(&self) -> &Storage {
+        &self.flash
+    }
+
     /// The audio codec.
     #[must_use]
     pub const fn sound(&self) -> &Sound {
@@ -204,7 +213,8 @@ impl Board {
     /// The disc has no line to the others but through the interrupt
     /// controller and its channel, which come after all of them, so its
     /// changes need no order with theirs. The same is true of the codec, which
-    /// runs on its own ([`Sound::run`]).
+    /// runs on its own ([`Sound::run`]), and of the flash storage, which only
+    /// the processor sees.
     pub(crate) fn run_devices(&mut self, now: u64) {
         while let Some(due) = self.disc.due(now) {
             self.run_disc(due);
@@ -214,6 +224,7 @@ impl Board {
             self.run_desktop(due);
         }
         self.run_raster(now);
+        self.flash.run(now);
     }
 
     /// Runs every device but the codec to tick `now`, with nothing left
@@ -424,6 +435,7 @@ impl Bus for Board {
             Reach::ColourTable => self.video.read_colour(offset, size).map(u64::from),
             Reach::Via => self.via_read(offset, size).map(u64::from),
             Reach::Disc => self.disc_read(offset, size).map(u64::from),
+            Reach::Flash => Some(self.flash.read(offset, size)),
             Reach::Refused(_) => None,
         };
         Ok(value.unwrap_or_else(|| {
@@ -449,6 +461,10 @@ impl Bus for Board {
             Reach::ColourTable => self.video.write_colour(offset, size, value as u32),
             Reach::Via => self.via_write(offset, size, value as u8),
             Reach::Disc => self.disc_write(offset, size, value as u8),
+            Reach::Flash => {
+                self.flash.write(self.now, offset, size, value);
+                true
+            }
             Reach::Refused(_) => false,
         };
         if !done {
