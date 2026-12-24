@@ -68,6 +68,9 @@ pub(super) fn bindings(config: &Config, game: &str) -> ProfileBindings {
         .iter()
         .chain(config.game_options.get(game).into_iter().flatten())
     {
+        if bindings.declared.read(key, value) {
+            continue;
+        }
         let Some((device, action)) = key
             .strip_prefix("input.")
             .and_then(|key| key.split_once('.'))
@@ -609,6 +612,35 @@ mod tests {
         assert_eq!(Profile::XbandKeyboard.name(), "XBAND keyboard");
         assert_eq!(group(Profile::XbandKeyboard), "Mega Drive / 32X / Mega CD");
         assert_eq!(ports(Profile::XbandKeyboard), &[1]);
+    }
+
+    #[test]
+    fn declared_controls_are_read_for_every_port_and_a_game_replaces_them() {
+        let key = "input.psx-analog.2-1.left-x";
+        let rows = |values: &[&str]| {
+            let mut declared = input::DeclaredBindings::default();
+            for value in values {
+                assert!(declared.read(key, value));
+            }
+            declared
+        };
+        let (every, one) = (r#"{"Key":4}"#, r#"[{"Key":5},{"Gamepad":[2,"L2"]}]"#);
+        let mut config = Config::default();
+        config.options.insert(key.into(), every.into());
+        // The older settings keep their two ports.
+        config
+            .options
+            .insert("input.paddle.2.0".into(), every.into());
+        config
+            .game_options
+            .entry("game".into())
+            .or_default()
+            .insert(key.into(), one.into());
+
+        let global = bindings(&config, "other");
+        assert_eq!(global.declared, rows(&[every]));
+        assert!(global.devices.is_empty());
+        assert_eq!(bindings(&config, "game").declared, rows(&[one]));
     }
 
     #[test]

@@ -22,8 +22,8 @@ use top_workbench::{InputRouter, SeatIndex};
 use crate::{
     gba_sensors::GbaSensorSample,
     input::{
-        A7800Observed, Control, ControlChange, HOST_BUTTONS, Input, InputProvider, Sticks,
-        Triggers, apply_change,
+        A7800Observed, Control, ControlChange, Declared, HOST_BUTTONS, Input, InputProvider,
+        Sticks, Triggers, apply_change,
     },
 };
 
@@ -40,6 +40,7 @@ pub(super) struct View {
     pub(super) console: Option<top_session::ConsoleSwitches>,
     pub(super) a7800: Option<A7800Observed>,
     pub(super) contact_pointer: bool,
+    pub(super) declared: Vec<Declared>,
 }
 
 /// What waits for one seat.
@@ -240,6 +241,7 @@ impl Controls {
             input.observe_console(view.console);
             input.observe_a7800(view.a7800);
             input.observe_contact_pointer(view.contact_pointer);
+            input.observe_declared(&view.declared);
             // The bench asks the machine itself. Nothing is refused here.
             let _ = input.latch(view.field, view.cut, view.devices, |event| {
                 events.push((index, event));

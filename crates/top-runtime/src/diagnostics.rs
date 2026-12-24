@@ -3,7 +3,7 @@ use std::{collections::VecDeque, time::Duration};
 
 use top_core::Time;
 pub use top_core::{DiagnosticEvent, Drive, DriveState, DriveStatus};
-use top_host_api::HostEventKind;
+use top_host_api::{DevicePath, HostEventKind};
 
 use crate::{AudioBand, AudioStatus, PictureActivity, RewindActivity, RuntimeSession};
 
@@ -60,6 +60,18 @@ impl Buttons {
             HostEventKind::Trackball { port, input } => {
                 (port, InputSource::Trackball, u16::from(input.buttons))
             }
+            // Its low bits are the pad's. The console's own switches are not.
+            HostEventKind::Device { path, input } if path != DevicePath::CONSOLE => (
+                path.port,
+                match path.sockets[0] {
+                    0 => InputSource::Pad,
+                    socket => InputSource::Tap {
+                        socket: socket - 1,
+                        ea: false,
+                    },
+                },
+                (input.actions & 0xffff) as u16,
+            ),
             _ => return None,
         };
         Some(Self { port, source, mask })
