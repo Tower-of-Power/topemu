@@ -137,3 +137,34 @@ fn retail_profiles() {
         assert_eq!(cable.port_bits() & !0x0300, 0);
     }
 }
+
+/// The pin levels of §6.1 and table 6-1 of the system architecture document.
+#[test]
+fn general_port() {
+    let port = |cable, broadcast| {
+        let profile = ConsoleProfile {
+            cable,
+            broadcast,
+            ..ConsoleProfile::default()
+        };
+        profile.port_levels(0, 0) & !0b11
+    };
+    assert_eq!(port(Cable::Vga, Broadcast::Ntsc), 0b00_0000_0000);
+    assert_eq!(port(Cable::Rgb, Broadcast::Pal), 0b10_0000_0100);
+    assert_eq!(port(Cable::Composite, Broadcast::PalM), 0b11_0000_1100);
+    assert_eq!(port(Cable::Composite, Broadcast::PalN), 0b11_0001_0100);
+}
+
+#[test]
+fn two_port_pins_are_joined() {
+    let profile = ConsoleProfile::default();
+    let line = |outputs, levels| profile.port_levels(outputs, levels) & 0b11;
+    // Nothing drives the line: it is pulled up.
+    assert_eq!(line(0b00, 0b00), 0b11);
+    for pin in [0b01, 0b10] {
+        assert_eq!(line(pin, 0b00), 0b00);
+        assert_eq!(line(pin, 0b11), 0b11);
+        // The latch of the input does not count.
+        assert_eq!(line(pin, 0b11 ^ pin), 0b00);
+    }
+}

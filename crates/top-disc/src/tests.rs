@@ -369,6 +369,13 @@ fn density_areas_are_ordered() {
 }
 
 #[test]
+fn the_default_set_has_no_disc() {
+    let set = DiscSet::default();
+    assert!(set.discs().is_empty());
+    assert!(set.disc(0).is_none());
+}
+
+#[test]
 fn discs_change_only_under_an_open_lid() {
     assert!(DiscSet::new(Box::new([])).is_none());
     assert!(DiscSet::new(vec![media(); 256].into_boxed_slice()).is_none());

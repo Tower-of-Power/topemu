@@ -311,6 +311,10 @@ pub trait Composition: 'static {
         master
     }
 
+    /// Whether a run of this machine can end in a device stop or a [`RunFault`].
+    /// [`System::run_until`] then saves a recovery state before the run. A run
+    /// that ends with a fault without this declaration cannot go back to a cut,
+    /// and is reported as [`UNDECLARED_FAULT`].
     #[doc(hidden)]
     #[must_use]
     fn device_can_stop(_machine: &Self::Machine) -> bool {
@@ -1252,6 +1256,13 @@ pub enum AuditDeclaration {
         floor: u64,
     },
 }
+
+/// Reason inside [`StateError::IncompatibleOption`] when a run ended with a
+/// [`RunFault`] and the composition does not declare
+/// [`Composition::device_can_stop`]. The machine stays inside the unfinished
+/// run: it refuses to run or save until a state is restored. The observer and
+/// the counters keep what the unfinished run recorded.
+pub const UNDECLARED_FAULT: &str = "Composition::device_can_stop is not declared";
 
 /// A fallible composition's reason for stopping before an exclusive edge.
 #[derive(Debug, Eq, PartialEq)]
@@ -3295,9 +3306,9 @@ impl<C: Composition> System<C> {
         if let Err((cut, fault)) =
             C::run_interval(&mut self.machine.sys, &mut run, reference_from, target)
         {
-            let mark = mark
-                .as_ref()
-                .expect("a fallible composition saves recovery");
+            let Some(mark) = &mark else {
+                return RunOutcome::StateError(StateError::IncompatibleOption(UNDECLARED_FAULT));
+            };
             return match self.retain_fault_prefix(
                 &mut run,
                 recovery,

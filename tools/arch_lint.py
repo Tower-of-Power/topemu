@@ -130,6 +130,10 @@ State and selector rules (ADR-0007 sections 9 and 12.2):
     comparison traits, selector comparisons, aliases and raw dispatch.
     Generated selector definitions are indexed, and their bodies and
     test-only items are outside the selector checks.
+  * Only the crate root names a directory that one processor's lock section
+    leaves out (section 12.1), or an item re-exported from it, and it
+    re-exports by name. A file that globs the crate root and reaches the
+    directory's types by inference alone is not seen.
 
 Lock files (ADR-0003 sections 6.1-6.3, 17): once a chip crate or
 tools/tablegen exists, schemas/*.lock, actions.lock and continuations.lock
@@ -845,6 +849,32 @@ def check_crates(root: Path, errors: list[str], rules: ArchitectureRules | None 
     return graph
 
 
+def check_families(root: Path, errors: list[str], graph: dict[str, set[str]], rules: ArchitectureRules) -> None:
+    """ADR-0064: `top-families` is data about systems, and the core never reads it."""
+    crate = "top-families"
+    if crate not in graph:
+        return
+    for dep in sorted(graph[crate]):
+        errors.append(f"'{crate}' must not depend on '{dep}': it depends on no workspace crate (ADR-0064)")
+    for name in sorted(rules.core_layer & graph.keys() - {crate, "top-cart"}):
+        if crate in graph[name]:
+            errors.append(f"'{name}' must not depend on '{crate}': of the core layer only 'top-cart' may (ADR-0064)")
+    # `cargo fmt` does not follow the `mod` lines a build script writes.
+    source = root / "crates" / crate / "src"
+    files = [path for directory in ("family", "listed") for path in sorted((source / directory).glob("*.rs"))]
+    if not files:
+        return
+    try:
+        result = subprocess.run(["rustfmt", "--check", "--edition", "2024", *map(str, files)],
+                                cwd=root, capture_output=True, text=True, check=False)
+    except FileNotFoundError:
+        errors.append(f"{crate}: rustfmt is not installed, so src/family and src/listed are not checked")
+        return
+    if result.returncode:
+        errors.append(f"{crate}: src/family and src/listed are not formatted; run rustfmt --edition 2024 "
+                      f"on each file:\n{(result.stdout + result.stderr).strip()}")
+
+
 def check_frontend_sources(root: Path, errors: list[str]) -> None:
     """Check the pure-layer crate attributes and workspace unsafe lint."""
     workspace_lints = load_toml(root / "Cargo.toml").get("workspace", {}).get("lints", {})
@@ -1518,6 +1548,12 @@ COMPARISON_TRAITS = {"PartialEq", "Eq", "PartialOrd", "Ord", "Hash"}
 COMPARISON_CALLS = {"eq", "ne", "cmp", "partial_cmp", "contains"}
 COMPARISON_OPERATORS = {"==", "!=", "<", "<=", ">", ">="}
 GENERATED_SELECTORS = {"top-m68000": {"tables.rs", "scc68070/tables.rs"}, "top-z80": {"tables.rs"}}
+# The actions of a processor. A second processor in a crate has its own ones in
+# `OwnAct`, and its `Act` also names those it shares.
+ACTION_SELECTORS = {"Act", "OwnAct"}
+# Directories one processor's lock section leaves out (ADR-0007 §12.1). The
+# generator reads the same file.
+LEFT_OUT = "tools/tablegen/left-out.txt"
 PRIMITIVE_TYPES = {
     "bool", "char", "str", "usize", "isize", "u8", "u16", "u32", "u64",
     "u128", "i8", "i16", "i32", "i64", "i128", "f32", "f64",
@@ -1930,10 +1966,17 @@ def import_paths(rust, start, end, prefix=()):
         start = stop + 1
 
 
-def imports(rust):
+def placed_imports(rust):
+    """Each import with the token index of its `use`."""
     for i, word in enumerate(rust.words):
         if word == "use":
-            yield from import_paths(rust, i + 1, rust.find(i + 1, len(rust.words), {";"}))
+            for path, name in import_paths(rust, i + 1, rust.find(i + 1, len(rust.words), {";"})):
+                yield i, path, name
+
+
+def imports(rust):
+    for _, path, name in placed_imports(rust):
+        yield path, name
 
 
 class RustFile:
@@ -2525,9 +2568,9 @@ def check_selectors(file, root, errors, selectors, enums, constants, selector_fi
         scope = inner[name]
         return resolved_module(file, path)[:len(scope)] != scope
 
-    for path, name in imports(rust):
+    for i, path, _ in placed_imports(rust):
         if path[-1] in inner and outer(path[-1], path):
-            file.report(errors, root, 0, f"import of another processor's selector {path[-1]} (D2)")
+            report(i, f"import of another processor's selector {path[-1]}")
     for i, word in enumerate(words):
         if word not in selectors:
             continue
@@ -2581,7 +2624,7 @@ def check_selectors(file, root, errors, selectors, enums, constants, selector_fi
         pats = [(start, guard, arrow, stop, set(named(rust.text(start, guard), self_type(i))))
                 for start, guard, arrow, stop in arms]
         selected = {ty for _, _, _, _, names in pats for ty, _ in names}
-        act = "Act" in selected or (
+        act = ACTION_SELECTORS & selected or (
             not selectors and ACTION_SCRUTINEE_RE.fullmatch(rust.text(i + 1, brace)))
         def has_catchall(start, guard):
             while words[start] == "(" and rust.ends.get(start) == guard - 1:
@@ -2610,7 +2653,7 @@ def check_selectors(file, root, errors, selectors, enums, constants, selector_fi
             missing = selectors[ty] - covered
             if missing:
                 report(i, f"selector {ty} dispatch omits {', '.join(sorted(missing))}")
-        if "Act" in selected:
+        if ACTION_SELECTORS & selected:
             for _, _, arrow, stop, _ in pats:
                 if any(file.source[rust.offsets[k]].isdigit() or words[k] in constants
                        for k in range(arrow + 1, stop)):
@@ -2679,6 +2722,53 @@ def check_selectors(file, root, errors, selectors, enums, constants, selector_fi
             rhs = rust.text(i + 2, end)
             if any(named(lhs, self_type(i))) or any(named(rhs, self_type(i))):
                 report(i, "comparison against a named selector variant")
+
+
+def check_left_out_directories(root, errors, files=None, *, rules: ArchitectureRules | None = None):
+    """Only the crate root names a directory a lock section leaves out (ADR-0007 §12.1).
+
+    The section would otherwise hash code that reaches a file it does not hash.
+    """
+    listed = root / LEFT_OUT
+    if not listed.is_file():
+        return
+    rules = rules if rules is not None else architecture_rules(root, errors)
+    files = files if files is not None else rust_files(root, rules.chip_crates)
+    for number, row in enumerate(listed.read_text(encoding="utf-8").splitlines(), 1):
+        if not row.strip() or row.startswith("#"):
+            continue
+        fields = row.split()
+        if len(fields) != 3:
+            errors.append(f"{LEFT_OUT}: line {number}: expected section, crate and directory")
+            continue
+        _, package, directory = fields
+        source, *module = Path(directory).parts
+        if source != "src" or not module:
+            errors.append(f"{LEFT_OUT}: line {number}: {directory} is not a directory under src/")
+            continue
+        module = tuple(module)
+        chip = [file for file in files if file.package == package]
+        crate_root = next((file for file in chip if not file.module), None)
+        if crate_root is None or not any(file.module[:len(module)] == module for file in chip):
+            errors.append(f"{LEFT_OUT}: {package} has no {directory} that the lint reads")
+            continue
+        # A re-export gives the module's items a second name.
+        used = list(placed_imports(crate_root.rust))
+        names = {module[-1]} | {name for _, path, name in used
+                                if module[-1] in path and name != "*"}
+        for i, path, name in used:
+            if name == "*" and names.intersection(path):
+                crate_root.report(errors, root, crate_root.rust.offsets[i],
+                                  f"glob import from {directory}: the crate root names what it "
+                                  "re-exports (ADR-0007 §12.1)")
+        for file in chip:
+            if file is crate_root or file.module[:len(module)] == module:
+                continue
+            for i, word in enumerate(file.rust.words):
+                if word in names:
+                    file.report(errors, root, file.rust.offsets[i],
+                                f"names {word} of {directory}, which a lock section of this crate "
+                                "leaves out (ADR-0007 §12.1)")
 
 
 def check_upc_assignments(root: Path, errors: list[str], *, rules: ArchitectureRules | None = None) -> None:
@@ -2805,6 +2895,7 @@ def run_checks(root: Path, target_dir: Path | None) -> int:
     errors: list[str] = list(DATA_ERRORS)
     rules = architecture_rules(root, errors)
     graph = check_crates(root, errors, rules)
+    check_families(root, errors, graph, rules)
     if (root / "Cargo.toml").is_file():
         check_frontend_sources(root, errors)
         check_frontend_resolve(root, errors)
@@ -2819,6 +2910,7 @@ def run_checks(root: Path, target_dir: Path | None) -> int:
     files = rust_files(root, rules.core_layer)
     check_scalar_defaults(root, errors, files, rules=rules)
     check_action_matches(root, errors, files, rules=rules)
+    check_left_out_directories(root, errors, files, rules=rules)
     check_upc_assignments(root, errors, rules=rules)
     check_inspect_mux(root, errors)
     check_hacks(root, errors)

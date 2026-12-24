@@ -10,7 +10,7 @@ use top_workbench::{
 
 use super::{Cheats, Command, CommandError, Driver, Event, HostEvent, Reply, StateError};
 use crate::movie::{
-    self, Deck, Door, MovieCommand, MovieEvent, MovieRefusal, Playback, SEAT, check_digests,
+    self, Deck, Door, MovieCommand, MovieEvent, MovieRefusal, Playback, SEAT, Turn, check_digests,
 };
 
 /// A cue of the player that the driver carries out before the turn.
@@ -43,11 +43,11 @@ impl Driver<'_> {
         }
         match (&self.movie.deck, door) {
             (Deck::Idle, _) | (_, Door::Back) => Ok(()),
-            (Deck::Recording(_), Door::Event) if self.movie.turn_open => {
+            (Deck::Recording(_), Door::Event) if self.movie.turn_open() => {
                 Err(MovieRefusal::InsideField)
             }
             (Deck::Recording(_), Door::Event | Door::Write) => {
-                if !self.movie.turn_open {
+                if !self.movie.turn_open() {
                     self.anchor_if_due();
                 }
                 Ok(())
@@ -82,7 +82,7 @@ impl Driver<'_> {
         };
         let refusals = [
             (!self.movie.idle(), MovieRefusal::Active),
-            (self.movie.turn_open, MovieRefusal::InsideField),
+            (self.movie.turn_open(), MovieRefusal::InsideField),
             (self.meganet.is_some(), MovieRefusal::OutsideLine),
             (cheats, MovieRefusal::Cheats),
             // The flag stays, so a later write could not be seen.
@@ -180,7 +180,7 @@ impl Driver<'_> {
             Deck::Idle => Err(MovieRefusal::Idle),
             Deck::Recording(recorder) => {
                 // Inside a field there is no state of a position to hash.
-                let marks = if self.movie.turn_open {
+                let marks = if self.movie.turn_open() {
                     None
                 } else {
                     self.marks().ok()
@@ -251,7 +251,7 @@ impl Driver<'_> {
         let Some(anchor) = anchor.cloned() else {
             return Err(MovieRefusal::OffTimeline.into());
         };
-        if self.movie.turn_open {
+        if self.movie.turn_open() {
             return Err(MovieRefusal::InsideField.into());
         }
         let before = crate::session::checkpoint(&mut *self.session).map_err(MovieRefusal::Hash)?;
@@ -304,7 +304,7 @@ impl Driver<'_> {
     /// Save a state. A recording remembers the file, so that it can go back to
     /// it.
     pub(super) fn save_state(&mut self, label: &str) -> Result<Reply, CommandError> {
-        let marks = if self.movie.recorder().is_some() && !self.movie.turn_open {
+        let marks = if self.movie.recorder().is_some() && !self.movie.turn_open() {
             self.marks().ok()
         } else {
             None
@@ -360,7 +360,7 @@ impl Driver<'_> {
         let Deck::Playing(playback) = &self.movie.deck else {
             return Err(MovieRefusal::Idle);
         };
-        if self.movie.turn_open {
+        if self.movie.turn_open() {
             return Err(MovieRefusal::InsideField);
         }
         if playback.unchecked {
@@ -430,7 +430,8 @@ impl Driver<'_> {
     /// Before a field runs: write the anchor that is due, or feed the machine
     /// the records of this turn. False if the playback paused here instead.
     pub(super) fn begin_turn(&mut self) -> bool {
-        if self.movie.idle() || self.movie.turn_open {
+        self.movie.resume();
+        if self.movie.idle() || self.movie.turn_open() {
             return true;
         }
         if self.movie.ended() {
@@ -492,9 +493,9 @@ impl Driver<'_> {
     /// After a run: whether the field is complete, which ends the turn.
     pub(super) fn end_turn(&mut self, complete: bool) {
         self.movie.fresh = false;
-        self.movie.turn_open = !complete;
-        if complete && let Some(recorder) = self.movie.recorder() {
-            recorder.end_turn();
+        self.movie.turn = if complete { Turn::Complete } else { Turn::Open };
+        if complete {
+            self.movie.end_turn();
         }
     }
 }

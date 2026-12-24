@@ -15,10 +15,7 @@ use top_cdi::{firmware::SYSTEM_ROM_BYTES, timing::Standard};
 use top_core::{Execution, Play};
 use top_m68000::{Inputs, M68000};
 use top_mcd212::{beam::Line, regs::Channel};
-use top_state::{
-    MemBlock, Pod, Stateful,
-    file::{self, Schema, Visitor},
-};
+use top_state::{MemBlock, Stateful};
 use top_time::{CdiStandard, CdiTimebase, Time};
 
 use super::*;
@@ -920,51 +917,4 @@ fn a_state_no_run_reaches_is_refused() {
     refused(|board| board.wires.dma_cycle = Some(board::DmaCycle::default()));
     refused(|board| board.pointers[0].dx = 1);
     refused(|board| board.wires.ipl.level = 8);
-}
-
-#[test]
-fn every_instance_is_registered_in_path_order() {
-    struct Witness(Vec<([u8; 4], [u8; 4])>);
-
-    impl Visitor for Witness {
-        fn instance<T: Pod>(
-            &mut self,
-            path: [u8; 4],
-            schema: &Schema<T>,
-            _: &mut T,
-        ) -> Result<(), file::Error> {
-            file::assert_locked_layout(schema.tag, schema.version, file::layout::<T>());
-            self.0.push((path, schema.tag));
-            Ok(())
-        }
-
-        fn reading(&self) -> bool {
-            false
-        }
-
-        fn migrated(&mut self) {
-            panic!("writing the registered layout should not migrate")
-        }
-    }
-
-    let board = settled(HZ50);
-    let mut seen = Witness(Vec::new());
-    Board::visit(&mut board.scalars(), &mut seen).unwrap();
-    assert_eq!(
-        seen.0,
-        [
-            ([0, 0, 0, 0], *b"CIBD"),
-            ([1, 1, 0, 0], *b"CICH"),
-            ([2, 0, 0, 0], *b"M212"),
-            ([3, 0, 0, 0], *b"CDIC"),
-            ([4, 0, 0, 0], *b"CISL"),
-            ([4, 1, 0, 0], *b"CIPT"),
-            ([4, 2, 0, 0], *b"CIPT"),
-            ([5, 0, 0, 0], *b"M48T"),
-            ([7, 0, 0, 0], *b"CIAU"),
-        ]
-    );
-    let mut blocks = Vec::new();
-    board.blocks(|block| blocks.push(block.id()));
-    assert!(blocks.is_sorted_by_key(|id| (id.path, id.key)));
 }

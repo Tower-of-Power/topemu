@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 # The one core-layer file that may name the host's floating-point types, and the crates that may
-# depend on its crate (ADR-0068 sections 2.1 and 2.2). Processors are not among them.
+# depend on its crate (ADR-0068 sections 2.1 and 2.2). top-session is there for the check of
+# section 2.3 only. Processors are not among them.
 [host_float]
-"crates/top-hostfloat/src/host.rs" = ["top-gles1", "top-pvr2"]
+"crates/top-hostfloat/src/host.rs" = ["top-gles1", "top-pvr2", "top-session"]
