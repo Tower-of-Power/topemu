@@ -308,6 +308,14 @@ impl Shell {
             };
             list.player(Game, name, true, command);
         }
+        if model.status.console_panel {
+            list.player(
+                Game,
+                t!("shell-menu-console-panel"),
+                true,
+                ShellCommand::ToggleConsolePanel,
+            );
+        }
         if model.status.stick_calibration {
             list.player(
                 Game,

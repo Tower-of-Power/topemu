@@ -2189,6 +2189,46 @@ screen-overlay-room-help = Quanto a película aparece onde a imagem é escura.
 screen-overlay-reset = Cobrir a imagem inteira
 # Context: Title of the joystick calibration dialog; $port is the console port, 1 to 4. Room: one line.
 calibration-title = Calibrar joystick, porta { $port }
+# Context: Title of the stick calibration dialog; $number is the player's controller, from 1. Room: one line.
+calibration-title-left-stick = Calibrar controle { $number }, analógico esquerdo
+# Context: Title of the stick calibration dialog; $number is the player's controller, from 1. Room: one line.
+calibration-title-right-stick = Calibrar controle { $number }, analógico direito
+# Context: Title of the dialog that adjusts one stick, trigger or knob. $control is the control and its port. Room: one line.
+adjust-title = Ajustar { $control }
+# Context: Adjust dialog, above a bar that follows the player's stick or trigger; also the bar's accessible name. Room: one line.
+adjust-place = Posição atual
+# Context: Adjust dialog, choice for a knob: it goes where the stick is. Room: ~26 characters.
+adjust-follow = Seguir o analógico
+# Context: Adjust dialog, choice for a knob: it turns for as long as the stick is held. Room: ~26 characters.
+adjust-turn = Girar enquanto segura
+# Context: Adjust dialog, slider in percent: how far or fast the control moves. Room: ~20 characters.
+adjust-sensitivity = Sensibilidade
+# Context: Adjust dialog, slider in percent: travel near the rest of a stick or trigger that does nothing. Room: ~20 characters.
+adjust-dead-zone = Zona morta
+# Context: Adjust dialog button: exchanges the control's two directions. Room: ~18 characters.
+adjust-reverse = Inverter
+# Context: Adjust dialog button: puts the knob of the running game in its middle. Room: ~18 characters.
+adjust-center = Centralizar
+# Context: Adjust dialog button: opens the calibration of the stick. Room: ~22 characters.
+adjust-calibrate = Calibrar analógico…
+# Context: Adjust dialog button that closes it. Every change is already in use. Room: ~16 characters.
+adjust-done = Concluir
+# Context: Game menu item, command palette row and quick menu item: shows the switches and knobs on the case of the emulated console. Room: ~24 characters.
+shell-menu-console-panel = Controles do console
+# Context: Title of the window with the switches and knobs on the case of the emulated console. Room: ~24 characters.
+console-panel-title = Controles do console
+# Context: Console controls window: a switch is on. Room: ~8 characters.
+console-panel-on = Ligado
+# Context: Console controls window: a switch is off. Room: ~8 characters.
+console-panel-off = Desligado
+# Context: Console controls window, button beside a knob: puts it in its middle. Room: ~12 characters.
+console-panel-center = Centralizar
+# Context: Console controls window, accessible name of "Center". $control is the knob. Read by screen readers only.
+console-panel-center-for = Centralizar { $control }
+# Context: Console controls window, help for players using a gamepad. South and East are button positions. Room: two lines.
+console-panel-pad-hint = Cima e baixo escolhem, esquerda e direita mudam. O botão de baixo alterna ou centraliza. O da direita fecha.
+# Context: Console controls window, while a recorded movie plays. Room: one line.
+console-panel-movie = A gravação move estes controles.
 # Context: Joystick calibration, step 1. Room: two lines.
 calibration-rest = Solte o analógico e escolha Avançar.
 # Context: Joystick calibration, step 2. Room: two lines.

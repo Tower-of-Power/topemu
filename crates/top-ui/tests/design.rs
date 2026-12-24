@@ -5837,7 +5837,7 @@ fn joystick_calibration_saves_only_a_full_circle() {
     let mut gallery = gallery();
     let mut calibration = Calibration::default();
     let at = |position| CalibrationModel {
-        port: 0,
+        title: "Calibrate joystick, port 1",
         position,
         least_travel: 8_000,
     };
@@ -5867,6 +5867,115 @@ fn joystick_calibration_saves_only_a_full_circle() {
             max: [30_000, 30_000],
         }))
     );
+}
+
+/// The adjustments of a knob that a stick drives.
+#[test]
+fn the_adjust_dialog_shows_the_place_and_reports_a_choice() {
+    use top_ui::adjust::{Adjust, AdjustAction, AdjustModel};
+
+    let mut gallery = gallery();
+    let mut dialog = Adjust::default();
+    let model = AdjustModel {
+        name: "Speed on console",
+        place: Some(0.4),
+        one_way: false,
+        moving: false,
+        sensitivity: 100,
+        dead_zone: Some(15),
+        turn: Some(false),
+        center: true,
+        calibrate: true,
+    };
+    let mut actions = Vec::new();
+    gallery.page([], |ui| actions.extend(dialog.show(ui, &model)));
+    let shown = gallery
+        .see()
+        .page([], |ui| actions.extend(dialog.show(ui, &model)));
+    shown.dump("adjust-knob");
+    assert_eq!(actions, []);
+    for (role, name, action) in [
+        (
+            Role::RadioButton,
+            "Turn while held",
+            AdjustAction::Turn(true),
+        ),
+        (Role::Button, "Reverse", AdjustAction::Reverse),
+        (Role::Button, "Center", AdjustAction::Center),
+        (Role::Button, "Done", AdjustAction::Done),
+    ] {
+        let click = shown.click(role, name);
+        gallery.page([click], |ui| actions.extend(dialog.show(ui, &model)));
+        gallery.page([], |ui| actions.extend(dialog.show(ui, &model)));
+        assert_eq!(std::mem::take(&mut actions), [action], "{name}");
+    }
+}
+
+/// The switches and knobs of a console, for the mouse and for a controller.
+#[test]
+fn the_console_panel_moves_a_knob_and_a_switch() {
+    use top_host_api::DevicePath;
+    use top_ui::{
+        PadAction,
+        console_panel::{ConsoleAction, ConsoleLevel, ConsolePanel, ConsoleRow},
+    };
+
+    let row = |control, name: &str, level, value| ConsoleRow {
+        path: DevicePath::CONSOLE,
+        control,
+        name: name.into(),
+        level,
+        value,
+    };
+    let knob = ConsoleLevel::Knob { low: 0, high: 100 };
+    let rows = [
+        row("speed", "Speed", knob, 20),
+        row("expert", "Expert", ConsoleLevel::Switch, 0),
+    ];
+    let set = |control, value| ConsoleAction::Set {
+        path: DevicePath::CONSOLE,
+        control,
+        value,
+    };
+    let mut gallery = gallery();
+    let mut panel = ConsolePanel::default();
+    panel.open(true);
+    let mut actions = Vec::new();
+    gallery.page([], |ui| actions.extend(panel.show(ui.ctx(), &rows, false)));
+    let shown = gallery
+        .see()
+        .page([], |ui| actions.extend(panel.show(ui.ctx(), &rows, false)));
+    shown.dump("console-panel");
+    for press in [
+        PadAction::Right,
+        PadAction::Confirm,
+        PadAction::Down,
+        PadAction::Confirm,
+    ] {
+        gallery.page([pad_press(press)], |ui| {
+            actions.extend(panel.show(ui.ctx(), &rows, false));
+        });
+    }
+    assert_eq!(
+        std::mem::take(&mut actions),
+        [set("speed", 25), set("speed", 50), set("expert", 1)]
+    );
+    // A movie sets the controls.
+    gallery.page([pad_press(PadAction::Confirm)], |ui| {
+        actions.extend(panel.show(ui.ctx(), &rows, true));
+    });
+    assert_eq!(actions, []);
+    gallery.page([], |ui| actions.extend(panel.show(ui.ctx(), &rows, false)));
+    let click = shown.click(Role::CheckBox, "Expert");
+    gallery.page([click], |ui| {
+        actions.extend(panel.show(ui.ctx(), &rows, false));
+    });
+    gallery.page([], |ui| actions.extend(panel.show(ui.ctx(), &rows, false)));
+    assert_eq!(std::mem::take(&mut actions), [set("expert", 1)]);
+    assert!(!panel.takes_pad(), "the pointer gives the controllers back");
+    gallery.page([], |ui| actions.extend(panel.show(ui.ctx(), &[], false)));
+    assert_eq!(actions, [ConsoleAction::Close]);
+    assert!(!panel.is_open());
 }
 
 /// A shaded copy into the sample bitmap's rows.

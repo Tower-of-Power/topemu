@@ -471,6 +471,23 @@ fn a_guided_setup_takes_sticks_triggers_and_stick_buttons() {
     assert!(shown[2].contains("right stick: right"), "{shown:?}");
     assert!(shown[3].contains("right trigger"), "{shown:?}");
 
+    // Test mode lights what is held, and leaves the last one lit.
+    let lit = |app: &Desktop<Pads>| -> Vec<usize> {
+        let rows = app.controls_page().ports[0].rows.clone();
+        (0..rows.len()).filter(|&row| rows[row].pressed).collect()
+    };
+    app.settings_window.start_test_mode();
+    assert!(app.take_capture(&[]));
+    assert_eq!(lit(&app), [2, 3]);
+    assert!(!app.take_capture(&[]), "nothing new");
+    *pads.0.lock().unwrap() = (Sticks::default(), Triggers::default());
+    assert!(!app.take_capture(&[]));
+    assert_eq!(lit(&app), [2, 3]);
+    assert!(app.take_capture(&[Control::Gamepad(0, Button::L3)]));
+    assert_eq!(lit(&app), [0]);
+    assert!(app.take_capture(&[Control::Key(0x29)]));
+    assert!(lit(&app).is_empty());
+
     // An older page does not take the new buttons.
     open_system_controls(&mut app, System::MegaDrive);
     let rows = app.controls_page().ports[0].rows.clone();
@@ -484,7 +501,11 @@ fn a_guided_setup_takes_sticks_triggers_and_stick_buttons() {
 fn the_panel_has_the_keys_of_the_devices_plugged_in() {
     use top_host_api::DevicePath;
     let paths = |devices| -> Vec<_> {
-        declared_controls::plugged_keys(declared_double::PORTS, devices)
+        let mut status = top_runtime::PortStatus::default();
+        for (port, device) in status.devices.iter_mut().zip::<[Option<u32>; 2]>(devices) {
+            *port = device;
+        }
+        declared_controls::plugged_keys(declared_double::PORTS, &status)
             .into_iter()
             .map(|(path, _)| path)
             .collect()
@@ -508,4 +529,77 @@ fn the_keys_of_a_second_pad_are_no_default_shortcut() {
             );
         }
     }
+}
+
+#[test]
+fn the_adjustments_of_a_declared_control_are_stored() {
+    use top_ui::{adjust::AdjustAction, calibration::Travel};
+    let scratch = Scratch::new("declared-adjust");
+    let mut app = declared_desktop(&scratch.0.join("config"));
+    let rows = app.controls_page().ports[0].rows.clone();
+    let offered: Vec<_> = rows.iter().map(|row| row.adjust).collect();
+    assert_eq!(offered, [false, true, false, true], "once for a control");
+    assert!(app.adjust_pass().is_none());
+    app.binding_edit(BindingEdit::Adjust(BindingTarget { port: 0, row: 1 }));
+    assert!(app.adjust_pass().is_some());
+
+    let act = |app: &mut Desktop, action| {
+        app.handle_adjust(declared_controls::AdjustActions {
+            adjust: vec![action],
+            calibration: None,
+        });
+    };
+    act(&mut app, AdjustAction::Sensitivity(60));
+    act(&mut app, AdjustAction::DeadZone(25));
+    let stored = app.config.settings.options["input.double-hand.0.tilt"].clone();
+    assert!(
+        stored.contains(r#""sensitivity":60"#) && stored.contains(r#""dead_zone":25"#),
+        "{stored}"
+    );
+    act(&mut app, AdjustAction::Reverse);
+    let left = declared_row(&app, 0, 1).controller.unwrap();
+    assert!(left.contains("left stick: right"), "{left}");
+    // No game runs: there is nothing to put in the middle.
+    act(&mut app, AdjustAction::Center);
+
+    act(&mut app, AdjustAction::Calibrate);
+    app.handle_adjust(declared_controls::AdjustActions {
+        adjust: Vec::new(),
+        calibration: Some((
+            (0, top_host_api::controls::Side::Left),
+            top_ui::calibration::CalibrationAction::Save(Travel {
+                centre: [0, 0],
+                min: [-20_000, -20_000],
+                max: [20_000, 20_000],
+            }),
+        )),
+    });
+    assert_eq!(
+        app.config.settings.options["stick.0.left.calibration"],
+        "0,0,-20000,-20000,20000,20000"
+    );
+    act(&mut app, AdjustAction::Done);
+    assert!(app.adjust_pass().is_none());
+}
+
+#[test]
+fn the_console_panel_has_what_stays() {
+    use top_host_api::{DevicePath, controls::DeviceInput};
+    use top_ui::console_panel::ConsoleLevel;
+    let mut status = top_runtime::PortStatus::default();
+    let rows = |status: &top_runtime::PortStatus| {
+        declared_controls::console_rows(declared_double::PORTS, status)
+    };
+    assert_eq!(rows(&status), [], "the machine reports no levels");
+    let mut levels = DeviceInput::default();
+    levels.axes[0] = 40;
+    status.console = Some(levels);
+    status.levels[0] = Some(DeviceInput::default());
+    let shown = rows(&status);
+    assert_eq!(shown.len(), 1, "a hand controller has nothing that stays");
+    assert_eq!(
+        (shown[0].path, shown[0].control, shown[0].value),
+        (DevicePath::CONSOLE, "speed", 40)
+    );
+    assert_eq!(shown[0].level, ConsoleLevel::Knob { low: 0, high: 255 });
 }

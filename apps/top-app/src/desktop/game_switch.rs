@@ -1171,6 +1171,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.screen_overlay = super::screen_overlay::ScreenOverlayDesk::default();
         self.a8_type_prompt = None;
         self.a8 = super::a8::A8Desk::default();
+        self.console_panel.close();
         self.nes_board_prompt = None;
         self.pce_order_prompt = None;
         self.a7800_board_prompt = None;
