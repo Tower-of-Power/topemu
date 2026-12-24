@@ -13,4 +13,4 @@ filed_from: "[Game.com research note](../research/gamecom/README.md)"
 - **Why it matters** — Most titles play samples through the DAC register over the tone channels.
 - **What the references say** — MAME (commit `43299ee947b3`) marks its converters as unknown parts, mixes the 8-bit DAC at 0.5 and each wave channel at 0.25, and lets a DAC write through only when the control register enables the DAC and no tone channel. Its notes say that sample playback has the wrong speed in places.
 - **How it could be settled** — Recordings at the headphone jack and at the chip pin, with one source active at a time.
-- **Current implementation choice** — Nothing is implemented yet. The mix ratios will be named constants that point here.
+- **Current implementation choice** — `Output::mix` uses the MAME ratio: the DAC at full scale is as strong as both wave channels at full level. No filter is applied.

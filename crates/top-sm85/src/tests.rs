@@ -5,12 +5,14 @@
 
 extern crate std;
 
-use std::{vec, vec::Vec};
+use std::{string::ToString, vec, vec::Vec};
 
 use top_state::Stateful;
 
 use crate::{
-    Access, Bus, Layout, Sm85, Standby, Step, flag,
+    Access, Bus, Layout, Sm85, Standby, Step,
+    disasm::Instruction,
+    flag,
     state::{PS0_IM, PS0_RP, RESET_PC, SYS_SPC, VECTOR_BASE},
     table::{Evidence, Mnemonic, Mode, TABLE, pair_register},
 };
@@ -729,4 +731,100 @@ fn illegal_trap_round_trip() {
     assert_eq!(cpu.registers().pc, 0x3000);
     run(&mut cpu, &mut ram, 1);
     assert_eq!(cpu.registers(), before);
+}
+
+fn control_flow(mnemonic: Mnemonic) -> bool {
+    use Mnemonic as M;
+    matches!(
+        mnemonic,
+        M::Jmp | M::Br | M::Call | M::Cals | M::Ret | M::Iret | M::Dbnz | M::Bbc | M::Bbs
+    )
+}
+
+/// The listing and the executor agree on every first and second byte:
+/// what is an instruction, and how long it is.
+#[test]
+fn listing_matches_the_executor() {
+    for opcode in 0..=u8::MAX {
+        for operand in 0..=u8::MAX {
+            let bytes = [opcode, operand, 0x81, 0x82];
+            let mut ram = Ram::program(&bytes);
+            let mut cpu = Sm85::new(LAYOUT);
+            let step = cpu.step(&mut ram);
+            let instruction = Instruction {
+                address: RESET_PC,
+                bytes,
+            };
+            let ran = matches!(step, Step::Done { .. });
+            assert_eq!(instruction.is_established(), ran, "{bytes:02x?}");
+            assert_eq!(instruction.to_string().starts_with("DB "), !ran);
+            if ran && !control_flow(TABLE[usize::from(opcode)].mnemonic) {
+                let length = cpu.registers().pc - RESET_PC;
+                assert_eq!(u16::from(instruction.length()), length, "{bytes:02x?}");
+            }
+        }
+    }
+}
+
+/// One line for each operand layout. Mnemonics from \[1].
+#[test]
+fn listing_text() {
+    let cases: [(&[u8], &str); 44] = [
+        (&[0x00, 0x80], "CLR 80h"),
+        (&[0x11, 0x0a], "ADD R1, R2"),
+        (&[0x18, 0x82], "INCW 82h"),
+        (&[0x1a, 0x19], "NEG @R3"),
+        (&[0x1b, 0x18], "INC @R3"),
+        (&[0x1d, 0x0b, 0x10], "BSET 10h(R1), #3"),
+        (&[0x1c, 0x07, 0x20], "BCLR FF20h, #7"),
+        (&[0x28, 0x51], "MOV R2, (R1)+"),
+        (&[0x28, 0x99, 0x02], "MOV R3, 02h(R1)"),
+        (&[0x28, 0x98, 0x02], "MOV R3, 02h"),
+        (&[0x29, 0xd9], "MOV -(R1), R3"),
+        (&[0x2b, 0x00, 0x20, 0x04], "BBS FF20h, #0, 1028h"),
+        (&[0x2c, 0x80], "EXTS 80h"),
+        (&[0x2d, 0x80], "DB 2Dh"),
+        (&[0x2e, 0x10], "MOV PS0, #10h"),
+        (&[0x2f, 0x80, 0x01], "BTST 80h, #01h"),
+        (&[0x31, 0x0a], "ADD R1, @RR2"),
+        (&[0x38, 0xba, 0x01, 0x00], "MOV R7, 0100h(RR2)"),
+        (&[0x38, 0xb8, 0x01, 0x00], "MOV R7, 0100h"),
+        (&[0x3b, 0x62], "MOVW (RR2)+, RR4"),
+        (&[0x3c, 0x0a], "MOVW RR8, RR2"),
+        (&[0x3e, 0x02], "JMP RR2"),
+        (&[0x3f, 0x40, 0x20, 0x00], "CALL @2000h"),
+        (&[0x3f, 0x48, 0x20, 0x00], "CALL @2000h(R1)"),
+        (&[0x3f, 0x80], "DB 3Fh"),
+        (&[0x48, 0x80, 0x81], "MOV 81h, 80h"),
+        (&[0x49, 0x12, 0x34], "CALL 1234h"),
+        (&[0x4b, 0x80, 0x12, 0x34], "MOVW 80h, #1234h"),
+        (&[0x4d, 0x05, 0x80], "MULT 80h, #05h"),
+        (&[0x4e, 0x03, 0x80], "BMOV BF, 80h, #3"),
+        (&[0x4e, 0x43, 0x80], "BMOV 80h, #3, BF"),
+        (&[0x4f, 0xc3, 0x80], "BXOR BF, 80h, #3"),
+        (&[0x5b, 0x82, 0x10, 0x55], "MOV 10h(R2), #55h"),
+        (&[0x5f, 0x80, 0xf0, 0x0a], "MOVM 80h, #F0h, #0Ah"),
+        (&[0x71, 0xfe], "DBNZ R1, 1020h"),
+        (&[0x79, 0x12, 0x34], "MOVW RR8, #1234h"),
+        (&[0x8b, 0x80, 0x02], "BBS 80h, #3, 1025h"),
+        (&[0x9e, 0x12, 0x34], "JMP NZ, 1234h"),
+        (&[0xa1, 0x80], "BCLR 80h, #1"),
+        (&[0xb9, 0x80], "MOV 80h, R1"),
+        (&[0xca, 0x55], "MOV 12h, #55h"),
+        (&[0xd8, 0x10], "BR T, 1032h"),
+        (&[0xe1, 0x23], "CALS 1123h"),
+        (&[0xf9], "IRET"),
+    ];
+    for (code, text) in cases {
+        let mut bytes = [0; 4];
+        bytes[..code.len()].copy_from_slice(code);
+        let instruction = Instruction {
+            address: 0x1020,
+            bytes,
+        };
+        assert_eq!(instruction.to_string(), text);
+        if !text.starts_with("DB") {
+            assert_eq!(usize::from(instruction.length()), code.len(), "{text}");
+        }
+    }
 }

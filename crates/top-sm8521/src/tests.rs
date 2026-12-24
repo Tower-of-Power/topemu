@@ -16,6 +16,7 @@ use crate::{
     interrupt::{InterruptControl, Source, recognised_levels},
     lcd::{COLUMN_LEN, DISPLAY_ON, LcdControl, SECOND_PAGE, VIDEO_RAM_LEN},
     mmu::Mmu,
+    sound::Output,
     timer::{CLOCK_MINUTES, CLOCK_RUN, ClockTimer, TIMER_RUN, Timer, prescale},
 };
 
@@ -365,4 +366,171 @@ fn time_base_is_exact() {
     assert_eq!(file.read(0x13), 0);
     file.advance(1);
     assert_eq!(file.read(0x13), 0x10);
+}
+
+/// Quirk 10: a copy one pixel to the right over itself repeats the first
+/// pixel, because it reads what it has just written.
+#[test]
+fn dma_overlap() {
+    let mut memory = Memory::new();
+    memory.video[0] = 0b01_10_11_00;
+    let mut dma = Dma {
+        control: START | OVERWRITE,
+        size: [2, 0],
+        destination: [1, 0],
+        palette: PLAIN,
+        ..Dma::default()
+    };
+    dma.run(&mut memory, 40);
+    assert_eq!(memory.video[0], 0b01_01_01_01);
+}
+
+/// Quirk 10: in each mode, a block that leaves its page goes on at the
+/// start of the same page. In video RAM, line 204 is the last that
+/// starts inside it.
+#[test]
+fn dma_page_crossing() {
+    // (mode, source, destination, cell read by the second row, cell it writes)
+    let cases = [
+        (
+            0x00,
+            [0, 204],
+            [0, 0],
+            (Space::VideoRam, 8),
+            (Space::VideoRam, 40),
+        ),
+        (
+            0x00,
+            [0, 0],
+            [0, 204],
+            (Space::VideoRam, 40),
+            (Space::VideoRam, 8),
+        ),
+        (
+            0x02,
+            [0, 255],
+            [0, 0],
+            (Space::External, 0x4000),
+            (Space::VideoRam, 40),
+        ),
+        (
+            0x04,
+            [0, 127],
+            [0, 0],
+            (Space::ExtendedRam, 0),
+            (Space::VideoRam, 40),
+        ),
+        (
+            0x06,
+            [0, 0],
+            [0, 127],
+            (Space::VideoRam, 40),
+            (Space::ExtendedRam, 0),
+        ),
+    ];
+    for (mode, source, destination, from, to) in cases {
+        let mut memory = Memory::new();
+        memory.space(from.0)[from.1] = 0b10_00_00_00;
+        let mut dma = Dma {
+            control: START | mode,
+            source,
+            size: [0, 1],
+            destination,
+            palette: PLAIN,
+            bank: 1,
+            ..Dma::default()
+        };
+        dma.run(&mut memory, 40);
+        assert_eq!(memory.space(to.0)[to.1], 0b10_00_00_00, "{mode:02x}");
+    }
+}
+
+/// Collect the changes of the output over `ticks`, played in pieces.
+fn changes(file: &mut RegisterFile, ticks: u32, piece: u32) -> Vec<(u32, Output)> {
+    let mut heard = Vec::new();
+    let mut start = 0;
+    while start < ticks {
+        let length = piece.min(ticks - start);
+        file.play(length, |offset, output| {
+            heard.push((start + offset, output));
+        });
+        start += length;
+    }
+    heard
+}
+
+/// Quirks 14 and 15: exact sample times, however the time is divided, and
+/// a pass that ends after the channel is switched off.
+#[test]
+fn wave_channels() {
+    let mut file = RegisterFile::default();
+    // Samples 1, 2 .. 15, 0 and again; the second channel holds 15.
+    for index in 0..16u16 {
+        let low = u8::try_from(2 * index + 1).unwrap() & 15;
+        let high = u8::try_from(2 * index + 2).unwrap() & 15;
+        file.write(0x60 + index, high << 4 | low);
+        file.write(0x70 + index, 0xff);
+    }
+    // Level bits 7..5 do not count.
+    for (address, value) in [(0x42, 0xe2), (0x44, 31), (0x46, 1), (0x47, 4), (0x49, 9)] {
+        file.write(address, value);
+    }
+    file.write(0x40, 0x83);
+    let mut pieces = file;
+    let pace = 4 * 0x104;
+    let heard = changes(&mut file, 40 * pace, u32::MAX);
+    assert_eq!(heard, changes(&mut pieces, 40 * pace, 7));
+    assert_eq!(file, pieces);
+    let expected: Vec<_> = (0..40u32)
+        .map(|step| {
+            let sample = u16::try_from((step + 1) % 16).unwrap();
+            let waves = [2 * sample, 15 * 31];
+            (step * pace, Output { waves, dac: 0 })
+        })
+        .collect();
+    assert_eq!(heard, expected);
+    // Eight samples of the second pass are out; the other 24 follow.
+    file.write(0x40, 0);
+    assert_eq!(changes(&mut file, 100 * pace, 1000).len(), 24);
+}
+
+/// Quirk 16: DAC writes appear at the ticks they were made, and only
+/// while the DAC is on alone.
+#[test]
+fn dac_writes() {
+    let mut file = RegisterFile::default();
+    let mut heard = Vec::new();
+    let mut now = 0;
+    for (control, value, ticks) in [
+        (0x88, 10, 100),
+        (0x88, 20, 33),
+        (0x88, 20, 50),
+        (0x89, 30, 64),
+        (0x08, 40, 64),
+        (0x88, 50, 7),
+    ] {
+        file.write(0x40, control);
+        file.write(0x4e, value);
+        file.play(ticks, |offset, output| {
+            heard.push((now + offset, output.dac));
+        });
+        now += ticks;
+        assert_eq!(file.read(0x4e), value);
+    }
+    assert_eq!(heard, [(100, 10), (133, 20), (318, 50)]);
+}
+
+/// U-4442: the DAC is as strong as both waves together.
+#[test]
+fn mix_levels() {
+    let full = Output {
+        waves: [465; 2],
+        dac: 255,
+    };
+    assert_eq!(full.mix(), Output::MAX);
+    let dac = Output {
+        dac: 255,
+        ..Output::default()
+    };
+    assert_eq!(2 * dac.mix(), Output::MAX);
 }

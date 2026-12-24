@@ -197,8 +197,8 @@ and there is no machine crate.
 
 | Crate | Content | Missing |
 |---|---|---|
-| `top-sm85` | The whole instruction set except `2D` and `3D`, which stop with a diagnostic. Flags, cycle counts, interrupt entry, illegal-instruction entry. | Disassembler (CPU6), generated tests (CPU7). |
-| `top-sm8521` | Register file, clock and time base, interrupt scheme, 8-bit timers, clock timer, MMU, LCD registers and frame-buffer layout, DMA copy. | Watchdog, sound, UART, port directions, LCD timing and its interrupt. |
+| `top-sm85` | The whole instruction set except `2D` and `3D`, which stop with a diagnostic. Flags, cycle counts, interrupt entry, illegal-instruction entry, disassembler. | Generated tests (CPU7). |
+| `top-sm8521` | Register file, clock and time base, interrupt scheme, 8-bit timers, clock timer, MMU, LCD registers and frame-buffer layout, DMA copy, wave channels and DAC. | Watchdog, noise channel, UART, port directions, LCD timing and its interrupt. |
 | `top-gamecom` | The bus with the core, peripherals and memories, cartridge slots, keys and touch on the ports, models, firmware by SHA-1. | Savestate chunks, saving the extended RAM to the host. |
 
 `top-machine-gamecom` is not started. It needs the kernel integration numbers.
@@ -224,4 +224,4 @@ U-4425.
 1. MAC0, the machine crate, once the integration numbers are assigned.
 2. R-DS: a person downloads the SM8521 datasheet with a browser (the hosts refuse scripted
    clients). It would settle U-4421, U-4433, U-4440 and U-4441.
-3. CPU6, CPU7 and the remaining peripherals (MCU4, MCU7, MCU8, MCU9).
+3. CPU7 and the remaining peripherals (MCU4, MCU5, MCU8, MCU9).

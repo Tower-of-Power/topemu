@@ -18,8 +18,8 @@
 //! SM8502..SM8506 parts (`official (family)` \[1]). The register map and
 //! the other blocks come from the reference emulator
 //! (`single-source (MAME)` \[4]), read for this crate and restated here.
-//! The sound generator, the UART, the port directions and the watchdog
-//! are registers without behaviour (plan tickets MCU4, MCU7, MCU8, MCU9).
+//! The noise channel, the UART, the port directions and the watchdog are
+//! registers without behaviour (plan tickets MCU4, MCU7, MCU8, MCU9).
 //!
 //! Clock. The main oscillator runs from 1.5 to 12 MHz and the sub
 //! oscillator at 32,768 Hz \[1] p. 86. The crystal on this board is not
@@ -45,7 +45,11 @@
 //! 0034h  DMC   7 start, 4 source rows up, 3 source pixels left,
 //!              2..1 mode, 0 overwrite
 //! 0035h..003Dh  DMX1 DMY1 DMDX DMDY DMX2 DMY2 DMPL DMBR DMVP
-//! 0040h..004Eh  sound control, levels, periods and DAC
+//! 0040h  SGC   7 on, 3 DAC, 2 noise, 1..0 waves
+//! 0042h, 0044h  SG0L SG1L   4..0 level
+//! 0046h..0049h  SG0TH SG0TL SG1TH SG1TL   period
+//! 004Ah, 004Ch, 004Dh  SG2L SG2TH SG2TL   noise level and period
+//! 004Eh  SGDA  DAC, 8 bits
 //! 0050h  TM0C, 0052h TM1C   7 run, 2..0 prescaler
 //! 0051h  TM0D, 0053h TM1D   write the limit, read the count
 //! 0054h  CLKT  7 run, 6 minutes, 5..0 count
@@ -117,6 +121,16 @@
 //!     oscillator is 337.5 ticks at the assumed crystal (U-4420), kept as
 //!     a fraction, so a divider change loses no time. A new divider
 //!     applies to the whole instruction that writes it (`inferred`).
+//! 14. **Waves.** A channel plays 32 four-bit samples, the low half of
+//!     each byte first. One sample lasts four main-oscillator periods for
+//!     each count of the period register \[4] (U-4440).
+//! 15. **Wave registers.** The period and the enable bits are read when a
+//!     pass of 32 samples starts, so a pass always ends, and the level at
+//!     each sample. A stopped channel holds its last output \[4]. It
+//!     starts at once when it is enabled (`inferred`).
+//! 16. **DAC.** A write passes only while the DAC is on and the waves and
+//!     the noise are off \[4]. It appears at the end of the instruction
+//!     that makes it (`inferred`).
 //!
 //! # Known unknowns
 //!
@@ -127,6 +141,7 @@
 //! - U-4430: LCD timing.
 //! - U-4431: the video RAM line length and the picture orientation.
 //! - U-4433: how long a DMA copy takes and whether the core stops.
+//! - U-4440, U-4441, U-4442: wave rate, noise channel, output levels.
 //!
 //! # References
 //!
@@ -151,6 +166,7 @@ pub mod file;
 pub mod interrupt;
 pub mod lcd;
 pub mod mmu;
+pub mod sound;
 pub mod timer;
 
 #[cfg(test)]
