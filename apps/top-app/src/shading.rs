@@ -256,6 +256,7 @@ pub(crate) struct DesktopOptions {
     a7800: VideoOptions,
     a5200: VideoOptions,
     a8: VideoOptions,
+    coleco: VideoOptions,
     jaguar: VideoOptions,
     jaguar_cd: VideoOptions,
     gb: VideoOptions,
@@ -348,6 +349,7 @@ impl Default for DesktopOptions {
         let a7800 = a7800_options(&shader);
         let a5200 = a5200_options(&shader);
         let a8 = a8_options(&shader);
+        let coleco = coleco_options(&shader, video_category.clone());
         let jaguar = jaguar_options(false, &shader, video_category.clone());
         let jaguar_cd = jaguar_options(true, &shader, video_category.clone());
         let gb = gb_options(&shader);
@@ -426,6 +428,7 @@ impl Default for DesktopOptions {
             a7800,
             a5200,
             a8,
+            coleco,
             jaguar,
             jaguar_cd,
             gb,
@@ -499,6 +502,15 @@ fn a8_options(shader: &OptionDef) -> VideoOptions {
     VideoOptions {
         rows,
         categories,
+        shader_context: None,
+    }
+}
+
+/// The `ColecoVision` has the shader row alone.
+fn coleco_options(shader: &OptionDef, video: OptionCategory) -> VideoOptions {
+    VideoOptions {
+        rows: vec![shader.clone()],
+        categories: vec![video],
         shader_context: None,
     }
 }
@@ -852,6 +864,13 @@ impl DesktopOptions {
             System::Atari2600 => (&self.a2600, Layout::Atari2600, None, None, false),
             System::Atari7800 => (&self.a7800, Layout::Atari7800, None, None, false),
             System::Atari5200 => (&self.a5200, Layout::Atari5200, None, None, false),
+            System::Coleco => (
+                &self.coleco,
+                crate::launch::coleco::stand_in_layout(),
+                None,
+                None,
+                false,
+            ),
             System::Jaguar | System::JaguarCd => (
                 if system == System::JaguarCd {
                     &self.jaguar_cd

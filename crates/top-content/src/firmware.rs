@@ -368,6 +368,7 @@ pub enum Slot {
     A8Basic,
     A8XegsGame,
     A8XegsCombined,
+    ColecoBios,
     /// The ROM inside the Game.com's processor.
     GamecomInternal,
     /// The Game.com's system ROM.
@@ -427,6 +428,7 @@ impl Slot {
         Self::A8Basic,
         Self::A8XegsGame,
         Self::A8XegsCombined,
+        Self::ColecoBios,
         Self::GamecomInternal,
         Self::GamecomSystem,
         Self::Odyssey2Firmware,
@@ -466,6 +468,7 @@ impl Slot {
             Self::A8Basic => "a8-basic",
             Self::A8XegsGame => "a8-xegs-game",
             Self::A8XegsCombined => "a8-xegs-combined",
+            Self::ColecoBios => "coleco-bios",
             Self::GamecomInternal => "gamecom-internal",
             Self::GamecomSystem => "gamecom-system",
             Self::Odyssey2Firmware => "odyssey2-firmware",
@@ -508,7 +511,7 @@ impl Slot {
             Self::GamecomSystem => gamecom::SYSTEM_LEN,
             Self::Odyssey2Firmware | Self::C52Firmware => odyssey2::FIRMWARE_LEN as u64,
             Self::Odyssey2Characters => odyssey2::CHARACTER_ROM_LEN as u64,
-            Self::IntvExec | Self::IntvSearsExec => 0x2000,
+            Self::ColecoBios | Self::IntvExec | Self::IntvSearsExec => 0x2000,
             Self::IntvTwoExec => 0x2200,
             Self::CdUsa | Self::CdEurope | Self::CdJapan => 131_072,
         }
@@ -629,6 +632,13 @@ const C2_MARS: &[Known] = &[
 // Digest and length metadata only. Each row cites its dump catalog.
 // Confidence: single-source (catalog identification).
 const CATALOG: &[Known] = &[
+    // Consensus of MAME and openMSX: docs/research/coleco/README.md, firmware.
+    Known {
+        slot: Slot::ColecoBios,
+        sha1: "45bedc4cbdeac66c7df59e9e599195c778d86a92",
+        revision: "Original (60 Hz)",
+        cd: None,
+    },
     Known {
         slot: Slot::A5200Stock,
         sha1: "6ad7a1e8c9fad486fbec9498cb48bf5bc3adc530",
@@ -1032,6 +1042,7 @@ impl Dump {
                     | Slot::A7800HscRom
                     | Slot::A5200Stock
                     | Slot::A5200Open
+                    | Slot::ColecoBios
                     | Slot::GamecomInternal
                     | Slot::GamecomSystem
                     | Slot::IntvExec

@@ -319,6 +319,7 @@ impl Core {
                 | Family::Fds
                 | Family::GameBoyAdvance
                 | Family::Atari7800
+                | Family::Coleco
                 | Family::PcEngine
                 | Family::SuperGrafx
                 | Family::Jaguar
