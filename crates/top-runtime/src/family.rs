@@ -25,11 +25,13 @@ use top_host_api::{
 
 use crate::save_names;
 
+mod channelf;
 mod intv;
 mod vb;
 
 /// The families that answer here. The others keep the mapping page they have.
 pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[
+    (Family::Channelf, &channelf::Channelf),
     (Family::Intellivision, &intv::Intellivision),
     (Family::VirtualBoy, &vb::VirtualBoy),
 ];

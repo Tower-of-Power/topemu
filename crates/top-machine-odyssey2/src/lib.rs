@@ -19,11 +19,11 @@
 //!    are those of the processor's manual (`top-mcs48` note 13): the pins
 //!    are sampled after two states, `MOVX` acts at the end of its strobe,
 //!    and port changes come at their state. A state is 12 ticks on NTSC and
-//!    18 on PAL. A `MOVX` strobe that ends on the tick of the sample comes
-//!    first, so the sample sees its effect. A half dot that starts on the
+//!    18 on PAL. A `MOVX` strobe that ends on the tick of the pin sample
+//!    comes first, so the pins show its effect. A half dot that starts on the
 //!    tick of an access is drawn before the access (U-4191).
-//! 2. **Undriven lines.** T0 is low without The Voice (reference, see
-//!    `top-odyssey2`). An external read that nothing answers gives `$FF`.
+//! 2. **Undriven lines.** T0 is low without The Voice (`top-odyssey2`
+//!    note 11). An external read that nothing answers gives `$FF`.
 //! 3. **Luminance.** Port 1 b7 low makes every colour bright, from the
 //!    half dot after the change (`top-odyssey2` note 7).
 //! 4. **RESET.** The key resets the processor only. The video chip, the RAM
@@ -54,15 +54,29 @@
 //!    the 48 kHz grid that starts at power-on, by the mixer of
 //!    [`top_audio::a2600`]. A volume step is 1,024 (U-4204). The stream is
 //!    unipolar and the host removes the offset. The open interval is saved.
+//! 9. **The Voice.** [`CartridgePort`] decides at power-on whether the
+//!    module is there; a cartridge then sits in the module and gets the
+//!    program bus and the bank lines of port 1, but no data access, so its
+//!    bank latch and data window do not work (reference, `top-odyssey2`
+//!    note 11). The speech processor makes 10,000 samples a second from its
+//!    own crystal. Sample n is made n periods after power-on, on the next
+//!    whole tick, before anything else on that tick; its position therefore
+//!    follows from the time and is not saved. A converter step is 64, added
+//!    to the chip's level with converter zero at 8,192 (U-4196). RESET does
+//!    not reach the module. Its state, its ROMs and its wiring are in a
+//!    state only when the module is there.
 //!
 //! ## Not here yet
 //!
 //! Input between two cuts and the launch from the front end. The table from
-//! colour index to RGB is a profile of the host session.
+//! colour index to RGB is a profile of the host session. A cartridge with its
+//! own speech ROM for The Voice waits for two files per cartridge (ADR-0066,
+//! issue #4195); without that ROM its phrases read zeros.
 //!
 //! ## Known unknowns
 //!
 //! - U-4191 — latency of a video register write.
+//! - U-4196 — crystal, ROM map and mix level of The Voice.
 //! - U-4203 — sample point of T1 and length of interrupt entry.
 //! - U-4204 — level and coupling of the sound output.
 //!
@@ -81,6 +95,7 @@ mod machine;
 mod output;
 mod run;
 mod state;
+mod voice;
 
 #[cfg(test)]
 mod debug_tests;
@@ -88,6 +103,8 @@ mod debug_tests;
 mod run_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod voice_tests;
 
 pub use machine::{Cartridge, Firmware, LaunchError, Machine, Sink};
 pub use output::FieldTarget;
@@ -96,12 +113,16 @@ pub use state::{Parameters, Scalars};
 /// The video and sound chip, for a debugger that reads its registers.
 pub use top_i8244 as video;
 pub use top_i8244::{CHARACTER_ROM_LEN, CharacterRom, HBLANK_START, LAST_PICTURE_LINE};
+/// The processor, for a debugger that reads its registers.
+pub use top_mcs48 as cpu;
 pub use top_odyssey2::{
     FIRMWARE_LEN, MACHINE_TAG,
     cartridge::Board,
     controls::{Key, stick},
     profile::{CHARACTER_ROM_SHA1, Model, VideoStandard},
+    voice::{VOICE_INTERNAL_LEN, VOICE_INTERNAL_SHA1, VOICE_ROM_LEN, VOICE_ROM_SHA1},
 };
+pub use voice::{CartridgePort, VoiceModule};
 
 /// First behaviour profile of the board (ADR-0048 section 3).
 pub const BEHAVIOUR_EPOCH: u16 = 1;

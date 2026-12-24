@@ -27,11 +27,28 @@ pub fn select(source: Vector, selector: u32) -> Vector {
 }
 
 /// The 48-bit accumulator of each element, as three 16-bit slices.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Accumulator {
     pub high: Vector,
     pub middle: Vector,
     pub low: Vector,
+}
+
+impl Default for Accumulator {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Accumulator {
+    /// The value before anything has happened.
+    pub(crate) const fn blank() -> Self {
+        Self {
+            high: [0; 8],
+            middle: [0; 8],
+            low: [0; 8],
+        }
+    }
 }
 
 impl Accumulator {
@@ -108,7 +125,7 @@ impl Accumulator {
 }
 
 /// Coprocessor 2: vector registers, accumulator, flags and divide latches.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct VectorUnit {
     pub registers: [Vector; 32],
     pub accumulator: Accumulator,
@@ -124,6 +141,28 @@ pub struct VectorUnit {
     pub divide_out: u16,
     /// Whether `divide_in` holds a value for the next "low" instruction.
     pub divide_in_loaded: bool,
+}
+
+impl Default for VectorUnit {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl VectorUnit {
+    /// The value before anything has happened.
+    pub(crate) const fn blank() -> Self {
+        Self {
+            registers: [[0; 8]; 32],
+            accumulator: Accumulator::blank(),
+            vco: 0,
+            vcc: 0,
+            vce: 0,
+            divide_in: 0,
+            divide_out: 0,
+            divide_in_loaded: false,
+        }
+    }
 }
 
 impl VectorUnit {
@@ -151,7 +190,7 @@ impl VectorUnit {
 }
 
 /// Scalar registers of the core.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Registers {
     /// General registers. Index 0 is kept at zero by [`Registers::set`].
     pub gpr: [u32; 32],
@@ -159,6 +198,23 @@ pub struct Registers {
     pub pc: u32,
     /// Address of the instruction after it (a branch target one step later).
     pub next_pc: u32,
+}
+
+impl Default for Registers {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Registers {
+    /// The value before anything has happened.
+    pub(crate) const fn blank() -> Self {
+        Self {
+            gpr: [0; 32],
+            pc: 0,
+            next_pc: 0,
+        }
+    }
 }
 
 impl Registers {

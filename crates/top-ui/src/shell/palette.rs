@@ -294,12 +294,19 @@ impl Shell {
             );
         }
         if model.status.keypad {
-            list.player(
-                Game,
-                t!("shell-menu-keypad"),
-                true,
-                ShellCommand::ToggleKeypad,
-            );
+            let xegs = model
+                .status
+                .console()
+                .is_some_and(super::ConsoleReading::is_xegs);
+            let (name, command) = if xegs {
+                (
+                    t!("a8-console-screen-keyboard"),
+                    ShellCommand::ShowXegsKeyboard,
+                )
+            } else {
+                (t!("shell-menu-keypad"), ShellCommand::ToggleKeypad)
+            };
+            list.player(Game, name, true, command);
         }
         if model.status.stick_calibration {
             list.player(

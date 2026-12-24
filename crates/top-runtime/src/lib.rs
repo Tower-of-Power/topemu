@@ -49,6 +49,7 @@ pub mod pcfx;
 pub mod performance;
 pub mod pro;
 mod rewind_worker;
+pub mod save_media;
 pub mod save_names;
 mod session;
 pub use session::Inspected;
@@ -308,6 +309,8 @@ pub enum Event {
     Effect(Effect),
     Levels(Vec<Level>),
     SaveFailed(io::Error),
+    /// A declared save medium no longer goes to its file (ADR-0070 §2.5, §2.7).
+    SaveDetached(top_session::save_set::SaveNotice),
     /// The console powered itself off, or its close ran out of time. Its last
     /// confirmed images are durable and the host can end the game.
     ConsoleOff(ConsoleOff),
@@ -419,6 +422,9 @@ pub struct Status {
     pub console: Option<top_session::ConsoleSwitches>,
     /// The console switches of an Atari 7800 at the published cut.
     pub a7800_console: Option<top_session::a7800::ConsoleState>,
+    /// Whether an Atari XEGS has its keyboard peripheral attached. `None`
+    /// for every other system.
+    pub a8_keyboard: Option<bool>,
     /// The cassette deck of an Atari 2600 Supercharger at the published cut.
     pub tape: Option<top_host_api::TapeStatus>,
     pub cut: Time,

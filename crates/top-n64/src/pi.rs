@@ -84,6 +84,13 @@ const BLOCK_CYCLES: u32 = 25;
 
 /// Devices on the cartridge bus. Addresses are even.
 pub trait CartridgeBus {
+    /// The interface puts an address on the bus: at the start of a burst and
+    /// again at every page of the domain. Between two of these a device
+    /// counts by itself, and [`crate::flash`] counts differently from the
+    /// interface. The other calls carry the address that the interface has
+    /// reached.
+    fn latch(&mut self, _address: u32) {}
+
     fn read(&mut self, address: u32) -> u16;
     fn write(&mut self, address: u32, value: u16);
 }
@@ -97,7 +104,7 @@ pub const fn open_bus(address: u32) -> u16 {
 }
 
 /// Bus timing of one domain. Times are in RCP clocks minus one.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Domain {
     /// Time between the address and the first strobe.
     pub latch: u8,
@@ -107,6 +114,24 @@ pub struct Domain {
     pub page: u8,
     /// Time between 16-bit words.
     pub release: u8,
+}
+
+impl Default for Domain {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Domain {
+    /// The value before anything has happened.
+    pub(crate) const fn blank() -> Self {
+        Self {
+            latch: 0,
+            pulse: 0,
+            page: 0,
+            release: 0,
+        }
+    }
 }
 
 /// The values retail cartridges program for domain 1 (`doc-verified` \[5]).
@@ -122,6 +147,12 @@ impl Domain {
     #[must_use]
     pub fn page_bytes(self) -> u32 {
         1 << (u32::from(self.page) + 2)
+    }
+
+    /// Whether an address inside a burst is sent on the bus.
+    #[must_use]
+    pub fn sends(self, address: u32) -> bool {
+        address & (self.page_bytes() - 1) == 0
     }
 
     /// RCP cycles that `words` 16-bit words from `address` on take on the
@@ -164,7 +195,7 @@ impl Domain {
     clippy::struct_excessive_bools,
     reason = "the flags are independent bits of the hardware"
 )]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Pi {
     /// Main-memory address; bit 0 is fixed at zero.
     pub dram_address: u32,
@@ -185,6 +216,32 @@ pub struct Pi {
     /// A processor write is on the bus, with this word.
     pub io_busy: bool,
     pub io_word: u32,
+}
+
+impl Default for Pi {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Pi {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            dram_address: 0,
+            cart_address: 0,
+            error: false,
+            domain1: Domain::blank(),
+            domain2: Domain::blank(),
+            remaining: 0,
+            to_bus: false,
+            first: false,
+            limit: 0,
+            length: 0,
+            io_busy: false,
+            io_word: 0,
+        }
+    }
 }
 
 impl Pi {
@@ -267,17 +324,36 @@ impl Pi {
         Interrupt::Unchanged
     }
 
+    /// Bytes up to the end of the memory page, and those of the next block.
+    fn block_size(&self) -> (u32, u32) {
+        let page = 0x800 - (self.dram_address & 0x7ff);
+        (page, self.remaining.min(page).min(self.limit))
+    }
+
+    /// RCP cycles that the next block of the transfer in progress takes, or
+    /// `None` when there is no transfer.
+    #[must_use]
+    pub fn block_cycles(&self) -> Option<u32> {
+        let (_, size) = self.block_size();
+        let domain = self.domain(self.cart_address);
+        (size != 0)
+            .then(|| domain.cycles(self.cart_address, size.div_ceil(2), !self.first) + BLOCK_CYCLES)
+    }
+
     /// Moves one block of the transfer in progress and returns the RCP
     /// cycles that it takes. The transfer is over, and the caller raises the
     /// interrupt after those cycles, when `remaining` is zero.
     pub fn block(&mut self, bus: &mut impl CartridgeBus, ram: &mut impl Ram) -> u32 {
         let misalignment = self.dram_address & 7;
-        let page = 0x800 - (self.dram_address & 0x7ff);
-        let size = self.remaining.min(page).min(self.limit);
-        if size == 0 {
+        let (page, size) = self.block_size();
+        let Some(cycles) = self.block_cycles() else {
             return 0;
-        }
+        };
         let words = size.div_ceil(2);
+        let domain = self.domain(self.cart_address);
+        if self.first && !domain.sends(self.cart_address) {
+            bus.latch(self.cart_address);
+        }
         let mut buffer = [0; 128];
         let bytes = &mut buffer[..2 * words as usize];
         self.length = 0x7f;
@@ -290,6 +366,9 @@ impl Pi {
             ram.read(self.dram_address, bytes);
             let mut address = self.cart_address;
             for word in bytes.chunks_exact(2) {
+                if domain.sends(address) {
+                    bus.latch(address);
+                }
                 bus.write(address, u16::from_be_bytes([word[0], word[1]]));
                 address = address.wrapping_add(2);
             }
@@ -297,6 +376,9 @@ impl Pi {
         } else {
             let mut address = self.cart_address;
             for word in bytes.chunks_exact_mut(2) {
+                if domain.sends(address) {
+                    bus.latch(address);
+                }
                 word.copy_from_slice(&bus.read(address).to_be_bytes());
                 address = address.wrapping_add(2);
             }
@@ -313,14 +395,11 @@ impl Pi {
             ram.write(self.dram_address, &bytes[..written as usize]);
             written
         };
-        let cycles = self
-            .domain(self.cart_address)
-            .cycles(self.cart_address, words, !self.first);
         self.first = false;
         self.dram_address = (self.dram_address + written).next_multiple_of(8) & DRAM_ADDRESS_MASK;
         self.cart_address = self.cart_address.wrapping_add(2 * words);
         self.remaining -= size;
-        cycles + BLOCK_CYCLES
+        cycles
     }
 
     /// A processor write to the bus. `word` is the whole bus word, see
@@ -344,10 +423,22 @@ impl Pi {
         self.io_busy = true;
         self.io_word = word;
         let [a, b, c, d] = word.to_be_bytes();
+        let (domain, second) = (self.domain(address), address.wrapping_add(2));
+        bus.latch(address);
         bus.write(address, u16::from_be_bytes([a, b]));
-        bus.write(address.wrapping_add(2), u16::from_be_bytes([c, d]));
+        if domain.sends(second) {
+            bus.latch(second);
+        }
+        bus.write(second, u16::from_be_bytes([c, d]));
         self.cart_address = address.wrapping_add(4);
-        Some(self.domain(address).cycles(address, 2, false))
+        Some(domain.cycles(address, 2, false))
+    }
+
+    /// Whether the buffer holds the next block. A saved state is checked with
+    /// this.
+    #[must_use]
+    pub const fn is_valid(&self) -> bool {
+        self.limit <= 128
     }
 
     /// The processor write has left the bus.
@@ -365,13 +456,19 @@ impl Pi {
     /// the address, and ends the wait (`hardware-verified` \[7]).
     pub fn read_bus(&mut self, bus: &mut impl CartridgeBus, address: u32) -> (u32, u32) {
         let address = address & !1;
-        let cycles = self.domain(address).cycles(address, 2, false);
+        let domain = self.domain(address);
+        let cycles = domain.cycles(address, 2, false);
         if self.io_busy {
             self.io_busy = false;
             return (self.io_word, cycles);
         }
+        let second = address.wrapping_add(2);
+        bus.latch(address);
         let high = u32::from(bus.read(address));
-        let low = u32::from(bus.read(address.wrapping_add(2)));
+        if domain.sends(second) {
+            bus.latch(second);
+        }
+        let low = u32::from(bus.read(second));
         self.cart_address = address.wrapping_add(4);
         (high << 16 | low, cycles)
     }

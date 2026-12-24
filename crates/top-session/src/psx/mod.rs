@@ -1,0 +1,457 @@
+// SPDX-License-Identifier: MPL-2.0
+//! `PlayStation` host session: one field at a time, two digital pads, the reset
+//! button, the lid with the discs under it, and state files at a cut
+//! (ADR-0053).
+//!
+//! A program can change the display mode inside a field, and the end of the
+//! field moves with it. A frame is therefore a run that ends where the machine
+//! says that a field has ended, and the time it takes is not fixed.
+//!
+//! Memory cards go in at boot only. No host event for a card in play exists.
+
+use alloc::{boxed::Box, vec, vec::Vec};
+use core::num::NonZeroU64;
+
+use top_core::{
+    Play, Slot, System, av,
+    psx::{CARD_LEN, ConsoleProfile, DiscSet, Machine, PowerOnError, Psx, PsxExt},
+};
+use top_host_api::{
+    AvInfo, ControlError, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs,
+    FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl,
+    MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, PcmBatch, PortDevice,
+    PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext,
+    StateError, StateSink, StateSource, StateToken, StopReason, Time, VideoOut,
+};
+use top_state::file::{self, Directory};
+
+use crate::{
+    FrameDigests, Pcm,
+    state::{file_error, positional_error},
+    system::{SAMPLE_RATE, cd_outcome, stopped},
+};
+
+mod input;
+mod present;
+#[cfg(test)]
+mod tests;
+
+pub use input::{CONSOLE_CONTROLS, DIGITAL_PAD, PAD_CONTROLS};
+use present::{ASPECT, MAX_HEIGHT, MAX_WIDTH, Picture, Screen};
+
+const MAGIC: &[u8; 8] = b"TOPPSX\0\x01";
+/// More 48 kHz frames than the longest field has, with room for the end of a
+/// transfer that crosses the cut.
+const PCM_FRAMES: usize = 1_200;
+
+const fn ratio(numerator: u64, denominator: u64) -> Ratio {
+    Ratio {
+        numerator,
+        denominator: NonZeroU64::new(denominator).unwrap(),
+    }
+}
+
+const PCM_RATE: Ratio = ratio(SAMPLE_RATE as u64, 1);
+
+const CAPS: SessionCaps = SessionCaps {
+    probe: false,
+    layers: false,
+    timestamped_input: false,
+    managed_states: false,
+    determinism_claim: true,
+    preserves_state_on_load_failure: true,
+};
+
+/// The contents of the two memory card slots.
+pub type Cards<'a> = [Option<&'a [u8; CARD_LEN]>; 2];
+
+/// A running console.
+pub struct PsxSession {
+    system: System<Psx>,
+    recovery: Box<Slot<Machine>>,
+    instance: NonZeroU64,
+    /// Lines and video clocks of a field without interlace, in ticks.
+    refresh: Ratio,
+    picture: Picture,
+    screen: Screen,
+    pcm: Pcm,
+    digests: Option<FrameDigests>,
+    /// Discs in the set of this launch.
+    discs: u32,
+    devices: Vec<PortDevice>,
+    info: CoreInfo,
+}
+
+impl PsxSession {
+    /// Powers a console on with a digital pad in each connector, these cards
+    /// in the slots and the first disc of the set in the drive. The caller has
+    /// identified the firmware; the console starts without a disc if the set
+    /// is empty.
+    ///
+    /// # Errors
+    /// Refuses a firmware image of another size.
+    pub fn boot(
+        profile: ConsoleProfile,
+        firmware: Box<[u8]>,
+        discs: DiscSet,
+        cards: Cards<'_>,
+        instance: NonZeroU64,
+    ) -> Result<Self, PowerOnError> {
+        let count = u32::try_from(discs.discs().len()).unwrap_or(u32::MAX);
+        let mut system = Psx::power_on(profile, firmware, discs, instance)?;
+        for (place, card) in cards.into_iter().enumerate() {
+            system
+                .psx_set_pad(place, true)
+                .and_then(|()| system.psx_set_card(place, card))
+                .map_err(PowerOnError::State)?;
+        }
+        let time = system.machine().board().timebase();
+        let lines = u64::from(profile.video.lines_progressive());
+        Ok(Self {
+            recovery: Box::new(system.slot()),
+            system,
+            instance,
+            refresh: ratio(time.ticks_per_second(), lines * time.line()),
+            picture: Picture::new(),
+            screen: Screen::new(),
+            pcm: Pcm {
+                first: 0,
+                frames: Vec::with_capacity(PCM_FRAMES),
+                complete: true,
+            },
+            digests: None,
+            discs: count,
+            devices: input::devices(),
+            info: CoreInfo {
+                name: "TopEmu PlayStation".into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+                build_id: env!("CARGO_PKG_VERSION").into(),
+                systems: vec!["PlayStation".into()],
+                content_types: vec!["cue".into(), "chd".into()],
+            },
+        })
+    }
+
+    #[must_use]
+    pub const fn cut(&self) -> Time {
+        self.system.cut()
+    }
+
+    /// Ticks of the time grid in a second. Consoles of other regions have
+    /// another grid.
+    #[must_use]
+    pub const fn ticks_per_second(&self) -> u64 {
+        let time = self.system.machine().board().timebase();
+        time.ticks_per_second()
+    }
+
+    #[must_use]
+    pub const fn system(&self) -> &System<Psx> {
+        &self.system
+    }
+
+    /// The contents of the card in slot 0 or 1 at the cut.
+    #[must_use]
+    pub fn card(&self, slot: usize) -> Option<&[u8]> {
+        self.system.psx_card(slot)
+    }
+
+    /// Digests of the last field, if it was complete.
+    #[must_use]
+    pub const fn digests(&self) -> Option<FrameDigests> {
+        self.digests
+    }
+
+    /// The last picture of the present timeline.
+    #[must_use]
+    pub fn retained_picture(&self) -> Option<FrameRef<'_>> {
+        self.screen.frame()
+    }
+
+    /// Runs to the end of the present field, and draws it if it is to be
+    /// shown.
+    fn run_field(&mut self, show: bool) -> Result<(), StopReason> {
+        self.digests = None;
+        let pcm = &mut self.pcm;
+        pcm.first = self.system.psx_audio_position();
+        pcm.frames.clear();
+        pcm.complete = true;
+        let mut writer = self.picture.begin();
+        let before = self.system.psx_fields_completed();
+        while self.system.psx_fields_completed() == before {
+            let cut = self.system.cut();
+            let Some(target) = self.system.psx_field_candidate() else {
+                return Err(stopped(cut, cut));
+            };
+            let outcome = self.system.run_psx_with_output(
+                &mut Play,
+                target,
+                &mut self.recovery,
+                &mut av::AvSink {
+                    video: &mut writer,
+                    audio: &mut *pcm,
+                },
+            );
+            cd_outcome(
+                outcome,
+                self.system.cut(),
+                target,
+                av::SourceId::PsxGpu as u8,
+            )?;
+        }
+        let Some(field) = self.system.psx_finish_field(writer) else {
+            let cut = self.system.cut();
+            return Err(stopped(cut, cut));
+        };
+        pcm.complete &= pcm.first + pcm.frames.len() as u64 == self.system.psx_audio_position();
+        self.digests = field
+            .info
+            .complete
+            .then(|| field.digest())
+            .flatten()
+            .zip(pcm.digest())
+            .map(|(vid2, aud1)| FrameDigests { vid2, aud1 });
+        // Every shown field is drawn, even if the host skips it: the next one
+        // may hold only the other lines.
+        if show {
+            let time = self.system.machine().board().timebase();
+            self.screen.show(&field, time.video_clock());
+        }
+        Ok(())
+    }
+
+    /// Forgets what belongs to the timeline that was left.
+    const fn after_restore(&mut self) {
+        self.screen.clear();
+        self.digests = None;
+    }
+
+    /// Encodes the machine for a file.
+    ///
+    /// # Errors
+    /// Refuses contexts other than a file or this build.
+    pub fn save_bytes(&self, context: StateContext) -> Result<Vec<u8>, StateError> {
+        check_context(context)?;
+        let mut scratch = self.system.state_scratch();
+        let (bound, _) = self
+            .system
+            .psx_file_requirements(&mut scratch)
+            .map_err(file_error)?;
+        let mut bytes = MAGIC.to_vec();
+        bytes.resize(MAGIC.len() + bound, 0);
+        let len = self
+            .system
+            .psx_save_file(&mut bytes[MAGIC.len()..], &mut scratch)
+            .map_err(file_error)?;
+        bytes.truncate(MAGIC.len() + len);
+        Ok(bytes)
+    }
+
+    /// Replaces the machine with a saved one of the same launch. The machine
+    /// is left alone if the state is refused.
+    ///
+    /// # Errors
+    /// Refuses foreign or damaged states and unsupported contexts.
+    pub fn load_bytes(&mut self, context: StateContext, bytes: &[u8]) -> Result<(), StateError> {
+        check_context(context)?;
+        let bytes = bytes.strip_prefix(MAGIC).ok_or(StateError::Incompatible)?;
+        if file::image_epoch(bytes).map_err(file_error)? != self.system.behaviour_epoch() {
+            return Err(StateError::Incompatible);
+        }
+        let mut scratch = self.system.state_scratch();
+        let (_, chunks) = self
+            .system
+            .psx_file_requirements(&mut scratch)
+            .map_err(file_error)?;
+        let mut directory = Directory::try_new(chunks).map_err(file_error)?;
+        self.system
+            .psx_load_file(bytes, &mut scratch, &mut directory)
+            .map_err(file_error)?;
+        self.after_restore();
+        Ok(())
+    }
+
+    /// Hash of the machine at its cut.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine.
+    pub fn state_hash(&mut self) -> Result<top_state::StateHash, StateError> {
+        let (mut scratch, mut cache) = self.system.hash_tools();
+        self.system
+            .state_hash(&mut scratch, &mut cache)
+            .map_err(positional_error)
+    }
+}
+
+const fn check_context(context: StateContext) -> Result<(), StateError> {
+    match context {
+        StateContext::File | StateContext::SameBinary | StateContext::SameInstance => Ok(()),
+        StateContext::Netplay | StateContext::SameInstanceManaged => Err(StateError::Unsupported),
+    }
+}
+
+const fn event_error(error: ControlError) -> EventError {
+    match error {
+        ControlError::Unsupported | ControlError::Invalid => EventError::Unsupported,
+        ControlError::Refused => EventError::Refused,
+    }
+}
+
+impl CoreSession for PsxSession {
+    fn info(&self) -> &CoreInfo {
+        &self.info
+    }
+
+    fn caps(&self) -> &SessionCaps {
+        &CAPS
+    }
+
+    fn av_info(&self) -> AvInfo {
+        let (width, height) = self.screen.size();
+        AvInfo {
+            width,
+            height,
+            max_width: MAX_WIDTH,
+            max_height: MAX_HEIGHT,
+            aspect: ASPECT,
+            fps: self.refresh,
+            sample_rate: PCM_RATE,
+        }
+    }
+
+    fn options(&mut self) -> &mut dyn OptionSet {
+        self
+    }
+
+    fn ports(&mut self) -> &mut dyn PortSet {
+        self
+    }
+
+    fn media(&mut self) -> Option<&mut dyn MediaControl> {
+        Some(self)
+    }
+
+    fn memory(&self) -> &dyn MemoryMap {
+        self
+    }
+
+    fn levels(&self) -> Option<&[Level]> {
+        None
+    }
+
+    /// Input acts at the cut; the machine takes no later timestamp.
+    fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
+        if let HostEventKind::Device { path, input } = event.kind {
+            return self.device_event(event.at, path, &input);
+        }
+        let cut = self.cut();
+        match event.at {
+            Some(at) if at.domain != cut.domain => return Err(EventError::Unsupported),
+            Some(at) if at.edge < cut.edge => return Err(EventError::Past),
+            Some(at) if at.edge > cut.edge => return Err(EventError::Unsupported),
+            _ => {}
+        }
+        match event.kind {
+            HostEventKind::Reset(kind) => self.reset(kind),
+            HostEventKind::DiscEjected(ejected) => self.set_ejected(ejected).map_err(event_error),
+            HostEventKind::DiscIndex(index) => self.set_image_index(index).map_err(event_error),
+            _ => Err(EventError::Unsupported),
+        }
+    }
+
+    fn run_frame<'frame>(
+        &'frame mut self,
+        ctl: RunControl,
+        out: &mut FrameOutputs<'_, 'frame>,
+    ) -> RunOutcome {
+        out.video = VideoOut::None;
+        let shown = ctl.phase != ExecutionPhase::Speculative;
+        if let Err(stop) = self.run_field(shown) {
+            return RunOutcome::Stopped(stop);
+        }
+        if ctl.audio && shown && self.pcm.complete {
+            out.audio.push(PcmBatch {
+                first: self.pcm.first,
+                rate: PCM_RATE,
+                frames: &self.pcm.frames,
+            });
+        }
+        out.video = self
+            .retained_picture()
+            .map_or(VideoOut::None, VideoOut::Software);
+        RunOutcome::FrameDone
+    }
+
+    fn save_state(
+        &mut self,
+        ctx: StateContext,
+        sink: &mut dyn StateSink,
+    ) -> Result<StateToken, StateError> {
+        sink.write(&self.save_bytes(ctx)?)?;
+        Ok(StateToken::Unmanaged)
+    }
+
+    fn load_state(&mut self, ctx: StateContext, src: StateSource<'_>) -> Result<(), StateError> {
+        let StateSource::Bytes(bytes) = src else {
+            return Err(StateError::Unsupported);
+        };
+        self.load_bytes(ctx, bytes)
+    }
+
+    fn release_state(&mut self, _: StateToken) {}
+
+    /// `Soft` presses the reset button for a moment. `PowerOn` switches the
+    /// console off and on, with everything left where it is.
+    fn reset(&mut self, kind: ResetKind) -> Result<(), EventError> {
+        match kind {
+            ResetKind::Soft => self
+                .system
+                .psx_reset(&mut ())
+                .map_err(|_| EventError::Refused),
+            ResetKind::PowerOn => {
+                self.system = Psx::power_cycle(&self.system, self.instance)
+                    .map_err(|_| EventError::Refused)?;
+                *self.recovery = self.system.slot();
+                self.after_restore();
+                Ok(())
+            }
+        }
+    }
+
+    fn integrity(&self) -> IntegrityReport {
+        IntegrityReport::default()
+    }
+
+    fn probe(&mut self) -> Option<&mut dyn Probe> {
+        None
+    }
+
+    fn layers(&mut self) -> Option<&mut dyn LayerTap> {
+        None
+    }
+}
+
+/// The session has no options yet.
+impl OptionSet for PsxSession {
+    fn categories(&self) -> &[OptionCategory] {
+        &[]
+    }
+
+    fn schema(&self) -> &[OptionDef] {
+        &[]
+    }
+
+    fn value(&self, _: &str) -> Option<&str> {
+        None
+    }
+}
+
+impl MemoryMap for PsxSession {
+    fn descriptors(&self) -> &[MemoryDescriptor] {
+        &[]
+    }
+
+    fn view(&self, _: usize) -> Option<&[u8]> {
+        None
+    }
+}

@@ -1,27 +1,39 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The two firmware chips, recognised by SHA-1 (lib.rs note 4).
 
-use alloc::boxed::Box;
+use alloc::{boxed::Box, format};
 
 use sha1::{Digest, Sha1};
 use top_f8::ROM_LEN;
 
-/// SL31253 and SL90025, the two known contents of the first chip.
-const FIRST: [[u8; 20]; 2] = [
-    [
-        0x81, 0x19, 0x39, 0x65, 0xa3, 0x74, 0xd7, 0x7b, 0x99, 0xb4, 0x74, 0x3d, 0x31, 0x78, 0x24,
-        0xb5, 0x3c, 0x3e, 0x3c, 0x78,
-    ],
-    [
-        0x75, 0x9e, 0x2e, 0xd3, 0x1f, 0xbd, 0xe4, 0xa2, 0xd8, 0xda, 0xf8, 0xb9, 0xf3, 0xe0, 0xdf,
-        0xfe, 0xbc, 0x90, 0xda, 0xe2,
-    ],
+/// A known content of one firmware chip.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct KnownImage {
+    pub chip: Chip,
+    /// The maker's name of the chip.
+    pub name: &'static str,
+    /// SHA-1 of its 1,024 bytes, in lower case hexadecimal digits.
+    pub sha1: &'static str,
+}
+
+/// Every content a chip is known to have. The first chip has two versions.
+pub const KNOWN: [KnownImage; 3] = [
+    KnownImage {
+        chip: Chip::First,
+        name: "SL31253",
+        sha1: "81193965a374d77b99b4743d317824b53c3e3c78",
+    },
+    KnownImage {
+        chip: Chip::First,
+        name: "SL90025",
+        sha1: "759e2ed31fbde4a2d8daf8b9f3e0dffebc90dae2",
+    },
+    KnownImage {
+        chip: Chip::Second,
+        name: "SL31254",
+        sha1: "8f70d1b74483ba3a37e86cf16c849d601a8c3d2c",
+    },
 ];
-/// SL31254, the second chip of both.
-const SECOND: [[u8; 20]; 1] = [[
-    0x8f, 0x70, 0xd1, 0xb7, 0x44, 0x83, 0xba, 0x3a, 0x37, 0xe8, 0x6c, 0xf1, 0x6c, 0x84, 0x9d, 0x60,
-    0x1a, 0x8c, 0x3d, 0x2c,
-]];
 
 /// A place on the board for a firmware chip.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -67,14 +79,14 @@ pub struct Firmware {
     pub(crate) chips: [Box<[u8; ROM_LEN]>; 2],
 }
 
-fn check(
-    chip: Chip,
-    image: Option<&[u8]>,
-    known: &[[u8; 20]],
-) -> Result<Box<[u8; ROM_LEN]>, FirmwareError> {
+fn check(chip: Chip, image: Option<&[u8]>) -> Result<Box<[u8; ROM_LEN]>, FirmwareError> {
     let image = image.ok_or(FirmwareError::Missing(chip))?;
     let rom: &[u8; ROM_LEN] = image.try_into().map_err(|_| FirmwareError::Unknown(chip))?;
-    if known.contains(&Sha1::digest(rom).into()) {
+    let sha1 = format!("{:x}", Sha1::digest(rom));
+    if KNOWN
+        .iter()
+        .any(|known| known.chip == chip && known.sha1 == sha1)
+    {
         Ok(Box::new(*rom))
     } else {
         Err(FirmwareError::Unknown(chip))
@@ -88,17 +100,19 @@ impl Firmware {
     /// Names the chip whose image is missing or not a known one.
     pub fn new(first: Option<&[u8]>, second: Option<&[u8]>) -> Result<Self, FirmwareError> {
         Ok(Self {
-            chips: [
-                check(Chip::First, first, &FIRST)?,
-                check(Chip::Second, second, &SECOND)?,
-            ],
+            chips: [check(Chip::First, first)?, check(Chip::Second, second)?],
         })
     }
 
     /// A program of this project in place of the firmware, padded with
-    /// no-operations.
-    #[cfg(test)]
-    pub(crate) fn authored(program: &[u8]) -> Self {
+    /// no-operations. For tests: a launch from files goes through
+    /// [`Firmware::new`]. A state names the contents, so it fits no launch
+    /// with the real chips.
+    ///
+    /// # Panics
+    /// If the program is longer than the two chips.
+    #[must_use]
+    pub fn authored(program: &[u8]) -> Self {
         let mut image = [0x2b; 2 * ROM_LEN];
         image[..program.len()].copy_from_slice(program);
         let (first, second) = image.split_at(ROM_LEN);
@@ -128,43 +142,29 @@ mod tests {
             FirmwareError::Unknown(Chip::First)
         );
         assert_eq!(
-            check(Chip::Second, Some(&blank), &SECOND),
+            check(Chip::Second, Some(&blank)),
             Err(FirmwareError::Unknown(Chip::Second))
         );
         assert_eq!(
-            check(Chip::Second, None, &SECOND),
+            check(Chip::Second, None),
             Err(FirmwareError::Missing(Chip::Second))
         );
         assert_eq!(
             FirmwareError::Missing(Chip::Second).to_string(),
             "the second firmware chip (SL31254) is missing"
         );
-        // SHA-1 of 1 KiB of zeros, so the check accepts what it is told to.
-        let digest = Sha1::digest(blank).into();
-        assert!(check(Chip::First, Some(&blank), &[digest]).is_ok());
     }
 
     #[test]
     fn the_known_hashes_are_the_documented_ones() {
-        use alloc::string::String;
-        use core::fmt::Write as _;
-
-        let hex = |hash: &[u8; 20]| {
-            let mut text = String::new();
-            for byte in hash {
-                write!(text, "{byte:02x}").unwrap();
-            }
-            text
-        };
         let document = include_str!("../../../docs/research/channelf/hardware.md");
-        for (hash, part) in [
-            (&FIRST[0], "SL31253"),
-            (&FIRST[1], "SL90025"),
-            (&SECOND[0], "SL31254"),
-        ] {
-            let hash = hex(hash);
-            let line = document.lines().find(|line| line.contains(&hash));
-            assert!(line.is_some_and(|line| line.contains(part)), "{part}");
+        for known in KNOWN {
+            let line = document.lines().find(|line| line.contains(known.sha1));
+            assert!(
+                line.is_some_and(|line| line.contains(known.name)),
+                "{}",
+                known.name
+            );
         }
     }
 }

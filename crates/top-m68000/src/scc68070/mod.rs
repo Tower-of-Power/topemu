@@ -15,7 +15,7 @@
 //! From the Philips *SCC68070 Product specification*, April 1993, by way of
 //! `docs/research/cdi/scc68070.md`. The numbers P1 to P12 are the design's
 //! (`docs/research/cdi/m68000-68070-profile.md` §2); those not listed are not
-//! in yet, and the times are still the MC68000's (P6, P7).
+//! in yet.
 //!
 //! 1. **Short frame** (P1). Every exception but bus and address error stacks
 //!    four words: SR, PC high, PC low, then format 0 with the vector number in
@@ -31,8 +31,48 @@
 //!    family's bus decodes the on-chip ones and cuts the rest to 24.
 //! 6. **Bus and address errors** still stack the MC68000's seven words, with
 //!    the prefetch position as the PC (`fault.rs`).
+//! 7. **Times** (P6, P7). Every instruction and exception has the total of the
+//!    manual's Tables 11 to 23, which `docs/specs/cdi/scc68070-clocks.tsv`
+//!    transcribes. Multiply and divide are constant, and `DIVS` always takes
+//!    its printed maximum ([U-4603]). See below for where the clocks fall.
+//!
+//! # Times
+//!
+//! The manual prints totals and no order, so the place of every internal clock
+//! is a choice ([U-4601]). `tools/tablegen/src/clocks.rs` makes it, and
+//! `CLOCKS` in `tables.rs` holds the result:
+//!
+//! - A bus cycle has 4 clocks. Waits come from the family's bus.
+//! - The address clocks of an operand (3 for `-(An)` and `d16(An)`, 6 for an
+//!   index) go to the idle before its access, or else into the access.
+//! - The idles of the MC68000 keep 2 clocks each while the total allows it. The
+//!   rest goes to the last idle, or else into the last prefetch. Clocks in a
+//!   bus cycle reach the bus as `CycleReq::extra_clocks`.
+//! - A shift step has 3 clocks. A register moved by `MOVEM` has 7 or 11,
+//!   its bus cycles included.
+//!
+//! Not printed, and also choices:
+//!
+//! - Lines A and F take the time of an illegal instruction. A format error takes
+//!   that time after the read of the format word.
+//! - A bus error takes the time of an address error ([U-4603]).
+//! - The 43 clocks of reset end at the first fetch, so the two prefetches come
+//!   on top.
+//! - `NBCD` to memory adds the operand time in full. The manual marks it in a
+//!   way that would leave less time than the bus cycles need ([U-4603]).
+//!
+//! **Longer than printed.** The manual prints one instruction fetch fewer than
+//! the MC68000 makes after a change of flow. These two paths run for as long as
+//! their bus cycles, and the generator refuses any other
+//! (`scc68070.long.txt`):
+//!
+//! | Path | Printed | Taken | Table |
+//! |---|---|---|---|
+//! | `JMP (An)` | 7 | 8 | 20 |
+//! | `RTS` | 15 | 16 | 22 |
 //!
 //! [U-4601]: ../../../../docs/unknowns/U-4601-cdi-scc68070-bus-cycle-placement.md
+//! [U-4603]: ../../../../docs/unknowns/U-4603-cdi-scc68070-timing-table-gaps.md
 
 mod actions;
 mod fault;
@@ -45,7 +85,9 @@ use crate::engine::{RequestTemplate, ResetPulseAction, reset_pulse_action};
 use crate::profile::{Condition, Sealed, Tables};
 use crate::{Edge, Entry, ExceptionEntries, NodeEdges, Scalars, Uop};
 pub use state::Scc68070Scalars;
-use tables::{Act, Body, Cond, DECODE, EDGE_LIST, ENTRIES, EXCEPTIONS, MICRO_OPS, NODE_EDGES};
+use tables::{
+    Act, Body, CLOCKS, Cond, DECODE, EDGE_LIST, ENTRIES, EXCEPTIONS, MICRO_OPS, NODE_EDGES,
+};
 
 /// Philips SCC68070.
 #[derive(Clone, Copy, Debug)]
@@ -82,6 +124,7 @@ impl Tables for Scc68070 {
     const FRAME_BYTES: u32 = 8;
     const GROUP0_FRAME_BYTES: u32 = 14;
     const EXCEPTIONS: ExceptionEntries = EXCEPTIONS;
+    const UNTIMED_IDLES: bool = true;
 
     #[inline]
     fn decode(opcode: u16) -> u16 {
@@ -116,8 +159,18 @@ impl Tables for Scc68070 {
         REQUESTS.get(usize::from(pc))
     }
     #[inline]
-    fn clocks(uop: Uop<Act>) -> u16 {
-        uop.kind.clocks()
+    fn clocks(pc: u16, uop: Uop<Act>) -> u16 {
+        let clocks = u16::from(CLOCKS[usize::from(pc)]);
+        // The table has the length of an idle. The rest have it on top.
+        if uop.kind.is_idle() {
+            clocks
+        } else {
+            clocks + uop.kind.clocks()
+        }
+    }
+    #[inline]
+    fn extra_clocks(pc: u16) -> u16 {
+        u16::from(CLOCKS[usize::from(pc)])
     }
     #[inline]
     fn reset_pulse(act: Act) -> Option<ResetPulseAction> {

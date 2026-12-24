@@ -187,6 +187,15 @@ pub(super) fn dispatch(args: impl Iterator<Item = OsString>, explicit: bool) -> 
         "disc evidence: {:?} {:?}",
         evidence.identification, evidence.diagnostics
     );
+    let explicit = explicit
+        && match evidence.identification {
+            DiscIdentification::Identified(family) => !family.is_import_only(),
+            DiscIdentification::Ambiguous { candidates } => {
+                !candidates.iter().any(DiscFamily::is_import_only)
+                    || candidates.contains(DiscFamily::NeoGeoCd)
+            }
+            _ => true,
+        };
     match evidence
         .identification
         .select(explicit.then_some(DiscFamily::NeoGeoCd))
@@ -198,7 +207,7 @@ pub(super) fn dispatch(args: impl Iterator<Item = OsString>, explicit: bool) -> 
         Some(DiscFamily::Tdo) => {
             return Err("3DO disc detected. 3DO launch is not wired in this host yet.".into());
         }
-        Some(family @ (DiscFamily::JaguarCd | DiscFamily::PceCd | DiscFamily::PcFx)) => {
+        Some(family) => {
             return Err(format!(
                 "{} disc detected. Select a matching disc host.",
                 family.label()

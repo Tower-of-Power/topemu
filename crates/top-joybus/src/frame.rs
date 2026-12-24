@@ -62,6 +62,35 @@ impl Default for Frame {
     }
 }
 
+impl Frame {
+    /// Microseconds that the frame takes, if every device answers with all
+    /// the bytes that are asked for (quirk 7 of the crate header; a reset
+    /// signal lasts a millisecond, `doc-verified` \[1]). The time of a device
+    /// that does not answer, and the gaps between channels, are part of
+    /// U-5166.
+    #[must_use]
+    pub fn microseconds(&self, ram: &[u8; PIF_RAM_BYTES]) -> u32 {
+        const BYTE: u32 = 8 * 4;
+        const STOPS_AND_WAIT: u32 = 3 + 7 + 4;
+        const RESET: u32 = 1000;
+        let mut time = 0;
+        for (channel, start) in self.starts.into_iter().enumerate() {
+            let start = usize::from(start);
+            if self.resets & 1 << channel != 0 {
+                time += RESET;
+            } else if start < PIF_RAM_BYTES && ram[start] & marker::SKIP_FLAG == 0 {
+                let length = |at: usize| u32::from(ram[at % PIF_RAM_BYTES] & marker::LENGTH);
+                time += if ram[start] & marker::RESET_FLAG != 0 {
+                    RESET
+                } else {
+                    BYTE * (length(start) + length(start + 1)) + STOPS_AND_WAIT
+                };
+            }
+        }
+        time
+    }
+}
+
 pod_struct!(Frame { 1 => starts: [u8; CHANNELS], 2 => resets: u8 });
 
 /// Parses the frame in PIF RAM. Parsing stops at the end marker, after the
