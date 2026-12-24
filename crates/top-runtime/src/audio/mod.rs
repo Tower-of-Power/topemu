@@ -42,8 +42,13 @@
 //!    the pace over the last `PACE_FIELDS` fields (emulated seconds submitted
 //!    per host second between submissions) is below
 //!    [`AudioConfig::dynamic_threshold`], the slowdown is raised to
-//!    `1 / pace - 1`. The pace is never used above `LOW_FILL`: over a few
-//!    fields it carries the jitter of single fields.
+//!    `1 / pace - 1`. Above `LOW_FILL` this pace is not used: over a few
+//!    fields it carries the jitter of single fields. The one exception is a
+//!    slow start. The queue starts with no more than its target, which a
+//!    machine at half speed plays out in three fields, too few to learn from.
+//!    So at the first field after priming, when every field interval so far
+//!    was slower than `START_PACE`, the slowdown is raised at once to what
+//!    the fastest of them needs. One late field while priming does nothing.
 //! 5. **The pitch change is bounded.** The slowdown stays in
 //!    `0..=MAX_SLOWDOWN`. Fill control while following is stronger
 //!    (`SLOW_FILL_GAIN`, `SLOW_MAX_CORRECTION`, `SLOW_CORRECTION_STEP`), so
@@ -560,6 +565,10 @@ const RESIDUE_LEAK: f64 = 0.0002;
 const PACE_FIELDS: usize = 8;
 /// Fewest field intervals that give a pace.
 const PACE_INTERVALS: usize = 2;
+/// Pace that every field interval of a start has to stay below for the
+/// machine to be followed from the first field after priming. Closer to real
+/// time the queue lasts long enough for rules 2 and 3.
+const START_PACE: f64 = 0.9;
 /// Lowest pace taken at its word.
 const MIN_PACE: f64 = 0.001;
 /// Fraction of the target below which a slow game is followed at once. At
@@ -649,6 +658,8 @@ pub(crate) struct Audio {
     fields: VecDeque<(Duration, f64)>,
     emulated: f64,
     observed: Option<Duration>,
+    /// The last observed field was written to a queue still priming.
+    starting: bool,
     dropped: u64,
     target: usize,
     priming: usize,
@@ -694,6 +705,7 @@ impl Audio {
             fields: VecDeque::with_capacity(PACE_FIELDS + 2),
             emulated: 0.0,
             observed: None,
+            starting: false,
             dropped: 0,
             target,
             priming: target,
@@ -949,6 +961,20 @@ impl Audio {
         (host > 0.0).then(|| (after - before) / host)
     }
 
+    /// The fastest pace of a single field interval among the last fields.
+    fn fastest_pace(&self) -> Option<f64> {
+        if self.fields.len() <= PACE_INTERVALS {
+            return None;
+        }
+        self.fields
+            .iter()
+            .zip(self.fields.iter().skip(1))
+            .map(|(&(start, before), &(end, after))| {
+                (after - before) / end.saturating_sub(start).as_secs_f64()
+            })
+            .reduce(f64::max)
+    }
+
     /// Rules 2 to 5: the source step per output sample that the learned
     /// slowdown asks for, before fill control.
     fn follow(&mut self, pcm: &PcmQueue, priming: bool) -> f64 {
@@ -981,6 +1007,14 @@ impl Audio {
         if !self.following() && (danger || self.trend > FOLLOW_TREND) {
             self.band = AudioBand::PitchChanging;
             self.full_speed_since = None;
+        }
+        if std::mem::replace(&mut self.starting, priming)
+            && !priming
+            && let Some(pace) = self.fastest_pace().filter(|&pace| pace < START_PACE)
+        {
+            self.band = AudioBand::PitchChanging;
+            self.full_speed_since = None;
+            self.slowdown = self.slowdown.max(1.0 / pace.max(MIN_PACE) - 1.0);
         }
         if !self.following() {
             return;
