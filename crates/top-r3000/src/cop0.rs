@@ -120,7 +120,13 @@ pub const fn cause(snapshot: &Snapshot) -> u32 {
 /// Whether an interrupt is taken before the next instruction (note 7).
 #[must_use]
 pub const fn interrupt_pending(snapshot: &Snapshot) -> bool {
-    snapshot.sr & SR_IEC != 0 && snapshot.sr & cause(snapshot) & SR_IM != 0
+    interrupt_pending_at(snapshot, snapshot.irq_line)
+}
+
+/// The same with the external line at `line`.
+pub(crate) const fn interrupt_pending_at(snapshot: &Snapshot, line: bool) -> bool {
+    let cause = snapshot.cause | if line { CAUSE_LINE } else { 0 };
+    snapshot.sr & SR_IEC != 0 && snapshot.sr & cause & SR_IM != 0
 }
 
 /// Reads a coprocessor-0 register. `None` means the move raises reserved

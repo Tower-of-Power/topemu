@@ -5,17 +5,19 @@ use core::num::NonZeroU64;
 
 use top_bus::DevicePath;
 use top_bus::av::{Field, FieldWriter, FrameSink};
+use top_bus::work::Workers;
 use top_core::run::RunMark;
 use top_core::{
     Composition, Exec, Execution, MachineOwner, Observer, ResourceTable, Rewind, RunFault,
     RunOutcome, System, TableKind,
 };
+use top_disc::{LidAction, LidError};
 use top_maple::ControllerCondition;
 use top_state::file::{self, Directory, LoadReport, MediaPolicy};
 use top_state::{Scratch, Slot, StateError, Synced};
 use top_time::{DcTimebase, DomainId, Time};
 
-use crate::machine::{BuildError, Halt, Machine, Setup};
+use crate::machine::{BuildError, Caller, Halt, Machine, Setup};
 use crate::output;
 use crate::state::{Scalars, TABLE};
 
@@ -50,8 +52,8 @@ impl From<StateError> for HostError {
 }
 
 impl Dc {
-    /// Switches a console on at tick zero, without a disc and with nothing in
-    /// its ports.
+    /// Switches a console on at tick zero, with the first disc in the drive and
+    /// nothing in its ports.
     ///
     /// # Errors
     /// Refuses a ROM of the wrong size, or a state layout the kernel cannot
@@ -61,7 +63,7 @@ impl Dc {
     }
 
     /// Switches the console off and on. The new one starts at tick zero with
-    /// the same controllers, flash ROM and date.
+    /// the same controllers, discs, flash ROM and date.
     ///
     /// # Errors
     /// Returns the error of a state layout the kernel cannot represent.
@@ -84,23 +86,38 @@ impl Dc {
     }
 }
 
+/// The kernel as the caller of a run.
+struct Pass<'a, 'x, X: Exec>(&'a mut Execution<'x, X>);
+
+impl<X: Exec> Caller for Pass<'_, '_, X> {
+    fn step(&mut self, tick: u64) {
+        self.0
+            .count(|counters| counters.masters[usize::from(CPU)].steps += 1);
+        self.0.note_commit(CPU, tick);
+    }
+
+    fn workers(&self) -> &dyn Workers {
+        self.0.policy().workers()
+    }
+}
+
 /// Runs the machine to the exclusive target of the pass, or to an instruction
-/// that is not there (crate note 15).
+/// that is not there, or to where the host cannot read the disc (crate notes 15
+/// and 17).
 fn execute<X: Exec>(
     machine: &mut Machine,
     exec: &mut Execution<'_, X>,
     sink: &mut impl FrameSink,
 ) -> Result<(), (Time, RunFault)> {
-    let result = machine.run(Time::dc(exec.target()), sink, |tick| {
-        exec.count(|counters| counters.masters[usize::from(CPU)].steps += 1);
-        exec.note_commit(CPU, tick);
-    });
+    let target = Time::dc(exec.target());
+    let result = machine.run(target, sink, &mut Pass(exec));
     match result {
         Ok(()) => Ok(()),
         Err(Halt::Unimplemented(_)) => Err((
             machine.now(),
             RunFault::UnknownHardware("SH-4 instruction that is not implemented"),
         )),
+        Err(Halt::Media(fault)) => Err((machine.before_event(), RunFault::Media(fault))),
         Err(Halt::Horizon) => unreachable!("a target is before the end of emulated time"),
     }
 }
@@ -170,6 +187,13 @@ pub trait DcExt {
         path: DevicePath,
         input: Option<ControllerCondition>,
     ) -> Result<(), HostError>;
+
+    /// Does one thing to the lid or the disc under it (crate note 16).
+    ///
+    /// # Errors
+    /// Refuses a provisional machine. The inner error is the refusal of the
+    /// lid, which leaves the machine as it is.
+    fn dc_move_lid(&mut self, action: LidAction) -> Result<Result<(), LidError>, StateError>;
 
     /// Runs to the first core clock at or after the exclusive target and gives
     /// picture and sound to `output` (crate notes 12 to 15). After a fault the
@@ -242,6 +266,11 @@ impl DcExt for System<Dc> {
             machine.set_controller(path.port as usize, input);
             Ok(())
         })
+    }
+
+    fn dc_move_lid(&mut self, action: LidAction) -> Result<Result<(), LidError>, StateError> {
+        self.access(&owner::KEY)
+            .admit(|machine| Ok(machine.move_lid(action)))
     }
 
     fn run_dc_with_output<X: Exec>(
@@ -336,7 +365,7 @@ impl DcExt for System<Dc> {
         scratch: &mut Scratch<Machine>,
         directory: &mut Directory,
     ) -> Result<LoadReport, file::Error> {
-        let params = *self.machine().params();
+        let params = self.machine().params().clone();
         params.with_file_identity(|id| {
             self.access(&owner::KEY).replace_state(|state| {
                 file::decode(state, id, input, scratch, directory, MediaPolicy::Require)

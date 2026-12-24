@@ -14,3 +14,5 @@
 57534d50 1 3ee21920f75223b0
 57535254 1 7a390ef3bb23ddd4
 5753464c 1 1d8b708bee006e1c
+# Board with the end of the field before the last one (ADR-0063 §12.1).
+57534244 2 33c0d7dca356625b

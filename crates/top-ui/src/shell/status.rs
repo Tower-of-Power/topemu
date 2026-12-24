@@ -131,6 +131,8 @@ pub struct ShellStatus<'a> {
     pub board: Option<&'a BoardReading<'a>>,
     /// The running game's controller has a keypad, offered on screen.
     pub keypad: bool,
+    /// The running machine has switches or knobs that stay, offered on screen.
+    pub console_panel: bool,
     /// An Atari 5200 game is running: joystick calibration is offered.
     pub stick_calibration: bool,
     /// Why the chosen shader preset was turned off, if it was. View has

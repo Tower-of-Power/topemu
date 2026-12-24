@@ -1,0 +1,8 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
+# Amiga CD32 (ADR-0057): the board with the next step, the E clock, the overlay
+# and a transfer that waits for an interface adapter.
+43334244 1 399377b559752988
+# Akiko, the save chip, and a controller port with what the player holds.
+4333414b 1 804852d2f5900eb4
+43334545 1 ae66a929a66325c6
+43334354 1 35b13e4b9f92b21e

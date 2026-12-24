@@ -7,42 +7,44 @@
 use alloc::vec::Vec;
 
 use crate::bus::{Bus, Cycle, Dir, Kind, Size};
-use crate::cpu::{BIT_F, BIT_I, BIT_T, Cpu, Lines, Mode, State};
+use crate::coprocessor::CoprocessorCall;
+use crate::cpu::{ArmCore, BIT_F, BIT_I, BIT_T, Cpu, Lines, Mode, State};
+use crate::level::WithCoprocessor;
 
 extern crate alloc;
 
 /// Flat little-endian RAM that logs every cycle.
-struct Ram {
-    mem: Vec<u8>,
-    log: Vec<Cycle>,
+pub(crate) struct Ram {
+    pub(crate) mem: Vec<u8>,
+    pub(crate) log: Vec<Cycle>,
 }
 
 impl Ram {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             mem: alloc::vec![0; 0x1_0000],
             log: Vec::new(),
         }
     }
 
-    fn put32(&mut self, addr: u32, value: u32) {
+    pub(crate) fn put32(&mut self, addr: u32, value: u32) {
         let a = addr as usize;
         self.mem[a..a + 4].copy_from_slice(&value.to_le_bytes());
     }
 
-    fn get32(&self, addr: u32) -> u32 {
+    pub(crate) fn get32(&self, addr: u32) -> u32 {
         let a = addr as usize;
         u32::from_le_bytes(self.mem[a..a + 4].try_into().unwrap())
     }
 
     /// Place ARM opcodes from `addr` on.
-    fn arm(&mut self, addr: u32, ops: &[u32]) {
+    pub(crate) fn arm(&mut self, addr: u32, ops: &[u32]) {
         for (i, op) in ops.iter().enumerate() {
             self.put32(addr + 4 * i as u32, *op);
         }
     }
 
-    fn thumb(&mut self, addr: u32, ops: &[u16]) {
+    pub(crate) fn thumb(&mut self, addr: u32, ops: &[u16]) {
         for (i, op) in ops.iter().enumerate() {
             let a = addr as usize + 2 * i;
             self.mem[a..a + 2].copy_from_slice(&op.to_le_bytes());
@@ -478,7 +480,7 @@ fn state_is_plain_and_resumable_between_instructions() {
     let saved: State = a.state;
     a.step(&mut ram, NO_LINES);
     a.step(&mut ram, NO_LINES);
-    let mut b = Cpu { state: saved };
+    let mut b = Cpu::from_state(saved);
     b.step(&mut ram, NO_LINES);
     b.step(&mut ram, NO_LINES);
     assert_eq!(a, b);
@@ -511,4 +513,265 @@ fn msr_cannot_change_flags_only_in_user_mode_beyond_f() {
     assert_eq!(cpu.mode(), Some(Mode::User));
     assert_eq!(cpu.state.cpsr >> 28, 0xF);
     assert_eq!(cpu.state.cpsr & (BIT_I | BIT_F), 0);
+}
+
+/// A coprocessor 5 that logs what it is asked and answers `value`, or nothing.
+struct Port {
+    ram: Ram,
+    answer: Option<u32>,
+    calls: Vec<CoprocessorCall>,
+}
+
+impl Bus for Port {
+    fn cycle(&mut self, c: Cycle, value: u32) -> u32 {
+        self.ram.cycle(c, value)
+    }
+
+    fn coprocessor(&mut self, call: CoprocessorCall) -> Option<[u32; 2]> {
+        self.calls.push(call);
+        self.answer.map(|value| [value, 0])
+    }
+}
+
+/// Runs one instruction at 0x100 in system mode, or in user mode, with `r[n] = n`.
+fn ask(op: u32, answer: Option<u32>, user: bool) -> (ArmCore<WithCoprocessor>, Port) {
+    let mut port = Port {
+        ram: Ram::new(),
+        answer,
+        calls: Vec::new(),
+    };
+    port.ram.arm(0x100, &[op]);
+    let mut cpu = ArmCore::<WithCoprocessor>::new();
+    cpu.set_cpsr(if user { Mode::User } else { Mode::System } as u32);
+    for (n, r) in (0..).zip(&mut cpu.state.r[..13]) {
+        *r = n;
+    }
+    cpu.jump_to(&mut port, 0x100);
+    port.ram.log.clear();
+    cpu.step(&mut port, NO_LINES);
+    (cpu, port)
+}
+
+#[test]
+fn coprocessor_calls_carry_their_fields() {
+    // MCR p5, 3, r7, c9, c2, 6
+    let (cpu, port) = ask(0xEE69_75D2, Some(0xFFFF_FFFF), false);
+    let [call] = port.calls[..] else {
+        panic!("one call")
+    };
+    assert!(call.is_write() && !call.is_read() && call.privileged);
+    assert_eq!(
+        (call.number(), call.operation1(), call.operation2()),
+        (5, 3, 6)
+    );
+    assert_eq!((call.crn(), call.crm(), call.sent), (9, 2, [7, 0]));
+    assert_eq!((cpu.state.r[7], cpu.state.r[15]), (7, 0x10C));
+    assert_eq!(port.ram.counts(), (1, 0, 1));
+
+    // MCR p5, 0, pc, c0, c0, 0 sends the address of the instruction plus 12.
+    let (_, port) = ask(0xEE00_F510, Some(0), true);
+    assert_eq!(port.calls[0].sent, [0x10C, 0]);
+    assert!(!port.calls[0].privileged);
+
+    // MRC p5, 1, r3, c4, c8, 7
+    let (cpu, port) = ask(0xEE34_35F8, Some(0x8765_4321), false);
+    assert!(port.calls[0].is_read() && port.calls[0].sent == [0; 2]);
+    assert_eq!(port.calls[0].operation1(), 1);
+    assert_eq!(cpu.state.r[3], 0x8765_4321);
+    assert_eq!(port.ram.counts(), (1, 0, 2));
+
+    // CDP p5, 13, c1, c2, c3, 4
+    let (cpu, port) = ask(0xEED2_1583, Some(0xFFFF_FFFF), false);
+    assert!(!port.calls[0].is_read() && !port.calls[0].is_write());
+    assert_eq!(
+        (port.calls[0].operation1(), port.calls[0].operation2()),
+        (13, 4)
+    );
+    assert_eq!(cpu.state.r[1], 1);
+    assert_eq!(port.ram.counts(), (1, 0, 0));
+}
+
+#[test]
+fn mrc_to_r15_writes_the_flags_only() {
+    let (cpu, _) = ask(0xEE10_F510, Some(0xAFFF_FFFF), false);
+    assert_eq!(cpu.state.cpsr, 0xA000_0000 | Mode::System as u32);
+    assert_eq!(cpu.state.r[15], 0x10C);
+}
+
+#[test]
+fn a_refused_coprocessor_call_is_the_undefined_trap() {
+    // MRC with nobody there; LDC, which is never asked for.
+    for (op, calls) in [(0xEE10_3510, 1), (0xED90_3500, 0)] {
+        let (cpu, port) = ask(op, None, false);
+        assert_eq!(port.calls.len(), calls);
+        assert_eq!(cpu.mode(), Some(Mode::Undefined));
+        assert_eq!((cpu.state.r[14], cpu.state.r[15]), (0x104, 0x04 + 8));
+        assert_eq!(cpu.state.r[3], 3);
+    }
+    // A failed condition asks nobody: MRCEQ with Z clear.
+    let (cpu, port) = ask(0x0E10_3510, Some(9), false);
+    assert!(port.calls.is_empty());
+    assert_eq!((cpu.state.r[3], cpu.state.r[15]), (3, 0x10C));
+}
+
+#[test]
+fn an_arm7tdmi_never_asks_for_a_coprocessor() {
+    let mut port = Port {
+        ram: Ram::new(),
+        answer: Some(1),
+        calls: Vec::new(),
+    };
+    port.ram.arm(0x100, &[0xEE10_3510]);
+    let mut cpu = Cpu::new();
+    cpu.jump_to(&mut port, 0x100);
+    cpu.step(&mut port, NO_LINES);
+    assert!(port.calls.is_empty());
+    assert_eq!(cpu.mode(), Some(Mode::Undefined));
+}
+
+#[test]
+fn the_places_of_the_port_are_undefined_in_the_table() {
+    use crate::arm::{Class, class_of};
+    for at in 0xE00..0xF00_u32 {
+        let op = ((at & 0xFF0) << 16) | ((at & 0xF) << 4);
+        assert_eq!(class_of(op), Class::Undefined);
+    }
+}
+
+/// The reserved range of the gate tests (ADR-0072 §4). Nothing is placed in it: a core that
+/// ran from there would run zeros.
+const GATE: core::ops::Range<u32> = 0x8000..0x8100;
+
+/// A machine's loop: step until the next instruction is in the range, then stop before it.
+fn run_to_gate(ram: &mut Ram, cpu: &mut Cpu) -> u32 {
+    for _ in 0..8 {
+        let next = cpu.next_address();
+        if GATE.contains(&next) {
+            return next;
+        }
+        cpu.step(ram, NO_LINES);
+    }
+    panic!("no gate reached, next {:#x}", cpu.next_address());
+}
+
+#[test]
+fn next_address_is_the_instruction_that_runs() {
+    let mut ram = Ram::new();
+    // mov r0,#1; b 0x110
+    ram.arm(0x100, &[0xE3A0_0001, 0xEA00_0001]);
+    let mut cpu = boot_arm(&mut ram, 0x100);
+    assert_eq!(cpu.next_address(), 0x100);
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(cpu.next_address(), 0x104);
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(cpu.next_address(), 0x110);
+
+    // movs r0,#1; b 0x10A
+    ram.thumb(0x100, &[0x2001, 0xE002]);
+    let mut cpu = boot_thumb(&mut ram, 0x100);
+    assert_eq!(cpu.next_address(), 0x100);
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(cpu.next_address(), 0x102);
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(cpu.next_address(), 0x10A);
+}
+
+#[test]
+fn a_gate_is_found_from_arm_and_returns_to_arm() {
+    // Each row is `mov lr,pc` and one way into the range: r3 holds the gate's address, r1
+    // points at a table with it in the first or second word.
+    for (call, slot) in [
+        (0xE12F_FF13, 0x8010), // bx r3
+        (0xE1A0_F003, 0x8010), // mov pc,r3
+        (0xE591_F000, 0x8020), // ldr pc,[r1]
+        (0xE891_8004, 0x8024), // ldmia r1,{r2,pc}
+    ] {
+        let mut ram = Ram::new();
+        ram.arm(0x100, &[0xE1A0_E00F, call, 0xE3A0_0007]); // ...; mov r0,#7
+        ram.arm(0x400, &[0x8020, 0x8024]);
+        let mut cpu = boot_arm(&mut ram, 0x100);
+        cpu.state.r[1] = 0x400;
+        cpu.state.r[3] = 0x8010;
+        assert_eq!(run_to_gate(&mut ram, &mut cpu), slot, "{call:#x}");
+        assert_eq!(cpu.state.r[14], 0x108, "{call:#x}");
+
+        cpu.branch_exchange(&mut ram, cpu.state.r[14]);
+        assert_eq!(cpu.next_address(), 0x108, "{call:#x}");
+        cpu.step(&mut ram, NO_LINES);
+        assert_eq!(cpu.state.r[0], 7, "{call:#x}");
+        assert_eq!(cpu.state.cpsr & BIT_T, 0, "{call:#x}");
+    }
+}
+
+#[test]
+fn a_gate_is_found_from_thumb_and_returns_to_thumb() {
+    let mut ram = Ram::new();
+    ram.thumb(0x100, &[0xF000, 0xF806, 0x2007]); // bl 0x110; movs r0,#7
+    ram.thumb(0x110, &[0x4718]); // bx r3
+    let mut cpu = boot_thumb(&mut ram, 0x100);
+    cpu.state.r[3] = 0x8010;
+    assert_eq!(run_to_gate(&mut ram, &mut cpu), 0x8010);
+    // The slot is even, so the call arrives in ARM state, and the link register says Thumb.
+    assert_eq!(cpu.state.cpsr & BIT_T, 0);
+    assert_eq!(cpu.state.r[14], 0x105);
+
+    cpu.branch_exchange(&mut ram, cpu.state.r[14]);
+    assert_ne!(cpu.state.cpsr & BIT_T, 0);
+    assert_eq!(cpu.next_address(), 0x104);
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(cpu.state.r[0], 7);
+}
+
+#[test]
+fn a_gate_is_found_from_a_thumb_load_into_r15() {
+    // ARMv4T does not exchange here: `pop {pc}` arrives in the range still in Thumb state.
+    let mut ram = Ram::new();
+    ram.thumb(0x100, &[0xBD00]);
+    ram.put32(0x400, 0x8011);
+    let mut cpu = boot_thumb(&mut ram, 0x100);
+    cpu.state.r[13] = 0x400;
+    cpu.state.r[14] = 0x200;
+    assert_eq!(run_to_gate(&mut ram, &mut cpu), 0x8010);
+    assert_ne!(cpu.state.cpsr & BIT_T, 0);
+
+    cpu.branch_exchange(&mut ram, cpu.state.r[14]);
+    assert_eq!(cpu.state.cpsr & BIT_T, 0);
+    assert_eq!(cpu.next_address(), 0x200);
+}
+
+#[test]
+fn a_state_taken_at_a_gate_finds_it_again() {
+    let mut ram = Ram::new();
+    ram.arm(0x100, &[0xE1A0_E00F, 0xE12F_FF13, 0xE3A0_0007]);
+    let mut a = boot_arm(&mut ram, 0x100);
+    a.state.r[3] = 0x8010;
+    run_to_gate(&mut ram, &mut a);
+    let mut b = Cpu::from_state(a.state);
+    assert_eq!(b.next_address(), 0x8010);
+    for cpu in [&mut a, &mut b] {
+        cpu.branch_exchange(&mut ram, cpu.state.r[14]);
+        cpu.step(&mut ram, NO_LINES);
+    }
+    assert_eq!(a, b);
+    assert_eq!(a.state.r[0], 7);
+}
+
+#[test]
+fn an_interrupt_pending_at_a_gate_is_taken_after_the_return() {
+    let irq = Lines {
+        irq: true,
+        fiq: false,
+    };
+    let mut ram = Ram::new();
+    ram.arm(0x100, &[0xE1A0_E00F, 0xE12F_FF13, 0xE3A0_0007]);
+    let mut cpu = boot_arm(&mut ram, 0x100);
+    cpu.state.r[3] = 0x8010;
+    run_to_gate(&mut ram, &mut cpu);
+    // The machine sees the gate before it calls `step`, so the line waits for the return.
+    cpu.branch_exchange(&mut ram, cpu.state.r[14]);
+    cpu.step(&mut ram, irq);
+    assert_eq!(cpu.mode(), Some(Mode::Irq));
+    // `subs pc,lr,#4` goes back to the instruction after the call, not into the range.
+    assert_eq!(cpu.state.r[14], 0x108 + 4);
+    assert_eq!(cpu.state.r[0], 0);
 }

@@ -7,8 +7,9 @@
 extern crate std;
 use std::string::ToString;
 
+use super::super::decode::{ARM_ROWS, THUMB_ROWS, lookup_arm, lookup_thumb};
 use super::{Arm, Thumb};
-use crate::decode::{ARM_ROWS, Level, THUMB_ROWS, lookup_arm, lookup_thumb};
+use crate::level::Arch;
 
 const ADDRESS: u32 = 0x8000;
 
@@ -257,7 +258,7 @@ const THUMB_TEXT: &[(u16, &str)] = &[
     (0xB23F, "sxth r7, r7"),
 ];
 
-fn arm(opcode: u32, level: Level) -> std::string::String {
+fn arm(opcode: u32, level: Arch) -> std::string::String {
     Arm {
         opcode,
         address: ADDRESS,
@@ -266,20 +267,20 @@ fn arm(opcode: u32, level: Level) -> std::string::String {
     .to_string()
 }
 
-fn thumb(opcode: u16, level: Level) -> std::string::String {
+fn thumb(opcode: u16, level: Arch) -> std::string::String {
     Thumb { opcode, level }.to_string()
 }
 
 #[test]
 fn every_arm_row_reads_back() {
     for &(word, text) in ARM_TEXT {
-        assert_eq!(arm(word, Level::V6K), text, "{word:08x}");
+        assert_eq!(arm(word, Arch::V6K), text, "{word:08x}");
     }
     for row in ARM_ROWS {
         assert!(
             ARM_TEXT
                 .iter()
-                .any(|s| lookup_arm(s.0, Level::V6K) == Some(row)),
+                .any(|s| lookup_arm(s.0, Arch::V6K) == Some(row)),
             "{}",
             row.name
         );
@@ -289,13 +290,13 @@ fn every_arm_row_reads_back() {
 #[test]
 fn every_thumb_row_reads_back() {
     for &(half, text) in THUMB_TEXT {
-        assert_eq!(thumb(half, Level::V6K), text, "{half:04x}");
+        assert_eq!(thumb(half, Arch::V6K), text, "{half:04x}");
     }
     for row in THUMB_ROWS {
         assert!(
             THUMB_TEXT
                 .iter()
-                .any(|s| lookup_thumb(s.0, Level::V6K) == Some(row)),
+                .any(|s| lookup_thumb(s.0, Arch::V6K) == Some(row)),
             "{}",
             row.name
         );
@@ -306,15 +307,15 @@ fn every_thumb_row_reads_back() {
 fn unallocated_words_and_missing_levels_are_undefined() {
     // Parallel prefix 000, parallel operation 101, LDRD with an odd Rd, the space above CDP2.
     for word in [0xE602_1F13, 0xE612_1FB3, 0xE1E4_30D8, 0xFF00_0000] {
-        assert_eq!(arm(word, Level::V6K), "undefined", "{word:08x}");
+        assert_eq!(arm(word, Arch::V6K), "undefined", "{word:08x}");
     }
     // CLREX is ARMv6K, REV is ARMv6, CLZ is ARMv5T.
-    assert_eq!(arm(0xF57F_F01F, Level::V6), "undefined");
-    assert_eq!(arm(0xE6BF_1F32, Level::V5TEJ), "undefined");
-    assert_eq!(arm(0xE16F_1F12, Level::V5T), "clz r1, r2");
-    assert_eq!(thumb(0xE801, Level::V6K), "undefined");
-    assert_eq!(thumb(0xBA11, Level::V5TE), "undefined");
+    assert_eq!(arm(0xF57F_F01F, Arch::V6), "undefined");
+    assert_eq!(arm(0xE6BF_1F32, Arch::V5TEJ), "undefined");
+    assert_eq!(arm(0xE16F_1F12, Arch::V5T), "clz r1, r2");
+    assert_eq!(thumb(0xE801, Arch::V6K), "undefined");
+    assert_eq!(thumb(0xBA11, Arch::V5TE), "undefined");
     // ARMv4T instructions are not additions (module header).
-    assert_eq!(arm(0xE1A0_0000, Level::V6K), "undefined");
-    assert_eq!(thumb(0x46C0, Level::V6K), "undefined");
+    assert_eq!(arm(0xE1A0_0000, Arch::V6K), "undefined");
+    assert_eq!(thumb(0x46C0, Arch::V6K), "undefined");
 }

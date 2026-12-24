@@ -3,7 +3,7 @@
 //! changes nothing, and the text is not a stable interface.
 //!
 //! [`Arm`] and [`Thumb`] format one word with the address it was fetched from, so that a
-//! branch shows its absolute target. They know only the rows of [`crate::decode`]: any other
+//! branch shows its absolute target. They know only the rows of [`super::decode`]: any other
 //! word prints as `undefined`, `ARMv4T` instructions included, so a caller asks
 //! [`lookup_arm`] or [`lookup_thumb`] first and sends the rest to the `ARMv4T` formatter.
 //!
@@ -16,15 +16,16 @@
 
 use core::fmt;
 
-use crate::decode::{Level, lookup_arm, lookup_thumb};
-use crate::simd::{Op, Prefix};
+use super::decode::{lookup_arm, lookup_thumb};
+use super::simd::{Op, Prefix};
+use crate::level::Arch;
 
 /// One ARM word, the address it sits at and the architecture level to read it with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Arm {
     pub opcode: u32,
     pub address: u32,
-    pub level: Level,
+    pub level: Arch,
 }
 
 /// One Thumb halfword and the architecture level to read it with. No added Thumb
@@ -32,7 +33,7 @@ pub struct Arm {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Thumb {
     pub opcode: u16,
-    pub level: Level,
+    pub level: Arch,
 }
 
 const REGISTERS: [&str; 16] = [

@@ -37,6 +37,7 @@ fn boot(
             model,
             firmware,
             characters: CharacterRom([0; CHARACTER_ROM_LEN]),
+            voice: None,
             cartridge,
         },
         NonZeroU64::MIN,

@@ -119,11 +119,11 @@ const fn finish(prefix: Prefix, wide: i32, width: u32, is_add: bool) -> (u32, Op
             (wide as u32 & mask, Some(ge))
         }
         Prefix::SignedSaturating => {
-            let (r, _) = crate::sat::signed_sat(wide as i64, width);
+            let (r, _) = super::sat::signed_sat(wide as i64, width);
             (r as u32 & mask, None)
         }
         Prefix::UnsignedSaturating => {
-            let (r, _) = crate::sat::unsigned_sat(wide as i64, width);
+            let (r, _) = super::sat::unsigned_sat(wide as i64, width);
             (r & mask, None)
         }
         Prefix::SignedHalving | Prefix::UnsignedHalving => ((wide >> 1) as u32 & mask, None),

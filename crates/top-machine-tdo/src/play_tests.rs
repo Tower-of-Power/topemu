@@ -12,19 +12,22 @@ use alloc::{vec, vec::Vec};
 use core::{cell::RefCell, num::NonZeroU64};
 
 use top_bus::av::{AudioSink, PcmBatch};
+use top_dspp::DsppObserver;
 use top_madam::ccb_flags;
 use top_state::xxh64;
 use top_time::Time;
 
 use super::{
-    Tdo, TdoConfig, TdoController, TdoExecutionProfile, TdoFirmware, TdoProfile, TdoVideoArena,
-    debug::{Access, Cpu, Debugger, Error, Phase, Rule, Space, Step},
+    Tdo, TdoConfig, TdoController, TdoExecutionProfile, TdoFaultProbe, TdoFirmware, TdoMachine,
+    TdoProfile, TdoVideoArena,
+    audio_tests::{AudioDmaTrace, load_dspp_program},
+    debug::{Access, Cpu, Debugger, Error, Phase, Rule, Space, Step, Tap},
     machine::play,
     prelude::*,
-    tests::{file_bytes, positional_bytes, run_to, tamper},
+    tests::{file_bytes, positional_bytes, run_faults_to, run_to, tamper},
     video_tests::{DotLog, ROM_ENTER_DRAM, build_rom, install_rich_vdl_fixture, write_vram_word},
 };
-use top_core::{Play, RunOutcome, System};
+use top_core::{Inspect, Play, RunOutcome, System};
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
 
@@ -498,4 +501,178 @@ fn play_refuses_stops_and_traces_and_keeps_running() {
     let target = Time::tdo(1_000_000);
     assert!(debug.run_until(target).is_ok());
     assert_eq!(debug.cut(), target);
+}
+
+/// A DSPP that never sleeps and is somewhere else in its program on every
+/// tick, and the tick `ticks` after the next one it runs. A Play turn is
+/// served at its end, so there the DSPP stands behind the cut.
+fn busy_dspp(execution: TdoExecutionProfile, ticks: u64) -> (System<Tdo>, u64) {
+    let mut sys = boot(false, execution);
+    // i[0] += 1, forty times, and again from the start.
+    let mut program = [0x4620, 0x8900, 0xC001].repeat(40);
+    program.push(0x8400);
+    load_dspp_program(&mut sys, &program);
+    tamper(&mut sys, |m| {
+        let _ = m.bus.clio.write_word(0x0024, 0xC005_0F0F);
+        m.bus.dspp.set_running(true);
+        m.bus.sync_dspp_to_clio();
+    });
+    let tick = u64::from(sys.tdo_timebase().dspp());
+    run_to(&mut sys, 40 * play::TURN_TICKS * tick + 3 * tick + 1);
+    let next = sys.machine().bus.audio.dspp_next_tick;
+    (sys, next + ticks * tick)
+}
+
+/// Runs over `edge` in one go, and with a listener, whose run always keeps the
+/// DSPP tick at a deadline apart. In Exact a cut at `edge` does so too.
+fn same_as_apart(prepare: impl Fn(&mut TdoMachine, u64)) {
+    for execution in [TdoExecutionProfile::Exact, TdoExecutionProfile::Play] {
+        for ticks in [9, 10, 11, 12] {
+            let prepared = || {
+                let (mut sys, edge) = busy_dspp(execution, ticks);
+                tamper(&mut sys, |m| prepare(m, edge));
+                // Over the end of the turn, which serves the edge in Play.
+                let turn = play::TURN_TICKS * u64::from(sys.tdo_timebase().dspp());
+                (sys, edge, edge + 2 * turn)
+            };
+            let (mut straight, edge, end) = prepared();
+            run_to(&mut straight, end);
+            assert!(straight.machine().bus.audio.dspp_next_tick > edge);
+            let straight = digest(&straight);
+
+            let (mut apart, _, _) = prepared();
+            run_faults_to(&mut apart, end, &mut TdoFaultProbe::default());
+            assert_eq!(
+                straight,
+                digest(&apart),
+                "{execution:?}, {ticks} ticks ahead"
+            );
+
+            if execution == TdoExecutionProfile::Exact {
+                let (mut cut, _, _) = prepared();
+                run_to(&mut cut, edge);
+                assert_eq!(cut.machine().bus.audio.dspp_next_tick, edge);
+                run_to(&mut cut, end);
+                assert_eq!(straight, digest(&cut), "cut, {ticks} ticks ahead");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_dspp_tick_of_an_audio_frame_edge_follows_the_edge() {
+    same_as_apart(|m, edge| {
+        // The edge restarts the program, before the tick.
+        m.bus.dspp.set_audlock(true);
+        m.bus.audio.next_dac_tick = edge;
+    });
+}
+
+#[test]
+fn the_dspp_tick_of_a_reset_follows_the_reset() {
+    same_as_apart(|m, edge| {
+        m.bus.board.pending_soft_reset = true;
+        m.bus.board.soft_reset_at = edge;
+    });
+}
+
+#[test]
+fn the_dspp_tick_of_a_watchdog_reset_follows_the_reset() {
+    same_as_apart(|m, edge| {
+        // Three dots before the end of the field, which is at `edge`.
+        let clio = &mut m.bus.clio;
+        let _ = clio.write_word(0x002C, 0x0B);
+        let _ = clio.write_word(0x0084, 0x88);
+        clio.set_vcnt(clio.field_lines() - 1);
+        clio.set_hcnt(clio.line_dots() - 3);
+        clio.discard_current_dot();
+        m.bus.board.dot_epoch = edge - 3 * m.bus.dot_period;
+    });
+}
+
+#[test]
+fn the_dspp_tick_at_the_end_of_a_run_belongs_to_the_next_run() {
+    for execution in [TdoExecutionProfile::Exact, TdoExecutionProfile::Play] {
+        let (mut sys, first) = busy_dspp(execution, 0);
+        let tick = u64::from(sys.tdo_timebase().dspp());
+        // Over two ends of a turn. In Play only those are served.
+        for edge in (1..=2 * play::TURN_TICKS).map(|n| first + n * tick) {
+            let turn_end = edge % (play::TURN_TICKS * tick) == 0;
+            if execution == TdoExecutionProfile::Exact || turn_end {
+                run_to(&mut sys, edge);
+                assert_eq!(sys.machine().bus.audio.dspp_next_tick, edge);
+            }
+        }
+        // In Play the end of a turn is such an end too.
+        let machine = sys.machine();
+        let end = machine.bus.audio.dspp_next_tick;
+        assert_eq!(machine.dspp_window_end::<Play, ()>(end, end), end);
+    }
+}
+
+#[test]
+fn only_a_run_without_a_listener_takes_the_dspp_tick_of_a_deadline() {
+    struct Tapped;
+    impl DsppObserver for Tapped {}
+    impl Tap for Tapped {}
+
+    let (sys, end) = busy_dspp(TdoExecutionProfile::Play, 9);
+    let machine = sys.machine();
+    assert_ne!(machine.bus.audio.next_dac_tick, end);
+    let limit = end + 1;
+    assert_eq!(machine.dspp_window_end::<Play, ()>(end, limit), end + 1);
+    assert_eq!(machine.dspp_window_end::<Play, Tapped>(end, limit), end);
+    assert_eq!(
+        machine.dspp_window_end::<Inspect<AudioDmaTrace>, ()>(end, limit),
+        end
+    );
+}
+
+#[test]
+fn the_host_sees_every_fifo_change_of_the_dspp() {
+    // Pop EI 0 empty, push EO 0, flush it, and count for a while.
+    let mut program = vec![0x9900, 0x80F0, 0x9BF0, 0xC123, 0x9BFD, 0xC001];
+    program.extend([0x4620, 0x8900, 0xC001].repeat(20));
+    program.push(0x8400);
+    for execution in [TdoExecutionProfile::Exact, TdoExecutionProfile::Play] {
+        let (mut sys, _) = busy_dspp(execution, 0);
+        load_dspp_program(&mut sys, &program);
+        let tick = u64::from(sys.tdo_timebase().dspp());
+        let mut seen = Vec::new();
+        let mut at = sys.cut().edge;
+        let mut loaded = boot(false, execution);
+        let mut tools = loaded.tdo_file_tools().unwrap();
+        let shown = |sys: &System<Tdo>| {
+            let (input, output) = sys.tdo_dspp().host_fifo_status();
+            for (address, status) in (0x0340_0380..)
+                .step_by(4)
+                .zip(input)
+                .chain((0x0340_03C0..).step_by(4).zip(output))
+            {
+                assert_eq!(
+                    sys.tdo_peek_word(address),
+                    u32::from(status),
+                    "{execution:?}"
+                );
+            }
+            (input, output)
+        };
+        for step in (1..=9).cycle().take(200) {
+            at += step * tick;
+            run_to(&mut sys, at);
+            let (input, output) = shown(&sys);
+            if step == 9 {
+                // The same 17 registers after a save and a load.
+                loaded.tdo_load_file(&file_bytes(&sys), &mut tools).unwrap();
+                assert_eq!(shown(&loaded), (input, output), "{execution:?}");
+            }
+            if seen.last() != Some(&(input[0], output[0])) {
+                seen.push((input[0], output[0]));
+            }
+        }
+        // EI 0 underflowed and the queue of EO 0 filled up, then overflowed.
+        assert!(seen.len() > 2, "{execution:?}: {seen:?}");
+        let &(input, output) = seen.last().unwrap();
+        assert!(input & output & 0x10 != 0, "{execution:?}: {seen:?}");
+    }
 }

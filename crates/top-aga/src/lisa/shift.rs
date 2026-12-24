@@ -153,7 +153,7 @@ impl Control {
 }
 
 /// The data registers, holding registers and shifters of the eight planes.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Shifters {
     /// `BPLxDAT`, plane 1 first. Data narrower than 64 bits is in the high
     /// bits.
@@ -183,6 +183,25 @@ pod_struct!(Shifters {
     6 => width: u8 => 0..3,
     7 => delay: u32,
 });
+
+impl Shifters {
+    /// The state after reset.
+    pub const RESET: Self = Self {
+        data: [0; 8],
+        holding: [0; 8],
+        shifter: [0; 8],
+        waiting: [false; 2],
+        phase: [0; 2],
+        width: 0,
+        delay: 0,
+    };
+}
+
+impl Default for Shifters {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
 
 impl Shifters {
     /// A write to `BPLxDAT` of `plane` (0 to 7). `data` starts at the highest

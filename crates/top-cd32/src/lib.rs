@@ -12,8 +12,8 @@
 //! MPEG module. (Consensus \[2]\[3]; research note
 //! `docs/research/cd32/README.md`.)
 //!
-//! Machine execution belongs to `top-machine-cd32` (plan crate map).
-//! This crate is a skeleton: the address decode ([`map`]), the pad
+//! `top-machine-cd32` assembles the board and runs it.
+//! This crate has the parts without a kernel: the address decode ([`map`]), the pad
 //! ([`pad`]), the mouse ([`mouse`]), the controller ports ([`port`]), the
 //! access to Chip RAM ([`ram`]) and the firmware identity below. The
 //! remaining board units are tickets B-2 and B-7 to B-9 of the plan.
