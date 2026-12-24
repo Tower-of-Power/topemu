@@ -65,17 +65,20 @@
 //!    On top of them,
 //!    `test-measured` on a WonderSwan Color \[7]: one clock for a word access
 //!    at an odd address, two clocks for an effective address that adds two
-//!    registers (one for `LEA`, `LES`, `LDS` and `POP`), one clock for a
-//!    transfer to an odd address, plus the wait states of the bus being
-//!    accessed. The same measurement corrects five rows of \[4]: `HLT` 12,
+//!    registers (one for `LEA`, `LES`, `LDS` and `POP`), one clock for an
+//!    effective address of one register that the instruction before named as
+//!    its result (not for `LEA`), plus the wait states of the bus being accessed. The clocks an
+//!    instruction waits for its bytes come from the queue (quirk 13). The same measurement corrects five rows of \[4]: `HLT` 12,
 //!    `POPA` 9, `LEAVE` 3, `BOUND` 14 and the near `JMP` through memory 6,
-//!    which are also the counts of \[9] (U-4360).
+//!    which are also the counts of \[9]. The five calls take one clock less
+//!    than in \[4], again as in \[9]: the programs of \[7] lose it at the target
+//!    (U-4360).
 //! 6. **Interrupt entry takes 36 clocks**, and the counts \[4] lists for
 //!    `INT`, `INTO` and `BOUND` leave 32 of them out \[7]\[9].
 //!    `test-measured` for the exceptions, the single step and the software
 //!    interrupts (U-4360). The position of each bus access inside an
-//!    instruction is not documented; accesses are reported with the running
-//!    clock count.
+//!    instruction is not documented. Accesses come where \[9] has them, most
+//!    often after the internal clocks. `single-source (Mesen2)`.
 //! 7. **Repeated string instructions** run one element per step so that
 //!    interrupts are taken between elements. The prefix costs five clocks
 //!    before the first element, also for a count of zero, and an element
@@ -100,13 +103,12 @@
 //!     negative dividend over zero raises no error: it leaves `AL = 0x81`,
 //!     `AH = 0`, or `AX = 0x8001`, `DX = 0` \[6]\[9]. `test-measured`
 //!     (U-4372).
-//!
-//! # Not modelled
-//!
-//! The 16-byte prefetch queue \[9]. The counts of \[4] assume that the queue
-//! keeps up; long instructions that take one clock run faster here than on
-//! the chip. Nor is the extra clock of an address whose register the
-//! instruction before changed \[7] (U-4360).
+//! 13. **Prefetch queue.** Sixteen bytes that fill in the clocks the
+//!     instruction leaves the bus free. Behind a transfer nothing comes for two
+//!     clocks, so a run of short instructions there waits one clock, and one
+//!     more from an odd address. Code changed just ahead of `IP` runs as it
+//!     was. The rules and their sources are in `queue`; the one for transfers
+//!     is fitted to the measurements of \[7] (U-4360).
 //!
 //! # Checks
 //!
@@ -175,16 +177,18 @@ mod alu;
 mod bus;
 mod cpu;
 pub mod disasm;
+mod queue;
 pub mod regs;
 pub mod table;
 
 #[cfg(test)]
 mod tests;
 
-pub use bus::Bus;
+pub use bus::{Bus, Fetched};
 pub use cpu::{
-    Chip, Cpu, Event, INTERRUPT_ENTRY_CLOCKS, INTERRUPT_SEQUENCE_CLOCKS, NMI_VECTOR, PREFIX_CLOCKS,
-    REPEAT_SETUP_CLOCKS, SALC_CLOCKS, SHIFT_COUNT_MASK, Step, UNLISTED_CLOCKS,
+    Chip, Cpu, Event, INTERRUPT_ENTRY_CLOCKS, NMI_VECTOR, REPEAT_SETUP_CLOCKS, SALC_CLOCKS,
+    SHIFT_COUNT_MASK, Step, UNLISTED_CLOCKS,
 };
+pub use queue::{Queue, RESTART_CLOCKS};
 pub use regs::{Registers, Seg};
 pub use table::{FORMS, Form};

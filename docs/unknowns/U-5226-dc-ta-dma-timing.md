@@ -28,4 +28,4 @@ Hardware timing with the processor's timer unit around transfers of several size
 
 ## Current implementation choice
 
-The processor side is `top_sh7750::dmac`, the Holly side `top_holly::ta_dma`. Both move one 32-byte unit per request and leave the time to their owner. Nothing charges the time yet.
+The processor side is `top_sh7750::dmac`, the Holly side `top_holly::ta_dma`. Both move one 32-byte unit per request and leave the time to their owner. `top-machine-dc` gives a unit of 32 bytes 4 bus clocks, the width of the bus, and does not slow the processor down meanwhile. `SB_C2DMAXL`, `SB_C2DPRYC` and `SB_BAVLWC` have no effect.

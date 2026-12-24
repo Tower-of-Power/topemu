@@ -44,10 +44,14 @@
 //!    the DMA registers read zero in mono mode. Memory
 //!    with nothing behind it reads [`board::OPEN_MEMORY_VALUE`].
 //!    `single-source (Mesen2)` (U-4376).
-//! 4. **Wait states.** One clock is added for a cartridge ROM access when
-//!    port `0xA0` bit 3 is set, and for a save RAM access on the mono chip or
-//!    when port `0x60` bit 1 is set. `inferred` from the access-time column
-//!    of the memory map.
+//! 4. **Wait states and bus widths.** One clock is added for a cartridge ROM
+//!    access when port `0xA0` bit 3 is set, for a save RAM access on the mono
+//!    chip or when port `0x60` bit 1 is set, and for a cartridge port when port
+//!    `0x60` bit 3 is set. `inferred` from the access-time column of the memory
+//!    map. A word on an 8-bit bus is two accesses, each with its wait state:
+//!    the save RAM, the cartridge ports, and the ROM when port `0xA0` bit 2 is
+//!    clear. `single-source (Mesen2)`. Instruction fetches follow the same
+//!    rules.
 //! 5. **Picture.** A line is composed at clock 224 from registers latched
 //!    when it started, and shown dot by dot during the next line;
 //!    `top_wswan::video::beam` has the schedule. The picture and the sprite

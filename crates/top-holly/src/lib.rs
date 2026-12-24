@@ -47,11 +47,11 @@
 //!
 //! | Address | Block | Module |
 //! |---|---|---|
-//! | `005F6800–005F69FF` | System bus: DMA into the TA, interrupts | `ta_dma.rs`, `sb.rs` |
+//! | `005F6800–005F69FF` | System bus: DMA into the TA, interrupts, settings | `ta_dma.rs`, `sb.rs`, `control.rs` |
 //! | `005F6C00–005F6CFF` | Maple bus host | `maple.rs` |
-//! | `005F7000–005F70FF` | G1 bus: GD-ROM task file | not in this skeleton |
-//! | `005F7400–005F74FF` | G1 bus: GD-ROM DMA and bus timing | not in this skeleton |
-//! | `005F7800–005F7CFF` | G2 bus: DMA channels and bus timing | not in this skeleton |
+//! | `005F7000–005F70FF` | G1 bus: GD-ROM task file | crate `top-gdrom` |
+//! | `005F7400–005F74FF` | G1 bus: GD-ROM DMA | `bus_dma.rs` |
+//! | `005F7800–005F7CFF` | G2 bus and graphics: DMA channels | `bus_dma.rs` |
 //! | `005F8000–005F9FFF` | `PowerVR2` CORE registers | `core_regs.rs`, `render.rs` |
 //! | `04000000–047FFFFF` | Texture memory, 64-bit access path, 8 MiB | `vram.rs` |
 //! | `05000000–057FFFFF` | Texture memory, 32-bit access path, 8 MiB | `vram.rs` |
@@ -91,6 +91,7 @@
 //! - U-5234: tile lists with several user clip modes.
 //! - U-5235: sort DMA with malformed blocks.
 //! - U-5236: details of the YUV converter.
+//! - U-5244: time and edge cases of the G1, G2 and graphics DMA.
 //! - U-5228: how long a render takes.
 //! - U-5223: internal depth and colour precision of the ISP and the TSP.
 //!
@@ -110,6 +111,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod bus_dma;
+pub mod control;
 pub mod core_regs;
 pub mod maple;
 pub mod render;

@@ -204,6 +204,34 @@ impl Cartridge {
             .map(|offset| self.rom_byte(offset, clock))
     }
 
+    /// Place in [`Self::rom`] of the 64 KiB of the ROM windows at `address`,
+    /// when they are one piece of plain ROM.
+    #[must_use]
+    pub fn plain_rom(&self, address: u32) -> Option<usize> {
+        const BANK: usize = 0x1_0000;
+        let start = address & !(BANK as u32 - 1);
+        if self.flash.is_some() || self.rom.len() % BANK != 0 {
+            return None;
+        }
+        self.banks.rom_offset(self.rom.len(), start)
+    }
+
+    /// Word at an even address of the ROM windows, low byte first.
+    pub fn read_rom_word(&mut self, address: u32, clock: u32) -> [Option<u8>; 2] {
+        // The bytes are neighbours in the image too, but for the edges of an
+        // image of an odd size.
+        if self.flash.as_ref().is_none_or(Flash::is_quiet)
+            && let Some(offset) = self.banks.rom_offset(self.rom.len(), address)
+            && let Some(&[low, high]) = self.rom.get(offset..offset + 2)
+        {
+            return [Some(low), Some(high)];
+        }
+        [
+            self.read_rom(address, clock),
+            self.read_rom(address + 1, clock),
+        ]
+    }
+
     /// Byte of the save RAM window, `0x10000-0x1FFFF`.
     pub fn read_save(&mut self, address: u32, clock: u32) -> Option<u8> {
         if self.rom_in_save_window {

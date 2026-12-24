@@ -357,6 +357,45 @@ fn a_state_continues_the_run_it_was_saved_in() {
 }
 
 #[test]
+fn a_rewind_over_several_fields_repeats_the_direct_run() {
+    // A stick that moves every field, beside a wheel that turns both ways.
+    let step = |session: &mut ColecoSession, field: u32| {
+        let steps = if field.is_multiple_of(3) { -40 } else { 25 };
+        event(session, device(0, sample(1 << (4 + field % 4), [0; 2]))).unwrap();
+        event(session, device(1, sample(field % 2, [steps, 0]))).unwrap();
+        run(session);
+        session.state_hash().unwrap()
+    };
+    let boot = || {
+        let mut session = session(VideoStandard::Ntsc);
+        session.set_device(1, COLECO_DRIVING).unwrap();
+        session
+    };
+    let mut direct = boot();
+    let expected: Vec<_> = (0..8).map(|field| step(&mut direct, field)).collect();
+
+    let mut session = boot();
+    let mut saved = Vec::new();
+    for field in 0..8 {
+        saved.push(session.save_bytes(StateContext::SameInstance).unwrap());
+        assert_eq!(step(&mut session, field), expected[field as usize]);
+    }
+    // Back one field at a time, playing on to the end from each.
+    for (from, state) in (0..8).zip(&saved).rev() {
+        session
+            .load_bytes(StateContext::SameInstance, state)
+            .unwrap();
+        for field in from..8 {
+            assert_eq!(
+                step(&mut session, field),
+                expected[field as usize],
+                "field {field} after a rewind to {from}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_loaded_state_brings_its_held_contacts() {
     let mut session = session(VideoStandard::Ntsc);
     let held = sample((1 << 4) | 1, [0; 2]);

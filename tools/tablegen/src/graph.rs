@@ -25,6 +25,9 @@ pub struct Node {
     pub action: String,
     pub edges: Vec<Edge>,
     pub fault: Fault,
+    /// Internal clocks, for a processor with a clock table (`clocks.rs`): the
+    /// length of an idle, or those a bus cycle has on top.
+    pub clocks: u8,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -213,6 +216,7 @@ impl Graph {
             action,
             edges,
             fault,
+            clocks: 0,
         });
         Target::Pc(ix)
     }
@@ -313,6 +317,31 @@ impl Graph {
         }
         finish_choices(&mut edges)?;
         Ok(edges)
+    }
+
+    /// Positions of the micro-operations of a path in order, and whether each
+    /// is in a counted loop. The body of a loop appears once. `walk` checks the
+    /// edges that this follows.
+    pub fn route(&self, path: &str) -> Result<Vec<(usize, bool)>> {
+        let next = |edges: &[Edge]| {
+            edges
+                .iter()
+                .filter(|edge| edge.paths.iter().any(|p| p == path))
+                .find(|edge| !matches!(edge.cond.as_str(), "CountMore" | "CountSkip"))
+                .map(|edge| edge.target)
+                .ok_or_else(|| format!("no edge for {path}"))
+        };
+        let mut route = Vec::new();
+        let mut target = next(&self.starts)?;
+        while let Target::Pc(index) = target {
+            require(route.len() < self.nodes.len(), || {
+                format!("a back edge in {path}")
+            })?;
+            let counted = |lp: &Loop| (lp.head..lp.head + lp.len).contains(&index);
+            route.push((index, self.loops.iter().any(counted)));
+            target = next(&self.nodes[index].edges)?;
+        }
+        Ok(route)
     }
 
     /// Reconstruct a symbolic path from the edges that will be emitted. A

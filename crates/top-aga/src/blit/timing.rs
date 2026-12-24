@@ -7,6 +7,7 @@ use crate::slot::BlitterRequest;
 const GROUP_START: u8 = 2;
 const DRAIN_WAIT: u8 = 6;
 const DRAIN_WRITE: u8 = 7;
+const DRAIN_READY: u8 = 8;
 
 const FILL_MODE: u8 = 0x10;
 const LINE_MODE: u8 = 0x20;
@@ -18,6 +19,10 @@ enum Cycle {
     ReadB,
     ReadC,
     WriteD,
+}
+
+pub(super) const fn finishing(phase: u8) -> bool {
+    matches!(phase, DRAIN_WAIT | DRAIN_WRITE)
 }
 
 impl Blitter {
@@ -74,11 +79,15 @@ impl Blitter {
     /// What to submit as [`crate::slot::Requests::blitter`] for this clock.
     #[must_use]
     pub fn request(&self) -> BlitterRequest {
-        if !self.busy() || self.slot_phase == DRAIN_WAIT {
+        if !self.active() || self.slot_phase == DRAIN_WAIT {
             return BlitterRequest::None;
         }
-        if self.slot_phase == DRAIN_WRITE {
-            return BlitterRequest::Final;
+        if self.slot_phase >= DRAIN_WRITE {
+            return if self.pending.valid {
+                BlitterRequest::Final
+            } else {
+                BlitterRequest::None
+            };
         }
         if self.slot_phase < GROUP_START || matches!(self.group_cycle().0, Cycle::Idle) {
             BlitterRequest::Idle
@@ -90,52 +99,69 @@ impl Blitter {
     /// Advances one colour clock after arbitration. Pass the second value
     /// from [`crate::slot::Allocator::grant_with_blitter`] as `advance`.
     /// Call once per clock, even when the Blitter cannot advance its DMA.
-    pub fn clock(&mut self, advance: bool, ram: &mut impl ChipRam) {
-        if !self.busy() {
-            return;
+    /// Returns true on the clock that raises the Blitter interrupt request.
+    pub fn clock(&mut self, advance: bool, ram: &mut impl ChipRam) -> bool {
+        if !self.active() {
+            return false;
         }
-        if self.slot_phase == DRAIN_WAIT {
-            self.slot_phase = DRAIN_WRITE;
-        } else if advance {
-            self.advance_slot(ram);
+        match self.slot_phase {
+            DRAIN_WAIT => {
+                self.slot_phase = DRAIN_WRITE;
+                false
+            }
+            DRAIN_WRITE | DRAIN_READY => {
+                let completed = self.slot_phase == DRAIN_WRITE;
+                self.slot_phase = DRAIN_READY;
+                if advance {
+                    self.flush(ram);
+                }
+                completed
+            }
+            _ if advance => self.advance_slot(ram),
+            _ => false,
         }
     }
 
-    fn advance_slot(&mut self, ram: &mut impl ChipRam) {
-        match self.slot_phase {
-            DRAIN_WRITE => self.flush(ram),
-            phase if phase < GROUP_START => self.slot_phase += 1,
-            _ => {
-                let (cycle, last) = self.group_cycle();
-                let line = self.line_mode();
-                match cycle {
-                    Cycle::ReadA => self.data_a = self.fetch(A, ram),
-                    Cycle::ReadB => {
-                        let word = self.fetch(B, ram);
-                        self.write_data_b(word);
-                    }
-                    Cycle::ReadC if line => {
-                        self.data_c = ram.read(self.pointer[C] & super::ADDRESS_MASK);
-                    }
-                    Cycle::ReadC => self.data_c = self.fetch(C, ram),
-                    Cycle::WriteD if !line => self.flush(ram),
-                    Cycle::Idle | Cycle::WriteD => {}
-                }
-                if last {
-                    if line {
-                        self.finish_line_pixel(matches!(cycle, Cycle::WriteD), ram);
-                    } else {
-                        self.finish_area_word(self.channels() & USED != 0);
-                    }
-                    self.slot_phase = if self.rows == 0 && self.pending.valid {
-                        DRAIN_WAIT
-                    } else {
-                        GROUP_START
-                    };
-                } else {
-                    self.slot_phase += 1;
-                }
+    fn advance_slot(&mut self, ram: &mut impl ChipRam) -> bool {
+        if self.slot_phase < GROUP_START {
+            if self.slot_phase == 0 {
+                self.zero = true;
             }
+            self.slot_phase += 1;
+            return false;
         }
+
+        let (cycle, last) = self.group_cycle();
+        let line = self.line_mode();
+        match cycle {
+            Cycle::ReadA => self.data_a = self.fetch(A, ram),
+            Cycle::ReadB => {
+                let word = self.fetch(B, ram);
+                self.write_data_b(word);
+            }
+            Cycle::ReadC if line => {
+                self.data_c = ram.read(self.pointer[C] & super::ADDRESS_MASK);
+            }
+            Cycle::ReadC => self.data_c = self.fetch(C, ram),
+            Cycle::WriteD if !line => self.flush(ram),
+            Cycle::Idle | Cycle::WriteD => {}
+        }
+        if !last {
+            self.slot_phase += 1;
+            return false;
+        }
+
+        let destination = self.channels() & USED != 0;
+        if line {
+            self.finish_line_pixel(matches!(cycle, Cycle::WriteD), ram);
+        } else {
+            self.finish_area_word(destination);
+        }
+        self.slot_phase = GROUP_START;
+        if self.rows == 0 && !line && destination {
+            self.slot_phase = DRAIN_WAIT;
+            return false;
+        }
+        self.rows == 0
     }
 }

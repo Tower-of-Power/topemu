@@ -27,7 +27,7 @@ pub const TEXTURE: usize = 4;
 pub const DEPTH: usize = 7;
 
 /// A triangle or rectangle, ready for the edge walker.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Primitive {
     /// The major edge is on the left, and pixels are drawn left to right.
     pub left_major: bool,
@@ -49,6 +49,33 @@ pub struct Primitive {
     pub de: [i32; ATTRIBUTES],
     /// Change per line.
     pub dy: [i32; ATTRIBUTES],
+}
+
+impl Default for Primitive {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Primitive {
+    /// The value before anything has happened.
+    pub(crate) const fn blank() -> Self {
+        Self {
+            left_major: false,
+            level: 0,
+            tile: 0,
+            yl: 0,
+            ym: 0,
+            yh: 0,
+            low: Edge::blank(),
+            major: Edge::blank(),
+            middle: Edge::blank(),
+            start: [0; ATTRIBUTES],
+            dx: [0; ATTRIBUTES],
+            de: [0; ATTRIBUTES],
+            dy: [0; ATTRIBUTES],
+        }
+    }
 }
 
 /// Puts the shade, texture and depth groups into one array.

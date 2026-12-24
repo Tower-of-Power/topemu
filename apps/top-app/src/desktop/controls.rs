@@ -297,7 +297,8 @@ const fn input_layout(family: top_content::Family) -> Layout {
         top_content::Family::Gamecom
         | top_content::Family::Atari8Bit
         | top_content::Family::Intellivision
-        | top_content::Family::VirtualBoy => Layout::Gamecom,
+        | top_content::Family::VirtualBoy
+        | top_content::Family::Channelf => Layout::Gamecom,
         top_content::Family::GameBoy | top_content::Family::GameBoyColor => Layout::GameBoy,
         top_content::Family::GameBoyAdvance => Layout::GameBoyAdvance,
         top_content::Family::MasterSystem
