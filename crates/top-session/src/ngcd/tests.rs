@@ -896,6 +896,11 @@ fn integrity_claim_closes_the_debugger_gate() {
     assert!(session.probe().unwrap().rules().is_empty());
 }
 
+/// Compared here, so that a failure does not print two whole states.
+fn holds(session: &mut NgcdSession, state: &[u8]) -> bool {
+    save(session, StateContext::SameInstance) == state
+}
+
 /// ADR-0071 step 4: the ring that the history replaces reaches the same states.
 #[test]
 fn history_and_old_ring_agree_at_every_cut() {
@@ -944,7 +949,7 @@ fn history_and_old_ring_agree_at_every_cut() {
         })
         .unwrap();
         session.rewind(fields).unwrap();
-        assert!(save(&mut session, StateContext::SameInstance) == expected);
+        assert!(holds(&mut session, &expected));
     }
 }
 
@@ -1020,11 +1025,11 @@ fn a_late_or_damaged_result_never_reaches_the_machine() {
     field(&mut session, ExecutionPhase::Retained);
     let live = save(&mut session, StateContext::SameInstance);
     assert_eq!(session.rewind(2), Err(StateError::Invalid));
-    assert!(save(&mut session, StateContext::SameInstance) == live);
+    assert!(holds(&mut session, &live));
     assert_eq!(session.rewind_available(), 0);
     // The history starts again.
     session.capture_rewind().unwrap().unwrap();
     field(&mut session, ExecutionPhase::Retained);
     session.rewind(1).unwrap();
-    assert!(save(&mut session, StateContext::SameInstance) == live);
+    assert!(holds(&mut session, &live));
 }
