@@ -661,6 +661,12 @@ going back 200 cuts 14.9 % more. The table is in pull request #4092. The
 follow-up drops one copy of each changed page and joins records at closer
 distances; its bar is the original one.
 
+The follow-up (#4254) met it. On the program that writes many pages a capture
+costs 0.18 % of a field more than the old ring's (0.24 % against the ring's lower
+mean of the run before), and on the one that writes few it costs less than the
+ring's. Going back 1, 60, 200 and 600 cuts is cheaper than the ring in every row.
+The history holds 2.4 and 5.9 MB, 1.3 and 1.2 times what #4092 held.
+
 ## 11. What changes for families on main
 
 | Family | Saved bytes | Behaviour |
