@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0060 — Dreamcast family
 
-- Status: Proposed, 2026-12-24
+- Status: Accepted, 2026-12-24
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: [plan](../research/dc/plan.md) (decisions D1 to D19), [research note](../research/dc/README.md), the specifications in `crates/top-dc`, `crates/top-sh7750`, `crates/top-holly`, `crates/top-pvr2-format`, `crates/top-aica`, `crates/top-gdrom` and `crates/top-maple`, [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0053](0053-playstation-family.md), [ADR-0056](0056-saturn-family.md), [ADR-0063](0063-video-frame-contract-views-interlace-rasters.md), epic #2829
@@ -62,6 +62,7 @@ three clocks, so none of them is rounded.
 | Frame of 625 lines of 864 clocks, PAL interlaced | | 16,087,680,000 |
 | Audio clock | 33.8688 MHz | 11,875 |
 | Sound sample | 44,100 Hz | 9,120,000 |
+| Maple bit | 2 MHz | 201,096 |
 | Disc sector, 12 times speed | 900 Hz | 446,880,000 |
 | Host sample | 48 kHz | 8,379,000 |
 
@@ -224,6 +225,9 @@ Each of these is a later ticket or group of the plan:
   that list them. Existing values keep their meaning.
 - The constants of `top-dc::timing` stay in hertz. The machine converts them to
   ticks from the table in §2.
+- Timers and instruction budgets per frame differ by 0.25% from emulators that use
+  200 MHz. A frame-by-frame comparison with them drifts by that amount. That is
+  expected and is not a defect.
 - Played time has a limit of 530 days along one line of saved states. The machine
   then stops with the horizon error.
 - A state holds about 26 MiB of memory: 16 MiB main, 8 MiB texture and 2 MiB
