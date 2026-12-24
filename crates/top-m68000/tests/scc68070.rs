@@ -254,25 +254,31 @@ fn an_interrupt_stacks_the_vector_it_was_given() {
         },
         ..Inputs::default()
     };
-    let mut bus = Memory::new(&[]);
-    let mut cpu = Cpu::<Scc68070>::from_registers(config(), registers(0x4e71, 0x4e71), 0);
-    while cpu.registers().au != HANDLER + 4 {
-        step(&mut cpu, &mut bus, &inputs);
+    for sr in [SR, SR & !0x2000] {
+        let mut regs = registers(0x4e71, 0x4e71);
+        regs.sr = sr;
+        let mut bus = Memory::new(&[]);
+        let mut cpu = Cpu::<Scc68070>::from_registers(config(), regs, 0);
+        while cpu.registers().au != HANDLER + 4 {
+            step(&mut cpu, &mut bus, &inputs);
+        }
+        assert_eq!(frame(&bus, STACK - 8), [sr, 0, 0x1002, 0x40 << 2]);
+        assert_eq!(cpu.registers().usp, 0x9000);
+        let at = |wanted: (CycleKind, u32)| bus.log.iter().position(|row| (row.0, row.1) == wanted);
+        let iack = bus.log.iter().position(|row| row.0 == CycleKind::Iack);
+        assert!(iack.is_some() && iack < at((CycleKind::Write, STACK - 2)));
     }
-    assert_eq!(frame(&bus, STACK - 8), [SR, 0, 0x1002, 0x40 << 2]);
-    let at = |wanted: (CycleKind, u32)| bus.log.iter().position(|row| (row.0, row.1) == wanted);
-    let iack = bus.log.iter().position(|row| row.0 == CycleKind::Iack);
-    assert!(iack.is_some() && iack < at((CycleKind::Write, STACK - 2)));
 }
 
 #[test]
 fn rte_returns_from_what_an_exception_stacked() {
-    for status in [SR, SR & !0x2000] {
+    // The last format word has the bits that should be zero set.
+    for (status, format) in [(SR, 0x0010), (SR & !0x2000, 0x0010), (SR, 0x0c13)] {
         let words = [
             (STACK, status),
             (STACK + 2, 0x0001),
             (STACK + 4, 0x2000),
-            (STACK + 6, 0x0010),
+            (STACK + 6, format),
         ];
         let (cpu, bus) = both(registers(0x4e73, 0x4e71), &words, &Inputs::default());
         let after = cpu.registers();
@@ -371,19 +377,31 @@ fn clr_writes_without_reading() {
 }
 
 #[test]
-fn a_refused_clr_leaves_the_register() {
-    let mut bus = Memory {
-        refuse: Some(0x3000),
-        ..Memory::new(&[])
-    };
-    let cpu = run(
-        registers(0x4258, 0x4e71),
-        &mut bus,
-        &Inputs::default(),
-        false,
-    );
-    assert_eq!(cpu.registers().a[0], 0x3000);
-    assert_eq!(cpu.registers().au, HANDLER + 4);
+fn a_refused_clr_enters_the_handler() {
+    // CLR.W (A0)+ and CLR.W -(A0).
+    for (opcode, addr) in [(0x4258, 0x3000), (0x4260, 0x2ffe)] {
+        let refused = |reload| {
+            let mut bus = Memory {
+                refuse: Some(addr),
+                ..Memory::new(&[])
+            };
+            let cpu = run(
+                registers(opcode, 0x4e71),
+                &mut bus,
+                &Inputs::default(),
+                reload,
+            );
+            (cpu.registers(), bus.log)
+        };
+        let (after, log) = refused(false);
+        let (reloaded, other) = refused(true);
+        assert_eq!(after, reloaded, "{opcode:#06x}");
+        assert_eq!(log, other, "{opcode:#06x}");
+        assert_eq!(after.au, HANDLER + 4, "{opcode:#06x}");
+        if opcode == 0x4258 {
+            assert_eq!(after.a[0], 0x3000, "the increment is not done");
+        }
+    }
 }
 
 #[test]
