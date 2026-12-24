@@ -33,6 +33,12 @@ describes the console as the model has it.
   a ball and a wall. There is no sound and no score.
 - **The rest of the game** is on the table: a plastic sheet on the screen,
   dice, chips and printed cards. TopEmu includes none of them.
+- **Your own sheet.** To lay an image of a sheet over the picture, start the
+  game and open **View > Screen overlay**, or the same row in the command
+  palette. Choose a PNG file, then set its place, its opacity and the room
+  light, which is how much the sheet shows where the picture is dark. Each game
+  has eight slots. Which part of the picture a real sheet covered is not known,
+  so an image starts on the whole picture.
 
 ## Controls
 
@@ -91,9 +97,5 @@ serve it again.
 - **Rifle.** A second shot soon after the first is weaker on a real rifle. The
   model treats every shot alike
   ([U-4248](../unknowns/U-4248-odyssey-rifle-window.md)).
-
-## Not yet covered
-
-- A place for your own screen sheet over the picture.
 
 Owner-verified results: none recorded yet.

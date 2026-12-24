@@ -171,7 +171,6 @@ A board run without a characterised table is refused.
 
 ### 8. Out of scope
 
-- the screen overlay slot (#3316)
 - the 50 Hz export board, until a schematic of it is found (U-4249)
 - detuning the two trimmers, which changes the field period
 - a sound output: the console has none
@@ -217,7 +216,8 @@ accepts only the power switch.
   enough and a third of white in it is.
 - **On the desktop** the twelve cards start from the library as built-in entries
   (ADR-0066 §3.1), cards 9 and 10 with the rifle. SPEED and CENTER are in the
-  Console controls window (ADR-0065 §11).
+  Console controls window (ADR-0065 §11). A player's own image of a screen
+  sheet goes over the picture (ADR-0074).
 - **State of the rifle.** `ODRF` version 2 adds the trigger, the pump and the
   light. A file with version 1 loads with nobody at the rifle. The epoch stays
   1, because no other machine runs differently.

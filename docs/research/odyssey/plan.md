@@ -185,7 +185,7 @@ Sizes: S up to half a day of a thread, M one day, L two to three days.
 | T12 | Card acceptance tests: one synthetic test per card against R3 | M | T8, R3 |
 | T13 | Rifle: light-level input, window, cards 9 and 10; front-end light probe. Done (ADR-0047 §9, ADR-0065 step 7) | M | T8, K6 |
 | T14 | Library entries without files: twelve cards and their games. Done as built-in entries (ADR-0066 step 5) | M | K1 |
-| T15 | Screen overlay slot in the desktop: user image, geometry, opacity | M | K7 |
+| T15 | Screen overlay slot in the desktop: user image, geometry, opacity. Done (ADR-0074) | M | K7 |
 | T16 | Desktop page: knobs, SPEED and CENTER, card picker, game notes (what the box contained). Done: the Controls page (ADR-0065 step 4a), the card picker, the game notes and the Console controls window | M | T10, T14 |
 | T17 | Debugger: signal view (per-line windows, control voltages, flip-flop and crowbar state, coincidences), trimmer panel | M | T8 |
 | T18 | States, rewind and movies: state round trip, movie input rows for knobs. Done through the shared history and the container of ADR-0042 (ADR-0047 §9) | S | T10 |
@@ -232,7 +232,7 @@ An open one is marked KERNEL-GAP for the guardian.
   front end reports the luminance under the pointer over a short window,
   with an "off-screen bright source" case. Today's light-gun input is a
   coordinate.
-- **K7, KERNEL-GAP: a screen overlay slot.** A user-supplied image
+- **K7, done (ADR-0074): a screen overlay slot.** A user-supplied image
   composited over the machine picture, per library entry, with geometry
   and opacity, excluded from state and movies. It is not the overlay of
   ADR-0043.
