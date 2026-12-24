@@ -70,7 +70,7 @@
 //!    another address, unless register 3 forbids it. (Official \[1], \[2].)
 //! 6. A device that is asked for a handler ID it does not know keeps its own
 //!    and reports that. (Official \[1].)
-//! 7. SendReset goes to all devices at once, whatever address it names, and
+//! 7. `SendReset` goes to all devices at once, whatever address it names, and
 //!    restores the default address and handler ID. (Official \[1].)
 //!
 //! # Timing

@@ -118,7 +118,7 @@ pub fn transact(devices: &mut [&mut dyn Device], command: u8, data: Option<Data>
             if let Some(data) = &data {
                 for device in at(devices, address) {
                     if register == REGISTER_IDENTITY {
-                        listen_identity(*device, data);
+                        listen_identity(device, data);
                     } else {
                         device.listen(register, data);
                     }
@@ -136,11 +136,12 @@ pub fn transact(devices: &mut [&mut dyn Device], command: u8, data: Option<Data>
 }
 
 fn at<'a, 'b>(
-    devices: &'a mut [&'b mut dyn Device],
+    devices: &'a mut [&'b mut (dyn Device + 'b)],
     address: u8,
-) -> impl Iterator<Item = &'a mut &'b mut dyn Device> {
+) -> impl Iterator<Item = &'a mut (dyn Device + 'b)> {
     devices
         .iter_mut()
+        .map(|device| &mut **device)
         .filter(move |device| device.link().address == address)
 }
 
@@ -160,10 +161,10 @@ fn talk(devices: &mut [&mut dyn Device], address: u8, register: u8) -> Option<Da
         }
     }
     let winner = at(devices, address)
-        .filter_map(|device| answer(*device, register))
+        .filter_map(|device| answer(device, register))
         .min_by(|left, right| left.as_slice().cmp(right.as_slice()))?;
     for device in at(devices, address) {
-        let Some(own) = answer(*device, register) else {
+        let Some(own) = answer(device, register) else {
             continue;
         };
         let whole = own == winner;
