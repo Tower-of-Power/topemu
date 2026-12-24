@@ -217,6 +217,12 @@ impl Clio {
         self.state.eo_fifo_stat = eo;
     }
 
+    /// The EI and EO FIFO status bytes that the host reads.
+    #[must_use]
+    pub const fn dspp_fifos(&self) -> ([u8; 13], [u8; 4]) {
+        (self.state.ei_fifo_stat, self.state.eo_fifo_stat)
+    }
+
     /// Synchronizes CLIO's host-visible DSPP latches from the board-owned DSPP
     /// core. The FIFO status bytes have [`Self::sync_dspp_fifos`].
     pub fn sync_dspp_host(&mut self, mirror: &DsppHostMirror) {

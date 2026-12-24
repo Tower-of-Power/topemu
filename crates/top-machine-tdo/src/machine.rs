@@ -531,8 +531,7 @@ impl TdoMachine {
         fifo_activity
     }
 
-    /// Shows the host the DSPP after ticks of its own. Its FIFO status bytes
-    /// change in ticks with FIFO activity only. Other writers show their own.
+    /// Shows the host the DSPP after ticks of its own.
     fn show_dspp(&mut self, fifo_activity: bool) {
         if fifo_activity {
             self.bus.sync_dspp_to_clio();

@@ -602,9 +602,9 @@ fn the_host_sees_every_fifo_change_of_the_dspp() {
         let tick = u64::from(sys.tdo_timebase().dspp());
         let mut seen = Vec::new();
         let mut at = edge;
-        for step in (1..=9).cycle().take(200) {
-            at += step * tick;
-            run_to(&mut sys, at);
+        let mut loaded = boot(false, execution);
+        let mut tools = loaded.tdo_file_tools().unwrap();
+        let shown = |sys: &System<Tdo>| {
             let (input, output) = sys.tdo_dspp().host_fifo_status();
             for (address, status) in (0x0340_0380..)
                 .step_by(4)
@@ -616,6 +616,17 @@ fn the_host_sees_every_fifo_change_of_the_dspp() {
                     u32::from(status),
                     "{execution:?}"
                 );
+            }
+            (input, output)
+        };
+        for step in (1..=9).cycle().take(200) {
+            at += step * tick;
+            run_to(&mut sys, at);
+            let (input, output) = shown(&sys);
+            if step == 9 {
+                // The same 17 registers after a save and a load.
+                loaded.tdo_load_file(&file_bytes(&sys), &mut tools).unwrap();
+                assert_eq!(shown(&loaded), (input, output), "{execution:?}");
             }
             if seen.last() != Some(&(input[0], output[0])) {
                 seen.push((input[0], output[0]));

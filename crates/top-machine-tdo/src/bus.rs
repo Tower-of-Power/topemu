@@ -362,8 +362,16 @@ impl TdoBus {
         self.sync_dspp_run_to_clio();
     }
 
-    /// As [`Self::sync_dspp_to_clio`], after ticks without FIFO activity.
+    /// As [`Self::sync_dspp_to_clio`], after ticks without FIFO activity. The
+    /// 17 FIFO status bytes are not copied: they change only in ticks with
+    /// FIFO activity, and every host write and DMA beat that changes them
+    /// calls [`Self::sync_dspp_to_clio`] itself. A new writer must do so too.
     pub(super) fn sync_dspp_run_to_clio(&mut self) {
+        debug_assert_eq!(
+            self.clio.dspp_fifos(),
+            self.dspp.host_fifo_status(),
+            "a DSPP FIFO writer did not show its change to the host"
+        );
         let pipeline = self.dspp.peek_pipeline();
         let mirror = DsppHostMirror {
             semaphore: self.dspp.peek_semaphore(),
