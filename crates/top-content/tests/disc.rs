@@ -533,7 +533,7 @@ fn named_syntax_timeline_and_member_errors() {
     let mode2 = write(
         root,
         "mode2.cue",
-        b"FILE \"a.bin\" BINARY\nTRACK 01 MODE2/2352\nINDEX 01 00:00:00\n",
+        b"FILE \"a.bin\" BINARY\nTRACK 01 MODE2/2336\nINDEX 01 00:00:00\n",
     );
     let mode2_err = fail(&mode2);
     assert_eq!(mode2_err.kind(), ErrorKind::UnsupportedFormat);
