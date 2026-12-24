@@ -232,8 +232,7 @@ impl ProfileCallTree {
         let inclusive = self.inclusive();
         let depths = self.depths();
         // Where the next callee of each node starts.
-        let mut next: Vec<u64> = Vec::new();
-        next.resize(self.nodes.len(), 0);
+        let mut next = alloc::vec![0_u64; self.nodes.len()];
         let mut top = 0_u64;
         let mut bars = Vec::with_capacity(self.nodes.len());
         for index in self.depth_first() {

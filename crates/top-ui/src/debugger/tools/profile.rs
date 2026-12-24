@@ -359,7 +359,7 @@ fn flame(ui: &mut Ui, calls: &ProfileCallTree, label: &dyn Fn(usize) -> String) 
     painter.rect_filled(rect, 2., surface);
     let scale = rect.width() / total as f32;
     let font = egui::FontId::monospace(10.);
-    let pointer = response.hover_pos();
+    let mouse = response.hover_pos();
     let mut hovered = None;
     for bar in &bars {
         let wide = bar.ticks as f32 * scale;
@@ -385,7 +385,7 @@ fn flame(ui: &mut Ui, calls: &ProfileCallTree, label: &dyn Fn(usize) -> String) 
                 if is_hot { hot_ink } else { ink },
             );
         }
-        if pointer.is_some_and(|position| cell.contains(position)) {
+        if mouse.is_some_and(|position| cell.contains(position)) {
             hovered = Some(*bar);
         }
     }
