@@ -11,12 +11,25 @@ filed_from: "[Nintendo 64 hardware research](../research/n64/hardware.md) (secti
 
 ## What is known
 
-The processor talks to the companion chip over a 32-bit multiplexed bus, so 64-bit data and cache lines take several beats. The research session did not read a source that gives the beat timing on this board.
+The processor talks to the companion chip over a 32-bit multiplexed bus. NEC's
+manual U10504E gives the processor's own share of the stall of a line fill,
+around the memory time: 7 or 8 processor clocks for a data line (table 11-1)
+and 13 or 14 for an instruction line (table 11-2). The memory time on this
+board has no source yet.
+
+The manual gives the waits between neighbouring instructions as well (section
+4.6). It does not say whether the processor compares floating-point registers
+by number or by the layout that `Status.FR` selects, nor whether a move from a
+coprocessor to a general register counts as a load.
 
 ## Current code path
 
-No bus interface exists yet (plan ticket CPU-22).
+`crates/top-vr4300/src/bus.rs` names each request and its beats, and asks the
+machine for the clocks. `crates/top-vr4300/src/interlock.rs` compares
+floating-point registers by layout and does not count the moves as loads.
 
 ## How to settle
 
-Ticket R-SPEC-CPU reads the manual's bus chapter for the protocol; the board-side wait times come from the optional timing tests of the system test suite and from the reference emulator.
+The board-side times come from the optional timing tests of the system test
+suite and from the reference emulator. The two interlock questions need a
+hardware test that counts clocks.

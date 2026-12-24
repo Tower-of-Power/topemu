@@ -10,9 +10,8 @@ use self::Op as O;
 
 /// Decoded operation. The name follows the manual's mnemonic.
 ///
-/// `Rsvd` is an encoding with no instruction. Under coprocessor 1 the
-/// exception it raises (reserved instruction or unimplemented operation) is
-/// decided by ticket CPU-20. `Cop2` covers every coprocessor 2 encoding,
+/// `Rsvd` is an encoding with no instruction. Under coprocessor 1 it raises
+/// the unimplemented operation exception, except for the branches. `Cop2` covers every coprocessor 2 encoding,
 /// moves and load/store forms alike; the part has no such unit and what
 /// happens when `Status.CU2` is set is U-5104.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -418,4 +417,18 @@ pub const fn float_clocks(op: Op, format: Format) -> Option<u32> {
         | (Op::CvtS | Op::CvtD, Format::Word | Format::Long) => Some(5),
         _ => None,
     }
+}
+
+/// Pipeline clocks of any instruction, without interlocks, cache misses or
+/// bus waits: [`float_clocks`] for a floating-point operation, else
+/// [`clocks`].
+#[must_use]
+pub const fn word_clocks(op: Op, word: u32) -> u32 {
+    if opcode(word) == 17
+        && let Some(format) = format(word)
+        && let Some(spent) = float_clocks(op, format)
+    {
+        return spent;
+    }
+    clocks(op)
 }
