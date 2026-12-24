@@ -64,6 +64,7 @@ members = [
     "crates/top-x32",
     "crates/top-m68000",
     "crates/top-vdp",
+    "crates/top-mcd212",
     "crates/top-lspc",
     "crates/top-k2ge",
     "crates/top-huc6270",
