@@ -182,7 +182,12 @@ fn refused(mut m: Machine, external: bool) -> Fault {
         software: !external,
         external,
     };
-    let step = call(&mut m.b.r, &mut Port::new(&mut m.b.ram), &event);
+    let step = call(
+        &mut m.b.r,
+        &mut m.b.tlb,
+        &mut Port::new(&mut m.b.ram),
+        &event,
+    );
     assert_eq!(m.b.r, before);
     assert_eq!(m.b.ram.bytes, memory);
     let Step::Fault(fault) = step else {
@@ -324,7 +329,12 @@ fn the_whole_frame_needs_room() {
                 software: false,
                 external: true,
             };
-            let step = call(&mut m.b.r, &mut Port::new(&mut m.b.ram), &event);
+            let step = call(
+                &mut m.b.r,
+                &mut m.b.tlb,
+                &mut Port::new(&mut m.b.ram),
+                &event,
+            );
             let expected = if room == bytes {
                 Step::Done
             } else {

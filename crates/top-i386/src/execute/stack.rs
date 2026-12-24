@@ -229,7 +229,8 @@ impl<B: Bus> Execution<'_, '_, B> {
             pointer = after;
         }
         let after = pointer.wrapping_sub(self.instruction.immediate) & mask;
-        self.locate(Seg::Ss, after, Width::Byte, Intent::Write)?;
+        // The limit counts here, not the page (`inferred`, U-4733).
+        self.registers.linear(Seg::Ss, after, 1, Intent::Write)?;
         let new_frame = self.joined_stack_pointer(frame);
         self.registers.set_general(gpr::EBP as u8, width, new_frame);
         self.set_stack_pointer(after);

@@ -6,9 +6,9 @@
 //! **State.** The crate holds the data model, the decoder, the executor, and
 //! the processor around it ([`Cpu`]) with interrupts and exceptions. In
 //! protected mode it loads segments and the system registers, runs far jumps,
-//! calls and returns between privilege levels, and enters interrupt and trap
-//! gates. Task switches, virtual 8086 mode, paging, debug and test registers
-//! and instruction clocks arrive with the CPU tickets of
+//! calls and returns between privilege levels, enters interrupt and trap gates,
+//! and translates addresses through page tables. Task switches, virtual 8086
+//! mode, debug and test registers and instruction clocks arrive with the CPU tickets of
 //! `docs/research/marty/plan.md`; until then such an instruction reports
 //! [`Event::Missing`].
 //!
@@ -30,6 +30,7 @@
 //! | [`access`] | segment checks, linear addresses, operands on the bus |
 //! | [`descriptor`] | selectors, descriptors, gates, limit check |
 //! | [`paging`] | table addresses, permissions, page fault codes |
+//! | [`mod@translate`] | page table walk and translation cache |
 //! | [`exception`] | vectors, error codes, double-fault rule |
 //! | [`table`] | form of every opcode, register field and `LOCK` rules |
 //! | [`mod@fetch`] | instruction fetch through the code segment |
@@ -459,7 +460,9 @@
 //! - U-4731 covers the stack pointer and a short task state segment in a
 //!   change of level.
 //! - U-4732 covers the external bit, the return address of exception 8 and the
-//!   level check of `F1h`.
+//!   level check of `F1h`, and two points of `IRET`.
+//! - U-4733 covers the replacement in the translation cache and the updates of
+//!   page table bits.
 //! - SX-only results for undefined fields, simultaneous fault precedence
 //!   where the manuals disagree, and board response to untrapped ESC
 //!   remain unmeasured. The conflicting virtual 8086 trap IF result
@@ -513,8 +516,9 @@ pub mod paging;
 pub mod regs;
 pub mod table;
 pub mod timing;
+pub mod translate;
 
-pub use access::{Fault, Intent, Port};
+pub use access::{Fault, Intent, Port, Span};
 pub use bus::{Bus, Cycle, Purpose, Reply, cycles};
 pub use cpu::{Cpu, Event};
 pub use decode::{Instruction, Source, Stop, decode};

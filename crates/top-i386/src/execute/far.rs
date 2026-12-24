@@ -38,9 +38,12 @@
 //!    new stack segment; the upper half stays for `SP` (`inferred`, U-4731).
 //!    With a 16-bit stack a frame wraps between slots at 64 KiB, as single
 //!    pushes and pops do (`inferred`, U-4731).
-//! 6. **Commit**: every check comes before the first write. Then the accessed
-//!    bits change, then the stack, then the registers. The parameters are all
-//!    read before the first write. This order is `inferred`.
+//! 6. **Commit**: every check comes before the first write. The pages of the
+//!    new frame come last among them, behind the limit of the new code segment.
+//!    Then the accessed bits change, then the stack, then the registers. The
+//!    parameters are all read before the first write. This order is `inferred`.
+//!    An access to a table or to the inner stack has the page rights of level 0
+//!    \[1, 6.4.3].
 //!
 //! Task gates and task state segments belong to the task switch, and the return
 //! to virtual 8086 mode belongs to that mode. Both have their own tickets and
@@ -52,8 +55,8 @@ use top_x86::Width;
 
 use super::segment::{ACCESSED, names};
 use super::{Checked, Execution, Exit, Target};
-use crate::access::Fault;
-use crate::bus::{Bus, Purpose};
+use crate::access::{Fault, Intent};
+use crate::bus::Bus;
 use crate::descriptor::{Descriptor, Kind, Selector};
 use crate::exception::Exception;
 use crate::regs::{Seg, Segment, VM, gpr};
@@ -66,8 +69,8 @@ pub(super) struct Entry {
     pub(super) descriptor: Descriptor,
 }
 
-/// Most parameters that a call gate copies.
-const PARAMETERS: usize = 31;
+/// Slots of the largest frame: that of a call gate with 31 parameters.
+const SLOTS: usize = 31 + 4;
 
 /// Refuse a selector unless its descriptor passes a check.
 pub(super) fn check(passed: bool, exception: Exception, selector: Selector) -> Checked<()> {
@@ -101,15 +104,15 @@ impl Stack {
         }
     }
 
-    /// Check the slot of the next push, as `Registers::push_slot` does.
-    pub(super) fn push_slot(&mut self, width: Width) -> Checked<Target> {
+    /// Check the room of the next push, as `Registers::push_slot` does. Returns
+    /// the linear address of its slot.
+    pub(super) fn push_slot(&mut self, width: Width) -> Checked<u32> {
         let mask = if self.segment.big { u32::MAX } else { 0xffff };
         self.pointer = self.pointer.wrapping_sub(width.bytes()) & mask;
         if !self.segment.contains(self.pointer, width.bytes()) {
             return Err(Fault::new(Exception::Stack).into());
         }
-        let linear = self.segment.base.wrapping_add(self.pointer);
-        Ok(Target::Memory(linear))
+        Ok(self.segment.base.wrapping_add(self.pointer))
     }
 }
 
@@ -165,7 +168,7 @@ impl<B: Bus> Execution<'_, '_, B> {
         let found = if selector.is_null() {
             None
         } else {
-            self.tables(|this| this.descriptor(selector))
+            self.tables(|this| this.descriptor(selector))?
         };
         // The error code of a null selector is 0.
         let (address, descriptor) = found.ok_or(names(Exception::GeneralProtection, selector))?;
@@ -178,7 +181,7 @@ impl<B: Bus> Execution<'_, '_, B> {
 
     /// Set the accessed bit of a checked entry. Returns its segment, for code
     /// that runs or a stack that serves at `level`.
-    pub(super) fn accept(&mut self, entry: Entry, level: u8) -> Segment {
+    pub(super) fn accept(&mut self, entry: Entry, level: u8) -> Checked<Segment> {
         let Entry {
             selector,
             address,
@@ -190,19 +193,26 @@ impl<B: Bus> Execution<'_, '_, B> {
 
     fn same_level(&mut self, code: Entry, offset: u32, size: Width, call: bool) -> Checked<()> {
         let old = self.registers.seg[Seg::Cs as usize].selector;
+        let mut stack = Stack {
+            segment: self.registers.seg[Seg::Ss as usize],
+            pointer: self.stack_pointer(),
+        };
+        let mut slots = [0; 2];
+        if call {
+            for slot in &mut slots {
+                *slot = stack.push_slot(size)?;
+            }
+        }
+        enter(&code, offset)?;
         let frame = if call {
-            let (cs, pointer) = self.push_slot(self.stack_pointer(), size)?;
-            let (ip, pointer) = self.push_slot(pointer, size)?;
-            Some((cs, ip, pointer))
+            Some(self.frame(&slots, size, self.registers.cpl() == 3)?)
         } else {
             None
         };
-        enter(&code, offset)?;
-        let segment = self.accept(code, self.registers.cpl());
-        if let Some((cs, ip, pointer)) = frame {
-            self.store(cs, old.into(), size);
-            self.store(ip, self.following(), size);
-            self.set_stack_pointer(pointer);
+        let segment = self.accept(code, self.registers.cpl())?;
+        if let Some(frame) = frame {
+            self.fill(&frame, &[old.into(), self.following()], size);
+            self.set_stack_pointer(stack.pointer);
         }
         self.registers.seg[Seg::Cs as usize] = segment;
         self.registers.eip = offset;
@@ -219,41 +229,56 @@ impl<B: Bus> Execution<'_, '_, B> {
         let level = code.descriptor.dpl();
         let (entry, pointer) = self.inner_stack(level, Exception::InvalidTss)?;
         let mut stack = Stack::new(&entry, pointer);
-        let count = usize::from(parameters);
-        let stack_slot = stack.push_slot(size)?;
-        let pointer_slot = stack.push_slot(size)?;
-        let mut slots = [(stack_slot, stack_slot); PARAMETERS];
-        // The last parameter pushed is the first above the old stack pointer.
-        for (_, slot) in slots[..count].iter_mut().rev() {
+        let count = usize::from(parameters) + 4;
+        let mut slots = [0; SLOTS];
+        for slot in &mut slots[..count] {
             *slot = stack.push_slot(size)?;
         }
-        let code_slot = stack.push_slot(size)?;
-        let offset_slot = stack.push_slot(size)?;
         enter(&code, offset)?;
-        let mut from = self.stack_pointer();
-        for (slot, _) in &mut slots[..count] {
-            (*slot, from) = self.pop_slot(from, size)?;
-        }
 
-        let mut values = [0; PARAMETERS];
-        for (value, (slot, _)) in values.iter_mut().zip(&slots[..count]) {
-            *value = self.load(*slot, size);
-        }
-        let ss = self.accept(entry, level);
-        let cs = self.accept(code, level);
+        // In the order of the pushes.
+        let mut values = [0; SLOTS];
         let old = *self.registers;
-        let old_stack = old.seg[Seg::Ss as usize].selector;
-        let old_code = old.seg[Seg::Cs as usize].selector;
-        self.store(stack_slot, old_stack.into(), size);
-        self.store(pointer_slot, old.gpr[gpr::ESP], size);
-        for (value, (_, slot)) in values.iter().zip(&slots[..count]).rev() {
-            self.store(*slot, *value, size);
+        values[0] = old.seg[Seg::Ss as usize].selector.into();
+        values[1] = old.gpr[gpr::ESP];
+        let mut from = self.stack_pointer();
+        // The last parameter pushed is the first above the old stack pointer.
+        for value in values[2..count - 2].iter_mut().rev() {
+            let slot;
+            (slot, from) = self.pop_slot(from, size)?;
+            *value = self.load(slot, size);
         }
-        self.store(code_slot, old_code.into(), size);
-        self.store(offset_slot, self.following(), size);
+        values[count - 2] = old.seg[Seg::Cs as usize].selector.into();
+        values[count - 1] = self.following();
+        let frame = self.frame(&slots[..count], size, false)?;
+        let ss = self.accept(entry, level)?;
+        let cs = self.accept(code, level)?;
+        self.fill(&frame, &values[..count], size);
         self.switch_level(level, cs, ss, stack.pointer);
         self.registers.eip = offset;
         Ok(())
+    }
+
+    /// Check the pages of a frame, given the linear addresses of its slots in
+    /// the order of the pushes.
+    pub(super) fn frame(
+        &mut self,
+        slots: &[u32],
+        size: Width,
+        user: bool,
+    ) -> Checked<[Option<Target>; SLOTS]> {
+        let mut frame = [None; SLOTS];
+        for (target, slot) in frame.iter_mut().zip(slots) {
+            *target = Some(self.translated(*slot, size, Intent::Write, user)?);
+        }
+        Ok(frame)
+    }
+
+    /// Write a checked frame.
+    pub(super) fn fill(&mut self, frame: &[Option<Target>], values: &[u32], size: Width) {
+        for (slot, value) in frame.iter().flatten().zip(values) {
+            self.store(*slot, *value, size);
+        }
     }
 
     /// Install the code and the stack of another level.
@@ -280,9 +305,9 @@ impl<B: Bus> Execution<'_, '_, B> {
             return Err(names(Exception::InvalidTss, Selector(task.selector)));
         }
         let at = task.base.wrapping_add(field);
-        let pointer = self.port.read(at, size, Purpose::System);
+        let pointer = self.read_system(at, size)?;
         let at = task.base.wrapping_add(selector_field);
-        let selector = Selector(self.port.read(at, Width::Word, Purpose::System) as u16);
+        let selector = Selector(self.read_system(at, Width::Word)? as u16);
         if selector.is_null() {
             return Err(names(null, selector));
         }
@@ -299,9 +324,12 @@ impl<B: Bus> Execution<'_, '_, B> {
         level: u8,
         exception: Exception,
     ) -> Checked<Entry> {
-        let entry = self
-            .far_entry(selector)
-            .map_err(|_| names(exception, selector))?;
+        let entry = self.far_entry(selector).map_err(|exit| match exit {
+            Exit::Fault(fault) if fault.exception == Exception::GeneralProtection => {
+                names(exception, selector)
+            }
+            other => other,
+        })?;
         let descriptor = entry.descriptor;
         let writable = matches!(descriptor.kind(), Kind::Data { writable: true, .. });
         let same = selector.rpl() == level && descriptor.dpl() == level;
@@ -356,13 +384,13 @@ impl<B: Bus> Execution<'_, '_, B> {
             let stack = self.stack_entry(ss, level, Exception::GeneralProtection)?;
             check(stack.descriptor.present(), Exception::NotPresent, ss)?;
             enter(&code, offset)?;
-            let ss = self.accept(stack, level);
-            let cs = self.accept(code, level);
+            let ss = self.accept(stack, level)?;
+            let cs = self.accept(code, level)?;
             self.switch_level(level, cs, ss, new_pointer.wrapping_add(release));
             self.drop_segments();
         } else {
             enter(&code, offset)?;
-            self.registers.seg[Seg::Cs as usize] = self.accept(code, level);
+            self.registers.seg[Seg::Cs as usize] = self.accept(code, level)?;
             self.set_stack_pointer(pointer);
         }
         self.registers.eip = offset;

@@ -188,7 +188,7 @@ impl<B: Bus> Execution<'_, '_, B> {
         Ok(())
     }
 
-    fn bit_string_place(&self, width: Width, offset: u32, intent: Intent) -> Checked<Target> {
+    fn bit_string_place(&mut self, width: Width, offset: u32, intent: Intent) -> Checked<Target> {
         let Some(Place::Memory(address)) = self.instruction.modrm.map(|modrm| modrm.place) else {
             return self.place(width, intent);
         };

@@ -75,6 +75,7 @@ use crate::exception::{Exception, Outcome};
 use crate::execute::gate::{self, Call};
 use crate::execute::{Effect, Step, step};
 use crate::regs::{DR6_BS, IF, Mode, RF, Registers, Seg, TF};
+use crate::translate::Tlb;
 
 /// Lowest limit of the interrupt table with which an NMI ends a shutdown.
 const SHUTDOWN_EXIT_LIMIT: u16 = 0x0f;
@@ -145,6 +146,9 @@ pub struct Cpu {
     /// The handler of a non-maskable interrupt has not returned.
     #[id(6)]
     in_nmi: bool,
+    /// Page translations.
+    #[id(7)]
+    tlb: Tlb,
 }
 
 impl Cpu {
@@ -158,6 +162,7 @@ impl Cpu {
             trap: false,
             nmi: false,
             in_nmi: false,
+            tlb: Tlb::new(),
         }
     }
 
@@ -197,7 +202,7 @@ impl Cpu {
 
     fn instruction<B: Bus>(&mut self, port: &mut Port<'_, B>) -> Event {
         let before = self.registers;
-        let (step, effect) = step(&mut self.registers, port);
+        let (step, effect) = step(&mut self.registers, &mut self.tlb, port);
         match step {
             Step::Done => {}
             Step::Fault(fault) => {
@@ -308,7 +313,7 @@ impl Cpu {
     fn deliver_protected<B: Bus>(&mut self, port: &mut Port<'_, B>, mut call: Call) -> Event {
         let restart = self.registers.eip;
         loop {
-            let second = match gate::call(&mut self.registers, port, &call) {
+            let second = match gate::call(&mut self.registers, &mut self.tlb, port, &call) {
                 Step::Done => {
                     if call.software {
                         self.registers.eflags &= !RF;

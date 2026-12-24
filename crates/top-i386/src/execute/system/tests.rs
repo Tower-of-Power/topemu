@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
-use crate::execute::Step;
 use crate::execute::bench::{Bench, CODE, DATA};
 use crate::regs::{CF, FLAGS_ONES, SF, Seg, VM, gpr};
 
@@ -358,9 +357,8 @@ fn control_registers() {
     assert!(b.r.valid());
     write(0, CR0_PG).faults(GENERAL);
     let mut b = write(0, CR0_PG | CR0_PE);
-    let before = b.r;
-    assert_eq!(b.step(), Step::Missing);
-    assert_eq!(b.r, before);
+    b.done();
+    assert_eq!(b.r.cr0, CR0_PG | CR0_PE);
 
     for (field, value) in [(2, 0x1234_5678), (3, 0x1234_5000)] {
         let mut b = write(field, 0x1234_5678);

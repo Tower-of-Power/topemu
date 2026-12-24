@@ -41,13 +41,15 @@ mod system;
 
 use top_x86::{CF, OF, PF, SF, Width, ZF};
 
-use crate::access::{Fault, Intent, Port};
+use crate::access::{Fault, Intent, Port, Span};
 use crate::bus::{Bus, Purpose};
 use crate::decode::{Instruction, Place};
 use crate::exception::Exception;
 use crate::fetch::fetch;
+use crate::paging::Access;
 use crate::regs::{Registers, Seg};
 use crate::table::Map;
+use crate::translate::{Tlb, translate};
 
 /// What one call of [`step`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,12 +57,13 @@ pub(crate) enum Step {
     /// The instruction is complete.
     Done,
     /// It raised an exception. The registers are those before it, except that
-    /// `POPA` keeps what it has loaded.
+    /// `POPA` keeps what it has loaded, and that a page fault sets `CR2`.
     Fault(Fault),
     /// It calls an interrupt procedure, which returns to `next`. The registers
     /// are those before it; the caller delivers the interrupt.
     Interrupt { vector: u8, next: u32 },
-    /// This crate does not execute it yet. No register and no memory changed.
+    /// This crate does not execute it yet. No register changed, and
+    /// memory only in the accessed and dirty bits of page tables.
     Missing,
 }
 
@@ -112,13 +115,14 @@ fn require(allowed: bool) -> Checked<()> {
 enum Target {
     /// General register, by its field.
     Register(u8),
-    /// Physical address.
-    Memory(u32),
+    /// Memory, checked at both the segment and the page level.
+    Memory(Span),
 }
 
 /// One instruction with the state it works on.
 struct Execution<'a, 'b, B: Bus> {
     registers: &'a mut Registers,
+    tlb: &'a mut Tlb,
     port: &'a mut Port<'b, B>,
     instruction: Instruction,
     effect: Effect,
@@ -126,13 +130,18 @@ struct Execution<'a, 'b, B: Bus> {
 
 /// Fetch and execute the instruction at `CS:EIP`. The effect counts for
 /// [`Step::Done`]; of the others, [`Effect::EndNmi`] counts for a fault too.
-pub(crate) fn step<B: Bus>(registers: &mut Registers, port: &mut Port<'_, B>) -> (Step, Effect) {
-    let instruction = match fetch(registers, port) {
+pub(crate) fn step<B: Bus>(
+    registers: &mut Registers,
+    tlb: &mut Tlb,
+    port: &mut Port<'_, B>,
+) -> (Step, Effect) {
+    let instruction = match fetch(registers, tlb, port) {
         Ok(instruction) => instruction,
         Err(fault) => return (Step::Fault(fault), Effect::None),
     };
     let mut execution = Execution {
         registers,
+        tlb,
         port,
         instruction,
         effect: Effect::None,
@@ -258,13 +267,56 @@ impl<B: Bus> Execution<'_, '_, B> {
 
     /// Check a memory operand. Use [`Intent::Write`] for one that is read and
     /// written back.
-    fn locate(&self, seg: Seg, offset: u32, width: Width, intent: Intent) -> Checked<Target> {
+    fn locate(&mut self, seg: Seg, offset: u32, width: Width, intent: Intent) -> Checked<Target> {
         let linear = self.registers.linear(seg, offset, width.bytes(), intent)?;
-        Ok(Target::Memory(linear))
+        let user = self.registers.cpl() == 3;
+        self.translated(linear, width, intent, user)
+    }
+
+    /// Check the pages of an operand that has passed the segment check, with
+    /// the rights of level 3 or of the other levels.
+    fn translated(
+        &mut self,
+        linear: u32,
+        width: Width,
+        intent: Intent,
+        user: bool,
+    ) -> Checked<Target> {
+        let write = intent == Intent::Write;
+        self.span(linear, width, Access { write, user })
+            .map(Target::Memory)
+    }
+
+    fn span(&mut self, linear: u32, width: Width, access: Access) -> Checked<Span> {
+        let (registers, tlb) = (&mut *self.registers, &mut *self.tlb);
+        let span = translate(registers, tlb, self.port, linear, width.bytes(), access)?;
+        Ok(span)
+    }
+
+    /// Read a field of a table or of the task state segment. The level of the
+    /// program does not count \[1, 6.4.3].
+    fn read_system(&mut self, linear: u32, width: Width) -> Checked<u32> {
+        let access = Access {
+            write: false,
+            user: false,
+        };
+        let span = self.span(linear, width, access)?;
+        Ok(self.port.read(span, width, Purpose::System))
+    }
+
+    /// Write one.
+    fn write_system(&mut self, linear: u32, value: u32, width: Width) -> Checked<()> {
+        let access = Access {
+            write: true,
+            user: false,
+        };
+        let span = self.span(linear, width, access)?;
+        self.port.write(span, value, width, Purpose::System);
+        Ok(())
     }
 
     /// Check the operand of the mode and `r/m` fields.
-    fn place(&self, width: Width, intent: Intent) -> Checked<Target> {
+    fn place(&mut self, width: Width, intent: Intent) -> Checked<Target> {
         match self.instruction.modrm.map(|modrm| modrm.place) {
             Some(Place::Memory(address)) => {
                 let offset = address.offset(&self.registers.gpr);
@@ -341,14 +393,15 @@ impl<B: Bus> Execution<'_, '_, B> {
 
     /// Check the slot that a push from `pointer` writes. Returns the slot and
     /// the stack pointer after the push.
-    fn push_slot(&self, pointer: u32, width: Width) -> Checked<(Target, u32)> {
+    fn push_slot(&mut self, pointer: u32, width: Width) -> Checked<(Target, u32)> {
         let (slot, after) = self.registers.push_slot(pointer, width)?;
-        Ok((Target::Memory(slot), after))
+        let user = self.registers.cpl() == 3;
+        Ok((self.translated(slot, width, Intent::Write, user)?, after))
     }
 
     /// Check the slot that a pop at `pointer` reads. Returns the slot and the
     /// stack pointer after the pop.
-    fn pop_slot(&self, pointer: u32, width: Width) -> Checked<(Target, u32)> {
+    fn pop_slot(&mut self, pointer: u32, width: Width) -> Checked<(Target, u32)> {
         let slot = self.locate(Seg::Ss, pointer, width, Intent::Read)?;
         let after = pointer.wrapping_add(width.bytes()) & self.stack_mask();
         Ok((slot, after))

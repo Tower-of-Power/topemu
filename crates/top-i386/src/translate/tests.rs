@@ -1,0 +1,428 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::*;
+use crate::cpu::{Cpu, Event};
+use crate::execute::Step;
+use crate::execute::bench::{
+    Bench, CODE, DATA, EXTRA, GLOBAL, NEW_SP, NEW_STACK, STACK, START, at,
+};
+use crate::regs::{Seg, gpr};
+
+/// The page tables of the bench: they map its memory to itself.
+const DIRECTORY: u32 = 0x1_e000;
+const TABLE: u32 = 0x1_f000;
+const ALL: u32 = 7;
+
+const PAGE_FAULT: Exception = Exception::PageFault;
+
+/// Data offsets of the last byte pair of a page and the linear addresses of
+/// that page and the next.
+const EDGE: u32 = 0x1ffe;
+const FIRST: u32 = 0x9000;
+const SECOND: u32 = 0xa000;
+
+impl Bench {
+    fn paging(mut self) -> Self {
+        self.poke(0, DIRECTORY, TABLE | ALL, Width::Dword);
+        for page in 0..32 {
+            self.map(page * PAGE, (page * PAGE) | ALL);
+        }
+        self.r.cr3 = DIRECTORY;
+        self.r.cr0 |= CR0_PG;
+        self
+    }
+
+    fn map(&mut self, linear: u32, entry: u32) {
+        self.poke(0, table_entry(TABLE, linear), entry, Width::Dword);
+    }
+
+    fn mapping(&self, linear: u32) -> u32 {
+        self.peek(0, table_entry(TABLE, linear), Width::Dword)
+    }
+
+    /// Run one instruction that must raise a page fault, and check that only
+    /// `CR2` changed.
+    fn page_fault(&mut self, address: u32, code: u16) {
+        let mut before = self.r;
+        let exception = PAGE_FAULT;
+        assert_eq!(self.step(), Step::Fault(Fault { exception, code }));
+        before.cr2 = address;
+        assert_eq!(self.r, before);
+    }
+
+    fn translate(&mut self, linear: u32, bytes: u32, access: Access) -> Result<Span, Fault> {
+        let mut port = Port::new(&mut self.ram);
+        translate(&mut self.r, &mut self.tlb, &mut port, linear, bytes, access)
+    }
+}
+
+fn paged(code: &[u8], level: u8) -> Bench {
+    let mut b = Bench::protected(code, level).paging();
+    b.r.seg[Seg::Cs as usize].access = at(level, 0x9b);
+    b
+}
+
+const READ: Access = Access {
+    write: false,
+    user: false,
+};
+const WRITE: Access = Access {
+    write: true,
+    user: false,
+};
+
+#[test]
+fn a_miss_walks_the_tables_and_a_hit_does_not() {
+    let mut b = paged(&[], 0);
+    assert_eq!(b.translate(FIRST + 5, 1, READ), Ok((FIRST + 5).into()));
+    assert_eq!(b.mapping(FIRST), FIRST | ALL | ACCESSED);
+    assert_eq!(b.peek(0, DIRECTORY, Width::Dword), TABLE | ALL | ACCESSED);
+    // Two doublewords and two bytes, all with the bus locked.
+    assert_eq!((b.ram.accesses, b.ram.kept_accesses), (6, 6));
+    assert!(!b.ram.kept);
+    assert_eq!(b.translate(FIRST + 9, 1, READ), Ok((FIRST + 9).into()));
+    assert_eq!(b.ram.accesses, 6);
+    // Another page of the same table: its accessed bit is the only write.
+    b.translate(SECOND, 1, READ).unwrap();
+    assert_eq!(b.ram.accesses, 6 + 5);
+}
+
+#[test]
+fn the_first_write_sets_the_dirty_bit() {
+    let mut b = paged(&[], 0);
+    b.translate(FIRST, 1, READ).unwrap();
+    let before = b.ram.accesses;
+    b.translate(FIRST, 1, WRITE).unwrap();
+    assert_eq!(b.mapping(FIRST), FIRST | ALL | ACCESSED | DIRTY);
+    assert_eq!(b.ram.accesses, before + 5);
+    b.translate(FIRST, 1, WRITE).unwrap();
+    assert_eq!(b.ram.accesses, before + 5);
+    // The walk replaced the entry of the page, it did not add one.
+    assert_eq!(b.tlb.next[Tlb::set(FIRST)], 1);
+    // A page that is dirty in memory needs no second walk.
+    b.tlb.flush();
+    b.translate(FIRST, 1, READ).unwrap();
+    let before = b.ram.accesses;
+    b.translate(FIRST, 1, WRITE).unwrap();
+    assert_eq!(b.ram.accesses, before);
+}
+
+#[test]
+fn rights_of_both_levels() {
+    for bits in 0..16_u32 {
+        let (directory, table) = (bits & 3, bits >> 2);
+        let both = directory & table;
+        for access in 0..4 {
+            let access = Access {
+                write: access & 1 != 0,
+                user: access & 2 != 0,
+            };
+            let allowed = !access.user || both & 2 != 0 && (!access.write || both & 1 != 0);
+            let mut b = paged(&[], 0);
+            b.poke(0, DIRECTORY, TABLE | directory << 1 | 1, Width::Dword);
+            let entry = FIRST | table << 1 | 1;
+            b.map(FIRST, entry);
+            let code = 1 | u16::from(access.write) << 1 | u16::from(access.user) << 2;
+            let expected = if allowed {
+                Ok(FIRST.into())
+            } else {
+                Err(Fault {
+                    exception: PAGE_FAULT,
+                    code,
+                })
+            };
+            assert_eq!(b.translate(FIRST, 1, access), expected, "{bits:04b}");
+            assert_eq!(b.mapping(FIRST) != entry, allowed);
+            // The same from the cache, for a page that level 0 has used.
+            b.translate(FIRST, 1, WRITE).unwrap();
+            assert_eq!(b.translate(FIRST, 1, access), expected, "{bits:04b}");
+        }
+    }
+}
+
+#[test]
+fn absent_entries() {
+    let fault = |code| {
+        Err(Fault {
+            exception: PAGE_FAULT,
+            code,
+        })
+    };
+    let mut b = paged(&[], 0);
+    b.map(FIRST, !1);
+    assert_eq!(b.translate(FIRST + 7, 1, WRITE), fault(2));
+    assert_eq!(b.r.cr2, FIRST + 7);
+    assert_eq!(b.mapping(FIRST), !1);
+    let user = Access {
+        write: false,
+        user: true,
+    };
+    // The next entry of the directory is empty.
+    assert_eq!(b.translate(0x0040_0123, 1, user), fault(4));
+    assert_eq!(b.r.cr2, 0x0040_0123);
+    // A fault stores nothing: the page works once it is there.
+    b.map(FIRST, FIRST | ALL);
+    assert_eq!(b.translate(FIRST, 1, WRITE), Ok(FIRST.into()));
+}
+
+#[test]
+fn a_set_has_four_ways() {
+    let mut b = paged(&[], 0);
+    let page = |n: u32| 0x2_0000 + n * 0x8000;
+    for n in 0..5 {
+        b.map(page(n), (n * PAGE) | ALL);
+    }
+    for n in 0..4 {
+        b.translate(page(n), 1, READ).unwrap();
+    }
+    let before = b.ram.accesses;
+    for n in 0..4 {
+        assert_eq!(b.translate(page(n), 1, READ), Ok((n * PAGE).into()));
+    }
+    // Another set does not disturb this one.
+    b.translate(FIRST, 1, READ).unwrap();
+    let after = b.ram.accesses;
+    b.translate(page(3), 1, READ).unwrap();
+    assert_eq!(b.ram.accesses, after);
+    assert!(after > before);
+    // The fifth page takes the place of the first.
+    b.translate(page(4), 1, READ).unwrap();
+    let before = b.ram.accesses;
+    b.translate(page(1), 1, READ).unwrap();
+    assert_eq!(b.ram.accesses, before);
+    b.translate(page(0), 1, READ).unwrap();
+    assert!(b.ram.accesses > before);
+}
+
+#[test]
+fn an_operand_in_two_pages() {
+    // MOV [EDGE],EAX and MOV EBX,[EDGE]
+    let mut b = paged(&[0x66, 0xa3, 0xfe, 0x1f, 0x66, 0x8b, 0x1e, 0xfe, 0x1f], 0);
+    b.map(FIRST, 0x1_8000 | ALL);
+    b.map(SECOND, 0x1_5000 | ALL);
+    b.r.gpr[gpr::EAX] = 0x4433_2211;
+    b.done();
+    assert_eq!(b.peek(0, 0x1_8ffe, Width::Word), 0x2211);
+    assert_eq!(b.peek(0, 0x1_5000, Width::Word), 0x4433);
+    assert_eq!(b.peek(DATA, EDGE, Width::Dword), 0);
+    b.done();
+    assert_eq!(b.r.gpr[gpr::EBX], 0x4433_2211);
+}
+
+#[test]
+fn both_pages_are_checked_before_the_write() {
+    let mut b = paged(&[0x66, 0xa3, 0xfe, 0x1f], 3);
+    b.r.gpr[gpr::EAX] = u32::MAX;
+    b.map(SECOND, 0);
+    b.page_fault(SECOND, 6);
+    b.map(SECOND, SECOND | PRESENT_USER);
+    b.page_fault(SECOND, 7);
+    assert_eq!(b.peek(DATA, EDGE, Width::Dword), 0);
+    // The first page counts first.
+    b.map(FIRST, 0);
+    b.tlb.flush();
+    b.page_fault(FIRST + 0xffe, 6);
+    // The segment check comes before both.
+    b.r.seg[Seg::Ds as usize].limit = EDGE + 2;
+    b.faults(Exception::GeneralProtection);
+}
+
+const PRESENT_USER: u32 = 5;
+
+#[test]
+fn stale_entries_stay_until_a_flush() {
+    // MOV AL,[1000h]
+    let read = [0xa0, 0x00, 0x10];
+    let mut b = paged(&read, 0);
+    b.poke(DATA, 0x1000, 0x11, Width::Byte);
+    b.poke(DATA, 0x2000, 0x22, Width::Byte);
+    b.done();
+    let again = |b: &mut Bench| {
+        b.r.eip = START;
+        b.code(&read);
+        b.done();
+        b.r.gpr[gpr::EAX] & 0xff
+    };
+    b.map(FIRST, SECOND | ALL);
+    assert_eq!(again(&mut b), 0x11);
+    b.map(FIRST, 0);
+    assert_eq!(again(&mut b), 0x11);
+    // Paging off and on again.
+    b.r.cr0 &= !CR0_PG;
+    assert_eq!(again(&mut b), 0x11);
+    // MOV CR0,EDX
+    b.r.gpr[gpr::EDX] = b.r.cr0 | CR0_PG;
+    b.code(&[0x0f, 0x22, 0xc2]);
+    b.done();
+    assert_eq!(again(&mut b), 0x11);
+    // MOV CR3,EDX with the same value
+    b.map(FIRST, SECOND | ALL);
+    b.r.gpr[gpr::EDX] = b.r.cr3;
+    b.code(&[0x0f, 0x22, 0xda]);
+    b.done();
+    assert_eq!(again(&mut b), 0x22);
+}
+
+#[test]
+fn a_repeated_instruction_restarts_at_the_failing_element() {
+    // REP MOVSW from DS:1FFCh to ES:0
+    let mut b = paged(&[0xf3, 0xa5], 0);
+    b.map(SECOND, 0);
+    b.r.gpr[gpr::ESI] = 0x1ffc;
+    b.r.gpr[gpr::ECX] = 3;
+    b.poke(DATA, 0x1ffc, 0x2222_1111, Width::Dword);
+    b.poke(DATA, 0x2000, 0x3333, Width::Word);
+    b.done();
+    b.done();
+    b.page_fault(SECOND, 0);
+    assert_eq!(b.r.gpr[gpr::ECX], 1);
+    assert_eq!((b.r.gpr[gpr::ESI], b.r.gpr[gpr::EDI]), (0x2000, 4));
+    b.map(SECOND, SECOND | ALL);
+    b.done();
+    assert_eq!(b.peek(EXTRA, 0, Width::Dword), 0x2222_1111);
+    assert_eq!(b.peek(EXTRA, 4, Width::Word), 0x3333);
+    assert_eq!(b.r.eip, START + 2);
+}
+
+#[test]
+fn code_pages() {
+    // The last byte of a page, then MOV AX,1234h across the edge.
+    let edge = 0x2000 - (u32::from(CODE) << 4);
+    let mut b = paged(&[], 3);
+    b.r.eip = edge - 2;
+    b.code(&[0x90, 0xb8, 0x34, 0x12]);
+    b.map(0x2000, 0);
+    b.done();
+    b.page_fault(0x2000, 4);
+    b.map(0x2000, 0x2000 | 3);
+    b.page_fault(0x2000, 5);
+    // The code goes on in another frame.
+    b.map(0x2000, 0x1_5000 | ALL);
+    b.poke(0, 0x1_5000, 0x7856, Width::Word);
+    b.done();
+    assert_eq!(b.r.gpr[gpr::EAX], 0x7856);
+}
+
+#[test]
+fn table_accesses_have_the_rights_of_level_0() {
+    // MOV DS,AX at level 3 with the tables on a page of level 0.
+    let code = [0x8e, 0xd8];
+    let mut b = paged(&code, 3);
+    b.map(GLOBAL, GLOBAL | 1);
+    b.describe(0x18, 0xf2);
+    b.r.gpr[gpr::EAX] = 0x1b;
+    b.done();
+    assert_eq!(b.access(0x18), 0xf3);
+    assert_eq!(b.mapping(GLOBAL), GLOBAL | 1 | ACCESSED | DIRTY);
+
+    // LAR of an entry on an absent page faults, it does not clear ZF.
+    let mut b = paged(&[0x0f, 0x02, 0xc8], 3);
+    b.map(GLOBAL, 0);
+    b.r.gpr[gpr::EAX] = 0x1b;
+    b.page_fault(GLOBAL + 0x18, 0);
+}
+
+const IDT: u32 = 0x3000;
+const TARGET: u16 = 0x20;
+const HANDLER: u32 = 0x0400;
+const INNER: u16 = 0x28;
+
+/// A processor at level 3 whose gates lead to level 0.
+fn with_gates(code: &[u8]) -> (Bench, Cpu) {
+    let mut b = paged(code, 3);
+    b.r.idtr.base = IDT;
+    b.r.idtr.limit = 0x07ff;
+    b.segment(TARGET, 0x1000, 0x0fff, 0x9b);
+    b.task_stack(true, 0, INNER);
+    for vector in [8_u32, 13, 14] {
+        b.gate(IDT + 8 * vector, TARGET, HANDLER, 0x8e, 0);
+    }
+    (b, Cpu::reset())
+}
+
+fn run(b: &mut Bench, cpu: &mut Cpu) -> Event {
+    cpu.registers = b.r;
+    let event = cpu.step(&mut Port::new(&mut b.ram), false);
+    b.r = cpu.registers;
+    event
+}
+
+#[test]
+fn the_handler_of_a_page_fault() {
+    // MOV [1000h],AL
+    let (mut b, mut cpu) = with_gates(&[0xa2, 0x00, 0x10]);
+    b.map(FIRST, 0);
+    for page in [IDT, GLOBAL, 0x6000, NEW_STACK] {
+        b.map(page, page | 1);
+    }
+    assert_eq!(run(&mut b, &mut cpu), Event::Interrupt(14));
+    assert_eq!(b.r.cr2, FIRST);
+    assert_eq!(b.r.gpr[gpr::ESP], NEW_SP - 24);
+    let slot = |n: u32| b.peek(0, NEW_STACK + NEW_SP - 24 + 4 * n, Width::Dword);
+    assert_eq!((slot(0), slot(1)), (6, START));
+    assert_eq!(slot(5), STACK.into());
+}
+
+#[test]
+fn page_faults_during_a_delivery() {
+    // HLT at level 3 raises exception 13.
+    // Its gate is on an absent page: exception 14 follows, but its gate is on
+    // the same page, and so is that of exception 8.
+    let (mut b, mut cpu) = with_gates(&[0xf4]);
+    b.map(IDT, 0);
+    assert_eq!(run(&mut b, &mut cpu), Event::Shutdown);
+    assert_eq!(b.r.cr2, IDT + 8 * 8);
+
+    // The inner stack is absent: the frames of both fail. Level 0 writes.
+    let (mut b, mut cpu) = with_gates(&[0xf4]);
+    b.map(NEW_STACK, 0);
+    assert_eq!(run(&mut b, &mut cpu), Event::Shutdown);
+    assert_eq!(b.r.cr2, NEW_STACK + NEW_SP - 4);
+
+    // Only the target of exception 13 is out of reach: its table entry is on
+    // an absent page, which is no invalid selector.
+    let (mut b, mut cpu) = with_gates(&[0xf4]);
+    b.r.gdtr.limit = 0x1fff;
+    b.gate(IDT + 8 * 13, 0x1008, HANDLER, 0x8e, 0);
+    b.map(0x5000, 0);
+    assert_eq!(run(&mut b, &mut cpu), Event::Interrupt(14));
+    assert_eq!(b.r.cr2, 0x5008);
+    // No external bit in the code: a read by level 0.
+    assert_eq!(b.peek(0, NEW_STACK + b.r.gpr[gpr::ESP], Width::Dword), 0);
+}
+
+#[test]
+fn a_far_call_checks_the_pages_of_its_frame() {
+    // CALL FAR 0020:0400 with SP at the start of a page.
+    let mut b = paged(&[0x9a, 0x00, 0x04, 0x20, 0x00], 0);
+    b.segment(TARGET, 0x1000, 0x0fff, 0x9a);
+    b.r.gpr[gpr::ESP] = 0x1002;
+    b.map(0x1_0000, 0);
+    b.poke(STACK, 0x1000, 0xaaaa, Width::Word);
+    b.page_fault(0x1_0ffe, 2);
+    assert_eq!(b.peek(STACK, 0x1000, Width::Word), 0xaaaa);
+    assert_eq!(b.access(TARGET), 0x9a);
+    // The limit of the new segment comes first.
+    b.segment(TARGET, 0x1000, 0x03ff, 0x9a);
+    b.faults(Exception::GeneralProtection);
+}
+
+#[test]
+fn a_bad_inner_stack_keeps_its_page_fault() {
+    // INT 13 finds its stack selector on an absent page of the table.
+    let (mut b, mut cpu) = with_gates(&[0xf4]);
+    b.r.gdtr.limit = 0x1fff;
+    b.poke(0, 0x6000 + 8, 0x1010, Width::Word);
+    b.map(0x5000, 0);
+    assert_eq!(run(&mut b, &mut cpu), Event::Shutdown);
+    assert_eq!(b.r.cr2, 0x5010);
+}
+
+#[test]
+fn enter_does_not_touch_the_page_of_the_new_stack_pointer() {
+    // ENTER 1000h,0
+    let mut b = paged(&[0xc8, 0x00, 0x10, 0x00], 0);
+    b.r.gpr[gpr::ESP] = 0x1800;
+    b.map(0x1_0000, 0);
+    b.done();
+    assert_eq!(b.r.gpr[gpr::ESP], 0x07fe);
+}

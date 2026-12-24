@@ -129,6 +129,7 @@ pub const fn at(level: u8, access: u8) -> u8 {
 pub struct Bench {
     pub r: Registers,
     pub ram: Ram,
+    pub tlb: Tlb,
 }
 
 impl Bench {
@@ -155,6 +156,7 @@ impl Bench {
                 vector: 0,
                 acknowledges: 0,
             },
+            tlb: Tlb::new(),
         };
         bench.code(code);
         bench
@@ -241,7 +243,7 @@ impl Bench {
     }
 
     pub fn step(&mut self) -> Step {
-        step(&mut self.r, &mut Port::new(&mut self.ram)).0
+        step(&mut self.r, &mut self.tlb, &mut Port::new(&mut self.ram)).0
     }
 
     /// Run one instruction that must complete.

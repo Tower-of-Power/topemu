@@ -328,7 +328,12 @@ impl Bus for ResetBus {
 fn far_jump_from_reset_replaces_the_reset_base() {
     let mut registers = Registers::reset();
     assert_eq!(
-        step(&mut registers, &mut Port::new(&mut ResetBus)).0,
+        step(
+            &mut registers,
+            &mut crate::translate::Tlb::new(),
+            &mut Port::new(&mut ResetBus)
+        )
+        .0,
         Step::Done
     );
     assert_eq!(registers.seg[Seg::Cs as usize].selector, 0xf000);
