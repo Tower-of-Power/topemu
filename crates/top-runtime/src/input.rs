@@ -134,10 +134,12 @@ pub enum Layout {
     /// Atari Jaguar pad: D-pad, C, B, A, Option and Pause. The keypad is a
     /// device profile.
     Jaguar,
+    /// Game.com: D-pad, A to D, Menu, Pause, Sound and Power.
+    Gamecom,
 }
 
 impl Layout {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::MegaDrive,
         Self::MasterSystem,
         Self::GameGear,
@@ -156,6 +158,7 @@ impl Layout {
         Self::PcFx,
         Self::Atari5200,
         Self::Jaguar,
+        Self::Gamecom,
     ];
 
     #[must_use]
@@ -167,6 +170,7 @@ impl Layout {
             | Self::GameBoy
             | Self::GameBoyAdvance
             | Self::Lynx
+            | Self::Gamecom
             | Self::PcEngine => 1,
             _ => 2,
         }
@@ -192,6 +196,7 @@ impl Layout {
             Self::PcFx => ("pcfx_bindings", "game_pcfx_bindings"),
             Self::Atari5200 => ("a52_bindings", "game_a52_bindings"),
             Self::Jaguar => ("jag_bindings", "game_jag_bindings"),
+            Self::Gamecom => ("gamecom_bindings", "game_gamecom_bindings"),
         }
     }
 
@@ -243,6 +248,9 @@ impl Layout {
         }
         if self == Self::PcEngine {
             return default_pce_bindings();
+        }
+        if self == Self::Gamecom {
+            return default_gamecom_bindings();
         }
         let mut bindings = vec![Binding::new(
             Control::Gamepad(0, Button::Start),
@@ -518,6 +526,15 @@ pub(crate) fn default_pce_bindings() -> Vec<Binding> {
         bindings.push(Binding::new(Control::Gamepad(0, button), Port::One, button));
         bindings.push(Binding::new(Control::Key(key), Port::One, button));
     }
+    bindings
+}
+
+/// Game.com rows: the twelve buttons of a pad. A and B sit on the pad's east
+/// and south buttons, C and D on its north and west ones, Menu on Back, Pause
+/// on Start, Sound on L and Power on R.
+pub(crate) fn default_gamecom_bindings() -> Vec<Binding> {
+    let mut bindings = default_snes_bindings();
+    bindings.retain(|binding| binding.port == Port::One);
     bindings
 }
 

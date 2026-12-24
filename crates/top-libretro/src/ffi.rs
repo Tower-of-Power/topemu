@@ -305,6 +305,7 @@ impl Core {
                 Family::Atari2600
                 | Family::Atari5200
                 | Family::Atari8Bit
+                | Family::Gamecom
                 | Family::NeoGeoPocket
                 | Family::NeoGeoPocketColor
                 | Family::NeoGeo

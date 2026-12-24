@@ -144,6 +144,7 @@ fn read_image(path: &std::path::Path, kind: CartridgeKind) -> io::Result<Vec<u8>
                     Family::Lynx
                         | Family::Atari5200
                         | Family::Atari8Bit
+                        | Family::Gamecom
                         | Family::Atari7800
                         | Family::PcEngine
                         | Family::SuperGrafx
@@ -162,6 +163,7 @@ fn read_image(path: &std::path::Path, kind: CartridgeKind) -> io::Result<Vec<u8>
             Family::Lynx
                 | Family::Atari5200
                 | Family::Atari8Bit
+                | Family::Gamecom
                 | Family::Atari7800
                 | Family::PcEngine
                 | Family::SuperGrafx

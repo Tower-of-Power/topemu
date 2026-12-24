@@ -1279,6 +1279,22 @@ const LYNX_ROWS: [(Button, &str); 9] = [
     (Button::Start, "Pause"),
 ];
 
+/// The Game.com's keys: D-pad, A to D, Menu, Pause, Sound and Power.
+const GAMECOM_ROWS: [(Button, &str); 12] = [
+    SMS_ROWS[0],
+    SMS_ROWS[1],
+    SMS_ROWS[2],
+    SMS_ROWS[3],
+    (Button::A, "A"),
+    (Button::B, "B"),
+    (Button::X, "C"),
+    (Button::Y, "D"),
+    (Button::Select, "Menu"),
+    (Button::Start, "Pause"),
+    (Button::L, "Sound"),
+    (Button::R, "Power"),
+];
+
 /// A Super Nintendo / Super Famicom standard controller (12 buttons).
 const SNES_ROWS: [(Button, &str); 12] = [
     SMS_ROWS[0],
@@ -1382,6 +1398,7 @@ pub(crate) fn binding_section(
         Layout::GameBoy => GB_ROWS.as_slice(),
         Layout::GameBoyAdvance => GBA_ROWS.as_slice(),
         Layout::Lynx => LYNX_ROWS.as_slice(),
+        Layout::Gamecom => GAMECOM_ROWS.as_slice(),
         Layout::Snes => SNES_ROWS.as_slice(),
         Layout::PcEngine => PCE_ROWS.as_slice(),
         Layout::PcFx => PCFX_ROWS.as_slice(),
@@ -1463,6 +1480,7 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
         (Layout::GameBoy, _) => "Game Boy pad",
         (Layout::GameBoyAdvance, _) => "Game Boy Advance pad",
         (Layout::Lynx, _) => "Atari Lynx controls",
+        (Layout::Gamecom, _) => "Game.com controls",
         (Layout::PcEngine, _) => "PC Engine pad",
         (Layout::NeoGeoCd | Layout::NeoGeo, Port::One) => "Player 1",
         (Layout::NeoGeoCd | Layout::NeoGeo, Port::Two) => "Player 2",
@@ -1638,6 +1656,7 @@ where
                 | Layout::GameBoy
                 | Layout::GameBoyAdvance
                 | Layout::Lynx
+                | Layout::Gamecom
                 | Layout::Libretro => None,
             };
             let mark_six =

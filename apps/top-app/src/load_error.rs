@@ -41,6 +41,8 @@ pub(crate) enum ProblemKind {
     X32CdFirmware(X32CdFirmwareProblem),
     GbFirmware(top_runtime::launch::gb::GbFirmwareError),
     LynxFirmware(top_runtime::launch::lynx::LynxFirmwareError),
+    GamecomFirmware(top_runtime::launch::gamecom::FirmwareError),
+    GamecomCartridge(top_session::gamecom::CartridgeError),
     GbaFirmware(top_runtime::launch::gba::GbaBiosError),
     FdsFirmware(top_runtime::nes::FdsFirmwareError),
     A7800(A7800Problem),
@@ -240,6 +242,8 @@ impl ProblemKind {
             },
             Self::GbFirmware(error) => gb_firmware_text(locale, error),
             Self::LynxFirmware(error) => lynx_firmware_text(locale, error),
+            Self::GamecomFirmware(error) => gamecom_firmware_text(locale, error),
+            Self::GamecomCartridge(error) => crate::launch::gamecom::cartridge_text(locale, *error),
             Self::GbaFirmware(error) => gba_firmware_text(locale, error),
             Self::FdsFirmware(error) => fds_firmware_text(locale, error),
             Self::A7800(problem) => a7800_text(locale, *problem),
@@ -398,6 +402,40 @@ fn lynx_firmware_text(
             locale => "error-lynx-firmware-unreadable",
             slot = slot.as_str(),
             detail = message.as_str()
+        ),
+    }
+}
+
+fn gamecom_firmware_text(
+    locale: &LocaleSnapshot,
+    error: &top_runtime::launch::gamecom::FirmwareError,
+) -> String {
+    use top_runtime::launch::gamecom::FirmwareError;
+    let name = |slot, image: &top_session::gamecom::Firmware| {
+        let slot = slot_name(locale, slot);
+        t!(
+            locale => "error-gamecom-firmware-image",
+            slot = slot.as_str(),
+            size = image.len.to_string(),
+            sha1 = image.sha1
+        )
+    };
+    match error {
+        FirmwareError::Missing(images) => {
+            let names: Vec<_> = images
+                .iter()
+                .map(|(slot, image)| name(*slot, image))
+                .collect();
+            t!(locale => "error-gamecom-firmware-missing", images = names.join("; "))
+        }
+        FirmwareError::Unusable {
+            slot,
+            image,
+            detail,
+        } => t!(
+            locale => "error-gamecom-firmware-unusable",
+            image = name(*slot, image),
+            detail = detail.as_str()
         ),
     }
 }
@@ -747,6 +785,23 @@ impl Problem {
             firmware_system: Some(top_ui::game_list::System::Lynx),
             ..Self::typed(ProblemKind::LynxFirmware(error), "", detail)
         }
+    }
+
+    pub(crate) fn gamecom_firmware(error: top_runtime::launch::gamecom::FirmwareError) -> Self {
+        let detail = error.to_string();
+        Self {
+            firmware: true,
+            firmware_system: Some(top_ui::game_list::System::Gamecom),
+            ..Self::typed(ProblemKind::GamecomFirmware(error), "", detail)
+        }
+    }
+
+    pub(crate) fn gamecom_cartridge(error: top_session::gamecom::CartridgeError) -> Self {
+        Self::typed(
+            ProblemKind::GamecomCartridge(error),
+            "",
+            format!("Game.com cartridge: {error:?}"),
+        )
     }
 
     pub(crate) fn a7800(problem: A7800Problem, detail: impl Into<String>) -> Self {
@@ -1848,6 +1903,7 @@ pub(crate) mod tests {
         for kind in [
             ProblemKind::A5200Firmware(A5200FirmwareProblem::Missing),
             ProblemKind::A5200Cartridge(top_content::a5200::ResolveError::TruncatedHeader),
+            ProblemKind::GamecomCartridge(top_session::gamecom::CartridgeError::Empty),
             ProblemKind::MissingFile,
             ProblemKind::PermissionDenied,
             ProblemKind::Folder,
