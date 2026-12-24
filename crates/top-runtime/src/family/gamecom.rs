@@ -221,7 +221,7 @@ mod tests {
     use super::*;
     use crate::{attachment::image_medium, config::Config, start::Content};
 
-    const IMAGE: [u8; 0x8000] = [0xa1; 0x8000];
+    static IMAGE: [u8; 0x8000] = [0xa1; 0x8000];
 
     fn content(roles: &[&str]) -> Content {
         let media = roles
