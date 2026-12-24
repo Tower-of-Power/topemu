@@ -140,7 +140,7 @@ impl ListPointer {
 }
 
 /// A decoded region array entry. `lists` is indexed by the list type number
-/// of `ta::ListType`.
+/// of `param::ListType`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RegionEntry {
     pub control: RegionControl,

@@ -9,9 +9,10 @@ Mednafen fork for ORACLE0 (#637).
 
 ## Clean-room boundary
 
-Only Stage 1 researchers inspect PCFXemu source, build the oracle or take
-captures. The Python probe is TopEmu-authored instrumentation. It reads debug
-symbols and emulator state in a separate process. Stage 2 consumers use the
+Anyone may inspect PCFXemu source, build the oracle or take captures, and
+nothing is copied from it ([clean-room policy](../process/CLEAN-ROOM.md)). The
+Python probe is TopEmu-authored instrumentation. It reads debug
+symbols and emulator state in a separate process. Implementations use the
 [fixture contract](../../testroms/pcfx/README.md), approved hardware specs and
 recorded observations. The author of this tooling read the pinned PCFXemu
 runner, core setup and trace sites, plus the Mednafen CPU mode declaration.

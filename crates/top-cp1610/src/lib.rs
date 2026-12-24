@@ -95,10 +95,11 @@
 //!    Intellivision does not use them (consensus \[3]).
 //! 9. **Interrupts and reset.** The board supplies the new program counter
 //!    during IAB. Interrupt entry stores the return address through R6 with
-//!    INTAK. The request is latched on its asserting edge and consumed when
-//!    taken, so a request held for thousands of cycles enters once
-//!    (inferred from the board timing in \[3]; U-4310). The interrupt
-//!    enable latch is not changed by entry (consensus \[3]).
+//!    INTAK and takes 12 cycles (single source \[5]; the order of its idle
+//!    cycles is U-4310). A maskable request is taken once per assertion, and
+//!    is lost when the board ends it before the program can take it
+//!    (consensus \[5]\[6]). The interrupt enable latch is not changed by
+//!    entry (consensus \[3]\[5]\[6]).
 //!
 //! # Known unknowns
 //!
@@ -112,10 +113,13 @@
 //! - \[3] Intellivision Wiki, pages "CP1610", "Non-interruptible Instructions", "BUSRQ" and the per-instruction pages. <http://wiki.intellivision.us/>
 //! - \[4] `TopEmu`, `docs/research/intv/hardware.md` §1.1 and §2.
 //!
+//! - \[5] jzIntv 1.0 beta 3, `src/cp1600/cp1600.c` lines 200-300, `src/cp1600/op_exec.c` lines 725-805 and 1217-1515. Read for behaviour.
+//! - \[6] MAME, `src/devices/cpu/cp1610/cp1610.cpp` (`cp1610_do_jumps`, end of `execute_run`, `execute_set_input`). Read for behaviour.
+//!
 //! # Provenance
 //!
-//! Written from the documents above. No emulator source, vendor source or
-//! firmware disassembly was consulted.
+//! Written from \[1] to \[4]. \[5] and \[6] were read later to check the
+//! behaviour the manual leaves open; no code was copied or translated.
 
 #![no_std]
 #![forbid(unsafe_code)]

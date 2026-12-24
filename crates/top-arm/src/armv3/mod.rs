@@ -45,7 +45,7 @@
 //! and a **2-bit Booth multiplier** taking up to 16 internal cycles (`1S + mI` for both `MUL`
 //! and `MLA`) \[1] (official).
 //!
-//! ## Provenance and clean-room separation
+//! ## Provenance and clean-room policy
 //!
 //! This specification was researched and written strictly in our own words from primary
 //! documentation and pinned reference emulators: the Zarlink/GEC Plessey ARM60 Data Sheet
@@ -55,9 +55,9 @@
 //! commit `ad9d717a44076282f059830ddf52f716bbd844d2` \[8] (stock settings, no per-game hack
 //! switches exposed, fixed `opera_random_seed` required for any trace) and MAME at pinned
 //! commit `043dda967f580d5d926124c2f866b9e5ce46f663` \[9]\[10]. No source code, comments,
-//! identifiers, tables, ROM bytes, or BIOS dumps were copied. **The author of this
-//! specification will NOT implement this component** (`top-arm` `ARMv3` / I-ARM60 #582 must be
-//! implemented by a separate agent working solely from this header, `armv4t.rs`, and tests).
+//! identifiers, tables, ROM bytes, or BIOS dumps were copied. Whoever read these sources may
+//! also implement this component (`top-arm` `ARMv3` / I-ARM60 #582). It is written from this
+//! header, `armv4t.rs`, and tests, with no reference code copied or transliterated.
 //!
 //! # Register / port map
 //!

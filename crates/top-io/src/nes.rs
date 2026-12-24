@@ -473,8 +473,8 @@
 //! Stage 1 researcher gpt-6.2-sol, issue #849, M-NES epic #353.
 //! Scope includes controller attachments, Zapper, Four Score and Hori,
 //! Vaus, Power Pad and Family Trainer, the RF Famicom mic and the
-//! SNES Mouse adapter. Zero vendor-source exposure. Hand off this
-//! specification and its unknowns to an independent Stage 2 implementer.
+//! SNES Mouse adapter. Zero vendor-source exposure. Stage 2 implements
+//! from this specification and its unknowns; no reference code is copied.
 
 use top_bus::av::PixelCode;
 use top_state::{StateError, pod_enum, pod_struct};

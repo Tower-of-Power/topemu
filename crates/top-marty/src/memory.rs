@@ -40,7 +40,9 @@ const fn id(key: u8) -> MemId {
 /// Memory-mapped devices outside [`Memory`].
 ///
 /// The location's region is one of `VramPlanes`, `VramTwoLayers`,
-/// `VramOneLayer`, `TextRegisters`, `IcCard` and `WaveRam`. Wave memory only
+/// `VramOneLayer`, `TextRegisters`, `IcCard` and `WaveRam`. A device also gets
+/// the addresses of its window that it does not decode, for example above
+/// `CFFA0h`: it answers those with ones and ignores the write. Wave memory only
 /// gets byte cycles.
 pub trait Windows {
     /// Read a byte (`word` clear) or a word.
@@ -86,7 +88,7 @@ impl Roms {
 }
 
 /// Latches of the board that change what a memory cycle does.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Latches {
     /// Latches of the map.
     #[id(1)]
@@ -101,6 +103,16 @@ pub struct Latches {
     /// The text window was written. Port `05C8h` reports it.
     #[id(4)]
     pub text_written: bool,
+}
+
+impl Latches {
+    /// At power-on.
+    pub const POWER_ON: Self = Self {
+        switches: Switches::POWER_ON,
+        protect_vector: false,
+        font_window: false,
+        text_written: false,
+    };
 }
 
 /// The memories, their latches and the firmware.
@@ -125,7 +137,7 @@ impl Memory {
             settings: block(SETTINGS, MemClass::Durable, SETTINGS_RAM_SIZE),
             backup: block(BACKUP, MemClass::Durable, BACKUP_RAM_SIZE),
             roms,
-            latches: Latches::default(),
+            latches: Latches::POWER_ON,
         }
     }
 
@@ -145,7 +157,8 @@ impl Memory {
             | Region::VramOneLayer
             | Region::TextRegisters
             | Region::IcCard => windows.read(location, word),
-            // Only the low byte lane is wired.
+            // A word cycle uses the low lane only; a byte cycle works at any
+            // address, so an odd operand still reaches its odd bytes.
             Region::WaveRam => windows.read(location, false) & 0xff,
             _ => {
                 let low = self.byte(location);

@@ -169,7 +169,7 @@ U-1752 to U-1759 in [the index](../unknowns/INDEX.md).
 
 ## Provenance
 
-This note's author read the PC-FXGA and HuC6273 parts of PCFXemu and looked at Mednafen's stub. That agent session must not implement the HuC6273, the card board or the loader. No source text, pseudo-code or identifiers from either emulator appear here. Disc and BIOS images were read for headers, file lists, batch files, bundled text and the byte-pattern scan; none of their content is in the repository. No emulator was built or run.
+This note's author read the PC-FXGA and HuC6273 parts of PCFXemu and looked at Mednafen's stub. Under [CLEAN-ROOM.md](../process/CLEAN-ROOM.md) the author may also implement the HuC6273, the card board or the loader. No source text, pseudo-code or identifiers from either emulator appear here. Disc and BIOS images were read for headers, file lists, batch files, bundled text and the byte-pattern scan; none of their content is in the repository. No emulator was built or run.
 
 ## References
 

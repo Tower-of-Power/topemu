@@ -10,8 +10,8 @@ use top_state::Stateful;
 use crate::{
     ADPCM_BUFFER_0, ADPCM_BUFFER_1, AUDCTL_FINISHED, AUDCTL_PLAY, AUDCTL_PLAYING, AudioSector,
     BUFFER_BYTES, Cdic, DATA_BUFFER_0, DATA_BUFFER_1, DBUF_AUDIO, DBUF_BUFFER, DBUF_READING, FLAG,
-    Playback, REGISTER_AREA, ReadKind, Region, Register, SECTOR_BYTES, SEEK_PERIODS, SIZE, Sector,
-    SectorRequest, State, command, decode, frame_of_time, sector_periods,
+    MAX_FRAMES, Playback, REGISTER_AREA, ReadKind, Region, Register, SECTOR_BYTES, SEEK_PERIODS,
+    SIZE, Sector, SectorRequest, State, command, decode, frame_of_time, sector_periods,
 };
 
 #[test]
@@ -417,4 +417,63 @@ fn state_round_trip_and_checks() {
     ] {
         assert!(Cdic::validate(&bad, &()).is_err());
     }
+}
+
+/// One sound group is filled; the rest of the sector is silent.
+fn decoded(coding: u8, chip: &mut Cdic) -> (usize, Box<[[i16; 2]; MAX_FRAMES]>) {
+    let mut raw = Box::new([0; SECTOR_BYTES]);
+    raw[12..16].copy_from_slice(&[0, 2, 0, 2]);
+    for copy in [16, 20] {
+        raw[copy..copy + 4].copy_from_slice(&[1, 0, FORM_2_AUDIO, coding]);
+    }
+    let group = &mut raw[24..24 + 128];
+    group[4..16].fill(0x0c); // no filter, 4-bit samples unscaled
+    group[16..].fill(0x21); // even units 1, odd units 2
+    let mut out = Box::new([[0; 2]; MAX_FRAMES]);
+    let Playback::Adpcm(audio) = deliver(chip, &raw) else {
+        panic!("the sector plays");
+    };
+    (chip.decode(audio, &mut out), out)
+}
+
+#[test]
+fn a_direct_sector_decodes_from_chip_memory() {
+    let (frames, out) = decoded(0x01, &mut reading());
+    assert_eq!(frames, 2016);
+    assert!(out[..112].iter().all(|&frame| frame == [1, 2]));
+    assert!(out[112..].iter().all(|&frame| frame == [0, 0]));
+
+    let (frames, out) = decoded(0x00, &mut reading());
+    assert_eq!(frames, MAX_FRAMES);
+    assert_eq!((out[27], out[28], out[56]), ([1, 1], [2, 2], [1, 1]));
+
+    // 8-bit samples: 21h shifted right by 4.
+    let (frames, out) = decoded(0x11, &mut reading());
+    assert_eq!(frames, 1008);
+    assert_eq!((out[55], out[56]), ([2, 2], [0, 0]));
+}
+
+#[test]
+fn frames_match_the_sector_period() {
+    // Level B stereo: 4 periods of 1/75 s at 37.8 kHz.
+    let (frames, _) = decoded(0x01, &mut reading());
+    let periods = usize::from(sector_periods(0x01));
+    assert_eq!(frames * 75, periods * 37_800);
+}
+
+#[test]
+fn a_map_start_clears_the_predictors() {
+    let mut chip = reading();
+    let mut raw = mode_2(1, 0, FORM_2_AUDIO, 0x01);
+    raw[24..].fill(0x21);
+    let Playback::Adpcm(audio) = deliver(&mut chip, &raw) else {
+        panic!("the sector plays");
+    };
+    chip.decode(audio, &mut Box::new([[0; 2]; MAX_FRAMES]));
+    let mut state = State::RESET;
+    chip.save_scalars(&mut state);
+    assert_ne!(state.predictors, State::RESET.predictors);
+    put(&mut chip, AUDCTL, AUDCTL_PLAY | ADPCM_BUFFER_0);
+    chip.save_scalars(&mut state);
+    assert_eq!(state.predictors, State::RESET.predictors);
 }

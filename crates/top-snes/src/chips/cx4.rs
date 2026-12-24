@@ -366,9 +366,9 @@
 //! deterministic captures must record the region and standard controllers,
 //! use zero-filled RAM and empty initial saved data, and disable cheats,
 //! overclocking and run-ahead. There were no emulator runs, hardware traces
-//! or snes9x observations in this pass. snes9x remains black-box only.
+//! or snes9x observations in this pass. snes9x may be read; copy no code.
 //! No vendor source was consulted and no firmware contents were reproduced.
-//! The Stage 1 author may not implement #928.
+//! The Stage 1 author may also implement #928.
 //!
 //! # Fixture list
 //!

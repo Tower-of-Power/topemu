@@ -3212,6 +3212,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-akiko"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-antic"
 version = "0.1.0"
 dependencies = [
@@ -3351,6 +3358,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-cdblock"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-cdi"
 version = "0.1.0"
 dependencies = [
@@ -3364,6 +3378,7 @@ name = "top-cdic"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-xa-adpcm",
 ]
 
 [[package]]
@@ -3522,6 +3537,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-dc"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-disc"
 version = "0.1.0"
 dependencies = [
@@ -3542,6 +3564,15 @@ name = "top-enhance"
 version = "0.1.0"
 dependencies = [
  "top-bus",
+]
+
+[[package]]
+name = "top-gamecom"
+version = "0.1.0"
+dependencies = [
+ "top-sm85",
+ "top-sm8521",
+ "top-state",
 ]
 
 [[package]]
@@ -3660,6 +3691,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-holly"
+version = "0.1.0"
+dependencies = [
+ "top-pvr2-format",
+ "top-state",
+]
+
+[[package]]
 name = "top-host-api"
 version = "0.1.0"
 dependencies = [
@@ -3731,6 +3770,27 @@ dependencies = [
 
 [[package]]
 name = "top-i8244"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-i8251"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-i8253"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-i8259"
 version = "0.1.0"
 dependencies = [
  "top-state",
@@ -3978,6 +4038,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-mb87078"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-mb8877"
 version = "0.1.0"
 dependencies = [
@@ -4099,6 +4166,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-msm58321"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-music"
 version = "0.1.0"
 dependencies = [
@@ -4119,6 +4193,13 @@ version = "0.1.0"
 dependencies = [
  "tempfile",
  "top-music",
+]
+
+[[package]]
+name = "top-n64"
+version = "0.1.0"
+dependencies = [
+ "top-state",
 ]
 
 [[package]]
@@ -4319,6 +4400,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-pvr2-format"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-r3000"
 version = "0.1.0"
 dependencies = [
@@ -4410,6 +4498,13 @@ dependencies = [
  "top-time",
  "top-workbench",
  "ureq",
+]
+
+[[package]]
+name = "top-saturn"
+version = "0.1.0"
+dependencies = [
+ "top-smpc",
 ]
 
 [[package]]
@@ -4719,6 +4814,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-upd71071"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-upd77c25"
 version = "0.1.0"
 dependencies = [
@@ -4730,10 +4832,18 @@ name = "top-v30mz"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-x86",
 ]
 
 [[package]]
 name = "top-v810"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-vb"
 version = "0.1.0"
 dependencies = [
  "top-state",
@@ -4746,6 +4856,13 @@ dependencies = [
  "top-bus",
  "top-state",
  "top-time",
+]
+
+[[package]]
+name = "top-vdp1"
+version = "0.1.0"
+dependencies = [
+ "top-state",
 ]
 
 [[package]]
@@ -4779,7 +4896,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-vip"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-vr4300"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-vsu"
 version = "0.1.0"
 dependencies = [
  "top-state",
@@ -4818,6 +4949,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-x86"
+version = "0.1.0"
+
+[[package]]
 name = "top-xa-adpcm"
 version = "0.1.0"
 dependencies = [
@@ -4846,6 +4981,10 @@ dependencies = [
  "top-state",
  "top-time",
 ]
+
+[[package]]
+name = "top-zeebo"
+version = "0.1.0"
 
 [[package]]
 name = "tracing"

@@ -7,16 +7,20 @@
 //! port and wait control. Register map and evidence are in [`crate::map`].
 //!
 //! 1. Work RAM is zero at power-on here; hardware contents are U-4123.
-//! 2. Unused slots of the register block read zero and ignore writes
-//!    (`doc-recalled`).
-//! 3. The pad's key-input interrupt is held low (see [`crate::pad`]).
+//! 2. Unused slots of the register block ignore writes. Their value when
+//!    read is undefined \[1]; zero is the project choice.
+//!
+//! # References
+//!
+//! 1. Guy Perfect, *Virtual Boy Sacred Tech Scroll*, sections
+//!    "Miscellaneous Hardware" and "System Reset".
 
 use alloc::boxed::Box;
 use alloc::vec;
 
 use crate::link::Link;
 use crate::map::{HardwareRegister, Interrupt, Requests, WORK_RAM_BYTES, WaitControl};
-use crate::pad::Pad;
+use crate::pad::{Pad, button};
 use crate::timer::Timer;
 
 /// The board units.
@@ -96,7 +100,7 @@ impl Board {
             HardwareRegister::Tlr => self.timer.read_low(),
             HardwareRegister::Thr => self.timer.read_high(),
             HardwareRegister::Tcr => self.timer.read_control(),
-            HardwareRegister::Wcr => self.wait.bits,
+            HardwareRegister::Wcr => self.wait.read(),
             HardwareRegister::Scr => self.pad.read_control(),
         }
     }
@@ -121,10 +125,11 @@ impl Board {
     }
 
     /// Advance the timer, the pad port and the link port by processor
-    /// clocks. `held` is the pad word of the buttons held now.
+    /// clocks. `held` is the pad word of the buttons held now; the
+    /// standard pad adds its signature bit.
     pub fn advance(&mut self, clocks: u32, held: u16) {
         self.timer.advance(clocks);
-        self.pad.advance(clocks, held);
+        self.pad.advance(clocks, held | button::SIGNATURE);
         self.link.advance(clocks);
     }
 
@@ -133,6 +138,7 @@ impl Board {
     #[must_use]
     pub fn requests(&self) -> Requests {
         let mut requests = Requests::default();
+        requests.set(Interrupt::Pad, self.pad.interrupt());
         requests.set(Interrupt::Timer, self.timer.interrupt());
         requests.set(Interrupt::Link, self.link.interrupt());
         requests

@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::{vec, vec::Vec};
 
+use core::num::NonZeroU64;
+
+use top_state::{
+    Form, MachineIdentity, Scratch, Synced, decode as load, encode as save, size_bound,
+};
+
 use super::*;
 
 /// Records the cycles that leave the memory module.
@@ -66,7 +72,9 @@ fn roms_show_both_ends_and_ignore_writes() {
         (0x68_0000, Part::Extension0, 0),
         (0x6f_ffff, Part::Extension0, 0x7_ffff),
         (0x70_0000, Part::Extension1, 0),
+        (0x77_ffff, Part::Extension1, 0x7_ffff),
         (0x78_0000, Part::Extension2, 0),
+        (0x7f_ffff, Part::Extension2, 0x7_ffff),
         (0x80_0000, Part::Extension3, 0),
         (0x87_ffff, Part::Extension3, 0x7_ffff),
         (0xe8_0000, Part::Dictionary, 0),
@@ -124,7 +132,7 @@ fn main_memory_is_kept_under_the_windows() {
     for address in [0x0c_0000, 0x0e_ffff, 0x0f_8000, 0x0f_ffff] {
         write(&mut m, address, 0x42);
     }
-    m.latches.switches = Switches::default();
+    m.latches.switches = Switches::POWER_ON;
     write(&mut m, 0x0e_ffff, 0x99);
     write(&mut m, 0x0f_8000, 0x99);
     assert_eq!(read(&m, 0x0e_ffff), 0xff);
@@ -151,6 +159,7 @@ fn words_are_little_endian_and_open_bus_reads_ones() {
     assert!(log.reads.is_empty() && log.writes.is_empty());
 }
 
+// `single-source (FMT)`.
 #[test]
 fn protected_vector_keeps_its_four_bytes() {
     let mut m = memory();
@@ -162,6 +171,13 @@ fn protected_vector_keeps_its_four_bytes() {
     for address in (0..0x0c).step_by(2) {
         m.write(address, 0x2222, true, &mut log);
     }
+    // Operands across both edges, as the byte cycles of an odd address.
+    for address in [0x07, 0x08, 0x0b, 0x0c] {
+        write(&mut m, address, 0x55);
+    }
+    assert_eq!((read(&m, 0x07), read(&m, 0x08)), (0x55, 0x11));
+    assert_eq!((read(&m, 0x0b), read(&m, 0x0c)), (0x11, 0x55));
+    write(&mut m, 0x07, 0x22);
     for address in 0x0a..0x18 {
         write(&mut m, address, 0x33);
     }
@@ -178,6 +194,7 @@ fn protected_vector_keeps_its_four_bytes() {
     assert_eq!(m.read(0x08, true, &mut log), 0x4444);
 }
 
+// `single-source (Geartowns)`.
 #[test]
 fn backup_protection_leaves_the_settings_alone() {
     let mut m = memory();
@@ -204,6 +221,7 @@ fn settings_have_a_low_window() {
     assert_eq!(read(&m, 0x0d_a000), 0xff);
 }
 
+// `single-source (Geartowns)`.
 #[test]
 fn text_window_is_the_start_of_sprite_memory() {
     let mut m = memory();
@@ -218,6 +236,7 @@ fn text_window_is_the_start_of_sprite_memory() {
     assert_eq!(read(&m, 0x0c_8000), 9);
 }
 
+// `single-source (Geartowns)`.
 #[test]
 fn fonts_cover_the_text_window() {
     let mut m = memory();
@@ -247,6 +266,8 @@ fn fonts_cover_the_text_window() {
     assert_eq!((read(&m, 0x0c_9000), read(&m, 0x0c_a000)), (0x5a, 0x66));
 }
 
+// The even byte: `single-source (FMT)`. The zero above it and the odd byte
+// cycles: `single-source (Geartowns)`.
 #[test]
 fn wave_memory_is_on_the_low_lane() {
     let mut m = memory();
@@ -288,7 +309,7 @@ fn device_windows_get_whole_cycles() {
 
 #[test]
 fn state_refuses_latch_bits_that_do_not_exist() {
-    let mut latches = Latches::default();
+    let mut latches = Latches::POWER_ON;
     latches.switches.dictionary_bank = 0x0f;
     latches.switches.backup_protect = 0x0e;
     assert!(Memory::validate(&latches, &()).is_ok());
@@ -297,4 +318,61 @@ fn state_refuses_latch_bits_that_do_not_exist() {
     latches.switches.dictionary_bank = 0;
     latches.switches.backup_protect = 1;
     assert!(Memory::validate(&latches, &()).is_err());
+}
+
+#[test]
+fn state_round_trip_keeps_every_memory_and_latch() {
+    let identity = MachineIdentity {
+        fingerprint: [7; 16],
+        behaviour_epoch: 1,
+        tables: 0,
+        continuations: &[],
+        host_event_capacity: 0,
+    };
+    let bind = |memory, instance| {
+        let Some(instance) = NonZeroU64::new(instance) else {
+            panic!("instances start at one");
+        };
+        let Ok(machine) = Synced::new(memory, instance, &identity) else {
+            panic!("the layout is valid");
+        };
+        machine
+    };
+    let ends = [0x1f_ffff, 0xc1_ffff, 0xf4_1fff, 0xf4_7fff];
+    let latches = Latches {
+        switches: Switches {
+            main_ram: true,
+            boot_ram: true,
+            dictionary: true,
+            dictionary_bank: 9,
+            backup_protect: 4,
+        },
+        protect_vector: true,
+        font_window: true,
+        text_written: true,
+    };
+    let mut source = memory();
+    for (i, address) in ends.into_iter().enumerate() {
+        write(&mut source, address, i as u8 + 1);
+    }
+    source.latches = latches;
+    let mut source = bind(source, 1);
+    let mut image = vec![0; size_bound(&source)];
+    let mut scratch = Scratch::new(Latches::POWER_ON);
+    assert!(save(&source, Form::Positional, &mut image, &mut scratch).is_ok());
+
+    let mut target = bind(memory(), 2);
+    assert!(load(&mut target, Form::Positional, &image, &mut scratch).is_ok());
+    assert_eq!(target.sys.latches, latches);
+    for (i, address) in ends.into_iter().enumerate() {
+        assert_eq!(read(&target.sys, address), i as u8 + 1, "{address:06x}");
+    }
+
+    // A refused state changes nothing.
+    source.sys.latches.switches.dictionary_bank = 0x10;
+    write(&mut source.sys, 0x1f_ffff, 0x99);
+    assert!(save(&source, Form::Positional, &mut image, &mut scratch).is_ok());
+    assert!(load(&mut target, Form::Positional, &image, &mut scratch).is_err());
+    assert_eq!(target.sys.latches, latches);
+    assert_eq!(read(&target.sys, 0x1f_ffff), 1);
 }

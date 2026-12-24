@@ -945,9 +945,9 @@
 //! inspected Mesen2 (`b9fa69ddc6d0a331fb103fdb5eef6904305703c2`), ares
 //! (`f14ca4059b788e1f8e57ccafa98d70b0bdfcb558`), and public `NESdev` / Visual
 //! 2A03 documentation, with **zero original vendor source exposure**. Under
-//! `docs/process/CLEAN-ROOM.md`, the Stage 1 researcher (`gemini-4-neon`) must
-//! not implement `top-apu`; a separate Stage 2 agent implements `top-apu`
-//! strictly from this header and tests without opening reference emulator code.
+//! `docs/process/CLEAN-ROOM.md` anyone may read those references, and whoever
+//! reads them may also implement `top-apu`. The code is written from this header
+//! and tests; no reference code is copied or transliterated.
 //!
 //! [adr0002]: ../../../docs/adr/0002-timebase-and-scheduling.md
 //! [adr0005]: ../../../docs/adr/0005-presentation-enhancement-integrity.md
