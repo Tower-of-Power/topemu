@@ -236,7 +236,7 @@ fn a_wide_fetch_takes_the_slots_of_the_last_sprites() {
     let mut bench = Bench::new(memory());
     bench.fetch = Some(0x32);
     assert_eq!(bench.field(7), [(25, Reg::SPR7POS, 100 << 8)]);
-    // The earliest fetch leaves the first sprite only its first slot.
+    // The earliest fetch, from slot `$18`, leaves only sprite 0 its slots.
     let mut bench = Bench::new(memory());
     bench.fetch = Some(0x18);
     assert_eq!(image(&bench.field(0), 0).len(), 3);
