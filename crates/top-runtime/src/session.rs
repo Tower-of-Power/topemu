@@ -894,7 +894,8 @@ pub(crate) fn listable(
 }
 
 /// The number of the field that ended at the cut, by the machine's own clock. A
-/// session's own count may start again after a load.
+/// session's own count may start again after a load. It counts fields of the
+/// nominal length.
 fn pictured_field(session: &mut dyn RuntimeSession) -> u64 {
     let (fields, ticks) = (
         session.core().av_info().fps,

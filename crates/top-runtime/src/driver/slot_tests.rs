@@ -57,8 +57,8 @@ fn assert_listable<S: RuntimeSession + 'static>(family: &str, session: S) {
     let info = inspect_slot(&slot, &mut directory)
         .unwrap_or_else(|error| panic!("{family}: the slot cannot be listed: {error:?}"));
     assert_eq!(info.label, "Level 2", "{family}");
-    // By the clock: the first field of a console may be a short one.
-    assert!((1..=3).contains(&info.field), "{family}: {}", info.field);
+    // By the clock, so a picture without a sync counts as several fields.
+    assert_ne!(info.field, 0, "{family}");
     let shown = driver.session.restored_picture();
     let shown = shown.unwrap_or_else(|| panic!("{family} has no picture"));
     let again = wrap_slot(0, [0; 32], "", Some(shown), &[]).unwrap();
