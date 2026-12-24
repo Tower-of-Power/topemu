@@ -339,7 +339,7 @@ Each step is one pull request and leaves main green.
 | 6 | Desktop uses it; `interlace` option; 3DO offers it | `top-gfx`, `top-session`, `top-runtime`, `top-app` |
 | 7 | `VideoStandard::PalM` | `top-bus`, `top-core`, `top-content`, `top-session` |
 | 8 | VID3 for muxed fields | `top-bus` |
-| 9 | Common-cell width of §5, with its first user (cd32 or psx) | `top-session` |
+| 9 | Common-cell width of §5 (`video::grid::CellGrid`). cd32 or psx, whichever has a session first, is its first user | `top-session` |
 
 The Virtual Boy needs steps 1 to 3. Steps 5 to 9 are independent of them.
 
