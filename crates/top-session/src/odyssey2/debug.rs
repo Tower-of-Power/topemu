@@ -100,7 +100,7 @@ enum Trigger {
 
 /// How the program sees the cartridge.
 #[derive(Clone, Copy)]
-struct Window {
+pub(super) struct Window {
     board: Board,
     bank: u8,
 }

@@ -233,12 +233,9 @@ fn events_name_the_storage_and_the_instruction() {
         let writes = accesses(access_address(space, address), CycleKind::Write);
         assert!(writes.iter().any(|&(at, _)| at == pc), "{space:?}");
     }
-    // The latch counts, and works while port 1 bit 0 is low.
+    // Port 1 bit 0 stays high, so the latch is loaded and the bank stays.
     let banks = accesses(access_address(Space::Port, 0), CycleKind::Write);
-    assert!(!banks.is_empty());
-    assert!(banks.windows(2).all(|pair| pair[0].1 != pair[1].1));
-    let last = banks.last().unwrap().1;
-    assert_eq!(run.system.machine().cartridge_bank(), last);
+    assert!(banks.is_empty(), "{banks:?}");
     // One start for each end, but for the interrupt entry.
     let starts = |wanted: u32| {
         journal

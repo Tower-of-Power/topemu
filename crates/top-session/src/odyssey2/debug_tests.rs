@@ -362,7 +362,7 @@ fn a_listing_follows_the_code() {
 
 /// 4 KiB: bank 0 goes to bank 1 and bank 1 to bank 0, at the same addresses.
 fn two_banks() -> Odyssey2Session {
-    let mut dump = vec![0; 0x1000];
+    let mut dump = alloc::vec![0; 0x1000];
     for (bank, select) in dump.chunks_exact_mut(0x800).zip([0xfd, 0xfc]) {
         // $400: MOV A,#select; OUTL P1,A; JMP $400
         bank[..5].copy_from_slice(&[0x23, select, 0x39, 0x84, 0x00]);
