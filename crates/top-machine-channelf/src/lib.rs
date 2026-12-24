@@ -25,6 +25,17 @@
 //! 5. **State.** Paths and tags are those of ADR-0049 §3. A state names the
 //!    firmware, the cartridge ROM and the cartridge board, and contains none
 //!    of the ROMs. A state file holds only the chips the cartridge has.
+//! 6. **Picture.** The source `ChannelfCells` delivers all 264 lines of a
+//!    frame, each with its 128 cells as a [`Colour`] number. The eight
+//!    lines of rows 64 and 65, which have no cells, are blank. No cell changes
+//!    during a line, so a line is a snapshot at its start: its span counts
+//!    cells, not ticks (`start` 0, `period` 1), because a dot is not a whole
+//!    number of ticks (ADR-0049 §2). Which columns and rows a television
+//!    shows is the session's business.
+//! 7. **Sound.** The level of the tone circuit is integrated over each frame
+//!    of a 48 kHz grid that starts at power-on. Full scale is a third of the
+//!    mixer's range, the level of one channel of the Intellivision's sound
+//!    chip in this project (choice: no source gives a loudness).
 //!
 //! ## Known unknowns
 //!
@@ -43,17 +54,20 @@ extern crate alloc;
 
 mod firmware;
 mod machine;
+mod output;
 mod run;
 mod state;
 
 pub use firmware::{Chip, Firmware, FirmwareError};
 pub use machine::{LaunchError, Machine};
+pub use output::{FieldTarget, LINE_CODES, LINES};
 pub use run::{ChannelF, ChannelFExt, PowerOnError};
 pub use state::{Parameters, Scalars};
 pub use top_cart::channelf::{Image, ImageError, load as load_cartridge};
 pub use top_channelf::{
     MACHINE_TAG, Model,
     ports::{Panel, button, switch},
+    video::Colour,
 };
 
 /// Revision of the machine's timing and behaviour. A change that makes an old

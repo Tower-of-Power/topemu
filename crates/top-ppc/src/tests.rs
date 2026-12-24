@@ -183,10 +183,10 @@ fn system_call_enters_its_vector() {
 }
 
 #[test]
-fn base_mnemonics_are_printed() {
-    assert_eq!(Text::of(0x3860_0005, 0).as_bytes(), b"addi r3,r0,5");
+fn mnemonic_and_operand_rendering() {
+    assert_eq!(Text::of(0x3860_0005, 0).as_bytes(), b"li r3,5");
     assert_eq!(Text::of(0x9421_FFF0, 0).as_bytes(), b"stwu r1,-16(r1)");
-    assert_eq!(Text::of(0x4E80_0020, 0).as_bytes(), b"bclr 20,0");
+    assert_eq!(Text::of(0x4E80_0020, 0).as_bytes(), b"blr");
     assert_eq!(Text::of(0x4800_0001, 0x100).as_bytes(), b"bl 0x00000100");
     assert_eq!(Text::of(0x0000_0000, 0).as_bytes(), b".long 0x00000000");
 }

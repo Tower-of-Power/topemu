@@ -16,9 +16,9 @@
 //!
 //! This crate holds the command table with its lengths, the device
 //! identifiers, the frame parser and runner, the two checks of the pak
-//! commands, and the standard controller, the mouse and the cartridge EEPROM
-//! as devices. Paks, the clock and the other devices are plan group JOY
-//! (`docs/research/n64/plan.md`).
+//! commands, and the standard controller, the mouse, the Controller Pak, the
+//! Rumble Pak and the cartridge EEPROM as devices. The clock and the other
+//! devices are plan group JOY (`docs/research/n64/plan.md`).
 //!
 //! Evidence labels: `doc-verified` means read in the cited page on
 //! 2026-12-24.
@@ -102,6 +102,10 @@
 //!    <https://github.com/GenericHeroGuy/pif-sm5-rom>, commit
 //!    `69dfe40baeb806271e55a3bb69733ce08b1390c3`: `cmodel.c`, linked by
 //!    \[2]. Read for behaviour; no code was taken.
+//! 5. N64brew wiki, *Controller Pak*,
+//!    <https://n64brew.dev/wiki/Controller_Pak>. Read 2026-12-24.
+//! 6. N64brew wiki, *Rumble Pak*, <https://n64brew.dev/wiki/Rumble_Pak>. Read
+//!    2026-12-24.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -117,6 +121,7 @@ mod controller;
 mod eeprom;
 mod frame;
 mod mouse;
+mod pak;
 
 pub use check::{NO_PAK_CRC, address_check, address_valid, address_word, data_crc};
 pub use command::{Command, EEPROM_BUSY, clock_status, controller_status, identifier};
@@ -127,6 +132,7 @@ pub use frame::{
     parse, run,
 };
 pub use mouse::Mouse;
+pub use pak::{Connector, RumblePak};
 
 /// Bytes in one pak block.
 pub const PAK_BLOCK_BYTES: usize = 32;

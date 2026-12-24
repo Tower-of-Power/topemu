@@ -622,6 +622,20 @@ pub fn identify_disc(disc: Option<&ResidentDisc>) -> Result<DiscEvidence, DiscEr
     if jaguar_marker(disc.toc())? {
         evidence.add_candidate(DiscFamily::JaguarCd);
     }
+    if let Some(area) = disc.manifest().layout.area_toc(top_disc::Density::High)
+        && let Some(track) = tracks.iter().find(|track| {
+            track.data && (area.first_track..=area.last_track).contains(&track.number)
+        })
+    {
+        let at = track.index_one;
+        let mut frame = Frame::default();
+        disc.toc()
+            .read_normalized(at, &mut frame)
+            .map_err(|error| read_error(&error))?;
+        if dreamcast_boot_sector(&data_payload(at, &frame)?) {
+            evidence.add_candidate(DiscFamily::Dreamcast);
+        }
+    }
     Ok(evidence)
 }
 
