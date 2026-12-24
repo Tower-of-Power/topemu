@@ -50,11 +50,11 @@
 //! 3. Button bits of the controller condition are active low: 1 means
 //!    released. Official \[2], recalled.
 //! 4. A port with nothing connected gives no reply; the transport stores the
-//!    no-response code (`0xFFFF_FFFF`) in the receive buffer. Consensus
-//!    \[3]\[4].
+//!    no-response code (`0xFFFF_FFFF`) in the receive buffer. After a parity
+//!    error it stores `0xFFFF_FF00`. Official \[1] §5.1.1.
 //! 5. The light gun does not report a position. A special table entry
 //!    pattern puts the port into gun mode and the system chip latches the
-//!    beam position when the gun's sensor fires. Official \[1], recalled.
+//!    beam position when the gun's sensor fires. Official \[1] §5.1.
 //!
 //! ## Known unknowns
 //!
@@ -67,9 +67,9 @@
 //!
 //! ## References
 //!
-//! 1. Sega, *Dreamcast / Dev.Box System Architecture*, chapter 2 ("Maple
-//!    interface": command table, trigger, registers) and chapter 4
-//!    (peripheral device specification).
+//! 1. Sega, *Dreamcast / Dev.Box System Architecture*, chapter 5 (Maple
+//!    interface: command table, trigger, registers; control pad) and
+//!    §8.4.1.2 (registers).
 //! 2. Sega, *Maple Bus Specification* and the function specifications
 //!    (FT0 controller, FT1 storage, FT2 LCD, FT3 timer, FT6 keyboard, FT7
 //!    gun, FT8 vibration, FT9 pointing), developer documentation.
@@ -86,8 +86,8 @@
 //! the header byte order, the address bits, command codes 1 to 12 and 14
 //! and the five error replies, the ten function codes, the 112-byte device
 //! status layout and the controller condition bytes and button bits.
-//! \[3] does not list command 13 and gives the command table entry's bit
-//! positions only as a picture: those stay "recalled".
+//! \[3] does not list command 13, which stays "recalled". The command table
+//! entry was checked against \[1] §5.1.1.
 
 #![no_std]
 #![forbid(unsafe_code)]

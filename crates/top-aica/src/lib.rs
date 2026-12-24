@@ -14,12 +14,12 @@
 //! stereo output and to 16 inputs of a DSP that runs a 128-step program
 //! per sample over a ring buffer in sound memory. The output rate is
 //! 44 100 Hz. An ARM7DI processor, held in reset by one register bit,
-//! runs the sound driver from the same memory. Official \[1], recalled.
+//! runs the sound driver from the same memory. Official \[1], \[5].
 //!
 //! ## Register map
 //!
 //! Offsets from the start of the register block. Registers are spaced four
-//! bytes apart and 16 bits wide. Official \[1], recalled.
+//! bytes apart and 16 bits wide. Official \[5].
 //!
 //! | Offset | Contents |
 //! |---|---|
@@ -41,13 +41,14 @@
 //!
 //! 1. The key-on bit of a slot does nothing by itself: writing the key-on
 //!    execute bit of any slot applies the key-on bits of all slots at
-//!    once. Official \[1], recalled.
+//!    once. Official \[5].
 //! 2. Loop start and loop end are counted in samples, whatever the sample
-//!    format; the sample address is in bytes. Official \[1], recalled.
+//!    format; the sample address is in bytes. Official \[5].
 //! 3. The same interrupt sources feed two independent sets of enable,
 //!    pending and reset registers: one for the ARM (with a three-bit
 //!    level per source built from three level registers) and one for the
-//!    main processor. Official \[1], recalled.
+//!    main processor. Sources 7 to 10 share the level of bit 7. Official
+//!    \[5].
 //! 4. The ARM sees sound memory at address zero and the register block at
 //!    `0080_0000` of its own address space. Consensus \[2]\[3].
 //! 5. The clock counts seconds from the start of 1950 and is written
@@ -73,10 +74,10 @@
 //! 3. `KallistiOS`, sound processor driver (`sound/arm/aica.c`), same
 //!    repository.
 //! 4. ARM Ltd, *ARM7DI Data Sheet* (ARM DDI 0027).
+//! 5. Sega, *Dreamcast / Dev.Box System Architecture*, 2 September 1999,
+//!    §8.1.1 (sound functions) and §8.4.5 (AICA registers).
 //!
-//! Claims marked "recalled" were written from memory of the cited document
-//! in the run that created this crate and must be re-read against it
-//! (plan ticket R-04) before behaviour depends on them.
+//! The register tables of this crate were compared with \[5].
 
 #![no_std]
 #![forbid(unsafe_code)]

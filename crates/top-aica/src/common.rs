@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Common registers: volume, timers, interrupts, DMA, processor reset.
 //!
-//! Offsets from the start of the register block. Official \[1] of the
-//! crate header, recalled.
+//! Offsets from the start of the register block. Official \[5] of the
+//! crate header.
 //!
 //! | Offset | Bits | Field |
 //! |---|---|---|
@@ -22,12 +22,12 @@
 //! | `289C`, `28A0`, `28A4` | 10..0 | ARM interrupt enable, pending, reset |
 //! | `28A8`, `28AC`, `28B0` | 7..0 | ARM interrupt level bits 0, 1, 2 per source |
 //! | `28B4`, `28B8`, `28BC` | 10..0 | Main processor interrupt enable, pending, reset |
-//! | `2C00` | 0 | ARM reset (1 holds the processor in reset) |
+//! | `2C00` | 9..8, 0 | Video encoder mode, ARM reset (1 holds the processor in reset) |
 //! | `2D00` | 2..0 | ARM interrupt request level |
-//! | `2D04` | - | ARM interrupt clear (any write) |
+//! | `2D04` | 8, 0 | Main processor may only write sound memory, end of ARM interrupt |
 //!
 //! A timer counts up once per `2^prescale` samples and raises its
-//! interrupt when the 8-bit count overflows. Official \[1], recalled.
+//! interrupt when the 8-bit count overflows. Official \[5].
 
 use top_state::pod_struct;
 
@@ -79,7 +79,7 @@ pub const ARM_REQUEST: u32 = 0x2D00;
 pub const ARM_CLEAR: u32 = 0x2D04;
 
 /// Interrupt sources, by bit number in the enable, pending and reset
-/// registers. Official \[1], recalled.
+/// registers. Official \[5].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub enum Interrupt {

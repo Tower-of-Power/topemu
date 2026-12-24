@@ -29,9 +29,11 @@
 //! 3. `STARTRENDER`, `TA_LIST_INIT` and `TA_LIST_CONT` are triggers: the write
 //!    starts the action and the register holds no state the program can read
 //!    back. (official \[1], confidence medium)
-//! 4. `SPG_STATUS`, `FB_C_SOF`, `TA_NEXT_OPB`, `TA_ITP_CURRENT`,
-//!    `TA_YUV_TEX_CNT` and `TA_OL_POINTERS` are status outputs. A write is
-//!    ignored. (official \[1], confidence medium)
+//! 4. `SPG_TRIGGER_POS`, `SPG_STATUS`, `FB_C_SOF`, `TA_NEXT_OPB`,
+//!    `TA_ITP_CURRENT`, `TA_YUV_TEX_CNT` and `TA_OL_POINTERS` are read only.
+//!    (official \[1] §8.4.2, §8.4.3, confidence high; that a write is ignored
+//!    is assumed) The register map of \[1] §3.3 lists `SPG_TRIGGER_POS` as
+//!    writable; its description, followed here, does not.
 //! 5. `TA_LIST_INIT` bit 31 copies `TA_ISP_BASE` into `TA_ITP_CURRENT` and
 //!    `TA_NEXT_OPB_INIT` into `TA_NEXT_OPB`, and closes any open list.
 //!    (official \[1] §3.4.2, confidence high) `TA_NEXT_OPB` counts 32-bit
@@ -49,17 +51,15 @@
 //!
 //! ## Known unknowns
 //!
-//! U-5220 covers the reset values marked `None` in [`REGISTERS`], the field
-//! layout of `FB_BURSTCTRL` and the three `SDRAM_*` registers, and the
-//! reserved-bit read-back.
+//! U-5220 covers the reset values marked `None` in [`REGISTERS`], the read-back
+//! of reserved bits and of the triggers, and other silicon revisions.
 //!
 //! ## References
 //!
 //! 1. Sega Enterprises, *Dreamcast / `Dev.Box` System Architecture*,
-//!    developer documentation, §8.4.2 "CORE registers" and §3 "CORE and TA".
-//!    Quoted from memory in this pass: confidence is stated per claim and
-//!    every value must be re-read against the document before the first
-//!    build (listed in the pull request).
+//!    developer documentation, 2 September 1999: §8.4.2 and §8.4.3 (register
+//!    descriptions), §3 (drawing functions). The table and the field layouts
+//!    of this module were compared with it.
 //! 2. Marcus Comstedt, *Dreamcast Programming*, "`PowerVR` registers".
 //!    <https://mc.pp.se/dc/pvr.html>
 //! 3. `KallistiOS`, the homebrew system library, register declarations
@@ -205,10 +205,10 @@ const TR: Access = Access::Trigger;
 
 /// The scalar CORE registers in address order.
 ///
-/// Reset values: confidence high for `ID`, `REVISION` and `SOFTRESET`;
-/// confidence medium for the others that are `Some`, which were written from
-/// memory of reference 1 and decode to a consistent 858-clock, 263-line
-/// power-on raster. (official \[1], U-5220)
+/// The reset values are those reference 1 prints for the second chip version.
+/// They decode to a raster of 858 clocks and 263 lines. (official \[1]
+/// §8.4.2, §8.4.3, confidence high) `None` stands for a register without a
+/// printed value (U-5220).
 pub const REGISTERS: [Register; 68] = [
     row(ID, "ID", RO, Some(ID_VALUE)),
     row(REVISION, "REVISION", RO, Some(REVISION_VALUE)),
@@ -217,7 +217,7 @@ pub const REGISTERS: [Register; 68] = [
     row(TEST_SELECT, "TEST_SELECT", RW, None),
     row(PARAM_BASE, "PARAM_BASE", RW, Some(0)),
     row(REGION_BASE, "REGION_BASE", RW, Some(0)),
-    row(SPAN_SORT_CFG, "SPAN_SORT_CFG", RW, None),
+    row(SPAN_SORT_CFG, "SPAN_SORT_CFG", RW, Some(0)),
     row(VO_BORDER_COL, "VO_BORDER_COL", RW, Some(0)),
     row(FB_R_CTRL, "FB_R_CTRL", RW, Some(0)),
     row(FB_W_CTRL, "FB_W_CTRL", RW, Some(0)),
@@ -237,18 +237,18 @@ pub const REGISTERS: [Register; 68] = [
     row(ISP_BACKGND_D, "ISP_BACKGND_D", RW, Some(0)),
     row(ISP_BACKGND_T, "ISP_BACKGND_T", RW, Some(0)),
     row(ISP_FEED_CFG, "ISP_FEED_CFG", RW, Some(0x0040_2000)),
-    row(SDRAM_REFRESH, "SDRAM_REFRESH", RW, None),
-    row(SDRAM_ARB_CFG, "SDRAM_ARB_CFG", RW, None),
-    row(SDRAM_CFG, "SDRAM_CFG", RW, None),
+    row(SDRAM_REFRESH, "SDRAM_REFRESH", RW, Some(0x0000_0020)),
+    row(SDRAM_ARB_CFG, "SDRAM_ARB_CFG", RW, Some(0x0000_001F)),
+    row(SDRAM_CFG, "SDRAM_CFG", RW, Some(0x15F2_8997)),
     row(FOG_COL_RAM, "FOG_COL_RAM", RW, Some(0)),
     row(FOG_COL_VERT, "FOG_COL_VERT", RW, Some(0)),
     row(FOG_DENSITY, "FOG_DENSITY", RW, Some(0)),
     row(FOG_CLAMP_MAX, "FOG_CLAMP_MAX", RW, Some(0)),
     row(FOG_CLAMP_MIN, "FOG_CLAMP_MIN", RW, Some(0)),
-    row(SPG_TRIGGER_POS, "SPG_TRIGGER_POS", RW, Some(0)),
+    row(SPG_TRIGGER_POS, "SPG_TRIGGER_POS", RO, None),
     row(SPG_HBLANK_INT, "SPG_HBLANK_INT", RW, Some(0x031D_0000)),
     row(SPG_VBLANK_INT, "SPG_VBLANK_INT", RW, Some(0x0150_0104)),
-    row(SPG_CONTROL, "SPG_CONTROL", RW, Some(0)),
+    row(SPG_CONTROL, "SPG_CONTROL", RW, Some(0x0000_0040)),
     row(SPG_HBLANK, "SPG_HBLANK", RW, Some(0x007E_0345)),
     row(SPG_LOAD, "SPG_LOAD", RW, Some(0x0106_0359)),
     row(SPG_VBLANK, "SPG_VBLANK", RW, Some(0x0150_0104)),
@@ -259,23 +259,23 @@ pub const REGISTERS: [Register; 68] = [
     row(VO_STARTY, "VO_STARTY", RW, Some(0x0015_0015)),
     row(SCALER_CTL, "SCALER_CTL", RW, Some(0x0000_0400)),
     row(PAL_RAM_CTRL, "PAL_RAM_CTRL", RW, Some(0)),
-    row(SPG_STATUS, "SPG_STATUS", RO, None),
-    row(FB_BURSTCTRL, "FB_BURSTCTRL", RW, None),
-    row(FB_C_SOF, "FB_C_SOF", RO, None),
-    row(Y_COEFF, "Y_COEFF", RW, Some(0x0000_8080)),
+    row(SPG_STATUS, "SPG_STATUS", RO, Some(0)),
+    row(FB_BURSTCTRL, "FB_BURSTCTRL", RW, Some(0x0009_0639)),
+    row(FB_C_SOF, "FB_C_SOF", RO, Some(0)),
+    row(Y_COEFF, "Y_COEFF", RW, Some(0)),
     row(PT_ALPHA_REF, "PT_ALPHA_REF", RW, Some(0x0000_00FF)),
     row(TA_OL_BASE, "TA_OL_BASE", RW, Some(0)),
     row(TA_ISP_BASE, "TA_ISP_BASE", RW, Some(0)),
     row(TA_OL_LIMIT, "TA_OL_LIMIT", RW, Some(0)),
     row(TA_ISP_LIMIT, "TA_ISP_LIMIT", RW, Some(0)),
     row(TA_NEXT_OPB, "TA_NEXT_OPB", RO, None),
-    row(TA_ITP_CURRENT, "TA_ITP_CURRENT", RO, None),
+    row(TA_ITP_CURRENT, "TA_ITP_CURRENT", RO, Some(0)),
     row(TA_GLOB_TILE_CLIP, "TA_GLOB_TILE_CLIP", RW, Some(0)),
     row(TA_ALLOC_CTRL, "TA_ALLOC_CTRL", RW, Some(0)),
     row(TA_LIST_INIT, "TA_LIST_INIT", TR, None),
     row(TA_YUV_TEX_BASE, "TA_YUV_TEX_BASE", RW, Some(0)),
     row(TA_YUV_TEX_CTRL, "TA_YUV_TEX_CTRL", RW, Some(0)),
-    row(TA_YUV_TEX_CNT, "TA_YUV_TEX_CNT", RO, None),
+    row(TA_YUV_TEX_CNT, "TA_YUV_TEX_CNT", RO, Some(0)),
     row(TA_LIST_CONT, "TA_LIST_CONT", TR, None),
     row(TA_NEXT_OPB_INIT, "TA_NEXT_OPB_INIT", RW, Some(0)),
 ];
@@ -327,7 +327,7 @@ pub enum FbReadDepth {
 }
 
 /// `FB_R_CTRL`: frame-buffer read (display) control. (official \[1],
-/// confidence high for bits 0 to 6 and 23, medium for the strip fields)
+/// confidence high)
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FbRCtrl(pub u32);
 
@@ -368,7 +368,8 @@ impl FbRCtrl {
         bits(self.0, 8, 8)
     }
 
-    /// Bits 21:16: strip buffer size, in units of 32 lines.
+    /// Bits 21:16: strip buffer size, in units of 16 lines. Bit 16 must be 0,
+    /// so the size is a multiple of 32 lines.
     #[must_use]
     pub const fn strip_size(self) -> u32 {
         bits(self.0, 16, 6)
@@ -493,7 +494,7 @@ impl FbClip {
 
 /// `FPU_PARAM_CFG`. Only the region header type changes what software sees;
 /// the burst fields tune the internal parameter fetch. (official \[1],
-/// confidence high for bit 21, medium for the others)
+/// confidence high)
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FpuParamCfg(pub u32);
 
@@ -530,7 +531,7 @@ impl FpuParamCfg {
     }
 }
 
-/// `ISP_FEED_CFG`. (official \[1], confidence medium)
+/// `ISP_FEED_CFG`. (official \[1], confidence high)
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct IspFeedCfg(pub u32);
 
@@ -803,8 +804,7 @@ impl SpgStatus {
     }
 }
 
-/// `TEXT_CONTROL`. (official \[1], confidence high for the stride, medium for
-/// the other bits)
+/// `TEXT_CONTROL`. (official \[1], confidence high)
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TextControl(pub u32);
 
@@ -815,10 +815,10 @@ impl TextControl {
         bits(self.0, 0, 5)
     }
 
-    /// Bit 8: bank bit used for texture address translation.
+    /// Bits 12:8: position of the bank bit in a texture address, normally 0.
     #[must_use]
-    pub const fn bank_bit(self) -> bool {
-        bit(self.0, 8)
+    pub const fn bank_bit(self) -> u32 {
+        bits(self.0, 8, 5)
     }
 
     /// Bit 16: byte order of VQ index data.
