@@ -195,9 +195,13 @@ pub(crate) fn place_tracks(
         if length == 0 {
             return Err(ImportError::Track);
         }
+        let crosses_to_high = tracks
+            .last()
+            .is_some_and(|prev| prev.index_one < HIGH_DENSITY_START_FAD)
+            && index_one >= HIGH_DENSITY_START_FAD;
         let start = if i == 0 {
             0
-        } else if index_one.saturating_sub(FAD_OFFSET) > previous_end {
+        } else if crosses_to_high && index_one.saturating_sub(FAD_OFFSET) > previous_end {
             index_one.saturating_sub(FAD_OFFSET)
         } else {
             previous_end

@@ -11,13 +11,16 @@
 //!
 //! `TRACK TYPE SUBTYPE FRAMES PAD PREGAP PGTYPE PGSUB POSTGAP`
 //!
-//! Each track occupies `ceil(FRAMES/4)*4` units in the file. `PAD` is the
-//! disc gap after that track, not the four-frame file padding. A unit is
-//! 2,448 bytes: 2,352 of main channel, then 96 of subcode. `MODE1` stores
-//! 2,048 user bytes; `MODE1_RAW` and `AUDIO` store 2,352. CHD audio is
-//! big-endian and is swapped to little-endian.
+//! Each track occupies `ceil(FRAMES/4)*4` units in the file. `FRAMES`
+//! already includes `PAD`: the last `PAD` frames of the track are the disc
+//! gap, not extra file padding. The four-frame rounding is the only file
+//! padding. A unit is 2,448 bytes: 2,352 of main channel, then 96 of
+//! subcode. `MODE1` stores 2,048 user bytes; `MODE1_RAW` and `AUDIO` store
+//! 2,352. CHD audio is big-endian and is swapped to little-endian.
 //!
-//! Compressed images are refused: this crate holds no codec.
+//! A `PREGAP` whose `PGTYPE` does not start with `V` is virtual disc time
+//! before INDEX 01 and is not in the file. Legacy `CHGT` metadata is
+//! refused. Compressed images are refused: this crate holds no codec.
 //!
 //! ## References
 //!
@@ -38,6 +41,7 @@ const UNIT: usize = 2448;
 const MAIN: usize = 2352;
 const CHGD: &[u8; 4] = b"CHGD";
 const CHGT: &[u8; 4] = b"CHGT";
+const MAX_HUNK: usize = 1024 * 1024;
 
 /// Opens an uncompressed CHD v5 with GD-ROM track metadata.
 ///
@@ -87,7 +91,11 @@ fn parse_header(bytes: &[u8]) -> Result<Header, ImportError> {
     }
     let hunk_bytes = read_u32(bytes, 56)?;
     let unit_bytes = read_u32(bytes, 60)?;
-    if unit_bytes != 2448 || hunk_bytes == 0 || hunk_bytes % unit_bytes != 0 {
+    if unit_bytes != 2448
+        || hunk_bytes == 0
+        || hunk_bytes % unit_bytes != 0
+        || usize::try_from(hunk_bytes).map_or(true, |n| n > MAX_HUNK)
+    {
         return Err(ImportError::Format);
     }
     Ok(Header {
@@ -154,20 +162,34 @@ fn read_tracks(bytes: &[u8], mut at: u64) -> Result<Vec<TrackMeta>, ImportError>
         }
         seen += 1;
         let offset = usize::try_from(at).map_err(|_| ImportError::Format)?;
-        let tag = bytes.get(offset..offset + 4).ok_or(ImportError::Format)?;
+        let tag = bytes
+            .get(offset..offset.checked_add(4).ok_or(ImportError::Format)?)
+            .ok_or(ImportError::Format)?;
         let length = u32::from_be_bytes([
             0,
-            *bytes.get(offset + 5).ok_or(ImportError::Format)?,
-            *bytes.get(offset + 6).ok_or(ImportError::Format)?,
-            *bytes.get(offset + 7).ok_or(ImportError::Format)?,
+            *bytes
+                .get(offset.checked_add(5).ok_or(ImportError::Format)?)
+                .ok_or(ImportError::Format)?,
+            *bytes
+                .get(offset.checked_add(6).ok_or(ImportError::Format)?)
+                .ok_or(ImportError::Format)?,
+            *bytes
+                .get(offset.checked_add(7).ok_or(ImportError::Format)?)
+                .ok_or(ImportError::Format)?,
         ]);
-        let next = read_u64(bytes, offset + 8)?;
-        let payload_at = offset + 16;
-        let payload = bytes
-            .get(payload_at..payload_at + length as usize)
+        let next = read_u64(bytes, offset.checked_add(8).ok_or(ImportError::Format)?)?;
+        let payload_at = offset.checked_add(16).ok_or(ImportError::Format)?;
+        let payload_end = payload_at
+            .checked_add(usize::try_from(length).map_err(|_| ImportError::Format)?)
             .ok_or(ImportError::Format)?;
-        if tag == CHGD || tag == CHGT {
-            tracks.push(parse_track(payload, tag == CHGD)?);
+        let payload = bytes
+            .get(payload_at..payload_end)
+            .ok_or(ImportError::Format)?;
+        if tag == CHGT {
+            return Err(ImportError::Format);
+        }
+        if tag == CHGD {
+            tracks.push(parse_track(payload)?);
         }
         at = next;
     }
@@ -177,7 +199,7 @@ fn read_tracks(bytes: &[u8], mut at: u64) -> Result<Vec<TrackMeta>, ImportError>
     Ok(tracks)
 }
 
-fn parse_track(payload: &[u8], modern: bool) -> Result<TrackMeta, ImportError> {
+fn parse_track(payload: &[u8]) -> Result<TrackMeta, ImportError> {
     let text = core::str::from_utf8(payload)
         .map_err(|_| ImportError::Format)?
         .trim_end_matches('\0');
@@ -193,22 +215,13 @@ fn parse_track(payload: &[u8], modern: bool) -> Result<TrackMeta, ImportError> {
         _ => return Err(ImportError::Track),
     };
     let frames = field("FRAMES:")?.parse().map_err(|_| ImportError::Track)?;
-    let pad = if modern {
-        field("PAD:")?.parse().map_err(|_| ImportError::Track)?
-    } else {
-        0
-    };
-    let pregap = if modern {
-        field("PREGAP:")?.parse().map_err(|_| ImportError::Track)?
-    } else {
-        0
-    };
-    let pgtype = if modern { field("PGTYPE:")? } else { "MODE1" };
-    let postgap = if modern {
-        field("POSTGAP:")?.parse().map_err(|_| ImportError::Track)?
-    } else {
-        0
-    };
+    let pad = field("PAD:")?.parse().map_err(|_| ImportError::Track)?;
+    let pregap = field("PREGAP:")?.parse().map_err(|_| ImportError::Track)?;
+    let pgtype = field("PGTYPE:")?;
+    let postgap = field("POSTGAP:")?.parse().map_err(|_| ImportError::Track)?;
+    if pad > frames {
+        return Err(ImportError::Track);
+    }
     Ok(TrackMeta {
         kind,
         frames,
@@ -227,44 +240,57 @@ fn assemble(units: &[[u8; UNIT]], tracks: &[TrackMeta]) -> Result<CdMedia, Impor
     let mut data = Vec::new();
     let mut built = Vec::new();
     for meta in tracks {
-        let padded = meta.frames.div_ceil(4) * 4;
-        let slice = units
-            .get(cursor..cursor + meta.frames as usize)
-            .ok_or(ImportError::Payload)?;
+        let padded = meta
+            .frames
+            .checked_add(3)
+            .map(|n| n / 4 * 4)
+            .ok_or(ImportError::Track)?;
+        let stored_gap = if meta.stored_pregap { meta.pregap } else { 0 };
+        let program = meta
+            .frames
+            .checked_sub(meta.pad)
+            .and_then(|n| n.checked_sub(stored_gap))
+            .ok_or(ImportError::Track)?;
+        if program == 0 {
+            return Err(ImportError::Track);
+        }
+        let slice_end = cursor
+            .checked_add(meta.frames as usize)
+            .ok_or(ImportError::Format)?;
+        let slice = units.get(cursor..slice_end).ok_or(ImportError::Payload)?;
         cursor = cursor
             .checked_add(padded as usize)
             .ok_or(ImportError::Format)?;
-        let stored_gap = if meta.stored_pregap { meta.pregap } else { 0 };
-        if stored_gap >= meta.frames {
-            return Err(ImportError::Track);
-        }
-        let program = meta.frames - stored_gap;
+        let virtual_gap = if meta.stored_pregap { 0 } else { meta.pregap };
         let index_one = lba
-            .checked_add(stored_gap)
+            .checked_add(virtual_gap)
+            .and_then(|v| v.checked_add(stored_gap))
             .and_then(|v| v.checked_add(FAD_OFFSET))
             .ok_or(ImportError::Track)?;
         let is_data = !matches!(meta.kind, TrackKind::Audio);
         let mut stored = Vec::new();
-        for (i, unit) in slice.iter().enumerate().skip(stored_gap as usize) {
+        let program_units = slice
+            .get(stored_gap as usize..stored_gap as usize + program as usize)
+            .ok_or(ImportError::Payload)?;
+        for (i, unit) in program_units.iter().enumerate() {
             let absolute = index_one
-                .checked_add(
-                    u32::try_from(i - stored_gap as usize).map_err(|_| ImportError::Track)?,
-                )
+                .checked_add(u32::try_from(i).map_err(|_| ImportError::Track)?)
                 .ok_or(ImportError::Track)?;
             stored.push(unit_sector(unit, meta.kind, absolute)?);
         }
         index_ones.push(index_one);
-        lengths.push(program + meta.postgap);
+        lengths.push(
+            program
+                .checked_add(meta.postgap)
+                .ok_or(ImportError::Track)?,
+        );
         data.push(is_data);
         built.push(stored);
         lba = lba
             .checked_add(meta.frames)
-            .and_then(|v| v.checked_add(meta.pad))
+            .and_then(|v| v.checked_add(virtual_gap))
             .and_then(|v| v.checked_add(meta.postgap))
             .ok_or(ImportError::Track)?;
-        if !meta.stored_pregap {
-            lba = lba.checked_add(meta.pregap).ok_or(ImportError::Track)?;
-        }
     }
     let mut placed = place_tracks(&index_ones, &lengths, &data)?;
     for (track, stored) in placed.iter_mut().zip(built) {

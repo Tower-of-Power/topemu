@@ -320,9 +320,10 @@ impl CdLayout {
 
     /// Canonical identity bytes of this layout.
     ///
-    /// A layout with no density map writes only sessions and tracks, so its
-    /// identity stays the encoding used before density existed. A layout
-    /// with a density map appends the media kind and the areas.
+    /// A layout with no density map writes only sessions and tracks. A
+    /// layout with a density map appends the media kind and the areas.
+    /// The sector digest of [`CdMedia`](crate::CdMedia) is unchanged by a
+    /// missing density map.
     #[must_use]
     pub fn identity_bytes(&self) -> Vec<u8> {
         let mut out = Vec::new();

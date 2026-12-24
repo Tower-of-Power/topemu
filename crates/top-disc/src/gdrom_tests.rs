@@ -220,20 +220,20 @@ fn push_be_u64(out: &mut Vec<u8>, value: u64) {
     out.extend_from_slice(&value.to_be_bytes());
 }
 
-fn chgd(track: u32, kind: &str, frames: u32, pad: u32) -> Vec<u8> {
+fn chgd(track: u32, kind: &str, frames: u32, pad: u32, pregap: u32, pgtype: &str) -> Vec<u8> {
     alloc::format!(
-        "TRACK:{track} TYPE:{kind} SUBTYPE:NONE FRAMES:{frames} PAD:{pad} PREGAP:0 PGTYPE:MODE1 PGSUB:NONE POSTGAP:0"
+        "TRACK:{track} TYPE:{kind} SUBTYPE:NONE FRAMES:{frames} PAD:{pad} PREGAP:{pregap} PGTYPE:{pgtype} PGSUB:NONE POSTGAP:0"
     )
     .into_bytes()
 }
 
-fn build_chd() -> Vec<u8> {
+fn sample_units() -> Vec<Option<[u8; 2448]>> {
     let files = sample_files();
     let mut units = Vec::new();
     for chunk in files.t1.chunks_exact(2352) {
         let mut unit = [0u8; 2448];
         unit[..2352].copy_from_slice(chunk);
-        units.push(unit);
+        units.push(Some(unit));
     }
     for chunk in files.t2.chunks_exact(2352) {
         let mut le = [0u8; 2352];
@@ -243,25 +243,36 @@ fn build_chd() -> Vec<u8> {
         }
         let mut unit = [0u8; 2448];
         unit[..2352].copy_from_slice(&le);
-        units.push(unit);
+        units.push(Some(unit));
     }
+    units.extend((0..44_992).map(|_| None));
     for chunk in files.t3.chunks_exact(2048) {
         let mut unit = [0u8; 2448];
         unit[..2048].copy_from_slice(chunk);
-        units.push(unit);
+        units.push(Some(unit));
     }
-    // 12 frames, already a multiple of 4.
+    units
+}
+
+fn build_chd() -> Vec<u8> {
+    write_chd(
+        &sample_units(),
+        &[
+            chgd(1, "MODE1_RAW", 4, 0, 0, "MODE1"),
+            chgd(2, "AUDIO", 44_996, 44_992, 0, "MODE1"),
+            chgd(3, "MODE1", 4, 0, 0, "MODE1"),
+        ],
+        b"CHGD",
+    )
+}
+
+fn write_chd(units: &[Option<[u8; 2448]>], tracks: &[Vec<u8>], tag: &[u8; 4]) -> Vec<u8> {
     let hunk_bytes = 2448u32;
     let logical = (units.len() as u64) * 2448;
     let header_len = 124u64;
     let data_off = 2448u64;
-    let meta_off = data_off + logical;
-
-    let tracks = [
-        chgd(1, "MODE1_RAW", 4, 0),
-        chgd(2, "AUDIO", 4, 44_992),
-        chgd(3, "MODE1", 4, 0),
-    ];
+    let stored = units.iter().filter(|unit| unit.is_some()).count() as u64;
+    let meta_off = data_off + stored * 2448;
 
     let mut out = vec![0u8; 124];
     out[..8].copy_from_slice(b"MComprHD");
@@ -273,12 +284,17 @@ fn build_chd() -> Vec<u8> {
     out[56..60].copy_from_slice(&hunk_bytes.to_be_bytes());
     out[60..64].copy_from_slice(&2448u32.to_be_bytes());
 
-    for i in 0..units.len() {
-        let hunk_index = u32::try_from(data_off / 2448 + i as u64).unwrap();
-        push_be_u32(&mut out, hunk_index);
+    let mut next_hunk = data_off / 2448;
+    for unit in units {
+        if unit.is_some() {
+            push_be_u32(&mut out, u32::try_from(next_hunk).unwrap());
+            next_hunk += 1;
+        } else {
+            push_be_u32(&mut out, 0);
+        }
     }
     out.resize(usize::try_from(data_off).unwrap(), 0);
-    for unit in &units {
+    for unit in units.iter().flatten() {
         out.extend_from_slice(unit);
     }
     for (i, payload) in tracks.iter().enumerate() {
@@ -291,7 +307,7 @@ fn build_chd() -> Vec<u8> {
         } else {
             at + 16 + payload.len() as u64
         };
-        out.extend_from_slice(b"CHGD");
+        out.extend_from_slice(tag);
         out.push(0);
         let len = u32::try_from(payload.len()).unwrap();
         out.push(u8::try_from((len >> 16) & 0xff).unwrap());
@@ -352,4 +368,77 @@ fn compressed_chd_is_refused() {
     let mut bytes = build_chd();
     bytes[16] = 1;
     assert_eq!(open_chd(&bytes).err(), Some(crate::ImportError::Compressed));
+}
+
+#[test]
+fn chd_pad_is_part_of_frames() {
+    let chd = open_chd(&build_chd()).expect("chd");
+    let layout = chd.layout().expect("layout");
+    assert_eq!(layout.high_density_start_track(), Some(3));
+    assert_eq!(
+        layout.track(3).expect("track 3").index_one,
+        HIGH_DENSITY_START_FAD
+    );
+}
+
+#[test]
+fn chd_virtual_pregap_moves_index_one() {
+    let mut units = sample_units();
+    units.extend((0..4).map(|_| {
+        let mut unit = [0u8; 2448];
+        unit[..2048].copy_from_slice(&[0xD0; 2048]);
+        Some(unit)
+    }));
+    let bytes = write_chd(
+        &units,
+        &[
+            chgd(1, "MODE1_RAW", 4, 0, 0, "MODE1"),
+            chgd(2, "AUDIO", 44_996, 44_992, 0, "MODE1"),
+            chgd(3, "MODE1", 4, 0, 150, "MODE1"),
+            chgd(4, "MODE1", 4, 0, 0, "MODE1"),
+        ],
+        b"CHGD",
+    );
+    let chd = open_chd(&bytes).expect("chd");
+    let track = chd.layout().expect("layout").track(3).expect("track 3");
+    assert_eq!(track.index_one, HIGH_DENSITY_START_FAD + 150);
+}
+
+#[test]
+fn gdi_same_area_gap_over_150_is_kept() {
+    let files = sample_files();
+    let mut t4 = Vec::new();
+    for _ in 0..4 {
+        t4.extend(cooked_sector(0xD1));
+    }
+    let list = b"4\n\
+1 0 4 2352 track01.bin 0\n\
+2 4 0 2352 track02.raw 0\n\
+3 45000 4 2048 track03.bin 0\n\
+4 45204 4 2048 track04.bin 0\n";
+    let gdi = open_gdi(list, |name| match name {
+        "track01.bin" => Some(files.t1.clone()),
+        "track02.raw" => Some(files.t2.clone()),
+        "track03.bin" => Some(files.t3.clone()),
+        "track04.bin" => Some(t4.clone()),
+        _ => None,
+    })
+    .expect("gdi");
+    let track = gdi.layout().expect("layout").track(4).expect("track 4");
+    assert_eq!(track.start, 45_154);
+    assert_eq!(track.index_one, 45_354);
+}
+
+#[test]
+fn legacy_chgt_is_refused() {
+    let bytes = write_chd(
+        &sample_units(),
+        &[
+            chgd(1, "MODE1_RAW", 4, 0, 0, "MODE1"),
+            chgd(2, "AUDIO", 44_996, 44_992, 0, "MODE1"),
+            chgd(3, "MODE1", 4, 0, 0, "MODE1"),
+        ],
+        b"CHGT",
+    );
+    assert_eq!(open_chd(&bytes).err(), Some(crate::ImportError::Format));
 }
