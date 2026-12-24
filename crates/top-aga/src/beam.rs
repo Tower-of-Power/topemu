@@ -50,6 +50,21 @@
 //!    (Single source \[9] `custom.cpp:1272-1305, 11942-11955` for the lines;
 //!    its faster path ends `STREQU` one line earlier, `U-4968`.)
 //!
+//! 7. `BEAMCON0` bit 7 (`VARBEAMEN`) selects the programmed horizontal and
+//!    vertical terminal counts. Each count is inclusive. `PAL` and `LOLDIS`
+//!    still suppress alternating long lines. The vertical blank select is
+//!    independent: bit 12 (`VARVBEN`) selects `VBSTRT` and `VBSTOP` for
+//!    internal blanking. (Official \[2], `BEAMCON0`, `HTOTAL`, `VTOTAL`.)
+//! 8. The horizontal total, sync positions and `HCENTER` are eight-bit
+//!    colour-clock positions. The vertical registers are eleven-bit line
+//!    positions. `HBSTRT` and `HBSTOP` also have fractional positions in
+//!    bits 10–8. The block holds the programmed positions for the signal
+//!    generators. (Official \[2], register descriptions.)
+//! 9. Reset selects fixed timing. The dormant comparator values use the
+//!    CD32 reference's power-on values, truncated to each register's width.
+//!    The board supplies its initial `PAL` bit. (Official \[2] for fixed
+//!    timing, single source \[9] `custom.cpp:6960-6973` for the values.)
+//!
 //! # Known unknowns
 //!
 //! - `U-4901`: hardware evidence for the fetch patterns of `FMODE` values 1
@@ -58,8 +73,135 @@
 //!
 //! References are numbered in the crate header.
 
-use crate::counter::{Counter, Totals};
+use crate::counter::{Blank, Counter, Totals};
 use crate::regs::Reg;
+use top_state::pod_struct;
+
+pub use crate::planes::VARBEAMEN;
+
+/// `BEAMCON0`: use the programmed vertical blank interval internally.
+pub const VARVBEN: u16 = 0x1000;
+
+/// Alice's programmed beam registers. Writes take effect at the caller's
+/// register write edge.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BeamRegisters {
+    /// Beam control.
+    pub beamcon0: u16,
+    /// Horizontal terminal count.
+    pub htotal: u8,
+    /// Horizontal sync start.
+    pub hsstrt: u8,
+    /// Horizontal sync stop.
+    pub hsstop: u8,
+    /// Horizontal blank start, including fractional bits.
+    pub hbstrt: u16,
+    /// Horizontal blank stop, including fractional bits.
+    pub hbstop: u16,
+    /// Vertical terminal count.
+    pub vtotal: u16,
+    /// Vertical sync start.
+    pub vsstrt: u16,
+    /// Vertical sync stop.
+    pub vsstop: u16,
+    /// Vertical blank start.
+    pub vbstrt: u16,
+    /// Vertical blank stop.
+    pub vbstop: u16,
+    /// Horizontal position of the vertical sync edge in a long field.
+    pub hcenter: u8,
+}
+
+pod_struct!(BeamRegisters {
+    1 => beamcon0: u16,
+    2 => htotal: u8,
+    3 => hsstrt: u8,
+    4 => hsstop: u8,
+    5 => hbstrt: u16 => 0..0x0800,
+    6 => hbstop: u16 => 0..0x0800,
+    7 => vtotal: u16 => 0..0x0800,
+    8 => vsstrt: u16 => 0..0x0800,
+    9 => vsstop: u16 => 0..0x0800,
+    10 => vbstrt: u16 => 0..0x0800,
+    11 => vbstop: u16 => 0..0x0800,
+    12 => hcenter: u8,
+});
+
+impl BeamRegisters {
+    /// Reset before the board sets `PAL` for its video standard.
+    pub const RESET: Self = Self {
+        beamcon0: 0,
+        htotal: 0xFF,
+        hsstrt: 0,
+        hsstop: 0,
+        hbstrt: 0x07FF,
+        hbstop: 0x07FF,
+        vtotal: 0x07FF,
+        vsstrt: 0x07FF,
+        vsstop: 0x07FF,
+        vbstrt: 0x07FF,
+        vbstop: 0x07FF,
+        hcenter: 0xFF,
+    };
+
+    /// Apply a write, returning whether this block owns the register.
+    pub const fn write(&mut self, reg: Reg, value: u16) -> bool {
+        let [_, clock] = value.to_be_bytes();
+        let position = value & 0x07FF;
+        match reg {
+            Reg::BEAMCON0 => self.beamcon0 = value & 0x7FF7,
+            Reg::HTOTAL => self.htotal = clock,
+            Reg::HSSTRT => self.hsstrt = clock,
+            Reg::HSSTOP => self.hsstop = clock,
+            Reg::HBSTRT => self.hbstrt = position,
+            Reg::HBSTOP => self.hbstop = position,
+            Reg::VTOTAL => self.vtotal = position,
+            Reg::VSSTRT => self.vsstrt = position,
+            Reg::VSSTOP => self.vsstop = position,
+            Reg::VBSTRT => self.vbstrt = position,
+            Reg::VBSTOP => self.vbstop = position,
+            Reg::HCENTER => self.hcenter = clock,
+            _ => return false,
+        }
+        true
+    }
+
+    /// Select the beam counter totals. Use [`Self::blank`] for the
+    /// independently selected programmed vertical blank interval.
+    #[must_use]
+    pub const fn totals(&self) -> Totals {
+        let fixed = Totals::fixed(self.beamcon0);
+        if self.beamcon0 & VARBEAMEN == 0 {
+            return fixed;
+        }
+        Totals {
+            last_clock: self.htotal,
+            last_line: self.vtotal,
+            ..fixed
+        }
+    }
+
+    /// Classify the current line using the selected internal blank interval.
+    /// In the programmed interval, `VBSTRT` starts blank and `VBSTOP`
+    /// marks its end. The interval can cross the field boundary.
+    #[must_use]
+    pub const fn blank(&self, counter: &Counter) -> Blank {
+        if self.beamcon0 & VARVBEN == 0 {
+            return counter.blank(self.totals());
+        }
+
+        let line = counter.line;
+        if line == self.vbstop {
+            Blank::Last
+        } else if (line >= self.vbstrt && line < self.vbstop)
+            || (self.vbstrt > self.vbstop && (line >= self.vbstrt || line < self.vbstop))
+        {
+            Blank::Inside
+        } else {
+            Blank::Outside
+        }
+    }
+}
 
 /// Video standard of the console, which selects the master crystal.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -165,11 +307,16 @@ impl Slot {
                 long_line: counter.long_line,
             }
         } else {
-            let long_line = totals.alternate && !counter.long_line;
-            let slots = totals.last_clock + 1 + long_line as u8;
-            Self {
-                clock: counter.clock + slots - DECISION_LEAD,
-                long_line,
+            let mut long_line = counter.long_line;
+            let mut clocks_back = (DECISION_LEAD - counter.clock) as u16;
+            loop {
+                long_line = totals.alternate && !long_line;
+                let slots = totals.last_clock(long_line) as u16 + 1;
+                if slots >= clocks_back {
+                    let [_, clock] = (slots - clocks_back).to_be_bytes();
+                    return Self { clock, long_line };
+                }
+                clocks_back -= slots;
             }
         }
     }
@@ -190,6 +337,9 @@ impl Slot {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
 
 /// A user whose slot position within the line is fixed by the chip.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
