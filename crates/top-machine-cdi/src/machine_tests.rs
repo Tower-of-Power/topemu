@@ -35,8 +35,14 @@ fn launch<'a>(config: Config, rom: &Arc<[u8]>) -> Launch<'a> {
 }
 
 fn power_on(config: Config) -> Player {
+    numbered(config, 1)
+}
+
+/// Machines that share a slot need numbers of their own: the kernel skips
+/// the memory pages that the slot has from the same machine.
+fn numbered(config: Config, instance: u64) -> Player {
     let machine = Machine::new(launch(config, &busy().into())).unwrap();
-    Cdi::power_on(machine, NonZeroU64::MIN).unwrap()
+    Cdi::power_on(machine, NonZeroU64::new(instance).unwrap()).unwrap()
 }
 
 fn run_to(player: &mut Player, tick: u64) {
@@ -72,7 +78,7 @@ fn the_kernel_run_equals_the_plain_run() {
         let mut player = power_on(config);
         run_to(&mut player, end);
         let machine = player.machine();
-        assert!(machine.board().scalars() == board.scalars());
+        assert_eq!(machine.board().scalars(), board.scalars());
         assert!(scalars(machine.processor()) == scalars(&cpu));
         assert_eq!(machine.board().dram(Channel::One), board.dram(Channel::One));
         let [high, low] = board.dram(Channel::One)[0x2000..0x2002] else {
@@ -90,8 +96,8 @@ fn a_saved_state_goes_on_as_the_run_did() {
     run_to(&mut whole, end);
     let expected = hash(&mut whole);
 
-    let mut player = power_on(HZ60);
-    let mut other = power_on(HZ60);
+    let mut player = numbered(HZ60, 2);
+    let mut other = numbered(HZ60, 3);
     let (mut inside, mut between) = (0, 0);
     let mut from = 0;
     // Steps of a prime number of ticks fall anywhere in a cycle.
@@ -113,7 +119,7 @@ fn a_saved_state_goes_on_as_the_run_did() {
     }
     assert!(inside > 5 && between > 5, "{inside} and {between} cuts");
     run_to(&mut player, end);
-    assert!(hash(&mut player) == expected);
+    assert_eq!(hash(&mut player), expected);
 }
 
 #[test]
@@ -139,7 +145,7 @@ fn a_run_with_output_is_the_same_run() {
         let board = shown.machine().board();
         assert!(board.finish_field(shown.cut(), field, writer).is_some());
         run_to(&mut silent, field.target.edge);
-        assert!(hash(&mut silent) == hash(&mut shown));
+        assert_eq!(hash(&mut silent), hash(&mut shown));
     }
 }
 
@@ -164,38 +170,49 @@ fn a_state_of_another_launch_is_refused() {
     run_to(&mut player, CLOCK);
     let mut slot = player.slot();
     player.save(&mut slot).unwrap();
-    for (config, rom, same) in [
-        (HZ50, &rom, true),
-        (HZ60, &rom, false),
-        (HZ50, &patched.into(), false),
+    for (instance, config, rom, same) in [
+        (2, HZ50, &rom, true),
+        (3, HZ60, &rom, false),
+        (4, HZ50, &patched.into(), false),
     ] {
         let machine = Machine::<Mc68000>::new(launch(config, rom)).unwrap();
-        let mut other = Cdi::power_on(machine, NonZeroU64::MIN).unwrap();
+        let mut other = Cdi::power_on(machine, NonZeroU64::new(instance).unwrap()).unwrap();
         assert_eq!(other.load(&mut slot).is_ok(), same);
     }
 }
 
 #[test]
 fn a_processor_that_disagrees_with_the_board_is_refused() {
+    let check = |player: &Player, scalars: &Scalars| {
+        Machine::<Mc68000>::validate_cut(scalars, &player.machine().params, player.cut())
+    };
+    // The reset of the processor starts with clocks that make no bus cycle.
     let mut player = power_on(HZ50);
     run_to(&mut player, CLOCK);
-    let cut = player.cut();
-    let machine = player.machine();
-    let good = machine.scalars();
-    let check = |scalars: &Scalars| Machine::<Mc68000>::validate_cut(scalars, &machine.params, cut);
-    assert_eq!(check(&good), Ok(()));
+    let idle = player.machine().scalars();
+    assert_eq!(idle.board.wires.transaction, Transaction::default());
+    assert_eq!(check(&player, &idle), Ok(()));
+    // A lock that nobody holds.
+    let mut other = idle;
+    other.board.wires.locked = true;
+    assert!(check(&player, &other).is_err());
 
+    let pending = |player: &Player| {
+        let wires = &player.machine().board().wires;
+        wires.transaction.pending_effect().is_some()
+    };
+    let mut clocks = 1;
+    while !pending(&player) {
+        clocks += 1;
+        assert!(clocks < 100, "the processor fetches nothing");
+        run_to(&mut player, clocks * CLOCK);
+    }
+    let good = player.machine().scalars();
+    assert_eq!(check(&player, &good), Ok(()));
     // A processor that has not asked for the cycle on the bus.
     let mut other = good;
-    other.processor = scalars(&processor(HZ50));
-    assert!(check(&other).is_err());
-    // A lock that nobody holds.
-    let mut other = good;
-    other.processor = scalars(&processor(HZ50));
-    other.board.wires.transaction = Transaction::default();
-    assert_eq!(check(&other), Ok(()));
-    other.board.wires.locked = true;
-    assert!(check(&other).is_err());
+    other.processor = idle.processor;
+    assert!(check(&player, &other).is_err());
 }
 
 #[test]
