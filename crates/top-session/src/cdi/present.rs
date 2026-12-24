@@ -20,7 +20,13 @@ use top_host_api::{FieldInfo, FrameRef, PixelFormat, Ratio, Time};
 use super::ratio;
 
 /// Pixels of the longest line.
-pub(super) const MAX_WIDTH: u32 = (FIELD_CODES / FIELD_ROWS) as u32;
+pub(super) const MAX_WIDTH: u32 = 768;
+/// Room for both fields of an interlaced picture.
+pub(super) const MAX_HEIGHT: u32 = 560;
+const _: () = {
+    assert!(MAX_WIDTH as usize * FIELD_ROWS == FIELD_CODES);
+    assert!(MAX_HEIGHT as usize == 2 * FIELD_ROWS);
+};
 
 const BLACK: u32 = 16;
 const WHITE: u32 = 235;
@@ -47,10 +53,10 @@ pub(super) struct Picture {
     painter: Painter,
 }
 
-const fn expand(level: u8) -> u8 {
-    let above = (level as u32).saturating_sub(BLACK) * 255;
+fn expand(level: u8) -> u8 {
+    let above = u32::from(level).saturating_sub(BLACK) * 255;
     let level = (above + (WHITE - BLACK) / 2) / (WHITE - BLACK);
-    if level > 255 { 255 } else { level as u8 }
+    u8::try_from(level).unwrap_or(u8::MAX)
 }
 
 /// A pixel of the host. A code of another chip is black.

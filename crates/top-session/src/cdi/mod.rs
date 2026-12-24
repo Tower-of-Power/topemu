@@ -20,7 +20,7 @@ use core::num::NonZeroU64;
 
 use top_core::{
     Play, Slot, System, av,
-    cdi::{Cdi, CdiExt, FIELD_ROWS, Machine, Output},
+    cdi::{Cdi, CdiExt, Machine, Output},
 };
 use top_host_api::{
     AvInfo, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs, FrameRef, HostEvent,
@@ -45,7 +45,7 @@ mod present;
 mod tests;
 
 pub use input::{CDI_POINTER, POINTER};
-use present::{MAX_WIDTH, Picture};
+use present::{MAX_HEIGHT, MAX_WIDTH, Picture};
 
 const MAGIC: &[u8; 8] = b"TOPCDI\0\x01";
 /// More than the 962 frames of the longest field, of 313 lines of 64 us.
@@ -281,8 +281,7 @@ impl CoreSession for CdiSession {
             width: self.picture.width(),
             height: self.picture.height(),
             max_width: MAX_WIDTH,
-            // Room for both fields of an interlaced picture.
-            max_height: 2 * FIELD_ROWS as u32,
+            max_height: MAX_HEIGHT,
             aspect: self.picture.aspect(),
             fps: field_rate(self.system.machine().board().config().standard),
             sample_rate: PCM_RATE,
