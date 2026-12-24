@@ -3,7 +3,10 @@
 
 use alloc::sync::Arc;
 
-use top_core::cdi::{Config, DiscSet, Launch, PointerPort};
+use top_core::{
+    CdMedia, CdSector, CdTrack,
+    cdi::{Config, DiscSet, Launch, PointerPort},
+};
 use top_host_api::{ControlError, DeviceInput, DevicePath, Parity};
 use top_time::civil::CivilTime;
 
@@ -46,13 +49,18 @@ fn program(mode: u16) -> Arc<[u8]> {
 }
 
 fn session(standard: CdiStandard, mode: u16) -> CdiSession {
+    with_discs(standard, mode, 0)
+}
+
+/// The discs have one silent audio track, each of another length.
+fn with_discs(standard: CdiStandard, mode: u16, count: u32) -> CdiSession {
     let machine = Machine::new(Launch {
         config: Config { standard },
         system_rom: Some(program(mode)),
         battery: None,
         now: CivilTime::Y2000,
         away: None,
-        discs: DiscSet::default(),
+        discs: DiscSet::new((0..count).map(audio_disc).collect()).unwrap_or_default(),
         pointers: [true, false],
     })
     .unwrap();
@@ -284,5 +292,73 @@ fn a_reset_switches_the_player_off_and_on() {
         assert_eq!(state, DeviceInput::default());
         // Less than a second went by, so the clock is where it was.
         assert_eq!(session.state_hash().unwrap(), start);
+    }
+}
+
+fn audio_disc(number: u32) -> CdMedia {
+    let end = 160 + number;
+    let track = CdTrack {
+        start: 0,
+        index_one: 150,
+        data: false,
+    };
+    let sector = CdSector {
+        raw: [0; 2352],
+        subcode: [0; 96],
+    };
+    let disc = CdMedia::new([track].into(), end)
+        .unwrap()
+        .with_sectors(vec![sector; end as usize].into())
+        .unwrap();
+    let digest = disc.media_digest();
+    disc.with_fingerprint(digest)
+}
+
+#[test]
+fn the_tray_takes_another_disc_only_when_it_is_open() {
+    let mut session = with_discs(CdiStandard::Hz50, ON, 2);
+    run(&mut session);
+    let state = |session: &CdiSession| (session.ejected(), session.image_index());
+    assert_eq!((session.image_count(), state(&session)), (2, (false, 0)));
+    assert!(session.media().is_some());
+    let index = HostEventKind::DiscIndex;
+    assert_eq!(event(&mut session, index(0)), Ok(()));
+    assert_eq!(event(&mut session, index(1)), Err(EventError::Refused));
+    let change = [
+        HostEventKind::DiscEjected(true),
+        HostEventKind::DiscIndex(1),
+        HostEventKind::DiscEjected(false),
+    ];
+    let before = session.save_bytes(StateContext::File).unwrap();
+    for kind in change {
+        event(&mut session, kind).unwrap();
+    }
+    assert_eq!(state(&session), (false, 1));
+    let after = session.save_bytes(StateContext::File).unwrap();
+    session.load_bytes(StateContext::File, &before).unwrap();
+    assert_eq!(state(&session), (false, 0));
+    session.load_bytes(StateContext::File, &after).unwrap();
+    assert_eq!(state(&session), (false, 1));
+
+    // The place after the last disc is the empty tray.
+    assert_eq!(event(&mut session, index(3)), Err(EventError::Unsupported));
+    assert_eq!(session.set_image_index(3), Err(ControlError::Invalid));
+    session.set_ejected(true).unwrap();
+    session.set_image_index(2).unwrap();
+    assert_eq!(state(&session), (true, 2));
+    run(&mut session);
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(state(&session), (false, 0));
+}
+
+#[test]
+fn a_player_without_a_disc_has_no_media_control() {
+    let mut session = plain();
+    assert!(session.media().is_none());
+    for kind in [
+        HostEventKind::DiscEjected(true),
+        HostEventKind::DiscIndex(0),
+    ] {
+        assert_eq!(event(&mut session, kind), Err(EventError::Unsupported));
     }
 }

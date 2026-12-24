@@ -571,3 +571,39 @@ fn a_disc_that_no_state_can_name_is_refused() {
     };
     assert!(matches!(Machine::new(launch), Err(LaunchError::Disc(1))));
 }
+
+#[test]
+fn a_read_goes_on_with_the_disc_that_is_put_in() {
+    let discs = [disc(1, 12, 0), disc(2, 12, 0)];
+    let rom = reads(command::READ_MODE_2, PROGRAM);
+    let mut player = player(1, rom, set(&[&discs[0], &discs[1]]));
+    let to = |sector| (FIRST + sector) * SECTOR + 1;
+    let sector = |frame, fill| big_endian(&data_sector(frame, fill)[12..]);
+    let tray = |open, disc| Tray { open, disc };
+    run_to(&mut player, to(0));
+    assert_eq!(words(&player, DATA_BUFFER_1, 1_170), sector(PROGRAM, 1));
+
+    let before = hash(&mut player);
+    assert!(player.cdi_set_tray(tray(false, Some(2))).is_err());
+    assert_eq!(hash(&mut player), before);
+
+    player.cdi_set_tray(tray(true, Some(0))).unwrap();
+    run_to(&mut player, to(3));
+    assert_eq!(words(&player, DATA_BUFFER_0, 1_170), [0; 1_170]);
+    assert_eq!(player.machine().board().drive.status(), Disc::None);
+
+    let closed = tray(false, Some(1));
+    player.cdi_set_tray(closed).unwrap();
+    let saved = save_file(&player);
+    run_to(&mut player, to(5));
+    assert_eq!(words(&player, DATA_BUFFER_0, 1_170), sector(PROGRAM + 1, 2));
+    assert_eq!(words(&player, DATA_BUFFER_1, 1_170), sector(PROGRAM + 2, 2));
+
+    // The tray is a part of the state.
+    let after = hash(&mut player);
+    player.cdi_set_tray(tray(true, None)).unwrap();
+    assert!(load_file(&mut player, &saved));
+    assert_eq!(player.machine().board().tray(), closed);
+    run_to(&mut player, to(5));
+    assert_eq!(hash(&mut player), after);
+}

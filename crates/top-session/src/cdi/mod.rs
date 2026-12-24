@@ -8,8 +8,10 @@
 //!    or two fields that count as incomplete.
 //! 2. **Reset.** The player has a power switch and no reset button that a
 //!    user can press, so both kinds of reset switch it off and on.
-//! 3. **Discs.** The set is fixed when the player is switched on. A disc that
-//!    the host cannot read stops the run with a media fault.
+//! 3. **Discs.** The set is fixed when the player is switched on. The user can
+//!    open the tray at a cut, put another disc of the set in it and close it
+//!    again; the index after the last disc leaves it empty. A disc that the
+//!    host cannot read stops the run with a media fault.
 //! 4. **Battery RAM.** It is a part of the states, and is not yet written to
 //!    a save file.
 
@@ -37,6 +39,7 @@ use crate::{
 };
 
 mod input;
+mod media;
 mod present;
 #[cfg(test)]
 mod tests;
@@ -294,8 +297,9 @@ impl CoreSession for CdiSession {
         self
     }
 
+    /// A player that was switched on without a disc has none to put in.
     fn media(&mut self) -> Option<&mut dyn MediaControl> {
-        None
+        (self.system.machine().board().disc_count() != 0).then_some(self)
     }
 
     fn memory(&self) -> &dyn MemoryMap {
@@ -320,6 +324,8 @@ impl CoreSession for CdiSession {
         }
         match event.kind {
             HostEventKind::Reset(kind) => self.reset(kind),
+            HostEventKind::DiscEjected(open) => self.move_tray(open),
+            HostEventKind::DiscIndex(index) => self.change_disc(index),
             _ => Err(EventError::Unsupported),
         }
     }

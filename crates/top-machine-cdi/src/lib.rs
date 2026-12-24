@@ -128,6 +128,11 @@
 //!     stops an audio map, the sector that plays is heard to its end, as in
 //!     the reference. The filters are ideal ones and their place is a
 //!     `choice` (U-4644, U-4679).
+//! 18. **Change of disc.** The user can open the tray at any cut and put
+//!     another disc of the set in it. Nothing announces it: the SLAVE tells the
+//!     kind of disc when it is asked, and an open tray counts as no disc. A
+//!     read that is under way gets nothing until the tray is closed, and then
+//!     goes on at its position on the disc that is in it (`choice`, U-4685).
 //!
 //! ## Known unknowns
 //!
@@ -142,6 +147,7 @@
 //! - U-4677 — the years that system software accepts from the clock.
 //! - U-4678 — what the CDIC gets outside the program area and from a lead-in.
 //! - U-4679 — order, steps and filters of the audio path after the CDIC.
+//! - U-4685 — how the software learns of a change of disc.
 //!
 //! ## References
 //!

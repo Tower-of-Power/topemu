@@ -33,7 +33,7 @@ use top_state::{MemBlock, MemClass, MemId, Pod};
 use top_time::{CdiStandard, CdiTimebase};
 
 use crate::{
-    drive::{Drive, Loaded},
+    drive::{Drive, Loaded, Tray},
     sound::Sound,
 };
 
@@ -498,6 +498,18 @@ impl Board {
     }
 
     /// The battery RAM and calendar, to read the battery file.
+    /// The tray, and which disc of the set is in it.
+    #[must_use]
+    pub const fn tray(&self) -> Tray {
+        self.drive.tray
+    }
+
+    /// Discs of the set.
+    #[must_use]
+    pub fn disc_count(&self) -> usize {
+        self.drive.count()
+    }
+
     #[must_use]
     pub const fn battery(&self) -> &M48t08 {
         &self.battery

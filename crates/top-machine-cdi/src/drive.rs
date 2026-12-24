@@ -29,10 +29,10 @@ const PACK_BITS: u8 = 0x3f;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct Tray {
     #[id(1)]
-    pub(crate) open: bool,
+    pub open: bool,
     /// Position in the set of the disc in the tray.
     #[id(2)]
-    pub(crate) disc: Option<u8>,
+    pub disc: Option<u8>,
 }
 
 impl Tray {
@@ -80,7 +80,11 @@ impl Drive {
     }
 
     pub(crate) fn has_media(&self) -> bool {
-        !self.discs.discs().is_empty()
+        self.count() != 0
+    }
+
+    pub(crate) fn count(&self) -> usize {
+        self.discs.discs().len()
     }
 
     /// The disc that the drive can read.
