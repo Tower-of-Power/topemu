@@ -3,7 +3,7 @@
 
 use alloc::vec::Vec;
 
-use crate::{DebugError, LastWriter, Probe};
+use crate::{DebugError, LastWriter, Probe, Time};
 
 /// Debugger methods of the Atari XEGS.
 pub trait A8ProbeExt: Probe {
@@ -13,6 +13,64 @@ pub trait A8ProbeExt: Probe {
     /// # Errors
     /// `Refused` while the debugger is not admitted.
     fn a8_system(&self) -> Result<A8SystemView, DebugError>;
+
+    /// Whether guest-fault tracking is enabled.
+    fn a8_faults_tracking(&self) -> bool;
+
+    /// Start or stop tracking. Stopping drops the findings.
+    ///
+    /// # Errors
+    /// `Refused` while the debugger is not admitted.
+    fn set_a8_faults(&mut self, enabled: bool) -> Result<(), DebugError>;
+
+    /// The findings since tracking started or the list was cleared.
+    ///
+    /// # Errors
+    /// `Refused` while the debugger is not admitted; `Unavailable` while tracking is off.
+    fn a8_faults_view(&self) -> Result<A8FaultsView, DebugError>;
+
+    /// Clear the findings and continue tracking.
+    ///
+    /// # Errors
+    /// `Refused` while the debugger is not admitted; `Unavailable` while tracking is off.
+    fn clear_a8_faults(&mut self) -> Result<(), DebugError>;
+}
+
+/// A guest-fault rule of the Atari XEGS.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum A8FaultKind {
+    FirmwareRomWrite,
+    EmptyCartridgeWrite,
+    Jam,
+}
+
+impl A8FaultKind {
+    /// Stable identifier for a copied diagnostic.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::FirmwareRomWrite => "a8-firmware-rom-write",
+            Self::EmptyCartridgeWrite => "a8-empty-cartridge-write",
+            Self::Jam => "a8-jam",
+        }
+    }
+}
+
+/// One rule's finding, keeping the details of its first occurrence.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct A8Finding {
+    pub kind: A8FaultKind,
+    pub first: Time,
+    pub last: Time,
+    pub count: u64,
+    pub pc: Option<u16>,
+    pub address: u16,
+    pub value: u8,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct A8FaultsView {
+    pub found: Vec<A8Finding>,
 }
 
 /// The PIA and the memory map PORTB and the cartridge select.
@@ -72,20 +130,30 @@ pub enum A8Storage {
 
 /// Debugger commands of the Atari XEGS.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum A8Command {}
+pub enum A8Command {
+    /// Start or stop guest-fault tracking.
+    Faults(bool),
+    /// Clear the current findings.
+    ClearFaults,
+}
 
 impl A8Command {
     /// Whether the command is admitted only at a stable pause.
     #[must_use]
     pub const fn requires_pause(&self) -> bool {
-        match *self {}
+        match self {
+            Self::Faults(_) | Self::ClearFaults => false,
+        }
     }
 
     /// Apply the command to a session that implements the extension.
     ///
     /// # Errors
     /// Forwards the session's debugger admission errors.
-    pub fn apply(self, _probe: &mut dyn A8ProbeExt) -> Result<(), DebugError> {
-        match self {}
+    pub fn apply(self, probe: &mut dyn A8ProbeExt) -> Result<(), DebugError> {
+        match self {
+            Self::Faults(enabled) => probe.set_a8_faults(enabled),
+            Self::ClearFaults => probe.clear_a8_faults(),
+        }
     }
 }
