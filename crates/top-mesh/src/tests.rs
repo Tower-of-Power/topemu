@@ -10,6 +10,7 @@ use crate::sequence::{ARBITRATION, BYTE, SELECTION, TIME_OUT_UNIT};
 
 const ID: u8 = 3;
 
+#[expect(clippy::struct_excessive_bools, reason = "independent signals")]
 /// Phases in order, each with the bytes it sends or as many as it takes.
 struct Target {
     script: Vec<(ScsiPhase, Vec<u8>)>,
@@ -337,6 +338,40 @@ fn a_count_of_zero_is_the_longest() {
 }
 
 #[test]
+fn a_program_that_clears_the_count_ends_an_input() {
+    for (sequence, wait) in [(6, 0), (6, BYTE - 1), (0x86, 0)] {
+        let mut host = Host::new(vec![(ScsiPhase::DataIn, vec![7; 20])]);
+        host.select(0);
+        host.count(5);
+        host.command(sequence);
+        host.run(2 * BYTE + wait);
+        host.count(0);
+        host.run(BYTE);
+        assert_eq!((host.mesh.count, host.mesh.held), (0, 2));
+        if sequence & 0x80 != 0 {
+            assert_eq!(host.mesh.pending(), 0);
+            while host.mesh.dma_read(&mut host.target).is_some() {}
+        }
+        assert_eq!(host.mesh.pending(), interrupt::DONE);
+    }
+}
+
+#[test]
+fn a_target_that_changes_its_mind_gets_no_byte() {
+    let mut host = Host::new(vec![
+        (ScsiPhase::DataIn, vec![7]),
+        (ScsiPhase::Status, vec![2]),
+    ]);
+    host.select(0);
+    host.count(1);
+    host.command(6);
+    host.run(BYTE - 1);
+    host.target.at = (1, 0);
+    host.run(1);
+    assert_eq!((host.mesh.exception, host.mesh.held), (exception::PHASE, 0));
+}
+
+#[test]
 fn some_commands_report_nothing() {
     let mut host = Host::new(Vec::new());
     host.write(Register::Fifo, 1);
@@ -413,6 +448,11 @@ fn a_state_that_cannot_be_is_refused() {
     assert!(bad(|mesh| mesh.count = 0x1_0001));
     assert!(bad(|mesh| mesh.sequence = 1));
     assert!(bad(|mesh| mesh.timer = 0));
+    assert!(bad(|mesh| mesh.timer = BYTE + 1));
+    assert!(bad(|mesh| {
+        mesh.stop();
+        mesh.exception = 0x04;
+    }));
     assert!(bad(|mesh| mesh.step = Step::Transfer));
     assert!(bad(|mesh| mesh.step = Step::Drain));
     assert!(bad(|mesh| mesh.done = true));

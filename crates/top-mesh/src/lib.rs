@@ -46,11 +46,13 @@
 //!    set that the mask has. A write to the interrupt, exception or error
 //!    register clears the bits that are one in the value; the bits of the
 //!    interrupt register for exceptions and errors stand for the whole other
-//!    register. (Reference \[1], \[2].)
+//!    register. (Reference \[1], \[2].) A command that starts, also one that
+//!    reports nothing, clears the bit for "done" (reference \[2], \[3]).
 //! 2. A sequence command while an exception or an error is pending does not
 //!    start and sets the sequence error. (Reference \[2]; \[1] describes the
 //!    same after a phase mismatch.) A reset of the controller always works
-//!    (`choice`).
+//!    (`choice`). It clears the interrupt mask (reference \[2], \[3]; \[1]
+//!    writes the mask again after it).
 //! 3. Commands 0, A to D and F take effect at once and do not report that
 //!    they are done. \[1] is written for this: it gives C and D one after the
 //!    other and takes any interrupt after them for a reselection. \[2] and
@@ -174,7 +176,6 @@ impl Register {
 
 /// Bits of the exception register.
 pub mod exception {
-    pub const ARBITRATION_LOST: u8 = 0x04;
     pub const PHASE: u8 = 0x02;
     pub const TIME_OUT: u8 = 0x01;
 }
@@ -466,7 +467,10 @@ impl Mesh {
             && self.manual[0] & !(ACK | ATN) == 0
             && self.manual[1] & !RST == 0
             && self.step.is_valid(self.sequence)
-            && self.step.takes_time() == (self.timer != 0)
+            && self.timer <= self.step.longest()
+            && (self.timer != 0) == (self.step.longest() != 0)
+            && self.exception & !(exception::PHASE | exception::TIME_OUT) == 0
+            && self.error & !(error::DISCONNECTED | error::SEQUENCE) == 0
             && (self.step.is_idle() || self.pending() == 0)
     }
 

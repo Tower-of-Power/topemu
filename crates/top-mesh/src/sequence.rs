@@ -61,11 +61,15 @@ impl Step {
         matches!(self, Self::Idle)
     }
 
-    pub const fn takes_time(self) -> bool {
-        matches!(
-            self,
-            Self::Arbitrate | Self::Select | Self::Answered | Self::Byte
-        )
+    /// The most clocks that the step takes, 0 if it takes no time.
+    pub const fn longest(self) -> u32 {
+        match self {
+            Self::Arbitrate => ARBITRATION,
+            Self::Select => u8::MAX as u32 * TIME_OUT_UNIT,
+            Self::Answered => SELECTION,
+            Self::Byte => BYTE,
+            _ => 0,
+        }
     }
 
     pub const fn moves_data(self) -> bool {
@@ -225,7 +229,7 @@ impl Mesh {
     /// Clocks until the controller does something on its own.
     #[must_use]
     pub const fn clocks_to_event(&self) -> Option<u32> {
-        if self.step.takes_time() {
+        if self.step.longest() != 0 {
             Some(self.timer)
         } else {
             None
@@ -275,8 +279,9 @@ impl Mesh {
 
     fn transfer(&mut self, req: bool, phase: ScsiPhase) {
         let output = self.output();
-        if output && self.count == 0 && self.held == 0 {
-            return self.finish();
+        if self.count == 0 && (!output || self.held == 0) {
+            // Of an input, only when the program has cleared the count.
+            return self.complete();
         }
         if !req {
             return;
@@ -316,26 +321,40 @@ impl Mesh {
         }
     }
 
-    /// Moves a byte and acknowledges it.
+    /// The last byte of a transfer is through.
+    const fn complete(&mut self) {
+        if self.has_dma() && self.input() && self.held != 0 {
+            self.begin(Step::Drain, 0);
+        } else {
+            self.finish();
+        }
+    }
+
+    /// Moves a byte and acknowledges it, if the target still asks for it and
+    /// the program has not touched the count or the FIFO.
     fn byte(&mut self, bus: &mut impl ScsiBus) {
+        let target = bus.target();
+        self.step = Step::Transfer;
+        self.transfer(target.req, target.phase);
+        if self.step != Step::Byte {
+            return;
+        }
+        self.timer = 0;
         let output = self.output();
         if output {
             self.lines.data = self.pull().unwrap_or_default();
             self.lines.drives = true;
         } else {
-            self.push(bus.target().data.unwrap_or(0xFF));
+            self.push(target.data.unwrap_or(0xFF));
             self.count -= 1;
         }
         self.lines.ack = true;
         self.drive(bus);
-        let last = self.count == 0 && (!output || self.held == 0);
-        if !last {
+        if self.count == 0 && (!output || self.held == 0) {
+            self.complete();
+        } else {
             self.step = Step::Transfer;
             self.let_go(self.lines.atn, bus);
-        } else if self.has_dma() && !output {
-            self.step = Step::Drain;
-        } else {
-            self.finish();
         }
     }
 }
