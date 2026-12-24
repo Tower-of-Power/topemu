@@ -24,6 +24,7 @@ use top_saturn::wiring;
 use top_scsp::Scsp;
 use top_scu::dma::{DmaBus, on_a_bus, on_b_bus};
 use top_scu::{Scu, Source};
+use top_smpc::rtc::Start;
 use top_smpc::{Effect, Inputs, Smpc};
 use top_state::{MemBlock, MemClass, MemId, Stateful};
 use top_time::{SaturnClock, SaturnTimebase, Time};
@@ -321,7 +322,7 @@ impl DmaBus for Transfer<'_> {
 }
 
 impl Devices {
-    pub fn new(time: SaturnTimebase, profile: Profile, boot_rom: Box<[u8]>) -> Self {
+    pub fn new(time: SaturnTimebase, profile: Profile, boot_rom: Box<[u8]>, start: Start) -> Self {
         let clock = SystemClock::power_on(time, SaturnClock::Dots320);
         let memory = |key, class, len: u32| MemBlock::new(block(key), class, len as usize);
         let mut devices = Self {
@@ -353,6 +354,7 @@ impl Devices {
             },
             due: LocalTime::from_clocks(0),
         };
+        devices.hw.smpc.start(start);
         devices.sync();
         devices
     }
@@ -445,6 +447,9 @@ impl Devices {
             let clocks = periods(self.time.sound_cpu_clock());
             self.hw.cd.advance_report(clocks);
         }
+        // The calendar goes first: a report that ends now has the new second.
+        let ticks = periods(self.time.smpc_rtc_clock());
+        self.hw.smpc.advance_clock(ticks);
         self.run_smpc(periods(self.time.smpc_clock()));
         if timer_runs {
             self.scu.advance_timer1(dots);
