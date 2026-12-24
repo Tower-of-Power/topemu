@@ -1,10 +1,10 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0049 — Fairchild Channel F family
 
-- Status: Proposed, 2026-12-24
+- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation; read whole by the guardian at 373bf6d2f
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
-- Inputs: [plan](../research/channelf/plan.md) (decisions D1 to D14), [hardware research](../research/channelf/hardware.md), [differential run](../research/channelf/oracle.md), the specifications in `crates/top-f8/src/lib.rs` and `crates/top-channelf/src/lib.rs`, [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0041](0041-pluggable-connections-mega-drive.md), [ADR-0045](0045-colecovision-family.md), [ADR-0063](0063-video-frame-contract-views-interlace-rasters.md), [ADR-0065](0065-controls-pointers-and-vibration.md), epic #2836
+- Inputs: [plan](../research/channelf/plan.md) (decisions D1 to D14), [hardware research](../research/channelf/hardware.md), [differential run](../research/channelf/oracle.md), the specifications in `crates/top-f8/src/lib.rs` and `crates/top-channelf/src/lib.rs`, [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0041](0041-pluggable-connections-mega-drive.md), [ADR-0045](0045-colecovision-family.md), [ADR-0063](0063-video-frame-contract-views-interlace-rasters.md), [ADR-0064](0064-family-declaration.md), [ADR-0065](0065-controls-pointers-and-vibration.md), [ADR-0066](0066-content-identity-and-media-list.md), epic #2836
 
 ## Context
 
@@ -31,9 +31,9 @@ Two properties of this machine need a rule of their own:
 | Crate | Layer | Owns |
 | --- | --- | --- |
 | `top-f8` | chip | The 3850, the 3851, the 3853 and the address registers that the memory devices share. |
-| `top-cart` | chip-side library | The two image formats and the board an image asks for. |
+| `top-cart` | library | The two image formats and the board an image asks for. |
 | `top-channelf` | family | Kernel-free board units: bus walk, video, tone, ports, cartridge boards, models. |
-| `top-machine-channelf` | machine | The assembly: scheduling, state adapters, firmware check, launch. It uses the public kernel API. |
+| `top-machine-channelf` | machine | The assembly: scheduling, state adapters, construction and the firmware check by hash. It uses the public kernel API and registers itself nowhere. |
 
 The `top-systems` facade re-exports the assembly as `channelf` when the machine
 runs.
@@ -80,8 +80,9 @@ existing domain first, and otherwise asks the architecture guardian for a number
 3. Chunk tags in `schemas/channelf.lock` start with `CH`.
 4. The behaviour epoch starts at 1.
 5. The machine appends one video source to `SourceId` in
-   `crates/top-bus/src/av.rs`, for the cell picture. The guardian assigns its
-   number before that pull request.
+   `crates/top-bus/src/av.rs`, for the cell picture: `ChannelfCells = 33`, the
+   number the guardian assigned. The variant and its `layout()` arm come with
+   the picture.
 6. Instance paths:
 
 | Path | Unit |
@@ -159,13 +160,16 @@ found no cartridge that passes the connector through to a second one.
 - power on, run, reset, stop, save and restore
 
 The user supplies the firmware, identified by SHA-1: SL31253 or SL90025 for the
-first chip, and SL31254 for the second. A launch without both is refused. The
+first chip, and SL31254 for the second. The machine crate refuses to build a
+console without both. The
 published hashes were not checked against an image. Until images are available,
 the machine is checked with programs written for this project, which already
 run the same as in the reference (`oracle.md`).
 
 **Memory at power-on** is filled with fixed values: every cell on the background
-colour, cartridge RAM with zeros. Real contents are arbitrary.
+colour, cartridge RAM with zeros. This is a `choice`: no source gives the real
+contents ([U-4103](../unknowns/U-4103-channelf-power-on-memory.md)). A change of
+it raises the behaviour epoch.
 
 **Picture and sound** come next in the same milestone. The machine emits one
 source of 128 cells by 264 lines with every scanline canonical (ADR-0063). The
@@ -173,10 +177,27 @@ visible window and the pixel aspect belong to the session. The sound is the
 envelope gated by the tone tap, which changes only at the end of a line and when
 the program writes port 5.
 
-**Controls** are the two devices ADR-0065 lists for this family. The session
-declares them and takes `Device` events. The family adds no host event.
+### 8. Desktop, controls and content
 
-### 8. Out of scope
+The desktop entry is a later pull request. It follows the rules below and
+adds nothing on the older path.
+
+- **Declaration** (ADR-0064). The family writes its data file,
+  `crates/top-families/src/family/channelf.rs`, and its runtime file,
+  `crates/top-runtime/src/family/channelf.rs`. No other list names it.
+- **Controls** (ADR-0065). The session declares two devices, `channelf-hand` and
+  `channelf-console`, and takes only `Device` events for them. The family adds
+  no host event.
+- **Content** (ADR-0066). The profile text is the system's key in the library,
+  `fairchild.channelf`. A cartridge is one medium with the role `cartridge`, the
+  digest of the file's bytes and the bare key. A raw image and a container of
+  the same program are two titles. A start with an empty slot has no medium and
+  the key `channelf-empty` (ADR-0066 §2.4, K5).
+- **Firmware** (ADR-0064 §2.3). Two slots, one for each place on the board. The
+  first accepts a list of images, SL31253 and SL90025. The second accepts
+  SL31254.
+
+### 9. Out of scope
 
 - System II and the PAL models (§2)
 - a replacement firmware, or a high-level one (plan D10)
@@ -227,6 +248,6 @@ declares them and takes `Device` events. The family adds no host event.
 
 ## Unverified and open questions
 
-- The machine crate is not written, so nothing in §§3–7 has been built or run.
+- The machine crate is not written, so nothing in §§3–8 has been built or run.
 - No firmware image and no released cartridge has been run on this board.
-- Hardware questions: [U-4080](../unknowns/U-4080-channelf-second-board-and-pal-timing.md), [U-4082](../unknowns/U-4082-channelf-write-sequencer-phase.md), [U-4083](../unknowns/U-4083-channelf-rows-per-frame.md), [U-4084](../unknowns/U-4084-channelf-data-bus-contention-and-float.md), [U-4100](../unknowns/U-4100-channelf-one-bit-ram-wiring.md) and [U-4102](../unknowns/U-4102-channelf-tone-decay.md).
+- Hardware questions: [U-4080](../unknowns/U-4080-channelf-second-board-and-pal-timing.md), [U-4082](../unknowns/U-4082-channelf-write-sequencer-phase.md), [U-4083](../unknowns/U-4083-channelf-rows-per-frame.md), [U-4084](../unknowns/U-4084-channelf-data-bus-contention-and-float.md), [U-4100](../unknowns/U-4100-channelf-one-bit-ram-wiring.md), [U-4102](../unknowns/U-4102-channelf-tone-decay.md) and [U-4103](../unknowns/U-4103-channelf-power-on-memory.md).
