@@ -96,7 +96,7 @@ code is copied or transliterated.
 | 23 | PAL: G7000 and C52 profiles, 8245 raster, palette. In: both PAL consoles match MAME instruction by instruction on the board programs and dot by dot on whole pictures (README section 8). The colour values stay open in U-4185 | M | 17 |
 | 24 | BR: Brazilian model tag, product text, library view; U-4180 follow-up when a board is measured | S | 20, 21 |
 | 25 | CART2: data-readable, latched 12/16 KiB and homebrew boards (U-4194). All are in: the homebrew board is the A10-decoding one with 4 KiB banks | M | 15 |
-| 26 | VOICE1: `top-sp0256`: use the shared crate of the Intellivision work; add what the Voice needs | S | 1 |
+| 26 | VOICE1: The Voice on `top-sp0256`: strobe, reset, T0 and the map of the speech ROMs are in `top-odyssey2` | S | 1 |
 | 27 | VOICE2: the Voice as a part: bus decode, bank select, T0, cartridge speech ROM, mix (U-4196) | M | 17, 26 |
 | 28 | CHESS: chess module part with `top-z80` (U-4197, service manual first) | M | 17 |
 | 29 | PLUS1: `top-ef934x` from the data sheet | L | 1 |
