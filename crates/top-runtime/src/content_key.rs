@@ -156,6 +156,15 @@ pub fn is_jag_direct(key: &str) -> bool {
     key.starts_with(JAG_DIRECT)
 }
 
+/// A Jaguar with its CD unit, from the library or the command line.
+#[must_use]
+pub fn is_jag_cd(key: &str) -> bool {
+    key.starts_with(JAG_DISC)
+        || key
+            .strip_prefix(JAG_DIRECT)
+            .is_some_and(|rest| rest.starts_with("cd-"))
+}
+
 /// A PC Engine CD disc, by its catalogue SHA-1.
 #[must_use]
 pub fn pcecd(sha1: [u8; 20]) -> String {

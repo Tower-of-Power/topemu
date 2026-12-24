@@ -134,7 +134,7 @@ const MAX_CARTRIDGE: u64 = 6 * 1024 * 1024 + 512;
 
 /// A Jaguar CD session's key, from the library or the command line.
 pub(crate) fn cd_game_key(key: &str) -> bool {
-    content_key::jag_disc_digits(key).is_some() || key.starts_with("jag-direct-cd-")
+    content_key::is_jag_cd(key)
 }
 
 fn media(bytes: &[u8], path: &Path) -> Media {
