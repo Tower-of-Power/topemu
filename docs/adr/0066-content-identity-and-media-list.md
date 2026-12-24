@@ -172,6 +172,8 @@ pub enum Locator {
   released: it can be retired, never reused.
 - L4. Two locators may have the same content identity. They are two rows with
   the same settings, saves and states, as two copies of one file are today.
+  Starts with no medium are the exception: their identity is the same empty
+  list, and the word of K5 keeps them apart.
 - L5. **Presentation data belongs to the built-in locator**, not to the
   identity: its name message now, and later things such as a default screen
   overlay (#3316). Two game rows that share one card differ only there. A
@@ -436,6 +438,9 @@ a hash for that combination. ADR-0022 decides that, not this list.
   file.
 - B8. Starting a console with nothing in it stays a menu command
   (`ConsoleBoot`). It has an identity (I4), not a library row.
+  A start that runs a title inside the console, such as the XEGS's built-in
+  game or BASIC, may be a built-in entry. The menu command then starts that
+  entry.
 
 ### 2.9 States
 
