@@ -24,8 +24,8 @@ use crate::pif::Cic;
 pub const ENTRY: u64 = 0xffff_ffff_a400_0040;
 
 /// General registers with a value that does not depend on the cartridge: the
-/// number and the value. `doc-verified` \[17] for registers 9, 10, 11 and
-/// 31, and \[18], "IPL1", for the stack pointer.
+/// number and the value. `reference` \[17] for registers 9, 10, 11 and 31,
+/// and `doc-verified` \[18], "IPL1", for the stack pointer.
 pub const REGISTERS: [(u8, u64); 5] = [
     (9, 0),
     (10, 0x40),
@@ -58,6 +58,8 @@ pub const DEVICES: [(u32, u32); 7] = [
 ];
 
 /// Offset in PIF RAM of the word that tells the boot ROM about the cartridge.
+/// Its two lower bytes are the two seeds that the chip sends. All known chips
+/// send the same one twice (`doc-verified` \[6]).
 const CARTRIDGE_WORD: usize = 0x24;
 /// Bit of that word for the version of the PIF, which its firmware always
 /// sets (`doc-verified` \[19], `start`).
@@ -113,7 +115,8 @@ pub fn direct(
 }
 
 /// The state of [`direct`] for a chip that the caller knows. `header` is the
-/// first word of the cartridge.
+/// first word of the cartridge. This checks nothing: a cartridge that a player
+/// starts goes through [`direct`].
 pub fn enter(
     cpu: &mut Cpu,
     board: &mut Board,
@@ -130,7 +133,7 @@ pub fn enter(
     }
     // Registers 19 to 23: the medium (0 cartridge, 1 disk), the television
     // standard, the kind of reset (0 power, 1 button), the seed of the chip
-    // and the version of the PIF (`doc-verified` [17]; the numbers of the
+    // and the version of the PIF (`reference` [17]; the numbers of the
     // standards are `reference` [20]).
     let television = match standard {
         Standard::Pal => 0,
@@ -158,7 +161,8 @@ pub fn enter(
     }
 
     board.signal.data[BOOT_CODE_OFFSET..].copy_from_slice(boot_code);
-    // The PIF cleared the rest of its memory (`doc-verified` [19], `boot`).
+    // The rest of PIF RAM stays zero: the firmware clears most of it at the
+    // start (`doc-verified` [19], `boot`). Its last byte is part of U-5164.
     let word = PIF_VERSION | u32::from(seed) << 8 | u32::from(seed);
     board.pif_ram[CARTRIDGE_WORD..CARTRIDGE_WORD + 4].copy_from_slice(&word.to_be_bytes());
 }
