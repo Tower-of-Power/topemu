@@ -10,13 +10,14 @@
 //!
 //! # Status
 //!
-//! Exact interpreter core without FPU arithmetic, MMU, caches or on-chip
-//! modules. [`cpu::Cpu::step`] runs the integer, transfer, branch and system
-//! control instructions with delay slots, exceptions and interrupt
-//! acceptance, against the [`bus::Bus`] trait. The parts are the register
-//! model ([`regs`]), the exception model ([`exception`]), the decode table
-//! ([`mod@decode`]), the register-only effects ([`isa`]) and the memory
-//! effects ([`mem`]). [`peripherals`] is the on-chip register map, still
+//! Exact interpreter core without the FPU vector and table instructions, the
+//! MMU, the caches and the on-chip modules. [`cpu::Cpu::step`] runs the
+//! integer, transfer, branch, system control and scalar FPU instructions
+//! with delay slots, exceptions and interrupt acceptance, against the
+//! [`bus::Bus`] trait. The parts are the register model ([`regs`]), the
+//! exception model ([`exception`]), the decode table ([`mod@decode`]), the
+//! register-only effects ([`isa`]), the memory effects ([`mem`]) and the FPU
+//! arithmetic ([`fpu`]). [`peripherals`] is the on-chip register map, still
 //! data only. The next steps are listed at the end of this header.
 //!
 //! # Overview
@@ -158,8 +159,10 @@
 //!   with SR.FD.
 //! - U-5203 — the processor version register of the SH7091 and any
 //!   functional difference from the SH7750.
+//! - U-5205 — FPU denormal results and the vector instructions.
 //! - U-5206 — MACH after a saturated MAC.W or MAC.L.
 //! - U-5207 — whether SR.BL masks the interrupt that ends SLEEP.
+//! - U-5208 — the operand ranges that trap before the result is known.
 //! - Instruction issue rates and latencies are not transcribed yet
 //!   ([`decode::Entry::issue`] is zero everywhere).
 //!
@@ -167,8 +170,7 @@
 //!
 //! 1. Transcribe the execution-cycle table of \[1] into `decode::Entry::issue`
 //!    and add the latency and instruction-group columns.
-//! 2. The FPU (IEEE 754 single and double with FPSCR cause, enable and flag
-//!    handling), then the vector instructions.
+//! 2. FIPR, FTRV, FSCA and FSRRA.
 //! 3. The P0–P4 address decode with the on-chip register window, the store
 //!    queues and the MMU behind [`bus::Bus`].
 //! 4. TMU, INTC, DMAC and SCIF.
@@ -202,6 +204,7 @@ pub mod bus;
 pub mod cpu;
 pub mod decode;
 pub mod exception;
+pub mod fpu;
 pub mod isa;
 pub mod mem;
 pub mod peripherals;

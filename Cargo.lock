@@ -4646,6 +4646,7 @@ dependencies = [
 name = "top-sh7750"
 version = "0.1.0"
 dependencies = [
+ "top-softfloat",
  "top-state",
 ]
 
