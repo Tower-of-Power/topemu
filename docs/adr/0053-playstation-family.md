@@ -140,6 +140,9 @@ The processor drives the board, one instruction per step.
    its counter, and a request before the processor that sees it.
 6. A state is cut between steps only. A transfer in parts can be open at the
    cut, and its registers are part of the state.
+   *Amended 2026-12-24:* since #3897 a cut may also fall between the 512-clock
+   parts of a transfer that has stopped the processor. The clocks left are
+   saved in `PXBD` version 2. Nothing a program sees changes.
 
 Item 5 is a `choice`: no source orders these units within one system clock.
 Item 1 is `doc (psx-spx)`, and item 2 applies the wait model of

@@ -10,3 +10,13 @@ tdo-disc-label-unread = No se pudo leer la etiqueta de volumen 3DO de este disco
 tdo-disc-directory-unread = No se pudo leer la lista de archivos 3DO de este disco.
 # Context: Disc dialog detail when two copies of the 3DO volume label differ; a technical line follows. Room: a paragraph.
 tdo-disc-labels-disagree = Las copias de la etiqueta de volumen 3DO de este disco no coinciden.
+
+# Context: 3DO Video tab (advanced), how interlaced pictures are shown. Room: ~24 characters.
+option-tdo-interlace = Presentación entrelazada
+    .help = Weave une dos campos en una imagen más nítida y muestra efecto peine en movimiento. Bob y Campo único muestran cada campo por separado.
+# Context: Interlace presentation choice; Bob and Weave are technical names. Room: ~32 characters.
+option-tdo-interlace-bob = Bob
+# Context: Interlace presentation choice; Bob and Weave are technical names. Room: ~32 characters.
+option-tdo-interlace-weave = Weave
+# Context: Interlace presentation choice; Bob and Weave are technical names. Room: ~32 characters.
+option-tdo-interlace-single = Campo único

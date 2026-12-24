@@ -5,8 +5,7 @@
 //!
 //! The reply to a get-condition request for the controller function is a
 //! data transfer of three words: the function word, then eight bytes.
-//! Official \[2], recalled; the eight bytes and the buttons of the standard
-//! controller are official \[1] §5.2.
+//! Official \[5] §4.1 and §5.1.
 //!
 //! | Byte | Field |
 //! |---|---|
@@ -21,12 +20,10 @@
 //! Button bits: 0 C, 1 B, 2 A, 3 Start, 4 up, 5 down, 6 left, 7 right, 8 Z,
 //! 9 Y, 10 X, 11 D, 12..15 second pad up, down, left, right. The standard
 //! controller has neither C, Z, D nor the second pad; its function
-//! definition word says which bits exist. Official \[2], recalled; the
-//! definition word of each sold controller is owed by plan ticket R-06.
+//! definition word says which bits exist. Official \[5] §3.3 and \[6] §4.1.
 //! \[1] §5.2 prints the bytes `00 06 0F FE` for it. That does not fit the
 //! buttons it lists: with X and Y in bits 10 and 9 and four analogue axes
-//! from bit 16 on, the word is `000F06FE`. The print seems to have two bytes
-//! exchanged.
+//! from bit 16 on, the word is `000F06FE`, and \[6] §3.1 prints that.
 //!
 //! The special controllers reuse this layout with other meanings for the
 //! analogue bytes (U-5272). References are those of the crate header.
@@ -47,6 +44,11 @@ pub struct Reply {
 }
 
 impl Reply {
+    /// The device stays silent; the transport stores its no-response word.
+    pub const NONE: Self = Self {
+        command: Command::NoResponse,
+        words: 0,
+    };
     /// An acknowledge with no data.
     pub const ACK: Self = Self {
         command: Command::DeviceReply,

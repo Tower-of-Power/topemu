@@ -13,4 +13,4 @@ filed_from: "[hardware research](../research/dc/README.md)"
 - **Why it matters** — The plan (decision D7) makes the software renderer exact and the reference for the GPU renderer.
 - **What the references say** — The system architecture document gives formulas for fog and filtering in outline and names the dither and scaler controls; it does not give ties, matrices or weights.
 - **How it could be settled** — A research agent describing the reference renderer's rules in our own words (plan ticket R-03); frame captures of synthetic scenes from a console.
-- **Current implementation choice** — None. No renderer exists yet.
+- **Current implementation choice** — The fog table is interpolated with the eight bits of the mantissa below the index (`crates/top-pvr2/src/shade.rs`, quirk 10) and the bilinear weights are 1/256 of a texel (`texture.rs`, quirk 7). Nothing is chosen yet for sort ties, dither and the scaler.

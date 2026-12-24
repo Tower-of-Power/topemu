@@ -955,12 +955,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             &mut self.config.settings.options
         };
-        // `shader`, a system's `shader.<system id>` (#1223) and the dither
-        // rows are the desktop's own presentation choices.
+        // `shader`, a system's `shader.<system id>` (#1223), the dither rows
+        // and the 3DO's interlace row are the desktop's own presentation choices.
         let shader = shading::is_shader_key(&change.key)
             || matches!(
                 change.key.as_str(),
-                shading::DITHER_MD | shading::DITHER_SMS | shading::DITHER_32X | shading::DITHER_GG
+                shading::DITHER_MD
+                    | shading::DITHER_SMS
+                    | shading::DITHER_32X
+                    | shading::DITHER_GG
+                    | shading::INTERLACE_TDO
             );
         let ngcd_run_ahead = change.key == top_session::NGCD_RUN_AHEAD_KEY;
         let neogeo_crop = change.key == top_session::NEOGEO_CROP_304_KEY;
@@ -1016,6 +1020,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         if cd_region_changed {
             self.publish_library();
+        }
+        if changed_key == top_session::INTERLACE_KEY {
+            // The session records the choice and the desktop draws it.
+            self.refresh_shader();
         }
         if shader {
             // The desktop draws it; the session has no such option. The

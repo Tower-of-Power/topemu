@@ -299,7 +299,19 @@ fn busy_firmware() -> Firmware {
 /// Save at a cut, by slot and by file, then compare both continuations with
 /// the run that never stopped.
 fn check_cut(config: Config, firmware: &Firmware, cut: u64, end: u64, expected: StateHash) {
-    let mut system = power_on(config, firmware);
+    let system = power_on(config, firmware);
+    check_cut_of(system, config, firmware, cut, end, expected);
+}
+
+/// The same for a console that already has changes queued.
+fn check_cut_of(
+    mut system: System<Coleco>,
+    config: Config,
+    firmware: &Firmware,
+    cut: u64,
+    end: u64,
+    expected: StateHash,
+) {
     run_to(&mut system, cut);
     let at_cut = hash(&mut system);
     let mut slot: Slot<Machine> = system.slot();
@@ -621,3 +633,6 @@ fn a_refused_batch_changes_nothing() {
     assert_eq!(hash(&mut system), before);
     assert_eq!(system.coleco_push_inputs(&[good; INPUT_CAPACITY]), Ok(()));
 }
+
+#[path = "reset_tests.rs"]
+mod reset;

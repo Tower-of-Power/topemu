@@ -18,8 +18,8 @@
 //! That transport (table walk, timing, timeouts, interrupts) belongs to the
 //! system chip crate; this crate holds what travels: the table entry and
 //! frame codec ([`frame`]), the function codes and the device status block
-//! ([`function`]), and the device contract with the standard controller's
-//! condition ([`device`]).
+//! ([`function`]), the device contract with the controller condition
+//! ([`device`]), and the standard controller ([`controller`]).
 //!
 //! ## Frame format
 //!
@@ -48,7 +48,7 @@
 //!    `0x0100_0000` when the word is loaded as a little-endian integer.
 //!    Consensus \[3]\[4]. [`function::FunctionSet::to_wire`] does the swap.
 //! 3. Button bits of the controller condition are active low: 1 means
-//!    released. Official \[2], recalled.
+//!    released. Official \[5] §4.1.
 //! 4. A port with nothing connected gives no reply; the transport stores the
 //!    no-response code (`0xFFFF_FFFF`) in the receive buffer. After a parity
 //!    error it stores `0xFFFF_FF00`. Official \[1] §5.1.1.
@@ -64,6 +64,8 @@
 //!   when a transfer started at vertical blank runs past the next one.
 //! - U-5272: the condition formats of the special controllers (fishing
 //!   controller, maracas controller, twin stick).
+//! - U-5274: byte order of two status fields, the free status, and replies
+//!   to malformed requests.
 //!
 //! ## References
 //!
@@ -77,6 +79,10 @@
 //!    <https://mc.pp.se/dc/maplebus.html> and the controller page
 //!    <https://mc.pp.se/dc/controller.html>.
 //! 4. KOS homebrew system library documentation, Maple driver notes.
+//! 5. Sega, *Function Type Specifications FT0: Controller Function*,
+//!    revision 0.90, developer documentation.
+//! 6. Sega, *Maple Bus 1.0 Peripheral Hardware Specifications: Dreamcast
+//!    Controller*, revision 1.00, 21 May 1998, developer documentation.
 //!
 //! Claims marked "recalled" were written from memory of the cited document
 //! in the run that created this crate and must be re-read against it
@@ -92,10 +98,12 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod controller;
 pub mod device;
 pub mod frame;
 pub mod function;
 
+pub use controller::Controller;
 pub use device::{ControllerCondition, Device, Reply};
 pub use frame::{Address, Command, Header, MAX_PAYLOAD_WORDS, TableEntry, TablePattern};
 pub use function::{DeviceInfo, FunctionSet};

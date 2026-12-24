@@ -5,7 +5,7 @@ use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
 
 use top_gte::Gte;
-use top_psx::{ConsoleProfile, DigitalPad, map::FIRMWARE_LEN};
+use top_psx::{ConsoleProfile, DigitalPad, MemoryCard, card::CARD_LEN, map::FIRMWARE_LEN};
 use top_psx_cdc::Tray;
 use top_r3000::{Coprocessor, Cpu, Step};
 use top_time::Time;
@@ -147,25 +147,90 @@ impl Machine {
         }
     }
 
-    /// The stereo samples since the last call, 44,100 a second.
-    pub fn take_audio(&mut self) -> Vec<[i16; 2]> {
-        self.board.drain_audio().map(|(_, sample)| sample).collect()
+    /// Puts a memory card with these contents into slot 0 or 1, or takes the
+    /// card out. The program sees a card that was just plugged in.
+    ///
+    /// # Panics
+    /// Panics for another slot.
+    pub fn set_card(&mut self, slot: usize, contents: Option<&[u8; CARD_LEN]>) {
+        let card = contents.map(|_| MemoryCard::new());
+        self.board.front.set_card(slot, card);
+        let memory = &mut self.board.card_memory[slot];
+        match contents {
+            Some(contents) => memory.replace(contents),
+            None => memory.erase(),
+        }
     }
 
-    /// Runs one instruction, then one part of a transfer if a DMA channel
-    /// can run (ADR-0053 §4).
+    /// The contents of the card in slot 0 or 1, if there is one.
+    #[must_use]
+    pub fn card(&self, slot: usize) -> Option<&[u8]> {
+        self.board.front.cards().get(slot)?.as_ref()?;
+        Some(self.board.card_memory[slot].bytes())
+    }
+
+    /// Presses the reset button (crate note 16).
+    pub fn reset(&mut self) {
+        self.cpu = Cpu::new();
+        self.geometry = Geometry(Gte::new());
+        self.board.reset(self.params.profile());
+    }
+
+    /// The stereo frames since the last call, 48,000 a second.
+    pub fn take_audio(&mut self) -> Vec<[i16; 2]> {
+        core::mem::take(&mut self.board.frames)
+    }
+
+    /// Runs one instruction, then one uninterrupted part of a transfer if a
+    /// DMA channel can run (ADR-0053 §4).
     ///
     /// # Errors
     /// Returns [`Horizon`] when emulated time has ended.
     pub fn step(&mut self) -> Result<Step, Horizon> {
-        if self.board.edge() >= self.board.timebase().horizon() {
-            return Err(Horizon);
+        self.finish_stop()?;
+        self.check_horizon()?;
+        let step = self.instruction();
+        self.finish_stop()?;
+        Ok(step)
+    }
+
+    fn finish_stop(&mut self) -> Result<(), Horizon> {
+        while self.board.stopped > 0 {
+            self.advance()?;
         }
+        Ok(())
+    }
+
+    const fn check_horizon(&self) -> Result<(), Horizon> {
+        if self.board.edge() < self.board.timebase().horizon() {
+            Ok(())
+        } else {
+            Err(Horizon)
+        }
+    }
+
+    /// Runs one part of a step: an instruction, or some of the time in which
+    /// a transfer stops the processor (crate note 12).
+    ///
+    /// # Errors
+    /// Returns [`Horizon`] when emulated time has ended.
+    pub fn advance(&mut self) -> Result<(), Horizon> {
+        self.check_horizon()?;
+        if self.board.stopped > 0 {
+            self.board.pass_stop();
+        } else {
+            self.instruction();
+        }
+        Ok(())
+    }
+
+    fn instruction(&mut self) -> Step {
         self.cpu.set_irq(self.board.cpu_line());
         let step = self.cpu.step(&mut self.board, &mut self.geometry);
         self.board.finish(step.cycles);
+        self.board.finish_sound();
         self.board.serve_transfer();
-        Ok(step)
+        step
     }
 
     /// Runs until at least `clocks` system clocks have passed.

@@ -28,7 +28,7 @@ use top_runtime::input::InputProvider;
 
 /// The cheat system for a console family, when it has one. The 32X
 /// and Mega CD run their codes on the Mega Drive side. A linked Game Gear
-/// pair, the Neo Geo CD, the Jaguar and the Odyssey² have no cheat engine yet.
+/// pair, the Neo Geo CD, the Jaguar and the Game.com have no cheat engine yet.
 fn cheat_system(family: Family) -> Option<System> {
     match family {
         Family::MegaDrive | Family::S32x => Some(System::MegaDrive),
@@ -44,10 +44,11 @@ fn cheat_system(family: Family) -> Option<System> {
         Family::NeoGeo => Some(System::NeoGeo),
         Family::NeoGeoPocket | Family::NeoGeoPocketColor => Some(System::NeoGeoPocket),
         Family::Atari8Bit => Some(System::AtariXegs),
+        Family::Odyssey2 => Some(System::Odyssey2),
         Family::Nes | Family::Fds => Some(System::Nes),
         Family::Atari2600 => Some(System::Atari2600),
         Family::Atari7800 => Some(System::Atari7800),
-        Family::NeoGeoCd | Family::Jaguar | Family::Gamecom | Family::Odyssey2 => None,
+        Family::NeoGeoCd | Family::Jaguar | Family::Gamecom => None,
     }
 }
 
@@ -751,6 +752,7 @@ mod tests {
             (Family::Fds, Some(System::Nes)),
             (Family::Atari2600, Some(System::Atari2600)),
             (Family::Atari7800, Some(System::Atari7800)),
+            (Family::Odyssey2, Some(System::Odyssey2)),
             (Family::NeoGeoCd, None),
             (Family::Jaguar, None),
         ] {

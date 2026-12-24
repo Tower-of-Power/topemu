@@ -193,6 +193,16 @@ impl ColecoSession {
         Ok(())
     }
 
+    /// Press the reset button at a tick and hold it for one field: the host
+    /// reports a press, not how long it lasts.
+    pub(super) fn press_reset(&mut self, at: Option<Time>) -> Result<(), EventError> {
+        let at = at.unwrap_or(self.cut());
+        let mut up = at;
+        up.edge = up.edge.saturating_add(self.video().field_ticks());
+        let result = self.system.coleco_push_reset(&[(at, true), (up, false)]);
+        self.refusal(at, result)
+    }
+
     /// Ask for encoder steps at even distances over one field.
     fn spread(
         &self,
@@ -218,20 +228,22 @@ impl ColecoSession {
         at: Time,
         changes: &[(Time, ControllerPort, ControllerChange)],
     ) -> Result<(), EventError> {
-        let cut = self.cut();
         let inputs: Vec<_> = changes
             .iter()
             .map(|&(at, connector, change)| (at, ControllerInput { connector, change }))
             .collect();
-        self.system
-            .coleco_push_inputs(&inputs)
-            .map_err(|error| match error {
-                InputError::QueueFull => EventError::Full,
-                InputError::Time if at.domain == cut.domain && at.edge < cut.edge => {
-                    EventError::Past
-                }
-                InputError::Time | InputError::State(_) => EventError::Unsupported,
-            })
+        let result = self.system.coleco_push_inputs(&inputs);
+        self.refusal(at, result)
+    }
+
+    /// The host's error for changes the machine refused.
+    fn refusal(&self, at: Time, result: Result<(), InputError>) -> Result<(), EventError> {
+        let cut = self.cut();
+        result.map_err(|error| match error {
+            InputError::QueueFull => EventError::Full,
+            InputError::Time if at.domain == cut.domain && at.edge < cut.edge => EventError::Past,
+            InputError::Time | InputError::State(_) => EventError::Unsupported,
+        })
     }
 }
 

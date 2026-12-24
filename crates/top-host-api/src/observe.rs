@@ -590,6 +590,7 @@ mod domain_tests {
             (22, DomainId::Saturn),
             (23, DomainId::Dc),
             (24, DomainId::Cd32),
+            (25, DomainId::N64),
             (26, DomainId::Pippin),
             (27, DomainId::Marty),
         ]) {
@@ -604,7 +605,7 @@ mod domain_tests {
         }
         assert_eq!(domain_tag(DomainId::Gamecom), 19);
         assert_eq!(domain_from_u8(19), Some(DomainId::Gamecom));
-        for tag in core::iter::once(25).chain(28..=255) {
+        for tag in 28..=255 {
             assert_eq!(domain_from_u8(tag), None);
         }
     }

@@ -122,8 +122,11 @@ pub(crate) struct Presenter<B> {
     pub painter: Painter,
     pub picture: Picture,
     pub dither_geometry: Option<top_host_api::GunGeometry>,
+    /// For a picture that another presenter keeps, as for the geometry.
+    pub dither_row_step: Option<u32>,
     pub dither_system: Option<top_content::Family>,
     pub dither: top_gfx::dither::Mode,
+    pub interlace: top_gfx::deinterlace::Interlace,
     pub mars_view: top_host_api::S32xView,
     pub gg_view: top_ui::shell::GgView,
     pub neogeo_crop_304: bool,
@@ -174,8 +177,10 @@ impl<B: GfxBackend> Presenter<B> {
             painter: Painter::default(),
             picture: Picture::default(),
             dither_geometry: None,
+            dither_row_step: None,
             dither_system: None,
             dither: top_gfx::dither::Mode::Off,
+            interlace: top_gfx::deinterlace::Interlace::Single,
             mars_view: top_host_api::S32xView::default(),
             gg_view: top_ui::shell::GgView::default(),
             neogeo_crop_304: false,
@@ -195,6 +200,15 @@ impl<B: GfxBackend> Presenter<B> {
             refresh_rate: None,
             refresh: top_gfx::RefreshPredictor::default(),
             vblank_estimates: false,
+        }
+    }
+
+    /// The compare view shows the native fields of both games.
+    pub const fn interlace_shown(&self) -> top_gfx::deinterlace::Interlace {
+        if self.compare_active {
+            top_gfx::deinterlace::Interlace::Single
+        } else {
+            self.interlace
         }
     }
 
@@ -266,6 +280,10 @@ impl<B: GfxBackend> Presenter<B> {
         {
             settings.panes = 2;
         }
+        settings.row_step = self
+            .dither_row_step
+            .or_else(|| self.picture.as_ref().map(OwnedFrame::row_step))
+            .unwrap_or(1);
         settings
     }
 
@@ -615,7 +633,8 @@ impl<B: GfxBackend> Presenter<B> {
             source.pixels = &source.pixels[offset..];
             source.width = width;
             source.height = height;
-            size = geometry.beam.map(u32::from);
+            let [width, height] = geometry.beam.map(u32::from);
+            size = [width, height * picture.row_step()];
         }
         if matches!(rotation, Rotation::R90 | Rotation::R270) {
             size.swap(0, 1);

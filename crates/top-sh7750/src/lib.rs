@@ -164,18 +164,15 @@
 //! - U-5205 — FPU denormal results and the vector instructions.
 //! - U-5206 — MACH after a saturated MAC.W or MAC.L.
 //! - U-5208 — the operand ranges that trap before the result is known.
-//! - Instruction issue rates and latencies are not transcribed yet
-//!   ([`decode::Entry::issue`] is zero everywhere).
+//! - U-5204 — which timing details a program can see.
 //!
 //! # Next steps (in order)
 //!
-//! 1. Transcribe the execution-cycle table of \[1] into `decode::Entry::issue`
-//!    and add the latency and instruction-group columns.
+//! 1. Count the cycles of a step from [`timing`].
 //! 2. FIPR, FTRV, FSCA and FSRRA.
 //! 3. The P0–P4 address decode with the on-chip register window, the store
 //!    queues and the MMU behind [`bus::Bus`].
-//! 4. The cache control registers.
-//! 5. The cached interpreter and the recompilers are foundation work and stay
+//! 4. The cached interpreter and the recompilers are foundation work and stay
 //!    outside this crate's exact reference.
 //!
 //! # References
@@ -210,6 +207,7 @@
 
 pub mod bsc;
 pub mod bus;
+pub mod cache;
 pub mod cpg;
 pub mod cpu;
 pub mod decode;
@@ -226,6 +224,7 @@ pub mod regs;
 pub mod rtc;
 pub mod sci;
 pub mod scif;
+pub mod timing;
 pub mod tmu;
 pub mod ubc;
 

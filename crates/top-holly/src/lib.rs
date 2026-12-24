@@ -11,7 +11,8 @@
 //! (`vram.rs`).
 //! The parameter, region, object-list and texture formats are in
 //! `top-pvr2-format`, which the renderer shares. The tile accelerator reads
-//! its input (`ta.rs`) and writes the display list (`ta_bin.rs`).
+//! its input (`ta.rs`) and writes the display list (`ta_bin.rs`). The two DMA
+//! paths that feed it are in `ta_dma.rs`, the video converter in `yuv.rs`.
 //!
 //! ## Overview
 //!
@@ -46,8 +47,8 @@
 //!
 //! | Address | Block | Module |
 //! |---|---|---|
-//! | `005F6800–005F69FF` | System bus: DMA into the TA, interrupts | `sb.rs` |
-//! | `005F6C00–005F6CFF` | Maple bus host | not in this skeleton |
+//! | `005F6800–005F69FF` | System bus: DMA into the TA, interrupts | `ta_dma.rs`, `sb.rs` |
+//! | `005F6C00–005F6CFF` | Maple bus host | `maple.rs` |
 //! | `005F7000–005F70FF` | G1 bus: GD-ROM task file | not in this skeleton |
 //! | `005F7400–005F74FF` | G1 bus: GD-ROM DMA and bus timing | not in this skeleton |
 //! | `005F7800–005F7CFF` | G2 bus: DMA channels and bus timing | not in this skeleton |
@@ -55,8 +56,8 @@
 //! | `04000000–047FFFFF` | Texture memory, 64-bit access path, 8 MiB | `vram.rs` |
 //! | `05000000–057FFFFF` | Texture memory, 32-bit access path, 8 MiB | `vram.rs` |
 //! | `10000000–107FFFFF` | TA FIFO: polygon path | `ta.rs` |
-//! | `10800000–10FFFFFF` | TA FIFO: YUV converter path | `ta.rs` |
-//! | `11000000–11FFFFFF` | TA FIFO: direct texture path | `ta.rs` |
+//! | `10800000–10FFFFFF` | TA FIFO: YUV converter path | `yuv.rs` |
+//! | `11000000–11FFFFFF` | TA FIFO: direct texture path | `ta_dma.rs`, `vram.rs` |
 //!
 //! ## Behaviour and quirks
 //!
@@ -88,6 +89,8 @@
 //! - U-5232: what opens and closes a tile accelerator list.
 //! - U-5233: object pointer blocks of different sizes.
 //! - U-5234: tile lists with several user clip modes.
+//! - U-5235: sort DMA with malformed blocks.
+//! - U-5236: details of the YUV converter.
 //! - U-5223: internal depth and colour precision of the ISP and the TSP.
 //!
 //! ## References
@@ -107,9 +110,12 @@
 #![forbid(unsafe_code)]
 
 pub mod core_regs;
+pub mod maple;
 pub mod sb;
 pub mod spg;
 pub mod ta;
 pub mod ta_bin;
+pub mod ta_dma;
 pub mod vo;
 pub mod vram;
+pub mod yuv;

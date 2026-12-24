@@ -87,8 +87,8 @@ const BLOCKS: [(u32, u32, Unit); 7] = [
     (0xF800_0000, 0x800, Unit::MemoryController),
 ];
 
-/// First address of the I/O controller. It is a device of the expansion
-/// bus, and the ROM puts it here.
+/// Address where the ROM puts the I/O controller, a device of the expansion
+/// bus (`bridge`).
 pub const IO_BASE: u32 = 0xF300_0000;
 /// Size of its block.
 pub const IO_BYTES: u32 = 0x2_0000;
@@ -140,9 +140,10 @@ const fn bank_alias(offset: u32, bytes: u32) -> Option<u32> {
     Some(start + offset % ALIAS_BYTES)
 }
 
-/// Decode a physical address for a machine whose banks hold `banks` bytes.
+/// Decode a physical address for a machine whose banks hold `banks` bytes
+/// and whose I/O controller, if it answers, is at `io_base`.
 #[must_use]
-pub fn decode(address: u32, banks: &[u32; BANKS]) -> Region {
+pub fn decode(address: u32, banks: &[u32; BANKS], io_base: Option<u32>) -> Region {
     let bank = (address / BANK_WINDOW) as usize;
     if let Some(&bytes) = banks.get(bank) {
         let offset = address % BANK_WINDOW;
@@ -157,8 +158,8 @@ pub fn decode(address: u32, banks: &[u32; BANKS]) -> Region {
     if address >= ROM_BASE {
         return Region::Rom(address - ROM_BASE);
     }
-    if address.wrapping_sub(IO_BASE) < IO_BYTES {
-        return io_controller(address - IO_BASE);
+    if let Some(base) = io_base.filter(|base| address.wrapping_sub(*base) < IO_BYTES) {
+        return io_controller(address - base);
     }
     let offset = address.wrapping_sub(FRAME_BUFFER_BASE);
     if (offset as usize) < FRAME_BUFFER_BYTES {
