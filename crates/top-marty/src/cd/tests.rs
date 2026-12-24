@@ -144,6 +144,18 @@ fn every_packet_left_requests_the_interrupt_again() {
 }
 
 #[test]
+fn the_last_command_decides_the_requests_of_the_packets_left() {
+    let mut cd = Cd::new(true);
+    for command in [0x80 | BOTH, 0x80 | BOTH, 0x80] {
+        send(&mut cd, command);
+        finish(&mut cd);
+        cd.write(0x04c0, REQUEST);
+    }
+    assert_eq!(packets(&mut cd).len(), 2);
+    assert_eq!(cd.read(0x04c0), READY);
+}
+
+#[test]
 fn a_command_before_the_acknowledge_keeps_the_request_bits() {
     let mut cd = Cd::new(true);
     send(&mut cd, 0x80 | BOTH);
@@ -204,6 +216,31 @@ fn a_reset_drops_the_command_and_the_answers() {
     // The enable came with the reset.
     assert!(cd.interrupt());
     assert_eq!(packets(&mut cd), [[0x21, 0x08, 0, 0]]);
+}
+
+#[test]
+fn a_reset_or_a_new_disc_before_the_answer() {
+    let mut cd = Cd::new(true);
+    send(&mut cd, 0xa0);
+    cd.advance(1500 * US - 1);
+    cd.set_disc(true);
+    finish(&mut cd);
+    assert_eq!(packets(&mut cd), [[0x21, 0x08, 0, 0]]);
+    let now = cd.now;
+    send(&mut cd, 0xa0);
+    cd.advance(now + 1500 * US - 1);
+    cd.write(0x04c0, RESET);
+    cd.advance(now + 1500 * US);
+    assert_eq!(cd.read(0x04c0), READY);
+}
+
+#[test]
+fn an_answer_past_the_end_of_the_clock_stops_at_its_end() {
+    let mut cd = Cd::new(true);
+    cd.advance(u64::MAX - 1);
+    send(&mut cd, 0xa0);
+    assert_eq!(cd.next_event(), Some(u64::MAX));
+    assert!(cd.validate(u64::MAX - 1).is_ok());
 }
 
 #[test]

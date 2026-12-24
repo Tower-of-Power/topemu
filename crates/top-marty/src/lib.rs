@@ -144,15 +144,17 @@
 //!     of the command before it, `consensus` \[3]\[4].
 //! 24. **CD answer time.** Commands `80h`, `81h`, `85h` and `87h` answer after
 //!     1.5 ms and the others after 2 ms, `single-source (Geartowns)`. The ready
-//!     bit is zero until then.
+//!     bit is zero until then. A command that comes earlier takes the place of
+//!     the one that waits, which never answers, `consensus` \[3]\[4].
 //! 25. **CD answers.** A missing disc gives `00 09`. A changed disc gives
 //!     `21 08` once, in one packet, `single-source (Marty_MiSTer)`; for `80h`,
 //!     Geartowns adds a second packet, `00 00`, for one computer driver. An
 //!     unknown command, `9Fh`, and `87h` without a pause get `01` and the state,
-//!     `86h` and `1Fh` get `00` and the state, `single-source (FMT)`.
+//!     `86h` and `1Fh` get `00` and the state, `single-source (FMT)`. The state
+//!     is `00` until a command moves the head, `single-source (Geartowns)`.
 //! 26. **CD request.** Status bit 7 rises with the answer and again with each
-//!     packet that is left when one was read; only control bit 7 or a reset
-//!     clears it. `consensus` \[3]\[4].
+//!     packet that is left when one was read, if the last command asked for the
+//!     interrupt; only control bit 7 or a reset clears it. `consensus` \[3]\[4].
 //!
 //! # Known unknowns
 //!

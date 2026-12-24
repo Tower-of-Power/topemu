@@ -238,7 +238,8 @@ impl Cd {
     }
 
     /// The drive takes a command with its eighth parameter, in either order.
-    /// The table of contents needs none.
+    /// The table of contents needs none. A command that still waited for its
+    /// answer is dropped.
     fn take_command(&mut self) {
         let code = self.command & CODE;
         let complete = usize::from(self.parameter_count) == PARAMETERS;
@@ -252,7 +253,7 @@ impl Cd {
             DRIVE_STATE | AUDIO_SETTING | PAUSE | RESUME => SHORT_ANSWER_TIME,
             _ => ANSWER_TIME,
         };
-        self.answer_at = Some(self.now + time);
+        self.answer_at = Some(self.now.saturating_add(time));
     }
 
     fn execute(&mut self) {
@@ -297,7 +298,7 @@ impl Cd {
         if self.disc { IDLE } else { NO_DISC }
     }
 
-    /// Queue a packet. A full queue loses it.
+    /// Queue a packet. A full queue loses it, `single-source (Geartowns)`.
     fn push(&mut self, kind: u8, value: u8) {
         if self.waiting + PACKET > QUEUE {
             return;
