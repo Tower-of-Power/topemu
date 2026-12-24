@@ -123,6 +123,15 @@ impl Record {
 #[derive(Clone, Copy)]
 pub struct Table<'a>(&'a [u8]);
 
+/// The part of a table that ends with its last record in use, or a little after it. The rest is
+/// zero, and comparing it is far quicker than decoding it.
+fn in_use(table: &[u8]) -> &[u8] {
+    const PART: usize = 64 * RECORD;
+    let parts = table.rchunks_exact(PART);
+    let empty = parts.take_while(|part| **part == [0; PART]).count();
+    &table[..table.len() - empty * PART]
+}
+
 impl<'a> Table<'a> {
     /// `None` when `bytes` has another length than a table.
     #[must_use]
@@ -132,7 +141,7 @@ impl<'a> Table<'a> {
 
     /// The records in use, with their slots, in the order of the slots.
     pub fn records(self) -> impl Iterator<Item = (usize, Record)> + 'a {
-        let records = self.0.chunks_exact(RECORD).enumerate();
+        let records = in_use(self.0).chunks_exact(RECORD).enumerate();
         records.filter_map(|(slot, bytes)| {
             let record = Record::decode(bytes)?;
             (record.kind != Kind::Free).then_some((slot, record))
@@ -153,7 +162,7 @@ impl<'a> Table<'a> {
     pub fn check(self, capacity: usize) -> Result<(), StateError> {
         let require = |good: bool| good.then_some(()).ok_or(StateError::InvalidScalar);
         let mut taken = Vec::new();
-        for bytes in self.0.chunks_exact(RECORD) {
+        for bytes in in_use(self.0).chunks_exact(RECORD) {
             let record = Record::decode(bytes).ok_or(StateError::InvalidScalar)?;
             if record.kind == Kind::Free {
                 require(record == Record::default())?;
@@ -262,7 +271,8 @@ impl Heap {
     pub fn replace(&mut self, old: &[usize], new: &[Record]) -> Result<Vec<usize>, Full> {
         let mut slots = Vec::with_capacity(new.len());
         let mut taken = Vec::new();
-        for (slot, bytes) in self.table.bytes().chunks_exact(RECORD).enumerate() {
+        let used = in_use(self.table.bytes());
+        for (slot, bytes) in used.chunks_exact(RECORD).enumerate() {
             let record = Record::decode(bytes).unwrap_or_default();
             if record.kind == Kind::Free || old.contains(&slot) {
                 if slots.len() < new.len() {
@@ -272,6 +282,8 @@ impl Heap {
                 taken.push((u64::from(record.at), record.end()));
             }
         }
+        let after = used.len() / RECORD..SLOTS;
+        slots.extend(after.take(new.len() - slots.len()));
         if slots.len() < new.len() {
             return Err(Full);
         }

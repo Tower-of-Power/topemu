@@ -434,7 +434,7 @@ fn impossible_scalars_are_refused() {
         |s| s.egl.swap_interval = 2,
         |s| s.egl.error = 0,
         |s| s.egl.surface.source[2] += 1,
-        |s| s.egl.surface.scaled = true,
+        |s| (s.egl.surface.scaled, s.egl.surface.destination[2]) = (true, 641),
         |s| s.egl.posted_frames = u64::MAX,
         // The memory has another surface, or no object of this name.
         |s| (s.egl.surface.width, s.egl.surface.source[2]) = (7, 7),

@@ -361,7 +361,7 @@ impl State {
             // One that ends waits only while it is current, and one that is alive has a display.
             object.name < self.next_name
                 && !(absent && doomed)
-                && !(doomed && !self.current)
+                && (!doomed || self.current)
                 && (absent || doomed || self.initialized)
         });
         let bound = !self.current || (self.context_used && !names.contains(&NONE));

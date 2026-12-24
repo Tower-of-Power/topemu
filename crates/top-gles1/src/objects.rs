@@ -5,6 +5,8 @@
 //! the form that drawing reads: names in order and texels decoded. Every command changes both,
 //! and [`Objects::reload`] makes the second from the first after a saved state was loaded.
 
+use alloc::vec::Vec;
+
 use top_state::{MemBlock, StateError};
 
 use crate::buffer::{self, Buffers};
@@ -69,10 +71,11 @@ impl Objects {
 
     /// Release everything that belongs to the context. The surface stays.
     pub fn clear(&mut self) {
-        for slot in 0..crate::heap::SLOTS {
-            if ![Kind::Free, Kind::Surface].contains(&self.heap.record(slot).kind) {
-                self.heap.free(slot);
-            }
+        let records = self.heap.table().records();
+        let owned = records.filter(|(_, record)| record.kind != Kind::Surface);
+        let slots: Vec<usize> = owned.map(|(slot, _)| slot).collect();
+        for slot in slots {
+            self.heap.free(slot);
         }
         self.textures = Textures::new(&mut self.heap);
         self.buffers = Buffers::default();

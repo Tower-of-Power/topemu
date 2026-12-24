@@ -106,6 +106,21 @@ fn the_table_can_be_full() {
     assert_eq!(heap.replace(&[9], &[image(1, 1)]), Ok(vec![9]));
 }
 
+/// The lowest free slot, with a table that is scanned in parts.
+#[test]
+fn slots_beyond_the_first_part() {
+    let mut heap = Heap::new(PATH, 32);
+    for slot in 0..130 {
+        assert_eq!(heap.insert(image(1, 0)), Ok(slot));
+    }
+    heap.free(129);
+    heap.free(3);
+    assert_eq!(heap.table().records().count(), 128);
+    let two = [image(2, 0), image(3, 0)];
+    assert_eq!(heap.replace(&[70], &two), Ok(vec![3, 70]));
+    assert_eq!(heap.replace(&[], &two), Ok(vec![129, 130]));
+}
+
 /// Whether the arena of [`three`] is still a good one with this record in a slot.
 fn with(slot: usize, change: impl FnOnce(&mut Record)) -> Result<(), StateError> {
     let mut heap = three();

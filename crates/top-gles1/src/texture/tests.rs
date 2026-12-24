@@ -587,13 +587,13 @@ fn objects_and_units() {
 #[test]
 fn images_share_the_memory_of_the_driver() {
     let mut gl = Gl::new();
-    // The memory of the tests has room for 64 images of this size.
+    // The memory of the tests has room for 80 images of this size.
     let big = blank(0, 256, 64);
-    for name in 0..64 {
+    for name in 0..80 {
         gl.bind(name);
         assert_eq!(gl.image(&big), error::NO_ERROR, "{name}");
     }
-    gl.bind(64);
+    gl.bind(80);
     assert_eq!(gl.image(&blank(0, 1, 1)), error::OUT_OF_MEMORY);
     assert!(gl.texture().base().is_none());
     // An image that takes the place of another needs no more room, and one that does not fit
@@ -605,7 +605,7 @@ fn images_share_the_memory_of_the_driver() {
     assert_eq!(gl.image(&small), error::NO_ERROR);
     assert_eq!(gl.image(&blank(0, 256, 128)), error::OUT_OF_MEMORY);
     assert_eq!(gl.texels(), [[7; 4]; 4]);
-    gl.bind(64);
+    gl.bind(80);
     assert_eq!(gl.image(&big), error::OUT_OF_MEMORY);
     assert_eq!(gl.image(&blank(0, 128, 64)), error::NO_ERROR);
 }
