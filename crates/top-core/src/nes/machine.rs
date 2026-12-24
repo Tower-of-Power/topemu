@@ -1911,6 +1911,21 @@ impl<S: av::FrameSink> av::FrameSink for ZapperBeamTap<'_, S> {
         self.inner.span(span, codes);
     }
 
+    // The light gun looks at the first view.
+    fn view_span(
+        &mut self,
+        view: av::ViewId,
+        origin: u64,
+        span: av::Span,
+        codes: &[av::PixelCode],
+    ) {
+        if view == av::ViewId::FIRST {
+            self.span(span, codes);
+        } else {
+            self.inner.view_span(view, origin, span, codes);
+        }
+    }
+
     fn pcm(&mut self, batch: av::PcmBatch<'_>) {
         self.inner.pcm(batch);
     }
@@ -1921,5 +1936,22 @@ struct PcmOutput<'a, V>(&'a mut V);
 impl<V: av::FrameSink> AudioSink for PcmOutput<'_, V> {
     fn push(&mut self, batch: av::PcmBatch<'_>) {
         self.0.pcm(batch);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ZapperBeamTap;
+    use crate::av::assert_forwards_views;
+
+    #[test]
+    fn the_beam_tap_forwards_views() {
+        assert_forwards_views(|inner, produce| {
+            produce(&mut ZapperBeamTap {
+                inner,
+                pixel: None,
+                overlay: None,
+            });
+        });
     }
 }

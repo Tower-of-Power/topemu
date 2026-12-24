@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MPL-2.0
+[single_view_sinks."crates/top-core/src/jag/av.rs"]
+VideoCapture = "one television picture"
+
+[single_view_sinks."crates/top-session/src/jag/presentation.rs"]
+Video = "one television picture"
+
+[single_view_sinks."tools/top-run/src/jag.rs"]
+Digests = "digests of one television picture"

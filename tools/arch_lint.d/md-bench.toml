@@ -9,3 +9,6 @@ deps = [
     "top-state",
     "top-systems",
 ]
+
+[single_view_sinks."tools/md-bench/src/main.rs"]
+NullSink = "discards everything"

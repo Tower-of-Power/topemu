@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MPL-2.0
+[single_view_sinks."crates/top-core/src/gb/sgb.rs"]
+MappedOutput = "LCD signals of one Game Boy into the adapter"
+
+[single_view_sinks."crates/top-core/src/gb/gbs.rs"]
+PcmSink = "sound only"
+
+[single_view_sinks."crates/top-core/src/gb/pair.rs"]
+Panel = "one LCD panel"
+
+[single_view_sinks."crates/top-session/src/gb/debug.rs"]
+StagedAv = "staging of one LCD picture"

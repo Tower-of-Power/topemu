@@ -11,3 +11,9 @@ FnMut = "board events of an observed run"
 FnMut = "board events of an observed run"
 [dyn_sites."crates/top-core/src/a7800/slots.rs"]
 FnMut = "board events of an observed run"
+
+[single_view_sinks."crates/top-core/src/a7800/debug.rs"]
+EqualitySink = "discards the picture"
+
+[single_view_sinks."crates/top-session/src/a7800/presentation.rs"]
+Output = "one television picture with a source track"
