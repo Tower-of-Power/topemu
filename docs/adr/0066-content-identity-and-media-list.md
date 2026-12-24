@@ -441,7 +441,7 @@ a hash for that combination. ADR-0022 decides that, not this list.
   the list and the fingerprint. This is what refuses a wrong medium. File names
   only keep the player from meeting the refusal.
 - S4. **With nothing attached, the slot stem is exactly today's.** With an
-  attachment it is `<slug>-set-<…>` (K3) over the complete list. The same title
+  attachment it is `<slug>-set-<…>` (K3) over the complete list, except for S7. The same title
   with another second medium therefore shows other slots, and finds its old
   ones when the first medium is put back.
 - S5. Frozen exceptions, because their stems exist: the modem's `xband-…`, the
@@ -452,6 +452,18 @@ a hash for that combination. ADR-0022 decides that, not this list.
   state of another run is in the same slots and is refused by S3 with the
   option named. A family where that is common may add the option to its stem, as
   Jaguar does with its profile folder.
+
+- S7. **An attached medium that can be put in after the start never enters the
+  stem.** This is the exception to S4, for every family and every such slot:
+  putting one in must not move the player's states. S3 still binds it. The
+  refusal says what the state wants, by the slot's label and the hash, and by
+  the name in the library if a medium with that hash is there:
+
+  > This state was saved with another floppy in the drive: "Data disk",
+  > SHA-256 `9f2c…` (copy). Put it in and load the state again.
+
+  For an empty slot it says to take the medium out. As in B7, no path is shown.
+  The stems of S5 stay.
 
 ### 2.10 Movies
 
@@ -514,17 +526,18 @@ plain sector dumps and D88 containers, which `top-floppy` reads.
   the first floppy of the file. Beside a disc it is attached, and the key stays
   that of the disc.
 - F4. **It can change while the machine runs**, as a disc can: the slot is
-  declared so (B5). A medium in such a slot does not enter the slot stem when
-  it is attached, which is an exception to S4: a floppy put in after the start
-  must not move the player's states. The state's own list names the floppy in
-  the drive, or a zero row, and S3 refuses another one by role and hash.
+  declared so (B5). By S7 it does not enter the slot stem. The state's own list
+  names the floppy in the drive, or a zero row.
 - F5. **Writes follow the floppy, as a save follows its cartridge.** The image is
   never changed. The writes are a file in the folder of saves with the stem
   `<slug>-floppy-<64 hex>`, not a file beside the image: the image can be in an
   archive or a folder that cannot be written. The file holds the digest of its
   image and is refused for another. `fds-<key>.fdsd` is the precedent. It is
   written when the floppy leaves the drive and whenever a cartridge save would
-  be. Two images with equal bytes are one floppy and share their writes.
+  be. Two images with equal bytes are one floppy, and two entries that use it
+  share one file of writes, as two games would that share one battery: what the
+  player saves in one is there in the other. The floppy's line on the game's
+  page says that its writes are shared by every game that uses it.
   The protection flag of a D88 file is in the hashed bytes. A protection that
   the player sets is kept with the writes and does not change the digest.
 - F6. The state holds the written sectors, because they are part of the machine.
