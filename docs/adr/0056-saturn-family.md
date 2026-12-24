@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0056 — Saturn family
 
-- Status: Proposed
+- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: [plan](../research/saturn/plan.md) (decisions D1 to D18), [research note](../research/saturn/README.md), the specifications in `crates/top-saturn`, `crates/top-scu`, `crates/top-smpc`, `crates/top-vdp1`, `crates/top-vdp2`, `crates/top-scsp` and `crates/top-cdblock`, [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0032](0032-multi-master-dma-arbitration.md), [ADR-0044](0044-draw-list-enhancement-contract.md), [ADR-0045](0045-colecovision-family.md), [ADR-0053](0053-playstation-family.md), [ADR-0063](0063-video-frame-contract-views-interlace-rasters.md), epic #2847
@@ -51,8 +51,9 @@ facade re-exports the assembly as `saturn` when the machine runs.
 
 ### 2. Time
 
-Append `DomainId::Saturn = 21`. Its rate depends on the video standard, as the
-rate of `DomainId::Psx` depends on the model. `SaturnTimebase` carries the
+Append `DomainId::Saturn = 22`. The value 21 is the CD-i family (ADR-0054).
+The rate depends on the video standard, as the rate of `DomainId::Psx` depends on
+the model. `SaturnTimebase` carries the
 standard, and a stream or a state cut binds the standard as well as the tag.
 
 | Edge or interval, in ticks | NTSC | PAL |
@@ -90,15 +91,29 @@ these oscillators. The audio clock is exact and the others are rounded to it:
 | SMPC, 4 MHz | 4,000,006 Hz and 3,999,994 Hz | 1.5 parts per million |
 | SMPC, 32,768 Hz | the same to six decimals | 0.02 parts per million at most |
 
-All are far below the tolerance of a crystal. The larger question is U-4800: the
-manuals print rounded system clocks, and two of them disagree by 0.1 percent for
-the 320-dot setting. The table uses the values that give one line time for both
-settings. If U-4800 is settled otherwise, the numbers change before the first
-state is saved, or with a new behaviour epoch after it. One second of the
+All are far below the tolerance of a crystal.
+
+**When a nominal rate may be adjusted.** This refines the ruling on issue #3063,
+which said that no oscillator is rounded to another:
+
+- A nominal rate may be adjusted to fit one common grid only when the adjustment
+  is at most 2 parts per million and far inside the tolerance of the part, every
+  clock is then a whole number of ticks, and the record lists each adjusted value
+  beside its nominal one. The table above is that list.
+- The set of adjusted values is timebase revision 1 in the machine identity. A
+  change is a new revision and a new behaviour epoch, never an edit.
+- A clock that would need more than that goes on a saved rational remainder, as
+  the UART in ADR-0054 does, or gets its own domain (ADR-0028 §1).
+
+**What is still open.** The larger question is U-4800: the manuals print rounded
+system clocks, and two of them disagree by 0.1 percent for the 320-dot setting.
+The table uses the values that give one line time for both settings. If U-4800
+is settled otherwise, that is a new timebase revision. One second of the
 real-time clock is 32,768 of its periods, so emulated and played time agree.
 
 **The low-level CD block** is a later option (plan decision D7). Its 20 MHz
-processor clock is not on this grid. It would be rounded in the same way.
+processor clock is not on this grid. The ticket that adds it computes the
+adjustment, and takes a saved remainder if it is over 2 parts per million.
 
 **Horizon.** The rule is the one of ADR-0053 §2: `u64::MAX` is the sentinel, the
 exclusive live horizon is one second before it, nothing wraps or rebases, and a
@@ -117,7 +132,8 @@ clock, and the best of them misses the system clock by 162 parts per million.
    and its rows are append-only.
 3. Chunk tags start with `SA`. The two shared processors keep their own chunks
    and state visitors, and their rows stay in `schemas/shared.lock`.
-4. The behaviour epoch starts at 1.
+4. The behaviour epoch starts at 1. The identity also carries timebase revision 1
+   (§2) and tie revision 1 (§4).
 5. Append one video source, `SourceId::SaturnVdp2`, with the next free value at
    merge. Its samples are RGB888: the chip adds and blends colours of eight bits
    for each component. Sound needs no source id, as in the PlayStation family.
@@ -170,7 +186,8 @@ them.
 
 Items 1, 4 and 6 are a `choice`: no document gives the hand-over cost or the
 winner of a tie (U-4803). Item 3 follows the reading of the reference emulator
-recorded in `top-saturn::bus`. A change of order raises the behaviour epoch and
+recorded in `top-saturn::bus`. This order is tie revision 1 in the machine
+identity. A change of order is a new revision and a new behaviour epoch, and it
 changes no layout. The order of item 6 lives in one place in the machine.
 
 Because a step is a whole instruction, a write of one processor can be seen by
@@ -235,8 +252,8 @@ Each of these is a later ticket of the plan:
 - A state holds about 5 MiB of memory. The cost for rewind is **UNVERIFIED**.
 - Savestate identity: a new tag, a new lock file and new chunk tags. No existing
   family's identity changes.
-- Determinism: none. The real-time clock starts at a value given at launch and
-  counts emulated time (gap G8 of the plan).
+- The machine stays deterministic. The real-time clock starts at a value given at
+  launch and counts emulated time, never the clock of the host (gap G8 of the plan).
 - Speed: the cost of the machine is **UNVERIFIED**. Item 3 of §4 allows lazy
   devices, so a step that stays in its cache does not advance them.
 
