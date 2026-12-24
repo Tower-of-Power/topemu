@@ -66,6 +66,10 @@ fn busy(standard: Standard) -> Machine {
         (Reg::BPLCON0, 0x1200),
         (Reg::INTENA, 0xC060),
         (Reg::DMACON, 0x8000 | DMAEN | COPEN | BLTEN | BPLEN | SPREN),
+        // The danger bit: the list writes registers of the Blitter.
+        (Reg::COPCON, 2),
+        // The list runs in this field already.
+        (Reg::COPJMP1, 0),
     ] {
         write_register(&mut machine, reg, value);
     }
@@ -158,7 +162,8 @@ fn the_processor_waits_for_a_greedy_blitter() {
     steps(machine, 8);
     let waited = write(machine, 0x0010_0000, Size::Word, 1);
     assert!((50..70).contains(&waited), "{waited}");
-    assert!(!machine.alice.blitter.busy());
+    // The clock before the last write of the blit is the first free one.
+    assert_eq!(machine.alice.blitter.rows, 0);
 
     // Without the bit it comes in between.
     write_register(machine, Reg::DMACON, BLTPRI);
