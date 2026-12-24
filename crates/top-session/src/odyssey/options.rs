@@ -60,6 +60,12 @@ fn key_of<T: Copy + PartialEq>(
     row.map(|(_, key, _)| *key)
 }
 
+/// The value of [`ODYSSEY_RUN_KEY`] for a board run.
+#[must_use]
+pub fn odyssey_run_key(run: BoardRun) -> &'static str {
+    key_of(&RUNS, run).unwrap_or(RUNS[0].1)
+}
+
 /// Set the option `key` of `config`. False for one that does not exist.
 pub fn odyssey_select(config: &mut Config, key: &str, value: &str) -> bool {
     let known = match key {

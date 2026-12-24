@@ -298,6 +298,7 @@ const fn input_layout(family: top_content::Family) -> Layout {
         top_content::Family::Gamecom
         | top_content::Family::Atari8Bit
         | top_content::Family::Intellivision
+        | top_content::Family::Odyssey
         | top_content::Family::Psx
         | top_content::Family::VirtualBoy
         | top_content::Family::Channelf => Layout::Gamecom,
@@ -1020,6 +1021,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         if top_runtime::content_key::is_neogeo_set(key) {
             return Some(System::NeoGeo);
+        }
+        if top_runtime::content_key::is_odyssey_card(key) {
+            return Some(System::Odyssey);
         }
         if crate::launch::tdo::game_key(key) {
             return Some(System::Tdo);
