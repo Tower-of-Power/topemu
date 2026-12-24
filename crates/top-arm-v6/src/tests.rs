@@ -11,9 +11,20 @@ use crate::simd::{Op, Prefix, parallel};
 use crate::{psr, simd};
 
 const ARM_SAMPLES: &[(u32, &str)] = &[
+    (0xFE32_15C4, "CDP2"),
+    (0xFE62_15D4, "MCR2"),
+    (0xFE72_15D4, "MRC2"),
+    (0xFD92_1504, "LDC2 offset or pre-indexed"),
+    (0xFC72_1504, "LDC2 downward"),
+    (0xFC92_1507, "LDC2 upward"),
+    (0xFD22_1504, "STC2 offset or pre-indexed"),
+    (0xFCE2_1504, "STC2 upward"),
+    (0xFC22_1504, "STC2 downward"),
+    (0xFC42_1534, "MCRR2"),
+    (0xFC52_1534, "MRRC2"),
     (0xFA00_0004, "BLX imm"),
-    (0xF551_F004, "PLD"),
-    (0xF7D1_F102, "PLD"),
+    (0xF551_F004, "PLD immediate"),
+    (0xF7D1_F102, "PLD register"),
     (0xF101_0200, "SETEND"),
     (0xF10A_01D3, "CPS"),
     (0xF10C_0080, "CPS"),
@@ -167,6 +178,19 @@ fn lookup_respects_level_condition_and_unallocated_space() {
     // Parallel prefix 000 and operation 101 are unallocated.
     assert_eq!(lookup_arm(0xE602_1F13, Level::V6K), None);
     assert_eq!(lookup_arm(0xE612_1FB3, Level::V6K), None);
+    // LDRD and STRD with an odd Rd are undefined (A4.1.26, A4.1.102).
+    assert_eq!(name(lookup_arm(0xE1E4_20D8, Level::V6K)), Some("LDRD"));
+    assert_eq!(lookup_arm(0xE1E4_30D8, Level::V6K), None);
+    assert_eq!(lookup_arm(0xE004_30F6, Level::V6K), None);
+    // Coprocessor space with P, U, N and W clear, and the space above CDP2.
+    assert_eq!(lookup_arm(0xFC12_1504, Level::V6K), None);
+    assert_eq!(lookup_arm(0xFF00_0000, Level::V6K), None);
+    // PLD with a register offset has bit 4 clear (addressing mode 2).
+    assert_eq!(
+        name(lookup_arm(0xF7D1_F102, Level::V6K)),
+        Some("PLD register")
+    );
+    assert_eq!(lookup_arm(0xF7D1_F112, Level::V6K), None);
     // A Thumb BLX suffix with bit 0 set is undefined.
     assert_eq!(lookup_thumb(0xE801, Level::V6K), None);
     // ARMv4T instructions are not additions: MOV r0, r0; MUL; LDRH; BX.

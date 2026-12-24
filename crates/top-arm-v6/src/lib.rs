@@ -42,9 +42,10 @@
 //!   undefined unless the profile enables them.
 //! - U-5400: whether an applet runs privileged. `CPS`, `SETEND`, `SRS` and `RFE` are listed
 //!   for decode but have no semantics here.
-//! - U-5403: no public vector set was found for these additions. The unit tests take their
-//!   values from the manual's pseudo-code and their encodings from an assembler; nothing was
-//!   compared with a real core.
+//! - U-5403: no public vector set was found for these additions. Every function was read
+//!   against the pseudo-code of its page in DDI 0100I, chapter A4 (the only departure is
+//!   quirk 7), and the unit tests take their values from there. How the encodings were
+//!   checked is in [`decode`]. Nothing was compared with a real core.
 //!
 //! # References
 //!
