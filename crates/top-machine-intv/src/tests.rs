@@ -106,13 +106,13 @@ fn a_frame_with_a_picture_copies_the_background_and_stops_the_processor() {
         }
     }
     let frame = machine.board().frame();
-    assert_eq!((frame.row, frame.table_row), (11, 11));
+    assert_eq!((frame.row, frame.table_row), (11, 12));
     assert_eq!(frame.row_buffer[19], 0x0234);
     assert_eq!(frame.row_buffer[0], 0);
     // Each of the fourteen requests waits for the end of a nine-cycle
     // instruction before it is granted, and costs two idle cycles after it.
-    let least = 1402 - 14 * 9 + 14 * 2;
-    assert!((least..=1402 + 14 * 2).contains(&granted), "{granted}");
+    let least = 1421 - 14 * 9 + 14 * 2;
+    assert!((least..=1421 + 14 * 2).contains(&granted), "{granted}");
 }
 
 fn run(image_offset: u32, start: u16, width: Width, page: Option<u8>) -> RomSegment {

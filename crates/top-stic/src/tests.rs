@@ -130,7 +130,7 @@ const TIMING: Timing = Timing::NTSC;
 /// Runs from the start of a frame to the start of the next. The processor
 /// answers the row request `late_row` after `late_by` cycles and every other
 /// request at once. Returns the start of each bus request with its length
-/// and the table rows copied.
+/// and the table row each card row of the picture shows.
 fn run_frame(
     frame: &mut FrameState,
     registers: &mut Registers,
@@ -144,8 +144,9 @@ fn run_frame(
         if tick == (Tick::FrameStart { shown: true }) {
             return (requests, rows);
         }
-        if let Tick::CopyRow(row) = tick {
-            rows.push(row);
+        if let Tick::DrawRow { copy } = tick {
+            assert_eq!(usize::from(frame.row), rows.len());
+            rows.push(copy.unwrap_or_else(|| *rows.last().unwrap()));
         }
         if frame.bus_request() {
             if !before {
@@ -153,7 +154,7 @@ fn run_frame(
             }
             requests.last_mut().unwrap().1 += 1;
             let wait = match late {
-                Some((row, wait)) if row == frame.row && !rows.is_empty() => wait,
+                Some((row, wait)) if usize::from(row) == rows.len() && requests.len() > 1 => wait,
                 _ => 0,
             };
             if frame.request_age == wait {
@@ -174,8 +175,10 @@ fn enabled_frame() -> (FrameState, Registers) {
 fn the_schedule_fills_the_frame() {
     assert_eq!(TIMING.cycles_per_frame(), 14_934);
     assert_eq!(TIMING.cycles_per_row(), 912);
-    assert_eq!(TIMING.first_row_request(0, 0), 3916);
-    assert_eq!(TIMING.first_row_request(3, 7), 3916 + 3 + 798);
+    assert_eq!(TIMING.first_row_request(0, 0), 3939);
+    assert_eq!(TIMING.first_row_request(3, 7), 3939 + 798);
+    // The delay is in pixels, four to a cycle.
+    assert_eq!(TIMING.first_row_request(4, 0), 3940);
     assert_eq!(Timing::PAL.cycles_per_frame(), 19_968);
 }
 
@@ -183,13 +186,13 @@ fn the_schedule_fills_the_frame() {
 fn one_bus_request_per_card_row() {
     let (mut frame, mut registers) = enabled_frame();
     let (requests, rows) = run_frame(&mut frame, &mut registers, None);
-    let mut expected = vec![(3796, 68)];
-    expected.extend((0..12).map(|row| (3916 + 912 * row, 108)));
-    expected.push((14_860, 38));
+    let mut expected = vec![(3796, 57)];
+    expected.extend((0..12).map(|row| (3939 + 912 * row, 110)));
+    expected.push((14_883, 44));
     assert_eq!(requests, expected);
     assert_eq!(rows, (0..12).collect::<Vec<u8>>());
     let stolen: u32 = requests.iter().map(|request| request.1).sum();
-    assert_eq!(stolen, 1402);
+    assert_eq!(stolen, 1421);
 }
 
 #[test]
@@ -199,19 +202,19 @@ fn a_vertical_delay_moves_the_rows_and_drops_the_last_request() {
     registers.write(VERTICAL_DELAY, 2);
     let (requests, rows) = run_frame(&mut frame, &mut registers, None);
     assert_eq!(requests.len(), 13);
-    assert_eq!(requests[1], (3916 + 5 + 228, 108));
+    assert_eq!(requests[1], (3939 + 1 + 228, 110));
     assert_eq!(rows.len(), 12);
     let stolen: u32 = requests.iter().map(|request| request.1).sum();
-    assert_eq!(stolen, 1364);
+    assert_eq!(stolen, 1377);
 }
 
 #[test]
-fn a_late_grant_repeats_the_row() {
+fn a_late_grant_shows_the_row_before_again() {
     for (wait, repeats) in [(68, false), (69, true), (200, true)] {
         let (mut frame, mut registers) = enabled_frame();
         let (requests, rows) = run_frame(&mut frame, &mut registers, Some((4, wait)));
         let expected = if repeats {
-            vec![0, 1, 2, 3, 4, 4, 5, 6, 7, 8, 9, 10]
+            vec![0, 1, 2, 3, 3, 4, 5, 6, 7, 8, 9, 10]
         } else {
             (0..12).collect()
         };
@@ -256,7 +259,7 @@ fn without_the_strobe_nothing_closes_and_nothing_is_requested() {
         if frame.cycle == 5000 {
             registers.write(DISPLAY_ENABLE, 0);
         }
-        assert_eq!(frame.interrupt, frame.cycle < 2920);
+        assert_eq!(frame.interrupt, frame.cycle < 2907);
         assert_eq!(frame.window(&TIMING), Window::Registers);
         assert!(!frame.bus_request());
         if frame.tick(&TIMING, &mut registers) == (Tick::FrameStart { shown: false }) {

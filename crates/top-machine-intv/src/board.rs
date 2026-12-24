@@ -316,10 +316,12 @@ impl Board {
         match self.frame.tick(&self.timing, &mut self.stic) {
             Tick::Idle | Tick::FrameStart { shown: true } => {}
             Tick::FrameStart { shown: false } => picture::blank(&self.stic, &mut self.picture),
-            Tick::CopyRow(row) => {
-                let start = u16::from(row) * COLUMNS_PER_ROW;
-                for (word, offset) in self.frame.row_buffer.iter_mut().zip(start..) {
-                    *word = self.ram.read_system(offset);
+            Tick::DrawRow { copy } => {
+                if let Some(row) = copy {
+                    let start = u16::from(row) * COLUMNS_PER_ROW;
+                    for (word, offset) in self.frame.row_buffer.iter_mut().zip(start..) {
+                        *word = self.ram.read_system(offset);
+                    }
                 }
                 let graphics = Graphics {
                     grom: &self.firmware.grom,

@@ -45,22 +45,29 @@ impl Timing {
     pub const NTSC: Self = Self {
         cycles_per_line: 57,
         lines: 262,
-        interrupt_hold: 2920,
+        interrupt_hold: 2907,
         register_window: 2900,
         graphics_window: 3796,
-        first_row_offset: 120,
-        first_request_hold: 68,
-        row_request_hold: 108,
-        last_request_hold: 38,
+        first_row_offset: 143,
+        first_request_hold: 57,
+        row_request_hold: 110,
+        last_request_hold: 44,
         grant_deadline: 68,
     };
 
-    /// PAL and SECAM boards. Only the line structure has a source; every
-    /// other value repeats NTSC and is provisional (U-4305).
+    /// PAL and SECAM boards. Only the line structure has a source. The rest
+    /// are the values the reference emulator marks as guesses (U-4305).
     pub const PAL: Self = Self {
         cycles_per_line: 64,
         lines: 312,
-        ..Self::NTSC
+        interrupt_hold: 6400,
+        register_window: 6393,
+        graphics_window: 7456,
+        first_row_offset: 160,
+        first_request_hold: 64,
+        row_request_hold: 118,
+        last_request_hold: 60,
+        grant_deadline: 82,
     };
 
     /// Machine cycles per frame.
@@ -82,7 +89,7 @@ impl Timing {
         u32::from(self.graphics_window)
             + u32::from(self.first_row_offset)
             + u32::from(self.cycles_per_line) * 2 * u32::from(vertical_delay)
-            + u32::from(horizontal_delay)
+            + u32::from(horizontal_delay) / PIXELS_PER_CYCLE
     }
 }
 

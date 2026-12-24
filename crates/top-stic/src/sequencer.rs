@@ -26,10 +26,11 @@ pub enum Tick {
     /// A new frame started: the picture of the last one is complete.
     /// `shown` is false when that frame had no picture.
     FrameStart { shown: bool },
-    /// The words of this row of the background table (0..=11) go into
-    /// [`FrameState::row_buffer`]. Card row [`FrameState::row`] of the
-    /// picture is drawn from them.
-    CopyRow(u8),
+    /// Card row [`FrameState::row`] of the picture is drawn from
+    /// [`FrameState::row_buffer`]. With `copy`, the words of that row of the
+    /// background table (0..=11) go into the buffer first. Without it the
+    /// grant was late and the buffer still holds the row before.
+    DrawRow { copy: Option<u8> },
 }
 
 /// Position in the frame sequence and the latches it carries.
@@ -43,11 +44,11 @@ pub struct FrameState {
     /// evaluated at the end of the register window.
     #[id(2)]
     pub enabled: bool,
-    /// Card row of the picture that was fetched last, 0..=11.
+    /// Card row of the picture that was drawn last, 0..=11.
     #[id(3)]
     pub row: u8,
-    /// Row of the background table that was fetched last, 0..=11. It falls
-    /// behind `row` when the processor grants the bus too late.
+    /// Row of the background table that is copied next, 0..=12. It falls
+    /// behind the picture when the processor grants the bus too late.
     #[id(4)]
     pub table_row: u8,
     /// Current entry of the colour stack, 0..=3.
@@ -163,28 +164,23 @@ impl FrameState {
         let Some(elapsed) = self.cycle.checked_sub(first) else {
             return Tick::Idle;
         };
-        if elapsed % timing.cycles_per_row() != 0 {
+        let Ok(row) = u8::try_from(elapsed / timing.cycles_per_row()) else {
             return Tick::Idle;
-        }
-        match u8::try_from(elapsed / timing.cycles_per_row()) {
-            Ok(0) => {
-                self.row = 0;
-                self.table_row = 0;
-            }
-            Ok(row @ 1..=LAST_ROW) => {
-                self.row = row;
-                if self.granted {
-                    self.table_row += 1;
-                }
-            }
-            Ok(row) if row == LAST_ROW + 1 && vertical == 0 => {
+        };
+        let position = elapsed % timing.cycles_per_row();
+        if position == 0 {
+            if row <= LAST_ROW {
+                self.request(timing.row_request_hold);
+            } else if vertical == 0 {
                 self.request(timing.last_request_hold);
-                return Tick::Idle;
             }
-            _ => return Tick::Idle,
+        } else if row <= LAST_ROW && position == u32::from(timing.grant_deadline) + 1 {
+            self.row = row;
+            let copy = self.granted.then_some(self.table_row);
+            self.table_row += u8::from(self.granted);
+            return Tick::DrawRow { copy };
         }
-        self.request(timing.row_request_hold);
-        Tick::CopyRow(self.table_row)
+        Tick::Idle
     }
 
     fn request(&mut self, hold: u8) {
@@ -214,7 +210,7 @@ impl FrameState {
     pub fn validate(&self, timing: &Timing) -> Result<(), StateError> {
         let valid = self.cycle < timing.cycles_per_frame()
             && self.row <= LAST_ROW
-            && self.table_row <= self.row
+            && self.table_row <= self.row + 1
             && self.stack_index < 4
             && self.backdrop < 16;
         if valid {
