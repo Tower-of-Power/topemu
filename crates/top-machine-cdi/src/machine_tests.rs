@@ -226,7 +226,7 @@ fn a_launch_gives_the_battery_ram_and_the_date() {
             away,
             ..launch(HZ50, &rom)
         };
-        Machine::new(launch).unwrap()
+        Machine::<Mc68000>::new(launch).unwrap()
     };
     let later = CivilTime::new(CivilTime::Y2000.seconds() + 86_399).unwrap();
     // A new clock runs from the date of the session.
@@ -263,7 +263,7 @@ fn a_launch_gives_the_battery_ram_and_the_date() {
         ..launch(HZ50, &rom)
     };
     assert!(matches!(
-        Machine::new(missing),
+        Machine::<Mc68000>::new(missing),
         Err(LaunchError::NoSystemRom)
     ));
 }
