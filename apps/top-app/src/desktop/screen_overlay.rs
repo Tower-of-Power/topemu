@@ -165,7 +165,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
-    fn choose_overlay(&mut self, key: String, slot: u8, path: &Path) {
+    pub(super) fn choose_overlay(&mut self, key: String, slot: u8, path: &Path) {
         // Settings are text: keep the old file when the name is not.
         let Some(file) = path.to_str() else {
             return self.report(t!("screen-overlay-name"));
