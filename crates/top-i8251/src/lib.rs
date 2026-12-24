@@ -3,7 +3,9 @@
 //!
 //! ## Used in
 //!
-//! Fujitsu FM Towns Marty; not wired into a machine yet.
+//! No machine instantiates it today. It was written for the serial port of the
+//! Fujitsu FM Towns computers. The FM Towns Marty console has no such port
+//! (U-4759), so this chip is no part of it.
 //!
 //! ## Overview
 //!

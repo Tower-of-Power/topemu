@@ -564,8 +564,11 @@
 //!     Control, Shift and Alt do not repeat, a reset on port `0602h` ends the
 //!     repeat, and a press or a repeat needs room for the release of each key
 //!     held, `single-source (Geartowns)`. The keys held follow the answer to a
-//!     reset as far as there is that room, `choice`
-//!     (U-4758).
+//!     reset as far as there is that room, `choice` (U-4758).
+//! 88. **No serial port.** The computers have one at `0A00h` to `0A0Bh`, with
+//!     interrupt 2. The console has none, `consensus` \[3]\[4], so interrupt 2
+//!     stays low. The ports read `FFh` and writes do nothing,
+//!     `single-source (Geartowns)` (U-4759).
 //!
 //! # Known unknowns
 //!
@@ -606,6 +609,7 @@
 //! - U-4756: how the bytes of the keyboard are paced.
 //! - U-4757: answers to a keyboard reset, also without a keyboard.
 //! - U-4758: a full queue, repeat of modifiers, keys held at a reset.
+//! - U-4759: what the ports of the missing serial port read.
 //!
 //! # References
 //!
@@ -645,7 +649,8 @@
 //!    `rtl/mainboard/towns_intctrl.sv`, `rtl/gatearray/towns_sprite.sv`,
 //!    `rtl/gatearray/towns_vram_ctrl.sv`,
 //!    `rtl/mainboard/towns_iccard.sv`,
-//!    `rtl/mainboard/towns_padport.sv`, `rtl/mainboard/towns_keyboard.sv`.
+//!    `rtl/mainboard/towns_padport.sv`, `rtl/mainboard/towns_keyboard.sv`,
+//!    `rtl/mainboard/towns_rs232.sv`.
 //! 5. MAME, commit `938df4c2`: `fujitsu/fmtowns.cpp`, console memory map and
 //!    firmware digests.
 //!

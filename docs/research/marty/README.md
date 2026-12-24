@@ -181,15 +181,17 @@ what \[FMT] or \[GT] adds for the Marty.
 | `05C0/05C2` | expansion interrupt mask and status, bit 3 | |
 | `05C8`, `05CA` | text RAM written flag, cleared by reading; write clears the vertical interrupt | |
 | `0600–0604` | keyboard controller | section 10 |
-| `0A00–0A0B` | serial port, 8251 type | |
 | `3000–3FFE` | settings RAM on even addresses | |
 | `FD90–FD96`, `FD98–FD9F`, `FDA0` | palettes; digital palette; layer enable and sync status | section 7 |
 | `FF80–FF99`, `FFA0` | FM-R video, kanji font and buzzer registers, the same as at `CFF80` in memory (`consensus` of \[GT] and \[M-MAP]) | section 4 |
 
-Not on the console: SCSI (`0C30h`), memory wait registers (`05E2h`).
+Not on the console: SCSI (`0C30h`), memory wait registers (`05E2h`), and the
+serial port that the computers have at `0A00–0A0B` (`consensus` of \[GT] and
+the FPGA core; what the ports read: U-4759).
 
 **Interval timers** \[TDB 55–96]. Channels 0, 1, 2 count 307.2 kHz; channel 4
-counts 1.2288 MHz for the serial port; 3 and 5 are reserved. Modes: 3 on
+counts 1.2288 MHz for the serial port of the computers; 3 and 5 are
+reserved. Modes: 3 on
 channels 0, 2 and 4, 0 on channel 1. Channel 2 is the buzzer. A timeout of
 channel 1 is cleared by writing its counter; on the console it is already set
 at power-on (`single-source (Geartowns)`).
@@ -207,8 +209,8 @@ interval. Disabling drops a pending request.
 |---|---|---|---|
 | 0 | timers | 8 | SCSI (absent) |
 | 1 | keyboard | 9 | CD controller |
-| 2 | serial | 10 | expansion |
-| 3 | external serial | 11 | vertical sync |
+| 2 | serial (absent) | 10 | expansion |
+| 3 | external serial (absent) | 11 | vertical sync |
 | 4, 5 | expansion | 12 | printer |
 | 6 | floppy | 13 | FM and PCM |
 | 7 | cascade | 14, 15 | expansion, reserved |
@@ -418,7 +420,7 @@ not depend on it. A compatibility table, keyed by media hash, is a ticket.
 | PCM sound | `top-audio` (`rf5c164`) | Same eight-channel model, wave RAM and register model. To check: 27-bit address, the 10-bit output, the block interrupt flags, and board code in the same file (see also U-0022). |
 | Disc media | `top-disc` | Media, layout, error correction and ISO 9660 are reused. The controller and drive are new. |
 | 8086-family processor | `top-v30mz` (staged) | Shares ModRM decoding for 16-bit addresses and the 8/16-bit flag arithmetic, through a small leaf crate that neither processor crate owns. |
-| Interrupt controller, timers, DMA, serial, floppy controller, clock chip | none | New generic chip crates. Other PC-style systems can use them. |
+| Interrupt controller, timers, DMA, floppy controller, clock chip | none | New generic chip crates. Other PC-style systems can use them. |
 | State, time, bus | `top-state`, `top-time`, `top-bus` | As for every family. |
 
 What the two processors cannot share: operand and address size prefixes, the

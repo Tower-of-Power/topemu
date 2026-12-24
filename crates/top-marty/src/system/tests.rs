@@ -256,7 +256,9 @@ fn settings_are_one_storage() {
 #[test]
 fn unmapped_ports_read_ones_and_devices_are_left_alone() {
     let (mut s, mut m) = (system(), memory());
-    for port in [0x0022, 0x0034, 0x0c30, 0x05e2, 0x05e8, 0x8000] {
+    for port in [
+        0x0022, 0x0034, 0x0a00, 0x0a0a, 0x0a0b, 0x0c30, 0x05e2, 0x05e8, 0x8000,
+    ] {
         assert_eq!(s.read(port, LATER, &m), Some(0xff), "{port:04x}");
         assert!(s.write(port, 0, &mut m));
     }
