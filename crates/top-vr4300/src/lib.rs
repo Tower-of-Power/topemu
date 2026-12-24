@@ -42,7 +42,7 @@
 //!  3   EntryLo1   64     as EntryLo0
 //!  4   Context    64     PTEBase (63..23)             BadVPN2 set on a miss
 //!  5   PageMask   32     mask (24..13)
-//!  6   Wired      32     (5..0)                       a write sets Random to 31
+//!  6   Wired      32     (5..0)                       a write sets Random to 31, one instruction late
 //!  8   BadVAddr   64     read only
 //!  9   Count      32     all                          +1 every second clock
 //! 10   EntryHi    64     R (63..62), VPN2, ASID (7..0)
@@ -99,7 +99,8 @@
 //!
 //! # Known unknowns
 //!
-//! - U-5101: latency of each CP0 write as software observes it.
+//! - U-5101: latency of each CP0 write as software observes it, except
+//!   `Wired` on `Random`.
 //! - U-5102: whether an instruction that stalls the pipeline steps `Random`
 //!   once or once per clock.
 //! - U-5103: how long memory takes to answer.

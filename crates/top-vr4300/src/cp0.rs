@@ -226,6 +226,9 @@ pub struct Cp0 {
     /// The last value written to any register, read back through the
     /// reserved ones.
     pub latch: u64,
+    /// Instructions until a write to `Wired` sets `Random` to 31, the write
+    /// included.
+    pub random_reset: u8,
 }
 
 /// Sign-extends a 32-bit register value, as a 64-bit move from CP0 sees it.
@@ -244,6 +247,7 @@ impl Cp0 {
         self.config = CONFIG_FIXED | CONFIG_BIG_ENDIAN | (self.config & 0b1111);
         self.random = RANDOM_TOP;
         self.wired = 0;
+        self.random_reset = 0;
     }
 
     /// A soft reset taken at `pc`. Returns the address execution continues
@@ -272,7 +276,21 @@ impl Cp0 {
     /// returns to 31 after the value of `Wired`. With `Wired` above 31 it
     /// passes through all 64 values (`hardware-verified` \[3], test
     /// `Random (decrement)`).
+    ///
+    /// A write to `Wired` sets `Random` to 31 one instruction late: the
+    /// instruction after the write still reads the old sequence, the next one
+    /// reads 31 (`hardware-verified` \[3], test `Random (read early)`).
     pub fn step_random(&mut self) {
+        match self.random_reset {
+            0 => self.count_random(),
+            1 => self.random = RANDOM_TOP,
+            // The write itself has counted already.
+            _ => {}
+        }
+        self.random_reset = self.random_reset.saturating_sub(1);
+    }
+
+    fn count_random(&mut self) {
         self.random = if self.random == self.wired {
             RANDOM_TOP
         } else {
@@ -422,8 +440,11 @@ impl Cp0 {
             }
             Register::PageMask => self.page_mask = low & PAGE_MASK_MASK,
             Register::Wired => {
+                // The write still counts as an ordinary instruction for
+                // `Random`, against the old bound.
+                self.count_random();
                 self.wired = low & WIRED_MASK;
-                self.random = RANDOM_TOP;
+                self.random_reset = 2;
             }
             Register::Count => self.count = low,
             Register::EntryHi => self.entry_hi = value & ENTRY_HI_MASK,
@@ -467,4 +488,5 @@ pod_struct!(Cp0 {
     13 => status: u32, 14 => cause: u32, 15 => epc: u64, 16 => prid: u32, 17 => config: u32,
     18 => ll_addr: u32, 19 => watch_lo: u32, 20 => watch_hi: u32, 21 => x_context: u64,
     22 => parity_error: u32, 23 => tag_lo: u32, 24 => error_epc: u64, 25 => latch: u64,
+    26 => random_reset: u8,
 });
