@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0059 — Nintendo 64 family
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: [plan](../research/n64/plan.md) (decisions D1 to D17), [hardware note](../research/n64/hardware.md), the specifications in `crates/top-n64`, `crates/top-vr4300`, `crates/top-rsp`, `crates/top-rdp` and `crates/top-joybus`, [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0041](0041-pluggable-connections-mega-drive.md), [ADR-0053](0053-playstation-family.md), [ADR-0056](0056-saturn-family.md), [ADR-0060](0060-dreamcast-family.md), [ADR-0063](0063-video-frame-contract-views-interlace-rasters.md), epic #2822
@@ -106,8 +106,8 @@ the video clock. No rate in `top-time` is a multiple of 187.5 MHz.
    its rows are append-only.
 3. Chunk tags start with `N6`.
 4. The behaviour epoch starts at 1. The identity also carries the timebase
-   revision (§2), the tie revision (§4), the video standard, and whether the
-   machine started from a PIF image or by direct boot (§6).
+   revision (§2), the tie revision and the RDP cost revision (§4), the video
+   standard, and whether the machine started from a PIF image or by direct boot (§6).
 5. Append one video source, `SourceId::N64Vi`, with the next free value at
    merge. Its samples are RGB888: the output has more than five bits for each
    colour in both frame buffer formats.
@@ -172,9 +172,43 @@ A part that has started before the target is complete, and its effects carry
 positions before the target. Nothing carries a position at or after it.
 
 The RDP writes a span at the tick at which the span starts. The real chip writes
-pixels while it walks the span, and its rate is not known (U-5135). A program
-that reads a frame buffer while the RDP is drawing in the same line can see a
-difference. That is a stated limit of tie revision 1.
+pixels while it walks the span. A program that reads a frame buffer while the RDP
+is drawing in the same line can see a difference. That is a stated limit of tie
+revision 1.
+
+**RDP cost.** The tick of the next part is the tick of this part plus its cost:
+
+| Part | RCP clocks | Source |
+| --- | ---: | --- |
+| Span, one-cycle mode | pixels + 1 | wiki: one clock per pixel, one dead clock per line |
+| Span, two-cycle mode | 2 x pixels + 1 | wiki: two clocks per pixel; the dead clock is carried over from one-cycle mode |
+| Span, fill or copy mode | 64-bit groups + 1 | wiki: 64 bits at a time; one group per clock is a `choice` for fill, and so is the dead clock for both |
+| Line of a primitive above the scissor, or with no pixel | 1 | wiki for the lines above; `choice` for the others |
+| Row of a texture load | 64-bit words read + 1 | `choice`, by analogy with copy mode |
+| No-operation, `SyncLoad`, `SyncTile`, `SyncPipe` | 1, 25, 33, 50 | wiki |
+| Any other command, for each of its words | 1 | `choice` |
+
+- "Pixels" are those inside the scissor. A `LoadBlock` is one row, and a palette
+  entry counts as one word.
+- A primitive costs its words first and then its spans.
+- "Wiki" is the N64brew wiki, pages *Pipeline* and *Commands* of the Reality
+  Display Processor, read 2026-12-24. The reference emulator gives no numbers:
+  it runs a whole list in no time.
+- Waits for RDRAM are not counted, so the result is a lower bound while U-5135
+  is open.
+
+The status register follows from the same costs:
+
+- `CMD_BUSY` is set from the start of a transfer until the last command it holds
+  has ended.
+- `PIPE_BUSY` is set from the start of a transfer until a `SyncFull` ends.
+- `TMEM_BUSY` is set while a texture load runs.
+- `SyncFull` starts when the parts before it have ended and costs its one word.
+  The RDP interrupt is raised at the tick at which it ends.
+
+The rule is one function in `top-rdp`. It is RDP cost revision 1, and the
+revision is part of the identity. A change is a new revision and a new behaviour
+epoch.
 
 `top-vr4300` runs a whole instruction in one call today, and `Cpu::step` makes
 all its accesses at the start. It becomes a call that runs one part before the
@@ -274,6 +308,8 @@ Each of these is a later ticket or a checklist line of the epic:
 - An interrupt raised on the tick at which an instruction starts is taken before
   that instruction.
 - A permutation of the tie list is rejected by a test that names the revision.
+- A test pins each row of the RDP cost table and names the cost revision. A list
+  that ends in `SyncFull` raises its interrupt at the tick that the table gives.
 - Save, restore and run gives the same state as an uninterrupted run, with the
   cut in a branch delay slot, between the write-back and the fill of a cache
   line, between two rows of a DMA, between two spans of a triangle, and inside a
