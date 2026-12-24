@@ -243,6 +243,27 @@ struct FrontScalars {
     reset_held: bool,
 }
 
+/// A card in a slot. An empty slot has none.
+#[derive(Clone, Copy, Pod)]
+struct CardScalars {
+    #[id(1)]
+    card: MemoryCard,
+    /// Its tag, zeros for a card that the host did not name (ADR-0070 T2).
+    #[id(2)]
+    unit: [u8; 32],
+}
+
+/// Why a state is refused that was saved with other cards in the slots.
+pub const OTHER_CARD: &str = "Memory card";
+
+impl Scalars {
+    /// The tag of the card in each slot.
+    #[must_use]
+    pub fn cards(&self) -> [Option<[u8; 32]>; 2] {
+        [self.card_one, self.card_two].map(|card| card.map(|card| card.unit))
+    }
+}
+
 /// Every scalar of the machine, one instance per unit.
 #[derive(Clone, Copy, Pod)]
 pub struct Scalars {
@@ -265,11 +286,11 @@ pub struct Scalars {
     #[id(9)]
     pad_one: Option<DigitalPad>,
     #[id(10)]
-    card_one: Option<MemoryCard>,
+    card_one: Option<CardScalars>,
     #[id(11)]
     pad_two: Option<DigitalPad>,
     #[id(12)]
-    card_two: Option<MemoryCard>,
+    card_two: Option<CardScalars>,
     #[id(13)]
     serial: SerialPort,
     #[id(14)]
@@ -296,9 +317,9 @@ macro_rules! instances {
         $visit!(drive, DriveScalars, [4, 1, 0, 0], *b"PXDR", 2_u16);
         $visit!(front, FrontScalars, [5, 0, 0, 0], *b"PXFP", 2_u16);
         $visit!(pad_one, Option<DigitalPad>, [5, 1, 1, 0], *b"PXPD", 1_u16);
-        $visit!(card_one, Option<MemoryCard>, [5, 1, 2, 0], *b"PXMC", 1_u16);
+        $visit!(card_one, Option<CardScalars>, [5, 1, 2, 0], *b"PXMC", 2_u16);
         $visit!(pad_two, Option<DigitalPad>, [5, 2, 1, 0], *b"PXPD", 1_u16);
-        $visit!(card_two, Option<MemoryCard>, [5, 2, 2, 0], *b"PXMC", 1_u16);
+        $visit!(card_two, Option<CardScalars>, [5, 2, 2, 0], *b"PXMC", 2_u16);
         $visit!(serial, SerialPort, [6, 0, 0, 0], *b"PXSR", 1_u16);
         $visit!(sound, Sound, [8, 0, 0, 0], *b"PXAU", 1_u16);
     };
@@ -319,10 +340,16 @@ impl Machine {
 
     /// Captures every scalar of the machine.
     #[must_use]
-    pub const fn scalars(&self) -> Scalars {
+    pub fn scalars(&self) -> Scalars {
         let board = &self.board;
         let [pad_one, pad_two] = board.front.pads();
-        let [card_one, card_two] = board.front.cards();
+        let cards = board.front.cards();
+        let [card_one, card_two] = [0, 1].map(|slot| {
+            cards[slot].map(|card| CardScalars {
+                card,
+                unit: board.card_units[slot],
+            })
+        });
         let (controller, drive) = board.drive.state();
         Scalars {
             board: BoardScalars {
@@ -448,8 +475,10 @@ impl Stateful for Machine {
         board.reset_held = s.front.reset_held;
         board.front.set_pad(0, s.pad_one);
         board.front.set_pad(1, s.pad_two);
-        board.front.set_card(0, s.card_one);
-        board.front.set_card(1, s.card_two);
+        for (slot, card) in [s.card_one, s.card_two].into_iter().enumerate() {
+            board.front.set_card(slot, card.map(|card| card.card));
+            board.card_units[slot] = card.map_or([0; 32], |card| card.unit);
+        }
         board.serial = s.serial;
         board.sound = s.sound;
     }
@@ -558,6 +587,14 @@ impl FileMachine for Machine {
         }
         instances!(visit);
         Ok(())
+    }
+
+    fn admits_file(&self, s: &Scalars) -> Result<(), StateError> {
+        if s.cards() == self.scalars().cards() {
+            Ok(())
+        } else {
+            Err(StateError::IncompatibleOption(OTHER_CARD))
+        }
     }
 }
 

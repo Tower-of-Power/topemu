@@ -191,6 +191,16 @@ impl Machine {
             Some(contents) => memory.replace(contents),
             None => memory.erase(),
         }
+        self.board.card_units[slot] = [0; 32];
+    }
+
+    /// Puts the card with this tag into slot 0 or 1, as [`Self::set_card`].
+    ///
+    /// # Panics
+    /// Panics for another slot.
+    pub fn insert_card(&mut self, slot: usize, unit: [u8; 32], contents: &[u8; CARD_LEN]) {
+        self.set_card(slot, Some(contents));
+        self.board.card_units[slot] = unit;
     }
 
     /// The contents of the card in slot 0 or 1, if there is one.

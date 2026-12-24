@@ -462,6 +462,14 @@ pub trait FileMachine: Stateful {
     ) -> Result<(), StateError> {
         Self::validate_cut(s, config, cut)
     }
+    /// Whether this running machine takes the File. Its scalars are valid here
+    /// and nothing has changed yet. A slot of the same run does not ask, because
+    /// a rollback goes back to before something was plugged in.
+    /// # Errors
+    /// Refuses a File of a machine with something else in a socket.
+    fn admits_file(&self, _s: &Self::Scalars) -> Result<(), StateError> {
+        Ok(())
+    }
     /// Index of a selected manifest entry the host cannot currently supply.
     fn unavailable(_s: &Self::Scalars, _config: &Self::Config) -> Option<usize> {
         None
@@ -770,6 +778,7 @@ pub fn decode_checked<S: FileMachine>(
     machine.sys.visit_configured(&mut scratch.0, &mut r)?;
     S::validate_image(&scratch.0, machine.sys.config(), cut)?;
     machine.sys.validate_attachments(&scratch.0)?;
+    machine.sys.admits_file(&scratch.0)?;
     let unavailable = S::unavailable(&scratch.0, machine.sys.config());
     if let Some(index) = unavailable {
         if index >= id.manifest.len() || policy == MediaPolicy::Require {

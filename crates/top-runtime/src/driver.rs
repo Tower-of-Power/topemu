@@ -4002,3 +4002,5 @@ mod repeat_tests;
 mod rewind_tests;
 #[cfg(test)]
 mod slot_tests;
+#[cfg(test)]
+mod unit_tests;
