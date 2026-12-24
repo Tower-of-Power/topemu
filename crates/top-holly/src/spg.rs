@@ -115,7 +115,9 @@ fn field_lines(regs: &CoreRegs, field2: bool) -> u32 {
     }
 }
 
-fn line_clocks(regs: &CoreRegs) -> u32 {
+/// Pixel clocks of a line (quirk 1).
+#[must_use]
+pub fn line_clocks(regs: &CoreRegs) -> u32 {
     SpgPair(regs.read(SPG_LOAD)).low() + 1
 }
 
@@ -130,6 +132,16 @@ const fn in_window(position: u32, start: u32, end: u32) -> bool {
 }
 
 impl Spg {
+    /// The position at `clock` of `line`.
+    #[must_use]
+    pub const fn at(field2: bool, line: u32, clock: u32) -> Self {
+        Self {
+            clock,
+            line,
+            field2,
+        }
+    }
+
     /// Pixel clock within the line.
     #[must_use]
     pub const fn clock(&self) -> u32 {
@@ -219,6 +231,15 @@ impl Spg {
         } else {
             end
         }
+    }
+
+    /// Clocks until the next field starts. Never zero.
+    #[must_use]
+    pub fn clocks_to_field(&self, regs: &CoreRegs) -> u32 {
+        let length = line_clocks(regs);
+        let lines = field_lines(regs, self.field2);
+        let left = lines.saturating_sub(self.line).max(1);
+        length.saturating_sub(self.clock).max(1) + (left - 1) * length
     }
 
     /// True during horizontal or vertical blanking (quirk 3).

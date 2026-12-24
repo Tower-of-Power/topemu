@@ -568,12 +568,17 @@ fn refuse_incompatible_disc(disc: &top_content::ResidentDisc) -> io::Result<()> 
         DiscIdentification::Identified(DiscFamily::PceCd) => Err(io::Error::other(
             "This disc is a PC Engine CD. Open it separately to play it.",
         )),
+        DiscIdentification::Identified(DiscFamily::PlayStation) => Err(io::Error::other(
+            "This disc is a PlayStation disc. Open it separately to play it.",
+        )),
         DiscIdentification::Identified(family) if family.is_import_only() => Err(io::Error::other(
             format!("{} disc launch is not available.", family.label()),
         )),
         DiscIdentification::Ambiguous { candidates }
             if !candidates.contains(DiscFamily::Sega)
-                && candidates.iter().any(DiscFamily::is_import_only) =>
+                && candidates
+                    .iter()
+                    .any(|family| family == DiscFamily::PlayStation || family.is_import_only()) =>
         {
             Err(io::Error::other(
                 "This disc has competing boot signatures. Open it separately to choose its system.",
