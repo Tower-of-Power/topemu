@@ -4251,6 +4251,10 @@ name = "top-machine-wswan"
 version = "0.1.0"
 dependencies = [
  "sha1",
+ "sha2 0.10.9",
+ "top-core",
+ "top-state",
+ "top-time",
  "top-v30mz",
  "top-wswan",
 ]
@@ -5086,6 +5090,7 @@ dependencies = [
  "top-machine-psx",
  "top-machine-tdo",
  "top-machine-vb",
+ "top-machine-wswan",
  "top-state",
 ]
 

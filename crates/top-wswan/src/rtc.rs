@@ -56,6 +56,8 @@
 //! 2. `WSdev` wiki, "Real-Time Clock",
 //!    <https://ws.nesdev.org/wiki/Real-Time_Clock>
 
+use top_state::Pod;
+
 use crate::cart::{
     RTC_24_HOURS, RTC_POWER_LOST, RTC_POWER_ON_ALARM, RTC_POWER_ON_CONFIGURATION, RtcCommand,
     rtc_field,
@@ -75,18 +77,25 @@ const MODE_MINUTE: u8 = 0x08;
 const MODE_ALARM: u8 = 0x20;
 
 /// Date and time. Binary, except the second.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct DateTime {
     /// Years since 2000.
+    #[id(1)]
     pub year: u8,
+    #[id(2)]
     pub month: u8,
+    #[id(3)]
     pub day: u8,
     /// Counts by itself; by convention zero is a Sunday.
+    #[id(4)]
     pub weekday: u8,
     /// `0..=23` in both hour modes.
+    #[id(5)]
     pub hour: u8,
+    #[id(6)]
     pub minute: u8,
     /// BCD, because the chip keeps an impossible value.
+    #[id(7)]
     pub second: u8,
 }
 
@@ -101,6 +110,18 @@ impl DateTime {
         minute: 0,
         second: 0,
     };
+
+    /// Whether the chip can hold these values.
+    #[must_use]
+    pub const fn valid(self) -> bool {
+        self.year < 100
+            && matches!(self.month, 1..=12)
+            && matches!(self.day, 1..=31)
+            && self.weekday < 7
+            && self.hour < 24
+            && self.minute < 60
+            && self.second < 0x80
+    }
 
     const fn month_days(self) -> u8 {
         match self.month {
@@ -167,14 +188,19 @@ const fn bounded(value: u8, low: u8, high: u8) -> u8 {
 }
 
 /// The clock chip.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Clock {
+    #[id(1)]
     pub date: DateTime,
+    #[id(2)]
     pub configuration: u8,
     /// The alarm register in the order the bytes are sent.
+    #[id(3)]
     pub alarm: [u8; 2],
+    #[id(4)]
     latched: bool,
     /// Time at which the running second began.
+    #[id(5)]
     second_start: u64,
 }
 
@@ -313,32 +339,42 @@ impl Clock {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Where a transaction stands. Its command is the one in the port.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[repr(u8)]
 enum Phase {
     #[default]
-    Idle,
+    Idle = 0,
     /// The command byte goes out.
-    Command(RtcCommand),
+    Command = 1,
     /// A payload byte moves.
-    Payload(RtcCommand),
+    Payload = 2,
     /// Ready for the program's next access to the data port.
-    Program(RtcCommand),
+    Program = 3,
 }
 
 /// Ports `0xCA` and `0xCB` of the 2003. Times are processor clocks since
 /// power-on and never go back.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
 pub struct Interface {
     /// The chip, if the board has one.
+    #[id(1)]
     pub clock: Option<Clock>,
     /// Command and busy bit.
+    #[id(2)]
     command: u8,
+    #[id(3)]
     ready: bool,
+    #[id(4)]
     data: u8,
+    #[id(5)]
     phase: Phase,
     /// When the byte that is moving is complete.
+    #[id(6)]
     due: u64,
+    #[id(7)]
     position: u8,
+    #[id(8)]
     payload: [u8; 7],
 }
 
@@ -351,9 +387,26 @@ impl Interface {
         }
     }
 
+    /// Whether the port can be in this state after [`Self::run`] at `time`.
+    #[must_use]
+    pub fn valid(&self, time: u64) -> bool {
+        let moving = matches!(self.phase, Phase::Command | Phase::Payload);
+        let transaction = RtcCommand::from_port(self.command).is_some_and(|command| {
+            self.phase == Phase::Command || self.position < command.payload_bytes()
+        });
+        self.command < 0x20
+            && (self.phase == Phase::Idle || transaction)
+            && (!moving || self.due > time && self.due - time <= BYTE_CLOCKS)
+            && self.clock.is_none_or(|clock| {
+                clock.date.valid()
+                    && clock.second_start <= time
+                    && time - clock.second_start < SECOND
+            })
+    }
+
     /// Lets the time up to `until` pass.
     pub fn run(&mut self, until: u64) {
-        while matches!(self.phase, Phase::Command(_) | Phase::Payload(_)) && self.due <= until {
+        while matches!(self.phase, Phase::Command | Phase::Payload) && self.due <= until {
             let time = self.due;
             self.run_clock(time);
             self.byte_done(time);
@@ -368,8 +421,12 @@ impl Interface {
     }
 
     fn byte_done(&mut self, time: u64) {
+        let Some(command) = RtcCommand::from_port(self.command) else {
+            self.phase = Phase::Idle;
+            return;
+        };
         match self.phase {
-            Phase::Command(command) => {
+            Phase::Command => {
                 if command.payload_bytes() == 0 {
                     self.finish(command, time);
                     return;
@@ -383,10 +440,10 @@ impl Interface {
                     self.payload[0] = self.data;
                 }
                 self.position = 0;
-                self.phase = Phase::Payload(command);
+                self.phase = Phase::Payload;
                 self.due = time + BYTE_CLOCKS;
             }
-            Phase::Payload(command) => {
+            Phase::Payload => {
                 if command.is_read() {
                     self.data = self.payload[usize::from(self.position)];
                 }
@@ -395,10 +452,10 @@ impl Interface {
                 if self.position == command.payload_bytes() {
                     self.finish(command, time);
                 } else {
-                    self.phase = Phase::Program(command);
+                    self.phase = Phase::Program;
                 }
             }
-            Phase::Idle | Phase::Program(_) => {}
+            Phase::Idle | Phase::Program => {}
         }
     }
 
@@ -423,7 +480,11 @@ impl Interface {
         self.command = value & 0x1F;
         self.ready = false;
         self.due = time + BYTE_CLOCKS;
-        self.phase = RtcCommand::from_port(value).map_or(Phase::Idle, Phase::Command);
+        self.phase = if RtcCommand::from_port(value).is_some() {
+            Phase::Command
+        } else {
+            Phase::Idle
+        };
     }
 
     /// Reads port `0xCB`.
@@ -441,15 +502,16 @@ impl Interface {
     }
 
     fn data_access(&mut self, read: bool, time: u64) {
+        let direction = RtcCommand::from_port(self.command).map(RtcCommand::is_read);
         match self.phase {
             Phase::Idle => self.ready = false,
-            Phase::Program(command) if command.is_read() == read => {
+            Phase::Program if direction == Some(read) => {
                 if !read {
                     self.payload[usize::from(self.position)] = self.data;
                 }
                 self.ready = false;
                 self.due = time + BYTE_CLOCKS;
-                self.phase = Phase::Payload(command);
+                self.phase = Phase::Payload;
             }
             _ => {}
         }

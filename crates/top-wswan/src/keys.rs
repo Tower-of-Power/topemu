@@ -2,6 +2,8 @@
 //! Key matrix at port `0xB5` (crate header \[16], `single-source (WSdev)`).
 //! The volume and power buttons are not readable.
 
+use top_state::Pod;
+
 /// The eleven readable buttons. The discriminant is the bit in [`Held`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -21,22 +23,34 @@ pub enum Button {
 
 /// Buttons held down, one bit per [`Button`]. The bit order is the 12-bit
 /// mask convention of the page (Y4..Y1, X4..X1, then B, A, Start).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Held(pub u16);
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+pub struct Held {
+    #[id(1)]
+    bits: u16,
+}
 
 impl Held {
+    /// Every button.
+    const ALL: u16 = 0x0FF7;
+
+    /// Whether no other bit is set.
+    #[must_use]
+    pub const fn valid(self) -> bool {
+        self.bits & !Self::ALL == 0
+    }
+
     /// The button is down.
     #[must_use]
     pub const fn is_down(self, button: Button) -> bool {
-        self.0 & (1 << (button as u8)) != 0
+        self.bits & (1 << (button as u8)) != 0
     }
 
     /// Sets or clears a button.
     pub fn set(&mut self, button: Button, down: bool) {
         if down {
-            self.0 |= 1 << (button as u8);
+            self.bits |= 1 << (button as u8);
         } else {
-            self.0 &= !(1 << (button as u8));
+            self.bits &= !(1 << (button as u8));
         }
     }
 }

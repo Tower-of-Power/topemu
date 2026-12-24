@@ -41,6 +41,11 @@ pub struct General {
     pub control: u8,
 }
 
+/// Processor clocks before the first word of a transfer of the general unit.
+pub const SETUP_CLOCKS: u32 = 5;
+/// Processor clocks of a word of it.
+pub const WORD_CLOCKS: u32 = 2;
+
 impl General {
     /// Words still to copy.
     #[must_use]
@@ -52,7 +57,11 @@ impl General {
     /// and nothing for an empty or refused transfer.
     #[must_use]
     pub const fn cost(words: u16) -> u32 {
-        if words == 0 { 0 } else { 5 + 2 * words as u32 }
+        if words == 0 {
+            0
+        } else {
+            SETUP_CLOCKS + WORD_CLOCKS * words as u32
+        }
     }
 }
 
@@ -144,6 +153,16 @@ pub struct Sound {
 /// `ref: Mesen2@b9fa69dd:Core/WS/WsDmaController.cpp:51-97`,
 /// `ref: Mesen2@b9fa69dd:Core/WS/WsDmaController.cpp:145-195`.
 impl Sound {
+    /// Whether the unit can be in this state.
+    #[must_use]
+    pub const fn valid(&self) -> bool {
+        const LIMIT: u32 = 0x10_0000;
+        self.source < LIMIT
+            && self.length < LIMIT
+            && self.source_shadow < LIMIT
+            && self.length_shadow < LIMIT
+    }
+
     /// The turn of the unit in a sample window: the address to read when a
     /// transfer is due. [`Self::transfer`] must follow.
     pub const fn turn(&mut self) -> Option<u32> {
