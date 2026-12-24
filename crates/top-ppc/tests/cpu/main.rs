@@ -8,8 +8,11 @@
     reason = "register words are cut to size on purpose"
 )]
 
+mod debug;
 mod integer;
 mod manual;
+mod state;
+mod timing;
 mod translation;
 
 use top_ppc::reg::msr;

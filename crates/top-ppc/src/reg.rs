@@ -127,6 +127,14 @@ pub mod hid0 {
     pub const DLOCK: u32 = 0x0000_1000;
 }
 
+/// Fields of the instruction address breakpoint register \[1] p. 2-11.
+pub mod iabr {
+    /// Word address the breakpoint matches.
+    pub const ADDRESS: u32 = 0xFFFF_FFFC;
+    /// The breakpoint is on. The bit below it is ignored \[1] p. 4-35.
+    pub const ENABLE: u32 = 0x0000_0002;
+}
+
 /// `FPSCR` bits (`fpu` header).
 pub mod fpscr {
     /// Some exception bit changed from 0 to 1.

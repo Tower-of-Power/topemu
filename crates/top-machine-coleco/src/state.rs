@@ -24,6 +24,7 @@ use crate::{
     BEHAVIOUR_EPOCH, Cartridge, Config, ControllerBay, ControllerMode, EepromPart, Expansion,
     MACHINE_TAG, PortDevice, VideoStandard,
     board::{BOARD_PATH, Board, CPU_CONFIG, Latches, MODULE_PATH, SOUND_CONFIG, VIDEO_PATH},
+    input::Inputs,
     machine::Machine,
     run::{Wires, valid_cut},
 };
@@ -34,6 +35,7 @@ const CARTRIDGE_PATH: [u8; 4] = [4, 0, 0, 0];
 const MODULE_SOUND_PATH: [u8; 4] = [5, 1, 1, 0];
 const CONTROLLER_PATH: [u8; 4] = [6, 0, 0, 0];
 const AUDIO_PATH: [u8; 4] = [7, 0, 0, 0];
+const INPUT_PATH: [u8; 4] = [8, 0, 0, 0];
 
 const BOARD_CHUNK: [u8; 4] = *b"CLBD";
 const BOARD_VERSION: u16 = 1;
@@ -303,6 +305,8 @@ pub struct Scalars {
     controllers: ControllerScalars,
     #[id(9)]
     audio: PsgMixer,
+    #[id(10)]
+    inputs: Inputs,
 }
 
 macro_rules! instances {
@@ -322,6 +326,7 @@ macro_rules! instances {
             1_u16
         );
         $visit!(audio, PsgMixer, AUDIO_PATH, *b"CLAU", 1_u16);
+        $visit!(inputs, Inputs, INPUT_PATH, *b"CLIN", 1_u16);
     };
 }
 
@@ -368,6 +373,7 @@ impl Machine {
                 .map_or_else(no_module_sound, AyChip::snapshot),
             controllers: ControllerScalars::capture(latches.bay),
             audio: latches.mixer,
+            inputs: self.inputs,
         }
     }
 }
@@ -390,6 +396,7 @@ impl Stateful for Machine {
     fn load_scalars(&mut self, s: &Scalars) {
         self.cpu.load_scalars(&s.cpu);
         self.wires = s.board.wires;
+        self.inputs = s.inputs;
         self.board.restore_latches(&Latches {
             mode: s.board.mode,
             fired: s.board.fired,
@@ -437,6 +444,10 @@ impl Stateful for Machine {
             || !s.audio.valid(timing::TICKS_PER_SECOND)
             || sound.ticks_until_input() != clock - at % clock
             || s.board.fired.into_iter().flatten().any(|fired| fired > at)
+            || !s
+                .controllers
+                .bay()
+                .is_some_and(|bay| s.inputs.valid_at(bay, at))
         {
             return Err(StateError::InvalidScalar);
         }

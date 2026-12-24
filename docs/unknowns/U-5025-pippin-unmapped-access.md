@@ -11,6 +11,6 @@ filed_from: "[Pippin board specification](../../crates/top-pippin/src/lib.rs)"
 
 - **Question** — What does the board do for an access no device answers, and for a write to ROM?
 - **Why it matters** — The ROM probes for devices by touching their addresses.
-- **What the references say** — Not stated in what was read. Boards of the generation can end the transfer with an error (machine check) or let the read float.
+- **What the references say** — DingusPPC `82aa59be` returns all ones for a data read that nothing answers, drops the write, and stops at an instruction fetch (`cpu/ppc/ppcmmu.cpp:800-910`, `1230-1240`). A configuration read of an absent device returns all ones too. Boards of the generation can also end the transfer with an error (machine check).
 - **How it could be settled** — Research ticket R-MAP; reference emulator comparison at boot milestone 1.
-- **Current implementation choice** — Reads and writes to unknown regions end with a transfer error. Writes to ROM are ignored. Both are counted in `Memory::unanswered`.
+- **Current implementation choice** — As the reference: ones for a data read, dropped writes, an error for a fetch. Writes to ROM are ignored. All are counted in `Memory::unanswered`.

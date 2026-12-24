@@ -27,4 +27,4 @@ A test program with small limits that reads the pointers and the memory behind t
 
 ## Current implementation choice
 
-Nothing is implemented. `ParaType::Reserved` and a `None` list type are explicit values for the caller.
+The input stage (`crates/top-holly/src/ta.rs`) raises the illegal parameter interrupt, drops the 32-byte unit and reads the next one as a new parameter. It does the same for a vertex without a global parameter, a sprite in a modifier volume list, and floating colour with two volumes. Overflow is not implemented.

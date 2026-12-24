@@ -417,13 +417,24 @@ fn a_bad_inner_stack_keeps_its_page_fault() {
 }
 
 #[test]
-fn enter_does_not_touch_the_page_of_the_new_stack_pointer() {
+fn enter_checks_the_page_of_the_new_stack_pointer() {
     // ENTER 1000h,0
     let mut b = paged(&[0xc8, 0x00, 0x10, 0x00], 0);
     b.r.gpr[gpr::ESP] = 0x1800;
+    b.r.gpr[gpr::EBP] = 0x1234;
+    b.poke(STACK, 0x17fe, 0xaaaa, Width::Word);
     b.map(0x1_0000, 0);
+    b.page_fault(0x1_07fe, 2);
+    assert_eq!(b.peek(STACK, 0x17fe, Width::Word), 0xaaaa);
+    b.map(0x1_0000, 0x1_0000 | ALL);
     b.done();
     assert_eq!(b.r.gpr[gpr::ESP], 0x07fe);
+    // ENTER 1001h,0 ends at the last byte of the segment, where a word would
+    // cross the limit.
+    let mut b = paged(&[0xc8, 0x01, 0x10, 0x00], 0);
+    b.r.gpr[gpr::ESP] = 0x1002;
+    b.map(0x1_f000, 0);
+    b.page_fault(0x1_ffff, 2);
 }
 
 #[test]
@@ -570,4 +581,117 @@ fn a_page_fault_on_the_way_to_virtual_8086_mode() {
     b.done();
     assert_eq!(b.r.mode(), Mode::Virtual8086);
     b.page_fault(0, 5);
+}
+
+/// `TR6` for the page at 5000h: valid, dirty, not user, writable.
+const COMMAND: u32 = 0x1234_5000 | VALID | TAG_DIRTY | TAG_USER >> 1 | TAG_WRITABLE;
+const PLACE: u32 = 0x0067_8000;
+const HIT: u32 = 1 << 4;
+
+/// Write `TR7`, then `TR6`, as a program does. Returns what both then hold.
+fn command(b: &mut Bench, tr6: u32, tr7: u32) -> (u32, u32) {
+    // MOV TR7, EBX; MOV TR6, EAX; MOV ECX, TR6; MOV EDX, TR7
+    b.r.eip = START;
+    b.code(&[
+        0x0f, 0x26, 0xfb, 0x0f, 0x26, 0xf0, 0x0f, 0x24, 0xf1, 0x0f, 0x24, 0xfa,
+    ]);
+    (b.r.gpr[gpr::EAX], b.r.gpr[gpr::EBX]) = (tr6, tr7);
+    for _ in 0..4 {
+        b.done();
+    }
+    (b.r.gpr[gpr::ECX], b.r.gpr[gpr::EDX])
+}
+
+#[test]
+fn a_test_write_is_found_by_a_test_lookup() {
+    for way in 0..4 {
+        let mut b = Bench::new(&[]);
+        let data = PLACE | HIT | way << 2;
+        assert_eq!(command(&mut b, COMMAND, data), (COMMAND, data));
+        // Another value in TR7, to see it replaced.
+        assert_eq!(
+            command(&mut b, COMMAND | 1, 0xffff_ffff),
+            (COMMAND | 1, data)
+        );
+        // Another page of the same set, and an entry that is not valid.
+        for miss in [COMMAND ^ 0x8000, COMMAND ^ VALID] {
+            let data = 0xabcd_e000 | HIT | 8;
+            assert_eq!(command(&mut b, miss | 1, data), (miss | 1, data & !HIT));
+        }
+        // A load of CR3 empties the cache.
+        b.r.eip = START;
+        b.code(&[0x0f, 0x22, 0xd8]);
+        b.done();
+        assert_eq!(command(&mut b, COMMAND | 1, 0).1, 0);
+    }
+}
+
+#[test]
+fn attribute_pairs_select_entries() {
+    for shift in [5, 7, 9] {
+        for value in 0..2 {
+            let others = COMMAND & !(3 << shift);
+            let stored = others | (1 << value) << shift;
+            for pair in 0..4 {
+                let mut b = Bench::new(&[]);
+                command(&mut b, stored, PLACE | HIT);
+                let (tr6, tr7) = command(&mut b, others | pair << shift | 1, 0);
+                // 01b takes a clear attribute, 10b a set one, 11b both.
+                if pair & 1 << value == 0 {
+                    assert_eq!((tr6, tr7), (others | pair << shift | 1, 0));
+                } else {
+                    assert_eq!((tr6, tr7), (stored | 1, PLACE | HIT));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn two_matches_are_a_miss_and_the_pointer_can_choose_the_way() {
+    let mut b = Bench::new(&[]);
+    // Without PL the ways fill in turn, whatever REP says.
+    for way in 0..4 {
+        command(&mut b, COMMAND + way * 0x8000, PLACE | 8);
+    }
+    for way in 0..4 {
+        let found = command(&mut b, (COMMAND + way * 0x8000) | 1, 0).1;
+        assert_eq!(found, PLACE | HIT | way << 2);
+    }
+    command(&mut b, COMMAND, PLACE | HIT | 3 << 2);
+    assert_eq!(command(&mut b, COMMAND | 1, 0).1, 0);
+}
+
+#[test]
+fn paging_uses_an_entry_that_a_test_wrote() {
+    // MOV AL, [0]: the page of DS goes to that of ES.
+    let mut b = Bench::new(&[]).paging();
+    let (data, extra) = (u32::from(DATA) << 4, u32::from(EXTRA) << 4);
+    assert_eq!((data | extra) % PAGE, 0);
+    b.poke(EXTRA, 0, 0x5a, Width::Byte);
+    let attributes = VALID | TAG_USER | TAG_WRITABLE;
+    // With paging off, as both manuals want it.
+    b.r.cr0 &= !CR0_PG;
+    command(&mut b, data | attributes, extra | HIT);
+    b.r.cr0 |= CR0_PG;
+    b.r.eip = START;
+    b.code(&[0xa0, 0, 0]);
+    b.done();
+    assert_eq!(b.r.gpr[gpr::EAX] & 0xff, 0x5a);
+}
+
+#[test]
+fn data_breakpoints_are_linear_addresses() {
+    // MOV [0], AL with its page elsewhere.
+    let mut b = Bench::new(&[0xa2, 0, 0]).paging();
+    let linear = u32::from(DATA) << 4;
+    b.map(linear, SECOND | ALL);
+    for (address, hit) in [(linear, 1), (SECOND, 0)] {
+        b.r.eip = START;
+        b.r.breakpoint[0] = address;
+        b.r.dr7 = 0x0001_0001;
+        let port = &mut Port::new(&mut b.ram);
+        let (step, _, hits) = crate::execute::step(&mut b.r, &mut b.tlb, port);
+        assert_eq!((step, hits), (Step::Done, hit));
+    }
 }

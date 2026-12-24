@@ -34,9 +34,22 @@
 //!    The bus stays locked while the processor updates an entry \[2, p. 34];
 //!    here that is the whole walk, and the update is one byte wide (both
 //!    `inferred`).
+//! 9. **Test commands** \[1, 10.6]\[3, 2.11.2]: a write to `TR6` runs one.
+//!    \[1] recommends paging off, and \[3] says that only this enables the test
+//!    hardware; here the commands also run with paging on (`inferred`, U-4736). With bit 0 clear it stores an entry:
+//!    address, valid bit and attributes from `TR6`, frame from `TR7`. With `PL`
+//!    set in `TR7` its `REP` field names the way, else the way is the next to
+//!    fill. The attribute is the first bit of its pair, also in a pair of
+//!    equal bits (`inferred`, U-4736).
+//! 10. **Lookup**, with bit 0 set: the address and the valid bit must be equal.
+//!     A pair 01b wants a clear attribute, 10b a set one, 11b takes either and
+//!     00b none \[3]. One match alone is a hit: `PL` is set, and the way, the
+//!     frame and the attributes come from the entry. Otherwise `PL` is clear
+//!     and the other fields stay (`inferred`, U-4736).
 //!
 //! \[1] Intel, *80386 Programmer's Reference Manual* (1986).
 //! \[2] Intel, *Intel386 SX Microprocessor*, 240187-008.
+//! \[3] Intel, *Intel386 DX Microprocessor*, 231630-011.
 
 use top_state::Pod;
 use top_x86::Width;
@@ -64,6 +77,19 @@ const VALID: u32 = 1 << 11;
 const TAG_DIRTY: u32 = 1 << 10;
 const TAG_USER: u32 = 1 << 8;
 const TAG_WRITABLE: u32 = 1 << 6;
+/// Attributes of a tag. The complement of each is one bit below it in `TR6`.
+const ATTRIBUTES: u32 = TAG_DIRTY | TAG_USER | TAG_WRITABLE;
+
+/// `TR6`: look an entry up instead of storing one.
+const TEST_LOOKUP: u32 = 1;
+/// `TR6`: the bits that hold a value.
+const TEST_COMMAND: u32 = FRAME | VALID | ATTRIBUTES | ATTRIBUTES >> 1 | TEST_LOOKUP;
+/// `TR7`: the way is given, or the lookup was a hit (`PL`, also `HT`).
+const TEST_HIT: u32 = 1 << 4;
+/// `TR7`: position of the way (`REP`).
+const TEST_WAY: u32 = 2;
+/// `TR7`: the bits that hold a value.
+pub(crate) const TEST_DATA: u32 = FRAME | TEST_HIT | 3 << TEST_WAY;
 
 /// One way of a set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
@@ -116,12 +142,58 @@ impl Tlb {
     /// Store a translation. The entry of the same page, if any, goes.
     fn insert(&mut self, linear: u32, entry: Entry) {
         let set = Self::set(linear);
-        let way = self.find(linear).unwrap_or_else(|| {
-            let next = usize::from(self.next[set]) % WAYS;
-            self.next[set] = ((next + 1) % WAYS) as u8;
-            next
-        });
+        let way = self.find(linear).unwrap_or_else(|| self.next_way(set));
         self.entries[set][way] = entry;
+    }
+
+    /// The way of a set to fill now.
+    fn next_way(&mut self, set: usize) -> usize {
+        let next = usize::from(self.next[set]) % WAYS;
+        self.next[set] = ((next + 1) % WAYS) as u8;
+        next
+    }
+
+    /// Run a command written to `TR6`, with the value of `TR7`. Returns both
+    /// registers after it.
+    pub(crate) fn test(&mut self, command: u32, data: u32) -> (u32, u32) {
+        let command = command & TEST_COMMAND;
+        let set = Self::set(command);
+        if command & TEST_LOOKUP != 0 {
+            return self.look_up(command, data);
+        }
+        let way = if data & TEST_HIT == 0 {
+            self.next_way(set)
+        } else {
+            (data >> TEST_WAY) as usize % WAYS
+        };
+        self.entries[set][way] = Entry {
+            tag: command & (FRAME | VALID | ATTRIBUTES),
+            frame: data & FRAME,
+        };
+        (command, data)
+    }
+
+    fn look_up(&self, command: u32, data: u32) -> (u32, u32) {
+        // Attributes for which the pair takes a set bit, and a clear one.
+        let (set, clear) = (command & ATTRIBUTES, command << 1 & ATTRIBUTES);
+        let mut matches =
+            self.entries[Self::set(command)]
+                .iter()
+                .enumerate()
+                .filter(|(_, Entry { tag, .. })| {
+                    let attributes = tag & ATTRIBUTES;
+                    (tag ^ command) & (FRAME | VALID) == 0
+                        && attributes & !set == 0
+                        && !attributes & ATTRIBUTES & !clear == 0
+                });
+        let (Some((way, entry)), None) = (matches.next(), matches.next()) else {
+            return (command, data & !TEST_HIT);
+        };
+        let attributes = entry.tag & ATTRIBUTES;
+        (
+            command & !(ATTRIBUTES | ATTRIBUTES >> 1) | attributes | (attributes ^ ATTRIBUTES) >> 1,
+            entry.frame | TEST_HIT | (way as u32) << TEST_WAY,
+        )
     }
 }
 

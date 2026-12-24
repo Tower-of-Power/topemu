@@ -92,6 +92,8 @@ pub(super) fn effects(i: &Instruction, before: &Registers, field: u8) -> Flags {
             shift(i, before, field)
         }
         (Map::Two, 0xa3 | 0xab | 0xb3 | 0xba | 0xbb) => Flags::new(0, CF, ALL & !CF),
+        // MOV with control, debug and test registers.
+        (Map::Two, 0x20..=0x24 | 0x26) => Flags::new(0, 0, ALL),
         (Map::Two, 0xbc | 0xbd) => Flags::new(0, ZF, ALL & !ZF),
         (Map::One, 0xa6 | 0xa7 | 0xae | 0xaf) => {
             let mask = if i.address32 { u32::MAX } else { 0xffff };

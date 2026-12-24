@@ -81,7 +81,7 @@ Interrupts and exceptions (`doc-verified` \[1]):
 Open points on the processor: the cycle counts of loads, stores and I/O on
 this bus, of floating-point operand cases, of bit-string operations and of a
 taken branch to the next instruction are flagged as needing research in \[1]
-(`open`, U-4121). The meaning of system registers 29 to 31 is not documented
+(`open`, U-4121). What system registers 29 to 31 are for is not documented
 (`open`, U-4122).
 
 ### 2.2 Memory map

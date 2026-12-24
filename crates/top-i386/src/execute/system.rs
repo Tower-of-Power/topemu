@@ -32,11 +32,15 @@
 //!    A test that succeeds on a code or data segment sets its accessed bit
 //!    \[1, 5.1.1]; that a failed one does not, and that `LAR` gives the bit as
 //!    it was before, are `inferred` (U-4729).
-//! 7. **`ARPL`** \[1]: the destination must be writable even when it does not
-//!    change; then no write follows (`inferred`).
+//! 7. **`ARPL`** \[1]: exception 13 "if the result is in a nonwritable
+//!    segment". A destination that does not change is not written and need not
+//!    be writable (`single-source ([4])`, stage 17h).
 //! 8. **Machine status word** \[1, `LMSW`] \[2, table 2.2]: `LMSW` loads bits 0
 //!    to 3 of `CR0` and cannot clear `PE`. `SMSW`, `SLDT` and `STR` write a
-//!    word, also to a register (U-4729).
+//!    word. `SMSW` with a 32-bit register writes all of `CR0`
+//!    (`single-source ([4])`, stage 22h); the other two write a word there too
+//!    (U-4729). `SMSW` runs at every level \[1, `SMSW`]; \[2, table 9-1] marks
+//!    it as privileged, against the instruction page (`inferred`).
 //! 9. **Control registers** \[1, `MOV`]: paging without protection raises
 //!    exception 13 with code 0 \[1, 9.8.13]. The low 12 bits of `CR3` are zero
 //!    \[2, 4.4]. Undefined bits of `CR0` stay zero and `ET` can be written
@@ -47,24 +51,36 @@
 //!     segment part and the privilege level alone, so the code goes on in its
 //!     old segment until the first far transfer.
 //!
-//! The debug and test registers have their own ticket: until then they report
-//! [`super::Step::Missing`].
+//! 11. **Debug registers** \[1, `MOV` and 12.2]\[3, 2.12.3.2]: level 0 or real
+//!     mode only, else exception 13 with code 0. With `GD` set in `DR7` every
+//!     such `MOV` raises exception 1 as a fault, also in real mode. That the
+//!     level counts first is `inferred`. `RF` masks this fault as \[1,
+//!     12.3.1.1] says of every debug fault (U-4736). `DR4` and `DR5` are `DR6`
+//!     and `DR7`. Undefined bits stay zero (`inferred`, U-4736).
+//! 12. **Test registers** \[1, 10.6]\[3, 2.11.2]: the same levels. A write to
+//!     `TR6` runs its command at once; [`crate::translate`] has the rules.
 //!
 //! \[1] Intel, *80386 Programmer's Reference Manual* (1986).
 //! \[2] Intel, *Intel386 SX Microprocessor*, 240187-008.
+//! \[3] Intel, *Intel386 DX Microprocessor*, 231630-011.
+//! \[4] `barotto/test386.asm` at revision `cfd052d`, run as a program.
 
 use top_x86::{Width, ZF};
 
 use super::segment::{ACCESSED, names};
-use super::{Checked, Execution, UNKNOWN, require};
+use super::{Checked, Execution, Target, UNKNOWN, require};
 use crate::access::{Fault, Intent};
 use crate::bus::Bus;
 #[cfg(feature = "census")]
 use crate::census::Note;
 use crate::descriptor::{Descriptor, Kind, Selector};
 use crate::exception::Exception;
-use crate::regs::{CR0_EM, CR0_ET, CR0_MP, CR0_PE, CR0_PG, CR0_TS, Mode, Registers, TableRegister};
+use crate::regs::{
+    CR0_EM, CR0_ET, CR0_MP, CR0_PE, CR0_PG, CR0_TS, DR6_DEFINED, DR7_DEFINED, DR7_GD, Mode, RF,
+    Registers, TableRegister,
+};
 use crate::table::Map;
+use crate::translate::TEST_DATA;
 
 /// Busy bit of a task state segment, in the access byte.
 pub(super) const BUSY: u8 = 2;
@@ -95,6 +111,8 @@ impl<B: Bus> Execution<'_, '_, B> {
                 self.store(dst, value, Width::Dword);
             }
             (Map::Two, 0x22) => self.load_control(field)?,
+            (Map::Two, opcode @ (0x21 | 0x23)) => self.move_debug(field, opcode == 0x23)?,
+            (Map::Two, opcode @ (0x24 | 0x26)) => self.move_test(field, opcode == 0x26)?,
             _ => return Err(UNKNOWN),
         }
         self.advance();
@@ -126,11 +144,12 @@ impl<B: Bus> Execution<'_, '_, B> {
 
     fn adjust_level(&mut self) -> Checked<()> {
         self.protected_only()?;
-        let dst = self.place(Width::Word, Intent::Write)?;
-        let old = self.load(dst, Width::Word);
+        let source = self.place(Width::Word, Intent::Read)?;
+        let old = self.load(source, Width::Word);
         let level = self.registers.general(self.field(), Width::Word) & 3;
         let raise = old & 3 < level;
         if raise {
+            let dst = self.place(Width::Word, Intent::Write)?;
             self.store(dst, old & !3 | level, Width::Word);
         }
         self.set_zero(raise);
@@ -281,7 +300,15 @@ impl<B: Bus> Execution<'_, '_, B> {
                 }
                 Ok(())
             }
-            4 => self.store_word(self.registers.cr0 as u16),
+            4 => {
+                let dst = self.place(Width::Word, Intent::Write)?;
+                let width = match dst {
+                    Target::Register(_) => self.operand(),
+                    Target::Memory { .. } => Width::Word,
+                };
+                self.store(dst, self.registers.cr0, width);
+                Ok(())
+            }
             6 => {
                 self.privileged()?;
                 let value = u32::from(self.word_operand()?);
@@ -319,6 +346,57 @@ impl<B: Bus> Execution<'_, '_, B> {
         }
         *control(self.registers, field)? = value;
         Ok(())
+    }
+
+    fn move_debug(&mut self, field: u8, load: bool) -> Checked<()> {
+        self.privileged()?;
+        if self.registers.dr7 & DR7_GD != 0 && !self.registers.flag(RF) {
+            return Err(Fault::new(Exception::Debug).into());
+        }
+        if load {
+            let source = self.place(Width::Dword, Intent::Read)?;
+            let value = self.load(source, Width::Dword);
+            let (register, defined) = debug(self.registers, field);
+            *register = value & defined;
+        } else {
+            let dst = self.place(Width::Dword, Intent::Write)?;
+            let value = *debug(self.registers, field).0;
+            self.store(dst, value, Width::Dword);
+        }
+        Ok(())
+    }
+
+    fn move_test(&mut self, field: u8, load: bool) -> Checked<()> {
+        self.privileged()?;
+        if !matches!(field, 6 | 7) {
+            return Err(UNKNOWN);
+        }
+        let command = field == 6;
+        if load {
+            let source = self.place(Width::Dword, Intent::Read)?;
+            let value = self.load(source, Width::Dword);
+            let r = &mut *self.registers;
+            if command {
+                (r.tr6, r.tr7) = self.tlb.test(value, r.tr7);
+            } else {
+                r.tr7 = value & TEST_DATA;
+            }
+        } else {
+            let dst = self.place(Width::Dword, Intent::Write)?;
+            let r = &self.registers;
+            let value = if command { r.tr6 } else { r.tr7 };
+            self.store(dst, value, Width::Dword);
+        }
+        Ok(())
+    }
+}
+
+/// Debug register of a `ModRM` field, with its defined bits.
+fn debug(registers: &mut Registers, field: u8) -> (&mut u32, u32) {
+    match field {
+        0..=3 => (&mut registers.breakpoint[usize::from(field)], u32::MAX),
+        4 | 6 => (&mut registers.dr6, DR6_DEFINED),
+        _ => (&mut registers.dr7, DR7_DEFINED),
     }
 }
 

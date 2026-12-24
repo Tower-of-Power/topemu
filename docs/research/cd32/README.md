@@ -224,11 +224,11 @@ Named from their documentation only.
 | --- | --- | --- |
 | WinUAE | GPL-2.0 | The reference for AGA, the 68020 cycle-exact modes, Akiko, the CD32 drive and the FMV module; its author also wrote the CPU tester above |
 | FS-UAE / Amiberry | GPL-2.0 / GPL-3.0 | Ports of the same core; useful as a second host for running the reference |
-| vAmiga | to verify (open source) | OCS/ECS only, no AGA. Very accurate A500 DMA, Copper and Blitter timing with its own test suite; the reference for the OCS-compatible subset |
+| vAmiga | MPL-2.0 (core), MIT (processor), GPL-3.0 (application) | OCS/ECS only, no AGA. Very accurate A500 DMA, Copper and Blitter timing with its own test suite; the reference for the OCS-compatible subset |
 | MAME | BSD-3-Clause / GPL-2.0 per file | Has a CD32 driver; a second opinion on Akiko and the drive |
 | Minimig-AGA (FPGA core) | GPL-3.0 | HDL evidence for AGA behaviour |
 
-Proposed contract (owner's baseline rule): WinUAE's behaviour where hardware knowledge is missing, cross-checked against vAmiga for the OCS subset. Either may be read by whoever implements the part; no code is copied ([CLEAN-ROOM.md](../../process/CLEAN-ROOM.md)).
+Proposed contract (owner's baseline rule): WinUAE's behaviour where hardware knowledge is missing, cross-checked against vAmiga for the OCS subset. Either may be read by whoever implements the part; no code is copied ([CLEAN-ROOM.md](../../process/CLEAN-ROOM.md)). The table per component, with pinned versions, is in [references.md](references.md).
 
 ## Open questions
 

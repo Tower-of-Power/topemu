@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Scheduler-facing phase engine. The board owns time, effects and arbitration.
 
-use core::marker::PhantomData;
-
 use crate::{
     Beat, Bus, BusResult, BusState, Class, Grant, Nvc, Op, Path, PcFx, Phase, Profile,
     RESET_VECTOR, Space, Width, WordBus,
     bus::{Transfer, Use},
     cache::{IMAGE_WORDS, halfword},
-    decode_as, instruction_len, psw,
+    decode_as, instruction_len,
+    profile::{NvcRegisters, Own},
+    psw,
     state::{Frame, Snapshot},
     string::StringWork,
 };
@@ -101,7 +101,7 @@ pub struct AccessError;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Core<P: Profile> {
     pub(crate) s: Snapshot,
-    profile: PhantomData<P>,
+    pub(crate) own: P::Own,
 }
 
 /// The core of the NEC PC-FX.
@@ -109,6 +109,20 @@ pub type Cpu = Core<PcFx>;
 
 /// The core of the Nintendo Virtual Boy.
 pub type NvcCpu = Core<Nvc>;
+
+impl NvcCpu {
+    /// The registers a [`Snapshot`] does not hold. Save them beside it.
+    #[must_use]
+    pub const fn own_registers(&self) -> NvcRegisters {
+        self.own
+    }
+
+    /// Put them back after [`Core::restore`], which clears them. Every value is
+    /// possible.
+    pub const fn restore_own_registers(&mut self, registers: NvcRegisters) {
+        self.own = registers;
+    }
+}
 
 impl<P: Profile> Default for Core<P> {
     fn default() -> Self {
@@ -122,7 +136,7 @@ impl<P: Profile> Core<P> {
     pub const fn new() -> Self {
         Self {
             s: Snapshot::RESET,
-            profile: PhantomData,
+            own: <P::Own as Own>::RESET,
         }
     }
 
@@ -155,7 +169,7 @@ impl<P: Profile> Core<P> {
             24 => u32::from(self.s.ice) << 1,
             25 => self.s.adtre,
             30 => P::SR30,
-            _ => 0,
+            _ => self.own.read(id),
         }
     }
 
@@ -210,7 +224,8 @@ impl<P: Profile> Core<P> {
     /// Edit a writable system register before the current instruction executes.
     /// CHCW accepts its retained ICE bit only. Cache maintenance belongs to LDSR.
     pub fn set_system_register(&mut self, id: u8, value: u32) -> bool {
-        let writable = matches!(id, 0..=3 | 5 | 25) || (id == 24 && value & !2 == 0);
+        let writable =
+            matches!(id, 0..=3 | 5 | 25) || P::Own::has(id) || (id == 24 && value & !2 == 0);
         if !writable || !self.accept_edit() {
             return false;
         }
@@ -326,6 +341,7 @@ impl<P: Profile> Core<P> {
                 let return_pc = self.s.pc;
                 let (sequence, lines) = (self.s.sequence, self.s.lines);
                 self.s = Snapshot::RESET;
+                self.own = P::Own::RESET;
                 self.s.sequence = sequence;
                 self.s.lines = lines;
                 return Event::Exception(Exception {

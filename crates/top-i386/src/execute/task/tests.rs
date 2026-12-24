@@ -76,7 +76,7 @@ impl World {
         let rpl = u16::from(level);
         b.r.gpr = [0x1111_aaaa, 0x2222_bbbb, 3, 4, 0x1000, 6, 7, 0x8888_cccc];
         b.r.eflags |= CF | IF | IOPL;
-        b.r.dr7 = 0xffff_ffff;
+        b.r.dr7 = 0xffff_23ff;
         b.r.idtr.base = IDT;
         b.r.idtr.limit = 0x07ff;
         for (seg, selector, base, access) in [
@@ -230,6 +230,7 @@ fn each(mut test: impl FnMut(usize, World)) {
 #[test]
 fn every_cause_switches_in_both_formats() {
     each(|cause, mut w| {
+        w.b.r.eflags |= NT;
         let before = w.b.r;
         let entered = matches!(cause, SOFTWARE | EXTERNAL);
         let nested = entered || cause == CALL;
@@ -274,7 +275,7 @@ fn every_cause_switches_in_both_formats() {
         assert_eq!((r.eip, r.level), (ENTRY, 2));
         assert_eq!(r.eflags, NEW_FLAGS | if nested { NT } else { 0 });
         assert_eq!(r.cr0, CR0_PE | CR0_ET | CR0_TS);
-        assert_eq!((r.cr3, r.dr7), (0, 0xffff_feaa));
+        assert_eq!((r.cr3, r.dr7), (0, 0xffff_22aa));
         for (index, value) in r.gpr.iter().enumerate() {
             let loaded = if index == 4 {
                 NEW_SP
@@ -284,7 +285,7 @@ fn every_cause_switches_in_both_formats() {
             let expected = if w.new_wide {
                 loaded
             } else {
-                before.gpr[index] & 0xffff_0000 | loaded & 0xffff
+                0xffff_0000 | loaded & 0xffff
             };
             assert_eq!(*value, expected);
         }
@@ -301,6 +302,15 @@ fn every_cause_switches_in_both_formats() {
         }
         let null = r.seg[Seg::Gs as usize];
         assert_eq!((null.selector, null.access), (0, 0));
+    });
+}
+
+#[test]
+fn a_jump_leaves_the_nested_flag_of_the_new_task() {
+    each(|cause, mut w| {
+        w.set(FLAGS, NEW_FLAGS | NT);
+        w.step();
+        assert_eq!(w.b.r.eflags, NEW_FLAGS | NT, "cause {cause}");
     });
 }
 
@@ -323,7 +333,7 @@ fn a_nested_task_returns_to_the_old_one() {
         let mut r = w.b.r;
         for (value, old) in r.gpr.iter_mut().zip(before.gpr) {
             if !w.old_wide {
-                // The upper halves are those of the last 32-bit task.
+                assert_eq!(*value >> 16, 0xffff);
                 *value = *value & 0xffff | old & 0xffff_0000;
             }
         }
@@ -372,14 +382,14 @@ fn attempt(w: &mut World) -> (Step, Effect) {
         instruction: None,
     };
     if external {
-        return gate::call(&mut b.r, &mut b.tlb, port, &event(START, true));
+        let (step, effect, _) = gate::call(&mut b.r, &mut b.tlb, port, &event(START, true));
+        return (step, effect);
     }
-    match step(&mut b.r, &mut b.tlb, port) {
-        (Step::Interrupt { next, .. }, _) => {
-            gate::call(&mut b.r, &mut b.tlb, port, &event(next, false))
-        }
-        result => result,
+    let (mut step, mut effect, _) = step(&mut b.r, &mut b.tlb, port);
+    if let Step::Interrupt { next, .. } = step {
+        (step, effect, _) = gate::call(&mut b.r, &mut b.tlb, port, &event(next, false));
     }
+    (step, effect)
 }
 
 #[test]
@@ -728,7 +738,7 @@ fn an_error_code_needs_room_in_the_new_task() {
             instruction: None,
         };
         let before = (b.r, b.ram.bytes.clone());
-        let (step, _) = gate::call(&mut b.r, &mut b.tlb, &mut Port::new(&mut b.ram), &call);
+        let (step, ..) = gate::call(&mut b.r, &mut b.tlb, &mut Port::new(&mut b.ram), &call);
         assert_eq!(step, Step::Fault(Fault::new(exception)));
         assert_eq!(b.r.gpr[4], pointer);
         if exception == Exception::GeneralProtection {
@@ -833,12 +843,12 @@ fn loaded_flags_keep_the_restart_flag_and_lose_undefined_bits() {
         assert_eq!(w.b.r.eflags, expected);
         assert!(w.b.r.valid());
     }
-    // JMP clears NT, IRET takes it from the image.
-    for (cause, expected) in [(JUMP, 0), (RETURN, NT)] {
+    // JMP and IRET take NT from the new segment.
+    for cause in [JUMP, RETURN] {
         let mut w = World::new(cause, false, true, true, 0);
         w.set(FLAGS, NT);
         w.step();
-        assert_eq!(w.b.r.eflags & NT, expected);
+        assert_eq!(w.b.r.eflags & NT, NT);
     }
 }
 

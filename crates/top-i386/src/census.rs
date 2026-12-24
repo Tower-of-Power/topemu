@@ -47,10 +47,6 @@ use core::fmt;
 /// A feature that this crate does not execute yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feature {
-    /// `MOV` with a debug register.
-    DebugRegisters,
-    /// `MOV` with a test register.
-    TestRegisters,
     /// An instruction that no part of the executor takes. The decoder refuses
     /// every such encoding, so this is a defect of the crate.
     Instruction,
@@ -61,8 +57,6 @@ impl Feature {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Self::DebugRegisters => "debug registers",
-            Self::TestRegisters => "test registers",
             Self::Instruction => "unknown instruction",
         }
     }
@@ -139,11 +133,7 @@ mod counted {
         "task_return",
     ];
     const PAGING: [&str; 6] = ["supervisor", "user", "absent", "accessed", "dirty", "fault"];
-    const FEATURES: [Feature; 3] = [
-        Feature::DebugRegisters,
-        Feature::TestRegisters,
-        Feature::Instruction,
-    ];
+    const FEATURES: [Feature; 1] = [Feature::Instruction];
 
     #[derive(Debug)]
     struct Stop {

@@ -286,6 +286,36 @@ fn writing_the_decrementer_can_request_its_exception() {
 }
 
 #[test]
+fn a_masked_decrementer_request_waits() {
+    let mut m = Machine::with(&[(3, 0x8000_0000)]);
+    m.cpu.reg.dec = 5;
+    m.run(x(467, 3, 0, 0) | spr::DEC << 16);
+    m.run(0x6000_0000);
+    m.cpu.reg.set_msr(msr::ME | msr::EE);
+    let next = m.cpu.reg.pc;
+    let step = m.step(0x6000_0000);
+    assert_eq!(step, Step::Exception(Exception::Decrementer));
+    assert_eq!((m.cpu.reg.pc, m.cpu.reg.srr0), (0x900, next));
+    // One request, one exception.
+    m.cpu.reg.set_msr(msr::ME | msr::EE);
+    m.run(0x6000_0000);
+}
+
+#[test]
+fn the_time_base_wraps_and_is_written_by_halves() {
+    let write = |number: u32| x(467, 3, 0, 0) | (number & 31) << 16 | (number >> 5) << 11;
+    let mut m = Machine::with(&[(3, u32::MAX)]);
+    m.run(write(spr::TBL_WRITE));
+    assert_eq!(m.cpu.reg.tb, 0xFFFF_FFFF);
+    m.cpu.advance_timebase(1);
+    assert_eq!(m.cpu.reg.tb, 0x1_0000_0000);
+    m.run(write(spr::TBU_WRITE));
+    m.run(write(spr::TBL_WRITE));
+    m.cpu.advance_timebase(2);
+    assert_eq!(m.cpu.reg.tb, 1);
+}
+
+#[test]
 fn operands_that_must_be_aligned() {
     let r4 = 0x1002;
     // Word, DAR and DSISR, computed from the instruction by hand.

@@ -157,13 +157,54 @@ fn identification_registers() {
         (0x8100, 0x5346)
     );
     assert_eq!((stock.system_register(30), own.system_register(30)), (6, 4));
-    // U-4122: not stored yet.
-    assert_eq!((own.system_register(29), own.system_register(31)), (0, 0));
     assert_eq!(
         (stock.system_register(7), own.system_register(7)),
         (0xe0, 0xe0)
     );
     assert_eq!(stock.snapshot(), own.snapshot());
+}
+
+#[test]
+fn registers_29_and_31_belong_to_the_console() {
+    // LDSR r1, 29; LDSR r2, 31; STSR 29, r3; STSR 31, r4
+    let code = Code(vec![
+        (0x1c << 10) | (1 << 5) | 0x1d,
+        (0x1c << 10) | (2 << 5) | 0x1f,
+        (0x1d << 10) | (3 << 5) | 0x1d,
+        (0x1d << 10) | (4 << 5) | 0x1f,
+    ]);
+    for (written, absolute) in [
+        (0xffff_fffe, 2),
+        (5, 5),
+        (0x8000_0001, 0x7fff_ffff),
+        (0x8000_0000, 0x8000_0000),
+    ] {
+        let mut own = core::<Nvc>(0, 0x89ab_cdef, written);
+        let mut stock = core::<PcFx>(0, 0x89ab_cdef, written);
+        for _ in 0..4 {
+            retire(&mut own, &code);
+            retire(&mut stock, &code);
+        }
+        assert_eq!(own.registers()[3..5], [0x89ab_cdef, absolute]);
+        assert_eq!(stock.registers()[3..5], [0, 0]);
+
+        // The snapshot does not hold them, and the machine puts them back.
+        // A restore into a used core does not keep the old words.
+        let mut copy = core::<Nvc>(0, 0, 0);
+        assert!(copy.set_system_register(29, 7));
+        assert!(copy.set_system_register(31, u32::MAX));
+        assert_eq!(copy.system_register(31), 1);
+        copy.restore(own.snapshot(), own.bus_state()).unwrap();
+        assert_eq!(copy.own_registers(), NvcCpu::new().own_registers());
+        copy.restore_own_registers(own.own_registers());
+        assert_eq!(copy, own);
+
+        own.request_reset();
+        while !matches!(step(&mut own, &code).0, Event::Exception(_)) {}
+        assert_eq!((own.system_register(29), own.system_register(31)), (0, 0));
+    }
+    assert!(NvcCpu::new().set_system_register(29, 1));
+    assert!(!Cpu::new().set_system_register(29, 1));
 }
 
 #[test]

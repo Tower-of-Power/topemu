@@ -789,4 +789,61 @@ mod tests {
             system.replace_debug_resume(&mut exec.resume, &stops);
         }
     }
+
+    #[test]
+    fn a_play_run_consumes_the_sub_boundary_a_stoppable_run_left() {
+        let mut system = machine(1);
+        let start = system.cut().edge;
+        // Reach a cut with a Sub instruction end announced beyond it.
+        let mut edge = start;
+        let owed = loop {
+            edge += 1;
+            assert!(edge < start + 5_000, "no announcement found");
+            let (mut recovery, mut equality) = (system.slot(), system.slot());
+            let outcome: RunOutcome<u32> = system.run_stoppable(
+                &mut armed(Stops::default()),
+                Time::md(edge),
+                &mut recovery,
+                &mut equality,
+                &mut MdOutput::default(),
+                &mut (),
+                &mut (),
+            );
+            assert!(matches!(outcome, RunOutcome::Reached(_)));
+            if let Some(boundary) = system.receipts.cd.boundaries[0][0] {
+                break boundary.at;
+            }
+        };
+        // Compare the location with a machine that never held the receipt.
+        let mut plain = machine(2);
+        let (mut passed, mut stale, mut wrong) = (0, Vec::new(), Vec::new());
+        for at in (edge + 1..edge + 2_000).map(Time::md) {
+            for system in [&mut system, &mut plain] {
+                let mut recovery = system.slot();
+                assert_eq!(
+                    system.run_until(&mut Play, at, &mut recovery),
+                    RunOutcome::Reached(at)
+                );
+            }
+            let past = system.compare_cd_cuts(owed, at).unwrap().is_le();
+            if system.joint_receipts().second_instruction_end_announced(0) == past {
+                stale.push(at);
+            }
+            if past {
+                passed += 1;
+                let (got, want) = (system.debug_68k(true).1, plain.debug_68k(true).1);
+                if got != want {
+                    wrong.push((at, got, want));
+                }
+            }
+        }
+        assert!(passed > 1_000);
+        assert!(
+            wrong.is_empty(),
+            "owed {owed:?}, stop {edge}, {} wrong, first {:?}",
+            wrong.len(),
+            wrong.first()
+        );
+        assert!(stale.is_empty(), "owed {owed:?}, kept as {stale:?}");
+    }
 }
