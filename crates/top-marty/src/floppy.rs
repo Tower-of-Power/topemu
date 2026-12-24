@@ -2,10 +2,10 @@
 //! Floppy drive and the board logic of its controller at ports
 //! `0200h`-`020Eh` (quirks 76-80).
 //!
-//! The console has one drive. The owner holds the disk, a [`FloppyDisk`], which
-//! keeps what the controller writes beside its image.
+//! The console has one drive. The owner holds the place for its disk, a
+//! [`FloppyDisk`], which keeps what the controller writes beside the image.
 
-use top_floppy::{Cell, FloppyDisk, Head, Kind};
+use top_floppy::{Cell, FloppyDisk, FloppyImage, Head, Kind};
 use top_mb8877::{Direction, DriveInputs, Mb8877, Register, TrackByte};
 use top_state::{Pod, StateError, pod_enum};
 
@@ -132,11 +132,11 @@ impl Floppy {
         self.apply_inputs();
     }
 
-    /// Put another disk in the drive, or take it out. From then on
+    /// The owner put another disk in the drive, or took it out. From then on
     /// [`Self::advance`] takes that disk. It is protected if its image or the
     /// player says so.
-    pub fn insert(&mut self, disk: Option<&FloppyDisk>, protected: bool) {
-        match disk.map(FloppyDisk::image) {
+    pub fn insert(&mut self, disk: &FloppyDisk, protected: bool) {
+        match disk.image() {
             Some(image) => self.change_disk(image.kind().into(), protected || image.protected()),
             None => self.change_disk(Medium::None, false),
         }
@@ -150,6 +150,14 @@ impl Floppy {
         self.apply_inputs();
     }
 
+    /// Whether [`Self::insert`] was called with that disk last.
+    #[must_use]
+    pub fn holds(&self, disk: &FloppyDisk) -> bool {
+        let image = disk.image();
+        self.medium == image.map_or(Medium::None, |image| image.kind().into())
+            && (self.protected || !image.is_some_and(FloppyImage::protected))
+    }
+
     /// Kind of the disk in the drive.
     #[must_use]
     pub const fn medium(&self) -> Medium {
@@ -157,11 +165,11 @@ impl Floppy {
     }
 
     /// Run up to `now` with the disk in the drive.
-    pub fn advance(&mut self, now: u64, mut disk: Option<&mut FloppyDisk>) {
+    pub fn advance(&mut self, now: u64, disk: &mut FloppyDisk) {
         while let Some(time) = self.next_event().filter(|time| *time <= now) {
             self.run(time);
             if self.chip.cell_due() {
-                self.pass_byte(disk.as_deref_mut());
+                self.pass_byte(disk);
             }
         }
         self.run(now);
@@ -277,11 +285,9 @@ impl Floppy {
     }
 
     /// The controller reads or writes the byte under the head.
-    fn pass_byte(&mut self, disk: Option<&mut FloppyDisk>) {
-        let Some((disk, (head, at))) = disk.and_then(|disk| {
-            let place = self.head(disk.image().kind())?;
-            Some((disk, place))
-        }) else {
+    fn pass_byte(&mut self, disk: &mut FloppyDisk) {
+        let kind = disk.image().map(FloppyImage::kind);
+        let Some((head, at)) = kind.and_then(|kind| self.head(kind)) else {
             self.chip.track_cell(None);
             return;
         };
