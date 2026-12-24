@@ -202,14 +202,14 @@ New: the SH-4, Holly (CORE, tile accelerator, system bus), the AICA, the GD-ROM 
 
 ## Reference emulator candidates
 
-Named from their documentation; no source was read, and none may be read by an implementing agent.
+Named from their documentation; no source was read for this note. Anyone may read them, implementers included; no code is copied or transliterated.
 
 | Emulator | Licence | Trusted for |
 | --- | --- | --- |
 | Flycast | GPL-2.0 | Compatibility across the whole library; its documentation describes an exact software renderer kept as the picture reference beside the GPU renderers; Windows CE titles; the peripherals. The contract candidate. |
 | MAME (console driver) | BSD-3-Clause / GPL-2.0+ per file | Low-level modelling of the drive and the AICA; slow; the second opinion. |
 | WashingtonDC | GPL-3.0 | Written for low-level accuracy with hardware tests; development stopped; divergence arbiter where it runs the title. |
-| Deecy | MIT (to verify) | Recent, with an SH-4 recompiler and a modern GPU renderer; a design reference for the fast engines, by documentation only. |
+| Deecy | MIT (to verify) | Recent, with an SH-4 recompiler and a modern GPU renderer; a design reference for the fast engines. |
 | redream, Demul | closed | Behavioural comparison only (pictures, compatibility lists). |
 
 ## Open questions
