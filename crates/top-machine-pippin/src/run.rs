@@ -82,13 +82,13 @@ fn execute<X: Exec>(
     let target = exec.target();
     machine.board.picture.wanted = sink.wants_pixels();
     let mut result = Ok(());
-    // Start of the last part. Before the first one a failure is at the cut
-    // that the run came from, which the kernel knows.
+    // Start of the last part that has run, up to which every device has come:
+    // a later part starts with the events since then. The first part has none.
     let mut start = Time::pippin(0);
     while machine.now().edge < target {
-        start = machine.now();
+        let now = machine.now();
         match machine.advance() {
-            Ok(()) => {}
+            Ok(()) => start = now,
             Err(Stop::Disc(fault)) => {
                 result = Err((start, RunFault::Media(fault)));
                 break;
@@ -106,7 +106,6 @@ fn execute<X: Exec>(
         machine.board.sound.deliver(sink, false);
     }
     if result.is_ok() {
-        // The edges since the start of the last part.
         if let Err(fault) = machine.settle(target) {
             machine.board.picture.drop_lines();
             result = Err((start, RunFault::Media(fault)));

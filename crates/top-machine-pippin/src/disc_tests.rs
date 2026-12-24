@@ -7,6 +7,7 @@ use core::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+use top_bus::av::{FrameSink, PcmBatch, PixelCode, Span};
 use top_core::{Play, RunOutcome, System};
 use top_disc::{CdMedia, CdSector, CdTrack, Frame, FrameSource, SectorKind, cdrom, mode2};
 use top_pippin::map::{DmaChannel, IO_BASE, Interrupt};
@@ -567,6 +568,22 @@ impl FrameSource for Loose {
     }
 }
 
+/// Counts the frames of sound.
+#[derive(Default)]
+struct Frames(u64);
+
+impl FrameSink for Frames {
+    fn wants_pixels(&self) -> bool {
+        false
+    }
+
+    fn span(&mut self, _: Span, _: &[PixelCode]) {}
+
+    fn pcm(&mut self, batch: PcmBatch<'_>) {
+        self.0 = batch.first + batch.frames.len() as u64;
+    }
+}
+
 /// Core clocks until the program of [`reading`] waits for a seek.
 const SEEKS: u64 = 40_000;
 /// Core clocks until it has the bytes of the sector.
@@ -618,12 +635,16 @@ fn a_sector_that_cannot_be_read_stops_the_run() {
     system.load(&mut start).unwrap();
     lost.store(true, Ordering::Relaxed);
     let mut recovery = system.slot();
-    let outcome = system.run_pippin_with_output(&mut Play, at(HAS_READ), &mut recovery, &mut ());
+    let mut heard = Frames::default();
+    let end = at(HAS_READ);
+    let outcome = system.run_pippin_with_output(&mut Play, end, &mut recovery, &mut heard);
     let RunOutcome::MediaFault { cut, fault } = outcome else {
         panic!("{outcome:?}");
     };
     assert_eq!((fault.frame, fault.code), (153, 5));
     assert_eq!(system.cut(), cut);
+    // The host has no sound of the time after the cut.
+    assert_eq!(heard.0, cut.edge.div_ceil(PippinTimebase::HOST_SAMPLE));
     let mut stopped = system.slot();
     system.save(&mut stopped).unwrap();
     let state = hash(&mut system);
