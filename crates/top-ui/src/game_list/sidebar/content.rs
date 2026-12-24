@@ -205,20 +205,23 @@ impl Panel<'_> {
             if play.clicked() {
                 command = Some(GameListCommand::Launch(game.id));
             }
-            let more = self.button(ui, "more", Button::secondary("…").min_width(42.), false);
-            more.widget_info(|| {
-                WidgetInfo::labeled(egui::Role::Button, true, t!("library-more-actions"))
+            let more = (!game.details.built_in).then(|| {
+                let more = self.button(ui, "more", Button::secondary("…").min_width(42.), false);
+                more.widget_info(|| {
+                    WidgetInfo::labeled(egui::Role::Button, true, t!("library-more-actions"))
+                });
+                more
             });
             if self.state.enter && !ui.is_sizing_pass() {
                 self.state.enter = false;
                 if play.enabled() {
                     play.request_focus();
-                } else {
+                } else if let Some(more) = &more {
                     more.request_focus();
                 }
                 ui.ctx().request_repaint();
             }
-            if let Some(action) = more_menu(ui, &more, model) {
+            if let Some(action) = more.and_then(|more| more_menu(ui, &more, model)) {
                 command = Some(action);
             }
         });
@@ -897,24 +900,21 @@ fn more_menu(ui: &Ui, trigger: &Response, model: &Model<'_>) -> Option<GameListC
                 {
                     action = Some(GameListCommand::GameSettings(game.id));
                 }
-                let file = !game.details.built_in;
-                if file
-                    && ui
-                        .add_enabled(
-                            !game.details.missing,
-                            egui::Button::new(t!("library-find-rom-hacks")),
-                        )
-                        .clicked()
+                if ui
+                    .add_enabled(
+                        !game.details.missing,
+                        egui::Button::new(t!("library-find-rom-hacks")),
+                    )
+                    .clicked()
                 {
                     action = Some(GameListCommand::FindHacks(game.id));
                 }
-                if file
-                    && ui
-                        .add_enabled(
-                            !game.details.missing,
-                            egui::Button::new(t!("shell-menu-apply-patch-file")),
-                        )
-                        .clicked()
+                if ui
+                    .add_enabled(
+                        !game.details.missing,
+                        egui::Button::new(t!("shell-menu-apply-patch-file")),
+                    )
+                    .clicked()
                 {
                     action = Some(GameListCommand::ApplyPatchFile(game.id));
                 }
@@ -931,17 +931,15 @@ fn more_menu(ui: &Ui, trigger: &Response, model: &Model<'_>) -> Option<GameListC
                 {
                     action = Some(GameListCommand::Disc(game.id, choice));
                 }
-                if file {
-                    let show = ui.add_enabled(
-                        game.details.file.is_some(),
-                        egui::Button::new(t!("library-show-in-folder")),
-                    );
-                    if focus_first && game.details.missing && show.enabled() {
-                        show.request_focus();
-                    }
-                    if show.clicked() {
-                        action = Some(GameListCommand::Reveal(game.id));
-                    }
+                let show = ui.add_enabled(
+                    game.details.file.is_some(),
+                    egui::Button::new(t!("library-show-in-folder")),
+                );
+                if focus_first && game.details.missing && show.enabled() {
+                    show.request_focus();
+                }
+                if show.clicked() {
+                    action = Some(GameListCommand::Reveal(game.id));
                 }
                 if let Some(hashes) = model.hashes
                     && ui.button(t!("library-copy-hashes")).clicked()

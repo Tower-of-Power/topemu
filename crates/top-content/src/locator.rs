@@ -35,8 +35,8 @@ impl From<Source> for Locator {
 }
 
 /// The name of a title that is in the build: a family slug and an entry, such
-/// as `odyssey/card-1`. It is on the player's disk, so it is permanent once
-/// released: an entry can be retired, and its id is never used again (rule L3).
+/// as `odyssey/card-1`. The player's marks are stored under this text, so it is
+/// permanent once released: an entry can be retired, and its id is never used again (rule L3).
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct BuiltInId(&'static str);
 

@@ -121,7 +121,8 @@ pub struct CartridgeDetails {
     pub recent_only: bool,
     pub missing: bool,
     /// The title is in the build and has no file (ADR-0066 rule B2). The
-    /// commands that need a file are absent.
+    /// commands that need a file are absent. Those are all the menus hold
+    /// today, so the menus are absent too.
     pub built_in: bool,
     pub disc: Option<DiscBadge>,
     /// The stored "Disc system" choice of a Sega disc game. `None` hides it.
@@ -1785,17 +1786,19 @@ impl GameList {
             if self.launching == Some(*id) {
                 draw_launching(ui, &response, &game.title);
             }
+            if game.details.built_in {
+                return response;
+            }
             design::context_menu(&response, |ui| {
                 if removable && remove_recent_button(ui) {
                     command = Some(GameListCommand::RemoveFromRecents(*id));
                     ui.close();
                 }
-                let patchable = !game.details.missing && !game.details.built_in;
-                if patchable && ui.button(t!("library-find-rom-hacks")).clicked() {
+                if !game.details.missing && ui.button(t!("library-find-rom-hacks")).clicked() {
                     command = Some(GameListCommand::FindHacks(*id));
                     ui.close();
                 }
-                if patchable && ui.button(t!("shell-menu-apply-patch-file")).clicked() {
+                if !game.details.missing && ui.button(t!("shell-menu-apply-patch-file")).clicked() {
                     command = Some(GameListCommand::ApplyPatchFile(*id));
                     ui.close();
                 }

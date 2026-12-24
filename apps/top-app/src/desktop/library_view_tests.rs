@@ -1036,7 +1036,7 @@ fn a_title_of_the_build_is_a_row_that_a_rescan_keeps() {
         },
     };
     app.library.add_built_in(vec![entry.clone()]);
-    app.library.add_built_in(vec![entry]);
+    app.library.add_built_in(vec![entry.clone()]);
     app.publish_library();
     let [(row, _)] = app.library.built_in() else {
         panic!("one row for one title");
@@ -1062,6 +1062,16 @@ fn a_title_of_the_build_is_a_row_that_a_rescan_keeps() {
         (game.size_bytes, game.sha1, game.details.file.as_deref()),
         (None, None, None)
     );
+
+    // A title added after a file has an id of its own as well.
+    let file = app.library.listed()[0].0;
+    app.library.add_built_in(vec![Entry {
+        id: BuiltInId::new("test/card-2"),
+        ..entry
+    }]);
+    let second = app.library.built_in()[1].0;
+    assert!(second != row && second != file);
+    assert_eq!(app.library.listed()[0].0, file);
 
     // No family can start one yet. The player is told, and nothing is loading.
     app.launch(row);

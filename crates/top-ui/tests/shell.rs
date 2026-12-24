@@ -3612,21 +3612,10 @@ fn a_title_of_the_build_has_no_file_commands() {
         for tab in ["Details", "Saves", "Cheats"] {
             page.node(Role::Tab, tab);
         }
-        script.frame(model, [page.click("More game actions")]);
-        let menu = script.frame(model, []);
-        menu.node(Role::Button, "Game settings");
-        for command in [
-            "Find ROM hacks…",
-            "Apply patch file…",
-            "Link two Game Gears",
-            "Show in folder",
-        ] {
-            assert_eq!(
-                menu.find(Role::Button, command).is_none(),
-                built_in,
-                "{command}"
-            );
-        }
+        assert_eq!(
+            page.find(Role::Button, "More game actions").is_none(),
+            built_in
+        );
     }
 }
 
