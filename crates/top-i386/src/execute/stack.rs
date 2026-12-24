@@ -25,12 +25,11 @@
 //!    BP or EBP by stack width, and restores the frame register by operand
 //!    width \[1, `ENTER`, `LEAVE`].
 //!
-//! Segment loads use the spine's real-mode path. POP SS interrupt inhibition
-//! needs instruction-boundary state that the executor does not yet track.
+//! Segment loads use the spine's real-mode path.
 
 use top_x86::Width;
 
-use super::{Checked, Execution, Exit, Target};
+use super::{Checked, Effect, Execution, Exit, Target};
 use crate::access::{Fault, Intent};
 use crate::bus::Bus;
 use crate::decode::Place;
@@ -104,6 +103,9 @@ impl<B: Bus> Execution<'_, '_, B> {
         let segment = self.segment(seg, selector)?;
         self.set_stack_pointer(after);
         self.registers.seg[seg as usize] = segment;
+        if seg == Seg::Ss {
+            self.effect = Effect::HoldAll;
+        }
         Ok(())
     }
 
@@ -183,6 +185,7 @@ impl<B: Bus> Execution<'_, '_, B> {
         let writable = popf_writable(r.cpl(), r.iopl(), self.instruction.operand32);
         r.eflags = merge_flags(r.eflags, image, writable);
         self.set_stack_pointer(after);
+        self.effect = Effect::KeepRestart;
         Ok(())
     }
 

@@ -334,7 +334,7 @@ fn cmps_reads_its_source_first() {
     r.gpr[gpr::ESI] = 0x10;
     r.gpr[gpr::EDI] = 0x20;
     let mut order = Order([0; 2], 0);
-    assert_eq!(step(&mut r, &mut Port::new(&mut order)), Step::Done);
+    assert_eq!(step(&mut r, &mut Port::new(&mut order)).0, Step::Done);
     let address = |segment: u16, offset| (u32::from(segment) << 4) + offset;
     assert_eq!(order.0, [address(DATA, 0x10), address(EXTRA, 0x20)]);
 }

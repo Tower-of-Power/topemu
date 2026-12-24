@@ -48,6 +48,9 @@ pub const CR0_ET: u32 = 1 << 4;
 /// Paging enable.
 pub const CR0_PG: u32 = 1 << 31;
 
+/// Single step, in `DR6`.
+pub const DR6_BS: u32 = 1 << 14;
+
 /// Mask of a physical address on the SX: 24 bits \[2].
 pub const ADDRESS_MASK: u32 = 0x00ff_ffff;
 /// `EDX` after reset: component 23h (386SX), revision 08h, steppings C

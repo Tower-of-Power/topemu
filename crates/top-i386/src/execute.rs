@@ -26,6 +26,7 @@
 
 mod bits;
 mod data;
+mod events;
 mod flow;
 mod multiply;
 mod stack;
@@ -38,16 +39,19 @@ use crate::bus::{Bus, Purpose};
 use crate::decode::{Instruction, Place};
 use crate::exception::Exception;
 use crate::fetch::fetch;
-use crate::regs::{Mode, Registers, Seg, Segment, gpr};
+use crate::regs::{Mode, Registers, Seg, Segment};
 use crate::table::Map;
 
 /// What one call of [`step`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Step {
+pub(crate) enum Step {
     /// The instruction is complete.
     Done,
     /// It raised an exception. The registers are those before it.
     Fault(Fault),
+    /// It calls an interrupt procedure, which returns to `next`. The registers
+    /// are those before it; the caller delivers the interrupt.
+    Interrupt { vector: u8, next: u32 },
     /// This crate does not execute it yet. No register and no memory changed.
     Missing,
 }
@@ -56,7 +60,26 @@ pub enum Step {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Exit {
     Fault(Fault),
+    Interrupt { vector: u8, next: u32 },
     Missing,
+}
+
+/// What a complete instruction changes about the next instruction boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Effect {
+    /// Nothing.
+    None,
+    /// The processor halts.
+    Halt,
+    /// `STI`: maskable interrupts wait for one more instruction.
+    HoldMaskable,
+    /// Load of `SS`: interrupts and debug traps wait for one more instruction.
+    HoldAll,
+    /// `IRET`: the processor accepts the next non-maskable interrupt, and `RF`
+    /// stays as loaded.
+    EndNmi,
+    /// `POPF`, or a repeated instruction with elements left: `RF` stays.
+    KeepRestart,
 }
 
 impl From<Fault> for Exit {
@@ -82,18 +105,21 @@ struct Execution<'a, 'b, B: Bus> {
     registers: &'a mut Registers,
     port: &'a mut Port<'b, B>,
     instruction: Instruction,
+    effect: Effect,
 }
 
-/// Fetch and execute the instruction at `CS:EIP`.
-pub fn step<B: Bus>(registers: &mut Registers, port: &mut Port<'_, B>) -> Step {
+/// Fetch and execute the instruction at `CS:EIP`. The effect counts only for
+/// [`Step::Done`].
+pub(crate) fn step<B: Bus>(registers: &mut Registers, port: &mut Port<'_, B>) -> (Step, Effect) {
     let instruction = match fetch(registers, port) {
         Ok(instruction) => instruction,
-        Err(fault) => return Step::Fault(fault),
+        Err(fault) => return (Step::Fault(fault), Effect::None),
     };
     let mut execution = Execution {
         registers,
         port,
         instruction,
+        effect: Effect::None,
     };
     let locked = execution.locked();
     if locked {
@@ -103,11 +129,13 @@ pub fn step<B: Bus>(registers: &mut Registers, port: &mut Port<'_, B>) -> Step {
     if locked {
         execution.port.lock(false);
     }
-    match result {
+    let step = match result {
         Ok(()) => Step::Done,
         Err(Exit::Fault(fault)) => Step::Fault(fault),
+        Err(Exit::Interrupt { vector, next }) => Step::Interrupt { vector, next },
         Err(Exit::Missing) => Step::Missing,
-    }
+    };
+    (step, execution.effect)
 }
 
 impl<B: Bus> Execution<'_, '_, B> {
@@ -154,6 +182,8 @@ impl<B: Bus> Execution<'_, '_, B> {
             (Map::One, 0x27 | 0x2f | 0x37 | 0x3f | 0x69 | 0x6b | 0xd4 | 0xd5)
             | (Map::Two, 0xaf) => self.multiply(),
             (Map::One, 0xf6 | 0xf7) if field >= 4 => self.multiply(),
+            // BOUND, software interrupts, IRET, HLT, CLI, STI.
+            (Map::One, 0x62 | 0xcc..=0xcf | 0xf1 | 0xf4 | 0xfa | 0xfb) => self.events(),
             // String instructions, IN and OUT.
             (Map::One, 0x6c..=0x6f | 0xa4..=0xa7 | 0xaa..=0xaf | 0xe4..=0xe7 | 0xec..=0xef) => {
                 self.strings()
@@ -268,30 +298,24 @@ impl<B: Bus> Execution<'_, '_, B> {
 
     /// Bits of the stack pointer in use.
     fn stack_mask(&self) -> u32 {
-        if self.registers.seg[Seg::Ss as usize].big {
-            u32::MAX
-        } else {
-            0xffff
-        }
+        self.registers.stack_mask()
     }
 
     /// Stack pointer as an offset in `SS`.
     fn stack_pointer(&self) -> u32 {
-        self.registers.gpr[gpr::ESP] & self.stack_mask()
+        self.registers.stack_pointer()
     }
 
     /// Install a stack pointer, at the commit point.
     fn set_stack_pointer(&mut self, pointer: u32) {
-        let mask = self.stack_mask();
-        let esp = &mut self.registers.gpr[gpr::ESP];
-        *esp = (*esp & !mask) | (pointer & mask);
+        self.registers.set_stack_pointer(pointer);
     }
 
     /// Check the slot that a push from `pointer` writes. Returns the slot and
     /// the stack pointer after the push.
     fn push_slot(&self, pointer: u32, width: Width) -> Checked<(Target, u32)> {
-        let after = pointer.wrapping_sub(width.bytes()) & self.stack_mask();
-        Ok((self.locate(Seg::Ss, after, width, Intent::Write)?, after))
+        let (slot, after) = self.registers.push_slot(pointer, width)?;
+        Ok((Target::Memory(slot), after))
     }
 
     /// Check the slot that a pop at `pointer` reads. Returns the slot and the
@@ -332,4 +356,4 @@ impl<B: Bus> Execution<'_, '_, B> {
 }
 
 #[cfg(test)]
-mod bench;
+pub(crate) mod bench;

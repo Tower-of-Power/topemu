@@ -44,10 +44,13 @@ use top_x86::Width;
 use crate::bus::{Bus, Purpose, cycles};
 use crate::descriptor::Kind;
 use crate::exception::Exception;
-use crate::regs::{ADDRESS_MASK, REAL_ACCESS, Registers, Seg, Segment};
+use crate::regs::{ADDRESS_MASK, REAL_ACCESS, Registers, Seg, Segment, gpr};
 
 /// Clocks of a bus cycle without wait states.
 pub const CYCLE_CLOCKS: u32 = 2;
+
+/// Clocks between the two cycles of an interrupt acknowledge \[2, 5.4].
+const ACKNOWLEDGE_IDLE: u32 = 4;
 
 /// An exception that an instruction raises.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,6 +135,40 @@ impl Registers {
     /// Load a segment register as real mode does.
     pub const fn load_real(&mut self, seg: Seg, selector: u16) {
         self.seg[seg as usize] = self.real_segment(seg, selector);
+    }
+
+    /// Bits of the stack pointer in use: `ESP` or `SP`, by the B bit of `SS`.
+    #[must_use]
+    pub const fn stack_mask(&self) -> u32 {
+        if self.seg[Seg::Ss as usize].big {
+            u32::MAX
+        } else {
+            0xffff
+        }
+    }
+
+    /// Stack pointer as an offset in `SS`.
+    #[must_use]
+    pub const fn stack_pointer(&self) -> u32 {
+        self.gpr[gpr::ESP] & self.stack_mask()
+    }
+
+    /// Change the part of the stack pointer that is in use.
+    pub const fn set_stack_pointer(&mut self, pointer: u32) {
+        let mask = self.stack_mask();
+        self.gpr[gpr::ESP] = (self.gpr[gpr::ESP] & !mask) | (pointer & mask);
+    }
+
+    /// Check the slot that a push from `pointer` writes. Returns its linear
+    /// address and the stack pointer after the push.
+    ///
+    /// # Errors
+    ///
+    /// Exception 12.
+    pub fn push_slot(&self, pointer: u32, width: Width) -> Result<(u32, u32), Fault> {
+        let after = pointer.wrapping_sub(width.bytes()) & self.stack_mask();
+        let slot = self.linear(Seg::Ss, after, width.bytes(), Intent::Write)?;
+        Ok((slot, after))
     }
 
     /// General register or part of one, by its 3-bit field. The value is
@@ -245,6 +282,19 @@ impl<'a, B: Bus> Port<'a, B> {
             self.finish(wait);
         }
         self.keep(address, width, false);
+    }
+
+    /// Take the vector of a maskable interrupt: two locked cycles, and the
+    /// vector in the low byte of the second \[2, 5.4].
+    pub(crate) fn acknowledge(&mut self) -> u8 {
+        self.lock(true);
+        let first = self.bus.interrupt_acknowledge(false, self.clock);
+        self.finish(first.wait);
+        self.idle(ACKNOWLEDGE_IDLE);
+        let second = self.bus.interrupt_acknowledge(true, self.clock);
+        self.finish(second.wait);
+        self.lock(false);
+        second.value as u8
     }
 
     /// Read an operand from the I/O space, cut into cycles as in memory.
