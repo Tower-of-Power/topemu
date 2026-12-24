@@ -10,5 +10,8 @@ description = "CD-i disc interface chip (CDIC) for TopEmu"
 [lints]
 workspace = true
 
+[dependencies]
+top-state = { path = "../top-state" }
+
 [package.metadata.top-arch]
 layer = "chip"
