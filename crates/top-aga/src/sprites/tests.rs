@@ -197,7 +197,7 @@ fn vertical_blank_stops_a_sprite_and_starts_its_list() {
     let field = bench.field(0);
     assert_eq!(field[0], (25, Reg::SPR0POS, 5));
     // A start inside vertical blank is never seen.
-    let mut bench = Bench::new(list(&[(25, 30)]));
+    let mut bench = Bench::new(words(25, 30).to_vec());
     assert!(image(&bench.field(0), 0).is_empty());
 }
 
