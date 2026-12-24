@@ -4,6 +4,9 @@
 //!
 //! The machine owns the ROM contents, runs the processor once per sample and
 //! mixes the result.
+//!
+//! Known gap: no machine passes a cartridge's own speech ROM yet. That needs
+//! two files for one cartridge (ADR-0066, issue #4195).
 
 use top_sp0256::{RomPosition, Sp0256, SpeechMemory};
 use top_state::{Pod, StateError};
@@ -12,7 +15,7 @@ use crate::ports::p1;
 
 /// Bytes of the ROM inside the speech processor.
 pub const VOICE_INTERNAL_LEN: usize = 0x800;
-/// Bytes of the module's serial speech ROM, and of one in a cartridge.
+/// Bytes of the module's serial speech ROM.
 pub const VOICE_ROM_LEN: usize = 0x4000;
 /// SHA-1 of the ROM inside the speech processor (reference \[4], from its
 /// software list).

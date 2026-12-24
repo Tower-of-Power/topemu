@@ -285,7 +285,8 @@ fn the_voice_takes_phrases_outside_the_reset() {
         board.write(&mut speech, port1, address, 0x20);
         assert!(!t0(&speech), "{port1:02x} {address:02x}");
     }
-    board.write(&mut speech, VOICE, 0x85, 0x20);
+    // The first address of the strobe, with the video chip selected too.
+    board.write(&mut speech, VOICE & !p1::VIDEO_N, 0x80, 0x20);
     assert!(t0(&speech));
     board.write(&mut speech, VOICE, 0x86, 0x00);
     assert!(board.held() && !t0(&speech) && speech.standby());
@@ -297,7 +298,7 @@ fn the_voice_takes_phrases_outside_the_reset() {
 }
 
 #[test]
-fn a_phrase_can_jump_to_every_speech_rom() {
+fn a_phrase_can_jump_to_the_speech_roms_outside_the_processor() {
     // Instructions as the stream sends them, first bit lowest: the page
     // register, the jump with address bits 11 to 8, address bits 7 to 0.
     // Branch addresses arrive highest bit first.
@@ -306,8 +307,8 @@ fn a_phrase_can_jump_to_every_speech_rom() {
     let mut internal = [0; VOICE_INTERNAL_LEN];
     internal[0x0a..0x0d].copy_from_slice(&[page(4), jump, 0x12_u8.reverse_bits()]);
     internal[0x0e..0x11].copy_from_slice(&[page(8), jump, 0x34_u8.reverse_bits()]);
-    // Noise at a middle level for one period, and the end of the phrase.
-    // Opcode 7 loads the amplitude and the period.
+    // A loud tone for one period, and the end of the phrase. Opcode 7 loads
+    // the amplitude and the period.
     let mut module = [0; 0x20];
     module[0x12..0x15].copy_from_slice(&[0x71, 0x3f, 0x00]);
     let mut cartridge = [0; 0x40];
