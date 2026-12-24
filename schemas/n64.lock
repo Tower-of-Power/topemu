@@ -2,3 +2,5 @@
 # Nintendo 64 (ADR-0059): the VR4300 with its caches and the rest of a cut
 # instruction.
 4e364350 1 501aec9d191ab1af
+# The RDP: attributes, texture memory and the primitive in work.
+4e364450 1 89c4a14944832582

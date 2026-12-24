@@ -175,17 +175,43 @@ fn a_partial_word_is_written_whole() {
 }
 
 #[test]
+fn the_tile_size_places_the_texels_of_a_read() {
+    // A 16-bit image, twelve texels in three reads of four texels each.
+    let load = |tile_size: u64| {
+        let mut attributes = attributes(RGBA, 2, 16, 0, 4, 0);
+        attributes.apply(Opcode::SetTile, tile_size << 51 | 4 << 41 | 2 << 24);
+        let mut tmem = Tmem::default();
+        attributes.load_tile(&mut tmem, &mut Ram, area(0, 0, 11, 0));
+        tmem.bytes
+    };
+    let read =
+        |number: u32| -> [u8; 8] { std::array::from_fn(|byte| at(8 * number + byte as u32)) };
+    // Eight texels of 8 bits are a word: the first two reads share one.
+    let bytes = load(1);
+    assert_eq!(bytes[..8], read(1));
+    assert_eq!(bytes[8..16], read(2));
+    assert_eq!(bytes[16..], [0; 0xff0]);
+    // Four texels of 4 bits are one halfword. The first halfword of the
+    // second read goes to its bank in the next word.
+    let bytes = load(0);
+    assert_eq!(bytes[..8], read(2));
+    assert_eq!(bytes[8..10], read(1)[..2]);
+    assert_eq!(bytes[10..], [0; 0xff6]);
+}
+
+#[test]
 fn load_block_finds_the_rows_with_dxt() {
     // Rows of 8, 16 and 24 bytes: dxt is 2048 over the words of a row,
     // rounded up. Rows of 32-bit texels use half the words in each half.
     for (size, bytes, width, words) in [(1, 1, 8, 1), (2, 2, 12, 3), (3, 4, 4, 2)] {
         let line = if size == 3 { words / 2 } else { words };
-        let attributes = attributes(RGBA, size, 64, 0x2000, line, 0);
+        // The line of the loading tile would count twice.
+        let load = attributes(RGBA, size, 64, 0x2000, 0, 0);
         let mut tmem = Tmem::default();
         let texels = u64::from(width) * 5;
         let dxt = 2048_u64.div_ceil(words);
-        attributes.load_block(&mut tmem, &mut Ram, block(0, 0, texels - 1, dxt));
-        let tile = attributes.tiles[2];
+        load.load_block(&mut tmem, &mut Ram, block(0, 0, texels - 1, dxt));
+        let tile = attributes(RGBA, size, 64, 0x2000, line, 0).tiles[2];
         for t in 0..5 {
             for s in 0..width {
                 let expected = source(0x2000 + (t * width + s) * bytes, bytes);
