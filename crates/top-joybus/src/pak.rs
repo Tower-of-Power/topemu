@@ -37,9 +37,8 @@ pod_struct!(RumblePak { 1 => unlocked: bool, 2 => motor: bool });
 impl Pak for RumblePak {
     fn read(&mut self, address: u16, data: &mut [u8]) {
         data.fill(match address {
-            0..=0x7fff => 0,
             0x8000..=0xbfff if self.unlocked => UNLOCK,
-            0x8000..=0xbfff => 0,
+            0..=0xbfff => 0,
             0xc000.. => u8::from(self.motor),
         });
     }
