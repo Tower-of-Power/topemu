@@ -151,7 +151,7 @@ fn find(table: &[Entry], image: &[u8]) -> Option<MapDescription> {
     let mut matches = |start: usize, part: &Part| {
         let range = (start, start + 2 * usize::from(part.words));
         let found = known.iter().find(|(other, _)| *other == range);
-        let sha1 = found.map_or_else(
+        let sha1: Hash = found.map_or_else(
             || Sha1::digest(&image[range.0..range.1]).into(),
             |(_, sha1)| *sha1,
         );
