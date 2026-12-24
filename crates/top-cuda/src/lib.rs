@@ -107,8 +107,9 @@
 //!    fourth carry the clock in every mode. (Reference \[4].)
 //! 7. The controller does one thing at a time: a desktop bus transfer delays
 //!    everything else by its duration.
-//! 8. The clock counts seconds since the start of 1904 (secondary \[2]). The
-//!    owner sets it; the model never asks for the time of day.
+//! 8. The clock counts seconds since the start of 1904 (secondary \[2]) in 32
+//!    bits, so it starts again from zero in 2040. The owner sets it; the
+//!    model never asks for the time of day.
 //!
 //! # Known unknowns
 //!
@@ -140,6 +141,7 @@ mod link;
 mod packet;
 
 use top_state::pod_struct;
+use top_time::civil::CivilTime;
 
 use link::PHASES;
 use packet::SOURCES;
@@ -321,6 +323,8 @@ struct Seconds {
     due: bool,
     /// The next packet carries the clock in every mode.
     whole: bool,
+    /// Times that the host set the clock.
+    writes: u64,
 }
 
 /// One more than the largest count within a second.
@@ -333,7 +337,21 @@ pod_struct!(Seconds {
     4 => mode: u8,
     5 => due: bool,
     6 => whole: bool,
+    7 => writes: u64,
 });
+
+/// What the battery keeps while the machine is off.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Kept {
+    /// The parameter memory.
+    pub parameters: [u8; 256],
+    /// Seconds since the start of 1904.
+    pub seconds: u32,
+}
+
+/// Seconds from the start of 1904 to the start of 1970: 66 years with 17
+/// leap days.
+const EPOCH: u64 = (66 * 365 + 17) * 86_400;
 
 /// Longest packet from the host: two header bytes, an address, one page.
 const COMMAND_LIMIT: usize = 260;
@@ -394,6 +412,7 @@ impl Cuda {
                 mode: 0,
                 due: false,
                 whole: true,
+                writes: 0,
             },
             parameters: [0; 256],
             file_server: false,
@@ -407,20 +426,50 @@ impl Cuda {
         &self.parameters
     }
 
-    /// Restores the parameter memory.
-    pub const fn set_parameters(&mut self, parameters: &[u8; 256]) {
-        self.parameters = *parameters;
-    }
-
     /// Seconds since the start of 1904.
     #[must_use]
     pub const fn seconds(&self) -> u32 {
         self.seconds.now
     }
 
-    /// Sets the clock.
-    pub const fn set_seconds(&mut self, seconds: u32) {
-        self.seconds.now = seconds;
+    /// What the battery keeps.
+    #[must_use]
+    pub const fn kept(&self) -> Kept {
+        Kept {
+            parameters: self.parameters,
+            seconds: self.seconds.now,
+        }
+    }
+
+    /// Puts back what the battery kept.
+    pub const fn restore(&mut self, kept: &Kept) {
+        self.parameters = kept.parameters;
+        self.seconds.now = kept.seconds;
+    }
+
+    /// Sets the clock to a date (quirk 8).
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the counter has 32 bits and wraps"
+    )]
+    pub const fn set_date(&mut self, now: CivilTime) {
+        self.seconds.now = (now.seconds() + EPOCH) as u32;
+    }
+
+    /// Lets the clock go on by whole seconds, as while the machine was off.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the counter has 32 bits and wraps"
+    )]
+    pub const fn advance(&mut self, seconds: u64) {
+        self.seconds.now = self.seconds.now.wrapping_add(seconds as u32);
+    }
+
+    /// Times that the host set the clock. A session tells from it that the
+    /// program changed the date (ADR-0069 K3).
+    #[must_use]
+    pub const fn date_writes(&self) -> u64 {
+        self.seconds.writes
     }
 
     /// The time at which the host wants to be switched on; zero for never.
@@ -448,10 +497,10 @@ impl Cuda {
 
     /// Forgets the transaction and the settings of the host; the clock and
     /// the parameter memory stay. The owner calls it with the machine reset
-    /// and then hands the levels of [`Self::pins`] to its 6522. It also
-    /// resets the I²C devices, because a read under way gets no stop, and
-    /// repeats its own lines with [`Self::set_host`], because a TIP that
-    /// stays low starts a command only there.
+    /// and then hands the levels of [`Self::pins`] to its 6522. The owner
+    /// also resets its I²C devices, because a read under way gets no stop,
+    /// and repeats the lines of the host with [`Self::set_host`], because a
+    /// TIP that stays low starts a command only there.
     pub const fn reset(&mut self) {
         let old = *self;
         *self = Self::new();
@@ -459,6 +508,7 @@ impl Cuda {
         self.seconds.now = old.seconds.now;
         self.seconds.left = old.seconds.left;
         self.seconds.alarm = old.seconds.alarm;
+        self.seconds.writes = old.seconds.writes;
         self.file_server = old.file_server;
         self.power = old.power;
         self.link.host = old.link.host;

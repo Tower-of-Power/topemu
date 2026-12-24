@@ -1,0 +1,11 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
+# Channel F (ADR-0049 §3): board, 3850, 3851, video, tone, cartridge
+# latches, 3853 and the switches of the panel and the hand controllers.
+43484244 1 aa5715d7b99be6d5
+43484350 1 cd6ba93058027b6e
+43485053 1 4bcc4fd1c65016f7
+43485644 1 5951df7dc88e46c5
+4348544e 1 30c5c2e601ca9473
+4348534c 1 f035d7bf91074712
+4348534d 1 259c918fc8dcb623
+43485357 1 5d48b05d66de8786

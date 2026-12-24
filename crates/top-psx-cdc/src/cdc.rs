@@ -2,6 +2,7 @@
 //! The registers of the host interface (crate header, register map).
 
 use crate::command::Interrupt;
+use crate::sectors::SectorMemory;
 use crate::{BEHAVIOUR_REV, PARAMETER_SIZE, RESULT_SIZE};
 use top_state::{StateError, pod_struct};
 
@@ -14,6 +15,12 @@ const TYPE_BITS: u8 = 0x07;
 const FLAG_ONES: u8 = 0xe0;
 /// The bits of the request register that exist.
 const REQUEST_BITS: u8 = 0xe0;
+/// The request to read sector data, BFRD.
+const READ_DATA: u8 = 1 << 7;
+/// Bytes of a sector without its header and codes.
+const USER_DATA: u16 = 0x800;
+/// Bytes of the longest sector.
+const LONGEST_SECTOR: u16 = 0x924;
 
 /// Every stored register of the host interface.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -41,7 +48,15 @@ pub struct Snapshot {
     pub(crate) volume: [u8; 4],
     pub(crate) adpcm_mute: bool,
     pub(crate) adpcm_busy: bool,
-    pub(crate) data_request: bool,
+    /// Bytes of the sector that waits, zero for none.
+    pub(crate) offered: u16,
+    /// The slot of the sector memory the host reads, the bytes in it, and
+    /// the next one.
+    pub(crate) slot: u8,
+    pub(crate) length: u16,
+    pub(crate) position: u16,
+    /// The host has asked for the sector.
+    pub(crate) open: bool,
     pub(crate) busy: bool,
     pub(crate) command: u8,
     pub(crate) command_waiting: bool,
@@ -66,7 +81,11 @@ impl Snapshot {
         volume: [0x80, 0, 0x80, 0],
         adpcm_mute: false,
         adpcm_busy: false,
-        data_request: false,
+        offered: 0,
+        slot: 0,
+        length: 0,
+        position: 0,
+        open: false,
         busy: false,
         command: 0,
         command_waiting: false,
@@ -90,8 +109,9 @@ pod_struct!(Snapshot {
     4 => parameter_count: u8, 5 => result: [u8; RESULT_SIZE], 6 => result_count: u8,
     7 => result_read: u8, 8 => flags: u8, 9 => mask: u8, 10 => request: u8,
     11 => volume_written: [u8; 4], 12 => volume: [u8; 4], 13 => adpcm_mute: bool,
-    14 => adpcm_busy: bool, 15 => data_request: bool, 16 => busy: bool, 17 => command: u8,
-    18 => command_waiting: bool, 19 => result_ready: bool,
+    14 => adpcm_busy: bool, 16 => busy: bool, 17 => command: u8,
+    18 => command_waiting: bool, 19 => result_ready: bool, 20 => offered: u16,
+    21 => slot: u8, 22 => length: u16, 23 => position: u16, 24 => open: bool,
 });
 
 /// A command taken from the interface with its parameter bytes.
@@ -152,6 +172,10 @@ impl Cdc {
             || s.flags & !FLAG_BITS != 0
             || s.mask & !FLAG_BITS != 0
             || s.request & !REQUEST_BITS != 0
+            || s.offered > LONGEST_SECTOR
+            || s.length > LONGEST_SECTOR
+            || s.position > s.length
+            || s.slot > 1
         {
             return Err(StateError::InvalidScalar);
         }
@@ -168,7 +192,7 @@ impl Cdc {
             | (u8::from(s.parameter_count == 0) << 3)
             | (u8::from(usize::from(s.parameter_count) < PARAMETER_SIZE) << 4)
             | (u8::from(s.result_ready) << 5)
-            | (u8::from(s.data_request) << 6)
+            | (u8::from(self.transferring()) << 6)
             | (u8::from(s.busy) << 7)
     }
 
@@ -203,19 +227,66 @@ impl Cdc {
         self.s.adpcm_busy = busy;
     }
 
-    /// Sets status bit 6.
-    pub const fn set_data_request(&mut self, pending: bool) {
-        self.s.data_request = pending;
+    /// Status bit 6, which is also the request to the DMA channel: bytes of
+    /// the sector are left.
+    #[must_use]
+    pub const fn transferring(&self) -> bool {
+        self.s.open && self.s.position < self.s.length
+    }
+
+    /// The slot for the next sector from the disc.
+    pub(crate) const fn incoming(&self) -> u8 {
+        self.s.slot ^ 1
+    }
+
+    /// Announces `length` bytes in that slot. An older sector that was not
+    /// taken is lost.
+    pub(crate) const fn offer(&mut self, length: u16) {
+        self.s.offered = length;
+    }
+
+    /// Forgets the sector that waits.
+    pub(crate) const fn withdraw(&mut self) {
+        self.s.offered = 0;
+    }
+
+    /// The request register (note 26).
+    const fn write_request(&mut self, value: u8) {
+        self.s.request = value & REQUEST_BITS;
+        if value & READ_DATA == 0 {
+            self.s.open = false;
+        } else if !self.transferring() {
+            if self.s.offered != 0 {
+                self.s.slot ^= 1;
+                self.s.length = self.s.offered;
+                self.s.offered = 0;
+            }
+            self.s.open = true;
+            self.s.position = 0;
+        }
+    }
+
+    /// The next byte of the sector (note 26).
+    pub fn read_data(&mut self, memory: &SectorMemory) -> u8 {
+        let s = &mut self.s;
+        if !s.open || s.length == 0 {
+            return 0;
+        }
+        if s.position < s.length {
+            s.position += 1;
+            memory.data(s.slot, s.position - 1)
+        } else {
+            let back = if s.length == USER_DATA { 8 } else { 4 };
+            memory.data(s.slot, s.length.saturating_sub(back))
+        }
     }
 
     /// A read of one of the four addresses. `port` is the address offset.
-    ///
-    /// The sector data register returns zero until the buffer exists.
-    pub fn read(&mut self, port: u8) -> u8 {
+    pub fn read(&mut self, port: u8, memory: &SectorMemory) -> u8 {
         match port & 3 {
             0 => self.status(),
             1 => self.pop_result(),
-            2 => 0,
+            2 => self.read_data(memory),
             _ => {
                 let low = if self.s.bank & 1 == 0 {
                     self.s.mask
@@ -239,7 +310,7 @@ impl Cdc {
                 self.s.busy = true;
             }
             (2, 0) => self.push_parameter(value),
-            (3, 0) => self.s.request = value & REQUEST_BITS,
+            (3, 0) => self.write_request(value),
             (2, 1) => self.s.mask = value & FLAG_BITS,
             (3, 1) => {
                 let pending = self.s.flags & TYPE_BITS != 0;

@@ -169,7 +169,7 @@ impl<'a> Volume<'a> {
         let frame = self.frame(block)?;
         let absolute = self.first + block;
         if frame.kind == SectorKind::Audio
-            || coding::header_anomaly(&frame.raw, absolute)?.is_some()
+            || coding::header_anomaly(&frame.raw, absolute, false)?.is_some()
         {
             return Err(OverlayProblem::MarkedSector {
                 path: path.to_owned(),

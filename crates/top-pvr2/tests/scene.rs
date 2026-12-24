@@ -144,7 +144,7 @@ fn corner(x: f32, y: f32, z: f32) -> [u32; 3] {
 }
 
 fn numbers<const N: usize>(values: [Real; N]) -> [f32; N] {
-    values.map(|value| f32::from_bits(value.0))
+    values.map(|value| f32::from_bits(value.bits()))
 }
 
 fn positions(primitive: &Primitive) -> [[f32; 3]; 4] {

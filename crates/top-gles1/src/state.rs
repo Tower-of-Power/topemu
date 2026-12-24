@@ -3,9 +3,8 @@
 //! with the initial values the tables give. Enumerated state is stored as the enumerant
 //! value ([`crate::consts`]); scalar state as [`F`] (crate header, rule 1).
 //!
-//! Not here yet: texture objects' images, buffer objects' contents, client array pointers'
-//! targets (they live in guest memory), the framebuffer. Those arrive with tickets G-04,
-//! G-17 and G-33.
+//! The client state is in [`crate::client`]; textures, buffer objects and the surface are in
+//! [`crate::objects`]. [`crate::pipeline`] holds them all.
 
 use top_state::Pod;
 

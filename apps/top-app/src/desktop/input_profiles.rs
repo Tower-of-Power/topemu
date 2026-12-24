@@ -254,10 +254,11 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     | System::NeoGeoPocketColor
                     | System::GameBoy
                     | System::GameBoyColor
-                    | System::Gba
+                    | System::GameBoyAdvance
                     | System::Lynx
                     | System::Gamecom
                     | System::Intellivision
+                    | System::VirtualBoy
                     | System::All => false,
                 }
             })

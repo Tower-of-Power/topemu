@@ -9,7 +9,9 @@ use alloc::vec::Vec;
 use top_saturn::bus::{Access, Width};
 use top_saturn::map::BOOT_ROM_BYTES;
 use top_saturn::profile::Profile;
+use top_smpc::rtc::Start;
 use top_smpc::{Area, Command};
+use top_time::civil::CivilTime;
 use top_time::{SaturnClock, Time};
 
 use crate::machine::{BootRomSize, Horizon, Machine};
@@ -30,8 +32,14 @@ const V_BLANK_ONLY: u32 = 0xBFFE;
 
 const NOP: u16 = 0x0009;
 
+const START: Start = Start {
+    now: CivilTime::Y2000,
+    away: None,
+    kept: None,
+};
+
 /// Just enough of an assembler.
-struct Assembly {
+pub(super) struct Assembly {
     base: u32,
     words: Vec<u16>,
     literals: Vec<(usize, u32)>,
@@ -115,7 +123,7 @@ impl Assembly {
 /// Both processors start at the same address. The first marks the RAM, enables
 /// the V-blank interrupt and switches the slave on if asked; then each counts
 /// its loops. `more` goes in front of the loop of the master.
-fn rom(slave: bool, more: impl FnOnce(&mut Assembly)) -> Vec<u8> {
+pub(super) fn rom(slave: bool, more: impl FnOnce(&mut Assembly)) -> Vec<u8> {
     let mut rom = vec![0; BOOT_ROM_BYTES as usize];
     let mut vector = |number: usize, value: u32| {
         rom[4 * number..4 * number + 4].copy_from_slice(&value.to_be_bytes());
@@ -171,10 +179,10 @@ fn rom(slave: bool, more: impl FnOnce(&mut Assembly)) -> Vec<u8> {
 }
 
 fn machine_in(area: Area, rom: &[u8]) -> Machine {
-    Machine::new(Profile { area }, rom).ok().unwrap()
+    Machine::new(Profile { area }, rom, START).ok().unwrap()
 }
 
-fn machine(rom: &[u8]) -> Machine {
+pub(super) fn machine(rom: &[u8]) -> Machine {
     machine_in(Area::Japan, rom)
 }
 
@@ -191,7 +199,7 @@ fn steps(machine: &mut Machine, count: usize) {
 }
 
 /// Step until `done`, at most for a fifth of a second.
-fn until(machine: &mut Machine, mut done: impl FnMut(&Machine) -> bool) {
+pub(super) fn until(machine: &mut Machine, mut done: impl FnMut(&Machine) -> bool) {
     let limit = machine.now().edge + machine.devices.time.ticks_per_second() / 5;
     let mut steps = 0;
     while !done(machine) {
@@ -203,7 +211,7 @@ fn until(machine: &mut Machine, mut done: impl FnMut(&Machine) -> bool) {
 }
 
 /// Give the SMPC a command from outside and wait for its end.
-fn command(machine: &mut Machine, command: Command) {
+pub(super) fn command(machine: &mut Machine, command: Command) {
     let access = Access::write(0x0010_001F, Width::Byte);
     machine.devices.transact(access, command as u32);
     until(machine, |machine| {
@@ -212,14 +220,14 @@ fn command(machine: &mut Machine, command: Command) {
 }
 
 /// The same machine, built again from its saved form.
-fn restored(machine: &Machine, rom: &[u8]) -> Machine {
+pub(super) fn restored(machine: &Machine, rom: &[u8]) -> Machine {
     let mut copy = self::machine(rom);
     assert_eq!(copy.load(&machine.save()), Ok(()));
     same(&copy, machine);
     copy
 }
 
-fn same(left: &Machine, right: &Machine) {
+pub(super) fn same(left: &Machine, right: &Machine) {
     assert_eq!(left.devices.hw.board, right.devices.hw.board);
     // Not `assert_eq`, which would print five million bytes.
     assert!(left.save() == right.save(), "the machines differ");
@@ -230,7 +238,7 @@ fn same(left: &Machine, right: &Machine) {
 fn a_boot_rom_of_another_size_is_refused() {
     let profile = Profile { area: Area::Japan };
     for size in [0, 0x4_0000, 0x8_0001] {
-        let refused = Machine::new(profile, &vec![0; size]).err();
+        let refused = Machine::new(profile, &vec![0; size], START).err();
         assert_eq!(refused, Some(BootRomSize));
     }
 }
@@ -503,6 +511,31 @@ fn a_vertical_blank_reaches_both_processors() {
 }
 
 #[test]
+fn a_request_that_is_masked_before_the_acknowledge_is_still_delivered() {
+    const GO: u32 = 0x30;
+    let rom = rom(false, |code| {
+        // Wait for a word in the RAM, with the interrupts off in the processor.
+        code.load(1, UNCACHED_RAM + GO);
+        code.op(0x6012).op(0x2008).op(0x89FC); // mov.l @r1, r0; tst r0, r0; bt
+    });
+    let mut machine = machine(&rom);
+    until(&mut machine, |machine| {
+        machine.devices.hw.board.irl[0].level == 0
+    });
+    // Everything goes on long before the next blank, so there is one request.
+    let end = machine.now().edge + 20 * machine.devices.time.line();
+    let mask = Access::write(0x05FE_00A0, Width::Long);
+    machine.devices.transact(mask, 0xBFFF);
+    assert_eq!(machine.devices.scu.state().mask, 0xBFFF);
+    assert_eq!(machine.devices.hw.board.irl[0].level, 0);
+    assert_eq!(word(&machine, MASTER_BLANKS), 0);
+    assert!(machine.devices.hw.ram_high.write(GO as usize, &[1; 4]));
+    until(&mut machine, |machine| word(machine, MASTER_LOOPS) > 3);
+    assert!(machine.now().edge < end);
+    assert_eq!(word(&machine, MASTER_BLANKS), 1);
+}
+
+#[test]
 fn a_clock_change_ends_with_one_nmi_and_keeps_the_line_time() {
     let rom = rom(false, |_| {});
     let mut machine = machine(&rom);
@@ -648,7 +681,8 @@ fn the_registered_layout_is_the_one_of_the_board() {
     let tag = u32::from_be_bytes(BOARD_CHUNK);
     let row = alloc::format!("{tag:08x} {BOARD_VERSION} {:016x}", hash.finish());
     let lock = include_str!("../../../schemas/saturn.lock");
-    assert_eq!(lock.lines().last(), Some(row.as_str()));
+    let newest = lock.lines().rfind(|line| line.starts_with(&row[..8]));
+    assert_eq!(newest, Some(row.as_str()));
 }
 
 /// Set up channel 0 of the DMA controller in the processor for `longs` long
@@ -719,4 +753,45 @@ fn two_bursts_that_meet_on_one_clock_both_end() {
     machine.run_until(target).unwrap();
     copy.run_until(target).unwrap();
     same(&copy, &machine);
+}
+
+#[test]
+fn the_clock_counts_the_seconds_of_the_machine() {
+    let rom = rom(false, |_| {});
+    let profile = Profile { area: Area::Japan };
+    let mut machine = machine(&rom);
+    let second = machine.devices.time.ticks_per_second();
+    machine.run_until(Time::saturn(second / 10)).unwrap();
+    // A machine that was off for some seconds, from the battery of the first.
+    let resumed = |now| {
+        let start = Start {
+            now,
+            away: Some(3 * 86_400 + 5),
+            kept: Some(machine.clock_battery()),
+        };
+        Machine::new(profile, &rom, start).ok().unwrap()
+    };
+    let mut later = resumed(CivilTime::Y2000);
+    assert_eq!(
+        later.clock_battery().clock,
+        [0x20, 0x00, 0x21, 0x04, 0, 0, 5]
+    );
+    // With seconds away the date of the host makes no difference.
+    let mut other = resumed(CivilTime::MAX);
+    same(&later, &other);
+    for machine in [&mut later, &mut other] {
+        // Not the whole second, to be quick.
+        machine.devices.hw.smpc.advance_clock(32_000);
+        let rest = 768 * machine.devices.time.smpc_rtc_clock();
+        machine
+            .run_until(Time::saturn(rest - second / 1_000))
+            .unwrap();
+        assert_eq!(machine.clock_battery().clock[6], 0x05);
+        machine
+            .run_until(Time::saturn(rest + second / 1_000))
+            .unwrap();
+        assert_eq!(machine.clock_battery().clock[6], 0x06);
+        assert_eq!(machine.date_writes(), 0);
+    }
+    same(&later, &other);
 }

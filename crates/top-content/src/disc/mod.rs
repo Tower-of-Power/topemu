@@ -62,7 +62,7 @@
 //!
 //! ```text
 //! | Container | Status | Frame source |
-//! | CUE + BINARY (raw 2352, `MODE1/2048`, `AUDIO`) | exists (C1) | file offset per FILE/track |
+//! | CUE + BINARY (`MODE1/2352`, `MODE2/2352`, `MODE1/2048`, `AUDIO`) | exists (C1) | file offset per FILE/track |
 //! | CUE + WAVE | exists (C1) | decoded PCM, resident (§2.6) |
 //! | CUE + FLAC/MP3/OGG (MSU-MD packs) | exists (C2) | decoded PCM, resident (§2.6) |
 //! | ISO (single cooked Mode 1 track) | **new**, small | 2,048-byte payload. Sync, header, EDC and ECC are synthesized deterministically (CD "Disc input contract"). One data track, lead-out after the last sector. |
@@ -123,6 +123,7 @@ pub use pro::import_pro_cue;
 mod read_time;
 pub use read_time::disc_read_time;
 mod session;
+mod sidecar;
 mod source;
 pub use session::{SessionCatalogue, SessionDiagnostic};
 mod stream;
@@ -140,9 +141,9 @@ pub use budget::{
 pub use cue::{cue_bin_members, cue_watch_paths};
 pub use error::{DiscError, ErrorKind};
 pub use family::{
-    DiscCandidates, DiscEvidence, DiscFamily, DiscIdentification, GamesExpressEvidence,
-    IsoDiagnostic, PceCdEvidence, PcfxBoard, PcfxBootRecord, PcfxBootVerdict, PcfxDisc,
-    PcfxRecordFault, SegaDiscTargetHint, identify_disc,
+    CdiEvidence, DiscCandidates, DiscEvidence, DiscFamily, DiscIdentification,
+    GamesExpressEvidence, IsoDiagnostic, PceCdEvidence, PcfxBoard, PcfxBootRecord, PcfxBootVerdict,
+    PcfxDisc, PcfxRecordFault, SegaDiscTargetHint, dreamcast_boot_sector, identify_disc,
 };
 pub use import::{
     DiscFileProbe, ImportOptions, ResidentDisc, StreamOptions, import_cooked_iso, import_cue,
@@ -160,5 +161,10 @@ pub use operafs::{
 
 #[cfg(test)]
 mod audio_tests;
+#[cfg(test)]
+#[path = "../../../../testroms/disc/chd_fixture.rs"]
+mod chd_fixture;
+#[cfg(test)]
+mod mode2_tests;
 #[cfg(test)]
 mod vorbis_tests;

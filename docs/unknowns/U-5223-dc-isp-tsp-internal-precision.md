@@ -30,7 +30,7 @@ Hardware test programs that render gradients and near-coplanar pairs into a text
 
 Each choice is a numbered quirk of a module of `crates/top-pvr2/src`:
 
-- `number.rs`: single precision, rounded to nearest, for planes, depths and texture positions.
+- `number.rs`: single precision, rounded to nearest, for planes, depths and texture positions, through `top-hostfloat`. A narrower rule of the chip would replace this type with integers.
 - `shade.rs`: interpolated colours are rounded to the nearest whole number; a factor `f` counts as `f + (f >> 7)` parts of 256 in products, blending and fog, so that 255 is exactly one.
 - `texture.rs`: positions are cut to 1/256 of a texel; the bilinear weights add up to one; YUV fractions are cut off.
 

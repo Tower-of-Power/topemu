@@ -2,7 +2,8 @@
 //! The commands of a console without a disc, seen through the four
 //! addresses.
 
-use top_psx_cdc::{Area, Cdc, Controller, Identity, Tray};
+use top_psx_cdc::{Area, Cdc, Controller, Identity, SECTOR_MEMORY_LEN, SectorMemory};
+use top_state::MemId;
 
 const IDENTITY: Identity = Identity {
     version: [0x97, 0x01, 0x10, 0xc2],
@@ -12,20 +13,41 @@ const IDENTITY: Identity = Identity {
 struct Bench {
     host: Cdc,
     controller: Controller,
+    memory: SectorMemory,
+}
+
+fn memory() -> SectorMemory {
+    let id = MemId {
+        path: [4, 0, 0, 0],
+        key: 1,
+    };
+    let memory = SectorMemory::new(id);
+    assert_eq!(memory.block().bytes().len(), SECTOR_MEMORY_LEN);
+    memory
 }
 
 impl Bench {
     fn new() -> Self {
         Self {
             host: Cdc::new(),
-            controller: Controller::new(IDENTITY),
+            controller: Controller::new(IDENTITY, false),
+            memory: memory(),
         }
+    }
+
+    fn step(&mut self, clocks: u32) {
+        self.controller
+            .step(clocks, &mut self.host, &mut self.memory, None);
+    }
+
+    fn read(&mut self, port: u8) -> u8 {
+        self.host.read(port, &self.memory)
     }
 
     fn write(&mut self, bank: u8, port: u8, value: u8) {
         self.host.write(0, bank);
         self.host.write(port, value);
-        self.controller.step(0, &mut self.host);
+        self.step(0);
     }
 
     fn send(&mut self, number: u8, parameters: &[u8]) {
@@ -40,15 +62,15 @@ impl Bench {
     fn answer(&mut self) -> Option<(u32, u8, Vec<u8>)> {
         let mut clocks = 0;
         while !self.host.pending() {
-            let wait = self.controller.wait()?;
-            self.controller.step(wait, &mut self.host);
+            let wait = self.controller.wait(&self.host)?;
+            self.step(wait);
             clocks += wait;
         }
         self.host.write(0, 1);
-        let kind = self.host.read(3) & 7;
+        let kind = self.read(3) & 7;
         let mut bytes = Vec::new();
         while self.host.status() & 0x20 != 0 {
-            bytes.push(self.host.read(1));
+            bytes.push(self.read(1));
         }
         self.write(1, 3, 0x07);
         Some((clocks, kind, bytes))
@@ -108,7 +130,9 @@ fn an_empty_drive_has_no_identity_and_cannot_read() {
     assert_eq!(bench.answer(), Some((0x5cf4, 3, vec![0])));
     let missing = vec![0x08, 0x40, 0, 0, 0, 0, 0, 0];
     assert_eq!(bench.answer(), Some((0x4a00, 5, missing)));
-    for number in [0x03, 0x06, 0x07, 0x10, 0x11, 0x13, 0x15, 0x16, 0x1b] {
+    for number in [
+        0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x10, 0x11, 0x13, 0x15, 0x16, 0x1b,
+    ] {
         assert_eq!(bench.ask(number, &[]), (5, vec![0x01, 0x80]), "{number:#x}");
         assert_eq!(bench.answer(), None);
     }
@@ -118,14 +142,14 @@ fn an_empty_drive_has_no_identity_and_cannot_read() {
 #[test]
 fn the_lid_reports_itself_and_stays_in_the_status() {
     let mut bench = Bench::new();
-    bench.controller.set_tray(Tray::Open);
-    bench.controller.step(0, &mut bench.host);
+    bench.controller.set_lid(true, false);
+    bench.step(0);
     assert_eq!(bench.answer(), Some((0, 5, vec![0x11, 0x08])));
     assert_eq!(bench.ask(0x1a, &[]), (5, vec![0x11, 0x80]));
     assert_eq!(bench.ask(0x01, &[]), (3, vec![0x10]));
     assert_eq!(bench.ask(0x01, &[]), (3, vec![0x10]));
 
-    bench.controller.set_tray(Tray::Empty);
+    bench.controller.set_lid(false, false);
     assert_eq!(bench.ask(0x0c, &[]), (3, vec![0x10]));
     assert_eq!(bench.ask(0x01, &[]), (3, vec![0x10]));
     assert_eq!(bench.ask(0x01, &[]), (3, vec![0]));
@@ -148,19 +172,23 @@ fn a_command_between_two_responses() {
     assert_eq!(bench.answer(), None);
 }
 
-/// Note 9: the second response waits for the acknowledge of the first.
+/// Notes 2 and 9: the second response waits for the acknowledge of the first.
 #[test]
 fn a_second_response_waits_for_the_program() {
     let mut bench = Bench::new();
-    bench.send(0x08, &[]);
-    bench.controller.step(0x5cf4, &mut bench.host);
+    bench.send(0x0a, &[]);
+    bench.step(0x1_3cce);
     assert!(bench.host.pending());
-    bench.controller.step(0x1d7b, &mut bench.host);
-    bench.controller.step(1_000, &mut bench.host);
+    bench.step(70_000);
+    bench.step(1_000);
     bench.host.write(0, 1);
-    assert_eq!(bench.host.read(3) & 7, 3);
+    assert_eq!(bench.read(3) & 7, 3);
     bench.write(1, 3, 0x07);
-    assert_eq!(bench.host.read(3) & 7, 2);
+    assert_eq!(bench.controller.wait(&bench.host), Some(2_000));
+    bench.step(1_999);
+    assert!(!bench.host.pending());
+    bench.step(1);
+    assert_eq!(bench.read(3) & 7, 2);
 }
 
 /// Note 15.
@@ -171,24 +199,33 @@ fn the_test_command_names_the_controller() {
     assert_eq!(bench.ask(0x19, &[0x22]), (3, b"for Europe".to_vec()));
     assert_eq!(bench.ask(0x19, &[0x21]), (3, vec![1]));
     assert_eq!(bench.ask(0x19, &[0x7f]), (5, vec![0x01, 0x10]));
-    bench.controller = Controller::new(Identity {
+    assert_eq!(bench.ask(0x19, &[0x23]), (3, b"CXD2545Q".to_vec()));
+    assert_eq!(bench.ask(0x19, &[0x25]), (3, b"CXD1815Q".to_vec()));
+    assert_eq!(bench.ask(0x19, &[0x11]), (3, vec![0]));
+    assert_eq!(bench.ask(0x19, &[0x50]), (5, vec![0x01, 0x20]));
+    assert_eq!(bench.ask(0x19, &[0x50, 0x20]), (3, vec![0]));
+    let first = Identity {
         version: [0x94, 0x09, 0x19, 0xc0],
         area: Area::Unnamed,
-    });
+    };
+    bench.controller = Controller::new(first, false);
     assert_eq!(bench.ask(0x19, &[0x22]), (5, vec![0x01, 0x10]));
+    assert_eq!(bench.ask(0x19, &[0x24]), (5, vec![0x01, 0x10]));
 }
 
 #[test]
 fn a_restored_controller_goes_on_with_its_command() {
     let mut bench = Bench::new();
     bench.send(0x1a, &[]);
-    bench.controller.step(1_000, &mut bench.host);
-    let state = *bench.controller.state();
+    bench.step(1_000);
+    let (state, drive) = bench.controller.state();
+    let (state, drive) = (*state, *drive);
     let mut copy = Bench {
         host: bench.host.clone(),
-        controller: Controller::new(IDENTITY),
+        controller: Controller::new(IDENTITY, false),
+        memory: memory(),
     };
-    copy.controller.restore(&state).unwrap();
+    copy.controller.restore(&state, &drive).unwrap();
     for _ in 0..3 {
         assert_eq!(copy.answer(), bench.answer());
     }

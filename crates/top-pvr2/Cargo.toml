@@ -11,9 +11,9 @@ description = "Sega Dreamcast PowerVR2 renderer (exact software reference) for T
 workspace = true
 
 [dependencies]
+top-hostfloat = { path = "../top-hostfloat" }
 top-pvr2-format = { path = "../top-pvr2-format" }
-top-softfloat = { path = "../top-softfloat" }
 
 [package.metadata.top-arch]
 layer = "chip"
-deps = ["top-pvr2-format", "top-softfloat"]
+deps = ["top-hostfloat", "top-pvr2-format"]

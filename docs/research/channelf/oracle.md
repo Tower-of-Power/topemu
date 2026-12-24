@@ -1,11 +1,11 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # Fairchild Channel F: differential run against the reference
 
-How to compare this project's console with MAME on a program of our own, and the result of the first run. This is research evidence, not a test: nothing here runs in a test suite, and nothing the reference prints is committed.
+How to compare this project's console with MAME on a program of our own, and the result of the first run. This is research evidence, not a test: nothing the reference prints is committed. The tests of `top-machine-channelf` run the same program and check the hashes below.
 
 ## The program
 
-`crates/top-channelf/examples/oracle.rs` builds a 2 KiB firmware image. No released firmware or cartridge is involved. It contains:
+`testroms/channelf/oracle.rs` builds a 2 KiB firmware image, which `crates/top-channelf/examples/oracle.rs` writes and runs. No released firmware or cartridge is involved. It contains:
 
 - a loop that clears the scratchpad;
 - about 1.7 KiB of pseudo-random instructions from a fixed seed: every row of the opcode map except the ports, `XDC` and the opcodes no manual defines;

@@ -105,6 +105,7 @@ starts:
 | Jaguar CD; command-line Jaguar starts | `jag-disc-<fingerprint>`; `jag-direct-…` |
 | PC Engine CD; PC Engine LD-ROM² | `pcecd-<SHA-1>`; `pceld-<manifest SHA-256>` |
 | PC-FX | `pcfx-disc-<…>`, `pcfx-exe-<SHA-256>`, `pcfx-empty` |
+| XEGS with no cartridge | `a8-empty` (built-in game), `a8-basic` (BASIC) |
 | Mega LD | `mega-ld-<package digest>`; `mega-ld-player-<…>` |
 | Mega CD | `mega-cd-<machine fingerprint>` (`launch.rs:341`), and beside it `mega-cd-disc-<…>` over the ordered discs (`:147`); `mega-cd-<region>` with an empty tray |
 | 32X CD | `32x-cd-<…>` over the ordered discs (`launch.rs:1331`) |
@@ -171,6 +172,8 @@ pub enum Locator {
   released: it can be retired, never reused.
 - L4. Two locators may have the same content identity. They are two rows with
   the same settings, saves and states, as two copies of one file are today.
+  Starts with no medium are the exception: their identity is the same empty
+  list, and the word of K5 keeps them apart.
 - L5. **Presentation data belongs to the built-in locator**, not to the
   identity: its name message now, and later things such as a default screen
   overlay (#3316). Two game rows that share one card differ only there. A
@@ -265,7 +268,9 @@ The key is the string that settings and file stems use. It is derived from the
   digits, like the others. Settings files, save names and the hash index
   already handle that form.
 - K5. An entry with no medium that a family starts today keeps its word
-  (`tdo-empty`). A new one is `<slug>-empty`.
+  (`tdo-empty`). A new one is `<slug>-empty`. A family with a second start that
+  has no medium names it by the title's own word, `<slug>-<word>` (XEGS:
+  `a8-basic`).
 
 ### 2.5 Why every existing identity stays
 
@@ -296,7 +301,7 @@ Family by family:
 | Mega Drive, 32X | `cartridge`, scheme 1 | bare | the recorded save name | nothing |
 | Master System, Game Gear, SG-1000, SC-3000 | `cartridge`, scheme 1 | bare | family stem and key | nothing |
 | Atari 2600, 5200, 7800, Lynx | `cartridge`, scheme 1 | bare | `<family>-<key>` (`a26`, `a5200`, `a7800`, `lynx`) | nothing |
-| XEGS | `cartridge`, scheme 1 | bare | none: the desktop lists it and refuses to start it (`launch.rs:1839`) | nothing |
+| XEGS | `cartridge`, scheme 1 | bare | `a8-<key>` | nothing: added when the desktop began to start it (#1832) |
 | Game Boy, Color, Advance | `cartridge`, scheme 1 | bare | `<family>-<key>` | nothing |
 | NES; Famicom Disk System | `cartridge` or `disk`, scheme 1 | bare | `<family>-<key>` | nothing |
 | SNES | `cartridge`, scheme 1 | bare | `snes-<key>` | nothing; MSU-1 stays a companion of the cartridge |
@@ -419,7 +424,9 @@ a hash for that combination. ADR-0022 decides that, not this list.
 - B6. **An attachment is stored as role, scheme, digest and size, with the last
   locator as a hint.** At start: try the hint and check the digest, else look
   the digest up in the hash index, else refuse. A file that moved is found; a
-  file that changed is not silently accepted.
+  file that changed is not silently accepted. The option is `attached.<role>`
+  under the key of the entry. A value there that cannot be read stops the start,
+  because a start without the medium would show other slots.
 - B7. **A refusal names the role, the size and the hash, never a path**:
 
   > This game was set up with a second cartridge that is not in the library.
@@ -433,6 +440,9 @@ a hash for that combination. ADR-0022 decides that, not this list.
   file.
 - B8. Starting a console with nothing in it stays a menu command
   (`ConsoleBoot`). It has an identity (I4), not a library row.
+  A start that runs a title inside the console, such as the XEGS's built-in
+  game or BASIC, may be a built-in entry. The menu command then starts that
+  entry.
 
 ### 2.9 States
 
@@ -730,7 +740,7 @@ Each step is a pull request (step 10 is two). None changes the behaviour of an e
 | 4 | Built-in entries: the declaration, the merge into the list, the `builtin` table, the row without a file | with no family declaring any, the list is unchanged; a test family gives one row that can be marked and that survives a rescan |
 | **5** | **Odyssey: twelve entries, the key, slots, the start from the desktop** | twelve different keys; save, close, load; a state of another card is refused; no ROM folder is needed |
 | 6 | Attachments: the stored form of B6, the search by digest, the refusal of B7, the `-set-` stem | with nothing attached, stems equal step 1; a moved file is found; a changed file is refused; the refusal contains no path |
-| 7 | Game.com second slot, with synthetic cartridges | one cartridge: same key and stem; two: other slots, same settings |
+| 7 | Game.com second slot, with synthetic cartridges, and what a host needs for any slot: the "Attached" group, the lookup in the hash index, the text of B7 | one cartridge: same key and stem; two: other slots, same settings |
 | 8 | Intellivision: the sidecar as a dependency, with the family's desktop entry | adding or editing the `.cfg` keeps the key; an address change refuses the old state |
 | 9 | The options that hold a path today (`companion_cue`, `x32cd_mode1_v1`, the modem's game) read as attachments, with ADR-0041's assembly | old settings files still start the same machine; the stems of S5 are unchanged |
 | 10 | Floppy (§2.13): the reader in `top-content` (10a), then the drive as a slot with live change and the file of writes (10b) | a D88 file with two floppies gives two digests; a dump of a listed size without a floppy extension is not taken; a change of floppy keeps key and stem; the image is the same after a write, and the writes come back with another disc |
@@ -832,7 +842,12 @@ The guardian answered on 2026-12-24.
   built: a prepared and a running game hold a `Locator`, and an entry has the
   start that its family declares. It is proved with a family that exists only in
   tests. No family declares an entry yet: the Odyssey's cards are the rest of
-  step 5. Steps 6 to 9 and 10b are not built.
+  step 5.
+- Step 6 is built as a library, in `crates/top-runtime/src/attachment.rs`: the
+  stored form, the check of a cartridge file, the refusal as data and the stem. The host
+  gives the search its candidates. No family uses it yet, so the text of B7, the
+  "Attached" group and the lookup in the hash index come with step 7, their first
+  user. Steps 7 to 9 and 10b are not built.
 - The vectors of step 1 corrected three rows of the first version of this
   document: the XEGS (it has a key and does not start), a cartridge with a disc
   in the Mega CD, and MD+ (both have a folder of their own for states, not the

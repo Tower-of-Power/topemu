@@ -14,8 +14,9 @@
 //!
 //! Machine execution belongs to `top-machine-cd32` (plan crate map).
 //! This crate is a skeleton: the address decode ([`map`]), the pad
-//! ([`pad`]) and the firmware identity below. The remaining board units
-//! are tickets B-2 to B-9 of the plan.
+//! ([`pad`]), the mouse ([`mouse`]), the controller ports ([`port`]), the
+//! access to Chip RAM ([`ram`]) and the firmware identity below. The
+//! remaining board units are tickets B-2 and B-7 to B-9 of the plan.
 //!
 //! # Address decode
 //!
@@ -89,6 +90,7 @@
 //! - `U-4904`: the level that mutes CD audio, and the unused port bits.
 //! - `U-4907`: unmapped reads and mirrors.
 //! - `U-4930`: pad identification bits and clock edge.
+//! - `U-4969`: the pull-ups of the button pins in mice and joysticks.
 //!
 //! # References
 //!
@@ -113,7 +115,10 @@
 #![deny(clippy::float_arithmetic)]
 
 pub mod map;
+pub mod mouse;
 pub mod pad;
+pub mod port;
+pub mod ram;
 
 #[cfg(test)]
 mod tests;

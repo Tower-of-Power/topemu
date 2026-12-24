@@ -15,57 +15,21 @@
 use std::fmt::Write as _;
 
 use sha2::{Digest, Sha256};
+use top_families::System;
 
 const DOMAIN: &[u8] = b"topemu/content/v1\0";
 
-/// The system a title runs on: one key of a closed list, the key the library
-/// uses for the system.
+/// The system a title runs on: the key the library uses for it
+/// (`SystemDecl::key`). A key is never renamed and never leaves.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Profile(&'static str);
 
 impl Profile {
-    /// Every system. A key joins the list and never leaves it.
-    pub const ALL: &[Self] = &[
-        Self("3do.tdo"),
-        Self("atari.2600"),
-        Self("atari.5200"),
-        Self("atari.7800"),
-        Self("atari.a8"),
-        Self("atari.jaguar"),
-        Self("atari.jaguarcd"),
-        Self("atari.lynx"),
-        Self("magnavox.odyssey2"),
-        Self("mattel.intv"),
-        Self("nec.pce"),
-        Self("nec.pcecd"),
-        Self("nec.pceld"),
-        Self("nec.pcfx"),
-        Self("nec.sgx"),
-        Self("nintendo.fds"),
-        Self("nintendo.gb"),
-        Self("nintendo.gba"),
-        Self("nintendo.gbc"),
-        Self("nintendo.nes"),
-        Self("nintendo.snes"),
-        Self("sega.32x"),
-        Self("sega.32xcd"),
-        Self("sega.gg"),
-        Self("sega.mcd"),
-        Self("sega.md"),
-        Self("sega.mld"),
-        Self("sega.sc3000"),
-        Self("sega.sg1000"),
-        Self("sega.sms"),
-        Self("snk.neogeo"),
-        Self("snk.ngcd"),
-        Self("snk.ngp"),
-        Self("snk.ngpc"),
-        Self("tiger.gamecom"),
-    ];
-
+    /// The system with this key. The library's row "All" is no system.
     #[must_use]
     pub fn from_key(key: &str) -> Option<Self> {
-        Self::ALL.iter().copied().find(|profile| profile.0 == key)
+        let system = System::from_key(key).filter(|&system| system != System::All)?;
+        Some(Self(system.info().key))
     }
 
     #[must_use]
@@ -196,6 +160,11 @@ mod tests {
                 "4aeec3ae9e449bdd50f8127fddf21613b3cd79a94589ad3196a62bdb5d6ce9a9",
             ),
             (
+                "nintendo.vb",
+                vec![first()],
+                "241df5e01ba9d698a0a742fe254fd828dd281bdb9d63f1b7f03bdfee4333af00",
+            ),
+            (
                 "sega.mcd",
                 vec![first(), disc],
                 "0c89f721bb3fb3ded473a64e38a5f3b657a459c3b43f6231484c05776d333fbd",
@@ -215,12 +184,11 @@ mod tests {
     }
 
     #[test]
-    fn a_profile_is_one_of_the_list_and_its_key_is_unique() {
-        for profile in Profile::ALL {
-            assert_eq!(Profile::from_key(profile.key()), Some(*profile));
+    fn every_system_of_the_library_is_a_profile() {
+        for system in &System::ROWS[1..] {
+            let key = system.info().key;
+            assert_eq!(Profile::from_key(key).map(Profile::key), Some(key));
         }
-        assert!(Profile::ALL.is_sorted_by(|a, b| a < b));
-        // The row of the library that shows every game is no system.
         assert_eq!(Profile::from_key("all"), None);
     }
 }

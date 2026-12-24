@@ -548,6 +548,8 @@ fn setup<S: RuntimeSession + 'static>(
         shutdown_reported: false,
         achievement_idle_due: None,
         movie: crate::movie::MovieState::new(cut),
+        #[cfg(test)]
+        spoiled_run: None,
     };
     if let Some(input) = &driver.io.input {
         input.set_suspended(true);
@@ -556,6 +558,38 @@ fn setup<S: RuntimeSession + 'static>(
     driver.debug_status();
     driver.publish_status();
     Ok((driver, pause))
+}
+
+/// The results of the run are not to be used (ADR-0068 section 2.3).
+pub(crate) fn wrong_float_mode(outcome: &RunOutcome) -> bool {
+    matches!(outcome, RunOutcome::Stopped(stop) if stop.wrong_float_mode())
+}
+
+/// The stop of a run under a wrong floating-point mode. A refusal gives no
+/// finished field. The driver must not depend on it.
+#[cfg(test)]
+pub(crate) fn wrong_float_mode_stop(field_finalized: bool) -> top_host_api::StopReason {
+    let cut = top_host_api::Time::md(0);
+    top_host_api::StopReason {
+        cut,
+        stops: Vec::new(),
+        device_errors: vec![top_host_api::DeviceFault {
+            source: top_host_api::SourceId(0),
+            code: 0,
+            diagnostics: vec![top_host_api::Diagnostic::FloatMode],
+        }],
+        step_pending: false,
+        field_target: cut,
+        field_finalized,
+    }
+}
+
+/// The machine stands at the end of a field, with results that hold.
+pub(crate) fn field_finished(outcome: &RunOutcome) -> bool {
+    match outcome {
+        RunOutcome::FrameDone => true,
+        RunOutcome::Stopped(stop) => stop.field_finalized && !stop.wrong_float_mode(),
+    }
 }
 
 fn field_period(rate: top_host_api::Ratio) -> Duration {
@@ -620,6 +654,9 @@ struct Driver<'a> {
     /// Next virtual-clock deadline to call `AchievementHook::on_idle` while paused.
     achievement_idle_due: Option<Duration>,
     movie: crate::movie::MovieState,
+    /// What the next run reports in place of its own outcome.
+    #[cfg(test)]
+    spoiled_run: Option<top_host_api::StopReason>,
 }
 
 impl Drop for Driver<'_> {
@@ -1570,7 +1607,13 @@ impl Driver<'_> {
             .diagnostics
             .as_ref()
             .and_then(|_| Buttons::from_event(&event.kind));
+        let before = self.session.cut();
         self.session.core().push_event(event)?;
+        if self.session.cut().edge < before.edge {
+            // A power switch that starts the time again. The cuts of the
+            // movie before it would be taken for those after it.
+            self.movie.forget();
+        }
         if video_view && let Some(frame) = self.session.video_view_picture() {
             let frame = self.io.video.copy(frame);
             // A reprojected picture can replace a pending paced field. Its
@@ -1733,7 +1776,7 @@ impl Driver<'_> {
     }
 
     fn timeline_changed(&mut self, reason: Discontinuity) {
-        self.movie.turn_open = false;
+        self.movie.turn = crate::movie::Turn::Complete;
         self.resend_cheats(reason);
         self.stepping = None;
         if let Some(gdb) = &mut self.live_gdb {
@@ -1888,6 +1931,7 @@ impl Driver<'_> {
             input.set_keyboard_capacity(keyboard_capacity(&mut *self.session, devices));
             input.observe_console(self.session.console_switches());
             input.observe_a7800(self.session.a7800_observed());
+            input.observe_a8(self.session.a8_observed());
             input.observe_contact_pointer(self.session.contact_pointer());
             input.observe_declared(&declared_devices(self.session.core().ports()));
             let mut recorder = self.movie.recorder();
@@ -1953,11 +1997,13 @@ impl Driver<'_> {
                 Some(self.clock.now().saturating_sub(start)),
             );
         }
-        self.status.digests = self.session.frame_digests();
+        self.status.digests = if wrong_float_mode(&outcome) {
+            None
+        } else {
+            self.session.frame_digests()
+        };
         let cadence = self.session.take_field_cadence();
-        let completed = matches!(outcome, RunOutcome::FrameDone)
-            || matches!(&outcome, RunOutcome::Stopped(reason) if reason.field_finalized);
-        let av_changed = completed && self.refresh_av();
+        let av_changed = field_finished(&outcome) && self.refresh_av();
         self.debug_status();
         let rotation = self.session.video_rotation();
         if av_changed || self.status.video_rotation != rotation {
@@ -1997,7 +2043,10 @@ impl Driver<'_> {
                 }
             }
         }
-        self.account_part(|parts| &mut parts.rewind, Self::capture_rewind);
+        // The newest capture stays the way back to right results.
+        if !wrong_float_mode(&outcome) {
+            self.account_part(|parts| &mut parts.rewind, Self::capture_rewind);
+        }
         self.report_levels();
         for diagnostic in self.session.core().take_guest_diagnostics() {
             self.emit(Event::GuestDiagnostic(diagnostic));
@@ -2181,14 +2230,19 @@ impl Driver<'_> {
         let outcome = self
             .session
             .run_field(&mut self.effects, self.field, RETAIN, &mut output);
-        let mut finished = false;
-        if matches!(outcome, RunOutcome::FrameDone)
-            || matches!(&outcome, RunOutcome::Stopped(reason) if reason.field_finalized)
-        {
+        #[cfg(test)]
+        let outcome = if let Some(stop) = self.spoiled_run.take() {
+            RunOutcome::Stopped(stop)
+        } else {
+            outcome
+        };
+        let damaged = wrong_float_mode(&outcome);
+        let finished = field_finished(&outcome);
+        if finished {
             self.field = self.field.wrapping_add(1);
-            finished = true;
         }
         let mut packet = match output.video {
+            _ if damaged => Delivery::None,
             VideoOut::Software(frame) => Delivery::Packet(Picture::Frame(FramePacket::Software(
                 self.io.video.copy(frame),
             ))),
@@ -2203,6 +2257,10 @@ impl Driver<'_> {
         }
         // The picture above is the last use of the session borrow of this run.
         self.end_turn(finished);
+        if damaged {
+            self.pcm.clear();
+            self.movie.drop_turn();
+        }
         if finished {
             self.session.finish_field();
         }
@@ -2628,6 +2686,7 @@ pub(crate) fn live_status(session: &mut dyn RuntimeSession, status: &Status) -> 
         contact_pointer: session.contact_pointer(),
         console: session.console_switches(),
         a7800_console: session.a7800_observed().map(|seen| seen.console),
+        a8_keyboard: session.a8_observed().map(|seen| seen.keyboard),
         tape: session.tape(),
         slot_ready: session.slot_ready(),
         gg_audio_focus: session.gg_audio_focus(),
@@ -3819,5 +3878,7 @@ mod movie_tests;
 mod pacing_tests;
 #[cfg(test)]
 mod pause_tests;
+#[cfg(test)]
+mod repeat_tests;
 #[cfg(test)]
 mod rewind_tests;

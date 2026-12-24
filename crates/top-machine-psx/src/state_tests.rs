@@ -2,15 +2,18 @@
 
 use alloc::{vec, vec::Vec};
 
+use top_disc::{DiscSet, LeadIn};
 use top_psx::{Board, ConsoleRegion, map::FIRMWARE_LEN};
 use top_time::PsxTimingProfile;
 
 use super::*;
+use crate::tests::data_disc;
 
 fn machine(board: Board, region: ConsoleRegion, first: u8) -> Machine {
     let mut firmware = vec![0; FIRMWARE_LEN as usize];
     firmware[0] = first;
-    Machine::new(ConsoleProfile::new(board, region), firmware.into()).unwrap()
+    let profile = ConsoleProfile::new(board, region);
+    Machine::new(profile, firmware.into(), DiscSet::default()).unwrap()
 }
 
 fn stock() -> Machine {
@@ -55,6 +58,7 @@ fn every_instance_is_registered_in_path_order() {
             ([2, 0, 0, 0], *b"PXGP"),
             ([3, 0, 0, 0], *b"PXSP"),
             ([4, 0, 0, 0], *b"PXCD"),
+            ([4, 1, 0, 0], *b"PXDR"),
             ([5, 0, 0, 0], *b"PXFP"),
             ([5, 1, 1, 0], *b"PXPD"),
             ([5, 1, 2, 0], *b"PXMC"),
@@ -91,6 +95,27 @@ fn the_launch_is_part_of_the_identity() {
     assert!(Machine::resource_table().closed(1));
 }
 
+#[test]
+fn the_discs_are_part_of_the_identity() {
+    let fingerprint = |discs: Vec<CdMedia>| {
+        let profile = ConsoleProfile::new(Board::Pu18, ConsoleRegion::Japan);
+        let discs = DiscSet::new(discs.into()).unwrap_or_default();
+        let firmware = vec![0; FIRMWARE_LEN as usize];
+        let machine = Machine::new(profile, firmware.into(), discs).unwrap();
+        machine.identity().fingerprint
+    };
+    let one = fingerprint(vec![data_disc()]);
+    assert_eq!(one, fingerprint(vec![data_disc()]));
+    let unknown = data_disc().with_lead_in(LeadIn::default());
+    let others = [
+        fingerprint(vec![]),
+        fingerprint(vec![data_disc(), data_disc()]),
+        fingerprint(vec![unknown]),
+        fingerprint(vec![data_disc().with_controls([6].into()).unwrap()]),
+    ];
+    assert!(!others.contains(&one));
+}
+
 /// Changes the first field of the processor's saved form, its behaviour
 /// revision, which the processor itself checks.
 fn another_processor_revision(scalars: &mut Scalars) {
@@ -118,7 +143,7 @@ fn an_impossible_state_is_refused() {
         Machine::validate_cut(&scalars, &machine.params, Time::psx(cut))
     };
     assert_eq!(check(0, |_| {}), Ok(()));
-    let refused: [fn(&mut Scalars); 11] = [
+    let refused: [fn(&mut Scalars); 12] = [
         |s| s.board.model[0] += 1,
         |s| s.board.model[1] += 1,
         |s| s.board.clock = LONGEST_PART,
@@ -130,6 +155,7 @@ fn an_impossible_state_is_refused() {
         |s| (s.board.stopped, s.board.window) = (1, 1),
         |s| s.sound = Sound::starting_at(1, PsxTimebase::new(PsxTimingProfile::Ntsc)),
         another_processor_revision,
+        |s| s.drive.disc = Some(0),
     ];
     for change in refused {
         assert!(check(0, change).is_err());

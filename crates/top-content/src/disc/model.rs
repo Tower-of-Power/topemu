@@ -22,6 +22,10 @@
 //! filter state, packet/DMA and clock continuations — never codec objects
 //! or the soundtrack itself.
 //!
+//! A disc with applied SBI/LSD records uses the sidecar identity domain
+//! defined in `sidecar.rs`. Its frame hashes include the final packed
+//! subcode, and its manifest publishes the sidecar's absolute frame list.
+//!
 //! # Behaviour and quirks
 //!
 //! ## Synthesized subcode `pq-position-v1`
@@ -528,6 +532,9 @@ pub struct DiscManifest {
     pub session_diagnostic: SessionDiagnostic,
     /// Exact Redump pressing identity when a session layout matched.
     pub jaguar_cd_sha1: Option<[u8; 20]>,
+    /// Applied Q-channel corrections and their absolute frame addresses.
+    /// The separate sector evidence still describes the original container.
+    pub sidecar: Option<Arc<top_disc::subchannel::Sidecar>>,
     /// Import record outside the canonical hash.
     pub provenance: Provenance,
 }
@@ -538,6 +545,9 @@ pub(crate) struct BuiltTrack {
     pub number: u8,
     pub control: u8,
     pub data: bool,
+    /// A data track of Mode 2 sectors. Sets the mode of its virtual gaps and
+    /// the codes its stored sectors are checked against.
+    pub mode2: bool,
     pub start: u32,
     pub index_one: u32,
     pub indices: Vec<IndexPoint>,

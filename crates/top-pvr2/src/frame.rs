@@ -42,48 +42,30 @@
 //! 2. `refsw-offline`, `src/refsw_lists.cpp`.
 //!    <https://github.com/skmp/refsw-offline>
 
+use core::slice::from_mut;
+
 use top_pvr2_format::region::{RegionControl, TILE_PIXELS};
 use top_pvr2_format::texture::{SIZE, view32_to_view64};
 use top_pvr2_format::{bit, bits};
 
-use crate::isp::{PIXELS, Tile};
 use crate::scene::{Registers, Snapshot};
+use crate::series::{Canvas, Series, collect};
 use crate::shade::Accumulators;
 use crate::texture::Colour;
 
 /// Draws all tiles of `snapshot` into `memory`, which has the layout of
-/// [`Snapshot::memory`].
-///
-/// The volumes of the opaque list also apply to punch-through polygons.
-/// (official \[1] §3.4.5.3, confidence high)
+/// [`Snapshot::memory`], one after the other. [`Series`] is the way to draw
+/// several at a time.
 ///
 /// # Panics
 ///
 /// When a memory is shorter than 8 MiB.
 pub fn render(snapshot: &Snapshot<'_>, memory: &mut [u8]) {
-    let mut tile = Tile::default();
-    let mut buffers = [Accumulators::default(); PIXELS];
-    for region in snapshot.regions() {
-        tile.begin(snapshot, &region);
-        let [
-            opaque,
-            opaque_volumes,
-            translucent,
-            translucent_volumes,
-            punch_through,
-        ] = region.lists;
-        tile.opaque(snapshot, opaque);
-        tile.punch_through(snapshot, punch_through);
-        tile.volumes(snapshot, opaque_volumes);
-        tile.shade(snapshot, &mut buffers);
-        if snapshot.pre_sorted(&region) {
-            tile.translucent_in_order(snapshot, translucent, &mut buffers);
-        } else {
-            tile.translucent_sorted(snapshot, [translucent, translucent_volumes], &mut buffers);
-        }
-        if !region.control.no_flush() {
-            write_tile(&snapshot.registers, region.control, &buffers, memory);
-        }
+    let mut series = Series::new(&snapshot.registers);
+    let mut canvas = Canvas::default();
+    while !series.deal(snapshot, from_mut(&mut canvas)).is_empty() {
+        canvas.draw(snapshot);
+        collect(snapshot, from_mut(&mut canvas), memory);
     }
 }
 

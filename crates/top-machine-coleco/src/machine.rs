@@ -20,7 +20,7 @@ use top_z80::{Registers, Z80};
 use crate::{
     Cartridge, Coleco, Config, ControllerPort, FieldTarget, LaunchError,
     board::{Board, CPU_CONFIG},
-    input::{ControllerInput, ControllerKind, InputError, Inputs},
+    input::{ControllerInput, ControllerKind, ControllerLevels, InputError, Inputs},
     output,
     reset::ResetLine,
     run::{self, MAX_CUT, Wires, owner::KEY},
@@ -97,6 +97,10 @@ pub trait ColecoExt {
 
     /// The unit on a connector once every queued change has been made.
     fn coleco_controller(&self, connector: ControllerPort) -> ControllerKind;
+
+    /// The contacts closed on a connector once every queued change has been
+    /// made.
+    fn coleco_contacts(&self, connector: ControllerPort) -> ControllerLevels;
 
     /// Run to an exclusive target, delivering the picture and the 48 kHz
     /// sound of the interval.
@@ -200,6 +204,13 @@ impl ColecoExt for System<Coleco> {
         machine
             .inputs
             .kind_after(&machine.board.controllers(), connector)
+    }
+
+    fn coleco_contacts(&self, connector: ControllerPort) -> ControllerLevels {
+        let machine = self.machine();
+        machine
+            .inputs
+            .levels_after(&machine.board.controllers(), connector)
     }
 
     fn run_coleco_with_output<X: Exec>(

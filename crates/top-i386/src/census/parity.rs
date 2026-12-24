@@ -186,6 +186,7 @@ fn state_and_bus_log_digests() {
         let event = cpu.step(&mut port, false);
         let end = Cycle::End(port.clock(), port.waits());
         bus.log.push(end);
+        assert!(cpu.valid());
         event
     });
     assert_eq!(cpu.registers.cr2, 0x1_1000);

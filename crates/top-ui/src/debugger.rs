@@ -876,6 +876,7 @@ impl Debugger {
                         reason,
                     } => format!("Media frame {frame} ({container}, {path}): {reason}"),
                     Diagnostic::Evidence(path) => (*path).to_owned(),
+                    Diagnostic::FloatMode => "wrong floating-point mode".to_owned(),
                     Diagnostic::Address(a) => format!("address ${a:X}"),
                     Diagnostic::Value(v) => format!("value ${v:X}"),
                     Diagnostic::Time(t) => format!("at tick {}", t.edge),

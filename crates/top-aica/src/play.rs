@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: MPL-2.0
+//! # Sample playback of a slot
+//!
+//! ## Overview
+//!
+//! [`Playback`] walks through the sample data of one slot: pitch, loop, the
+//! three PCM formats and ADPCM. Its output is the sample before the filter,
+//! the envelope and the mixer, none of which exist yet. The noise source is
+//! not modelled: the noise bit of the slot is not looked at.
+//!
+//! ## Sample data
+//!
+//! | Format | Sample `n` |
+//! |---|---|
+//! | PCM 16 | the 16-bit little-endian word `n` |
+//! | PCM 8 | byte `n`, scaled to 16 bits |
+//! | ADPCM | the low half of byte `n / 2` for an even `n`, the high half for an odd one |
+//!
+//! (official \[5] table 8-1, confidence high)
+//!
+//! ## ADPCM
+//!
+//! A code is a sign (bit 3) and a size (bits 2 to 0). The decoder keeps the
+//! last value and a step width:
+//!
+//! - value += sign × (2 × size + 1) / 8 × width
+//! - width × one of eight factors, then limited to `127..=24576`
+//!
+//! | Size | 0 to 3 | 4 | 5 | 6 | 7 |
+//! |---|---|---|---|---|---|
+//! | Factor × 256 | 230 | 307 | 409 | 512 | 614 |
+//!
+//! It starts from value 0 and width 127. (official \[5] §8.1.1.2, confidence
+//! high. The document gives the factors as decimal fractions, which are these
+//! numbers over 256.) Both divisions drop the fraction, and the value is
+//! limited to 16 bits. (inferred, U-5252)
+//!
+//! ## Behaviour and quirks
+//!
+//! 1. **Pitch.** One output sample advances `2^octave × (1 + frequency /
+//!    1024)` samples; the octave goes from -8 to 7. (official \[5] §8.1.1.4,
+//!    confidence high)
+//! 2. **Loop.** The sample at the loop end plays, and the one after the loop
+//!    start follows it: a program gives both ends the same value. Without a
+//!    loop the slot stops after the loop end. (official \[5] §8.1.1.1,
+//!    confidence medium: its example has two different loop starts, U-5254)
+//! 3. **ADPCM loops.** The decoder goes back to the value and width it had
+//!    after the loop start. A long stream does not go back: it goes on with
+//!    the state it has, because the program has put new data there. (inferred
+//!    from \[5] §8.1.1.1, confidence medium, U-5254)
+//! 4. **Between two samples** the output is on the straight line between
+//!    them. (inferred from the SCSP, the older chip of the family, confidence
+//!    medium, U-5254)
+//! 5. **Alignment.** The low bit of a PCM 16 address and the low two bits of
+//!    an ADPCM address must be zero (official \[5]); here they are ignored
+//!    (inferred).
+//!
+//! ## Known unknowns
+//!
+//! U-5252 and U-5254.
+//!
+//! References are those of the crate header.
+
+use top_state::pod_struct;
+
+use crate::slot::{SampleFormat, SlotRegs};
+
+/// Bits of the position below one sample: octave -8 needs all of them.
+const FRACTION_BITS: u32 = 18;
+/// One sample.
+const ONE: u32 = 1 << FRACTION_BITS;
+/// Bits of the fraction that the interpolation uses.
+const MIX_BITS: u32 = 14;
+
+/// Smallest and first step width of the ADPCM decoder.
+const WIDTH_MIN: i32 = 127;
+/// Largest step width of the ADPCM decoder.
+const WIDTH_MAX: i32 = 24_576;
+/// Change of the step width by size, over 256.
+const WIDTH_FACTOR: [i32; 8] = [230, 230, 230, 230, 307, 409, 512, 614];
+
+/// State of the ADPCM decoder.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Adpcm {
+    /// The last decoded value.
+    pub value: i32,
+    /// The step width for the next code.
+    pub width: i32,
+}
+
+pod_struct!(Adpcm {
+    1 => value: i32,
+    2 => width: i32,
+});
+
+impl Adpcm {
+    /// The state at key on.
+    pub const START: Self = Self {
+        value: 0,
+        width: WIDTH_MIN,
+    };
+
+    /// Decodes the low four bits of `code`.
+    pub fn decode(&mut self, code: u8) -> i16 {
+        let size = code & 7;
+        let change = self.width * (2 * i32::from(size) + 1) / 8;
+        let value = if code & 8 == 0 {
+            self.value + change
+        } else {
+            self.value - change
+        };
+        let value = value.clamp(i32::from(i16::MIN), i32::from(i16::MAX));
+        let width = self.width * WIDTH_FACTOR[usize::from(size)] / 256;
+        *self = Self {
+            value,
+            width: width.clamp(WIDTH_MIN, WIDTH_MAX),
+        };
+        i16::try_from(value).unwrap_or_default()
+    }
+}
+
+/// The place of a slot in its sample data.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Playback {
+    /// The slot plays.
+    active: bool,
+    /// The sample at the loop end has been passed since the last look.
+    looped: bool,
+    /// Number of the sample in `current`.
+    position: u32,
+    /// Part of a sample already played.
+    fraction: u32,
+    /// The sample that plays, and the one after it.
+    current: i16,
+    next: i16,
+    /// The decoder after `next`.
+    decoder: Adpcm,
+    /// The decoder after the sample at the loop start.
+    loop_decoder: Adpcm,
+}
+
+pod_struct!(Playback {
+    1 => active: bool,
+    2 => looped: bool,
+    3 => position: u32,
+    4 => fraction: u32,
+    5 => current: i16,
+    6 => next: i16,
+    7 => decoder: Adpcm,
+    8 => loop_decoder: Adpcm,
+});
+
+impl Playback {
+    /// A slot that does not play.
+    pub const SILENT: Self = Self {
+        active: false,
+        looped: false,
+        position: 0,
+        fraction: 0,
+        current: 0,
+        next: 0,
+        decoder: Adpcm::START,
+        loop_decoder: Adpcm::START,
+    };
+
+    /// Key on: plays from the first sample. `memory` is the sound memory.
+    #[must_use]
+    pub fn start(regs: &SlotRegs, memory: &[u8]) -> Self {
+        let mut play = Self {
+            active: true,
+            ..Self::SILENT
+        };
+        play.current = play.fetch(regs, memory, 0);
+        play.next = play.following(regs, memory);
+        play
+    }
+
+    /// Whether the slot still plays.
+    #[must_use]
+    pub const fn active(&self) -> bool {
+        self.active
+    }
+
+    /// Ends the playback, for the end of the release.
+    pub const fn stop(&mut self) {
+        self.active = false;
+    }
+
+    /// Number of the sample that plays, as the monitor register shows it.
+    #[must_use]
+    pub const fn position(&self) -> u32 {
+        self.position
+    }
+
+    /// Whether the loop end has been passed. Looking clears the flag.
+    /// (official \[5], confidence high)
+    pub const fn take_looped(&mut self) -> bool {
+        let looped = self.looped;
+        self.looped = false;
+        looped
+    }
+
+    /// The output for one output sample; then moves on by the pitch.
+    pub fn step(&mut self, regs: &SlotRegs, memory: &[u8]) -> i16 {
+        if !self.active {
+            return 0;
+        }
+        let from = i32::from(self.current);
+        let mix = self.fraction >> (FRACTION_BITS - MIX_BITS);
+        let mix = i32::try_from(mix).unwrap_or_default();
+        let output = from + (((i32::from(self.next) - from) * mix) >> MIX_BITS);
+        self.fraction += pitch(regs);
+        while self.fraction >= ONE && self.active {
+            self.fraction -= ONE;
+            self.advance(regs, memory);
+        }
+        // Between two 16-bit values.
+        i16::try_from(output).unwrap_or_default()
+    }
+
+    /// Moves to the next sample.
+    fn advance(&mut self, regs: &SlotRegs, memory: &[u8]) {
+        if self.position >= u32::from(regs.loop_end()) {
+            self.looped = true;
+            if !regs.looped() {
+                self.active = false;
+                return;
+            }
+        }
+        self.position = after(regs, self.position);
+        self.current = self.next;
+        self.next = self.following(regs, memory);
+    }
+
+    /// Reads the sample that follows `position`.
+    fn following(&mut self, regs: &SlotRegs, memory: &[u8]) -> i16 {
+        if self.position >= u32::from(regs.loop_end()) {
+            if !regs.looped() {
+                // Nothing follows: hold the last value.
+                return self.current;
+            }
+            if regs.format() == SampleFormat::Adpcm {
+                self.decoder = self.loop_decoder;
+            }
+        }
+        self.fetch(regs, memory, after(regs, self.position))
+    }
+
+    /// Reads and decodes sample `at`.
+    fn fetch(&mut self, regs: &SlotRegs, memory: &[u8], at: u32) -> i16 {
+        let start = regs.sample_address();
+        match regs.format() {
+            SampleFormat::Pcm16 => {
+                let address = (start & !1) + 2 * at;
+                i16::from_le_bytes([byte(memory, address), byte(memory, address + 1)])
+            }
+            SampleFormat::Pcm8 => i16::from_le_bytes([0, byte(memory, start + at)]),
+            SampleFormat::Adpcm | SampleFormat::AdpcmStream => {
+                let pair = byte(memory, (start & !3) + at / 2);
+                let code = if at % 2 == 0 { pair } else { pair >> 4 };
+                let value = self.decoder.decode(code);
+                if at == u32::from(regs.loop_start()) {
+                    self.loop_decoder = self.decoder;
+                }
+                value
+            }
+        }
+    }
+}
+
+/// The number of the sample after `position` (quirk 2).
+fn after(regs: &SlotRegs, position: u32) -> u32 {
+    if regs.looped() && position >= u32::from(regs.loop_end()) {
+        u32::from(regs.loop_start()) + 1
+    } else {
+        position + 1
+    }
+}
+
+/// How far one output sample moves (quirk 1).
+fn pitch(regs: &SlotRegs) -> u32 {
+    // Flipping the sign bit of the octave turns -8..=7 into 0..=15.
+    let octave = u32::from(regs.octave() ^ 8);
+    (1024 + u32::from(regs.frequency_number())) << octave
+}
+
+/// A byte of the sound memory, which repeats over the address space.
+fn byte(memory: &[u8], address: u32) -> u8 {
+    let at = address as usize % memory.len().max(1);
+    memory.get(at).copied().unwrap_or(0)
+}

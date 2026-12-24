@@ -75,7 +75,7 @@ impl Machine {
                 return;
             }
             let level = boundary.is_some_and(|boundary| boundary >= self.rises);
-            match steps.run(level, target, self).unwrap() {
+            match steps.run(level, 0, target, self).unwrap() {
                 Progress::Open => return,
                 Progress::Complete(event) => {
                     assert!(matches!(event, Event::Instruction | Event::Interrupt(_)));

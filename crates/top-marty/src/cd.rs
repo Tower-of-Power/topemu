@@ -425,6 +425,12 @@ impl Cd {
         self.play.sound(until, out);
     }
 
+    /// Time up to which [`Self::sound`] gave the levels out.
+    #[must_use]
+    pub const fn heard(&self) -> u64 {
+        self.play.heard
+    }
+
     /// Level of interrupt line 9.
     #[must_use]
     pub const fn interrupt(&self) -> bool {

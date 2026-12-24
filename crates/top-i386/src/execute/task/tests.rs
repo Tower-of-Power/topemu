@@ -191,6 +191,7 @@ impl World {
     fn step(&mut self) -> Event {
         self.cpu.registers = self.b.r;
         let event = self.cpu.step(&mut Port::new(&mut self.b.ram), self.line);
+        assert!(self.cpu.valid());
         self.b.r = self.cpu.registers;
         event
     }
@@ -299,7 +300,7 @@ fn every_cause_switches_in_both_formats() {
         if w.new_wide {
             assert_eq!((more.selector, more.base), (MORE, 0xb000));
         } else {
-            assert_eq!(more, Segment::default());
+            assert_eq!(more, Segment::EMPTY);
         }
         let null = r.seg[Seg::Gs as usize];
         assert_eq!((null.selector, null.access), (0, 0));
@@ -342,7 +343,7 @@ fn a_nested_task_returns_to_the_old_one() {
         for segments in [&mut r.seg, &mut expected.seg] {
             for segment in segments {
                 if segment.access == 0 {
-                    *segment = Segment::default();
+                    *segment = Segment::EMPTY;
                 }
             }
         }
@@ -607,7 +608,7 @@ fn bad_selectors_fault_in_the_new_task() {
             );
             // The segments behind the bad one are visible but not loaded.
             let gs = Seg::Gs as usize;
-            assert_eq!(r.seg[gs], Segment::default());
+            assert_eq!(r.seg[gs], Segment::EMPTY);
             if slot != 0 {
                 assert_eq!(r.seg[0].selector, EXTRA_SEGMENT | 2);
                 assert_eq!(r.seg[0].access, 0);
