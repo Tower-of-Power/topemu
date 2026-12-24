@@ -88,6 +88,10 @@ pub struct BallNetwork {
     pub horizontal_uf: u32,
     /// R9, between the ENGLISH wiper and the vertical capacitor, in ohms.
     pub english_ohms: u32,
+    /// R14, a second resistor beside R9 when the card links pins 42 and 44.
+    pub english_second_ohms: u32,
+    /// R8, from the vertical capacitor to card pin 40.
+    pub english_pull_ohms: u32,
     /// C4, the vertical capacitor, in microfarads.
     pub vertical_uf: u32,
     /// Flip-flop output when low, in millivolts.
@@ -104,6 +108,8 @@ impl BallNetwork {
         shunt_ohms: 33_000,
         horizontal_uf: 220,
         english_ohms: 8_200,
+        english_second_ohms: 6_800,
+        english_pull_ohms: 4_700,
         vertical_uf: 47,
         drive_low_mv: 400,
         drive_high_mv: 5_400,
@@ -138,10 +144,23 @@ impl BallNetwork {
         u16::try_from(source * shunt / (series + shunt).max(1)).unwrap_or(u16::MAX)
     }
 
-    /// Time constant of the vertical node.
+    /// Target and time constant of the vertical node for an ENGLISH wiper
+    /// voltage. `second` puts R14 beside R9; `pulled` grounds R8.
     #[must_use]
-    pub fn vertical_tau(&self) -> u64 {
-        rc_ticks(u64::from(self.english_ohms), u64::from(self.vertical_uf))
+    pub fn vertical(&self, wiper_mv: u16, second: bool, pulled: bool) -> (u16, u64) {
+        let beside = |a: u64, b: u64| a * b / (a + b).max(1);
+        let mut series = u64::from(self.english_ohms);
+        if second {
+            series = beside(series, u64::from(self.english_second_ohms));
+        }
+        let mut target = wiper_mv;
+        if pulled {
+            let pull = u64::from(self.english_pull_ohms);
+            let divided = u64::from(wiper_mv) * pull / (series + pull).max(1);
+            target = u16::try_from(divided).unwrap_or(wiper_mv);
+            series = beside(series, pull);
+        }
+        (target, rc_ticks(series, u64::from(self.vertical_uf)))
     }
 }
 
@@ -283,6 +302,19 @@ mod tests {
             previous = lag.millivolts();
         }
         assert!(previous >= 3_999);
+    }
+
+    #[test]
+    fn the_second_english_resistor_halves_the_lag_and_the_pull_lowers_the_ball() {
+        let network = BallNetwork::BLAK;
+        let (plain, slow) = network.vertical(3_000, false, false);
+        let (second, fast) = network.vertical(3_000, true, false);
+        assert_eq!((plain, second), (3_000, 3_000));
+        assert!(fast * 2 < slow && fast * 9 > slow * 4);
+        // 4.7 kΩ against 8.2 kΩ.
+        let (pulled, quick) = network.vertical(3_000, false, true);
+        assert_eq!(pulled, 1_093);
+        assert!(quick < slow);
     }
 
     #[test]

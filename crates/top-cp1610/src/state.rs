@@ -84,7 +84,8 @@ pub struct Snapshot {
     /// Request levels seen at the previous boundary, for edge detection.
     #[id(4)]
     pub seen: Lines,
-    /// A maskable request edge was latched and not yet taken.
+    /// A maskable request edge was latched, not yet taken, and the request
+    /// is still asserted.
     #[id(5)]
     pub intrm_pending: bool,
     /// A non-maskable request edge was latched and not yet taken.
