@@ -1,7 +1,7 @@
 # Fujitsu FM Towns Marty, Marty 2 and Car Marty — hardware research
 
 Status: phase 1 complete, r2, 2026-12-24. Slug `marty`. Unknown range
-`U-4700..U-4799`. Plan: `plan.md` in this directory (next change). Scope: the
+`U-4700..U-4799`. Plan: [plan.md](plan.md). Scope: the
 consoles only. The FM Towns computers are out of scope, but the console is a
 cut-down FM Towns, so most register facts come from FM Towns documents.
 
@@ -12,9 +12,11 @@ carries a confidence level from
 - \[TDB], the *FM TOWNS Technical Databook*, describes the computers. A row
   marked `official` is official for the computers and `inferred` for the
   console, unless a console source is named next to it.
-- `hw-measured` marks values that \[FMT], a set of public test discs, records
-  from a real Marty 2. They were read from its expected ranges, not measured
-  by us.
+- `single-source (FMT)` marks values that \[FMT], a set of public test discs,
+  expects. Its author states that they were measured on a real Marty 2, but no
+  run log is published, so [`CLEAN-ROOM.md`](../../process/CLEAN-ROOM.md) does
+  not allow `hw-measured` (U-4718). We read the expected ranges; we did not
+  run the discs.
 - \[GT] and \[FMT] have the same author. Agreement between the two is one
   voice, not `consensus`.
 
@@ -41,7 +43,7 @@ What nobody knows is filed as `docs/unknowns/U-47xx-*.md` and linked by number.
 | Source | Exact value | Drives | Level |
 |---|---|---|---|
 | 32 MHz crystal | 32 000 000 Hz | 386SX `CLK2`; processor clock = ÷2 = 16 000 000 Hz | crystal `single-source (MAME)`; ÷2 `official` \[I-SX] |
-| same, ÷4 | 8 000 000 Hz | FM chip and PCM chip | `hw-measured`, derived below |
+| same, ÷4 | 8 000 000 Hz | FM chip and PCM chip | `single-source (FMT)`, derived below |
 | 4.9152 MHz crystal | 4 915 200 Hz | ÷16 = 307 200 Hz timers 0, 1, 2; ÷4 = 1 228 800 Hz timer 4 | timer rates `official` \[TDB 55–96]; divider from this crystal `inferred` |
 | 28.63636 MHz crystal | 315/11 MHz | video | value `inferred` from the nominal |
 | video, second rate | 270/11 MHz (24.5454…) | NTSC field generator: 1560 clocks per line | `inferred`, fits the measured line |
@@ -102,9 +104,9 @@ the ROM run.
 
 ### 3.3 Timing
 
-- \[FMT] measures 16 loops on a Marty 2, each instruction repeated 16 384 times: RAM, code fetch, video memory, sprite RAM, ROM and I/O (`hw-measured`). \[GT] fits a wait table to them, in 1/256 clocks: RAM waits differ by row hit or miss, and the second half of a dword read from video memory or ROM overlaps the first (`single-source (Geartowns)`).
-- Port accesses, 4096 each (`hw-measured`): most reads 3570–3720 µs, most writes 2530–2640 µs; sound, palette and CD ports are slower, the settings RAM is faster.
-- `006Ch`: a write holds the processor for about 1 µs; a read does not wait (`hw-measured`).
+- \[FMT] measures 16 loops on a Marty 2, each instruction repeated 16 384 times: RAM, code fetch, video memory, sprite RAM, ROM and I/O (`single-source (FMT)`). \[GT] fits a wait table to them, in 1/256 clocks: RAM waits differ by row hit or miss, and the second half of a dword read from video memory or ROM overlaps the first (`single-source (Geartowns)`).
+- Port accesses, 4096 each (`single-source (FMT)`): most reads 3570–3720 µs, most writes 2530–2640 µs; sound, palette and CD ports are slower, the settings RAM is faster.
+- `006Ch`: a write holds the processor for about 1 µs; a read does not wait (`single-source (FMT)`).
 - Shift, multiply and divide counts: \[I-PRM]; `DIV`/`IDIV` undefined flags have measured digests in \[FMT].
 
 ## 4. Memory map (physical, 24-bit)
@@ -120,8 +122,9 @@ each window is `official` from \[TDB 10–12].
 | `0CA000`–`0CAFFF` | Kanji text RAM; or the 8×8 character font when `CFF99h` bit 0 is 1 |
 | `0CB000`–`0CBFFF` | 8×16 character font when `CFF99h` bit 0 is 1 |
 | `0CFF80`–`0CFFA0` | FM-R video, font and buzzer registers |
-| `0D0000`–`0D7FFF` | Dictionary ROM bank (`0484h`) or RAM (`0480h` bit 0) |
-| `0D8000`–`0D9FFF` | Settings RAM, 8 KiB, also at I/O `3000h` on even addresses |
+| `0D0000`–`0D7FFF` | Dictionary ROM, 32 KiB bank `0484h`, when `0480h` bit 0 = 1; else nothing |
+| `0D8000`–`0D9FFF` | Settings RAM, 8 KiB, when `0480h` bit 0 = 1; else nothing |
+| `0DA000`–`0EFFFF` | Nothing answers |
 | `0F0000`–`0F7FFF` | RAM |
 | `0F8000`–`0FFFFF` | Top 32 KiB of the system ROM, or RAM (`0480h` bit 1) |
 | `100000`–`1FFFFF` | Main RAM to 2 MB |
@@ -133,14 +136,17 @@ each window is `official` from \[TDB 10–12].
 | `D00000`–`DFFFFF` | IC card window, 1 MiB, banked by `0490h` |
 | `E80000`–`EFFFFF` | Dictionary ROM, 512 KiB |
 | `F00000`–`F3FFFF` | Font ROM, 256 KiB |
-| `F40000` upward | 20-dot font; the settings RAM shows at `F42000` (`single-source (Geartowns)`) |
+| `F40000`–`F41FFF` | Settings RAM, 8 KiB, battery-backed (`consensus` of \[GT], \[FMT] and \[M-MAP]); its first 2 KiB also at the even ports `3000h`–`3FFEh` |
+| `F42000`–`F47FFF` | Backup RAM, 24 KiB, battery-backed, console only (\[GT]; \[FMT] reads a checksum there) |
 | `F80000`–`F80FFF` | PCM wave RAM window, 4 KiB of 64 |
 | `FC0000`–`FFFFFF` | System ROM, 256 KiB, with the reset vector |
 
-- `0404h` bit 7 = 1 replaces the windows from `0C0000` by RAM (`official`).
+- `0404h` bit 7 = 1 replaces the windows `0C0000`–`0EFFFF` by RAM (`official`). The rows of that range hold for bit 7 = 0.
+- `0486h` bits 1, 2, 3 = 1 write-protect the first, second and third 8 KiB of the backup RAM (`single-source (Geartowns)`).
+- Where the console shows the 20-dot font is U-4722.
 - \[M-MAP] mirrors the two-layer view over the single-layer view. \[GT] gives each its own 1 MiB block, as \[TDB] does for the computers; we follow that. The mirrors inside each block are U-4712.
-- The wave RAM window sits on the low byte lane: a word read returns the even byte only and a word or dword write stores even bytes only (`hw-measured`).
-- `0020h` bit 7 protects the bytes `000008h`–`00000Bh`, the non-maskable interrupt vector, from processor and DMA writes (`hw-measured`).
+- The wave RAM window sits on the low byte lane: a word read returns the even byte only and a word or dword write stores even bytes only (`single-source (FMT)`).
+- `0020h` bit 7 protects the bytes `000008h`–`00000Bh`, the non-maskable interrupt vector, from processor and DMA writes (`single-source (FMT)`).
 
 ## 5. I/O map
 
@@ -152,8 +158,8 @@ what \[FMT] or \[GT] adds for the Marty.
 | `0000/0002`, `0010/0012` | two 8259-type interrupt controllers | section 6 |
 | `0020` | reset cause / control | read: bit 1 shutdown, bit 0 software reset, cleared by reading; write: bit 7 vector protect, bit 6 power off, bit 0 reset |
 | `0022` | power | write bit 6 power off |
-| `0024`, `0028` | console: capability bits; interrupt mask, reads `FEh` | `0028h` `hw-measured` |
-| `0026/0027` | console: free-running 16-bit counter, 1 µs per step | `hw-measured` use as a time base |
+| `0024`, `0028` | console: capability bits; interrupt mask, reads `FEh` | `0028h` `single-source (FMT)` |
+| `0026/0027` | console: free-running 16-bit counter, 1 µs per step | `single-source (FMT)` use as a time base |
 | `0030/0031` | machine identification | section 1 |
 | `0032` | serial identification ROM | bit 7 reset, bit 6 clock, bit 5 chip select (low), bit 0 data; 256 bits |
 | `0040–0046`, `0050–0056` | two 8253-type timers | below |
@@ -166,7 +172,8 @@ what \[FMT] or \[GT] adds for the Marty.
 | `0400`, `0404` | resolution status; low-memory switch | |
 | `0440/0442/0443`, `0448/044A`, `044C`, `0450/0452`, `0458–045B` | display controller, output control, status, sprites, write mask | section 7 |
 | `0480`, `0484` | ROM/RAM switches; dictionary bank | section 4 |
-| `0486–0488`, `0494`, `0496` | console only: latches written by the system ROM | purpose U-4713 |
+| `0486` | console only: write protection of the backup RAM | section 4 |
+| `0487`, `0488`, `0494`, `0496` | console only: latches written by the system ROM | purpose U-4713 |
 | `048A`, `0490/0491` | IC card status; bank and attribute | section 9 |
 | `04C0–04CD` | CD controller | section 9 |
 | `04D0/04D2`, `04D6` | pad ports in, out | section 10 |
@@ -186,7 +193,7 @@ channels 0, 2 and 4, 0 on channel 1. Channel 2 is the buzzer. A timeout of
 channel 1 is cleared by writing its counter; on the console it is already set
 at power-on (`single-source (Geartowns)`).
 
-**Second interval timer** (console, `hw-measured`). `006Ah`/`006Bh` hold a
+**Second interval timer** (console, `single-source (FMT)`). `006Ah`/`006Bh` hold a
 period in microseconds. It requests interrupt 0. `0068h` bit 7 disables it,
 bit 6 is the request, bit 5 is set with it; reading clears the request.
 Counting starts at the enable, and a new period applies from the next
@@ -205,10 +212,10 @@ interval. Disabling drops a pending request.
 | 7 | cascade | 14, 15 | expansion, reserved |
 
 `official` \[TDB 13–22]. Polling the controllers returns `3Fh` when idle and
-`BEh` for line 6 (`hw-measured`), so the poll command must be implemented.
+`BEh` for line 6 (`single-source (FMT)`), so the poll command must be implemented.
 
 DMA channels: 0 floppy, 1 SCSI (absent), 2 printer, 3 CD (`official`). A
-2048-byte sector takes 3900–4000 µs on the console (`hw-measured`), about 30.5
+2048-byte sector takes 3900–4000 µs on the console (`single-source (FMT)`), about 30.5
 processor clocks per byte. On the 24-bit machines the controller still accepts
 the computers' 32-bit device addresses and translates their high bits
 (`single-source (Geartowns)`): U-4710.
@@ -255,7 +262,7 @@ palette ports (bits 5, 4), half brightness, and which layer is in front (bit
 0). `FDA0h` write enables each layer; `FDA0h` read gives horizontal (bit 1) and
 vertical (bit 0) sync.
 
-### 7.3 What the console changes (`hw-measured`)
+### 7.3 What the console changes (`single-source (FMT)`)
 
 - **The field never changes.** In all 39 modes measured the field lasts 16 670–16 695 µs, counts 262 horizontal syncs of 63.5 µs, and vertical sync lasts about 191 µs (3 lines). Exact model: 262.5 lines of 1560 clocks at 270/11 MHz = 16 683⅓ µs.
 - Vertical sync and its interrupt keep running when the display controller is stopped. A later start joins the running field.
@@ -266,10 +273,10 @@ vertical (bit 0) sync.
 
 - 1024 entries of 16×16 pixels, drawn into half of page 1 (256×256 visible), not composed at output. Sprite RAM: 8 KiB index, 8 KiB colour tables, 112 KiB patterns. `official` \[TDB 106–132].
 - Entry: X, Y, attribute (b15 use offsets, b14–12 transform, b11, b10 half size, b9–0 pattern), colour (b15 use a table, b14 semi-transparent, b13 hide, b11–0 table).
-- Registers at `0450h`/`0452h`: 0, 1 enable and first index; 2–5 X and Y offset; 6 display page, written in bit 7 and read in bit 4 (`hw-measured`).
-- At the start of vertical sync the shown half flips and the busy flag (`044Ch` bit 1) rises. The engine clears the other half, then walks from the first index to 1023. If it is still busy at the next vertical sync, nothing starts and the half does not flip. `hw-measured`.
-- Rate at 15 kHz: 55–65 µs to clear and 68.4–68.9 µs per entry, whatever the entry contains (`hw-measured`). So about 242 entries fit in one field.
-- Processor access to video memory or sprite RAM during the transfer slows it: about 0.6–1.1 ms for reads and 2.3–3.0 ms for writes in the measured load (`hw-measured`).
+- Registers at `0450h`/`0452h`: 0, 1 enable and first index; 2–5 X and Y offset; 6 display page, written in bit 7 and read in bit 4 (`single-source (FMT)`).
+- At the start of vertical sync the shown half flips and the busy flag (`044Ch` bit 1) rises. The engine clears the other half, then walks from the first index to 1023. If it is still busy at the next vertical sync, nothing starts and the half does not flip. `single-source (FMT)`.
+- Rate at 15 kHz: 55–65 µs to clear and 68.4–68.9 µs per entry, whatever the entry contains (`single-source (FMT)`). So about 242 entries fit in one field.
+- Processor access to video memory or sprite RAM during the transfer slows it: about 0.6–1.1 ms for reads and 2.3–3.0 ms for writes in the measured load (`single-source (FMT)`).
 - \[TDB] contradicts itself about which entry ends on top: U-4701. The first two rows of the half: U-4702.
 
 ### 7.5 FM-R compatibility
@@ -283,14 +290,14 @@ it console software uses is part of the census.
 
 | Source | Part | Facts |
 |---|---|---|
-| FM | YM3438 on the console board \[M-DRV], behaves as one \[FMT] | 8 MHz, sample rate 8 MHz ÷ 144. `04D8h` reads live status and latches it; the other three ports read the latch. Busy lasts 20–32 µs after a data write and 0 after an address write. `hw-measured`. |
+| FM | YM3438 on the console board \[M-DRV], behaves as one \[FMT] | 8 MHz, sample rate 8 MHz ÷ 144. `04D8h` reads live status and latches it; the other three ports read the latch. Busy lasts 20–32 µs after a data write and 0 after an address write. `single-source (FMT)`. |
 | PCM | RF5C68 on the computers (`official`); the console board shows a Ricoh RU6101MF | 8 channels, 64 KiB wave RAM, 20 833⅓ Hz. Same register behaviour in \[FMT]; the part name is U-4706. |
 | CD audio | drive | 44 100 Hz stereo through one electronic volume |
 | Buzzer | timer 2 | mono |
 
 - PCM, `official` \[TDB 169–189]: sign-magnitude samples (`80h` set is positive), `FFh` is the loop mark, 16.11 fixed-point address, step weight 1 at `0800h`. Sample × envelope gives 15 bits, × pan 19 bits, of which 14 are added to a 16-bit sum; the top 10 bits go to the converter.
-- PCM interrupt: eight 8 KiB regions, one flag each, raised when a channel leaves a 4 KiB block; mask `04EAh`, flags `04EBh` (cleared by reading). `04E9h` tells PCM (bit 3) from FM (bit 0). Interrupt 13. `official`, confirmed `hw-measured`.
-- Volume: two MB87078, 0.5 dB steps from 0 to −31.5 dB, plus −32 dB and mute. Unused bits read 1 (`hw-measured`). Only line-in, CD, microphone and modem pass through them. FM and PCM have their own gates at `04D5h`; `04ECh` bit 6 opens the final output.
+- PCM interrupt: eight 8 KiB regions, one flag each, raised when a channel leaves a 4 KiB block; mask `04EAh`, flags `04EBh` (cleared by reading). `04E9h` tells PCM (bit 3) from FM (bit 0). Interrupt 13. `official`; \[FMT] agrees.
+- Volume: two MB87078, 0.5 dB steps from 0 to −31.5 dB, plus −32 dB and mute. Unused bits read 1 (`single-source (FMT)`). Only line-in, CD, microphone and modem pass through them. FM and PCM have their own gates at `04D5h`; `04ECh` bit 6 opens the final output.
 - The A/D converter (`04E7h`/`04E8h`) samples the mix at 19.2 kHz into an eight-stage FIFO.
 - Levels: \[GT] puts CD audio and the buzzer about 12 dB below FM full scale, from recordings of a Marty 2, and PCM at 5/8 of its scale (`single-source (Geartowns)`): U-4707. PCM low-pass near 4 kHz, 12 dB per octave (`official`).
 
@@ -342,13 +349,13 @@ flags; `020Ch` drive select, in-use, 360 rpm; `020Eh` disk change. Formats: 2DD
 80 × 8 × 512 at 300 rpm, 2HD 77 × 8 × 1024 at 360 rpm. `official`
 \[TDB 248–258]. The databook text and two emulators disagree on the side bit:
 U-4703. Step times 3, 6, 10 and 15 ms, doubled at 1 MHz; a restore costs 1000
-controller clocks more than the seek (`hw-measured`). The status port of the
+controller clocks more than the seek (`single-source (FMT)`). The status port of the
 console has no drive type lines (`single-source (Geartowns)`).
 
-### 9.3 IC card and settings RAM
+### 9.3 IC card, settings RAM and backup RAM
 
 - IC card: `048Ah` status (b7 changed, b5, b4 battery, b3 ready, b2–1 detect, b0 write protect), 1 MiB window banked by `0490h`, attribute memory by `0491h`.
-- Settings RAM: 8 KiB, battery-backed. Console storage shared by all software, not per-title storage.
+- Settings RAM, 8 KiB, and backup RAM, 24 KiB, both battery-backed. Console storage shared by all software, not per-title storage. The first and last dwords of the backup RAM hold its checksum (`single-source (FMT)`).
 
 ## 10. Controls
 
@@ -420,7 +427,7 @@ every timing table.
 
 | Suite | Content | Licence | Revision |
 |---|---|---|---|
-| \[FMT] `drhelius/fmtowns-tests` | Five boot discs; disc 5 is pass/fail against values measured on a Marty 2: bus, timers, vector protect, flags, exceptions, sync, CRTC, sprites, sound, CD, floppy, ports | MIT | `248c37a0385aa92ca4736249ea8e3d1bfe500ee0` |
+| \[FMT] `drhelius/fmtowns-tests` | Five boot discs; disc 5 is pass/fail against values that its author measured on a Marty 2: bus, timers, vector protect, flags, exceptions, sync, CRTC, sprites, sound, CD, floppy, ports | MIT | `248c37a0385aa92ca4736249ea8e3d1bfe500ee0` |
 | \[T-SST] `SingleStepTests/80386` | One-instruction vectors from a 386EX, about 580 MB | not stated: read locally, never redistribute | `96d4dca7dca4111928391204e0bec7b15ebae757` |
 | \[T-386] `barotto/test386.asm` | Self-checking image in place of the system ROM: protected mode, paging, virtual 8086, tasks | GPL-3.0: run as a program, never copy | `cfd052d1e64d5375dea5a681c1eadeed64ceda2c` |
 
@@ -431,9 +438,9 @@ suites do not, so the processor can be finished first.
 
 **Choice: Geartowns** (GPL-3.0, `c2fcd462ea2c471ac5675fb8b00b38a5607a2acc`).
 
-- It has a console profile, and its console timing comes from measurements on a real Marty 2, published as \[FMT].
+- It has a console profile. Its author states that the console timing was measured on a real Marty 2, and publishes the expected ranges as \[FMT].
 - By its own documentation it passes both processor suites. We have not run it.
-- Where \[FMT] has a measured value, the measurement is the contract and the emulator is only the explanation. Because both have one author, a disputed claim without a measurement needs a second source.
+- Where \[FMT] has a range, the range is the contract and the emulator is only the explanation. Both have one author, so a disputed claim needs a second source or a run log.
 
 | Second voices | Use |
 |---|---|
@@ -458,11 +465,13 @@ suites do not, so the processor can be finished first.
 | U-4710 | DMA address translation |
 | U-4711 | RAM expansion |
 | U-4712 | Mirrors of the memory windows |
-| U-4713 | Latches at `0486h`–`0496h` |
+| U-4713 | Latches at `0487h`–`0496h` |
 | U-4714 | Car Marty hardware |
 | U-4715 | Zoom button |
 | U-4716 | Two hash pairs for the mask ROMs |
 | U-4717 | Free firmware on the console |
+| U-4718 | Run logs behind the expected values of \[FMT] |
+| U-4722 | Window of the 20-dot font |
 
 ## References
 
