@@ -218,7 +218,7 @@ Each has an unknown file in U-5200..U-5299 unless the item says otherwise.
 
 1. Bit results of FSCA and FSRRA (U-5201); of FIPR, FTRV and denormal handling (U-5205); undefined FPU encodings (U-5202); the state after an exception raised while exceptions are blocked (U-5200); the SH7091's version register and its differences from the SH7750 (U-5203).
 2. SH-4 timing detail a game can observe: cache-miss and store-queue timing, the bus cost of each area as configured by the boot ROM (U-5204).
-3. PowerVR2 arithmetic: the internal precision of depth and colour (U-5223); mip-map level offsets (U-5222); floating colours with two volumes (U-5221); the order of the per-pixel sort for equal depths, fog interpolation, the dither pattern and the scaler's filter (U-5227); reset values and reserved bits of the register block (U-5220).
+3. PowerVR2 arithmetic: the internal precision of depth and colour (U-5223); mip-map level offsets (U-5222); the order of the per-pixel sort for equal depths, fog interpolation, the dither pattern and the scaler's filter (U-5227); reset values and reserved bits of the register block (U-5220).
 4. Tile accelerator limits: illegal parameters and object-list overflow (U-5224), an undocumented object-list entry code (U-5225), the timing of the channel-2 and sort DMA (U-5226).
 5. Render time: how long a render takes, which decides when the end-of-render interrupts arrive (U-5228).
 6. The ARM7DI clock and the instruction timing as seen through the AICA (U-5250).

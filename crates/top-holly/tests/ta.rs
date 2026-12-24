@@ -92,6 +92,7 @@ fn units_per_parameter() {
         (TEXTURE | OFFSET | INTENSITY, 2, 1, VertexKind::P7),
         (VOLUME, 1, 1, VertexKind::P9),
         (VOLUME | INTENSITY, 2, 1, VertexKind::P10),
+        (VOLUME | FLOATING, 1, 1, VertexKind::P10),
         (VOLUME | TEXTURE, 1, 2, VertexKind::P11),
         (VOLUME | TEXTURE | INTENSITY | 1, 2, 2, VertexKind::P14),
     ] {
@@ -183,15 +184,13 @@ fn clip_and_object_list_set() {
 #[test]
 fn illegal_parameters_raise_the_error() {
     let illegal = 1 << error::TA_ILLEGAL_PARAMETER;
-    // Reserved parameter types, reserved list types, a vertex too early, and
-    // floating colour with two volumes.
+    // Reserved parameter types, reserved list types, and a vertex too early.
     for pcw in [
         0x6000_0000,
         0xC000_0000,
         POLYGON | list(5),
         SPRITE | list(7),
         VERTEX,
-        POLYGON | VOLUME | FLOATING,
     ] {
         let mut bench = Bench::default();
         assert_eq!(bench.send(pcw), None, "{pcw:x}");
