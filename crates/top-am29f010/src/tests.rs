@@ -113,6 +113,14 @@ fn a_byte_takes_seven_microseconds() {
 }
 
 #[test]
+fn the_value_of_a_reset_can_be_programmed() {
+    let mut bench = Bench::new();
+    bench.program(5, 0xF0);
+    bench.wait(7);
+    assert_eq!(bench.read(5), 0xF0);
+}
+
+#[test]
 fn a_bit_cannot_be_set_again() {
     let mut bench = Bench::new();
     bench.program(5, 0x0F);
@@ -206,6 +214,7 @@ fn an_erase_can_be_suspended() {
         bench.wait(7);
     }
     assert_eq!(bench.read(0x4001), 0x55);
+    assert_eq!(bench.chip.array().bytes()[1], ERASED);
     bench.erase();
     bench.write(0x4000, 0x30);
     bench.wait(700_000);
