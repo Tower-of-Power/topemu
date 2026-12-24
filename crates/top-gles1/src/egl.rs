@@ -33,6 +33,8 @@ pub mod error {
     pub const BAD_NATIVE_WINDOW: u32 = 0x300B;
     pub const BAD_PARAMETER: u32 = 0x300C;
     pub const BAD_SURFACE: u32 = 0x300D;
+    /// A power event lost the context (EGL 1.1).
+    pub const CONTEXT_LOST: u32 = 0x300E;
 }
 
 /// Configuration attribute names, values of the public Khronos `egl.h`.
@@ -97,7 +99,8 @@ pub struct State {
     pub context_current: bool,
     #[id(4)]
     pub surface: Surface,
-    /// The recorded error; reset to success when read.
+    /// Outcome of the most recent EGL call, success included (EGL 1.1 §3.1). Unlike the
+    /// error of OpenGL ES it is not sticky: the next call replaces it.
     #[id(5)]
     pub error: u32,
     /// Frames posted since the session started.
