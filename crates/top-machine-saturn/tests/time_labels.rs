@@ -35,16 +35,23 @@ fn no_saturn_module_uses_mega_drive_time() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut files = Vec::new();
     for name in CRATES {
-        sources(&crates.join(name).join("src"), &mut files);
+        for part in ["src", "tests", "benches", "examples"] {
+            let dir = crates.join(name).join(part);
+            if dir.is_dir() {
+                sources(&dir, &mut files);
+            }
+        }
     }
     let adapter = Path::new("top-machine-saturn/src/processor.rs");
     assert!(files.iter().any(|file| file.ends_with(adapter)));
-    for file in files {
-        let text = fs::read_to_string(&file).unwrap();
+    let itself = Path::new("top-machine-saturn/tests/time_labels.rs");
+    for file in files.iter().filter(|file| !file.ends_with(itself)) {
+        let text = fs::read_to_string(file).unwrap();
         for (index, line) in text.lines().enumerate() {
             let code = line.split("//").next().unwrap();
             let place = || format!("{}:{}", file.display(), index + 1);
-            for label in ["Time::md", "DomainId::Md"] {
+            // The last one is a time built from its parts.
+            for label in ["Time::md", "DomainId::Md", "domain:"] {
                 assert!(!code.contains(label), "{}: {label}", place());
             }
             // The core's own request type carries the wrong label.

@@ -2,4 +2,4 @@
 # Sega Saturn (ADR-0056 §3): the board, with the relation of the processors'
 # clocks to its time. The SH7604 and the 68000 are shared chips
 # (schemas/shared.lock).
-53414244 1 7dbecb84322b8612
+53414244 1 c09d2f089cc49ca4

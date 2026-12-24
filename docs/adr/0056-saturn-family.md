@@ -83,13 +83,15 @@ instructions, not a constant.
 
 > **Note, 2026-12-24.** Gap G3 is closed without a change to `top-sh7604`. Each
 > processor counts its own clocks, and `top-machine-saturn::processor` converts
-> them with one saved origin that both share: domain tick, clock count, and
-> ticks per clock. A clock change moves the origin to the clock that the
-> processor behind the other has reached. Every instant that crosses is a whole
-> number of system clocks, so the conversion is exact. The sound, SMPC and CD
-> clocks keep their own time, and only the instant at which a processor's pin
-> sees them is rounded, up to the next clock edge. The delay is at most 21,514
-> ticks on NTSC and 48,034 on PAL, under 38 ns. Prototype passed:
+> them with one saved origin that both share: domain tick, clock count, ticks
+> per clock, and the ticks per clock before the origin. A clock change moves the
+> origin to the clock that the processor ahead has reached. The other finishes
+> the clocks up to that edge at their old length, so no access goes back in
+> time. Every instant that crosses is a whole number of system clocks, so the
+> conversion is exact. The sound, SMPC and CD clocks keep their own time, and
+> only the instant at which a processor's pin sees them is rounded, up to the
+> next clock edge. The delay is at most 21,514 ticks on NTSC and 48,034 on PAL,
+> under 38 ns. Prototype passed: `time_does_not_go_back_around_a_change`,
 > `a_clock_change_adds_and_loses_no_clock`,
 > `both_processors_take_the_new_clock_at_the_same_edge`,
 > `a_state_cut_around_a_change_goes_on_the_same` and

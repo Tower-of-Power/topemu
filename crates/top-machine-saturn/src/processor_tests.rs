@@ -26,7 +26,8 @@ const fn clocks(n: u64) -> LocalTime {
 fn a_clock_edge_converts_without_a_remainder() {
     for time in [NTSC, PAL] {
         let mut origin = ClockOrigin::power_on(time, SLOW);
-        origin.change(time, FAST, [clocks(1_000), clocks(1_003)]);
+        let edge = origin.change(time, FAST, [clocks(1_000), clocks(990)]);
+        assert_eq!(edge, Some(clocks(1_000)));
         let (slow, fast) = (time.system_clock(SLOW), time.system_clock(FAST));
         assert_eq!(origin.time_of(clocks(1_000)), Time::saturn(1_000 * slow));
         for n in [1_000, 1_001, 1_007, 123_456_789] {
@@ -68,16 +69,31 @@ fn an_instant_between_edges_is_seen_at_the_next_edge() {
 }
 
 #[test]
-fn an_instant_before_the_origin_counts_as_the_origin() {
-    let mut origin = ClockOrigin::power_on(NTSC, FAST);
-    let edge = origin.change(NTSC, SLOW, [clocks(40), clocks(30)]);
-    assert_eq!(edge, clocks(30));
-    assert_eq!(origin.clock_at(Time::saturn(0)), clocks(30));
-    assert_eq!(origin.time_of(clocks(7)), origin.time_of(clocks(30)));
-    // A second change at once starts from the same edge.
-    let tick = origin.time_of(clocks(30));
-    assert_eq!(origin.change(NTSC, FAST, [clocks(30); 2]), clocks(30));
-    assert_eq!(origin.time_of(clocks(30)), tick);
+fn time_does_not_go_back_around_a_change() {
+    for (from, to) in [(SLOW, FAST), (FAST, SLOW)] {
+        let (old, new) = (NTSC.system_clock(from), NTSC.system_clock(to));
+        let mut origin = ClockOrigin::power_on(NTSC, from);
+        let before = origin;
+        // One processor is a long access ahead. What it asked for before the
+        // edge keeps its tick, and so do the clocks the other still has to do.
+        let edge = origin.change(NTSC, to, [clocks(140), clocks(100)]);
+        assert_eq!(edge, Some(clocks(140)));
+        for n in 100..=140 {
+            assert_eq!(origin.time_of(clocks(n)), before.time_of(clocks(n)));
+        }
+        for n in 100..180 {
+            let [this, next] = [n, n + 1].map(|n| origin.time_of(clocks(n)).edge);
+            assert_eq!(next - this, if n < 140 { old } else { new });
+            assert_eq!(origin.clock_at(Time::saturn(this)), clocks(n));
+            assert_eq!(origin.clock_at(Time::saturn(this + 1)), clocks(n + 1));
+        }
+        // The next change waits for the processor behind.
+        let held = origin;
+        assert_eq!(origin.change(NTSC, from, [clocks(150), clocks(139)]), None);
+        assert_eq!(origin, held);
+        let edge = origin.change(NTSC, from, [clocks(150), clocks(140)]);
+        assert_eq!(edge, Some(clocks(150)));
+    }
 }
 
 #[test]
@@ -92,13 +108,35 @@ fn a_saved_origin_is_checked_and_its_layout_is_registered() {
     file::assert_locked_layout(BOARD_CHUNK, BOARD_VERSION, file::layout::<BoardScalars>());
     let mut origin = ClockOrigin::power_on(NTSC, SLOW);
     assert!(origin.is_valid(NTSC) && !origin.is_valid(PAL));
-    origin.change(NTSC, FAST, [clocks(5_000); 2]);
-    assert!(origin.is_valid(NTSC));
-    // More ticks than the clocks can have taken.
-    let mut wrong = ClockOrigin::power_on(PAL, SLOW);
-    wrong.change(PAL, SLOW, [clocks(5_000); 2]);
-    wrong.change(NTSC, FAST, [clocks(5_000); 2]);
-    assert!(!wrong.is_valid(NTSC));
+    for (step, setting) in [FAST, SLOW, SLOW, FAST].into_iter().enumerate() {
+        let at = clocks(5_000 * (step as u64 + 1));
+        assert!(origin.change(NTSC, setting, [at; 2]).is_some());
+        assert!(origin.is_valid(NTSC));
+    }
+    let (short, long) = (NTSC.system_clock(FAST), NTSC.system_clock(SLOW));
+    let valid = |fields: [u64; 4]| {
+        let mut origin = ClockOrigin::power_on(NTSC, SLOW);
+        load(&fields, &mut origin);
+        origin.is_valid(NTSC)
+    };
+    for tick in [2 * short, short + long, 2 * long] {
+        assert!(valid([tick, 2, short, long]));
+    }
+    for fields in [
+        // Between two reachable ticks, too early and too late.
+        [short + 1, 1, short, short],
+        [2 * short - (long - short), 2, short, short],
+        [2 * long + (long - short), 2, short, short],
+        // A clock of no length, or of another standard.
+        [0, 0, 0, short],
+        [0, 0, short, 0],
+        [0, 0, short, PAL.system_clock(FAST)],
+        // More clocks than the time can hold.
+        [0, u64::MAX, short, short],
+        [NTSC.horizon(), NTSC.horizon() / short, short, short],
+    ] {
+        assert!(!valid(fields), "{fields:?}");
+    }
 }
 
 const CONFIG: Config = Config {
@@ -175,6 +213,7 @@ struct Seen {
     master: u8,
     address: u32,
     data: u32,
+    clock: LocalTime,
     grant: LocalTime,
     at: Time,
 }
@@ -205,6 +244,7 @@ impl Board for Ram {
             master: request.master,
             address: request.address,
             data,
+            clock: request.clock,
             grant,
             at: request.at,
         });
@@ -228,7 +268,8 @@ impl Put for Bytes {
     }
 }
 
-fn through_bytes<T: Pod>(value: &T, into: &mut T) {
+/// Read a value back from the saved bytes of `value`.
+fn load<T: Pod, U: Pod>(value: &T, into: &mut U) {
     let mut bytes = Bytes(Vec::new());
     value.put(&mut bytes);
     into.get(&mut bytes.0.as_slice()).unwrap();
@@ -281,7 +322,7 @@ impl Pair {
         let mut board = BoardScalars {
             clock: ClockOrigin::power_on(time, SLOW),
         };
-        through_bytes(&BoardScalars { clock: self.origin }, &mut board);
+        load(&BoardScalars { clock: self.origin }, &mut board);
         assert!(board.clock.is_valid(time));
         let cpus = [0, 1].map(|index: u8| {
             let old = &self.cpus[usize::from(index)];
@@ -289,7 +330,7 @@ impl Pair {
             old.save_scalars(&mut image);
             let mut cpu = processor(index);
             let mut read = Box::new(*cpu.state());
-            through_bytes(&*image, &mut *read);
+            load(&*image, &mut *read);
             Sh7604::validate(&read, old.config()).unwrap();
             cpu.load_scalars(&read);
             cpu.blocks_mut(|block| assert!(block.write(0, old.cache_data())));
@@ -320,25 +361,31 @@ fn timer(cpu: &Sh7604) -> u16 {
 
 const STEPS: usize = 6_000;
 
-fn run_with_changes(time: SaturnTimebase, changes: &[(usize, SaturnClock)]) -> Pair {
+/// The pair after `STEPS`, and the edge of each change.
+fn run_with_changes(
+    time: SaturnTimebase,
+    changes: &[(usize, SaturnClock)],
+) -> (Pair, Vec<LocalTime>) {
     let mut pair = Pair::new(time, SLOW);
+    let mut edges = Vec::new();
     for step in 0..STEPS {
         for &(at, setting) in changes {
             if at == step {
                 let reached = pair.reached();
-                pair.origin.change(time, setting, reached);
+                edges.push(pair.origin.change(time, setting, reached).unwrap());
             }
         }
         pair.step();
     }
-    pair
+    (pair, edges)
 }
 
 #[test]
 fn a_clock_change_adds_and_loses_no_clock() {
     for time in [NTSC, PAL] {
-        let plain = run_with_changes(time, &[]);
-        let changed = run_with_changes(time, &[(1_001, FAST), (3_333, SLOW), (4_000, FAST)]);
+        let (plain, _) = run_with_changes(time, &[]);
+        let (changed, edges) =
+            run_with_changes(time, &[(1_001, FAST), (3_333, SLOW), (4_000, FAST)]);
         // In clocks nothing differs: accesses, waits, timers and results.
         assert_eq!(plain.reached(), changed.reached());
         assert_eq!(plain.ram.bytes, changed.ram.bytes);
@@ -356,6 +403,17 @@ fn a_clock_change_adds_and_loses_no_clock() {
             assert!(rounds > 100);
             assert!(ram[LOW] != 0 || ram[HIGH] != 0);
         }
+        // The tick of each access is the sum of the clocks before it, each at
+        // the length in force.
+        for access in &changed.ram.seen {
+            let n = access.clock.clocks();
+            let mut expected = n * time.system_clock(SLOW);
+            let gain = time.system_clock(SLOW) - time.system_clock(FAST);
+            let fast = |from: LocalTime, to: u64| n.min(to).saturating_sub(from.clocks());
+            expected -= gain * fast(edges[0], edges[1].clocks());
+            expected -= gain * fast(edges[2], u64::MAX);
+            assert_eq!(access.at.edge, expected);
+        }
         // On the board the changed run is earlier, and time never goes back
         // for one processor.
         assert!(changed.ram.seen.last().unwrap().at.edge < plain.ram.seen.last().unwrap().at.edge);
@@ -372,27 +430,34 @@ fn both_processors_take_the_new_clock_at_the_same_edge() {
     for _ in 0..1_000 {
         pair.step();
     }
-    let before = pair.origin;
     let [first, second] = pair.reached();
-    let edge = pair.origin.change(NTSC, FAST, [first, second]);
-    assert_eq!(edge, first.min(second));
-    assert_eq!(pair.origin.time_of(edge), before.time_of(edge));
+    let edge = pair.origin.change(NTSC, FAST, [first, second]).unwrap();
+    assert_eq!(edge, first.max(second));
+    // No request so far lies beyond the edge.
+    assert!(pair.ram.seen.iter().all(|access| access.clock < edge));
     let seen = pair.ram.seen.len();
     for _ in 0..1_000 {
         pair.step();
     }
-    let start = pair.origin.time_of(edge).edge;
-    let later = &pair.ram.seen[seen..];
-    assert!([0, 1].iter().all(|m| later.iter().any(|s| s.master == *m)));
-    for access in later {
-        assert_eq!((access.at.edge - start) % NTSC.system_clock(FAST), 0);
+    let (slow, fast) = (NTSC.system_clock(SLOW), NTSC.system_clock(FAST));
+    let start = edge.clocks() * slow;
+    for master in [0, 1] {
+        let mut after = 0;
+        for access in &pair.ram.seen[seen..] {
+            if access.master == master && access.clock >= edge {
+                after += 1;
+                let since = access.clock.clocks() - edge.clocks();
+                assert_eq!(access.at.edge, start + since * fast);
+            }
+        }
+        assert!(after > 50);
     }
 }
 
 #[test]
 fn a_state_cut_around_a_change_goes_on_the_same() {
     const CHANGE: usize = 2_500;
-    let whole = run_with_changes(NTSC, &[(CHANGE, FAST)]);
+    let (whole, _) = run_with_changes(NTSC, &[(CHANGE, FAST)]);
     // Just before the change, right after it before any step, and later.
     for (cut, changed) in [
         (CHANGE - 1, false),
@@ -408,7 +473,7 @@ fn a_state_cut_around_a_change_goes_on_the_same() {
             }
             if step == CHANGE {
                 let reached = pair.reached();
-                pair.origin.change(NTSC, FAST, reached);
+                assert!(pair.origin.change(NTSC, FAST, reached).is_some());
             }
             if step == cut && changed {
                 pair = pair.restored(NTSC);

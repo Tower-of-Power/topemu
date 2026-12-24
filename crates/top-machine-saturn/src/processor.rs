@@ -13,6 +13,9 @@
 //! domain tick = origin tick + (clocks - origin clocks) x ticks per clock
 //! ```
 //!
+//! Before the origin the same line holds with the ticks per clock that were in
+//! force until then.
+//!
 //! **Invariant.** Every instant that crosses the adapter is a whole number of
 //! system clocks, so its count of units is divisible by seven and the
 //! conversion to ticks has no remainder.
@@ -21,23 +24,29 @@
 //!
 //! 1. **Clock change.** Both processors share one origin, so a comparison of
 //!    the two needs no conversion. A change moves the origin to the clock that
-//!    the later-running processor has reached and gives the clocks after it a
-//!    new length. No clock is lost or added, so the on-chip timers and the open
-//!    occupancy of the bus, which are counts of clocks, go on unchanged.
+//!    the processor ahead has reached. Every request so far lies before that
+//!    edge and keeps its tick, and every later one follows it, so the time of
+//!    the board never goes back. The processor behind finishes the clocks up to
+//!    the edge at their old length. No clock is lost or added, so the on-chip
+//!    timers and the open occupancy of the bus, which are counts of clocks, go
+//!    on unchanged. The next change waits until both have passed the edge.
 //! 2. **Instants of other clocks.** The sound chip, the SMPC and the CD block
 //!    keep their own exact time. Only the instant at which a processor's pin
 //!    sees them is rounded, up to the next edge of the system clock. The delay
 //!    is less than one clock: at most 20,190 ticks (352 dots) or 21,514 (320
 //!    dots) on NTSC, and 45,078 or 48,034 on PAL. That is under 38 ns.
 //!    [`ClockOrigin::clock_at`] does it once, at delivery, and the pin keeps
-//!    the result. An instant before the origin counts as the origin.
+//!    the result.
 //! 3. **The wrong label.** The processor marks its requests as Mega Drive
 //!    time, which on this machine they are not. This module reads the bare
 //!    count and drops the mark. `docs/process/HACKS.md` has the debt, and the
 //!    test `time_labels` keeps the mark out of every other Saturn module.
 //! 4. **Overflow.** Conversions saturate at `u64::MAX`, the sentinel of
-//!    ADR-0056 §2. The machine refuses a deadline beyond the horizon before it
-//!    runs a step.
+//!    ADR-0056 §2. This module does not check the horizon: the step loop, which
+//!    is not written yet, must refuse a deadline beyond it.
+//! 5. **DMA.** The controller inside a processor has its own time, which lags
+//!    while it is idle. The caller of `Sh7604::run_dma_at` passes the clock
+//!    that the processor has reached as the lower bound of a new transfer.
 
 use top_bus::{
     Access, AsyncIn, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, Received,
@@ -85,25 +94,32 @@ impl LocalTime {
     }
 }
 
-/// How the clocks of the processors lie on the ticks of the board. Saved.
+/// How the clocks of the processors lie on the ticks of the board. Saved. A
+/// loaded value must pass [`Self::is_valid`] before it is used.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct ClockOrigin {
     #[id(1)]
     tick: u64,
     #[id(2)]
     clock: LocalTime,
+    /// The length of a clock from the origin on.
     #[id(3)]
     ticks_per_clock: u64,
+    /// The length of a clock before the origin.
+    #[id(4)]
+    ticks_before: u64,
 }
 
 impl ClockOrigin {
     /// Clock 0 is tick 0.
     #[must_use]
     pub const fn power_on(time: SaturnTimebase, setting: SaturnClock) -> Self {
+        let ticks_per_clock = time.system_clock(setting);
         Self {
             tick: 0,
             clock: LocalTime::from_clocks(0),
-            ticks_per_clock: time.system_clock(setting),
+            ticks_per_clock,
+            ticks_before: ticks_per_clock,
         }
     }
 
@@ -115,49 +131,70 @@ impl ClockOrigin {
     /// The tick of a clock edge, exact.
     #[must_use]
     pub const fn time_of(&self, at: LocalTime) -> Time {
-        let clocks = at.clocks.saturating_sub(self.clock.clocks);
-        Time::saturn(
-            self.tick
-                .saturating_add(clocks.saturating_mul(self.ticks_per_clock)),
-        )
+        let tick = match at.clocks.checked_sub(self.clock.clocks) {
+            Some(after) => self
+                .tick
+                .saturating_add(after.saturating_mul(self.ticks_per_clock)),
+            None => self
+                .tick
+                .saturating_sub((self.clock.clocks - at.clocks).saturating_mul(self.ticks_before)),
+        };
+        Time::saturn(tick)
     }
 
     /// The first clock edge at or after an instant of the board (rule 2).
     #[must_use]
     pub const fn clock_at(&self, at: Time) -> LocalTime {
-        self.clock.after(
-            at.edge
-                .saturating_sub(self.tick)
-                .div_ceil(self.ticks_per_clock),
-        )
+        match at.edge.checked_sub(self.tick) {
+            Some(after) => self.clock.after(after.div_ceil(self.ticks_per_clock)),
+            None => LocalTime::from_clocks(
+                self.clock
+                    .clocks
+                    .saturating_sub((self.tick - at.edge) / self.ticks_before),
+            ),
+        }
     }
 
-    /// Change the length of a clock from the edge that the processor behind
-    /// the other has reached. Returns that edge.
+    /// Change the length of a clock from the edge that the processor ahead has
+    /// reached, and return that edge. `None`: a processor has yet to pass the
+    /// edge of the change before, and nothing is changed.
+    #[must_use = "a refused change has to be made later"]
     pub fn change(
         &mut self,
         time: SaturnTimebase,
         setting: SaturnClock,
         reached: [LocalTime; 2],
-    ) -> LocalTime {
-        let edge = reached[0].min(reached[1]).max(self.clock);
+    ) -> Option<LocalTime> {
+        if reached.iter().any(|&at| at < self.clock) {
+            return None;
+        }
+        let edge = reached[0].max(reached[1]);
         *self = Self {
             tick: self.time_of(edge).edge,
             clock: edge,
             ticks_per_clock: time.system_clock(setting),
+            ticks_before: self.ticks_per_clock,
         };
-        edge
+        Some(edge)
     }
 
-    /// Whether a machine of this standard can have reached this origin.
+    /// Whether a machine of this standard can have reached this origin: its
+    /// tick is a sum of as many clock lengths as it counts clocks.
     #[must_use]
-    pub const fn is_valid(&self, time: SaturnTimebase) -> bool {
+    pub fn is_valid(&self, time: SaturnTimebase) -> bool {
         let short = time.system_clock(SaturnClock::Dots352);
         let long = time.system_clock(SaturnClock::Dots320);
-        (self.ticks_per_clock == short || self.ticks_per_clock == long)
+        let clocks = self.clock.clocks;
+        let longer = clocks
+            .checked_mul(short)
+            .and_then(|least| self.tick.checked_sub(least));
+        [self.ticks_per_clock, self.ticks_before]
+            .iter()
+            .all(|&ticks| ticks == short || ticks == long)
             && self.tick < time.horizon()
-            && self.tick >= self.clock.clocks.saturating_mul(short)
-            && self.tick <= self.clock.clocks.saturating_mul(long)
+            && longer.is_some_and(|excess| {
+                excess.is_multiple_of(long - short) && excess / (long - short) <= clocks
+            })
     }
 }
 
@@ -300,6 +337,10 @@ struct ProcessorBus<'a, B> {
 
 impl<B: Board> ProcessorBus<'_, B> {
     fn access(&mut self, request: &CycleReq, line_beat: Option<u8>) -> Access {
+        debug_assert!(
+            request.request.edge.is_multiple_of(UNITS),
+            "a request off a clock"
+        );
         let clock = LocalTime::from_units(request.request.edge);
         let answer = self.board.access(&Request {
             master: request.master,
