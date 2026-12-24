@@ -1,0 +1,64 @@
+family a78 "Atari 7800" frame-cut=3
+picker a78 "Atari 7800"
+firmware a7800-hsc-rom 4096
+firmware a7800-ntsc-bios 4096
+firmware a7800-pal-bios 16384
+layout a78_bindings game_a78_bindings ports=2
+default a78_bindings 00 {"control":{"Gamepad":[0,"Up"]},"port":"One","button":"Up"}
+default a78_bindings 01 {"control":{"Key":82},"port":"One","button":"Up"}
+default a78_bindings 02 {"control":{"Gamepad":[0,"Down"]},"port":"One","button":"Down"}
+default a78_bindings 03 {"control":{"Key":81},"port":"One","button":"Down"}
+default a78_bindings 04 {"control":{"Gamepad":[0,"Left"]},"port":"One","button":"Left"}
+default a78_bindings 05 {"control":{"Key":80},"port":"One","button":"Left"}
+default a78_bindings 06 {"control":{"Gamepad":[0,"Right"]},"port":"One","button":"Right"}
+default a78_bindings 07 {"control":{"Key":79},"port":"One","button":"Right"}
+default a78_bindings 08 {"control":{"Gamepad":[0,"B"]},"port":"One","button":"B"}
+default a78_bindings 09 {"control":{"Key":4},"port":"One","button":"B"}
+default a78_bindings 10 {"control":{"Gamepad":[0,"A"]},"port":"One","button":"A"}
+default a78_bindings 11 {"control":{"Key":22},"port":"One","button":"A"}
+default a78_bindings 12 {"control":{"Gamepad":[1,"Up"]},"port":"Two","button":"Up"}
+default a78_bindings 13 {"control":{"Key":12},"port":"Two","button":"Up"}
+default a78_bindings 14 {"control":{"Gamepad":[1,"Down"]},"port":"Two","button":"Down"}
+default a78_bindings 15 {"control":{"Key":14},"port":"Two","button":"Down"}
+default a78_bindings 16 {"control":{"Gamepad":[1,"Left"]},"port":"Two","button":"Left"}
+default a78_bindings 17 {"control":{"Key":13},"port":"Two","button":"Left"}
+default a78_bindings 18 {"control":{"Gamepad":[1,"Right"]},"port":"Two","button":"Right"}
+default a78_bindings 19 {"control":{"Key":15},"port":"Two","button":"Right"}
+default a78_bindings 20 {"control":{"Gamepad":[1,"B"]},"port":"Two","button":"B"}
+default a78_bindings 21 {"control":{"Key":17},"port":"Two","button":"B"}
+default a78_bindings 22 {"control":{"Gamepad":[1,"A"]},"port":"Two","button":"A"}
+default a78_bindings 23 {"control":{"Key":16},"port":"Two","button":"A"}
+default a78_bindings 24 {"control":{"Gamepad":[0,"Start"]},"port":"One","button":"Start"}
+default a78_bindings 25 {"control":{"Gamepad":[0,"Select"]},"port":"One","button":"Select"}
+default a78_bindings 26 {"control":{"Gamepad":[0,"X"]},"port":"One","button":"X"}
+default a78_bindings 27 {"control":{"Gamepad":[0,"Y"]},"port":"One","button":"Y"}
+default a78_bindings 28 {"control":{"Gamepad":[0,"L"]},"port":"One","button":"L"}
+default a78_bindings 29 {"control":{"Gamepad":[0,"R"]},"port":"One","button":"R"}
+default a78_bindings 30 {"control":{"Gamepad":[1,"Y"]},"port":"Two","button":"Y"}
+default a78_bindings 31 {"control":{"Gamepad":[1,"Select"]},"port":"Two","button":"Select"}
+default a78_bindings 32 {"control":{"Gamepad":[1,"Start"]},"port":"Two","button":"Start"}
+default a78_bindings 33 {"control":{"Gamepad":[1,"X"]},"port":"Two","button":"X"}
+default a78_bindings 34 {"control":{"Gamepad":[1,"L"]},"port":"Two","button":"L"}
+default a78_bindings 35 {"control":{"Gamepad":[1,"R"]},"port":"Two","button":"R"}
+default a78_bindings 36 {"control":{"Key":40},"port":"One","button":"Start"}
+default a78_bindings 37 {"control":{"Key":21},"port":"One","button":"Select"}
+mark a78 32768 0:01415441524937383030
+detect game.a78 auto - | plain varied small vectors tmr cart-a52 cart-a8 gba jag jag-program zip | a78 Extension
+detect game.a78 auto - | md 32x sms gg gb gbc nes unif fds quick-disk lynx bll ngp ngpc gamecom | a78 Extension conflict
+detect game.a78 auto - | a78 | a78 Header
+detect game.a78 auto a78 | plain varied small vectors tmr cart-a52 cart-a8 gba jag jag-program zip | a78 Extension
+detect game.a78 auto a78 | md 32x sms gg gb gbc nes unif fds quick-disk lynx bll ngp ngpc gamecom | a78 Extension conflict
+detect game.a78 auto a78 | a78 | a78 Header
+detect game.a78 a78 - | plain varied small vectors tmr a78 cart-a52 cart-a8 gba jag jag-program zip | a78 Explicit
+detect game.a78 a78 - | md 32x sms gg gb gbc nes unif fds quick-disk lynx bll ngp ngpc gamecom | a78 Explicit conflict
+detect game.a78 a78 a78 | plain varied small vectors tmr a78 cart-a52 cart-a8 gba jag jag-program zip | a78 Explicit
+detect game.a78 a78 a78 | md 32x sms gg gb gbc nes unif fds quick-disk lynx bll ngp ngpc gamecom | a78 Explicit conflict
+detect game.bin auto a78 | plain varied small vectors tmr gba jag jag-program zip | a78 Declaration
+detect game.bin auto a78 | md 32x sms gg gb gbc nes unif fds quick-disk lynx bll ngp ngpc gamecom | a78 Declaration conflict
+detect game.bin auto a78 | a78 | a78 Header
+detect game.bin auto a78 | cart-a52 | refused Ambiguous { first: Atari5200, second: Atari7800 }
+detect game.bin auto a78 | cart-a8 | refused Ambiguous { first: Atari8Bit, second: Atari7800 }
+detect game.bin a78 - | plain varied small vectors tmr a78 cart-a52 cart-a8 gba jag jag-program zip | a78 Explicit
+detect game.bin a78 - | md 32x sms gg gb gbc nes unif fds quick-disk lynx bll ngp ngpc gamecom | a78 Explicit conflict
+detect game.bin a78 a78 | plain varied small vectors tmr a78 cart-a52 cart-a8 gba jag jag-program zip | a78 Explicit
+detect game.bin a78 a78 | md 32x sms gg gb gbc nes unif fds quick-disk lynx bll ngp ngpc gamecom | a78 Explicit conflict

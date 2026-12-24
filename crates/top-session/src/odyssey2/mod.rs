@@ -46,11 +46,13 @@ use crate::{
 mod boot;
 mod cheats;
 mod input;
+mod keys;
 #[cfg(test)]
 mod tests;
 
 pub use boot::{Odyssey2Boot, Odyssey2Rom, Odyssey2RomError};
 pub use input::{ODYSSEY2_JOYSTICK, ODYSSEY2_SWAP_JOYSTICKS_KEY, option_schema};
+pub use keys::KEYBOARD;
 
 const MAGIC: &[u8; 8] = b"TOPODY2\x01";
 /// Size of the picture, in half dots and lines.

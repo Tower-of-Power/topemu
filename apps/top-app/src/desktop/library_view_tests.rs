@@ -899,7 +899,7 @@ fn game_settings_show_the_system_the_library_lists_a_game_under() {
 
     let scratch = Scratch::new("library-settings-system");
     let mut app = desktop(&scratch.0.join("config"));
-    for (index, system) in System::ROWS.into_iter().enumerate() {
+    for (index, system) in System::ROWS.iter().copied().enumerate() {
         let Some(row) = listed_row(system) else {
             continue;
         };

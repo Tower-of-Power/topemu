@@ -701,7 +701,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     let pbc = launch.pbc.then(|| launch::PbcStart::new(config, &key));
                     if resolution.family != Family::MegaDrive || system.is_some() {
                         page.system = Some(CartridgeSystemPage {
-                            choices: &CARTRIDGE_SYSTEMS,
+                            choices: CARTRIDGE_SYSTEMS,
                             selected: system.unwrap_or("auto").into(),
                             status: match &pbc {
                                 Some(Ok(pbc)) => pbc.status(),
@@ -755,7 +755,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
                 Err(error) => {
                     page.system = Some(CartridgeSystemPage {
-                        choices: &CARTRIDGE_SYSTEMS,
+                        choices: CARTRIDGE_SYSTEMS,
                         selected: system.unwrap_or("auto").into(),
                         status: load_error::family_problem(error).summary,
                         problem: true,

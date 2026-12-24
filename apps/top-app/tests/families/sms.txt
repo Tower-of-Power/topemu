@@ -1,0 +1,10 @@
+family sms sega.sms layout=MasterSystem recording=sms disc=sms
+files sms data/Saves/sms-<key>.srm data/States/sms-<key>.slot1.state
+files-pbc sms data/Saves/pbc-<key>.srm data/States/pbc-<key>.slot1.state
+system sega.sms "Sega - Master System - Mark III" "Master System" SMS e5534b catalog
+page sega.sms shader.sega.sms layout=MasterSystem console=- controls=Shared_with_Master_System,_SG-1000_and_SC-3000. enhanced-psg=true
+options sega.sms sms_aperture=active sms_port_1=pad sms_port_2=pad top_sms_glasses=off top_sms_3d=anaglyph-red-blue top_sms_anaglyph_colour=colour top_sms_swap_eyes=off sms_tv=ntsc shader=off sms_dither_blending=off
+bios sega.sms top-sms1.bin top-sms2.bin top-sms-jp.bin
+bios-row top-sms-jp.bin "Japanese Master System NTSC"
+bios-row top-sms1.bin "Master System I export NTSC"
+bios-row top-sms2.bin "Master System II export NTSC"

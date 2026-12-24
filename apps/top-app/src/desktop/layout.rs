@@ -714,7 +714,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         }),
                         options: active_options,
                         running_options,
-                        systems: &System::CATALOG,
+                        systems: System::CATALOG,
                         game_system: settings_game_system,
                         video: Some(&pages.video),
                         audio_output: Some(&pages.audio_output),

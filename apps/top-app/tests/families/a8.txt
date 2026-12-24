@@ -1,0 +1,6 @@
+family a8 atari.a8 layout=MegaDrive recording=a8 disc=a8
+files a8 old/games/<key>/save.ram old/games/<key>/slot-1.topstate
+system atari.a8 "Atari XEGS" "Atari XEGS" A8 c09169 hidden
+page atari.a8 shader.atari.a8 layout=MegaDrive console=- controls=- enhanced-psg=false
+options atari.a8
+bios atari.a8
