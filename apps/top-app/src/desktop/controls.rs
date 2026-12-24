@@ -1037,7 +1037,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if crate::launch::psx::game_key(key) {
             return Some(System::Psx);
         }
-        if crate::launch::a8::console_key(key) {
+        if top_runtime::content_key::is_a8_console(key) {
             return Some(System::Atari8Bit);
         }
         if crate::launch::ngcd::game_key(key) {

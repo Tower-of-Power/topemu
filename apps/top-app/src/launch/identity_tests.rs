@@ -322,15 +322,15 @@ fn a_jaguar_cartridge_keeps_its_state_files() {
     }
 }
 
-/// A start with no cartridge has no file to hash, so its word is its name.
+/// A start with no cartridge keeps its original state file stem.
 #[test]
 fn an_xegs_console_start_keeps_its_state_files() {
     let player = Player::new();
-    for (key, slot) in [
-        (a8::BUILT_IN_GAME_KEY, "a8-empty.slot1.state"),
-        (a8::BASIC_KEY, "a8-basic.slot1.state"),
-    ] {
-        let files = a8::save_files(&player.folders, &player.config, key);
+    let slots = ["a8-empty.slot1.state", "a8-basic.slot1.state"];
+    let entries = a8::entries();
+    assert_eq!(entries.len(), slots.len());
+    for (entry, slot) in entries.iter().zip(slots) {
+        let files = a8::save_files(&player.folders, &player.config, &entry.key);
         assert_eq!(player.slot(&files), slot);
     }
 }

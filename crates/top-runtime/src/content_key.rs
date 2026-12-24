@@ -10,6 +10,8 @@ use top_core::CdRegion;
 
 use crate::mdcd::cd_region_key;
 
+pub const A8_BUILT_IN_GAME: &str = "a8-empty";
+pub const A8_BASIC: &str = "a8-basic";
 pub const NGCD_EMPTY: &str = "ngcd-player";
 pub const PCFX_EMPTY: &str = "pcfx-empty";
 pub const TDO_EMPTY: &str = "tdo-empty";
@@ -52,6 +54,12 @@ fn set(domain: &[u8], fingerprints: impl IntoIterator<Item = [u8; 32]>) -> [u8; 
 #[must_use]
 pub fn image(bytes: &[u8]) -> String {
     hex("", &Sha256::digest(bytes))
+}
+
+/// Whether this key belongs to a cartridge-free Atari XEGS start (K5).
+#[must_use]
+pub fn is_a8_console(key: &str) -> bool {
+    matches!(key, A8_BUILT_IN_GAME | A8_BASIC)
 }
 
 /// The choices of an ordered Mega CD set. They are kept apart from

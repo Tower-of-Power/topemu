@@ -962,13 +962,6 @@ pub(crate) fn stage_game_traced(
     fallback: Option<(&str, &crate::folders::GameFiles)>,
     trace: &crate::load_trace::Trace,
 ) -> Result<Staged, Refusal> {
-    if source.member.is_none()
-        && let Some(basic) = a8::console_start(&source.path)
-    {
-        let mut staged = a8::stage_console(config, folders, source, basic)?;
-        staged.trace = trace.clone();
-        return Ok(staged);
-    }
     let paired = mode1::saved_at_source(config, source).is_some();
     if source.member.is_none() && mld::is_mmi(&source.path) {
         if let Ok(info) = top_content::mmi::MediaInfo::probe(&source.path)
