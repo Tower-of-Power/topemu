@@ -4163,6 +4163,7 @@ dependencies = [
  "top-mesh",
  "top-pippin",
  "top-ppc",
+ "top-scsi",
  "top-scsi-cdrom",
  "top-state",
  "top-time",
