@@ -61,6 +61,52 @@ pub struct ControllerLevels {
     pub pedal: bool,
 }
 
+impl ControllerLevels {
+    /// Contacts closed on one connector of a bay.
+    fn of(bay: &ControllerBay, connector: ControllerPort) -> Self {
+        let hand = |hand| Self {
+            hand,
+            ..Self::default()
+        };
+        match bay {
+            ControllerBay::Roller(unit) => hand(unit.hands[connector.index()]),
+            ControllerBay::Separate(devices) => match devices[connector.index()] {
+                PortDevice::Empty => Self::default(),
+                PortDevice::Hand(unit) => hand(unit),
+                PortDevice::SuperAction(unit) => Self {
+                    purple: unit.purple(),
+                    blue: unit.blue(),
+                    ..hand(unit.hand)
+                },
+                PortDevice::Driving(unit) => Self {
+                    pedal: unit.pedal(),
+                    ..Self::default()
+                },
+            },
+        }
+    }
+
+    /// The contacts that a unit has.
+    fn on(self, kind: ControllerKind) -> Self {
+        let blank = Self::default();
+        match kind {
+            ControllerKind::Empty => blank,
+            ControllerKind::Hand | ControllerKind::Roller => Self {
+                hand: self.hand,
+                ..blank
+            },
+            ControllerKind::SuperAction => Self {
+                pedal: false,
+                ..self
+            },
+            ControllerKind::Driving => Self {
+                pedal: self.pedal,
+                ..blank
+            },
+        }
+    }
+}
+
 /// What happens on one connector.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ControllerChange {
@@ -315,6 +361,36 @@ impl Inputs {
             }
         }
         kinds[connector.index()]
+    }
+
+    /// Contacts closed on a connector once every queued change has been made.
+    pub(crate) fn levels_after(
+        &self,
+        bay: &ControllerBay,
+        connector: ControllerPort,
+    ) -> ControllerLevels {
+        let mut kind = ControllerKind::of(bay, connector);
+        let mut levels = ControllerLevels::of(bay, connector);
+        for item in &self.queue[..usize::from(self.len)] {
+            let input = item.input();
+            let here = input.connector == connector;
+            match input.change {
+                // A Roller Controller comes and goes on both connectors.
+                ControllerChange::Attach(next)
+                    if here || [kind, next].contains(&ControllerKind::Roller) =>
+                {
+                    kind = if here || next == ControllerKind::Roller {
+                        next
+                    } else {
+                        ControllerKind::Empty
+                    };
+                    levels = ControllerLevels::default();
+                }
+                ControllerChange::Levels(next) if here => levels = next.on(kind),
+                _ => {}
+            }
+        }
+        levels
     }
 
     /// Make every change due at a tick: encoder steps first, then the queue.

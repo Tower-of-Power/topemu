@@ -652,7 +652,7 @@ pub(crate) fn stage(
                     "HuCardError::AmbiguousEncoding",
                 ),
             );
-            refusal.pce_order = Some(key);
+            refusal.pce_order = Some(key.into());
             return Err(refusal);
         }
         Err(error) => {

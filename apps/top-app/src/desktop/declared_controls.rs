@@ -239,8 +239,20 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     fn declared_ports(&self, system: System) -> Option<&'static [PortDecl]> {
         self.families
             .iter()
-            .find(|(family, _)| crate::shading::system_for_family(*family) == system)
+            .find(|(family, _)| family.system() == system)
             .map(|(_, family)| family.ports())
+    }
+
+    /// The running game is of a family that declares its ports. A hosted core
+    /// has the controls of its own layout.
+    pub(super) fn declared_game(&self) -> bool {
+        self.game.as_ref().is_some_and(|game| {
+            game.hosted.is_none()
+                && self
+                    .families
+                    .iter()
+                    .any(|(family, _)| *family == game.hardware_family)
+        })
     }
 
     /// What the page edits, when its system declares its ports.

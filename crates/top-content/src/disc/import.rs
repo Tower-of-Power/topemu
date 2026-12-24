@@ -32,7 +32,7 @@
 //!
 //! ```text
 //! | FILE token | Accepted payload and track use |
-//! | BINARY | Raw sectors; MODE1/2048 (2048 bytes), MODE1/2352 or AUDIO (2352). No codec probing can establish a headerless file's meaning: the declaration is required. For AUDIO-only FILEs, a RIFF/WAVE-looking member is imported raw as declared: header bytes become audio and the final partial sector is zero-padded. Record the visible warning “member declared BINARY looks like WAVE; imported raw as declared” in import provenance and session/desktop status. All other recognizable container/declaration mismatches remain DeclarationMismatch. |
+//! | BINARY | Raw sectors; MODE1/2048 (2048 bytes), MODE1/2352, MODE2/2352 or AUDIO (2352). No codec probing can establish a headerless file's meaning: the declaration is required. For AUDIO-only FILEs, a RIFF/WAVE-looking member is imported raw as declared: header bytes become audio and the final partial sector is zero-padded. Record the visible warning “member declared BINARY looks like WAVE; imported raw as declared” in import provenance and session/desktop status. All other recognizable container/declaration mismatches remain DeclarationMismatch. |
 //! | WAVE | RIFF/WAVE PCM or IEEE float, or native `fLaC` (common FLAC-under-WAVE convention, supported explicitly). AUDIO only. |
 //! | FLAC | Native FLAC; AUDIO only. This token is our CUE extension. |
 //! | MP3 | MPEG Layer III elementary audio, with recognized metadata; AUDIO only. Confirm frame structure, not an isolated sync-looking word. MP1/MP2 are unsupported. |
@@ -50,10 +50,15 @@
 //!
 //! Raw BINARY AUDIO is **little-endian** signed interleaved L,R (CUE BINARY convention,
 //! not the optical serial bit order). Pair `(L=0x1234, R=-2)` is `34 12 FE FF`;
-//! do not swap its channels or words. MODE1/2352 preserves all raw bytes, including
+//! do not swap its channels or words. MODE1/2352 and MODE2/2352 preserve all raw bytes, including
 //! anomalous header/EDC/ECC; importer validation reports anomalies as provenance,
 //! not repairs. MODE1/2048 constructs sync, absolute BCD MSF, mode 1, EDC, eight zero
 //! reserved bytes and ECC per H2, without scrambling the already normalized bytes.
+//! A Mode 2 track holds Form 1, Form 2 and formless sectors in any order; each
+//! sector's own subheader tells which (`top_disc::mode2`, quirk 2 there), and only
+//! the codes of that form are checked. A virtual gap of a Mode 2 track is empty
+//! Form 2 sectors: single-source (Beetle PSX), ref: beetle-psx-libretro@afb665d0b73f:
+//! mednafen/cdrom/CDAccess_CHD.c:817-823.
 //! Track control and sector type remain explicit even when raw header bytes disagree.
 //!
 //! Within a BINARY FILE all track sector widths must match. Shared 2352 data/audio
@@ -294,7 +299,9 @@ impl ResidentDisc {
     }
 
     /// The 2,048 user bytes of sector `relative` of the first data track,
-    /// counted from INDEX 01. `None` without such a sector.
+    /// counted from INDEX 01. `None` without such a sector. In a Mode 2
+    /// track they start after the subheader, and a Form 2 sector gives the
+    /// first 2,048 of its data bytes.
     ///
     /// # Errors
     /// Reports a host failure reading admitted media.
@@ -309,9 +316,7 @@ impl ResidentDisc {
         self.toc
             .read_normalized(track.index_one + relative, &mut frame)
             .map_err(|error| super::family::read_error(&error))?;
-        let mut user = Box::new([0; 2048]);
-        user.copy_from_slice(&frame.raw[16..2064]);
-        Ok(Some(user))
+        Ok(Some(Box::new(super::family::user_bytes(&frame.raw))))
     }
 
     /// Versioned SHA-256 of the NGCD sector-evidence view, when available.
@@ -320,7 +325,7 @@ impl ResidentDisc {
         self.toc.evidence().map(|ev| ev.evidence_digest())
     }
 
-    /// SHA-256 of track 1's 2,048 user bytes from INDEX 01 through its last
+    /// SHA-256 of bytes 16-2063 of track 1, the user bytes of Mode 1, from INDEX 01 through its last
     /// program sector in ascending LBA order (`None` for audio-only discs).
     #[must_use]
     pub fn data_track_user_sha256(&self) -> Option<[u8; 32]> {
@@ -420,7 +425,7 @@ pub fn import_cooked_iso(bytes: &[u8]) -> Result<ResidentDisc, DiscError> {
     allocate(&mut sectors, built.lead_out)?;
     for (absolute, sector) in (0..built.lead_out).zip(&mut sectors) {
         sector.raw = if absolute < first {
-            coding::virtual_data(absolute)?
+            coding::virtual_data(absolute, false)?
         } else {
             coding::cook_mode1(&payloads[(absolute - first) as usize], absolute)?
         };
@@ -1116,6 +1121,43 @@ fn plan_member(file: &Prepared) -> PlannedFile {
     }
 }
 
+fn lone_binary_member(prepared: &[Prepared]) -> Option<&Path> {
+    match prepared {
+        [file] if file.declared == FileKind::Binary => Some(&file.resolved),
+        _ => None,
+    }
+}
+
+fn cue_ready_prefix(file: &mut Prepared) -> Result<Option<u32>, DiscError> {
+    use super::family::boot;
+
+    let Some(track) = file.tracks.first() else {
+        return Ok(None);
+    };
+    if file.declared != FileKind::Binary
+        || track.number != 1
+        || track.kind != TrackKind::Audio
+        || track.indices.first() != Some(&(0, 0))
+    {
+        return Ok(None);
+    }
+    let Some(&(1, stored_gap)) = track
+        .indices
+        .get(1)
+        .filter(|(_, frame)| *frame < file.frames)
+    else {
+        return Ok(None);
+    };
+    boot::ready_prefix(stored_gap, track.pregap, |frame| {
+        let mut raw = [0; SECTOR];
+        file.file
+            .seek(SeekFrom::Start(u64::from(frame) * SECTOR as u64))
+            .and_then(|_| file.file.read_exact(&mut raw))
+            .map_err(|error| io_at(&file.resolved, &error))?;
+        Ok(raw)
+    })
+}
+
 fn assemble(
     cue: &Path,
     prepared: &mut [Prepared],
@@ -1123,7 +1165,14 @@ fn assemble(
     options: &ImportOptions<'_>,
 ) -> Result<BuiltDisc, DiscError> {
     let files = prepared.iter().map(plan_member).collect::<Vec<_>>();
-    let mut built = timeline::assemble(cue, &files, markers)?;
+    let ready_prefix = if markers.is_none()
+        && let Some(first) = prepared.first_mut()
+    {
+        cue_ready_prefix(first)?
+    } else {
+        None
+    };
+    let mut built = timeline::assemble_with_ready(cue, &files, markers, ready_prefix)?;
     if built.markers.is_some() {
         options
             .session_catalogue()
@@ -1201,9 +1250,26 @@ fn publish(
     place_decoded(options, cue, built, prepared, &mut sectors)?;
     let mut anomalies = Anomalies::default();
     fill(options, cue, built, prepared, &mut sectors, &mut anomalies)?;
+    if built.markers.is_none()
+        && built.tracks[0].stored_gap != 0
+        && !super::family::boot::ready_label(
+            &sectors[super::family::boot::READY_LABEL_FRAME as usize].raw,
+        )
+    {
+        return Err(changed(cue, "CD-i Ready label changed during admission"));
+    }
     coding::write_subcode(&mut sectors, built)?;
+    let sidecar = super::sidecar::load(cue, lone_binary_member(prepared), built)?;
+    if let Some(sidecar) = &sidecar {
+        for absolute in sidecar.frames() {
+            sidecar.apply(absolute, &mut sectors[absolute as usize].subcode);
+        }
+    }
     let toc = built.toc(|track| cue_raw(track, &prepared[track.file_index]))?;
-    let fingerprint = coding::fingerprint(built, &toc, &sectors)?;
+    let fingerprint = super::sidecar::fingerprint(
+        coding::fingerprint(built, &toc, &sectors)?,
+        sidecar.as_deref(),
+    );
     let widths: Vec<u32> = prepared
         .iter()
         .map(|file| {
@@ -1233,7 +1299,8 @@ fn publish(
         data_track,
     });
     let toc = coding::toc_from(toc, sectors, fingerprint)?.with_evidence(evidence);
-    let manifest = manifest(built, &toc, prepared, texts, &anomalies);
+    let mut manifest = manifest(built, &toc, prepared, texts, &anomalies);
+    manifest.sidecar = sidecar;
     Ok(ResidentDisc {
         toc,
         fingerprint,
@@ -1634,7 +1701,7 @@ fn read_binary_sector(
     };
     reader.read_exact(&mut raw[..count])?;
     if track.data
-        && let Some(note) = coding::header_anomaly(&raw, absolute)?
+        && let Some(note) = coding::header_anomaly(&raw, absolute, track.mode2)?
     {
         anomalies.push(note);
     }
@@ -1715,7 +1782,7 @@ fn fill_virtual(built: &BuiltDisc, sectors: &mut [CdSector]) -> Result<(), DiscE
 
 fn virtual_raw(track: &BuiltTrack, absolute: u32) -> Result<[u8; SECTOR], DiscError> {
     if track.data {
-        coding::virtual_data(absolute)
+        coding::virtual_data(absolute, track.mode2)
     } else {
         Ok(coding::virtual_audio())
     }
@@ -1764,6 +1831,7 @@ fn manifest(
         layout: toc.layout().expect("imported disc layout").clone(),
         session_diagnostic: built.session_diagnostic,
         jaguar_cd_sha1: built.jaguar_cd_sha1,
+        sidecar: None,
         provenance: Provenance {
             schema: if built.sessions.is_empty() {
                 CANON_SCHEMA
@@ -1865,6 +1933,7 @@ fn kind_name(kind: TrackKind) -> &'static str {
         TrackKind::Audio => "AUDIO",
         TrackKind::Mode1Cooked => "MODE1/2048",
         TrackKind::Mode1Raw => "MODE1/2352",
+        TrackKind::Mode2Raw => "MODE2/2352",
     }
 }
 
@@ -1947,7 +2016,7 @@ fn overflow(stage: &str) -> DiscError {
     )
 }
 
-fn io_at(path: &Path, error: &std::io::Error) -> DiscError {
+pub(super) fn io_at(path: &Path, error: &std::io::Error) -> DiscError {
     DiscError::new(
         ErrorKind::Io,
         format!("{}: read member: {error}", path.display()),

@@ -622,6 +622,11 @@ fn exact_rational_vectors() {
 }
 
 #[test]
+fn the_mode_of_a_test_thread_is_right() {
+    assert!(crate::environment_holds());
+}
+
+#[test]
 fn signs_and_square_roots() {
     let one = H32::from_i32(1);
     assert_eq!((-one).bits(), 0xBF80_0000);

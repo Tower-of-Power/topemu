@@ -248,6 +248,6 @@ adds nothing on the older path.
 
 ## Unverified and open questions
 
-- The machine crate is not written, so nothing in §§3–8 has been built or run.
+- §§1 to 7 are built and tested in `top-machine-channelf`, without the picture and the sound output. §8 is not written.
 - No firmware image and no released cartridge has been run on this board.
 - Hardware questions: [U-4080](../unknowns/U-4080-channelf-second-board-and-pal-timing.md), [U-4082](../unknowns/U-4082-channelf-write-sequencer-phase.md), [U-4083](../unknowns/U-4083-channelf-rows-per-frame.md), [U-4084](../unknowns/U-4084-channelf-data-bus-contention-and-float.md), [U-4100](../unknowns/U-4100-channelf-one-bit-ram-wiring.md), [U-4102](../unknowns/U-4102-channelf-tone-decay.md) and [U-4103](../unknowns/U-4103-channelf-power-on-memory.md).

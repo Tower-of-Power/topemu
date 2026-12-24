@@ -504,9 +504,7 @@ impl Slot {
         }
     }
 
-    /// A role of the Atari XEGS, which has no machine to launch yet.
-    #[must_use]
-    pub const fn is_a8(self) -> bool {
+    const fn is_a8(self) -> bool {
         matches!(
             self,
             Self::A8XegsOs | Self::A8Basic | Self::A8XegsGame | Self::A8XegsCombined

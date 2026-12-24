@@ -6,8 +6,7 @@ use top_state::{MemId, PAGE, Slot, Stateful};
 use top_time::{DomainId, Time};
 
 use crate::exec::{
-    Boundaries, DebugHistory, Execution, Hit, Pass, RunMark, flatten, match_announced, site_order,
-    take_ties,
+    Execution, Hit, Pass, ReceiptUpdate, Receipts, RunMark, flatten, site_order, take_ties,
 };
 use crate::md::MdPass;
 use crate::{
@@ -22,11 +21,10 @@ type Matches<R> = Vec<RuleMatch<R>>;
 struct PassResult<R> {
     cut: u64,
     hits: Vec<Hit<Matches<R>>>,
-    boundaries: Boundaries,
+    receipts: ReceiptUpdate,
     fault: Option<crate::DeviceStop>,
     provisional: bool,
     check_equality: bool,
-    irq_at: [Option<Time>; crate::exec::MAX_MASTERS],
     audit_error: Option<crate::AuditError>,
 }
 
@@ -147,7 +145,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
 {
     #[must_use]
     pub fn inspect_32x(&self) -> S32xDebugView {
-        let m = &self.machine.sys;
+        let m = self.machine();
         S32xDebugView {
             cut: self.cut(),
             main: m.md.main_registers(),
@@ -180,7 +178,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
     #[must_use]
     pub fn debug_memory(&self, id: top_state::MemId) -> Option<alloc::vec::Vec<u8>> {
         let mut bytes = None;
-        self.machine.sys.blocks(|b| {
+        self.machine().blocks(|b| {
             if b.id() == id {
                 bytes = Some(b.bytes().to_vec());
             }
@@ -190,7 +188,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
     /// Side-effect-free backing storage for an SH instruction or data listing.
     #[must_use]
     pub fn debug_sh_byte(&self, master: u8, address: u32) -> Option<u8> {
-        let m = &self.machine.sys;
+        let m = self.machine();
         m.slot
             .island
             .debug_sh_storage(&m.md, self.cut().edge, master, address)
@@ -215,7 +213,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
         address: u32,
         bytes: &[u8],
     ) -> Result<bool, DebugWriteMemoryError> {
-        if self.machine.canonical().is_err() {
+        if self.state().canonical().is_err() {
             return Err(DebugWriteMemoryError::Provisional);
         }
         let mut writes: Vec<(MemId, usize, u8)> = Vec::with_capacity(bytes.len());
@@ -225,8 +223,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
                 .and_then(|i| address.checked_add(i))
                 .ok_or(DebugWriteMemoryError::InvalidTarget)?;
             let copies = self
-                .machine
-                .sys
+                .machine()
                 .slot
                 .island
                 .debug_sh_copies(at)
@@ -244,7 +241,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
         for (id, page) in pages {
             let start = page * PAGE;
             let mut image = Vec::new();
-            self.machine.sys.blocks(|block| {
+            self.machine().blocks(|block| {
                 if block.id() == id {
                     let end = (start + PAGE).min(block.bytes().len());
                     image = block.bytes()[start..end].to_vec();
@@ -256,14 +253,14 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
                 }
             }
             changed |= self
-                .machine
-                .import_page(id, page, &image)
+                .access(&crate::md::OWNER_KEY)
+                .patch_page(id, page, &image)
                 .expect("validated RAM page");
         }
-        if changed {
-            self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        }
-        Ok(changed)
+        self.access(&crate::md::OWNER_KEY).edit_with(
+            |_| DebugWriteMemoryError::Provisional,
+            |_| Ok((changed, changed)),
+        )
     }
 
     pub fn run_stoppable<O, R>(
@@ -306,10 +303,10 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
             return RunOutcome::InvalidPolicy;
         }
         if let Err(error) = self
-            .machine
+            .state()
             .canonical()
-            .and_then(|()| recovery.check(&self.machine))
-            .and_then(|()| at_ceiling.check(&self.machine))
+            .and_then(|()| recovery.check(self.state()))
+            .and_then(|()| at_ceiling.check(self.state()))
         {
             return RunOutcome::StateError(error);
         }
@@ -319,32 +316,22 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
         if let Err(error) = self.save(recovery) {
             return RunOutcome::StateError(error);
         }
-        if let Some(history) = exec.history {
-            if history.instance != self.machine.instance()
-                || history.epoch != self.debug_epoch
-                || history.cut != from
-            {
-                exec.invalidate_history();
-            } else if history.admissions != self.debug_admissions {
-                exec.resume.clear();
-            }
-        }
-        self.validate_receipts();
-        self.machine.sys.slot.island.video.capture = Some(alloc::boxed::Box::new(
-            super::video::Capture::new(from.edge),
-        ));
-        self.machine
-            .sys
-            .md
-            .begin_output(crate::MdOutput::default(), true);
+        exec.prepare_history(self.history_stamp(), |a, b| a == b);
+        self.access(&crate::md::OWNER_KEY).with_auxiliary(|m| {
+            m.slot.island.video.capture = Some(alloc::boxed::Box::new(super::video::Capture::new(
+                from.edge,
+            )));
+            m.md.begin_output(crate::MdOutput::default(), true);
+        });
         let entry = RunMark::take(exec);
         let mut publication = Publication::default();
         let outcome = self.run_armed(exec, target, recovery, at_ceiling, &entry, &mut publication);
         let outcome = match outcome {
             RunOutcome::AuditError(_) | RunOutcome::StateError(_) => {
-                self.machine.begin_provisional();
                 entry.restore(exec);
-                match top_state::load(&mut self.machine, recovery) {
+                let mut access = self.access(&crate::md::OWNER_KEY);
+                let _ = access.begin_pass();
+                match access.restore_recovery(recovery) {
                     Ok(()) => outcome,
                     Err(error) => RunOutcome::StateError(error),
                 }
@@ -367,11 +354,15 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
             }
             publication.md.take()
         } else {
-            self.machine.sys.md.publish_output(&outcome, &mut (), audio)
+            self.access(&crate::md::OWNER_KEY)
+                .with_auxiliary(|m| m.md.publish_output(&outcome, &mut (), audio))
         };
         let end = self.cut().edge;
-        self.machine.sys.slot.island.video.capture_until(end);
-        if let Some((mars, md)) = self.machine.sys.slot.island.video.capture.take().zip(md) {
+        let mars = self.access(&crate::md::OWNER_KEY).with_auxiliary(|m| {
+            m.slot.island.video.capture_until(end);
+            m.slot.island.video.capture.take()
+        });
+        if let Some((mars, md)) = mars.zip(md) {
             *complete &= mars.compose(md, video, layers).is_none();
         }
         outcome
@@ -391,14 +382,15 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
         O: Observer<Reason = Matches<R>> + Rewind,
     {
         let from = self.cut().edge;
-        let mut announced = match_announced(exec, &self.receipts.boundaries, target.edge, entry);
+        let receipts = self.receipts();
+        let mut announced = receipts.match_through(exec, target);
         let ceiling = exec
             .future
             .iter()
             .chain(&announced)
             .map(|hit| hit.cut.edge)
             .fold(target.edge, u64::min);
-        let mut discovery = self.probe_pass(exec, from, ceiling, Pass::Armed, self.receipts.irq_at);
+        let mut discovery = self.probe_pass(exec, from, ceiling, Pass::Armed, &receipts);
         if let Some(error) = discovery.audit_error {
             return RunOutcome::AuditError(error);
         }
@@ -407,41 +399,49 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
         if discovery.provisional {
             take_ties(&mut discovery.hits, cut.edge, &mut ties);
             entry.restore(exec);
-            if let Err(error) = top_state::load(&mut self.machine, recovery) {
+            if let Err(error) = self
+                .access(&crate::md::OWNER_KEY)
+                .restore_recovery(recovery)
+            {
                 return RunOutcome::StateError(error);
             }
-            let retained =
-                self.probe_pass(exec, from, cut.edge, Pass::Retain, self.receipts.irq_at);
+            let retained = self.probe_pass(exec, from, cut.edge, Pass::Retain, &receipts);
             if let Some(error) = retained.audit_error {
                 return RunOutcome::AuditError(error);
             }
             discovery.hits = retained.hits;
-            discovery.boundaries = retained.boundaries;
-            discovery.irq_at = retained.irq_at;
+            discovery.receipts = retained.receipts;
             discovery.check_equality = retained.check_equality;
         }
 
-        self.machine.set_cut(cut);
+        self.access(&crate::md::OWNER_KEY).begin_pass().commit(cut);
         if discovery.check_equality && cut.edge != u64::MAX {
             if let Err(error) = self.save(at_ceiling) {
                 return RunOutcome::StateError(error);
             }
             let mark = RunMark::take(exec);
-            publication.md = self.machine.sys.md.publish_output(
-                &RunOutcome::<R>::Reached(cut),
-                &mut (),
-                publication,
-            );
-            let saved_mars = self.machine.sys.slot.island.video.capture.take();
+            publication.md = self.access(&crate::md::OWNER_KEY).with_auxiliary(|m| {
+                m.md.publish_output(&RunOutcome::<R>::Reached(cut), &mut (), publication)
+            });
+            let saved_mars = self
+                .access(&crate::md::OWNER_KEY)
+                .with_auxiliary(|m| m.slot.island.video.capture.take());
 
-            let mut instant =
-                self.probe_pass(exec, cut.edge, cut.edge + 1, Pass::Ties, discovery.irq_at);
+            // The tie pass starts from the interrupts of the retained prefix.
+            let mut ahead = self.receipts();
+            let accepted = ahead.accept(&discovery.receipts, cut);
+            debug_assert!(accepted, "one reference domain");
+            let mut instant = self.probe_pass(exec, cut.edge, cut.edge + 1, Pass::Ties, &ahead);
             mark.restore(exec);
-            if let Err(error) = top_state::load(&mut self.machine, at_ceiling) {
+            if let Err(error) = self
+                .access(&crate::md::OWNER_KEY)
+                .restore_recovery(at_ceiling)
+            {
                 return RunOutcome::StateError(error);
             }
 
-            self.machine.sys.slot.island.video.capture = saved_mars;
+            self.access(&crate::md::OWNER_KEY)
+                .with_auxiliary(|m| m.slot.island.video.capture = saved_mars);
             if let Some(error) = instant.audit_error {
                 return RunOutcome::AuditError(error);
             }
@@ -462,17 +462,11 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
         exec.future.append(&mut discovery.hits);
         take_ties(&mut exec.future, cut.edge, &mut ties);
         take_ties(&mut announced, cut.edge, &mut ties);
-        exec.history = Some(DebugHistory {
-            instance: self.machine.instance(),
-            epoch: self.debug_epoch,
-            cut,
-            admissions: self.debug_admissions,
-        });
-        if cut.edge != from {
-            exec.resume.clear();
-        }
-        self.receipts
-            .retain(&discovery.boundaries, discovery.irq_at, cut);
+        exec.accept_history(self.history_stamp(), cut.edge != from);
+        let accepted = self
+            .access(&crate::md::OWNER_KEY)
+            .accept_receipts(&discovery.receipts);
+        debug_assert!(accepted, "a pass of this machine at its published cut");
         let activity = if cut.edge > from
             && ties.iter().any(|hit| {
                 hit.cut.edge == cut.edge
@@ -522,7 +516,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
                 SourceId::Master(id) => (
                     0,
                     u16::from(super::S32xProfile::<LINK, GRID, PEER>::master_rank(
-                        &self.machine.sys,
+                        self.machine(),
                         id,
                     )),
                 ),
@@ -551,7 +545,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
         from: u64,
         target: u64,
         pass: Pass,
-        irq_at: [Option<Time>; crate::exec::MAX_MASTERS],
+        receipts: &Receipts,
     ) -> PassResult<R>
     where
         O: Observer<Reason = Matches<R>>,
@@ -562,7 +556,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
                 from,
                 target,
                 pass,
-                irq_at,
+                receipts,
             );
         }
         if O::RULE_EVENTS
@@ -574,10 +568,10 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
                 from,
                 target,
                 pass,
-                irq_at,
+                receipts,
             );
         }
-        self.probe_pass_policy(exec, from, target, pass, irq_at)
+        self.probe_pass_policy(exec, from, target, pass, receipts)
     }
 
     fn probe_pass_policy<X: crate::Exec, R>(
@@ -586,44 +580,34 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
         from: u64,
         target: u64,
         pass: Pass,
-        irq_at: [Option<Time>; crate::exec::MAX_MASTERS],
+        receipts: &Receipts,
     ) -> PassResult<R>
     where
         X::Obs: Observer<Reason = Matches<R>>,
     {
-        let mut run = Execution::new(
-            exec,
-            target,
-            super::S32xProfile::<LINK, GRID, PEER>::table(exec.table_kind()),
-        );
+        let table = super::S32xProfile::<LINK, GRID, PEER>::table(exec.table_kind());
         // Discovery cannot lower an island limit after its peer has passed it.
         // Scan disposable state, then replay to the least semantic cut.
-        run.pass = if pass == Pass::Armed {
+        let scan = if pass == Pass::Armed {
             Pass::Scan
         } else {
             pass
         };
-        run.from = from;
-        run.irq_at = irq_at;
-        run.with_matches();
+        let mut run = Execution::new_reference(exec, Time::md(target), table)
+            .with_observer_matches(from, scan, receipts);
         if X::Obs::RULE_EVENTS
             && matches!(pass, Pass::Armed | Pass::Retain)
-            && self.receipts.epoch == self.debug_epoch
             && let Some(observer) = run.exec.observer()
         {
-            for fact in self
-                .receipts
-                .boundaries
-                .iter()
-                .flatten()
-                .filter(|b| b.at.edge >= from)
-                .filter_map(|b| b.handler_fact())
-            {
-                observer.md_announced_handler(&fact);
-            }
+            crate::md::announce_handlers(receipts, from, observer);
         }
-        self.machine.begin_provisional();
-        super::S32xProfile::<LINK, GRID, PEER>::run(&mut self.machine.sys, &mut run, from);
+        super::S32xProfile::<LINK, GRID, PEER>::run(
+            self.access(&crate::md::OWNER_KEY)
+                .begin_pass()
+                .machine_mut(),
+            &mut run,
+            from,
+        );
         let original = run.stop_at;
         let mut cut = run
             .requests
@@ -660,17 +644,17 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
                     .edge,
             );
         }
+        let report = run.finish();
         PassResult {
             cut,
-            hits: run.requests,
-            boundaries: run.boundaries,
-            fault: run.device_stop,
+            fault: report.device_stop,
             provisional: cut < original
-                || run.device_stop.is_some()
-                || run.through.is_some_and(|edge| edge >= cut),
+                || report.device_stop.is_some()
+                || report.through.is_some_and(|edge| edge >= cut),
             check_equality: cut == original,
-            irq_at: run.irq_at,
-            audit_error: run.audit_error,
+            hits: report.hits,
+            receipts: report.receipts,
+            audit_error: report.audit_error,
         }
     }
 }
@@ -776,40 +760,44 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
     ) -> Result<[crate::MasterActivity; 7], top_state::StateError> {
         self.save(saved)?;
         if publication.md.is_none() {
-            publication.md = self.machine.sys.md.publish_output(
-                &RunOutcome::<()>::Reached(cut),
-                &mut (),
-                publication,
-            );
+            publication.md = self.access(&crate::md::OWNER_KEY).with_auxiliary(|m| {
+                m.md.publish_output(&RunOutcome::<()>::Reached(cut), &mut (), publication)
+            });
         }
-        let mars = self.machine.sys.slot.island.video.capture.take();
-        top_state::load(&mut self.machine, entry)?;
+        let mars = self
+            .access(&crate::md::OWNER_KEY)
+            .with_auxiliary(|m| m.slot.island.video.capture.take());
+        self.access(&crate::md::OWNER_KEY).restore_recovery(entry)?;
         let edge = cut.edge - 1;
         if from < edge {
-            self.machine.begin_provisional();
             let mut play = crate::Play;
             let table = Profile::<LINK, GRID, PEER>::table(crate::TableKind::Fast);
             if PEER {
                 let mut stepped = crate::exec::SingleStep(&mut play);
                 Profile::<LINK, GRID, PEER>::run(
-                    &mut self.machine.sys,
+                    self.access(&crate::md::OWNER_KEY)
+                        .begin_pass()
+                        .machine_mut(),
                     &mut Execution::new(&mut stepped, edge, table),
                     from,
                 );
             } else {
                 Profile::<LINK, GRID, PEER>::run(
-                    &mut self.machine.sys,
+                    self.access(&crate::md::OWNER_KEY)
+                        .begin_pass()
+                        .machine_mut(),
                     &mut Execution::new(&mut play, edge, table),
                     from,
                 );
             }
         }
         let mut activity = DebuggerEdge::<7>::default();
-        self.machine.begin_provisional();
         // Fast cartridge ROM refuses an Exact run, but this pass only reads
         // one edge and the saved cut replaces its state below.
         Profile::<LINK, GRID, PEER>::run_admitted(
-            &mut self.machine.sys,
+            self.access(&crate::md::OWNER_KEY)
+                .begin_pass()
+                .machine_mut(),
             &mut Execution::new(
                 &mut activity,
                 cut.edge,
@@ -817,8 +805,9 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
             ),
             edge,
         );
-        top_state::load(&mut self.machine, saved)?;
-        self.machine.sys.slot.island.video.capture = mars;
+        self.access(&crate::md::OWNER_KEY).restore_recovery(saved)?;
+        self.access(&crate::md::OWNER_KEY)
+            .with_auxiliary(|m| m.slot.island.video.capture = mars);
         Ok(activity.into_activities())
     }
 }

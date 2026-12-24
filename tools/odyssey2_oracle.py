@@ -8,7 +8,7 @@ the objects, and then waits for whole frames. The character ROM is random
 data too, so no copyrighted image is needed or produced. MAME warns about the
 checksums of both and runs.
 
-usage: odyssey2_oracle.py --out DIR [--machine odyssey2|videopac]
+usage: odyssey2_oracle.py --out DIR [--machine odyssey2|videopac|videopacf]
            [--first SEED] [--count N] [--jobs N] [--mame PATH]
 
 One file per seed, DIR/<machine>-<seed>.bin:
@@ -23,11 +23,14 @@ One file per seed, DIR/<machine>-<seed>.bin:
   771     2+2    picture width in half dots and height in lines, little endian
   775     w*h    colour index of each half dot: b0 red, b1 green, b2 blue,
                  b3 bright
+  775+w*h 0x400  the firmware image
 
 Compare with:
 
   ODYSSEY2_ORACLE=DIR cargo test -p top-i8244 --test reference_frames \\
       -- --ignored
+  ODYSSEY2_ORACLE=DIR cargo test -p top-machine-odyssey2 \\
+      --test reference_board -- --ignored pictures
 
 MAME opens no window: the video and sound outputs are off.
 """
@@ -116,10 +119,12 @@ def capture(mame, machine, seed, work, out):
     table = registers(rng)
     control = CONTROL_VALUES[seed % len(CONTROL_VALUES)]
     characters = bytes(rng.randrange(256) for _ in range(512))
-    for name in ("odyssey2", "videopac", "i8244", "i8245"):
+    for name in ("odyssey2", "videopac", "videopacf", "i8244", "i8245"):
         (work / "roms" / name).mkdir(parents=True, exist_ok=True)
+    program = firmware(table, control)
     for name in ("odyssey2", "videopac"):
-        (work / "roms" / name / "o2bios.rom").write_bytes(firmware(table, control))
+        (work / "roms" / name / "o2bios.rom").write_bytes(program)
+    (work / "roms" / "videopacf" / "c52.rom").write_bytes(program)
     for name in ("i8244", "i8245"):
         (work / "roms" / name / f"charset_{name}.bin").write_bytes(characters)
     (work / "cart.bin").write_bytes(bytes(0x800))
@@ -151,14 +156,16 @@ def capture(mame, machine, seed, work, out):
     name = out / f"{machine}-{seed}.bin"
     name.write_bytes(
         bytes(table) + bytes([control, int(meta["status"]), int(meta["collision"])])
-        + characters + width.to_bytes(2, "little") + height.to_bytes(2, "little") + picture)
+        + characters + width.to_bytes(2, "little") + height.to_bytes(2, "little") + picture
+        + program)
     return meta
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--machine", choices=("odyssey2", "videopac"), default="odyssey2")
+    parser.add_argument("--machine", choices=("odyssey2", "videopac", "videopacf"),
+                        default="odyssey2")
     parser.add_argument("--first", type=int, default=0)
     parser.add_argument("--count", type=int, default=24)
     parser.add_argument("--jobs", type=int, default=4, help="MAME processes at once")

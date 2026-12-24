@@ -5,11 +5,12 @@
 use top_state::Pod;
 
 use crate::processor::{Line, LocalTime, NmiLine, ResetLine, SystemClock};
+use crate::sound::SoundPins;
 
 /// The instance path of the board.
 pub const BOARD_PATH: [u8; 4] = [0, 0, 0, 0];
 pub const BOARD_CHUNK: [u8; 4] = *b"SABD";
-pub const BOARD_VERSION: u16 = 2;
+pub const BOARD_VERSION: u16 = 3;
 
 /// The scalars of the board itself. The two entries of a pair are the master
 /// and the slave.
@@ -60,9 +61,6 @@ pub struct BoardScalars {
     /// The first H-blank of the current V-blank.
     #[id(15)]
     pub blank_from: Option<LocalTime>,
-    /// The sound processor is out of reset.
-    #[id(16)]
-    pub sound_on: bool,
     /// The CD block is out of reset.
     #[id(17)]
     pub cd_on: bool,
@@ -74,6 +72,10 @@ pub struct BoardScalars {
     /// The closed switches of the two pads.
     #[id(20)]
     pub pads: [u16; 2],
+    /// The input pins of the sound processor. Version 2 had only the reset
+    /// line, with number 16.
+    #[id(21)]
+    pub sound: SoundPins,
 }
 
 impl BoardScalars {
@@ -102,11 +104,11 @@ impl BoardScalars {
             draw_at: None,
             word_at: None,
             blank_from: None,
-            sound_on: false,
             cd_on: true,
             sound_line: false,
             cd_line: false,
             pads: [0; 2],
+            sound: SoundPins::HELD,
         }
     }
 }
