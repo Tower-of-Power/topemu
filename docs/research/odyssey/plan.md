@@ -205,7 +205,7 @@ An open one is marked KERNEL-GAP for the guardian.
   and a hash. The Odyssey needs a built-in catalogue entry (card number
   and board profile) that launches with no file, and an identity made of
   the profile and the link set.
-- **K2, decided (#3092, ADR-0047 §4): one nominal master and an empty
+- **K2, done in T9 (#3092, ADR-0047 §4): one nominal master and an empty
   processor list.** The text below is the original request.
   `ResourceTable::exact` asserts at least one master, and the run loop,
   the debugger and the profiler assume a processor. The Odyssey has none.

@@ -23,7 +23,7 @@ use crate::timing::Window;
 pub const MAX_EDGES: usize = 16;
 
 /// Output level of the summer.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, top_state::Pod)]
 #[repr(u8)]
 pub enum Level {
     /// Sync tip.
@@ -36,27 +36,36 @@ pub enum Level {
 }
 
 /// The level from `offset` ticks after the line start until the next edge.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, top_state::Pod)]
 pub struct Edge {
+    #[id(1)]
     pub offset: u64,
+    #[id(2)]
     pub level: Level,
+}
+
+impl Edge {
+    /// What an entry past the last edge holds.
+    const UNUSED: Self = Self {
+        offset: 0,
+        level: Level::Background,
+    };
 }
 
 /// One line of composite video as level changes. A console without power
 /// sends nothing: the list is empty.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, top_state::Pod)]
 pub struct LineVideo {
+    #[id(1)]
     edges: [Edge; MAX_EDGES],
-    len: usize,
+    #[id(2)]
+    len: u8,
 }
 
 impl LineVideo {
     /// No card in the slot: no signal.
     pub const NO_SIGNAL: Self = Self {
-        edges: [Edge {
-            offset: 0,
-            level: Level::Background,
-        }; MAX_EDGES],
+        edges: [Edge::UNUSED; MAX_EDGES],
         len: 0,
     };
 
@@ -64,7 +73,25 @@ impl LineVideo {
     /// present, is at offset zero.
     #[must_use]
     pub fn edges(&self) -> &[Edge] {
-        &self.edges[..self.len]
+        &self.edges[..usize::from(self.len).min(MAX_EDGES)]
+    }
+
+    /// Whether this is a line [`Self::compose`] can produce: it starts at
+    /// offset zero, its edges are in order inside the line, each changes the
+    /// level, and the unused entries are clear.
+    #[must_use]
+    pub fn is_valid(&self, line_ticks: u64) -> bool {
+        let len = usize::from(self.len);
+        if len == 0 || len > MAX_EDGES {
+            return false;
+        }
+        let (used, unused) = self.edges.split_at(len);
+        used[0].offset == 0
+            && used[len - 1].offset < line_ticks
+            && used
+                .windows(2)
+                .all(|pair| pair[0].offset < pair[1].offset && pair[0].level != pair[1].level)
+            && unused.iter().all(|edge| *edge == Edge::UNUSED)
     }
 
     /// Mix the sync pulses and the lit segments that fall inside `line`.
@@ -107,9 +134,9 @@ impl LineVideo {
             } else {
                 Level::Background
             };
-            let changed = video.len == 0 || video.edges[video.len - 1].level != level;
-            if changed && video.len < MAX_EDGES {
-                video.edges[video.len] = Edge {
+            let changed = video.edges().last().is_none_or(|edge| edge.level != level);
+            if changed && usize::from(video.len) < MAX_EDGES {
+                video.edges[usize::from(video.len)] = Edge {
                     offset: from - line.start,
                     level,
                 };
