@@ -42,7 +42,8 @@
 //!    `0xFE00 + 0x10·n`.
 //! 2. **Wait control.** WCR bit 0 (ROM1W) and bit 1 (EXP1W) select one
 //!    wait when set and two when clear, for ROM and for the expansion
-//!    area, and the unused bits read as set. The cycle counts the waits add are U-4121.
+//!    area, and the unused bits read as set. The machine decides what they
+//!    cost: nothing in this revision (U-4121).
 //!
 //! # References
 //!

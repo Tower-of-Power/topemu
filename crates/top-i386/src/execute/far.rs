@@ -45,21 +45,32 @@
 //!    An access to a table or to the inner stack has the page rights of level 0
 //!    \[1, 6.4.3].
 //!
-//! Task gates and task state segments belong to the task switch, and the return
-//! to virtual 8086 mode belongs to that mode. Both have their own tickets and
-//! report [`super::Step::Missing`].
+//! 7. **Return to virtual 8086 mode** \[1, 15.3 and `IRET`]\[2, 4.5]: a 32-bit
+//!    `IRET` at level 0 whose flags have `VM` set. Behind the flags it pops
+//!    `ESP`, `SS`, `ES`, `DS`, `FS` and `GS`, and all six slots are checked
+//!    before the first of them is read (`inferred`). The segments load as in
+//!    \[2]; the listing of \[1] also examines a descriptor of `CS`, which
+//!    such a selector does not have. An `EIP` above `FFFFh` raises exception 13
+//!    with code 0. At another level `VM` in the image has no effect.
+//!
+//! Task gates and task state segments belong to the task switch, which has its
+//! own ticket. They report [`super::Step::Missing`].
 //!
 //! \[1] Intel, *80386 Programmer's Reference Manual* (1986).
+//! \[2] Intel, *Intel386 SX Microprocessor*, 240187-008.
 
 use top_x86::Width;
 
 use super::segment::{ACCESSED, names};
-use super::{Checked, Execution, Exit, Target};
+use super::{Checked, Execution, Exit, Target, require};
 use crate::access::{Fault, Intent};
 use crate::bus::Bus;
+use crate::census::Feature;
+#[cfg(feature = "census")]
+use crate::census::{Far, Note};
 use crate::descriptor::{Descriptor, Kind, Selector};
 use crate::exception::Exception;
-use crate::regs::{Seg, Segment, VM, gpr};
+use crate::regs::{Seg, Segment, VIRTUAL_ACCESS, VM, gpr};
 
 /// A table entry that has passed its checks, with the selector to load.
 #[derive(Clone, Copy, Debug)]
@@ -133,7 +144,11 @@ impl<B: Bus> Execution<'_, '_, B> {
                 check(allowed, Exception::GeneralProtection, selector)?;
                 check(descriptor.present(), Exception::NotPresent, selector)?;
                 let size = self.operand();
-                self.same_level(entry, offset & size.mask(), size, call)
+                self.same_level(entry, offset & size.mask(), size, call)?;
+                #[cfg(feature = "census")]
+                self.port
+                    .note(|| Note::Far(if call { Far::Call } else { Far::Jump }, false));
+                Ok(())
             }
             Kind::CallGate { wide } => {
                 let visible = self.visible(selector, descriptor);
@@ -156,9 +171,12 @@ impl<B: Bus> Execution<'_, '_, B> {
                     self.inner_level(code, gate.offset, width(wide), gate.parameters)
                 } else {
                     self.same_level(code, gate.offset, width(wide), call)
-                }
+                }?;
+                #[cfg(feature = "census")]
+                self.port.note(|| Note::Far(Far::CallGate, inner));
+                Ok(())
             }
-            Kind::TaskGate | Kind::Tss { .. } => Err(Exit::Missing),
+            Kind::TaskGate | Kind::Tss { .. } => Err(Exit::Missing(Feature::TaskSwitch)),
             _ => Err(names(Exception::GeneralProtection, selector)),
         }
     }
@@ -188,7 +206,10 @@ impl<B: Bus> Execution<'_, '_, B> {
             descriptor,
         } = entry;
         let selector = Selector(selector.0 & !3 | u16::from(level));
-        self.tables(|this| this.mark((address, descriptor), selector, ACCESSED))
+        let segment = self.tables(|this| this.mark((address, descriptor), selector, ACCESSED))?;
+        #[cfg(feature = "census")]
+        self.port.note(|| Note::Segment(descriptor));
+        Ok(segment)
     }
 
     fn same_level(&mut self, code: Entry, offset: u32, size: Width, call: bool) -> Checked<()> {
@@ -352,8 +373,11 @@ impl<B: Bus> Execution<'_, '_, B> {
         let selector = Selector(self.load(selector, size) as u16);
         let flags = flags.map(|slot| self.load(slot, size));
         let old_level = self.registers.cpl();
-        if old_level == 0 && flags.is_some_and(|image| image & VM != 0) {
-            return Err(Exit::Missing);
+        if old_level == 0
+            && let Some(image) = flags
+            && image & VM != 0
+        {
+            return self.virtual_return(offset, selector.0, image, pointer);
         }
         let flags = flags.map(|image| self.returned_flags(image));
         let level = selector.rpl();
@@ -397,6 +421,42 @@ impl<B: Bus> Execution<'_, '_, B> {
         if let Some(flags) = flags {
             self.registers.eflags = flags;
         }
+        #[cfg(feature = "census")]
+        self.port.note(|| {
+            Note::Far(
+                if interrupt { Far::Iret } else { Far::Ret },
+                level != old_level,
+            )
+        });
+        Ok(())
+    }
+
+    /// `IRET` to virtual 8086 mode. `pointer` is that behind the flags.
+    fn virtual_return(&mut self, offset: u32, code: u16, image: u32, pointer: u32) -> Checked<()> {
+        let (first, mut pointer) = self.pop_slot(pointer, Width::Dword)?;
+        let mut slots = [first; 6];
+        for slot in &mut slots[1..] {
+            (*slot, pointer) = self.pop_slot(pointer, Width::Dword)?;
+        }
+        let [sp, segments @ ..] = slots;
+        let sp = self.load(sp, Width::Dword);
+        let segments = segments.map(|slot| self.load(slot, Width::Dword) as u16);
+        let code = Segment::real(code, VIRTUAL_ACCESS);
+        require(code.contains(offset, 1))?;
+
+        let flags = self.returned_flags(image) | VM;
+        let r = &mut *self.registers;
+        r.eflags = flags;
+        r.level = 3;
+        r.eip = offset;
+        r.gpr[gpr::ESP] = sp;
+        r.seg[Seg::Cs as usize] = code;
+        let order = [Seg::Ss, Seg::Es, Seg::Ds, Seg::Fs, Seg::Gs];
+        for (seg, selector) in order.into_iter().zip(segments) {
+            r.seg[seg as usize] = Segment::real(selector, VIRTUAL_ACCESS);
+        }
+        #[cfg(feature = "census")]
+        self.port.note(|| Note::Far(Far::Iret, true));
         Ok(())
     }
 
@@ -414,8 +474,7 @@ impl<B: Bus> Execution<'_, '_, B> {
                     }
             );
             if guarded && segment.dpl() < level {
-                segment.selector = 0;
-                segment.access = 0;
+                segment.clear();
             }
         }
     }

@@ -343,7 +343,7 @@ fn check(board: &mut Board, test: &[u8]) -> Verdict {
         match cpu.step(&mut Port::new(board), false) {
             Event::Instruction | Event::Halted => {}
             Event::Interrupt(vector) => raised = Some(vector),
-            Event::Missing => missing = true,
+            Event::Missing(_) => missing = true,
             Event::Shutdown => panic!("{title}: shutdown"),
         }
         // A repeated instruction stays where it is, a jump can go into its own

@@ -3,9 +3,9 @@ use super::*;
 use crate::cpu::{Cpu, Event};
 use crate::execute::Step;
 use crate::execute::bench::{
-    Bench, CODE, DATA, EXTRA, GLOBAL, NEW_SP, NEW_STACK, STACK, START, at,
+    Bench, CODE, DATA, EXTRA, GLOBAL, NEW_SP, NEW_STACK, STACK, START, TSS, at,
 };
-use crate::regs::{Seg, gpr};
+use crate::regs::{IOPL, Mode, Seg, Segment, VIRTUAL_ACCESS, VM, gpr};
 
 /// The page tables of the bench: they map its memory to itself.
 const DIRECTORY: u32 = 0x1_e000;
@@ -521,4 +521,53 @@ fn pusha_and_popa_change_nothing_before_a_page_fault() {
     b.map(UPPER, UPPER | ALL);
     b.done();
     assert_eq!(b.r.gpr[gpr::EDI], 5);
+}
+
+/// `INT 21h` in virtual 8086 mode. The nine slots of its frame cross from the
+/// page at `9000h` to that at `8000h`.
+fn virtual_with_gates() -> (Bench, Cpu) {
+    let (mut b, cpu) = with_gates(&[0xcd, 0x21]);
+    b.r.eflags |= VM | IOPL;
+    for (seg, selector) in [(Seg::Cs, CODE), (Seg::Ss, STACK)] {
+        b.r.seg[seg as usize] = Segment::real(selector, VIRTUAL_ACCESS);
+    }
+    b.gate(IDT + 8 * 0x21, TARGET, HANDLER, 0xee, 0);
+    b.segment(0x30, 0x8000, 0x1fff, 0x92);
+    b.poke(0, TSS + 4, 0x1010, Width::Dword);
+    b.poke(0, TSS + 8, 0x30, Width::Word);
+    (b, cpu)
+}
+
+#[test]
+fn page_rights_out_of_virtual_8086_mode() {
+    // The program may not touch the pages of the inner stack.
+    let (mut b, mut cpu) = virtual_with_gates();
+    b.map(0x8000, 0x8000 | 3);
+    b.map(0x9000, 0x9000 | 3);
+    assert_eq!(run(&mut b, &mut cpu), Event::Interrupt(0x21));
+    assert_eq!(b.r.gpr[gpr::ESP], 0x1010 - 36);
+    // The second page is absent: nothing is written to the first one.
+    let (mut b, mut cpu) = virtual_with_gates();
+    b.map(0x8000, 0);
+    b.poke(0, 0x9000, 0xaaaa_aaaa, Width::Dword);
+    assert_eq!(run(&mut b, &mut cpu), Event::Shutdown);
+    assert_eq!(b.r.cr2, 0x8ffc);
+    assert_eq!(b.peek(0, 0x9000, Width::Dword), 0xaaaa_aaaa);
+    assert_eq!(b.r.mode(), Mode::Virtual8086);
+}
+
+#[test]
+fn a_page_fault_on_the_way_to_virtual_8086_mode() {
+    // IRETD; only the slot of GS is on the absent page.
+    let mut b = paged(&[0x66, 0xcf], 0);
+    b.r.gpr[gpr::ESP] = 0x1000 - 32;
+    b.poke(STACK, 0x1000 - 24, VM, Width::Dword);
+    b.map(0x1_1000, 0);
+    b.page_fault(0x1_1000, 0);
+    // Afterwards the program has the rights of a user.
+    b.map(0x1_1000, 0x1_1000 | ALL);
+    b.map(0, 3);
+    b.done();
+    assert_eq!(b.r.mode(), Mode::Virtual8086);
+    b.page_fault(0, 5);
 }

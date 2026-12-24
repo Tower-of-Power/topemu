@@ -21,10 +21,17 @@ status. Without the register model no picture appears.
 
 ## What the references say
 
-No official register description was found. MAME at commit `6d6de13e5f38`,
-`src/devices/video/mcd251.cpp`, has a working model with registers, a 45 kHz decoder clock, a 30 MHz
-frame clock and an interrupt per event (reference behaviour, one witness). It was opened to locate
-the evidence and has not been read in full.
+The addresses and names are known: Motorola's summary of the MCD251 lists 25 registers, and that of
+the MCD270 lists the control group at the addresses where two emulators and driver traces have it. The
+register map with a mark for each field is in [the cartridge specification](../research/cdi/dvc.md).
+
+Still open, because the bits are only known from MAME and CDi_MiSTer, which are one witness:
+
+1. the bits of the decoder command (`0x088`) and of the input command (`0x08C`);
+2. what sets the flags RFB, OVF, DCL, ERDD and ERDV;
+3. the slow-motion factor: MAME multiplies by the value, CDi_MiSTer documents the value plus one;
+4. video command bit 5: MAME shows the picture, CDi_MiSTer does nothing;
+5. the countdown at `0x0AC`: MAME returns what was written, CDi_MiSTer counts it down per field.
 
 ## Current behaviour
 
@@ -32,5 +39,5 @@ Nothing is implemented.
 
 ## How to resolve
 
-Read the reference model and write its register map in our own words in the header of the cartridge
-module, with a confidence for each field. The driver's own accesses then confirm it.
+The complete data sheet, MCD251/D, which the summary names. Without it, the accesses of the cartridge
+ROM in a trace, and test programs on a real player for points 3 to 5.

@@ -17,4 +17,4 @@ filed_from: "[Virtual Boy research note](../research/vb/README.md)"
 
 **How it could be settled** — Timer-based measurement programs on a console, one instruction class per run.
 
-**Current implementation choice** — The instruction costs of the PC-FX profile of `top-v810`, with no wait states: `top-vb` keeps WCR and reports the waits it selects, and `top-machine-vb` does not charge them yet.
+**Current implementation choice** — The behaviour of the reference is the contract until a console is measured: the 16-bit-bus counts of `top-v810`, the same for every region, and no waits. The six instructions this console adds use the documented counts instead of the reference's. `top-vb` keeps WCR, and `top_machine_vb::bus::wait_clocks` turns the region and WCR into extra clocks for every bus beat, zero today. A measurement changes that function and the behaviour epoch.

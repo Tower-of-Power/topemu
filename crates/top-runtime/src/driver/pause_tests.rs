@@ -288,19 +288,29 @@ fn user_pause_at_each_third_keeps_device_samples_contiguous_across_resume() {
                     paused.driver.run(false);
                 }
                 assert!(paused.driver.audio.status().primed);
-                // The pacing estimate restarts after a pause, so the resampler
-                // rate, and with it the number of samples, may differ.
                 let (resumed, through) = (paused.drain(), reference.drain());
-                assert_eq!(
-                    [resumed.first(), resumed.last()],
-                    [through.first(), through.last()]
-                );
-                assert!(
-                    resumed
-                        .windows(2)
-                        .all(|pair| (0..=1).contains(&(pair[1][0] - pair[0][0]))),
-                    "resampler resumes without a gap or a step back"
-                );
+                if drain_while_paused {
+                    // The paused run resumes with an empty queue, so it primes
+                    // again, and rate control does not read a priming queue.
+                    // The reference's queue was emptied during playback, so
+                    // the reference follows a slowdown and stretches its
+                    // output: 3577 samples against 3211, for example.
+                    assert_eq!(
+                        [resumed.first(), resumed.last()],
+                        [through.first(), through.last()]
+                    );
+                    assert!(
+                        resumed
+                            .windows(2)
+                            .all(|pair| (0..=1).contains(&(pair[1][0] - pair[0][0]))),
+                        "resampler resumes without a gap or a step back"
+                    );
+                } else {
+                    assert_eq!(
+                        resumed, through,
+                        "resampler resumes without a gap or duplicate"
+                    );
+                }
             }
         }
     }

@@ -56,9 +56,7 @@ fn frame(machine: &mut Machine, mut watch: impl FnMut(&Machine)) {
     for _ in 0..LINES_PER_FRAME {
         while machine.line_clock < CLOCKS_PER_LINE {
             watch(machine);
-            let irq = machine.board.interrupt_line();
-            let step = machine.cpu.step(&mut machine.board, irq);
-            machine.line_clock += step.clocks;
+            machine.step();
         }
         machine.line_clock -= CLOCKS_PER_LINE;
         machine.board.begin_line();
@@ -229,8 +227,8 @@ fn timing_counts(machine: &Machine) -> Vec<Count> {
 /// are compared as they are. One line of tolerance is the program's own.
 ///
 /// `timing_differences.txt` has the rows that still differ: page, name and
-/// lines too many or too few. `HLT` and `IRQ` wait for the serial interrupt,
-/// which the machine does not raise yet. `Adr EA04` changes an address
+/// lines too many or too few. `IRQ` takes 57 clocks here for an external
+/// interrupt and its handler, and 61 on the console. `Adr EA04` changes an address
 /// register just before it uses it, which costs a clock not modelled here
 /// (U-4360). `LDS [r+r]` loads the segment it reads from next, so its count
 /// may depend on the cartridge the program ran from; the cause is not known.

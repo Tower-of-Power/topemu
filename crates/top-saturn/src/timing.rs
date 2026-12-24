@@ -6,8 +6,8 @@
 //! so that a line has the same duration in the 320-dot and 352-dot modes:
 //! 1708 or 1820 system clocks per line. The NTSC 352 clock is eight times
 //! the colour subcarrier; the NTSC 320 clock is that times 61 / 65. The PAL
-//! clocks are 1820 and 1708 times the 15,625 Hz line rate. Official \[1] of
-//! the crate header for the rounded values; the exact rationals below are
+//! clocks are 1820 and 1708 times the 15,625 Hz line rate. Official \[3] p. 3
+//! of the crate header for the rounded values; the exact rationals below are
 //! derived and stay open as U-4800.
 //!
 //! The audio clock (22.5792 MHz = 512 x 44,100 Hz, the 68EC000 at half of
@@ -43,7 +43,7 @@ pub struct SystemClock {
 }
 
 impl SystemClock {
-    /// The clock after power-on: the 320-dot rate. Reading of \[1].
+    /// The clock after power-on: the 320-dot rate. Official \[3] p. 3.
     #[must_use]
     pub const fn power_on(standard: Standard) -> Self {
         Self {

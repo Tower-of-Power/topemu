@@ -24,8 +24,9 @@
 //!    An `MSR` write that enables an already pending condition does not
 //!    raise it yet.
 //! 4. The architecture leaves the upper half of `frD` undefined after
-//!    `mffs`, `fctiw` and `fctiwz`, and `FPRF` after the last two. Here the
-//!    half is zero and `FPRF` keeps its value (U-5011).
+//!    `mffs`, `fctiw` and `fctiwz`, and `FPRF` after the last two. The
+//!    half is `0xFFF8_0000`, as in the reference emulator \[7], and `FPRF`
+//!    keeps its value (U-5011).
 //! 5. While `FPSCR[NI]` is set a denormal result is replaced by a zero of
 //!    the same sign \[1] p. 2-24. The status bits stay those of the denormal
 //!    result, and denormal operands are used as they are (U-5012).
@@ -37,6 +38,10 @@
 //! 8. A floating-point load or store needs a word-aligned address. With
 //!    page translation a double must not cross into the next page either
 //!    \[1] p. 4-26, 4-28.
+//! 9. The architecture leaves a single-precision instruction undefined when
+//!    an operand does not fit binary32 \[2] p. 3-19. This core computes
+//!    from the whole operands (note 1), as the reference emulator does. A
+//!    later part shortens `frC` first \[6] (U-5014).
 
 use top_softfloat::{Class, Env, F32, F64, Flags, Float, Rounding, ToInt};
 
@@ -80,6 +85,9 @@ const fn enabled(raised: u32, fpscr: u32) -> u32 {
     };
     ((raised | invalid) >> 22) & fpscr & bit::ENABLES
 }
+
+/// Upper half that `mffs` and the conversions to integer leave (note 4).
+const UPPER_HALF: u64 = 0xFFF8_0000 << 32;
 
 /// `FPRF` code of a result.
 fn result_class<F: Float>(x: F) -> u32 {
@@ -230,7 +238,7 @@ impl Cpu {
                 };
                 let raised = self.raise(flags);
                 if raised & bit::VE == 0 {
-                    self.reg.fpr[i.d()] = u64::from(word);
+                    self.reg.fpr[i.d()] = UPPER_HALF | u64::from(word);
                 }
                 self.finish(i, raised != 0)?;
             }
@@ -269,7 +277,7 @@ impl Cpu {
             }
 
             O::Mffs => {
-                self.reg.fpr[i.d()] = u64::from(self.reg.fpscr);
+                self.reg.fpr[i.d()] = UPPER_HALF | u64::from(self.reg.fpscr);
                 self.finish(i, false)?;
             }
             O::Mcrfs => {

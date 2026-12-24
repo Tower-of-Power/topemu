@@ -30,4 +30,4 @@ Trace the address decoder on the cartridge board. Read `$8001`, `$9FFF`, `$A001`
 
 ## Current implementation choice
 
-Decoding by 8 KiB block: `$6000-$7FFF`, `$8000-$9FFF` and `$A000-$BFFF` (`crates/top-cart/src/sms/tablet.rs:98-105`). No cartridge uses the model yet.
+Decoding by 8 KiB block: `$6000-$7FFF`, `$8000-$9FFF` and `$A000-$BFFF` (`crates/top-cart/src/sms/tablet.rs:101-108`). No cartridge uses the model yet.

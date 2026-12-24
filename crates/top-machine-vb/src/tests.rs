@@ -5,9 +5,13 @@ use alloc::vec;
 
 use top_cart::vb::Pak;
 use top_v810::Event;
+use top_vb::map::{Region, WaitControl};
 use top_vip::Column;
 
-use crate::machine::{Machine, Output};
+use crate::{
+    bus::wait_clocks,
+    machine::{Machine, Output},
+};
 
 /// A pak whose program stores `0x1234` in work RAM and halts.
 fn pak() -> Pak {
@@ -86,6 +90,33 @@ fn a_byte_store_gives_the_video_chip_the_whole_halfword() {
     let halted = (0..10_000).any(|_| matches!(machine.step(&mut ()), Event::Halted(_)));
     assert!(halted);
     assert_eq!(machine.parts().read_half(0x0005_f802), 0x2001);
+}
+
+#[test]
+fn revision_1_charges_no_waits() {
+    let regions = [
+        Region::Vip,
+        Region::Vsu,
+        Region::Hardware,
+        Region::Unmapped,
+        Region::Expansion,
+        Region::WorkRam,
+        Region::PakRam,
+        Region::PakRom,
+    ];
+    for bits in 0..4 {
+        for region in regions {
+            assert_eq!(wait_clocks(region, WaitControl { bits }), 0);
+        }
+    }
+    // The same program takes the same time with either ROM setting.
+    let clocks = [0, 3].map(|setting| {
+        let mut machine = Machine::new(pak());
+        machine.parts_mut().write_byte(0x0200_0024, setting);
+        while !matches!(machine.step(&mut ()), Event::Halted(_)) {}
+        machine.clock()
+    });
+    assert_eq!(clocks[0], clocks[1]);
 }
 
 #[test]

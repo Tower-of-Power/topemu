@@ -65,7 +65,8 @@ fn reserved_registers_read_the_last_write() {
 fn random_counts_down_to_wired() {
     let mut cp0 = Cp0::default();
     cp0.write(Register::Wired, 20);
-    for _ in 0..10 {
+    // The write, one instruction before the reset, and ten.
+    for _ in 0..12 {
         cp0.step_random();
     }
     assert_eq!(cp0.random, 21);
@@ -74,7 +75,7 @@ fn random_counts_down_to_wired() {
     assert_eq!(cp0.random, RANDOM_TOP);
     // Above 31 the counter passes through zero to 63.
     cp0.write(Register::Wired, 40);
-    for _ in 0..32 {
+    for _ in 0..34 {
         cp0.step_random();
     }
     assert_eq!(cp0.random, 63);

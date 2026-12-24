@@ -7,10 +7,12 @@
 //! the processor around it ([`Cpu`]) with interrupts and exceptions. In
 //! protected mode it loads segments and the system registers, runs far jumps,
 //! calls and returns between privilege levels, enters interrupt and trap gates,
-//! and translates addresses through page tables. Task switches, virtual 8086
-//! mode, debug and test registers and instruction clocks arrive with the CPU tickets of
+//! and translates addresses through page tables. It runs virtual 8086 mode and
+//! asks the port permission bitmap. Task switches, debug and test registers and
+//! instruction clocks arrive with the CPU tickets of
 //! `docs/research/marty/plan.md`; until then such an instruction reports
-//! [`Event::Missing`].
+//! [`Event::Missing`]. The optional `census` feature records processor use
+//! through [`Port::counted`].
 //!
 //! # Overview
 //!
@@ -462,6 +464,8 @@
 //!   level check of `F1h`, and two points of `IRET`.
 //! - U-4733 covers the replacement in the translation cache and the updates of
 //!   page table bits.
+//! - U-4734 covers 16-bit gates out of virtual 8086 mode and the end of the port
+//!   permission bitmap.
 //! - SX-only results for undefined fields, simultaneous fault precedence
 //!   where the manuals disagree, and board response to untrapped ESC
 //!   remain unmeasured. The conflicting virtual 8086 trap IF result
@@ -504,6 +508,7 @@
 
 pub mod access;
 mod bus;
+pub mod census;
 mod cpu;
 pub mod decode;
 pub mod descriptor;
@@ -519,6 +524,9 @@ pub mod translate;
 
 pub use access::{Fault, Intent, Port, Span};
 pub use bus::{Bus, Cycle, Purpose, Reply, cycles};
+#[cfg(feature = "census")]
+pub use census::Census;
+pub use census::Feature;
 pub use cpu::{Cpu, Event};
 pub use decode::{Instruction, Source, Stop, decode};
 pub use disasm::{Line, disassemble};

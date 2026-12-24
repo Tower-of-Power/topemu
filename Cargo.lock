@@ -3376,6 +3376,7 @@ dependencies = [
 name = "top-cdi"
 version = "0.1.0"
 dependencies = [
+ "top-disc",
  "top-mcd212",
  "top-scc68070",
  "top-state",
@@ -4266,6 +4267,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-mpeg1-audio"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-msm58321"
 version = "0.1.0"
 dependencies = [
@@ -4619,6 +4627,7 @@ dependencies = [
 name = "top-saturn"
 version = "0.1.0"
 dependencies = [
+ "top-scu",
  "top-smpc",
 ]
 

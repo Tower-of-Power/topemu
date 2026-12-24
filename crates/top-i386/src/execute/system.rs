@@ -56,9 +56,11 @@
 use top_x86::{Width, ZF};
 
 use super::segment::{ACCESSED, names};
-use super::{Checked, Execution, Exit, require};
+use super::{Checked, Execution, UNKNOWN, require};
 use crate::access::{Fault, Intent};
 use crate::bus::Bus;
+#[cfg(feature = "census")]
+use crate::census::Note;
 use crate::descriptor::{Descriptor, Kind, Selector};
 use crate::exception::Exception;
 use crate::regs::{CR0_EM, CR0_ET, CR0_MP, CR0_PE, CR0_PG, CR0_TS, Mode, Registers, TableRegister};
@@ -93,7 +95,7 @@ impl<B: Bus> Execution<'_, '_, B> {
                 self.store(dst, value, Width::Dword);
             }
             (Map::Two, 0x22) => self.load_control(field)?,
-            _ => return Err(Exit::Missing),
+            _ => return Err(UNKNOWN),
         }
         self.advance();
         Ok(())
@@ -166,7 +168,7 @@ impl<B: Bus> Execution<'_, '_, B> {
                 self.set_zero(found.is_some());
                 Ok(())
             }
-            _ => Err(Exit::Missing),
+            _ => Err(UNKNOWN),
         }
     }
 
@@ -182,6 +184,8 @@ impl<B: Bus> Execution<'_, '_, B> {
             .filter(|(_, descriptor)| descriptor.kind() == Kind::Ldt);
         let (_, descriptor) = present(descriptor, selector)?;
         self.registers.ldtr = descriptor.segment(selector);
+        #[cfg(feature = "census")]
+        self.port.note(|| Note::Segment(descriptor));
         Ok(())
     }
 
@@ -191,6 +195,8 @@ impl<B: Bus> Execution<'_, '_, B> {
             .filter(|(_, descriptor)| matches!(descriptor.kind(), Kind::Tss { busy: false, .. }));
         let task = present(task, selector)?;
         self.registers.tr = self.mark(task, selector, BUSY)?;
+        #[cfg(feature = "census")]
+        self.port.note(|| Note::Segment(task.1));
         Ok(())
     }
 
@@ -282,7 +288,7 @@ impl<B: Bus> Execution<'_, '_, B> {
                 *cr0 = *cr0 & !STATUS_WORD | value & (STATUS_WORD | CR0_PE);
                 Ok(())
             }
-            _ => Err(Exit::Missing),
+            _ => Err(UNKNOWN),
         }
     }
 
@@ -321,7 +327,7 @@ fn control(registers: &mut Registers, field: u8) -> Checked<&mut u32> {
         0 => Ok(&mut registers.cr0),
         2 => Ok(&mut registers.cr2),
         3 => Ok(&mut registers.cr3),
-        _ => Err(Exit::Missing),
+        _ => Err(UNKNOWN),
     }
 }
 

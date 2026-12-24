@@ -51,9 +51,10 @@
 
 use top_x86::{AF, CF, PF, SF, Width, ZF, binary, logic, step, sub};
 
-use super::{Checked, Effect, Execution, Exit, Target};
+use super::{Checked, Effect, Execution, Exit, Target, UNKNOWN};
 use crate::access::Intent;
 use crate::bus::Bus;
+use crate::census::Feature;
 use crate::decode::Place;
 use crate::regs::{DF, FLAGS_ONES, Seg, gpr};
 use crate::table::Map;
@@ -117,7 +118,9 @@ impl<B: Bus> Execution<'_, '_, B> {
             (Map::Two, 0xb4) => self.load_far(Seg::Fs)?,
             (Map::Two, 0xb5) => self.load_far(Seg::Gs)?,
             (Map::Two, 0xb6 | 0xb7 | 0xbe | 0xbf) => self.move_extend(opcode, reg)?,
-            _ => return Err(Exit::Missing),
+            (Map::Two, 0x21 | 0x23) => return Err(Exit::Missing(Feature::DebugRegisters)),
+            (Map::Two, 0x24 | 0x26) => return Err(Exit::Missing(Feature::TestRegisters)),
+            _ => return Err(UNKNOWN),
         }
         self.advance();
         Ok(())
@@ -203,7 +206,7 @@ impl<B: Bus> Execution<'_, '_, B> {
                     self.registers.eflags = result.flags;
                 }
             }
-            _ => return Err(Exit::Missing),
+            _ => return Err(UNKNOWN),
         }
         Ok(())
     }
@@ -252,7 +255,7 @@ impl<B: Bus> Execution<'_, '_, B> {
     }
 
     fn move_segment(&mut self, load: bool) -> Checked<()> {
-        let seg = Seg::from_field(self.field()).ok_or(Exit::Missing)?;
+        let seg = Seg::from_field(self.field()).ok_or(UNKNOWN)?;
         let width = Width::Word;
         if load {
             let src = self.place(width, Intent::Read)?;
@@ -276,7 +279,7 @@ impl<B: Bus> Execution<'_, '_, B> {
 
     fn lea(&mut self, dst: Target) -> Checked<()> {
         let Some(Place::Memory(address)) = self.instruction.modrm.map(|m| m.place) else {
-            return Err(Exit::Missing);
+            return Err(UNKNOWN);
         };
         let offset = address.offset(&self.registers.gpr);
         self.store(dst, offset, self.operand());

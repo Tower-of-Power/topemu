@@ -877,3 +877,32 @@ fn neighbours_wait_for_each_other() {
     run(&mut cpu, &mut ram, 2);
     assert_eq!(cpu.step(&mut ram), Step::Done(1));
 }
+
+#[test]
+fn a_write_to_wired_resets_random_one_instruction_late() {
+    // cop0/mod.rs of n64-systemtest: `RandomDecrement`, `RandomMasking` and
+    // `RandomReadEarly`.
+    let write = |source: u32| 16 << 26 | 4 << 21 | source << 16 | 6 << 11; // mtc0 rN, Wired
+    let read = |dest: u32| 16 << 26 | dest << 16 | 1 << 11; // mfc0 rN, Random
+    let reads = |bound: u64, program: &[u32]| {
+        let (mut cpu, mut ram) = machine(program);
+        cpu.registers.set(1, bound);
+        cpu.registers.set(2, 5);
+        run(&mut cpu, &mut ram, program.len());
+        (cpu.registers.get(5), cpu.registers.get(6))
+    };
+    for (bound, wait, expected) in [(0, 2, 30), (0, 5, 27), (30, 3, 31)] {
+        let mut program = vec![write(1)];
+        program.resize(1 + wait, NOP);
+        program.push(read(5));
+        assert_eq!(reads(bound, &program).0, expected);
+    }
+    for (wait, expected) in [(0, 29), (1, 31)] {
+        let mut program = vec![write(1)];
+        program.resize(12, NOP);
+        program.extend([read(5), NOP, NOP, write(2)]);
+        program.resize(16 + wait, NOP);
+        program.push(read(6));
+        assert_eq!(reads(20, &program), (21, expected));
+    }
+}

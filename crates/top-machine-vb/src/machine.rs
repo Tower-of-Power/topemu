@@ -115,7 +115,8 @@ impl Machine {
 
     /// Run one processor phase and return what it was. A clock phase, or
     /// a phase spent halted, advances every part by one processor clock;
-    /// a bus request is granted and applied at once (behaviour 2).
+    /// a bus request waits as long as [`Parts::wait_clocks`] says, then is
+    /// granted and applied (behaviour 2).
     ///
     /// # Panics
     ///
@@ -131,6 +132,9 @@ impl Machine {
             // A halted processor waits for an interrupt while time passes.
             Event::Clock | Event::Halted(_) => self.tick(output),
             Event::Request(beat) => {
+                for _ in 0..self.parts.wait_clocks(beat.address) {
+                    self.tick(output);
+                }
                 let grant = Grant {
                     beat,
                     token: self.token,
