@@ -392,13 +392,13 @@ impl Layer3 {
     /// From lines to samples.
     fn finish(&mut self, header: Header, granule: &mut Granule, out: &mut [[i16; 2]]) {
         let mut rows: [Rows; 2] = [[[0; 32]; 18]; 2];
-        for channel in 0..header.channels {
+        for (channel, rows) in rows.iter_mut().enumerate().take(header.channels) {
             hybrid::run(
                 &mut granule.lines[channel],
                 granule.blocks[channel],
                 header.rate(),
                 &mut self.overlap[channel],
-                &mut rows[channel],
+                rows,
             );
         }
         if header.channels == 1 {
@@ -443,12 +443,11 @@ fn granules(header: Header, side: &Side, bits: &mut Bits<'_>) -> Option<[Granule
     let mut decoded = [SILENCE; 2];
     let mut factors = [Factors::NONE; 2];
     for (index, granule) in decoded.iter_mut().enumerate().take(header.granules()) {
-        for channel in 0..header.channels {
+        for (channel, own) in factors.iter_mut().enumerate().take(header.channels) {
             let part = &side.parts[index][channel];
             let end = bits.position() + part.length;
             let shared = if index == 1 { side.shared[channel] } else { 0 };
             let intensity = header.intensity && channel == 1;
-            let own = &mut factors[channel];
             own.read(bits, part, shared, header.is_low(), intensity);
             granule.lines[channel] = spectrum::read(bits, end, part, own, header.rate())?;
             granule.blocks[channel] = part.block;

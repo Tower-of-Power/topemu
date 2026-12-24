@@ -255,7 +255,7 @@ impl Factors {
         let (row, widths) = if intensity {
             match code >> 1 {
                 code @ ..180 => (3, [code / 36, code / 6 % 6, code % 6, 0]),
-                code @ ..244 => {
+                code @ 180..244 => {
                     let code = code - 180;
                     (4, [code / 16, code / 4 % 4, code % 4, 0])
                 }
@@ -264,7 +264,7 @@ impl Factors {
         } else {
             match code {
                 ..400 => (0, [code / 80, code / 16 % 5, code / 4 % 4, code % 4]),
-                ..500 => {
+                400..500 => {
                     let code = code - 400;
                     (1, [code / 20, code / 4 % 5, code % 4, 0])
                 }

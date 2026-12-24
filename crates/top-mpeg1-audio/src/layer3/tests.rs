@@ -5,7 +5,7 @@ extern crate std;
 
 use std::vec::Vec;
 
-use top_state::{Pod, Put};
+use top_state::Pod;
 
 use super::codes::{FACTOR_BITS, LONG, LOW_COUNTS, PAIR_TABLES, PAIRS, QUADS, SHORT};
 use super::vectors::VECTORS;
@@ -239,9 +239,9 @@ fn code_tables_are_complete() {
         symbols.sort_unstable();
         symbols.dedup();
         assert_eq!(symbols.len(), table.len());
-        let side = symbols.iter().map(|symbol| symbol & 15).max().unwrap_or(0) + 1;
+        let values = symbols.iter().map(|symbol| symbol & 15).max().unwrap_or(0) + 1;
         let size = u32::try_from(symbols.len()).expect("small");
-        assert!(size == 16 || size == side * side);
+        assert!(size == 16 || size == values * values);
     }
     assert!(PAIR_TABLES.iter().all(|&(table, _)| table <= PAIRS.len()));
 }

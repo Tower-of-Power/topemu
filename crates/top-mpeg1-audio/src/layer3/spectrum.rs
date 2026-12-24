@@ -15,6 +15,7 @@ const MOST: usize = 15 + (1 << 13) - 1;
 /// `round(2^24 * n^(4/3))`.
 static POWER: [u64; MOST + 1] = powers();
 
+#[allow(clippy::large_stack_arrays, reason = "only the compiler runs this")]
 const fn powers() -> [u64; MOST + 1] {
     let mut powers = [0; MOST + 1];
     let mut root: u128 = 1 << POWER_FRACTION;
