@@ -3682,6 +3682,7 @@ dependencies = [
 name = "top-gles1"
 version = "0.1.0"
 dependencies = [
+ "top-softfloat",
  "top-state",
 ]
 
