@@ -1329,7 +1329,7 @@ fn the_settings_of_a_card_open_from_the_library() {
     assert_eq!(app.selected_settings_system(), Some(System::Odyssey));
     let page = app.controls_page();
     let ports: Vec<_> = page.ports.iter().map(|port| port.title.as_str()).collect();
-    assert_eq!(ports, ["Player 1", "Player 2", "Console"]);
+    assert_eq!(ports, ["Player 1", "Player 2", "Accessory jack", "Console"]);
     pass(&mut app, Vec::new());
     let (frame, _) = pass(&mut app, Vec::new());
     let title = app.bridge.locale().t(card.name);
