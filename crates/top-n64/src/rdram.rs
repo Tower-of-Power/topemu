@@ -29,7 +29,7 @@
 //! 8. The processor and the transfers write the ninth bits too: both bits of
 //!    a halfword take its lowest bit. A single byte at an even address
 //!    clears its ninth bit (`reference` \[10], U-5160).
-//! 9. In the EBus mode of the MIPS interface the processor sees the ninth
+//! 9. In the `EBus` mode of the MIPS interface the processor sees the ninth
 //!    bits: a word holds those of its four bytes in bits 3 to 0. A write
 //!    stores the word as well (`reference` \[10], U-5160).
 //! 10. In the repeat mode one write covers up to 128 bytes with a pattern of
