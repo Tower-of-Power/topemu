@@ -517,7 +517,8 @@ Named from their documentation only.
 | MiSTer Intellivision core | GPL | hardware-description view of STIC timing |
 
 Only FreeIntv's licence was confirmed from documentation in this session.
-The others must be confirmed before anyone reads those projects.
+The others are still to be confirmed, for the record. Anyone may read any of these projects, whatever
+the licence; no code is copied or transliterated.
 
 ## 13. Open questions
 
