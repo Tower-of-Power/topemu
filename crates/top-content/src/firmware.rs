@@ -36,6 +36,7 @@
 //!             GamecomInternal, GamecomSystem,
 //!             Odyssey2Firmware, C52Firmware, Odyssey2Characters,
 //!             IntvExec, IntvSearsExec, IntvTwoExec, IntvGrom,
+//!             PsxJapan, PsxAmerica, PsxEurope,
 //!             ChannelfFirst, ChannelfSecond
 //! CD BIOS     131072 bytes, SHA-1 catalogued below (28 entries)
 //! BRAM file   <Saves>/mega-cd-<usa|europe|japan>.brm (8192 bytes raw);
@@ -330,6 +331,7 @@ pub mod ngcd;
 pub mod ngp;
 pub mod odyssey2;
 pub mod pcfx;
+pub mod psx;
 pub mod snes;
 pub mod tdo;
 
@@ -388,6 +390,12 @@ pub enum Slot {
     IntvTwoExec,
     /// The graphics ROM, the same in every model.
     IntvGrom,
+    /// The `PlayStation` firmware of Japan.
+    PsxJapan,
+    /// The `PlayStation` firmware of North America, and of the Asian consoles.
+    PsxAmerica,
+    /// The `PlayStation` firmware of Europe.
+    PsxEurope,
     /// The Channel F firmware chip at address `0000`, in either version.
     ChannelfFirst,
     /// The Channel F firmware chip at address `0400`.
@@ -438,6 +446,9 @@ impl Slot {
         Self::IntvSearsExec,
         Self::IntvTwoExec,
         Self::IntvGrom,
+        Self::PsxJapan,
+        Self::PsxAmerica,
+        Self::PsxEurope,
         Self::ChannelfFirst,
         Self::ChannelfSecond,
     ];
@@ -478,6 +489,9 @@ impl Slot {
             Self::IntvSearsExec => "intv-exec-sears",
             Self::IntvTwoExec => "intv-exec-2",
             Self::IntvGrom => "intv-grom",
+            Self::PsxJapan => "psx-bios-japan",
+            Self::PsxAmerica => "psx-bios-usa",
+            Self::PsxEurope => "psx-bios-europe",
             Self::ChannelfFirst => "channelf-1",
             Self::ChannelfSecond => "channelf-2",
         }
@@ -513,6 +527,7 @@ impl Slot {
             Self::Odyssey2Characters => odyssey2::CHARACTER_ROM_LEN as u64,
             Self::ColecoBios | Self::IntvExec | Self::IntvSearsExec => 0x2000,
             Self::IntvTwoExec => 0x2200,
+            Self::PsxJapan | Self::PsxAmerica | Self::PsxEurope => psx::LEN,
             Self::CdUsa | Self::CdEurope | Self::CdJapan => 131_072,
         }
     }
@@ -538,6 +553,12 @@ impl Slot {
         )
     }
 
+    /// The firmware of a `PlayStation` region (ADR-0053).
+    #[must_use]
+    pub const fn is_psx(self) -> bool {
+        matches!(self, Self::PsxJapan | Self::PsxAmerica | Self::PsxEurope)
+    }
+
     /// Check the size on the opened file and bound the read, including if the
     /// size changes during the read.
     ///
@@ -553,6 +574,14 @@ impl Slot {
     /// Reports an unreadable file, a wrong size or a match for a different slot.
     pub fn inspect(self, path: &Path) -> io::Result<Dump> {
         self.read_and_identify(path).map(|(_, dump)| dump)
+    }
+
+    /// [`Self::read`] with what is known of the image.
+    ///
+    /// # Errors
+    /// As [`Self::read`].
+    pub fn read_identified(self, path: &Path) -> io::Result<(Vec<u8>, Dump)> {
+        self.read_and_identify(path)
     }
 
     fn read_and_identify(self, path: &Path) -> io::Result<(Vec<u8>, Dump)> {
@@ -1012,6 +1041,7 @@ impl Dump {
             .or_else(|| gamecom::identify(size, &hash))
             .or_else(|| odyssey2::identify(size, &hash))
             .or_else(|| intv::identify(size, &hash))
+            .or_else(|| psx::identify(size, &hash))
             .or_else(|| channelf::identify(size, &hash))
             .or_else(|| {
                 sha256_hex
@@ -1034,6 +1064,7 @@ impl Dump {
     fn validate_slot(&self, slot: Slot) -> io::Result<()> {
         if (slot.is_a8()
             || slot.is_odyssey2()
+            || slot.is_psx()
             || slot.is_channelf()
             || matches!(
                 slot,
@@ -1197,6 +1228,7 @@ impl Folder {
                 && dump.known.map_or(
                     !slot.is_a8()
                         && !slot.is_odyssey2()
+                        && !slot.is_psx()
                         && !slot.is_channelf()
                         && !matches!(
                             slot,
@@ -1243,7 +1275,8 @@ impl Folder {
             })
             .min_by_key(|dump| match dump.cd_revision().map(|cd| cd.selection) {
                 Some(CdSelection::Automatic(rank)) => rank,
-                _ => snes::sgb_program_rank(&dump.sha1),
+                _ => psx::known_rank(&dump.sha1)
+                    .unwrap_or_else(|| snes::sgb_program_rank(&dump.sha1)),
             })
         {
             return Some(known);

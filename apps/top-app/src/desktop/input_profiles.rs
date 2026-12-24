@@ -259,6 +259,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     | System::Lynx
                     | System::Gamecom
                     | System::Intellivision
+                    | System::Psx
                     | System::VirtualBoy
                     | System::Channelf
                     | System::All => false,

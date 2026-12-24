@@ -1,0 +1,40 @@
+family psx "PlayStation" frame-cut=1
+firmware psx-bios-japan 524288
+firmware psx-bios-usa 524288
+firmware psx-bios-europe 524288
+detect game.bin auto psx | plain varied small tmr jag jag-program | psx Declaration
+detect game.bin auto psx | md vectors | refused Ambiguous { first: Psx, second: MegaDrive }
+detect game.bin auto psx | 32x | 32x Header
+detect game.bin auto psx | sms | refused Ambiguous { first: Psx, second: MasterSystem }
+detect game.bin auto psx | gg | refused Ambiguous { first: Psx, second: GameGear }
+detect game.bin auto psx | gb | refused Ambiguous { first: Psx, second: GameBoy }
+detect game.bin auto psx | gbc | refused Ambiguous { first: Psx, second: GameBoyColor }
+detect game.bin auto psx | nes unif | refused Ambiguous { first: Psx, second: Nes }
+detect game.bin auto psx | fds quick-disk | refused Ambiguous { first: Psx, second: Fds }
+detect game.bin auto psx | lynx bll | lynx Header conflict
+detect game.bin auto psx | a78 | a78 Header conflict
+detect game.bin auto psx | cart-a52 | refused Ambiguous { first: Atari5200, second: Psx }
+detect game.bin auto psx | cart-a8 | refused Ambiguous { first: Atari8Bit, second: Psx }
+detect game.bin auto psx | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin auto psx | ngp | ngp Header
+detect game.bin auto psx | ngpc | ngpc Header
+detect game.bin auto psx | gamecom | gamecom Header conflict
+detect game.bin auto psx | zip | refused Foreign(Archive("ZIP"))
+detect game.bin psx - | plain varied small tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | psx Explicit
+detect game.bin psx - | md vectors sms gg a78 | psx Explicit conflict
+detect game.bin psx - | 32x | refused Ambiguous { first: S32x, second: Psx }
+detect game.bin psx - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin psx - | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin psx - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin psx - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin psx - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin psx - | zip | refused Foreign(Archive("ZIP"))
+detect game.bin psx psx | plain varied small tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | psx Explicit
+detect game.bin psx psx | md vectors sms gg a78 | psx Explicit conflict
+detect game.bin psx psx | 32x | refused Ambiguous { first: S32x, second: Psx }
+detect game.bin psx psx | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin psx psx | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin psx psx | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin psx psx | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin psx psx | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin psx psx | zip | refused Foreign(Archive("ZIP"))
