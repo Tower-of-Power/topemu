@@ -24,8 +24,10 @@
 //! [`Step::Missing`] marks the instructions and modes that later tickets add.
 //! The clocks count bus cycles only; instruction clocks have their own ticket.
 
+mod bits;
 mod data;
 mod flow;
+mod multiply;
 mod stack;
 
 use top_x86::{CF, OF, PF, SF, Width, ZF};
@@ -142,6 +144,15 @@ impl<B: Bus> Execution<'_, '_, B> {
             )
             | (Map::Two, 0x80..=0x8f) => self.flow(),
             (Map::One, 0xff) if (2..=5).contains(&field) => self.flow(),
+            // Shifts and rotates, double shifts, bit tests and bit scans.
+            (Map::One, 0xc0 | 0xc1 | 0xd0..=0xd3)
+            | (Map::Two, 0xa3 | 0xa4 | 0xa5 | 0xab | 0xac | 0xad | 0xb3 | 0xba..=0xbd) => {
+                self.bits()
+            }
+            // Multiply, divide, decimal and ASCII adjust.
+            (Map::One, 0x27 | 0x2f | 0x37 | 0x3f | 0x69 | 0x6b | 0xd4 | 0xd5)
+            | (Map::Two, 0xaf) => self.multiply(),
+            (Map::One, 0xf6 | 0xf7) if field >= 4 => self.multiply(),
             // The rest moves data or computes; it reports what it lacks.
             _ => self.data(),
         }
