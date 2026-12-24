@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0066 — Content: an identity and a list of media
 
-- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation
+- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation.
+  Amended 2026-12-24 in §2.13 F6 by [ADR-0070](0070-save-media.md)
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: #3372, epic #3062; [ADR-0006](0006-frontend-core-contract-and-video-backends.md),
@@ -545,6 +546,9 @@ plain sector dumps and D88 containers, which `top-floppy` reads.
   In a movie the writes present at the start bind as other save data does.
   `DiscIndex` counts only discs, so a change of floppy needs an event of its
   own; until ADR-0042 has one, a recording refuses the change.
+  *Amended 2026-12-24:* the event is `Insert`, wire tag 46 (ADR-0070 §2.4, U12).
+  A recording refuses only a floppy whose image was not in a drive at the start
+  (ADR-0070 M4). The change ends the rewind history (U13).
 - F7. **The reader is in `top-content`**, over `top-floppy`, and gives each
   floppy with its digest and size. No family has a probe of its own. A D88 file
   is known by its header and its lengths. A sector dump has no mark, so its size
