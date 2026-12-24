@@ -27,6 +27,7 @@ enum System {
     Atari8Bit,
     Gamecom,
     Intellivision,
+    VirtualBoy,
     Pocket,
     NeoGeo,
     GameBoy,
@@ -73,13 +74,17 @@ pub(super) const fn recording_id(family: Family, disc: bool) -> &'static str {
         (Family::Atari8Bit, _) => "a8",
         (Family::Gamecom, _) => "gamecom",
         (Family::Intellivision, _) => "intv",
+        (Family::VirtualBoy, _) => "vb",
         (Family::Jaguar, _) => "jag",
     }
 }
 
 impl System {
     fn for_game(game: &super::Running, status: &Status) -> Self {
-        if status.cut.domain == top_host_api::Time::pcfx(0).domain {
+        // The Virtual Boy counts in the time domain of the PC-FX (ADR-0046).
+        if game.family == Family::VirtualBoy {
+            Self::VirtualBoy
+        } else if status.cut.domain == top_host_api::Time::pcfx(0).domain {
             Self::Pcfx
         } else if crate::launch::tdo::game_key(&game.key) {
             Self::Tdo
@@ -103,6 +108,7 @@ impl System {
                 Family::Atari8Bit => Self::Atari8Bit,
                 Family::Gamecom => Self::Gamecom,
                 Family::Intellivision => Self::Intellivision,
+                Family::VirtualBoy => Self::VirtualBoy,
                 Family::Jaguar => Self::Jaguar,
                 Family::NeoGeoCd => Self::Ngcd,
                 Family::NeoGeo => Self::NeoGeo,
@@ -161,6 +167,7 @@ impl System {
                 | Self::Odyssey
                 | Self::Odyssey2
                 | Self::Intellivision
+                | Self::VirtualBoy
         ) {
             return matches!(stage, Presentation | Scheduler | Idle | Ui | Panel);
         }

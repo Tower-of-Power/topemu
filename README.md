@@ -11,7 +11,7 @@ covers these systems:
 | Maker | Systems |
 | --- | --- |
 | Sega | Mega Drive / Genesis, Mega CD / Sega CD, 32X, 32X CD, Master System, Game Gear, SG-1000, SC-3000, Mega LD (Pioneer LaserActive with the Sega PAC) |
-| Nintendo | NES / Famicom, Famicom Disk System, Super Nintendo / Super Famicom, Game Boy, Game Boy Color, Game Boy Advance |
+| Nintendo | NES / Famicom, Famicom Disk System, Super Nintendo / Super Famicom, Game Boy, Game Boy Color, Game Boy Advance, Virtual Boy |
 | NEC | PC Engine / TurboGrafx-16, SuperGrafx, CD-ROM² / TurboGrafx-CD, LD-ROM² (LaserActive), PC-FX |
 | SNK | Neo Geo (AES and MVS), Neo Geo CD, Neo Geo Pocket, Neo Geo Pocket Color |
 | Atari | 2600, 5200, 7800, XEGS (cartridges), Lynx, Jaguar, Jaguar CD |
@@ -22,8 +22,8 @@ covers these systems:
 
 Being listed does not mean that every game runs. The
 [compatibility pages](docs/compatibility/README.md) record what has been
-tested, and most systems have no sweep yet. Jaguar, Jaguar CD, Game.com and
-Intellivision have yet to be verified with real software.
+tested, and most systems have no sweep yet. Jaguar, Jaguar CD, Game.com,
+Intellivision and Virtual Boy have yet to be verified with real software.
 
 ## Build from source
 

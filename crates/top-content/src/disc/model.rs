@@ -538,6 +538,9 @@ pub(crate) struct BuiltTrack {
     pub number: u8,
     pub control: u8,
     pub data: bool,
+    /// A data track of Mode 2 sectors. Sets the mode of its virtual gaps and
+    /// the codes its stored sectors are checked against.
+    pub mode2: bool,
     pub start: u32,
     pub index_one: u32,
     pub indices: Vec<IndexPoint>,

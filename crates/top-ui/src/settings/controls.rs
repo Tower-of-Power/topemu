@@ -61,6 +61,8 @@ pub struct BindingRow {
     /// pad ("A", "×"), drawn as a badge. Visual only: the accessible text
     /// keeps [`Self::controller`]'s positional name.
     pub badge: Option<String>,
+    /// The row also takes the move of a stick or a trigger.
+    pub analog: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -117,8 +119,12 @@ pub enum BindingEdit {
 }
 
 /// The note while a row waits for its key or controller button.
-fn prompt() -> String {
-    top_i18n::t!("controls-capture-prompt")
+fn prompt(analog: bool) -> String {
+    if analog {
+        top_i18n::t!("controls-capture-prompt-analog")
+    } else {
+        top_i18n::t!("controls-capture-prompt")
+    }
 }
 
 /// What a capture is for: a pad row, a hotkey by its index, the rewind
@@ -633,7 +639,7 @@ impl State {
                     {
                         top_i18n::t!("controls-capture-prompt-sc3000")
                     } else {
-                        prompt()
+                        prompt(binding.analog)
                     };
                     let target = top_i18n::t!(
                         "controls-capture-binding",
@@ -734,7 +740,7 @@ impl State {
         response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), &label));
         ui.ctx().accesskit_node_builder(id, |node| {
             node.set_description(if waiting {
-                prompt()
+                prompt(binding.analog)
             } else {
                 let mut text = top_i18n::t!(
                     "controls-row-description",
@@ -818,7 +824,11 @@ impl State {
             }
             _ => controller,
         };
-        let pressing = top_i18n::t!("controls-row-waiting");
+        let pressing = if binding.analog {
+            top_i18n::t!("controls-row-waiting-analog")
+        } else {
+            top_i18n::t!("controls-row-waiting")
+        };
         let cells: [(&str, Color32, f32); 3] = if waiting {
             [
                 (&binding.action, strong, widths[0]),

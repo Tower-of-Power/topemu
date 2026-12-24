@@ -280,7 +280,7 @@ pub enum Step {
     Transfer(Transfer),
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Channel {
     base_address: u32,
     current_address: u32,

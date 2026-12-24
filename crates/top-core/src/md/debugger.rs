@@ -8,24 +8,21 @@ use top_state::Slot;
 use top_time::{DomainId, Time};
 
 use crate::exec::{
-    Boundaries, DebugHistory, Execution, Hit, Pass, RunMark, flatten, match_announced, site_order,
-    take_ties,
+    Execution, Hit, Pass, Receipt, ReceiptUpdate, Receipts, RunMark, flatten, site_order, take_ties,
 };
-use crate::md::MdPass;
 use crate::{Composition, Inspect, Rewind, RuleMatch, RunOutcome, StopRequest, StopSite, System};
 
-use super::{Md, MdMachine};
+use super::{Md, MdMachine, OWNER_KEY};
 
 type Matches<R> = Vec<RuleMatch<R>>;
 
 struct PassResult<R> {
     cut: u64,
     hits: Vec<Hit<Matches<R>>>,
-    boundaries: Boundaries,
+    receipts: ReceiptUpdate,
     fault: Option<crate::DeviceStop>,
     provisional: bool,
     check_equality: bool,
-    irq_at: [Option<Time>; crate::exec::MAX_MASTERS],
     audit_error: Option<crate::AuditError>,
 }
 
@@ -269,23 +266,23 @@ impl System<Md> {
     /// inspection. This does not perform a chip port read.
     #[must_use]
     pub fn debug_audio_chips(&self) -> Option<(&top_opn2::Opn2, &top_psg::Psg)> {
-        if self.is_pbc() || self.machine.canonical().is_err() {
+        if self.is_pbc() || self.state().canonical().is_err() {
             return None;
         }
-        let chips = &self.machine.sys.chips;
+        let chips = &self.machine().chips;
         Some((&chips.console.fm, &chips.console.psg))
     }
 
     /// The native cartridge's ROM image, independent of the current mapping.
     #[must_use]
     pub fn debug_cart_rom(&self) -> Option<&[u8]> {
-        Some(self.machine.sys.chips.slot.cart.native()?.debug_rom())
+        Some(self.machine().chips.slot.cart.native()?.debug_rom())
     }
 
     /// The native cartridge's SRAM, when fitted.
     #[must_use]
     pub fn debug_cart_sram(&self) -> Option<&[u8]> {
-        self.machine.sys.chips.slot.cart.native()?.debug_sram()
+        self.machine().chips.slot.cart.native()?.debug_sram()
     }
 
     /// Resolve a CPU memory view to its physical RAM byte at the current cut.
@@ -301,7 +298,7 @@ impl System<Md> {
             crate::MasterSlot::Z80 => 0xffff,
             _ => return None,
         };
-        let sys = &self.machine.sys;
+        let sys = self.machine();
         let board = &sys.island.board;
         if board.pbc || address > limit {
             return None;
@@ -361,7 +358,7 @@ impl System<Md> {
         if address > limit {
             return Err(PeekError::Unmapped);
         }
-        let sys = &self.machine.sys;
+        let sys = self.machine();
         let board = &sys.island.board;
         if let super::pbc::Media::Pbc(media) = &sys.chips.slot.cart {
             if master != crate::MasterSlot::Z80 {
@@ -451,7 +448,7 @@ impl System<Md> {
             word: u16,
         }
 
-        if self.machine.canonical().is_err() {
+        if self.state().canonical().is_err() {
             return Err(DebugWriteMemoryError::Provisional);
         }
         let storage_byte = |sys: &Self, phys: Phys, offset: usize| -> u8 {
@@ -570,7 +567,7 @@ impl System<Md> {
                             // else unmapped is unavailable.
                             use super::decode::Target;
                             use super::scheduler::Devices as _;
-                            let sys = &self.machine.sys;
+                            let sys = self.machine();
                             let req = top_bus::CycleReq {
                                 master: master as u8,
                                 addr,
@@ -623,7 +620,7 @@ impl System<Md> {
                         let after = word.to_be_bytes();
                         let palette_stale =
                             phys == Phys::Cram
-                                && self.machine.sys.chips.console.vdp.debug_palette_word(
+                                && self.machine().chips.console.vdp.debug_palette_word(
                                     u8::try_from(word_index).expect("word index"),
                                 ) != Some(word);
                         if before == after && !palette_stale {
@@ -671,7 +668,7 @@ impl System<Md> {
 
         // Aliased-prefetch prevalidation (§4.1.2), before any write.
         let mut refill: Option<(u16, u16)> = None;
-        let pc = self.machine.sys.island.main.debug_boundary_running_pc();
+        let pc = self.machine().island.main.debug_boundary_running_pc();
         if let Some(pc) = pc {
             let window: [u32; 4] = [
                 pc & 0xff_ffff,
@@ -721,8 +718,8 @@ impl System<Md> {
         let mut materialised: Vec<(MemId, usize, Vec<u8>)> = Vec::new();
         for phys in [Phys::Work, Phys::Sound] {
             let (id, total) = match phys {
-                Phys::Work => (self.machine.sys.island.board.work.id(), 0x1_0000usize),
-                _ => (self.machine.sys.island.board.sound.id(), 0x2000usize),
+                Phys::Work => (self.machine().island.board.work.id(), 0x1_0000usize),
+                _ => (self.machine().island.board.sound.id(), 0x2000usize),
             };
             let mut seen_pages: Vec<usize> = Vec::new();
             for byte in raw.iter().filter(|b| b.phys == phys) {
@@ -744,60 +741,46 @@ impl System<Md> {
             }
         }
         for (id, page, image) in &materialised {
-            let _ = self.machine.import_page(*id, *page, image);
+            let _ = self.access(&OWNER_KEY).patch_page(*id, *page, image);
         }
-        for byte in &raw {
-            match byte.phys {
-                Phys::Vram => {
-                    let _ = self
-                        .machine
-                        .sys
-                        .chips
-                        .console
-                        .vdp
-                        .debug_set_vram_byte(byte.offset, byte.after);
-                }
-                Phys::Sram => {
-                    if let Some(cart) = self.machine.sys.chips.slot.cart.native_mut() {
-                        let _ = cart.debug_set_sram_byte(byte.offset, byte.after);
+        self.access(&OWNER_KEY).edit_with(
+            |_| DebugWriteMemoryError::Provisional,
+            |m| {
+                for byte in &raw {
+                    match byte.phys {
+                        Phys::Vram => {
+                            let _ = m
+                                .chips
+                                .console
+                                .vdp
+                                .debug_set_vram_byte(byte.offset, byte.after);
+                        }
+                        Phys::Sram => {
+                            if let Some(cart) = m.chips.slot.cart.native_mut() {
+                                let _ = cart.debug_set_sram_byte(byte.offset, byte.after);
+                            }
+                        }
+                        Phys::Work | Phys::Sound | Phys::Cram | Phys::Vsram => {}
                     }
                 }
-                Phys::Work | Phys::Sound | Phys::Cram | Phys::Vsram => {}
-            }
-        }
-        for word in &words {
-            match word.phys {
-                Phys::Cram => {
-                    self.machine
-                        .sys
-                        .chips
-                        .console
-                        .vdp
-                        .debug_set_cram(word.index, word.word);
+                for word in &words {
+                    match word.phys {
+                        Phys::Cram => {
+                            m.chips.console.vdp.debug_set_cram(word.index, word.word);
+                        }
+                        Phys::Vsram => {
+                            let _ = m.chips.console.vdp.debug_set_vsram(word.index, word.word);
+                        }
+                        _ => {}
+                    }
                 }
-                Phys::Vsram => {
-                    let _ = self
-                        .machine
-                        .sys
-                        .chips
-                        .console
-                        .vdp
-                        .debug_set_vsram(word.index, word.word);
+                if let Some((ir_ird, irc)) = refill {
+                    m.island.main.debug_refill_prefetch(ir_ird, irc);
                 }
-                _ => {}
-            }
-        }
-        if let Some((ir_ird, irc)) = refill {
-            self.machine
-                .sys
-                .island
-                .main
-                .debug_refill_prefetch(ir_ird, irc);
-        }
-        if !changes.is_empty() {
-            self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        }
-        Ok(changes)
+                let edited = !changes.is_empty();
+                Ok((changes, edited))
+            },
+        )
     }
 
     /// Atomically apply a batch of debugger register pokes at the current
@@ -821,7 +804,7 @@ impl System<Md> {
         use top_m68000::DebugRegister as MReg;
         use top_z80::DebugRegister as ZReg;
 
-        if self.machine.canonical().is_err() {
+        if self.state().canonical().is_err() {
             return Err(DebugRegisterPokeError::Provisional);
         }
         let mut m68k: Vec<(MReg, u64)> = Vec::new();
@@ -873,8 +856,7 @@ impl System<Md> {
         }
         let m68k_regs: Vec<MReg> = m68k.iter().map(|(r, _)| *r).collect();
         if !m68k_regs.is_empty() {
-            self.machine
-                .sys
+            self.machine()
                 .island
                 .main
                 .debug_validate_registers(&m68k_regs)
@@ -887,8 +869,7 @@ impl System<Md> {
                 })?;
         }
         if !z80.is_empty() {
-            self.machine
-                .sys
+            self.machine()
                 .island
                 .sound
                 .debug_validate_registers(&z80)
@@ -923,126 +904,125 @@ impl System<Md> {
             })
             .transpose()?;
 
-        let m_before = self.machine.sys.island.main.registers();
-        let m_pc_before = u64::from(self.machine.sys.island.main.debug_pc() & 0x00ff_ffff);
-        let z_before = self.machine.sys.island.sound.state().regs;
+        self.access(&OWNER_KEY).edit_with(
+            |_| DebugRegisterPokeError::Provisional,
+            |m| {
+                let m_before = m.island.main.registers();
+                let m_pc_before = u64::from(m.island.main.debug_pc() & 0x00ff_ffff);
+                let z_before = m.island.sound.state().regs;
 
-        let m_pokes: Vec<(MReg, u32)> = m68k
-            .iter()
-            .map(|(r, v)| {
-                (
-                    *r,
-                    u32::try_from(*v & 0xffff_ffff).expect("masked to 32 bits"),
-                )
-            })
-            .collect();
-        self.machine
-            .sys
-            .island
-            .main
-            .debug_apply_registers(&m_pokes, pc_refill);
-        self.machine.sys.island.sound.debug_apply_registers(&z80);
+                let m_pokes: Vec<(MReg, u32)> = m68k
+                    .iter()
+                    .map(|(r, v)| {
+                        (
+                            *r,
+                            u32::try_from(*v & 0xffff_ffff).expect("masked to 32 bits"),
+                        )
+                    })
+                    .collect();
+                m.island.main.debug_apply_registers(&m_pokes, pc_refill);
+                m.island.sound.debug_apply_registers(&z80);
 
-        let m_after = self.machine.sys.island.main.registers();
-        let m_pc_after = u64::from(self.machine.sys.island.main.debug_pc() & 0x00ff_ffff);
-        let z_after = self.machine.sys.island.sound.state().regs;
+                let m_after = m.island.main.registers();
+                let m_pc_after = u64::from(m.island.main.debug_pc() & 0x00ff_ffff);
+                let z_after = m.island.sound.state().regs;
 
-        let mut changes = Vec::new();
-        let mut push = |id: DebugRegisterId, before: u64, after: u64| {
-            if before != after {
-                changes.push(DebugRegisterChange { id, before, after });
-            }
-        };
-        for i in 0..8u8 {
-            push(
-                DebugRegisterId::M68k(MReg::D(i)),
-                u64::from(m_before.d[usize::from(i)]),
-                u64::from(m_after.d[usize::from(i)]),
-            );
-        }
-        for i in 0..7u8 {
-            push(
-                DebugRegisterId::M68k(MReg::A(i)),
-                u64::from(m_before.a[usize::from(i)]),
-                u64::from(m_after.a[usize::from(i)]),
-            );
-        }
-        push(
-            DebugRegisterId::M68k(MReg::Usp),
-            u64::from(m_before.usp),
-            u64::from(m_after.usp),
-        );
-        push(
-            DebugRegisterId::M68k(MReg::Ssp),
-            u64::from(m_before.ssp),
-            u64::from(m_after.ssp),
-        );
-        push(
-            DebugRegisterId::M68k(MReg::Sr),
-            u64::from(m_before.sr),
-            u64::from(m_after.sr),
-        );
-        push(DebugRegisterId::M68k(MReg::Pc), m_pc_before, m_pc_after);
-        let z_value = |regs: &top_z80::Registers, reg: ZReg| -> u64 {
-            match reg {
-                ZReg::A => u64::from(regs.a),
-                ZReg::F => u64::from(regs.f),
-                ZReg::Bc => u64::from(regs.bc),
-                ZReg::De => u64::from(regs.de),
-                ZReg::Hl => u64::from(regs.hl),
-                ZReg::AfAlt => u64::from(regs.af_alt),
-                ZReg::BcAlt => u64::from(regs.bc_alt),
-                ZReg::DeAlt => u64::from(regs.de_alt),
-                ZReg::HlAlt => u64::from(regs.hl_alt),
-                ZReg::Ix => u64::from(regs.ix),
-                ZReg::Iy => u64::from(regs.iy),
-                ZReg::Sp => u64::from(regs.sp),
-                ZReg::Pc => u64::from(regs.pc),
-                ZReg::I => u64::from(regs.i),
-                ZReg::R => u64::from(regs.r),
-                ZReg::Im => u64::from(regs.im),
-                ZReg::Iff1 => u64::from(regs.iff1),
-                ZReg::Iff2 => u64::from(regs.iff2),
-                ZReg::Wz | ZReg::Q | ZReg::Ei | ZReg::P => 0,
-            }
-        };
-        for reg in [
-            ZReg::A,
-            ZReg::F,
-            ZReg::Bc,
-            ZReg::De,
-            ZReg::Hl,
-            ZReg::AfAlt,
-            ZReg::BcAlt,
-            ZReg::DeAlt,
-            ZReg::HlAlt,
-            ZReg::Ix,
-            ZReg::Iy,
-            ZReg::Sp,
-            ZReg::Pc,
-            ZReg::I,
-            ZReg::R,
-            ZReg::Im,
-            ZReg::Iff1,
-            ZReg::Iff2,
-        ] {
-            push(
-                DebugRegisterId::Z80(reg),
-                z_value(&z_before, reg),
-                z_value(&z_after, reg),
-            );
-        }
-        if !changes.is_empty() {
-            self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        }
-        Ok(changes)
+                let mut changes = Vec::new();
+                let mut push = |id: DebugRegisterId, before: u64, after: u64| {
+                    if before != after {
+                        changes.push(DebugRegisterChange { id, before, after });
+                    }
+                };
+                for i in 0..8u8 {
+                    push(
+                        DebugRegisterId::M68k(MReg::D(i)),
+                        u64::from(m_before.d[usize::from(i)]),
+                        u64::from(m_after.d[usize::from(i)]),
+                    );
+                }
+                for i in 0..7u8 {
+                    push(
+                        DebugRegisterId::M68k(MReg::A(i)),
+                        u64::from(m_before.a[usize::from(i)]),
+                        u64::from(m_after.a[usize::from(i)]),
+                    );
+                }
+                push(
+                    DebugRegisterId::M68k(MReg::Usp),
+                    u64::from(m_before.usp),
+                    u64::from(m_after.usp),
+                );
+                push(
+                    DebugRegisterId::M68k(MReg::Ssp),
+                    u64::from(m_before.ssp),
+                    u64::from(m_after.ssp),
+                );
+                push(
+                    DebugRegisterId::M68k(MReg::Sr),
+                    u64::from(m_before.sr),
+                    u64::from(m_after.sr),
+                );
+                push(DebugRegisterId::M68k(MReg::Pc), m_pc_before, m_pc_after);
+                let z_value = |regs: &top_z80::Registers, reg: ZReg| -> u64 {
+                    match reg {
+                        ZReg::A => u64::from(regs.a),
+                        ZReg::F => u64::from(regs.f),
+                        ZReg::Bc => u64::from(regs.bc),
+                        ZReg::De => u64::from(regs.de),
+                        ZReg::Hl => u64::from(regs.hl),
+                        ZReg::AfAlt => u64::from(regs.af_alt),
+                        ZReg::BcAlt => u64::from(regs.bc_alt),
+                        ZReg::DeAlt => u64::from(regs.de_alt),
+                        ZReg::HlAlt => u64::from(regs.hl_alt),
+                        ZReg::Ix => u64::from(regs.ix),
+                        ZReg::Iy => u64::from(regs.iy),
+                        ZReg::Sp => u64::from(regs.sp),
+                        ZReg::Pc => u64::from(regs.pc),
+                        ZReg::I => u64::from(regs.i),
+                        ZReg::R => u64::from(regs.r),
+                        ZReg::Im => u64::from(regs.im),
+                        ZReg::Iff1 => u64::from(regs.iff1),
+                        ZReg::Iff2 => u64::from(regs.iff2),
+                        ZReg::Wz | ZReg::Q | ZReg::Ei | ZReg::P => 0,
+                    }
+                };
+                for reg in [
+                    ZReg::A,
+                    ZReg::F,
+                    ZReg::Bc,
+                    ZReg::De,
+                    ZReg::Hl,
+                    ZReg::AfAlt,
+                    ZReg::BcAlt,
+                    ZReg::DeAlt,
+                    ZReg::HlAlt,
+                    ZReg::Ix,
+                    ZReg::Iy,
+                    ZReg::Sp,
+                    ZReg::Pc,
+                    ZReg::I,
+                    ZReg::R,
+                    ZReg::Im,
+                    ZReg::Iff1,
+                    ZReg::Iff2,
+                ] {
+                    push(
+                        DebugRegisterId::Z80(reg),
+                        z_value(&z_before, reg),
+                        z_value(&z_after, reg),
+                    );
+                }
+                let edited = !changes.is_empty();
+                Ok((changes, edited))
+            },
+        )
     }
 
     /// Sample a PBC Z80 I/O address at the current cut without a strobe.
     /// This leaves the buffered data, command phase and IRQ sources intact.
     #[must_use]
     pub fn debug_z80_port(&self, port: u16) -> Option<u8> {
-        let sys = &self.machine.sys;
+        let sys = self.machine();
         if !sys.island.board.pbc {
             return None;
         }
@@ -1063,15 +1043,14 @@ impl System<Md> {
     /// The current or pending 68000 instruction at a debugger instruction cut.
     #[must_use]
     pub fn main_debug_pc(&self) -> u32 {
-        self.machine.sys.island.main.debug_pc() & 0xff_ffff
+        self.machine().island.main.debug_pc() & 0xff_ffff
     }
 
     /// Instruction at the cut, including an end announced beyond it (Q54).
     #[must_use]
     pub fn debug_location(&self, master: crate::MasterSlot) -> Option<u32> {
-        let owed = self.receipts.epoch == self.debug_epoch
-            && self.receipts.boundaries[master as usize * 2].is_some();
-        self.machine.sys.debug_md_pc(master, owed)
+        let owed = self.receipts().instruction_end_announced(master as u8);
+        self.machine().debug_md_pc(master, owed)
     }
 
     /// Run an armed, exclusive interval using session-owned recovery and
@@ -1096,10 +1075,10 @@ impl System<Md> {
             return RunOutcome::InvalidPolicy;
         }
         if let Err(error) = self
-            .machine
+            .state()
             .canonical()
-            .and_then(|()| recovery.check(&self.machine))
-            .and_then(|()| at_ceiling.check(&self.machine))
+            .and_then(|()| recovery.check(self.state()))
+            .and_then(|()| at_ceiling.check(self.state()))
         {
             return RunOutcome::StateError(error);
         }
@@ -1109,28 +1088,22 @@ impl System<Md> {
         if let Err(error) = self.save(recovery) {
             return RunOutcome::StateError(error);
         }
-        if let Some(history) = exec.history {
-            if history.instance != self.machine.instance()
-                || history.epoch != self.debug_epoch
-                || history.cut != from
-            {
-                exec.invalidate_history();
-            } else if history.admissions != self.debug_admissions {
-                exec.resume.clear();
-            }
-        }
-        self.validate_receipts();
+        exec.prepare_history(self.history_stamp(), |a, b| a == b);
         self.stage_output();
-        if let Some(output) = &mut self.machine.sys.chips.av.output {
-            output.capture_palette(video.wants_palette());
-        }
+        let palette = video.wants_palette();
+        self.access(&OWNER_KEY).with_auxiliary(|m| {
+            if let Some(output) = &mut m.chips.av.output {
+                output.capture_palette(palette);
+            }
+        });
         let entry = RunMark::take(exec);
         let outcome = self.run_armed(exec, target, recovery, at_ceiling, &entry);
         let outcome = match outcome {
             RunOutcome::AuditError(_) | RunOutcome::StateError(_) => {
-                self.machine.begin_provisional();
                 entry.restore(exec);
-                match top_state::load(&mut self.machine, recovery) {
+                let mut access = self.access(&OWNER_KEY);
+                let _ = access.begin_pass();
+                match access.restore_recovery(recovery) {
                     Ok(()) => outcome,
                     Err(error) => RunOutcome::StateError(error),
                 }
@@ -1153,14 +1126,15 @@ impl System<Md> {
         O: Observer<Reason = Matches<R>> + Rewind,
     {
         let from = self.cut().edge;
-        let mut announced = match_announced(exec, &self.receipts.boundaries, target.edge, entry);
+        let receipts = self.receipts();
+        let mut announced = receipts.match_through(exec, target);
         let ceiling = exec
             .future
             .iter()
             .chain(&announced)
             .map(|hit| hit.cut.edge)
             .fold(target.edge, u64::min);
-        let mut discovery = self.probe_pass(exec, from, ceiling, Pass::Armed, self.receipts.irq_at);
+        let mut discovery = self.probe_pass(exec, from, ceiling, Pass::Armed, &receipts);
         if let Some(error) = discovery.audit_error {
             return RunOutcome::AuditError(error);
         }
@@ -1169,34 +1143,38 @@ impl System<Md> {
         if discovery.provisional {
             take_ties(&mut discovery.hits, cut.edge, &mut ties);
             entry.restore(exec);
-            if let Err(error) = top_state::load(&mut self.machine, recovery) {
+            if let Err(error) = self.access(&OWNER_KEY).restore_recovery(recovery) {
                 return RunOutcome::StateError(error);
             }
-            let retained =
-                self.probe_pass(exec, from, cut.edge, Pass::Retain, self.receipts.irq_at);
+            let retained = self.probe_pass(exec, from, cut.edge, Pass::Retain, &receipts);
             if let Some(error) = retained.audit_error {
                 return RunOutcome::AuditError(error);
             }
             discovery.hits = retained.hits;
-            discovery.boundaries = retained.boundaries;
-            discovery.irq_at = retained.irq_at;
+            discovery.receipts = retained.receipts;
             discovery.check_equality = retained.check_equality;
         }
 
-        self.machine.set_cut(cut);
+        self.access(&OWNER_KEY).begin_pass().commit(cut);
         if discovery.check_equality && cut.edge != u64::MAX {
             if let Err(error) = self.save(at_ceiling) {
                 return RunOutcome::StateError(error);
             }
             let mark = RunMark::take(exec);
-            let output = self.machine.sys.chips.av.output.take();
-            let mut instant =
-                self.probe_pass(exec, cut.edge, cut.edge + 1, Pass::Ties, discovery.irq_at);
+            let output = self
+                .access(&OWNER_KEY)
+                .with_auxiliary(|m| m.replace_output(None));
+            // The tie pass starts from the interrupts of the retained prefix.
+            let mut ahead = self.receipts();
+            let accepted = ahead.accept(&discovery.receipts, cut);
+            debug_assert!(accepted, "one reference domain");
+            let mut instant = self.probe_pass(exec, cut.edge, cut.edge + 1, Pass::Ties, &ahead);
             mark.restore(exec);
-            if let Err(error) = top_state::load(&mut self.machine, at_ceiling) {
+            if let Err(error) = self.access(&OWNER_KEY).restore_recovery(at_ceiling) {
                 return RunOutcome::StateError(error);
             }
-            self.machine.sys.chips.av.output = output;
+            self.access(&OWNER_KEY)
+                .with_auxiliary(|m| m.replace_output(output));
             if let Some(error) = instant.audit_error {
                 return RunOutcome::AuditError(error);
             }
@@ -1230,17 +1208,9 @@ impl System<Md> {
         exec.future.append(&mut discovery.hits);
         take_ties(&mut exec.future, cut.edge, &mut ties);
         take_ties(&mut announced, cut.edge, &mut ties);
-        exec.history = Some(DebugHistory {
-            instance: self.machine.instance(),
-            epoch: self.debug_epoch,
-            cut,
-            admissions: self.debug_admissions,
-        });
-        if cut.edge != from {
-            exec.resume.clear();
-        }
-        self.receipts
-            .retain(&discovery.boundaries, discovery.irq_at, cut);
+        exec.accept_history(self.history_stamp(), cut.edge != from);
+        let accepted = self.access(&OWNER_KEY).accept_receipts(&discovery.receipts);
+        debug_assert!(accepted, "a pass of this machine at its published cut");
         let stops = self.sort_stops(ties, cut, activity.as_ref());
         if let Some(fault) = discovery.fault.filter(|fault| fault.at == cut) {
             RunOutcome::DeviceStopped {
@@ -1273,7 +1243,7 @@ impl System<Md> {
         });
         stops.sort_by_key(|stop| {
             let source = match stop.source {
-                SourceId::Master(id) => (0, u16::from(Md::master_rank(&self.machine.sys, id))),
+                SourceId::Master(id) => (0, u16::from(Md::master_rank(self.machine(), id))),
                 SourceId::Device(id) => (1, id),
                 SourceId::Stage(id) => (2, id),
                 SourceId::Host => (3, 0),
@@ -1299,7 +1269,7 @@ impl System<Md> {
         from: u64,
         target: u64,
         pass: Pass,
-        irq_at: [Option<Time>; crate::exec::MAX_MASTERS],
+        receipts: &Receipts,
     ) -> PassResult<R>
     where
         O: Observer<Reason = Matches<R>>,
@@ -1313,10 +1283,10 @@ impl System<Md> {
                 from,
                 target,
                 pass,
-                irq_at,
+                receipts,
             );
         }
-        self.probe_pass_policy(exec, from, target, pass, irq_at)
+        self.probe_pass_policy(exec, from, target, pass, receipts)
     }
 
     fn probe_pass_policy<X: crate::Exec, R>(
@@ -1325,34 +1295,25 @@ impl System<Md> {
         from: u64,
         target: u64,
         pass: Pass,
-        irq_at: [Option<Time>; crate::exec::MAX_MASTERS],
+        receipts: &Receipts,
     ) -> PassResult<R>
     where
         X::Obs: Observer<Reason = Matches<R>>,
     {
-        let mut run = Execution::new(exec, target, Md::table(exec.table_kind()));
-        run.pass = pass;
-        run.from = from;
-        run.irq_at = irq_at;
-        run.with_matches();
+        let table = Md::table(exec.table_kind());
+        let mut run = Execution::new_reference(exec, Time::md(target), table)
+            .with_observer_matches(from, pass, receipts);
         if X::Obs::RULE_EVENTS
             && matches!(pass, Pass::Armed | Pass::Retain)
-            && self.receipts.epoch == self.debug_epoch
             && let Some(observer) = run.exec.observer()
         {
-            for fact in self
-                .receipts
-                .boundaries
-                .iter()
-                .flatten()
-                .filter(|b| b.at.edge >= from)
-                .filter_map(|b| b.handler_fact())
-            {
-                observer.md_announced_handler(&fact);
-            }
+            announce_handlers(receipts, from, observer);
         }
-        self.machine.begin_provisional();
-        Md::run(&mut self.machine.sys, &mut run, from);
+        Md::run(
+            self.access(&OWNER_KEY).begin_pass().machine_mut(),
+            &mut run,
+            from,
+        );
         let original = run.stop_at;
         let mut cut = original;
         if X::Obs::RULE_EVENTS && matches!(pass, Pass::Armed | Pass::Retain) {
@@ -1382,18 +1343,30 @@ impl System<Md> {
                 )
                 .edge;
         }
+        let report = run.finish();
         PassResult {
             cut,
-            hits: run.requests,
-            boundaries: run.boundaries,
-            fault: run.device_stop,
+            fault: report.device_stop,
             provisional: cut < original
-                || run.device_stop.is_some()
-                || run.through.is_some_and(|edge| edge >= cut),
-            check_equality: run.frontier_at_target,
-            irq_at: run.irq_at,
-            audit_error: run.audit_error,
+                || report.device_stop.is_some()
+                || report.through.is_some_and(|edge| edge >= cut),
+            check_equality: report.frontier_at_target,
+            hits: report.hits,
+            receipts: report.receipts,
+            audit_error: report.audit_error,
         }
+    }
+}
+
+/// Hand the handler entries announced at or after `from` to an armed pass.
+/// A pass matches them again without executing the commit that announced them.
+pub(crate) fn announce_handlers(receipts: &Receipts, from: u64, observer: &impl Observer) {
+    for fact in receipts
+        .announcements()
+        .filter(|receipt| receipt.at().edge >= from)
+        .filter_map(Receipt::handler_fact)
+    {
+        observer.md_announced_handler(&fact);
     }
 }
 

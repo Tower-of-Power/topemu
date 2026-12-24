@@ -150,6 +150,12 @@ impl Floppy {
         self.apply_inputs();
     }
 
+    /// Kind of the disk in the drive.
+    #[must_use]
+    pub const fn medium(&self) -> Medium {
+        self.medium
+    }
+
     /// Run up to `now` with the disk in the drive.
     pub fn advance(&mut self, now: u64, mut disk: Option<&mut FloppyDisk>) {
         while let Some(time) = self.next_event().filter(|time| *time <= now) {

@@ -1730,6 +1730,7 @@ where
                         overrides,
                         pressed: false,
                         badge: None,
+                        analog: false,
                     }
                 })
                 .collect(),

@@ -53,7 +53,8 @@ fn cheat_system(family: Family) -> Option<System> {
         | Family::Gamecom
         | Family::Intellivision
         // No program and no memory to change.
-        | Family::Odyssey => None,
+        | Family::Odyssey
+        | Family::VirtualBoy => None,
     }
 }
 

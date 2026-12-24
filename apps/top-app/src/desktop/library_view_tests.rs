@@ -832,6 +832,7 @@ fn listed_row(system: top_ui::game_list::System) -> Option<crate::library::Liste
         System::Odyssey => (Some(Family::Odyssey), None),
         System::Odyssey2 => (Some(Family::Odyssey2), None),
         System::Intellivision => (Some(Family::Intellivision), None),
+        System::VirtualBoy => (Some(Family::VirtualBoy), None),
         System::NeoGeoPocket => (Some(Family::NeoGeoPocket), None),
         System::NeoGeoPocketColor => (Some(Family::NeoGeoPocketColor), None),
         System::GameBoy => (Some(Family::GameBoy), None),
@@ -918,7 +919,7 @@ fn game_settings_show_the_system_the_library_lists_a_game_under() {
             "{}",
             system.info().key
         );
-        // Only a console without button rows of its own has no ports.
+        // Only a console with neither button rows nor declared ports has none.
         assert_eq!(
             app.controls_page().ports.is_empty(),
             matches!(system, System::Intellivision | System::Odyssey),

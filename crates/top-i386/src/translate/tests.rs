@@ -341,6 +341,7 @@ fn with_gates(code: &[u8]) -> (Bench, Cpu) {
 fn run(b: &mut Bench, cpu: &mut Cpu) -> Event {
     cpu.registers = b.r;
     let event = cpu.step(&mut Port::new(&mut b.ram), false);
+    assert!(cpu.valid());
     b.r = cpu.registers;
     event
 }
@@ -708,4 +709,25 @@ fn page_walks_come_on_top_of_the_count() {
     // Every access but the one of the operand belongs to the walks. The last of
     // the first walk is a write that the decoder does not wait for.
     assert_eq!(first, 4 + 2 * (accesses - 1) - 1);
+}
+
+#[test]
+fn an_impossible_cache_is_refused() {
+    let mut good = Tlb::new();
+    good.test(0x0003_5000 | VALID | ATTRIBUTES, 0x0009_9000);
+    assert!(good.valid());
+    good.flush();
+    assert!(good.valid());
+    let changes: [fn(&mut Tlb); 4] = [
+        |tlb| tlb.next[2] = 4,
+        |tlb| tlb.entries[5][0].tag |= 1,
+        |tlb| tlb.entries[5][0].frame |= 0x800,
+        // An entry in the set of another address.
+        |tlb| tlb.entries[4][0] = tlb.entries[5][0],
+    ];
+    for (index, change) in changes.into_iter().enumerate() {
+        let mut tlb = good;
+        change(&mut tlb);
+        assert!(!tlb.valid(), "{index}");
+    }
 }

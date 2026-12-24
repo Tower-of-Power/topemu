@@ -25,8 +25,8 @@ use top_marty::video::field::Beam;
 use top_marty::video::layer::{Row, VRAM_SIZE};
 use top_marty::video::output::{Colour, Output};
 use top_marty::video::planes::Planes;
-use top_marty::{clock::FIELD, sprite::Sprites};
-use top_state::{MemBlock, MemClass, MemId};
+use top_marty::{clock::FIELD, memory::power_on_fill, sprite::Sprites};
+use top_state::{MemBlock, MemClass, MemId, file::PowerOn};
 
 use crate::board::Sink;
 
@@ -37,7 +37,7 @@ const VRAM: MemId = MemId {
 
 /// Lines of a picture that count, whatever the registers say. No mode of the
 /// console has as many. `choice`.
-const LINES: u32 = 1024;
+pub const LINES: u32 = 1024;
 
 const TOP: Scan = Scan { line: 0, clock: 0 };
 
@@ -58,10 +58,12 @@ pub struct Video {
 }
 
 impl Video {
-    pub fn new() -> Self {
+    pub fn new(power: PowerOn) -> Self {
+        let mut vram = MemBlock::new(VRAM, MemClass::Volatile, VRAM_SIZE);
+        power_on_fill(&mut vram, power);
         Self {
-            vram: MemBlock::new(VRAM, MemClass::Volatile, VRAM_SIZE),
-            crtc: Crtc::default(),
+            vram,
+            crtc: Crtc::POWER_ON,
             output: Output::default(),
             planes: Planes::default(),
             mask: WriteMask::default(),
@@ -107,7 +109,8 @@ impl Video {
         });
     }
 
-    fn find_line_end(&mut self, now: u64) {
+    /// Find the next end of a line after `now`.
+    pub fn find_line_end(&mut self, now: u64) {
         let next = self.crtc.next_fetch(now, self.output.formats());
         self.line_end = next.map(|line| line.time);
         debug_assert!(self.line_end.is_none_or(|end| end > now));

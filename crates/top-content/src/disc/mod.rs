@@ -62,7 +62,7 @@
 //!
 //! ```text
 //! | Container | Status | Frame source |
-//! | CUE + BINARY (raw 2352, `MODE1/2048`, `AUDIO`) | exists (C1) | file offset per FILE/track |
+//! | CUE + BINARY (`MODE1/2352`, `MODE2/2352`, `MODE1/2048`, `AUDIO`) | exists (C1) | file offset per FILE/track |
 //! | CUE + WAVE | exists (C1) | decoded PCM, resident (§2.6) |
 //! | CUE + FLAC/MP3/OGG (MSU-MD packs) | exists (C2) | decoded PCM, resident (§2.6) |
 //! | ISO (single cooked Mode 1 track) | **new**, small | 2,048-byte payload. Sync, header, EDC and ECC are synthesized deterministically (CD "Disc input contract"). One data track, lead-out after the last sector. |
@@ -160,5 +160,10 @@ pub use operafs::{
 
 #[cfg(test)]
 mod audio_tests;
+#[cfg(test)]
+#[path = "../../../../testroms/disc/chd_fixture.rs"]
+mod chd_fixture;
+#[cfg(test)]
+mod mode2_tests;
 #[cfg(test)]
 mod vorbis_tests;

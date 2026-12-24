@@ -53,6 +53,8 @@ pub(crate) enum Picture {
 
 struct Delivery {
     picture: Picture,
+    /// The position of the picture in the order of posting.
+    serial: u64,
     ticket: Option<u64>,
     timing: Option<crate::performance::FieldTiming>,
     input: Option<FieldInput>,
@@ -84,6 +86,8 @@ pub struct FrameReceiver {
     /// The input behind the last packet taken, if it was a new picture.
     pub input: Option<FieldInput>,
     shown_input: ShownInput,
+    /// The serial of the last packet taken.
+    taken: u64,
 }
 
 impl FrameReceiver {
@@ -97,12 +101,7 @@ impl FrameReceiver {
     pub fn take_for_present(&mut self) -> Option<(FramePacket, Option<u64>)> {
         self.woken.store(false, Ordering::SeqCst);
         fence(Ordering::SeqCst);
-        let Delivery {
-            picture,
-            ticket,
-            timing,
-            input,
-        } = self.mailbox.take(|packet| match packet.picture {
+        let reclaim = |picture| match picture {
             Picture::Frame(FramePacket::Software(frame)) => {
                 let _ = self.buffers.try_send(frame);
             }
@@ -110,7 +109,22 @@ impl FrameReceiver {
                 let _ = self.codes.try_send(field);
             }
             Picture::Frame(_) => {}
-        })?;
+        };
+        let Delivery {
+            mut picture,
+            serial,
+            ticket,
+            timing,
+            input,
+        } = self.mailbox.take(|packet| reclaim(packet.picture))?;
+        if serial < self.taken {
+            // The core took this picture back for a ticket while the shell
+            // took a newer one. Only the ticket still counts.
+            reclaim(picture);
+            picture = Picture::Frame(FramePacket::Duplicate);
+        } else {
+            self.taken = serial;
+        }
         self.timing = timing;
         // A repeated picture cannot show what its field latched.
         self.input = input
@@ -218,6 +232,7 @@ pub(crate) fn frames_with_wake(
             timing: None,
             input: None,
             shown_input: ShownInput::default(),
+            taken: 0,
             mailbox,
             woken,
             buffers,
@@ -266,12 +281,23 @@ impl FrameSender {
         {
             set_lines(frame, lines);
         }
+        self.activity.posted += 1;
+        let mut serial = self.activity.posted;
         if matches!(packet, Picture::Frame(FramePacket::Duplicate)) {
             self.duplicated += 1;
+            // The mailbox coalesces a repeat without a ticket. A ticket must
+            // arrive, so it moves onto the picture that still waits.
+            if ticket.is_some()
+                && let Some(pending) = self.take_pending()
+            {
+                packet = pending.picture;
+                serial = pending.serial;
+                self.input = pending.input;
+            }
         }
-        self.activity.posted += 1;
         let delivery = Delivery {
             picture: packet,
+            serial,
             ticket,
             timing: self.timing.take(),
             input: self.input.take(),
@@ -288,6 +314,21 @@ impl FrameSender {
             Some(Picture::Native(field, _)) => self.spare_codes = Some(field),
             _ => {}
         }
+    }
+
+    /// Take back the newest picture that the shell has not taken.
+    fn take_pending(&mut self) -> Option<Delivery> {
+        let Self {
+            mailbox,
+            spare,
+            spare_codes,
+            ..
+        } = self;
+        mailbox.take(|older| match older.picture {
+            Picture::Frame(FramePacket::Software(frame)) => *spare = Some(frame),
+            Picture::Native(field, _) => *spare_codes = Some(field),
+            Picture::Frame(_) => {}
+        })
     }
 
     pub(crate) fn discard_pending(&mut self) {
@@ -320,6 +361,21 @@ fn set_lines(frame: &mut OwnedFrame, lines: u32) {
 mod tests {
     use super::*;
     use top_host_api::Ratio;
+
+    fn row(pixels: &[u8; 16]) -> FrameRef<'_> {
+        FrameRef {
+            pixels,
+            pitch: 16,
+            height: 1,
+            width: 4,
+            format: PixelFormat::Xrgb8888,
+            aspect: Ratio {
+                numerator: 1,
+                denominator: std::num::NonZeroU64::MIN,
+            },
+            field: None,
+        }
+    }
 
     #[test]
     fn returns_consumer_buffers_and_reuses_allocation_on_a_geometry_change() {
@@ -378,7 +434,7 @@ mod tests {
         }
         assert_eq!(video.activity().posted, 2);
         assert!(matches!(receiver.take_for_present(), Some((_, Some(2)))));
-        assert_eq!(video.activity().displaced, 1);
+        assert_eq!(video.activity().displaced, 0, "a repeat loses no picture");
         assert_eq!(
             receiver.timing.take().unwrap().emulation,
             Duration::from_millis(9)
@@ -425,28 +481,48 @@ mod tests {
     }
 
     #[test]
-    fn a_ticketed_duplicate_replaces_a_pending_picture() {
+    fn the_ticket_of_a_repeat_moves_onto_a_pending_picture() {
         // At a switch to vsync an untaken timer picture can still be
-        // pending. Coalescing the ticket away would park the core.
+        // pending. Coalescing the ticket away would park the core, and
+        // dropping the picture would leave an older one on the screen.
         let (mut video, mut receiver) = frames();
-        let buffer = video.copy(FrameRef {
-            pixels: &[1; 16],
-            pitch: 16,
-            height: 1,
-            width: 4,
-            format: PixelFormat::Xrgb8888,
-            aspect: Ratio {
-                numerator: 1,
-                denominator: std::num::NonZeroU64::MIN,
-            },
-            field: None,
-        });
-        video.post(Picture::Frame(FramePacket::Software(buffer)), None, None);
-        video.post(Picture::Frame(FramePacket::Duplicate), None, Some(7));
-        let Some((FramePacket::Duplicate, Some(7))) = receiver.take_for_present() else {
-            panic!("the ticket was coalesced away");
-        };
-        assert!(receiver.take_for_present().is_none());
+        for repeats in 1..4 {
+            for level in [1, 2] {
+                let picture = video.copy(row(&[level; 16]));
+                video.post(Picture::Frame(FramePacket::Software(picture)), None, None);
+            }
+            for ticket in 1..=repeats {
+                video.post(Picture::Frame(FramePacket::Duplicate), None, Some(ticket));
+            }
+            let Some((FramePacket::Software(shown), Some(ticket))) = receiver.take_for_present()
+            else {
+                panic!("the picture or the ticket was lost");
+            };
+            assert_eq!((shown.as_frame().pixels, ticket), (&[2; 16][..], repeats));
+            assert!(receiver.take_for_present().is_none());
+            receiver.recycle(shown);
+        }
+    }
+
+    #[test]
+    fn a_picture_taken_back_for_a_ticket_never_follows_a_newer_one() {
+        let (mut video, mut receiver) = frames();
+        let picture = video.copy(row(&[1; 16]));
+        video.post(Picture::Frame(FramePacket::Software(picture)), None, None);
+        // The core takes the older picture back while the shell takes the newer.
+        let mut older = video.take_pending().unwrap();
+        let picture = video.copy(row(&[2; 16]));
+        video.post(Picture::Frame(FramePacket::Software(picture)), None, None);
+        assert!(matches!(
+            receiver.take_for_present(),
+            Some((FramePacket::Software(shown), None)) if shown.as_frame().pixels == [2; 16]
+        ));
+        older.ticket = Some(3);
+        assert!(video.mailbox.post(older).is_none());
+        assert!(matches!(
+            receiver.take_for_present(),
+            Some((FramePacket::Duplicate, Some(3)))
+        ));
     }
 
     #[test]

@@ -91,11 +91,11 @@ code is copied or transliterated.
 | 18 | INT: integration with numbers from the guardian: time domain, workspace members, core and facade registration, schema lock, standalone identities | M | 17 |
 | 19 | SESSION: session, save states, input mapping, joystick swap, cheats and achievement memory map. Done | M | 18 |
 | 20 | DESK: desktop entry, models, keyboard panel on screen, locale strings. The entry exists, for the four consoles and with one keyboard layout; **no original firmware has run in it (ticket FW)** | M | 19 |
-| 21 | DB: game database with one row per regional release (North America, Europe by Videopac number, Brazil with Portuguese names), board type per title | M | 15 |
-| 22 | DBG: debugger family extension (section 7) and MCS-48 disassembler | M | 19 |
+| 21 | DB: game database with one row per regional release (North America, Europe by Videopac number, Brazil with Portuguese names), board type per title. The boards are in: a table by hash for the dumps whose length does not tell. **Regional names wait for KERNEL-GAP 3** | M | 15 |
+| 22 | DBG: debugger family extension (section 7) and MCS-48 disassembler. In: disassembly, breakpoints, watchpoints, steps, edits, registers, memories and the video chip page. **Owed from section 7:** breakpoints per cartridge bank, the stack as return addresses, the picture overlay and the register write log | M | 19 |
 | 23 | PAL: G7000 and C52 profiles, 8245 raster, palette | M | 17 |
 | 24 | BR: Brazilian model tag, product text, library view; U-4180 follow-up when a board is measured | S | 20, 21 |
-| 25 | CART2: data-readable, latched 12/16 KiB and homebrew boards (U-4194) | M | 15 |
+| 25 | CART2: data-readable, latched 12/16 KiB and homebrew boards (U-4194). The first two are in; **the homebrew board is owed** | M | 15 |
 | 26 | VOICE1: `top-sp0256`: use the shared crate of the Intellivision work; add what the Voice needs | S | 1 |
 | 27 | VOICE2: the Voice as a part: bus decode, bank select, T0, cartridge speech ROM, mix (U-4196) | M | 17, 26 |
 | 28 | CHESS: chess module part with `top-z80` (U-4197, service manual first) | M | 17 |

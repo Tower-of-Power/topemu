@@ -73,7 +73,7 @@ fn restore_costs_one_thousand_clocks_more_than_seek() {
     assert_eq!(restore.clock(13_024).unwrap().count, 3);
     let home = DriveInputs {
         track_zero: true,
-        ..DriveInputs::default()
+        ..DriveInputs::NONE
     };
     seek.set_inputs(home);
     restore.set_inputs(home);
@@ -135,7 +135,7 @@ fn single_steps_use_direction_update_and_track_zero() {
     }
     chip.set_inputs(DriveInputs {
         track_zero: true,
-        ..DriveInputs::default()
+        ..DriveInputs::NONE
     });
     command(&mut chip, 0x70);
     assert!(chip.clock(6_024).is_none());
@@ -156,7 +156,7 @@ fn verify_loads_the_head_and_waits_for_settle_and_hlt() {
     assert!(!chip.verifying());
     chip.set_inputs(DriveInputs {
         head_engaged: true,
-        ..DriveInputs::default()
+        ..DriveInputs::NONE
     });
     assert!(chip.verifying());
     assert_eq!(chip.status(), 0xa1);
@@ -178,7 +178,7 @@ fn verify_times_out_on_fifth_new_index_edge() {
         index: true,
         ready: true,
         head_engaged: true,
-        ..DriveInputs::default()
+        ..DriveInputs::NONE
     };
     chip.set_inputs(inputs);
     command(&mut chip, 0x1c);
@@ -224,7 +224,7 @@ fn force_interrupt_immediate_stays_asserted_until_d0() {
 
 #[test]
 fn force_interrupt_edge_conditions_and_acknowledgement() {
-    let idle = DriveInputs::default();
+    let idle = DriveInputs::NONE;
     let ready = DriveInputs {
         ready: true,
         ..idle
@@ -284,7 +284,7 @@ fn transfer_status_uses_drq_instead_of_drive_status() {
         track_zero: true,
         write_protect: true,
         head_engaged: true,
-        ..DriveInputs::default()
+        ..DriveInputs::NONE
     });
     command(&mut chip, 0x18);
     chip.clock(24);
@@ -351,7 +351,7 @@ fn data_write_can_reverse_a_seek_after_a_step() {
 
 #[test]
 fn a_new_command_disarms_each_force_edge_source() {
-    let idle = DriveInputs::default();
+    let idle = DriveInputs::NONE;
     let ready = DriveInputs {
         ready: true,
         ..idle
@@ -377,7 +377,7 @@ fn a_new_command_disarms_each_force_edge_source() {
 
 #[test]
 fn conditional_and_immediate_force_interrupts_abort_busy_seek() {
-    let idle = DriveInputs::default();
+    let idle = DriveInputs::NONE;
     let ready = DriveInputs {
         ready: true,
         ..idle
@@ -412,7 +412,7 @@ fn transfers_reject_not_ready_without_rnf_or_write_protect() {
     let mut chip = Mb8877::new();
     chip.set_inputs(DriveInputs {
         write_protect: true,
-        ..DriveInputs::default()
+        ..DriveInputs::NONE
     });
     for opcode in [0x80, 0xa0, 0xc0, 0xe0, 0xf0] {
         command(&mut chip, opcode);
@@ -433,7 +433,7 @@ fn validation_rejects_impossible_controller_states() {
     let mut verifying = controller(0, 0);
     verifying.set_inputs(DriveInputs {
         head_engaged: true,
-        ..DriveInputs::default()
+        ..DriveInputs::NONE
     });
     command(&mut verifying, 0x14);
     verifying.clock(30_024);
@@ -575,7 +575,7 @@ fn transfer_chip(mfm: bool, sector: u8) -> Mb8877 {
         ready: true,
         head_engaged: true,
         double_density: mfm,
-        ..DriveInputs::default()
+        ..DriveInputs::NONE
     });
     chip
 }
