@@ -343,7 +343,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn publish_library(&mut self) {
         let mut report_names = std::collections::HashMap::new();
         let logging = self.config.settings.save_diagnostic_logs;
-        let current_log = self.game.as_ref().and_then(super::Running::report_log);
         let pairings = Mode1::entries(&self.config.settings).collect::<Vec<_>>();
         let mut recent: std::collections::BTreeMap<_, _> =
             super::xband::recent(&self.config.settings)
@@ -355,6 +354,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.library.place(|source| meta.system(source));
         }
         let titles = self.attached_titles();
+        let current_log = self.game.as_ref().and_then(super::Running::report_log);
         let locale = self.bridge.locale();
         let mut games: Vec<_> = self
             .library
