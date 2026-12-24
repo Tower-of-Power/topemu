@@ -16,8 +16,8 @@ pub(super) struct Slot {
     label: String,
     saved: Option<String>,
     field: u64,
-    /// Whether the file could be listed. Without that it has a black picture,
-    /// and nothing says that it is a state at all.
+    /// Whether the file has a label and a picture. Without them nothing in it
+    /// says that it is a state.
     pictured: bool,
     image: Vec<u8>,
 }
