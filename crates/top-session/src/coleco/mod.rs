@@ -1,0 +1,441 @@
+// SPDX-License-Identifier: MPL-2.0
+//! `ColecoVision` host session: one field per frame, controllers on two
+//! connectors, and state files at a field boundary (ADR-0045).
+//!
+//! The picture is the discrete TI source the SG-1000 uses, shown with the
+//! same colours and shape. The console has a TMS9928A or TMS9929A, so the
+//! component table applies.
+
+use alloc::{boxed::Box, vec, vec::Vec};
+use core::num::{NonZeroU16, NonZeroU64};
+
+use top_core::{
+    Play, Slot, System, av,
+    coleco::{
+        Cartridge, Coleco, ColecoExt, Config, Firmware, Machine, PowerOnError, VideoStandard,
+    },
+};
+use top_host_api::{
+    AvInfo, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs, FrameRef, HostEvent,
+    HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap,
+    OptionCategory, OptionDef, OptionSet, PcmBatch, PortDevice, PortSet, Probe, Ratio, ResetKind,
+    RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink, StateSource,
+    StateToken, Time, VideoOut,
+};
+use top_state::file::{self, Directory};
+
+use crate::{
+    Capture, FrameDigests, Surface, TI_COMPONENT,
+    state::{file_error, positional_error},
+    system::{SAMPLE_RATE, stopped},
+};
+
+mod input;
+#[cfg(test)]
+mod tests;
+
+pub use input::{
+    COLECO_DRIVING, COLECO_HAND, COLECO_NONE, COLECO_ROLLER, COLECO_SUPER_ACTION,
+    MAX_STEPS_PER_FIELD,
+};
+
+const MAGIC: &[u8; 8] = b"TOPCLCO\x01";
+const LINE_TICKS: u16 = 10_260;
+const DOT_TICKS: usize = 30;
+const DOTS: usize = 284;
+const LINES: u16 = 192;
+const PCM_RATE: Ratio = Ratio {
+    numerator: SAMPLE_RATE as u64,
+    denominator: NonZeroU64::MIN,
+};
+const HZ: NonZeroU64 = NonZeroU64::new(161_079_525).unwrap();
+
+const CAPS: SessionCaps = SessionCaps {
+    probe: false,
+    layers: false,
+    timestamped_input: true,
+    managed_states: false,
+    determinism_claim: true,
+    preserves_state_on_load_failure: true,
+};
+
+/// Everything a power cycle starts from.
+#[derive(Clone)]
+pub struct ColecoBoot {
+    pub config: Config,
+    /// The 8 KiB console ROM. The console does nothing without it.
+    pub firmware: Option<Firmware>,
+    pub cartridge: Cartridge,
+}
+
+/// A running console.
+pub struct ColecoSession {
+    system: System<Coleco>,
+    recovery: Box<Slot<Machine>>,
+    boot: ColecoBoot,
+    instance: NonZeroU64,
+    capture: Capture,
+    surface: Surface,
+    /// Whether the surface holds a field of the present timeline.
+    shown: bool,
+    digests: Option<FrameDigests>,
+    input: input::Held,
+    devices: Vec<PortDevice>,
+    info: CoreInfo,
+}
+
+impl ColecoSession {
+    /// Power the console on.
+    ///
+    /// # Errors
+    /// Refuses a missing firmware image or one of the wrong size.
+    pub fn boot(boot: ColecoBoot, instance: NonZeroU64) -> Result<Self, PowerOnError> {
+        let system = power_on(&boot, instance)?;
+        let mut surface = Surface::new(
+            NonZeroU16::new(LINE_TICKS).unwrap(),
+            NonZeroU16::new(LINES).unwrap(),
+            Ratio {
+                numerator: 4,
+                denominator: NonZeroU64::new(3).unwrap(),
+            },
+        );
+        surface.set_native_aperture(DOT_TICKS, DOT_TICKS * DOTS);
+        surface.start_grid(DOT_TICKS);
+        let lines = usize::from(LINES);
+        Ok(Self {
+            recovery: Box::new(system.slot()),
+            system,
+            boot,
+            instance,
+            // A field entered at a restored cut can split one line.
+            capture: Capture::with_capacity(lines, lines + 1, lines * DOTS),
+            surface,
+            shown: false,
+            digests: None,
+            input: input::Held::default(),
+            devices: input::devices(),
+            info: CoreInfo {
+                name: "TopEmu ColecoVision".into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+                build_id: env!("CARGO_PKG_VERSION").into(),
+                systems: vec!["ColecoVision".into()],
+                content_types: vec!["col".into(), "rom".into()],
+            },
+        })
+    }
+
+    #[must_use]
+    pub const fn cut(&self) -> Time {
+        self.system.cut()
+    }
+
+    #[must_use]
+    pub const fn ticks_per_second() -> NonZeroU64 {
+        HZ
+    }
+
+    #[must_use]
+    pub const fn system(&self) -> &System<Coleco> {
+        &self.system
+    }
+
+    /// Digests of the last field, if it was complete.
+    #[must_use]
+    pub const fn digests(&self) -> Option<FrameDigests> {
+        self.digests
+    }
+
+    /// The last picture of the present timeline.
+    #[must_use]
+    pub fn retained_picture(&self) -> Option<FrameRef<'_>> {
+        let (info, ..) = self.capture.view.as_ref().filter(|_| self.shown)?;
+        Some(self.surface.frame(info))
+    }
+
+    const fn video(&self) -> VideoStandard {
+        self.boot.config.profile.video()
+    }
+
+    /// Run to the next field boundary. A field entered at a restored cut
+    /// that is not a boundary comes out incomplete.
+    fn run_field(&mut self) -> Result<(), top_host_api::StopReason> {
+        let from = self.cut();
+        self.digests = None;
+        self.capture.view = None;
+        self.shown = false;
+        let Some(field) = self.system.coleco_field_target() else {
+            return Err(stopped(from, from));
+        };
+        let pcm = &mut self.capture.pcm;
+        pcm.first = self.system.coleco_audio_position();
+        pcm.frames.clear();
+        pcm.complete = true;
+        let mut writer = av::FieldWriter::new(
+            &mut self.capture.lines,
+            &mut self.capture.spans,
+            &mut self.capture.codes,
+        );
+        let outcome = self.system.run_coleco_with_output(
+            &mut Play,
+            field.target,
+            &mut self.recovery,
+            &mut av::AvSink {
+                video: &mut writer,
+                audio: pcm,
+            },
+        );
+        if outcome != top_core::RunOutcome::Reached(field.target) {
+            return Err(stopped(self.system.cut(), field.target));
+        }
+        let Some(captured) = self.system.coleco_finish_field(field, writer) else {
+            return Err(stopped(self.system.cut(), field.target));
+        };
+        let position = self.system.coleco_audio_position();
+        pcm.complete &= pcm.first + pcm.frames.len() as u64 == position;
+        self.digests = captured
+            .digest()
+            .filter(|_| captured.info.complete)
+            .zip(pcm.digest())
+            .map(|(vid2, aud1)| FrameDigests { vid2, aud1 });
+        self.capture.projected.clear();
+        let info = crate::project(&captured, &mut self.capture.projected);
+        self.capture.view = Some((info, captured.spans.len(), captured.codes.len()));
+        Ok(())
+    }
+
+    /// Forget what belongs to the timeline that was left.
+    fn after_restore(&mut self) {
+        self.capture.view = None;
+        self.shown = false;
+        self.digests = None;
+        self.surface.clear();
+    }
+
+    /// Encode the machine for a file.
+    ///
+    /// # Errors
+    /// Refuses contexts other than a file or this build.
+    pub fn save_bytes(&self, context: StateContext) -> Result<Vec<u8>, StateError> {
+        check_context(context)?;
+        let mut scratch = self.system.state_scratch();
+        let (bound, _) = self
+            .system
+            .coleco_file_requirements(&mut scratch)
+            .map_err(file_error)?;
+        let mut bytes = MAGIC.to_vec();
+        bytes.resize(MAGIC.len() + bound, 0);
+        let len = self
+            .system
+            .coleco_save_file(&mut bytes[MAGIC.len()..], &mut scratch)
+            .map_err(file_error)?;
+        bytes.truncate(MAGIC.len() + len);
+        Ok(bytes)
+    }
+
+    /// Replace the machine with a saved one of the same launch. The machine
+    /// is left alone if the state is refused.
+    ///
+    /// # Errors
+    /// Refuses foreign or damaged states and unsupported contexts.
+    pub fn load_bytes(&mut self, context: StateContext, bytes: &[u8]) -> Result<(), StateError> {
+        check_context(context)?;
+        let bytes = bytes.strip_prefix(MAGIC).ok_or(StateError::Incompatible)?;
+        if file::image_epoch(bytes).map_err(file_error)? != self.system.behaviour_epoch() {
+            return Err(StateError::Incompatible);
+        }
+        let mut scratch = self.system.state_scratch();
+        let (_, chunks) = self
+            .system
+            .coleco_file_requirements(&mut scratch)
+            .map_err(file_error)?;
+        let mut directory = Directory::try_new(chunks).map_err(file_error)?;
+        self.system
+            .coleco_load_file(bytes, &mut scratch, &mut directory)
+            .map_err(file_error)?;
+        self.after_restore();
+        Ok(())
+    }
+
+    /// Hash of the machine at its cut.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine.
+    pub fn state_hash(&mut self) -> Result<top_state::StateHash, StateError> {
+        let (mut scratch, mut cache) = self.system.hash_tools();
+        self.system
+            .state_hash(&mut scratch, &mut cache)
+            .map_err(positional_error)
+    }
+}
+
+const fn check_context(context: StateContext) -> Result<(), StateError> {
+    match context {
+        StateContext::File | StateContext::SameBinary | StateContext::SameInstance => Ok(()),
+        StateContext::Netplay | StateContext::SameInstanceManaged => Err(StateError::Unsupported),
+    }
+}
+
+fn power_on(boot: &ColecoBoot, instance: NonZeroU64) -> Result<System<Coleco>, PowerOnError> {
+    Coleco::power_on(
+        boot.config,
+        boot.firmware.clone(),
+        boot.cartridge.clone(),
+        instance,
+    )
+}
+
+impl CoreSession for ColecoSession {
+    fn info(&self) -> &CoreInfo {
+        &self.info
+    }
+
+    fn caps(&self) -> &SessionCaps {
+        &CAPS
+    }
+
+    fn av_info(&self) -> AvInfo {
+        let (width, height) = (self.surface.width(), self.surface.height());
+        AvInfo {
+            width,
+            height,
+            max_width: width,
+            max_height: height,
+            aspect: self.surface.aspect(),
+            fps: Ratio {
+                numerator: HZ.get(),
+                denominator: NonZeroU64::new(self.video().field_ticks()).expect("field length"),
+            },
+            sample_rate: PCM_RATE,
+        }
+    }
+
+    fn options(&mut self) -> &mut dyn OptionSet {
+        self
+    }
+
+    fn ports(&mut self) -> &mut dyn PortSet {
+        self
+    }
+
+    fn media(&mut self) -> Option<&mut dyn MediaControl> {
+        None
+    }
+
+    fn memory(&self) -> &dyn MemoryMap {
+        self
+    }
+
+    fn levels(&self) -> Option<&[Level]> {
+        None
+    }
+
+    fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
+        match event.kind {
+            HostEventKind::Reset(kind) if event.at.is_none_or(|at| at == self.cut()) => {
+                self.reset(kind)
+            }
+            kind => self.controller_event(event.at, &kind),
+        }
+    }
+
+    fn run_frame<'frame>(
+        &'frame mut self,
+        ctl: RunControl,
+        out: &mut FrameOutputs<'_, 'frame>,
+    ) -> RunOutcome {
+        out.video = VideoOut::None;
+        if let Err(stop) = self.run_field() {
+            return RunOutcome::Stopped(stop);
+        }
+        let shown = ctl.phase != ExecutionPhase::Speculative;
+        if ctl.video
+            && shown
+            && let Some(field) = self.capture.field()
+        {
+            self.surface.resolve(&field, TI_COMPONENT);
+            self.shown = true;
+        }
+        if ctl.audio && shown && self.capture.pcm.complete {
+            out.audio.push(PcmBatch {
+                first: self.capture.pcm.first,
+                rate: PCM_RATE,
+                frames: &self.capture.pcm.frames,
+            });
+        }
+        out.video = self
+            .retained_picture()
+            .map_or(VideoOut::None, VideoOut::Software);
+        RunOutcome::FrameDone
+    }
+
+    fn save_state(
+        &mut self,
+        ctx: StateContext,
+        sink: &mut dyn StateSink,
+    ) -> Result<StateToken, StateError> {
+        sink.write(&self.save_bytes(ctx)?)?;
+        Ok(StateToken::Unmanaged)
+    }
+
+    fn load_state(&mut self, ctx: StateContext, src: StateSource<'_>) -> Result<(), StateError> {
+        let StateSource::Bytes(bytes) = src else {
+            return Err(StateError::Unsupported);
+        };
+        self.load_bytes(ctx, bytes)
+    }
+
+    fn release_state(&mut self, _: StateToken) {}
+
+    /// Only the power switch exists here. The console's reset button is not
+    /// modelled yet.
+    fn reset(&mut self, kind: ResetKind) -> Result<(), EventError> {
+        if kind != ResetKind::PowerOn {
+            return Err(EventError::Unsupported);
+        }
+        // The units stay plugged in, released.
+        let mut boot = self.boot.clone();
+        boot.config.controllers = input::released(&self.system);
+        self.system = power_on(&boot, self.instance).map_err(|_| EventError::Refused)?;
+        self.boot = boot;
+        *self.recovery = self.system.slot();
+        self.input = input::Held::default();
+        self.after_restore();
+        Ok(())
+    }
+
+    fn integrity(&self) -> IntegrityReport {
+        IntegrityReport::default()
+    }
+
+    fn probe(&mut self) -> Option<&mut dyn Probe> {
+        None
+    }
+
+    fn layers(&mut self) -> Option<&mut dyn LayerTap> {
+        None
+    }
+}
+
+impl OptionSet for ColecoSession {
+    fn categories(&self) -> &[OptionCategory] {
+        &[]
+    }
+
+    fn schema(&self) -> &[OptionDef] {
+        &[]
+    }
+
+    fn value(&self, _: &str) -> Option<&str> {
+        None
+    }
+}
+
+impl MemoryMap for ColecoSession {
+    fn descriptors(&self) -> &[MemoryDescriptor] {
+        &[]
+    }
+
+    fn view(&self, _: usize) -> Option<&[u8]> {
+        None
+    }
+}
