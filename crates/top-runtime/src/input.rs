@@ -13,7 +13,7 @@ mod jaguar;
 mod odyssey2;
 mod profiles;
 pub use a5200::{
-    A5200_DEAD_ZONE, A5200_JACKS, A5200Method, A5200Stick, StickCalibration, Sticks,
+    A5200_DEAD_ZONE, A5200_JACKS, A5200Method, A5200Stick, StickCalibration, Sticks, Triggers,
     a5200_stick_source,
 };
 pub use a7800::{
@@ -47,8 +47,45 @@ pub enum Button {
     X,
     L,
     R,
+    /// The left trigger past half travel, or the button in its place.
+    L2,
+    R2,
+    /// A press on the left stick.
+    L3,
+    R3,
 }
 
+impl Button {
+    /// Whether it is one of the twelve buttons that the binding pages offer.
+    /// The triggers and stick presses follow with their rows (ADR-0065 §13,
+    /// step 4).
+    #[must_use]
+    pub const fn is_basic(self) -> bool {
+        (self as u8) <= Self::R as u8
+    }
+}
+
+/// Every host button, in the order of its joypad id.
+pub(crate) const HOST_BUTTONS: [Button; 16] = [
+    Button::B,
+    Button::Y,
+    Button::Select,
+    Button::Start,
+    Button::Up,
+    Button::Down,
+    Button::Left,
+    Button::Right,
+    Button::A,
+    Button::X,
+    Button::L,
+    Button::R,
+    Button::L2,
+    Button::R2,
+    Button::L3,
+    Button::R3,
+];
+
+/// The buttons that default bindings and the older layouts know.
 pub(crate) const BUTTONS: [Button; 12] = [
     Button::B,
     Button::Y,
@@ -1139,6 +1176,11 @@ pub trait InputProvider: Send {
     /// buttons. A host without sticks reports them centred.
     fn sticks(&mut self) -> Sticks {
         Sticks::default()
+    }
+    /// The analog triggers of the same slots, sampled with the buttons. Past
+    /// half travel a trigger is [`Button::L2`] or [`Button::R2`] too.
+    fn triggers(&mut self) -> Triggers {
+        Triggers::default()
     }
     /// The sticks even while the UI has the controllers: what a calibration
     /// screen measures.
@@ -2626,6 +2668,53 @@ mod tests {
             row(&effective(&global, &rows), Port::One, Button::Start),
             []
         );
+    }
+}
+
+#[cfg(test)]
+mod host_button_tests {
+    use super::*;
+
+    /// The stored names and the bits of the first twelve are in players'
+    /// settings and in movies.
+    #[test]
+    fn a_host_button_keeps_its_stored_name_and_its_bit() {
+        let names = [
+            "B", "Y", "Select", "Start", "Up", "Down", "Left", "Right", "A", "X", "L", "R", "L2",
+            "R2", "L3", "R3",
+        ];
+        assert_eq!(names.len(), HOST_BUTTONS.len());
+        for (bit, (button, name)) in HOST_BUTTONS.into_iter().zip(names).enumerate() {
+            assert_eq!(button as usize, bit);
+            assert_eq!(button.is_basic(), bit < 12);
+            let stored = format!(r#"{{"Gamepad":[1,"{name}"]}}"#);
+            let control = Control::Gamepad(1, button);
+            assert_eq!(serde_json::to_string(&control).unwrap(), stored);
+            assert_eq!(serde_json::from_str::<Control>(&stored).unwrap(), control);
+        }
+        assert_eq!(BUTTONS[..], HOST_BUTTONS[..12]);
+    }
+
+    /// No default binding uses a trigger or a stick press, so a layout makes
+    /// the same pad mask whether or not they are held.
+    #[test]
+    fn the_older_layouts_do_not_see_the_triggers() {
+        for layout in Layout::ALL {
+            let bindings = layout.defaults();
+            let basic: BTreeSet<_> = [0, 1]
+                .into_iter()
+                .flat_map(|slot| BUTTONS.map(|button| Control::Gamepad(slot, button)))
+                .collect();
+            let mut all = basic.clone();
+            for slot in [0, 1] {
+                all.extend(HOST_BUTTONS.map(|button| Control::Gamepad(slot, button)));
+            }
+            assert_eq!(
+                pad_masks(&bindings, &basic, false),
+                pad_masks(&bindings, &all, false),
+                "{layout:?}"
+            );
+        }
     }
 }
 
