@@ -413,19 +413,58 @@ fn the_carry_bit_of_each_layer() {
 
 #[test]
 fn a_fetch_start_waits_after_the_window_opens() {
+    // The high-rate mode has a part of the field before its first line.
+    for mode in [GAME_15, VGA_31] {
+        let mut crtc = running(mode);
+        let [top, left] = [mode[6], mode[4]].map(u32::from);
+        let opening = first(0..FIELD, |uptime| {
+            crtc.position(uptime)
+                .is_some_and(|place| place.half_line >= top)
+        });
+        let write = |crtc: &mut Crtc, register: usize, value: u32, uptime| {
+            let [low, high] = (value as u16).to_le_bytes();
+            crtc.write(0x0440, register as u8, uptime);
+            crtc.write(0x0442, low, uptime);
+            crtc.write(0x0443, high, uptime);
+        };
+        let pixel = |crtc: &Crtc| first_pixel(crtc, 1, top, false);
+        // Both registers act until the last tick before the window opens.
+        write(&mut crtc, FA0 + 4, 5, 0);
+        write(&mut crtc, HAJ0 + 4, left, 0);
+        assert_eq!(pixel(&crtc), 10);
+        write(&mut crtc, FA0 + 4, 7, opening - 1);
+        write(&mut crtc, HAJ0 + 4, left - 1, opening - 1);
+        assert_eq!(pixel(&crtc), 15);
+        write(&mut crtc, FA0 + 4, 9, opening);
+        write(&mut crtc, HAJ0 + 4, left - 4, opening);
+        assert_eq!(crtc.registers[FA0 + 4], 9);
+        assert_eq!(pixel(&crtc), 15);
+        // The other registers of a row act at once.
+        write(&mut crtc, LO0 + 4, 0x10, opening);
+        write(&mut crtc, FO0 + 4, 0x20, opening);
+        assert_eq!(first_pixel(&crtc, 1, top + 2, false), 15 + 0x20);
+        assert_eq!(first_pixel(&crtc, 1, top, true), 15 + 0x40);
+        write(&mut crtc, ZOOM, 0x1100, opening);
+        assert_eq!(first_pixel(&crtc, 1, top + 2, false), 14);
+        assert_eq!(first_pixel(&crtc, 1, top + 4, false), 14 + 0x20);
+        crtc.start_field();
+        assert_eq!(pixel(&crtc), 18 + 2);
+    }
+}
+
+#[test]
+fn a_window_that_moves_down_takes_fetch_starts_again() {
+    // The rule compares with the window at the time of the write, as in the
+    // reference.
     let mut crtc = running(GAME_15);
-    let top = u32::from(GAME_15[6]);
-    let opening = u64::from(GAME_15[6] - GAME_15[2]) * LINE / 2;
-    let write = |crtc: &mut Crtc, value: u8, uptime| {
-        crtc.write(0x0440, FA0 as u8 + 4, uptime);
-        crtc.write(0x0442, value, uptime);
-    };
-    set(&mut crtc, HAJ0 + 4, GAME_15[4]);
-    write(&mut crtc, 5, opening - LINE);
-    assert_eq!(first_pixel(&crtc, 1, top, false), 10);
-    write(&mut crtc, 9, opening + LINE);
-    assert_eq!(crtc.read(0x0442, 0), 9);
-    assert_eq!(first_pixel(&crtc, 1, top, false), 10);
-    crtc.start_field();
-    assert_eq!(first_pixel(&crtc, 1, top, false), 18);
+    let top = GAME_15[6];
+    let late = LINE * 20;
+    set(&mut crtc, HAJ0, GAME_15[4]);
+    crtc.write(0x0440, FA0 as u8, late);
+    crtc.write(0x0442, 5, late);
+    assert_eq!(first_pixel(&crtc, 0, u32::from(top), false), 0);
+    set(&mut crtc, VDS0, top + 40);
+    crtc.write(0x0440, FA0 as u8, late);
+    crtc.write(0x0442, 6, late);
+    assert_eq!(first_pixel(&crtc, 0, u32::from(top) + 40, false), 12);
 }
