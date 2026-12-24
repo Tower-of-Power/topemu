@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! What the SCC68070 profile does otherwise than the MC68000. The expected
 //! frames, cycles and clocks are those of `src/scc68070/mod.rs`.
+#![allow(clippy::cast_possible_truncation)]
+
 use std::{collections::BTreeMap, num::NonZeroU64};
 
 use top_bus::{
@@ -152,7 +154,7 @@ fn run(regs: Registers, bus: &mut Memory, inputs: &Inputs, reload: bool) -> Cpu<
         if reload {
             cpu.save_scalars(&mut saved);
             assert!(Cpu::<Scc68070>::validate(&saved, &config()).is_ok());
-            cpu = through_an_image(cpu, saved);
+            cpu = through_an_image(cpu, &saved);
         }
         let now = cpu.registers();
         if cpu.debug_validate_registers(&[]).is_ok() && now.au != regs.au {
@@ -162,7 +164,7 @@ fn run(regs: Registers, bus: &mut Memory, inputs: &Inputs, reload: bool) -> Cpu<
     panic!("no instruction end");
 }
 
-fn through_an_image(cpu: Cpu<Scc68070>, seed: Scc68070Scalars) -> Cpu<Scc68070> {
+fn through_an_image(cpu: Cpu<Scc68070>, seed: &Scc68070Scalars) -> Cpu<Scc68070> {
     let identity = top_state::MachineIdentity {
         fingerprint: [0; 16],
         behaviour_epoch: 0,
@@ -172,7 +174,7 @@ fn through_an_image(cpu: Cpu<Scc68070>, seed: Scc68070Scalars) -> Cpu<Scc68070> 
     };
     let synced = |cpu| Synced::new(cpu, NonZeroU64::MIN, &identity).unwrap();
     let from = synced(cpu);
-    let mut scratch = Scratch::new(seed);
+    let mut scratch = Scratch::new(*seed);
     let mut bytes = vec![0; size_bound(&from)];
     encode(&from, Form::Positional, &mut bytes, &mut scratch).unwrap();
     let mut to = synced(Cpu::from_registers(config(), registers(0, 0), 0));
