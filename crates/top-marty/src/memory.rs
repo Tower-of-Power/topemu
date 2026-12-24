@@ -88,7 +88,7 @@ impl Roms {
 }
 
 /// Latches of the board that change what a memory cycle does.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Latches {
     /// Latches of the map.
     #[id(1)]
@@ -103,6 +103,16 @@ pub struct Latches {
     /// The text window was written. Port `05C8h` reports it.
     #[id(4)]
     pub text_written: bool,
+}
+
+impl Latches {
+    /// At power-on.
+    pub const POWER_ON: Self = Self {
+        switches: Switches::POWER_ON,
+        protect_vector: false,
+        font_window: false,
+        text_written: false,
+    };
 }
 
 /// The memories, their latches and the firmware.
@@ -127,7 +137,7 @@ impl Memory {
             settings: block(SETTINGS, MemClass::Durable, SETTINGS_RAM_SIZE),
             backup: block(BACKUP, MemClass::Durable, BACKUP_RAM_SIZE),
             roms,
-            latches: Latches::default(),
+            latches: Latches::POWER_ON,
         }
     }
 

@@ -132,7 +132,7 @@ fn main_memory_is_kept_under_the_windows() {
     for address in [0x0c_0000, 0x0e_ffff, 0x0f_8000, 0x0f_ffff] {
         write(&mut m, address, 0x42);
     }
-    m.latches.switches = Switches::default();
+    m.latches.switches = Switches::POWER_ON;
     write(&mut m, 0x0e_ffff, 0x99);
     write(&mut m, 0x0f_8000, 0x99);
     assert_eq!(read(&m, 0x0e_ffff), 0xff);
@@ -309,7 +309,7 @@ fn device_windows_get_whole_cycles() {
 
 #[test]
 fn state_refuses_latch_bits_that_do_not_exist() {
-    let mut latches = Latches::default();
+    let mut latches = Latches::POWER_ON;
     latches.switches.dictionary_bank = 0x0f;
     latches.switches.backup_protect = 0x0e;
     assert!(Memory::validate(&latches, &()).is_ok());
@@ -358,7 +358,7 @@ fn state_round_trip_keeps_every_memory_and_latch() {
     source.latches = latches;
     let mut source = bind(source, 1);
     let mut image = vec![0; size_bound(&source)];
-    let mut scratch = Scratch::new(Latches::default());
+    let mut scratch = Scratch::new(Latches::POWER_ON);
     assert!(save(&source, Form::Positional, &mut image, &mut scratch).is_ok());
 
     let mut target = bind(memory(), 2);
