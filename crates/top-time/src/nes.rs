@@ -439,7 +439,7 @@ mod tests {
         Ratio, SnesTimebase, TdoStandard, TdoTimebase, gcd,
     };
 
-    const FOREIGN: [DomainId; 23] = [
+    const FOREIGN: [DomainId; 24] = [
         DomainId::Md,
         DomainId::Cd,
         DomainId::Drive,
@@ -462,6 +462,7 @@ mod tests {
         DomainId::Saturn,
         DomainId::Dc,
         DomainId::Cd32,
+        DomainId::Pippin,
         DomainId::Marty,
     ];
 
