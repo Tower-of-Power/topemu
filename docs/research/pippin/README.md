@@ -120,7 +120,7 @@ a mode register set and the filter.
 |---|---|---|
 | Format | 16-bit stereo at 44.1 kHz, line outputs and a headphone jack | `secondary` \[R1] |
 | Codec | An AWACS-class serial codec fed by a DMA channel of the I/O controller; a second channel carries input | `recalled` \[R5] |
-| Sample clock source, other rates, the control and status word layout | U-5050 | `unknown` |
+| Rates and register layout | 22.5792 MHz divided by 512 to 3072; in the header of `crates/top-awacs`, open details in U-5050 | `reference` |
 | CD audio | Analogue from the drive, mixed by the codec's input path | `recalled` |
 
 ### 2.6 Disc drive and media
@@ -297,7 +297,7 @@ copied ([CLEAN-ROOM.md](../../process/CLEAN-ROOM.md)).
 | U-5027 | What some registers of the host bridge read as | Nothing; probes at boot |
 | U-5040 | Video timing per output (VGA, NTSC, PAL): dot clocks, totals, active window | Video |
 | U-5041 | Convolution filter: weights, which depths, how it is switched | Video |
-| U-5050 | Audio codec: clock source, rates, control and status words | Audio |
+| U-5050 | Audio codec: volume steps, plugs, inputs, busy time | Audio |
 | U-5055 | Which SCSI controller has the CD-ROM drive | Boot from disc |
 | U-5056 | CD drive identity and vendor commands the ROM and driver rely on | Boot from disc |
 | U-5066 | AppleJack: ADB handler ID, register 0 layout, trackball resolution | Input |

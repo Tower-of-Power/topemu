@@ -16,7 +16,7 @@
 use std::{fs::File, io::Read, path::PathBuf};
 
 use flate2::read::GzDecoder;
-use top_v30mz::{Bus, Chip, Cpu, Registers, Seg};
+use top_v30mz::{Bus, Chip, Cpu, Fetched, Registers, Seg};
 
 /// Files that do not apply, with the reason.
 const SKIPPED: &[(&str, &str)] = &[
@@ -82,6 +82,14 @@ struct Memory {
 }
 
 impl Bus for Memory {
+    fn fetch(&mut self, address: u32) -> Fetched {
+        Fetched {
+            low: self.bytes[address as usize],
+            high: None,
+            wait: 0,
+        }
+    }
+
     fn read(&mut self, address: u32, _: u32) -> u8 {
         self.bytes[address as usize]
     }
