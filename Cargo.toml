@@ -9,6 +9,7 @@ members = [
     "crates/top-sppu",
     "crates/top-softfloat",
     "crates/top-ppc",
+    "crates/top-pippin",
     "crates/top-state",
     "crates/top-state-derive",
     "crates/top-bus",
