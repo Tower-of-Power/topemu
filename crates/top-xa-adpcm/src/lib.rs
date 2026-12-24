@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-//! # CD-i ADPCM audio (levels A, B and C)
+//! # CD-ROM XA ADPCM audio (levels A, B and C)
 //!
 //! ## Used in
 //!
-//! Philips CD-i players, in the disc interface chip that decodes audio
-//! sectors. The same coding is used by CD-ROM XA. Not wired into a machine
-//! yet: this crate is outside the workspace until the family is integrated.
+//! Every system that plays CD-ROM XA audio sectors: CD-i players and the
+//! `PlayStation` among them. The crate has no knowledge of any of them: it
+//! takes one 128-byte sound group and returns samples. No machine uses it
+//! yet.
 //!
 //! ## Overview
 //!
@@ -60,10 +61,10 @@
 //! 3. **Limiting.** The output is 16-bit two's complement and is clipped on
 //!    overflow. Official \[1] IV.5.3.
 //! 4. **Arithmetic precision.** The coefficients are exact in 1/64 units
-//!    (60, 115, −52, 98, −55). How the hardware rounds the product, and
-//!    whether the fed-back value is the clipped one, is not stated
-//!    ([U-4644]). This crate floors the sum of the two products and feeds
-//!    back the clipped output.
+//!    (60, 115, −52, 98, −55). The specification does not say how the sum of
+//!    the two products is rounded or which value is fed back. This crate
+//!    adds one half before it drops the fraction and feeds back the clipped
+//!    output, as the reference model does (\[2], single source, [U-4644]).
 //! 5. **Channels.** In stereo the even sound units are left and the odd ones
 //!    right. In mono the units follow one another. Official \[1] IV.3.5,
 //!    IV.3.6.
@@ -85,8 +86,17 @@
 //!
 //! - \[1] *CD-i Full Functional Specification* (Green Book), chapter IV.
 //!   <https://icdia.co.uk/docs/GRNBK/BY_NUMBER/chap4>
+//! - \[2] MAME, `src/mame/philips/cdicdic.cpp:271-282` at commit
+//!   `6d6de13e5f388ada44a7a1aa39e3ea1d6876563a`. Behaviour read; no code
+//!   taken.
 //!
 //! [U-4644]: ../../../docs/unknowns/U-4644-cdi-adpcm-arithmetic.md
+
+#![no_std]
+#![forbid(unsafe_code)]
+
+#[cfg(test)]
+mod tests;
 
 use top_state::pod_struct;
 
@@ -244,7 +254,7 @@ pub fn coded_sample(group: &[u8; GROUP_BYTES], width: Width, unit: usize, k: usi
 }
 
 /// The two previous output samples of one channel, newest first.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Predictor {
     previous: [i16; 2],
 }
@@ -253,14 +263,24 @@ pod_struct!(Predictor {
     1 => previous: [i16; 2],
 });
 
+impl Default for Predictor {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
+
 impl Predictor {
+    /// Silence before the first sample.
+    pub const RESET: Self = Self { previous: [0; 2] };
+
     /// Decodes one coded sample (quirks 1–4).
     pub fn step(&mut self, coded: i32, parameter: Parameter, width: Width) -> i16 {
         let shift = u32::from(width.max_range().saturating_sub(parameter.range));
         let scaled = coded << shift;
         let (k0, k1) = FILTERS[usize::from(parameter.filter & 3)];
         let [newest, older] = self.previous;
-        let predicted = (k0 * i32::from(newest) + k1 * i32::from(older)).div_euclid(FILTER_SCALE);
+        let products = k0 * i32::from(newest) + k1 * i32::from(older);
+        let predicted = (products + FILTER_SCALE / 2).div_euclid(FILTER_SCALE);
         let limited = (scaled + predicted).clamp(i32::from(i16::MIN), i32::from(i16::MAX));
         let output = i16::try_from(limited).unwrap_or_default();
         self.previous = [output, newest];
