@@ -3,9 +3,9 @@
 
 use alloc::boxed::Box;
 use alloc::vec;
-use alloc::vec::Vec;
 use core::fmt;
 
+use top_bus::av::FrameSink;
 use top_dc::board::Board;
 use top_dc::flash_image::{self, Settings};
 use top_dc::{ConsoleProfile, map};
@@ -218,11 +218,6 @@ impl Machine {
         }
     }
 
-    /// The sound since the last call, 44,100 samples a second.
-    pub fn take_audio(&mut self) -> Vec<[i16; 2]> {
-        core::mem::take(&mut self.console.audio)
-    }
-
     /// The first cut that is not before `target`: a core clock.
     #[must_use]
     pub const fn normalize(target: u64) -> u64 {
@@ -235,17 +230,44 @@ impl Machine {
     /// # Errors
     /// Returns [`Halt`] when the machine cannot go on.
     pub fn run_until(&mut self, target: Time) -> Result<(), Halt> {
+        self.run(target, &mut (), |_| {})
+    }
+
+    /// The same with picture and sound for `sink`. `step` gets the tick at
+    /// which a part of the processor has ended.
+    ///
+    /// # Errors
+    /// Returns [`Halt`] when the machine cannot go on. The sink then has what
+    /// came before.
+    pub fn run(
+        &mut self,
+        target: Time,
+        sink: &mut impl FrameSink,
+        mut step: impl FnMut(u64),
+    ) -> Result<(), Halt> {
         if !DcTimebase.is_live(target) {
             return Err(Halt::Horizon);
         }
         let target = Self::normalize(target.edge);
-        while self.next < target {
-            self.part(target)?;
+        self.console.pending.wanted = sink.wants_pixels();
+        let mut result = Ok(());
+        while self.next < target && result.is_ok() {
+            result = self.part(target);
+            if result.is_ok() {
+                step(self.next);
+            }
+            if !self.console.pending.is_empty() {
+                self.console.deliver(sink);
+            }
         }
-        if target > 0 {
-            self.events_to(target - 1);
+        let end = if result.is_ok() { target } else { self.next };
+        if let Some(last) = end.checked_sub(1) {
+            self.events_to(last);
         }
-        Ok(())
+        self.console.sound_to(end);
+        self.console.deliver(sink);
+        self.console.pending.wanted = false;
+        result
     }
 
     /// Runs the next part of a step, after the events up to its start. A core
@@ -303,7 +325,10 @@ impl Machine {
             console.start_render();
         }
         if requests.reset {
+            let pixel = console.pixel();
+            console.picture_restarts();
             console.board.reset(drive());
+            console.keep_pace(pixel);
             console.schedule.reset();
             self.chip.reset(Reset::PowerOn);
         }

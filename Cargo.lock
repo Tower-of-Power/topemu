@@ -4109,6 +4109,8 @@ dependencies = [
  "sha2 0.10.9",
  "top-aica",
  "top-arm",
+ "top-audio",
+ "top-bus",
  "top-core",
  "top-dc",
  "top-gdrom",
