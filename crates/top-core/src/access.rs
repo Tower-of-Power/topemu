@@ -9,7 +9,7 @@ use top_time::Time;
 
 use crate::{
     Composition, Exec, Execution, Inspect, ResourceTable, Rewind, RunFault, System,
-    exec::{DebugHistory, ReceiptUpdate, RunMark},
+    exec::{DebugHistory, JointReceipts, ReceiptUpdate, RunMark},
 };
 
 /// Opts a composition into privileged machine access.
@@ -346,10 +346,24 @@ impl<C: MachineOwner> MachineAccess<'_, C> {
     ///
     /// Returns `false` and changes nothing when the machine is provisional,
     /// when the update comes from another domain than the cut, or when the
-    /// composition keeps a second reference domain.
+    /// composition has a [`Composition::SECOND_DOMAIN`]. That one publishes
+    /// both histories with [`Self::accept_joint_receipts`].
     #[must_use]
     pub fn accept_receipts(&mut self, update: &ReceiptUpdate) -> bool {
         self.system.accept_receipts(update)
+    }
+
+    /// Publish receipts that a stoppable run took with
+    /// [`System::joint_receipts`] and brought to the published cut with
+    /// [`JointReceipts::accept`].
+    ///
+    /// Returns `false` and changes nothing when the machine is provisional,
+    /// when the composition has no [`Composition::SECOND_DOMAIN`], when the
+    /// receipts are of another debug epoch, or when they were accepted at
+    /// another instant than the published cut.
+    #[must_use]
+    pub fn accept_joint_receipts(&mut self, receipts: &JointReceipts) -> bool {
+        self.system.accept_joint_receipts(receipts)
     }
 
     /// Replay from `recovery` up to a fault that ended a pass, publish that

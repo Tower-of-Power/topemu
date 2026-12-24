@@ -638,6 +638,19 @@ chooses its sidecar variant. After S5, the standalone Mega CD may use the same
 path, which removes the "combined or not" branches (`core/exec.rs:2669-2703`).
 That changes formatted trace witnesses and is optional.
 
+**Note, 2026-12-24 (#3541).** The receipts part of this section exists as a
+public door of the kernel; the rest does not.
+
+- A composition declares `Composition::SECOND_DOMAIN` and
+  `Composition::joint_order`. `JointReceipts` carries the announcements and the
+  interrupt acceptances of both domains from one stoppable run to the next. The
+  loops of the Mega CD and the 32X CD use it.
+- The live probes of the second domain stay private until step 7:
+  `cd_observation_clock`, `install_cd`, `CdEvents`, the translation of slots to
+  combined ids and the cross-domain hit filter.
+- A composition has at most one second reference domain. A family with more
+  independent oscillators puts them on one common grid (ruling on #3063).
+
 ## 3. Alternatives considered
 
 | | A. Type parameter for every slot | B. Closed enum for every slot | C. Registry of hand-written compositions (today) | **Chosen: two levels** |
