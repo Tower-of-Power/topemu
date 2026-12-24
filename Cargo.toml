@@ -102,6 +102,7 @@ members = [
     "crates/top-pokey",
     "crates/top-paula",
     "crates/top-arm",
+    "crates/top-arm-v6",
     "crates/top-v810",
     "crates/top-psx",
     "crates/top-mdec",
