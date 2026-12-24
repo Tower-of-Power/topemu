@@ -69,6 +69,9 @@ fn assert_listable<S: RuntimeSession + 'static>(family: &str, session: S) {
     // A file from before the envelope loads too.
     let plain = slot_file(&slot).unwrap().to_vec();
     assert!(plain == driver.session.save_user("").unwrap(), "{family}");
+    // The defect: this file alone is what a save used to answer.
+    let listed = inspect_slot(&plain, &mut Directory::new(128)).is_ok();
+    assert!(!listed, "{family} needs no envelope");
     for file in [slot, plain] {
         driver.command(Command::RunField).unwrap();
         assert_ne!(driver.session.cut(), cut, "{family}");
@@ -120,8 +123,9 @@ fn a_save_that_the_session_can_list_itself_is_not_changed() {
     let mut driver = driver(&clock, crate::tests::native(None));
     driver.command(Command::RunField).unwrap();
     let slot = save(&mut driver);
-    assert!(slot == driver.session.save_user("Level 2").unwrap());
-    assert!(slot_file(&slot).unwrap() == slot);
+    let own = driver.session.save_user("Level 2").unwrap();
+    assert!(slot == own, "the slot is not what the session gave");
+    assert!(slot_file(&slot).unwrap() == own, "a slot without envelope");
 }
 
 #[test]
