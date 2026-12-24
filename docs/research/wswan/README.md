@@ -361,7 +361,7 @@ one nibble decoded per write to `0xD8` \[W-KARNAK].
 - Flash: the development cartridge of the official homebrew kit is a 2003
   board with the clock and a Fujitsu MBM29DL400TC NOR flash, visible through
   the save window when `0xCE` bit 0 is set \[W-WW]. The command set comes from
-  the part's data sheet (not read yet).
+  the part's data sheet and is described in `top-wswan`, module `flash`.
 
 ### 9.4 Footer
 
@@ -562,7 +562,10 @@ unknown, with its lines.
 - \[W-KARNAK] WSdev wiki, "KARNAK", <https://ws.nesdev.org/wiki/KARNAK>
 - \[W-EEP] WSdev wiki, "EEPROM", <https://ws.nesdev.org/wiki/EEPROM>
 - \[W-RTC] WSdev wiki, "Real-Time Clock", <https://ws.nesdev.org/wiki/Real-Time_Clock>
-- \[W-WW] WSdev wiki, "WonderWitch", <https://ws.nesdev.org/wiki/WonderWitch>
+- \[W-WW] WSdev wiki, "WonderWitch" and "WonderWitch/Flash",
+  <https://ws.nesdev.org/wiki/WonderWitch>,
+  <https://ws.nesdev.org/wiki/WonderWitch/Flash>; Fujitsu, *MBM29DL400TC/BC*
+  data sheet (linked there)
 - \[W-HV] WSdev wiki, "Hyper Voice", <https://ws.nesdev.org/wiki/Hyper_Voice>
 - \[L-AWE] `awesome-wsdev` curated list, <https://github.com/WonderfulToolchain/awesome-wsdev>
 - \[W-HDR] WSdev wiki, "ROM header", <https://ws.nesdev.org/wiki/ROM_header>

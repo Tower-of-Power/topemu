@@ -31,6 +31,8 @@
 //!                                                   $004000..=$005FFF   Cart RAM ($8000, linear)
 //! GgPairSession                        15           (delegates to seat A)
 //! A2600Session                         25           $000000..=$00007F   RIOT RAM $80..=$FF (linear)
+//! Odyssey2Session                      23           $000000..=$00003F   8048 RAM (linear; odyssey2/cheats.rs)
+//!                                                   $000040..=$0000BF   External RAM (linear; U-4205)
 //! NgcdSession                          56           $000000..=$00F2FF   68K Work RAM $100000.. (linear)
 //!                                                   $00F300..=$00FFFF   Reserved RAM $10F300.. (linear)
 //! NgpSession                           14           $000000..=$003FFF   Work + Shared RAM (linear; ngp/achievements.rs)

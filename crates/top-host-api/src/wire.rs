@@ -18,7 +18,8 @@
 //! A new [`HostEventKind`] variant needs a row in the table of this module,
 //! or the crate does not compile, and a golden row in the tests.
 //!
-//! - Give it the next free tag. A tag is never reused or renumbered.
+//! - Ask the architecture guardian for its tag (ADR-0065 §3). A tag is never
+//!   reused or renumbered.
 //! - The fields of a tag never change once it is on `main`. A variant that
 //!   gains a field gets a new tag, and the old tag keeps decoding.
 //! - A payload type owned by another module is written out field by field
@@ -57,8 +58,8 @@
 use alloc::{boxed::Box, string::String, vec::Vec};
 
 use crate::{
-    DomainId, EnhancementClass, GunInput, HostEvent, HostEventKind, ResetKind, TapeKey, Time,
-    TrackballInput, a8, a5200,
+    DeviceInput, DevicePath, DomainId, EnhancementClass, GunInput, HostEvent, HostEventKind,
+    ResetKind, TapeKey, Time, TrackballInput, a8, a5200,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -450,6 +451,7 @@ tagged!(HostEventKind {
     39 Activator { port, sensors };
     40 PortDevice { port, device };
     41 Cheats { codes };
+    42 Device { path, input };
 });
 
 tagged!(TapeKey {
@@ -527,6 +529,8 @@ tagged!(DomainId {
 });
 
 records! {
+    DevicePath { port, sockets }
+    DeviceInput { actions, axes }
     GunInput { x, y, offscreen, buttons }
     TrackballInput { delta, buttons }
     a5200::ControllerInput { port, axes, keys, lower_fire, upper_fire }

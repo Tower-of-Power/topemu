@@ -2900,7 +2900,6 @@ impl Staged {
             | Launch::Jag(_)
             | Launch::Lynx(_)
             | Launch::Gamecom(_)
-            | Launch::Odyssey2(_)
             | Launch::Nes(_)
             | Launch::Pce(_)
             | Launch::A5200(_)
@@ -2949,6 +2948,12 @@ impl Staged {
             }),
             Launch::Gba(_) => Some(AchievementMedia::Cartridge {
                 console: AchievementConsole::GameBoyAdvance,
+                bytes: &self.bytes,
+                path_hint,
+                is_patched,
+            }),
+            Launch::Odyssey2(_) => Some(AchievementMedia::Cartridge {
+                console: AchievementConsole::Odyssey2,
                 bytes: &self.bytes,
                 path_hint,
                 is_patched,

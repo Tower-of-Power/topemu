@@ -314,6 +314,12 @@ const fn input_layout(family: top_content::Family) -> Layout {
     }
 }
 
+/// Whether the console waits for the declared controls of ADR-0065. Its layout
+/// is only a stand-in, and no binding of that layout belongs to it.
+fn takes_no_input(game: &super::Running) -> bool {
+    game.family == top_content::Family::ColecoVision && game.hosted.is_none()
+}
+
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// Logical host gamepad slot currently bound to player 1 (used for rumble).
     pub(super) fn port_zero_pad_slot(&self) -> u8 {
@@ -777,8 +783,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// The running game's input layout, and the binding layer the living
     /// room's quick menu edits: the game's own when it keeps bindings of
     /// its own in that layout, else every game's.
+    /// `None` for a console without input.
     fn running_bindings(&self) -> Option<(Layout, Option<String>)> {
         let game = self.game.as_ref()?;
+        if takes_no_input(game) {
+            return None;
+        }
         let key = &game.key;
         let layout = if game.hosted.is_some() {
             Layout::Libretro
@@ -1502,6 +1512,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn live_bindings(&self) -> Vec<input::Binding> {
         let base = self.base_bindings();
         let Some(game) = &self.game else { return base };
+        if takes_no_input(game) {
+            return Vec::new();
+        }
         let status = game.core.runtime.status();
         let discrete = matches!(
             game.family,
