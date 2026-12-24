@@ -587,6 +587,9 @@
 //!     drives nothing, `single-source (Geartowns)` (U-4760). Port `0080h`
 //!     reads `FFh`, `consensus` \[3]\[4]. That STOP is tied low, and that a
 //!     board reset clears the two latches and not the time, is `inferred`.
+//! 91. **Two fixed ports.** Port `0400h`, the resolution, reads `FEh`,
+//!     `consensus` \[3]\[4]. The FM-R register at `CFFA0h`, also port `FFA0h`,
+//!     reads zero, `single-source (Geartowns)`.
 //!
 //! # Known unknowns
 //!

@@ -104,6 +104,19 @@ impl Pcm {
         self.state.flags != 0
     }
 
+    /// A time before which [`Self::interrupt`] stays as it is, if no access comes.
+    /// It can be earlier than the change, but always comes after the last
+    /// [`Self::advance`]. None while only an access can change the level.
+    #[must_use]
+    pub const fn next_event(&self) -> Option<u64> {
+        let state = &self.state;
+        if state.mask != 0 && state.flags == 0 && state.chip.on() {
+            Some(state.sample_end)
+        } else {
+            None
+        }
+    }
+
     /// Read a port. A read of the interrupt flags clears them. The registers of
     /// the chip cannot be read.
     pub fn read(&mut self, port: u16) -> u8 {
