@@ -35,10 +35,10 @@
 //! 2. `BizHawk` at commit `b477505714cbfb0656f2022e3c904c007dbe2ab1`,
 //!    `src/BizHawk.Emulation.Cores/Consoles/Fairchild/ChannelF/Cart/MapperSCHACH.cs:32`.
 
-use alloc::{boxed::Box, vec};
+use alloc::boxed::Box;
 
 use top_f8::{BusUse, Romc, Smi3853, SmiPins};
-use top_state::Pod;
+use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
 
 use crate::slot::Cartridge;
 
@@ -66,13 +66,13 @@ pub struct SmiBoard {
     smi: Smi3853,
     rom: Box<[u8]>,
     ram_base: u16,
-    ram: Box<[u8]>,
+    ram: Option<MemBlock>,
     banked: bool,
     latches: BoardLatches,
 }
 
 /// The latches on the board outside the 3853.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct BoardLatches {
     /// The bank latch of a multi-cartridge.
     #[id(1)]
@@ -82,34 +82,66 @@ pub struct BoardLatches {
     pub light: bool,
 }
 
+/// The latch a cartridge board has.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum LatchKind {
+    None,
+    Light,
+    Bank,
+}
+
+impl BoardLatches {
+    /// Bank 0, light off.
+    pub const POWER_ON: Self = Self {
+        bank: 0,
+        light: false,
+    };
+
+    /// # Errors
+    /// Rejects a latch the board does not have.
+    pub const fn validate(&self, kind: LatchKind) -> Result<(), StateError> {
+        let bank = matches!(kind, LatchKind::Bank) || self.bank == 0;
+        let light = matches!(kind, LatchKind::Light) || !self.light;
+        if bank && light {
+            Ok(())
+        } else {
+            Err(StateError::InvalidScalar)
+        }
+    }
+}
+
 impl SmiBoard {
     /// A board with only ROM: `rom` holds the bytes from `0800` on. Bytes
     /// beyond address `FFFF` are never reached.
     #[must_use]
     pub fn rom_only(rom: Box<[u8]>) -> Self {
-        Self::with_ram(rom, 0, 0)
-    }
-
-    /// A board with ROM from `0800` and `ram_len` bytes of RAM from
-    /// `ram_base`.
-    #[must_use]
-    pub fn with_ram(rom: Box<[u8]>, ram_base: u16, ram_len: usize) -> Self {
         Self {
             smi: Smi3853::new(),
             rom,
-            ram_base,
-            ram: vec![0; ram_len].into_boxed_slice(),
+            ram_base: 0,
+            ram: None,
             banked: false,
-            latches: BoardLatches::default(),
+            latches: BoardLatches::POWER_ON,
+        }
+    }
+
+    /// A board with ROM from `0800` and `ram_len` bytes of RAM from
+    /// `ram_base`. `ram` names the RAM block.
+    #[must_use]
+    pub fn with_ram(rom: Box<[u8]>, ram_base: u16, ram_len: usize, ram: MemId) -> Self {
+        Self {
+            ram_base,
+            ram: (ram_len > 0).then(|| MemBlock::new(ram, MemClass::Volatile, ram_len)),
+            ..Self::rom_only(rom)
         }
     }
 
     /// The multi-cartridge: a banked ROM and the documented RAM.
     #[must_use]
-    pub fn multi(rom: Box<[u8]>) -> Self {
+    pub fn multi(rom: Box<[u8]>, ram: MemId) -> Self {
         Self {
             banked: true,
-            ..Self::with_ram(rom, RAM_BASE, RAM_LEN)
+            ..Self::with_ram(rom, RAM_BASE, RAM_LEN, ram)
         }
     }
 
@@ -134,15 +166,25 @@ impl SmiBoard {
         &mut self.smi
     }
 
-    /// The RAM contents, empty on a board without RAM.
+    /// The RAM, if the board has any.
     #[must_use]
-    pub fn ram(&self) -> &[u8] {
-        &self.ram
+    pub const fn ram(&self) -> Option<&MemBlock> {
+        self.ram.as_ref()
     }
 
-    /// Savestate, battery and debugger access.
-    pub fn ram_mut(&mut self) -> &mut [u8] {
-        &mut self.ram
+    /// Savestate and debugger access.
+    pub fn ram_mut(&mut self) -> Option<&mut MemBlock> {
+        self.ram.as_mut()
+    }
+
+    /// Which of the latches this board can change.
+    #[must_use]
+    pub const fn latch_kind(&self) -> LatchKind {
+        if self.banked {
+            LatchKind::Bank
+        } else {
+            LatchKind::Light
+        }
     }
 
     fn rom_offset(&self, address: u16) -> Option<usize> {
@@ -162,7 +204,10 @@ impl SmiBoard {
             return None;
         }
         let offset = usize::from(address.checked_sub(self.ram_base)?);
-        (offset < self.ram.len()).then_some(offset)
+        self.ram
+            .as_ref()
+            .is_some_and(|ram| offset < ram.len())
+            .then_some(offset)
     }
 
     /// The board's decode: the address is inside its ROM or its RAM.
@@ -174,7 +219,7 @@ impl SmiBoard {
         if let Some(offset) = self.rom_offset(address) {
             Some(self.rom[offset])
         } else {
-            self.ram_offset(address).map(|offset| self.ram[offset])
+            self.ram.as_ref()?.get(self.ram_offset(address)?)
         }
     }
 }
@@ -182,7 +227,8 @@ impl SmiBoard {
 impl SmiBoard {
     fn write(&mut self, address: u16, data: u8) {
         if let Some(offset) = self.ram_offset(address) {
-            self.ram[offset] = data;
+            let stored = self.ram.as_mut().is_some_and(|ram| ram.set(offset, data));
+            debug_assert!(stored, "the decode keeps the offset in range");
         } else if self.banked {
             if address >> 12 == 3 {
                 self.latches.bank = data;
