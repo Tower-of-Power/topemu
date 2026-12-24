@@ -1,81 +1,104 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The twelve fixed-point multiplies (`doc-recalled` \[1], section "RSP CPU
-//! core"; quirk 3 of the crate header for the clamps).
+//! The multiplies and the two accumulator roundings (`hardware-verified`
+//! \[2], `op_vmul*.rs`, `op_vmac*.rs`, `op_vmud*.rs`, `op_vmad*.rs`,
+//! `op_vrnd*.rs`; quirk 3 of the crate header for the clamps).
 //!
 //! Each element is multiplied on its own and the product goes to its 48-bit
 //! accumulator: replacing it in the `VMUL*` and `VMUD*` forms, added to it
 //! in the `VMAC*` and `VMAD*` forms. The register receives one 16-bit slice
 //! of the accumulator after a clamp.
 //!
-//! | form   | operands            | product placed       | result slice     |
-//! |--------|---------------------|----------------------|------------------|
-//! | F / U  | signed × signed     | doubled              | middle           |
-//! | L      | unsigned × unsigned | shifted right 16     | low              |
-//! | M      | signed × unsigned   | as is                | middle           |
-//! | N      | unsigned × signed   | as is                | low              |
-//! | H      | signed × signed     | shifted left 16      | middle           |
+//! | form   | operands (`vs`, `vt`) | product placed       | result slice |
+//! |--------|-----------------------|----------------------|--------------|
+//! | F / U  | signed × signed       | doubled              | middle       |
+//! | L      | unsigned × unsigned   | shifted right 16     | low          |
+//! | M      | signed × unsigned     | as is                | middle       |
+//! | N      | unsigned × signed     | as is                | low          |
+//! | H      | signed × signed       | shifted left 16      | middle       |
+//! | Q      | signed × signed       | shifted left 16      | see below    |
 //!
 //! `VMULF` and `VMULU` also add the rounding constant `0x8000`; the
 //! accumulating forms `VMACF` and `VMACU` do not. The `U` forms use the
-//! unsigned clamp. `VMULQ`, `VMACQ`, `VRNDP` and `VRNDN` are ticket RSP-08.
+//! unsigned clamp.
+//!
+//! The `Q` forms and the roundings serve MPEG inverse quantisation:
+//!
+//! - `VMULQ` adds 31 to a negative product before placing it. The result is
+//!   half the upper 32 bits, clamped, with the low four bits cleared.
+//! - `VMACQ` ignores both operands. When bit 5 of the upper 32 bits is
+//!   clear it moves them 32 towards zero, unless they lie in 0..=63 already;
+//!   the result is formed as in `VMULQ`.
+//! - `VRNDP` adds `vt` to the accumulator when that is not negative, and
+//!   `VRNDN` when it is negative. An odd `vs` field, which here is a number
+//!   and not a register, shifts `vt` left by 16 first.
 
-use crate::{Vector, VectorOp, VectorUnit, select};
+use crate::{Accumulator, Vector, VectorUnit};
 
-/// Which clamp produces the result.
-#[derive(Clone, Copy)]
-enum Clamp {
-    Signed,
-    Unsigned,
-    Low,
+/// Signed × signed, doubled.
+pub(crate) const fn fraction(a: u16, b: u16) -> i64 {
+    a as i16 as i64 * b as i16 as i64 * 2
 }
 
-/// Executes a multiply with source registers `vs` and `vt`, destination
-/// `vd` and element selector `selector`. Returns `false` and changes
-/// nothing when `op` is not one of the twelve.
-pub fn multiply(
+/// Unsigned × unsigned, upper half.
+pub(crate) const fn low(a: u16, b: u16) -> i64 {
+    (a as i64 * b as i64) >> 16
+}
+
+/// Signed × unsigned.
+pub(crate) const fn middle(a: u16, b: u16) -> i64 {
+    a as i16 as i64 * b as i64
+}
+
+/// Unsigned × signed.
+pub(crate) const fn mixed(a: u16, b: u16) -> i64 {
+    a as i64 * b as i16 as i64
+}
+
+/// Signed × signed in the upper 32 bits.
+pub(crate) const fn high(a: u16, b: u16) -> i64 {
+    (a as i16 as i64 * b as i16 as i64) << 16
+}
+
+/// `VMULQ`: signed × signed in the upper 32 bits, negative products
+/// raised by 31.
+pub(crate) const fn quantised(a: u16, b: u16) -> i64 {
+    let product = a as i16 as i64 * b as i16 as i64;
+    let bias = if product < 0 { 31 } else { 0 };
+    (product + bias) << 16
+}
+
+/// `VMACQ`: the new accumulator.
+pub(crate) const fn oddify(accumulator: i64) -> i64 {
+    let upper = accumulator >> 16;
+    let step = if upper & 0x20 != 0 || (upper >= 0 && upper < 0x40) {
+        0
+    } else if upper < 0 {
+        0x20
+    } else {
+        -0x20
+    };
+    accumulator + (step << 16)
+}
+
+/// `VRNDP` and `VRNDN`: the term added when the sign matches.
+pub(crate) const fn rounding(vs_field: u32, b: u16) -> i64 {
+    let term = b as i16 as i64;
+    if vs_field & 1 != 0 { term << 16 } else { term }
+}
+
+/// Runs one multiply: `next` gives the new accumulator of an element from
+/// the two operands and the old accumulator, `slice` the result.
+pub(crate) fn accumulate(
     unit: &mut VectorUnit,
-    op: VectorOp,
-    vs: u32,
-    vt: u32,
-    vd: u32,
-    selector: u32,
-) -> bool {
-    let left = unit.registers[(vs & 31) as usize];
-    let right = select(unit.registers[(vt & 31) as usize], selector);
-    let mut out: Vector = left;
-    for (index, slot) in out.iter_mut().enumerate() {
-        let left_unsigned = i64::from(left[index]);
-        let left_signed = i64::from(left[index] as i16);
-        let right_unsigned = i64::from(right[index]);
-        let right_signed = i64::from(right[index] as i16);
-        let fraction = left_signed * right_signed * 2;
-        let low = (left_unsigned * right_unsigned) >> 16;
-        let middle = left_signed * right_unsigned;
-        let mixed = left_unsigned * right_signed;
-        let high = (left_signed * right_signed) << 16;
+    left: Vector,
+    right: Vector,
+    next: impl Fn(u16, u16, i64) -> i64,
+    slice: impl Fn(&Accumulator, usize) -> u16,
+) -> Vector {
+    core::array::from_fn(|index| {
         let previous = unit.accumulator.get(index);
-        let (value, clamp) = match op {
-            VectorOp::Vmulf => (fraction + 0x8000, Clamp::Signed),
-            VectorOp::Vmulu => (fraction + 0x8000, Clamp::Unsigned),
-            VectorOp::Vmudl => (low, Clamp::Low),
-            VectorOp::Vmudm => (middle, Clamp::Signed),
-            VectorOp::Vmudn => (mixed, Clamp::Low),
-            VectorOp::Vmudh => (high, Clamp::Signed),
-            VectorOp::Vmacf => (previous + fraction, Clamp::Signed),
-            VectorOp::Vmacu => (previous + fraction, Clamp::Unsigned),
-            VectorOp::Vmadl => (previous + low, Clamp::Low),
-            VectorOp::Vmadm => (previous + middle, Clamp::Signed),
-            VectorOp::Vmadn => (previous + mixed, Clamp::Low),
-            VectorOp::Vmadh => (previous + high, Clamp::Signed),
-            _ => return false,
-        };
-        unit.accumulator.set(index, value);
-        *slot = match clamp {
-            Clamp::Signed => unit.accumulator.clamp_signed(index),
-            Clamp::Unsigned => unit.accumulator.clamp_unsigned(index),
-            Clamp::Low => unit.accumulator.clamp_low(index),
-        };
-    }
-    unit.registers[(vd & 31) as usize] = out;
-    true
+        unit.accumulator
+            .set(index, next(left[index], right[index], previous));
+        slice(&unit.accumulator, index)
+    })
 }

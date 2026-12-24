@@ -31,10 +31,16 @@ acknowledge, the ROM versions or the clock. Its table for enabling key events co
 itself about the reply. The bit packing of the pointer coordinates and of the key code was not
 read in detail in this run.
 
+MAME, `src/mame/philips/cdislavehle.cpp:55-415` at commit
+`6d6de13e5f388ada44a7a1aa39e3ea1d6876563a` (emulator, single source) answers the messages without
+running the microcontroller's program. It gives the messages of channel D, the audio, display and
+status messages of channel C, the packing of the pointer coordinates, and chosen answer delays.
+Channel B, three messages of channel D, the key code packing and the real delays stay open.
+
 ## Current behaviour
 
-`top_cdi::slave` recognises the listed first bytes and their lengths and names the flag bits.
-Nothing answers a command, and no interrupt is raised.
+`top_cdi::slave::Slave` answers as that model does. It produces no key events, and it accepts the
+messages with no known effect without acting on them.
 
 ## How to resolve
 

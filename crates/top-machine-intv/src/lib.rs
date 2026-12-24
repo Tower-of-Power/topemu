@@ -48,8 +48,6 @@
 //!
 //! Written from the specifications in the three crates named above. No
 //! emulator source, vendor source or firmware disassembly was consulted.
-//! Never compiled at the time of writing: the crate is outside the
-//! workspace until integration.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -59,6 +57,9 @@ extern crate alloc;
 mod board;
 mod cartridge;
 mod machine;
+
+#[cfg(test)]
+mod tests;
 
 pub use board::{Board, Firmware, LEFT, RIGHT};
 pub use cartridge::Cartridge;

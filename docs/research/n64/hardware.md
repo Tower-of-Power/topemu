@@ -418,7 +418,7 @@ exists; this list reserves the questions.
 | U-5102 | `Random` register sequence relative to instruction timing |
 | U-5103 | Bus and cache-refill timing of the SysAD interface in RCP cycles |
 | U-5120 | Generating rule of the RSP reciprocal and inverse-square-root tables, from documentation |
-| U-5121 | RSP behaviour of reserved vector opcodes and of out-of-range element fields |
+| U-5121 | What the reserved scalar opcodes of the RSP do |
 | U-5122 | RSP pipeline timing visible to the main processor (halt, single-step, DMA overlap) |
 | U-5135 | RDP command timing: when `DP_STATUS` busy bits clear relative to pixels written |
 | U-5136 | Texture-load edge cases that the GPU reference lists as gaps |

@@ -3205,6 +3205,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-aica"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-antic"
 version = "0.1.0"
 dependencies = [
@@ -3341,6 +3348,15 @@ dependencies = [
  "top-cheats",
  "top-state",
  "top-time",
+]
+
+[[package]]
+name = "top-cdi"
+version = "0.1.0"
+dependencies = [
+ "top-mcd212",
+ "top-scc68070",
+ "top-state",
 ]
 
 [[package]]
@@ -3714,6 +3730,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-intv"
+version = "0.1.0"
+dependencies = [
+ "top-cp1610",
+ "top-state",
+]
+
+[[package]]
 name = "top-io"
 version = "0.1.0"
 dependencies = [
@@ -3872,6 +3896,15 @@ dependencies = [
  "top-time",
  "top-vdp",
  "top-z80",
+]
+
+[[package]]
+name = "top-machine-intv"
+version = "0.1.0"
+dependencies = [
+ "top-cp1610",
+ "top-intv",
+ "top-stic",
 ]
 
 [[package]]
@@ -4212,6 +4245,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-ppc"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-ppu"
 version = "0.1.0"
 dependencies = [
@@ -4279,6 +4319,13 @@ dependencies = [
 
 [[package]]
 name = "top-riot"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-rsp"
 version = "0.1.0"
 dependencies = [
  "top-state",
@@ -4440,6 +4487,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-sm8521"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-smpc"
 version = "0.1.0"
 dependencies = [
@@ -4532,6 +4586,13 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "top-stic"
+version = "0.1.0"
+dependencies = [
+ "top-state",
 ]
 
 [[package]]

@@ -176,13 +176,11 @@ impl Board {
                     _ => FLOATING_BUS,
                 };
             }
-            Some(Target::ModeStrobe) => {
-                // The strobe acts; another device may still drive the bus.
-                if window == Window::Registers {
-                    self.stic.read(MODE_SELECT);
-                }
+            // The strobe acts; another device may still drive the bus.
+            Some(Target::ModeStrobe) if window == Window::Registers => {
+                self.stic.read(MODE_SELECT);
             }
-            None => {}
+            Some(Target::ModeStrobe) | None => {}
         }
         if let Some(region) = memory::region(address, self.profile.model.has_extension()) {
             return self.read_console(region);

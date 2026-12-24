@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Vector unit state: registers, accumulator, flags (`doc-recalled` \[1]).
+//! Vector unit state: registers, accumulator, flags.
 
 use top_state::pod_struct;
 
@@ -84,6 +84,14 @@ impl Accumulator {
         }
     }
 
+    /// Half the upper 32 bits, clamped to a signed 16-bit value, with the low
+    /// four bits cleared: the slice `VMULQ` and `VMACQ` return.
+    #[must_use]
+    pub fn clamp_quantised(&self, index: usize) -> u16 {
+        let half = self.upper(index) >> 1;
+        half.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as u16 & 0xfff0
+    }
+
     /// The low slice, unless the upper 32 bits overflow a signed 16-bit
     /// value: then 0 when negative and `0xFFFF` when positive (quirk 3).
     #[must_use]
@@ -116,6 +124,30 @@ pub struct VectorUnit {
     pub divide_out: u16,
     /// Whether `divide_in` holds a value for the next "low" instruction.
     pub divide_in_loaded: bool,
+}
+
+impl VectorUnit {
+    /// `CFC2`: a flag register. Bits 1..0 of `index` select `vco`, `vcc` or
+    /// `vce`, and 3 reads as 2. The 16-bit registers are sign-extended
+    /// (`hardware-verified` \[2], `op_cfc2_ctc2.rs`).
+    #[must_use]
+    pub const fn read_control(&self, index: u32) -> u32 {
+        match index & 3 {
+            0 => self.vco as i16 as u32,
+            1 => self.vcc as i16 as u32,
+            _ => self.vce as u32,
+        }
+    }
+
+    /// `CTC2`: writes a flag register, selected as in
+    /// [`VectorUnit::read_control`].
+    pub const fn write_control(&mut self, index: u32, value: u32) {
+        match index & 3 {
+            0 => self.vco = value as u16,
+            1 => self.vcc = value as u16,
+            _ => self.vce = value as u8,
+        }
+    }
 }
 
 /// Scalar registers of the core.
