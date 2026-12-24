@@ -62,6 +62,13 @@ pub mod func {
     pub const ALWAYS: u32 = 0x0207;
 }
 
+/// Buffers named by `glClear`.
+pub mod clear_bit {
+    pub const DEPTH: u32 = 0x0100;
+    pub const STENCIL: u32 = 0x0400;
+    pub const COLOR: u32 = 0x4000;
+}
+
 /// Blend factors.
 pub mod blend {
     pub const ZERO: u32 = 0;
@@ -87,7 +94,8 @@ pub mod stencil_op {
     pub const INVERT: u32 = 0x150A;
 }
 
-/// Logical operations (`glLogicOp`): `CLEAR` + n for the sixteen operations.
+/// Logical operations (`glLogicOp`): `CLEAR` + n for the sixteen operations. The bits of n,
+/// from the lowest, are the results for source and stored bits 1 1, 1 0, 0 1 and 0 0.
 pub mod logic_op {
     pub const CLEAR: u32 = 0x1500;
     pub const COPY: u32 = 0x1503;
@@ -136,6 +144,31 @@ pub mod tex_env {
     pub const CONSTANT: u32 = 0x8576;
     pub const PRIMARY_COLOR: u32 = 0x8577;
     pub const PREVIOUS: u32 = 0x8578;
+    pub const ADD_SIGNED: u32 = 0x8574;
+    pub const INTERPOLATE: u32 = 0x8575;
+    pub const SUBTRACT: u32 = 0x84E7;
+    pub const DOT3_RGB: u32 = 0x86AE;
+    pub const DOT3_RGBA: u32 = 0x86AF;
+}
+
+/// Targets and parameter names of `glTexEnv`. Arguments 1 and 2 of the combiners follow
+/// argument 0.
+pub mod tex_env_name {
+    /// The target of all names but the last.
+    pub const TEXTURE_ENV: u32 = 0x2300;
+    pub const MODE: u32 = 0x2200;
+    pub const COLOR: u32 = 0x2201;
+    pub const COMBINE_RGB: u32 = 0x8571;
+    pub const COMBINE_ALPHA: u32 = 0x8572;
+    pub const RGB_SCALE: u32 = 0x8573;
+    pub const ALPHA_SCALE: u32 = 0x0D1C;
+    pub const SRC0_RGB: u32 = 0x8580;
+    pub const SRC0_ALPHA: u32 = 0x8588;
+    pub const OPERAND0_RGB: u32 = 0x8590;
+    pub const OPERAND0_ALPHA: u32 = 0x8598;
+    /// The target of [`COORD_REPLACE_OES`].
+    pub const POINT_SPRITE_OES: u32 = 0x8861;
+    pub const COORD_REPLACE_OES: u32 = 0x8862;
 }
 
 /// Texture filters and wrap modes.

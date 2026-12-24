@@ -8,7 +8,8 @@
 //! entry points (ticket G-03), so the errors of a wrong parameter name are theirs.
 //!
 //! Not here, because they do more than store: matrix mode and stacks (G-02), vertex arrays
-//! and their enables (G-04), lights and materials ([`crate::light`]), texture parameters (G-17) and the texture environment (G-19).
+//! and their enables (G-04), lights and materials ([`crate::light`]), texture
+//! parameters ([`crate::texture`]) and the texture environment ([`crate::environment`]).
 
 use crate::consts::{TEXTURE0, blend, capability, face, fog, func, hint, hint_target};
 use crate::consts::{error, logic_op, pixel_store, shade, stencil_op};

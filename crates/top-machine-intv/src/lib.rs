@@ -93,7 +93,7 @@ mod tests;
 pub use board::{Board, Firmware, FirmwareImage, LEFT, RIGHT};
 pub use cartridge::Cartridge;
 pub use machine::Machine;
-pub use output::{BORDER, FieldTarget, LINE_CODES};
+pub use output::{BORDER, FIELD_LINES, FIRST_RASTER, FieldTarget, LINE_CODES};
 pub use run::{Intellivision, IntellivisionExt, PowerOnError};
 pub use state::{Parameters, Scalars};
 pub use top_intv::{
@@ -101,6 +101,7 @@ pub use top_intv::{
     controller::{Action, Contacts, Key},
     profile::{BoardProfile, FirmwareRole, LaunchError, Model, VideoStandard},
 };
+pub use top_stic::palette;
 
 /// Revision of the machine's timing and behaviour. A change that makes an old
 /// state or movie continue differently raises it.

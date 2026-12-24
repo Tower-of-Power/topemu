@@ -1,16 +1,22 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Operation-word classification for the MC68020 instruction set.
+//! Operation-word decoding for the MC68020 instruction set.
 //!
 //! [`decode`] maps the first word of an instruction to its instruction
-//! family from the fixed bits of the encoding. (Official \[2], the
-//! instruction format of each instruction and the operation code map.)
+//! family, or to [`Mnemonic::Undefined`] when the fixed bits select no
+//! instruction or the addressing mode is one the instruction does not
+//! allow. (Official \[2], the instruction format and the addressing-mode
+//! table of each instruction.) [`Operand`] names the sets of modes.
 //!
-//! This is the first stage only. It does not yet reject effective-address
-//! modes an instruction does not allow, and instructions that are told
-//! apart by their second word (`CHK2` from `CMP2`, `MULU.L` from `MULS.L`,
-//! `DIVU.L` from `DIVS.L`) share one family. Both belong to plan ticket
-//! C-2; until then an encoding with an illegal addressing mode is
-//! classified as its family instead of [`Mnemonic::Undefined`].
+//! Families that the first word cannot tell apart share one
+//! [`Mnemonic`]: `CHK2` and `CMP2`, the long multiplies, the long divides.
+//! [`crate::second`] reads the word that selects.
+//!
+//! Against the MC68000 the first word only gained instructions. The modes
+//! that an older instruction gained are: program-counter relative operands
+//! for `CMPI`, and address registers, program-counter relative operands and
+//! immediate data for `TST`. (Official \[2].)
+
+use crate::ea::Mode;
 
 /// An instruction family.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -49,7 +55,7 @@ pub enum Mnemonic {
     Bset,
     /// `MOVEP`.
     Movep,
-    /// `CHK2` or `CMP2`; bit 11 of the second word selects.
+    /// `CHK2` or `CMP2`; [`crate::second::BoundsCheck`] selects.
     Chk2Cmp2,
     /// `CALLM` (68020 only).
     Callm,
@@ -105,9 +111,10 @@ pub enum Mnemonic {
     Tas,
     /// `ILLEGAL` (`$4AFC`).
     Illegal,
-    /// `MULU.L` or `MULS.L`; the second word selects.
+    /// `MULU.L` or `MULS.L`; [`crate::second::LongArithmetic`] selects.
     MulLong,
-    /// `DIVU.L`, `DIVS.L` and their `DIVUL` / `DIVSL` forms.
+    /// `DIVU.L`, `DIVS.L` and their `DIVUL` / `DIVSL` forms, selected as
+    /// for [`Self::MulLong`].
     DivLong,
     /// `TRAP #n`.
     Trap,
@@ -252,9 +259,172 @@ const fn register_mode(op: u16) -> bool {
     mode(op) < 2
 }
 
+/// The addressing modes an instruction accepts for the effective address in
+/// bits 5 to 0 of its first word.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Operand {
+    /// Every mode.
+    Any,
+    /// Every mode but `An`.
+    Data,
+    /// The data modes without immediate data.
+    DataNotImmediate,
+    /// Alterable modes, `An` included.
+    Alterable,
+    /// Modes both data and alterable.
+    DataAlterable,
+    /// Modes both memory and alterable.
+    MemoryAlterable,
+    /// Control modes: an address without a side effect.
+    Control,
+    /// Control alterable modes and `-(An)`: `MOVEM` to memory.
+    StoreMultiple,
+    /// Control modes and `(An)+`: `MOVEM` from memory.
+    LoadMultiple,
+    /// `Dn` or a control mode: bit fields that are only read.
+    Field,
+    /// `Dn` or a control alterable mode: bit fields that are written.
+    FieldAlterable,
+}
+
+impl Operand {
+    /// True when `mode` belongs to the set.
+    #[must_use]
+    pub const fn allows(self, mode: Mode) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Data => mode.is_data(),
+            Self::DataNotImmediate => mode.is_data() && !matches!(mode, Mode::Immediate),
+            Self::Alterable => mode.is_alterable(),
+            Self::DataAlterable => mode.is_data() && mode.is_alterable(),
+            Self::MemoryAlterable => mode.is_memory() && mode.is_alterable(),
+            Self::Control => mode.is_control(),
+            Self::StoreMultiple => {
+                (mode.is_control() && mode.is_alterable()) || matches!(mode, Mode::PreDecrement(_))
+            }
+            Self::LoadMultiple => mode.is_control() || matches!(mode, Mode::PostIncrement(_)),
+            Self::Field => mode.is_control() || matches!(mode, Mode::DataRegister(_)),
+            Self::FieldAlterable => {
+                (mode.is_control() && mode.is_alterable()) || matches!(mode, Mode::DataRegister(_))
+            }
+        }
+    }
+
+    /// The set without `An` when `byte` is set: an address register has no
+    /// byte operand.
+    const fn sized(self, byte: bool) -> Self {
+        match self {
+            Self::Any if byte => Self::Data,
+            Self::Alterable if byte => Self::DataAlterable,
+            other => other,
+        }
+    }
+}
+
+/// The modes the instruction `family` accepts in the first word `op`, or
+/// `None` when that word has no effective address in bits 5 to 0.
+#[must_use]
+pub const fn operand(family: Mnemonic, op: u16) -> Option<Operand> {
+    let byte = size(op) == 0;
+    // Bit 8 is the direction of the two-operand instructions: set when the
+    // effective address is the destination.
+    let to_memory = op & 0x0100 != 0;
+    Some(match family {
+        Mnemonic::Ori
+        | Mnemonic::Andi
+        | Mnemonic::Eori
+        | Mnemonic::Subi
+        | Mnemonic::Addi
+        | Mnemonic::Bchg
+        | Mnemonic::Bclr
+        | Mnemonic::Bset
+        | Mnemonic::Negx
+        | Mnemonic::MoveFromSr
+        | Mnemonic::Clr
+        | Mnemonic::MoveFromCcr
+        | Mnemonic::Neg
+        | Mnemonic::Not
+        | Mnemonic::Nbcd
+        | Mnemonic::Tas
+        | Mnemonic::Scc
+        | Mnemonic::Eor => Operand::DataAlterable,
+        // The bit number comes from a register or from an immediate word.
+        Mnemonic::Btst if to_memory => Operand::Data,
+        Mnemonic::Btst | Mnemonic::Cmpi => Operand::DataNotImmediate,
+        Mnemonic::Chk2Cmp2
+        | Mnemonic::Callm
+        | Mnemonic::Pea
+        | Mnemonic::Lea
+        | Mnemonic::Jsr
+        | Mnemonic::Jmp => Operand::Control,
+        Mnemonic::MoveToCcr
+        | Mnemonic::MoveToSr
+        | Mnemonic::MulLong
+        | Mnemonic::DivLong
+        | Mnemonic::Chk
+        | Mnemonic::Mulu
+        | Mnemonic::Muls
+        | Mnemonic::Divu
+        | Mnemonic::Divs => Operand::Data,
+        Mnemonic::Or | Mnemonic::And if !to_memory => Operand::Data,
+        Mnemonic::Add | Mnemonic::Sub if !to_memory => Operand::Any.sized(byte),
+        // The two-operand instructions left here write to memory.
+        Mnemonic::Or
+        | Mnemonic::And
+        | Mnemonic::Add
+        | Mnemonic::Sub
+        | Mnemonic::Cas
+        | Mnemonic::Moves
+        | Mnemonic::ShiftMemory => Operand::MemoryAlterable,
+        Mnemonic::Tst | Mnemonic::Cmp => Operand::Any.sized(byte),
+        Mnemonic::Addq | Mnemonic::Subq => Operand::Alterable.sized(byte),
+        // `MOVE` has its size in bits 13 and 12; `01` is byte.
+        Mnemonic::Move => Operand::Any.sized(op >> 12 == 1),
+        Mnemonic::Movea | Mnemonic::Adda | Mnemonic::Suba | Mnemonic::Cmpa => Operand::Any,
+        Mnemonic::MovemToMemory => Operand::StoreMultiple,
+        Mnemonic::MovemToRegisters => Operand::LoadMultiple,
+        Mnemonic::Bftst | Mnemonic::Bfextu | Mnemonic::Bfexts | Mnemonic::Bfffo => Operand::Field,
+        Mnemonic::Bfchg | Mnemonic::Bfclr | Mnemonic::Bfset | Mnemonic::Bfins => {
+            Operand::FieldAlterable
+        }
+        _ => return None,
+    })
+}
+
+/// The destination of a `MOVE`: bits 11 to 6 hold register and mode in the
+/// opposite order from a normal effective address.
+#[must_use]
+pub const fn move_destination(op: u16) -> Option<Mode> {
+    Mode::decode((opmode(op) << 3) | ((op >> 9) & 7))
+}
+
 /// The family of the instruction whose first word is `op`.
 #[must_use]
 pub const fn decode(op: u16) -> Mnemonic {
+    let family = family(op);
+    let Some(operand) = operand(family, op) else {
+        return family;
+    };
+    let source = match Mode::decode(op) {
+        Some(mode) => operand.allows(mode),
+        None => false,
+    };
+    let destination = match family {
+        Mnemonic::Move => match move_destination(op) {
+            Some(mode) => Operand::DataAlterable.allows(mode),
+            None => false,
+        },
+        _ => true,
+    };
+    if source && destination {
+        family
+    } else {
+        Mnemonic::Undefined
+    }
+}
+
+/// The family the fixed bits of `op` select, whatever its addressing mode.
+const fn family(op: u16) -> Mnemonic {
     match op >> 12 {
         0x0 => line_0(op),
         0x1 => line_move(op, false),

@@ -85,6 +85,35 @@ impl<'a> Interpolator<'a> {
     }
 }
 
+impl Interpolator<'_> {
+    /// How the texture coordinates of `unit` change from pixel to pixel at `weights`: s and t
+    /// along x, then along y. `steps` comes from [`crate::raster::weight_steps`].
+    #[must_use]
+    pub(crate) fn slopes(
+        &self,
+        weights: [i128; 3],
+        steps: &[[i128; 3]; 2],
+        unit: usize,
+    ) -> [[Wide; 2]; 2] {
+        let scale = |weights: [i128; 3]| {
+            let weights = weights.map(Wide::from_wide_int);
+            [0, 1, 2].map(|i| weights[i].times(self.inverse_w[i]))
+        };
+        let part = |weights: &[Wide; 3], i| self.mix(weights, |c| c.tex_coord[unit][i]);
+        let here = scale(weights);
+        let q = part(&here, 3);
+        // s = S / Q with S and Q linear in x and y, so s' = (S' Q - S Q') / Q².
+        steps.map(|step| {
+            let step = scale(step);
+            let q_step = part(&step, 3);
+            [0, 1].map(|i| {
+                let across = part(&step, i).times(q).minus(part(&here, i).times(q_step));
+                across.divided_by(q.times(q))
+            })
+        })
+    }
+}
+
 impl Context {
     /// Give all corners of a primitive one colour when shading is flat. The corners are in the
     /// order of [`crate::assembly::Primitive`], where the last one has the colour, and not

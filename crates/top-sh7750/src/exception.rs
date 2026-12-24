@@ -17,7 +17,7 @@
 //! | Interrupts | VBR + `0x600` | INTEVT |
 //!
 //! A user break with `BRCR.UBDE` set goes to DBR instead of VBR + `0x100`
-//! (**\[2] UBC chapter; medium**, not modelled yet).
+//! (\[2] §20.4; [`crate::ubc`]).
 //!
 //! # Register map
 //!

@@ -101,6 +101,24 @@ impl Intellivision {
         synced.set_cut(Time::md(0));
         Ok(System::from_synced(synced))
     }
+
+    /// A new console with the firmware and the cartridge of `system`, powered
+    /// on at tick zero.
+    ///
+    /// # Errors
+    /// See [`Self::power_on`].
+    pub fn power_cycle(
+        system: &System<Self>,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, PowerOnError> {
+        let board = system.machine().board();
+        Self::power_on(
+            board.profile(),
+            board.firmware().clone(),
+            board.cartridge().map(Cartridge::replugged),
+            instance,
+        )
+    }
 }
 
 impl Composition for Intellivision {
@@ -210,6 +228,9 @@ pub trait IntellivisionExt {
     where
         X::Obs: Rewind;
 
+    /// Index of the next frame of the 48 kHz grid.
+    fn intv_audio_position(&self) -> u64;
+
     /// The interval from the cut to the next field boundary. None when no
     /// representable boundary is left.
     fn intv_field_target(&self) -> Option<FieldTarget>;
@@ -289,6 +310,10 @@ impl IntellivisionExt for System<Intellivision> {
         X::Obs: Rewind,
     {
         run_with_output(self, exec, target, recovery, sink)
+    }
+
+    fn intv_audio_position(&self) -> u64 {
+        self.machine().board().mixer().index()
     }
 
     fn intv_field_target(&self) -> Option<FieldTarget> {
