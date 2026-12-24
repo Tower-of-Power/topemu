@@ -40,6 +40,15 @@ peak RSS, and scheduler symbol counts in its description.
 
 ## Registering family, chip and library crates
 
+A new folder under `crates/` or `apps/` with a `Cargo.toml` is a workspace
+member as soon as it exists. Do not add it to `members` in the root
+`Cargo.toml`. Commit the `Cargo.lock` entry that Cargo writes for it. A crate
+that must stay out of the workspace, for example because it does not compile
+yet, goes into the sorted `exclude` list there and leaves the list when it
+joins. Only a crate under `tools/` needs its own line in `members`. A folder
+under `crates/` or `apps/` with no `Cargo.toml` makes every Cargo command fail:
+remove what an old branch left behind.
+
 At the end of the new crate's `Cargo.toml`, add `[package.metadata.top-arch]`
 with `layer = "family"`, `layer = "chip"` or `layer = "library"`. The optional `deps` list names
 allowed workspace edges beyond the foundation. A family may name only
