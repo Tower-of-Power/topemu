@@ -106,7 +106,8 @@ pub enum DomainId {
     /// Amiga CD32 grid with one rate for both video standards (ADR-0057):
     /// 401.31 GHz ticks.
     Cd32 = 24,
-    // 25 is the Nintendo 64 (ADR-0059).
+    /// Nintendo 64 grid with one rate per video standard (ADR-0059).
+    N64 = 25,
     /// Apple Pippin grid (ADR-0058): 9,702,000,000 Hz ticks.
     Pippin = 26,
     /// FM Towns Marty grid (ADR-0055).
@@ -126,6 +127,7 @@ mod dc;
 pub mod gba;
 mod jag;
 mod marty;
+mod n64;
 mod nes;
 mod odyssey2;
 mod pce;
@@ -141,6 +143,7 @@ pub use dc::DcTimebase;
 pub use gba::{GbaCut, GbaTimebase};
 pub use jag::{JagStandard, JagTimebase};
 pub use marty::MartyTimebase;
+pub use n64::{N64Standard, N64Timebase};
 pub use nes::{NesTimebase, NesTimingProfile};
 pub use odyssey2::{Odyssey2Timebase, Odyssey2TimingProfile};
 pub use pce::{PceTimeError, PceTimebase};
@@ -179,6 +182,14 @@ impl Time {
     pub const fn saturn(edge: u64) -> Self {
         Self {
             domain: DomainId::Saturn,
+            edge,
+        }
+    }
+
+    #[must_use]
+    pub const fn n64(edge: u64) -> Self {
+        Self {
+            domain: DomainId::N64,
             edge,
         }
     }
@@ -2167,6 +2178,7 @@ mod ngcd_tests {
             DomainId::Saturn,
             DomainId::Dc,
             DomainId::Cd32,
+            DomainId::N64,
             DomainId::Pippin,
             DomainId::Marty,
         ];

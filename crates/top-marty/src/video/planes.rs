@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! FM-R view of video memory \[1, section 7.5] (quirks 59-61): the window of
 //! single planes at `C0000h`, and the registers `CFF80h` to `CFF87h`, which are
-//! also ports `FF80h` to `FF87h`.
+//! also ports `FF80h` to `FF87h`. `CFF88h` reads the display register back
+//! (quirk 74).
 //!
 //! The window shows page 0 as pixels of 16 colours. A byte holds one bit of
 //! eight pixels, the first pixel in bit 7. The display register acts on layer 0,
@@ -59,9 +60,11 @@ impl Planes {
     }
 
     /// Read the register at an offset from `CFF80h`, `uptime` grid ticks after
-    /// power-on. U-4743.
+    /// power-on. U-4743. `readback` is [`Output::readback`], U-4751.
+    ///
+    /// [`Output::readback`]: super::output::Output::readback
     #[must_use]
-    pub fn read_register(&self, offset: u16, uptime: u64) -> u8 {
+    pub fn read_register(&self, offset: u16, uptime: u64, readback: bool) -> u8 {
         match offset {
             1 => self.access,
             3 => u8::from(self.half) << 4,
@@ -71,6 +74,11 @@ impl Planes {
                 let beam = Beam::at(uptime);
                 let line = u8::from(!beam.horizontal_sync()) << 7;
                 line | 0x10 | u8::from(beam.vertical_sync()) << 2
+            }
+            // The display register, with its bits in the places of a write.
+            8 if readback => {
+                let half = u8::from(self.shown_half) << 4;
+                0x40 | (self.shown & 8) << 2 | half | self.shown & 7
             }
             _ => 0xff,
         }

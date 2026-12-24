@@ -78,8 +78,10 @@
 //!    the two higher tones have one stretched phase per frame and the low
 //!    tone is two pulses per frame. An RC stage lets the sound decay in
 //!    about 50 ms unless the program rewrites the port. \[2] sheet 1
-//!    (derived), \[4] `Outputting_Sound`. The analogue stage belongs to the
-//!    audio wiring and is not in this crate yet.
+//!    (derived), \[4] `Outputting_Sound`. The decay restarts when the
+//!    selection changes, not when the same tone is written again \[8]\[9]
+//!    (consensus). [`tone::Envelope`] models it with one rate; the output
+//!    filter is not modelled (U-4102).
 //! 7. The cartridge connector has no address bus: data, the five ROMC lines,
 //!    the two clocks, INT REQ and power. A cartridge is a set of F8 memory
 //!    devices ([`slot::Cartridge`]): a row of 3851 chips ([`slot::PsuSet`])
@@ -98,6 +100,7 @@
 //! - U-4084 — The data bus value when no device drives or several do, and the firmware chips' priority input. Undriven reads give `FF`.
 //! - U-4100 — Port wiring of the 1-bit RAM boards. See [`ram_board`].
 //! - U-4101 — The addresses that switch the light of the 3853 board. See [`smi_board`].
+//! - U-4102 — The rate of the tone decay and what restarts it. See [`tone`].
 //!
 //! # References
 //!
@@ -116,6 +119,10 @@
 //! 7. `BizHawk` at commit `b477505714cbfb0656f2022e3c904c007dbe2ab1`,
 //!    `src/BizHawk.Emulation.Cores/Consoles/Fairchild/ChannelF/ChannelF.IVideoProvider.cs:13`,
 //!    read for behaviour only.
+//! 8. MAME at the commit of \[6], `src/mame/fairchild/channelf_a.cpp:62`,
+//!    read for behaviour only.
+//! 9. `BizHawk` at the commit of \[7], `ChannelF.ISoundProvider.cs:12`, read
+//!    for behaviour only.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -124,6 +131,7 @@
 extern crate alloc;
 
 pub mod board;
+pub mod cartridge;
 pub mod ports;
 pub mod ram_board;
 pub mod slot;

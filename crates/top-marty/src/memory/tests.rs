@@ -48,10 +48,10 @@ pub(crate) fn memory() -> Memory {
 fn glyph(code: u16, row: usize) -> Glyph {
     let mut m = memory();
     let [high, low] = code.to_be_bytes();
-    m.write_font_register(0x14, high);
-    m.write_font_register(0x15, low);
+    m.write_font_register(0x14, high, false);
+    m.write_font_register(0x15, low, false);
     for _ in 0..row {
-        m.read_font_register(0x17);
+        m.read_font_register(0x17, false);
     }
     m.latches.glyph
 }
@@ -285,46 +285,80 @@ fn the_font_port_steps_through_the_rows() {
     let mut m = memory();
     let font = |offset| pattern(Part::Font, offset);
     // The first kanji of the code. Bit 7 of its high byte is ignored.
-    m.write_font_register(0x14, 0xb0);
-    m.write_font_register(0x15, 0x21);
+    m.write_font_register(0x14, 0xb0, false);
+    m.write_font_register(0x15, 0x21, false);
     for row in (0..16).chain(0..3) {
         let place = 0x401 * 32 + row * 2;
-        assert_eq!(m.read_font_register(0x14), 0x80);
+        assert_eq!(m.read_font_register(0x14, false), 0x80);
         // Only a read of the right byte steps.
         for _ in 0..2 {
-            assert_eq!(m.read_font_register(0x16), font(place));
-            assert_eq!(m.peek_font_register(0x17), font(place + 1));
+            assert_eq!(m.read_font_register(0x16, false), font(place));
+            assert_eq!(m.peek_font_register(0x17, false), font(place + 1));
         }
-        assert_eq!(m.read_font_register(0x17), font(place + 1));
+        assert_eq!(m.read_font_register(0x17, false), font(place + 1));
     }
     // A write steps too. The high byte keeps the row, and the low byte starts
     // the character again.
-    m.write_font_register(0x17, 0);
-    m.write_font_register(0x14, 0x31);
-    assert_eq!(m.read_font_register(0x16), font(0x421 * 32 + 4 * 2));
-    m.write_font_register(0x15, 0x22);
-    assert_eq!(m.read_font_register(0x16), font(0x422 * 32));
+    m.write_font_register(0x17, 0, false);
+    m.write_font_register(0x14, 0x31, false);
+    assert_eq!(m.read_font_register(0x16, false), font(0x421 * 32 + 4 * 2));
+    m.write_font_register(0x15, 0x22, false);
+    assert_eq!(m.read_font_register(0x16, false), font(0x422 * 32));
     // A write to the left half does nothing.
-    m.read_font_register(0x17);
+    m.read_font_register(0x17, false);
     let before = m.latches;
-    m.write_font_register(0x16, 0xff);
+    m.write_font_register(0x16, 0xff, false);
     assert_eq!(m.latches, before);
     // The rest of the block is not the font's.
     for offset in (0..0x14).chain([0x15, 0x18]).chain(0x19..0x80) {
         let before = m.latches;
-        assert_eq!(m.read_font_register(offset), 0xff, "{offset:x}");
+        assert_eq!(m.read_font_register(offset, false), 0xff, "{offset:x}");
         if !matches!(offset, 0x15 | 0x19) {
-            m.write_font_register(offset, 0xff);
+            m.write_font_register(offset, 0xff, false);
         }
         assert_eq!(m.latches, before);
     }
+}
+
+// `single-source (Geartowns)`, U-4751.
+#[test]
+fn the_font_registers_read_back() {
+    let mut m = memory();
+    m.write_font_register(0x14, 0xb1, false);
+    m.write_font_register(0x15, 0xa2, false);
+    m.write_font_register(0x19, 0xff, false);
+    for _ in 0..5 {
+        m.read_font_register(0x17, false);
+    }
+    let registers = [(0x19, 0x01), (0x1c, 0x31), (0x1d, 0xa2), (0x1e, 0x05)];
+    let before = m.latches;
+    for (offset, value) in registers {
+        assert_eq!(m.read_font_register(offset, true), value, "{offset:x}");
+        assert_eq!(m.read_font_register(offset, false), 0xff, "{offset:x}");
+    }
+    // The switch changes no other register.
+    for offset in (0..0x80).filter(|&offset| registers.iter().all(|r| r.0 != offset)) {
+        let read = |readback| m.peek_font_register(offset, readback);
+        assert_eq!(read(true), read(false), "{offset:x}");
+    }
+    // The code takes no write here, and the row takes one with the switch on.
+    m.write_font_register(0x1c, 0x55, true);
+    m.write_font_register(0x1d, 0x55, true);
+    m.write_font_register(0x1e, 0x0a, false);
+    assert_eq!(m.latches, before);
+    m.write_font_register(0x1e, 0xfa, true);
+    assert_eq!(m.read_font_register(0x1e, true), 0x0a);
+    let glyph = m.latches.glyph;
+    assert_eq!(glyph.place(), before.glyph.place() + 5 * 2);
+    m.write_font_register(0x19, 0xfe, true);
+    assert_eq!(m.read_font_register(0x19, true), 0x00);
 }
 
 #[test]
 fn the_font_window_has_a_register() {
     let mut m = memory();
     for (value, on) in [(0xff, true), (0xfe, false), (0x01, true)] {
-        m.write_font_register(0x19, value);
+        m.write_font_register(0x19, value, false);
         assert_eq!(m.latches.font_window, on);
     }
 }

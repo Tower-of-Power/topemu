@@ -10,3 +10,5 @@
 434c4155 1 852a53e0057eaa25
 # Timed controller changes and turning encoders.
 434c494e 1 a646fc26fc935b16
+# Reset button, its line and what the processor took from it.
+434c5253 1 3549bfb5ccd60c1d

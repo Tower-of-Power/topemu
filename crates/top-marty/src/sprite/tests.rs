@@ -4,9 +4,12 @@ use alloc::vec::Vec;
 use top_state::{MemClass, MemId};
 
 use super::*;
-use crate::clock::{GRID_HZ, MICROSECOND};
+use crate::clock::{GRID_HZ, LINE, MICROSECOND};
 use crate::map::SPRITE_RAM_SIZE;
+use crate::video::access;
+use crate::video::crtc::Crtc;
 use crate::video::layer::VRAM_SIZE;
+use crate::video::output::Output;
 
 const BUSY: u8 = 2;
 
@@ -19,6 +22,11 @@ fn memory() -> MemBlock {
         key: 1,
     };
     MemBlock::new(id, MemClass::Volatile, VRAM_SIZE)
+}
+
+/// Without a display controller that runs.
+fn no_fetch(_: u64) -> Option<Fetch> {
+    None
 }
 
 fn set(sprites: &mut Sprites, register: u8, value: u8) {
@@ -48,7 +56,7 @@ fn busy_time(sprites: &Sprites, from: u64, vram: &mut MemBlock) -> u64 {
         let middle = low.midpoint(high);
         let mut copy = *sprites;
         copy.enabled = false;
-        copy.advance(middle, &HIDDEN, vram);
+        copy.advance(middle, &HIDDEN, vram, no_fetch);
         if copy.status() & BUSY == 0 {
             high = middle;
         } else {
@@ -97,15 +105,15 @@ fn registers_read_back_their_own_bits() {
 fn a_transfer_starts_with_the_field() {
     let mut vram = memory();
     let mut sprites = engine(16);
-    sprites.advance(FIELD - 1, &HIDDEN, &mut vram);
+    sprites.advance(FIELD - 1, &HIDDEN, &mut vram, no_fetch);
     assert_eq!(sprites.status(), 0);
     let mut shown = sprites.shown_half();
     for field in 1..6 {
         let start = field * FIELD;
-        sprites.advance(start - 1, &HIDDEN, &mut vram);
+        sprites.advance(start - 1, &HIDDEN, &mut vram, no_fetch);
         let before = sprites.status();
         assert_eq!((before & BUSY, sprites.shown_half()), (0, shown));
-        sprites.advance(start, &HIDDEN, &mut vram);
+        sprites.advance(start, &HIDDEN, &mut vram, no_fetch);
         // The busy flag rises and both halves change places.
         assert_eq!(sprites.status(), before ^ 1 | BUSY);
         assert_eq!(sprites.shown_half(), !shown);
@@ -116,10 +124,10 @@ fn a_transfer_starts_with_the_field() {
         assert!((1100 * MICROSECOND..1200 * MICROSECOND).contains(&time));
     }
     // An engine that is off shows the half of register 6.
-    sprites.advance(6 * FIELD - 1, &HIDDEN, &mut vram);
+    sprites.advance(6 * FIELD - 1, &HIDDEN, &mut vram, no_fetch);
     let work = sprites.status();
     set(&mut sprites, 1, 0);
-    sprites.advance(8 * FIELD, &HIDDEN, &mut vram);
+    sprites.advance(8 * FIELD, &HIDDEN, &mut vram, no_fetch);
     assert_eq!((sprites.status(), sprites.shown_half()), (work, false));
     set(&mut sprites, 6, 0x80);
     assert!(sprites.shown_half());
@@ -130,7 +138,7 @@ fn the_time_follows_the_measured_rate() {
     let mut vram = memory();
     let mut time = |count| {
         let mut sprites = engine(count);
-        sprites.advance(FIELD, &HIDDEN, &mut vram);
+        sprites.advance(FIELD, &HIDDEN, &mut vram, no_fetch);
         busy_time(&sprites, FIELD, &mut vram)
     };
     let nanoseconds = |ticks: u64| ticks * 1000 / MICROSECOND;
@@ -152,7 +160,7 @@ fn the_time_follows_the_measured_rate() {
 fn a_busy_engine_starts_nothing_at_vertical_sync() {
     let mut vram = memory();
     let mut sprites = engine(256);
-    sprites.advance(FIELD, &HIDDEN, &mut vram);
+    sprites.advance(FIELD, &HIDDEN, &mut vram, no_fetch);
     let (status, shown) = (sprites.status(), sprites.shown_half());
     assert_eq!(status & BUSY, BUSY);
     // It is still busy at the next sync, ends its transfer, and rests.
@@ -165,11 +173,11 @@ fn a_busy_engine_starts_nothing_at_vertical_sync() {
         (end, 0),
         (3 * FIELD - 1, 0),
     ] {
-        sprites.advance(time, &HIDDEN, &mut vram);
+        sprites.advance(time, &HIDDEN, &mut vram, no_fetch);
         assert_eq!(sprites.status(), status & 1 | busy);
         assert_eq!(sprites.shown_half(), shown);
     }
-    sprites.advance(3 * FIELD, &HIDDEN, &mut vram);
+    sprites.advance(3 * FIELD, &HIDDEN, &mut vram, no_fetch);
     assert_eq!(sprites.status(), status ^ 1);
     assert_eq!(sprites.shown_half(), !shown);
 }
@@ -178,25 +186,25 @@ fn a_busy_engine_starts_nothing_at_vertical_sync() {
 fn registers_count_from_the_next_transfer() {
     let mut vram = memory();
     let mut sprites = engine(16);
-    sprites.advance(FIELD, &HIDDEN, &mut vram);
+    sprites.advance(FIELD, &HIDDEN, &mut vram, no_fetch);
     let time = busy_time(&sprites, FIELD, &mut vram);
-    sprites.advance(FIELD + time / 2, &HIDDEN, &mut vram);
+    sprites.advance(FIELD + time / 2, &HIDDEN, &mut vram, no_fetch);
     set(&mut sprites, 6, 0x80);
     assert!(!sprites.shown_half());
     set(&mut sprites, 0, 0);
     set(&mut sprites, 1, 0);
     // The engine goes on, and layer 1 shows the half of register 6 at once.
     assert!(sprites.shown_half());
-    sprites.advance(FIELD + time - 1, &HIDDEN, &mut vram);
+    sprites.advance(FIELD + time - 1, &HIDDEN, &mut vram, no_fetch);
     assert_eq!(sprites.status() & BUSY, BUSY);
-    sprites.advance(FIELD + time, &HIDDEN, &mut vram);
+    sprites.advance(FIELD + time, &HIDDEN, &mut vram, no_fetch);
     assert_eq!(sprites.status() & BUSY, 0);
     // The enable has to be set at the sync.
-    sprites.advance(2 * FIELD, &HIDDEN, &mut vram);
+    sprites.advance(2 * FIELD, &HIDDEN, &mut vram, no_fetch);
     set(&mut sprites, 1, 0x83);
-    sprites.advance(3 * FIELD - 1, &HIDDEN, &mut vram);
+    sprites.advance(3 * FIELD - 1, &HIDDEN, &mut vram, no_fetch);
     assert_eq!(sprites.status() & BUSY, 0);
-    sprites.advance(3 * FIELD, &HIDDEN, &mut vram);
+    sprites.advance(3 * FIELD, &HIDDEN, &mut vram, no_fetch);
     assert_eq!(sprites.status() & BUSY, BUSY);
     let next = busy_time(&sprites, 3 * FIELD, &mut vram);
     assert_eq!(next - time, 240 * ENTRY);
@@ -212,7 +220,7 @@ fn the_first_two_lines_clear_the_half() {
         // The first transfer draws the second half.
         let base = HALVES + (field as usize % 2) * HALF;
         assert!(vram.write(base, &pattern));
-        sprites.advance(field * FIELD + CLEAR / 2, &HIDDEN, &mut vram);
+        sprites.advance(field * FIELD + CLEAR / 2, &HIDDEN, &mut vram, no_fetch);
         let done = vram.bytes()[base..base + HALF]
             .chunks_exact(PATTERN)
             .take_while(|&lines| lines == pattern)
@@ -220,14 +228,14 @@ fn the_first_two_lines_clear_the_half() {
         // The pattern itself and 64 copies.
         assert_eq!(done, 65);
         assert_eq!(vram.bytes()[base + 65 * PATTERN], 0xee);
-        sprites.advance(field * FIELD + CLEAR, &HIDDEN, &mut vram);
+        sprites.advance(field * FIELD + CLEAR, &HIDDEN, &mut vram, no_fetch);
         assert!(
             vram.bytes()[base..base + HALF]
                 .chunks_exact(PATTERN)
                 .all(|lines| lines == pattern)
         );
         // Nothing else changes, then or later.
-        sprites.advance((field + 1) * FIELD - 1, &HIDDEN, &mut vram);
+        sprites.advance((field + 1) * FIELD - 1, &HIDDEN, &mut vram, no_fetch);
         let other =
             |range: core::ops::Range<usize>| vram.bytes()[range].iter().all(|&byte| byte == 0xee);
         assert!(other(0..base) && other(base + HALF..VRAM_SIZE));
@@ -242,14 +250,14 @@ fn a_change_of_the_pattern_shows_in_the_later_copies() {
     assert!(vram.fill(base, PATTERN, 1));
     // The time of the tenth copy, and the moment before.
     let tenth = FIELD + (10 * CLEAR).div_ceil(PIECES);
-    sprites.advance(tenth - 1, &HIDDEN, &mut vram);
+    sprites.advance(tenth - 1, &HIDDEN, &mut vram, no_fetch);
     assert_eq!(vram.bytes()[base + 9 * PATTERN], 1);
     assert_eq!(vram.bytes()[base + 10 * PATTERN], 0);
     assert!(vram.fill(base, PATTERN, 2));
-    sprites.advance(tenth, &HIDDEN, &mut vram);
+    sprites.advance(tenth, &HIDDEN, &mut vram, no_fetch);
     assert_eq!(vram.bytes()[base + 10 * PATTERN], 2);
     assert_eq!(vram.bytes()[base + 11 * PATTERN], 0);
-    sprites.advance(FIELD + CLEAR, &HIDDEN, &mut vram);
+    sprites.advance(FIELD + CLEAR, &HIDDEN, &mut vram, no_fetch);
     for piece in 1..HALF / PATTERN {
         let value = if piece < 10 { 1 } else { 2 };
         let at = base + piece * PATTERN;
@@ -279,7 +287,7 @@ fn a_cut_of_the_time_changes_nothing() {
             for end in [start + CLEAR / 3, start + CLEAR, start + FIELD - 1] {
                 while time < end {
                     time = time.saturating_add(step).min(end);
-                    sprites.advance(time, &HIDDEN, &mut vram);
+                    sprites.advance(time, &HIDDEN, &mut vram, no_fetch);
                 }
                 seen.push((sprites, vram.bytes().to_vec()));
                 assert!(vram.fill(HALVES, 1, !field as u8));
@@ -298,11 +306,11 @@ fn a_cut_of_the_time_changes_nothing() {
 fn a_reset_stops_the_engine() {
     let mut vram = memory();
     let mut sprites = engine(16);
-    sprites.advance(FIELD + CLEAR, &HIDDEN, &mut vram);
+    sprites.advance(FIELD + CLEAR, &HIDDEN, &mut vram, no_fetch);
     sprites.reset();
     assert_eq!((sprites.status(), sprites.shown_half()), (0, false));
     assert_eq!(sprites.validate(FIELD + CLEAR), Ok(()));
-    sprites.advance(2 * FIELD, &HIDDEN, &mut vram);
+    sprites.advance(2 * FIELD, &HIDDEN, &mut vram, no_fetch);
     assert_eq!(sprites.status(), 0);
 }
 
@@ -311,12 +319,12 @@ fn states_outside_a_run_are_not_valid() {
     let mut vram = memory();
     let mut sprites = engine(256);
     for time in (0..200).map(|step| step * FIELD / 40) {
-        sprites.advance(time, &HIDDEN, &mut vram);
+        sprites.advance(time, &HIDDEN, &mut vram, no_fetch);
         assert_eq!(sprites.validate(time), Ok(()));
         assert!(sprites.validate(time + 1).is_err());
     }
     let mut good = engine(16);
-    good.advance(FIELD + CLEAR, &HIDDEN, &mut vram);
+    good.advance(FIELD + CLEAR, &HIDDEN, &mut vram, no_fetch);
     let now = good.now;
     let bad = [
         Sprites { index: 8, ..good },
@@ -343,8 +351,11 @@ fn states_outside_a_run_are_not_valid() {
             busy: false,
             ..good
         },
+        // Lost time without a transfer.
         Sprites {
-            elapsed: CLEAR - 1,
+            busy: false,
+            elapsed: 0,
+            held: 1,
             ..good
         },
         // A transfer that began at power-on.
@@ -405,9 +416,9 @@ fn a_later_entry_covers_an_earlier_one() {
     let ram = index(&[[100, 50, 128, 0], [104, 50, 128, 0x4000]]);
     let mut vram = cleared();
     let mut sprites = engine(2);
-    sprites.advance(start_of(1), &ram, &mut vram);
+    sprites.advance(start_of(1), &ram, &mut vram, no_fetch);
     assert_eq!([103, 104, 116].map(|x| pixel(&vram, x, 50)), [3, 4, 0xeeee]);
-    sprites.advance(start_of(2), &ram, &mut vram);
+    sprites.advance(start_of(2), &ram, &mut vram, no_fetch);
     assert_eq!(
         [103, 104, 116].map(|x| pixel(&vram, x, 50)),
         [3, 0x8000, 0x800c]
@@ -422,7 +433,7 @@ fn a_later_entry_covers_an_earlier_one() {
 fn a_transfer_begins_at_the_first_entry() {
     let ram = index(&[[100, 50, 128, 0], [150, 50, 128, 0]]);
     let mut vram = cleared();
-    engine(1).advance(2 * FIELD - 1, &ram, &mut vram);
+    engine(1).advance(2 * FIELD - 1, &ram, &mut vram, no_fetch);
     assert_eq!(pixel(&vram, 101, 50), 0xeeee);
     assert_eq!(pixel(&vram, 151, 50), 1);
 }
@@ -437,18 +448,23 @@ fn the_pixels_spread_over_the_time_of_the_entry() {
             .take_while(|&at| pixel(vram, 100 + at % 16, 50 + at / 16) != 0xeeee)
             .count()
     };
-    sprites.advance(start_of(0) + LEAD, &ram, &mut vram);
+    sprites.advance(start_of(0) + LEAD, &ram, &mut vram, no_fetch);
     assert_eq!(drawn(&vram), 0);
     let each = (ENTRY - LEAD).div_ceil(256);
-    sprites.advance(start_of(0) + LEAD + each - 1, &ram, &mut vram);
+    sprites.advance(start_of(0) + LEAD + each - 1, &ram, &mut vram, no_fetch);
     assert_eq!(drawn(&vram), 0);
-    sprites.advance(start_of(0) + LEAD + each, &ram, &mut vram);
+    sprites.advance(start_of(0) + LEAD + each, &ram, &mut vram, no_fetch);
     assert_eq!(drawn(&vram), 1);
-    sprites.advance(start_of(0) + LEAD.midpoint(ENTRY), &ram, &mut vram);
+    sprites.advance(
+        start_of(0) + LEAD.midpoint(ENTRY),
+        &ram,
+        &mut vram,
+        no_fetch,
+    );
     assert_eq!(drawn(&vram), 128);
-    sprites.advance(start_of(1) - 1, &ram, &mut vram);
+    sprites.advance(start_of(1) - 1, &ram, &mut vram, no_fetch);
     assert_eq!((drawn(&vram), sprites.status() & BUSY), (255, BUSY));
-    sprites.advance(start_of(1), &ram, &mut vram);
+    sprites.advance(start_of(1), &ram, &mut vram, no_fetch);
     assert_eq!((drawn(&vram), sprites.status() & BUSY), (256, 0));
 }
 
@@ -459,9 +475,9 @@ fn an_entry_is_read_when_its_time_starts() {
     for (cut, first, last) in [(0, 150, 150), (1, 100, 100)] {
         let mut vram = cleared();
         let mut sprites = engine(1);
-        sprites.advance(start_of(0) + cut, &before, &mut vram);
+        sprites.advance(start_of(0) + cut, &before, &mut vram, no_fetch);
         assert_eq!(sprites.validate(start_of(0) + cut), Ok(()));
-        sprites.advance(start_of(1), &after, &mut vram);
+        sprites.advance(start_of(1), &after, &mut vram, no_fetch);
         for (x, row) in [(first, 0), (last, 15)] {
             assert_eq!(pixel(&vram, x + 1, 50 + row), 16 * row as u16 + 1);
             assert_eq!(pixel(&vram, 250 - x + 1, 50 + row), 0xeeee);
@@ -477,13 +493,13 @@ fn new_offsets_move_the_pixels_to_come() {
     let mut sprites = engine(2);
     set(&mut sprites, 2, 10);
     let middle = start_of(0) + LEAD.midpoint(ENTRY);
-    sprites.advance(middle, &ram, &mut vram);
+    sprites.advance(middle, &ram, &mut vram, no_fetch);
     set(&mut sprites, 2, 30);
     set(&mut sprites, 4, 40);
     assert_eq!(sprites.validate(middle), Ok(()));
-    sprites.advance(start_of(1) + ENTRY / 2, &ram, &mut vram);
+    sprites.advance(start_of(1) + ENTRY / 2, &ram, &mut vram, no_fetch);
     set(&mut sprites, 4, 0);
-    sprites.advance(start_of(2), &ram, &mut vram);
+    sprites.advance(start_of(2), &ram, &mut vram, no_fetch);
     // The upper half of the pattern has the old offsets.
     assert_eq!(pixel(&vram, 111, 57), 7 * 16 + 1);
     assert_eq!(pixel(&vram, 111, 58), 0xeeee);
@@ -506,14 +522,24 @@ fn a_cut_of_the_time_draws_the_same() {
         let mut sprites = engine(40);
         set(&mut sprites, 2, 0x25);
         let mut time = 0;
-        // Offsets change in the time of an entry.
-        for (end, offset) in [(start_of(7) + ENTRY / 3, 0x33), (start_of(50), 0)] {
+        // Offsets change in the time of an entry. Then the processor holds the
+        // engine for almost two entries, and changes them again meanwhile.
+        for (end, offset, cycles) in [
+            (start_of(7) + ENTRY / 3, 0x33, 3000),
+            (start_of(8) + ENTRY / 3, 0x47, 10),
+            (start_of(12), 0x21, 0),
+            (start_of(50), 0, 0),
+        ] {
             while time < end {
                 time = time.saturating_add(step).min(end);
-                sprites.advance(time, &ram, &mut vram);
+                sprites.advance(time, &ram, &mut vram, no_fetch);
                 assert_eq!(sprites.validate(time), Ok(()));
             }
+            assert_eq!(sprites.held > 0, end == start_of(8) + ENTRY / 3);
             set(&mut sprites, 4, offset);
+            for _ in 0..cycles {
+                sprites.processor_cycle(Region::VramOneLayer, true);
+            }
         }
         (sprites, vram.bytes().to_vec())
     };
@@ -535,7 +561,7 @@ fn a_state_has_an_entry_only_in_its_time() {
         (start_of(1) - 1, true),
         (start_of(1), false),
     ] {
-        sprites.advance(time, &ram, &mut vram);
+        sprites.advance(time, &ram, &mut vram, no_fetch);
         assert_eq!(sprites.entry.is_some(), runs);
         assert_eq!(sprites.validate(time), Ok(()));
         let entry = if runs {
@@ -544,5 +570,278 @@ fn a_state_has_an_entry_only_in_its_time() {
             Some(Entry::read(&ram, 1023, [0; 2]))
         };
         assert!(Sprites { entry, ..sprites }.validate(time).is_err());
+    }
+}
+
+/// Time that a transfer of 384 entries loses to a loop of string instructions
+/// on `region`, in microseconds: 32 double words, then a look at the busy flag.
+fn lost_to_a_loop(region: Region, write: bool, waits: [u64; 2], look: u64) -> u64 {
+    // Five clocks for each element, the count that the bus tests of \[2] use for
+    // these instructions in memory without waits, and two for the second cycle
+    // that a double word takes on a bus of 16 bits.
+    const ELEMENT: u64 = (5 + 2) * CPU;
+    let mut vram = memory();
+    let mut sprites = engine(384);
+    let mut time = FIELD;
+    sprites.advance(time, &HIDDEN, &mut vram, no_fetch);
+    while sprites.status() & BUSY != 0 {
+        for _ in 0..32 {
+            time += ELEMENT;
+            for wait in waits {
+                sprites.advance(time, &HIDDEN, &mut vram, no_fetch);
+                sprites.processor_cycle(region, write);
+                time += wait;
+            }
+        }
+        time += look * CPU;
+        sprites.advance(time, &HIDDEN, &mut vram, no_fetch);
+        assert_eq!(sprites.validate(time), Ok(()));
+    }
+    (time - FIELD - duration(ENTRIES - 384)) / MICROSECOND
+}
+
+#[test]
+fn a_measured_load_costs_the_measured_time() {
+    let video = (
+        [access::READ_WAIT, access::NEXT_READ_WAIT],
+        [access::WRITE_WAIT; 2],
+    );
+    // The waits of sprite memory in 1/256 clocks, `single-source (Geartowns)`.
+    let sprite = (
+        [1296, 1296 - 455].map(|wait| wait * CPU / 256),
+        [840 * CPU / 256; 2],
+    );
+    // A console loses this much, `single-source (FMT)`. The loop looks at the
+    // flag about every 30 microseconds. Nobody measured the clocks of that look,
+    // about seven instructions with a port read: any likely number has to do.
+    for look in [20, 40, 80] {
+        for (region, (read, write)) in [
+            (Region::VramOneLayer, video),
+            (Region::VramTwoLayers, video),
+            (Region::SpriteRam, sprite),
+        ] {
+            let lost = lost_to_a_loop(region, false, read, look);
+            assert!((600..=1100).contains(&lost), "{region:?} {look} {lost}");
+            let lost = lost_to_a_loop(region, true, write, look);
+            assert!((2300..=3000).contains(&lost), "{region:?} {look} {lost}");
+        }
+        let lost = lost_to_a_loop(Region::MainRam, true, video.1, look);
+        assert!(lost <= 40, "{lost}");
+    }
+}
+
+#[test]
+fn a_cycle_holds_the_engine_back() {
+    let ram = index(&[[100, 50, 128, 0]]);
+    let middle = start_of(0) + LEAD.midpoint(ENTRY);
+    for (region, read, write) in [
+        (Region::VramOneLayer, READ_DELAY, WRITE_DELAY),
+        (Region::VramTwoLayers, READ_DELAY, WRITE_DELAY),
+        (Region::SpriteRam, READ_DELAY, WRITE_DELAY),
+        (Region::VramPlanes, 0, 0),
+        (Region::MainRam, 0, 0),
+    ] {
+        let mut vram = cleared();
+        let mut sprites = engine(1);
+        // An engine at rest loses nothing.
+        sprites.advance(FIELD - 1, &ram, &mut vram, no_fetch);
+        sprites.processor_cycle(region, true);
+        assert_eq!(sprites.held, 0);
+        sprites.advance(middle, &ram, &mut vram, no_fetch);
+        for _ in 0..1000 {
+            sprites.processor_cycle(region, false);
+            sprites.processor_cycle(region, true);
+        }
+        let lost = 1000 * (read + write);
+        // Nothing is drawn while the engine waits.
+        sprites.advance(middle + lost, &ram, &mut vram, no_fetch);
+        assert_eq!(pixel(&vram, 115, 57), 127);
+        assert_eq!(pixel(&vram, 100, 58), 0xeeee);
+        sprites.advance(start_of(1) + lost - 1, &ram, &mut vram, no_fetch);
+        assert_eq!(sprites.status() & BUSY, BUSY);
+        assert_eq!(sprites.validate(start_of(1) + lost - 1), Ok(()));
+        sprites.advance(start_of(1) + lost, &ram, &mut vram, no_fetch);
+        assert_eq!(sprites.status() & BUSY, 0);
+        assert_eq!(pixel(&vram, 115, 65), 255);
+    }
+}
+
+#[test]
+fn a_held_transfer_can_miss_the_next_field() {
+    let mut vram = memory();
+    let mut sprites = engine(242);
+    sprites.advance(FIELD, &HIDDEN, &mut vram, no_fetch);
+    let work = sprites.status() & 1;
+    while sprites.held < ENTRY {
+        sprites.processor_cycle(Region::SpriteRam, true);
+    }
+    sprites.advance(2 * FIELD, &HIDDEN, &mut vram, no_fetch);
+    assert_eq!(sprites.status(), work | BUSY);
+    sprites.advance(3 * FIELD, &HIDDEN, &mut vram, no_fetch);
+    assert_eq!(sprites.status(), work ^ 1 | BUSY);
+}
+
+/// A picture with these values of output control register 0 and port `FDA0h`.
+/// Both layers have 640 clocks for 320 pixels at 15 kHz, and 640 at 31 kHz.
+fn picture(high_rate: bool, formats: u8, enable: u8) -> (Crtc, Output) {
+    let mut crtc = Crtc::default();
+    let zoom = if high_rate { 0x0000 } else { 0x0101 };
+    let mode: [(u8, u16); 14] = if high_rate {
+        // 31 kHz: 640 by 480, of which a field shows 240 lines.
+        [
+            (0x00, 0x60),
+            (0x04, 0x31f),
+            (0x05, 0),
+            (0x08, 0x419),
+            (0x09, 0x8a),
+            (0x0a, 0x30a),
+            (0x0b, 0x8a),
+            (0x0c, 0x30a),
+            (0x0d, 0x46),
+            (0x0e, 0x406),
+            (0x0f, 0x46),
+            (0x10, 0x406),
+            (0x1d, 2),
+            (0x1b, zoom),
+        ]
+    } else {
+        // 15 kHz: 640 clocks by 240 lines.
+        [
+            (0x00, 0x74),
+            (0x04, 0x617),
+            (0x05, 6),
+            (0x08, 0x20c),
+            (0x09, 0xe7),
+            (0x0a, 0x367),
+            (0x0b, 0xe7),
+            (0x0c, 0x367),
+            (0x0d, 0x2a),
+            (0x0e, 0x20a),
+            (0x0f, 0x2a),
+            (0x10, 0x20a),
+            (0x1d, 1),
+            (0x1b, zoom),
+        ]
+    };
+    for (register, value) in mode.into_iter().chain([(0x1c, 0x8000)]) {
+        let [low, high] = value.to_le_bytes();
+        crtc.write(0x0440, register, 0);
+        crtc.write(0x0442, low, 0);
+        crtc.write(0x0443, high, 0);
+    }
+    let mut output = Output::default();
+    output.write(0x044a, formats);
+    output.write(0xfda0, enable);
+    (crtc, output)
+}
+
+/// Ticks that a transfer of `count` entries takes behind a picture.
+fn time_behind((crtc, output): &(Crtc, Output), count: u16) -> u64 {
+    let mut vram = memory();
+    let mut sprites = engine(count);
+    let fetch = |from| crtc.next_fetch(from, output.formats());
+    sprites.advance(FIELD, &HIDDEN, &mut vram, fetch);
+    set(&mut sprites, 1, 0);
+    let (mut low, mut high) = (FIELD, 8 * FIELD);
+    while low < high {
+        let middle = low.midpoint(high);
+        let mut copy = sprites;
+        copy.advance(middle, &HIDDEN, &mut vram, fetch);
+        if copy.status() & BUSY == 0 {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    low - FIELD
+}
+
+const NO_LAYER: u8 = 0x10;
+const ONE_OF_16: u8 = 0x11;
+const TWO_OF_16: u8 = 0x15;
+const TWO_DIRECT: u8 = 0x1f;
+
+// The costs: `single-source (Geartowns)`, U-4749.
+#[test]
+fn a_transfer_waits_for_the_bytes_of_the_layers() {
+    const COUNT: u16 = 200;
+    let plain = duration(ENTRIES - COUNT);
+    let lost = |high_rate, formats| time_behind(&picture(high_rate, formats, 0x0f), COUNT) - plain;
+    for high_rate in [false, true] {
+        assert_eq!(lost(high_rate, NO_LAYER), 0);
+        let [one, two, direct] = [ONE_OF_16, TWO_OF_16, TWO_DIRECT].map(|f| lost(high_rate, f));
+        assert!(0 < one && one < two && two < direct, "{one} {two} {direct}");
+        // A hidden layer costs the same.
+        let hidden = time_behind(&picture(high_rate, TWO_DIRECT, 0), COUNT) - plain;
+        assert_eq!(hidden, direct);
+    }
+    assert!(lost(true, TWO_OF_16) > lost(false, TWO_OF_16));
+    // A line of 320 bytes takes 190 or 1000 parts of 65536 for each. The
+    // transfer of 200 entries passes about 200 lines with pixels.
+    let line = |rate: u64| 320 * rate * CPU / 65536;
+    let lines = lost(false, TWO_OF_16) / line(190);
+    assert!((190..=210).contains(&lines), "{lines}");
+}
+
+// The costs: `single-source (Geartowns)`, U-4749.
+#[test]
+fn a_line_costs_an_exact_time() {
+    let end = FIELD + duration(ENTRIES - 1);
+    for (bytes, high_rate, cost) in [(320, false, 2004), (640, true, 21_094)] {
+        // A line that ends with the transfer, or after it, costs nothing.
+        for (time, cost) in [(FIELD + 1, cost), (end - 1, cost), (end, 0), (end + 1, 0)] {
+            let line = Fetch {
+                time,
+                bytes,
+                high_rate,
+            };
+            let fetch = |from| (from < time).then_some(line);
+            for cut in [None, Some(time)] {
+                let mut vram = memory();
+                let mut sprites = engine(1);
+                if let Some(cut) = cut {
+                    sprites.advance(cut, &HIDDEN, &mut vram, fetch);
+                }
+                let mut early = sprites;
+                if cut.is_none_or(|cut| cut < end + cost) {
+                    early.advance(end + cost - 1, &HIDDEN, &mut vram, fetch);
+                    assert_eq!(early.status() & BUSY, BUSY, "{time} {cut:?}");
+                }
+                sprites.advance(end + cost, &HIDDEN, &mut vram, fetch);
+                assert_eq!(sprites.status() & BUSY, 0, "{time} {cut:?}");
+            }
+        }
+    }
+}
+
+// A console takes 68.4 to 68.9 microseconds at 15 kHz, `single-source (FMT)`.
+#[test]
+fn an_entry_behind_a_picture_takes_the_measured_time() {
+    for formats in [ONE_OF_16, TWO_OF_16, TWO_DIRECT] {
+        let picture = picture(false, formats, 0x0f);
+        let [one, all] = [1, 1024].map(|count| time_behind(&picture, count));
+        let entry = (all - one) * 1000 / 1023 / MICROSECOND;
+        assert!((68_400..=68_900).contains(&entry), "{entry}");
+    }
+}
+
+#[test]
+fn a_cut_of_the_time_changes_no_wait() {
+    for high_rate in [false, true] {
+        let (crtc, output) = picture(high_rate, TWO_DIRECT, 0x0f);
+        let fetch = |from| crtc.next_fetch(from, output.formats());
+        let mut vram = memory();
+        let mut whole = engine(300);
+        whole.advance(FIELD + FIELD / 2, &HIDDEN, &mut vram, fetch);
+        for step in [LINE / 4, 7 * MICROSECOND + 13, FIELD / 9] {
+            let mut cut = engine(300);
+            let mut time = 0;
+            while time < FIELD + FIELD / 2 {
+                time = (time + step).min(FIELD + FIELD / 2);
+                cut.advance(time, &HIDDEN, &mut vram, fetch);
+                assert_eq!(cut.validate(time), Ok(()));
+            }
+            assert_eq!(cut, whole);
+        }
     }
 }

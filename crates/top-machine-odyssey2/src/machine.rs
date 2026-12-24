@@ -22,6 +22,8 @@ use crate::{output::Sound, state::Parameters};
 
 /// States per machine cycle.
 const STATES: u32 = 5;
+/// Bytes of RAM inside the 8048.
+const INTERNAL_RAM_LEN: u8 = 64;
 /// Bright bit of a colour index.
 const BRIGHT: u8 = 0x08;
 
@@ -32,7 +34,10 @@ pub type Firmware = [u8; FIRMWARE_LEN];
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Cartridge {
     board: Board,
+    /// What the board reads: the dump with the ROM patches in it.
     dump: Vec<u8>,
+    /// The dump itself, while there are patches.
+    unpatched: Option<Vec<u8>>,
 }
 
 impl Cartridge {
@@ -42,7 +47,11 @@ impl Cartridge {
     /// Refuses a length that the board cannot have.
     pub fn new(board: Board, dump: Vec<u8>) -> Result<Self, LaunchError> {
         if board.accepts(dump.len()) {
-            Ok(Self { board, dump })
+            Ok(Self {
+                board,
+                dump,
+                unpatched: None,
+            })
         } else {
             Err(LaunchError::CartridgeLength(dump.len()))
         }
@@ -66,8 +75,27 @@ impl Cartridge {
         self.board
     }
 
+    /// The dump without patches, which is the identity of the cartridge.
     pub(crate) fn dump(&self) -> &[u8] {
-        &self.dump
+        self.unpatched.as_ref().unwrap_or(&self.dump)
+    }
+
+    /// Replaces every ROM patch. An offset outside the dump leaves the
+    /// cartridge alone and returns `false`.
+    fn replace_patches(&mut self, writes: &[(usize, u8)]) -> bool {
+        if writes.iter().any(|&(offset, _)| offset >= self.dump.len()) {
+            return false;
+        }
+        if let Some(dump) = self.unpatched.take() {
+            self.dump = dump;
+        }
+        if !writes.is_empty() {
+            self.unpatched = Some(self.dump.clone());
+            for &(offset, value) in writes {
+                self.dump[offset] = value;
+            }
+        }
+        true
     }
 
     fn byte(&self, offset: Option<usize>) -> Option<u8> {
@@ -324,6 +352,35 @@ impl Machine {
                 mixer: TiaMixer::SILENT,
             },
         }
+    }
+
+    pub(crate) fn replace_rom_patches(&mut self, writes: &[(usize, u8)]) -> bool {
+        match &mut self.console.cartridge {
+            Some(cartridge) => cartridge.replace_patches(writes),
+            None => writes.is_empty(),
+        }
+    }
+
+    /// Reads both RAMs as one block: the RAM inside the processor, then the
+    /// one outside it. `None` past the end.
+    #[must_use]
+    pub fn ram(&self, address: u8) -> Option<u8> {
+        match address.checked_sub(INTERNAL_RAM_LEN) {
+            None => Some(self.cpu.registers().ram[usize::from(address)]),
+            Some(outside) => self.console.ram.read(outside),
+        }
+    }
+
+    /// Writes a byte of the same block. Past the end it does nothing.
+    pub(crate) fn set_ram(&mut self, address: u8, value: u8) {
+        if let Some(outside) = address.checked_sub(INTERNAL_RAM_LEN) {
+            self.console.ram.write(outside, value);
+            return;
+        }
+        let mut registers = self.cpu.snapshot();
+        registers.ram[usize::from(address)] = value;
+        let restored = self.cpu.restore(&registers);
+        debug_assert!(restored.is_ok(), "a RAM byte has no invalid value");
     }
 
     /// The model.

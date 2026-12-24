@@ -357,6 +357,20 @@ pub struct AxisBinding {
 - M6. `Button` gains L2, R2, L3 and R3, and the host reports its triggers as
   axes. A trigger also works as a button past half travel.
 
+Note of 2026-12-24, from step 3:
+
+- A setting holds one source, a list of sources, or `null` for none. With one
+  source alone, a control would lose either its key or its controller button.
+- `AxisSource::Pointer` comes with the pointer step (6). A `Gun` sample is in the
+  units of the machine, not a host fraction, so it needs the size of the surface.
+- A session that declares any device takes all its input through this latch. No
+  family needs a mix of declared and older devices now: ColecoVision and
+  Intellivision declare their sticks, disc and buttons, and keep their twelve keys
+  off the desktop until ADR-0067 step 2; the Odyssey is fully declared; Game.com
+  and Odyssey² declare nothing and stay on the older path whole.
+- Until step 6 a pointer still arrives as `Gun` in every field: for each port
+  that declares a pointer, and for port 0 of a session with a contact pointer.
+
 ### 6. Determinism, movies and rewind
 
 - R1. **Only integers in guest units cross the door.** Dead zone, sensitivity,

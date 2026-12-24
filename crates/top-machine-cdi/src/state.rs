@@ -53,7 +53,7 @@ pub struct BoardScalars {
 
 macro_rules! instances {
     ($visit:ident) => {
-        $visit!(wires, BOARD_PATH, *b"CIBD", 1);
+        $visit!(wires, BOARD_PATH, *b"CIBD", 2);
         $visit!(on_chip, ON_CHIP_PATH, *b"CICH", 1);
         $visit!(video, VIDEO_PATH, Mcd212::CHUNK, Mcd212::VERSION);
         $visit!(disc, DISC_PATH, Cdic::CHUNK, Cdic::VERSION);
@@ -148,6 +148,8 @@ impl Board {
             && at.poll == passed(cut, POLL_PERIOD)
             && at.second == passed(cut, CdiTimebase::TICKS_PER_SECOND)
             && at.video <= passed(cut, grid.video_crystal())
+            // The number has room to grow.
+            && at.field <= u64::MAX / 2
             && at.serial <= passed(cut, clock)
             && at.slave <= passed(cut, SLAVE_PERIOD);
         let record = &wires.transaction;

@@ -252,12 +252,33 @@ fn the_power_switch_keeps_the_units_plugged_in() {
     .unwrap();
     run(&mut session);
     assert_eq!(ports(&session)[1], 0x3f);
-    assert_eq!(session.reset(ResetKind::Soft), Err(EventError::Unsupported));
     session.reset(ResetKind::PowerOn).unwrap();
     assert_eq!(session.cut().edge, 0);
     assert_eq!(session.device(1), Some(COLECO_SUPER_ACTION));
     run(&mut session);
     assert_eq!(ports(&session)[1], 0x7f);
+}
+
+#[test]
+fn the_reset_button_restarts_the_program_and_keeps_the_time() {
+    let mut session = session(VideoStandard::Ntsc);
+    for _ in 0..3 {
+        run(&mut session);
+    }
+    let cut = session.cut();
+    session.reset(ResetKind::Soft).unwrap();
+    assert_eq!(session.cut(), cut);
+    let pc = |session: &ColecoSession| session.system.machine().cpu_registers().pc;
+    run(&mut session);
+    // Held for the whole field.
+    assert_eq!(pc(&session), 0);
+    run(&mut session);
+    assert_ne!(pc(&session), 0);
+    let late = HostEvent {
+        at: Some(cut),
+        kind: HostEventKind::Reset(ResetKind::Soft),
+    };
+    assert_eq!(session.push_event(late), Err(EventError::Past));
 }
 
 #[test]

@@ -2,17 +2,20 @@
 //! What is in the slot: ROM, mapper registers, save RAM or serial EEPROM.
 //!
 //! The mapper chips and the footer are specified in `top_wswan::cart`, the
-//! EEPROM interface in `top_wswan::eeprom`. A Bandai 2001 answers ports
-//! `0xC0-0xC3`, `0xC4-0xC8` with an EEPROM, and `0xCF`. The wide bank
-//! registers and the output pins are on the 2003 only. The clock, the flash
-//! and the KARNAK ports are not connected yet (plan tickets CART4 to CART6).
+//! EEPROM interface in `top_wswan::eeprom`, the clock in `top_wswan::rtc` and
+//! the flash in `top_wswan::flash`. A Bandai 2001 answers ports `0xC0-0xC3`,
+//! `0xC4-0xC8` with an EEPROM, and `0xCF`. The clock port, the ROM in the
+//! save window, the wide bank registers and the output pins are on the 2003
+//! only. The KARNAK ports are not connected yet (plan ticket CART6).
 
 use alloc::boxed::Box;
 
 use top_wswan::{
     cart::{Banks, Footer, Mapper, SaveType},
     eeprom::{self, Part},
+    flash::{self, Flash},
     map::port,
+    rtc::{Clock, Interface},
 };
 
 /// Smallest image that can start: one 64 KiB bank.
@@ -88,6 +91,13 @@ pub struct Cartridge {
     /// Ports `0xCC` and `0xCD`: a one makes the pin an output, and its level.
     pin_direction: u8,
     pin_level: u8,
+    /// Ports `0xCA` and `0xCB`, used on a 2003 only.
+    pub rtc: Interface,
+    /// Port `0xCE` bit 0: the save window shows the ROM.
+    rom_in_save_window: bool,
+    flash: Option<Flash>,
+    /// Processor clocks from power-on to the start of the current step.
+    now: u64,
 }
 
 impl Cartridge {
@@ -108,7 +118,9 @@ impl Cartridge {
         Ok(Self::new(rom, mapper, footer.save_type()))
     }
 
-    /// A board with the parts given. Save memory starts cleared.
+    /// A board with the parts given. Save memory starts cleared. A 2003 gets a
+    /// clock chip whose battery is new; the footer does not tell the boards
+    /// without one, which have no `rtc.clock`.
     #[must_use]
     pub fn new(rom: Box<[u8]>, mapper: Mapper, save: SaveType) -> Self {
         let cleared = |bytes: u32| alloc::vec![0; bytes as usize].into_boxed_slice();
@@ -128,6 +140,53 @@ impl Cartridge {
             }),
             pin_direction: 0,
             pin_level: 0,
+            rtc: Interface::new((mapper == Mapper::Bandai2003).then(Clock::default)),
+            rom_in_save_window: false,
+            flash: None,
+            now: 0,
+        }
+    }
+
+    /// Makes the ROM the flash part of the development cartridge. Returns
+    /// false, and changes nothing, unless the image has the size of the part.
+    pub fn fit_flash(&mut self, protected: u16) -> bool {
+        let fits = self.rom.len() == flash::BYTES;
+        if fits {
+            self.flash = Some(Flash::new(protected));
+        }
+        fits
+    }
+
+    /// The ROM image, or the content of the flash.
+    #[must_use]
+    pub fn rom(&self) -> &[u8] {
+        &self.rom
+    }
+
+    /// Lets `clocks` processor clocks pass.
+    pub fn advance(&mut self, clocks: u32) {
+        self.now += u64::from(clocks);
+        if self.is_2003() {
+            self.rtc.run(self.now);
+        }
+        if let Some(flash) = &mut self.flash {
+            flash.run(self.now, &mut self.rom);
+        }
+    }
+
+    /// Level of the cartridge interrupt after the last [`Self::advance`].
+    #[must_use]
+    pub fn interrupt(&self) -> bool {
+        self.is_2003() && self.rtc.interrupt(self.now)
+    }
+
+    fn rom_byte(&mut self, offset: usize, clock: u32) -> u8 {
+        match &mut self.flash {
+            Some(flash) if !flash.is_quiet() => {
+                let time = self.now + u64::from(clock);
+                flash.read(offset as u32, time, &mut self.rom)
+            }
+            _ => self.rom[offset],
         }
     }
 
@@ -137,23 +196,39 @@ impl Cartridge {
         Footer::from_rom(&self.rom)
     }
 
-    /// Byte of the ROM windows, `0x20000-0xFFFFF`.
-    #[must_use]
-    pub fn read_rom(&self, address: u32) -> Option<u8> {
+    /// Byte of the ROM windows, `0x20000-0xFFFFF`. `clock` counts from the
+    /// start of the processor step, here and below.
+    pub fn read_rom(&mut self, address: u32, clock: u32) -> Option<u8> {
         self.banks
             .rom_offset(self.rom.len(), address)
-            .map(|offset| self.rom[offset])
+            .map(|offset| self.rom_byte(offset, clock))
     }
 
     /// Byte of the save RAM window, `0x10000-0x1FFFF`.
-    #[must_use]
-    pub fn read_save(&self, address: u32) -> Option<u8> {
+    pub fn read_save(&mut self, address: u32, clock: u32) -> Option<u8> {
+        if self.rom_in_save_window {
+            return self
+                .banks
+                .rom_offset_in_save_window(self.rom.len(), address)
+                .map(|offset| self.rom_byte(offset, clock));
+        }
         self.banks
             .ram_offset(self.save.len(), address)
             .map(|offset| self.save[offset])
     }
 
-    pub fn write_save(&mut self, address: u32, value: u8) {
+    pub fn write_save(&mut self, address: u32, value: u8, clock: u32) {
+        if self.rom_in_save_window {
+            if let Some(flash) = &mut self.flash
+                && let Some(offset) = self
+                    .banks
+                    .rom_offset_in_save_window(self.rom.len(), address)
+            {
+                let time = self.now + u64::from(clock);
+                flash.write(offset as u32, value, time, &mut self.rom);
+            }
+            return;
+        }
         if let Some(offset) = self.banks.ram_offset(self.save.len(), address) {
             self.save[offset] = value;
         }
@@ -164,8 +239,7 @@ impl Cartridge {
     }
 
     /// Reads port `index`, `0xC0-0xFF`, or `None` when nothing answers.
-    #[must_use]
-    pub fn read_port(&self, index: u8) -> Option<u8> {
+    pub fn read_port(&mut self, index: u8, clock: u32) -> Option<u8> {
         let banks = &self.banks;
         Some(match index {
             port::CART_BANK_LINEAR | port::CART_BANK_LINEAR_MIRROR => banks.linear,
@@ -177,8 +251,11 @@ impl Cartridge {
                 eeprom.read(index - port::CART_EEPROM_DATA)
             }
             _ if !self.is_2003() => return None,
+            port::CART_RTC_COMMAND => self.rtc.read_status(self.now + u64::from(clock)),
+            port::CART_RTC_DATA => self.rtc.read_data(self.now + u64::from(clock)),
+            port::CART_FLASH_ENABLE => u8::from(self.rom_in_save_window),
             port::CART_GPO_DIRECTION => self.pin_direction,
-            // Nothing drives a pin set as input (U-4380).
+            // The chip pulls a pin set as input down (U-4380).
             port::CART_GPO_DATA => self.pin_level & self.pin_direction,
             0xD0 => banks.ram as u8,
             0xD1 => (banks.ram >> 8) as u8,
@@ -191,7 +268,7 @@ impl Cartridge {
     }
 
     /// Writes port `index`, `0xC0-0xFF`.
-    pub fn write_port(&mut self, index: u8, value: u8) {
+    pub fn write_port(&mut self, index: u8, value: u8, clock: u32) {
         match index {
             0xC0..=0xC3 | port::CART_BANK_LINEAR_MIRROR => self.banks.write_low(index, value),
             port::CART_EEPROM_DATA..=port::CART_EEPROM_CONTROL => {
@@ -200,6 +277,11 @@ impl Cartridge {
                 }
             }
             _ if !self.is_2003() => {}
+            port::CART_RTC_COMMAND => {
+                self.rtc.write_command(value, self.now + u64::from(clock));
+            }
+            port::CART_RTC_DATA => self.rtc.write_data(value, self.now + u64::from(clock)),
+            port::CART_FLASH_ENABLE => self.rom_in_save_window = value & 0x01 != 0,
             port::CART_GPO_DIRECTION => self.pin_direction = value & 0x0F,
             port::CART_GPO_DATA => self.pin_level = value & 0x0F,
             // The low bytes are the registers 0xC1-0xC3.

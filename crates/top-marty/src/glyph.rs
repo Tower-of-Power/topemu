@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Place of a kanji in the font ROM \[1, section 7.5] (quirk 62): the latches
-//! behind the registers `CFF94h` to `CFF97h`.
+//! behind the registers `CFF94h` to `CFF97h`, which `CFF9Ch` to `CFF9Eh` read
+//! back (quirk 74).
 //!
 //! A program writes a JIS code and reads the 16 rows of the character, two
 //! bytes each. [`crate::memory::Memory`] owns the ROM and the registers.
@@ -41,6 +42,19 @@ impl Glyph {
     pub(crate) const fn set_low(&mut self, value: u8) {
         self.low = value;
         self.row = 0;
+    }
+
+    /// Both bytes of the code, the high one first.
+    pub(crate) const fn code(self) -> [u8; 2] {
+        [self.high, self.low]
+    }
+
+    pub(crate) const fn row(self) -> u8 {
+        self.row
+    }
+
+    pub(crate) const fn set_row(&mut self, value: u8) {
+        self.row = value & 0x0f;
     }
 
     /// Go to the next row. The first one follows the last.

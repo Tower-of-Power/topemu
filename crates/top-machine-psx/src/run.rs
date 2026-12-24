@@ -4,6 +4,7 @@
 use alloc::boxed::Box;
 use core::num::NonZeroU64;
 
+use top_bus::av::{Field, FieldWriter, FrameSink};
 use top_core::{
     Composition, Exec, Execution, MachineOwner, Observer, Resource, ResourceTable, Rewind,
     RunFault, RunOutcome, System, TableKind,
@@ -19,6 +20,7 @@ use top_time::{DomainId, Time};
 
 use crate::{
     machine::{BuildError, Machine},
+    output,
     state::Scalars,
 };
 
@@ -38,17 +40,6 @@ pub struct Psx;
 pub enum PowerOnError {
     Build(BuildError),
     State(StateError),
-}
-
-/// Receiver of the sound, in ticks since power on and in time order.
-pub trait Sink {
-    /// One stereo sample, 44,100 a second.
-    fn sample(&mut self, tick: u64, sample: [i16; 2]);
-}
-
-/// A receiver of nothing.
-impl Sink for () {
-    fn sample(&mut self, _: u64, _: [i16; 2]) {}
 }
 
 impl Psx {
@@ -72,22 +63,18 @@ impl Psx {
 }
 
 /// Runs the machine to the exclusive target of the pass.
-fn execute<X: Exec>(
-    machine: &mut Machine,
-    exec: &mut Execution<'_, X>,
-    sink: &mut (impl Sink + ?Sized),
-) {
+fn execute<X: Exec>(machine: &mut Machine, exec: &mut Execution<'_, X>, sink: &mut impl FrameSink) {
     let target = exec.target();
+    machine.board.picture.wanted = sink.wants_pixels();
     while machine.board.edge() < target {
-        let Ok(_) = machine.step() else {
+        let Ok(()) = machine.advance() else {
             unreachable!("a target is before the end of emulated time");
         };
         exec.count(|counters| counters.masters[usize::from(CPU)].steps += 1);
         exec.note_commit(CPU, machine.board.edge());
-        for (tick, sample) in machine.board.drain_audio() {
-            sink.sample(tick, sample);
-        }
+        machine.deliver(sink);
     }
+    machine.board.picture.wanted = false;
 }
 
 impl Composition for Psx {
@@ -159,18 +146,30 @@ pub trait PsxExt {
     /// Refuses a provisional machine.
     fn psx_set_tray(&mut self, tray: Tray) -> Result<(), StateError>;
 
-    /// Runs to the exclusive target and gives the sound to `sink`. The samples
-    /// of a step that crosses the target come with it, so their ticks can be
-    /// after the target.
+    /// Runs to the exclusive target and gives picture and sound to `output`
+    /// (crate notes 13 to 15). What the machine makes beyond the target,
+    /// before it stops, comes with it.
     fn run_psx_with_output<X: Exec>(
         &mut self,
         exec: &mut X,
         target: Time,
         recovery: &mut Slot<Machine>,
-        sink: &mut impl Sink,
+        output: &mut impl FrameSink,
     ) -> RunOutcome<<X::Obs as Observer>::Reason>
     where
         X::Obs: Rewind;
+
+    /// The cut at which the present field ends if the display mode stays as
+    /// it is. A run to it may leave the field unfinished if the mode changes.
+    /// `None` at the end of emulated time.
+    fn psx_field_candidate(&self) -> Option<Time>;
+
+    /// Fields that have ended since power on.
+    fn psx_fields_completed(&self) -> u64;
+
+    /// The field that ended last, with the lines that `writer` has captured
+    /// since the one before it ended. `None` before the first has ended.
+    fn psx_finish_field<'a>(&self, writer: FieldWriter<'a>) -> Option<Field<'a>>;
 
     /// Buffer length and directory entries of a state file.
     ///
@@ -231,7 +230,7 @@ impl PsxExt for System<Psx> {
         exec: &mut X,
         target: Time,
         recovery: &mut Slot<Machine>,
-        sink: &mut impl Sink,
+        output: &mut impl FrameSink,
     ) -> RunOutcome<<X::Obs as Observer>::Reason>
     where
         X::Obs: Rewind,
@@ -259,9 +258,21 @@ impl PsxExt for System<Psx> {
         let mut access = self.access(&owner::KEY);
         let mut pass = access.begin_pass();
         let mut run = Execution::new_reference(exec, target, &TABLE);
-        execute(pass.machine_mut(), &mut run, sink);
+        execute(pass.machine_mut(), &mut run, output);
         pass.commit(target);
         RunOutcome::Reached(target)
+    }
+
+    fn psx_field_candidate(&self) -> Option<Time> {
+        output::field_candidate(self)
+    }
+
+    fn psx_fields_completed(&self) -> u64 {
+        output::fields_completed(self)
+    }
+
+    fn psx_finish_field<'a>(&self, writer: FieldWriter<'a>) -> Option<Field<'a>> {
+        output::finish_field(self, writer)
     }
 
     fn psx_file_requirements(

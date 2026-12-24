@@ -76,6 +76,13 @@
 //! * Atari 7800: byte-wide console SRAM uses `ADDRESS:BYTE` ($1800–$27FF).
 //!   ROM uses `BANK:OFFSET:BYTE` in hex, with physical 16 KiB banks
 //!   numbered from the start of the stripped payload.
+//! * Odyssey² / Videopac: a RAM code is `ADDRESS:VALUE` with a one- or
+//!   two-digit value. The console has two RAMs that no address bus joins, so
+//!   the codes use the flat map that `RetroAchievements` publishes for them:
+//!   `$00..=$3F` is the RAM inside the 8048 and `$40..=$BF` the 128 bytes
+//!   outside it. A ROM code is `OFFSET:VALUE`, an offset into the cartridge
+//!   image of at most 16 KiB. The console has no code device, so Game Genie
+//!   and PAR forms are refused.
 //! * Atari Lynx: raw RAM codes use `ADDRESS:VALUE` over physical DRAM and
 //!   write words little-endian. ROM codes use `BANK:PAGE:OFFSET:VALUE` in
 //!   hex, where banks 0 through 3 are RCART0, RCART0 AUDIN, RCART1 and
@@ -280,6 +287,9 @@ pub enum System {
     Atari5200,
     /// Atari XEGS physical RAM and cartridge ROM.
     AtariXegs,
+    /// Odyssey² and Videopac: the RAM of the processor, then the RAM outside
+    /// it, and cartridge ROM by image offset.
+    Odyssey2,
     /// Neo Geo AES and MVS cartridges. RAM codes are `ADDRESS:VALUE` in the
     /// 68000 map; only canonical 64 KiB work RAM (`$100000..=$10FFFF`) is
     /// writable, and a word is big-endian. Game Genie, PAR and ROM code
@@ -336,6 +346,7 @@ impl System {
             Self::Atari2600 => "a2600",
             Self::Atari5200 => "a5200",
             Self::AtariXegs => "a8",
+            Self::Odyssey2 => "odyssey2",
             Self::Atari7800 => "a7800",
             Self::NeoGeo => "neogeo",
             Self::NeoGeoPocket => "ngp",
@@ -358,6 +369,7 @@ impl System {
             "a2600" => Some(Self::Atari2600),
             "a5200" => Some(Self::Atari5200),
             "a8" => Some(Self::AtariXegs),
+            "odyssey2" => Some(Self::Odyssey2),
             "a7800" => Some(Self::Atari7800),
             "neogeo" => Some(Self::NeoGeo),
             "ngp" => Some(Self::NeoGeoPocket),
@@ -604,13 +616,19 @@ pub fn decode(system: System, kind: Kind, code: &str) -> Result<Patch, DecodeErr
             "a single code; Game Boy Advance codes are lists",
         )),
         (
-            System::Atari2600 | System::Atari5200 | System::AtariXegs | System::Atari7800,
+            System::Atari2600
+            | System::Atari5200
+            | System::AtariXegs
+            | System::Atari7800
+            | System::Odyssey2,
             Kind::Ram,
         ) => match decode_raw(system, code)? {
             patch @ Patch::RamByte { .. } => Ok(patch),
             _ => Err(DecodeError::ValueTooWide),
         },
-        (System::Atari2600 | System::AtariXegs, Kind::Rom) => decode_atari_rom(code),
+        (System::Atari2600 | System::AtariXegs | System::Odyssey2, Kind::Rom) => {
+            decode_image_byte(code)
+        }
         (System::Atari5200, Kind::Rom) => decode_a5200_rom(code),
         (System::Atari7800, Kind::Rom) => decode_a7800_rom(code),
         (System::Lynx, Kind::Rom) => decode_lynx_rom(code),
@@ -619,6 +637,7 @@ pub fn decode(system: System, kind: Kind, code: &str) -> Result<Patch, DecodeErr
             | System::Atari5200
             | System::AtariXegs
             | System::Atari7800
+            | System::Odyssey2
             | System::NeoGeo
             | System::NeoGeoPocket
             | System::Lynx
@@ -808,6 +827,14 @@ pub fn validate(system: System, patch: Patch) -> Result<(), DecodeError> {
             },
         ) => validate_atari_rom(system, address, compare),
         (
+            System::Odyssey2,
+            Patch::RomByte {
+                address,
+                compare: None,
+                ..
+            },
+        ) if address < ODYSSEY2_MAX_IMAGE => Ok(()),
+        (
             System::Lynx,
             Patch::RomByte {
                 address,
@@ -815,9 +842,10 @@ pub fn validate(system: System, patch: Patch) -> Result<(), DecodeError> {
                 ..
             },
         ) if address < 4 << 19 => Ok(()),
-        (System::Atari2600 | System::Atari7800 | System::AtariXegs, Patch::RamWord { .. }) => {
-            Err(DecodeError::OutOfRange("the byte-wide RAM"))
-        }
+        (
+            System::Atari2600 | System::Atari7800 | System::AtariXegs | System::Odyssey2,
+            Patch::RamWord { .. },
+        ) => Err(DecodeError::OutOfRange("the byte-wide RAM")),
         (_, Patch::RamByte { address, .. }) => {
             if in_ram(system, address, address) {
                 Ok(())
@@ -853,6 +881,7 @@ fn in_ram(system: System, address: u32, last: u32) -> bool {
         }
         System::MasterSystem => (0xC000..=last).contains(&address) && last <= 0xFFFF,
         System::Lynx | System::AtariXegs => u16::try_from(last).is_ok(),
+        System::Odyssey2 => last == address && last < 0xc0,
         System::GameBoy => last == address && gb_ram_address(address),
         // GBA codes are lists, never single patches.
         System::Atari5200 | System::GameBoyAdvance => false,
@@ -1290,8 +1319,10 @@ fn parse_hex(text: &str, too_wide: DecodeError) -> Result<u32, DecodeError> {
 
 /// The largest cartridge image an Atari 2600 patch can address.
 const ATARI_MAX_IMAGE: u32 = 0x0020_0000;
+/// Longest Odyssey² cartridge image (16 KiB, eight banks).
+const ODYSSEY2_MAX_IMAGE: u32 = 0x4000;
 
-fn decode_atari_rom(code: &str) -> Result<Patch, DecodeError> {
+fn decode_image_byte(code: &str) -> Result<Patch, DecodeError> {
     let (address, value) = code
         .split_once([':', '='])
         .ok_or(DecodeError::MissingSeparator)?;
@@ -1418,6 +1449,7 @@ fn decode_raw(system: System, code: &str) -> Result<Patch, DecodeError> {
         | System::Atari5200
         | System::AtariXegs
         | System::Atari7800
+        | System::Odyssey2
         | System::Lynx
         | System::Nes => !address_text.is_empty() && address_text.len() <= 4,
         System::Tdo => !address_text.is_empty() && address_text.len() <= 8,
@@ -1644,6 +1676,7 @@ pub fn apply_ram(system: System, patches: &Patches, memory: &mut impl Memory) {
                     | System::Atari5200
                     | System::AtariXegs
                     | System::Atari7800
+                    | System::Odyssey2
                     | System::NeoGeoPocket
                     | System::GameBoy
                     | System::Snes

@@ -17,4 +17,4 @@ filed_from: "[research note](../research/marty/README.md)"
 
 **How it could be settled** — The CD timing test of the public discs on more consoles.
 
-**Current implementation choice** — The reference emulator's model, with every constant in one table. Until the seek command exists, `crates/top-marty/src/cd.rs` has two fixed times in its place: 96 ms to the first sector, the shortest of that model, and 129 ms for a turn of the disc.
+**Current implementation choice** — The reference emulator's model of the seek, the spin-up and the rotation, with its constants in one table, `crates/top-marty/src/cd/drive.rs` (quirk 71). The fixed times are in `crates/top-marty/src/cd.rs`: a stop takes 850 ms, or 150 ms if the disc already stands, a pause 77 ms, and the entries of the table of contents after a stop come 40 ms apart. The rotation is followed from the last seek or read. A stop, a spin-up or a pause of the sound does not change it.

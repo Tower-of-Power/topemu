@@ -112,9 +112,7 @@
 //!    undefined (U-5202).
 //! 6. **FSCA and FSRRA** are taken from later SH-4 documentation
 //!    (**medium**, crate root quirk 9, U-5201).
-//! 7. **Cycle counts.** [`Entry::issue`] is zero for every entry: the
-//!    execution-cycle table of \[1] is not transcribed yet. Zero means "not
-//!    known here", never "free".
+//! 7. **Cycle counts** are in [`crate::timing`].
 //!
 //! # Known unknowns
 //!
@@ -385,8 +383,6 @@ pub struct Entry {
     pub op: Op,
     /// Bits of [`flag`].
     pub flags: u8,
-    /// Issue rate in core clock cycles; zero when not transcribed (quirk 7).
-    pub issue: u8,
 }
 
 const fn e(pattern: u16, mask: u16, op: Op, flags: u8) -> Entry {
@@ -395,7 +391,6 @@ const fn e(pattern: u16, mask: u16, op: Op, flags: u8) -> Entry {
         mask,
         op,
         flags,
-        issue: 0,
     }
 }
 

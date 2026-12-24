@@ -11,8 +11,8 @@ use crate::subchannel::{
 };
 use crate::vectors;
 use crate::{
-    CdMedia, CdTrack, Density, DensityArea, DensityMap, DiscSet, DiscType, LeadIn, Lid, LidAction,
-    LidError,
+    CdMedia, CdSector, CdTrack, Density, DensityArea, DensityMap, DiscSet, DiscType, LeadIn, Lid,
+    LidAction, LidError,
 };
 
 type Raw = [u8; SECTOR_BYTES];
@@ -307,6 +307,37 @@ fn lead_in_is_kept_and_outside_the_digest() {
     assert_eq!(marked.media_digest(), plain.media_digest());
     for value in 0..=u8::MAX {
         assert_eq!(DiscType::from_byte(value).to_byte(), value);
+    }
+}
+
+#[test]
+fn control_bits_fit_the_tracks_and_stay_outside_the_digest() {
+    let disc = || {
+        let tracks = [(0, 150, true), (152, 152, false)];
+        let tracks = tracks.map(|(start, index_one, data)| CdTrack {
+            start,
+            index_one,
+            data,
+        });
+        let sector = CdSector {
+            raw: [0x5a; SECTOR_BYTES],
+            subcode: [0; SYMBOLS],
+        };
+        let disc = CdMedia::new(Box::new(tracks), 154).expect("valid timeline");
+        disc.with_sectors(vec![sector; 154].into_boxed_slice())
+            .expect("a sector for each frame")
+    };
+    let plain = disc();
+    let controls = |disc: &CdMedia| [0, 1, 2].map(|index| disc.control(index));
+    assert_eq!(controls(&plain), [Some(4), Some(0), None]);
+    let marked = disc().with_controls(Box::new([6, 11])).expect("they fit");
+    assert_eq!(controls(&marked), [Some(6), Some(11), None]);
+    assert_eq!(marked.media_digest(), plain.media_digest());
+    assert_eq!(marked.fingerprint(), plain.fingerprint());
+    // The wrong number of tracks, the wrong kind, and more than four bits.
+    let wrong: [&[u8]; 6] = [&[], &[4], &[4, 0, 0], &[0, 0], &[4, 4], &[4, 16]];
+    for bits in wrong {
+        assert!(disc().with_controls(bits.into()).is_none(), "{bits:?}");
     }
 }
 
