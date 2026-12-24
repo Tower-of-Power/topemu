@@ -256,7 +256,9 @@ fn stopping_at_every_part_changes_nothing() {
     assert_eq!(whole.cpu(), parts.cpu());
 }
 
-/// The program of a console that selects the drive and sends it a command.
+/// The program of a console that selects the drive, sends it a command and
+/// takes the status. The drive starts when the controller lets go of the last
+/// byte of the command, which it does for the next sequence.
 fn busy() -> Program {
     let mut program = Program::new();
     program.open_io();
@@ -267,10 +269,16 @@ fn busy() -> Program {
             // stb r31, 0(r30)
             .word(0x9BFE_0000);
     };
-    let outputs: [(u8, &[u8]); 4] = [(1, &[]), (0x22, &[]), (7, &[0x80]), (3, &[0; 6])];
+    let sequences: [(u8, u8, &[u8]); 5] = [
+        (1, 0, &[]),
+        (0x22, 0, &[]),
+        (7, 1, &[0x80]),
+        (3, 6, &[0; 6]),
+        (4, 1, &[]),
+    ];
     store(&mut program, Register::Destination, NUMBER);
-    for (sequence, bytes) in outputs {
-        store(&mut program, Register::CountLow, bytes.len() as u8);
+    for (sequence, count, bytes) in sequences {
+        store(&mut program, Register::CountLow, count);
         store(&mut program, Register::Sequence, sequence);
         for &byte in bytes {
             store(&mut program, Register::Fifo, byte);
