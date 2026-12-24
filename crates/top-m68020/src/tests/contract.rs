@@ -399,6 +399,45 @@ fn a_cut_while_the_rmw_lock_is_held_keeps_the_lock() {
 }
 
 #[test]
+fn a_cut_keeps_the_default_pending_fields() {
+    let cpu = Cpu::new(0x1000);
+    let resumed = restore(&save(&cpu));
+    assert_eq!(resumed.pending, crate::pending::Pending::idle());
+}
+
+#[test]
+fn a_cut_keeps_the_pending_fields_later_steps_need() {
+    let mut cpu = Cpu::new(0x1000);
+    cpu.pending.ipl = 6;
+    cpu.pending.ipl_previous = 3;
+    cpu.pending.interrupt_pending = true;
+    cpu.pending.trace_pending = true;
+    cpu.pending.reset_step = crate::pending::RESET_SSP;
+    cpu.pending.exception_step = crate::pending::EXCEPTION_STACK;
+    cpu.pending.vector = 25;
+    cpu.pending.frame = 2;
+    cpu.pending.frame_left = 4;
+    cpu.pending.saved_sr = 0x2700;
+    cpu.pending.saved_pc = 0x2000;
+    cpu.pending.instruction_address = 0x2100;
+    cpu.pending.vector_data = 0x0000_1234;
+    cpu.pending.pending_clocks = 300;
+    cpu.pending.cas2_address = 0x3000;
+    cpu.pending.cas_compare = 0x1111_1111;
+    cpu.pending.cas2_compare = 0x2222_2222;
+    cpu.pending.cas_update = 0x3333_3333;
+    cpu.pending.cas2_update = 0x4444_4444;
+    cpu.sequencer.words[4] = 0xABCD;
+    cpu.sequencer.word_addresses[4] = 0x1008;
+    cpu.sequencer.word_count = 5;
+    let resumed = restore(&save(&cpu));
+    assert_eq!(resumed.pending, cpu.pending);
+    assert_eq!(resumed.sequencer.words[4], 0xABCD);
+    assert_eq!(resumed.sequencer.word_addresses[4], 0x1008);
+    assert_eq!(resumed.sequencer.word_count, 5);
+}
+
+#[test]
 fn prefetch_does_not_start_while_the_rmw_lock_is_held() {
     let mut cpu = Cpu::new(0x1000);
     cpu.lock_rmw();
