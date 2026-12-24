@@ -227,7 +227,7 @@ fn register_moves_reach_every_register() {
     // §3.3.1 and the instruction table: one more cycle into R6 and R7.
     for (value, sign_zero) in [(0x0000, Z), (0x0180, 0), (0x8000, S)] {
         for target in 0..=7u16 {
-            let source = if target == 0 { 1 } else { 0 };
+            let source = u16::from(target == 0);
             Vector {
                 code: &[0x0080 | source << 3 | target],
                 given: &[(usize::from(source), value)],
