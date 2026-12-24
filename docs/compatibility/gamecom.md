@@ -18,6 +18,9 @@ proven with programs written for it and with the refusal below.
 - **Console.** **Game.com** or **Game.com Pocket Pro**, read when the game
   starts.
 - **Controls.** The D-pad, `A` to `D`, `Menu`, `Pause`, `Sound` and `Power`.
+- **Stylus.** The left mouse button touches the screen where the pointer is.
+  Hold it to draw. Leaving the picture lifts the stylus, and coming back with
+  the button held touches again.
 
 ## ROM images
 
@@ -32,7 +35,8 @@ without them is refused and names each missing image.
 
 ## Known limits
 
-- The stylus is not connected to the mouse yet.
+- The stylus was not tried with a real touch screen or a pen, only with a
+  mouse.
 - The console's own memory (scores, names, the calendar) is kept in a saved
   state only, not between two starts of a game
   ([U-4451](../unknowns/U-4451-gamecom-battery-ram.md)).

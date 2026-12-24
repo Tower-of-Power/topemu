@@ -38,6 +38,7 @@ pub(super) struct View {
     pub(super) keys: usize,
     pub(super) console: Option<top_session::ConsoleSwitches>,
     pub(super) a7800: Option<A7800Observed>,
+    pub(super) contact_pointer: bool,
 }
 
 /// What waits for one seat.
@@ -232,6 +233,7 @@ impl Controls {
             input.set_keyboard_capacity(view.keys);
             input.observe_console(view.console);
             input.observe_a7800(view.a7800);
+            input.observe_contact_pointer(view.contact_pointer);
             // The bench asks the machine itself. Nothing is refused here.
             let _ = input.latch(view.field, view.cut, view.devices, |event| {
                 events.push((index, event));

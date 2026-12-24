@@ -234,6 +234,12 @@ impl InputProvider for SdlInput {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .publish(input);
     }
+    fn set_contact_pointer(&self, contact: bool) {
+        self.gun
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_contact(contact);
+    }
     fn trackball(&mut self) -> TrackballInput {
         let mut state = self
             .trackball

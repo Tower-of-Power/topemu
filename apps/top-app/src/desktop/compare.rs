@@ -204,6 +204,9 @@ impl<P: InputProvider> InputProvider for Gated<P> {
     fn set_gun(&self, input: Option<top_host_api::GunInput>) {
         self.inner.set_gun(input);
     }
+    fn set_contact_pointer(&self, contact: bool) {
+        self.inner.set_contact_pointer(contact);
+    }
     fn gba_sensors(&mut self) -> Option<top_runtime::gba_sensors::GbaSensorSample> {
         if self.open() {
             self.inner.gba_sensors()

@@ -400,6 +400,8 @@ pub struct Status {
     pub video_accuracy_label: Option<&'static str>,
     pub port_one_device: Option<u32>,
     pub port_two_device: Option<u32>,
+    /// Port 0 takes a contact pointer (a touch panel).
+    pub contact_pointer: bool,
     /// The console switches of an Atari 2600 at the published cut.
     pub console: Option<top_session::ConsoleSwitches>,
     /// The console switches of an Atari 7800 at the published cut.

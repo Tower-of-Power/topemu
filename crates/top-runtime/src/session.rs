@@ -509,6 +509,14 @@ pub trait RuntimeSession {
         None
     }
 
+    /// Whether port 0 takes a contact pointer: a touch panel, read as a
+    /// [`top_host_api::HostEventKind::Gun`] in the pixels of
+    /// [`Self::software_gun_geometry`]. The host then samples one each field,
+    /// and a stroke follows the pointer.
+    fn contact_pointer(&self) -> bool {
+        false
+    }
+
     fn active_lines(&self) -> Option<u32> {
         None
     }
@@ -2622,6 +2630,14 @@ impl RuntimeSession for top_session::GamecomSession {
 
     fn port_one_device(&self) -> Option<u32> {
         top_host_api::PortSet::device(self, 0)
+    }
+
+    fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
+        Some(top_session::GamecomSession::gun_geometry())
+    }
+
+    fn contact_pointer(&self) -> bool {
+        true
     }
 
     fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
