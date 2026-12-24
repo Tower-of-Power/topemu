@@ -20,6 +20,7 @@ mod gba;
 mod guest_faults;
 mod huc6270;
 mod inspection;
+mod intv_stic;
 pub(super) mod jag;
 mod jag_metrics;
 mod lynx_audio;
@@ -57,6 +58,7 @@ pub(super) mod tdo_audio;
 pub(super) mod tdo_portfolio;
 pub(super) mod tdo_system;
 pub(super) mod tdo_video;
+mod vb_video;
 mod watch_list;
 pub(super) mod ym2610;
 use super::{Command, Debugger, DebuggerPreset, View, hardware::Hardware};
@@ -134,6 +136,8 @@ pub(super) enum Panel {
     Odyssey2Processor,
     /// The writes to the Odyssey² video chip and the objects in its picture.
     Odyssey2Picture,
+    /// The frame buffers, worlds, objects and registers of the Virtual Boy.
+    VbVideo,
     PceAudio,
     PceCd,
     PceTiming,
@@ -175,6 +179,8 @@ pub(super) enum Panel {
     A7800Guest,
     A7800Audio,
     /// An Atari Jaguar viewer, registered in [`jag`].
+    /// The Intellivision video chip.
+    Intv(intv_stic::Page),
     Jag(jag::Page),
 }
 
@@ -334,6 +340,7 @@ pub(super) enum Data {
         /// Stops before the next instruction, in its cartridge bank.
         rule: Option<top_host_api::Rule>,
     },
+    VbVideo(Option<Box<top_host_api::VbVideoView>>),
     PceAudio(Box<top_host_api::PceAudioView>),
     PceCd(Box<top_host_api::PceCdView>),
     PceTiming(Box<top_host_api::PceTimingView>),
@@ -401,6 +408,7 @@ pub(super) enum Data {
         view: Option<Box<top_host_api::SmsFaultsView>>,
     },
     A7800Audio(Box<top_host_api::A7800AudioView>),
+    Intv(Option<Box<top_host_api::IntvSticView>>),
     Jag(jag::Data),
 }
 
@@ -554,6 +562,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
         panels.push(Panel::Odyssey2Video);
         panels.push(Panel::Odyssey2Picture);
     }
+    if probe.vb_ext().is_some() {
+        panels.push(Panel::VbVideo);
+    }
     if probe.gb_apu_supported() {
         panels.push(Panel::GbApu);
     }
@@ -600,6 +611,7 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
         panels.push(Panel::A7800Guest);
         panels.push(Panel::A7800Audio);
     }
+    panels.extend(intv_stic::pages(probe).map(Panel::Intv));
     panels.extend(jag::pages(probe).map(Panel::Jag));
     panels
 }
@@ -931,6 +943,7 @@ impl Request {
                     rule: odyssey2.odyssey2_bank_rule().ok(),
                 }
             }
+            Panel::VbVideo => Data::VbVideo(probe.vb_ext()?.vb_video().ok().map(Box::new)),
             Panel::GbApu => Data::GbApu(probe.gb_apu_view().ok().map(Box::new)),
             Panel::Gtia => Data::Gtia {
                 view: probe.gtia_view().ok().map(Box::new),
@@ -1104,6 +1117,7 @@ impl Request {
             Panel::Objects | Panel::Collisions | Panel::Sound | Panel::Riot => return None,
             Panel::A7800Guest => Data::A7800Guest(Box::new(probe.a7800_guest_faults().ok()?)),
             Panel::A7800Audio => Data::A7800Audio(Box::new(probe.a7800_audio().ok()?)),
+            Panel::Intv(_) => Data::Intv(probe.intv_ext()?.intv_stic().ok().map(Box::new)),
             Panel::Jag(page) => Data::Jag(jag::capture(probe, page, self.jag)),
         })
     }
@@ -1153,6 +1167,7 @@ pub(super) struct Tools {
     gdb: Option<std::net::SocketAddr>,
     port: Option<u16>,
     allow_writes: bool,
+    intv_stic: intv_stic::Viewer,
     lspc: crate::lspc::Viewer,
     ym2610: ym2610::Ym2610Panel,
     neo_system: neo_system::NeoSystemPanel,
@@ -1186,6 +1201,7 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
             (Panel::Dma, None),
             (Panel::A7800Graphics, None),
             (Panel::LynxBuffers, None),
+            (Panel::Intv(intv_stic::Page::Background), None),
         ],
         DebuggerPreset::Audio => &[
             (Panel::Audio, None),
@@ -1429,14 +1445,21 @@ impl Tools {
                 (Panel::Odyssey2Processor, "debug-odyssey2-processor"),
                 (Panel::Odyssey2Video, "debug-odyssey2-video"),
                 (Panel::Odyssey2Picture, "debug-odyssey2-picture"),
+                (Panel::VbVideo, "debug-vb-video"),
             ] {
                 if self.panels.contains(&panel) {
                     ui.selectable_value(&mut self.panel, panel, top_i18n::t!(id));
                 }
             }
             for &panel in &self.panels {
-                if let Panel::Jag(page) = panel {
-                    ui.selectable_value(&mut self.panel, panel, page.label());
+                match panel {
+                    Panel::Intv(page) => {
+                        ui.selectable_value(&mut self.panel, panel, page.label());
+                    }
+                    Panel::Jag(page) => {
+                        ui.selectable_value(&mut self.panel, panel, page.label());
+                    }
+                    _ => {}
                 }
             }
         });
@@ -1801,6 +1824,10 @@ impl Tools {
                 odyssey2_video::show(ui, view.as_deref());
                 None
             }
+            (Panel::VbVideo, Data::VbVideo(view)) => {
+                vb_video::show(ui, view.as_deref());
+                None
+            }
             (Panel::A7800Audio, Data::A7800Audio(view)) => a7800_audio::show(ui, view),
             (Panel::GbApu, Data::GbApu(view)) => gb_apu::show(ui, view.as_deref()),
             (
@@ -1893,6 +1920,10 @@ impl Tools {
                     return None;
                 };
                 self.a7800_graphics.show(ui, view)
+            }
+            (Panel::Intv(page), Data::Intv(view)) => {
+                self.intv_stic.show(ui, page, view.as_deref());
+                None
             }
             (Panel::Jag(page), Data::Jag(data)) => return self.jag.show(ui, page, data),
             (panel, Data::A2600(view)) => {

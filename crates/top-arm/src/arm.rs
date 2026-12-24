@@ -4,7 +4,10 @@
 
 use crate::alu::{add_with_carry, asr, lsl, lsr, multiply_cycles, ror, rrx};
 use crate::bus::{Bus, Kind, Size};
-use crate::cpu::{BIT_T, Cpu, FLAG_C, FLAG_N, FLAG_V, FLAG_Z, Mode};
+use crate::coprocessor::CoprocessorCall;
+use crate::cpu::{ArmCore, FLAG_C, FLAG_N, FLAG_V, FLAG_Z, Mode};
+use crate::level::{Arch, Level};
+use crate::v6::{decode::place, psr};
 
 /// Addressing mode and flags of a block transfer.
 #[derive(Clone, Copy, Debug)]
@@ -42,7 +45,8 @@ pub(crate) enum Class {
     Block,
     Branch,
     Swi,
-    /// Undefined, and every coprocessor instruction (no coprocessor is attached).
+    /// Undefined on `ARMv4T` without a coprocessor. What another level has in such a place
+    /// is decided behind this class, so this list and its tables are the same for all.
     Undefined,
 }
 
@@ -195,9 +199,13 @@ pub(crate) fn dp_result(
     }
 }
 
-impl Cpu {
+impl<L: Level> ArmCore<L> {
     pub(crate) fn exec_arm<B: Bus>(&mut self, bus: &mut B, op: u32) {
         let cond = op >> 28;
+        if L::ARCH >= Arch::V5T && cond == 0xF {
+            self.exec_unconditional(bus, op);
+            return;
+        }
         if cond == 0xF || !self.condition(cond) {
             self.advance(bus, Kind::S);
             return;
@@ -223,12 +231,56 @@ impl Cpu {
             Class::Block => self.arm_block(bus, op),
             Class::Branch => self.arm_branch(bus, op),
             Class::Swi => self.swi(bus),
-            Class::Undefined => self.undefined(bus),
+            Class::Undefined => self.exec_undefined_place(bus, op),
+        }
+    }
+
+    /// An opcode that `ARMv4T` leaves undefined: what the level has there, or the trap.
+    fn exec_undefined_place<B: Bus>(&mut self, bus: &mut B, op: u32) {
+        if L::COPROCESSORS && (op >> 24) & 0xF == 0xE {
+            self.arm_coprocessor(bus, op);
+        } else if L::ARCH >= Arch::V5T {
+            self.exec_added(bus, op, L::ADDED[place(op) as usize]);
+        } else {
+            self.undefined(bus);
+        }
+    }
+
+    /// CDP, MCR and MRC (`coprocessor` header). The coprocessor cycle is shown to the bus as
+    /// an internal one.
+    pub(crate) fn arm_coprocessor<B: Bus>(&mut self, bus: &mut B, op: u32) {
+        let rd = ((op >> 12) & 0xF) as usize;
+        let mut call = CoprocessorCall {
+            opcode: op,
+            sent: [0; 2],
+            privileged: self.mode() != Some(Mode::User),
+        };
+        if call.is_write() {
+            // R15 reads one word further on, as in a store.
+            let extra = if rd == 15 { 4 } else { 0 };
+            call.sent[0] = self.state.r[rd].wrapping_add(extra);
+        }
+        let Some([value, _]) = bus.coprocessor(call) else {
+            self.undefined(bus);
+            return;
+        };
+        self.advance(bus, Kind::S);
+        if call.is_write() {
+            self.internal(bus, self.state.r[15]);
+        } else if call.is_read() {
+            self.internal(bus, self.state.r[15]);
+            self.internal(bus, self.state.r[15]);
+            if rd == 15 {
+                let flags = FLAG_N | FLAG_Z | FLAG_C | FLAG_V;
+                self.state.cpsr = (self.state.cpsr & !flags) | (value & flags);
+            } else {
+                self.state.r[rd] = value;
+            }
         }
     }
 
     /// Write a result to a register; a write to R15 refills the pipeline.
-    fn write_pc_or_reg<B: Bus>(&mut self, bus: &mut B, rd: usize, value: u32) {
+    pub(crate) fn write_pc_or_reg<B: Bus>(&mut self, bus: &mut B, rd: usize, value: u32) {
         if rd == 15 {
             self.branch(bus, value);
         } else {
@@ -238,7 +290,7 @@ impl Cpu {
 
     /// Base register write-back. A write-back into R15 flushes the pipeline and lands one word
     /// further on (note 18, unpredictable on hardware).
-    fn writeback<B: Bus>(&mut self, bus: &mut B, rn: usize, value: u32) {
+    pub(crate) fn writeback<B: Bus>(&mut self, bus: &mut B, rn: usize, value: u32) {
         if rn == 15 {
             self.branch(bus, value.wrapping_add(4));
         } else {
@@ -345,6 +397,9 @@ impl Cpu {
         }
         self.advance(bus, Kind::S);
         if op & (1 << 22) != 0 {
+            if L::ARCH >= Arch::V6 {
+                mask &= psr::SAVED_WRITE_MASK;
+            }
             if let Some(old) = self.spsr() {
                 self.set_spsr((old & !mask) | (value & mask));
             }
@@ -352,7 +407,12 @@ impl Cpu {
             // User mode may change only the flags (note 16). Privileged modes may also write the
             // T bit, which flips the state without flushing the pipeline (note 18).
             let user = matches!(self.mode(), Some(Mode::User));
-            let writable = if user { 0xFF00_0000 } else { u32::MAX };
+            let writable = match (L::ARCH >= Arch::V6, user) {
+                (false, true) => 0xFF00_0000,
+                (false, false) => u32::MAX,
+                (true, true) => psr::USER_WRITE_MASK,
+                (true, false) => psr::PRIVILEGED_WRITE_MASK,
+            };
             let mask = mask & writable;
             let new = (self.state.cpsr & !mask) | (value & mask);
             self.set_cpsr(new);
@@ -366,12 +426,7 @@ impl Cpu {
         }
         let target = self.state.r[(op & 0xF) as usize];
         self.advance(bus, Kind::S);
-        if target & 1 != 0 {
-            self.state.cpsr |= BIT_T;
-        } else {
-            self.state.cpsr &= !BIT_T;
-        }
-        self.branch(bus, target & !1);
+        self.branch_exchange(bus, target);
     }
 
     fn arm_branch<B: Bus>(&mut self, bus: &mut B, op: u32) {
@@ -408,7 +463,9 @@ impl Cpu {
         }
         if op & (1 << 20) != 0 {
             self.set_nz(result);
-            self.set_flag(FLAG_C, false);
+            if L::ARCH < Arch::V5T {
+                self.set_flag(FLAG_C, false);
+            }
         }
         self.write_pc_or_reg(bus, rd, result);
     }
@@ -437,7 +494,9 @@ impl Cpu {
         if op & (1 << 20) != 0 {
             self.set_flag(FLAG_N, product >> 63 != 0);
             self.set_flag(FLAG_Z, product == 0);
-            self.set_flag(FLAG_C, false);
+            if L::ARCH < Arch::V5T {
+                self.set_flag(FLAG_C, false);
+            }
         }
         if rd_lo != rd_hi {
             self.write_pc_or_reg(bus, rd_lo, product as u32);
@@ -557,7 +616,11 @@ impl Cpu {
             if writeback && rn != rd {
                 self.writeback(bus, rn, with);
             }
-            self.write_pc_or_reg(bus, rd, value);
+            if L::ARCH >= Arch::V5T && rd == 15 {
+                self.branch_exchange(bus, value);
+            } else {
+                self.write_pc_or_reg(bus, rd, value);
+            }
         } else {
             // A stored R15 is the instruction address plus 12 (note 1).
             let value = self.state.r[rd].wrapping_add(if rd == 15 { 4 } else { 0 });
@@ -642,7 +705,11 @@ impl Cpu {
                 if psr {
                     self.restore_cpsr();
                 }
-                self.branch(bus, target);
+                if L::ARCH >= Arch::V5T && !psr {
+                    self.branch_exchange(bus, target);
+                } else {
+                    self.branch(bus, target);
+                }
             } else if writeback && rn == 15 {
                 self.branch(bus, final_base);
             }

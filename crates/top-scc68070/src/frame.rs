@@ -67,7 +67,8 @@
 //! # Known unknowns
 //!
 //! - [U-4600]: contents of the three internal words and the polarity of
-//!   `RW`. The constructor here leaves the internal words to the caller.
+//!   `RW`. The constructor here leaves the internal words to the caller. The
+//!   profile in `top-m68000` stacks 0 there and `RW` = 1 for a read.
 //!
 //! # References
 //!

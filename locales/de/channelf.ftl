@@ -22,3 +22,5 @@ error-channelf-cart-size = Diese Datei ist zu groß für ein Channel-F-Modul.
 error-channelf-cart-damaged = Diese Moduldatei ist beschädigt oder unvollständig.
 # Context: Launch-failure reason: the .chf file asks for a cartridge board, a chip or a format version that TopEmu does not know. Room: a paragraph.
 error-channelf-cart-board = Diese Moduldatei verlangt eine Modulplatine, die nicht emuliert wird.
+# Context: Library, title of the Fairchild Channel F with no cartridge in it: the two games in its firmware. The names are those of the games: keep them. Room: ~60 characters, cut at the end if longer.
+game-channelf-empty = Eingebaute Spiele: Tennis, Hockey

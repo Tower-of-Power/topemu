@@ -304,6 +304,21 @@ from the guest's own pixels and not from the window. Off the picture the value
 is 0. A binding "Aim at a lamp" gives 65535, because any bright source fires the
 real rifle (U-4248).
 
+Notes of 2026-12-24, from step 7:
+
+- The desktop publishes its pointer for a probe as it does for a gun, over the
+  whole picture (`top_gfx::LIGHT_SURFACE`). Just before the latch the runtime
+  measures the last complete field there (`top_gfx::light_at`), in integers. A
+  field that is not there yet is dark.
+- **The level is input like any other.** It is in the `Device` sample, so a
+  movie holds it and a playback uses that one. A playback never measures.
+- `trigger` and `light` go in one sample. By default the main mouse button is
+  the pad-B action of a device with a probe, and that action has no pad button or
+  key: the first player's pad has the same button. The player can bind one.
+- A key or button bound to `light` is the binding "Aim at a lamp".
+- An overlay is not measured: it is not in the guest's pixels.
+- On a bench a probe sees no picture until step 8.
+
 **4.3 Relative pointers** (a mouse, a trackball) are `Relative` slots. The
 desktop captures the host mouse while a relative control is bound to it, as
 today.
@@ -531,6 +546,25 @@ Note of 2026-12-24, on the page of step 4a:
 - The bar, the dial, the sensitivity and **Follow the stick** come with
   **Adjust** in step 4b.
 
+Note of 2026-12-24, on step 4b:
+
+- **Adjust** is on the first row of an axis and is for the whole control. A
+  knob has the same bar as a trigger, not a dial. A dead zone is round, so it
+  goes to both axes of a stick. The other changes go to one control.
+- The recorded travel of a stick belongs to the player's controller and is for
+  every game: `stick.<controller>.<left|right>.calibration`.
+- The **Console** panel is a window over the running game, opened from the
+  quick menu or the Game menu, where it is called "Console controls". It has
+  the latching switches of every device, and the knobs of the console itself. A
+  knob on a device in a port is in the player's hand and is not in it.
+- The panel sends `Command::SetControl` to the runtime, which puts the position
+  in the next sample. A movie holds the device event, as for a stick.
+- Test mode also lights the rows of the sticks and triggers that are held.
+- The status reports the device and the levels of eight ports, not two. A unit
+  in a socket is not in it: that comes with `Attach`, in step 9.
+- The Controllers screen of the living room has no **Adjust**. The settings
+  window has it.
+
 ### 12. The systems, written out
 
 Notation: `act` an action, `abs` an absolute axis, `rel` a relative one. `pad
@@ -546,10 +580,10 @@ named; a range marked * is not measured.
 | `odyssey-rifle`, port 2 | `trigger` act pad B; `pump` act pad A; `light` abs 0..65535 springs to 0, `Light` |
 
 The session calls `odyssey_set_knob`, `odyssey_set_reset`, `odyssey_set_speed`
-and `odyssey_set_center` with the values as they come. It calls
-`odyssey_rifle_trigger(light)` when `trigger` goes from off to on. *Still
-lacks:* the session itself, `device_state` over the positions the board holds,
-and the meaning of the light level (U-4248).
+and `odyssey_set_center` with the values as they come. It passes
+the three values of the rifle to `odyssey_set_rifle`, and the machine takes a
+shot when `trigger` goes from off to on. *Still lacks:* the meaning of the light
+level (U-4248).
 
 **ColecoVision** (`session/coleco/input.rs`)
 
@@ -601,8 +635,12 @@ of the same sides. `{ port: 2, sockets: [0, 0, 0] }` is the card in the
 console's own slot 1. The card sockets of a multitap on side 1 are
 `{ port: 2, sockets: [n, 0, 0] }`, n from 1 to 4. A card is never nested behind
 a pad on this console. The two card ports declare no controls, so the mapping
-page shows nothing for them. Until `Attach` (tag 43) is on main, a card goes in
-and out through the machine's own `psx_set_card`.
+page shows nothing for them. A card goes in with `Insert` (tag 46, ADR-0070
+§2.4): it has data, and a replay must see the same bytes, which the event names
+by their digest. It comes out with `Attach` (tag 43) and device 0. `Attach` has
+only a path and a device number, so it plugs a part without data, and device 0
+takes any part out. Until both are on main, the family places cards only before
+the first cut and offers no change during play.
 
 A pad behind a multitap is `{ port: 0, sockets: [n, 0, 0] }`. The small motor
 gives 0 or 65535; the large one its byte times 257. The light of the analogue
@@ -665,7 +703,7 @@ family records, plays or shows, except where the row says so.
 | 6 | Pointer: `PointerInput`, `ControlKind::Pointer` replaces `contact_pointer` and the device names for the families that move | The stylus tests and the gun tests unchanged |
 | 7 | The light probe (§4.2) | The same field and point give the same level in two window sizes |
 | 8 | Bench: routes by host player (§7) | A bench movie of today plays; with two pad families linked to one host player, the event bytes of each seat are the same before and after; one knob drives two seats |
-| 9 | `Attach` with tag 43, with the first family that has nested parts | Golden row; a pak removed and inserted in a recorded movie |
+| 9 | `Attach` with tag 43. The PlayStation needs it first, to take a memory card out; then the families with nested parts | Golden row, with device 0 on a card slot as one of its cases; a pak removed and inserted in a recorded movie |
 | 10+ | One family at a time, only where it gains: Atari 5200 (its three settings keys and its calibration), Atari paddles, 3DO onto the latch | The family is on the ADR-0042 container first. Its old movies play to the same state, and an old and a new recording of the same moves reach the same state |
 
 Note of 2026-12-24: step 4 is two pull requests.
@@ -687,11 +725,26 @@ came with step 3.
   and step 7 its rifle.
 - **For the PlayStation:** step 1 for the session, steps 2 and 3 for the
   desktop, and step 5 for vibration.
-- Steps 2, 5 and 6 need only step 1. Step 4 needs 3. Step 7 needs 3 and 6.
+- Steps 2, 5 and 6 need only step 1. Step 4 needs 3. Step 7 needs
+  only 3 (note of 2026-12-24: a probe is an axis, so it does not wait for the
+  pointer of step 6).
 - **Steps that ask the guardian for a turn:** 2, 3 and 4, which touch
   `rt/input.rs`, `rt/config.rs` and the mapping page, as every desktop entry
   does; 5, which changes `Level::Rumble` in `top-bus` under the Game Boy
   families; and 8, the bench. Step 1 needs none.
+
+Note of 2026-12-24, on what is next. Steps 1 to 4 and 7 are done (#3884, #3923,
+#3939, #4043, #4128 and #4251). The other steps have not started, and nothing
+here depends on their order except where the list above says so.
+
+- **Step 6 is next** when this work goes on. Until then a pointer still arrives
+  as `Gun` (§5).
+- **Step 5** gives a declared motor a host. The PlayStation and the Nintendo
+  64 declare motors that need it.
+- **Step 8** lets a light probe see a picture on a bench. Until then it is dark
+  there.
+- **Step 9** also brings a unit in a socket into `Status::ports`, which holds
+  the ports and the console only.
 
 ## Consequences
 

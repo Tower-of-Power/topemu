@@ -18,9 +18,14 @@
 //! 4. Speeds are per guest field. Fast forward does not change them.
 //! 5. A session with a declared device takes all its input here. Its pointer
 //!    goes out in every field as a `Gun` event, for each port that declares
-//!    one and for port 0 of a session with a contact pointer. Light sources
-//!    are not sampled yet.
+//!    one and for port 0 of a session with a contact pointer.
+//!    A device with a light probe gets the light at that pointer as a level of
+//!    its own sample ([`Input::observe_light`]).
 //! 6. The declared keys of a device are read in [`keys`], beside its controls.
+//! 7. The host can place a control that stays, or set a latching switch, from a
+//!    panel ([`Input::set_control`]). It acts with the next sample, and a source
+//!    moves the control again from there. After a load, what was asked before it
+//!    is forgotten.
 //!
 //! # Default bindings
 //!
@@ -36,9 +41,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use top_host_api::controls::{
-    AXES, Axis, ControlKind, DeviceControls, DeviceInput, Direction, Hint, Rest, Side,
+    AXES, Axis, ControlKind, ControlSpec, DeviceControls, DeviceInput, Direction, Hint, Rest, Side,
 };
-use top_host_api::{DeviceKeys, DevicePath, EventError, HostEvent, HostEventKind, PortSet, Time};
+use top_host_api::{
+    DeviceKeys, DevicePath, EventError, FrameRef, GunInput, HostEvent, HostEventKind, PortSet, Time,
+};
 
 use super::{
     A5200_DEAD_ZONE, Button, Control, HOST_BUTTONS, Input, Layout, Port, StickCalibration, Sticks,
@@ -109,6 +116,10 @@ pub enum AxisSource {
         low: Option<Control>,
         high: Option<Control>,
     },
+    /// The light of the picture under the host pointer.
+    PointerLight,
+    /// The main button of the host pointer over the game.
+    PointerPress,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -184,10 +195,50 @@ fn row_key(path: DevicePath, device: &str, control: &str) -> String {
     format!("{device}.{place}.{control}")
 }
 
-/// The stored bindings of the declared controls. A control without a row here
-/// has its default bindings.
+/// The settings name of the recorded travel of one stick. It belongs to the
+/// controller, not to a device of the machine.
+#[must_use]
+pub fn calibration_key(slot: u8, stick: Side) -> String {
+    let side = match stick {
+        Side::Left => "left",
+        Side::Right => "right",
+    };
+    format!("stick.{slot}.{side}.calibration")
+}
+
+/// The recorded travel of the sticks, by controller, left then right.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct DeclaredBindings(BTreeMap<String, Vec<HostSource>>);
+struct Calibrations([[Option<StickCalibration>; 2]; PADS]);
+
+/// The controllers that have sticks here.
+const PADS: usize = 4;
+
+impl Calibrations {
+    fn of(&self, slot: u8, stick: Side) -> StickCalibration {
+        self.0
+            .get(usize::from(slot))
+            .and_then(|pad| pad[stick as usize])
+            .unwrap_or_default()
+    }
+
+    /// Take one setting. Returns whether it is a usable record.
+    fn read(&mut self, key: &str, value: &str) -> bool {
+        for (slot, pad) in (0..).zip(&mut self.0) {
+            for (stick, record) in [Side::Left, Side::Right].into_iter().zip(pad) {
+                if key == calibration_key(slot, stick) {
+                    *record = StickCalibration::from_setting(value);
+                    return record.is_some();
+                }
+            }
+        }
+        false
+    }
+}
+
+/// The stored bindings of the declared controls, and the travel of the sticks
+/// that drive them. A control without a row here has its default bindings.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DeclaredBindings(BTreeMap<String, Vec<HostSource>>, Calibrations);
 
 impl DeclaredBindings {
     /// Take one setting. Its value is one source, a list of them, or `null`
@@ -200,7 +251,7 @@ impl DeclaredBindings {
             One(Option<HostSource>),
         }
         let Some(name) = key.strip_prefix("input.") else {
-            return false;
+            return key.starts_with("stick.") && self.1.read(key, value);
         };
         let mut parts = name.split('.');
         let (Some(_), Some(_), Some(control), None) =
@@ -291,7 +342,7 @@ fn players(devices: &[Declared]) -> Vec<u8> {
     for device in devices {
         let controls = device.controls.map_or(&[][..], |device| device.controls);
         let points = controls.iter().any(|control| {
-            matches!(control.kind, ControlKind::Pointer { .. }) || control.hint == Hint::Light
+            matches!(control.kind, ControlKind::Pointer { .. }) || sees_light(control)
         });
         let held = parent(device.path)
             .and_then(|outer| devices.iter().position(|other| other.path == outer))
@@ -422,6 +473,7 @@ fn defaults(
         .controls
         .iter()
         .any(|control| matches!(control.hint, Hint::Stick { index: 0, .. }));
+    let light = has_light_probe(controls);
     let mut knobs = [Axis::X, Axis::Y].into_iter();
     controls
         .controls
@@ -429,6 +481,11 @@ fn defaults(
         .map(|control| {
             let mut row = Vec::new();
             match control.hint {
+                // The hand that aims fires. A pad button or a key would be one
+                // that the first player's pad has too.
+                Hint::Pad(0) if light => {
+                    row.push(HostSource::Axis(AxisSource::PointerPress.into()));
+                }
                 Hint::Pad(id) => {
                     if let Some(&button) = HOST_BUTTONS.get(usize::from(id)) {
                         row = seat.button(button);
@@ -487,11 +544,38 @@ fn defaults(
                         row.extend(seat.spare(low, high));
                     }
                 }
-                Hint::Knob | Hint::Spin | Hint::Light | Hint::None => {}
+                Hint::Light => row.push(HostSource::Axis(AxisSource::PointerLight.into())),
+                Hint::Knob | Hint::Spin | Hint::None => {}
             }
             row
         })
         .collect()
+}
+
+const fn sees_light(control: &ControlSpec) -> bool {
+    matches!(control.hint, Hint::Light)
+}
+
+/// Whether a device measures the light at the host pointer. The host then
+/// publishes its pointer on [`top_gfx::LIGHT_SURFACE`] as [`InputProvider::gun`].
+///
+/// [`InputProvider::gun`]: super::InputProvider::gun
+#[must_use]
+pub fn has_light_probe(controls: &DeviceControls) -> bool {
+    controls.controls.iter().any(sees_light)
+}
+
+/// Whether the control keeps its place without the player: a panel can set it.
+#[must_use]
+pub const fn stays(kind: ControlKind) -> bool {
+    matches!(
+        kind,
+        ControlKind::Action { latching: true, .. }
+            | ControlKind::Absolute {
+                rest: Rest::Stays,
+                ..
+            }
+    )
 }
 
 /// The guest value of a host fraction from -1 to 1. Zero is the rest of a
@@ -547,6 +631,13 @@ impl Reading {
     }
 }
 
+/// What a light probe at the host pointer sees in this field.
+#[derive(Clone, Copy, Debug, Default)]
+struct Probe {
+    light: u16,
+    aim: GunInput,
+}
+
 /// The host's controls in one field.
 struct Host<'a> {
     pressed: &'a BTreeSet<Control>,
@@ -555,6 +646,8 @@ struct Host<'a> {
     sticks: Sticks,
     triggers: Triggers,
     mouse: [i16; 2],
+    probe: Probe,
+    calibrations: &'a Calibrations,
 }
 
 impl Host<'_> {
@@ -587,7 +680,10 @@ impl Host<'_> {
                     Side::Left => [lx, ly],
                     Side::Right => [rx, ry],
                 };
-                let [x, y] = StickCalibration::default().shape(raw, binding.dead_zone);
+                let [x, y] = self
+                    .calibrations
+                    .of(slot, stick)
+                    .shape(raw, binding.dead_zone);
                 let value = match axis {
                     Axis::X => x,
                     Axis::Y => y,
@@ -617,6 +713,15 @@ impl Host<'_> {
                 };
                 Reading::Motion(f64::from(counts) * scale)
             }
+            // A quotient of 16-bit numbers: the quantiser gives the level back.
+            AxisSource::PointerLight => {
+                let level = f64::from(self.probe.light) / f64::from(u16::MAX);
+                Reading::Pull((level * scale).clamp(-1.0, 1.0))
+            }
+            AxisSource::PointerPress => Reading::Held {
+                end: sign * f64::from(self.probe.aim.buttons & 1),
+                sensitivity,
+            },
             AxisSource::Controls { low, high } => {
                 let end = |control: Option<Control>| {
                     f64::from(u8::from(control.is_some_and(|control| self.on(control))))
@@ -655,6 +760,8 @@ struct Device {
     /// relative one that wait to be sent.
     held: [f64; AXES],
     latched: u32,
+    /// What a panel asked for, by place in the declaration, for the next sample.
+    asked: BTreeMap<usize, i32>,
     /// Take the positions from the machine before the next sample.
     stale: bool,
 }
@@ -670,6 +777,7 @@ impl Device {
             accepted: None,
             held: [0.0; AXES],
             latched: 0,
+            asked: BTreeMap::new(),
             stale: true,
         }
     }
@@ -741,7 +849,26 @@ impl Device {
         }
     }
 
+    /// Put the controls where a panel asked for them.
+    fn answer(&mut self) {
+        for (place, value) in std::mem::take(&mut self.asked) {
+            match self.controls.controls[place].kind {
+                ControlKind::Action { bit, .. } => {
+                    self.latched = (self.latched & !(1 << bit)) | (u32::from(value != 0) << bit);
+                }
+                ControlKind::Absolute {
+                    slot, low, high, ..
+                } => {
+                    let value = value.clamp(low.min(high), low.max(high));
+                    self.held[usize::from(slot)] = fraction(value, low, high);
+                }
+                ControlKind::Relative { .. } | ControlKind::Pointer { .. } => {}
+            }
+        }
+    }
+
     fn sample(&mut self, host: &Host<'_>) -> DeviceInput {
+        self.answer();
         let mut input = DeviceInput::default();
         for (control, lines) in self.controls.controls.iter().zip(&mut self.lines) {
             match control.kind {
@@ -891,6 +1018,8 @@ pub(super) struct State {
     devices: Vec<Device>,
     keys: keys::State,
     bindings: DeclaredBindings,
+    /// Set for one sample, when a device has a probe.
+    probe: Option<Probe>,
 }
 
 impl State {
@@ -919,6 +1048,7 @@ impl State {
     pub(super) fn loaded(&mut self) {
         for device in &mut self.devices {
             device.stale = true;
+            device.asked.clear();
         }
         self.keys.loaded();
     }
@@ -965,6 +1095,35 @@ impl Input {
         self.declared.observe(seen);
     }
 
+    /// Measure the light at the host pointer for the next sample, when a device
+    /// asks for it. `picture` is the last complete field. The level is part of
+    /// the sample, so a movie holds it and a playback measures nothing.
+    pub(crate) fn observe_light<'a>(&mut self, picture: impl FnOnce() -> Option<FrameRef<'a>>) {
+        let mut devices = self.declared.devices.iter();
+        if !devices.any(|device| has_light_probe(device.controls)) {
+            return;
+        }
+        let aim = self.provider.gun().unwrap_or_default();
+        let light = picture().map_or(0, |picture| top_gfx::light_at(picture, aim));
+        self.declared.probe = Some(Probe { light, aim });
+    }
+
+    /// Put a control that stays at `value`, in the units of the machine, or set
+    /// a latching switch to on or off. Another control, or a path without that
+    /// control, does nothing.
+    pub(crate) fn set_control(&mut self, path: DevicePath, key: &str, value: i32) {
+        let mut devices = self.declared.devices.iter_mut();
+        if let Some(device) = devices.find(|device| device.path == path)
+            && let Some(place) = device
+                .controls
+                .controls
+                .iter()
+                .position(|control| control.key == key && stays(control.kind))
+        {
+            device.asked.insert(place, value);
+        }
+    }
+
     /// A field went by without a sample from the player: a movie plays.
     pub(crate) fn skipped(&mut self) {
         self.declared.loaded();
@@ -983,12 +1142,15 @@ impl Input {
             }
             apply_change(&mut self.pressed, change);
         });
+        let probe = self.declared.probe.take();
         let host = Host {
             pressed: &self.pressed,
             edges: &edges,
             sticks: self.provider.sticks(),
             triggers: self.provider.triggers(),
             mouse: self.provider.mouse().delta,
+            probe: probe.unwrap_or_default(),
+            calibrations: &self.declared.bindings.1,
         };
         let mut result = Ok(());
         for device in &mut self.declared.devices {
@@ -1030,7 +1192,11 @@ impl Input {
             ports.push(0);
         }
         if !ports.is_empty() {
-            let input = self.provider.gun().unwrap_or_default();
+            // The host counts its samples, so it gives one per field.
+            let input = probe.map_or_else(
+                || self.provider.gun().unwrap_or_default(),
+                |probe| probe.aim,
+            );
             for port in ports {
                 result = result.and(push(HostEvent {
                     at: Some(cut),

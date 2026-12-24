@@ -26,6 +26,9 @@ pub(crate) struct Entry {
     /// The catalogue message with its name. Two entries with the same content
     /// may differ here (rule L5).
     pub name: &'static str,
+    /// The catalogue message with what its package held, one line for each
+    /// game. `None` shows nothing.
+    pub box_contents: Option<&'static str>,
     pub content: ContentId,
     /// The key of its settings and states, from the family's builder in
     /// `top_runtime::content_key`. The settings page and `start` both take it
@@ -42,7 +45,10 @@ impl Entry {
 }
 
 /// The families that declare entries.
-const FAMILIES: &[fn() -> Vec<Entry>] = &[crate::launch::odyssey::entries];
+const FAMILIES: &[fn() -> Vec<Entry>] = &[
+    crate::launch::channelf::entries,
+    crate::launch::odyssey::entries,
+];
 
 /// Every entry of the build, in the order the families declare them.
 pub(crate) fn entries() -> Vec<Entry> {

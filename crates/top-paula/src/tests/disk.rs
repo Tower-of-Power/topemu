@@ -110,3 +110,40 @@ fn a_read_starts_at_once_when_the_sync_word_is_zero() {
     assert_eq!(lines(&mut paula, 5), 2);
     assert_eq!(paula.intreq, INT_DSKBLK);
 }
+
+#[test]
+fn ready_words_ask_for_the_last_disk_slots() {
+    for length in [0x8000 | 0x64, 0xC000 | 0x64] {
+        let mut paula = ready(0);
+        assert_eq!(paula.disk_slots_wanted(), 0);
+        paula.write_dsklen(length);
+        paula.write_dsklen(length);
+        // A word takes 112 colour clocks at the fast rate.
+        for wanted in [0b100, 0b110, 0b111, 0b111] {
+            let mut left = 112;
+            while left != 0 {
+                left -= paula.run(left);
+            }
+            assert_eq!(paula.disk_slots_wanted(), wanted);
+        }
+        paula.set_dma(0);
+        assert_eq!(paula.disk_slots_wanted(), 0);
+        paula.set_dma(DMA_DISK);
+        for wanted in [0b110, 0b100, 0b000] {
+            assert!(paula.take_disk_word().is_some());
+            assert_eq!(paula.disk_slots_wanted(), wanted);
+        }
+    }
+}
+
+#[test]
+fn the_disk_asks_for_no_more_than_the_words_left() {
+    let mut paula = ready(0);
+    paula.write_dsklen(0x8000 | 2);
+    paula.write_dsklen(0x8000 | 2);
+    let mut left = 1000;
+    while left != 0 {
+        left -= paula.run(left);
+    }
+    assert_eq!(paula.disk_slots_wanted(), 0b110);
+}

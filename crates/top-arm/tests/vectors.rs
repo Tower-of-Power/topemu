@@ -181,7 +181,7 @@ fn load(v: &VState) -> Cpu {
         s.r[13] = s.bank[cur][0];
         s.r[14] = s.bank[cur][1];
     }
-    Cpu { state: s }
+    Cpu::from_state(s)
 }
 
 /// Architectural state of `cpu` in the vector layout.
@@ -579,9 +579,7 @@ mod gba {
         if !bus.retired {
             return Err("instruction did not retire within 32 clocks".into());
         }
-        let actual = dump(&Cpu {
-            state: cpu.snapshot().architecture,
-        });
+        let actual = dump(&Cpu::from_state(cpu.snapshot().architecture));
         let mut wanted = case.clone();
         if enters_invalid_mode(case) {
             // GBA-6: an invalid mode selects a cleared bank. The generator of

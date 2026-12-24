@@ -7,6 +7,7 @@ use core::fmt::{self, Display, Formatter};
 use sha1::{Digest, Sha1};
 use top_core::odyssey2::{
     CHARACTER_ROM_LEN, CHARACTER_ROM_SHA1, Cartridge, CharacterRom, FIRMWARE_LEN, Firmware, Model,
+    VOICE_INTERNAL_LEN, VOICE_INTERNAL_SHA1, VOICE_ROM_LEN, VOICE_ROM_SHA1, VoiceModule,
 };
 
 /// Everything a power cycle starts from.
@@ -17,22 +18,28 @@ pub struct Odyssey2Boot {
     pub firmware: Box<Firmware>,
     /// Character ROM inside the video chip.
     pub characters: CharacterRom,
+    /// The Voice, plugged in between the console and the cartridge.
+    pub voice: Option<VoiceModule>,
     pub cartridge: Option<Cartridge>,
 }
 
-/// The ROM contents a console is built with.
+/// The ROM contents a console and The Voice are built with.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Odyssey2Rom {
     Firmware,
     Characters,
+    /// Inside the speech processor of The Voice.
+    VoiceInternal,
+    /// Serial speech ROM of The Voice.
+    VoiceSpeech,
 }
 
-/// A console ROM that is missing or is not the one the model needs. It
+/// A ROM that is missing or is not the one the model or The Voice needs. It
 /// names the ROM by its content, never by a file.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Odyssey2RomError {
     pub rom: Odyssey2Rom,
-    /// SHA-1 of the dump the model needs.
+    /// SHA-1 of the dump that is needed.
     pub sha1: &'static str,
     /// Its length in bytes.
     pub len: usize,
@@ -42,15 +49,14 @@ pub struct Odyssey2RomError {
 
 impl Display for Odyssey2RomError {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let rom = match self.rom {
-            Odyssey2Rom::Firmware => "firmware",
-            Odyssey2Rom::Characters => "character ROM",
+        let (part, rom) = match self.rom {
+            Odyssey2Rom::Firmware => ("the console", "firmware"),
+            Odyssey2Rom::Characters => ("the console", "character ROM"),
+            Odyssey2Rom::VoiceInternal => ("The Voice", "speech processor ROM"),
+            Odyssey2Rom::VoiceSpeech => ("The Voice", "speech ROM"),
         };
         let Self { sha1, len, .. } = self;
-        write!(
-            f,
-            "the console needs the {rom} of {len} bytes, SHA-1 {sha1}"
-        )?;
+        write!(f, "{part} needs the {rom} of {len} bytes, SHA-1 {sha1}")?;
         if let Some((len, sha1)) = self.found {
             write!(f, "; the file given has {len} bytes, SHA-1 ")?;
             for byte in sha1 {
@@ -85,7 +91,32 @@ impl Odyssey2Boot {
             model,
             firmware: Box::new(firmware),
             characters: CharacterRom(characters),
+            voice: None,
             cartridge,
+        })
+    }
+
+    /// The same console with The Voice in its slot.
+    ///
+    /// # Errors
+    /// Refuses a missing dump, and one other than the module needs.
+    pub fn with_voice(
+        self,
+        internal: Option<&[u8]>,
+        speech: Option<&[u8]>,
+    ) -> Result<Self, Odyssey2RomError> {
+        let internal = identified::<VOICE_INTERNAL_LEN>(
+            Odyssey2Rom::VoiceInternal,
+            VOICE_INTERNAL_SHA1,
+            internal,
+        )?;
+        let rom = identified::<VOICE_ROM_LEN>(Odyssey2Rom::VoiceSpeech, VOICE_ROM_SHA1, speech)?;
+        Ok(Self {
+            voice: Some(VoiceModule {
+                internal: Box::new(internal),
+                rom: Box::new(rom),
+            }),
+            ..self
         })
     }
 }

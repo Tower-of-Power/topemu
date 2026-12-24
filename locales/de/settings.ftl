@@ -713,6 +713,10 @@ controls-source-left-trigger = Controller { $number }, linker Trigger
 controls-source-right-trigger = Controller { $number }, rechter Trigger
 # Context: Controls tab, the mouse moved in one direction. $way is the direction. Room: ~20 characters.
 controls-source-mouse = Maus: { $way }
+# Context: Controls tab, what drives a control: how bright the game's picture is where the mouse pointer aims. Room: ~28 characters.
+controls-source-pointer-light = Licht unter dem Zeiger
+# Context: Controls tab, what drives a control: a click with the main mouse button on the game. Room: ~28 characters.
+controls-source-pointer-press = Primäre Maustaste
 # Context: Controls tab, warning under a row: its key is a hotkey too. $control is the key, $hotkey the action. Room: one line.
 controls-also-hotkey = { $control } ist auch das Tastenkürzel für { $hotkey }.
 # Context: Controls tab, warning under a row: its key or button is on another row too. $control is the key or button, $row the other row. Room: one line.
@@ -727,6 +731,10 @@ controls-row-tab = Tab wechselt zwischen Bedienelementen und lässt sich nicht b
 controls-row-unbound = { $row } ist jetzt nicht belegt.
 # Context: Controls tab, note after a row got its control. $control is the key, button or stick, $row the row's name. Room: one line.
 controls-row-bound = { $control } liegt jetzt auf { $row }.
+# Context: Controls tab, button on the row of a stick, trigger or knob: opens its sensitivity, dead zone and direction. Room: ~10 characters.
+controls-adjust = Anpassen
+# Context: Controls tab, accessible name of "Adjust". $row is the row's name. Read by screen readers only.
+controls-adjust-for = { $row } anpassen
 # Context: Controls tab, button that restores a port's default bindings. Room: ~20 characters.
 controls-reset = Auf Standard zurücksetzen
 # Context: Controls tab, accessible name of "Reset to defaults". $port is the port's name. Read by screen readers only.

@@ -89,6 +89,45 @@ fn turned_knobs_replay_on_the_console_of_the_manifest() {
     }
 }
 
+/// The light is in the sample, so the replay needs no picture and no pointer.
+#[test]
+fn a_rifle_shot_replays_with_the_light_it_saw() {
+    let clock = VirtualClock::default();
+    let config = Config {
+        links: Card::Card9.links(),
+        rifle: true,
+        ..Config::default()
+    };
+    let console = OdysseySession::boot(config, NonZeroU64::MIN).unwrap();
+    let mut rig = rig(&clock, console, None);
+    let dark = |rig: &mut Rig<'_>| {
+        let probe = rig.driver.session.core().probe().unwrap();
+        let signals = probe.odyssey_ext().unwrap().odyssey_signals().unwrap();
+        signals.spots[1].dark
+    };
+    let jack = DevicePath::port(2);
+    rig.record();
+    for (actions, light, hit) in [
+        (1, 0x4040, false),
+        (0, 0, false),
+        (1, 65_535, true),
+        (0, 0, true),
+        (2, 0, false),
+        (1, 50_000, true),
+    ] {
+        send(&mut rig, knobs(jack, actions, &[light]));
+        rig.run(4);
+        assert_eq!(dark(&mut rig), hit, "{actions} {light}");
+    }
+    // The trigger is still held, and the switch does not fire it again.
+    switch(&mut rig);
+    rig.run(4);
+    assert!(!dark(&mut rig));
+    let end = session(&mut rig);
+    let movie = rig.stop();
+    assert_eq!(replay(&movie), (REPRODUCED, end));
+}
+
 #[test]
 fn going_back_rerecords_a_knob() {
     let clock = VirtualClock::default();

@@ -47,3 +47,38 @@ option-vb-tint = 映像の色
 option-vb-tint-red = 赤
 # Context: Virtual Boy picture color: white and grays. Room: ~28 characters.
 option-vb-tint-white = 白
+
+## The debugger.
+
+# Context: Virtual Boy debugger, tab for the video chip. Room: ~16 characters.
+debug-vb-video = 映像チップ
+# Context: Virtual Boy debugger, video chip page, shown when there is no data yet. Room: a line.
+debug-vb-video-none = この時点では映像チップを表示できません。
+# Context: Virtual Boy debugger, video chip page, choice of the picture on the page: the one for the left eye. Room: ~16 characters.
+debug-vb-eye-left = 左目
+# Context: Virtual Boy debugger, video chip page, choice of the picture on the page: the one for the right eye. Room: ~16 characters.
+debug-vb-eye-right = 右目
+# Context: Virtual Boy debugger, video chip page, choice between the two pictures the chip keeps for an eye: the one on the display now. Room: ~20 characters.
+debug-vb-buffer-shown = 表示中
+# Context: Virtual Boy debugger, video chip page, choice between the two pictures the chip keeps for an eye: the one it draws now, to show it next. Room: ~20 characters.
+debug-vb-buffer-drawn = 次の画像
+# Context: Virtual Boy debugger, video chip page, spoken name of the picture for one eye. Room: a line.
+debug-vb-picture = 片目用の画像
+# Context: Virtual Boy debugger, video chip page, heading over the color tables. Room: ~24 characters.
+debug-vb-palettes = パレット
+# Context: Virtual Boy debugger, video chip page, heading over the list of the chip's registers. Room: ~24 characters.
+debug-vb-registers = レジスタ
+# Context: Virtual Boy debugger, video chip page, heading over the table of worlds, the console's name for the 32 layers of the picture. Room: ~24 characters.
+debug-vb-worlds = ワールド (レイヤー)
+# Context: Virtual Boy debugger, video chip page, heading over the list of objects, which are small movable pictures. The list has only those switched on; $count is how many. The chip has 1,024. Room: a line.
+debug-vb-objects = 有効なオブジェクト: 1024 個中 { $count } 個
+# Context: Virtual Boy debugger, video chip page, one of the four groups of objects, $number is 0 to 3. The chip draws the objects of the group from number $first down to number $last. Room: a line.
+debug-vb-group = グループ { $number }: オブジェクト { $first } から { $last } まで
+# Context: Virtual Boy debugger, video chip page, kind of a layer: a plain background. Room: ~16 characters.
+debug-vb-mode-normal = 通常
+# Context: Virtual Boy debugger, video chip page, kind of a layer: a background whose lines are each moved sideways. Room: ~16 characters.
+debug-vb-mode-h-bias = 行シフト
+# Context: Virtual Boy debugger, video chip page, kind of a layer: a background that is turned, scaled or tilted. Room: ~16 characters.
+debug-vb-mode-affine = アフィン
+# Context: Virtual Boy debugger, video chip page, kind of a layer: group $number of the objects, 0 to 3. Room: ~16 characters.
+debug-vb-mode-group = オブジェクト { $number }

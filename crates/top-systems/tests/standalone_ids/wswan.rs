@@ -18,7 +18,7 @@ const RESET: [u8; 5] = [0xEA, 0x00, 0x00, 0x00, 0xF0];
 #[test]
 fn wswan_tables_identities_and_files() {
     assert_eq!(MACHINE_TAG, *b"WSWN");
-    assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"WSBD", 1));
+    assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"WSBD", 2));
     assert_eq!(BEHAVIOUR_EPOCH, 1);
     let ids = [
         (Model::Aswan, Mapper::Bandai2001),
@@ -62,15 +62,15 @@ fn wswan_tables_identities_and_files() {
             [
                 (
                     0x6a23_8e11_4732_ca45_49d3_abef_af35_c09d,
-                    0x8ad1_87c1_3cbd_6143,
+                    0xc6bf_e379_cafe_1d2f,
                 ),
                 (
                     0x8180_788b_e7dd_2e9b_a05b_bb69_324a_4086,
-                    0xfebe_d8c8_52aa_864b,
+                    0x10c2_dd27_86f1_3b09,
                 ),
                 (
                     0x3ab5_0a52_0350_bfee_200a_deb6_2240_ce9d,
-                    0x1773_e78e_a744_9730,
+                    0xef4f_95a4_b09f_787b,
                 ),
             ],
         )

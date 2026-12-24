@@ -337,6 +337,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             || self.ui_owns_input()
             || self.a5200.takes_pad()
             || self.a8.keyboard.takes_pad()
+            || self.console_panel.takes_pad()
     }
 
     pub(super) fn sc_capture(&self) -> Option<bool> {
@@ -546,6 +547,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             || self.a8_type_prompt.is_some()
             || self.a8.keyboard.is_open()
             || self.a5200.is_open()
+            || self.screen_overlay.is_open()
+            || self.console_panel.is_open()
             || self.libretro.picker.is_open()
             || self.nes_board_prompt.is_some()
             || self.pce_order_prompt.is_some()
@@ -703,19 +706,22 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// Test mode: the last press lights its rows; Escape ends it.
     fn test_press(&mut self, pressed: &[Control]) -> bool {
         if !self.controls_testing() {
-            if self.controls_lit.is_empty() {
+            if self.controls_lit.is_empty() && self.controls_moved.is_empty() {
                 return false;
             }
             self.controls_lit.clear();
+            self.controls_moved.clear();
             return true;
         }
         if pressed.contains(&Control::Key(0x29)) {
             self.stop_controls_test();
             self.controls_lit.clear();
+            self.controls_moved.clear();
             return true;
         }
+        let moved = self.test_moves(pressed);
         if pressed.is_empty() {
-            return false;
+            return moved;
         }
         pressed.clone_into(&mut self.controls_lit);
         true
@@ -1022,6 +1028,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         if top_runtime::content_key::is_neogeo_set(key) {
             return Some(System::NeoGeo);
+        }
+        if key == top_runtime::content_key::CHANNELF_EMPTY {
+            return Some(System::Channelf);
         }
         if top_runtime::content_key::is_odyssey_card(key) {
             return Some(System::Odyssey);

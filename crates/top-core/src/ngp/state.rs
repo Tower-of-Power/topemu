@@ -10,13 +10,16 @@ use sha2::{Digest, Sha256};
 use top_audio::ngp::NgpMixer;
 use top_bus::RecordPhase;
 use top_cart::ngp::Flash;
-use top_ngp::{TICKS_PER_SECOND, rtc::Rtc};
+use top_ngp::{
+    TICKS_PER_SECOND,
+    rtc::{Rtc, RtcV2},
+};
 use top_psg::t6w28::{T6w28, T6w28State};
 use top_state::{
     Form, MemBlock, Pod, Put, Scratch, StateError, Stateful, describe_instance,
     file::{
         self, Directory, Error, FileMachine, Identity, IdentityField, LoadReport, MediaPolicy,
-        Schema, Visitor,
+        Prior, Schema, Visitor,
     },
     scalar_hash,
 };
@@ -274,6 +277,21 @@ impl Stateful for Machine {
     }
 }
 
+/// `NRTC` v2 has no count of date writes, so it starts at zero.
+fn upgrade_rtc(prior: Prior<'_>, rtc: &mut Rtc) -> Result<(), Error> {
+    let mut old = RtcV2::from(*rtc);
+    prior.decode(
+        &Schema {
+            tag: Rtc::CHUNK,
+            version: 2,
+            previous: None,
+        },
+        &mut old,
+    )?;
+    *rtc = old.into();
+    Ok(())
+}
+
 impl FileMachine for Machine {
     fn visit<V: Visitor>(s: &mut Scalars, v: &mut V) -> Result<(), Error> {
         v.instance(
@@ -299,7 +317,7 @@ impl FileMachine for Machine {
             &Schema {
                 tag: Rtc::CHUNK,
                 version: Rtc::VERSION,
-                previous: None,
+                previous: Some(upgrade_rtc),
             },
             &mut s.rtc,
         )?;

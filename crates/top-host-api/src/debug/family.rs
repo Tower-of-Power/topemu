@@ -25,9 +25,11 @@ mod a2600;
 mod a5200;
 mod a7800;
 mod a8;
+mod coleco;
 mod gb;
 mod gba;
 mod gtia;
+mod intv;
 mod jag;
 mod lspc;
 mod lynx;
@@ -46,6 +48,7 @@ mod snes;
 mod tdo;
 #[cfg(test)]
 mod test_double;
+mod vb;
 mod ym2610;
 
 /// The registration table: calls `$then!` with one row per family or shared chip.
@@ -59,9 +62,11 @@ macro_rules! with_families {
             a5200, A5200, a5200_ext, a5200_ext_mut, A5200ProbeExt, A5200Command;
             a7800, A7800, a7800_ext, a7800_ext_mut, A7800ProbeExt, A7800Command;
             a8, A8, a8_ext, a8_ext_mut, A8ProbeExt, A8Command;
+            coleco, Coleco, coleco_ext, coleco_ext_mut, ColecoProbeExt, ColecoCommand;
             gb, Gb, gb_ext, gb_ext_mut, GbProbeExt, GbCommand;
             gba, Gba, gba_ext, gba_ext_mut, GbaProbeExt, GbaCommand;
             gtia, Gtia, gtia_ext, gtia_ext_mut, GtiaProbeExt, GtiaCommand;
+            intv, Intv, intv_ext, intv_ext_mut, IntvProbeExt, IntvCommand;
             jag, Jag, jag_ext, jag_ext_mut, JagProbeExt, JagCommand;
             lspc, Lspc, lspc_ext, lspc_ext_mut, LspcProbeExt, LspcCommand;
             lynx, Lynx, lynx_ext, lynx_ext_mut, LynxProbeExt, LynxCommand;
@@ -78,6 +83,7 @@ macro_rules! with_families {
             sms, Sms, sms_ext, sms_ext_mut, SmsProbeExt, SmsCommand;
             snes, Snes, snes_ext, snes_ext_mut, SnesProbeExt, SnesCommand;
             tdo, Tdo, tdo_ext, tdo_ext_mut, TdoProbeExt, TdoCommand;
+            vb, Vb, vb_ext, vb_ext_mut, VbProbeExt, VbCommand;
             ym2610, Ym2610, ym2610_ext, ym2610_ext_mut, Ym2610ProbeExt, Ym2610Command;
             #[cfg(test)]
             test_double, TestDouble, test_double_ext, test_double_ext_mut, TestDoubleProbeExt, TestDoubleCommand;

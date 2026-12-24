@@ -308,6 +308,14 @@ impl Shell {
             };
             list.player(Game, name, true, command);
         }
+        if model.status.console_panel {
+            list.player(
+                Game,
+                t!("shell-menu-console-panel"),
+                true,
+                ShellCommand::ToggleConsolePanel,
+            );
+        }
         if model.status.stick_calibration {
             list.player(
                 Game,
@@ -457,6 +465,12 @@ impl Shell {
             t!("shell-palette-integer-scaling"),
             true,
             ShellCommand::SetIntegerScaling(!model.integer_scaling),
+        );
+        list.player(
+            View,
+            t!("shell-menu-screen-overlay"),
+            game,
+            ShellCommand::ToggleScreenOverlay,
         );
         if model.status.shader_off.is_some() {
             list.player(

@@ -133,7 +133,7 @@ const STOPPING: u8 = 2;
 const FINAL: u8 = 3;
 
 /// The bit-plane sequencer, pointers and modulos.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PlaneDma {
     /// `BPLxPT`, plane 1 first.
     pub pointer: [u32; 8],
@@ -166,6 +166,26 @@ pod_struct!(PlaneDma {
     7 => closing: u8 => 0..3,
     8 => late: LateWrite,
 });
+
+impl PlaneDma {
+    /// The state after reset.
+    pub const RESET: Self = Self {
+        pointer: [0; 8],
+        modulo: [0; 2],
+        enabled: false,
+        wanted: false,
+        run: 0,
+        offset: 0,
+        closing: 0,
+        late: LateWrite::RESET,
+    };
+}
+
+impl Default for PlaneDma {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
 
 impl PlaneDma {
     /// Steps the sequencer to `slot`. Call it once per colour clock.
