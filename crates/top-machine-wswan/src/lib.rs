@@ -59,9 +59,9 @@
 //!    the first-sprite and count registers are read live, and whether the
 //!    chip latches them with the table is part of U-4363. The one-line delay
 //!    of the panel is not applied.
-//! 6. **General DMA** (colour chips). Setting bit 7 of port `0x48` copies
-//!    words from cartridge ROM or internal RAM into internal RAM, and the
-//!    processor pays `5 + 2 x words` clocks. A source on the save RAM window,
+//! 6. **General DMA** (colour chips, in colour mode only). Setting bit 7 of
+//!    port `0x48` copies words from cartridge ROM or internal RAM into
+//!    internal RAM, and the processor pays `5 + 2 x words` clocks. A source on the save RAM window,
 //!    or on cartridge ROM while the bus is 8-bit or has the wait state, stops
 //!    the transfer, also in the middle (research section 10). `inferred`,
 //!    not stated by the page as digested: the source, destination and length
@@ -95,6 +95,9 @@ extern crate alloc;
 
 pub mod board;
 mod machine;
+
+#[cfg(test)]
+mod tests;
 
 pub use board::Board;
 pub use machine::Machine;

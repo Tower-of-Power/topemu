@@ -292,7 +292,7 @@ impl Board {
             port::IRQ_ENABLE => self.irq.write_enable(value),
             port::IRQ_ACKNOWLEDGE => self.irq.acknowledge(value),
             port::KEYS => self.key_select = value & 0x70,
-            port::GDMA_CONTROL if self.model.is_colour() => {
+            port::GDMA_CONTROL if self.colour_mode() => {
                 self.ports[usize::from(index)] = value;
                 if GeneralControl(value).enable() {
                     self.general_dma();
