@@ -3,7 +3,7 @@
 //!
 //! # Behaviour and quirks
 //!
-//! 1. Word multiply has a 32-bit product. Long multiply writes the low word
+//! 1. Word multiply has a 32-bit product. Long multiply writes the low half
 //!    alone or the complete 64-bit product. N/Z describe the stored width.
 //!    A narrow long product sets V when it does not fit its signed or
 //!    unsigned width. All forms clear C and keep X. (Official [2], pp. 4-135
@@ -40,7 +40,7 @@
 //!    lines 1350–1362 and 1380–1392.)
 //!
 //! [2] Motorola, *M68000 Family Programmer's Reference Manual*, rev. 1.
-//! [9] WinUAE, `newcpu_common.cpp` at
+//! [9] `WinUAE`, `newcpu_common.cpp` at
 //! `07491870b61a20a4b6febf977dacbc2bec25437e`. Undefined-flag choices above
 //! use its 68020 profile.
 
@@ -89,10 +89,10 @@ const fn signed64(value: u64) -> i64 {
 }
 
 const fn halves(value: u64) -> (u32, u32) {
-    let [a, b, c, d, e, f, g, h] = value.to_be_bytes();
+    let [high3, high2, high1, high0, low3, low2, low1, low0] = value.to_be_bytes();
     (
-        u32::from_be_bytes([a, b, c, d]),
-        u32::from_be_bytes([e, f, g, h]),
+        u32::from_be_bytes([high3, high2, high1, high0]),
+        u32::from_be_bytes([low3, low2, low1, low0]),
     )
 }
 
