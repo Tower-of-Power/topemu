@@ -24,6 +24,7 @@ enum System {
     Mld,
     Atari2600,
     Atari5200,
+    ColecoVision,
     Atari8Bit,
     Gamecom,
     Intellivision,
@@ -70,6 +71,7 @@ pub(super) const fn recording_id(family: Family, disc: bool) -> &'static str {
         (Family::PcEngine, _) => "pce",
         (Family::SuperGrafx, _) => "sgx",
         (Family::Atari5200, _) => "a52",
+        (Family::Coleco, _) => "coleco",
         (Family::Atari8Bit, _) => "a8",
         (Family::Gamecom, _) => "gamecom",
         (Family::Intellivision, _) => "intv",
@@ -105,6 +107,7 @@ impl System {
                 Family::S32x => Self::Mars,
                 Family::Atari2600 => Self::Atari2600,
                 Family::Atari5200 => Self::Atari5200,
+                Family::Coleco => Self::ColecoVision,
                 Family::Atari8Bit => Self::Atari8Bit,
                 Family::Gamecom => Self::Gamecom,
                 Family::Intellivision => Self::Intellivision,
@@ -165,6 +168,7 @@ impl System {
                 | Self::Atari5200
                 | Self::Gamecom
                 | Self::Odyssey2
+                | Self::ColecoVision
                 | Self::Intellivision
                 | Self::VirtualBoy
                 | Self::Channelf
@@ -283,6 +287,9 @@ impl System {
             }
             Stage::Scheduler if matches!(self, Self::Atari5200) => {
                 "Console (6502, ANTIC, GTIA, POKEY)"
+            }
+            Stage::Scheduler if matches!(self, Self::ColecoVision) => {
+                "Console (Z80, TMS9928A, SN76489A)"
             }
             Stage::Scheduler if matches!(self, Self::Pocket) => "Console (scheduler, RTC, flash)",
             Stage::Scheduler if matches!(self, Self::GameBoy) => "Console (SM83, PPU, APU)",
