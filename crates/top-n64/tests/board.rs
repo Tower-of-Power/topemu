@@ -37,7 +37,7 @@ fn regions() {
         (0x1fbf_ffff, Region::CartridgeRom),
         (0x1fcf_ffff, Region::PifReserved),
         (0x1fd0_0000, Region::CartridgeBus),
-        (0x8000_0000, Region::Unmapped),
+        (0x8000_0000, Region::External),
     ];
     for (address, region) in cases {
         assert_eq!(decode(address), region, "{address:x}");

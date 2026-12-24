@@ -435,9 +435,9 @@ impl Rdram {
         }
         let page_end = 0x800 - (address & 0x7ff);
         let (first, wrapped) = block.split_at(covered.min(page_end) as usize);
-        self.write(address, first);
+        Ram::write(self, address, first);
         if !wrapped.is_empty() {
-            self.write(address & !0x7ff, wrapped);
+            Ram::write(self, address & !0x7ff, wrapped);
         }
     }
 
@@ -466,7 +466,7 @@ impl Ram for Rdram {
             self.store(index, first);
         }
         if !rest.is_empty() {
-            self.write(address.wrapping_add(first.len() as u32), rest);
+            Ram::write(self, address.wrapping_add(first.len() as u32), rest);
         }
     }
 }
@@ -476,6 +476,16 @@ impl TextureSource for Rdram {
         let mut bytes = [0; 8];
         Ram::read(self, address, &mut bytes);
         bytes
+    }
+}
+
+impl top_rsp::Ram for Rdram {
+    fn read(&mut self, address: u32) -> [u8; 8] {
+        TextureSource::read(self, address)
+    }
+
+    fn write(&mut self, address: u32, value: [u8; 8]) {
+        Ram::write(self, address, &value);
     }
 }
 
