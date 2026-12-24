@@ -23,8 +23,9 @@
 //!    main memory and of the PIF is not known (U-5103, U-5166) and counts as
 //!    0.
 //!
-//! The span test registers of the display processor and the memory test
-//! register of the signal processor read zero and ignore writes. A read of
+//! The span test registers of the display processor and the seven words after
+//! the signal processor's program counter read zero and ignore writes, and a
+//! write of five to seven bytes keeps its upper word only (U-5169). A read of
 //! the PIF waits for the end of a write there (`doc-verified` \[1], *Memory
 //! map*): the read ends the write, and the machine must not end it again. The
 //! length of that wait is part of U-5166.
