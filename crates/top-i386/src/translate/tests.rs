@@ -695,3 +695,16 @@ fn data_breakpoints_are_linear_addresses() {
         assert_eq!((step, hits), (Step::Done, hit));
     }
 }
+
+#[test]
+fn page_walks_come_on_top_of_the_count() {
+    // MOV AL, [0]: first with two walks, then with none.
+    let mut b = Bench::new(&[0xa0, 0, 0]).paging();
+    let first = b.clocks();
+    let accesses = b.ram.accesses as u32;
+    b.r.eip = START;
+    assert_eq!(b.clocks(), 4);
+    assert!(accesses > 8);
+    // Every access but the one of the operand belongs to the walks.
+    assert_eq!(first, 4 + 2 * (accesses - 1));
+}

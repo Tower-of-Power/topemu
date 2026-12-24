@@ -26,7 +26,7 @@
 //! 5. **Clocks**: a bus cycle takes two clocks \[2, 5.4] plus the board's wait
 //!    clocks. [`Port`] counts both, so each cycle tells the board how far into
 //!    the instruction it is. Clocks without a bus cycle come from
-//!    [`Port::idle`].
+//!    [`Port::idle`]: [`crate::timing`] has the counts.
 //! 6. **Bus holds** \[2, 5.1, HOLD latencies]: the processor gives the bus
 //!    away between operands, not between the cycles of one operand, and not
 //!    inside a locked sequence. [`Port`] tells the board through
@@ -38,12 +38,15 @@
 //! With paging on, an operand that crosses a page has two frames. [`Span`]
 //! holds both, and the cycles are cut as if they were neighbours.
 
+use core::mem;
+
 use top_x86::Width;
 
 use crate::bus::{Bus, Purpose, cycles};
 use crate::descriptor::Kind;
 use crate::exception::Exception;
 use crate::regs::{ADDRESS_MASK, REAL_ACCESS, Registers, Seg, Segment, gpr};
+use crate::timing::Splits;
 
 /// Clocks of a bus cycle without wait states.
 pub const CYCLE_CLOCKS: u32 = 2;
@@ -229,12 +232,30 @@ impl From<u32> for Span {
     }
 }
 
+/// Where a count starts.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Mark {
+    clock: u32,
+    apart: u32,
+    spent: u32,
+}
+
 /// The bus during one instruction.
 #[derive(Debug)]
 pub struct Port<'a, B: Bus> {
     bus: &'a mut B,
     clock: u32,
     waits: u32,
+    /// The part of `clock` that is not in the count of an instruction.
+    apart: u32,
+    splits: Splits,
+    /// The last instruction was a transfer that pays for the components of the
+    /// next one.
+    pub(crate) follows: bool,
+    /// Bus clocks behind us that belong to the next count: what an element of a
+    /// repeated string took beyond its part, and the reads of a `BOUND` that
+    /// calls its handler.
+    pub(crate) spent: u32,
     locked: bool,
     #[cfg(feature = "census")]
     census: Option<&'a mut crate::census::Census>,
@@ -247,6 +268,13 @@ impl<'a, B: Bus> Port<'a, B> {
             bus,
             clock: 0,
             waits: 0,
+            apart: 0,
+            splits: Splits {
+                largest: 0,
+                total: 0,
+            },
+            follows: false,
+            spent: 0,
             locked: false,
             #[cfg(feature = "census")]
             census: None,
@@ -286,6 +314,40 @@ impl<'a, B: Bus> Port<'a, B> {
         self.clock += clocks;
     }
 
+    /// Start to count: an instruction, or the entry into a handler.
+    pub(crate) fn mark(&mut self) -> Mark {
+        self.splits = Splits::default();
+        Mark {
+            clock: self.clock,
+            apart: self.apart,
+            spent: mem::take(&mut self.spent),
+        }
+    }
+
+    /// Let the clocks of a count pass that the bus cycles since the mark have
+    /// not used.
+    pub(crate) const fn settle(&mut self, mark: Mark, count: u32) {
+        self.idle(count.saturating_sub(self.used(mark)));
+    }
+
+    /// Clocks of the count since the mark that have passed.
+    pub(crate) const fn used(&self, mark: Mark) -> u32 {
+        self.clock - mark.clock - (self.apart - mark.apart) + mark.spent
+    }
+
+    /// Extra cycles of the data operands since the mark.
+    pub(crate) const fn splits(&self) -> Splits {
+        self.splits
+    }
+
+    /// Do work whose clocks no count has.
+    pub(crate) fn aside<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
+        let before = (self.clock, self.apart);
+        let result = work(self);
+        self.apart = before.1 + (self.clock - before.0);
+        result
+    }
+
     /// Start or end a sequence that keeps the bus: a `LOCK` prefix, `XCHG`
     /// with memory, and the accesses that the processor locks by itself.
     pub fn lock(&mut self, on: bool) {
@@ -315,6 +377,14 @@ impl<'a, B: Bus> Port<'a, B> {
     const fn finish(&mut self, wait: u32) {
         self.clock += CYCLE_CLOCKS + wait;
         self.waits += wait;
+        self.apart += wait;
+    }
+
+    /// Count the cycles of a data operand beyond the first.
+    fn operand(&mut self, address: u32, width: Width) {
+        let extra = cycles(address, width.bytes()).skip(1).count() as u32;
+        self.splits.largest = self.splits.largest.max(extra);
+        self.splits.total += extra;
     }
 
     /// Read the aligned word of code around a physical address. It takes no clocks:
@@ -329,6 +399,9 @@ impl<'a, B: Bus> Port<'a, B> {
     pub fn read(&mut self, span: impl Into<Span>, width: Width, purpose: Purpose) -> u32 {
         let span = span.into();
         let address = span.first;
+        if purpose == Purpose::Data {
+            self.operand(address, width);
+        }
         let mut value = 0;
         self.keep(address, width, true);
         for cycle in cycles(address, width.bytes()) {
@@ -346,6 +419,9 @@ impl<'a, B: Bus> Port<'a, B> {
     pub fn write(&mut self, span: impl Into<Span>, value: u32, width: Width, purpose: Purpose) {
         let span = span.into();
         let address = span.first;
+        if purpose == Purpose::Data {
+            self.operand(address, width);
+        }
         self.keep(address, width, true);
         for cycle in cycles(address, width.bytes()) {
             let at = span.place(cycle.address) & ADDRESS_MASK;
@@ -372,6 +448,7 @@ impl<'a, B: Bus> Port<'a, B> {
 
     /// Read an operand from the I/O space, cut into cycles as in memory.
     pub fn input(&mut self, address: u32, width: Width) -> u32 {
+        self.operand(address, width);
         let mut value = 0;
         self.keep(address, width, true);
         for cycle in cycles(address, width.bytes()) {
@@ -386,6 +463,7 @@ impl<'a, B: Bus> Port<'a, B> {
 
     /// Write an operand to the I/O space.
     pub fn output(&mut self, address: u32, value: u32, width: Width) {
+        self.operand(address, width);
         self.keep(address, width, true);
         for cycle in cycles(address, width.bytes()) {
             let part = value >> (8 * cycle.address.wrapping_sub(address));

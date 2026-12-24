@@ -140,6 +140,9 @@ pub struct Instruction {
     pub second: u16,
     /// Bytes used, 1 to [`MAX_LENGTH`].
     pub length: u8,
+    /// Parts of which a transfer to this instruction pays the decoding: a whole
+    /// displacement, a whole immediate, and each other byte \[2, p. 80].
+    pub components: u8,
 }
 
 impl Instruction {
@@ -160,15 +163,23 @@ impl Instruction {
         immediate: 0,
         second: 0,
         length: 0,
+        components: 0,
     };
 }
 
 struct Reader<'a, S: Source> {
     source: &'a mut S,
     length: u8,
+    components: u8,
 }
 
 impl<S: Source> Reader<'_, S> {
+    /// A byte that is a component.
+    fn part(&mut self) -> Result<u8, Stop<S::Fault>> {
+        self.components += 1;
+        self.byte()
+    }
+
     fn byte(&mut self) -> Result<u8, Stop<S::Fault>> {
         if self.length == MAX_LENGTH {
             return Err(Stop::TooLong);
@@ -197,6 +208,7 @@ impl<S: Source> Reader<'_, S> {
 
     /// 16-bit address forms, from the shared library.
     fn address16(&mut self, form: Ea16) -> Result<Address, Stop<S::Fault>> {
+        self.components += u8::from(form.disp != Disp16::None);
         let displacement = match form.disp {
             Disp16::None => 0,
             Disp16::Byte => self.signed()?,
@@ -226,7 +238,7 @@ impl<S: Source> Reader<'_, S> {
         const EBP: u8 = gpr::EBP as u8;
         let (mut base, mut index, mut scale) = (Some(rm), None, 0);
         if rm == ESP {
-            let sib = self.byte()?;
+            let sib = self.part()?;
             base = Some(sib & 7);
             scale = sib >> 6;
             let field = (sib >> 3) & 7;
@@ -239,6 +251,7 @@ impl<S: Source> Reader<'_, S> {
         if absolute {
             base = None;
         }
+        self.components += u8::from(mode != 0 || absolute);
         let displacement = match mode {
             0 if absolute => self.sized(true)?,
             0 => 0,
@@ -270,9 +283,13 @@ impl<S: Source> Reader<'_, S> {
 ///
 /// [`Stop`]; the caller raises the exception at the start of the instruction.
 pub fn decode<S: Source>(source: &mut S, big: bool) -> Result<Instruction, Stop<S::Fault>> {
-    let mut reader = Reader { source, length: 0 };
+    let mut reader = Reader {
+        source,
+        length: 0,
+        components: 0,
+    };
     let mut prefixes = Prefixes::default();
-    let mut opcode = reader.byte()?;
+    let mut opcode = reader.part()?;
     while form(Map::One, opcode) == Form::Prefix {
         match opcode {
             0x26 => prefixes.segment = Some(Seg::Es),
@@ -287,12 +304,12 @@ pub fn decode<S: Source>(source: &mut S, big: bool) -> Result<Instruction, Stop<
             0xf2 => prefixes.repeat = Some(Repeat::NotEqual),
             _ => prefixes.repeat = Some(Repeat::Equal),
         }
-        opcode = reader.byte()?;
+        opcode = reader.part()?;
     }
     let mut map = Map::One;
     if form(map, opcode) == Form::Escape {
         map = Map::Two;
-        opcode = reader.byte()?;
+        opcode = reader.part()?;
     }
     let operand32 = big != prefixes.operand;
     let address32 = big != prefixes.address;
@@ -315,7 +332,7 @@ pub fn decode<S: Source>(source: &mut S, big: bool) -> Result<Instruction, Stop<
         return Err(Stop::Undefined);
     }
     let modrm_byte = if has_modrm {
-        Some(reader.byte()?)
+        Some(reader.part()?)
     } else {
         None
     };
@@ -351,6 +368,7 @@ pub fn decode<S: Source>(source: &mut S, big: bool) -> Result<Instruction, Stop<
         None => None,
     };
 
+    let before = reader.length;
     let test = field < 2;
     let mut second = 0;
     let immediate = match form {
@@ -373,6 +391,9 @@ pub fn decode<S: Source>(source: &mut S, big: bool) -> Result<Instruction, Stop<
         }
         _ => 0,
     };
+    // The data sheet calls the frame size of ENTER a displacement.
+    let components =
+        reader.components + u8::from(reader.length != before) + u8::from(form == Form::Enter);
     Ok(Instruction {
         prefixes,
         map,
@@ -383,6 +404,7 @@ pub fn decode<S: Source>(source: &mut S, big: bool) -> Result<Instruction, Stop<
         immediate,
         second,
         length: reader.length,
+        components,
     })
 }
 
@@ -432,6 +454,26 @@ mod tests {
         assert_eq!((i.immediate, i.length), (0x0201, 4));
         let i = run(&[0x67, 0xa0, 1, 2], true).unwrap();
         assert_eq!((i.immediate, i.address32), (0x0201, false));
+    }
+
+    #[test]
+    fn whole_displacements_and_immediates_are_one_component() {
+        for (code, big, components) in [
+            (&[0x90][..], false, 1),
+            (&[0x0f, 0xb6, 0xc3], false, 3),
+            // ADD word ES:[100h], 1234h
+            (&[0x26, 0x81, 0x06, 0, 1, 0x34, 0x12], false, 5),
+            // MOV EAX, [ESP], [ESP+4] and [disp32]
+            (&[0x8b, 0x04, 0x24], true, 3),
+            (&[0x8b, 0x44, 0x24, 4], true, 4),
+            (&[0x8b, 0x05, 0, 0, 0, 0], true, 3),
+            // MOV AL, [offset]; CALL far; ENTER
+            (&[0xa0, 0, 0], false, 2),
+            (&[0x9a, 0, 0, 0, 0], false, 2),
+            (&[0xc8, 0, 0, 1], false, 3),
+        ] {
+            assert_eq!(run(code, big).unwrap().components, components);
+        }
     }
 
     #[test]

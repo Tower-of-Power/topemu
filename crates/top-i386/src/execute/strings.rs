@@ -75,6 +75,7 @@ use crate::bus::Bus;
 use crate::decode::Repeat;
 use crate::descriptor::Kind;
 use crate::regs::{DF, Mode, Seg, gpr};
+use crate::timing::Case;
 
 const ACCUMULATOR: Target = Target::Register(gpr::EAX as u8);
 
@@ -101,6 +102,7 @@ impl<B: Bus> Execution<'_, '_, B> {
             return Ok(());
         }
 
+        self.units = 1;
         let operation = opcode & !1;
         let compares = matches!(operation, 0xa6 | 0xae);
         match operation {
@@ -129,6 +131,7 @@ impl<B: Bus> Execution<'_, '_, B> {
             if remaining != 0 && (!compares || self.registers.flag(ZF) == (prefix == Repeat::Equal))
             {
                 self.effect = Effect::KeepRestart;
+                self.more = true;
                 return Ok(());
             }
         }
@@ -197,6 +200,7 @@ impl<B: Bus> Execution<'_, '_, B> {
         if open {
             return Ok(());
         }
+        self.case = Case::Bitmap;
         let task = r.tr;
         let wide = matches!(task.kind(), Kind::Tss { wide: true, .. });
         require(wide && task.contains(MAP_BASE, 2))?;

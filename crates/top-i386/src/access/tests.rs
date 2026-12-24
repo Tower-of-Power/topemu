@@ -294,3 +294,31 @@ fn a_port_operand_runs_past_the_last_port() {
     ];
     assert_eq!(ports, expected);
 }
+
+#[test]
+fn a_count_covers_the_bus_cycles_but_not_the_waits() {
+    let mut board = Board {
+        wait: 3,
+        ..Board::default()
+    };
+    let mut port = Port::new(&mut board);
+    port.idle(1);
+    let mark = port.mark();
+    let _ = port.read(0x1001, Width::Word, Purpose::Data);
+    // Tables have no share in the extra cycles.
+    let _ = port.read(0x1000, Width::Word, Purpose::System);
+    assert_eq!((port.splits().largest, port.splits().total), (1, 1));
+    // Three cycles; nothing passes for a count that they have used up.
+    let used = 1 + 3 * (2 + 3);
+    port.settle(mark, 6);
+    assert_eq!(port.clock(), used);
+    port.settle(mark, 10);
+    assert_eq!(port.clock(), used + 4);
+    // Work on the side leaves the count as it is, waits included.
+    port.aside(|port| {
+        let _ = port.read(0x1000, Width::Word, Purpose::System);
+        port.idle(7);
+    });
+    port.settle(mark, 11);
+    assert_eq!(port.clock(), used + 4 + 12 + 1);
+}

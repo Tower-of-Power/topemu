@@ -52,6 +52,7 @@ use crate::decode::Place;
 use crate::exception::Exception;
 use crate::regs::{CR0_PG, RF, Seg, VM, gpr, merge_flags, popf_writable};
 use crate::table::Map;
+use crate::timing::Case;
 
 impl<B: Bus> Execution<'_, '_, B> {
     pub(super) fn stack(&mut self) -> Checked<()> {
@@ -247,6 +248,12 @@ impl<B: Bus> Execution<'_, '_, B> {
         let mask = self.stack_mask();
         let old_frame = self.registers.gpr[gpr::EBP];
         let level = u32::from(self.instruction.second % 32);
+        self.units = level.saturating_sub(1);
+        self.case = match level {
+            0 => Case::Usual,
+            1 => Case::FirstLevel,
+            _ => Case::Nested,
+        };
         let top = self.stack_pointer();
         let push = move |n| (top.wrapping_sub(n * width.bytes()), Intent::Write);
         let copies = (1..level).flat_map(|n| {

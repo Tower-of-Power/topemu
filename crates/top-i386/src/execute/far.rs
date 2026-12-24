@@ -71,6 +71,7 @@ use crate::census::{Far, Note};
 use crate::descriptor::{Descriptor, Kind, Selector};
 use crate::exception::Exception;
 use crate::regs::{Seg, Segment, VIRTUAL_ACCESS, VM, gpr};
+use crate::timing::Case;
 
 /// A table entry that has passed its checks, with the selector to load.
 #[derive(Clone, Copy, Debug)]
@@ -168,8 +169,15 @@ impl<B: Bus> Execution<'_, '_, B> {
                 check(allowed, Exception::GeneralProtection, gate.selector)?;
                 check(target.present(), Exception::NotPresent, gate.selector)?;
                 if inner {
+                    self.units = gate.parameters.into();
+                    self.case = if gate.parameters == 0 {
+                        Case::InnerGate
+                    } else {
+                        Case::InnerCopy
+                    };
                     self.inner_level(code, gate.offset, width(wide), gate.parameters)
                 } else {
+                    self.case = Case::SameGate;
                     self.same_level(code, gate.offset, width(wide), call)
                 }?;
                 #[cfg(feature = "census")]
@@ -425,6 +433,7 @@ impl<B: Bus> Execution<'_, '_, B> {
         check(descriptor.present(), Exception::NotPresent, selector)?;
 
         if let Some((sp, ss)) = outer {
+            self.case = Case::Outer;
             let new_pointer = self.load(sp, size);
             let ss = Selector(self.load(ss, size) as u16);
             let stack = self.stack_entry(ss, level, Exception::GeneralProtection)?;
@@ -466,6 +475,7 @@ impl<B: Bus> Execution<'_, '_, B> {
         let code = Segment::real(code, VIRTUAL_ACCESS);
         require(code.contains(offset, 1))?;
 
+        self.case = Case::ToVirtual;
         let flags = self.returned_flags(image) | VM;
         let r = &mut *self.registers;
         r.eflags = flags;

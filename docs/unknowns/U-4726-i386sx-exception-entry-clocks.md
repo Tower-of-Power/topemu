@@ -17,4 +17,4 @@ filed_from: "[top-i386](../../crates/top-i386/src/lib.rs)"
 
 **How it could be settled** — A timer on an 80386SX that measures from the interrupt request to a port write at the start of the handler.
 
-**Current implementation choice** — The `INT 3` count of the same mode and gate, plus the acknowledge cycles for a hardware interrupt.
+**Current implementation choice** — The `INT 3` count of the same mode and gate, plus the acknowledge cycles for a hardware interrupt. An instruction that faults first takes the bus cycles it has done, and so does an entry that faults itself. `BOUND` has its own count, with the reads of its bounds in it. A fault that the new task of a switch raises comes after the whole count of the switch. An error code adds nothing.

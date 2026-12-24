@@ -111,6 +111,13 @@ fn long_division(dividend: u64, divisor: u64, width: Width) -> (u64, u64) {
     (quotient, remainder)
 }
 
+/// Steps of a multiplication in the count table: the binary logarithm of the
+/// multiplier, rounded up, and at least 3 (rule 5 of [`crate::timing`]).
+fn multiplier_steps(multiplier: i64) -> u32 {
+    let size = multiplier.unsigned_abs();
+    (u64::BITS - size.saturating_sub(1).leading_zeros()).max(3)
+}
+
 /// The flags of rule 6.
 const PRODUCT: u32 = SF | ZF | AF | PF;
 
@@ -239,6 +246,7 @@ impl<B: Bus> Execution<'_, '_, B> {
 
     /// `factors` are the multiplicand and the multiplier.
     fn set_product_flags(&mut self, width: Width, factors: (i64, i64), overflow: bool) {
+        self.units = multiplier_steps(factors.1);
         self.set_adjusted_flags(CF | OF, if overflow { CF | OF } else { 0 });
         let flags = self.registers.eflags;
         self.registers.eflags = product_flags(flags, factors.0, factors.1, width);
