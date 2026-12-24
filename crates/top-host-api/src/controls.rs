@@ -150,7 +150,7 @@ pub enum Side {
 /// A fault in a declaration, with the key of the control that has it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeclarationError {
-    /// Empty, all digits, `vibration`, or with a character other than `a` to
+    /// `vibration`, without a letter, or with a character other than `a` to
     /// `z`, `0` to `9` and `-`.
     Key(&'static str),
     DuplicateKey(&'static str),
@@ -169,9 +169,8 @@ pub enum DeclarationError {
 /// A key is one part of a settings name that uses dots. An all-digit part is
 /// an action number of the older settings.
 fn is_key(key: &str) -> bool {
-    !key.is_empty()
-        && key != "vibration"
-        && !key.bytes().all(|byte| byte.is_ascii_digit())
+    key != "vibration"
+        && key.bytes().any(|byte| byte.is_ascii_lowercase())
         && key
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
@@ -277,7 +276,7 @@ impl DeviceControls {
         for control in self.controls {
             match control.kind {
                 ControlKind::Action { bit, .. } => {
-                    actions &= !1_u32.checked_shl(bit.into()).unwrap_or(0);
+                    actions &= !1_u32.checked_shl(bit.into()).ok_or(EventError::Refused)?;
                 }
                 ControlKind::Absolute {
                     slot, low, high, ..

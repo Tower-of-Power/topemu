@@ -128,12 +128,43 @@ fn a_sample_the_device_cannot_make_is_refused() {
 }
 
 #[test]
+fn a_declaration_may_use_the_limits() {
+    const PAD_15: ControlSpec = ControlSpec {
+        hint: Hint::Pad(15),
+        ..action("a-0", 31)
+    };
+    let limits = device(&[
+        PAD_15,
+        absolute("low", 0, 0, 5, Rest::Springs(0)),
+        absolute("high", 1, 0, 5, Rest::Springs(5)),
+        absolute("low-down", 2, 5, -5, Rest::Springs(5)),
+        absolute("high-down", 3, 5, -5, Rest::Springs(-5)),
+        relative("last", 7, 1),
+    ]);
+    assert_eq!(limits.validate(), Ok(()));
+}
+
+#[test]
+fn a_bit_past_the_mask_is_refused_without_validation() {
+    let input = DeviceInput::default();
+    assert_eq!(
+        device(&[action("a", 32)]).check(&input),
+        Err(EventError::Refused)
+    );
+    assert_eq!(
+        device(&[relative("a", 8, 1)]).check(&input),
+        Err(EventError::Refused)
+    );
+}
+
+#[test]
 fn a_faulty_declaration_names_its_control() {
     use DeclarationError as E;
     let own = |width, height| Surface::Own { width, height };
     let faults: &[(&'static [ControlSpec], DeclarationError)] = &[
         (&[action("", 0)], E::Key("")),
         (&[action("12", 0)], E::Key("12")),
+        (&[action("-", 0)], E::Key("-")),
         (&[action("a.b", 0)], E::Key("a.b")),
         (&[action("Fire", 0)], E::Key("Fire")),
         (&[action("vibration", 0)], E::Key("vibration")),
@@ -269,6 +300,27 @@ fn the_door_checks_time_then_path_then_sample() {
             Err(EventError::Unsupported),
         ),
         (None, port, bad, Err(EventError::Refused)),
+        // With two faults the earlier check answers.
+        (
+            Some(Time::md(99)),
+            nested([0, 1, 0]),
+            bad,
+            Err(EventError::Past),
+        ),
+        (
+            Some(Time::md(99)),
+            nested([2, 0, 0]),
+            bad,
+            Err(EventError::Past),
+        ),
+        (Some(Time::md(99)), port, bad, Err(EventError::Past)),
+        (
+            Some(Time::md(101)),
+            nested([2, 0, 0]),
+            bad,
+            Err(EventError::Refused),
+        ),
+        (None, nested([2, 0, 0]), bad, Err(EventError::Unsupported)),
     ] {
         assert_eq!(
             admit_device(ports, cut, at, path, &input),
