@@ -11,7 +11,7 @@
 //! ```
 //!
 //! An access that arrives by phase 16 is served at the next phase 0; a
-//! later one waits a full `E` clock more. (WinUAE \[2], the model it uses
+//! later one waits a full `E` clock more. (`WinUAE` \[2], the model it uses
 //! for the CD32: `U-4964`.)
 
 /// Crystal periods in one `E` clock.

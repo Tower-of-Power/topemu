@@ -47,10 +47,10 @@
 //!    and the master enable are set. The highest pending level wins.
 //!    Level 7 is not generated. (Official \[1] chapter 7.) The level
 //!    changes half a colour clock after a write to `INTENA` or `INTREQ`.
-//!    (WinUAE \[4]; the machine applies the delay.)
+//!    (`WinUAE` \[4]; the machine applies the delay.)
 //! 3. The two interrupt pins are levels. Clearing `PORTS` or `EXTER` while
 //!    the pin is still asserted sets the request again, so software must
-//!    clear the source first. (WinUAE \[4], which repeats the request at
+//!    clear the source first. (`WinUAE` \[4], which repeats the request at
 //!    every write to `INTREQ`.)
 //! 4. Each audio channel follows the state diagram of the manual: idle,
 //!    two DMA start-up states, and the two output states for the high
@@ -93,12 +93,12 @@
 //! - \[2] Wikipedia, "Amiga Advanced Graphics Architecture".
 //! - \[3] Commodore, `lowlevel.library` documentation on the Amiga
 //!   Developer CD 2.1.
-//! - \[4] WinUAE, `custom.cpp:3363-3480` and `cia.cpp:300-333` (interrupt
+//! - \[4] `WinUAE`, `custom.cpp:3363-3480` and `cia.cpp:300-333` (interrupt
 //!   delay and pins), `inputdevice.cpp:3880-3950` and
 //!   `inputdevice.cpp:4496-4540` (pot pins), at the revision pinned in
 //!   `docs/research/cd32/references.md`.
 //!
-//! Research provenance: documentation; WinUAE was read for quirks 2, 3 and
+//! Research provenance: documentation; `WinUAE` was read for quirks 2, 3 and
 //! 8 only.
 #![no_std]
 #![forbid(unsafe_code)]

@@ -89,11 +89,11 @@
 //!
 //! - \[1] Commodore-Amiga, *Amiga Hardware Reference Manual*, 3rd
 //!   edition, appendix F "8520 Complex Interface Adapters", and chapter 8.
-//! - \[2] WinUAE, `cia.cpp:113-121` (phases), `cia.cpp:775-793` and
+//! - \[2] `WinUAE`, `cia.cpp:113-121` (phases), `cia.cpp:775-793` and
 //!   `cia.cpp:2503-2575` (waits), `cfgfile.cpp:9978-9985` (CD32 preset), at the
 //!   revision pinned in `docs/research/cd32/references.md`.
 //!
-//! Research provenance: the manufacturer manual; WinUAE was read for quirk
+//! Research provenance: the manufacturer manual; `WinUAE` was read for quirk
 //! 8 only.
 #![no_std]
 #![forbid(unsafe_code)]

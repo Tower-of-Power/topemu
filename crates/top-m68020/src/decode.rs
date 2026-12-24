@@ -357,7 +357,6 @@ pub const fn operand(family: Mnemonic, op: u16) -> Option<Operand> {
         | Mnemonic::Lea
         | Mnemonic::Jsr
         | Mnemonic::Jmp => Operand::Control,
-        Mnemonic::Cas | Mnemonic::Moves | Mnemonic::ShiftMemory => Operand::MemoryAlterable,
         Mnemonic::MoveToCcr
         | Mnemonic::MoveToSr
         | Mnemonic::MulLong
@@ -369,7 +368,14 @@ pub const fn operand(family: Mnemonic, op: u16) -> Option<Operand> {
         | Mnemonic::Divs => Operand::Data,
         Mnemonic::Or | Mnemonic::And if !to_memory => Operand::Data,
         Mnemonic::Add | Mnemonic::Sub if !to_memory => Operand::Any.sized(byte),
-        Mnemonic::Or | Mnemonic::And | Mnemonic::Add | Mnemonic::Sub => Operand::MemoryAlterable,
+        // The two-operand instructions left here write to memory.
+        Mnemonic::Or
+        | Mnemonic::And
+        | Mnemonic::Add
+        | Mnemonic::Sub
+        | Mnemonic::Cas
+        | Mnemonic::Moves
+        | Mnemonic::ShiftMemory => Operand::MemoryAlterable,
         Mnemonic::Tst | Mnemonic::Cmp => Operand::Any.sized(byte),
         Mnemonic::Addq | Mnemonic::Subq => Operand::Alterable.sized(byte),
         // `MOVE` has its size in bits 13 and 12; `01` is byte.
