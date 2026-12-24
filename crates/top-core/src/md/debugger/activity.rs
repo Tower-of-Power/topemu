@@ -94,30 +94,34 @@ impl System<Md> {
         saved: &mut Slot<MdMachine>,
     ) -> Result<[MasterActivity; 2], top_state::StateError> {
         self.save(saved)?;
-        let output = self.machine.sys.chips.av.output.take();
-        top_state::load(&mut self.machine, entry)?;
+        let output = self
+            .access(&crate::md::OWNER_KEY)
+            .with_auxiliary(|m| m.replace_output(None));
+        self.access(&crate::md::OWNER_KEY).restore_recovery(entry)?;
         let edge = cut.edge - 1;
         if from < edge {
-            self.machine.begin_provisional();
             Md::run(
-                &mut self.machine.sys,
+                self.access(&crate::md::OWNER_KEY)
+                    .begin_pass()
+                    .machine_mut(),
                 &mut Execution::new(&mut Play, edge, Md::table(TableKind::Fast)),
                 from,
             );
         }
         let mut trace = Edge::default();
-        self.machine.begin_provisional();
         Md::run(
-            &mut self.machine.sys,
+            self.access(&crate::md::OWNER_KEY)
+                .begin_pass()
+                .machine_mut(),
             &mut Execution::new(&mut trace, cut.edge, Md::table(TableKind::Exact)),
             edge,
         );
         let mut activity = trace.0;
-        top_state::load(&mut self.machine, saved)?;
-        self.machine.sys.chips.av.output = output;
+        self.access(&crate::md::OWNER_KEY).restore_recovery(saved)?;
+        self.access(&crate::md::OWNER_KEY)
+            .with_auxiliary(|m| m.replace_output(output));
         for (tx, activity) in self
-            .machine
-            .sys
+            .machine()
             .island
             .board
             .state
