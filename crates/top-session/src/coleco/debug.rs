@@ -1019,14 +1019,13 @@ impl Probe for ColecoSession {
             let Some(row) = listing::decode(Cpu::Z80, pc.into(), &bytes) else {
                 break;
             };
-            let (text, target) = (row.instruction, row.relative_target);
             let next = pc.wrapping_add(u16::try_from(bytes.len()).unwrap_or(1));
             lines.push(ListingLine {
                 pc: pc.into(),
                 bytes,
                 label: None,
-                text,
-                target,
+                text: row.instruction,
+                target: None,
             });
             pc = next;
         }

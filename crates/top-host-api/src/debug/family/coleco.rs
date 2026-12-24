@@ -64,6 +64,7 @@ pub struct ColecoModuleView {
 
 /// The board at a cut.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // Independent board lines.
 pub struct ColecoBoardView {
     /// The controllers show the keypad half, not the joystick half.
     pub keypad_half: bool,

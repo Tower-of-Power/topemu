@@ -37,6 +37,9 @@ use crate::{
 
 pub use top_z80::{DebugPokeError, DebugRegister, Registers};
 
+#[allow(clippy::cast_possible_truncation)] // Four.
+const ACTIVISION_BANKS: u8 = top_coleco::cart::ACTIVISION_BANKS as u8;
+
 /// A memory of the console.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Storage {
@@ -88,10 +91,7 @@ impl Board {
         match self.cartridge() {
             Cartridge::Empty | Cartridge::Standard(_) => None,
             Cartridge::MegaCart(board) => Some((board.state().bank(), board.banks())),
-            Cartridge::Activision(board) => Some((
-                board.state().bank(),
-                top_coleco::cart::ACTIVISION_BANKS as u8,
-            )),
+            Cartridge::Activision(board) => Some((board.state().bank(), ACTIVISION_BANKS)),
         }
     }
 

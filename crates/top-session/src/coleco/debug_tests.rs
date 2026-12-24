@@ -380,7 +380,9 @@ fn a_listing_follows_the_code() {
     let rows = session.listing(CPU, 0x12, 3).unwrap();
     let starts: Vec<_> = rows.iter().map(|row| (row.pc, row.bytes.len())).collect();
     assert_eq!(starts, [(0x12, 2), (0x14, 2), (0x16, 2)]);
-    assert_eq!(rows[2].target, Some(0x03));
+    // No symbols, so the target shows only in the text.
+    assert_eq!(rows[2].target, None);
+    assert!(rows[2].text.contains("0003"), "{}", rows[2].text);
     for row in rows {
         let text = session.disassemble(CPU, row.pc, &row.bytes);
         assert_eq!(text.as_deref(), Some(row.text.as_str()));
@@ -408,7 +410,7 @@ fn the_board_view_shows_the_latches_the_bank_and_the_module() {
     let mut image = vec![0; 0x4_0000];
     image[0x3_c000..0x3_c002].copy_from_slice(&[0x55, 0xaa]);
     let cartridge = Cartridge::from_image(image.into(), None).unwrap();
-    let mut session = boot(cartridge, Expansion::SuperGameModule);
+    let session = boot(cartridge, Expansion::SuperGameModule);
     let view = session.coleco_board().unwrap();
     assert_eq!(
         view.cartridge,

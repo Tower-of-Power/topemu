@@ -284,7 +284,7 @@ fn an_input_at_a_stop_does_not_repeat_it() {
     run.system.coleco_push_inputs(&[(first, input)]).unwrap();
     run.system.coleco_push_reset(&[]).unwrap();
     assert_eq!(run.to(end).len(), 1);
-    assert!(run.system.cut() > first);
+    assert!(run.system.cut().edge > first.edge);
 }
 
 #[test]
