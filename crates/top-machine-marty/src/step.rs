@@ -26,10 +26,11 @@
 //!    The next run makes it again from the start: the recorded calls are
 //!    answered from the record, and the others go to the board.
 //! 6. **Defects.** The same answers lead to the same calls. A call whose kind or
-//!    clock differs from its record is a defect, and so are a step with more
-//!    calls than the processor promises, a call that goes back in time, a new
-//!    call at a tick that the board has passed in an earlier run, and waits that no board can mean. Space and time are checked before a call
-//!    reaches the board. The step stays open, and each further run finds the
+//!    clock differs from its record is a defect, and so are a recorded call that
+//!    the board has not reached, a step with more calls than the processor
+//!    promises, a call that goes back in time, a new call at a tick that the
+//!    board has passed in an earlier run, and waits that no board can mean.
+//!    Space and time are checked before a call reaches the board. The step stays open, and each further run finds a
 //!    defect again.
 //! 7. **State.** Between two runs the state is the processor, [`State`] and
 //!    the memory block of the record. The block is zero behind the last call.
@@ -140,7 +141,8 @@ const LONGEST_WAIT: u32 = 1 << 30;
 /// come from a run. The machine must stop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Defect {
-    /// The step did not repeat the calls of its record.
+    /// The step did not repeat the calls of its record, or no run can have made
+    /// the record.
     Mismatch,
     /// The step has more calls than [`Processor::LONGEST_STEP`].
     TooLong,
@@ -199,8 +201,12 @@ impl<B> Attempt<'_, B> {
             if (call.kind, call.clock) != (kind, clock) {
                 return self.defect(Defect::Mismatch);
             }
+            let granted = position(at, call.delay, self.clock);
+            if granted >= self.from || call.delay > call.answer.wait {
+                return self.defect(Defect::Mismatch);
+            }
             self.repeated += 1;
-            return self.answer(call.answer, position(at, call.delay, self.clock));
+            return self.answer(call.answer, granted);
         }
         if at >= self.target {
             self.stop = Some(Stop::Target);

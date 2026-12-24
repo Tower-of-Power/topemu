@@ -301,12 +301,13 @@ impl BoardScalars {
 }
 
 impl VideoScalars {
-    fn validate(&self) -> Result<(), StateError> {
+    fn validate(&self, now: u64) -> Result<(), StateError> {
         self.crtc.validate()?;
         self.output.validate()?;
         self.planes.validate()?;
         self.mask.validate()?;
-        require(self.line <= LINES)
+        require(self.line <= LINES && self.crtc.has_clock(self.clock))?;
+        require(self.given.valid(now))
     }
 }
 
@@ -464,7 +465,7 @@ impl Stateful for Machine {
         s.timers.channels.validate(now)?;
         s.timers.interval.validate(now)?;
         require(s.dma.valid())?;
-        s.video.validate()?;
+        s.video.validate(now)?;
         s.sprites.validate(now)?;
         Mixer::validate(&[s.volume0, s.volume1], &s.sound.mixer, now)?;
         Fm::validate(&s.opn2, &s.sound.fm, now)?;

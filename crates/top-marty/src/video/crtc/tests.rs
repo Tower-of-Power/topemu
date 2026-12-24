@@ -746,3 +746,19 @@ fn the_fields_differ_in_a_high_rate_or_with_an_offset() {
     set(&mut crtc, VDS0 + 2, 0x20a);
     assert!(!crtc.interlaced());
 }
+
+#[test]
+fn a_line_behind_the_end_of_time_has_no_place() {
+    let last = u64::MAX - u64::MAX % FIELD;
+    for mode in [GAME_15, VGA_31, TEXT_24] {
+        let crtc = running(mode);
+        for line in 0..2000 {
+            let here = crtc.raster(line, last).map(|raster| raster.start);
+            let first = crtc.raster(line, 0).map(|raster| raster.start);
+            assert_eq!(here, first.and_then(|start| last.checked_add(start)));
+        }
+    }
+    assert!(!Crtc::POWER_ON.has_clock(1) && Crtc::POWER_ON.has_clock(0));
+    let crtc = running(VGA_31);
+    assert!(crtc.has_clock(799) && !crtc.has_clock(800));
+}

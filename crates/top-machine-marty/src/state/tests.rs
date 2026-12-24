@@ -263,6 +263,35 @@ fn a_damaged_transfer_is_refused_or_runs() {
 }
 
 #[test]
+fn the_place_in_the_picture_is_checked() {
+    let mut machine = show();
+    run(&mut machine, 7 * FIELD / 4, &mut Log::default());
+    let good = machine.scalars();
+    let params = &machine.params;
+    assert_eq!(Machine::validate(&good, params), Ok(()));
+    let given = |rows: u16, start: u64, interlaced: bool| {
+        let mut bytes = Bytes(Vec::new());
+        (
+            rows.put(&mut bytes),
+            start.put(&mut bytes),
+            interlaced.put(&mut bytes),
+        );
+        let mut s = good;
+        s.video.given.get(&mut &bytes.0[..]).unwrap();
+        Machine::validate(&s, params).is_ok()
+    };
+    assert!(given(0, 0, false) && given(1, FIELD, true) && given(262, 2 * FIELD - 1, false));
+    assert!(!given(0, 0, true) && !given(0, FIELD, false));
+    assert!(!given(u16::MAX, FIELD, false));
+    assert!(!given(1, FIELD - 1, false) && !given(1, 2 * FIELD, false));
+    for clock in [1 << 17, u32::MAX] {
+        let mut s = good;
+        s.video.clock = clock;
+        assert!(Machine::validate(&s, params).is_err());
+    }
+}
+
+#[test]
 fn a_state_belongs_to_the_cut_of_its_run() {
     let mut machine = show();
     let params = Parameters::new(&launch(&[]));

@@ -200,6 +200,40 @@ fn the_fields_of_an_interlaced_picture_have_a_parity() {
     }
 }
 
+/// The parity is that of the lines that were shown, also after a state.
+#[test]
+fn a_change_below_the_picture_does_not_change_the_parity() {
+    let mut system = picture(&[], Code::default().crtc(0x13, 0x50).wait_for_ever());
+    let mut recovery = system.slot();
+    let mut run = |system: &mut System<Marty>, edge| {
+        let at = Time::marty(edge);
+        let outcome = system.run_until(&mut Play, at, &mut recovery);
+        assert_eq!(outcome, RunOutcome::Reached(at));
+    };
+    run(&mut system, 3 * FIELD);
+    for parity in [Parity::Odd, Parity::Progressive] {
+        let field = system.marty_field_target().unwrap();
+        run(&mut system, field.target.edge - 10 * LINE);
+        system
+            .access(&crate::run::owner::KEY)
+            .admit(|machine| {
+                let now = machine.time() - 1;
+                for (port, value) in [(0x440, 0x13), (0x442, 0), (0x443, 0)] {
+                    machine.board.video.write_port(port, value, now, &mut ());
+                }
+                Ok::<_, top_state::StateError>(())
+            })
+            .unwrap();
+        let mut slot = system.slot();
+        system.save(&mut slot).unwrap();
+        system.load(&mut slot).unwrap();
+        run(&mut system, field.target.edge);
+        let writer = FieldWriter::new(&mut [], &mut [], &mut []);
+        let field = system.marty_finish_field(field, writer).unwrap();
+        assert_eq!(field.info.parity, parity);
+    }
+}
+
 #[test]
 fn a_capture_from_inside_a_field_says_so() {
     let mut system = power_on(show_launch());

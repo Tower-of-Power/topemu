@@ -292,7 +292,8 @@ open.
    last dots of a line stand up to two dots too far left.
 7. The field that starts with a whole television line has the parity `Even`, and
    the other one `Odd`. Both are `Progressive` in a 15 kHz mode without a field
-   offset.
+   offset. If software changes this inside a field, one line of an interlaced
+   picture is enough for a parity.
 8. A field is complete one tick before its end, where no bus cycle can be, so a
    run to the end of a field gives all of it.
 

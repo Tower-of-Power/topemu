@@ -380,11 +380,21 @@ impl Crtc {
             let since = timing.rate().ticks(half_lines * length / 2)?;
             (half_lines / 2, since, timing.rate().period())
         };
-        (since < FIELD).then_some(Raster {
+        if since >= FIELD {
+            return None;
+        }
+        Some(Raster {
             line: number as u16,
-            start: uptime - uptime % FIELD + since,
+            start: (uptime - uptime % FIELD).checked_add(since)?,
             dot,
         })
+    }
+
+    /// Whether a line of the running field has this clock. Without timing there
+    /// is clock 0 only.
+    #[must_use]
+    pub fn has_clock(&self, clock: u32) -> bool {
+        clock == 0 || self.timing.is_some_and(|timing| clock < timing.line)
     }
 
     /// Whether the two fields of a picture show different lines of it: always in

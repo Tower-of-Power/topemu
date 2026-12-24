@@ -81,7 +81,19 @@ fn marty_tables_identities_and_files() {
     });
     assert_eq!(
         Machine::resource_table().fingerprint(),
-        0x0000_0000_0000_0000
+        0x2cbc_a4cc_c1ca_0f6e
     );
-    assert_eq!(ids, [(0, 0), (0, 0)]);
+    assert_eq!(
+        ids,
+        [
+            (
+                0xe211_b980_c2bd_3e17_78a6_9685_3f89_1666,
+                0x133c_ea40_9e53_a198
+            ),
+            (
+                0x461f_54b2_a469_160a_6126_5224_dbc3_b979,
+                0xc05b_8fad_7334_c75c
+            ),
+        ]
+    );
 }

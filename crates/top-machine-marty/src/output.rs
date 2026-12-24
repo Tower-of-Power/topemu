@@ -16,7 +16,9 @@
 //!    stands there. `choice`, U-4704.
 //! 4. **Parity.** The field that starts with a whole television line has the
 //!    upper row of each pair. Both fields are `Progressive` if they show the same
-//!    rows, though the console always makes 525 half lines. `choice`.
+//!    rows, though the console always makes 525 half lines. If software changes
+//!    this inside a field, one line of an interlaced picture is enough for a
+//!    parity; a change below the last line does not count. `choice`.
 //! 5. **Sound.** Frame n covers the time from n to n + 1 sample periods, at
 //!    48 kHz from power-on.
 

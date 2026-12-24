@@ -18,5 +18,5 @@
 4d544b42 1 8876342cfdc9d946
 4d544353 1 34ebea947731564e
 4d545254 1 0e02600478c50089
-# The last television line that the field gave.
-4d545644 2 6b6e1999669e9d4b
+# The last television line that the field gave, and whether it has a parity.
+4d545644 2 e34d367ee277cc26

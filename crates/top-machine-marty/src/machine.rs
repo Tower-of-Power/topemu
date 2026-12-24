@@ -155,9 +155,10 @@ impl Machine {
         &mut self.board.pads_mut().units[port & 1]
     }
 
-    /// Whether the two fields of the picture show different lines.
+    /// Whether the running field gave a line of a picture whose two fields show
+    /// different lines.
     pub(crate) fn interlaced(&self) -> bool {
-        self.board.video.crtc.interlaced()
+        self.board.video.given.interlaced()
     }
 
     /// Whether software switched the console off. The machine still runs.

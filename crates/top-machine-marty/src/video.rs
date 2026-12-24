@@ -27,7 +27,7 @@
 use alloc::vec::Vec;
 
 use top_marty::video::access::WriteMask;
-use top_marty::video::crtc::{Crtc, Raster, Scan};
+use top_marty::video::crtc::{Crtc, FIELD_LINES, Raster, Scan};
 use top_marty::video::field::Beam;
 use top_marty::video::layer::{Row, VRAM_SIZE};
 use top_marty::video::output::{Colour, Output};
@@ -61,21 +61,43 @@ pub struct Given {
     /// Tick at which it starts.
     #[id(2)]
     start: u64,
+    /// A line of this field is of a picture whose two fields differ.
+    #[id(3)]
+    interlaced: bool,
 }
 
 impl Given {
-    const NONE: Self = Self { rows: 0, start: 0 };
+    const NONE: Self = Self {
+        rows: 0,
+        start: 0,
+        interlaced: false,
+    };
+
+    /// Whether the field that runs at `now` can have given this.
+    pub(crate) fn valid(&self, now: u64) -> bool {
+        if self.rows == 0 {
+            *self == Self::NONE
+        } else {
+            usize::from(self.rows) <= FIELD_LINES && self.start / FIELD == now / FIELD
+        }
+    }
+
+    /// Whether the two fields of the picture show different lines.
+    pub(crate) const fn interlaced(&self) -> bool {
+        self.interlaced
+    }
 
     /// Go on with the same line, or go down to another one. Otherwise there is
     /// no place for the line, and nothing changes.
-    fn advance(&mut self, raster: &Raster) -> bool {
-        let next = Self {
-            rows: raster.line.saturating_add(1),
-            start: raster.start,
-        };
-        let shown = next == *self || next.rows > self.rows;
+    fn advance(&mut self, raster: &Raster, interlaced: bool) -> bool {
+        let rows = raster.line.saturating_add(1);
+        let shown = (rows, raster.start) == (self.rows, self.start) || rows > self.rows;
         if shown {
-            *self = next;
+            *self = Self {
+                rows,
+                start: raster.start,
+                interlaced: self.interlaced || interlaced,
+            };
         }
         shown
     }
@@ -251,6 +273,7 @@ impl Video {
         let wanted = sink.wants_picture();
         let mid_line_field = Beam::at(now).starts_in_mid_line();
         let lines = self.crtc.lines();
+        let interlaced = self.crtc.interlaced();
         for line in lines.start.max(start.line)..lines.end.min(end.line + 1).min(LINES) {
             let from = if line == start.line { start.clock } else { 0 };
             let to = if line == end.line {
@@ -259,7 +282,8 @@ impl Video {
                 u32::MAX
             };
             let raster = self.crtc.raster(line, now);
-            let Some(raster) = raster.filter(|raster| self.given.advance(raster)) else {
+            let Some(raster) = raster.filter(|raster| self.given.advance(raster, interlaced))
+            else {
                 continue;
             };
             if wanted {

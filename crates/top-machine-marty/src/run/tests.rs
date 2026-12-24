@@ -121,6 +121,40 @@ fn a_fault_ends_the_run_at_a_cut() {
     run_to(&mut system, target.edge);
 }
 
+/// A record that says that the board gave the bus later than it has been, or
+/// that a call waited longer for the bus than in all.
+#[test]
+fn a_record_from_the_future_ends_the_run_at_the_cut() {
+    for late in [u32::MAX, 0] {
+        let mut system = power_on();
+        run_into_a_step(&mut system, FIELD / 2);
+        let cut = system.cut();
+        system
+            .access(&owner::KEY)
+            .admit(|machine| {
+                // Kind, clock (4), delay (4), value (2) and wait (4).
+                let record = machine.steps.record_mut();
+                let last = record.bytes().iter().rposition(|byte| *byte != 0).unwrap();
+                let call = last / 15 * 15;
+                let wait = record.bytes()[call + 11..][..4].try_into().unwrap();
+                let delay = late.max(u32::from_le_bytes(wait) + 1);
+                for (index, byte) in delay.to_le_bytes().into_iter().enumerate() {
+                    assert!(record.set(call + 5 + index, byte));
+                }
+                Ok::<_, StateError>(())
+            })
+            .unwrap();
+        let before = hash(&mut system);
+        let mut recovery = system.slot();
+        let outcome = system.run_until(&mut Play, Time::marty(FIELD), &mut recovery);
+        assert!(
+            matches!(outcome, RunOutcome::UnknownHardware { cut: at, .. } if at == cut),
+            "{outcome:?}"
+        );
+        assert_eq!(hash(&mut system), before);
+    }
+}
+
 #[test]
 fn a_run_does_not_go_back() {
     let mut system = power_on();
