@@ -39,7 +39,7 @@
 //!    IPRD, whose reset value gives the same numbers.
 //! 3. **Equal levels** resolve in a fixed order: IRL, H-UDI, GPIO, DMAC, TMU0,
 //!    TMU1, TMU2, RTC, SCI, SCIF, WDT, REF; inside a module in the order of the
-//!    codes. The places of GPIO, DMAC and REF are not in \[5] (U-5209).
+//!    codes (\[2] table 19.5).
 //! 4. **NMI.** An edge sets it pending until it is accepted. It comes before
 //!    every maskable request, and MAI does not stop it.
 //! 5. **Flags cleared too late.** On the chip a request that a program withdraws
@@ -48,7 +48,6 @@
 //!
 //! # Known unknowns
 //!
-//! - U-5209.
 //! - Delays are not modelled: the IRL pins need three equal samples on the bus
 //!   clock, a change of NMIE blinds the NMI for up to six bus clocks, and the
 //!   priority decision takes time.

@@ -63,7 +63,7 @@
 //! 3. **DMAC (Official · \[2] DMAC chapter; high for the layout).** Four
 //!    channels. CHCR: SSA 31:29, STC 28, DSA 27:25, DTC 24, DS 19, RL 18, AM
 //!    17, AL 16, DM 15:14, SM 13:12, RS 11:8, TM 7, TS 6:4, IE 2, TE 1, DE 0.
-//!    DMAOR: DDT 15, PR 9:8, NMIF 2, AE 1, DME 0. The console uses channel 2
+//!    DMAOR: DDT 15, PR 9:8, AE 2, NMIF 1, DME 0. The console uses channel 2
 //!    in on-demand data transfer mode for the graphics chip and the system
 //!    bus DMA (\[3]; medium): that wiring belongs to the board crate.
 //! 4. **MMUCR (Official · \[2] MMU chapter; high).** LRUI 31:26, URB 23:18,
@@ -270,10 +270,10 @@ pub mod dmac {
 
     /// DMAOR: master enable.
     pub const DMAOR_DME: u32 = 1 << 0;
-    /// DMAOR: address error flag.
-    pub const DMAOR_AE: u32 = 1 << 1;
     /// DMAOR: NMI flag.
-    pub const DMAOR_NMIF: u32 = 1 << 2;
+    pub const DMAOR_NMIF: u32 = 1 << 1;
+    /// DMAOR: address error flag.
+    pub const DMAOR_AE: u32 = 1 << 2;
     /// DMAOR: priority mode, two bits.
     pub const DMAOR_PR: u32 = 0x3 << 8;
     /// DMAOR: on-demand data transfer mode.
