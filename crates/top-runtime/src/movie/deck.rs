@@ -236,6 +236,7 @@ pub(crate) const fn door(command: &Command) -> Door {
         | Command::A5200Keypad { .. }
         | Command::JagKeypad { .. }
         | Command::Odyssey2Keyboard(_)
+        | Command::PanelKeys { .. }
         | Command::A5200Sticks(_)
         | Command::SetBindings(_)
         | Command::SetSeatBindings { .. }

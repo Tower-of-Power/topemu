@@ -1846,6 +1846,68 @@ class SelectorTests(FixtureCase):
             with self.subTest(body=body):
                 self.assertEqual(self.lint(body), [])
 
+    def test_associated_type_may_name_a_selector(self):
+        tables = "trait Tables { type Phase; }\nstruct Chip;\n"
+        for prefix in (
+            "impl Tables for Chip { type Phase = Phase; }",
+            "impl Tables for Chip { type Phase = crate::execution::Phase; }",
+            "impl<T> Tables for Wrap<T> where T: Copy { const N: u8 = 1; type Phase = Phase; }",
+            # A bound on the way to the implementation's own `for`.
+            "impl<F: for<'a> Fn(&'a u8)> Tables for Wrap<F> { type Phase = Phase; }",
+        ):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(self.lint(self.EXHAUSTIVE, tables + prefix), [])
+                # The dispatch rules still see the selector declared beside it.
+                self.assertTrue(any("wildcard" in error for error in self.lint(
+                    "match phase { Phase::Read => true, _ => false }", tables + prefix)))
+        for prefix in (
+            "type Phase2 = Phase;",
+            "pub type Route = (Phase);",
+            "type Route = <Chip as Tables>::Phase;",
+            "type Route<P> = <P as Tables>::Phase;",
+            "impl Chip { type Phase = Phase; }",
+            "impl<F> Wrap<F> where F: for<'a> Fn(&'a u8) { type Phase = Phase; }",
+            "impl Tables for Chip { type Route = Phase; }",
+            "impl Tables for Chip { fn f() { type Phase = crate::Phase; } }",
+            "mod routes { pub type Phase = crate::Phase; }",
+        ):
+            with self.subTest(prefix=prefix):
+                self.assertTrue(any("type alias" in error for error in
+                                    self.lint(self.EXHAUSTIVE, tables + prefix)))
+
+    def test_selector_of_another_crate_is_not_renamed(self):
+        self.add_crate("top-m68000", top_arch("chip"), files={
+            "tables.rs": "enum Act { Other }",
+        })
+        for prefix in ("impl Tables for Chip { type Act = top_m68000::Act; }",
+                       "use top_m68000::Act;\nimpl Tables for Chip { type Act = Act; }",
+                       "type Remote = top_m68000::Act;"):
+            with self.subTest(prefix=prefix):
+                self.assertTrue(any("type alias" in error for error in
+                                    self.lint(self.EXHAUSTIVE, prefix)))
+
+    def test_variant_through_the_associated_type(self):
+        for path in ("P::Phase", "Self::Phase", "Chip::Phase", "<P::Phase>",
+                     "<P as Tables>::Phase", "<<P as Tables>::Phase>", "<Phase>",
+                     "P :: Phase", "p::Phase", "$t::Phase"):
+            for body in (f"fn f<P: Tables>() -> P::Phase {{ {path}::Read }}",
+                         f"match phase {{ {path}::Read => true, {path}::Write => false }}"):
+                with self.subTest(body=body):
+                    self.assertTrue(any("through a type" in error for error in self.lint(body)))
+        for body in (
+            "fn f<P: Tables>(raw: u8) -> Option<P::Phase> { P::Phase::from_raw(raw) }",
+            "fn f() -> Phase { crate::execution::Phase::Read }",
+            "match phase { crate::execution::Phase::Read => 0, self::Phase::Write => 1 }",
+            "macro_rules! read { () => { $crate::Phase::Read } }",
+            "use crate::execution;\nfn f() -> Phase { execution::Phase::Read }",
+            "mod inner { } fn f() -> Phase { inner::Phase::Read }",
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(self.lint(body), [])
+        # A module path does not hide a dispatch either.
+        self.assertTrue(any("wildcard" in error for error in self.lint(
+            "match phase { crate::execution::Phase::Read => true, _ => false }")))
+
     def test_declarations_and_action_arms(self):
         for prefix, body, reason in (
             ("use crate::Phase::*;", self.EXHAUSTIVE, "selector variant import"),

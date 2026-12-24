@@ -957,8 +957,6 @@ pub const BG_PROGRAM_SLOTS: usize = 16;
 /// Number of rasters in a Rainbow transfer block.
 pub const RAINBOW_BLOCK_LINES: usize = rainbow::WINDOW as usize;
 
-pub mod bus;
-
 mod bg;
 mod king;
 mod rainbow;

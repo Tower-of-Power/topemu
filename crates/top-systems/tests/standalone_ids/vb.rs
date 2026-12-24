@@ -60,12 +60,12 @@ fn vb_tables_identities_and_files() {
             0x1792_01e3_9b9e_552b,
             [
                 (
-                    0x0674_f029_f7e3_0d08_11d9_3eb7_e7f5_064a,
-                    0x28e9_6777_0769_cc7c
+                    0x5313_76fe_9132_5724_36d2_6d29_261a_cd29,
+                    0x654b_c670_ecc8_72a4
                 ),
                 (
-                    0x01db_8d90_17d6_6d32_1f0f_b47b_5f41_8aca,
-                    0x490a_2acb_e0c7_b4fd
+                    0xc95c_547c_024a_7717_5cfd_ff69_6ed8_8e0f,
+                    0x3c7f_16b7_bb9d_6609
                 )
             ]
         )

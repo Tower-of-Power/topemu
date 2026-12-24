@@ -21,7 +21,7 @@ use std::{
     time::Duration,
 };
 
-use top_content::Source;
+use top_content::{Locator, Source};
 use top_runtime::{Clock as _, config::Config, input::InputProvider};
 use top_ui::game_list::GameId;
 
@@ -273,7 +273,28 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     }
 
     /// Queue a library entry. The same file already loading keeps its load.
-    pub(super) fn request_library(&mut self, id: GameId, source: &Source) {
+    pub(super) fn request_library(&mut self, id: GameId, locator: &Locator) {
+        let source = match locator {
+            Locator::File(source) => source,
+            // No family starts one yet: ADR-0066 step 5 adds the start with
+            // the first family that declares an entry.
+            Locator::BuiltIn(entry) => {
+                self.begin_launch();
+                let problem = Problem::new("This title cannot start yet.", entry.as_str());
+                self.log_launch(format_args!(
+                    "Launch failed: {} kind={} stage=library: {}",
+                    entry.as_str(),
+                    problem.log_kind(),
+                    problem.summary
+                ));
+                self.dialog = Some(super::Dialog::launch_failure(super::LaunchFailure {
+                    game: None,
+                    problem,
+                    mega_cd_note: false,
+                }));
+                return;
+            }
+        };
         if let Some(load) = &mut self.loading
             && load.source == *source
         {
@@ -989,7 +1010,7 @@ mod desktop_tests {
         let source = Source::file(&rom);
 
         // Pending as soon as it is asked for, before any filesystem work.
-        app.request_library(GameId(7), &source);
+        app.request_library(GameId(7), &source.clone().into());
         let pending = app.launch_pending().cloned().expect("pending at once");
         assert_eq!(pending.title, "Pending Game");
         assert_eq!(pending.game, Some(GameId(7)));
@@ -998,11 +1019,11 @@ mod desktop_tests {
         assert!(has_label(&frame, "Loading Pending Game…"));
         assert!(!has_label(&frame, "Ready"));
         // A repeated double-click keeps the load in flight.
-        app.request_library(GameId(7), &source);
+        app.request_library(GameId(7), &source.clone().into());
         assert_eq!(app.launch_pending(), Some(&pending));
         // A different file replaces it, and the indicator follows.
         let other = Source::file(scratch.0.join("Other Game.md"));
-        app.request_library(GameId(9), &other);
+        app.request_library(GameId(9), &other.clone().into());
         let replaced = app.launch_pending().unwrap();
         assert_eq!(
             (replaced.title.as_str(), replaced.game),
@@ -1016,7 +1037,7 @@ mod desktop_tests {
             "{}",
             launch_log(&app)
         );
-        app.request_library(GameId(7), &source);
+        app.request_library(GameId(7), &source.clone().into());
 
         // Pending -> running.
         finish(&mut app);
@@ -1030,7 +1051,7 @@ mod desktop_tests {
 
         // Pending -> failed: the dialog says what and the game stays.
         let gone = scratch.0.join("Gone.md");
-        app.request_library(GameId(8), &Source::file(&gone));
+        app.request_library(GameId(8), &Source::file(&gone).into());
         assert_eq!(app.launch_pending().unwrap().title, "Gone");
         finish(&mut app);
         assert!(app.launch_pending().is_none());

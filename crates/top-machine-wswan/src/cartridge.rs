@@ -28,7 +28,7 @@ pub struct ImageTooSmall;
 /// A serial EEPROM behind its five ports: data, command, control.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SerialEeprom {
-    port: eeprom::Port,
+    pub(crate) port: eeprom::Port,
     /// Data word as last written.
     data: u16,
     internal: bool,

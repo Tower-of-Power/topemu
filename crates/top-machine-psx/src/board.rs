@@ -9,6 +9,7 @@ use top_psx::{
     Access, ConsoleProfile, ConsoleRegion, ControllerPort, Dma, Expansion2, FrontSockets,
     GpuGeneration, InterruptController, MemoryControl, ParallelPort, Region, SerialPort, Source,
     Timers, VideoStandard,
+    card::CardMemory,
     clock::{Board as Model, SAMPLE_DIVIDER},
     decode,
     map::{RAM_LEN, SCRATCHPAD_LEN},
@@ -55,7 +56,24 @@ const SOUND_ID: MemId = MemId {
     path: [3, 0, 0, 0],
     key: 1,
 };
-const _: () = assert!(MemId::ordered(&[RAM_ID, SCRATCHPAD_ID, VIDEO_ID, SOUND_ID]));
+const CARD_IDS: [MemId; 2] = [
+    MemId {
+        path: [5, 1, 2, 0],
+        key: 1,
+    },
+    MemId {
+        path: [5, 2, 2, 0],
+        key: 1,
+    },
+];
+const _: () = assert!(MemId::ordered(&[
+    RAM_ID,
+    SCRATCHPAD_ID,
+    VIDEO_ID,
+    SOUND_ID,
+    CARD_IDS[0],
+    CARD_IDS[1],
+]));
 
 /// Everything outside the processor core.
 pub struct Board {
@@ -64,6 +82,8 @@ pub struct Board {
     firmware: Box<[u8]>,
     pub(crate) video_memory: VideoMemory,
     pub(crate) sound_memory: SoundMemory,
+    /// The contents of the two cards, zeros in an empty slot.
+    pub(crate) card_memory: [CardMemory; 2],
     pub(crate) memory: MemoryControl,
     pub(crate) interrupts: InterruptController,
     pub(crate) timers: Timers,
@@ -183,6 +203,7 @@ impl Board {
             firmware,
             video_memory: VideoMemory::new(VIDEO_ID),
             sound_memory: SoundMemory::new(SOUND_ID),
+            card_memory: CARD_IDS.map(CardMemory::new),
             memory: MemoryControl::new(),
             interrupts: InterruptController::new(),
             timers: Timers::new(),
@@ -260,6 +281,32 @@ impl Board {
         self.drive.set_tray(tray);
         self.drive.step(0, &mut self.cdc);
         self.sync_interrupts();
+    }
+
+    /// The reset button (crate note 16).
+    pub(crate) fn reset(&mut self, profile: &ConsoleProfile) {
+        let tray = self.drive.tray();
+        self.memory = MemoryControl::new();
+        self.interrupts = InterruptController::new();
+        self.timers = Timers::new();
+        self.dma = Dma::new();
+        self.gpu = Gpu::new(generation(profile));
+        self.spu = Spu::new();
+        self.mdec = Mdec::new();
+        self.cdc = Cdc::new();
+        self.drive = Controller::new(identity(profile));
+        self.controller = ControllerPort::new();
+        self.front.set_lines(FrontSockets::new().lines());
+        self.serial = SerialPort::new();
+        self.expansion2 = Expansion2::new(false);
+        self.beam = self
+            .beam
+            .restarted(self.edge(), self.time, self.gpu.display());
+        self.open = 0;
+        self.window = 0;
+        self.stopped = 0;
+        self.next_window = 0;
+        self.set_tray(tray);
     }
 
     /// Ends an instruction: charges the core's own clocks and runs the
@@ -392,9 +439,8 @@ impl Board {
             self.controller.set_acknowledge(level);
         }
         if self.controller.step(clocks) {
-            // No memory card can be plugged in yet.
             let sent = self.controller.sending();
-            let received = self.front.exchange(sent, [None, None]);
+            let received = self.front.exchange(sent, &mut self.card_memory);
             self.controller.finish(received);
             self.controller.start();
         }

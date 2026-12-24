@@ -41,6 +41,20 @@ impl Values<'_> {
         }
     }
 
+    /// The first `N` values as integers. Those of the fixed-point form are taken as they are.
+    pub(crate) fn integers<const N: usize>(self) -> Option<[i32; N]> {
+        match self {
+            Self::Fixed(v) => v.first_chunk::<N>().copied(),
+            Self::Float(v) => {
+                let mut integers = [0; N];
+                for (slot, &value) in integers.iter_mut().zip(v.first_chunk::<N>()?) {
+                    *slot = to_int(value)?;
+                }
+                Some(integers)
+            }
+        }
+    }
+
     /// The first value as an enumerant.
     pub(crate) fn enumerant(self) -> Option<u32> {
         let value = match self {

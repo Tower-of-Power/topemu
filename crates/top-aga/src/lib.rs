@@ -24,10 +24,10 @@
 //! `X / 4`, high-resolution pixel `X / 2`, super-high-resolution pixel
 //! `X`. (Official \[1].)
 //!
-//! This crate is a skeleton: it holds the register map, the Copper
-//! instruction model, the beam counters, the owner of each DMA slot, the
-//! bit-plane fetch patterns, the Blitter's data path and the colour table. The engines are tickets A-4 to A-22 and L-1 to
-//! L-16 of the plan.
+//! The crate is not complete. It holds the register map, the beam counters,
+//! the owner of each DMA slot, the Copper, the bit-plane DMA, the Blitter's
+//! data path and the colour table. The rest is in tickets A-4 to A-22 and
+//! L-1 to L-16 of the plan.
 //!
 //! # Register map
 //!
@@ -81,8 +81,9 @@
 //! - `U-4901`: hardware evidence for the fetch slots of `FMODE` 1 to 3.
 //! - `U-4902`: hardware evidence for Lisa's register-to-pixel delays.
 //! - `U-4907`: the value read from a write-only or reserved register
-//! - `U-4909`: Copper comparator offset, wake-up cost and blocked slots.
+//! - `U-4909`: hardware evidence for the Copper's slots.
 //! - `U-4962`: details of the Blitter's B shifter, texture and fill bits.
+//! - `U-4967`: a bit-plane fetch interrupted and started again in a line.
 //!
 //! # References
 //!
@@ -120,6 +121,7 @@ pub mod blitter;
 pub mod copper;
 pub mod counter;
 pub mod lisa;
+pub mod planes;
 pub mod regs;
 pub mod slot;
 

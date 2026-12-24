@@ -12,7 +12,9 @@ use sha1::{Digest, Sha1};
 pub use top_cart::intv::{Features, MapError, Use, cfg::CfgError, rom::RomError};
 use top_cart::intv::{cfg, image_words, maps, rom::Intellicart};
 use top_core::intv::FirmwareImage;
-pub use top_core::intv::{BoardProfile, Cartridge, Firmware, FirmwareRole, LaunchError, Model};
+pub use top_core::intv::{
+    BoardProfile, Cartridge, Firmware, FirmwareIdentity, FirmwareRole, LaunchError, Model,
+};
 
 /// Where the address map of a cartridge comes from.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -59,7 +61,7 @@ impl fmt::Display for ContentError {
                     "{bytes} bytes is not the size of an Intellivision cartridge"
                 )
             }
-            Self::Container(error) => write!(f, "the .rom file is damaged: {error:?}"),
+            Self::Container(error) => write!(f, "the cartridge container is damaged: {error:?}"),
             Self::Description(error) => write!(f, "the .cfg file cannot be used: {error:?}"),
             Self::Map(error) => write!(f, "the memory map does not fit the image: {error:?}"),
             Self::JlpBoard => {

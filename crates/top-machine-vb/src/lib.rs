@@ -47,14 +47,22 @@
 //!    Registers 29 and 31 of the processor have their own chunk, because the
 //!    processor's layout is shared with the PC-FX (U-4122). The phases of the
 //!    sound and video chips are checked against the time of the cut.
+//! 8. **Picture.** At the end of each eye's window (8 ms and 18 ms into the
+//!    frame) the machine delivers that eye as 224 rows of 384 dots. A dot is
+//!    the time its LED was lit, in units of 5 ns (ADR-0046 section 4). A row
+//!    is a snapshot: its origin is the end of the window and its period of one
+//!    is an index step, not a time. A column that was not lit is dark, so a
+//!    frame that is not shown is two dark views. The columns of an open window
+//!    are saved with the state, so a cut inside it loses nothing. Column times
+//!    go to [`machine::Output::column`].
+//! 9. **Sound.** The level of the converter is held between native samples,
+//!    averaged over each frame of the 48 kHz grid, and passed through the
+//!    output capacitor, a first-order high-pass filter at about 7.2 Hz. One
+//!    frame is 416 2/3 processor clocks, and all of it is integer arithmetic.
+//!    The output level is a project choice (U-4132).
 //!
 //! ## What is not written yet
 //!
-//! - Picture and sound as kernel outputs (ADR-0046 section 4, ticket
-//!   VB-MACH2): a kernel run drops both. The two views need the frame
-//!   contract of ADR-0063. The chunk on path `[8, 0, 0, 0]` comes with them.
-//!   Until then the machine hands out columns and samples through
-//!   [`machine::Output`].
 //! - Loading and saving battery RAM, the session entry and the debugger
 //!   (tickets VB-SESS, VB-DBG1 and VB-DBG2).
 
@@ -65,6 +73,7 @@ extern crate alloc;
 
 pub mod bus;
 pub mod machine;
+mod output;
 mod run;
 mod state;
 
@@ -73,6 +82,7 @@ mod run_tests;
 #[cfg(test)]
 mod tests;
 
+pub use output::{Eye, FrameTarget, Sound};
 pub use run::{CLOCK, LaunchError, VirtualBoy, VirtualBoyExt};
 pub use state::{Parameters, Scalars};
 pub use top_vb::pad::button;

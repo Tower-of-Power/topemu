@@ -17,4 +17,4 @@ filed_from: "[research note](../research/marty/README.md)"
 
 **How it could be settled** — Split both dumps and compare the SHA-1 of each part with the split set.
 
-**Current implementation choice** — Accept both pairs, then check each part against the split set in either byte order.
+**Current implementation choice** — Each part is checked against the split set in either byte order. The digest of the whole file decides only for the 20-dot font, which no list gives a digest for on the console: with a digest outside both pairs, that font is named and not used, and the other parts still count. A file with a listed digest but no known part is named and not used.

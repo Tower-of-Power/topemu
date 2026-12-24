@@ -52,7 +52,7 @@ pub enum Profile {
 }
 
 impl Profile {
-    pub const ALL: [Self; 35] = [
+    pub const ALL: &'static [Self] = &[
         Self::Md3,
         Self::Md6,
         Self::TeamPlayer,

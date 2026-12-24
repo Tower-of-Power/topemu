@@ -35,6 +35,7 @@
 //! | [`exception`] | vectors, error codes, double-fault rule |
 //! | [`table`] | form of every opcode, register field and `LOCK` rules |
 //! | [`mod@fetch`] | instruction fetch through the code segment |
+//! | `longest` | the most bus calls of one step |
 //! | `prefetch` | prefetch queue, time of the decoder |
 //! | [`mod@decode`] | instruction decoder |
 //! | [`Cpu`] | interrupts, exceptions, single step, halt, shutdown |
@@ -527,6 +528,7 @@ pub mod disasm;
 pub mod exception;
 mod execute;
 pub mod fetch;
+mod longest;
 pub mod paging;
 mod prefetch;
 pub mod regs;
@@ -544,4 +546,5 @@ pub use decode::{Instruction, Source, Stop, decode};
 pub use disasm::{Line, disassemble};
 pub use exception::Exception;
 pub use fetch::fetch;
+pub use longest::LONGEST_STEP;
 pub use regs::{Mode, Registers, Seg, Segment};

@@ -52,7 +52,7 @@
 //! | `005F7000–005F70FF` | G1 bus: GD-ROM task file | not in this skeleton |
 //! | `005F7400–005F74FF` | G1 bus: GD-ROM DMA and bus timing | not in this skeleton |
 //! | `005F7800–005F7CFF` | G2 bus: DMA channels and bus timing | not in this skeleton |
-//! | `005F8000–005F9FFF` | `PowerVR2` CORE registers | `core_regs.rs` |
+//! | `005F8000–005F9FFF` | `PowerVR2` CORE registers | `core_regs.rs`, `render.rs` |
 //! | `04000000–047FFFFF` | Texture memory, 64-bit access path, 8 MiB | `vram.rs` |
 //! | `05000000–057FFFFF` | Texture memory, 32-bit access path, 8 MiB | `vram.rs` |
 //! | `10000000–107FFFFF` | TA FIFO: polygon path | `ta.rs` |
@@ -91,6 +91,7 @@
 //! - U-5234: tile lists with several user clip modes.
 //! - U-5235: sort DMA with malformed blocks.
 //! - U-5236: details of the YUV converter.
+//! - U-5228: how long a render takes.
 //! - U-5223: internal depth and colour precision of the ISP and the TSP.
 //!
 //! ## References
@@ -111,6 +112,7 @@
 
 pub mod core_regs;
 pub mod maple;
+pub mod render;
 pub mod sb;
 pub mod spg;
 pub mod ta;

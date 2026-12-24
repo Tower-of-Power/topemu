@@ -41,7 +41,7 @@ use std::sync::Mutex;
 use std::{env, fs, thread};
 
 use top_i386::regs::{FLAGS_DEFINED, gpr};
-use top_i386::{Bus, Cpu, Event, Port, Purpose, Reply, Seg};
+use top_i386::{Bus, Cpu, Event, LONGEST_STEP, Port, Purpose, Reply, Seg};
 
 /// Vectors that their author has withdrawn. They count as skipped.
 const REVOKED: [&str; 1] = ["8abbbc61a5866292b0bc816660d7b334bea7962a"];
@@ -69,6 +69,8 @@ struct Board {
     fetches: Vec<(u32, u32)>,
     /// Clocks before the current step.
     clock: u32,
+    /// Bus calls of the current step.
+    calls: usize,
 }
 
 /// A data cycle of the bus.
@@ -109,6 +111,7 @@ impl Bus for Board {
     const FETCH_UNIT: u32 = 4;
 
     fn read(&mut self, address: u32, word: bool, purpose: Purpose, clock: u32) -> Reply {
+        self.calls += 1;
         if purpose == Purpose::Fetch {
             self.fetches.push((self.clock + clock, address));
         } else {
@@ -123,6 +126,7 @@ impl Bus for Board {
     }
 
     fn write(&mut self, address: u32, value: u16, word: bool, _: Purpose, _: u32) -> u32 {
+        self.calls += 1;
         self.log(WRITE, address, word, 0);
         let [low, high] = value.to_le_bytes();
         self.put(address, low);
@@ -134,17 +138,21 @@ impl Bus for Board {
 
     /// Nothing answers but a register of the 386EX itself at port 22h.
     fn port_in(&mut self, port: u32, word: bool, _: u32) -> Reply {
+        self.calls += 1;
         self.log(PORT_READ, port, word, 0);
         let value = if port == 0x22 { 0x427f } else { 0xffff };
         Reply { value, wait: 0 }
     }
 
     fn port_out(&mut self, port: u32, value: u16, word: bool, _: u32) -> u32 {
+        self.calls += 1;
         self.log(PORT_WRITE, port, word, value);
         0
     }
 
-    fn hold_allowed(&mut self, _: bool, _: u32) {}
+    fn hold_allowed(&mut self, _: bool, _: u32) {
+        self.calls += 1;
+    }
 
     fn interrupt_acknowledge(&mut self, _: bool, _: u32) -> Reply {
         unreachable!("no vector has an external interrupt")
@@ -314,9 +322,11 @@ fn timeline(clocks: &[u8]) -> (Vec<(u32, u32)>, u32) {
 }
 
 fn step(cpu: &mut Cpu, board: &mut Board) -> Event {
+    board.calls = 0;
     let mut port = Port::new(board);
     let event = cpu.step(&mut port, false);
     let clocks = port.clock();
+    assert!(board.calls <= LONGEST_STEP, "{} calls", board.calls);
     board.clock += clocks;
     event
 }
@@ -528,6 +538,7 @@ fn real_mode_vectors() {
                     cycles: Vec::new(),
                     fetches: Vec::new(),
                     clock: 0,
+                    calls: 0,
                 };
                 loop {
                     let Some((name, path)) = files.lock().unwrap().pop() else {

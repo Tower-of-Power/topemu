@@ -14,6 +14,8 @@ mod diagnostics;
 mod disc;
 mod ereader;
 mod events;
+#[cfg(test)]
+mod family_tables_tests;
 mod fonts;
 mod game_runtime;
 mod game_switch;
@@ -809,6 +811,11 @@ impl Running {
         } else {
             controls::input_layout_or_default(Some(self.hardware_family))
         }
+    }
+
+    /// A hosted core has the controls of its own layout.
+    fn has_layout(&self) -> bool {
+        self.hosted.is_some() || controls::has_layout(self.hardware_family)
     }
 
     fn is_pbc(&self) -> bool {

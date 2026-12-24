@@ -172,6 +172,10 @@ pub trait PortSet {
   undeclared code; a key without a cap; a code or a name twice; a name that is all
   digits or one of the words of §7; a stroke with an undeclared code; and one host
   key as the default of two keys. A test runs it over every declaration.
+  *Added 2026-12-24, with step 3:* the check on main also refuses a `tap` of 0
+  fields; a cap or a gap of width 0; a `hint` other than `Hint::None` or a pad
+  button up to 15; a modifier after an ordinary key; a stroke held with a key that
+  is not a modifier; and two strokes for one character.
 - K8. **A check against the desktop's defaults** refuses a quick key whose default
   is also a default shortcut or a default pad key of the same system. It is a test
   in `apps/top-app`, the lowest crate that sees both tables: the shortcuts are in
@@ -394,6 +398,21 @@ of that player is on it, and otherwise none. Any key can also be bound to one
 controller button on the mapping page, and `hint` gives such defaults where the
 hardware suggests them.
 
+#### 5.4 What step 4a leaves
+
+*Added 2026-12-24, with step 4a:* the window reads a list of devices with their
+`DeviceKeys` and knows no family. Four rules above need a device that answers
+`PortSet::keys`, and none of the three panels of today does. They come with the
+wiring from `FamilyRuntime::ports()` (ADR-0065) to the window:
+
+- The keys that are down, from `key_state` (P4).
+- A key held by the controller for as long as the button is, and a Wide panel that
+  stays open (§5.3). Until then every panel closes on the press. Only a modifier
+  leaves it open, because it waits for the next key.
+- `Command::PanelKeys` in place of the three old commands.
+- Two fingers on two keys (§5.2). The interface toolkit joins all touches into one
+  pointer, so the panel has to read the touch events itself.
+
 ### 6. The printed card of a game
 
 A card has names and a picture. They have different owners.
@@ -547,13 +566,15 @@ own scan rate is not measured, so tap 2 is a guess.
 
 | Path | Keys |
 | --- | --- |
-| Ports 0 and 1: hand controller | Codes in the order of `Key`: 0 to 8 for 1 to 9, 9 Clear, 10 for 0, 11 Enter. Clear is `[` and the numeric `.`; Enter is `]` and the numeric Enter. Pad, all quick, levels, tap 2 |
+| Ports 0 and 1: `intv-hand` | Codes in the order of `Key`: 0 to 8 for 1 to 9, 9 Clear, 10 for 0, 11 Enter; names `digit-0` to `digit-9`, `clear` and `enter`. Clear is `[` and the numeric `.`; Enter is `]` and the numeric Enter. Pad, all quick, levels, tap 2 |
 | The ECS keyboards (H4) | Each a device of its own, Wide, not quick, when that part exists |
 
 The disc and the action buttons are ADR-0065. The conflicts between disc and keys
 are in the port value (D11). Both controllers are wired to the console, so the
-numeric keypad plays the second by default (§4.3, Q2). *Still lacks:* a
-desktop entry.
+numeric keypad plays the second by default (§4.3, Q2). Declared in
+`crates/top-session/src/intv/keys.rs`. How often the Executive reads the keypad is
+not measured, so tap 2 is a guess. The host's keys play both keypads; *still
+lacks:* the panel (step 4a) and the page (step 5).
 
 **N-Gage** (no crate for its keys yet)
 

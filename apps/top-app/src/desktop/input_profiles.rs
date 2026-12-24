@@ -78,7 +78,8 @@ pub(super) fn bindings(config: &Config, game: &str) -> ProfileBindings {
             continue;
         };
         let Some(profile) = Profile::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .find(|profile| profile.key() == device)
         else {
             continue;
@@ -176,7 +177,8 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let system = self.selected_settings_system();
         let board = self.input_board(key);
         let mut profiles: Vec<_> = Profile::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .filter(|&p| {
                 let Some(system) = system else {
                     return true;
@@ -255,6 +257,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     | System::Gba
                     | System::Lynx
                     | System::Gamecom
+                    | System::Intellivision
                     | System::All => false,
                 }
             })

@@ -13,12 +13,12 @@
 //! ## State of this crate
 //!
 //! [`Board`] owns every unit except the processor, and [`advance`] runs it
-//! with one. The processor of the board, `Cpu<Scc68070>`, is not in
-//! `top-m68000` yet: until it is, any bus master with the inputs of the
-//! 68000 takes its place, and the tests use a plain 68000 and a scripted
-//! master. **Not written yet:** the machine with its processor, power on
-//! through the kernel, state files, sound, and everything that needs a disc
-//! or a cartridge. No system ROM has been run on it.
+//! with one. [`Machine`] is both together, and [`Cdi`] runs it on the
+//! kernel. They are generic over the profile of the processor: the one of
+//! the board, `Cpu<Scc68070>`, is not in `top-m68000` yet, and the tests use
+//! a plain 68000 and a scripted master. **Not written yet:** the machine
+//! with its own processor, state files, sound, and everything that needs a
+//! disc or a cartridge. No system ROM has been run on it.
 //!
 //! ## Behaviour and quirks
 //!
@@ -72,6 +72,19 @@
 //! 11. **Line length after a reset.** The MCD212 counts 1,792 crystal
 //!     periods to a line until software sets DCR1's CF bit, which this
 //!     board's crystal needs for its 1,920. `official` \[3] §5.2.
+//! 12. **Fields.** A field runs from the first line of its vertical retrace
+//!     to the next one, and its rows are the active lines from 0. The odd
+//!     field of an interlaced frame is the upper one, `Parity::Even` in
+//!     ADR-0063 §4. Colours are the levels the chip outputs: black is 16. Its
+//!     end is known ahead only while the program leaves the format alone: a
+//!     field that a change of format makes longer or shorter is delivered
+//!     as incomplete. The number of the field is machine state, since
+//!     fields differ in length.
+//! 13. **Power on.** DRAM starts clear (`choice`; real cells come up with
+//!     something else). The battery RAM keeps what the host gives, and the
+//!     date comes from the host too, since the player's clock runs while it
+//!     is off (ADR-0054 §2). Neither is part of the launch identity: the
+//!     standard, the system ROM and the kind of processor are.
 //!
 //! ## Known unknowns
 //!
@@ -100,14 +113,22 @@
 #![forbid(unsafe_code)]
 
 pub mod board;
+mod machine;
+#[cfg(test)]
+mod machine_tests;
+mod output;
+#[cfg(test)]
+mod output_tests;
 mod run;
 mod state;
 #[cfg(test)]
 mod tests;
 
 pub use board::{Board, Config, LaunchError, PointerPort, ScanLine, Sink};
+pub use machine::{Cdi, CdiExt, Launch, Machine, Parameters};
+pub use output::{FIELD_CODES, FIELD_ROWS, FieldTarget, Output};
 pub use run::{CPU, advance, resource_table};
-pub use state::BoardScalars;
+pub use state::{BoardScalars, Scalars};
 
 /// First CD-i board behaviour profile (ADR-0054 §3).
 pub const BEHAVIOUR_EPOCH: u16 = 1;

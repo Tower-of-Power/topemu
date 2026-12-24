@@ -6,6 +6,7 @@
 
 mod archive;
 mod classify;
+mod content_id;
 mod disc;
 /// The Atari 2600 cartridge resolver, for hosts that may not depend on
 /// `top-cart` directly (ADR-0020, "Resolution and firmware").
@@ -22,9 +23,11 @@ pub mod a5200 {
     };
 }
 
+pub mod floppy;
 pub mod gba;
 pub mod gsf;
 pub mod intv;
+mod locator;
 
 /// The Atari Lynx cartridge resolver, for hosts that may not depend on
 /// `top-cart` directly (ADR-0027 §6.2, "Single shared resolver").
@@ -57,6 +60,7 @@ pub use archive::{
     MAX_INITIAL_MISSES, MAX_ROM_CANDIDATES, Member, MemberId, Source, read_prefix,
 };
 pub use classify::{DiscClass, classify_disc};
+pub use content_id::{ContentId, MediumId, MediumScheme, Profile};
 pub use disc::operafs;
 pub use disc::{
     AudioCounts, CANON_SCHEMA, DECODER, DECODER_FEATURES, DECODER_OPTIONS, DiscCandidates,
@@ -81,6 +85,7 @@ pub use identify::{
     PBC_KEY, PBC_LABEL, ROM_EXTENSIONS, SmsImageFormat, SmsPayloadError, XegsCartFact,
     has_rom_extension, identify, identify_family, resolve_atari_cartridge, sms_payload,
 };
+pub use locator::{BuiltInId, Locator};
 pub use region::{cartridge_region, preferred_region};
 pub use top_cart::{jaguar, lynx::has_bll_signature};
 /// Nintendo Sound Format (`NSF` / `NSF2` / `NSFe`) parser re-export for host callers.

@@ -3,11 +3,11 @@
 //! Count bytes on ACK and hold the high byte's ACK until the paired KRAM
 //! write receives a grant. Phase IRQ and count END are independent (U-1733).
 
+use top_scsi::bus::{ScsiBus, ScsiPhase};
 use top_state::pod_struct;
 
 use crate::{
     King, KramAddress, KramClient, KramOperation,
-    bus::{ScsiBus, ScsiPhase},
     scsi_pio::{DMA_ENABLE, DMA_MODE},
 };
 

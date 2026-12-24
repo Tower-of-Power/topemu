@@ -328,7 +328,9 @@ impl Pi {
     /// over and [`Pi::finish_write`] is due, or `None` when an earlier write
     /// still holds the bus and this one is lost.
     ///
-    /// Both rules are `hardware-verified` \[7], `cart_memory/write.rs`.
+    /// Both rules are `hardware-verified` \[7], `cart_memory/write.rs`. The
+    /// address is even, not a multiple of 4, as for [`Pi::read_bus`]
+    /// (`doc-verified` \[1], *Memory map*).
     pub fn write_bus(
         &mut self,
         bus: &mut impl CartridgeBus,
@@ -338,12 +340,12 @@ impl Pi {
         if self.io_busy {
             return None;
         }
-        let address = address & !3;
+        let address = address & !1;
         self.io_busy = true;
         self.io_word = word;
         let [a, b, c, d] = word.to_be_bytes();
         bus.write(address, u16::from_be_bytes([a, b]));
-        bus.write(address | 2, u16::from_be_bytes([c, d]));
+        bus.write(address.wrapping_add(2), u16::from_be_bytes([c, d]));
         self.cart_address = address.wrapping_add(4);
         Some(self.domain(address).cycles(address, 2, false))
     }
@@ -353,19 +355,23 @@ impl Pi {
         self.io_busy = false;
     }
 
-    /// A processor read of the bus: the aligned word at `address`, and the
-    /// RCP cycles of the access. A read while a write holds the bus returns
-    /// the written word whatever the address, and ends the wait
-    /// (`hardware-verified` \[7]).
+    /// A processor read of the bus: the word on the processor's bus, and the
+    /// RCP cycles of the access. The interface ignores only bit 0 of the
+    /// address, so for an address that is not a multiple of 4 the word is not
+    /// the one that the processor expects: a halfword read at 2 gives the
+    /// halfword at 4 (`hardware-verified` \[7], `cart_memory/mod.rs`).
+    ///
+    /// A read while a write holds the bus returns the written word whatever
+    /// the address, and ends the wait (`hardware-verified` \[7]).
     pub fn read_bus(&mut self, bus: &mut impl CartridgeBus, address: u32) -> (u32, u32) {
-        let address = address & !3;
+        let address = address & !1;
         let cycles = self.domain(address).cycles(address, 2, false);
         if self.io_busy {
             self.io_busy = false;
             return (self.io_word, cycles);
         }
         let high = u32::from(bus.read(address));
-        let low = u32::from(bus.read(address | 2));
+        let low = u32::from(bus.read(address.wrapping_add(2)));
         self.cart_address = address.wrapping_add(4);
         (high << 16 | low, cycles)
     }

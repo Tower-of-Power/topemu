@@ -1,0 +1,9 @@
+family 32x sega.32x layout=MegaDrive recording=32x disc=32x
+files 32x old/games/<key>/save.ram old/games/<key>/slot-1.topstate
+system sega.32x "Sega - 32X" "32X" 32X f2a33a catalog
+page sega.32x shader.sega.32x layout=MegaDrive console=Shared_with_Mega_Drive,_Mega_CD,_32X,_32X_CD_and_Mega_LD. controls=Shared_with_Mega_Drive,_Mega_CD,_32X,_32X_CD_and_Mega_LD. enhanced-psg=false
+options sega.32x as=sega.md +32x_dither_blending=off +HACK-0027=off -md_dither_blending=off
+bios sega.32x 32x_68000 32x_master 32x_slave
+bios-row 32x_68000 "32X 68000 BIOS"
+bios-row 32x_master "32X Master SH-2"
+bios-row 32x_slave "32X Slave SH-2"

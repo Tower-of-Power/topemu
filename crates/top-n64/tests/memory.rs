@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! RDRAM, its interface and its module registers.
 
-use top_n64::map::{Region, sp_memory_offset};
+use top_n64::map::{ANSWERS, Region, Request, sp_memory_offset};
 use top_n64::mi::Mi;
 use top_n64::ram::Ram;
 use top_n64::rdram::{DEVICE_TYPE, MODULE_BYTES, Rdram};
@@ -240,12 +240,25 @@ fn a_repeated_write_fills_a_block() {
 
 #[test]
 fn only_memory_answers_cached_and_wide_requests() {
-    assert!(Region::Rdram.answers(true, true));
-    assert!(Region::RdramRegisters.answers(false, true));
-    assert!(!Region::RdramRegisters.answers(true, false));
-    assert!(Region::Mi.answers(false, false));
-    assert!(!Region::Mi.answers(false, true));
-    assert!(!Region::CartridgeRom.answers(true, false));
-    assert!(!Region::Unmapped.answers(false, false));
+    let answers = |region: Region| {
+        [
+            Request::Read,
+            Request::WideRead,
+            Request::Write,
+            Request::LineRead,
+            Request::LineWrite,
+        ]
+        .map(|request| region.answers(request))
+    };
+    for (row, (region, _)) in ANSWERS.into_iter().enumerate() {
+        assert_eq!(row, region as usize);
+        let wanted = match region {
+            Region::Rdram => [true; 5],
+            Region::RdramRegisters => [true, true, true, false, false],
+            Region::Unmapped | Region::External => [false; 5],
+            _ => [true, false, true, false, false],
+        };
+        assert_eq!(answers(region), wanted, "{region:?}");
+    }
     assert_eq!(sp_memory_offset(0x0400_3004), 0x1004);
 }

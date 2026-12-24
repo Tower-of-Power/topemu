@@ -393,6 +393,7 @@ fn system_name(running: &Running) -> &'static str {
         Family::Lynx => Family::Lynx.label(),
         Family::Gamecom => Family::Gamecom.label(),
         Family::Odyssey2 => Family::Odyssey2.label(),
+        Family::Intellivision => Family::Intellivision.label(),
         Family::PcEngine => Family::PcEngine.label(),
         Family::SuperGrafx => Family::SuperGrafx.label(),
         Family::GameBoyAdvance => Family::GameBoyAdvance.label(),

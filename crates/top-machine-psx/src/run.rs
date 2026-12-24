@@ -9,7 +9,7 @@ use top_core::{
     Composition, Exec, Execution, MachineOwner, Observer, Resource, ResourceTable, Rewind,
     RunFault, RunOutcome, System, TableKind,
 };
-use top_psx::{ConsoleProfile, DigitalPad};
+use top_psx::{ConsoleProfile, DigitalPad, card::CARD_LEN};
 use top_psx_cdc::Tray;
 use top_state::{
     Scratch, Slot, StateError, Synced,
@@ -140,6 +140,27 @@ pub trait PsxExt {
     /// Refuses a provisional machine.
     fn psx_set_buttons(&mut self, connector: usize, pressed: u16) -> Result<(), StateError>;
 
+    /// Puts a memory card with these contents into slot 0 or 1, or takes the
+    /// card out.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine.
+    fn psx_set_card(
+        &mut self,
+        slot: usize,
+        contents: Option<&[u8; CARD_LEN]>,
+    ) -> Result<(), StateError>;
+
+    /// The contents of the card in slot 0 or 1 at this cut, if there is one.
+    fn psx_card(&self, slot: usize) -> Option<&[u8]>;
+
+    /// Presses the reset button (crate note 16) and tells `output` that the
+    /// picture starts again.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine.
+    fn psx_reset(&mut self, output: &mut impl FrameSink) -> Result<(), StateError>;
+
     /// Opens or closes the lid over the empty drive.
     ///
     /// # Errors
@@ -168,7 +189,8 @@ pub trait PsxExt {
     fn psx_fields_completed(&self) -> u64;
 
     /// The field that ended last, with the lines that `writer` has captured
-    /// since the one before it ended. `None` before the first has ended.
+    /// since the one before it ended. `None` before the first has ended, and
+    /// after a reset until the next one has.
     fn psx_finish_field<'a>(&self, writer: FieldWriter<'a>) -> Option<Field<'a>>;
 
     /// Buffer length and directory entries of a state file.
@@ -216,6 +238,30 @@ impl PsxExt for System<Psx> {
             machine.set_buttons(connector, pressed);
             Ok(())
         })
+    }
+
+    fn psx_set_card(
+        &mut self,
+        slot: usize,
+        contents: Option<&[u8; CARD_LEN]>,
+    ) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            machine.set_card(slot, contents);
+            Ok(())
+        })
+    }
+
+    fn psx_card(&self, slot: usize) -> Option<&[u8]> {
+        self.machine().card(slot)
+    }
+
+    fn psx_reset(&mut self, output: &mut impl FrameSink) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            machine.reset();
+            Ok(())
+        })?;
+        output.field_restart(self.machine().board.edge());
+        Ok(())
     }
 
     fn psx_set_tray(&mut self, tray: Tray) -> Result<(), StateError> {

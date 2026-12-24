@@ -17,4 +17,4 @@ filed_from: "[Virtual Boy research note](../research/vb/README.md)"
 
 **How it could be settled** — Schematic reading and a console recording of a step signal.
 
-**Current implementation choice** — `top-vsu` delivers the converter input. The filter belongs to the machine's sound path and is not written yet.
+**Current implementation choice** — `top-vsu` delivers the converter input. The sound path of `top-machine-vb` applies the high-pass filter with a time constant of 22 ms. The gain is a project choice: 32 host units for each step of the converter, so the largest swing is 21,920 of 32,767. The speakers are not modelled.

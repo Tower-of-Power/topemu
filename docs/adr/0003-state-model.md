@@ -13,6 +13,7 @@
   Amended by [ADR-0007](0007-amendments-from-first-implementation.md)
   (proposed).
   Amended by [ADR-0013](0013-debugger-stop-and-replay.md) (accepted r2) — §10: session-lent slot for debugger replay. Amended by [ADR-0042](0042-movie-container.md) (accepted) — §10: in a movie, a turn admits no more events for a machine than its queue holds, and nothing is admitted inside a turn.
+  Amended by [ADR-0071](0071-large-states.md) (accepted) — §4, §5.4 and §11: a page stamp of 0, what rewind and rollback keep, who compresses a file.
   Note of 2026-12-23 in §11: the ARM64 Rust-versus-C++ tripwire is retired.
 - Date: 2026-11-29
 - Author: fable-5.2 (design sub-agent). Deciders: owner.
@@ -418,6 +419,11 @@ output in progress (§10).
 
 ## 4. Page stamps, lineage and consumers
 
+> **Amended 2026-12-24 by [ADR-0071](0071-large-states.md) §2.** Stamp 0 means
+> that the page has held its origin (zero, or the page of the base image) since
+> the block was built. Every write still stores a counter of at least 1, and no
+> page goes back to 0.
+
 Each machine owns one `SyncClock`: a lineage and a counter `e`, starting at
 1. It is not state. Every block holds a copy of the counter, `sync`. A
 write stores `sync` into the stamp of each page it touches (§2.3).
@@ -634,6 +640,12 @@ A file is validated the same way; when chunks need migration they are
 migrated into the scratch copy before step 3.
 
 ### 5.4 Who uses which
+
+> **Amended 2026-12-24 by [ADR-0071](0071-large-states.md) §3, §7 and §8.**
+> Rewind keeps one slot, the mirror, and undo records; no `delta`. A rollback
+> window of a large machine is that mirror and its newest records. `top-runtime`,
+> and not `top-session`, compresses a slot when it writes it to disk. The rows
+> below change in the code with steps 4, 5, 7 and 8 of that record.
 
 | consumer | form |
 |---|---|
@@ -1109,6 +1121,10 @@ writes.
 ---
 
 ## 11. Size, cost and the gate on speculation
+
+> **Amended 2026-12-24 by [ADR-0071](0071-large-states.md) §7.** Above 4 MiB of
+> blocks, a rollback ring is one mirror and undo records instead of one slot for
+> each frame, so a save copies the pages of one frame. The gate stays.
 
 Block sizes are the nominal backing stores listed in
 `stack-review-astra.md`; they are not re-verified here and the chip specs
