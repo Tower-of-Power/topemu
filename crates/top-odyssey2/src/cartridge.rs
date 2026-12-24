@@ -14,9 +14,9 @@ pub const BANK_4K: usize = 0x1000;
 
 /// Bytes of a latched board that carries a 4 KiB and an 8 KiB part.
 const TWO_PARTS_LEN: usize = 0x3000;
-/// Bytes a latched board of two parts answers with: the 4 KiB part covers
-/// the first two banks and also the next two.
-const FIRST_PART_LEN: usize = 0x1000;
+/// Banks of its 4 KiB part, which answers for the first two banks and also for
+/// the next two.
+const FIRST_PART_BANKS: usize = 2;
 
 /// Cartridge boards without a processor of their own.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -82,43 +82,68 @@ impl Board {
         })
     }
 
-    /// Offset of a program fetch in a dump whose length the board accepts,
-    /// given the port 1 latch and the board's own bank latch. `None` below
-    /// the cartridge area or for another length.
+    /// Bytes of a dump that one bank takes.
+    #[must_use]
+    pub const fn bank_len(self) -> usize {
+        match self {
+            Self::Standard | Self::Latched => BANK_2K,
+            Self::DecodesA10 => BANK_3K,
+            Self::DecodesA10Padded | Self::DataReadable => BANK_4K,
+        }
+    }
+
+    /// The bank of a dump of `len` bytes that the program sees, given the
+    /// port 1 latch and the board's own bank latch. Bank 0 for a length the
+    /// board does not accept.
     ///
     /// A dump with fewer banks than the select bits can name ignores the
     /// upper ones (note 6).
     #[must_use]
-    pub const fn offset(self, len: usize, port1: u8, latch: u8, address: u16) -> Option<usize> {
+    pub const fn bank(self, len: usize, port1: u8, latch: u8) -> usize {
         if !self.accepts(len) {
-            return None;
+            return 0;
         }
-        let Some(in_bank) = self.bank_offset(address) else {
-            return None;
-        };
-        let select = (port1 & p1::BANK_MASK) as usize;
-        Some(match self {
-            Self::Standard => select % (len / BANK_2K) * BANK_2K + in_bank,
-            Self::DecodesA10 => select % (len / BANK_3K) * BANK_3K + in_bank,
-            Self::DecodesA10Padded => select % (len / BANK_4K) * BANK_4K + in_bank,
-            Self::DataReadable => in_bank,
+        let banks = len / self.bank_len();
+        match self {
+            Self::Standard | Self::DecodesA10 | Self::DecodesA10Padded => {
+                (port1 & p1::BANK_MASK) as usize % banks
+            }
+            Self::DataReadable => 0,
             Self::Latched => {
                 // Port 1 b0 high turns the latch outputs off and the
                 // lines float high (note 10).
                 let applied = if port1 & p1::BANK0 == 0 { latch } else { 0xff };
                 let bank = applied as usize;
-                if len == TWO_PARTS_LEN {
-                    let at = bank % 8 * BANK_2K + in_bank;
-                    if at < FIRST_PART_LEN {
-                        at
-                    } else {
-                        at - FIRST_PART_LEN
-                    }
+                if len != TWO_PARTS_LEN {
+                    bank % banks
+                } else if bank % 8 < FIRST_PART_BANKS {
+                    bank % 8
                 } else {
-                    bank % (len / BANK_2K) * BANK_2K + in_bank
+                    bank % 8 - FIRST_PART_BANKS
                 }
             }
-        })
+        }
+    }
+
+    /// Offset of a program address in a dump while the program sees a bank.
+    /// `None` below the cartridge area.
+    #[must_use]
+    pub const fn offset_in(self, bank: usize, address: u16) -> Option<usize> {
+        match self.bank_offset(address) {
+            Some(in_bank) => Some(bank * self.bank_len() + in_bank),
+            None => None,
+        }
+    }
+
+    /// Offset of a program fetch in a dump whose length the board accepts,
+    /// given the port 1 latch and the board's own bank latch. `None` below
+    /// the cartridge area or for another length.
+    #[must_use]
+    pub const fn offset(self, len: usize, port1: u8, latch: u8, address: u16) -> Option<usize> {
+        if !self.accepts(len) {
+            return None;
+        }
+        self.offset_in(self.bank(len, port1, latch), address)
     }
 
     /// Offset in the dump of an external data read, or `None` if the board

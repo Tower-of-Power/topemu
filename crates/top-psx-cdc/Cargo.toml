@@ -10,10 +10,11 @@ description = "Sony PlayStation CD-ROM controller host interface for TopEmu"
 [dependencies]
 top-disc = { path = "../top-disc" }
 top-state = { path = "../top-state" }
+top-xa-adpcm = { path = "../top-xa-adpcm" }
 
 [lints]
 workspace = true
 
 [package.metadata.top-arch]
 layer = "chip"
-deps = ["top-disc"]
+deps = ["top-disc", "top-xa-adpcm"]

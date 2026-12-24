@@ -101,24 +101,43 @@ fn sector(frame: u32) -> CdSector {
 }
 
 fn unlicensed() -> CdMedia {
+    built((0..LEAD_OUT).map(sector).collect())
+}
+
+fn built(sectors: Vec<CdSector>) -> CdMedia {
     let tracks = [(0, 150, true), (AUDIO, AUDIO, false), (LAST, LAST, false)];
     let tracks = tracks.map(|(start, index_one, data)| CdTrack {
         start,
         index_one,
         data,
     });
-    let sectors: Vec<_> = (0..LEAD_OUT).map(sector).collect();
     CdMedia::new(Box::new(tracks), LEAD_OUT)
         .unwrap()
         .with_sectors(sectors.into())
         .unwrap()
 }
 
+const LICENCE: LeadIn = LeadIn {
+    disc_type: None,
+    wobble: Some(*b"SCEE"),
+};
+
 fn disc() -> CdMedia {
-    unlicensed().with_lead_in(LeadIn {
-        disc_type: None,
-        wobble: Some(*b"SCEE"),
-    })
+    unlicensed().with_lead_in(LICENCE)
+}
+
+/// The disc with one level in all of its compressed audio sector.
+fn disc_with_sound(coding: u8, byte: u8) -> CdMedia {
+    let mut sectors: Vec<_> = (0..LEAD_OUT).map(sector).collect();
+    let raw = &mut sectors[XA_FRAME as usize].raw;
+    raw[19] = coding;
+    raw[23] = coding;
+    for group in raw[24..24 + 18 * 128].chunks_exact_mut(128) {
+        group[..16].fill(0);
+        group[16..].fill(byte);
+    }
+    mode2::seal_form2(raw);
+    built(sectors).with_lead_in(LICENCE)
 }
 
 fn memory() -> SectorMemory {
@@ -136,6 +155,8 @@ struct Bench {
     /// Clocks since the last stereo pair.
     phase: u32,
     pairs: Vec<[i16; 2]>,
+    /// Those of them that came while the decoder was busy.
+    decoded: Vec<[i16; 2]>,
 }
 
 impl Bench {
@@ -148,6 +169,7 @@ impl Bench {
             disc,
             phase: 0,
             pairs: Vec::new(),
+            decoded: Vec::new(),
         }
     }
 
@@ -157,6 +179,18 @@ impl Bench {
         bench.run(SECOND);
         assert_eq!(bench.ask(0x0e, &[0]), (3, vec![2]));
         bench
+    }
+
+    /// Another console with the saved state of this one.
+    fn copy(&self, disc: CdMedia) -> Self {
+        let mut copy = Self::cold(disc);
+        copy.host = self.host.clone();
+        copy.phase = self.phase;
+        let (state, drive) = self.controller.state();
+        copy.controller.restore(state, drive).unwrap();
+        let block = copy.memory.block_mut();
+        assert!(block.write(0, self.memory.block().bytes()));
+        copy
     }
 
     fn step(&mut self, clocks: u32) {
@@ -184,8 +218,12 @@ impl Bench {
         self.phase += clocks;
         if self.phase == 768 {
             self.phase = 0;
-            let pair = self.controller.sample(&self.host, &self.memory);
+            let busy = self.host.status() & 4 != 0;
+            let pair = self.controller.sample(&mut self.host, &self.memory);
             self.pairs.push(pair);
+            if busy {
+                self.decoded.push(pair);
+            }
         }
         self.step(clocks);
         clocks
@@ -605,22 +643,154 @@ fn sessions() {
     assert_eq!(bench.next(), (5, vec![0x06, 0x20]));
 }
 
+/// Sends the unlock sequence with these last words.
+fn unlock(bench: &mut Bench, region: &[u8]) {
+    let words: [&[u8]; 7] = [
+        b"",
+        b"Licensed by",
+        b"Sony",
+        b"Computer",
+        b"Entertainment",
+        region,
+        b"",
+    ];
+    for (number, words) in (0x50..).zip(words) {
+        assert_eq!(bench.ask(number, words), (5, vec![0x03, 0x40]));
+    }
+}
+
+/// Whether a read command is refused.
+fn refuses(bench: &mut Bench) -> bool {
+    bench.ask(0x02, &msf(190));
+    bench.ask(0x06, &[]) == (5, vec![0x03, 0x40])
+}
+
+/// Note 32.
+#[test]
+fn the_unlock_sequence() {
+    let mut bench = Bench::new(unlicensed());
+    assert!(refuses(&mut bench));
+    unlock(&mut bench, b"of America");
+    assert!(refuses(&mut bench));
+    unlock(&mut bench, b"(Europe)");
+    // Identification still tells the truth.
+    bench.ask(0x1a, &[]);
+    assert_eq!(bench.next().0, 5);
+    assert!(!refuses(&mut bench));
+    assert_eq!(bench.next().0, 1);
+    assert_eq!(bench.take(), user_data(190));
+    bench.ask(0x09, &[]);
+    bench.next();
+    bench.ask(0x57, &[]);
+    assert!(refuses(&mut bench));
+}
+
+/// Note 32: controllers without the sequence stay locked.
+#[test]
+fn some_controllers_do_not_unlock() {
+    for (area, last) in [(Area::Japan, 0xc2), (Area::Europe, 0xc0)] {
+        let identity = Identity {
+            version: [0x97, 0x01, 0x10, last],
+            area,
+        };
+        let mut bench = Bench::cold(unlicensed());
+        bench.controller = Controller::new(identity, true);
+        bench.run(SECOND);
+        for region in [b"Inc.".as_slice(), b"(Europe)"] {
+            unlock(&mut bench, region);
+            assert!(refuses(&mut bench));
+        }
+    }
+}
+
+/// Plays the compressed sector of a disc and returns what was heard of it.
+fn listen(disc: CdMedia, mode: u8, filter: [u8; 2], prepare: impl Fn(&mut Bench)) -> Bench {
+    let mut bench = Bench::new(disc);
+    prepare(&mut bench);
+    bench.ask(0x0e, &[mode]);
+    bench.ask(0x0d, &filter);
+    bench.read_from(XA_FRAME - 1);
+    bench.run(SECOND);
+    assert_eq!(bench.pairs.last(), Some(&[0; 2]));
+    bench
+}
+
+/// The level 0x4000 after the filter, which takes a tenth away.
+const LEVEL: std::ops::RangeInclusive<i16> = 0x39f2..=0x3a0e;
+
+/// Notes 29 and 30.
+#[test]
+fn compressed_audio_plays_at_its_rate() {
+    // Left 4, right -4 in four bits: 2,016 pairs.
+    let bench = listen(disc_with_sound(0x01, 0xc4), 0xc0, [0; 2], |_| {});
+    assert_eq!(bench.decoded.len(), 2016 * 7 / 6);
+    assert_eq!(bench.decoded[0], [0; 2]);
+    for [left, right] in &bench.decoded[100..] {
+        assert!(LEVEL.contains(left), "{left}");
+        assert!((left + right).abs() <= 1, "{left} {right}");
+    }
+    // Eight bits, one channel and half the rate: 2,016 samples.
+    let bench = listen(disc_with_sound(0x14, 0x40), 0xc0, [0; 2], |_| {});
+    assert_eq!(bench.decoded.len(), 2016 * 7 / 3);
+    for [left, right] in &bench.decoded[100..] {
+        assert!(LEVEL.contains(left), "{left}");
+        assert_eq!(left, right);
+    }
+}
+
+/// Note 28. The sector is file 1, channel 2.
+#[test]
+fn the_filter_selects_compressed_audio() {
+    for (mode, filter, heard) in [
+        (0xc8, [1, 2], true),
+        (0xc8, [1, 3], false),
+        (0xc8, [0, 2], false),
+        (0xc0, [1, 3], true),
+        (0x88, [1, 2], false),
+    ] {
+        let bench = listen(disc_with_sound(0x01, 0xc4), mode, filter, |_| {});
+        assert_eq!(!bench.decoded.is_empty(), heard, "{mode:x} {filter:?}");
+    }
+}
+
+/// Note 31.
+#[test]
+fn a_muted_decoder_goes_on() {
+    let ways: [fn(&mut Bench); 2] = [
+        |bench| assert_eq!(bench.ask(0x0b, &[]).0, 3),
+        |bench| bench.write(3, 3, 1),
+    ];
+    for way in ways {
+        let bench = listen(disc_with_sound(0x01, 0xc4), 0xc0, [0; 2], way);
+        assert_eq!(bench.decoded, vec![[0; 2]; 2352]);
+    }
+}
+
+#[test]
+fn a_restored_decoder_plays_on() {
+    let disc = || disc_with_sound(0x01, 0x71);
+    let mut bench = Bench::new(disc());
+    bench.ask(0x0e, &[0xc0]);
+    bench.read_from(XA_FRAME - 1);
+    while bench.decoded.len() < 1000 {
+        bench.go(LIMIT);
+    }
+    let mut copy = bench.copy(disc());
+    copy.run(SECOND / 10);
+    let before = bench.pairs.len();
+    bench.run(SECOND / 10);
+    assert_eq!(copy.pairs, bench.pairs[before..]);
+    assert_eq!(copy.controller, bench.controller);
+    assert_eq!(copy.decoded.len(), 2352 - 1000);
+}
+
 #[test]
 fn a_restored_drive_reads_on() {
     let mut bench = Bench::new(disc());
     bench.read_from(190);
     for part in [100_000, SECTOR, 2_000_000, 3 * SECTOR] {
         bench.run(part);
-        let mut copy = Bench::cold(disc());
-        copy.host = bench.host.clone();
-        copy.phase = bench.phase;
-        let (state, drive) = bench.controller.state();
-        copy.controller.restore(state, drive).unwrap();
-        assert!(
-            copy.memory
-                .block_mut()
-                .write(0, bench.memory.block().bytes())
-        );
+        let mut copy = bench.copy(disc());
         for _ in 0..3 {
             assert_eq!(copy.answer(), bench.answer());
             assert_eq!(copy.take(), bench.take());

@@ -241,3 +241,7 @@ Filed as unknown files when the code that depends on them is written (the number
 | U-4950 | Whether the AROS ROM can serve as CD32 firmware |
 | U-4967 | What a bit-plane fetch does when DMA or the vertical window goes off and on again within a line |
 | U-4968 | Register writes one slot before the DMA access that uses the register; the last NTSC line of vertical blank; the lines of its strobes |
+| U-4969 | Which mice and joysticks pull the pins of their second and third buttons up |
+| U-4990 | When an audio channel takes its volume, samples its interrupt and passes a restart |
+| U-4991 | When the serial interrupts show; serial words without a proper stop bit |
+| U-4992 | What the disk controller reads with no drive |

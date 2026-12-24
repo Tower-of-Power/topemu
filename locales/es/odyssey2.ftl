@@ -83,3 +83,45 @@ debug-odyssey2-shift-all = Medio píxel derecha
 debug-odyssey2-shift-even = Filas pares, medio píxel
 # Context: Odyssey² debugger, video chip page, rows 1, 3, 5 and 7 of the sprite are drawn half a pixel to the right. Room: ~24 characters.
 debug-odyssey2-shift-odd = Filas impares, medio píxel
+# Context: Odyssey² debugger, tab for the processor. Room: ~16 characters.
+debug-odyssey2-processor = Procesador
+# Context: Odyssey² debugger, processor page, shown when there is no data yet. Room: a line.
+debug-odyssey2-processor-none = El procesador no está disponible en este punto.
+# Context: Odyssey² debugger, processor page, shown when the console has no cartridge. Room: a line.
+debug-odyssey2-no-cartridge = Sin cartucho
+# Context: Odyssey² debugger, processor page, the part of the cartridge ROM that the program sees. $bank is its number, counted from 0, $last the number of the last one. Room: a line.
+debug-odyssey2-bank = Banco del cartucho: { $bank } (0 a { $last })
+# Context: Odyssey² debugger, processor page, where the next instruction is. $offset is a place in the cartridge ROM, in hexadecimal. Room: a line.
+debug-odyssey2-next = Próxima instrucción en { $offset } de la ROM del cartucho
+# Context: Odyssey² debugger, processor page, the next instruction is in the ROM of the console, not of the cartridge. Room: a line.
+debug-odyssey2-next-firmware = Próxima instrucción en la ROM de la consola
+# Context: Odyssey² debugger, processor page, button that sets a breakpoint at the next instruction, in its cartridge bank. Room: ~32 characters.
+debug-odyssey2-stop-in-bank = Parar aquí en este banco
+# Context: Odyssey² debugger, processor page, tooltip of the button “Stop here in this bank”. Room: a line.
+debug-odyssey2-stop-in-bank-hint = La misma dirección en otro banco no se detiene.
+# Context: Odyssey² debugger, processor page, after the row of the register bank that the program uses. Room: ~12 characters.
+debug-odyssey2-selected = Seleccionado
+# Context: Odyssey² debugger, processor page, $bank is MB0 or MB1, the half of program memory for the next jump or call. Room: a line.
+debug-odyssey2-memory-bank = Los saltos y las llamadas van a { $bank }
+# Context: Odyssey² debugger, processor page, heading over the list of return addresses, newest first. Room: ~32 characters.
+debug-odyssey2-stack = Direcciones de retorno
+# Context: Odyssey² debugger, processor page, the stack has no return address. Room: a line.
+debug-odyssey2-stack-empty = La pila está vacía.
+# Context: Odyssey² debugger, processor page, after a return address. $ram is where it is in the internal RAM, $status the flags saved with it, both hexadecimal. Room: ~40 characters.
+debug-odyssey2-stack-level = RAM { $ram } · indicadores guardados { $status }
+# Context: Odyssey² debugger, processor page, $value is the timer in hexadecimal, $mode says what it counts, $flag is On or Off: the timer ran over. Room: a line.
+debug-odyssey2-timer = Temporizador: { $value } · { $mode } · Indicador de desborde: { $flag }
+# Context: Odyssey² debugger, processor page, the timer does not count. Room: ~32 characters.
+debug-odyssey2-timer-stopped = Detenido
+# Context: Odyssey² debugger, processor page, the timer steps every 32 machine cycles. $count is how many of them have passed. Room: ~40 characters.
+debug-odyssey2-timer-cycles = Ciclos de máquina, { $count } de 32
+# Context: Odyssey² debugger, processor page, the timer counts the blanking signals of the picture. Room: ~40 characters.
+debug-odyssey2-timer-blanks = Cuenta señales de borrado
+# Context: Odyssey² debugger, processor page, interrupt of the timer. $enabled and $request are On or Off. Room: a line.
+debug-odyssey2-timer-interrupt = Interrupción del temporizador: { $enabled } · Petición: { $request }
+# Context: Odyssey² debugger, processor page, interrupt of the video chip. $enabled and $request are On or Off. Room: a line.
+debug-odyssey2-video-interrupt = Interrupción de vídeo: { $enabled } · Petición: { $request }
+# Context: Odyssey² debugger, processor page, the program is inside an interrupt handler. Room: a line.
+debug-odyssey2-in-service = Una interrupción está en curso.
+# Context: Odyssey² debugger, processor page, the two output ports in hexadecimal. $pins has the levels on the pins of port 2, where the keyboard answers. Room: a line.
+debug-odyssey2-ports = Puerto 1: { $port1 } · Puerto 2: { $port2 } · Pines del puerto 2: { $pins }
