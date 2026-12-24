@@ -497,10 +497,10 @@ impl Cuda {
 
     /// Forgets the transaction and the settings of the host; the clock and
     /// the parameter memory stay. The owner calls it with the machine reset
-    /// and then hands the levels of [`Self::pins`] to its 6522. It also
-    /// resets the I²C devices, because a read under way gets no stop, and
-    /// repeats its own lines with [`Self::set_host`], because a TIP that
-    /// stays low starts a command only there.
+    /// and then hands the levels of [`Self::pins`] to its 6522. The owner
+    /// also resets its I²C devices, because a read under way gets no stop,
+    /// and repeats the lines of the host with [`Self::set_host`], because a
+    /// TIP that stays low starts a command only there.
     pub const fn reset(&mut self) {
         let old = *self;
         *self = Self::new();

@@ -74,8 +74,8 @@ These clocks are not on the grid. Each keeps its exact rate:
 | Cuda | 2,097,152 Hz | 75,796,875 / 16,384 |
 | SCSI controller | 50 MHz | 4,851 / 25 |
 
-The VIA and the Cuda count their edges from tick zero, so they save nothing.
-The others save a remainder.
+The VIA and the Cuda count their edges from tick zero, so they save the tick
+to which they have run and no remainder. The others save a remainder.
 
 **Pixel clock.** The generator has a 20 MHz crystal. P is 1, 2, 4 or 8. N and
 D are register fields. For a line of H pixels the machine adds H times the

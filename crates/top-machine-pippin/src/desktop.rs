@@ -32,7 +32,7 @@ const TIP: u8 = 0x20;
 const ENCODER: u8 = 0x44;
 
 /// A clock whose edges are not on the grid: `clocks` edges in `ticks` ticks,
-/// counted from tick zero, so that nothing has to be saved. An edge belongs
+/// counted from tick zero, so that no remainder has to be saved. An edge belongs
 /// to the first tick at or after it.
 struct Clock {
     ticks: u64,
@@ -65,7 +65,7 @@ impl Clock {
 
     /// Edges after `from`, up to and including those of `to`.
     fn between(&self, from: u64, to: u64) -> u32 {
-        // The parts stop at every event, and the VIA has one within 65,538
+        // The parts stop at every event, and the VIA has one within 65,536
         // clocks.
         u32::try_from(self.edges(to) - self.edges(from)).unwrap_or(u32::MAX)
     }
@@ -185,6 +185,7 @@ impl top_cuda::Board for Around<'_> {
     }
 
     fn desktop_bus(&mut self, command: u8, data: &[u8]) -> Answer {
+        // A Listen carries 2 to 8 bytes. With another length none is sent.
         let outcome = transact::<Nobody>(&mut [], command, Data::new(data));
         let mut answer = Answer {
             service: outcome.service_request,
@@ -212,10 +213,10 @@ impl top_cuda::Board for Around<'_> {
 
     fn i2c_write(&mut self, data: u8) -> bool {
         match self.wires.transfer {
-            SELECT => {
+            SELECT if self.generator.read(data).is_some() => {
                 self.wires.transfer = WRITE;
                 self.wires.register = data;
-                self.generator.read(data).is_some()
+                true
             }
             WRITE => {
                 let register = self.wires.register;

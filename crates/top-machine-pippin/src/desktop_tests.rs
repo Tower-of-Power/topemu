@@ -325,6 +325,69 @@ fn a_cut_changes_nothing_inside_a_transfer() {
     assert_eq!(hash(&mut parts), expected);
 }
 
+/// Turns on the small frame of the output tests.
+fn picture(machine: &mut Machine) {
+    let frame = [
+        (0x34, 10),
+        (0x3C, 18),
+        (0x40, 40),
+        (0x54, 2),
+        (0x58, 5),
+        (0x64, 6),
+        (0x20, 1 << 4),
+    ];
+    for (offset, value) in frame {
+        let address = 0xF080_0000 + offset;
+        let done = machine.board.write(address, Size::Word, value << 20);
+        assert_eq!((done, machine.board.refusal), (Ok(()), None));
+    }
+}
+
+/// As a cut does, brings every device to the present moment after each part,
+/// while a command changes the pixel clock and its answer goes out.
+#[test]
+fn stopping_at_every_part_changes_nothing_in_an_answer() {
+    let run = |cuts: bool| {
+        let mut machine = start(&mut Program::new());
+        picture(&mut machine);
+        assert!(machine.board.beam.is_running());
+        let first = machine.board.generator.clock();
+        send(&mut machine, &[1, 0x25, 0x52, 1, 0x52, 20, 25, 0x02]);
+        let go = |machine: &mut Machine, clocks: u64| {
+            let end = machine.clock() + clocks;
+            while machine.clock() < end {
+                machine.advance().unwrap();
+                if cuts {
+                    let now = machine.now().edge;
+                    machine.board.settle(now);
+                }
+            }
+            let now = machine.now().edge;
+            machine.board.settle(now);
+        };
+        // The command and the call, then the first byte of the answer.
+        go(&mut machine, 15_000);
+        assert_ne!(machine.board.generator.clock(), first);
+        assert_eq!(read(&mut machine, DATA_B) & TREQ, 0);
+        assert_ne!(read(&mut machine, FLAGS) & SHIFT_FLAG, 0);
+        read(&mut machine, SHIFT);
+        write(&mut machine, DATA_B, BYTEACK);
+        go(&mut machine, 15_000);
+        assert_eq!(read(&mut machine, SHIFT), 1);
+        machine
+    };
+    let (whole, parts) = (run(false), run(true));
+    assert_eq!(whole.clock(), parts.clock());
+    let (left, right) = (&whole.board, &parts.board);
+    assert_eq!(left.desktop.via, right.desktop.via);
+    assert_eq!(left.desktop.cuda, right.desktop.cuda);
+    assert_eq!(left.desktop.wires, right.desktop.wires);
+    assert_eq!(left.desktop.at, right.desktop.at);
+    assert_eq!(left.generator, right.generator);
+    assert!(left.beam == right.beam);
+    assert_eq!(whole.cpu(), parts.cpu());
+}
+
 #[test]
 fn a_reset_beyond_the_cut_is_a_valid_state() {
     let mut system = Pippin::power_on(busy().launch(), NonZeroU64::MIN).unwrap();
@@ -348,4 +411,7 @@ fn a_state_with_the_devices_behind_the_cut_is_refused() {
     assert!(valid(100, false, false) && valid(500, true, true));
     assert!(!valid(99, false, false) && !valid(501, false, false));
     assert!(!valid(100, true, false));
+    let mut scalars = machine.board.desktop.cuda_scalars();
+    scalars.wires.transfer = ENCODE + 1;
+    assert!(!scalars.is_valid(500, false));
 }
