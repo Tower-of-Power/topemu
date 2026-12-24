@@ -85,10 +85,7 @@ fn snes_library_scan_identifies_all_extensions_and_canonical_hashes() {
     for (_, entry) in &listed {
         assert_eq!(entry.family, Some(Family::Snes));
     }
-    assert_eq!(
-        crate::shading::system_for_family(Family::Snes),
-        System::Snes
-    );
+    assert_eq!(Family::Snes.system(), System::Snes);
 
     let expected_sha1 = crate::games_index::rom_sha1(&raw);
     for (path, bytes) in [

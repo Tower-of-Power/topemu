@@ -243,6 +243,26 @@ impl HandController {
         self.right_fire = pressed;
     }
 
+    #[must_use]
+    pub const fn direction(self, direction: Direction) -> bool {
+        self.directions & (1 << direction as u8) != 0
+    }
+
+    #[must_use]
+    pub const fn key(self, key: Key) -> bool {
+        self.keys & (1 << key as u16) != 0
+    }
+
+    #[must_use]
+    pub const fn left_fire(self) -> bool {
+        self.left_fire
+    }
+
+    #[must_use]
+    pub const fn right_fire(self) -> bool {
+        self.right_fire
+    }
+
     /// Code on the keypad lines: the AND of every held key (note 2).
     #[must_use]
     pub const fn key_code(self) -> u8 {
@@ -439,6 +459,16 @@ impl SuperAction {
         self.blue = pressed;
     }
 
+    #[must_use]
+    pub const fn purple(self) -> bool {
+        self.purple
+    }
+
+    #[must_use]
+    pub const fn blue(self) -> bool {
+        self.blue
+    }
+
     /// Pin levels for the selected half.
     #[must_use]
     pub const fn lines(self, mode: ControllerMode) -> PortLines {
@@ -483,6 +513,11 @@ impl DrivingModule {
     /// Press or release the pedal.
     pub const fn set_pedal(&mut self, pressed: bool) {
         self.pedal = pressed;
+    }
+
+    #[must_use]
+    pub const fn pedal(self) -> bool {
+        self.pedal
     }
 
     /// Pin levels for the selected half. The pedal answers only while the

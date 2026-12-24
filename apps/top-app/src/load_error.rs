@@ -849,7 +849,7 @@ impl Problem {
         let detail = error.to_string();
         Self {
             firmware: true,
-            firmware_system: Some(top_ui::game_list::System::Gba),
+            firmware_system: Some(top_ui::game_list::System::GameBoyAdvance),
             ..Self::typed(ProblemKind::GbaFirmware(error), "", detail)
         }
     }

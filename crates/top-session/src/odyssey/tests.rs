@@ -490,3 +490,114 @@ fn a_console_that_cannot_run_is_refused() {
         )))
     );
 }
+
+/// The state at a cut, and the picture that was shown there.
+fn seen(session: &mut OdysseySession) -> (Time, top_state::StateHash, Vec<u32>) {
+    let hash = session.state_hash().unwrap();
+    (session.cut(), hash, pixels(session))
+}
+
+#[test]
+fn going_back_gives_the_state_and_the_picture_of_each_field() {
+    for lock in [VerticalLock::Locked, VerticalLock::Free] {
+        let mut session = boot(Some(Card::Card2), lock);
+        run(&mut session, SETTLED);
+        assert!(session.configure_rewind(1 << 26, 30));
+        let mut fields = Vec::new();
+        for turn in 0..40 {
+            let levels = [turn * 1_500, 65_535 - turn * 900, turn];
+            push(&mut session, DevicePath::port(0), 0, &levels).unwrap();
+            run(&mut session, 1);
+            // Every second cut is packed, as the worker does.
+            let capture = session.capture_rewind().unwrap().unwrap();
+            if turn % 2 == 0 {
+                assert!(session.accept_rewind(capture.compress().unwrap()));
+            }
+            assert!(session.capture_rewind().unwrap().is_none(), "kept twice");
+            fields.push(seen(&mut session));
+        }
+        assert_ne!(fields[38].2, fields[39].2);
+        assert_eq!(session.rewind_available(), 30);
+        assert!(session.rewind(31).is_err());
+        assert!(seen(&mut session) == fields[39], "a refusal changed it");
+        for (fields_back, at) in [(1, 38), (3, 35), (20, 15)] {
+            session.rewind(fields_back).unwrap();
+            assert!(seen(&mut session) == fields[at], "field {at}");
+            assert_eq!(session.digest(), None);
+        }
+        // The same knobs from there give the same fields.
+        for turn in 16..20 {
+            let levels = [turn * 1_500, 65_535 - turn * 900, turn];
+            push(&mut session, DevicePath::port(0), 0, &levels).unwrap();
+            run(&mut session, 1);
+            session.capture_rewind().unwrap();
+            let field = usize::try_from(turn).unwrap();
+            assert!(seen(&mut session) == fields[field], "field {field}");
+        }
+        session.rewind(2).unwrap();
+        assert!(seen(&mut session) == fields[17], "field 17");
+    }
+}
+
+#[test]
+fn going_back_from_inside_a_field_goes_to_its_start() {
+    let mut session = locked(Card::Card1);
+    assert!(session.configure_rewind(1 << 26, 30));
+    run(&mut session, 3);
+    session.capture_rewind().unwrap();
+    let start = seen(&mut session);
+    session.step(StepUnit::Line).unwrap();
+    finish_step(&mut session);
+    assert!(session.capture_rewind().unwrap().is_none(), "no field edge");
+    session.step(StepUnit::Field).unwrap();
+    session.rewind(1).unwrap();
+    assert!(seen(&mut session) == start, "not the start of the field");
+    assert!(!session.armed());
+    run(&mut session, 1);
+    assert!(session.digest().is_some(), "the field is whole again");
+}
+
+#[test]
+fn another_timeline_has_another_history() {
+    let mut session = locked(Card::Card1);
+    let kept = |session: &mut OdysseySession| {
+        run(session, 1);
+        session.capture_rewind().unwrap();
+        run(session, 1);
+        session.capture_rewind().unwrap();
+        assert_eq!(session.rewind_available(), 1);
+    };
+    assert_eq!(session.rewind(1), Err(StateError::Unsupported));
+    assert!(!session.configure_rewind(64, 30), "no room for one cut");
+    assert!(session.configure_rewind(1 << 26, 30));
+    kept(&mut session);
+    let state = session.save_bytes(StateContext::File).unwrap();
+    session.load_bytes(StateContext::File, &state).unwrap();
+    assert_eq!(session.rewind_available(), 0);
+    kept(&mut session);
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(session.rewind_available(), 0);
+    kept(&mut session);
+    session.disable_rewind();
+    assert_eq!(session.rewind_storage(), (0, 0, false));
+}
+
+#[test]
+fn the_launch_options_are_those_of_the_console() {
+    use top_core::odyssey::BoardRun;
+    let schema = odyssey_option_schema();
+    let stock = boot(None, VerticalLock::Locked);
+    for option in &schema {
+        assert_eq!(stock.value(&option.key), Some(option.default.as_str()));
+        for value in &option.values {
+            let mut config = Config::default();
+            assert!(odyssey_select(&mut config, &option.key, &value.key));
+            let session = OdysseySession::boot(config, NonZeroU64::MIN).unwrap();
+            assert_eq!(session.value(&option.key), Some(value.key.as_str()));
+        }
+    }
+    let mut config = Config::default();
+    assert!(!odyssey_select(&mut config, ODYSSEY_RUN_KEY, "export"));
+    assert!(!odyssey_select(&mut config, "odyssey_rifle", "on"));
+    assert_eq!(config.run, BoardRun::BlakRun2);
+}
