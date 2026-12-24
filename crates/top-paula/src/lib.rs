@@ -45,22 +45,37 @@
 //!    ones are set or cleared. (Official \[1].)
 //! 2. A request is presented to the processor only while its enable bit
 //!    and the master enable are set. The highest pending level wins.
-//!    Level 7 is not generated. (Official \[1] chapter 7.)
-//! 3. Each audio channel follows the state diagram of the manual: idle,
+//!    Level 7 is not generated. (Official \[1] chapter 7.) The level
+//!    changes half a colour clock after a write to `INTENA` or `INTREQ`.
+//!    (`WinUAE` \[4]; the machine applies the delay.)
+//! 3. The two interrupt pins are levels. Clearing `PORTS` or `EXTER` while
+//!    the pin is still asserted sets the request again, so software must
+//!    clear the source first. (`WinUAE` \[4], which repeats the request at
+//!    every write to `INTREQ`.)
+//! 4. Each audio channel follows the state diagram of the manual: idle,
 //!    two DMA start-up states, and the two output states for the high
 //!    and the low byte of the data word. With DMA on, the channel asks
 //!    Alice for one word per pair of samples, in the channel's fixed slot
 //!    of the line. (Official \[1] chapter 5.)
-//! 4. Volume is 0 to 64; a value with bit 6 set plays at 64. A period of
+//! 5. Volume is 0 to 64; a value with bit 6 set plays at 64. A period of
 //!    0 counts as 65536. Periods below about 124 colour clocks outrun
 //!    the one DMA slot per line. (Official \[1] chapter 5.)
-//! 5. Channels 0 and 3 feed the left output, 1 and 2 the right. With an
+//! 6. Channels 0 and 3 feed the left output, 1 and 2 the right. With an
 //!    attach bit set in `ADKCON`, a channel modulates the volume or the
 //!    period of the next channel instead of being heard. (Official
 //!    \[1].)
-//! 6. `POTGO` can drive each of the four pot pins as an output. The CD32
-//!    pad's shift / load line is driven this way. (Official \[1] chapter
-//!    8; the pad use is consensus \[3].)
+//! 7. `POTGO` can drive each of the four pot pins as an output. A driven
+//!    pin still reads the level on the wire: a button that shorts a high
+//!    output to ground reads 0. The CD32 pad's shift / load line is driven
+//!    this way. (Official \[1] chapter 8; the pad use is consensus \[3].)
+//! 8. A pot pin carries a large capacitor and a level takes up to 300
+//!    microseconds to change. (Official \[1] chapter 8.) A pin that nothing
+//!    drives keeps its last level. Here a driven pin changes at once
+//!    (`U-4966`).
+//! 9. Writing the start bit clears the four pot counters and discharges the
+//!    capacitors for 7 lines on NTSC and 8 on PAL. Each counter then counts
+//!    lines until its pin reads high and holds the count. It wraps past
+//!    255. (Official \[1] chapter 8 and appendix E.)
 //!
 //! # Known unknowns
 //!
@@ -68,6 +83,8 @@
 //!   with the Akiko crate).
 //! - `U-4906`: output filter and CD audio mixing on the console board
 //!   (file comes with the board crate).
+//! - `U-4966`: charge times of the pot pins and the counter of a pin that
+//!   is an output.
 //!
 //! # References
 //!
@@ -76,14 +93,20 @@
 //! - \[2] Wikipedia, "Amiga Advanced Graphics Architecture".
 //! - \[3] Commodore, `lowlevel.library` documentation on the Amiga
 //!   Developer CD 2.1.
+//! - \[4] `WinUAE`, `custom.cpp:3363-3480` and `cia.cpp:300-333` (interrupt
+//!   delay and pins), `inputdevice.cpp:3880-3950` and
+//!   `inputdevice.cpp:4496-4540` (pot pins), at the revision pinned in
+//!   `docs/research/cd32/references.md`.
 //!
-//! Research provenance: documentation only; no emulator source was
-//! consulted for this crate.
+//! Research provenance: documentation; `WinUAE` was read for quirks 2, 3 and
+//! 8 only.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
 use top_state::pod_struct;
+
+pub mod pot;
 
 #[cfg(test)]
 mod tests;
@@ -116,15 +139,6 @@ pub const INT_DSKSYN: u16 = 0x1000;
 pub const INT_EXTER: u16 = 0x2000;
 /// Master interrupt enable (`INTENA` only).
 pub const INT_INTEN: u16 = 0x4000;
-
-/// `POTGO`: start the pot counters.
-pub const POTGO_START: u16 = 0x0001;
-/// `POTGO`: data for the port-0 X pin (pin 5 of the left port). The
-/// output enable is the next bit up; the other three pins follow at two
-/// bits each (`LY`, `RX`, `RY`).
-pub const POTGO_DATLX: u16 = 0x0100;
-/// `POTGO`: output enable for the port-0 X pin.
-pub const POTGO_OUTLX: u16 = 0x0200;
 
 /// Applies a set / clear write to a 15-bit register (quirk 1).
 #[must_use]
@@ -163,7 +177,7 @@ pub const fn interrupt_level(intena: u16, intreq: u16) -> u8 {
 }
 
 /// State of one audio channel, with the state codes of the manual's
-/// audio state diagram (quirk 3).
+/// audio state diagram (quirk 4).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AudioPhase {
     /// `000`: idle.
@@ -258,7 +272,7 @@ impl AudioChannel {
         }
     }
 
-    /// The effective volume, 0 to 64 (quirk 4).
+    /// The effective volume, 0 to 64 (quirk 5).
     #[must_use]
     pub const fn effective_volume(&self) -> u8 {
         if self.volume & 0x40 == 0 {
@@ -278,10 +292,8 @@ pub struct PaulaState {
     pub intreq: u16,
     /// `ADKCON`, 15 bits.
     pub adkcon: u16,
-    /// `POTGO` as written, without the start strobe.
-    pub potgo: u16,
-    /// `POT0DAT` and `POT1DAT`.
-    pub pot: [u16; 2],
+    /// The pot pins and counters.
+    pub pot: pot::Pots,
     /// `SERPER`.
     pub serper: u16,
     /// `SERDAT`: the transmit holding register.
@@ -300,14 +312,13 @@ pod_struct!(PaulaState {
     1 => intena: u16 => 0..0x8000,
     2 => intreq: u16 => 0..0x4000,
     3 => adkcon: u16 => 0..0x8000,
-    4 => potgo: u16,
-    5 => pot: [u16; 2],
-    6 => serper: u16,
-    7 => serdat: u16,
-    8 => serdatr: u16,
-    9 => dsklen: u16,
-    10 => dsksync: u16,
-    11 => audio: [AudioChannel; 4],
+    4 => pot: pot::Pots,
+    5 => serper: u16,
+    6 => serdat: u16,
+    7 => serdatr: u16,
+    8 => dsklen: u16,
+    9 => dsksync: u16,
+    10 => audio: [AudioChannel; 4],
 });
 
 impl PaulaState {
@@ -318,8 +329,7 @@ impl PaulaState {
             intena: 0,
             intreq: 0,
             adkcon: 0,
-            potgo: 0,
-            pot: [0; 2],
+            pot: pot::Pots::reset(),
             serper: 0,
             serdat: 0,
             serdatr: 0,
@@ -337,6 +347,23 @@ impl PaulaState {
     /// A write to `INTREQ`. Bit 14 has no request and is not stored.
     pub const fn write_intreq(&mut self, value: u16) {
         self.intreq = set_clear(self.intreq, value) & 0x3FFF;
+    }
+
+    /// Requests raised by hardware: the bits of `sources` are set.
+    pub const fn request(&mut self, sources: u16) {
+        self.intreq |= sources & 0x3FFF;
+    }
+
+    /// Applies the interrupt pins, `ports` for `INT2` and `exter` for
+    /// `INT6`, true when asserted. Call it when a pin becomes asserted and
+    /// after every write to `INTREQ` (quirk 3).
+    pub const fn sample_pins(&mut self, ports: bool, exter: bool) {
+        if ports {
+            self.request(INT_PORTS);
+        }
+        if exter {
+            self.request(INT_EXTER);
+        }
     }
 
     /// A write to `ADKCON`.

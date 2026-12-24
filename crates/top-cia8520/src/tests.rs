@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Values are from \[1] appendix F unless a test says otherwise.
 
+use super::access::{Access, E_PERIOD, access};
 use super::*;
 
 #[test]
@@ -247,4 +248,42 @@ fn flag_edge_requests_an_interrupt() {
     cia.write(Register::Icr, ICR_IR | ICR_FLAG);
     cia.flag_edge();
     assert!(cia.interrupt());
+}
+
+/// Arrival phase, register time and release time for every phase at which a
+/// 14 MHz processor can arrive.
+const ACCESS_TIMES: [(u8, u8, u8); 20] = [
+    (0, 40, 64),
+    (2, 38, 62),
+    (4, 36, 60),
+    (6, 34, 58),
+    (8, 32, 56),
+    (10, 30, 54),
+    (12, 28, 52),
+    (14, 26, 50),
+    (16, 24, 48),
+    (18, 62, 86),
+    (20, 60, 84),
+    (22, 58, 82),
+    (24, 56, 80),
+    (26, 54, 78),
+    (28, 52, 76),
+    (30, 50, 74),
+    (32, 48, 72),
+    (34, 46, 70),
+    (36, 44, 68),
+    (38, 42, 66),
+];
+
+#[test]
+fn an_access_waits_for_its_e_clock_phase() {
+    for (phase, register, release) in ACCESS_TIMES {
+        assert_eq!(access(phase), Access { register, release }, "phase {phase}");
+        // Registers are reached at the edge at which the timers count.
+        assert_eq!((phase + register) % E_PERIOD, 0);
+        assert_eq!(access(phase + E_PERIOD), access(phase));
+        // The next access of a processor that does nothing else.
+        let next = access(phase + release);
+        assert_eq!(next.register + release - register, 2 * E_PERIOD);
+    }
 }
