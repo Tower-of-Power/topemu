@@ -504,18 +504,26 @@ fn a_vertical_blank_reaches_both_processors() {
 
 #[test]
 fn a_request_that_is_masked_before_the_acknowledge_is_still_delivered() {
+    const GO: u32 = 0x30;
     let rom = rom(false, |code| {
-        // Longer than a field, with the interrupts off in the processor.
-        code.load(2, 40_000).op(0x4210).op(0x8BFD); // dt r2; bf
-        code.poke(0x25FE_00A0, 0xBFFF);
+        // Wait for a word in the RAM, with the interrupts off in the processor.
+        code.load(1, UNCACHED_RAM + GO);
+        code.op(0x6012).op(0x2008).op(0x89FC); // mov.l @r1, r0; tst r0, r0; bt
     });
     let mut machine = machine(&rom);
     until(&mut machine, |machine| {
-        let masked = machine.devices.scu.state().mask == 0xBFFF;
-        masked && machine.devices.hw.board.irl[0].level == 0
+        machine.devices.hw.board.irl[0].level == 0
     });
+    // Everything goes on long before the next blank, so there is one request.
+    let end = machine.now().edge + 20 * machine.devices.time.line();
+    let mask = Access::write(0x05FE_00A0, Width::Long);
+    machine.devices.transact(mask, 0xBFFF);
+    assert_eq!(machine.devices.scu.state().mask, 0xBFFF);
+    assert_eq!(machine.devices.hw.board.irl[0].level, 0);
     assert_eq!(word(&machine, MASTER_BLANKS), 0);
+    assert!(machine.devices.hw.ram_high.write(GO as usize, &[1; 4]));
     until(&mut machine, |machine| word(machine, MASTER_LOOPS) > 3);
+    assert!(machine.now().edge < end);
     assert_eq!(word(&machine, MASTER_BLANKS), 1);
 }
 
