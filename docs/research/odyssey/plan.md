@@ -212,8 +212,9 @@ An open one is marked KERNEL-GAP for the guardian.
   Either the kernel admits zero masters, or the machine declares one
   nominal master (the line stepper) and the debugger learns that it has
   no registers, no trace and no code/data log.
-- **K3, KERNEL-GAP: analogue inputs with three axes per player and
-  machine panel knobs.** The host API has a two-paddle input and a
+- **K3, decided (ADR-0065, ADR-0047 §9): declared device controls.** Done in
+  T10. The original request was: analogue inputs with three axes per player
+  and machine panel knobs. The host API has a two-paddle input and a
   light-gun input per family. The Odyssey needs three absolute axes and a
   button per player, two console knobs that change during play, and a
   place in the input mapping for "knob from a relative device". A shared
