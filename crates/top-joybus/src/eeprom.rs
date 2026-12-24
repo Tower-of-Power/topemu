@@ -9,11 +9,24 @@ use crate::{EEPROM_4K_BYTES, EEPROM_BLOCK_BYTES};
 
 /// The interface of the chip. The cartridge owns the bytes, whose number
 /// selects the size of the chip.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Eeprom {
     /// A block is being stored. The caller clears it at most 6 milliseconds
     /// after a write was accepted.
     pub busy: bool,
+}
+
+impl Default for Eeprom {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Eeprom {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self { busy: false }
+    }
 }
 
 impl Eeprom {

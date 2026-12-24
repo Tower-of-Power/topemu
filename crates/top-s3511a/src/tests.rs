@@ -1,0 +1,366 @@
+// SPDX-License-Identifier: MPL-2.0
+extern crate std;
+
+use super::{BitOrder, NonZeroU32, Pod, S3511a};
+use std::vec::Vec;
+use top_state::Put;
+
+#[derive(Default)]
+struct Wire(Vec<u8>);
+
+impl Put for Wire {
+    fn put(&mut self, data: &[u8]) {
+        self.0.extend_from_slice(data);
+    }
+}
+
+const SECOND: u64 = 65_536;
+const MSB: BitOrder = BitOrder::MostSignificantFirst;
+const LSB: BitOrder = BitOrder::LeastSignificantFirst;
+
+fn chip() -> S3511a {
+    S3511a::new(NonZeroU32::new(65_536).unwrap())
+}
+
+fn start(rtc: &mut S3511a, command: u8) {
+    rtc.set_pins(true, true, true);
+    assert_eq!(rtc.transfer_byte(command, MSB), 0xff);
+}
+
+fn end(rtc: &mut S3511a) {
+    rtc.set_pins(false, true, true);
+    assert!(!rtc.sio_low());
+}
+
+fn write(rtc: &mut S3511a, command: u8, data: &[u8]) {
+    start(rtc, command);
+    for &byte in data {
+        assert_eq!(rtc.transfer_byte(byte, LSB), 0xff);
+    }
+    end(rtc);
+}
+
+fn read<const N: usize>(rtc: &mut S3511a, command: u8) -> [u8; N] {
+    start(rtc, command);
+    let data = core::array::from_fn(|_| rtc.transfer_byte(0xff, LSB));
+    end(rtc);
+    data
+}
+
+fn status(rtc: &mut S3511a, data: u8) {
+    write(rtc, 0x62, &[data]);
+}
+
+fn time(rtc: &mut S3511a, hour: u8, minute: u8, second: u8) {
+    write(rtc, 0x66, &[hour, minute, second]);
+}
+
+#[test]
+fn pin_edges_follow_the_datasheet_status_frame() {
+    let mut rtc = chip();
+    rtc.set_pins(false, true, true);
+    rtc.set_pins(true, true, true);
+    // 0110 (prefix), 001 (status), 1 (read).
+    for bit in [false, true, true, false, false, false, true, true] {
+        rtc.set_pins(true, false, bit);
+        rtc.set_pins(true, true, !bit);
+        assert!(!rtc.sio_low());
+    }
+    // POWER and INTFE are high, low bit on the wire first.
+    for bit in [false, true, false, false, false, false, false, true] {
+        rtc.set_pins(true, false, true);
+        assert_eq!(!rtc.sio_low(), bit);
+        rtc.set_pins(true, true, true);
+        assert_eq!(!rtc.sio_low(), bit);
+    }
+    assert_eq!(rtc.transfer_byte(0, LSB), 0xff);
+    end(&mut rtc);
+}
+
+#[test]
+fn either_byte_packing_sends_the_same_wire_bits() {
+    let mut rtc = chip();
+    // Putting 0110 001 0 into bit 0 first packs it as 0x46.
+    rtc.set_pins(true, true, true);
+    rtc.transfer_byte(0x46, LSB);
+    rtc.transfer_byte(0x02, MSB); // 0100 0000 when interpreted LSB first.
+    end(&mut rtc);
+    assert_eq!(read::<1>(&mut rtc, 0x63), [0xc0]);
+    rtc.set_pins(true, true, true);
+    rtc.transfer_byte(0xc6, LSB); // 0110 001 1.
+    assert_eq!(rtc.transfer_byte(0xff, MSB), 0x03);
+    end(&mut rtc);
+}
+
+#[test]
+fn cold_start_and_both_reset_directions() {
+    let mut rtc = chip();
+    assert_eq!(read::<1>(&mut rtc, 0x63), [0x82]);
+    assert!(rtc.int_low());
+    rtc.advance(SECOND / 2);
+    assert!(!rtc.int_low());
+    for command in [0x60, 0x61] {
+        status(&mut rtc, 0x62);
+        write(&mut rtc, 0x68, &[0xff, 0xff]);
+        write(&mut rtc, 0x64, &[0x24, 2, 0x29, 4, 0x93, 5, 9]);
+        write(&mut rtc, 0x6c, &[]);
+        write(&mut rtc, command, &[]);
+        assert_eq!(read::<1>(&mut rtc, 0x63), [0]);
+        assert_eq!(read::<7>(&mut rtc, 0x65), [0, 1, 1, 0, 0, 0, 0]);
+        assert!(!rtc.int_low());
+        status(&mut rtc, 2);
+        assert!(!rtc.int_low()); // The reset also erased the frequency mask.
+    }
+}
+
+#[test]
+fn power_detection_latches_until_a_status_read_and_healthy_sample() {
+    let mut rtc = chip();
+    status(&mut rtc, 0x7f);
+    assert_eq!(read::<1>(&mut rtc, 0x63), [0xea]); // Reserved bits read zero.
+    assert_eq!(read::<1>(&mut rtc, 0x63), [0xea]); // Reading does not clear it immediately.
+    rtc.advance(SECOND);
+    assert_eq!(read::<1>(&mut rtc, 0x63), [0x6a]);
+    rtc.set_voltage_low(true);
+    rtc.advance(SECOND);
+    rtc.set_voltage_low(false);
+    rtc.advance(SECOND * 2);
+    assert_eq!(read::<1>(&mut rtc, 0x63), [0xea]);
+    rtc.advance(SECOND);
+    assert_eq!(read::<1>(&mut rtc, 0x63), [0x6a]);
+}
+
+#[test]
+fn power_detector_samples_at_the_end_of_the_midsecond_pulse() {
+    let mut rtc = chip();
+    write(&mut rtc, 0x60, &[]);
+    rtc.set_voltage_low(true);
+    // Exactly 0.515625 s on this tick grid.
+    let latch = SECOND / 2 + SECOND / 64;
+    rtc.advance(latch - 1);
+    assert_eq!(read::<1>(&mut rtc, 0x63), [0]);
+    rtc.advance(1);
+    assert_eq!(read::<1>(&mut rtc, 0x63), [0x80]);
+    rtc.set_voltage_low(false);
+    rtc.advance(SECOND - 1);
+    assert_eq!(read::<1>(&mut rtc, 0x63), [0x80]);
+    rtc.advance(1);
+    assert_eq!(read::<1>(&mut rtc, 0x63), [0]);
+}
+
+#[test]
+fn dates_roll_through_months_leap_days_and_years() {
+    let mut rtc = chip();
+    status(&mut rtc, 0x40);
+    for (before, after) in [
+        ([0x23, 1, 0x31], [0x23, 2, 1]),
+        ([0x23, 2, 0x28], [0x23, 3, 1]),
+        ([0x24, 2, 0x28], [0x24, 2, 0x29]),
+        ([0x24, 2, 0x29], [0x24, 3, 1]),
+        ([0x24, 4, 0x30], [0x24, 5, 1]),
+        ([0x99, 0x12, 0x31], [0, 1, 1]),
+        ([0, 2, 0x28], [0, 2, 0x29]),
+    ] {
+        let [year, month, day] = before;
+        write(&mut rtc, 0x64, &[year, month, day, 6, 0x23, 0x59, 0x59]);
+        assert_eq!(read::<3>(&mut rtc, 0x67), [0xa3, 0x59, 0x59]);
+        rtc.advance(SECOND);
+        let [year, month, day] = after;
+        assert_eq!(read::<7>(&mut rtc, 0x65), [year, month, day, 0, 0, 0, 0]);
+    }
+}
+
+#[test]
+fn twelve_hour_noon_and_midnight_set_and_clear_pm() {
+    let mut rtc = chip();
+    write(&mut rtc, 0x60, &[]);
+    time(&mut rtc, 0x11, 0x59, 0x59);
+    rtc.advance(SECOND);
+    assert_eq!(read::<3>(&mut rtc, 0x67), [0x80, 0, 0]);
+    time(&mut rtc, 0x91, 0x59, 0x59);
+    rtc.advance(SECOND);
+    assert_eq!(read::<7>(&mut rtc, 0x65), [0, 1, 2, 1, 0, 0, 0]);
+    time(&mut rtc, 0x81, 5, 9);
+    status(&mut rtc, 0x40);
+    assert_eq!(read::<3>(&mut rtc, 0x67), [0x93, 5, 9]);
+}
+
+#[test]
+fn invalid_calendar_fields_follow_the_nonexistent_data_table() {
+    let mut rtc = chip();
+    status(&mut rtc, 0x40);
+    write(&mut rtc, 0x64, &[0xfa, 0x1a, 0x32, 7, 0x24, 0x60, 0x71]);
+    assert_eq!(read::<7>(&mut rtc, 0x65), [0, 1, 1, 0, 0, 0, 0x71]);
+    rtc.advance(SECOND);
+    assert_eq!(read::<3>(&mut rtc, 0x67), [0, 1, 0]);
+    write(&mut rtc, 0x64, &[0x23, 2, 0x29, 6, 0, 0, 0]);
+    assert_eq!(read::<7>(&mut rtc, 0x65), [0x23, 3, 1, 6, 0, 0, 0]);
+}
+
+#[test]
+fn factory_flag_and_unassigned_commands_have_no_irq_strobe() {
+    let mut rtc = chip();
+    write(&mut rtc, 0x60, &[]);
+    write(&mut rtc, 0x6c, &[]);
+    assert_eq!(read::<3>(&mut rtc, 0x67), [0, 0, 0x80]);
+    assert!(!rtc.int_low());
+    write(&mut rtc, 0x6e, &[]);
+    assert_eq!(read::<3>(&mut rtc, 0x67), [0, 0, 0]);
+    write(&mut rtc, 0x6a, &[0xff, 0xff]);
+    status(&mut rtc, 2);
+    assert!(!rtc.int_low());
+    assert_eq!(read::<2>(&mut rtc, 0x69), [0xff; 2]); // Write-only INT register.
+    assert_eq!(read::<2>(&mut rtc, 0x6b), [0xff; 2]);
+}
+
+#[test]
+fn alarm_latches_and_matches_the_full_hour_including_pm() {
+    let mut rtc = chip();
+    time(&mut rtc, 0x81, 0x59, 0x59);
+    write(&mut rtc, 0x68, &[2, 0]); // 2 AM.
+    status(&mut rtc, 0x20);
+    rtc.advance(SECOND);
+    assert!(!rtc.int_low());
+    time(&mut rtc, 0x81, 0x59, 0x59);
+    write(&mut rtc, 0x68, &[0x82, 0]); // 2 PM.
+    rtc.advance(SECOND);
+    assert!(rtc.int_low());
+    rtc.advance(SECOND * 60);
+    assert!(rtc.int_low());
+    status(&mut rtc, 0);
+    assert!(!rtc.int_low());
+}
+
+#[test]
+fn time_only_write_can_latch_the_midnight_alarm() {
+    let mut rtc = chip();
+    time(&mut rtc, 8, 0, 0);
+    write(&mut rtc, 0x68, &[0, 0]);
+    status(&mut rtc, 0x20);
+    assert!(!rtc.int_low());
+    time(&mut rtc, 9, 0, 0);
+    assert!(rtc.int_low());
+    assert_eq!(read::<3>(&mut rtc, 0x67), [9, 0, 0]);
+}
+
+#[test]
+fn each_frequency_bit_selects_its_documented_divider_tap() {
+    for bit in 0..16 {
+        let mut rtc = chip();
+        write(&mut rtc, 0x68, &(1u16 << bit).to_le_bytes());
+        status(&mut rtc, 0x22); // INTAE is ignored in frequency mode.
+        let half_period = 1 << bit;
+        rtc.advance(half_period - 1);
+        assert!(rtc.int_low());
+        rtc.advance(1);
+        assert!(!rtc.int_low());
+        rtc.advance(half_period);
+        assert!(rtc.int_low());
+    }
+}
+
+#[test]
+fn frequency_output_ands_selected_waveforms() {
+    let mut rtc = chip();
+    write(&mut rtc, 0x68, &[0x0a, 0]); // 16384 Hz AND 4096 Hz.
+    for tick in 0..16 {
+        assert_eq!(rtc.int_low(), !matches!(tick, 10 | 11 | 14 | 15));
+        rtc.advance(1);
+    }
+}
+
+#[test]
+fn minute_edge_latches_and_retriggers_only_in_the_carry_window() {
+    let mut rtc = chip();
+    time(&mut rtc, 0, 0, 0x59);
+    status(&mut rtc, 8);
+    assert!(!rtc.int_low());
+    rtc.advance(SECOND);
+    assert!(rtc.int_low());
+    status(&mut rtc, 0);
+    assert!(!rtc.int_low());
+    status(&mut rtc, 8);
+    assert!(rtc.int_low());
+    rtc.advance(SECOND / 100 + 1);
+    assert!(rtc.int_low());
+    status(&mut rtc, 0);
+    status(&mut rtc, 8);
+    assert!(!rtc.int_low());
+}
+
+#[test]
+fn minute_steady_has_half_a_minute_of_low_output() {
+    let mut rtc = chip();
+    time(&mut rtc, 0, 0, 0x59);
+    status(&mut rtc, 0x0a);
+    rtc.advance(SECOND - 1);
+    assert!(!rtc.int_low());
+    rtc.advance(1);
+    assert!(rtc.int_low());
+    rtc.advance(SECOND * 30 - 1);
+    status(&mut rtc, 0);
+    assert!(!rtc.int_low());
+    status(&mut rtc, 0x0a);
+    assert!(rtc.int_low());
+    rtc.advance(1);
+    assert!(!rtc.int_low());
+    rtc.advance(SECOND * 30);
+    assert!(rtc.int_low());
+}
+
+#[test]
+fn partial_frames_are_discarded_and_reads_hold_a_snapshot() {
+    let mut rtc = chip();
+    time(&mut rtc, 0, 5, 9);
+    rtc.set_pins(true, true, true);
+    for bit in [false, true, true, false, false, false, false] {
+        rtc.set_pins(true, false, bit);
+        rtc.set_pins(true, true, bit);
+    }
+    end(&mut rtc); // An incomplete reset command must do nothing.
+    write(&mut rtc, 0x66, &[0, 0]); // An incomplete time write must do nothing.
+    write(&mut rtc, 0x26, &[0, 0, 0]); // Invalid prefix.
+    start(&mut rtc, 0x67);
+    assert_eq!(rtc.transfer_byte(0xff, LSB), 0);
+    rtc.advance(SECOND);
+    assert_eq!(rtc.transfer_byte(0xff, LSB), 5);
+    assert_eq!(rtc.transfer_byte(0xff, LSB), 9);
+    end(&mut rtc);
+    assert_eq!(read::<3>(&mut rtc, 0x67), [0, 5, 0x10]);
+}
+
+#[test]
+fn pod_round_trip_preserves_serial_state_and_subsecond_phase() {
+    let mut rtc = chip();
+    rtc.advance(SECOND - 1);
+    start(&mut rtc, 0x66);
+    rtc.transfer_byte(0, LSB);
+    rtc.transfer_byte(0, LSB);
+    rtc.set_pins(true, false, true); // First bit of seconds.
+    for file in [false, true] {
+        let mut wire = Wire::default();
+        if file {
+            rtc.put_file(&mut wire);
+        } else {
+            rtc.put(&mut wire);
+        }
+        let mut restored = chip();
+        let mut bytes = wire.0.as_slice();
+        if file {
+            restored.get_file(&mut bytes).unwrap();
+        } else {
+            restored.get(&mut bytes).unwrap();
+        }
+        assert!(bytes.is_empty());
+        assert_eq!(restored, rtc);
+        restored.set_pins(true, true, true);
+        for _ in 1..8 {
+            restored.set_pins(true, false, false);
+            restored.set_pins(true, true, false);
+        }
+        end(&mut restored);
+        assert_eq!(read::<3>(&mut restored, 0x67), [0, 0, 1]);
+        restored.advance(1);
+        assert_eq!(read::<3>(&mut restored, 0x67), [0, 0, 2]);
+    }
+}

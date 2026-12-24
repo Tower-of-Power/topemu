@@ -23,10 +23,10 @@ use top_ui::{
     accesskit::{Action, ActionRequest, Node, NodeId, Role, TreeId, TreeUpdate},
     game_list::GameId,
     shell::{
-        Audience, AudioBand, AudioState, BoardReading, BoardSource, GameVideo, GuestCard, Hotkey,
-        KeyboardShortcut, Notice, ReservedShortcut, RunningGame, SAVE_NEEDS_PICTURE,
-        SAVE_NEEDS_PICTURE_IN_PICKER, SLOT_COUNT, SavedSlot, Shell, ShellCommand, ShellModel,
-        ShellOutput, SlotNumber, SlotThumbnail, SpeedBand, SpeedReading,
+        Audience, AudioBand, AudioState, BoardReading, BoardSource, ConsoleReading, ConsoleSwitch,
+        GameVideo, GuestCard, Hotkey, KeyboardShortcut, Notice, ReservedShortcut, RunningGame,
+        SAVE_NEEDS_PICTURE, SAVE_NEEDS_PICTURE_IN_PICKER, SLOT_COUNT, SavedSlot, Shell,
+        ShellCommand, ShellModel, ShellOutput, SlotNumber, SlotThumbnail, SpeedBand, SpeedReading,
     },
 };
 
@@ -2632,6 +2632,43 @@ fn tab_navigates_a_dialog_over_a_running_game() {
     assert!(after.output.commands.is_empty());
 }
 
+#[test]
+fn atari_xegs_console_bar_has_the_console_keys_and_the_keyboard() {
+    let mut script = UiScript {
+        surface: Some((SIZE, 1.)),
+        ..Default::default()
+    };
+    let board = BoardReading {
+        short: "8K",
+        full: "8 KB cartridge. From the cartridge header.",
+        source: BoardSource::Header,
+        console: Some(ConsoleReading::xegs(false)),
+        tape: None,
+        pocket: false,
+        neogeo: None,
+    };
+    let mut model = running(&EMPTY);
+    model.status.board = Some(&board);
+    script.frame(model, []);
+    let shown = script.frame(model, []);
+    // The XEGS has no difficulty or TV type switches.
+    assert!(shown.find(Role::Button, "Game Reset").is_none());
+    for (label, command) in [
+        ("Reset", ShellCommand::Reset),
+        ("Start", ShellCommand::Console(ConsoleSwitch::Start)),
+        ("Select", ShellCommand::Console(ConsoleSwitch::Select)),
+        ("Option", ShellCommand::Console(ConsoleSwitch::Option)),
+        ("On-screen keyboard", ShellCommand::ShowXegsKeyboard),
+    ] {
+        let shown = script.frame(model, []);
+        let clicked = script.frame(model, [shown.click(label)]);
+        assert_eq!(clicked.output.commands, [command], "{label}");
+    }
+    let shown = script.frame(model, []);
+    let clicked = script.frame(model, [shown.click("Keyboard")]);
+    assert_eq!(clicked.output.commands, [ShellCommand::XegsKeyboard(true)]);
+}
+
 #[path = "support/vdp.rs"]
 mod vdp_fixture;
 
@@ -4461,6 +4498,11 @@ fn game_menu_starts_a_console_without_a_game() {
         ("Mega LD (Japan)", ShellCommand::OpenMegaLd { japan: true }),
         ("Neo Geo CD", ShellCommand::OpenNeoGeoCd),
         ("3DO (no disc)", ShellCommand::OpenTdo),
+        (
+            "Atari XEGS (built-in game)",
+            ShellCommand::OpenXegs { basic: false },
+        ),
+        ("Atari XEGS (BASIC)", ShellCommand::OpenXegs { basic: true }),
     ] {
         let mut script = UiScript::default();
         let closed = script.frame(model, []);

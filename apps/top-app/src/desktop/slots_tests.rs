@@ -305,6 +305,28 @@ fn desktop_persists_wide_ssf_32x_sram_with_rv_clear() {
     }
 }
 
+/// A save from before every file had a label and a picture (#4130).
+#[test]
+fn a_plain_state_is_listed_without_a_picture_and_a_damaged_envelope_is_not() {
+    use super::slots::Slot;
+
+    let scratch = Scratch::new("plain-slot");
+    let read = |name: &str, bytes: &[u8]| Slot::read(&write(&scratch.0, name, bytes));
+    let plain = read("plain.state", b"a session's own file");
+    let plain = plain.unwrap().unwrap();
+    let view = plain.view();
+    assert_eq!((view.label, view.field), ("", 0));
+    assert!(view.saved.is_some());
+    // The shelf of recent saves shows only what it knows to be a save.
+    assert!(plain.latest(SlotNumber::new(1).unwrap(), None).is_none());
+
+    let mut slot = top_session::wrap_slot(7, [0; 32], "Level 2", None, b"file").unwrap();
+    let view = read("slot.state", &slot).unwrap().unwrap();
+    assert_eq!((view.view().label, view.view().field), ("Level 2", 7));
+    *slot.last_mut().unwrap() ^= 1;
+    assert!(read("damaged.state", &slot).is_err());
+}
+
 /// The recent-saves query (UX-C0) answers in the order asked, within its
 /// bound, with the newest slot that decodes; absent and corrupt slot files
 /// never fail the batch.

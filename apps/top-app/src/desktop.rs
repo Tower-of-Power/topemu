@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 mod a5200;
+mod a8;
 mod achievements;
 mod attached;
 mod audio;
@@ -1038,6 +1039,14 @@ struct Desktop<I = SdlInput> {
         launch::a5200::SchemeChoice,
         crate::load_error::Problem,
     )>,
+    /// An Atari XEGS cartridge waiting for its type.
+    a8_type_prompt: Option<(
+        top_content::Source,
+        launch::a8::TypeChoice,
+        crate::load_error::Problem,
+    )>,
+    /// The Atari XEGS on-screen keyboard.
+    a8: a8::A8Desk,
     nes_board_prompt: Option<(
         top_content::Source,
         launch::nes::BoardChoicePrompt,
@@ -1309,6 +1318,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             disc_prompt: None,
             lynx_geometry_prompt: None,
             a5200_scheme_prompt: None,
+            a8_type_prompt: None,
+            a8: a8::A8Desk::default(),
             a5200: a5200::A5200Desk::default(),
             nes_board_prompt: None,
             pce_order_prompt: None,
@@ -2031,6 +2042,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::OpenNeoGeoCd => self.request_ngcd(None),
             ShellCommand::OpenTdo => self.request_tdo(),
             ShellCommand::OpenPcfx => self.request_pcfx(),
+            ShellCommand::OpenXegs { basic } => self.request_xegs(basic),
+            ShellCommand::XegsKeyboard(attached) => self.set_xegs_keyboard(attached),
+            ShellCommand::ShowXegsKeyboard => self.a8.keyboard.open(false),
             ShellCommand::OpenGame => {
                 self.begin_game_picker();
                 let sender = self.chooser.clone();

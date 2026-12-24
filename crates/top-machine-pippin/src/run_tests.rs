@@ -6,12 +6,12 @@ use core::num::NonZeroU64;
 
 use top_core::{Play, RunOutcome, System};
 use top_pippin::model::Model;
-use top_state::{Slot, StateHash, file::Directory};
-use top_time::{PippinTimebase, Time};
+use top_state::{Slot, file::Directory};
+use top_time::{PippinTimebase, Time, civil::CivilTime};
 
 use crate::{
-    Machine, Pippin, PippinExt, PowerOnError,
-    tests::{Program, RESET, with_channel_interrupt},
+    Launch, Machine, Pippin, PippinExt, PowerOnError,
+    tests::{Program, RESET, hash, run_to, with_channel_interrupt},
 };
 
 const CORE: u64 = PippinTimebase::CORE_CLOCK;
@@ -45,21 +45,7 @@ fn busy() -> Program {
 }
 
 fn power_on(program: &Program) -> System<Pippin> {
-    Pippin::power_on(Model::Atmark, 0, program.image(), NonZeroU64::MIN).unwrap()
-}
-
-fn run_to(system: &mut System<Pippin>, clock: u64) {
-    let mut recovery = system.slot();
-    let at = Time::pippin(clock * CORE);
-    assert_eq!(
-        system.run_until(&mut Play, at, &mut recovery),
-        RunOutcome::Reached(at)
-    );
-}
-
-fn hash(system: &mut System<Pippin>) -> StateHash {
-    let (mut scratch, mut cache) = system.hash_tools();
-    system.state_hash(&mut scratch, &mut cache).unwrap()
+    Pippin::power_on(program.launch(), NonZeroU64::MIN).unwrap()
 }
 
 /// ADR-0058, acceptance tests: a cut at every core clock of the
@@ -189,7 +175,8 @@ fn a_cut_is_a_core_clock_before_the_horizon() {
 
 #[test]
 fn a_console_without_a_rom_does_not_start() {
-    let none = Pippin::power_on(Model::Atmark, 0, vec![].into(), NonZeroU64::MIN);
+    let empty = Launch::new(Model::Atmark, vec![].into(), CivilTime::Y2000);
+    let none = Pippin::power_on(empty, NonZeroU64::MIN);
     assert_eq!(
         none.err(),
         Some(PowerOnError::Build(crate::BuildError::RomSize))

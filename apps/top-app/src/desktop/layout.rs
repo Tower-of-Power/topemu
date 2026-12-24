@@ -255,6 +255,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             console.difficulty_a,
                         )
                     })
+            })
+            .or_else(|| {
+                let attached = status.as_ref().and_then(|status| status.a8_keyboard)?;
+                self.game
+                    .as_ref()
+                    .is_some_and(|game| {
+                        game.hosted.is_none() && game.family == top_content::Family::Atari8Bit
+                    })
+                    .then(|| top_ui::shell::ConsoleReading::xegs(attached))
             });
         self.presenter.neogeo_crop_304 = self
             .game
@@ -295,7 +304,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .game
             .as_ref()
             .and_then(super::Running::keypad)
-            .is_some_and(|(_, ports, _)| !ports.is_empty());
+            .is_some_and(|(_, ports, _)| !ports.is_empty())
+            || self.xegs_game();
         status_model.stick_calibration =
             self.game.as_ref().is_some_and(|game| game.a5200.is_some());
         self.shell.set_memory_windows(
@@ -438,6 +448,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut neogeo_action = None;
         let mut a5200_actions = None;
         let a5200_model = self.a5200_model();
+        let mut a8_actions = None;
+        let a8_model = self.a8_keyboard_model();
         let neogeo_model = self
             .neogeo_manager
             .is_open()
@@ -445,6 +457,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut disc_answer = None;
         let mut lynx_geometry_answer = None;
         let mut a5200_scheme_answer = None;
+        let mut a8_type_answer = None;
         let mut libretro_picker_answer = None;
         let mut nes_board_answer = None;
         let mut pce_order_answer = None;
@@ -524,6 +537,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     && self.dialog.is_none()
                     && self.lynx_geometry_prompt.is_none()
                     && self.a5200_scheme_prompt.is_none()
+                    && self.a8_type_prompt.is_none()
                     && !self.libretro.picker.is_open()
                     && self.nes_board_prompt.is_none()
                     && self.pce_order_prompt.is_none()
@@ -538,6 +552,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             if let Some(model) = &a5200_model {
                 a5200_actions = Some(self.a5200.show(ui, model));
+            }
+            if let Some(model) = a8_model {
+                a8_actions = Some(self.a8.keyboard.show(ui.ctx(), model));
             }
             if !fullscreen
                 && !status_model.integrity
@@ -801,6 +818,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 a5200_scheme_answer =
                     notice::choose_from_list(ui, "choose a5200 type", &title, &body, None, &choices);
             }
+            if let Some((source, choice, _)) = &self.a8_type_prompt {
+                let title = top_i18n::t!("a8-type-title", title = source.title());
+                let body = top_i18n::t!("a8-type-body");
+                let choices: Vec<String> = choice
+                    .candidates
+                    .iter()
+                    .copied()
+                    .map(crate::launch::a8::type_label)
+                    .collect();
+                a8_type_answer =
+                    notice::choose_from_list(ui, "choose a8 type", &title, &body, None, &choices);
+            }
             if let Some(ctx) = &self.libretro.picker_context {
                 let model = top_ui::libretro_picker::LibretroPickerModel {
                     rom_title: &ctx.rom_title,
@@ -957,6 +986,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     && self.dialog.is_none()
                     && self.lynx_geometry_prompt.is_none()
                     && self.a5200_scheme_prompt.is_none()
+                    && self.a8_type_prompt.is_none()
                     && !self.libretro.picker.is_open()
                     && self.nes_board_prompt.is_none()
                     && self.pce_order_prompt.is_none()
@@ -1011,6 +1041,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let Some(actions) = a5200_actions {
             self.handle_a5200(actions);
         }
+        if let Some(actions) = a8_actions {
+            self.handle_a8_keyboard(actions);
+        }
         if let Some(answer) = disc_answer {
             let prompt = self.disc_prompt.take();
             if let Some(((source, choice, _), family)) = prompt.zip(answer) {
@@ -1031,6 +1064,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 && let Some(&scheme) = choice.candidates.get(index)
             {
                 self.apply_a5200_scheme_choice(&source, &choice.key, scheme);
+            }
+        }
+        if let Some(answer) = a8_type_answer {
+            let prompt = self.a8_type_prompt.take();
+            if let Some(((source, choice, _), index)) = prompt.zip(answer)
+                && let Some(&type_id) = choice.candidates.get(index)
+            {
+                self.apply_a8_type_choice(&source, &choice.key, type_id);
             }
         }
         if let Some(answer) = libretro_picker_answer {

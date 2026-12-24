@@ -358,6 +358,8 @@ error-a7800-conflict = The file's header and the cartridge database disagree abo
 error-a7800-signature-refused = The console's BIOS refused this cartridge and switched to Atari 2600 mode, so the game cannot run. The file may be damaged or unsigned; only the NTSC BIOS checks a signature.
 # Context: Error shown when a running Atari 7800 game switches the console to Atari 2600 video. Room: a paragraph.
 error-a7800-2600-video = The game switched the console to Atari 2600 video, so it cannot continue as an Atari 7800 game.
+# Context: Message when foreign code changed the floating-point mode and the session refused to go on. Room: a paragraph.
+error-float-mode = Another program or driver changed how this app calculates, so the game was stopped before it could go wrong. Rewind or load a saved state. If it happens again, restart { -product-name }.
 
 ## Atari 5200 (M-A52, ADR-0036 section 6).
 

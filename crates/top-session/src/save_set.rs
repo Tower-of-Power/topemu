@@ -67,9 +67,6 @@ pub struct SaveOffer {
     /// Number of the write, for [`SaveSet::acknowledge`].
     pub write: u64,
     pub image: Arc<[u8]>,
-    /// What the file holds if nobody else touched it. The writer compares before
-    /// it replaces the file.
-    pub expected: Arc<[u8]>,
     /// The player asked to keep these saves: back the file up and replace it,
     /// whatever it holds.
     pub keep: bool,
@@ -247,7 +244,6 @@ impl SaveSet {
             id,
             write: pending.write,
             image: Arc::clone(&pending.image),
-            expected: Arc::clone(&medium.persisted),
             keep: pending.keep,
         })
     }
@@ -362,20 +358,14 @@ mod tests {
         assert_eq!(set.offer(FLASH), None);
         set.confirm(FLASH, &[1; 4]);
         let offer = set.offer(FLASH).unwrap();
-        assert_eq!(
-            (&offer.image[..], &offer.expected[..]),
-            (&[1; 4][..], &[0; 4][..])
-        );
+        assert_eq!(offer.image[..], [1; 4]);
         assert!(!offer.keep);
         // One is under way.
         set.confirm(FLASH, &[2; 4]);
         assert_eq!(set.offer(FLASH), None);
         set.acknowledge(FLASH, offer.write, WriteAck::Complete);
         let next = set.offer(FLASH).unwrap();
-        assert_eq!(
-            (&next.image[..], &next.expected[..]),
-            (&[2; 4][..], &[1; 4][..])
-        );
+        assert_eq!(next.image[..], [2; 4]);
         set.acknowledge(FLASH, next.write, WriteAck::Complete);
         assert_eq!(set.offer(FLASH), None);
     }

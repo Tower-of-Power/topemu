@@ -3,8 +3,8 @@
 //! header.
 
 use top_joybus::{
-    Answer, Controller, Eeprom, Mouse, PIF_RAM_BYTES, Pak, Reply, Request, address_word, button,
-    data_crc, marker, parse, run,
+    Answer, CONTROLLER_PAK_BYTES, Connector, Controller, Eeprom, Mouse, PIF_RAM_BYTES, Pak, Reply,
+    Request, RumblePak, address_word, button, data_crc, marker, parse, run,
 };
 
 const EMPTY: Reply = [0; 63];
@@ -216,4 +216,56 @@ fn flags_and_lengths_are_read_when_the_frame_runs() {
         Answer::Bytes(63)
     });
     assert_eq!(ram[..2], [0x80; 2]);
+}
+
+/// Runs a pak command and returns the answer without its check byte.
+fn pak_command(sent: &[u8], connector: &mut Connector<'_>) -> Vec<u8> {
+    let mut pad = Controller {
+        pak_present: true,
+        ..Controller::default()
+    };
+    let mut reply = EMPTY;
+    let length = pad.answer(sent, &mut reply, connector);
+    reply[..length.expect("an answer") - 1].to_vec()
+}
+
+fn pak_read(address: u16, connector: &mut Connector<'_>) -> Vec<u8> {
+    let [high, low] = address_word(address).to_be_bytes();
+    pak_command(&[2, high, low], connector)
+}
+
+fn pak_write(address: u16, data: [u8; 32], connector: &mut Connector<'_>) {
+    let [high, low] = address_word(address).to_be_bytes();
+    let mut sent = vec![3, high, low];
+    sent.extend(data);
+    pak_command(&sent, connector);
+}
+
+#[test]
+fn controller_pak() {
+    let mut memory = vec![0; CONTROLLER_PAK_BYTES];
+    let mut connector = Connector::Memory(&mut memory);
+    pak_write(0x7fe0, [7; 32], &mut connector);
+    pak_write(0x8000, [9; 32], &mut connector);
+    assert_eq!(pak_read(0x7fe0, &mut connector), [7; 32]);
+    assert_eq!(pak_read(0x8000, &mut connector), [0; 32]);
+    assert_eq!(pak_read(0xffe0, &mut connector), [0; 32]);
+    assert_eq!(memory[0x7fe0..], [7; 32]);
+    assert!(memory[..0x7fe0].iter().all(|byte| *byte == 0));
+}
+
+#[test]
+fn rumble_pak() {
+    let mut pak = RumblePak::default();
+    let mut connector = Connector::Rumble(&mut pak);
+    assert_eq!(pak_read(0x8000, &mut connector), [0; 32]);
+    pak_write(0x8000, [0x80; 32], &mut connector);
+    assert_eq!(pak_read(0xbfe0, &mut connector), [0x80; 32]);
+    pak_write(0xc000, [1; 32], &mut connector);
+    assert_eq!(pak_read(0xc000, &mut connector), [1; 32]);
+    pak_write(0x8000, [0xfe; 32], &mut connector);
+    assert_eq!(pak_read(0x8000, &mut connector), [0; 32]);
+    assert!(pak.motor && !pak.unlocked);
+    pak_write(0xffe0, [0; 32], &mut Connector::Rumble(&mut pak));
+    assert!(!pak.motor);
 }

@@ -157,14 +157,20 @@ pub(crate) fn virtual_data(absolute: u32, mode2: bool) -> Result<[u8; SECTOR], D
     if !mode2 {
         return cook_mode1(&[0u8; PAYLOAD], absolute);
     }
+    let mut msf = [0; 3];
+    put_msf(&mut msf, absolute)?;
+    Ok(virtual_mode2(msf))
+}
+
+pub(super) fn virtual_mode2(msf: [u8; 3]) -> [u8; SECTOR] {
     let mut sector = [0u8; SECTOR];
     sector[..12].copy_from_slice(&SYNC);
-    put_msf(&mut sector[12..15], absolute)?;
+    sector[12..15].copy_from_slice(&msf);
     sector[15] = mode2::MODE;
     sector[18] = mode2::SUBMODE_FORM2;
     sector[22] = mode2::SUBMODE_FORM2;
     mode2::seal_form2(&mut sector);
-    Ok(sector)
+    sector
 }
 
 pub(crate) fn virtual_audio() -> [u8; SECTOR] {
@@ -183,13 +189,22 @@ pub(crate) fn header_anomaly(
     absolute: u32,
     mode2: bool,
 ) -> Result<Option<String>, DiscError> {
+    let mut msf = [0; 3];
+    put_msf(&mut msf, absolute)?;
+    Ok(check_header(raw, absolute, mode2, msf))
+}
+
+pub(super) fn check_header(
+    raw: &[u8; SECTOR],
+    absolute: u32,
+    mode2: bool,
+    msf: [u8; 3],
+) -> Option<String> {
     let mut reasons = Vec::new();
     if raw[..12] != SYNC {
         reasons.push("sync");
     }
-    let mut expect = [0u8; 3];
-    put_msf(&mut expect, absolute)?;
-    if raw[12..15] != expect {
+    if raw[12..15] != msf {
         reasons.push("address");
     }
     if raw[15] != if mode2 { mode2::MODE } else { 1 } {
@@ -209,13 +224,13 @@ pub(crate) fn header_anomaly(
         }
     }
     if reasons.is_empty() {
-        Ok(None)
+        None
     } else {
-        Ok(Some(format!(
+        Some(format!(
             "MODE{}/2352 absolute {absolute} kept anomalous {}",
             if mode2 { 2 } else { 1 },
             reasons.join("+")
-        )))
+        ))
     }
 }
 
@@ -308,6 +323,18 @@ pub(crate) fn write_subcode(sectors: &mut [CdSector], built: &BuiltDisc) -> Resu
 }
 
 pub(crate) fn subcode(tracks: &[BuiltTrack], absolute: u32) -> Result<[u8; 96], DiscError> {
+    position_subcode(tracks, absolute, false)
+}
+
+pub(super) fn gdrom_subcode(tracks: &[BuiltTrack], absolute: u32) -> Result<[u8; 96], DiscError> {
+    position_subcode(tracks, absolute, true)
+}
+
+fn position_subcode(
+    tracks: &[BuiltTrack],
+    absolute: u32,
+    gdrom: bool,
+) -> Result<[u8; 96], DiscError> {
     let track = track_at(tracks, absolute)?;
     let pos = position(track, absolute)?;
     let q = q_bytes(
@@ -316,6 +343,7 @@ pub(crate) fn subcode(tracks: &[BuiltTrack], absolute: u32) -> Result<[u8; 96], 
         pos.index,
         pos.relative,
         absolute,
+        gdrom,
     )?;
     Ok(pack_subcode(pos.pause, &q))
 }
@@ -336,13 +364,19 @@ fn q_bytes(
     index: u8,
     relative: u32,
     absolute: u32,
+    gdrom: bool,
 ) -> Result<[u8; 12], DiscError> {
     let mut q = [0u8; 12];
     q[0] = (control << 4) | 1;
     q[1] = bcd(u32::from(track))?;
     q[2] = bcd(u32::from(index))?;
-    put_msf(&mut q[3..6], relative)?;
-    put_msf(&mut q[7..10], absolute)?;
+    if gdrom {
+        q[3..6].copy_from_slice(&top_disc::gdrom_msf(relative));
+        q[7..10].copy_from_slice(&top_disc::gdrom_msf(absolute));
+    } else {
+        put_msf(&mut q[3..6], relative)?;
+        put_msf(&mut q[7..10], absolute)?;
+    }
     let crc = crc16(&q[..10]);
     q[10] = high_byte(crc);
     q[11] = low_byte(crc);
@@ -422,7 +456,10 @@ impl TimelineHasher {
 pub(crate) fn fingerprint_prefix(built: &BuiltDisc, toc: &CdToc) -> Result<Sha256, DiscError> {
     let mut hash = Sha256::new();
     hash.update(b"TOP-CD-CANON\0");
-    let version = if built.sessions.is_empty() {
+    let density_layout = toc.layout().filter(|layout| layout.density().is_some());
+    let version = if density_layout.is_some() {
+        3u32
+    } else if built.sessions.is_empty() {
         1u32
     } else {
         2u32
@@ -444,7 +481,9 @@ pub(crate) fn fingerprint_prefix(built: &BuiltDisc, toc: &CdToc) -> Result<Sha25
             hash.update(point.absolute.to_le_bytes());
         }
     }
-    if version == 2 {
+    if let Some(layout) = density_layout {
+        hash.update(layout.identity_bytes());
+    } else if version == 2 {
         let layout = toc.layout().ok_or_else(|| {
             DiscError::new(
                 ErrorKind::InvalidTimeline,

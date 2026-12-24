@@ -62,8 +62,9 @@
 //!    user count, \[9] `blitter.cpp:1755`, `custom.cpp:12797-12804`, \[11]
 //!    `agnus.v:426-430`. \[10] lets the
 //!    processor in after two, `Agnus.cpp:528-533`, `AgnusDma.cpp:50, 75`.)
-//! 4. The Blitter's last write, after its interrupt request is raised, does
-//!    not yield to the processor. (Consensus \[9]
+//! 4. The Blitter's last area write does not yield to the processor,
+//!    even when it is still pending after the interrupt request.
+//!    (Consensus \[9]
 //!    `custom.cpp:12959-12966`, \[11] `agnus.v:208`. \[9] places the cause in
 //!    the board logic of two AGA computers; that the CD32 board has it too is
 //!    assumed, `U-4901`.)
@@ -231,6 +232,8 @@ pub enum BlitterRequest {
     /// Nothing.
     #[default]
     None,
+    /// An internal cycle. The processor can use this slot for a transfer.
+    Idle,
     /// An access.
     Access,
     /// The last write of an operation (quirk 4).
@@ -253,16 +256,37 @@ impl Allocator {
     /// Decides the owner of `slot` and counts the wait of the processor. Call
     /// it once per colour clock.
     pub fn grant(&mut self, slot: Slot, dmacon: u16, requests: Requests) -> Owner {
-        let owner = self.owner(slot, dmacon, requests);
+        self.grant_with_blitter(slot, dmacon, requests).0
+    }
+
+    /// Decides the owner and whether the Blitter can advance. An internal
+    /// Blitter cycle can coincide with a processor transfer, provided
+    /// the processor did not take the slot through the wait rule.
+    pub fn grant_with_blitter(
+        &mut self,
+        slot: Slot,
+        dmacon: u16,
+        requests: Requests,
+    ) -> (Owner, bool) {
+        let yields = requests.processor
+            && self.waited >= PROCESSOR_PATIENCE
+            && dmacon & BLTPRI == 0
+            && blitter_can_yield(requests.blitter);
+        let owner = Self::owner(slot, dmacon, requests, yields);
+        let blitter_advances = owner == Owner::Blitter
+            || (requests.blitter == BlitterRequest::Idle
+                && enabled(dmacon, BLTEN)
+                && !yields
+                && matches!(owner, Owner::Free | Owner::Processor));
         self.waited = if requests.processor && owner != Owner::Processor {
             (self.waited + 1).min(PROCESSOR_PATIENCE)
         } else {
             0
         };
-        owner
+        (owner, blitter_advances)
     }
 
-    fn owner(self, slot: Slot, dmacon: u16, requests: Requests) -> Owner {
+    fn owner(slot: Slot, dmacon: u16, requests: Requests, yields: bool) -> Owner {
         if let Some(owner) = above_the_copper(slot, dmacon, requests) {
             return owner;
         }
@@ -273,11 +297,12 @@ impl Allocator {
                 CopperTurn::None => {}
             }
         }
-        let yields = requests.processor
-            && self.waited >= PROCESSOR_PATIENCE
-            && dmacon & BLTPRI == 0
-            && blitter_can_yield(requests.blitter);
-        if requests.blitter != BlitterRequest::None && enabled(dmacon, BLTEN) && !yields {
+        if matches!(
+            requests.blitter,
+            BlitterRequest::Access | BlitterRequest::Final
+        ) && enabled(dmacon, BLTEN)
+            && !yields
+        {
             Owner::Blitter
         } else if requests.processor {
             Owner::Processor

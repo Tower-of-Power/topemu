@@ -4,9 +4,9 @@
 use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
 
+use top_disc::{DiscSet, LidAction, LidError, MediaFault};
 use top_gte::Gte;
 use top_psx::{ConsoleProfile, DigitalPad, MemoryCard, card::CARD_LEN, map::FIRMWARE_LEN};
-use top_psx_cdc::Tray;
 use top_r3000::{Coprocessor, Cpu, Step};
 use top_time::Time;
 
@@ -34,18 +34,33 @@ impl fmt::Display for BuildError {
 
 impl core::error::Error for BuildError {}
 
-/// Emulated time has reached its end (ADR-0053 §2). The machine did not
-/// change.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Horizon;
+/// Why the machine did not go on. It stands at the end of a part of a step,
+/// and nothing of the next part has happened.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Halt {
+    /// Emulated time has reached its end (ADR-0053 §2).
+    Horizon,
+    /// The host could not read a frame of the disc (crate note 18). Another
+    /// call tries again.
+    Media(MediaFault),
+}
 
-impl fmt::Display for Horizon {
+impl fmt::Display for Halt {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("the emulated clock has reached its end")
+        match self {
+            Self::Horizon => f.write_str("the emulated clock has reached its end"),
+            Self::Media(fault) => {
+                write!(
+                    f,
+                    "frame {} of {} cannot be read: {}",
+                    fault.frame, fault.path, fault.reason
+                )
+            }
+        }
     }
 }
 
-impl core::error::Error for Horizon {}
+impl core::error::Error for Halt {}
 
 /// The geometry engine in the coprocessor socket.
 #[derive(Clone, Debug)]
@@ -82,20 +97,25 @@ pub struct Machine {
 }
 
 impl Machine {
-    /// A console with a firmware image. The caller has identified the image
+    /// A console with a firmware image and a set of discs, the first of which
+    /// is in the drive. The caller has identified the image
     /// (`top_psx::firmware`); only its size is checked here.
     ///
     /// # Errors
     /// Returns [`BuildError::FirmwareSize`] for an image of another size.
-    pub fn new(profile: ConsoleProfile, firmware: Box<[u8]>) -> Result<Self, BuildError> {
+    pub fn new(
+        profile: ConsoleProfile,
+        firmware: Box<[u8]>,
+        discs: DiscSet,
+    ) -> Result<Self, BuildError> {
         if firmware.len() != FIRMWARE_LEN as usize {
             return Err(BuildError::FirmwareSize(firmware.len()));
         }
         Ok(Self {
-            params: Parameters::new(profile, &firmware),
+            params: Parameters::new(profile, &firmware, &discs),
             cpu: Cpu::new(),
             geometry: Geometry(Gte::new()),
-            board: Board::new(profile, firmware),
+            board: Board::new(profile, firmware, discs),
         })
     }
 
@@ -125,10 +145,21 @@ impl Machine {
         Time::psx(self.board.edge())
     }
 
-    /// Opens or closes the lid over the empty drive. A console starts with it
-    /// closed.
-    pub fn set_tray(&mut self, tray: Tray) {
-        self.board.set_tray(tray);
+    /// Does one thing to the lid and the disc under it. A console starts with
+    /// the lid closed.
+    ///
+    /// # Errors
+    /// Refuses to move a disc under a closed lid, and a disc that is not in
+    /// the set of this launch. Nothing changes then.
+    pub fn move_lid(&mut self, action: LidAction) -> Result<(), LidError> {
+        self.board.move_lid(action)
+    }
+
+    /// Whether the lid is open, and the position in the set of the disc in
+    /// the drive.
+    #[must_use]
+    pub const fn lid(&self) -> (bool, Option<u8>) {
+        (self.board.lid.is_open(), self.board.lid.disc())
     }
 
     /// Plugs a digital pad into connector 0 or 1, or unplugs it.
@@ -176,6 +207,42 @@ impl Machine {
         self.board.reset(self.params.profile());
     }
 
+    /// Moves the reset button. The console starts again as it goes down
+    /// (crate note 16). Returns whether it did.
+    pub fn set_reset_button(&mut self, down: bool) -> bool {
+        let pressed = down && !self.board.reset_held;
+        self.board.reset_held = down;
+        if pressed {
+            self.reset();
+        }
+        pressed
+    }
+
+    /// Whether the reset button is down.
+    #[must_use]
+    pub const fn reset_button(&self) -> bool {
+        self.board.reset_held
+    }
+
+    /// The pressed buttons of the pad in connector 0 or 1, as
+    /// [`top_psx::pad::button`] bits, if there is a pad.
+    #[must_use]
+    pub fn buttons(&self, connector: usize) -> Option<u16> {
+        let pads = self.board.front.pads();
+        pads.get(connector)?.as_ref().map(DigitalPad::buttons)
+    }
+
+    /// The same console switched off and on (crate note 20).
+    pub(crate) fn switched_on(&self) -> Self {
+        let params = self.params.detached();
+        Self {
+            cpu: Cpu::new(),
+            geometry: Geometry(Gte::new()),
+            board: self.board.switched_on(*params.profile()),
+            params,
+        }
+    }
+
     /// The stereo frames since the last call, 48,000 a second.
     pub fn take_audio(&mut self) -> Vec<[i16; 2]> {
         core::mem::take(&mut self.board.frames)
@@ -185,27 +252,31 @@ impl Machine {
     /// DMA channel can run (ADR-0053 §4).
     ///
     /// # Errors
-    /// Returns [`Horizon`] when emulated time has ended.
-    pub fn step(&mut self) -> Result<Step, Horizon> {
+    /// Returns [`Halt`] if the machine cannot go on. The instruction may have
+    /// run by then, with a part of its transfer still to come.
+    pub fn step(&mut self) -> Result<Step, Halt> {
         self.finish_stop()?;
-        self.check_horizon()?;
+        self.ready()?;
         let step = self.instruction();
+        self.board.end_part();
         self.finish_stop()?;
         Ok(step)
     }
 
-    fn finish_stop(&mut self) -> Result<(), Horizon> {
+    fn finish_stop(&mut self) -> Result<(), Halt> {
         while self.board.stopped > 0 {
             self.advance()?;
         }
         Ok(())
     }
 
-    const fn check_horizon(&self) -> Result<(), Horizon> {
+    /// Whether the next part can run. The disc is read here, before anything
+    /// happens in it.
+    fn ready(&mut self) -> Result<(), Halt> {
         if self.board.edge() < self.board.timebase().horizon() {
-            Ok(())
+            self.board.fetch().map_err(Halt::Media)
         } else {
-            Err(Horizon)
+            Err(Halt::Horizon)
         }
     }
 
@@ -213,14 +284,15 @@ impl Machine {
     /// a transfer stops the processor (crate note 12).
     ///
     /// # Errors
-    /// Returns [`Horizon`] when emulated time has ended.
-    pub fn advance(&mut self) -> Result<(), Horizon> {
-        self.check_horizon()?;
+    /// Returns [`Halt`] if the machine cannot go on.
+    pub fn advance(&mut self) -> Result<(), Halt> {
+        self.ready()?;
         if self.board.stopped > 0 {
             self.board.pass_stop();
         } else {
             self.instruction();
         }
+        self.board.end_part();
         Ok(())
     }
 
@@ -236,8 +308,8 @@ impl Machine {
     /// Runs until at least `clocks` system clocks have passed.
     ///
     /// # Errors
-    /// Returns [`Horizon`] when emulated time ends first.
-    pub fn run(&mut self, clocks: u64) -> Result<(), Horizon> {
+    /// Returns [`Halt`] if the machine stops before that.
+    pub fn run(&mut self, clocks: u64) -> Result<(), Halt> {
         let end = self.board.clock().saturating_add(clocks);
         while self.board.clock() < end {
             self.step()?;

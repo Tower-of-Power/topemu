@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The host registers against the document the crate header cites.
 
-use top_psx_cdc::{Cdc, Command, Interrupt, Snapshot, error, mode, stat};
-use top_state::{Pod, Put};
+use top_psx_cdc::{Cdc, Command, Interrupt, SectorMemory, Snapshot, error, mode, stat};
+use top_state::{MemId, Pod, Put};
 
 const IDLE: u8 = 0x18;
 
@@ -12,9 +12,18 @@ fn write(cdc: &mut Cdc, bank: u8, port: u8, value: u8) {
     cdc.write(port, value);
 }
 
-fn read(cdc: &mut Cdc, bank: u8, port: u8) -> u8 {
+/// Reads one address with an empty sector memory.
+fn port(cdc: &mut Cdc, port: u8) -> u8 {
+    let id = MemId {
+        path: [4, 0, 0, 0],
+        key: 1,
+    };
+    cdc.read(port, &SectorMemory::new(id))
+}
+
+fn read(cdc: &mut Cdc, bank: u8, address: u8) -> u8 {
     cdc.write(0, bank);
-    cdc.read(port)
+    port(cdc, address)
 }
 
 #[test]
@@ -26,8 +35,7 @@ fn status_bits() {
         assert_eq!(cdc.status(), IDLE | bank);
     }
     cdc.set_adpcm_busy(true);
-    cdc.set_data_request(true);
-    assert_eq!(read(&mut cdc, 0, 0), IDLE | 0x44);
+    assert_eq!(read(&mut cdc, 0, 0), IDLE | 0x04);
 }
 
 #[test]
@@ -69,7 +77,7 @@ fn a_command_and_its_two_responses() {
     assert_eq!(cdc.status() & 0xa0, 0x20);
     assert!(cdc.interrupt() && cdc.pending());
     assert_eq!(read(&mut cdc, 1, 3), 0xe3);
-    assert_eq!(cdc.read(1), 0x02);
+    assert_eq!(port(&mut cdc, 1), 0x02);
     assert_eq!(cdc.status() & 0x20, 0);
     write(&mut cdc, 1, 3, 0x07);
     assert!(!cdc.interrupt() && !cdc.pending());
@@ -96,10 +104,10 @@ fn a_command_waits_for_the_pending_response() {
 fn result_queue_padding_and_wrap() {
     let mut cdc = Cdc::new();
     cdc.respond(Interrupt::Acknowledge, &[1, 2, 3]);
-    let first: Vec<u8> = (0..16).map(|_| cdc.read(1)).collect();
+    let first: Vec<u8> = (0..16).map(|_| port(&mut cdc, 1)).collect();
     assert_eq!(first[..4], [1, 2, 3, 0]);
     assert!(first[3..].iter().all(|&byte| byte == 0));
-    assert_eq!([cdc.read(1), cdc.read(1)], [1, 2]);
+    assert_eq!([port(&mut cdc, 1), port(&mut cdc, 1)], [1, 2]);
     assert_eq!(cdc.status() & 0x20, 0, "the flag does not come back");
 }
 
@@ -109,7 +117,7 @@ fn an_acknowledge_drains_the_result_queue() {
     cdc.respond(Interrupt::Acknowledge, &[1, 2]);
     // One flag alone changes the type and keeps the response.
     write(&mut cdc, 1, 3, 0x01);
-    assert_eq!(cdc.read(3), 0xe2);
+    assert_eq!(port(&mut cdc, 3), 0xe2);
     assert_eq!(cdc.status() & 0x20, 0x20);
     write(&mut cdc, 1, 3, 0x07);
     assert_eq!(cdc.status() & 0x20, 0);
@@ -152,6 +160,9 @@ fn request_register() {
     let mut cdc = Cdc::new();
     write(&mut cdc, 0, 3, 0xff);
     assert_eq!(cdc.request(), 0xe0);
+    // No sector has come.
+    assert!(!cdc.transferring());
+    assert_eq!(port(&mut cdc, 2), 0);
 }
 
 #[test]
@@ -225,7 +236,7 @@ fn state_round_trip() {
     write(&mut cdc, 0, 2, 5);
     write(&mut cdc, 0, 1, 0x0e);
     cdc.respond(Interrupt::Error, &[stat::ERROR, error::WRONG_COUNT]);
-    cdc.read(1);
+    port(&mut cdc, 1);
     let mut bytes = Bytes(Vec::new());
     cdc.snapshot().put(&mut bytes);
     let mut snapshot = Snapshot::default();

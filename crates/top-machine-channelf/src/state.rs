@@ -3,6 +3,7 @@
 //! of ADR-0049 §3, and their validation (lib.rs note 5).
 
 use sha2::{Digest, Sha256};
+use top_audio::PsgMixer;
 use top_cart::channelf::{Board as CartridgeBoard, Image};
 use top_channelf::{
     Model,
@@ -26,6 +27,7 @@ use top_time::Time;
 use crate::{
     BEHAVIOUR_EPOCH, Firmware, MACHINE_TAG, Machine,
     machine::{TICKS_PER_PHI, TIMING},
+    output::{Sound, mixer_valid},
     run::{valid_cut, valid_panel},
 };
 
@@ -52,6 +54,7 @@ const CPU_CHUNK: [u8; 4] = *b"CHCP";
 const PSU_CHUNK: [u8; 4] = *b"CHPS";
 const VIDEO_CHUNK: [u8; 4] = *b"CHVD";
 const SOUND_CHUNK: [u8; 4] = *b"CHTN";
+const AUDIO_CHUNK: [u8; 4] = *b"CHAU";
 const SLOT_CHUNK: [u8; 4] = *b"CHSL";
 const SMI_CHUNK: [u8; 4] = *b"CHSM";
 const PANEL_CHUNK: [u8; 4] = *b"CHSW";
@@ -217,6 +220,9 @@ pub struct Scalars {
     pub(crate) right: Switches,
     #[id(12)]
     pub(crate) left: Switches,
+    /// The open interval of the sound output.
+    #[id(13)]
+    pub(crate) audio: PsgMixer,
 }
 
 /// The units before the cartridge chips.
@@ -228,6 +234,7 @@ macro_rules! console {
         $visit!(second, PsuState, SECOND_PATH, PSU_CHUNK, UNIT_VERSION);
         $visit!(video, VideoState, VIDEO_PATH, VIDEO_CHUNK, UNIT_VERSION);
         $visit!(sound, Envelope, SOUND_PATH, SOUND_CHUNK, UNIT_VERSION);
+        $visit!(audio, PsgMixer, SOUND_PATH, AUDIO_CHUNK, UNIT_VERSION);
         $visit!(slot, BoardLatches, SLOT_PATH, SLOT_CHUNK, UNIT_VERSION);
     };
 }
@@ -322,6 +329,7 @@ impl Machine {
             left: Switches {
                 closed: self.panel.left,
             },
+            audio: self.sound.mixer(),
         }
     }
 }
@@ -373,6 +381,7 @@ impl Stateful for Machine {
             *board.smi_mut().state_mut() = s.smi;
         }
         self.panel = panel_of(s);
+        self.sound = Sound::new(s.audio);
     }
 
     fn validate(s: &Scalars, params: &Parameters) -> Result<(), StateError> {
@@ -413,6 +422,7 @@ impl Stateful for Machine {
             || s.board.phi != phi
             || (s.board.cycle_phi == 0) != (phi == 0)
             || u64::from(s.board.cycle_phi) > phi
+            || !mixer_valid(&s.audio, cut.edge)
             || u64::from(s.video.line) != lines % u64::from(TIMING.lines_per_frame())
         {
             return Err(StateError::InvalidScalar);

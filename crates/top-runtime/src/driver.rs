@@ -27,6 +27,7 @@ use crate::{
     performance::latency::{FieldInput, InputTrace},
     performance::recording::{Field as FieldRow, Row},
     rewind_worker::RewindWorker,
+    save_media::{self, SaveMedia},
     video::FrameSender,
 };
 
@@ -356,10 +357,15 @@ pub(crate) fn load_pce_file(
 pub(crate) fn commit_saves(
     session: &mut dyn RuntimeSession,
     saves: &mut [SaveRam],
+    media: Option<&mut SaveMedia>,
+    now: Duration,
 ) -> io::Result<()> {
     let mut result = session.commit_durable();
     for save in saves {
         result = result.and(save.commit(session));
+    }
+    if let Some(media) = media {
+        result = result.and(media.commit(now, session));
     }
     result
 }
@@ -368,6 +374,7 @@ pub(crate) fn commit_saves(
 pub(crate) fn close_saves(
     session: &mut dyn RuntimeSession,
     saves: &mut Vec<SaveRam>,
+    media: Option<SaveMedia>,
     commit: bool,
 ) -> io::Result<()> {
     // A console with its own profile is brought down first, so its last
@@ -385,6 +392,12 @@ pub(crate) fn close_saves(
             pending.and(save.worker.close())
         };
         result = result.and(closed);
+    }
+    if let Some(mut media) = media {
+        if commit {
+            result = result.and(media.commit(Duration::ZERO, session));
+        }
+        result = result.and(media.close(session));
     }
     result
 }
@@ -477,6 +490,13 @@ fn setup<S: RuntimeSession + 'static>(
             return Err(error);
         }
     }
+    let media = match SaveMedia::take(&mut session) {
+        Ok(media) => media,
+        Err(error) => {
+            abandon(saves);
+            return Err(error);
+        }
+    };
     let pause = session.pause_handle();
     let cut = session.cut();
     let av_info = session.core().av_info();
@@ -512,6 +532,7 @@ fn setup<S: RuntimeSession + 'static>(
         fixed: session.fixed_vsync_field(),
         session: Box::new(session),
         saves,
+        media,
         pce_save_dir: None,
         cheats: None,
         rewind,
@@ -548,6 +569,8 @@ fn setup<S: RuntimeSession + 'static>(
         shutdown_reported: false,
         achievement_idle_due: None,
         movie: crate::movie::MovieState::new(cut),
+        #[cfg(test)]
+        spoiled_run: None,
     };
     if let Some(input) = &driver.io.input {
         input.set_suspended(true);
@@ -556,6 +579,38 @@ fn setup<S: RuntimeSession + 'static>(
     driver.debug_status();
     driver.publish_status();
     Ok((driver, pause))
+}
+
+/// The results of the run are not to be used (ADR-0068 section 2.3).
+pub(crate) fn wrong_float_mode(outcome: &RunOutcome) -> bool {
+    matches!(outcome, RunOutcome::Stopped(stop) if stop.wrong_float_mode())
+}
+
+/// The stop of a run under a wrong floating-point mode. A refusal gives no
+/// finished field. The driver must not depend on it.
+#[cfg(test)]
+pub(crate) fn wrong_float_mode_stop(field_finalized: bool) -> top_host_api::StopReason {
+    let cut = top_host_api::Time::md(0);
+    top_host_api::StopReason {
+        cut,
+        stops: Vec::new(),
+        device_errors: vec![top_host_api::DeviceFault {
+            source: top_host_api::SourceId(0),
+            code: 0,
+            diagnostics: vec![top_host_api::Diagnostic::FloatMode],
+        }],
+        step_pending: false,
+        field_target: cut,
+        field_finalized,
+    }
+}
+
+/// The machine stands at the end of a field, with results that hold.
+pub(crate) fn field_finished(outcome: &RunOutcome) -> bool {
+    match outcome {
+        RunOutcome::FrameDone => true,
+        RunOutcome::Stopped(stop) => stop.field_finalized && !stop.wrong_float_mode(),
+    }
 }
 
 fn field_period(rate: top_host_api::Ratio) -> Duration {
@@ -584,6 +639,8 @@ struct Driver<'a> {
     io: Endpoints,
     session: Box<dyn RuntimeSession>,
     saves: Vec<SaveRam>,
+    /// The declared save media. A family has these or `saves`.
+    media: Option<SaveMedia>,
     pce_save_dir: Option<PathBuf>,
     cheats: Option<Cheats>,
     rewind: Option<RewindWorker>,
@@ -620,6 +677,9 @@ struct Driver<'a> {
     /// Next virtual-clock deadline to call `AchievementHook::on_idle` while paused.
     achievement_idle_due: Option<Duration>,
     movie: crate::movie::MovieState,
+    /// What the next run reports in place of its own outcome.
+    #[cfg(test)]
+    spoiled_run: Option<top_host_api::StopReason>,
 }
 
 impl Drop for Driver<'_> {
@@ -739,9 +799,14 @@ impl Driver<'_> {
         for save in &mut self.saves {
             save.poll(now, &mut *self.session, &self.io.outbox)?;
         }
+        if let Some(media) = &mut self.media {
+            media.poll(now, &mut *self.session, &self.io.outbox)?;
+        }
         self.publish_save_notice();
         self.publish_save_failures();
-        Ok(self.saves.iter().filter_map(SaveRam::deadline).min())
+        let media = self.media.as_ref().and_then(SaveMedia::deadline);
+        let saves = self.saves.iter().filter_map(SaveRam::deadline);
+        Ok(saves.chain(media).min())
     }
 
     fn open_pce_saves(&mut self, dir: &Path) -> io::Result<()> {
@@ -765,6 +830,7 @@ impl Driver<'_> {
             .saves
             .iter()
             .map(|save| save.failures)
+            .chain(self.media.as_ref().map(SaveMedia::failures))
             .max()
             .unwrap_or_default();
         if self.status.save_failures != failures {
@@ -777,6 +843,7 @@ impl Driver<'_> {
         while let Some(effect) = self.session.take_save_notice() {
             self.io.outbox.send(Event::Effect(effect));
         }
+        save_media::publish_notices(&mut *self.session, &self.io.outbox);
     }
 
     fn settle_save(&mut self) {
@@ -784,12 +851,20 @@ impl Driver<'_> {
             let result = save.wait_pending(&mut *self.session);
             save.report(result, self.clock.now(), &self.io.outbox);
         }
+        if let Some(media) = &mut self.media {
+            media.settle(self.clock.now(), &mut *self.session, &self.io.outbox);
+        }
         self.publish_save_notice();
         self.publish_save_failures();
     }
 
     fn commit_saves(&mut self) -> io::Result<()> {
-        let result = commit_saves(&mut *self.session, &mut self.saves);
+        let result = commit_saves(
+            &mut *self.session,
+            &mut self.saves,
+            self.media.as_mut(),
+            self.clock.now(),
+        );
         self.publish_save_notice();
         result
     }
@@ -809,7 +884,12 @@ impl Driver<'_> {
     }
 
     fn close_saves(&mut self, commit: bool) -> io::Result<()> {
-        let result = close_saves(&mut *self.session, &mut self.saves, commit);
+        let result = close_saves(
+            &mut *self.session,
+            &mut self.saves,
+            self.media.take(),
+            commit,
+        );
         self.publish_save_notice();
         result
     }
@@ -890,7 +970,9 @@ impl Driver<'_> {
                     self.publish_status();
                 }
                 Ok(Message::CommitSave(reply)) => {
-                    let result = if self.status.rewinding && !self.saves.is_empty() {
+                    let result = if self.status.rewinding
+                        && (!self.saves.is_empty() || self.media.is_some())
+                    {
                         Err(io::Error::new(
                             io::ErrorKind::WouldBlock,
                             "rewind is active",
@@ -1739,7 +1821,7 @@ impl Driver<'_> {
     }
 
     fn timeline_changed(&mut self, reason: Discontinuity) {
-        self.movie.turn_open = false;
+        self.movie.turn = crate::movie::Turn::Complete;
         self.resend_cheats(reason);
         self.stepping = None;
         if let Some(gdb) = &mut self.live_gdb {
@@ -1894,6 +1976,7 @@ impl Driver<'_> {
             input.set_keyboard_capacity(keyboard_capacity(&mut *self.session, devices));
             input.observe_console(self.session.console_switches());
             input.observe_a7800(self.session.a7800_observed());
+            input.observe_a8(self.session.a8_observed());
             input.observe_contact_pointer(self.session.contact_pointer());
             input.observe_declared(&declared_devices(self.session.core().ports()));
             let mut recorder = self.movie.recorder();
@@ -1959,11 +2042,13 @@ impl Driver<'_> {
                 Some(self.clock.now().saturating_sub(start)),
             );
         }
-        self.status.digests = self.session.frame_digests();
+        self.status.digests = if wrong_float_mode(&outcome) {
+            None
+        } else {
+            self.session.frame_digests()
+        };
         let cadence = self.session.take_field_cadence();
-        let completed = matches!(outcome, RunOutcome::FrameDone)
-            || matches!(&outcome, RunOutcome::Stopped(reason) if reason.field_finalized);
-        let av_changed = completed && self.refresh_av();
+        let av_changed = field_finished(&outcome) && self.refresh_av();
         self.debug_status();
         let rotation = self.session.video_rotation();
         if av_changed || self.status.video_rotation != rotation {
@@ -2003,7 +2088,10 @@ impl Driver<'_> {
                 }
             }
         }
-        self.account_part(|parts| &mut parts.rewind, Self::capture_rewind);
+        // The newest capture stays the way back to right results.
+        if !wrong_float_mode(&outcome) {
+            self.account_part(|parts| &mut parts.rewind, Self::capture_rewind);
+        }
         self.report_levels();
         for diagnostic in self.session.core().take_guest_diagnostics() {
             self.emit(Event::GuestDiagnostic(diagnostic));
@@ -2187,14 +2275,19 @@ impl Driver<'_> {
         let outcome = self
             .session
             .run_field(&mut self.effects, self.field, RETAIN, &mut output);
-        let mut finished = false;
-        if matches!(outcome, RunOutcome::FrameDone)
-            || matches!(&outcome, RunOutcome::Stopped(reason) if reason.field_finalized)
-        {
+        #[cfg(test)]
+        let outcome = if let Some(stop) = self.spoiled_run.take() {
+            RunOutcome::Stopped(stop)
+        } else {
+            outcome
+        };
+        let damaged = wrong_float_mode(&outcome);
+        let finished = field_finished(&outcome);
+        if finished {
             self.field = self.field.wrapping_add(1);
-            finished = true;
         }
         let mut packet = match output.video {
+            _ if damaged => Delivery::None,
             VideoOut::Software(frame) => Delivery::Packet(Picture::Frame(FramePacket::Software(
                 self.io.video.copy(frame),
             ))),
@@ -2209,6 +2302,10 @@ impl Driver<'_> {
         }
         // The picture above is the last use of the session borrow of this run.
         self.end_turn(finished);
+        if damaged {
+            self.pcm.clear();
+            self.movie.drop_turn();
+        }
         if finished {
             self.session.finish_field();
         }
@@ -2634,6 +2731,7 @@ pub(crate) fn live_status(session: &mut dyn RuntimeSession, status: &Status) -> 
         contact_pointer: session.contact_pointer(),
         console: session.console_switches(),
         a7800_console: session.a7800_observed().map(|seen| seen.console),
+        a8_keyboard: session.a8_observed().map(|seen| seen.keyboard),
         tape: session.tape(),
         slot_ready: session.slot_ready(),
         gg_audio_focus: session.gg_audio_focus(),
@@ -3829,3 +3927,5 @@ mod pause_tests;
 mod repeat_tests;
 #[cfg(test)]
 mod rewind_tests;
+#[cfg(test)]
+mod slot_tests;

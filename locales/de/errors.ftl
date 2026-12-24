@@ -233,6 +233,8 @@ error-a7800-conflict = Der Header der Datei und die Modul-Datenbank nennen versc
 error-a7800-signature-refused = Das BIOS der Konsole hat dieses Modul abgelehnt und in den Modus der Atari 2600 gewechselt, daher läuft das Spiel nicht. Die Datei kann beschädigt oder unsigniert sein; nur das NTSC-BIOS prüft eine Signatur.
 # Context: Error shown when a running Atari 7800 game switches the console to Atari 2600 video. Room: a paragraph.
 error-a7800-2600-video = Das Spiel hat die Konsole auf das Video der Atari 2600 umgeschaltet und kann nicht als Spiel der Atari 7800 weiterlaufen.
+# Context: Message when foreign code changed the floating-point mode and the session refused to go on. Room: a paragraph.
+error-float-mode = Ein anderes Programm oder ein Treiber hat geändert, wie diese App rechnet. Das Spiel wurde angehalten, bevor Fehler entstehen. Du kannst zurückspulen oder einen Spielstand laden. Wenn es wieder passiert, starte { -product-name } neu.
 
 ## PC Engine CD.
 
