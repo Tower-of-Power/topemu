@@ -5,7 +5,8 @@
 //! the processor sees (registers, tile accelerator, video output) is
 //! `top-holly`.
 //!
-//! **Status:** the reader of the display list. Nothing is drawn yet.
+//! **Status:** the reader of the display list, and the depth stage for the
+//! background and opaque polygons. Nothing is shaded yet.
 //!
 //! ## Overview
 //!
@@ -23,11 +24,13 @@
 //! | [`scene`] | the snapshot, the region array walk, the object lists |
 //! | [`number`] | arithmetic with the same result on every host |
 //! | [`params`] | triangles, quads and their attributes from the stored parameters |
+//! | [`setup`] | plane equations, culling and coverage |
+//! | [`isp`] | depth and visible primitive of each pixel of a tile |
 //!
 //! ## Known unknowns
 //!
 //! U-5223 (precision), U-5225 (object code `110`), U-5227 (sort, fog, dither,
-//! scaler) and U-5237 (lists without an end).
+//! scaler), U-5237 (lists without an end) and U-5238 (coverage of edges).
 //!
 //! ## References
 //!
@@ -37,6 +40,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod isp;
 pub mod number;
 pub mod params;
 pub mod scene;
+pub mod setup;
