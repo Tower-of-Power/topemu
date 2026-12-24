@@ -807,3 +807,14 @@ fn a_transfer_pays_for_the_components_of_the_next_instruction() {
     m.line = false;
     assert_eq!([(); 2].map(|()| clocks(&mut m)), [24, 8 + 7]);
 }
+
+#[test]
+fn a_rest_ends_the_last_bus_cycle() {
+    // As in the test above, but with time between the jump and the interrupt.
+    let mut m = Machine::with_flags(&[0xeb, 0, 0x81, 0x06, 0, 1, 0x34, 0x12, 0x90], IF);
+    m.cpu.warm(&mut m.ram);
+    assert_eq!(clocks(&mut m), 7);
+    m.cpu.rest(100);
+    m.line = true;
+    assert_eq!(clocks(&mut m), 8 + 33);
+}

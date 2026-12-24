@@ -677,6 +677,9 @@
 
 extern crate alloc;
 
+/// Tag of the machine in a state file (ADR-0055, section 3).
+pub const MACHINE_TAG: [u8; 4] = *b"MRTY";
+
 pub mod card;
 pub mod cd;
 pub mod clock;
