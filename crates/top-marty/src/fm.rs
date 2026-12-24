@@ -28,7 +28,7 @@ const CLOCK_TICKS: u64 = SLOT_TICKS as u64 / SLOT_CLOCKS;
 const _: () = assert!(CLOCK_TICKS * SLOT_CLOCKS == SLOT_TICKS as u64);
 
 /// What the board adds to the state of the chip.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct FmState {
     /// Chip clocks since power-on.
     #[id(1)]
@@ -36,6 +36,14 @@ pub struct FmState {
     /// Sum of the output levels in the sample in progress, left and right.
     #[id(2)]
     sum: [i16; 2],
+}
+
+impl FmState {
+    /// At power-on.
+    pub const POWER_ON: Self = Self {
+        clocks: 0,
+        sum: [0; 2],
+    };
 }
 
 /// FM chip with its clock and ports.
@@ -60,7 +68,7 @@ impl Fm {
     pub fn new() -> Self {
         Self {
             chip: Opn2::new(CONFIG),
-            board: FmState::default(),
+            board: FmState::POWER_ON,
         }
     }
 
@@ -168,17 +176,11 @@ impl Fm {
         &self.board
     }
 
-    /// Take a saved state that the owner saved at the time `now`. Nothing
-    /// changes on an error.
+    /// Check a state that the owner saved at the time `now`.
     ///
     /// # Errors
     /// No sequence of accesses leads to the state.
-    pub fn restore(
-        &mut self,
-        chip: &Opn2State,
-        board: &FmState,
-        now: u64,
-    ) -> Result<(), StateError> {
+    pub fn validate(chip: &Opn2State, board: &FmState, now: u64) -> Result<(), StateError> {
         Opn2::validate(chip, &CONFIG)?;
         // Clocks since the sample in progress began.
         let sample = u64::from(chip.slot) * SLOT_CLOCKS + u64::from(chip.remainder) / CLOCK_TICKS;
@@ -195,6 +197,21 @@ impl Fm {
         {
             return Err(StateError::InvalidScalar);
         }
+        Ok(())
+    }
+
+    /// Take a saved state that the owner saved at the time `now`. Nothing
+    /// changes on an error.
+    ///
+    /// # Errors
+    /// Those of [`Self::validate`].
+    pub fn restore(
+        &mut self,
+        chip: &Opn2State,
+        board: &FmState,
+        now: u64,
+    ) -> Result<(), StateError> {
+        Self::validate(chip, board, now)?;
         self.chip.load_scalars(chip);
         self.board = *board;
         Ok(())

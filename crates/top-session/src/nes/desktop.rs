@@ -3,7 +3,7 @@
 //! presentation/configuration controls, and ADR-0005 integrity gate for
 //! [`NesSession`] (ADR-0005, ADR-0029 §§1.2, 5.1, 7, 9).
 
-use alloc::{boxed::Box, string::String, vec, vec::Vec};
+use alloc::{boxed::Box, string::String, sync::Arc, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
 
 use top_core::nes::prelude::*;
@@ -35,9 +35,9 @@ use top_host_api::{
     StateSource, StateToken, StopReason, Time, VideoOut,
 };
 
-use super::{NesOutput, NesSession};
+use super::{NesOutput, NesSession, StoredPicture};
 use crate::{
-    IntegrityClaim,
+    HostedRewindPicture, IntegrityClaim,
     nes_video::{
         NES_ACTIVE_HEIGHT, NES_ACTIVE_WIDTH, NesAspectMode, NesCustomPalette, NesOverscanCrop,
         NesPalError, NesPalette, NesPresentationSettings, NesPresenter, NtscFilter,
@@ -740,6 +740,33 @@ impl NesDesktop {
             aspect: self.aspect,
             field: Some(field),
         })
+    }
+
+    /// The shown picture for the rewind history, if it belongs to `cut`. With
+    /// run-ahead it is the predicted one, as on screen.
+    fn store_picture(&self, cut: Time) -> Option<StoredPicture> {
+        let info = self.field_info.filter(|info| info.end == cut)?;
+        let pixels = HostedRewindPicture::copy_of(&self.frame()?);
+        Some(StoredPicture::new(Arc::new(pixels), info))
+    }
+
+    /// Show the picture of a rewind cut. A damaged picture loses only itself:
+    /// the machine state is intact.
+    pub(super) fn restore_picture(&mut self, stored: &StoredPicture) {
+        let Ok(picture) = stored.pixels() else {
+            return;
+        };
+        self.xrgb.clear();
+        self.xrgb.extend(
+            picture
+                .pixels
+                .chunks_exact(4)
+                .map(|pixel| [pixel[0], pixel[1], pixel[2], pixel[3]]),
+        );
+        self.width = picture.width;
+        self.height = picture.height;
+        self.aspect = picture.aspect;
+        self.field_info = Some(stored.about);
     }
 
     pub(super) fn clear_shutter_history(&mut self) {
@@ -2061,6 +2088,12 @@ impl CoreSession for NesSession {
         }
 
         self.present_frame(ctl.phase, ctl.video, opening, end, aligned);
+        // The field entered the history before its picture was drawn.
+        if let Some(history) = self.rewind.as_mut().filter(|history| history.ends_at(end))
+            && let Some(picture) = self.desktop.store_picture(end)
+        {
+            history.show_latest(Arc::new(picture));
+        }
         if ctl.video {
             out.video = self
                 .desktop

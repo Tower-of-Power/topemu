@@ -2789,7 +2789,7 @@ impl Stateful for CdMachine {
 impl System<MdCd> {
     #[must_use]
     pub const fn cd_positional_len(&self) -> usize {
-        top_state::size_bound(&self.machine)
+        top_state::size_bound(self.state())
     }
     /// # Errors
     /// Refuses a short buffer or provisional state.
@@ -2798,7 +2798,7 @@ impl System<MdCd> {
         out: &mut [u8],
         scratch: &mut crate::Scratch<CdMachine>,
     ) -> Result<(), StateError> {
-        top_state::encode(&self.machine, top_state::Form::Positional, out, scratch)
+        top_state::encode(self.state(), top_state::Form::Positional, out, scratch)
     }
     /// # Errors
     /// Refuses a mismatched identity, invalid continuation or inconsistent domain cut.
@@ -2807,15 +2807,15 @@ impl System<MdCd> {
         input: &[u8],
         scratch: &mut crate::Scratch<CdMachine>,
     ) -> Result<(), StateError> {
-        top_state::decode_checked(
-            &mut self.machine,
-            top_state::Form::Positional,
-            input,
-            scratch,
-            <CdMachine as top_state::file::FileMachine>::validate_image,
-        )?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
+        self.access(&crate::md::OWNER_KEY).replace_state(|machine| {
+            top_state::decode_checked(
+                machine,
+                top_state::Form::Positional,
+                input,
+                scratch,
+                <CdMachine as top_state::file::FileMachine>::validate_image,
+            )
+        })
     }
 
     /// Deliver the MD raster and audio produced before a domain-qualified cut.
@@ -2830,9 +2830,11 @@ impl System<MdCd> {
     where
         X::Obs: crate::Rewind,
     {
-        self.machine.sys.md.stage_output();
+        self.access(&crate::md::OWNER_KEY)
+            .with_auxiliary(|m| m.md.stage_output());
         let outcome = self.run_until(exec, target, recovery);
-        self.machine.sys.md.publish_output(&outcome, video, audio);
+        self.access(&crate::md::OWNER_KEY)
+            .with_auxiliary(|m| m.md.publish_output(&outcome, video, audio));
         outcome
     }
 
@@ -2850,7 +2852,7 @@ impl System<MdCd> {
     where
         X::Obs: crate::Rewind,
     {
-        let m = &self.machine.sys;
+        let m = self.machine();
         if let (Some(pac), Some(tracks)) = (&m.expansion.island.c.pac, &mut output.ld) {
             tracks.record(
                 self.next_md_tick().edge,
@@ -2860,12 +2862,14 @@ impl System<MdCd> {
         } else {
             output.ld = None;
         }
-        self.machine
-            .sys
-            .md
-            .begin_output(core::mem::take(output), video.wants_palette());
+        self.access(&crate::md::OWNER_KEY).with_auxiliary(|m| {
+            m.md.begin_output(core::mem::take(output), video.wants_palette());
+        });
         let outcome = self.run_until(exec, target, recovery);
-        if let Some(mut staging) = self.machine.sys.md.publish_output(&outcome, video, audio) {
+        if let Some(mut staging) = self
+            .access(&crate::md::OWNER_KEY)
+            .with_auxiliary(|m| m.md.publish_output(&outcome, video, audio))
+        {
             staging.clear_staging();
             *output = staging;
         }
@@ -2876,7 +2880,7 @@ impl System<MdCd> {
     /// timestamp outside the live Sega timeline.
     #[must_use]
     pub fn compare_cd_cuts(&self, a: Time, b: Time) -> Option<core::cmp::Ordering> {
-        let config = &self.machine.sys.config;
+        let config = &self.machine().config;
         let timebase = DomainTimebase::with_drive(config.epoch, config.drive);
         (timebase.is_live(a) && timebase.is_live(b)).then(|| timebase.cmp(a, b))
     }
@@ -2885,26 +2889,23 @@ impl System<MdCd> {
     /// deadlines can stop execution between two MD ticks.
     #[must_use]
     pub fn next_md_tick(&self) -> Time {
-        let config = &self.machine.sys.config;
+        let config = &self.machine().config;
         Time::md(DomainTimebase::with_drive(config.epoch, config.drive).align_up(&MD, self.cut()))
     }
 
     #[must_use]
     pub fn predict_field(&self) -> Option<crate::FieldInterval> {
-        self.machine
-            .sys
-            .md
-            .predict_field_at(self.next_md_tick().edge)
+        self.machine().md.predict_field_at(self.next_md_tick().edge)
     }
 
     #[must_use]
     pub fn field_info(&self, index: u64, interval: crate::FieldInterval) -> crate::av::FieldInfo {
-        self.machine.sys.md.field_info_at(index, interval)
+        self.machine().md.field_info_at(index, interval)
     }
 
     #[must_use]
     pub fn audio_position(&self) -> u64 {
-        self.machine.sys.md.audio_position()
+        self.machine().md.audio_position()
     }
 
     #[must_use]
@@ -2914,46 +2915,43 @@ impl System<MdCd> {
 
     #[must_use]
     pub fn video_field_rows(&self, parity: crate::av::Parity) -> (u16, u16) {
-        self.machine.sys.md.video_field_rows_at(parity)
+        self.machine().md.video_field_rows_at(parity)
     }
 
     #[must_use]
     pub fn video_columns(&self) -> u8 {
-        self.machine.sys.md.video_columns_at()
+        self.machine().md.video_columns_at()
     }
 
     #[must_use]
     pub fn video_active_area(&self) -> (core::ops::Range<u16>, u16) {
-        self.machine.sys.md.video_active_area_at()
+        self.machine().md.video_active_area_at()
     }
 
     #[must_use]
     pub fn take_video_hack_firings(&mut self) -> crate::VideoHackFirings {
-        self.machine.sys.md.take_video_hack_firings_at()
+        self.access(&crate::md::OWNER_KEY)
+            .with_auxiliary(|m| m.md.take_video_hack_firings_at())
     }
 
     #[must_use]
     pub fn video_hacks(&self) -> crate::VideoHacks {
-        self.machine.sys.md.video_hacks_at()
+        self.machine().md.video_hacks_at()
     }
 
     #[must_use]
     pub fn using_svp_cartridge_boot(&self) -> bool {
-        self.machine.sys.md.using_svp_cartridge_boot_at()
+        self.machine().md.using_svp_cartridge_boot_at()
     }
 
     #[must_use]
     pub fn multitap_bus(&self) -> (bool, usize) {
-        self.machine
-            .sys
-            .md
-            .multitap_bus_at(self.next_md_tick().edge)
+        self.machine().md.multitap_bus_at(self.next_md_tick().edge)
     }
 
     #[must_use]
     pub fn accessory(&self, port: top_io::PortId) -> top_io::Accessory {
-        self.machine
-            .sys
+        self.machine()
             .md
             .accessory_at(port, self.next_md_tick().edge)
     }
@@ -2961,16 +2959,14 @@ impl System<MdCd> {
     /// Free keyboard FIFO slots, including pending host events at the cut.
     #[must_use]
     pub fn keyboard_capacity(&self, port: top_io::PortId) -> usize {
-        self.machine
-            .sys
+        self.machine()
             .md
             .keyboard_capacity_at(port, self.next_md_tick().edge)
     }
 
     #[must_use]
     pub fn pad_buttons(&self, port: top_io::PortId) -> Option<u16> {
-        self.machine
-            .sys
+        self.machine()
             .md
             .pad_buttons_at(port, self.next_md_tick().edge)
     }
@@ -2978,28 +2974,27 @@ impl System<MdCd> {
     /// Identity of the complete Mode 1 configuration used by saves and replay.
     #[must_use]
     pub const fn configuration_fingerprint(&self) -> [u8; 16] {
-        self.machine.configuration_fingerprint()
+        self.state().configuration_fingerprint()
     }
 
     #[must_use]
     pub const fn cd_state_schema(&self) -> u64 {
-        self.machine.schema_digest()
+        self.state().schema_digest()
     }
 
     /// Canonical disc fingerprint bound by the importer, when present.
     #[must_use]
     pub fn cd_fingerprint(&self) -> Option<[u8; 32]> {
-        self.machine
-            .sys
+        self.machine()
             .config
-            .media(self.machine.sys.expansion.island.c.inserted)
+            .media(self.machine().expansion.island.c.inserted)
             .fingerprint()
     }
 
     /// Digest of the ordered disc set, independent of tray state and selected member.
     #[must_use]
     pub fn cd_media_digest(&self) -> [u8; 32] {
-        self.machine.sys.config.disc_set_digest
+        self.machine().config.disc_set_digest
     }
 
     /// SHA-256 of the cartridge image in the File media manifest.
@@ -3007,12 +3002,12 @@ impl System<MdCd> {
     /// empty cartridge image; the BIOS is bound separately in the machine identity.
     #[must_use]
     pub fn content_hash(&self) -> [u8; 32] {
-        self.machine.sys.md.content_hash()
+        self.machine().md.content_hash()
     }
 
     #[must_use]
     pub fn md_board(&self) -> Board {
-        self.machine.sys.md.md_board()
+        self.machine().md.md_board()
     }
 
     /// # Panics
@@ -3022,8 +3017,7 @@ impl System<MdCd> {
     #[must_use]
     pub fn cartridge_board(&self) -> crate::cartridge::Board {
         // Mega CD construction accepts only native MD media.
-        self.machine
-            .sys
+        self.machine()
             .md
             .cartridge_board()
             .expect("Mega CD mounts a native MD cartridge")
@@ -3031,39 +3025,39 @@ impl System<MdCd> {
 
     #[must_use]
     pub fn md_options(&self) -> MdOptions {
-        self.machine.sys.md.md_options()
+        self.machine().md.md_options()
     }
 
     #[must_use]
     pub fn cd_bios_identity(&self) -> CdBiosIdentity {
-        self.machine.sys.config.bios.identity()
+        self.machine().config.bios.identity()
     }
 
     /// Playable profile identifier when running the non-strict physical Mega CD
     /// profile; `None` when running strict diagnostics.
     #[must_use]
     pub const fn cd_profile(&self) -> Option<&'static str> {
-        if self.machine.sys.config.strict {
+        if self.machine().config.strict {
             None
         } else {
-            Some(self.machine.sys.config.profile())
+            Some(self.machine().config.profile())
         }
     }
 
     #[must_use]
     pub fn work_ram(&self) -> &[u8] {
-        self.machine.sys.md.work_ram()
+        self.machine().md.work_ram()
     }
 
     #[must_use]
     pub fn sound_ram(&self) -> &[u8] {
-        self.machine.sys.md.sound_ram()
+        self.machine().md.sound_ram()
     }
 
     /// Read-only view of the 512 KiB Sub-CPU PRG RAM in native big-endian byte order.
     #[must_use]
     pub fn cd_prg_ram(&self) -> &[u8] {
-        self.machine.sys.expansion.island.c.ram.bytes()
+        self.machine().expansion.island.c.ram.bytes()
     }
 
     /// Side-effect-free read of the lower 128 KiB Main-CPU Word RAM window
@@ -3074,24 +3068,23 @@ impl System<MdCd> {
     /// 128 KiB Main-CPU bank selected by `RET`.
     #[must_use]
     pub fn cd_main_word_ram_byte(&self, offset: u32) -> Option<u8> {
-        self.machine
-            .sys
+        self.machine()
             .expansion
             .island
             .c
             .gate
             .word
-            .peek_main_window(offset, &self.machine.sys.expansion.island.c.word)
+            .peek_main_window(offset, &self.machine().expansion.island.c.word)
     }
 
     #[must_use]
     pub fn main_registers(&self) -> top_m68000::Registers {
-        self.machine.sys.md.main_registers()
+        self.machine().md.main_registers()
     }
 
     #[must_use]
     pub fn sound_registers(&self) -> top_z80::Registers {
-        self.machine.sys.md.sound_registers()
+        self.machine().md.sound_registers()
     }
 
     /// # Panics
@@ -3101,8 +3094,7 @@ impl System<MdCd> {
     #[must_use]
     pub fn export_save(&self) -> &[u8] {
         // Mega CD construction accepts only native MD media.
-        self.machine
-            .sys
+        self.machine()
             .md
             .export_save()
             .expect("Mega CD mounts a native MD cartridge")
@@ -3112,20 +3104,23 @@ impl System<MdCd> {
     ///
     /// # Errors
     /// Refuses an image whose length differs from the selected save device.
-    pub fn import_save(&mut self, bytes: &[u8]) -> Result<(), CartError> {
-        self.machine.sys.md.import_save(bytes)?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
+    pub fn import_save(&mut self, bytes: &[u8]) -> Result<(), crate::EditError<CartError>> {
+        self.access(&crate::md::OWNER_KEY).edit(|m| {
+            m.md.import_save(bytes)
+                .map_err(crate::EditError::Rejected)?;
+            Ok(((), true))
+        })
     }
 
     /// Saved MD output contract; include in movie/netplay compatibility.
     #[must_use]
     pub const fn audio_projection(&self) -> top_audio::MdProjection {
-        self.machine.sys.md.audio_projection()
+        self.machine().md.audio_projection()
     }
 
     pub fn set_audio_mix(&mut self, mix: top_audio::MdAudioMix) {
-        self.machine.sys.md.set_audio_mix(mix);
+        self.access(&crate::md::OWNER_KEY)
+            .drive(|m| m.md.set_audio_mix(mix));
     }
 
     /// The board whose analogue output filter this machine models
@@ -3135,7 +3130,7 @@ impl System<MdCd> {
     /// existed load as the bypass.
     #[must_use]
     pub const fn board_filter(&self) -> top_audio::MdBoardFilter {
-        self.machine.sys.md.board_filter()
+        self.machine().md.board_filter()
     }
 
     /// Select the board output filter between two runs. A new value drops
@@ -3143,14 +3138,15 @@ impl System<MdCd> {
     /// input. Power-on is the bypass; `MdBoardFilter::COMMON` is the usual
     /// console.
     pub fn set_board_filter(&mut self, board: top_audio::MdBoardFilter) {
-        self.machine.sys.md.set_board_filter(board);
+        self.access(&crate::md::OWNER_KEY)
+            .drive(|m| m.md.set_board_filter(board));
     }
 
     fn check_md_event_time(&self, at: Time) -> Result<u64, SubmitError> {
         if at.domain != DomainId::Md || at.edge == u64::MAX {
             return Err(SubmitError::Invalid);
         }
-        let cfg = &self.machine.sys.config;
+        let cfg = &self.machine().config;
         let t = DomainTimebase::with_drive(cfg.epoch, cfg.drive);
         if !t.is_live(at) {
             return Err(SubmitError::Invalid);
@@ -3169,9 +3165,10 @@ impl System<MdCd> {
         // MC68000UM §5.5: hold for 132 CPU clocks to cover a RESET instruction.
         const PULSE: u64 = 132 * M68000_TICKS as u64;
         let edge = self.check_md_event_time(at)?;
-        self.machine.sys.md.queue_soft_reset(edge, PULSE)?;
-        self.debug_admissions = self.debug_admissions.wrapping_add(2);
-        Ok(())
+        self.access(&crate::md::OWNER_KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |m| m.md.queue_soft_reset(edge, PULSE),
+        )
     }
 
     /// Submit a front-panel reset pin change at `at` in MD reference ticks.
@@ -3180,9 +3177,10 @@ impl System<MdCd> {
     /// Refuses a past or invalid time or a full host-event queue.
     pub fn submit_reset(&mut self, at: Time, asserted: bool) -> Result<(), SubmitError> {
         let edge = self.check_md_event_time(at)?;
-        self.machine.sys.md.queue_button(edge, asserted)?;
-        self.debug_admissions = self.debug_admissions.wrapping_add(1);
-        Ok(())
+        self.access(&crate::md::OWNER_KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |m| m.md.queue_button(edge, asserted),
+        )
     }
 
     /// Queue a controller, UART or attachment event in MD reference ticks.
@@ -3196,9 +3194,10 @@ impl System<MdCd> {
         event: top_io::Event,
     ) -> Result<(), SubmitError> {
         let edge = self.check_md_event_time(at)?;
-        self.machine.sys.md.queue_input(edge, port, event)?;
-        self.debug_admissions = self.debug_admissions.wrapping_add(1);
-        Ok(())
+        self.access(&crate::md::OWNER_KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |m| m.md.queue_input(edge, port, event),
+        )
     }
 
     /// Normalize a cartridge, validate its board profile against Mode 1 Mega CD
@@ -3345,8 +3344,7 @@ impl System<MdCd> {
     /// Requires a Sega PAC fixture.
     pub fn authored_pac_position(&self) -> (u8, i32) {
         let transport = &self
-            .machine
-            .sys
+            .machine()
             .expansion
             .island
             .c
@@ -3414,14 +3412,13 @@ impl System<MdCd> {
     /// Physical board that owns the CD expansion.
     #[must_use]
     pub const fn cd_board(&self) -> CdBoard {
-        self.machine.sys.config.board
+        self.machine().config.board
     }
 
     /// Whether every member has an imported canonical fingerprint.
     #[must_use]
     pub fn cd_disc_set_verified(&self) -> bool {
-        self.machine
-            .sys
+        self.machine()
             .config
             .discs
             .iter()
@@ -3432,25 +3429,25 @@ impl System<MdCd> {
     #[must_use]
     #[allow(clippy::cast_possible_truncation)] // Admission bounds every set to 99 members.
     pub fn cd_disc_count(&self) -> u32 {
-        self.machine.sys.config.discs.len() as u32
+        self.machine().config.discs.len() as u32
     }
 
     /// Selected member, including while the tray is open.
     #[must_use]
     pub fn cd_disc_index(&self) -> Option<u32> {
-        self.machine.sys.expansion.island.c.inserted
+        self.machine().expansion.island.c.inserted
     }
 
     #[must_use]
     pub fn cd_tray_open(&self) -> bool {
-        let c = &self.machine.sys.expansion.island.c;
+        let c = &self.machine().expansion.island.c;
         c.pac.as_ref().map_or(c.cdd.state == 5, Bridge::tray_open)
     }
 
     /// Immutable picture hints for the host at the current field cut.
     #[must_use]
     pub fn ld_prefetch_pictures(&self) -> [Option<crate::mld::PictureKey>; 3] {
-        let machine = &self.machine.sys;
+        let machine = self.machine();
         machine
             .expansion
             .island
@@ -3470,8 +3467,7 @@ impl System<MdCd> {
             return Err(SubmitError::Invalid);
         }
         let epoch = self
-            .machine
-            .sys
+            .machine()
             .config
             .epoch_at(at)
             .ok_or(SubmitError::Invalid)?;
@@ -3482,32 +3478,35 @@ impl System<MdCd> {
                 Ok(())
             };
         }
-        let m = &mut self.machine.sys;
-        if let Some(pac) = &mut m.expansion.island.c.pac {
-            pac.host_tray(open);
-            for input in &mut pac.sound.inputs {
-                if input.held() != [0; 2] {
-                    input.change(at.edge, epoch, [0; 2]);
+        self.access(&crate::md::OWNER_KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |m| {
+                if let Some(pac) = &mut m.expansion.island.c.pac {
+                    pac.host_tray(open);
+                    for input in &mut pac.sound.inputs {
+                        if input.held() != [0; 2] {
+                            input.change(at.edge, epoch, [0; 2]);
+                        }
+                    }
+                } else {
+                    m.expansion
+                        .island
+                        .c
+                        .cdd
+                        .tray(m.config.media(m.expansion.island.c.inserted), open);
                 }
-            }
-        } else {
-            m.expansion
-                .island
-                .c
-                .cdd
-                .tray(m.config.media(m.expansion.island.c.inserted), open);
-        }
-        reset_tray_audio(
-            &mut m.expansion.island.c,
-            &m.config,
-            &mut m.md,
-            at,
-            &mut m.expansion.island.pending_cdda_mute,
-        );
-        m.expansion.island.frame_cache = None;
-        m.expansion.island.c.pac_cache = None;
-        self.debug_admissions = self.debug_admissions.wrapping_add(1);
-        Ok(())
+                reset_tray_audio(
+                    &mut m.expansion.island.c,
+                    &m.config,
+                    &mut m.md,
+                    at,
+                    &mut m.expansion.island.pending_cdda_mute,
+                );
+                m.expansion.island.frame_cache = None;
+                m.expansion.island.c.pac_cache = None;
+                Ok(())
+            },
+        )
     }
 
     /// Select a member, or no disc, while open. Selection is ordinary state.
@@ -3520,21 +3519,25 @@ impl System<MdCd> {
         {
             return Err(SubmitError::Invalid);
         }
-        let c = &mut self.machine.sys.expansion.island.c;
-        c.inserted = index;
-        if let Some(pac) = &mut c.pac {
-            pac.transport.media_events = pac.transport.media_events.wrapping_add(1);
-        }
-        c.pac_cache = None;
-        self.machine.sys.expansion.island.frame_cache = None;
-        self.debug_admissions = self.debug_admissions.wrapping_add(1);
-        Ok(())
+        self.access(&crate::md::OWNER_KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |m| {
+                let c = &mut m.expansion.island.c;
+                c.inserted = index;
+                if let Some(pac) = &mut c.pac {
+                    pac.transport.media_events = pac.transport.media_events.wrapping_add(1);
+                }
+                c.pac_cache = None;
+                m.expansion.island.frame_cache = None;
+                Ok(())
+            },
+        )
     }
 
     /// Physical expansion base, bound into every state identity.
     #[must_use]
     pub const fn cd_expansion_base(&self) -> u32 {
-        self.machine.sys.config.boot.base()
+        self.machine().config.boot.base()
     }
 
     fn power_on_attachment(

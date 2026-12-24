@@ -2,9 +2,10 @@
 //! Tests against the register table and timing charts of the data sheet.
 
 use top_state::{Pod, Put};
+use top_time::civil::{Civil, CivilTime};
 
 use crate::{
-    BUS_RELEASED, CYCLES_PER_SECOND, Control, HOUR10_24H, HOUR10_PM, LeapSelect, Msm58321,
+    BUS_RELEASED, CYCLES_PER_SECOND, Control, DIGITS, HOUR10_24H, HOUR10_PM, LeapSelect, Msm58321,
     Register, Time,
 };
 
@@ -682,4 +683,190 @@ fn every_state_of_a_long_mixed_run_is_valid() {
         }
         assert!(chip.valid(), "step {step}: {chip:?}");
     }
+}
+
+const DAY: u64 = 86_400;
+
+/// The slow way to let seconds pass with the console off.
+fn count(mut chip: Msm58321, seconds: u64) -> Msm58321 {
+    let (control, writes) = (chip.control, chip.date_writes);
+    chip.set_control(Control::LOW);
+    chip.clock(seconds * SECOND);
+    chip.set_control(control);
+    chip.date_writes = writes;
+    chip
+}
+
+fn advanced(mut chip: Msm58321, seconds: u64) -> Msm58321 {
+    chip.advance(seconds);
+    chip
+}
+
+#[test]
+fn seconds_away_are_the_same_as_counted_ones() {
+    let mut seed = 7u32;
+    let mut random = || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        seed >> 8
+    };
+    let pins = [
+        Control::LOW,
+        IDLE,
+        LATCH,
+        WRITE,
+        STOP,
+        Control {
+            stop: true,
+            ..WRITE
+        },
+    ];
+    for case in 0..300_usize {
+        let mut chip = Msm58321::new();
+        // Digits in range and out of it, both hour forms and all leap
+        // selections; then a short run to any phase.
+        chip.set_registers(core::array::from_fn(|_| random().to_le_bytes()[0]));
+        if case % 2 == 0 {
+            let [a, b, c, ..] = random().to_le_bytes();
+            chip.set_time(time(a, 1 + b % 12, 28 + c % 3, 23, a % 60, b % 60));
+        }
+        chip.clock(u64::from(random()) % (2 * SECOND));
+        chip.set_data(random().to_le_bytes()[0]);
+        chip.set_control(LATCH);
+        chip.set_control(pins[case % pins.len()]);
+        chip.clock(u64::from(random()) % 40);
+        for seconds in [0, 1, 2, 3, 61, u64::from(random()) % (DAY / 8)] {
+            let found = advanced(chip, seconds);
+            assert_eq!(found, count(chip, seconds), "case {case}, {seconds} s");
+            assert!(found.valid(), "case {case}, {seconds} s");
+        }
+    }
+    // Out of a divider reset, on both sides of the count.
+    for cycles in [0, 11, 12, 13, 17, 18, 500] {
+        let mut chip = Msm58321::new();
+        select(&mut chip, 0xd);
+        chip.set_control(WRITE);
+        chip.set_control(IDLE);
+        chip.divider = 0;
+        chip.clock(cycles);
+        for seconds in 0..4 {
+            assert_eq!(advanced(chip, seconds), count(chip, seconds), "{cycles}");
+        }
+    }
+    let mut chip = Msm58321::new();
+    chip.set_registers([0xff; DIGITS]);
+    assert_eq!(advanced(chip, 70 * DAY), count(chip, 70 * DAY));
+}
+
+#[test]
+fn a_long_time_away_ends_at_the_date_of_the_calendar() {
+    let start = CivilTime::from_civil(&Civil {
+        year: 2026,
+        month: 12,
+        day: 24,
+        weekday: 0,
+        hour: 13,
+        minute: 14,
+        second: 15,
+    });
+    let start = start.expect("a date");
+    for form in [HOUR10_24H, 0] {
+        let mut chip = Msm58321::new();
+        chip.digits[Register::Hour10 as usize] = form;
+        chip.set_time(start.civil().into());
+        // Until 2099, all leap years are those of the calendar.
+        for days in [1, 5, 68, 433, 3653, 26_000] {
+            let seconds = days * DAY + 50_000;
+            let end = CivilTime::new(start.seconds() + seconds).expect("a date");
+            let found = advanced(chip, seconds).time();
+            assert_eq!(found, end.civil().into(), "{days} days");
+        }
+    }
+}
+
+#[test]
+fn a_time_away_can_be_split_and_has_no_limit() {
+    let mut good = Msm58321::new();
+    good.set_time(time(26, 2, 28, 12, 0, 0));
+    let mut bad = Msm58321::new();
+    bad.set_registers([0xff; DIGITS]);
+    for chip in [good, bad] {
+        for (first, second) in [
+            (400 * DAY, 3000 * DAY + 17),
+            (255_675 * DAY - 1, 255_675 * DAY + 1),
+            (u64::MAX / 3, u64::MAX / 2),
+            (u64::MAX - 1, 1),
+        ] {
+            let parts = advanced(advanced(chip, first), second);
+            assert_eq!(parts, advanced(chip, first + second), "{first} {second}");
+        }
+    }
+}
+
+#[test]
+fn kept_registers_come_back() {
+    let mut chip = Msm58321::new();
+    chip.set_time(time(26, 12, 24, 23, 59, 58));
+    write(&mut chip, 8, 0b1110);
+    let mut other = Msm58321::new();
+    other.set_registers(chip.registers());
+    assert_eq!(other.registers(), chip.registers());
+    assert_eq!(other.date_writes(), 0);
+    // A file can hold anything.
+    other.set_registers([0xff; DIGITS]);
+    assert!(other.valid());
+}
+
+#[test]
+fn a_held_write_loads_again_after_the_session_set_the_date() {
+    let mut chip = Msm58321::new();
+    select(&mut chip, 0);
+    chip.set_data(7);
+    chip.set_control(WRITE);
+    for again in [
+        |chip: &mut Msm58321| chip.set_control(WRITE),
+        |chip: &mut Msm58321| chip.set_data(7),
+    ] {
+        let before = chip.date_writes();
+        chip.set_time(time(26, 12, 24, 0, 0, 2));
+        again(&mut chip);
+        assert_eq!((chip.time().second, chip.date_writes()), (7, before + 1));
+    }
+}
+
+#[test]
+fn date_writes_of_the_guest_are_counted() {
+    let mut chip = Msm58321::new();
+    let expect = |chip: &Msm58321, count, what| assert_eq!(chip.date_writes(), count, "{what}");
+    chip.set_time(time(26, 12, 24, 23, 59, 59));
+    chip.clock(5 * SECOND / 2);
+    chip.advance(DAY);
+    expect(&chip, 0, "time, and the session");
+    select(&mut chip, 3);
+    chip.set_control(READ);
+    expect(&chip, 0, "a read");
+    for address in 0..=0xc {
+        write(&mut chip, address, 1);
+        expect(&chip, u64::from(address) + 1, "a digit");
+    }
+    for address in 0xd..=0xf {
+        write(&mut chip, address, 1);
+        expect(&chip, 13, "no digit");
+    }
+    select(&mut chip, 0);
+    chip.set_control(WRITE);
+    chip.set_control(WRITE);
+    chip.set_data(0);
+    expect(&chip, 14, "the same levels again");
+    chip.set_data(2);
+    expect(&chip, 15, "another digit in the same strobe");
+    chip.advance(5);
+    expect(&chip, 15, "seconds away in a strobe");
+    // A write in the busy time takes effect at its end.
+    chip.set_control(IDLE);
+    let edge = chip.next_busy_edge().expect("an edge");
+    chip.clock(edge + 10);
+    chip.set_control(WRITE);
+    expect(&chip, 15, "a write that waits");
+    chip.clock(10);
+    expect(&chip, 16, "the end of the busy time");
 }

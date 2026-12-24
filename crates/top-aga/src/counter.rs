@@ -40,12 +40,18 @@
 //!    later one is used, as in \[9]. (Official \[2] for the values.) The number
 //!    follows the chip's strap and not the `PAL` bit.
 //!
+//! 9. Vertical blank is the last line of a field and the lines from 0 to 25
+//!    (PAL) or 20 (NTSC). (Consensus \[9] `custom.cpp:10462, 10535, 10559` and
+//!    \[11] `agnus_spritedma.v:33`; \[10] `Agnus.cpp:856-885` ends it one line
+//!    earlier for NTSC, `U-4968`.)
+//!
 //! The light-pen latch (`LPENDIS`) is ticket A-21 and programmed totals are
 //! ticket A-4.
 //!
 //! # Known unknowns
 //!
 //! - `U-4909`: the position the comparators and a register access see.
+//! - `U-4968`: the last line of vertical blank for NTSC.
 //!
 //! References are numbered in the crate header.
 
@@ -76,6 +82,19 @@ pub struct Totals {
     pub last_line: u16,
     /// Lines alternate between short and long.
     pub alternate: bool,
+    /// Last line of vertical blank (quirk 9).
+    pub blank_end: u16,
+}
+
+/// Where a line is in vertical blank (quirk 9).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Blank {
+    /// Outside it.
+    Outside,
+    /// In it, before its last line.
+    Inside,
+    /// The last line of it.
+    Last,
 }
 
 impl Totals {
@@ -88,6 +107,7 @@ impl Totals {
             last_clock: 226,
             last_line: if pal { 311 } else { 261 },
             alternate: !pal && beamcon0 & LOLDIS == 0,
+            blank_end: if pal { 25 } else { 20 },
         }
     }
 }
@@ -152,6 +172,19 @@ impl Counter {
             }
         }
         edge
+    }
+
+    /// Where the current line is in vertical blank.
+    #[must_use]
+    pub const fn blank(&self, totals: Totals) -> Blank {
+        let last_line = totals.last_line + self.long_field as u16;
+        if self.line == totals.blank_end {
+            Blank::Last
+        } else if self.line < totals.blank_end || self.line == last_line {
+            Blank::Inside
+        } else {
+            Blank::Outside
+        }
     }
 
     /// The value of `VPOSR` for these counters.

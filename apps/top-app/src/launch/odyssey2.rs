@@ -89,7 +89,7 @@ pub(super) fn stage(
     // A dump that fits no board is refused before the console ROMs are asked
     // for: they would not help.
     rt::cartridge(&bytes)
-        .map_err(|error| refuse(Problem::new(error.to_string(), "Odyssey² cartridge length")))?;
+        .map_err(|error| refuse(Problem::new(error.to_string(), "Odyssey² cartridge")))?;
     let start = Odyssey2Start::new(config, &key, &folders.path(DataFolder::Bios, config))
         .map_err(|error| refuse(Problem::odyssey2_firmware(error)))?;
     // A trial boot, so that a refusal leaves the running game alone.
@@ -114,7 +114,7 @@ pub(super) fn stage(
         mdplus_off: None,
         patch_title: None,
         content: Vec::new(),
-        source,
+        locator: source.into(),
         key,
         files,
         board,

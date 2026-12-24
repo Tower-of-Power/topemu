@@ -152,7 +152,7 @@ pub(super) fn stage(
         mdplus: None,
         patch_title: Some(info.name.clone()),
         content: Vec::new(),
-        source: source.clone(),
+        locator: source.clone().into(),
         key,
         files,
         board: BoardStatus {

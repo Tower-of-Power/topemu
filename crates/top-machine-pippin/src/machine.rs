@@ -16,7 +16,7 @@ use crate::{
     PROCESSOR_REVISION,
     board::Board,
     reach::{Refusal, Refused},
-    state::Parameters,
+    state::{Parameters, power_on},
 };
 
 /// Clocks to enter an exception (crate note 3).
@@ -120,10 +120,12 @@ impl Machine {
         let unknown = BuildError::Memory { model, module_mib };
         let banks = model.banks(module_mib).ok_or(unknown)?;
         let params = Parameters::new(model, banks, &rom);
-        let memory = Memory::new(MEMORY_IDS, banks, rom).map_err(|error| match error {
+        let mut memory = Memory::new(MEMORY_IDS, banks, rom).map_err(|error| match error {
             MemoryError::RomSize => BuildError::RomSize,
             MemoryError::RamSize => unknown,
         })?;
+        power_on(memory.ram_mut());
+        power_on(memory.frame_buffer_mut());
         Ok(Self {
             params,
             cpu: Cpu::new(PROCESSOR_REVISION),
@@ -170,8 +172,24 @@ impl Machine {
         self.refused.filter(|refused| refused.clock == self.clock)
     }
 
+    /// Writes a register of the clock generator, as its serial bus does. The
+    /// program has no way to it until the Cuda joins the machine. Returns
+    /// `false` when there is no register with this number.
+    pub fn program_clock(&mut self, register: u8, value: u8) -> bool {
+        let now = self.now().edge;
+        self.board.run_raster(now);
+        let before = self.board.generator.clock();
+        let known = self.board.generator.write(register, value);
+        let after = self.board.generator.clock();
+        if before != after {
+            self.board.beam.retime(now, before, after);
+        }
+        known
+    }
+
     /// Presses the reset button (crate note 9).
     pub fn reset(&mut self) {
+        self.board.run_raster(self.now().edge);
         self.cpu.reset();
         self.board.reset();
         self.spent = 0;
@@ -216,6 +234,7 @@ impl Machine {
 
     /// One round of the order in crate note 1. Returns its clocks.
     fn part(&mut self) -> Result<u32, Refusal> {
+        self.board.run_raster(self.now().edge);
         let cpu = &mut self.cpu;
         self.board
             .serve_channels(|address, bytes| cpu.snoop_write(address, bytes));

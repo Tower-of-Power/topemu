@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The named memory views of F2 and their imports, for a host that keeps
 //! mirrors of them (frontend plan 3.1.2, ADR-0003 §2.5).
-use top_core::{Md, MdMemoryRegion, RamImport, RamImportError, cartridge::CartError, sms::SmsExt};
+use top_core::{
+    EditError, Md, MdMemoryRegion, RamImport, RamImportError, cartridge::CartError, sms::SmsExt,
+};
 use top_host_api::{MemoryDescriptor, MemoryMap};
 
 use crate::NativeSession;
@@ -49,12 +51,13 @@ impl NativeSession<Md> {
     ///
     /// # Errors
     /// Refuses integrity mode after the initial load, or an image whose
-    /// length is not the save device's.
-    pub fn import_save(&mut self, bytes: &[u8]) -> Result<(), CartError> {
+    /// length is not the save device's. A machine inside an
+    /// unfinished run answers `EditError::State`; import again after the run.
+    pub fn import_save(&mut self, bytes: &[u8]) -> Result<(), EditError<CartError>> {
         if self.integrity_gate.forced
             && (self.next_index != 0 || (self.system.is_pbc() && self.cut().edge != 0))
         {
-            return Err(CartError::NoNativeInterface);
+            return Err(EditError::Rejected(CartError::NoNativeInterface));
         }
         self.system.import_save(bytes)?;
         if self.system.is_pbc() && self.staging.partial.is_some() {

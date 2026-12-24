@@ -97,11 +97,10 @@ impl System<S32xCd> {
         self.check_state_support()?;
         let mut scratch = self.state_scratch();
         let (bound, chunks) = self
-            .machine
-            .sys
+            .machine()
             .config
             .with_identity(continuation_identity(), |id| {
-                file::buffer_requirements(&self.machine, id, &mut scratch)
+                file::buffer_requirements(self.state(), id, &mut scratch)
             })?;
         Ok(S32xCdFileTools {
             scratch,
@@ -135,11 +134,10 @@ impl System<S32xCd> {
         session: &[SessionChunk<'_>],
     ) -> Result<usize, Error> {
         self.check_state_support()?;
-        self.machine
-            .sys
+        self.machine()
             .config
             .with_identity(continuation_identity(), |id| {
-                file::encode_with_session(&self.machine, id, out, &mut tools.scratch, session)
+                file::encode_with_session(self.state(), id, out, &mut tools.scratch, session)
             })
     }
 
@@ -174,19 +172,19 @@ impl System<S32xCd> {
         if epoch != BEHAVIOUR_EPOCH {
             return Err(Error::Identity("32X CD behaviour epoch"));
         }
-        let config = self.machine.sys.config.clone();
-        let loaded = config.with_identity(continuation_identity(), |id| {
-            file::decode_with_session(
-                &mut self.machine,
-                id,
-                input,
-                &mut tools.scratch,
-                &mut tools.directory,
-                MediaPolicy::Require,
-            )
-        })?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(loaded)
+        let config = self.machine().config.clone();
+        self.access(&crate::md::OWNER_KEY).replace_state(|machine| {
+            config.with_identity(continuation_identity(), |id| {
+                file::decode_with_session(
+                    machine,
+                    id,
+                    input,
+                    &mut tools.scratch,
+                    &mut tools.directory,
+                    MediaPolicy::Require,
+                )
+            })
+        })
     }
 }
 
@@ -198,8 +196,9 @@ mod tests {
         tests::{build, power},
     };
     use crate::{
-        CdBios, CdBiosStatus, CdLoadError, CdModel, CdRegion, CdSector, CdToc, CdTrack, Inspect,
-        MdLoadError, Rewind, RunOutcome, S32xCdMode1Config, Silent, TableKind, Time,
+        CdBios, CdBiosStatus, CdLoadError, CdModel, CdRegion, CdSector, CdToc, CdTrack, EditError,
+        Inspect, MdLoadError, Rewind, RunOutcome, S32xCdMode1Config, Silent, StateError, TableKind,
+        Time,
     };
     use alloc::{boxed::Box, vec, vec::Vec};
     use core::{convert::Infallible, num::NonZeroU64, ops::Range};
@@ -381,7 +380,10 @@ mod tests {
             let mut tools = s.x32cd_file_tools(0).unwrap();
             let bytes = save(&s, &mut tools);
 
-            assert_eq!(s.import_save(&[0x99]), Err(CartError::SaveLength));
+            assert_eq!(
+                s.import_save(&[0x99]),
+                Err(EditError::Rejected(CartError::SaveLength))
+            );
             s.import_save(&[0x99, 0x76]).unwrap();
             assert_eq!(s.cd_bram_generation(), generation);
             s.import_cd_bram(&[0x64; crate::CD_BRAM_LEN]).unwrap();
@@ -413,6 +415,49 @@ mod tests {
         ));
     }
 
+    /// A machine left inside an unfinished run, as after a failed restore.
+    fn unfinished() -> System<S32xCd> {
+        let mut s = mode1_with_sram(Profile::Exact, 0, &[0x27, 0x53]).unwrap();
+        let _ = s.access(&crate::md::OWNER_KEY).begin_pass();
+        s
+    }
+
+    #[test]
+    fn a_save_import_is_refused_inside_an_unfinished_run() {
+        let mut s = unfinished();
+        let epoch = s.debug_epoch();
+        assert_eq!(
+            s.import_save(&[0x99, 0x76]),
+            Err(EditError::State(StateError::Provisional))
+        );
+        assert_eq!(s.export_save(), [0x27, 0x53]);
+        assert_eq!(s.debug_epoch(), epoch);
+    }
+
+    #[test]
+    fn a_bram_import_is_refused_inside_an_unfinished_run() {
+        let mut s = unfinished();
+        let (epoch, generation) = (s.debug_epoch(), s.cd_bram_generation());
+        let before = s.export_cd_bram().to_vec();
+        assert_eq!(
+            s.import_cd_bram(&[0x42; crate::CD_BRAM_LEN]),
+            Err(EditError::State(StateError::Provisional))
+        );
+        assert_eq!(s.export_cd_bram(), before);
+        assert_eq!(
+            (s.debug_epoch(), s.cd_bram_generation()),
+            (epoch, generation)
+        );
+    }
+
+    #[test]
+    fn a_host_event_is_refused_inside_an_unfinished_run() {
+        let mut s = unfinished();
+        let admissions = s.history_stamp().admissions();
+        assert_eq!(s.submit_soft_reset(), Err(crate::SubmitError::Invalid));
+        assert_eq!(s.history_stamp().admissions(), admissions);
+    }
+
     #[test]
     fn disc_pcb_battery_cannot_be_imported_as_native_cart_save_or_bram() {
         let p = power(Boot::Disc, Profile::Exact);
@@ -433,7 +478,10 @@ mod tests {
         )
         .unwrap();
         assert!(s.export_save().is_empty());
-        assert_eq!(s.import_save(&[0x12, 0x34]), Err(CartError::SaveLength));
+        assert_eq!(
+            s.import_save(&[0x12, 0x34]),
+            Err(EditError::Rejected(CartError::SaveLength))
+        );
         s.import_cd_bram(&[0x34; crate::CD_BRAM_LEN]).unwrap();
         assert_eq!(&s.x32cd_pcb_battery().unwrap()[..2], &[0xab, 0xcd]);
         assert!(s.take_x32cd_pcb_writes().is_empty());

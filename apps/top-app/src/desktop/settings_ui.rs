@@ -20,6 +20,8 @@ use top_ui::{
 use super::{Desktop, Running, playback, recent_saves::ContinuePlaying};
 use crate::{launch, load_error, settings, shading};
 
+/// The board of a Mega Drive or Master System cartridge and the menu that
+/// overrides it. Any other family is left without a board.
 fn cartridge_board(
     page: &mut CartridgePage,
     family: Family,
@@ -61,7 +63,10 @@ fn cartridge_board(
             }
             Err(error) => (load_error::board_problem(error), true),
         };
-    } else {
+    } else if matches!(
+        family,
+        Family::MasterSystem | Family::GameGear | Family::Sg1000 | Family::Sc3000
+    ) {
         use top_session::SmsBoardChoice;
         let settings = match launch::sms_settings(family, config, key, bytes) {
             Ok(settings) => settings,
@@ -802,11 +807,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let Some(game) = self.game.as_ref().filter(|game| game.key == key) else {
             return false;
         };
-        let Some(pair) = &game.xband else {
+        let Some((pair, modem)) = game.xband.as_ref().zip(game.locator.file()) else {
             return false;
         };
         let page = CartridgePage {
-            xband: Some((game.source.title(), pair.game.title())),
+            xband: Some((modem.title(), pair.game.title())),
             ..CartridgePage::default()
         };
         self.cartridge_page = Some((key.to_owned(), String::new(), page, Some(game.family)));
@@ -960,7 +965,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             &mut self.config.settings.options
         };
         // `shader`, a system's `shader.<system id>` (#1223), the dither rows
-        // and the 3DO's interlace row are the desktop's own presentation choices.
+        // and the 3DO and SNES interlace rows are the desktop's own presentation choices.
         let shader = shading::is_shader_key(&change.key)
             || matches!(
                 change.key.as_str(),
@@ -969,6 +974,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     | shading::DITHER_32X
                     | shading::DITHER_GG
                     | shading::INTERLACE_TDO
+                    | shading::INTERLACE_SNES
             );
         let ngcd_run_ahead = change.key == top_session::NGCD_RUN_AHEAD_KEY;
         let neogeo_crop = change.key == top_session::NEOGEO_CROP_304_KEY;
@@ -1372,7 +1378,11 @@ pub(super) fn running_system(game: &Running) -> System {
 pub(super) fn listed_system(game: &Running) -> Option<System> {
     if game.hosted.is_some() || game.no_disc {
         None
-    } else if crate::library::disc_scan_path(&game.source.path) {
+    } else if game
+        .locator
+        .file()
+        .is_some_and(|file| crate::library::disc_scan_path(&file.path))
+    {
         Some(running_system(game))
     } else if game.is_pbc() {
         Some(System::MasterSystem)

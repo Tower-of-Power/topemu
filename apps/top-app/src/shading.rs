@@ -44,6 +44,8 @@ pub(crate) const DITHER_32X: &str = "32x_dither_blending";
 pub(crate) const DITHER_GG: &str = "gg_dither_blending";
 /// The 3DO's session has no option for it: the desktop owns this row.
 pub(crate) const INTERLACE_TDO: &str = "tdo.interlace";
+/// The SNES session hands out native fields; the desktop owns this row too.
+pub(crate) const INTERLACE_SNES: &str = "snes.interlace";
 
 /// The game's override, and the global entry saved before #1223.
 pub(crate) const SHADER_KEY: &str = "shader";
@@ -69,6 +71,7 @@ pub(crate) const fn shader_key(system: System) -> &'static str {
         System::Gamecom => "shader.tiger.gamecom",
         System::Odyssey2 => "shader.magnavox.odyssey2",
         System::Intellivision => "shader.mattel.intv",
+        System::VirtualBoy => "shader.nintendo.vb",
         System::PcEngine => "shader.nec.pce",
         System::PcEngineCd => "shader.nec.pcecd",
         System::PcEngineLd => "shader.nec.pceld",
@@ -292,6 +295,7 @@ pub(crate) const fn system_for_family(family: top_content::Family) -> System {
         Family::Gamecom => System::Gamecom,
         Family::Odyssey2 => System::Odyssey2,
         Family::Intellivision => System::Intellivision,
+        Family::VirtualBoy => System::VirtualBoy,
         Family::Atari5200 => System::Atari5200,
         Family::Atari8Bit => System::Atari8Bit,
         Family::Jaguar => System::Jaguar,
@@ -328,6 +332,7 @@ pub(crate) struct DesktopOptions {
     gamecom: VideoOptions,
     odyssey2: VideoOptions,
     intv: VideoOptions,
+    vb: VideoOptions,
     ngp: VideoOptions,
     neogeo: VideoOptions,
     snes: VideoOptions,
@@ -417,6 +422,7 @@ impl Default for DesktopOptions {
         let gamecom = gamecom_options(&shader, video_category.clone());
         let odyssey2 = odyssey2_options(&shader, video_category.clone());
         let intv = intv_options(&shader, video_category.clone());
+        let vb = vb_options(&shader, video_category.clone());
         let ngp = ngp_options(&shader);
         let neogeo = neogeo_options(&shader);
         let snes = snes_options(&shader, video_category.clone());
@@ -487,6 +493,7 @@ impl Default for DesktopOptions {
             gamecom,
             odyssey2,
             intv,
+            vb,
             ngp,
             neogeo,
             snes,
@@ -631,6 +638,17 @@ fn intv_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOpti
     }
 }
 
+/// Virtual Boy settings: how the two pictures are shown, and the shader.
+fn vb_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
+    let mut rows = crate::launch::vb::options();
+    rows.push(shader.clone());
+    VideoOptions {
+        rows,
+        categories: vec![video_category],
+        shader_context: None,
+    }
+}
+
 /// Jaguar settings: the console and its boot ROM, the CD unit's rows on
 /// Jaguar CD, clock, run-ahead, the two controller ports and the shader.
 fn jaguar_options(cd: bool, shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
@@ -681,13 +699,17 @@ fn neogeo_options(shader: &OptionDef) -> VideoOptions {
 }
 
 /// Super Nintendo / Super Famicom settings: region, console board row,
-/// S-SMP IPL firmware, Port-2 device, run-ahead, and shader preset.
+/// S-SMP IPL firmware, Port-2 device, run-ahead, shader preset, and interlace.
 fn snes_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
     let (mut categories, mut rows) = top_session::snes_option_schema();
     if !categories.iter().any(|category| category.key == "video") {
         categories.push(video_category);
     }
     rows.push(shader.clone());
+    rows.push(top_gfx::deinterlace::option(
+        INTERLACE_SNES,
+        Interlace::Weave,
+    ));
     VideoOptions {
         rows,
         categories,
@@ -954,6 +976,7 @@ impl DesktopOptions {
             System::Gamecom => (&self.gamecom, Layout::Gamecom, None, None, false),
             System::Odyssey2 => (&self.odyssey2, Layout::Odyssey2, None, None, false),
             System::Intellivision => (&self.intv, Layout::Gamecom, None, None, false),
+            System::VirtualBoy => (&self.vb, Layout::Gamecom, None, None, false),
             System::PcEngine | System::SuperGrafx => {
                 (&self.pce, Layout::PcEngine, None, None, false)
             }
@@ -1107,6 +1130,7 @@ pub(crate) fn interlace_chosen(
             System::MegaDrive | System::MegaCd | System::S32x | System::X32Cd | System::MegaLd,
         ) => (top_session::INTERLACE_KEY, Interlace::Bob),
         Some(System::Tdo) => (INTERLACE_TDO, Interlace::Single),
+        Some(System::Snes) => (INTERLACE_SNES, Interlace::Weave),
         _ => return Interlace::Single,
     };
     game.and_then(|game| config.game_options.get(game))
@@ -1201,6 +1225,7 @@ mod tests {
                 top_runtime::launch::odyssey2::odyssey2_option_schema().1,
             ),
             ("Intellivision", crate::launch::intv::options().1),
+            ("Virtual Boy", crate::launch::vb::options()),
             ("PC Engine", crate::launch::pce::options().1),
             ("PC Engine CD", crate::launch::pce::disc_options().1),
             ("Jaguar", crate::launch::jag::options(false).1),

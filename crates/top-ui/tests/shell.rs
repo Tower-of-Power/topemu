@@ -3604,6 +3604,13 @@ fn a_title_of_the_build_has_no_file_commands() {
             ..UiScript::default()
         };
         script.shell.library.set_games([game(built_in)]);
+        script
+            .shell
+            .library
+            .set_status(top_ui::game_list::LibraryStatus {
+                folders: 1,
+                ..Default::default()
+            });
         script.frame(model, []);
         let page = script.frame(model, []);
         for tab in ["Soundtrack", "ROM hacks"] {

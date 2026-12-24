@@ -107,8 +107,8 @@ use crate::exception::{Exception, Outcome};
 use crate::execute::gate::{self, Call};
 use crate::execute::{Effect, Step, step};
 use crate::fetch::restart;
-use crate::prefetch::{LEAD_ENTRY, Queue};
-use crate::regs::{DR6_BD, DR6_BS, DR6_BT, DR7_GD, IF, Mode, RF, Registers, Seg, TF};
+use crate::prefetch::{FAR, LEAD_ENTRY, Queue};
+use crate::regs::{DR6_BD, DR6_BS, DR6_BT, DR6_DEFINED, DR7_GD, IF, Mode, RF, Registers, Seg, TF};
 use crate::timing::{self, Case, Source};
 use crate::translate::Tlb;
 
@@ -213,6 +213,11 @@ pub struct Cpu {
 }
 
 impl Cpu {
+    /// Tag of the processor in a state file.
+    pub const CHUNK: [u8; 4] = *b"I386";
+    /// Version of its layout there.
+    pub const VERSION: u16 = 1;
+
     /// State after the reset input.
     #[must_use]
     pub const fn reset() -> Self {
@@ -227,6 +232,17 @@ impl Cpu {
             spent: 0,
             queue: Queue::new(),
         }
+    }
+
+    /// Whether every field holds a value that the processor can reach, for a
+    /// check after a state load. No step of a valid processor overflows.
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        self.registers.valid()
+            && self.trap & !DR6_DEFINED == 0
+            && self.tlb.valid()
+            && self.spent < FAR
+            && self.queue.valid()
     }
 
     /// A rising edge on the non-maskable interrupt input.

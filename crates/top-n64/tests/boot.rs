@@ -12,7 +12,7 @@ use top_n64::boot::{ENTRY, Refusal, direct, needs_boot_rom};
 use top_n64::cic::{BOOT_CODE_BYTES, BOOT_CODE_OFFSET, CHECKSUMS, checksum};
 use top_n64::clock::Standard;
 use top_n64::pi::CartridgeBus;
-use top_n64::pif::Cic;
+use top_n64::pif::{Cic, Phase};
 use top_vr4300::{Bus, Cpu, Step};
 
 /// Random bytes that are no program.
@@ -83,7 +83,7 @@ fn an_unknown_boot_code_does_not_start() {
     let result = direct(&mut cpu, &mut board, Standard::Ntsc, &cartridge);
     assert_eq!(result, Err(Refusal::UnknownBootCode));
     assert_eq!(cpu, before);
-    assert_eq!(board.pif_ram, [0; 64]);
+    assert_eq!(board.pif.phase(), Phase::Off);
 }
 
 #[test]
@@ -113,8 +113,8 @@ fn the_state_at_the_entry() {
     assert_eq!(cpu.registers.gpr[29], 0xffff_ffff_a400_1ff0);
     assert_eq!(cpu.cp0.status, 0x3400_0000);
     assert_eq!(cpu.cp0.config, 0x7006_e463);
-    assert_eq!(board.pif_ram[0x24..0x28], [0x00, 0x04, 0x78, 0x78]);
-    assert_eq!(board.pif_ram[0x3f], 0);
+    assert_eq!(board.pif.phase(), Phase::Program);
+    assert_eq!(board.pif.ram, [0; 64]);
 
     assert_eq!(cpu.registers.pc, ENTRY);
     let mut cartridge = Empty;

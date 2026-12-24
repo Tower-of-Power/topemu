@@ -24,7 +24,9 @@ pub use a7800::{
 };
 pub use atari::ConsoleAction;
 pub use calibration::StickCalibration;
-pub use declared::{AxisBinding, AxisSource, DeclaredBindings, HostSource, option_key};
+pub use declared::{
+    AxisBinding, AxisSource, DeclaredBindings, HostSource, SECOND_PAD_KEYS, edit, option_key,
+};
 pub(crate) use declared::{Declared, declared_devices};
 pub use jaguar::{JAG_KEYPAD_FIRST, JAG_KEYPAD_LEGENDS, jag_keypad_button, jag_keypad_key};
 pub use odyssey2::ODYSSEY2_RESET;
@@ -1190,6 +1192,10 @@ pub trait InputProvider: Send {
     /// screen measures.
     fn raw_sticks(&mut self) -> Sticks {
         self.sticks()
+    }
+    /// The triggers in the same way, for a mapping row that waits.
+    fn raw_triggers(&mut self) -> Triggers {
+        self.triggers()
     }
     fn set_trackball(&self, _input: Option<TrackballInput>) {}
     /// Discard buffered gun edges when the emulated timeline changes.

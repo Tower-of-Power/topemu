@@ -22,6 +22,7 @@ top-mb8877 = { path = "../top-mb8877" }
 top-msm58321 = { path = "../top-msm58321" }
 top-opn2 = { path = "../top-opn2" }
 top-state = { path = "../top-state" }
+top-time = { path = "../top-time" }
 top-upd71071 = { path = "../top-upd71071" }
 
 [package.metadata.top-arch]

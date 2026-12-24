@@ -741,6 +741,8 @@ fn timeline(manifest: &DiscManifest) -> BuiltDisc {
         number: track.number,
         control: track.control,
         data: track.data,
+        // Only synthesis and checking read the mode; the fingerprint does not.
+        mode2: false,
         start: track.start,
         index_one: track.index_one,
         indices: track.indices.clone(),
