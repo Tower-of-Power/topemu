@@ -307,6 +307,97 @@ fn screen_saturation() {
 }
 
 #[test]
+fn intermediate_limits_per_axis() {
+    // Each axis has one flag for both limits; the third does not raise the
+    // summary bit. The colour FIFO saturates along.
+    let bits = [(24, 21, 1 << 31), (23, 20, 1 << 31), (22, 19, 0)];
+    for (axis, (bit, colour, error)) in bits.into_iter().enumerate() {
+        let expected = (1 << bit) | (1 << colour) | error;
+        for (input, lm, limit) in [
+            (0x7fff, 0, 0x7fff),
+            (0x7fff, LM, 0x7fff),
+            (-0x7fff, 0, -0x8000),
+            (-0x7fff, LM, 0),
+        ] {
+            let mut gte = Gte::new();
+            let mut values = [0x100, 0, 0, 0];
+            values[axis + 1] = input;
+            ir(&mut gte, values);
+            gte.command(0x3d | lm);
+            assert_eq!(ir_read(&gte)[axis + 1], limit, "{axis} {input}");
+            assert_eq!(flags(&gte), expected, "{axis} {input}");
+        }
+    }
+}
+
+#[test]
+fn colour_limits_per_channel() {
+    for (axis, bit) in [21, 20, 19].into_iter().enumerate() {
+        for (input, byte, flag) in [
+            (0xff0, 0xff, 0),
+            (0x1000, 0xff, 1 << bit),
+            (0, 0, 0),
+            (-16, 0, 1 << bit),
+        ] {
+            let mut gte = Gte::new();
+            let mut values = [0x1000, 0, 0, 0];
+            values[axis + 1] = input;
+            ir(&mut gte, values);
+            gte.command(0x3d | SF);
+            assert_eq!(colours(&gte)[2], byte << (8 * axis), "{axis} {input}");
+            assert_eq!(flags(&gte), flag, "{axis} {input}");
+        }
+    }
+}
+
+#[test]
+fn projection_limits() {
+    // The far side of the depth range.
+    let mut gte = camera();
+    gte.write_control(7, 0x2_0000);
+    gte.command(0x01 | SF);
+    assert_eq!(gte.read_data(19), 0xffff);
+    assert_eq!(flags(&gte), (1 << 31) | (1 << 22) | (1 << 18));
+    // The other two screen edges.
+    let mut gte = camera();
+    vector(&mut gte, 0, [-0x7000, 0x7000, 0]);
+    gte.command(0x01 | SF);
+    assert_eq!(gte.read_data(14), halves(-0x400, 0x3ff));
+    assert_eq!(flags(&gte), (1 << 31) | (1 << 14) | (1 << 13));
+    // A negative depth cue stops at zero.
+    let mut gte = camera();
+    gte.write_control(27, halves(-0x100, 0));
+    gte.command(0x01 | SF);
+    assert_eq!(ir_read(&gte)[0], 0);
+    assert_eq!(flags(&gte), 1 << 12);
+    // The 32-bit accumulator has one flag for each side.
+    for (dqa, dqb, bit) in [(0x100, 0x7fff_ffff, 16), (-0x100, 0x8000_0000, 15)] {
+        let mut gte = camera();
+        gte.write_control(27, halves(dqa, 0));
+        gte.write_control(28, dqb);
+        gte.command(0x01 | SF);
+        assert_eq!(flags(&gte) & (3 << 15), 1 << bit);
+        assert_ne!(flags(&gte) & (1 << 31), 0);
+    }
+}
+
+#[test]
+fn accumulator_limits_per_axis() {
+    for axis in 0..3u8 {
+        for (input, translation, bit) in [(1, 0x7fff_ffff, 30), (-1, 0x8000_0000, 27)] {
+            let mut gte = Gte::new();
+            let mut rows = [0; 9];
+            rows[usize::from(axis) * 3] = 0x7fff;
+            matrix(&mut gte, ROTATION, rows);
+            vector(&mut gte, 0, [input, 0, 0]);
+            gte.write_control(5 + axis, translation);
+            gte.command(0x12 | SF);
+            assert_eq!(flags(&gte) & 0x7e00_0000, 1 << (bit - axis));
+        }
+    }
+}
+
+#[test]
 fn normal_clip_and_average_depth() {
     let mut gte = Gte::new();
     for (index, x, y) in [(12, 0, 0), (13, 10, 0), (14, 0, 10)] {
@@ -383,20 +474,6 @@ fn matrix_multiply_selectors() {
     ir(&mut gte, [7, 0, 0, 0]);
     vector(&mut gte, 0, [1, 2, 3]);
     assert_eq!(multiply(&mut gte, 3, 0, 3), [37, 18, 30]);
-}
-
-#[test]
-fn accumulator_overflow() {
-    let mut gte = Gte::new();
-    matrix(&mut gte, ROTATION, [0x7fff, 0, 0, 0, 0, 0, 0, 0, 0]);
-    vector(&mut gte, 0, [1, 0, 0]);
-    gte.write_control(5, 0x7fff_ffff);
-    gte.command(0x12 | SF);
-    assert_eq!(flags(&gte) & 0x7e00_0000, 1 << 30);
-    vector(&mut gte, 0, [-1, 0, 0]);
-    gte.write_control(5, 0x8000_0000);
-    gte.command(0x12 | SF);
-    assert_eq!(flags(&gte) & 0x7e00_0000, 1 << 27);
 }
 
 /// Identity light and colour matrices, a normal of (0.5, 0.25, 0.125).
