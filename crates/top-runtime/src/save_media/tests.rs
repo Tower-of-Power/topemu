@@ -190,6 +190,24 @@ fn a_replaced_file_is_left_and_the_player_is_told_once() {
 }
 
 #[test]
+fn a_replaced_clock_file_keeps_the_memory_from_being_written() {
+    let dir = Scratch::new();
+    let mut session = start(&dir.0);
+    let mut media = media(&mut session);
+    session.set.confirm(FLASH, &[1; 4]);
+    session.clock = Some(vec![1]);
+    media.commit(Duration::ZERO, &mut session).unwrap();
+    fs::write(dir.0.join("b.rtc"), [9]).unwrap();
+    session.set.confirm(FLASH, &[2; 4]);
+    session.clock = Some(vec![2]);
+    media.commit(Duration::ZERO, &mut session).unwrap();
+    assert_eq!(session.set.detached(FLASH), Some(DetachReason::Replaced));
+    assert_eq!(read(&dir.0, "b.sav"), [1; 4]);
+    assert_eq!(read(&dir.0, "b.rtc"), [9]);
+    media.close(&mut session).unwrap();
+}
+
+#[test]
 fn a_crash_between_the_copy_and_the_rename_loses_nothing() {
     let dir = Scratch::new();
     fs::write(dir.0.join("a.sav"), [1; 4]).unwrap();

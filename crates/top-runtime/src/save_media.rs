@@ -7,7 +7,7 @@
 //!
 //! # Rules
 //!
-//! 1. A file is locked from [`SaveStore::attach`] until the session ends. If
+//! 1. A medium is locked from [`SaveStore::attach`] until the session ends. If
 //!    another process or another machine has it, the medium starts detached with
 //!    the bytes of the file. Without locks in the file system, rule 2 remains.
 //! 2. Before a write, the file must hold what this session read or wrote last.
@@ -369,7 +369,8 @@ type Replace = dyn FnMut(&Path, &[u8]) -> io::Result<()> + Send;
 
 struct Job {
     id: SaveId,
-    /// Number of the write in the set. `None` for a clock part alone.
+    /// Number of the write in the set. `None` for a clock part alone. If that
+    /// fails, the next one is made anew, because the time has moved on.
     write: Option<u64>,
     memory: Option<Arc<[u8]>>,
     clock: Option<Vec<u8>>,
