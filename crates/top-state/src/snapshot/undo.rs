@@ -85,7 +85,7 @@ impl UndoRecord {
         let (mut left, mut right) = (self.differences(), older.differences());
         let (mut a, mut b) = (left.next(), right.next());
         loop {
-            let order = match (a, b) {
+            let side = match (a, b) {
                 (None, None) => break,
                 (Some(_), None) => Ordering::Less,
                 (None, Some(_)) => Ordering::Greater,
@@ -93,14 +93,14 @@ impl UndoRecord {
             };
             let start = joined.bytes.len();
             let mut place = None;
-            if order.is_le()
+            if side.is_le()
                 && let Some((at, bytes)) = a
             {
                 joined.bytes.extend_from_slice(bytes);
                 place = Some(at);
                 a = left.next();
             }
-            if order.is_ge()
+            if side.is_ge()
                 && let Some((at, bytes)) = b
             {
                 if place.is_none() {

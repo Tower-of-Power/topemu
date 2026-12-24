@@ -1549,7 +1549,7 @@ mod tests {
             let mut records: Vec<UndoRecord> = Vec::new();
             let mut state = 0xD1B5_4A32_D192_ED03_u64;
             for round in 0..200 {
-                for _ in 0..1 + round % 7 {
+                for _ in 0..=round % 7 {
                     step_machine(&mut live, &mut state);
                     // Another consumer in between must not disturb the mirror.
                     let root = fresh_hash(&mut live);
