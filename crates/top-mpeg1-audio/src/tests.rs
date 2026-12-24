@@ -5,6 +5,10 @@ extern crate std;
 
 use std::vec::Vec;
 
+use top_state::{Pod, Put};
+
+use crate::bits::Bits;
+use crate::frame::{granule, table};
 use crate::vectors::{VECTORS, Vector};
 use crate::{Audio, CODED_BYTES, Emphasis, FrameInfo, Header, Layer, MAX_SAMPLES, Mode, Step};
 
@@ -62,7 +66,7 @@ fn vector(name: &str) -> &'static Vector {
 #[test]
 fn vectors_decode_exactly() {
     for vector in VECTORS {
-        let decoded = decode(&mut Audio::COLD, vector.stream, usize::MAX);
+        let decoded = decode(&mut Audio::default(), vector.stream, usize::MAX);
         assert_eq!(decoded.samples.len(), vector.samples, "{}", vector.name);
         assert!(!decoded.frames.iter().any(|frame| frame.damaged));
         assert_eq!(hash(&decoded.samples), vector.hash, "{}", vector.name);
@@ -74,7 +78,7 @@ fn vectors_decode_exactly() {
 fn the_split_of_the_input_does_not_matter() {
     for vector in VECTORS {
         for piece in [1, 7, 100] {
-            let decoded = decode(&mut Audio::COLD, vector.stream, piece);
+            let decoded = decode(&mut Audio::default(), vector.stream, piece);
             assert_eq!(
                 hash(&decoded.samples),
                 vector.hash,
@@ -85,14 +89,25 @@ fn the_split_of_the_input_does_not_matter() {
     }
 }
 
+struct Bytes(Vec<u8>);
+
+impl Put for Bytes {
+    fn put(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
+    }
+}
+
 #[test]
-fn a_copied_state_continues() {
+fn a_saved_state_continues() {
     let stream = vector("two_table_30_joint").stream;
-    let whole = decode(&mut Audio::COLD, stream, 64).samples;
+    let whole = decode(&mut Audio::default(), stream, 64).samples;
     let mut first = Audio::COLD;
     let (head, tail) = stream.split_at(1000);
     let mut samples = decode(&mut first, head, 64).samples;
-    let mut second = first;
+    let mut saved = Bytes(Vec::new());
+    first.put(&mut saved);
+    let mut second = Audio::COLD;
+    second.get(&mut &saved.0[..]).expect("a whole state");
     samples.extend(decode(&mut second, tail, 64).samples);
     assert_eq!(samples, whole);
 }
@@ -146,7 +161,7 @@ fn junk_is_passed_over() {
     let junk = stream.len();
     stream.extend_from_slice(vector.stream);
     for piece in [1, 5000] {
-        let decoded = decode(&mut Audio::COLD, &stream, piece);
+        let decoded = decode(&mut Audio::default(), &stream, piece);
         assert_eq!(decoded.skipped, junk);
         assert_eq!(hash(&decoded.samples), vector.hash);
         assert_eq!(decoded.frames[0].stream_offset, junk as u64);
@@ -158,7 +173,7 @@ fn a_wrong_check_code_gives_silence_and_keeps_the_time() {
     let vector = vector("two_table_8_joint");
     let mut stream = Vec::from(vector.stream);
     stream[6] ^= 0x10;
-    let decoded = decode(&mut Audio::COLD, &stream, 512);
+    let decoded = decode(&mut Audio::default(), &stream, 512);
     let damaged: Vec<bool> = decoded.frames.iter().map(|frame| frame.damaged).collect();
     assert_eq!(damaged, [true, false]);
     assert_eq!(decoded.samples.len(), vector.samples);
@@ -180,7 +195,7 @@ fn noise_never_panics() {
                 stream.push(x.to_be_bytes()[1]);
             }
         }
-        let decoded = decode(&mut Audio::COLD, &stream, CODED_BYTES + 1);
+        let decoded = decode(&mut Audio::default(), &stream, CODED_BYTES + 1);
         assert_eq!(decoded.frames.len(), 12);
     }
 }
@@ -194,4 +209,49 @@ fn restored_values_are_checked() {
     audio = Audio::COLD;
     audio.key = 0xfffb_0000;
     assert!(!audio.is_valid());
+    audio = Audio::COLD;
+    audio.synthesis.newest = 1;
+    assert!(!audio.is_valid());
+}
+
+/// Sub-bands by bit rate per channel, on both sides of every step.
+#[test]
+fn the_rate_chooses_the_table() {
+    // Single channel headers of layer II, bit rate index 1 to 14.
+    let per_channel = [
+        32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384,
+    ];
+    for (index, kbit) in (1_u32..).zip(per_channel) {
+        for (rate, low, high) in [(0, 8, 30), (1, 8, 27), (2, 12, 30)] {
+            let header = Header::parse(0xfffd_00c0 | index << 12 | rate << 10).expect("valid");
+            assert_eq!(header.kbit, kbit);
+            let bands = match kbit {
+                ..56 => low,
+                56..96 => 27,
+                _ => high,
+            };
+            assert_eq!(table(header).last().map(|row| row.0), Some(bands));
+        }
+    }
+    // Stereo halves the rate; 32 kbit/s for two channels is the low table.
+    let stereo = |index: u32| Header::parse(0xfffd_0000 | index << 12).expect("valid");
+    let bands = [1, 6, 7, 9, 10].map(|index| table(stereo(index)).last().map(|row| row.0));
+    assert_eq!(bands, [8, 8, 27, 27, 30].map(Some));
+}
+
+#[test]
+fn a_shared_code_out_of_range_is_damage() {
+    for (levels, width) in [(3_u32, 5_u32), (5, 7), (9, 10)] {
+        let all = levels.pow(3);
+        for code in [0, 1, all - 1, all, (1 << width) - 1] {
+            let bytes = (code << (32 - width)).to_be_bytes();
+            let digits = [
+                code % levels,
+                code / levels % levels,
+                code / levels / levels,
+            ];
+            let expected = (code < all).then_some(digits);
+            assert_eq!(granule(&mut Bits::new(&bytes), levels), expected);
+        }
+    }
 }

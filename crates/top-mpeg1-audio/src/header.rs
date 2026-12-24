@@ -58,6 +58,7 @@ pub enum Emphasis {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(clippy::struct_excessive_bools, reason = "the bits of the header")]
 pub struct Header {
     pub layer: Layer,
     pub protected: bool,

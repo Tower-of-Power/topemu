@@ -86,8 +86,8 @@
 //! 8. **Check code.** CRC-16 with x^16 + x^15 + x^2 + 1 from all ones over the
 //!    last two header bytes, the allocation and the selection fields \[1]
 //!    §B.2. In layer I it covers the allocation \[3].
-//! 9. **Scale factor index 63** is forbidden. It continues the formula of
-//!    quirk 2 (project contract).
+//! 9. **Scale factor index 63**, and a sample code of all ones in layer I, are
+//!    forbidden. They continue the formula of quirk 2 (project contract).
 //! 10. **Refused.** Layer III, the lower sampling rates of ISO/IEC 13818-3,
 //!     and free format, whose header does not give the length. They count as
 //!     a wrong header.

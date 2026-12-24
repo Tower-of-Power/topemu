@@ -13,7 +13,7 @@ pub(crate) struct Synthesis {
     /// Matrix outputs in Q24, a ring that grows towards lower indices.
     line: [[i32; LINE]; 2],
     /// Index of the newest value, a multiple of 64.
-    newest: u32,
+    pub(crate) newest: u32,
 }
 
 pod_struct!(Synthesis {

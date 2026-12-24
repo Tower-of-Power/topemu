@@ -14,7 +14,7 @@ pub(crate) type Bands = [[[i32; BANDS]; SLOTS]; 2];
 pub(crate) const SILENCE: Bands = [[[0; BANDS]; SLOTS]; 2];
 
 /// Levels by allocation value from 1 up, for the rows of the tables.
-type Row = &'static [u32];
+pub(crate) type Row = &'static [u32];
 const WIDE: Row = &[
     3, 7, 15, 31, 63, 127, 255, 511, 1023, 2047, 4095, 8191, 16383, 32767, 65535,
 ];
@@ -29,13 +29,13 @@ const LOW: Row = &[
 const LOW_REST: Row = &[3, 5, 9, 15, 31, 63, 127];
 
 /// A layer II allocation table: its rows with the sub-band where each ends.
-type Table = &'static [(usize, Row)];
+pub(crate) type Table = &'static [(usize, Row)];
 const TABLE_27: Table = &[(3, WIDE), (11, MIDDLE), (23, NARROW), (27, TOP)];
 const TABLE_30: Table = &[(3, WIDE), (11, MIDDLE), (23, NARROW), (30, TOP)];
 const TABLE_8: Table = &[(2, LOW), (8, LOW_REST)];
 const TABLE_12: Table = &[(2, LOW), (12, LOW_REST)];
 
-fn table(header: Header) -> Table {
+pub(crate) fn table(header: Header) -> Table {
     let per_channel = usize::from(header.kbit) / header.mode.channels();
     match (per_channel, header.sample_hz) {
         (..56, 32_000) => TABLE_12,
@@ -151,6 +151,8 @@ fn layer_one(
                 if width == 0 {
                     continue;
                 }
+                // All ones is not a sample, but nothing says that the frame
+                // is wrong then; it continues the formula like scale 63.
                 let code = bits.take(width);
                 let targets = if band < bound {
                     channel..channel + 1
@@ -168,12 +170,13 @@ fn layer_one(
 }
 
 /// Three samples of one sub-band. `None` for a shared code out of range.
-fn granule(bits: &mut Bits<'_>, levels: u32) -> Option<[u32; 3]> {
+pub(crate) fn granule(bits: &mut Bits<'_>, levels: u32) -> Option<[u32; 3]> {
     let shared = match levels {
         3 => 5,
         5 => 7,
         9 => 10,
         _ => {
+            // Every other count in the tables is one less than a power of two.
             let width = levels.count_ones();
             return Some([bits.take(width), bits.take(width), bits.take(width)]);
         }
