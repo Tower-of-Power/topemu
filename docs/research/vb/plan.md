@@ -4,7 +4,7 @@
 - **Date:** 2026-12-23
 - **Status:** in execution. Epic [#2808](https://github.com/Tower-of-Power/topemu/issues/2808); the tickets of milestone 1 (chips and board) are its sub-issues, later milestones are in its checklist.
 - **Research:** [README.md](README.md). **Unknown range:** U-4120..U-4179 (U-4120..U-4132 filed).
-- **State (2026-12-24):** `top-vsu`, `top-vip`, `top-vb` and `top-machine-vb` are workspace members with unit tests. The chips and the board units are complete to the documentation, and the game pak is `top_cart::vb`. Milestone 1 is done. K5 is done: `top-machine-vb` runs on the console profile of `top-v810`. Registers 29 and 31 of the processor (U-4122) and the wait states (U-4121) are open. The machine is not in the kernel yet, and no console software has been run.
+- **State (2026-12-24):** `top-vsu`, `top-vip`, `top-vb` and `top-machine-vb` are workspace members with unit tests. The chips and the board units are complete to the documentation, and the game pak is `top_cart::vb`. Milestone 1 is done. K5 is done: `top-machine-vb` runs on the console profile of `top-v810`. Bus waits have one place in the machine and cost nothing in timing revision 1 (U-4121). Registers 29 and 31 of the processor (U-4122) are open. The machine is not in the kernel yet, and no console software has been run.
 
 ## 1. Scope
 

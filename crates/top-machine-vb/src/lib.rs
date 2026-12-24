@@ -23,8 +23,11 @@
 //! 1. **Interrupts.** The board units and the video chip present five
 //!    request lines; the highest level goes to the processor's interrupt
 //!    input before every processor phase.
-//! 2. **Bus beats are applied at the request**, with no wait states. The
-//!    waits of WCR and the per-region access times are U-4121.
+//! 2. **Bus beats are applied at the request.** The parts first run for the
+//!    clocks that [`bus::wait_clocks`] gives for the region and WCR. They are
+//!    zero in this revision: the reference emulator charges the 16-bit bus
+//!    counts of the processor and no waits, and nobody has measured a console
+//!    (U-4121).
 //! 3. **The I/O space** of the processor is routed like memory: the board
 //!    has one address space.
 //! 4. **Byte access to the video chip.** A byte read takes its lane of

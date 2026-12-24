@@ -5,9 +5,19 @@
 use top_cart::vb::Pak;
 use top_v810::{Beat, BusResult, Width};
 use top_vb::board::Board;
-use top_vb::map::{Region, decode, hardware_register};
+use top_vb::map::{Region, WaitControl, decode, hardware_register};
 use top_vip::Vip;
 use top_vsu::Vsu;
+
+/// Processor clocks one bus beat waits on top of the processor's own count
+/// (behaviour 2). Revision 1 of the timing charges none: the reference
+/// emulator charges none and no measurement exists (U-4121). This is the only
+/// place that decides it. Another answer changes the behaviour epoch.
+#[must_use]
+pub const fn wait_clocks(region: Region, wait: WaitControl) -> u32 {
+    let _ = (region, wait);
+    0
+}
 
 /// Everything the processor can address.
 #[derive(Clone, Debug)]
@@ -28,6 +38,12 @@ impl Parts {
             board: Board::new(),
             pak,
         }
+    }
+
+    /// Clocks the beat at an address waits, with WCR as it stands.
+    #[must_use]
+    pub const fn wait_clocks(&self, address: u32) -> u32 {
+        wait_clocks(decode(address).0, self.board.wait)
     }
 
     /// Read one byte. Reads have no side effects on any part today.
