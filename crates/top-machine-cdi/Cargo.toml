@@ -16,6 +16,7 @@ top-bus = { path = "../top-bus" }
 top-cdi = { path = "../top-cdi" }
 top-cdic = { path = "../top-cdic" }
 top-core = { path = "../top-core", default-features = false }
+top-disc = { path = "../top-disc" }
 top-m48t08 = { path = "../top-m48t08" }
 top-m68000 = { path = "../top-m68000" }
 top-mcd212 = { path = "../top-mcd212" }
@@ -25,4 +26,4 @@ top-time = { path = "../top-time" }
 
 [package.metadata.top-arch]
 layer = "machine"
-deps = ["top-cdi", "top-cdic", "top-core", "top-m48t08", "top-m68000", "top-mcd212", "top-scc68070"]
+deps = ["top-cdi", "top-cdic", "top-core", "top-disc", "top-m48t08", "top-m68000", "top-mcd212", "top-scc68070"]
