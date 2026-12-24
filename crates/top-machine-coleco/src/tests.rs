@@ -42,11 +42,11 @@ fn machine(expansion: Expansion) -> Board {
 }
 
 fn read_port(machine: &mut Board, tick: u64, port: u8) -> u8 {
-    machine.read_port(tick, port, |_| {}).unwrap()
+    machine.read_port(tick, port, &mut ()).unwrap()
 }
 
 fn write_port(machine: &mut Board, tick: u64, port: u8, value: u8) {
-    machine.write_port(tick, port, value, |_| {}).unwrap();
+    machine.write_port(tick, port, value, &mut ()).unwrap();
 }
 
 #[test]
@@ -118,7 +118,7 @@ fn frame_interrupt_holds_nmi_until_the_status_read() {
     write_port(&mut machine, 2_000, 0xbf, 0x81);
     assert!(!machine.nmi_asserted());
     let tick = VideoStandard::Ntsc.field_ticks();
-    machine.advance_video(tick, |_| {}).unwrap();
+    machine.advance_video(tick, &mut ()).unwrap();
     assert!(machine.nmi_asserted());
     assert_ne!(read_port(&mut machine, tick, 0xbf) & 0x80, 0);
     assert!(!machine.nmi_asserted());
@@ -206,7 +206,7 @@ fn every_sound_port_reaches_the_sound_chip() {
         write_port(&mut machine, tick, port, 0x90 | attenuation);
         // The chip takes the byte within its next 32 clocks.
         tick += 32 * u64::from(timing::PSG_INPUT_TICKS);
-        machine.advance_sound(tick);
+        machine.advance_sound(tick, &mut ());
         assert_eq!(machine.sound().tone_registers().1[0], attenuation);
     }
 }
@@ -279,11 +279,11 @@ fn module_sound_clock_does_not_depend_on_the_cuts() {
     let mut reached = 0;
     for step in 1..=400u64 {
         let target = step * 1_237;
-        whole.advance_sound(target);
+        whole.advance_sound(target, &mut ());
         // 1,237 is no multiple of the 90-tick clock, nor is 77.
         while reached < target {
             reached = (reached + 77).min(target);
-            cut.advance_sound(reached);
+            cut.advance_sound(reached, &mut ());
         }
         assert_eq!(whole.module_sound(), cut.module_sound());
         levels.extend(whole.module_sound().map(|output| output.a));
