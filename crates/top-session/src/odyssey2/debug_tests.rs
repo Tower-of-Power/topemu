@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use core::num::NonZeroU64;
 
-use top_core::odyssey2::{CHARACTER_ROM_LEN, CharacterRom, FIRMWARE_LEN, Model};
+use top_core::odyssey2::{CHARACTER_ROM_LEN, Cartridge, CharacterRom, FIRMWARE_LEN, Model};
 use top_host_api::{
     CoreSession, FrameOutputs, PcmBatch, ResetKind, RunControl, RunOutcome, VideoOut,
 };
@@ -11,6 +11,10 @@ use crate::odyssey2::Odyssey2Boot;
 
 /// Calls a subroutine that counts in R5, and counts in R4.
 fn session() -> Odyssey2Session {
+    session_with(None)
+}
+
+fn session_with(cartridge: Option<Cartridge>) -> Odyssey2Session {
     let mut firmware = Box::new([0; FIRMWARE_LEN]);
     firmware[..2].copy_from_slice(&[0x04, 0x10]); // $000: JMP $010
     firmware[0x10..0x15].copy_from_slice(&[
@@ -24,7 +28,7 @@ fn session() -> Odyssey2Session {
             model: Model::Odyssey2,
             firmware,
             characters: CharacterRom([0; CHARACTER_ROM_LEN]),
-            cartridge: None,
+            cartridge,
         },
         NonZeroU64::MIN,
     )
@@ -354,4 +358,116 @@ fn a_listing_follows_the_code() {
         let text = session.disassemble(CPU, row.pc, &row.bytes);
         assert_eq!(text.as_deref(), Some(row.text.as_str()));
     }
+}
+
+/// 4 KiB: bank 0 goes to bank 1 and bank 1 to bank 0, at the same addresses.
+fn two_banks() -> Odyssey2Session {
+    let mut dump = alloc::vec![0; 0x1000];
+    for (bank, select) in dump.chunks_exact_mut(0x800).zip([0xfd, 0xfc]) {
+        // $400: MOV A,#select; OUTL P1,A; JMP $400
+        bank[..5].copy_from_slice(&[0x23, select, 0x39, 0x84, 0x00]);
+    }
+    let mut session = session_with(Some(Cartridge::from_dump(dump).unwrap()));
+    let entry = RegisterPoke {
+        master: CPU,
+        name: "PC",
+        value: 0x400,
+    };
+    session.poke_registers(&[entry]).unwrap();
+    session
+}
+
+fn execute(space: AddressSpace, address: u64) -> Rule {
+    Rule {
+        source: CPU,
+        selector: RuleSelector::Access {
+            space: AccessSpace::Architectural(space),
+            addresses: address..=address,
+            kind: AccessKind::Execute,
+            lanes: 0,
+            phase: AccessPhase::Post,
+            value: None,
+            status: None,
+            action: RuleAction::Stop,
+        },
+    }
+}
+
+#[test]
+fn a_breakpoint_in_the_image_stops_in_its_bank_only() {
+    let mut session = two_banks();
+    let id = session.set_rule(execute(CARTRIDGE, 0x803)).unwrap();
+    for _ in 0..3 {
+        let reason = stop(&mut session);
+        assert_eq!(reason.stops[0].rule_id, id);
+        assert!(matches!(
+            reason.stops[0].detail,
+            StopDetail::Access {
+                space: AccessSpace::Architectural(CARTRIDGE),
+                address: 0x803,
+                kind: AccessKind::Execute,
+                ..
+            }
+        ));
+        assert_eq!(pc(&session), 0x403);
+        assert_eq!(session.machine().cartridge_bank(), 1);
+        let shown = session.odyssey2_processor().unwrap().cartridge.unwrap();
+        assert_eq!((shown.bank, shown.banks, shown.next), (1, 2, Some(0x803)));
+        assert_eq!(
+            session.odyssey2_bank_rule().unwrap(),
+            execute(CARTRIDGE, 0x803)
+        );
+    }
+    // The other bank uses the same address.
+    session.clear_rule(id).unwrap();
+    let program = execute(space_id(Space::Program), 0x403);
+    session.set_rule(program).unwrap();
+    let mut banks = [0; 4].map(|_: u8| {
+        stop(&mut session);
+        session.machine().cartridge_bank()
+    });
+    banks.sort_unstable();
+    assert_eq!(banks, [0, 0, 1, 1]);
+}
+
+#[test]
+fn a_bank_change_is_an_access() {
+    let mut session = two_banks();
+    let rule = watch(Space::Port, 0, AccessKind::Write);
+    session.set_rule(rule).unwrap();
+    for _ in 0..4 {
+        let reason = stop(&mut session);
+        let StopDetail::Access { value, .. } = reason.stops[0].detail else {
+            panic!("{:?}", reason.stops[0].detail);
+        };
+        assert_eq!(value, Some(session.machine().cartridge_bank().into()));
+    }
+}
+
+#[test]
+fn the_image_is_a_space_of_a_cartridge_only() {
+    let empty = session();
+    assert_eq!(empty.memory_len(CARTRIDGE), None);
+    assert!(empty.odyssey2_bank_rule().is_err());
+    let mut session = session();
+    assert!(session.set_rule(execute(CARTRIDGE, 0)).is_err());
+
+    let mut session = two_banks();
+    assert_eq!(session.memory_len(CARTRIDGE), Some(0x1000));
+    let mut seen = [0; 2];
+    session.peek(CARTRIDGE, 0x800, &mut seen).unwrap();
+    assert_eq!(seen, [0x23, 0xfc]);
+    assert!(session.peek(CARTRIDGE, 0xfff, &mut seen).is_err());
+    assert_eq!(
+        session.edit_memory(CARTRIDGE, 0, &[0]),
+        Err(DebugError::Refused)
+    );
+    let outside = execute(CARTRIDGE, 0x1000);
+    assert_eq!(session.set_rule(outside), Err(DebugError::InvalidTarget));
+    let mut read = execute(CARTRIDGE, 0);
+    let RuleSelector::Access { kind, .. } = &mut read.selector else {
+        unreachable!();
+    };
+    *kind = AccessKind::Read;
+    assert_eq!(session.set_rule(read), Err(DebugError::Unsupported));
 }
