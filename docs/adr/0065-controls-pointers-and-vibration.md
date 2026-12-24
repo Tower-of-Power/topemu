@@ -304,6 +304,21 @@ from the guest's own pixels and not from the window. Off the picture the value
 is 0. A binding "Aim at a lamp" gives 65535, because any bright source fires the
 real rifle (U-4248).
 
+Notes of 2026-12-24, from step 7:
+
+- The desktop publishes its pointer for a probe as it does for a gun, over the
+  whole picture (`top_gfx::LIGHT_SURFACE`). Just before the latch the runtime
+  measures the last complete field there (`top_gfx::light_at`), in integers. A
+  field that is not there yet is dark.
+- **The level is input like any other.** It is in the `Device` sample, so a
+  movie holds it and a playback uses that one. A playback never measures.
+- `trigger` and `light` go in one sample. By default the main mouse button is
+  the pad-B action of a device with a probe, and that action has no pad button or
+  key: the first player's pad has the same button. The player can bind one.
+- A key or button bound to `light` is the binding "Aim at a lamp".
+- An overlay is not measured: it is not in the guest's pixels.
+- On a bench a probe sees no picture until step 8.
+
 **4.3 Relative pointers** (a mouse, a trackball) are `Relative` slots. The
 desktop captures the host mouse while a relative control is bound to it, as
 today.
@@ -710,7 +725,9 @@ came with step 3.
   and step 7 its rifle.
 - **For the PlayStation:** step 1 for the session, steps 2 and 3 for the
   desktop, and step 5 for vibration.
-- Steps 2, 5 and 6 need only step 1. Step 4 needs 3. Step 7 needs 3 and 6.
+- Steps 2, 5 and 6 need only step 1. Step 4 needs 3. Step 7 needs
+  only 3 (note of 2026-12-24: a probe is an axis, so it does not wait for the
+  pointer of step 6).
 - **Steps that ask the guardian for a turn:** 2, 3 and 4, which touch
   `rt/input.rs`, `rt/config.rs` and the mapping page, as every desktop entry
   does; 5, which changes `Level::Rumble` in `top-bus` under the Game Boy

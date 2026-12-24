@@ -61,6 +61,10 @@ pub enum HostMove {
         axis: Axis,
         positive: bool,
     },
+    /// The light under the pointer.
+    PointerLight,
+    /// The main button of the pointer.
+    PointerPress,
 }
 
 /// The ways that a control moves.
@@ -158,6 +162,8 @@ pub fn moves(sources: &[HostSource], way: Way) -> Vec<HostMove> {
                     positive.then_some(HostMove::Trigger { slot, side })
                 }
                 AxisSource::Mouse(axis) => Some(HostMove::Mouse { axis, positive }),
+                AxisSource::PointerLight => positive.then_some(HostMove::PointerLight),
+                AxisSource::PointerPress => positive.then_some(HostMove::PointerPress),
                 AxisSource::Controls { low, high } => {
                     if positive { high } else { low }.map(HostMove::Control)
                 }
@@ -196,7 +202,9 @@ pub fn clear(row: &mut Vec<HostSource>, way: Way) {
     row.retain(|source| match source {
         HostSource::Axis(binding) => match binding.source {
             AxisSource::Controls { .. } => true,
-            AxisSource::Trigger { .. } => (way == Way::High) == binding.invert,
+            AxisSource::Trigger { .. } | AxisSource::PointerLight | AxisSource::PointerPress => {
+                (way == Way::High) == binding.invert
+            }
             AxisSource::None | AxisSource::Stick { .. } | AxisSource::Mouse(_) => false,
         },
         HostSource::Control(_) => true,
@@ -242,6 +250,8 @@ pub fn assign(row: &mut Vec<HostSource>, kind: ControlKind, way: Way, by: HostMo
         } => (AxisSource::Stick { slot, stick, axis }, positive),
         HostMove::Trigger { slot, side } => (AxisSource::Trigger { slot, side }, true),
         HostMove::Mouse { axis, positive } => (AxisSource::Mouse(axis), positive),
+        HostMove::PointerLight => (AxisSource::PointerLight, true),
+        HostMove::PointerPress => (AxisSource::PointerPress, true),
     };
     if action {
         drop_controls(row, way, |old| !old.is_key());
@@ -253,6 +263,7 @@ pub fn assign(row: &mut Vec<HostSource>, kind: ControlKind, way: Way, by: HostMo
         };
         let replaced = match by {
             HostMove::Mouse { .. } => matches!(binding.source, AxisSource::Mouse(_)),
+            HostMove::PointerLight | HostMove::PointerPress => binding.source == source,
             // The trigger of the other way stays.
             HostMove::Trigger { .. } if matches!(binding.source, AxisSource::Trigger { .. }) => {
                 binding.invert != high
@@ -483,7 +494,10 @@ impl HostSource {
                 AxisSource::Controls { low, high } => {
                     low.and_then(of).or_else(|| high.and_then(of))
                 }
-                AxisSource::None | AxisSource::Mouse(_) => None,
+                AxisSource::None
+                | AxisSource::Mouse(_)
+                | AxisSource::PointerLight
+                | AxisSource::PointerPress => None,
             },
         }
     }
@@ -508,7 +522,10 @@ impl HostSource {
                 AxisSource::Controls { low, high } => {
                     [low, high].into_iter().flatten().for_each(one);
                 }
-                AxisSource::None | AxisSource::Mouse(_) => {}
+                AxisSource::None
+                | AxisSource::Mouse(_)
+                | AxisSource::PointerLight
+                | AxisSource::PointerPress => {}
             },
         }
     }
