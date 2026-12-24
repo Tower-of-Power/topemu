@@ -356,3 +356,56 @@ fn a_cut_between_split_cycles_resumes_the_same_operand() {
     resumed.complete_waiting_transfer(0x2222_0000, crate::bus::Port::Word);
     assert_eq!(resumed.bus.pipe.holding, 0x1111_2222);
 }
+
+#[test]
+fn the_rmw_lock_holds_with_no_transfer_open() {
+    let mut cpu = Cpu::new(0x1000);
+    cpu.lock_rmw();
+    cpu.bus.open(crate::bus::BusUnit::read_request(
+        0x0400,
+        Size::Byte,
+        FC_SUPERVISOR_DATA,
+    ));
+    run_until_waiting(&mut cpu);
+    assert!(cpu.rmw_locked());
+    cpu.complete_waiting_transfer(0x8000_0000, crate::bus::Port::Long);
+    assert!(cpu.bus.transfer.is_none());
+    assert!(cpu.rmw_locked());
+    let run = cpu.run(8);
+    assert_eq!(run.clocks, 8);
+    assert!(cpu.bus.transfer.is_none());
+    assert!(cpu.rmw_locked());
+    cpu.bus.open(crate::bus::BusUnit::write_request(
+        0x0400,
+        Size::Byte,
+        FC_SUPERVISOR_DATA,
+        0x80,
+    ));
+    run_until_waiting(&mut cpu);
+    assert!(cpu.rmw_locked());
+    cpu.complete_waiting_transfer(0, crate::bus::Port::Long);
+    cpu.unlock_rmw();
+    assert!(!cpu.rmw_locked());
+}
+
+#[test]
+fn a_cut_while_the_rmw_lock_is_held_keeps_the_lock() {
+    let mut cpu = Cpu::new(0x1000);
+    cpu.lock_rmw();
+    let saved = save(&cpu);
+    let resumed = restore(&saved);
+    assert!(resumed.rmw_locked());
+    assert!(resumed.bus.transfer.is_none());
+}
+
+#[test]
+fn prefetch_does_not_start_while_the_rmw_lock_is_held() {
+    let mut cpu = Cpu::new(0x1000);
+    cpu.lock_rmw();
+    let run = cpu.run(16);
+    assert_eq!(run.clocks, 16);
+    assert!(cpu.bus.transfer.is_none());
+    cpu.unlock_rmw();
+    let _ = cpu.run(1);
+    assert!(cpu.bus.transfer.is_some());
+}

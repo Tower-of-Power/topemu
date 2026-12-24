@@ -26,6 +26,11 @@
 //! reset vector reads are C-16. Bus error is a separate machine call and
 //! belongs to C-17; this form has no such input.
 //!
+//! [`Cpu::rmw_locked`] is true while a read-modify-write sequence holds
+//! the bus, including the clocks between the read and the write when no
+//! transfer is open. The machine reads that flag; whether Alice respects
+//! the lock is `U-4908`. (ADR-0057 section 5.)
+//!
 //! # Known gaps
 //!
 //! 1. A resolve step costs one clock more when it overlaps a transfer;
@@ -155,6 +160,22 @@ impl Cpu {
     #[must_use]
     pub fn waiting_transfer(&self) -> Option<crate::bus::Transfer> {
         self.bus.waiting()
+    }
+
+    /// True while a read-modify-write sequence holds the bus.
+    #[must_use]
+    pub const fn rmw_locked(&self) -> bool {
+        self.bus.rmw_lock
+    }
+
+    /// Takes the read-modify-write lock. Used by `TAS`, `CAS` and `CAS2`.
+    pub fn lock_rmw(&mut self) {
+        self.bus.lock_rmw();
+    }
+
+    /// Releases the read-modify-write lock.
+    pub fn unlock_rmw(&mut self) {
+        self.bus.unlock_rmw();
     }
 
     /// Completes the waiting cycle and, if bytes remain, opens the next
@@ -316,7 +337,7 @@ impl Cpu {
 
     /// True when a prefetch made progress or opened a transfer.
     fn try_prefetch(&mut self) -> bool {
-        if self.bus.transfer.is_some() || !self.bus.pipe.has_room() {
+        if self.bus.rmw_lock || self.bus.transfer.is_some() || !self.bus.pipe.has_room() {
             return false;
         }
         let address = self.bus.pipe.next_address;
