@@ -12,9 +12,8 @@ saves and restores at any cut. It is checked with synthetic programs; the
 firmware title screen waits for an image. M2 (#3512) delivers the picture as
 canonical fields and the console's sound as 48 kHz frames. M4 (#3522) queues
 controller changes with their tick and adds the host session. DESK1 (#3713)
-starts a cartridge from the library, with the firmware row, and shows its
-picture. The controls and the keypad wait for ADR-0065 step 3 and ADR-0067. The
-debugger is DBG1.
+starts a cartridge from the library, with the firmware row, and plays it with
+the declared controls and keypad (ADR-0065, ADR-0067). The debugger is DBG1.
 
 ## 1. Summary
 
