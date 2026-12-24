@@ -2,14 +2,17 @@
 //! Host events to the contacts of the two hand controllers.
 //!
 //! The disc and the action buttons are the declared device [`HAND`] and take
-//! `Device`; `Pad` is refused (ADR-0065). The keypad takes `AtariKeypad` until
-//! its declaration exists (ADR-0067). Each event sets its own part of the
-//! contacts. The machine holds them, so `device_state` answers after a load.
+//! `Device`; `Pad` is refused (ADR-0065). The twelve keys are
+//! declared in [`KEYS`](super::KEYS) and take `Keys`, and the older
+//! `AtariKeypad` beside it (ADR-0067). Each event sets its own part of the
+//! contacts. The machine holds them, so `device_state` and `key_state` answer
+//! after a load.
 //!
 //! | Event | Hand controller |
 //! | --- | --- |
 //! | `Device` axes 0 and 1 | disc, 16 directions: the nearest one to the position |
 //! | `Device` bits 1, 0, 8 | top, bottom left and bottom right action buttons |
+//! | `Keys` | keypad, a code for each key |
 //! | `AtariKeypad` | keypad, with Clear for `*` and Enter for `#` |
 //!
 //! Which bottom button is which contact is U-4307. Port 0 is the left hand
@@ -25,9 +28,10 @@ use top_core::intv::{Action, Contacts, IntellivisionExt, Key};
 use top_host_api::{
     ControlError, DeviceControls, DeviceInput, DevicePath, EventError, PortDevice, PortSet, Time,
     controls::{Axis, ControlKind, ControlSpec, Hint, Rest, admit_device},
+    keys::{DeviceKeys, KeySet, admit_keys},
 };
 
-use super::IntvSession;
+use super::{IntvSession, KEYS, keys::held_set};
 
 /// The only unit: the hand controllers are wired to the console.
 pub const INTV_HAND: u32 = 1;
@@ -70,7 +74,8 @@ const ACTIONS: [(Action, u8); 3] = [
 ];
 
 /// The disc and the action buttons. The two top buttons are one contact, so
-/// they are one control. The twelve keys are not here (ADR-0067).
+/// they are one control. The twelve keys are in
+/// [`KEYS`].
 pub const HAND: DeviceControls = DeviceControls {
     key: "intv-hand",
     controls: &[
@@ -84,7 +89,7 @@ pub const HAND: DeviceControls = DeviceControls {
 };
 
 /// Rows `1 2 3`, `4 5 6`, `7 8 9`, `* 0 #` with the left column in bit 0.
-const KEYS: [[Key; 3]; 4] = [
+const KEY_ROWS: [[Key; 3]; 4] = [
     [Key::One, Key::Two, Key::Three],
     [Key::Four, Key::Five, Key::Six],
     [Key::Seven, Key::Eight, Key::Nine],
@@ -172,7 +177,7 @@ fn sample(contacts: Contacts) -> DeviceInput {
 }
 
 fn hold_keypad(contacts: &mut Contacts, rows: [u8; 4]) {
-    for (row, keys) in rows.into_iter().zip(KEYS) {
+    for (row, keys) in rows.into_iter().zip(KEY_ROWS) {
         for (column, key) in keys.into_iter().enumerate() {
             contacts.set_key(key, row & (1 << column) != 0);
         }
@@ -188,7 +193,22 @@ fn hand(path: DevicePath) -> Option<usize> {
 }
 
 impl IntvSession {
-    /// The keypad of a hand controller.
+    pub(super) fn keys_event(
+        &mut self,
+        at: Option<Time>,
+        path: DevicePath,
+        down: &KeySet,
+    ) -> Result<(), EventError> {
+        admit_keys(self, self.cut(), at, path, down)?;
+        let index = hand(path).ok_or(EventError::Unsupported)?;
+        let mut contacts = self.held(index).ok_or(EventError::Unsupported)?;
+        for key in KEY_ROWS.into_iter().flatten() {
+            contacts.set_key(key, down.contains(key as u8));
+        }
+        self.hold(index, contacts)
+    }
+
+    /// The older event of the keypad.
     pub(super) fn keypad_event(&mut self, port: u32, rows: [u8; 4]) -> Result<(), EventError> {
         let index = hand(DevicePath::port(port)).ok_or(EventError::Unsupported)?;
         let mut contacts = self.held(index).ok_or(EventError::Unsupported)?;
@@ -245,6 +265,14 @@ impl PortSet for IntvSession {
 
     fn device_state(&self, path: DevicePath) -> Option<DeviceInput> {
         self.held(hand(path)?).map(sample)
+    }
+
+    fn keys(&self, path: DevicePath) -> Option<&'static DeviceKeys> {
+        hand(path).map(|_| &KEYS)
+    }
+
+    fn key_state(&self, path: DevicePath) -> Option<KeySet> {
+        Some(held_set(self.held(hand(path)?)?.keys))
     }
 }
 
