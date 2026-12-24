@@ -114,7 +114,7 @@ impl RewindCapture {
         Self::new((branch, cut), raw, picture, counters, pack)
     }
 
-    pub(crate) const fn new(
+    pub(crate) fn new(
         (branch, cut): (Arc<()>, Time),
         raw: Arc<Box<[u8]>>,
         picture: Option<RawPicture>,
