@@ -151,6 +151,21 @@ pub struct Sink {
     shared: Arc<Shared>,
 }
 impl Sink {
+    /// A sink that is always on and keeps nothing.
+    #[cfg(test)]
+    pub(crate) fn discarding() -> Self {
+        Self {
+            tx: mpsc::sync_channel(1).0,
+            shared: Arc::new(Shared {
+                enabled: AtomicBool::new(true),
+                dropped: AtomicU64::new(0),
+                sending: AtomicUsize::new(0),
+                started: Instant::now(),
+                limit: LIMIT,
+            }),
+        }
+    }
+
     /// Nonblocking, bounded, and allocation-free for frame rows. Saturation is
     /// explicit in the footer; it never stalls emulation or presentation.
     pub fn push(&self, row: Row) {
