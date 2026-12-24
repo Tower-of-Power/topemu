@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The integer arithmetic of the renderer against the numbers of the host.
+//! The arithmetic of the renderer against the numbers of the host.
 #![allow(clippy::float_cmp)]
 
 use top_pvr2::number::Real;
@@ -22,14 +22,18 @@ const VALUES: [f32; 14] = [
 ];
 
 fn real(value: f32) -> Real {
-    Real(value.to_bits())
+    Real::from_bits(value.to_bits())
 }
 
 #[test]
 fn arithmetic_and_order() {
     let same = |result: Real, expected: f32| {
-        let result = f32::from_bits(result.0);
-        result.to_bits() == expected.to_bits() || result.is_nan() && expected.is_nan()
+        let expected = if expected.is_nan() {
+            0x7FC0_0000
+        } else {
+            expected.to_bits()
+        };
+        result.bits() == expected
     };
     for a in VALUES {
         for b in VALUES {
@@ -59,6 +63,24 @@ fn whole_parts() {
     assert_eq!(Real::HALF, real(0.5));
     assert_eq!(Real::ONE, real(1.0));
     assert_eq!(Real::INFINITY, real(f32::INFINITY));
+    for value in [-4.0e9, f32::NEG_INFINITY] {
+        assert_eq!(real(value).whole(), 0);
+        assert_eq!(real(value).truncated(), i32::MIN);
+    }
     assert_eq!(real(2.0).min(real(-3.0)), real(-3.0));
     assert_eq!(real(2.0).max(real(-3.0)), real(2.0));
+}
+
+#[test]
+fn not_a_number() {
+    for bits in [0x7F80_0001, 0x7FFF_FFFF, 0xFFC0_0000, 0xFF80_1234] {
+        let value = Real::from_bits(bits);
+        assert!(value.is_nan() && value.partial_cmp(&value).is_none());
+        assert_eq!(value.bits(), 0x7FC0_0000);
+        assert_eq!((-value).bits(), 0x7FC0_0000);
+        assert_eq!((value.whole(), value.truncated()), (0, 0));
+        assert!(value.min(Real::ONE).is_nan() && value.max(Real::ONE).is_nan());
+        assert_eq!(Real::ONE.min(value), Real::ONE);
+        assert_eq!(Real::ONE.max(value), Real::ONE);
+    }
 }

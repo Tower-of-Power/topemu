@@ -289,9 +289,8 @@ pub(super) fn input_layout_or_default(family: Option<top_content::Family>) -> La
 
 const fn input_layout(family: top_content::Family) -> Layout {
     match family {
-        top_content::Family::S32x
-        | top_content::Family::MegaDrive
-        | top_content::Family::Atari8Bit => Layout::MegaDrive,
+        top_content::Family::S32x | top_content::Family::MegaDrive => Layout::MegaDrive,
+        top_content::Family::Atari8Bit => Layout::Atari8Bit,
         top_content::Family::Coleco => crate::launch::coleco::stand_in_layout(),
         top_content::Family::Lynx => Layout::Lynx,
         top_content::Family::Odyssey2 => Layout::Odyssey2,
@@ -331,7 +330,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// input: a dialog or the settings over the game, an open menu, the
     /// slot picker or a focused text field (Q97).
     pub(super) fn pad_drives_ui(&self) -> bool {
-        self.game.is_none() || self.ui_owns_input() || self.a5200.takes_pad()
+        self.game.is_none()
+            || self.ui_owns_input()
+            || self.a5200.takes_pad()
+            || self.a8.keyboard.takes_pad()
     }
 
     pub(super) fn sc_capture(&self) -> Option<bool> {
@@ -365,6 +367,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             if game.family == top_content::Family::Snes {
                 return status.port_two_device == Some(top_session::SNES_XBAND_KEYBOARD);
             }
+            if game.family == top_content::Family::Atari8Bit {
+                return status.a8_keyboard == Some(true);
+            }
             matches!(
                 game.family,
                 top_content::Family::MegaDrive | top_content::Family::S32x
@@ -378,6 +383,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// Whether the mouse drives a jack: a Mega Drive or SNES mouse, a Master
     /// System Sports Pad, a Neo Geo trackball or dial, or an Atari 2600 paddle,
     /// driving controller, pointing device or `MindLink`.
+    #[allow(clippy::too_many_lines)] // One check per family with a pointer device.
     pub(super) fn relative_mouse(&self) -> bool {
         self.game.as_ref().is_some_and(|game| {
             let status = game.core.runtime.status();
@@ -406,6 +412,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ) {
                 return [status.port_one_device, status.port_two_device]
                     .contains(&Some(top_session::NES_SNES_MOUSE));
+            }
+            if game.family == top_content::Family::Atari8Bit {
+                return [status.port_one_device, status.port_two_device]
+                    .contains(&Some(top_runtime::input::A8_PADDLES));
             }
             if game.hardware_family == top_content::Family::Atari7800 {
                 return [status.port_one_device, status.port_two_device]
@@ -505,6 +515,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             || self.disc_prompt.is_some()
             || self.lynx_geometry_prompt.is_some()
             || self.a5200_scheme_prompt.is_some()
+            || self.a8_type_prompt.is_some()
             || self.a5200.modal()
             || self.libretro.picker.is_open()
             || self.nes_board_prompt.is_some()
@@ -529,6 +540,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             || self.disc_prompt.is_some()
             || self.lynx_geometry_prompt.is_some()
             || self.a5200_scheme_prompt.is_some()
+            || self.a8_type_prompt.is_some()
+            || self.a8.keyboard.is_open()
             || self.a5200.is_open()
             || self.libretro.picker.is_open()
             || self.nes_board_prompt.is_some()
@@ -1016,6 +1029,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if crate::launch::pcfx::game_key(key) {
             return Some(System::PcFx);
         }
+        if crate::launch::a8::console_key(key) {
+            return Some(System::Atari8Bit);
+        }
         if crate::launch::ngcd::game_key(key) {
             return Some(System::NeoGeoCd);
         }
@@ -1203,6 +1219,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     .into_iter()
                     .filter(|option| top_session::A2600_PORT_KEYS.contains(&option.key.as_str()))
                     .collect()
+            } else if layout == Layout::Atari8Bit {
+                crate::launch::a8::option_schema()
+                    .1
+                    .into_iter()
+                    .filter(|option| crate::launch::a8::PORT_KEYS.contains(&option.key.as_str()))
+                    .collect()
             } else if layout == Layout::Atari7800 {
                 top_runtime::launch::a7800::a7800_option_schema()
                     .1
@@ -1335,7 +1357,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     // A 7800 jack keeps its rows for every controller it can
                     // hold; only an empty jack and a save device have nothing
                     // to bind.
-                    if layout == Layout::Atari7800 {
+                    if layout == Layout::Atari8Bit {
+                        device == "empty"
+                    } else if layout == Layout::Atari7800 {
                         device == "none" || (port == 1 && device == "atarivox")
                     } else {
                         !matches!(device, "3" | "pad")
@@ -1926,6 +1950,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     | Layout::Nes
                     | Layout::PcFx
                     | Layout::Jaguar
+                    | Layout::Atari8Bit
             ) && let Some(options) = config.game_options.get_mut(game)
             {
                 let keys: &[&str] = match layout {
@@ -1936,6 +1961,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     Layout::Nes => &top_session::NES_PORT_KEYS,
                     Layout::PcFx => &crate::launch::pcfx::PORTS,
                     Layout::Jaguar => &crate::launch::jag::PORTS,
+                    Layout::Atari8Bit => &crate::launch::a8::PORT_KEYS,
                     _ => &[],
                 };
                 for key in keys {
@@ -1951,6 +1977,20 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.bindings_changed();
             if layout == Layout::PcFx {
                 let devices = crate::launch::pcfx::ports(&self.config.settings, game);
+                if let Some(running) = self.game.as_mut().filter(|running| running.key == game) {
+                    for (port, device) in [0, 1].into_iter().zip(devices) {
+                        if let Err(error) = running
+                            .core
+                            .send(top_runtime::Command::SetPortDevice { port, device })
+                        {
+                            self.report(error);
+                            break;
+                        }
+                    }
+                }
+            }
+            if layout == Layout::Atari8Bit {
+                let devices = crate::launch::a8::ports(&self.config.settings, game);
                 if let Some(running) = self.game.as_mut().filter(|running| running.key == game) {
                     for (port, device) in [0, 1].into_iter().zip(devices) {
                         if let Err(error) = running

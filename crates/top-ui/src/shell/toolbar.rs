@@ -355,7 +355,11 @@ impl Shell {
             pause_button(model.game),
             (
                 // The Game menu's names for the same command (UX-A2).
-                if model.status.console().is_some() {
+                if model
+                    .status
+                    .console()
+                    .is_some_and(|console| !console.is_xegs())
+                {
                     t!("shell-menu-power")
                 } else {
                     Hotkey::Reset.name()

@@ -3371,6 +3371,7 @@ name = "top-cd32"
 version = "0.1.0"
 dependencies = [
  "top-aga",
+ "top-paula",
  "top-state",
 ]
 
@@ -3572,6 +3573,7 @@ name = "top-cuda"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -3717,6 +3719,7 @@ version = "0.1.0"
 dependencies = [
  "top-softfloat",
  "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -4153,12 +4156,15 @@ name = "top-machine-pippin"
 version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
+ "top-adb",
  "top-bus",
  "top-core",
+ "top-cuda",
  "top-pippin",
  "top-ppc",
  "top-state",
  "top-time",
+ "top-via6522",
 ]
 
 [[package]]
@@ -4169,6 +4175,7 @@ dependencies = [
  "top-audio",
  "top-bus",
  "top-core",
+ "top-disc",
  "top-gte",
  "top-mdec",
  "top-psx",
@@ -4186,6 +4193,7 @@ version = "0.1.0"
 dependencies = [
  "top-bus",
  "top-cdblock",
+ "top-m68000",
  "top-saturn",
  "top-scsp",
  "top-scu",
@@ -4353,6 +4361,14 @@ dependencies = [
 name = "top-mdec"
 version = "0.1.0"
 dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-mesh"
+version = "0.1.0"
+dependencies = [
+ "top-scsi",
  "top-state",
 ]
 
@@ -4654,7 +4670,9 @@ dependencies = [
 name = "top-psx-cdc"
 version = "0.1.0"
 dependencies = [
+ "top-disc",
  "top-state",
+ "top-xa-adpcm",
 ]
 
 [[package]]
@@ -4675,8 +4693,8 @@ dependencies = [
 name = "top-pvr2"
 version = "0.1.0"
 dependencies = [
+ "top-hostfloat",
  "top-pvr2-format",
- "top-softfloat",
 ]
 
 [[package]]
@@ -4845,6 +4863,7 @@ dependencies = [
  "top-cheats",
  "top-enhance",
  "top-host-api",
+ "top-hostfloat",
  "top-mmi-synth",
  "top-probe",
  "top-state",
@@ -4921,6 +4940,7 @@ name = "top-smpc"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-time",
 ]
 
 [[package]]

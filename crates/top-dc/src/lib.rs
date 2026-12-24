@@ -57,9 +57,9 @@
 //!    the 32-bit path shows them one after the other. Official \[1].
 //!    The conversion lives with the texture formats in the
 //!    system chip crate; this crate only routes the two ranges.
-//! 3. The video cable is not a register of the board: the program reads two
-//!    pins of the processor's general port, 0 for the VGA cable. Official
-//!    \[1] §6.1, consensus \[4].
+//! 3. The video cable and the broadcast standard are not registers of the
+//!    board: the program reads pins of the processor's general port. Official
+//!    \[1] §6.1. See [`profile`].
 //! 4. The console clock is the AICA's battery-backed seconds counter, not
 //!    the processor's own clock module. Consensus \[4].
 //! 5. The flash ROM holds the console's region; the boot ROM is the same
@@ -76,6 +76,7 @@
 //! - U-5282: the factory partition fields of the flash ROM beyond region,
 //!   language and broadcast standard.
 //! - U-5284: the device code of the flash ROM and its undefined status bits.
+//! - U-5285: the general port pins without a description.
 //! - U-5283: the extent of the area images and what unmapped addresses
 //!   return.
 //!
@@ -97,6 +98,7 @@
 #![forbid(unsafe_code)]
 
 pub mod flash;
+pub mod flash_image;
 pub mod graphics;
 pub mod map;
 pub mod profile;

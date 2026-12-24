@@ -14,3 +14,53 @@ error-coleco-bios-missing = { $slot } wurde nicht gefunden. Wähle deine Kopie u
 error-coleco-bios-unusable = { -product-name } konnte { $slot } nicht verwenden. Prüfe die Datei unter Einstellungen → BIOS. { $detail }
 # Context: Launch-failure reason: a cartridge file that fits no known ColecoVision board. Room: a paragraph.
 error-coleco-cartridge = Die Größe dieser Datei passt zu keinem bekannten ColecoVision-Modul. Prüfe, ob die Datei vollständig ist.
+# Context: Name of a control of the ColecoVision Hand Controller: the stick, pushed up. Room: ~28 characters.
+control-coleco-hand-up = Oben
+# Context: Name of a control of the ColecoVision Hand Controller: the stick, pushed down. Room: ~28 characters.
+control-coleco-hand-down = Unten
+# Context: Name of a control of the ColecoVision Hand Controller: the stick, pushed left. Room: ~28 characters.
+control-coleco-hand-left = Links
+# Context: Name of a control of the ColecoVision Hand Controller: the stick, pushed right. Room: ~28 characters.
+control-coleco-hand-right = Rechts
+# Context: Name of a control of the ColecoVision Hand Controller: the button on its left side. Room: ~28 characters.
+control-coleco-hand-left-button = Linke Taste
+# Context: Name of a control of the ColecoVision Hand Controller: the button on its right side. Room: ~28 characters.
+control-coleco-hand-right-button = Rechte Taste
+# Context: Name of a control of the ColecoVision Super Action Controller: the stick, pushed up. Room: ~28 characters.
+control-coleco-super-action-up = Oben
+# Context: Name of a control of the ColecoVision Super Action Controller: the stick, pushed down. Room: ~28 characters.
+control-coleco-super-action-down = Unten
+# Context: Name of a control of the ColecoVision Super Action Controller: the stick, pushed left. Room: ~28 characters.
+control-coleco-super-action-left = Links
+# Context: Name of a control of the ColecoVision Super Action Controller: the stick, pushed right. Room: ~28 characters.
+control-coleco-super-action-right = Rechts
+# Context: Name of a control of the ColecoVision Super Action Controller: the yellow button under the fingers. Room: ~28 characters.
+control-coleco-super-action-yellow = Gelbe Taste
+# Context: Name of a control of the ColecoVision Super Action Controller: the red button under the fingers. Room: ~28 characters.
+control-coleco-super-action-red = Rote Taste
+# Context: Name of a control of the ColecoVision Super Action Controller: the purple button under the fingers. Room: ~28 characters.
+control-coleco-super-action-purple = Violette Taste
+# Context: Name of a control of the ColecoVision Super Action Controller: the blue button under the fingers. Room: ~28 characters.
+control-coleco-super-action-blue = Blaue Taste
+# Context: Name of a control of the ColecoVision Super Action Controller: the wheel on top that is spun with a finger. Room: ~28 characters.
+control-coleco-super-action-roller = Drehrolle
+# Context: Name of a control of the ColecoVision steering wheel unit: the steering wheel. Room: ~28 characters.
+control-coleco-driving-wheel = Lenkrad
+# Context: Name of a control of the ColecoVision steering wheel unit: the foot pedal. Room: ~28 characters.
+control-coleco-driving-pedal = Pedal
+# Context: Name of a control of the ColecoVision Roller Controller: the stick of the hand controller in it, pushed up. Room: ~28 characters.
+control-coleco-roller-up = Oben
+# Context: Name of a control of the ColecoVision Roller Controller: the stick of the hand controller in it, pushed down. Room: ~28 characters.
+control-coleco-roller-down = Unten
+# Context: Name of a control of the ColecoVision Roller Controller: the stick of the hand controller in it, pushed left. Room: ~28 characters.
+control-coleco-roller-left = Links
+# Context: Name of a control of the ColecoVision Roller Controller: the stick of the hand controller in it, pushed right. Room: ~28 characters.
+control-coleco-roller-right = Rechts
+# Context: Name of a control of the ColecoVision Roller Controller: the left button. Room: ~28 characters.
+control-coleco-roller-left-button = Linke Taste
+# Context: Name of a control of the ColecoVision Roller Controller: the right button. Room: ~28 characters.
+control-coleco-roller-right-button = Rechte Taste
+# Context: Name of a control of the ColecoVision Roller Controller: the ball, rolled left or right. Room: ~28 characters.
+control-coleco-roller-ball-x = Kugel, links und rechts
+# Context: Name of a control of the ColecoVision Roller Controller: the ball, rolled up or down. Room: ~28 characters.
+control-coleco-roller-ball-y = Kugel, oben und unten

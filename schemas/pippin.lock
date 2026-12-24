@@ -6,3 +6,6 @@
 # Video controller with its raster, then the clock generator.
 504e5644 1 8c045af3b3389715
 504e434b 1 21897e2ed9e66383
+# VIA, then the Cuda with what listens on its serial bus.
+504e5649 1 5038c44f184e0e9b
+504e4355 1 ff4845df33b9b5aa
