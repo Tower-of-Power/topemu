@@ -3351,6 +3351,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-cdi"
+version = "0.1.0"
+dependencies = [
+ "top-mcd212",
+ "top-scc68070",
+ "top-state",
+]
+
+[[package]]
 name = "top-cdic"
 version = "0.1.0"
 dependencies = [

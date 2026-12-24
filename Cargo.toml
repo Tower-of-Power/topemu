@@ -71,6 +71,7 @@ members = [
     "crates/top-m68000",
     "crates/top-m68020",
     "crates/top-vdp",
+    "crates/top-cdi",
     "crates/top-cdic",
     "crates/top-m48t08",
     "crates/top-scc68070",
