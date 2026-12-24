@@ -23,7 +23,7 @@
 //!
 //! Each module has the numbered rules of its stage. In the order in which a
 //! pixel meets them: `primitive`, `edge`, `coverage`, `raster` (the four
-//! pipelines), `coord`, `texel`, `combine`, `depth`, `blend`, `dither` and
+//! pipelines), `coord`, `texel`, `combine`, `depth`, `blend`, `dither`, `noise` and
 //! `framebuffer`. `cost` has the time that commands take, and `capture` a file
 //! format for command lists and their memory.
 //!
@@ -87,7 +87,7 @@
 //! - U-5137: chroma key on the console, against the reference.
 //! - U-5138: whether every unnamed opcode is a no-operation.
 //! - U-5139: a transfer that waits while the flush flag is set.
-//! - U-5140: the noise generator.
+//! - U-5140: the noise of the dither and of the alpha comparison.
 //! - U-5141: shade and depth of rectangles.
 //! - U-5142: both bits of a pair in a status write.
 //! - U-5143: which loads stop the chip.
@@ -110,6 +110,9 @@
 //!    <https://n64brew.dev/wiki/Reality_Display_Processor/Pipeline>.
 //! 6. N64brew wiki, *Reality Display Processor/Hazards*,
 //!    <https://n64brew.dev/wiki/Reality_Display_Processor/Hazards>.
+//! 7. RDP-Noise, <https://github.com/Thar0/RDP-Noise>, commit
+//!    `e7f6c7fb36c10ecec8d83fd41570080e6894a77c`: `README.md` and the console
+//!    captures in `rdp_noise_lfsr.c` (public domain).
 //! 7. *libdragon*, commit `e356bf3f56f7afbf7e5246329562f145965cfdfc`,
 //!    `src/rdpq/rdpq_debug.c`: the checks of the command validator.
 
@@ -138,6 +141,7 @@ pub mod dp;
 mod edge;
 mod framebuffer;
 mod load;
+mod noise;
 mod pipeline;
 mod primitive;
 mod raster;
@@ -149,6 +153,7 @@ pub use dp::Dp;
 pub use edge::{Line, Walker};
 pub use framebuffer::{Dram, WriteBuffer};
 pub use load::TextureSource;
+pub use noise::Noise;
 pub use pipeline::{PIPELINE_CHUNK, PIPELINE_VERSION, Pipeline};
 pub use primitive::Primitive;
 pub use raster::Rasterizer;

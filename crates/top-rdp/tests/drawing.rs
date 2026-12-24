@@ -3,7 +3,7 @@
 
 use top_rdp::cost::{COST_REVISION, command, line, load_row};
 use top_rdp::{
-    Dram, Opcode, PIPELINE_CHUNK, PIPELINE_VERSION, Pipeline, TextureSource, Walker,
+    Dram, Noise, Opcode, PIPELINE_CHUNK, PIPELINE_VERSION, Pipeline, TextureSource, Walker,
     command::CycleType,
 };
 use top_state::file::{assert_locked_layout, layout};
@@ -114,6 +114,41 @@ fn a_filled_rectangle_includes_its_last_line() {
     assert_eq!(ram.hidden[34..38], [3, 0, 3, 0]);
     // Five words, and three lines of one 64-bit group.
     assert_eq!(clocks, 5 + 3 * 2);
+}
+
+#[test]
+fn the_noise_moves_on_by_the_clocks_of_each_command() {
+    let mut ram = Ram::new();
+    let mut pipeline = Pipeline::default();
+    let mode = |cycle: u64| 0x2f << 56 | cycle << 52 | 1;
+    // Its second word steps the texture by one texel for each group.
+    let textured = [0x24 << 56 | 80 << 44 | 40 << 32, 1 << 26 | 1 << 10];
+    let mut clocks = 0;
+    for words in [
+        &[IMAGE][..],
+        &[SCISSOR],
+        &[0x27 << 56],
+        &[0x34 << 56 | 28 << 12 | 12],
+        &[mode(0)],
+        &rectangle_words(),
+        &[mode(1)],
+        &rectangle_words(),
+        &[mode(2)],
+        &textured,
+        &[FILL_MODE],
+        &rectangle_words(),
+    ] {
+        clocks += pipeline.execute(words, &mut ram);
+        let mut expected = Noise::default();
+        expected.pass(u64::from(clocks));
+        assert_eq!(pipeline.rasterizer.noise, expected, "{words:x?}");
+    }
+    assert!(!pipeline.rasterizer.hung);
+}
+
+/// Some lines are outside the scissor.
+const fn rectangle_words() -> [u64; 1] {
+    [rectangle(8, 0, 90, 80)]
 }
 
 #[test]
