@@ -4101,6 +4101,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-n64"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-neogeo"
 version = "0.1.0"
 dependencies = [
