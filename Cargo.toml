@@ -132,7 +132,6 @@ members = [
     "crates/top-dc",
     "crates/top-i386",
     "crates/top-msm58321",
-
     "crates/top-i8251",
     "crates/top-v30mz",
     "crates/top-x86",
