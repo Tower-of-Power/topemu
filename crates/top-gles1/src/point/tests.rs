@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 
 use super::*;
 use crate::raster::COVERED;
-use crate::state::{F_ONE, F_ZERO};
+use crate::state::{F, F_ONE, F_ZERO};
 
 const BOUNDS: Bounds = Bounds { x: 0..16, y: 0..16 };
 
