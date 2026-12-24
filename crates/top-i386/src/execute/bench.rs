@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Machine for the instruction tests: 128 KiB of memory and nothing else.
+//! Machine for the instruction tests: 128 KiB of memory and 64 KiB of ports
+//! that keep what is written to them.
 
 extern crate std;
 
@@ -21,7 +22,9 @@ pub const START: u32 = 0x0200;
 
 pub struct Ram {
     pub bytes: Vec<u8>,
-    /// Writes and data reads so far. Fetches do not count.
+    /// One byte for each port.
+    pub ports: Vec<u8>,
+    /// Writes and data reads so far, ports included. Fetches do not count.
     pub accesses: usize,
     /// Changes of the hold state.
     pub holds: usize,
@@ -52,12 +55,24 @@ impl Bus for Ram {
         self.holds += 1;
     }
 
-    fn port_in(&mut self, _: u16, _: bool, _: u32) -> Reply {
-        unreachable!()
+    fn port_in(&mut self, port: u16, word: bool, _: u32) -> Reply {
+        self.accesses += 1;
+        let at = usize::from(port);
+        let high = if word { self.ports[at + 1] } else { 0xee };
+        Reply {
+            value: u16::from_le_bytes([self.ports[at], high]),
+            wait: 0,
+        }
     }
 
-    fn port_out(&mut self, _: u16, _: u16, _: bool, _: u32) -> u32 {
-        unreachable!()
+    fn port_out(&mut self, port: u16, value: u16, word: bool, _: u32) -> u32 {
+        self.accesses += 1;
+        let [low, high] = value.to_le_bytes();
+        self.ports[usize::from(port)] = low;
+        if word {
+            self.ports[usize::from(port) + 1] = high;
+        }
+        0
     }
 
     fn interrupt_acknowledge(&mut self, _: bool, _: u32) -> Reply {
@@ -85,6 +100,7 @@ impl Bench {
             r,
             ram: Ram {
                 bytes: vec![0; 0x2_0000],
+                ports: vec![0; 0x1_0000],
                 accesses: 0,
                 holds: 0,
             },

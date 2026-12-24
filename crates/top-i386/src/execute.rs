@@ -29,6 +29,7 @@ mod data;
 mod flow;
 mod multiply;
 mod stack;
+mod strings;
 
 use top_x86::{CF, OF, PF, SF, Width, ZF};
 
@@ -153,6 +154,10 @@ impl<B: Bus> Execution<'_, '_, B> {
             (Map::One, 0x27 | 0x2f | 0x37 | 0x3f | 0x69 | 0x6b | 0xd4 | 0xd5)
             | (Map::Two, 0xaf) => self.multiply(),
             (Map::One, 0xf6 | 0xf7) if field >= 4 => self.multiply(),
+            // String instructions, IN and OUT.
+            (Map::One, 0x6c..=0x6f | 0xa4..=0xa7 | 0xaa..=0xaf | 0xe4..=0xe7 | 0xec..=0xef) => {
+                self.strings()
+            }
             // The rest moves data or computes; it reports what it lacks.
             _ => self.data(),
         }
