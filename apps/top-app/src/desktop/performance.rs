@@ -26,6 +26,7 @@ enum System {
     Atari5200,
     Atari8Bit,
     Gamecom,
+    Intellivision,
     Pocket,
     NeoGeo,
     GameBoy,
@@ -65,6 +66,7 @@ impl System {
                 Family::Atari5200 => Self::Atari5200,
                 Family::Atari8Bit => Self::Atari8Bit,
                 Family::Gamecom => Self::Gamecom,
+                Family::Intellivision => Self::Intellivision,
                 Family::Jaguar => Self::Jaguar,
                 Family::NeoGeoCd => Self::Ngcd,
                 Family::NeoGeo => Self::NeoGeo,
@@ -116,7 +118,11 @@ impl System {
         }
         if matches!(
             self,
-            Self::GameBoyAdvance | Self::Atari5200 | Self::Gamecom | Self::Odyssey2
+            Self::GameBoyAdvance
+                | Self::Atari5200
+                | Self::Gamecom
+                | Self::Odyssey2
+                | Self::Intellivision
         ) {
             return matches!(stage, Presentation | Scheduler | Idle | Ui | Panel);
         }
@@ -665,6 +671,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
                 (Family::Atari5200, _) => "a52",
                 (Family::Atari8Bit, _) => "a8",
                 (Family::Gamecom, _) => "gamecom",
+                (Family::Intellivision, _) => "intv",
                 (Family::Jaguar, _) => "jag",
             }
         };

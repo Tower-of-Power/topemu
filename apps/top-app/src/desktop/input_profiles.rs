@@ -255,6 +255,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     | System::Gba
                     | System::Lynx
                     | System::Gamecom
+                    | System::Intellivision
                     | System::All => false,
                 }
             })

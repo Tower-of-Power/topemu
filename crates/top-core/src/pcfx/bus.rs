@@ -301,7 +301,7 @@ impl BoardBus {
         if drive == 0 {
             return 0;
         }
-        let target = top_huc6272::bus::ScsiBus::target(&self.drive.bus());
+        let target = top_scsi::bus::ScsiBus::target(&self.drive.bus());
         let clock = (at - self.video.reset) / PcfxTimebase::CLOCK;
         let [phase, ..] = (clock % u64::from(SCSI_PUMP_CLOCKS)).to_le_bytes();
         let pump = (SCSI_PUMP_CLOCKS - u16::from(phase)) % SCSI_PUMP_CLOCKS;

@@ -99,7 +99,9 @@ pub use state::{Parameters, Scalars};
 pub use top_intv::{
     MACHINE_TAG,
     controller::{Action, Contacts, Key},
-    profile::{BoardProfile, FirmwareRole, LaunchError, Model, VideoStandard},
+    profile::{
+        BoardProfile, FIRMWARE, FirmwareIdentity, FirmwareRole, LaunchError, Model, VideoStandard,
+    },
 };
 pub use top_stic::palette;
 

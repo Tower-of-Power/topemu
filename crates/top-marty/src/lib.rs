@@ -31,6 +31,7 @@
 //! | [`cd`] | CD controller: commands, reads, table of contents, audio play |
 //! | [`floppy`] | floppy controller and its ports, the drive: head, motor, ready, index, reads, writes |
 //! | [`card`] | IC card slot: window, bank, status |
+//! | [`pad`] | pad ports, pads, mouse |
 //! | [`fm`] | FM chip: clock, ports, output samples |
 //! | [`pcm`] | PCM chip: clock, registers, wave memory, block interrupts, output samples |
 //! | [`sound`] | interrupt line that the two sound chips share |
@@ -509,6 +510,31 @@
 //!     not reach the slot. A reset of the board clears the bank and the
 //!     attribute bit but keeps the change flag. The size of a card is a
 //!     multiple of 1 KiB. `single-source (Geartowns)`.
+//! 82. **Pad ports.** Ports `04D0h` and `04D2h` read the data lines in bits 0
+//!     to 3 (up, down, left, right), the trigger lines in bits 4 and 5 (A, B)
+//!     and the common line in bit 6. A held button of the data and trigger
+//!     lines pulls its line to zero; Run is left and right together, Select is
+//!     up and down. The outputs at `04D6h` drive the trigger and common lines,
+//!     and a line that they hold at zero reads zero. `official` \[1, section 10]. Bit 7 is zero, an
+//!     empty port returns the outputs, and `04D6h` reads ones,
+//!     `consensus` \[3]\[4]. A reset of the board sets the trigger outputs and
+//!     clears the common lines, `single-source (Geartowns)`; the FPGA core
+//!     clears both.
+//! 83. **Pads.** The pad of the console holds the common line at zero, and
+//!     Zoom lets it go: bit 6 reads one only while Zoom is held and the output
+//!     is one (U-4715). A six-button pad puts Z, Y, X and C on the data lines
+//!     while the common line is one. `consensus` \[3]\[4]. With it bit 7 reads
+//!     one, and A and B do not depend on the trigger outputs,
+//!     `single-source (Geartowns)` (U-4754).
+//! 84. **Mouse.** Each edge of the common line puts the next four bits of a
+//!     report on the data lines: X high, X low, Y high, Y low. The counts are
+//!     signed, right and down negative, and a pause of more than 150 µs starts
+//!     a new report, `official` \[1, section 10]. The buttons are on the
+//!     trigger lines, and a report takes the movement at its first edge,
+//!     `consensus` \[3]\[4]. The 150 µs are for the third edge; the others
+//!     allow 1 ms. A report has at most 127 counts each way, and what is over
+//!     goes into later reports. The lines change at once. A reset of the board
+//!     clears the movement. `single-source (Geartowns)` (U-4755).
 //!
 //! # Known unknowns
 //!
@@ -544,6 +570,8 @@
 //! - U-4751: the readback of video registers through port `FDA4h`.
 //! - U-4752: the de-emphasis of CD audio.
 //! - U-4753: battery, ready and attribute memory of an IC card.
+//! - U-4754: bit 7 and the trigger lines with a six-button pad.
+//! - U-4755: pauses and delays of the mouse, and its largest movement.
 //!
 //! # References
 //!
@@ -572,14 +600,16 @@
 //!    `audio/ym3438.cpp`, `audio/rf5c68.cpp`, `audio/audio.cpp`,
 //!    `audio/audio_inline.h`, `drive/fdc.cpp`, `drive/fdc.h`,
 //!    `drive/fdc_inline.h`, `drive/mb8877.h`,
-//!    `drive/mb8877.cpp`, `drive/memory_card.cpp`.
+//!    `drive/mb8877.cpp`, `drive/memory_card.cpp`,
+//!    `input/input.cpp`, `input/input.h`.
 //! 4. `Marty_MiSTer`, commit `06075787`: `rtl/mainboard/towns_memmap.sv`,
 //!    `rtl/mainboard/marty_mainboard.sv`, `rtl/cdrom/towns_cdc.sv`,
 //!    `rtl/cdrom/cd_sub_mpu.sv`, `rtl/gatearray/towns_crtc.sv`,
 //!    `rtl/gatearray/towns_audio_mixer.sv`, `rtl/chips/rf5c68/rf5c68.sv`,
 //!    `rtl/mainboard/towns_intctrl.sv`, `rtl/gatearray/towns_sprite.sv`,
 //!    `rtl/gatearray/towns_vram_ctrl.sv`,
-//!    `rtl/mainboard/towns_iccard.sv`.
+//!    `rtl/mainboard/towns_iccard.sv`,
+//!    `rtl/mainboard/towns_padport.sv`.
 //! 5. MAME, commit `938df4c2`: `fujitsu/fmtowns.cpp`, console memory map and
 //!    firmware digests.
 //!
@@ -610,6 +640,7 @@ pub mod interrupt;
 pub mod map;
 pub mod memory;
 pub mod mixer;
+pub mod pad;
 pub mod pcm;
 pub mod port;
 pub mod sound;

@@ -287,6 +287,13 @@ pub(super) fn input_layout_or_default(family: Option<top_content::Family>) -> La
     family.map_or(Layout::MegaDrive, input_layout)
 }
 
+/// Whether a family has button rows here. One born after ADR-0064 has none:
+/// its session declares its devices, and the runtime binds them (ADR-0065).
+/// Until the pages of declared controls come, nothing here shows or edits them.
+pub(super) const fn has_layout(family: top_content::Family) -> bool {
+    !matches!(family, top_content::Family::Intellivision)
+}
+
 const fn input_layout(family: top_content::Family) -> Layout {
     match family {
         top_content::Family::S32x
@@ -295,7 +302,8 @@ const fn input_layout(family: top_content::Family) -> Layout {
         top_content::Family::Lynx => Layout::Lynx,
         top_content::Family::Odyssey2 => Layout::Odyssey2,
         top_content::Family::Jaguar => Layout::Jaguar,
-        top_content::Family::Gamecom => Layout::Gamecom,
+        // Borrowed: the Intellivision has no layout of its own ([`has_layout`]).
+        top_content::Family::Gamecom | top_content::Family::Intellivision => Layout::Gamecom,
         top_content::Family::GameBoy | top_content::Family::GameBoyColor => Layout::GameBoy,
         top_content::Family::GameBoyAdvance => Layout::GameBoyAdvance,
         top_content::Family::MasterSystem
@@ -780,7 +788,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// room's quick menu edits: the game's own when it keeps bindings of
     /// its own in that layout, else every game's.
     fn running_bindings(&self) -> Option<(Layout, Option<String>)> {
-        let game = self.game.as_ref()?;
+        let game = self.game.as_ref().filter(|game| game.has_layout())?;
         let key = &game.key;
         let layout = if game.hosted.is_some() {
             Layout::Libretro
@@ -1221,6 +1229,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 layout,
             ),
         };
+        if selected_system == Some(System::Intellivision) && layout != Layout::Libretro {
+            page.ports.clear();
+            return page;
+        }
         if tdo {
             let devices =
                 crate::launch::tdo::ports(&self.config.settings, game.unwrap_or_default());
@@ -1522,6 +1534,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     fn base_bindings(&self) -> Vec<input::Binding> {
+        if self.game.as_ref().is_some_and(|game| !game.has_layout()) {
+            return Vec::new();
+        }
         let game = self.game.as_ref().map(|game| game.key.as_str());
         let mut bindings = self.binding_layer(self.live_layout(), game);
         // A Game Boy game on a GBA keeps its own controls and takes `L` and
