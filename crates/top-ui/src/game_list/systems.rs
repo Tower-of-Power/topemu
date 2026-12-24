@@ -347,7 +347,7 @@ impl System {
 
     /// Systems offered in pickers and settings. A system without a machine to
     /// launch stays out.
-    pub const CATALOG: [Self; 34] = [
+    pub const CATALOG: [Self; 35] = [
         Self::Tdo,
         Self::Atari2600,
         Self::Atari5200,
