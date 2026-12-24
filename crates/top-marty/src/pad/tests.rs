@@ -17,7 +17,7 @@ const DIRECTIONS: [(Buttons, u8); 4] = [
 /// Read the unit in the first port with this output.
 fn read(unit: Unit, output: u8) -> u8 {
     let mut ports = PadPorts::new([unit, Unit::Empty]);
-    ports.write(OUTPUT, output);
+    ports.write(OUTPUT, output, 0);
     ports.read(PORT_1)
 }
 
@@ -36,13 +36,13 @@ fn an_empty_port_returns_its_outputs() {
         (0x20, [0x0f, 0x4f]),
         (0xc0, [0x0f, 0x0f]),
     ] {
-        ports.write(OUTPUT, output);
+        ports.write(OUTPUT, output, 0);
         assert_eq!([ports.read(PORT_1), ports.read(PORT_2)], values);
         assert_eq!(ports.output(), output);
     }
     assert_eq!(ports.read(OUTPUT), 0xff);
-    ports.write(PORT_1, 0x3f);
-    ports.write(PORT_2, 0x3f);
+    ports.write(PORT_1, 0x3f, 0);
+    ports.write(PORT_2, 0x3f, 0);
     assert_eq!(ports.output(), 0xc0);
 }
 
@@ -50,7 +50,7 @@ fn an_empty_port_returns_its_outputs() {
 #[test]
 fn a_board_reset_releases_the_trigger_lines_only() {
     let mut ports = PadPorts::new([Unit::Empty; 2]);
-    ports.write(OUTPUT, 0x30);
+    ports.write(OUTPUT, 0x30, 0);
     ports.reset();
     assert_eq!(ports.output(), 0x0f);
 }
@@ -136,9 +136,9 @@ fn the_common_line_selects_the_other_buttons_of_the_six_button_pad() {
 #[test]
 fn units_can_change_places() {
     let mut ports = PadPorts::new([Unit::Console(Buttons::UP), Unit::SixButton(Buttons::Z)]);
-    ports.write(OUTPUT, 0x2f);
+    ports.write(OUTPUT, 0x2f, 0);
     assert_eq!([ports.read(PORT_1), ports.read(PORT_2)], [0x3e, 0xfe]);
-    ports.write(OUTPUT, 0x1f);
+    ports.write(OUTPUT, 0x1f, 0);
     assert_eq!([ports.read(PORT_1), ports.read(PORT_2)], [0x3e, 0xbf]);
     ports.units.swap(0, 1);
     assert_eq!([ports.read(PORT_1), ports.read(PORT_2)], [0xfe, 0x3e]);

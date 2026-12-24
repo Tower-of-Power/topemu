@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The two pad ports \[1, section 10] (quirks 82 and 83): ports `04D0h` and
+//! The two pad ports \[1, section 10] (quirks 82 to 84): ports `04D0h` and
 //! `04D2h`, the outputs at port `04D6h`, and the units that a player can plug
 //! into either of them.
 //!
@@ -8,6 +8,10 @@
 //! button pulls its line to zero; Zoom is the exception and lets a line go.
 
 use top_state::{Pod, StateError};
+
+pub use mouse::Mouse;
+
+mod mouse;
 
 const PORT_1: u16 = 0x04d0;
 const PORT_2: u16 = 0x04d2;
@@ -114,6 +118,8 @@ pub enum Unit {
     Console(Buttons),
     /// The pad with six buttons: A, B, C, X, Y and Z.
     SixButton(Buttons),
+    /// The mouse.
+    Mouse(Mouse),
 }
 
 impl Unit {
@@ -136,6 +142,7 @@ impl Unit {
                 };
                 data | held.triggers() | returned | SIX_BUTTONS
             }
+            Self::Mouse(mouse) => mouse.data() | mouse.buttons.triggers() & triggers | returned,
         }
     }
 }
@@ -166,6 +173,11 @@ impl PadPorts {
     /// A reset of the board. A processor reset does not come here.
     pub fn reset(&mut self) {
         self.output = Self::RELEASED;
+        for unit in &mut self.units {
+            if let Unit::Mouse(mouse) = unit {
+                mouse.reset();
+            }
+        }
     }
 
     /// The last write to port `04D6h`, for the machine state.
@@ -187,11 +199,25 @@ impl PadPorts {
         self.units[index].read(common, triggers)
     }
 
-    /// Write a port, also to restore [`Self::output`].
-    pub fn write(&mut self, port: u16, value: u8) {
-        if port == OUTPUT {
-            self.output = value;
+    /// Write a port at this time.
+    pub fn write(&mut self, port: u16, value: u8, now: u64) {
+        if port != OUTPUT {
+            return;
         }
+        let changed = self.output ^ value;
+        self.output = value;
+        for (index, unit) in self.units.iter_mut().enumerate() {
+            if let Unit::Mouse(mouse) = unit {
+                if changed >> (4 + index) & 1 != 0 {
+                    mouse.common_edge(now);
+                }
+            }
+        }
+    }
+
+    /// Take the last write from a loaded state. No unit sees an edge.
+    pub fn restore(&mut self, output: u8) {
+        self.output = output;
     }
 }
 
