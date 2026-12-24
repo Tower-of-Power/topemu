@@ -17,10 +17,11 @@ impl Console {
     pub fn events(&mut self, chip: &mut Sh7750, tick: u64) -> Option<Reset> {
         self.now = tick;
         self.settle(tick);
+        let pixel = self.pixel();
         if self.schedule.sample == tick {
             // Without a disc the drive is silent.
             let sample = self.board.sample([0; 2], &mut self.memory.lend());
-            self.audio.push(sample);
+            self.sample(tick, sample);
             self.schedule.sample += SAMPLE;
         }
         if take(&mut self.schedule.drive_wait, tick) {
@@ -56,6 +57,7 @@ impl Console {
             let both = unit.source.is_some() && unit.destination.is_some();
             self.schedule.dmac = Some(tick + schedule::dmac_unit(unit.bytes, both));
         }
+        self.keep_pace(pixel);
         match overflow {
             Some(Overflow::Reset(kind)) => Some(kind),
             Some(Overflow::Interval | Overflow::Settled) | None => None,

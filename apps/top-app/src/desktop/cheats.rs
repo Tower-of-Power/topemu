@@ -28,7 +28,8 @@ use top_runtime::input::InputProvider;
 
 /// The cheat system for a console family, when it has one. The 32X
 /// and Mega CD run their codes on the Mega Drive side. A linked Game Gear
-/// pair, the Neo Geo CD, the Jaguar, the Game.com and the Channel F have no cheat engine yet.
+/// pair, the Neo Geo CD, the Jaguar, the Game.com, the Channel F and the
+/// `ColecoVision` have no cheat engine yet.
 fn cheat_system(family: Family) -> Option<System> {
     match family {
         Family::MegaDrive | Family::S32x => Some(System::MegaDrive),
@@ -51,7 +52,9 @@ fn cheat_system(family: Family) -> Option<System> {
         Family::NeoGeoCd
         | Family::Jaguar
         | Family::Gamecom
+        | Family::Coleco
         | Family::Intellivision
+        | Family::Psx
         | Family::VirtualBoy
         | Family::Channelf => None,
     }
@@ -760,6 +763,7 @@ mod tests {
             (Family::Odyssey2, Some(System::Odyssey2)),
             (Family::NeoGeoCd, None),
             (Family::Jaguar, None),
+            (Family::Coleco, None),
         ] {
             assert_eq!(cheat_system(family), system, "{family:?}");
         }

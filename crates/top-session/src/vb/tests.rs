@@ -9,7 +9,7 @@ use top_host_api::{ControlError, DeviceInput, DevicePath};
 use super::*;
 use crate::WriteAck;
 
-const RETAIN: RunControl = RunControl {
+pub(super) const RETAIN: RunControl = RunControl {
     video: true,
     audio: true,
     audio_never_needed: false,
@@ -51,9 +51,14 @@ fn rom() -> Box<[u8]> {
         0xd0cb, 0x0001, // ST.B r6, 1[r11]
         0x8be8, // BR loop
     ]);
+    place(&program)
+}
+
+/// A pak image that starts this program at its first byte.
+pub(super) fn place(program: &[u16]) -> Box<[u8]> {
     let reset: &[u16] = &[0xbfe0, 0x0700, 0x181f]; // MOVHI 0x0700, r0, r31; JMP [r31]
     let mut rom = vec![0; 0x400].into_boxed_slice();
-    for (at, code) in [(0, program.as_slice()), (0x3f0, reset)] {
+    for (at, code) in [(0, program), (0x3f0, reset)] {
         for (pair, word) in rom[at..].chunks_exact_mut(2).zip(code) {
             pair.copy_from_slice(&word.to_le_bytes());
         }
@@ -65,7 +70,7 @@ fn session() -> VbSession {
     VbSession::boot(rom(), None, NonZeroU64::MIN).unwrap()
 }
 
-struct Frames(u64, usize);
+pub(super) struct Frames(pub u64, pub usize);
 
 impl top_host_api::AudioSink for Frames {
     fn push(&mut self, batch: PcmBatch<'_>) {
@@ -74,7 +79,7 @@ impl top_host_api::AudioSink for Frames {
     }
 }
 
-struct NoEffects;
+pub(super) struct NoEffects;
 
 impl top_host_api::EffectSink for NoEffects {
     fn stage(&mut self, _: top_host_api::Effect) {}
@@ -211,6 +216,7 @@ fn every_option_is_live_and_a_wrong_value_changes_nothing() {
     );
     for row in schema {
         assert!(!row.takes_effect_on_load);
+        assert!(session.redraws_held_picture(&row.key));
         assert_eq!(session.value(&row.key), Some(row.default.as_str()));
         for value in &row.values {
             set(&mut session, &row.key, &value.key).unwrap();
@@ -221,6 +227,7 @@ fn every_option_is_live_and_a_wrong_value_changes_nothing() {
         assert_eq!(refused, Err(EventError::Unsupported));
         assert_eq!(session.value(&row.key), Some(held.as_str()));
     }
+    assert!(!session.redraws_held_picture("nes.3d"));
     let foreign = set(&mut session, "nes.3d", "left");
     assert_eq!(foreign, Err(EventError::Unsupported));
     assert!(session.retained_picture().is_none());

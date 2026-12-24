@@ -341,6 +341,9 @@ pub struct Cycle {
     pub sample: SampleAt,
     pub effect: u64,
     pub end: u64,
+    /// The value read. With [`CycleStatus::BusError`] the processor defines
+    /// it, and one that does not say so ignores it. For the SCC68070, bit 0 is
+    /// set if its MMU raised the error, and the rest is 0.
     pub data: u32,
     pub status: CycleStatus,
 }

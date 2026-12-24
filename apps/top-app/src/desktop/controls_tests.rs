@@ -463,3 +463,89 @@ fn swap_after_keep_both_is_lossless() {
     assert!(has(&app, s_key, Button::B), "the kept row gets S back");
     assert!(!has(&app, s_key, Button::Up));
 }
+
+/// Every way to edit the bindings of the running game or of the settings
+/// page in front.
+fn edit_every_binding(app: &mut Desktop) {
+    app.living_room_assign(1, stick().id);
+    app.living_room_swap(0, 1);
+    app.assign_pad(0, second_pad().slot);
+    app.binding_edit(BindingEdit::SwapPlayers(0, 1));
+    let target = BindingTarget { port: 0, row: 0 };
+    app.capture(target, Control::Key(0x04));
+    app.binding_edit(BindingEdit::UseGlobal(target));
+    app.binding_edit(BindingEdit::ResetGame);
+    app.binding_edit(BindingEdit::Reset(1));
+}
+
+/// The `ColecoVision` declares its ports and borrows a layout until ADR-0064
+/// step 5. Its page and its edits never reach the bindings of that layout.
+#[test]
+fn a_console_never_touches_the_bindings_of_its_stand_in_layout() {
+    use top_ui::game_list::System;
+    let scratch = Scratch::new("controls-no-input");
+    let mut app = flow_running(&scratch, b'N');
+    app.set_connected_pads(vec![stick(), second_pad()]);
+    let mut opener = top_ui::UiBridge::default();
+    let mut open = |app: &mut Desktop, system| {
+        let mut frame = opener.run(
+            top_ui::UiInput {
+                size: [400, 300],
+                scale: 1.,
+                time: 0.,
+                focused: true,
+            },
+            [],
+            &mut |ui: &mut top_ui::Ui| {
+                let response = ui.button("Settings");
+                app.settings_window.open_controls_for(&response, system);
+            },
+        );
+        frame.textures.clear();
+    };
+    let rows = |app: &Desktop| {
+        let settings = &app.config.settings;
+        let layout = Layout::MegaDrive;
+        (
+            settings.bindings(layout).to_vec(),
+            settings.game_bindings(layout).clone(),
+        )
+    };
+    let declared = |app: &Desktop| {
+        let settings = &app.config.settings;
+        let own = settings.game_options.values().flatten();
+        settings
+            .options
+            .iter()
+            .chain(own)
+            .filter(|(key, _)| key.starts_with("input.coleco-hand."))
+            .count()
+    };
+    let before = rows(&app);
+    assert_eq!(declared(&app), 0);
+
+    let game = app.game.as_mut().unwrap();
+    game.family = top_content::Family::Coleco;
+    game.hardware_family = game.family;
+    open(&mut app, System::Coleco);
+    assert_eq!(app.selected_settings_system(), Some(System::Coleco));
+    let page = app.controls_page();
+    assert_eq!(page.ports.len(), 2);
+    assert!(page.ports.iter().all(|port| port.rows.len() == 6));
+    assert!(app.live_bindings().is_empty());
+    app.assign_pad(0, second_pad().slot);
+    app.capture(BindingTarget { port: 0, row: 0 }, Control::Key(0x04));
+    assert!(declared(&app) > 0);
+    edit_every_binding(&mut app);
+    assert_eq!(rows(&app), before);
+
+    // The same edits do write for a console that has the layout.
+    let game = app.game.as_mut().unwrap();
+    game.family = top_content::Family::MegaDrive;
+    game.hardware_family = game.family;
+    open(&mut app, System::MegaDrive);
+    assert_eq!(app.living_room_players().len(), 2);
+    edit_every_binding(&mut app);
+    assert_ne!(rows(&app), before);
+    app.close().unwrap();
+}

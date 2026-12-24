@@ -302,8 +302,21 @@ fn the_host_plugs_and_unplugs() {
     let with_pak = hash(&mut system);
     system.n64_set_pak(connector, Some(Pak::Rumble)).unwrap();
     assert_eq!(system.machine().pak(connector), None);
-    assert!(!system.machine().motor(connector));
+    assert_eq!(system.machine().motor(connector), Some(false));
     assert_ne!(hash(&mut system), with_pak);
+    // The switch takes nothing out.
+    let cycled = N64::power_cycle(&system, NonZeroU64::MIN).unwrap();
+    assert_eq!(cycled.cut(), Time::n64(0));
+    let machine = cycled.machine();
+    assert_eq!(
+        machine.identity().fingerprint,
+        system.machine().identity().fingerprint
+    );
+    assert_eq!(machine.motor(connector), Some(false));
+    let controller = machine.controller(PORT).unwrap();
+    assert_eq!((controller.buttons, controller.stick_x), (button::A, 0x20));
+    assert!(controller.pak_present);
+    assert!(machine.controller(DevicePath::port(1)).is_none());
     // The pak goes with the controller.
     system.n64_set_controller(PORT, false).unwrap();
     assert_eq!(system.n64_set_pak(connector, None), Err(HostError::Path));
@@ -320,6 +333,8 @@ fn the_host_plugs_and_unplugs() {
     assert_eq!(system.machine().save_bytes(), [0xff; 512]);
     system.n64_set_save(&[3; 512]).unwrap();
     assert_eq!(system.machine().save_bytes(), [3; 512]);
+    let cycled = N64::power_cycle(&system, NonZeroU64::MIN).unwrap();
+    assert_eq!(cycled.machine().save_bytes(), [3; 512]);
     assert_eq!(system.n64_set_save(&[3; 511]), Err(HostError::Size));
     assert_eq!(system.n64_set_reset(true), Err(HostError::NeedsBootRom));
 }

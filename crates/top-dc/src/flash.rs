@@ -147,7 +147,7 @@ enum Busy {
 }
 
 /// The command machine.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Flash {
     #[id(1)]
     phase: Phase,
@@ -177,6 +177,30 @@ pub struct Flash {
     toggle: u8,
 }
 
+impl Flash {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            phase: Phase::Start,
+            busy: Busy::Idle,
+            until: 0,
+            identify: false,
+            address: 0,
+            value: 0,
+            sectors: 0,
+            suspended: false,
+            left: 0,
+            toggle: 0,
+        }
+    }
+}
+
+impl Default for Flash {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
 /// The sector at `offset`, as a set of one.
 fn sector(offset: u32) -> u8 {
     SECTORS
@@ -186,6 +210,14 @@ fn sector(offset: u32) -> u8 {
 }
 
 impl Flash {
+    /// Whether the times can belong to an operation at `now`. A saved state is
+    /// checked with it.
+    #[must_use]
+    pub const fn is_valid(&self, now: u64) -> bool {
+        let longest = ERASE_WAIT_NS + 8 * ERASE_NS;
+        self.left <= longest && self.until <= now.saturating_add(longest)
+    }
+
     /// Brings the chip to time `now` and applies finished operations to
     /// `array`, the visible 128 KiB. Returns true when `array` changed.
     pub fn settle(&mut self, now: u64, array: &mut [u8]) -> bool {

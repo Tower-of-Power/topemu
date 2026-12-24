@@ -23,6 +23,10 @@ pub fn run(machine: &mut Machine, target: u64, log: &mut Log) {
 /// A console whose timer, field and FM interrupts change the picture and the
 /// sound.
 pub fn show() -> Machine {
+    Machine::new(show_launch())
+}
+
+pub fn show_launch() -> Launch {
     let mut main = Code::default();
     main.start()
         .vector(0x40, 0x2000)
@@ -83,7 +87,7 @@ pub fn show() -> Machine {
         (0x2100, &field),
         (0x2200, &sound),
     ];
-    Machine::new(launch(&pieces))
+    launch(&pieces)
 }
 
 pub fn everything(machine: &Machine) -> (Snapshot, Cpu, crate::step::State) {

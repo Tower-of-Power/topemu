@@ -1,0 +1,92 @@
+family coleco "ColecoVision" frame-cut=1
+picker coleco "ColecoVision"
+firmware coleco-bios 8192
+mark coleco 32768 0:aa55
+detect game.col auto - | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program coleco | coleco Extension
+detect game.col auto - | md | refused Ambiguous { first: Coleco, second: MegaDrive }
+detect game.col auto - | sms | refused Ambiguous { first: Coleco, second: MasterSystem }
+detect game.col auto - | gg | refused Ambiguous { first: Coleco, second: GameGear }
+detect game.col auto - | unif nes | nes Header conflict
+detect game.col auto - | ngp | ngp Header
+detect game.col auto - | ngpc | ngpc Header
+detect game.col auto - | 32x | 32x Header
+detect game.col auto - | gb | gb Header conflict
+detect game.col auto - | gbc | gbc Header conflict
+detect game.col auto - | fds quick-disk | fds Header conflict
+detect game.col auto - | lynx bll | lynx Header conflict
+detect game.col auto - | a78 | a78 Header conflict
+detect game.col auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.col auto - | gamecom | gamecom Header conflict
+detect game.col auto - | zip | refused Foreign(Archive("ZIP"))
+detect game.col auto coleco | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program coleco | coleco Extension
+detect game.col auto coleco | md | refused Ambiguous { first: Coleco, second: MegaDrive }
+detect game.col auto coleco | sms | refused Ambiguous { first: Coleco, second: MasterSystem }
+detect game.col auto coleco | gg | refused Ambiguous { first: Coleco, second: GameGear }
+detect game.col auto coleco | unif nes | refused Ambiguous { first: Coleco, second: Nes }
+detect game.col auto coleco | ngp | ngp Header
+detect game.col auto coleco | ngpc | ngpc Header
+detect game.col auto coleco | 32x | 32x Header
+detect game.col auto coleco | gb | refused Ambiguous { first: Coleco, second: GameBoy }
+detect game.col auto coleco | gbc | refused Ambiguous { first: Coleco, second: GameBoyColor }
+detect game.col auto coleco | fds quick-disk | refused Ambiguous { first: Coleco, second: Fds }
+detect game.col auto coleco | lynx bll | lynx Header conflict
+detect game.col auto coleco | a78 | a78 Header conflict
+detect game.col auto coleco | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.col auto coleco | gamecom | gamecom Header conflict
+detect game.col auto coleco | zip | refused Foreign(Archive("ZIP"))
+detect game.col coleco - | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program coleco | coleco Explicit
+detect game.col coleco - | md sms gg unif a78 ngp ngpc gamecom | coleco Explicit conflict
+detect game.col coleco - | 32x | refused Ambiguous { first: S32x, second: Coleco }
+detect game.col coleco - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.col coleco - | nes | refused Foreign(OtherSystem("NES"))
+detect game.col coleco - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.col coleco - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.col coleco - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.col coleco - | zip | refused Foreign(Archive("ZIP"))
+detect game.col coleco coleco | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program coleco | coleco Explicit
+detect game.col coleco coleco | md sms gg unif a78 ngp ngpc gamecom | coleco Explicit conflict
+detect game.col coleco coleco | 32x | refused Ambiguous { first: S32x, second: Coleco }
+detect game.col coleco coleco | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.col coleco coleco | nes | refused Foreign(OtherSystem("NES"))
+detect game.col coleco coleco | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.col coleco coleco | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.col coleco coleco | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.col coleco coleco | zip | refused Foreign(Archive("ZIP"))
+detect game.bin auto coleco | plain varied small vectors tmr jag jag-program coleco | coleco Declaration
+detect game.bin auto coleco | md | refused Ambiguous { first: Coleco, second: MegaDrive }
+detect game.bin auto coleco | sms | refused Ambiguous { first: Coleco, second: MasterSystem }
+detect game.bin auto coleco | gg | refused Ambiguous { first: Coleco, second: GameGear }
+detect game.bin auto coleco | unif nes | refused Ambiguous { first: Coleco, second: Nes }
+detect game.bin auto coleco | ngp | ngp Header
+detect game.bin auto coleco | ngpc | ngpc Header
+detect game.bin auto coleco | 32x | 32x Header
+detect game.bin auto coleco | gb | refused Ambiguous { first: Coleco, second: GameBoy }
+detect game.bin auto coleco | gbc | refused Ambiguous { first: Coleco, second: GameBoyColor }
+detect game.bin auto coleco | fds quick-disk | refused Ambiguous { first: Coleco, second: Fds }
+detect game.bin auto coleco | lynx bll | lynx Header conflict
+detect game.bin auto coleco | a78 | a78 Header conflict
+detect game.bin auto coleco | cart-a52 | refused Ambiguous { first: Atari5200, second: Coleco }
+detect game.bin auto coleco | cart-a8 | refused Ambiguous { first: Atari8Bit, second: Coleco }
+detect game.bin auto coleco | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin auto coleco | gamecom | gamecom Header conflict
+detect game.bin auto coleco | zip | refused Foreign(Archive("ZIP"))
+detect game.bin coleco - | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program coleco | coleco Explicit
+detect game.bin coleco - | md sms gg unif a78 ngp ngpc gamecom | coleco Explicit conflict
+detect game.bin coleco - | 32x | refused Ambiguous { first: S32x, second: Coleco }
+detect game.bin coleco - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin coleco - | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin coleco - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin coleco - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin coleco - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin coleco - | zip | refused Foreign(Archive("ZIP"))
+detect game.bin coleco coleco | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program coleco | coleco Explicit
+detect game.bin coleco coleco | md sms gg unif a78 ngp ngpc gamecom | coleco Explicit conflict
+detect game.bin coleco coleco | 32x | refused Ambiguous { first: S32x, second: Coleco }
+detect game.bin coleco coleco | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin coleco coleco | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin coleco coleco | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin coleco coleco | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin coleco coleco | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin coleco coleco | zip | refused Foreign(Archive("ZIP"))
+detect game.bin auto - | coleco | coleco Header
+detect game.rom auto - | coleco | coleco Header

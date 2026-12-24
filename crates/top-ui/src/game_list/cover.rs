@@ -77,6 +77,7 @@ impl BoxAspect {
             | System::VirtualBoy
             | System::Channelf
             | System::Lynx
+            | System::Coleco
             | System::PcEngine
             | System::PcEngineCd
             | System::PcEngineLd
@@ -87,6 +88,7 @@ impl BoxAspect {
             | System::JaguarCd
             | System::Tdo
             | System::PcFx
+            | System::Psx
             | System::NeoGeoCd
             | System::MegaLd => Self::Standard,
         }
@@ -123,6 +125,7 @@ fn system_of(system: &str) -> Option<System> {
         "NES / Famicom" | "Nintendo - NES / Famicom" | "NES" | "Famicom" => System::Nes,
         "Famicom Disk System" | "Nintendo - Famicom Disk System" | "FDS" => System::Fds,
         "Super Nintendo" | "Super Famicom" | "SNES" | "Nintendo - Super Nintendo" => System::Snes,
+        "ColecoVision" | "Coleco - ColecoVision" => System::Coleco,
         "Virtual Boy" | "Nintendo - Virtual Boy" => System::VirtualBoy,
         "Channel F" | "Fairchild - Channel F" => System::Channelf,
         "Atari - Lynx" | "Atari Lynx" | "LYNX" => System::Lynx,
@@ -138,6 +141,7 @@ fn system_of(system: &str) -> Option<System> {
         "Jaguar" | "Atari - Jaguar" => System::Jaguar,
         "Jaguar CD" | "Atari - Jaguar CD" => System::JaguarCd,
         "PC-FX" => System::PcFx,
+        "PlayStation" | "Sony - PlayStation" => System::Psx,
         "Neo Geo CD" => System::NeoGeoCd,
         "Neo Geo Pocket" | "Pocket" => System::NeoGeoPocket,
         "Neo Geo Pocket Color" | "Pocket Color" => System::NeoGeoPocketColor,
@@ -514,6 +518,7 @@ mod tests {
             System::VirtualBoy,
             System::Channelf,
             System::Lynx,
+            System::Coleco,
             System::PcEngine,
             System::PcEngineCd,
             System::SuperGrafx,

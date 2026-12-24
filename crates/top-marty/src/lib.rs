@@ -667,6 +667,7 @@
 //! - U-4760: data bits of the clock chip while it drives nothing.
 //! - U-4761: exact waits of memory and ports.
 //! - U-4762: what the processor gets between two DMA units.
+//! - U-4763: first contents of the battery-backed memories.
 //!
 //! # References
 //!

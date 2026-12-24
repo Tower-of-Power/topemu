@@ -28,14 +28,20 @@ use crate::{input::HostSource, save_names};
 
 mod a8;
 mod channelf;
+mod coleco;
 mod intv;
+mod psx;
 mod vb;
+
+pub(crate) use psx::{CARD as PSX_CARD, SAVES as PSX_SAVES};
 
 /// The families that answer here. The others keep the mapping page they have.
 pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[
     (Family::Atari8Bit, &a8::Atari8Bit),
     (Family::Channelf, &channelf::Channelf),
+    (Family::Coleco, &coleco::ColecoVision),
     (Family::Intellivision, &intv::Intellivision),
+    (Family::Psx, &psx::PlayStation),
     (Family::VirtualBoy, &vb::VirtualBoy),
 ];
 
