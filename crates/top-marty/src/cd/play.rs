@@ -5,7 +5,8 @@
 use top_disc::{CdMedia, Frame, MediaFault, SectorKind};
 use top_state::{Pod, StateError, pod_enum};
 
-use super::{FIRST_FRAME, FRAMES, PLAY_SEEK_TIME, PLAY_SPIN_UP_TIME};
+use super::subcode::Subcode;
+use super::{FIRST_FRAME, FRAMES, LONGEST_ACCESS};
 use crate::clock::{CD_AUDIO_HZ, CD_SECTOR, GRID_HZ};
 
 /// This many samples take a whole number of ticks, `SAMPLES_TIME`.
@@ -59,6 +60,11 @@ pub(super) struct Play {
     /// Time up to which the samples went out.
     #[id(11)]
     pub(super) heard: u64,
+    /// Time without sound between the end and the start of a repeated range.
+    #[id(12)]
+    pub(super) back: u64,
+    #[id(13)]
+    pub(super) subcode: Subcode,
 }
 
 impl Play {
@@ -75,12 +81,15 @@ impl Play {
             paused_at: 0,
             samples: [0; FRAME_BYTES],
             heard: 0,
+            back: 0,
+            subcode: Subcode::POWER_ON,
         }
     }
 
-    /// Play the frames from `first` to the one before `end`. The first one
-    /// sounds at the time `at`.
-    pub(super) const fn start(&mut self, first: u32, end: u32, repeat: bool, at: u64) {
+    /// After a stop, play the frames from `first` to the one before `end`. The
+    /// first one sounds at the time `at`. A way back to it takes the time
+    /// `back`.
+    pub(super) const fn start(&mut self, first: u32, end: u32, repeat: bool, at: u64, back: u64) {
         *self = Self {
             mode: Mode::Plays,
             first,
@@ -88,19 +97,43 @@ impl Play {
             repeat,
             frame: first,
             frame_at: at,
+            back,
             heard: self.heard,
+            subcode: self.subcode,
             ..Self::new()
         };
     }
 
     /// Stop, and tell whether that changed something.
-    pub(super) fn stop(&mut self) -> bool {
+    pub(super) fn stop(&mut self, now: u64) -> bool {
         let active = self.mode != Mode::Off;
+        if let Some(time) = self.elapsed(now) {
+            self.subcode.end(time);
+        }
         *self = Self {
             heard: self.heard,
+            subcode: self.subcode,
             ..Self::new()
         };
         active
+    }
+
+    /// How long the frame has sounded, without its pauses.
+    fn elapsed(&self, now: u64) -> Option<u64> {
+        let time = if self.paused() { self.paused_at } else { now };
+        self.loaded.then(|| time.saturating_sub(self.frame_at))
+    }
+
+    pub(super) fn subcode_status(&self, now: u64) -> u8 {
+        self.subcode.status(self.elapsed(now))
+    }
+
+    pub(super) fn subcode_symbol(&self, now: u64) -> u8 {
+        self.subcode.symbol(self.elapsed(now))
+    }
+
+    pub(super) fn take_subcode(&mut self, now: u64) {
+        self.subcode.take(self.elapsed(now));
     }
 
     /// Hold the sound, and tell whether there was one to hold.
@@ -162,6 +195,7 @@ impl Play {
             self.load(disc)?;
             return Ok(false);
         }
+        self.subcode.end(CD_SECTOR);
         self.loaded = false;
         self.frame += 1;
         self.frame_at = self.frame_at.saturating_add(CD_SECTOR);
@@ -170,10 +204,10 @@ impl Play {
         }
         if self.repeat {
             self.frame = self.first;
-            self.frame_at = self.frame_at.saturating_add(PLAY_SEEK_TIME);
+            self.frame_at = self.frame_at.saturating_add(self.back);
             return Ok(false);
         }
-        Ok(self.stop())
+        Ok(self.stop(self.frame_at))
     }
 
     /// Everything that is not audio is silent.
@@ -187,6 +221,7 @@ impl Play {
         } else {
             [0; FRAME_BYTES]
         };
+        self.subcode.begin(sector.subcode);
         self.loaded = true;
         self.begun = true;
         Ok(())
@@ -223,14 +258,15 @@ impl Play {
         let frame = if self.loaded {
             self.begun && self.frame_at <= held && held - self.frame_at < CD_SECTOR
         } else {
-            self.frame_at > held && self.frame_at - held <= PLAY_SPIN_UP_TIME.max(PLAY_SEEK_TIME)
+            self.frame_at > held && self.frame_at - held <= LONGEST_ACCESS
         };
         let range = (FIRST_FRAME..=self.frame).contains(&self.first)
             && self.frame < self.end
-            && self.end <= FRAMES;
+            && self.end <= FRAMES
+            && self.back <= LONGEST_ACCESS;
         let active = range && frame && held <= now && (self.plays() || self.begun);
-        if self.heard <= now && (self.mode == Mode::Off || active) {
-            Ok(())
+        if self.heard <= now && (self.mode == Mode::Off && !self.loaded || active) {
+            self.subcode.validate(self.elapsed(now))
         } else {
             Err(StateError::InvalidScalar)
         }

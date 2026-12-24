@@ -12,6 +12,10 @@
 //!   sends every event at the cut and a queue of our own would hold nothing.
 //!   When the runtime times input inside a field, the families adopt one
 //!   shared queue, as an appended state chunk with an epoch step.
+//! - **Cheats.** A RAM code writes at the start of every field, before the
+//!   program runs, and the program can write over it in the same field. A ROM
+//!   code changes what the cartridge answers. A state file holds neither: it
+//!   holds the bytes that RAM codes left, and loads whatever codes are active.
 //! - **ROMs.** [`Odyssey2Boot::original`] accepts only the dumps the model
 //!   needs, by content. The session itself runs whatever its boot holds, so
 //!   that tests can use programs of our own.
@@ -40,6 +44,7 @@ use crate::{
 };
 
 mod boot;
+mod cheats;
 mod input;
 #[cfg(test)]
 mod tests;
@@ -86,6 +91,7 @@ pub struct Odyssey2Session {
     /// Whether the surface holds a field of the present timeline.
     shown: bool,
     digests: Option<FrameDigests>,
+    cheats: top_cheats::Patches,
     held: input::Held,
     swapped: bool,
     devices: Vec<PortDevice>,
@@ -113,6 +119,7 @@ impl Odyssey2Session {
             surface,
             shown: false,
             digests: None,
+            cheats: top_cheats::Patches::new(),
             held: input::Held::default(),
             swapped: false,
             devices: input::devices(),
@@ -169,6 +176,9 @@ impl Odyssey2Session {
         let Some(field) = self.system.odyssey2_field_target() else {
             return Err(stopped(from, from));
         };
+        if cheats::apply_ram(&mut self.system, &self.cheats).is_err() {
+            return Err(stopped(from, field.target));
+        }
         let pcm = &mut self.capture.pcm;
         pcm.first = self.system.odyssey2_audio_position();
         pcm.frames.clear();
@@ -430,6 +440,7 @@ impl CoreSession for Odyssey2Session {
             return self.press_reset();
         }
         self.system = power_on(&self.boot, self.instance).map_err(|_| EventError::Refused)?;
+        cheats::install(&mut self.system, &self.cheats);
         *self.recovery = self.system.slot();
         self.held = input::Held::default();
         self.after_restore();

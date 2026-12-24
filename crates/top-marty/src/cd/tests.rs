@@ -12,6 +12,8 @@ use crate::map::Location;
 use crate::memory::{Memory, Windows, tests::memory};
 
 mod audio;
+mod drive_times;
+mod subcode;
 
 const US: u64 = MICROSECOND;
 const BOTH: u8 = WITH_INTERRUPT | WITH_ANSWER;
@@ -364,7 +366,7 @@ fn state_validation() {
         |cd| cd.answer_at = Some(2011 * US),
         |cd| cd.event_at = Some(10 * US),
         |cd| cd.event_at = Some(3_000_000 * US),
-        |cd| cd.holds_at = Some(200_000 * US),
+        |cd| cd.holds_at = Some(400_000 * US),
         |cd| cd.enables = 4,
         |cd| cd.head = 1,
         |cd| cd.head = QUEUE,
@@ -378,6 +380,7 @@ fn state_validation() {
         |cd| (cd.event, cd.event_at) = (Event::Lose, Some(20 * US)),
         |cd| (cd.event, cd.event_at) = (Event::Finish, Some(20 * US)),
         |cd| (cd.transfer, cd.end, cd.event_at) = (Transfer::Dma, 1, Some(20 * US)),
+        |cd| cd.place = FRAMES + 1,
         |cd| cd.last_frame = FRAMES,
         |cd| cd.last_frame = u32::MAX,
         |cd| (cd.frame, cd.pickup) = (2, 2),
@@ -386,7 +389,7 @@ fn state_validation() {
         // The sector is handed out before the pickup has it.
         |cd| (cd.transfer, cd.end, cd.pickup_at) = (Transfer::Dma, 1, 11 * US),
         |cd| (cd.event_at, cd.pickup_at) = (Some(20 * US), 21 * US),
-    ] as [fn(&mut Cd); 25]
+    ] as [fn(&mut Cd); 26]
     {
         assert!(!ok(change));
     }
@@ -408,6 +411,12 @@ fn read(cd: &mut Drive, command: u8, first: u32, last: u32) -> u64 {
     cd.write(0x04c2, command);
     finish(cd);
     cd.now
+}
+
+/// When the first sector of a read comes.
+fn sector_at(cd: &Drive) -> u64 {
+    assert_eq!(cd.event, Event::Sector);
+    cd.event_at.unwrap_or_default()
 }
 
 /// Run the drive until it needs software.
@@ -571,15 +580,15 @@ fn a_transfer_shows_its_kind_and_data() {
 fn the_read_ends_without_the_last_transfer() {
     let mut cd = Drive::new(true);
     cd.write(0x04c0, ENABLES);
-    let start = read(&mut cd, READ_MODE_1 | BOTH, 150, 150);
+    read(&mut cd, READ_MODE_1 | BOTH, 150, 150);
+    let start = sector_at(&cd);
     acknowledge(&mut cd);
     finish(&mut cd);
-    assert_eq!(cd.now, start + FIRST_SECTOR_TIME);
     assert!(cd.interrupt());
     assert_eq!(packets(&mut cd).len(), 2);
     acknowledge(&mut cd);
     finish(&mut cd);
-    assert_eq!(cd.now, start + FIRST_SECTOR_TIME + 800 * US);
+    assert_eq!(cd.now, start + 800 * US);
     assert_eq!(cd.next_event(), None);
     // The packet is there, but its request waits for the transfer.
     assert_eq!((cd.read(0x04c0), cd.interrupt()), (READY | ANSWER, false));
@@ -597,7 +606,8 @@ fn the_read_ends_without_the_last_transfer() {
 #[test]
 fn the_read_ends_after_a_last_transfer_that_runs() {
     let mut cd = Drive::new(true);
-    let start = read(&mut cd, READ_MODE_1 | WITH_ANSWER, 150, 150) + FIRST_SECTOR_TIME;
+    read(&mut cd, READ_MODE_1 | WITH_ANSWER, 150, 150);
+    let start = sector_at(&cd);
     finish(&mut cd);
     packets(&mut cd);
     cd.write(0x04c6, START_PROCESSOR);
@@ -619,7 +629,8 @@ fn the_buffer_holds_three_sectors() {
     // at once.
     let arrivals = |wait: u64| {
         let mut cd = Drive::new(true);
-        let start = read(&mut cd, READ_MODE_1 | WITH_ANSWER, 150, 156) + FIRST_SECTOR_TIME;
+        read(&mut cd, READ_MODE_1 | WITH_ANSWER, 150, 156);
+        let start = sector_at(&cd);
         finish(&mut cd);
         cd.advance(start + wait * US);
         let mut times = Vec::new();
@@ -655,7 +666,8 @@ fn a_sector_that_nobody_takes_is_lost() {
     ] {
         let mut cd = Drive::new(true);
         cd.write(0x04c0, ENABLES);
-        let start = read(&mut cd, command, 150, 160) + FIRST_SECTOR_TIME;
+        read(&mut cd, command, 150, 160);
+        let start = sector_at(&cd);
         packets(&mut cd);
         acknowledge(&mut cd);
         finish(&mut cd);
@@ -743,8 +755,19 @@ fn reads_that_fail() {
     let late = 2_650_000 * US;
     assert_eq!(answers(LEAD_OUT, LEAD_OUT), (late, vec![accepted, failed]));
     // Audio.
-    let audio = FIRST_SECTOR_TIME + 2 * TURN;
+    let mut cd = Drive::new(true);
+    let start = read(&mut cd, READ_MODE_1 | BOTH, AUDIO, AUDIO);
+    let audio = sector_at(&cd) - start + 2 * drive::turn(AUDIO);
     assert_eq!(answers(AUDIO, AUDIO), (audio, vec![accepted, failed]));
+    // The drive reads on after an error.
+    settle(&mut cd);
+    packets(&mut cd);
+    acknowledge(&mut cd);
+    read(&mut cd, READ_MODE_1 | WITH_ANSWER, 150, 150);
+    finish(&mut cd);
+    let ready = [[0x00, HOLDS, 0, 0], [0x22, READS, 0, 0]];
+    assert_eq!(packets(&mut cd), ready);
+    assert_eq!(by_processor(&mut cd), raw(150)[16..2064]);
     // Not a decimal position.
     let mut cd = Drive::new(true);
     for byte in [0, 2, 0x0a, 0, 2, 0x10, 0, 0] {
@@ -791,7 +814,7 @@ fn the_state_during_and_after_a_read() {
     let end = cd.now;
     assert_eq!(packets(&mut cd).last(), Some(&[0x06, 0x02, 0, 0]));
     assert_eq!(answer(&mut cd, 0xa0), [[0x00, READS, 0, 0]]);
-    cd.advance(end + TURN - 1500 * US);
+    cd.advance(end + drive::turn(151) - 1500 * US);
     assert_eq!(answer(&mut cd, 0xa0), [[0x00, HOLDS, 0, 0]]);
 }
 

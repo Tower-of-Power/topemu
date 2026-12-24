@@ -5,15 +5,20 @@ use crate::clock::GRID_HZ;
 
 const MS: u64 = 1000 * US;
 const TRACK_2: u32 = 330;
-const TRACK_3: u32 = 480;
+pub(super) const TRACK_3: u32 = 480;
 const END: u32 = 700;
 
 /// Data, then two audio tracks. The first of them has a pregap of 30 frames.
-fn mixed() -> Drive {
+/// The symbols are different at each place and in each frame.
+pub(super) fn subcode(frame: u32) -> [u8; 96] {
+    core::array::from_fn(|index| (index as u32 * 5 + frame * 29) as u8)
+}
+
+pub(super) fn mixed() -> Drive {
     tracks(&[(0, 150, true), (300, TRACK_2, false), (480, TRACK_3, false)])
 }
 
-fn tracks(list: &[(u32, u32, bool)]) -> Drive {
+pub(super) fn tracks(list: &[(u32, u32, bool)]) -> Drive {
     let tracks: Vec<_> = list
         .iter()
         .map(|&(start, index_one, data)| CdTrack {
@@ -25,7 +30,7 @@ fn tracks(list: &[(u32, u32, bool)]) -> Drive {
     let sectors: Vec<_> = (0..END)
         .map(|frame| CdSector {
             raw: raw(frame),
-            subcode: [0; 96],
+            subcode: subcode(frame),
         })
         .collect();
     let disc = CdMedia::new(tracks.into(), END).and_then(|disc| disc.with_sectors(sectors.into()));
@@ -59,7 +64,7 @@ fn sample(frame: u32, index: usize) -> [i16; 2] {
 }
 
 /// Send a play of the frames from `first` to the one before `end`.
-fn send_play(cd: &mut Drive, command: u8, first: u32, end: u32, repeat: u8) {
+pub(super) fn send_play(cd: &mut Drive, command: u8, first: u32, end: u32, repeat: u8) {
     for value in decimal_frames(first).into_iter().chain(decimal_frames(end)) {
         cd.write(0x04c4, value);
     }
@@ -69,11 +74,11 @@ fn send_play(cd: &mut Drive, command: u8, first: u32, end: u32, repeat: u8) {
 }
 
 /// Play, and return the time when the sound starts.
-fn play(cd: &mut Drive, first: u32, end: u32, repeat: u8) -> u64 {
+pub(super) fn play(cd: &mut Drive, first: u32, end: u32, repeat: u8) -> u64 {
     send_play(cd, PLAY | WITH_ANSWER, first, end, repeat);
     finish(cd);
     packets(cd);
-    cd.now + PLAY_SEEK_TIME
+    cd.play.frame_at
 }
 
 fn position(cd: &mut Drive) -> Vec<[u8; 4]> {
@@ -305,7 +310,7 @@ fn a_pause_without_play() {
 fn a_repeat_goes_back_without_a_packet() {
     let mut cd = mixed();
     let start = play(&mut cd, TRACK_3, TRACK_3 + 3, 1);
-    let turn = 3 * CD_SECTOR + PLAY_SEEK_TIME;
+    let turn = 3 * CD_SECTOR + cd.play.back;
     let levels = listen(&mut cd, start + 2 * turn, u64::MAX / 2);
     assert_eq!(levels.len(), 1 + 2 * (3 * 588 + 1));
     for round in [0, 1] {
@@ -508,10 +513,12 @@ fn a_stop_and_what_waits_for_it() {
     let mut cd = stopped();
     let start = read(&mut cd, READ_MODE_1 | WITH_ANSWER, 150, 150);
     assert_eq!(packets(&mut cd), [[0x00, STANDS, 0, 0]]);
-    assert_eq!(cd.next_event(), Some(start + 1900 * MS));
+    let wait = sector_at(&cd) - start - 1900 * MS;
+    assert!(wait < drive::turn(150));
     let mut cd = stopped();
     play(&mut cd, TRACK_3, END, 0);
-    assert_eq!(cd.next_event(), Some(cd.now + 2200 * MS - CD_SECTOR));
+    let wait = cd.play.frame_at + CD_SECTOR - cd.now - 2200 * MS;
+    assert!(wait < drive::turn(TRACK_3));
     let mut cd = stopped();
     send(&mut cd, TABLE_OF_CONTENTS | WITH_ANSWER);
     finish(&mut cd);
@@ -695,20 +702,45 @@ fn state_validation_of_a_play() {
             |cd| cd.play.end = FRAMES + 1,
             |cd| cd.play.loaded = !cd.play.loaded,
             |cd| cd.play.heard = cd.now + 1,
-            |cd| cd.play.frame_at = cd.now + PLAY_SPIN_UP_TIME + 1,
+            |cd| cd.play.frame_at = cd.now + LONGEST_ACCESS + 1,
+            |cd| cd.play.back = LONGEST_ACCESS + 1,
+            |cd| cd.play.subcode.waiting = 3,
+            |cd| cd.play.subcode.taken = 97,
             |cd| cd.play.frame_at = cd.now.saturating_sub(CD_SECTOR + SHORT_ANSWER_TIME),
             |cd| (cd.transfer, cd.end) = (Transfer::Ready, 1),
             |cd| cd.entry = 103,
             |cd| cd.state = 4,
-        ] as [fn(&mut Cd); 11]
+        ] as [fn(&mut Cd); 14]
         {
             assert!(!ok(*cd, change));
         }
     }
     assert!(!ok(playing, |cd| cd.play.begun = false));
+    for cd in [&before, &playing, &paused] {
+        assert!(!ok(*cd, |cd| {
+            (cd.event, cd.event_at) = (Event::Sector, Some(cd.now + CD_SECTOR));
+        }));
+    }
     assert_eq!(paused.now, now);
     assert!(!ok(paused, |cd| cd.play.begun = false));
     assert!(!ok(paused, |cd| cd.play.paused_at = cd.now + 1));
     assert!(!ok(paused, |cd| cd.ends_at = Some(cd.now)));
     assert!(!ok(paused, |cd| cd.ends_at = Some(cd.now + STOP_TIME + 1)));
+}
+
+#[test]
+fn a_play_at_the_end_of_the_clock_never_goes_back() {
+    for left in [CD_SECTOR / 2, 5 * CD_SECTOR, 40 * CD_SECTOR] {
+        let mut cd = mixed();
+        cd.advance(u64::MAX - left);
+        send_play(&mut cd, PLAY | WITH_ANSWER, TRACK_3, TRACK_3 + 2, 1);
+        let mut now = cd.now;
+        while let Some(time) = cd.next_event() {
+            assert!(time >= now, "{left}");
+            now = time;
+            cd.sound(time, |at, _| assert!(at <= time));
+            cd.advance(time);
+        }
+        cd.advance(u64::MAX);
+    }
 }

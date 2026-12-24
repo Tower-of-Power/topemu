@@ -111,7 +111,7 @@ fn kinds(system: System) -> &'static [(Kind, &'static str)] {
         System::MegaDrive | System::MasterSystem | System::GameBoy | System::Snes | System::Nes => {
             &KINDS
         }
-        System::Lynx | System::Atari5200 | System::AtariXegs => &RAM_ROM_KINDS,
+        System::Lynx | System::Atari5200 | System::AtariXegs | System::Odyssey2 => &RAM_ROM_KINDS,
         // Atari 2600 and 7800 ROM codes change the image a session powers on
         // with, so a running game cannot take them.
         System::Atari2600
@@ -386,6 +386,7 @@ mod tests {
             System::Atari5200,
             System::Atari7800,
             System::AtariXegs,
+            System::Odyssey2,
             System::NeoGeo,
             System::NeoGeoPocket,
             System::PcEngine,

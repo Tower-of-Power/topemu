@@ -191,6 +191,22 @@ pub trait Odyssey2Ext {
     /// Refuses a provisional machine.
     fn odyssey2_reset(&mut self) -> Result<(), StateError>;
 
+    /// Replaces the cartridge's ROM patches, given by offset in the dump.
+    /// Returns `false`, with the old patches in place, for an offset outside
+    /// the dump or a provisional machine. Patches are no part of the state
+    /// or of the launch identity.
+    fn odyssey2_replace_rom_patches(&mut self, writes: &[(usize, u8)]) -> bool;
+
+    /// Writes bytes of the block that [`Machine::ram`] reads, without a bus
+    /// access.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine.
+    fn odyssey2_apply_ram_patches(
+        &mut self,
+        writes: impl Iterator<Item = (u8, u8)>,
+    ) -> Result<(), StateError>;
+
     /// Runs to the first cut at or after `target` and delivers the picture
     /// and the sound of the interval (notes 7 and 8). Stops of a debugger are
     /// not supported yet.
@@ -270,6 +286,28 @@ impl Odyssey2Ext for System<Odyssey2> {
             machine.reset();
             Ok(())
         })
+    }
+
+    fn odyssey2_replace_rom_patches(&mut self, writes: &[(usize, u8)]) -> bool {
+        let mut access = self.access(&owner::KEY);
+        if access.canonical().is_err() {
+            return false;
+        }
+        access.with_auxiliary(|machine| machine.replace_rom_patches(writes))
+    }
+
+    fn odyssey2_apply_ram_patches(
+        &mut self,
+        writes: impl Iterator<Item = (u8, u8)>,
+    ) -> Result<(), StateError> {
+        let mut access = self.access(&owner::KEY);
+        access.canonical()?;
+        access.drive(|machine| {
+            for (address, value) in writes {
+                machine.set_ram(address, value);
+            }
+        });
+        Ok(())
     }
 
     fn run_odyssey2_with_output<X: Exec>(
