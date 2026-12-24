@@ -403,16 +403,13 @@ and are not shipped.
 - `$0080`: write loads a phrase address (`ALD`); read returns the ready
   status in bit 15. `$0081`: write queues a 10-bit decle in the FIFO, with a
   reset command bit; read returns FIFO-full in bit 15. (consensus \[4]\[5])
-- The SP0256 is a 12-pole digital filter driven by a small serial-bitstream
-  microcontroller. The data sheet and the applications manual \[10] describe
-  the filter model, the pins, the clock and the output (official). The
-  format of the serial microcode (sixteen opcodes that load, adjust and
-  repeat the filter parameters) is not in those documents: it is known
-  from a community reverse-engineering write-up distributed with the
-  SDK-1600 documentation \[5] (single, not re-read in this session). The
-  implementer of the speech chip must work from that write-up's prose and
-  must not open an emulator's speech source. Numerical details of the
-  filter and of the PWM output stage: U-4306.
+- The SP0256 is a 12-pole digital filter driven by a small sequencer that
+  reads a serial bit stream. The full specification (registers, bit maps,
+  coefficient table, instruction set) is in the header of
+  `crates/top-sp0256`. Its main source is General Instrument's own design
+  specification of November 1981, found after the first version of this
+  document; the community write-up of the instruction set agrees with it
+  on every field width. (official, consensus) What stays open: U-4306.
 - Five original-era titles use it.
 
 ### 7.3 ECS, game-relevant half

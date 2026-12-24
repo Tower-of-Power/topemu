@@ -4551,6 +4551,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-sp0256"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-spc700"
 version = "0.1.0"
 dependencies = [
