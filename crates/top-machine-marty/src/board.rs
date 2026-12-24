@@ -39,7 +39,7 @@ use top_marty::mixer::Mixer;
 use top_marty::pad::{PadPorts, Unit};
 use top_marty::pcm::Pcm;
 use top_marty::port::{self, Device};
-use top_marty::rtc::{Rtc, Time};
+use top_marty::rtc::{self, Rtc};
 use top_marty::sound;
 use top_marty::system::{ResetCause, SERIAL_ROM_SIZE, System};
 use top_marty::timers::{self, ChannelTimers, IntervalTimer};
@@ -73,8 +73,8 @@ pub struct Launch {
     /// [`blank_serial_rom`](top_marty::system::blank_serial_rom) replaces a
     /// missing one.
     pub serial_rom: [u8; SERIAL_ROM_SIZE],
-    /// Date and time of the clock chip.
-    pub time: Time,
+    /// The clock chip.
+    pub clock: rtc::Start,
     /// The units in the pad ports.
     pub units: [Unit; 2],
 }
@@ -110,8 +110,6 @@ impl Board {
     /// The board at power-on, tick 0.
     #[must_use]
     pub fn new(launch: Launch) -> Self {
-        let mut rtc = Rtc::new();
-        rtc.set_time(launch.time);
         let mut board = Self {
             now: 0,
             wake: 0,
@@ -131,7 +129,7 @@ impl Board {
             pads: PadPorts::new(launch.units),
             keyboard: KeyboardPort::POWER_ON,
             card: CardSlot::POWER_ON,
-            rtc,
+            rtc: Rtc::new(launch.clock),
         };
         board.drive_lines(0);
         board.find_wake(0);
