@@ -392,7 +392,7 @@ mod tests {
         assert_eq!(base, ClockBase::new(NOW + 9, at(6), 8));
         // A cut of another clock domain cannot be compared.
         let other = Time {
-            domain: crate::DomainId::Snes,
+            domain: crate::DomainId::SnesMaster,
             ..at(20)
         };
         assert!(base.follow(NOW + 30, other, 8));
