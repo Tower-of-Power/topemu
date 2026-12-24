@@ -131,6 +131,24 @@ fn power_detection_latches_until_a_status_read_and_healthy_sample() {
 }
 
 #[test]
+fn power_detector_samples_at_the_end_of_the_midsecond_pulse() {
+    let mut rtc = chip();
+    write(&mut rtc, 0x60, &[]);
+    rtc.set_voltage_low(true);
+    // Exactly 0.515625 s on this tick grid.
+    let latch = SECOND / 2 + SECOND / 64;
+    rtc.advance(latch - 1);
+    assert_eq!(read::<1>(&mut rtc, 0x63), [0]);
+    rtc.advance(1);
+    assert_eq!(read::<1>(&mut rtc, 0x63), [0x80]);
+    rtc.set_voltage_low(false);
+    rtc.advance(SECOND - 1);
+    assert_eq!(read::<1>(&mut rtc, 0x63), [0x80]);
+    rtc.advance(1);
+    assert_eq!(read::<1>(&mut rtc, 0x63), [0]);
+}
+
+#[test]
 fn dates_roll_through_months_leap_days_and_years() {
     let mut rtc = chip();
     status(&mut rtc, 0x40);
@@ -211,6 +229,18 @@ fn alarm_latches_and_matches_the_full_hour_including_pm() {
     assert!(rtc.int_low());
     status(&mut rtc, 0);
     assert!(!rtc.int_low());
+}
+
+#[test]
+fn time_only_write_can_latch_the_midnight_alarm() {
+    let mut rtc = chip();
+    time(&mut rtc, 8, 0, 0);
+    write(&mut rtc, 0x68, &[0, 0]);
+    status(&mut rtc, 0x20);
+    assert!(!rtc.int_low());
+    time(&mut rtc, 9, 0, 0);
+    assert!(rtc.int_low());
+    assert_eq!(read::<3>(&mut rtc, 0x67), [9, 0, 0]);
 }
 
 #[test]

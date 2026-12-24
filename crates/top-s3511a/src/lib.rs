@@ -17,7 +17,7 @@
 //! ## Register / port map
 //!
 //! Wire order is `0110 C2 C1 C0 R/W` (R/W = 1 for reads). Payload bytes
-//! travel least-significant bit first. \[1] pp. 3–8; \[2] Table 2.
+//! travel least-significant bit first. \[1] pp. 3–8; \[2] Table 10.
 //!
 //! | C2:C1:C0 | Wire byte (MSB first) | Payload | Operation |
 //! |---|---|---|---|
@@ -56,12 +56,16 @@
 //!    weekday 0, midnight. Reset restores that date, clears TEST, and
 //!    zeros status and INT. A low-voltage sample sets POWER and suspends
 //!    further sampling. Status read reports the latch and resumes sampling.
-//!    A later healthy sample can clear POWER. \[1] pp. 7, 9–10, 13.
+//!    A later healthy sample can clear POWER. The latch updates at the end
+//!    of the sampling pulse, about 15.6 ms after mid-second. The model
+//!    samples the owner's voltage level at that point. \[1] pp. 7, 9–10, 13.
 //! 5. INT mode is selected by status bits 3 and 1 (00 alarm or disabled,
 //!    01 frequency, 10 minute edge, 11 minute steady). Bit 5 enables the
 //!    alarm in mode 00. The alarm compares the written packed hour and
-//!    minute, including PM, and latches low on the matching minute. The
-//!    minute edge latches low on minute carry and can assert again if
+//!    minute, including PM, and latches low on the matching minute. A
+//!    time-only write can also latch the midnight alarm when it clears the
+//!    time register before setting the new time. \[1] p. 27 (FAQ 17S35004).
+//!    The minute edge latches low on minute carry and can assert again if
 //!    re-enabled within 10 ms of that carry. The steady mode goes low on
 //!    minute carry and high at second 30. Re-enable while its pulse is
 //!    still low can expose it again. The interrupt register is write-only.
@@ -79,20 +83,18 @@
 //!   in \[2] and leaves 101 unassigned.
 //! - U-3541 — Divider phase on writes/reset, mid-transfer latching, aborted writes,
 //!   hour-mode switches, and INT mode-transition edges need silicon
-//!   confirmation. The model keeps divider phase continuous, snapshots
-//!   read data at decode, commits full write payloads together, preserves
-//!   the represented time during hour-mode changes, and clears a latch
-//!   when leaving its mode.
-//! - U-3541 also covers electrical timing (voltage sampling aperture and SIO
-//!   setup/hold violations). The voltage
-//!   input is sampled at the second boundary.
+//!   confirmation, including the point within a time write when the
+//!   midnight alarm can assert. The model keeps divider phase continuous,
+//!   snapshots reads at decode, commits full writes together, preserves the
+//!   represented time across hour-mode changes, and clears the interrupt
+//!   latch when leaving its mode.
 //!
 //! ## References
 //!
 //! 1. Seiko Instruments, [S-3511A Series datasheet](https://abcelectronique.org/composants/telechargement_datasheet.php?id=836836&part-number=S-3511ASeries),
 //!    printed pages. Primary source, high confidence except where noted.
-//! 2. Seiko Instruments, [S-3511A datasheet](https://www.rockby.com.au/DSheets/10110.pdf#page=6),
-//!    Table 2. Primary source, high confidence except where noted.
+//! 2. Seiko Instruments, [S-3511A Rev. 1.4_00, Japanese edition](https://datasheet.datasheetarchive.com/originals/crawler/sii-ic.com/bf80611a1e46209952e5e74e5f84cad9.pdf#page=10),
+//!    Table 10. Primary source, high confidence except where noted.
 //! 3. TopEmu GBA RTC, `crates/top-cart/src/gba/cart/rtc.rs:16–43`.
 //!    Source for implementation conventions, not a hardware reference.
 //! 4. TopEmu WonderSwan RTC, `crates/top-wswan/src/rtc.rs:17–46`, and
@@ -244,18 +246,31 @@ impl S3511a {
     /// Advance the oscillator and calendar by ticks on the owner's grid.
     pub fn advance(&mut self, ticks: u64) {
         let rate = self.ticks_per_second;
-        let elapsed = self.phase % rate + ticks % rate;
+        let phase = self.phase % rate;
+        let elapsed = phase + ticks % rate;
         self.phase = elapsed % rate;
+        self.sample_supply(phase, ticks);
         for _ in 0..ticks / rate + elapsed / rate {
             self.second_carry();
         }
     }
 
-    fn second_carry(&mut self) {
-        if self.supply.sampling {
+    fn sample_supply(&mut self, phase: u64, ticks: u64) {
+        // Figure 13: the pulse begins at 1/2 s and ends 1/64 s later.
+        let rate = self.ticks_per_second;
+        let latch_tick = (33 * rate).div_ceil(64);
+        let until_latch = if phase < latch_tick {
+            latch_tick - phase
+        } else {
+            rate - phase + latch_tick
+        };
+        if self.supply.sampling && ticks >= until_latch {
             self.status = (self.status & !POWER) | (u8::from(self.supply.below_threshold) << 7);
             self.supply.sampling = !self.supply.below_threshold;
         }
+    }
+
+    fn second_carry(&mut self) {
         self.minute_carry = self.calendar.tick();
         if self.calendar.second == 0x30 {
             self.steady_low = false;
@@ -445,7 +460,13 @@ impl S3511a {
                     .write_date([data[0], data[1], data[2], data[3]]);
                 self.write_time([data[4], data[5], data[6]]);
             }
-            0x66 => self.write_time([data[0], data[1], data[2]]),
+            0x66 => {
+                // Seiko FAQ 17S35004: the transient zero time can match midnight.
+                if self.interrupt() == Interrupt::Alarm && self.int_register == 0 {
+                    self.irq_latch = true;
+                }
+                self.write_time([data[0], data[1], data[2]]);
+            }
             0x68 => self.int_register = u16::from_le_bytes([data[0], data[1]]),
             _ => {}
         }
