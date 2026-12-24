@@ -102,6 +102,19 @@
 //!    American board with its own model value until its crystal, video
 //!    chip marking and firmware are documented (U-4180, plan decision
 //!    D9).
+//! 9. **Data-readable board.** One 4 KiB ROM whose last 3 KiB are the
+//!    program at `$400–$FFF`. While port 1 b1 is high it also answers
+//!    external data reads, with port 2 bits 0–3 as the high address. The
+//!    other devices on the bus still answer, as in note 4. (Reference
+//!    \[4], corroborated \[2].)
+//! 10. **Latched boards.** 2 KiB banks as in note 6, numbered by a latch
+//!     that takes the byte of an external write to `$80–$FF` with port 1
+//!     b4 and b6 low. Port 1 b0 low applies the latch; high, the board
+//!     shows its last bank, which is where the console starts. The 12 KiB
+//!     board has a 4 KiB and an 8 KiB part: banks 0 and 1 are the first
+//!     part, and banks 2 to 7 are the whole dump. (Reference \[4],
+//!     corroborated \[2]; the power-on value of the latch is 0 there,
+//!     and no title can see it. U-4194.)
 //!
 //! ## Known unknowns
 //!
@@ -126,9 +139,10 @@
 //! 4. MAME at commit `43299ee947b34307404b8c726a19cefd1357d1ad`:
 //!    `src/mame/philips/odyssey2.cpp:36-53` (crystals), `:355-450` (ports
 //!    and external accesses), machine configurations and firmware
-//!    identities after `:700`; `src/devices/bus/odyssey2/rom.cpp` and
-//!    `ktaa.cpp` (cartridge boards). Read for behaviour; no code was
-//!    taken.
+//!    identities after `:700`; `src/devices/bus/odyssey2/rom.cpp`,
+//!    `ktaa.cpp`, `4in1.cpp` and `rally.cpp` (cartridge boards);
+//!    `hash/videopac.xml` (dump lengths per board). Read for behaviour; no
+//!    code was taken.
 #![no_std]
 #![forbid(unsafe_code)]
 
