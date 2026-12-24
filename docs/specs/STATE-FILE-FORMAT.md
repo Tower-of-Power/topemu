@@ -504,6 +504,9 @@ LD and the Power Base Converter write v8. Revisions 6 and 7 load with the
 bypass and an unseeded history, report `Migrated`, and go on with the sound
 they were saved with. No behaviour epoch changes: the chunk revision and
 the Positional descriptor, which includes the timing layout, both move.
+The filter is output shaping for the host, so the state hash of every
+machine that contains the timing block reads field 16 as the unseeded
+bypass. Files, rollback slots and Positional images carry the real value.
 
 Mega CD's `mcd-cd-boot-nonstrict-v2` / `msu-md-physical-nonstrict-v2`
 reset and CDD contract advances its behaviour epoch to **15**, after the

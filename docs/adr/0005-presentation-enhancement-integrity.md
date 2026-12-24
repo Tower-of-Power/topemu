@@ -1187,6 +1187,27 @@ is 4:3. [ADR-0029](0029-nes-family.md) derives a pixel aspect from the Rec. 601
 sampling rates, which would make the NTSC active area 64:49. Unifying the two
 is a separate decision.
 
+## Amendment (2026-12-23) — the Mega Drive board output filter
+
+§4 makes the board audio profile machine identity because its history is
+machine state. The Mega Drive board output filter
+([specification](../specs/md/output-filter.md)) is an exception. It is the
+last linear stage before the host's percentages, nothing in the machine
+reads it, and it advances only on samples whose audio is kept, so that a run
+that discards audio does not pay for it.
+
+- Saved states, rollback slots and Positional images carry the selected
+  board and the filter history. A load continues the sound.
+- The state hash reads the filter as the unseeded bypass. Runs that keep,
+  mute or discard audio, or that select different boards, compare equal.
+- The selected board is not part of the movie header or of the netplay
+  handshake. The audio digest of §6 does depend on it, so an audio
+  comparison must state the board.
+
+The rest of §4 stands: the mixer, the PSG rate conversion and the FM
+reconstruction are hashed state, and `audio_projection()` stays a
+compatibility key.
+
 ## Supersession
 
 None. This decision fills the core-side contracts reserved by ADR-0006
@@ -1206,3 +1227,5 @@ None. This decision fills the core-side contracts reserved by ADR-0006
 - r3, 2026-12-20, ADR-0030 expands the §3.1 tag and distinguishes
   legacy flags from native RGB888. The §6 stream and §7 tap are unchanged.
 - r4, 2026-12-23, the Mega Drive picture aspect amendment completes §3.2.
+- r5, 2026-12-23, the board output filter amendment takes that filter out of
+  the state hash and of machine identity (§4).

@@ -3118,9 +3118,10 @@ impl System<MdCd> {
     }
 
     /// The board whose analogue output filter this machine models
-    /// (`top_audio::md::filter`). It is saved and hashed state: movie and
-    /// netplay compatibility must compare it like the audio projection.
-    /// States saved before the filter existed load as the bypass.
+    /// (`top_audio::md::filter`). It shapes the sound for the host: saved
+    /// states carry it, and the state hash leaves it out, so movies and
+    /// netplay do not have to agree on it. States saved before the filter
+    /// existed load as the bypass.
     #[must_use]
     pub const fn board_filter(&self) -> top_audio::MdBoardFilter {
         self.machine.sys.md.board_filter()
