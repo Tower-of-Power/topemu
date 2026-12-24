@@ -4053,6 +4053,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-machine-cd32"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+ "top-aga",
+ "top-akiko",
+ "top-bus",
+ "top-cd32",
+ "top-cia8520",
+ "top-core",
+ "top-m68020",
+ "top-paula",
+ "top-state",
+ "top-time",
+]
+
+[[package]]
 name = "top-machine-cdi"
 version = "0.1.0"
 dependencies = [
@@ -5159,6 +5176,7 @@ version = "0.1.0"
 dependencies = [
  "top-core",
  "top-machine-a8",
+ "top-machine-cd32",
  "top-machine-cdi",
  "top-machine-channelf",
  "top-machine-coleco",

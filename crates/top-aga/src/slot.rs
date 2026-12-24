@@ -241,7 +241,7 @@ pub enum BlitterRequest {
 }
 
 /// The arbiter of the Chip RAM bus.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Allocator {
     /// Colour clocks in a row the processor has waited, up to
     /// [`PROCESSOR_PATIENCE`].
@@ -251,6 +251,17 @@ pub struct Allocator {
 pod_struct!(Allocator {
     1 => waited: u8 => 0..4,
 });
+
+impl Allocator {
+    /// The state after reset.
+    pub const RESET: Self = Self { waited: 0 };
+}
+
+impl Default for Allocator {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
 
 impl Allocator {
     /// Decides the owner of `slot` and counts the wait of the processor. Call
