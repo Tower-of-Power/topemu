@@ -72,7 +72,8 @@ impl Bus for Memory {
             },
         };
         let from = req.request.edge;
-        let end = from + if req.kind == CycleKind::Pin { 2 } else { 4 };
+        let cycle = if req.kind == CycleKind::Pin { 0 } else { 4 };
+        let end = from + cycle + u64::from(req.extra_clocks);
         self.log.push((req.kind, req.addr, data, from));
         let status = if self.refuse == Some(req.addr) {
             CycleStatus::BusError
@@ -265,6 +266,7 @@ fn an_interrupt_stacks_the_vector_it_was_given() {
             step(&mut cpu, &mut bus, &inputs);
         }
         assert_eq!(frame(&bus, STACK - 8), [sr, 0, 0x1002, 0x40 << 2]);
+        assert_eq!(cpu.now(), 7 + 65);
         assert_eq!(cpu.registers().usp, 0x9000);
         let at = |wanted: (CycleKind, u32)| bus.log.iter().position(|row| (row.0, row.1) == wanted);
         let iack = bus.log.iter().position(|row| row.0 == CycleKind::Iack);
@@ -436,4 +438,214 @@ fn addresses_keep_their_high_byte() {
             (CycleKind::Fetch, 0x9000_1004, 0x4e71)
         ]
     );
+}
+
+/// Clocks, clocks for each register or shift step, and operand column of a row
+/// of the transcribed time table.
+fn printed(instr: &str, size: &str, form: &str) -> (u64, u64, &'static str) {
+    let table = include_str!("../../../docs/specs/cdi/scc68070-clocks.tsv");
+    let mut rows = table
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| line.split('\t').collect::<Vec<_>>())
+        .filter(|cols| cols[1..4] == [instr, size, form]);
+    let row = rows
+        .next()
+        .unwrap_or_else(|| panic!("{instr} {size} {form}"));
+    assert!(rows.next().is_none(), "{instr} {size} {form}");
+    (row[4].parse().unwrap(), row[5].parse().unwrap(), row[8])
+}
+
+/// Printed name, mode bits and extension words. `A0` holds an even address and
+/// `D1` is 0.
+const MODES: [(&str, u16, &[u16]); 11] = [
+    ("Rn", 0o02, &[]),
+    ("(An)", 0o20, &[]),
+    ("(An)+", 0o30, &[]),
+    ("-(An)", 0o40, &[]),
+    ("d(An)", 0o50, &[0x0010]),
+    ("d(An,Xi)", 0o60, &[0x1010]),
+    ("xxx.S", 0o70, &[0x5000]),
+    ("xxx.L", 0o71, &[0x0001, 0x5000]),
+    ("d(PC)", 0o72, &[0x0010]),
+    ("d(PC,Xi)", 0o73, &[0x1010]),
+    ("#xxx", 0o74, &[0x0000]),
+];
+
+/// Clocks of the program at `0x1000`: one instruction and what it raises.
+fn time(program: &[u16]) -> u64 {
+    // RTS and RTR find an even address on the stack.
+    let stack = [(STACK, 0), (STACK + 2, 0x2000), (STACK + 4, 0x2000)];
+    let code = (0x1000..).step_by(2).zip(program.iter().copied());
+    let words: Vec<_> = code.chain(stack).collect();
+    let mut regs = registers(program[0], program.get(1).copied().unwrap_or(0x4e71));
+    regs.a[1] = 0x6000;
+    let (cpu, _) = both(regs, &words, &Inputs::default());
+    cpu.now()
+}
+
+#[test]
+fn every_move_takes_its_printed_time() {
+    for (group, size) in [("BW", 0x3000u16), ("L", 0x2000)] {
+        for (from, source, first) in MODES {
+            for (to, destination, second) in &MODES[..8] {
+                let mut program = vec![size | source];
+                program.extend(first);
+                if from == "#xxx" && group == "L" {
+                    program.push(0);
+                }
+                program.extend(*second);
+                // The destination has its register first, and uses A1 or D2.
+                let register = match destination >> 3 {
+                    0 => 2,
+                    7 => destination & 7,
+                    _ => 1,
+                };
+                program[0] |= register << 9 | (destination >> 3) << 6;
+                let form = format!("{from},{to}");
+                let (clocks, _, _) = printed("MOVE", group, &form);
+                assert_eq!(time(&program), clocks, "MOVE {group} {form}");
+            }
+        }
+    }
+}
+
+#[test]
+fn operand_times_are_added() {
+    for (opcode, instr, size, form) in [
+        (0xd040u16, "ADD", "BW", "<ea>,Dn"),
+        (0xd080, "ADD", "L", "<ea>,Dn"),
+        (0xd2c0, "ADD", "BW", "<ea>,An"),
+        (0x0240, "ANDI", "BW", "#,M"),
+        (0x0280, "ANDI", "L", "#,M"),
+        (0x0600, "ADDI", "BW", "#,M"),
+        (0x0c80, "CMPI", "L", "#,M"),
+        (0x0840, "BCHG", "B", "#,M"),
+        (0x0140, "BCHG", "B", "Dn,M"),
+        (0x5280, "ADDQ", "L", "#,M"),
+        (0x4240, "CLR", "BW", "M"),
+        (0x4280, "CLR", "L", "M"),
+        (0x4480, "NEG", "L", "M"),
+        (0x4800, "NBCD", "B", "M"),
+        (0x4ac0, "TAS", "BW", "M"),
+        (0x57c0, "Scc", "BW", "M"),
+        (0xe0c0, "ASR,ASL", "BW", "M"),
+        (0x40c0, "MOVE", "W", "SR,M"),
+        (0xc4c0, "MULU", "W", "<ea>,Dn"),
+        (0x84c0, "DIVU", "W", "<ea>,Dn"),
+        (0x85c0, "DIVS", "W", "<ea>,Dn"),
+        (0x4180, "CHK", "W", "no-trap"),
+    ] {
+        for (mode, bits, extension) in &MODES[1..8] {
+            let mut program = vec![opcode | bits];
+            if form == "#,M" && instr != "ADDQ" {
+                program.push(0);
+                if size == "L" {
+                    program.push(0);
+                }
+            }
+            program.extend(*extension);
+            let (clocks, _, operand) = printed(instr, size, form);
+            let group = if size == "L" { "L" } else { "BW" };
+            let (address, _, _) = printed("<ea>", group, mode);
+            let less = match operand {
+                "ea-4" => 4,
+                "ea-8" => 8,
+                // The unmarked NBCD entry counts as `ea` (U-4603).
+                "ea" | "-4" => 0,
+                other => panic!("{other}"),
+            };
+            assert_eq!(
+                time(&program),
+                clocks + address - less,
+                "{instr} {size} {mode}"
+            );
+        }
+    }
+}
+
+#[test]
+fn other_instructions_take_their_printed_time() {
+    let cases: [(&[u16], &str, &str, &str); 44] = [
+        (&[0x4e71], "NOP", "-", "-"),
+        (&[0xd081], "ADD", "L", "<ea>,Dn"),
+        (&[0xd2c0], "ADD", "BW", "<ea>,An"),
+        (&[0x7401], "MOVEQ", "L", "#,Dn"),
+        (&[0x0680, 0, 1], "ADDI", "L", "#,Dn"),
+        (&[0x5249], "ADDQ", "BW", "#,An"),
+        (&[0x4280], "CLR", "L", "Rn"),
+        (&[0x4800], "NBCD", "B", "Rn"),
+        (&[0x57c0], "Scc", "BW", "Rn"),
+        (&[0x56c0], "Scc", "BW", "Rn"),
+        (&[0x4ac0], "TAS", "BW", "Rn"),
+        (&[0x0141], "BCHG", "L", "Dn,Dn"),
+        (&[0x0880, 20], "BCLR", "L", "#,Dn"),
+        (&[0x0880, 2], "BCLR", "L", "#,Dn"),
+        (&[0x6010], "BRA", "B", "taken"),
+        (&[0x6000, 0x0010], "BRA", "W", "taken"),
+        (&[0x6110], "BSR", "B", "taken"),
+        (&[0x6100, 0x0010], "BSR", "W", "taken"),
+        (&[0x6710], "Bcc", "B", "taken"),
+        (&[0x6610], "Bcc", "B", "not-taken"),
+        (&[0x6700, 0x0010], "Bcc", "W", "taken"),
+        (&[0x6600, 0x0010], "Bcc", "W", "not-taken"),
+        (&[0x50c8, 0x0010], "DBcc", "W", "cc-true"),
+        (&[0x51c8, 0x0010], "DBcc", "W", "cc-false,taken"),
+        (&[0x51c9, 0x0010], "DBcc", "W", "cc-false,not-taken"),
+        (&[0x4ed0 | 0o50, 0x0010], "JMP", "-", "d(An)"),
+        (&[0x4eb0, 0x1010], "JSR", "-", "d(An,Xi)"),
+        (&[0x43f9, 1, 0x5000], "LEA", "-", "xxx.L"),
+        (&[0x4850], "PEA", "-", "(An)"),
+        (&[0xd308], "ADDX", "BW", "M,M"),
+        (&[0xc308], "ABCD", "B", "M,M"),
+        (&[0xb388], "CMPM", "L", "M,M"),
+        (&[0x003c, 0], "ORI", "-", "#,CCR"),
+        (&[0xc141], "EXG", "-", "-"),
+        (&[0x4e50, 0], "LINK", "-", "-"),
+        (&[0x4e58], "UNLK", "-", "-"),
+        (&[0x46c1], "MOVE", "W", "Rn,SR"),
+        (&[0x4e60], "MOVE", "L", "USP,An"),
+        (&[0x01c8, 0], "MOVEP", "L", "Dn,M"),
+        (&[0x4e77], "RTR", "-", "-"),
+        (&[0x4e76], "TRAPV", "-", "no-trap"),
+        (&[0x4e43], "exception", "-", "trap"),
+        (&[0x4afc], "exception", "-", "illegal"),
+        (&[0x81c1], "exception", "-", "divide-by-zero"),
+    ];
+    for (program, instr, size, form) in cases {
+        let (clocks, _, _) = printed(instr, size, form);
+        assert_eq!(time(program), clocks, "{instr} {size} {form}");
+    }
+}
+
+#[test]
+fn a_shift_step_and_a_moved_register_add_their_time() {
+    for count in 1..=8u16 {
+        let (clocks, step, _) = printed("LSR,LSL", "L", "Dn");
+        assert_eq!(
+            time(&[0xe188 | (count & 7) << 9]),
+            clocks + step * u64::from(count)
+        );
+    }
+    for registers in [0u16, 0x0004, 0x00fc, 0x3cff] {
+        let n = u64::from(registers.count_ones());
+        for (opcode, size, form) in [
+            (0x4c90, "W", "(An),regs"),
+            (0x4cd0, "L", "(An),regs"),
+            (0x4890, "W", "regs,(An)"),
+            (0x48e0, "L", "regs,-(An)"),
+        ] {
+            let (clocks, register, _) = printed("MOVEM", size, form);
+            assert_eq!(time(&[opcode, registers]), clocks + register * n, "{form}");
+        }
+    }
+}
+
+/// Four bus cycles are 16 clocks and two are 8 (`scc68070.long.txt`).
+#[test]
+fn rts_and_a_plain_jump_run_one_clock_long() {
+    assert_eq!(printed("RTS", "-", "-").0, 15);
+    assert_eq!(time(&[0x4e75]), 16);
+    assert_eq!(printed("JMP", "-", "(An)").0, 7);
+    assert_eq!(time(&[0x4ed0]), 8);
 }

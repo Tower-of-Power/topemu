@@ -11,8 +11,9 @@ description = "Magnavox Odyssey² / Philips Videopac board units for TopEmu"
 workspace = true
 
 [dependencies]
+top-sp0256 = { path = "../top-sp0256" }
 top-state = { path = "../top-state" }
 
 [package.metadata.top-arch]
 layer = "family"
-deps = ["top-i8244", "top-mcs48"]
+deps = ["top-i8244", "top-mcs48", "top-sp0256"]

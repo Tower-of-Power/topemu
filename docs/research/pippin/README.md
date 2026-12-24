@@ -62,7 +62,7 @@ boot are.
 | FPU | IEEE 754 single and double, with `fmadd`-class fused operations and the optional `fres`, `frsqrte`, `fsel`, `stfiwx`. No `fsqrt` | `manual` \[R2] ch. 2 |
 | Timers | 64-bit time base and 32-bit decrementer, both stepped once per four bus clocks | `manual` \[R2] p. 2-6 |
 | Exceptions | Vectors at `0x00100`..`0x01400` with prefix `0xFFF` when `MSR[IP]` is set: reset, machine check, DSI, ISI, external, alignment, program, FP unavailable, decrementer, system call, trace, and the 603 additions (ITLB miss `0x1000`, DTLB load miss `0x1100`, DTLB store miss `0x1200`, instruction address breakpoint `0x1300`, system management `0x1400`) | `manual` \[R2] ch. 4 |
-| Version | `PVR` upper half `0x0003` for the 603. The revision half of the fitted part is not known: U-5001 | `manual` \[R2]; revision `unknown` |
+| Version | `PVR` is `0x00030302` on one console: U-5001 | console \[R13] part 5; upper half `manual` \[R2] |
 
 This is a new processor family for TopEmu. Nothing in `crates/` decodes
 PowerPC.
@@ -89,6 +89,9 @@ PowerPC.
 | RAM address | Bank `n` at `n` × 16 MB | `reference` \[R7] |
 | I/O base, register offsets, interrupt numbers, DMA channels | In the header of `crates/top-pippin` and in its `map` module | `reference` \[R7] |
 
+The Open Firmware tree of two consoles \[R13] confirms the ROM, the video controller
+and its frame buffer, the memory controller, and the serial, audio, floppy, VIA,
+MESH and parameter RAM blocks of the I/O controller at the addresses above.
 No Apple document with the map was found. The rows come from reading the
 sources of two emulators \[R7] \[R8], one derived from the other. They are not independent
 evidence of the hardware: U-5021 stays open for that, and no longer blocks the
@@ -106,7 +109,7 @@ bus decode.
 | Timing, NTSC | 525 lines per frame, two fields, field rate 60000/1001 Hz, colour subcarrier 315/88 MHz | standard |
 | Timing, PAL | 625 lines per frame, two fields, field rate 50 Hz, colour subcarrier 4.43361875 MHz | standard |
 | Dot clocks for television output, active window and overscan | Not known: U-5040 | `unknown` |
-| Vertical-blank interrupt | Bit 29 of the video controller's interrupt registers; its general-purpose pins take the bits below. How the controller reaches the I/O controller is U-5023; neither emulator raises it | `reference` \[R7] |
+| Vertical-blank interrupt | Input `0x1C` of the I/O controller, raised by bit 21 of the video controller's interrupt registers. That is the bit of pin 6, the vertical sync; bit 29 is another candidate: U-5023 | input: console \[R13] part 5; bit `reference` \[R9], one source |
 | Registers | Word registers from `0xF0800000`, fields at the most significant end. `0x00` frame-buffer address, `0x04` row length in bytes, `0x08` depth (bit 31: 16-bit), `0x0C` mode (2 bits: progressive; interlaced; interlaced with convolution; the same with scaling), `0x10`..`0x1C` field starts, active start, convolution end, `0x20` control (bit 24: output on), `0x2C`..`0x64` horizontal and vertical timing, `0x68`..`0x74` pins, `0x78`..`0x80` and `0x90` interrupt levels, enables, clear and set, `0x8C` version (`0xA5`) | `reference` \[R7]; scale of the address U-5043 |
 | Output switch | Pins 0 to 2, active low: PAL, NTSC, VGA. Pin 4 is the closed disc tray, pin 6 the vertical sync | `reference` \[R7] |
 
@@ -129,7 +132,7 @@ a mode register set and the filter.
 |---|---|---|
 | Drive | 4× CD-ROM, Matsushita CR-504-L | `secondary` \[R1], photograph \[R12] |
 | Interface | SCSI, internal. The KMP 2000 can have an external 50-pin SCSI port | `secondary` \[R1] for the external port; internal SCSI `recalled` |
-| Controller | "MESH", a relative of the 53C9x family, in the I/O controller's second SCSI block; the drive has SCSI number 3 (U-5055) | `reference` \[R8] |
+| Controller | "MESH", a relative of the 53C9x family, in the I/O controller's second SCSI block; the drive has SCSI number 3 (U-5055) | controller: console \[R13] part 5; number `reference` \[R8] |
 | Drive identity | The ROM and the disc driver may test the INQUIRY strings and use vendor audio commands: U-5056. The machine answers with a CR-504-L | `unknown` |
 | Disc format | Mode 1 data track with an Apple partition map and an HFS volume that holds a System Folder; optional audio tracks | `recalled` \[R4] |
 | Protection | No physical protection. Retail ROMs verify a signature carried on the disc before booting it; see 2.9 | `secondary` |
@@ -152,17 +155,75 @@ controller's interrupt controller (mask, pending and level registers).
 Sources expected: SCSI, the DMA channels, the SCC channels, the VIA (Cuda),
 audio, video blanking, and the expansion connector. The decrementer is
 internal to the processor. The numbers are in `crates/top-pippin/src/map.rs`
-(`reference` \[R7]). U-5023 is the input of the video controller.
+(`reference` \[R7]). The input of the video controller, `0x1C`, is
+that of the consoles' own firmware \[R13].
 
 ### 2.9 Firmware
 
 | Item | Value | Confidence |
 |---|---|---|
 | Required | One 4 MB ROM image. There is no free replacement and writing one is out of the question: it would be a Macintosh Toolbox | certain |
-| Revisions | Developer ROMs; a pre-release "Golden Master" ROM (500 units, flash); retail 1.0, 1.2 and 1.3 | `secondary` (community wiki extract) |
-| Disc authentication | Developer and 1.3 ROMs boot any disc. 1.0 and 1.2 check the disc; a dongle makes 1.2 skip the check | `secondary` |
-| How the check works | Signature algorithm, where the signature lives on the disc and what it covers: U-5082 | `unknown` |
-| Identity | By SHA-1 only. No hash is recorded here: no dump was opened in this session. The firmware table is filled by the ticket that adds the family to the content registry | — |
+| Identity | By SHA-1 only: the table below | — |
+
+Known images. Each complete image has 4 MiB; the retail 1.0 image is in four
+chips of 1 MiB. Nobody opened an image for this table.
+
+| Revision | Date | SHA-1 | Confidence |
+|---|---|---|---|
+| "Golden Master", in flash | 1996-01-28 | `eb8739cab1807c6c7c51acc7f4a3afc1f9c6ddbb` | `reference` \[R8], which lists the same image a second time as a pre-release |
+| 1.0, chips `341s0251` to `341s0254` | — | `2f63e215260a42fb7c5f2364682d5e8c0604646f`, `e29c764816755662693b25f1fb3c24faef4e9470`, `d46ce4d87ca1120dfe2cf2ba01451f035992b6f6`, `7cbf5d6999e890f5e9ab2bc4b10ca897c4dc2016` | `reference` \[R8] |
+| 1.2 | 1996-06-28 | `3fa02e9b0fa702ac6e02edc08911eac8b50e2d1f` | `reference` \[R8]; the date also in \[R13] part 5 |
+| 1.3 | 1996-09-20 | `8e512af6e34dd823f3defec77d43ecbff1ecad54` | `reference` \[R8] \[R9] |
+
+Each 1.0 chip gives 16 bits of the 64-bit word, with its two bytes exchanged:
+`341s0254` the first 16 bits, then `0253`, `0252` and `0251` \[R8].
+
+What the revisions do differently:
+
+| Point | Developer and Golden Master | 1.0 | 1.2 | 1.3 | Confidence |
+|---|---|---|---|---|---|
+| Checks the disc at startup | no | yes | yes | no | `secondary` \[R13] parts 6 and 9, \[R6]. \[R6] also says that the 1.2 of American consoles does not check: U-5082 |
+| Starts from | — | internal drive | internal drive | internal drive | `secondary` \[R13] parts 4 and 9. \[R6] says that a dongle opens external drives on 1.2 and 1.3 |
+| Name in the Open Firmware tree | — | — | `PipPCI.` | `PipPCI2.` | console \[R13] part 5 |
+| Drives | — | — | — | accepts more types | `secondary` \[R6], search extract |
+
+### 2.9.1 Disc authentication
+
+From the analysis of the 1.0 and 1.2 images in \[R13] parts 6 and 7, unless a
+line says otherwise. Confidence `secondary`: one author, with the calculation
+repeated by a reader of part 7. Apple's own description \[R14] agrees in outline.
+
+- **When.** Each time the console tries to start from an HFS volume on a disc.
+  The check is a code resource in the ROM. The 1.2 and 1.3 images have the same
+  resource, but 1.3 does not run it at startup.
+- **Where the signed file is.** Two 32-bit words at the end of the 512-byte
+  block that holds the volume's master directory block (byte 1024 of the
+  volume): the position of the file, in blocks of 512 bytes from the start of
+  the volume, and its size in bytes. The name and folder do not matter.
+- **What the file holds**, big-endian:
+
+  | Offset | Bytes | Content |
+  |---|---|---|
+  | 0 | 4 | Position of the byte with the signature size, which is also the length of the signed part |
+  | 4 | 4 | Zero |
+  | 8 | 64 | Copyright text |
+  | 72 | 4 | Size of a chunk, 128 KiB |
+  | 76 | 4 | Number of chunks, N |
+  | 80 | 16 × N | MD5 digest of each chunk of the volume, in order |
+  | 80 + 16 N | 16 | Zeros, the last byte being the signature size, 45 |
+  | 96 + 16 N | 48 | Three bytes of padding and the signature |
+
+- **What is checked.** First the RSA signature (360-bit modulus, exponent
+  65537) of the MD5 digest of the part of the file before it. Then six chunks:
+  the first one of the volume and five that the ROM picks at random.
+- **What the digests leave out.** The blocks of the signed file and most of the
+  master directory block count as zeros.
+- **What is not covered.** The partition map, other partitions and audio
+  tracks: only the volume that starts the console.
+- **On failure** of any step the disc is not used.
+
+For the emulator this means: a faithful copy of a retail disc passes on its
+own, and a changed one may pass on one start and fail on the next.
 
 The emulator never patches the ROM. A disc that a retail ROM refuses is
 refused in TopEmu too; the user can choose a ROM revision without the check.
@@ -259,7 +320,7 @@ Where they differ:
 | Flash storage | 128 KB at `0x40000000` | None | MAME (U-5080) |
 | Scale of the frame-buffer address | Bits 31 to 24, in units of 2 bytes | Bits 31 to 20, in bytes | MAME (U-5043) |
 | Vertical sync pin of the video controller | 0 during vertical blank | 1 during vertical blank; its comment says active low | MAME (U-5023) |
-| Vertical-blank interrupt | None | None; ClassicMac raises input `0x1C` | MAME, with `0x1C` as the candidate (U-5023) |
+| Vertical-blank interrupt | None | None; ClassicMac raises input `0x1C` | ClassicMac: the firmware of two consoles names the same input (U-5023) |
 | Event whose source falls before software clears it | Dropped | Kept, as in ClassicMac | Kept: two operating-system drivers fit it \[R10] (U-5026) |
 
 Anyone may read these sources to learn, implementers included, and no code is
@@ -286,23 +347,23 @@ copied ([CLEAN-ROOM.md](../../process/CLEAN-ROOM.md)).
 
 | Unknown | Question | Blocks |
 |---|---|---|
-| U-5001 | Which PowerPC 603 revision is fitted, and what does `PVR` read? | Nothing; the ROM may branch on it |
+| U-5001 | Whether every console has the 603 revision that one of them shows | Nothing |
 | U-5002 | Is there a public per-instruction test vector set for the PowerPC 603? | Test plan of the core |
 | U-5020 | Exact crystal frequencies and the processor-to-bus clock ratio | Time base and decrementer rate |
 | U-5021 | Is the memory map of the reference emulator that of the hardware? | Nothing; the decode follows the reference |
 | U-5022 | On-board RAM per model, and how a bank repeats inside its window | Machine models, memory sizing by the ROM |
-| U-5023 | Which input of the I/O controller the video controller drives | Vertical-blank interrupt |
+| U-5023 | Which bit of the video controller is the vertical blank, and how it is cleared | Nothing; one source is followed |
 | U-5024 | Details of the DMA command descriptor (the channel assignment is known) | SCSI, audio |
 | U-5026 | Whether an interrupt event outlives its source | Nothing; short pulses |
 | U-5027 | What some registers of the host bridge read as | Nothing; probes at boot |
 | U-5040 | Video timing per output (VGA, NTSC, PAL): dot clocks, totals, active window | Video |
 | U-5041 | Convolution filter: weights, which depths, how it is switched | Video |
 | U-5050 | Audio codec: volume steps, plugs, inputs, busy time | Audio |
-| U-5055 | Which SCSI controller has the CD-ROM drive | Boot from disc |
+| U-5055 | Whether the first SCSI controller is fitted (the drive is on the second) | Nothing |
 | U-5056 | CD drive identity and vendor commands the ROM and driver rely on | Boot from disc |
 | U-5066 | AppleJack: ADB handler ID, register 0 layout, trackball resolution | Input |
 | U-5080 | Flash storage: how the system software uses it, and the wiring from a second source | Saves |
-| U-5082 | Disc authentication: algorithm, location and coverage of the signature | Explaining a refused disc |
+| U-5082 | Disc authentication: which images check, and the dongle | Explaining a refused disc |
 | U-5090 | Title list by disc hash, with the titles that need a keyboard or the modem | Compatibility page |
 
 ## References
@@ -310,13 +371,14 @@ copied ([CLEAN-ROOM.md](../../process/CLEAN-ROOM.md)).
 - \[R1] "Apple Pippin", Wikipedia, <https://en.wikipedia.org/wiki/Apple_Pippin>, read 2026-12-23 (partially: the first part verbatim, the rest through a summary).
 - \[R2] Motorola / IBM, *PowerPC 603 RISC Microprocessor User's Manual* (MPC603UM/AD), and its successor *MPC603e & EC603e RISC Microprocessors User's Manual*: ch. 2 (registers, instruction set), ch. 3 (caches), ch. 4 (exceptions), ch. 5 (memory management). Read: the 603e manuals of 1995 and 1997, whose appendix C lists the differences of the 603. The manual of the plain 603 was not found.
 - \[R3] Motorola / IBM, *PowerPC Microprocessor Family: The Programming Environments for 32-Bit Microprocessors* (MPCFPE32B/AD): ch. 2 (register set), ch. 3 (operand conventions), ch. 6 (exceptions), ch. 7 (memory management), ch. 8 (instruction set), appendix A (opcode tables). Read: revisions 1 (1997) and 2 (2001).
-- \[R4] Apple Computer, Pippin developer documentation ("Pippin Technical Notes", the Pippin SDK documents, "The 66 Most Asked Questions Regarding Pippin", March 1995). The originals were not fetched; \[R10] reproduces the technical notes.
+- \[R4] Apple Computer, Pippin developer documentation ("Pippin Technical Notes", the Pippin SDK documents, "The 66 Most Asked Questions Regarding Pippin", March 1995). The originals were not fetched; \[R14] reproduces the technical notes.
 - \[R5] Apple Computer, *Developer Note* series for the PCI Power Macintosh boards and *Macintosh Technology in the Common Hardware Reference Platform* (I/O controller, DMA, Cuda, SCC, SCSI, audio). Not fetched in this session.
 - \[R6] Pippin community wiki (<https://pippin.fandom.com/>): ROM revisions, memory modules, logic board. Search extracts only; the pages refused automated fetches.
 - \[R7] DingusPPC, commit `82aa59be4a51fd1c891925433d8afe2f6477fb49` (GPL-3.0), read as evidence of behaviour: the files and lines are in the header of `crates/top-pippin/src/lib.rs`.
 - \[R8] MAME, commit `43299ee947b34307404b8c726a19cefd1357d1ad` (BSD-3-Clause for the files used): `src/mame/apple/pippin.cpp`, `taos.cpp`, `heathrow.cpp`, `bandit.cpp`, `athensprime.cpp`, `hash/pippin.xml`; commit `81c45c5bdf00` for the change of status.
 - \[R9] ClassicMac, commit `980eb68d488446e0c9ca05b80b48367bf3e62626`, folder `pippin/` (<https://github.com/amcchord/ClassicMac>): machine, video, I/O controller, SCSI and controller files, patches and hardware test; commit `a0526b1a57` for the interrupt. Read 2026-12-24.
 - \[R10] Drivers of the interrupt controller on Power Macintosh machines: Linux, commit `19ccdec18fd37b0d8444f1eccf231f2e344450a2`, `arch/powerpc/platforms/powermac/pic.c` (GPL-2.0); NetBSD, commit `4133890626cf48aa23d1b706909ea90e348f8e67`, `sys/arch/macppc/macppc/pic_ohare.c` (BSD). Read 2026-12-24.
-- \[R10] "Apple Pippin", Higher Intellect Vintage Wiki, <https://wiki.preterhuman.net/Apple_Pippin>, read 2026-12-24. It reproduces Apple's specifications and "Pippin Technical Notes": startup, storage, disc authentication, controller driver, `PippinVideo.h`. A copy, not the original.
+- \[R14] "Apple Pippin", Higher Intellect Vintage Wiki, <https://wiki.preterhuman.net/Apple_Pippin>, read 2026-12-24. It reproduces Apple's specifications and "Pippin Technical Notes": startup, storage, disc authentication, controller driver, `PippinVideo.h`. A copy, not the original.
 - \[R11] Pippin questions and answers, MacGeek museum, <https://www.macgeek.org/museum/pippin/faq.html>, read 2026-12-24.
 - \[R12] "Apple/Bandai Pippin Atmark PA-82001-S Monitoring Unit", Retrostuff, <https://retrostuff.org/2019/09/15/pippin-atmark-pa-82001-s-monitoring-unit/>, read 2026-12-24: photographs of an opened console with captions.
+- \[R13] K. Kaisershot, "Exploring the Pippin ROM(s)", parts 4 to 7 and 9, <https://blitter.net/blog/2018/09/24/exploring-the-pippin-roms-part-5-open-firmware/> and the posts linked from it, read 2026-12-24. Part 5 and its comments print what the Open Firmware of two consoles shows: an @WORLD with ROM 1.2 and an Atmark with ROM 1.3.

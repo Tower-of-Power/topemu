@@ -5,7 +5,7 @@
 //! decode, the clocks, the flash ROM, the connection between the graphics
 //! chip and the renderer ([`graphics`]), and the sound chip with its processor
 //! ([`sound`]) exist. [`board`] joins them with the drive and the DMA channels
-//! and answers the processor's bus. There is no machine yet.
+//! and answers the processor's bus. `top-machine-dc` runs it.
 //!
 //! ## Overview
 //!

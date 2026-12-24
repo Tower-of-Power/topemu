@@ -11,6 +11,6 @@ filed_from: "[PowerPC 603 specification](../../crates/top-ppc/src/lib.rs)"
 
 - **Question** — Which PowerPC 603 revision is fitted to the Pippin consoles, and what does the processor version register read?
 - **Why it matters** — The ROM may branch on the revision.
-- **What the references say** — The 603 manuals give the version half as 0x0003. The revision half depends on the mask set of the part, and no document read so far names the part revision on the console boards.
-- **How it could be settled** — A photograph of the processor marking on each board revision matched against the manufacturer part list, or the value a reference emulator reports with its source for it.
-- **Current implementation choice** — `Cpu::new` takes the revision half as a parameter. `top-machine-pippin` passes 1, without a source for the part on these boards.
+- **What the references say** — The 603 manuals give the version half as 0x0003. The revision half depends on the mask set of the part. The Open Firmware of a console gives the processor version `0x00030302` (<https://blitter.net/blog/2018/09/24/exploring-the-pippin-roms-part-5-open-firmware/>, read 2026-12-24; an @WORLD with ROM 1.2 by its context). The firmware fills this property from the register on other machines of the family, which is recalled and not checked here.
+- **How it could be settled** — The same reading from an Atmark and a KMP 2000.
+- **Current implementation choice** — `Cpu::new` takes the revision half as a parameter. `top-machine-pippin` passes `0x0302` for every model.

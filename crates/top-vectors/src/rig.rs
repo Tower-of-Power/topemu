@@ -250,7 +250,9 @@ where
     let (mut machine, mut scratch) = build::<M>(vector, plan, NonZeroU64::MIN, cost_ratio)?;
     let mut bytes = vec![0; size_bound(&machine)];
     let hard_limit = if M::RESULTS_ONLY {
-        vector.clocks.saturating_mul(4).saturating_add(64)
+        // An overflowing divide ends early on the MC68000 and never on the
+        // SCC68070, which takes up to 169 clocks and the operand time.
+        vector.clocks.saturating_mul(4).saturating_add(256)
     } else {
         vector.clocks.saturating_add(1)
     };
