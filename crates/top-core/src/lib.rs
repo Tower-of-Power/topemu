@@ -74,7 +74,7 @@ pub use exec::{
     Exec, Execution, Inspect, IssuedAccess, MasterActivity, MasterCounters, Play, ProbeRules,
     ProfiledPlay, RegisterChange, ResourceTable, ResumeSet, Rewind, RuleMatch, RunFault,
     RunOutcome, Silent, StopCause, StopRequest, StopSite, StorageId, SubmitError, System,
-    TableKind, Tapped, UNDECLARED_FAULT,
+    TableKind, Tapped, UNDECLARED_FAULT, WithWorkers,
 };
 pub use exec::{GLOBAL_ROW, MAX_ARBITERS, MAX_MASTERS, MAX_RESOURCES};
 #[cfg(feature = "md-bench")]
