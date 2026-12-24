@@ -94,10 +94,10 @@ Source: the GI CP-1600 microprocessor manual and the CP-1610 data sheet
   name the bus phase of every machine cycle. Devices decode the phases
   themselves; the STIC and the PSG are built for this bus. (official)
 
-| BDIR | BC1 | BC2 | Phase | Meaning |
+| BDIR | BC2 | BC1 | Phase | Meaning |
 | --- | --- | --- | --- | --- |
 | 0 | 0 | 0 | NACT | no action, bus floats |
-| 0 | 0 | 1 | ADAR | the addressed device drives data, which becomes the next address (indirect modes) |
+| 0 | 0 | 1 | ADAR | the addressed device drives data, which becomes the next address (direct addressing) |
 | 0 | 1 | 0 | IAB | interrupt address to bus: an external device supplies the vector |
 | 0 | 1 | 1 | DTB | data to bus: the addressed device drives, the CPU reads |
 | 1 | 0 | 0 | BAR | bus to address register: the CPU drives an address |
