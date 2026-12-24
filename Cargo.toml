@@ -138,6 +138,7 @@ members = [
     "crates/top-gb",
     "crates/top-gb-ppu",
     "crates/top-gb-apu",
+    "crates/top-gdrom",
     "crates/top-mobile-adapter",
     "crates/top-jrisc",
     "crates/top-mikey",
