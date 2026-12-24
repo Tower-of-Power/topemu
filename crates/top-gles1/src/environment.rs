@@ -233,9 +233,8 @@ impl Inputs<'_> {
                 |a: Wide, b: Wide, part: Wide| a.times(Wide::ONE.minus(part)).plus(b.times(part));
             if i == 3 {
                 return match mode {
-                    tex_env::DECAL => p,
                     tex_env::REPLACE if has_alpha => s,
-                    tex_env::REPLACE => p,
+                    tex_env::DECAL | tex_env::REPLACE => p,
                     _ => p.times(s),
                 };
             }

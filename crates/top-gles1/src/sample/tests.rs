@@ -45,9 +45,9 @@ fn texture(levels: &[(i32, i32, &[u8])]) -> Texture {
 
 /// The luminance at (s, t), in 255ths.
 fn at(texture: &Texture, s: f32, t: f32, lod: Lod) -> F {
-    let [r, g, b, a] = Sampler::new(texture).unwrap().sample([f(s), f(t)], lod);
-    assert_eq!((g, b, a), (r, r, F_ONE));
-    r
+    let color = Sampler::new(texture).unwrap().sample([f(s), f(t)], lod);
+    assert_eq!(color[1..], [color[0], color[0], F_ONE]);
+    color[0]
 }
 
 /// `n / 255`, rounded once.

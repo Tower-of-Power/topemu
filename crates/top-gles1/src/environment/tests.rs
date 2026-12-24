@@ -187,21 +187,21 @@ fn sources_and_operands() {
     ] {
         assert_eq!(set(&mut c, name::SRC0_RGB, source), 0);
         assert_eq!(set(&mut c, name::SRC0_ALPHA, source), 0);
-        let [r, g, b, a] = color;
+        let [red, green, blue, alpha] = color;
         let not = |x: f32| f(1.0 - x);
         for (operand, want) in [
-            (blend::SRC_COLOR, [r, g, b].map(f)),
-            (blend::ONE_MINUS_SRC_COLOR, [r, g, b].map(not)),
-            (blend::SRC_ALPHA, [f(a); 3]),
-            (blend::ONE_MINUS_SRC_ALPHA, [not(a); 3]),
+            (blend::SRC_COLOR, [red, green, blue].map(f)),
+            (blend::ONE_MINUS_SRC_COLOR, [red, green, blue].map(not)),
+            (blend::SRC_ALPHA, [f(alpha); 3]),
+            (blend::ONE_MINUS_SRC_ALPHA, [not(alpha); 3]),
         ] {
             assert_eq!(set(&mut c, name::OPERAND0_RGB, operand), 0);
             let got = result(&c, rgba).map(f);
             assert_eq!(got[..3], want, "{source:#x} {operand:#x}");
-            assert_eq!(got[3], f(a));
+            assert_eq!(got[3], f(alpha));
         }
         set(&mut c, name::OPERAND0_ALPHA, blend::ONE_MINUS_SRC_ALPHA);
-        assert_eq!(f(result(&c, rgba)[3]), not(a));
+        assert_eq!(f(result(&c, rgba)[3]), not(alpha));
         set(&mut c, name::OPERAND0_ALPHA, blend::SRC_ALPHA);
     }
 }
