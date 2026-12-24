@@ -2142,8 +2142,7 @@ impl System<Md> {
         sink: &mut impl DeltaSink<MdMachine>,
         scratch: &mut Scratch<MdMachine>,
     ) -> Result<Pending, StateError> {
-        self.machine.canonical()?;
-        Ok(top_state::delta(&mut self.machine, cursor, sink, scratch))
+        self.access(&super::tower::KEY).delta(cursor, sink, scratch)
     }
 
     /// Level effects at the current cut. MD has no level producers.
