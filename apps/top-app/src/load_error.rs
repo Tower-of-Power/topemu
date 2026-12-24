@@ -46,6 +46,8 @@ pub(crate) enum ProblemKind {
     Odyssey2Firmware(top_runtime::launch::odyssey2::Odyssey2FirmwareError),
     IntvFirmware(top_runtime::launch::intv::FirmwareError),
     IntvCartridge(top_content::intv::ContentError),
+    /// The bytes of a file no Virtual Boy cartridge can have.
+    VbCartridge(usize),
     GbaFirmware(top_runtime::launch::gba::GbaBiosError),
     FdsFirmware(top_runtime::nes::FdsFirmwareError),
     A7800(A7800Problem),
@@ -250,6 +252,9 @@ impl ProblemKind {
             Self::Odyssey2Firmware(error) => odyssey2_firmware_text(locale, error),
             Self::IntvFirmware(error) => intv_firmware_text(locale, error),
             Self::IntvCartridge(error) => crate::launch::intv::cartridge_text(locale, *error),
+            Self::VbCartridge(size) => {
+                t!(locale => "error-vb-cart-size", size = size.to_string())
+            }
             Self::GbaFirmware(error) => gba_firmware_text(locale, error),
             Self::FdsFirmware(error) => fds_firmware_text(locale, error),
             Self::A7800(problem) => a7800_text(locale, *problem),
@@ -900,6 +905,15 @@ impl Problem {
             ProblemKind::IntvCartridge(error),
             "",
             format!("Intellivision cartridge: {error}"),
+        )
+    }
+
+    /// `size` is the length of the file in bytes.
+    pub(crate) fn vb_cartridge(size: usize) -> Self {
+        Self::typed(
+            ProblemKind::VbCartridge(size),
+            "",
+            format!("Virtual Boy cartridge of {size} bytes"),
         )
     }
 
@@ -2004,6 +2018,7 @@ pub(crate) mod tests {
             ProblemKind::A5200Cartridge(top_content::a5200::ResolveError::TruncatedHeader),
             ProblemKind::GamecomCartridge(top_session::gamecom::CartridgeError::Empty),
             ProblemKind::IntvCartridge(top_content::intv::ContentError::JlpBoard),
+            ProblemKind::VbCartridge(1025),
             ProblemKind::MissingFile,
             ProblemKind::PermissionDenied,
             ProblemKind::Folder,

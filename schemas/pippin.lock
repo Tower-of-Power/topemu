@@ -3,3 +3,6 @@
 # The processor chunk P603 is in shared.lock.
 504e4244 1 9b18deb4e10fc322
 504e494f 1 9dfefd6be2609048
+# Video controller with its raster, then the clock generator.
+504e5644 1 8c045af3b3389715
+504e434b 1 21897e2ed9e66383

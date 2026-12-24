@@ -35,7 +35,7 @@
 //! | `4000..=45C7` | DSP work registers: temporary, memory, mix, effect, external |
 //!
 //! The real-time clock is a separate block of three registers (seconds
-//! high, seconds low, write enable). Consensus \[2].
+//! high, seconds low, write enable): see [`clock`].
 //!
 //! ## Quirks
 //!
@@ -54,7 +54,7 @@
 //! 5. The clock counts seconds from the start of 1950 and is written
 //!    only after the write-enable register is set. The low half is written
 //!    first, because a write to the high half locks the clock again.
-//!    Consensus \[2].
+//!    Consensus \[2]; the write protection is official \[5] §4.2.3.
 //!
 //! ## Known unknowns
 //!
@@ -85,10 +85,12 @@
 #![forbid(unsafe_code)]
 
 pub mod arm_bus;
+pub mod clock;
 pub mod common;
 pub mod slot;
 
 pub use arm_bus::{ArmClock, ArmTarget, Side};
+pub use clock::Clock;
 pub use common::{CommonRegs, Effect, Interrupt};
 pub use slot::{SLOTS, SampleFormat, SlotRegs};
 

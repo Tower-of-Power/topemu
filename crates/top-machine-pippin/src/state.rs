@@ -4,7 +4,8 @@
 
 use sha2::{Digest, Sha256};
 use top_pippin::{
-    bridge::HostBridge, dma::Channel, interrupt::InterruptController, map::BANKS, model::Model,
+    bridge::HostBridge, clock::ClockGenerator, dma::Channel, interrupt::InterruptController,
+    map::BANKS, model::Model, video::VideoController,
 };
 use top_ppc::{Cpu, CpuState};
 use top_state::{
@@ -15,18 +16,43 @@ use top_state::{
 };
 use top_time::{PippinTimebase, Time};
 
-use crate::{BEHAVIOUR_EPOCH, MACHINE_TAG, PROCESSOR_REVISION, board::CHANNELS, machine::Machine};
+use crate::{
+    BEHAVIOUR_EPOCH, MACHINE_TAG, PROCESSOR_REVISION, beam::Beam, board::CHANNELS, machine::Machine,
+};
 
 const BOARD_CHUNK: [u8; 4] = *b"PNBD";
 const BOARD_VERSION: u16 = 1;
 const POSITIONAL_REVISION: u16 = 1;
-const WIRING: &[u8] =
-    b"Pippin; PowerPC 603, host bridge, I/O controller, 1 MiB frame buffer, 4 MiB ROM";
-/// Memory starts at zero.
+const WIRING: &[u8] = b"Pippin; PowerPC 603, host bridge, I/O controller, video controller, \
+    clock generator, 1 MiB frame buffer, 4 MiB ROM, VGA output";
+/// What the memories hold at power on.
 const POWER: PowerOn = PowerOn {
-    seed: 0,
-    profile: FillProfile::Zeros,
+    seed: file::DEFAULT_SEED,
+    profile: FillProfile::Seeded,
 };
+
+/// Fills a memory of 1 MiB or more as ADR-0071 §2.2 says: 64 bytes that
+/// differ for each page and repeat inside it.
+pub(crate) fn power_on(block: &mut MemBlock) {
+    let id = block.id();
+    for page in (0..block.len()).step_by(PAGE) {
+        let line: [u8; 64] = core::array::from_fn(|byte| {
+            let offset = (page + byte) as u64;
+            POWER.page_byte(id.path, BLOCK, u16::from(id.key), offset)
+        });
+        let filled = block.update(page, PAGE, |bytes| {
+            for part in bytes.chunks_exact_mut(line.len()) {
+                part.copy_from_slice(&line);
+            }
+        });
+        debug_assert!(filled, "a memory has whole pages");
+    }
+}
+
+/// The fill of a memory block, as against a scalar field (ADR-0003 §9).
+const BLOCK: u8 = 1;
+/// Bytes in a page of the fill.
+const PAGE: usize = 4_096;
 
 /// Clocks no part of a step reaches: room for the longest divide with the
 /// entry of an exception.
@@ -169,6 +195,14 @@ struct BoardScalars {
 }
 
 #[derive(Clone, Copy, Pod)]
+struct VideoScalars {
+    #[id(1)]
+    controller: VideoController,
+    #[id(2)]
+    beam: Beam,
+}
+
+#[derive(Clone, Copy, Pod)]
 struct IoScalars {
     #[id(1)]
     interrupts: InterruptController,
@@ -184,6 +218,10 @@ pub struct Scalars {
     #[id(2)]
     cpu: CpuState,
     #[id(3)]
+    video: VideoScalars,
+    #[id(4)]
+    generator: ClockGenerator,
+    #[id(5)]
     io: IoScalars,
 }
 
@@ -197,6 +235,8 @@ macro_rules! instances {
             BOARD_VERSION
         );
         $visit!(cpu, CpuState, [1, 0, 0, 0], Cpu::CHUNK, Cpu::VERSION);
+        $visit!(video, VideoScalars, [2, 0, 0, 0], *b"PNVD", 1_u16);
+        $visit!(generator, ClockGenerator, [2, 1, 0, 0], *b"PNCK", 1_u16);
         $visit!(io, IoScalars, [3, 0, 0, 0], *b"PNIO", 1_u16);
     };
 }
@@ -228,6 +268,11 @@ impl Machine {
                 bridge: self.board.memory.bridge,
             },
             cpu: self.cpu.state(),
+            video: VideoScalars {
+                controller: self.board.video,
+                beam: self.board.beam,
+            },
+            generator: self.board.generator,
             io: IoScalars {
                 interrupts: self.board.interrupts,
                 channels: self.board.channels,
@@ -258,6 +303,9 @@ impl Stateful for Machine {
         self.halted = s.board.halted;
         self.board.memory.unanswered = s.board.unanswered;
         self.board.memory.bridge = s.board.bridge;
+        self.board.video = s.video.controller;
+        self.board.beam = s.video.beam;
+        self.board.generator = s.generator;
         self.board.interrupts = s.io.interrupts;
         self.board.channels = s.io.channels;
         // The report of the last refusal stays: the kernel loads the state
@@ -275,6 +323,12 @@ impl Stateful for Machine {
             && (s.board.spent != 0) == open
             && !(s.board.halted && open)
             && s.board.bridge.is_valid()
+            && s.generator.is_valid()
+            && s.video.controller.is_on() == s.video.beam.is_running()
+            && s.video.beam.is_valid(
+                s.board.clock * PippinTimebase::CORE_CLOCK,
+                s.generator.clock(),
+            )
             && s.io.channels.iter().all(Channel::is_valid)
         {
             Ok(())
@@ -290,6 +344,7 @@ impl Stateful for Machine {
         if PippinTimebase.is_live(cut)
             && cut.edge % PippinTimebase::CORE_CLOCK == 0
             && ahead.is_some_and(|ticks| ticks < LONGEST_PART * PippinTimebase::CORE_CLOCK)
+            && !s.video.beam.line_ends_by(cut.edge)
         {
             Ok(())
         } else {

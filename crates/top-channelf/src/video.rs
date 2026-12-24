@@ -90,7 +90,7 @@ impl WriteLatches {
 }
 
 /// Counter and sequencer state.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct VideoState {
     /// The current scanline of the frame.
     #[id(1)]
@@ -105,6 +105,15 @@ pub struct VideoState {
     pub pending: bool,
 }
 
+impl VideoState {
+    /// The first scanline, with no write requested.
+    pub const POWER_ON: Self = Self {
+        line: 0,
+        strobe: false,
+        pending: false,
+    };
+}
+
 /// The video circuit as the CPU and the picture see it.
 pub struct Video {
     timing: Timing,
@@ -113,15 +122,18 @@ pub struct Video {
 }
 
 impl Video {
-    /// A video circuit with an all-zero frame buffer. The contents of the
-    /// dynamic RAMs after power-on are not specified; the firmware clears
-    /// the screen.
+    /// A video circuit with every cell on the background colour. The
+    /// contents of the dynamic RAMs after power-on are not specified
+    /// (U-4103); the firmware clears the screen.
     #[must_use]
     pub fn new(timing: Timing, cells: MemId) -> Self {
+        let mut cells = MemBlock::new(cells, MemClass::Volatile, CELLS);
+        let filled = cells.fill(0, CELLS, cell::BACKGROUND);
+        debug_assert!(filled, "the block has this length");
         Self {
             timing,
-            state: VideoState::default(),
-            cells: MemBlock::new(cells, MemClass::Volatile, CELLS),
+            state: VideoState::POWER_ON,
+            cells,
         }
     }
 

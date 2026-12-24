@@ -193,8 +193,9 @@ pub trait Board {
     /// This also services any independent deadline falling exactly at phi2.
     fn before_pokey(&mut self, _at: u64, _output: &mut Output<'_, impl FrameSink + ?Sized>) {}
 
-    /// Publish drive and mapping changes after the transfer and bus sample.
-    /// Resolve any reply and final IRQ level before the arbiter samples lines.
+    /// In both `transfer` and `granted_slot`, publish drive and mapping
+    /// changes after the odd ANTIC clock and bus sample. Resolve any reply
+    /// and final IRQ level before the arbiter samples lines.
     fn after_transfer(&mut self, _at: u64, _output: &mut Output<'_, impl FrameSink + ?Sized>) {}
 
     /// Whether this board may fuse two otherwise ordinary edges. Enable
@@ -468,8 +469,9 @@ impl Arbiter {
             let odd_an = board.antic().odd_an();
             self.video.clock(board, output, beam, true, odd_an);
         }
-        let lines = board.lines();
         let bus = board.shared_bus();
+        board.after_transfer(phi2, output);
+        let lines = board.lines();
         Self::finish_antic(board, bus);
         board
             .cpu()

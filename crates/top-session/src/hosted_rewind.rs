@@ -26,6 +26,18 @@ pub struct HostedRewindPicture {
 }
 
 impl HostedRewindPicture {
+    /// Copy a frame for the history.
+    pub(crate) fn copy_of(frame: &FrameRef<'_>) -> Self {
+        Self {
+            width: frame.width,
+            height: frame.height,
+            pitch: frame.pitch,
+            format: frame.format,
+            aspect: frame.aspect,
+            pixels: frame.pixels.into(),
+        }
+    }
+
     /// Borrow the frame with its stored pitch forwarded verbatim.
     #[must_use]
     pub fn as_frame(&self) -> FrameRef<'_> {

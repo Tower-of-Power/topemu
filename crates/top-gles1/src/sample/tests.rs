@@ -5,9 +5,10 @@ use super::*;
 use crate::consts::{data_type, format, tex_param::*};
 use crate::fixed;
 use crate::interpolate::Interpolator;
+use crate::objects::tests::objects;
 use crate::raster::weight_steps;
 use crate::state::{Context, F, F_ONE, F_ZERO};
-use crate::texture::{Pixels, TEXTURE_2D, Textures};
+use crate::texture::{Pixels, TEXTURE_2D};
 use crate::transform::Processed;
 use crate::window::Window;
 
@@ -25,7 +26,7 @@ fn lod(level: f32) -> Lod {
 fn texture(levels: &[(i32, i32, &[u8])]) -> Texture {
     let mut context = Context::initial();
     context.misc.unpack_alignment = 1;
-    let mut textures = Textures::default();
+    let mut objects = objects();
     for (level, &(width, height, data)) in (0..).zip(levels) {
         let pixels = Pixels {
             level,
@@ -35,10 +36,12 @@ fn texture(levels: &[(i32, i32, &[u8])]) -> Texture {
             kind: data_type::UNSIGNED_BYTE,
             data: Some(data),
         };
-        textures.image(&mut context, TEXTURE_2D, format::LUMINANCE, 0, &pixels);
+        objects
+            .edit_textures()
+            .image(&mut context, TEXTURE_2D, format::LUMINANCE, 0, &pixels);
     }
     assert_eq!(context.get_error(), 0);
-    let mut texture = textures.get(0).unwrap().clone();
+    let mut texture = objects.textures().get(0).unwrap().clone();
     texture.params.min_filter = NEAREST;
     texture.params.mag_filter = NEAREST;
     texture.params.wrap_s = CLAMP_TO_EDGE;
@@ -203,7 +206,7 @@ fn incomplete_textures_have_no_sampler() {
 #[test]
 fn components_keep_their_resolution() {
     let mut context = Context::initial();
-    let mut textures = Textures::default();
+    let mut objects = objects();
     let pixels = Pixels {
         level: 0,
         width: 1,
@@ -213,8 +216,10 @@ fn components_keep_their_resolution() {
         // 10001 00010 11111 0.
         data: Some(&[0xBE, 0x88]),
     };
-    textures.image(&mut context, TEXTURE_2D, format::RGBA, 0, &pixels);
-    let mut texture = textures.get(0).unwrap().clone();
+    objects
+        .edit_textures()
+        .image(&mut context, TEXTURE_2D, format::RGBA, 0, &pixels);
+    let mut texture = objects.textures().get(0).unwrap().clone();
     texture.params.min_filter = LINEAR;
     let sampler = Sampler::new(&texture).unwrap();
     assert_eq!(sampler.base_format(), format::RGBA);

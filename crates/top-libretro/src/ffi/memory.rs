@@ -81,6 +81,8 @@ fn page_differs_swapped(mirror: &[u8], machine: &[u8]) -> bool {
 struct Mirror {
     bytes: NonNull<u8>,
     len: usize,
+    /// The next `set` keeps the host's bytes, which the machine has not taken.
+    held: bool,
 }
 
 // SAFETY: the buffer is owned and freed by this value alone. The ABI
@@ -92,7 +94,11 @@ impl Mirror {
         let boxed: Box<[u8]> = initial.into();
         let len = boxed.len();
         let bytes = NonNull::new(Box::into_raw(boxed).cast::<u8>()).expect("a box is not null");
-        Self { bytes, len }
+        Self {
+            bytes,
+            len,
+            held: false,
+        }
     }
 
     fn new_swapped(initial: &[u8]) -> Self {
@@ -101,13 +107,21 @@ impl Mirror {
         let boxed: Box<[u8]> = swapped.into_boxed_slice();
         let len = boxed.len();
         let bytes = NonNull::new(Box::into_raw(boxed).cast::<u8>()).expect("a box is not null");
-        Self { bytes, len }
+        Self {
+            bytes,
+            len,
+            held: false,
+        }
     }
 
     fn zeroed(len: usize) -> Self {
         let boxed: Box<[u8]> = vec![0u8; len].into_boxed_slice();
         let bytes = NonNull::new(Box::into_raw(boxed).cast::<u8>()).expect("a box is not null");
-        Self { bytes, len }
+        Self {
+            bytes,
+            len,
+            held: false,
+        }
     }
 
     fn get(&self) -> &[u8] {
@@ -117,7 +131,15 @@ impl Mirror {
     }
 
     fn set(&mut self, bytes: &[u8]) {
-        self.set_range(0, bytes);
+        if !core::mem::take(&mut self.held) {
+            self.set_range(0, bytes);
+        }
+    }
+
+    /// Keep the host's image over the next `set` when the machine was inside
+    /// an unfinished run, so that the next import offers it again.
+    fn hold_if_unfinished<E>(&mut self, result: &Result<(), top_core::EditError<E>>) {
+        self.held = matches!(result, Err(top_core::EditError::State(_)));
     }
 
     fn set_swapped(&mut self, bytes: &[u8]) {
@@ -486,9 +508,10 @@ impl Mirrors {
         self.save.get().try_into().expect("NGCD card mirror")
     }
 
-    pub fn import(&self, session: &mut Session) {
+    pub fn import(&mut self, session: &mut Session) {
         // A refusal leaves the machine as it was; export shows the host
-        // the machine's bytes again.
+        // the machine's bytes again. A save refused because the machine is
+        // inside an unfinished run stays in the mirror for the next import.
         match session {
             Session::Nes(_) | Session::Pcfx(_) => {}
             Session::Ngcd(session) => session.import_libretro_card(self.ngcd_card()),
@@ -501,7 +524,8 @@ impl Mirrors {
             }
             Session::Mars(session) => {
                 if session.save_ram() != self.save.get() {
-                    let _ = session.import_save(self.save.get());
+                    let result = session.import_save(self.save.get());
+                    self.save.hold_if_unfinished(&result);
                 }
             }
             Session::Md(session) => {
@@ -520,14 +544,16 @@ impl Mirrors {
                     .memory_region(MdMemoryRegion::SaveRam)
                     .is_some_and(|machine| machine != self.save.get())
                 {
-                    let _ = session.import_save(self.save.get());
+                    let result = session.import_save(self.save.get());
+                    self.save.hold_if_unfinished(&result);
                 }
-                if let Some(save) = &self.xband_game_save
+                if let Some(save) = &mut self.xband_game_save
                     && session
                         .xband_game_save()
                         .is_some_and(|bytes| bytes != save.get())
                 {
-                    let _ = session.import_xband_game_save(save.get());
+                    let result = session.import_xband_game_save(save.get());
+                    save.hold_if_unfinished(&result);
                 }
             }
             Session::Sms(session) => {
@@ -669,6 +695,18 @@ mod tests {
         let mut back = [0u8; 5];
         copy_word_swapped(&mut back, &swapped);
         assert_eq!(back, input);
+    }
+
+    #[test]
+    fn a_save_refused_by_an_unfinished_run_is_offered_again() {
+        use top_core::{EditError, StateError};
+        let mut save = Mirror::new(&[7, 7]);
+        save.hold_if_unfinished::<()>(&Err(EditError::State(StateError::Provisional)));
+        save.set(&[0, 0]);
+        assert_eq!(save.get(), [7, 7]);
+        save.hold_if_unfinished::<()>(&Err(EditError::Rejected(())));
+        save.set(&[0, 0]);
+        assert_eq!(save.get(), [0, 0]);
     }
 
     #[test]

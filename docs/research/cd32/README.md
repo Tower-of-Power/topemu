@@ -240,3 +240,4 @@ Filed as unknown files when the code that depends on them is written (the number
 | U-4940..U-4944 | FMV module: address range, CL450 and L64111 host interfaces, ROM, video keying |
 | U-4950 | Whether the AROS ROM can serve as CD32 firmware |
 | U-4967 | What a bit-plane fetch does when DMA or the vertical window goes off and on again within a line |
+| U-4968 | Register writes one slot before the DMA access that uses the register; the last NTSC line of vertical blank; the lines of its strobes |
