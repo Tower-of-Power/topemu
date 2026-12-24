@@ -20,6 +20,7 @@ use top_host_api::{FrameRef, PixelFormat, Ratio, TapeKey};
 use top_session::MdSettings;
 use top_ui::{
     Key, Modifiers, Painter, UiBridge, UiEvent, UiInput,
+    a8_keyboard::{A8Keyboard, A8KeyboardModel},
     accesskit::{Action, ActionRequest, Node, NodeId, Role, Toggled, TreeId, TreeUpdate},
     design::{self, Button, Chip, DARK, Toggle, Tone, ToolButton, space, text},
     game_list::{CartridgeDetails, Game, GameId, LastPlayed, LibraryStatus},
@@ -6654,5 +6655,34 @@ fn jaguar_launch_refusals() {
         });
         shown.node(Role::Dialog, title);
         shown.dump(scene);
+    }
+}
+
+#[test]
+fn atari_xegs_console_bar_and_on_screen_keyboard() {
+    let mut gallery = gallery();
+    let model = ShellModel {
+        console: Some(ConsoleReading::xegs(true)),
+        ..running(&EMPTY)
+    };
+    let state = gallery.settled(model);
+    for name in ["Reset", "Start", "Select", "Option", "On-screen keyboard"] {
+        state.node(Role::Button, name);
+    }
+    state.node(Role::CheckBox, "Keyboard");
+    state.dump("xegs-console-bar");
+
+    let mut keyboard = A8Keyboard::default();
+    keyboard.open(true);
+    for (attached, scene) in [(true, "xegs-keyboard"), (false, "xegs-keyboard-unplugged")] {
+        let keys = A8KeyboardModel { attached };
+        let mut draw = |ui: &mut egui::Ui| {
+            keyboard.show(ui.ctx(), keys);
+        };
+        gallery.page([], &mut draw);
+        let state = gallery.see().page([], &mut draw);
+        state.node(Role::Button, "Return");
+        assert_eq!(state.find(Role::Button, "Plug in").is_some(), !attached);
+        state.dump(scene);
     }
 }

@@ -990,6 +990,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.a5200_scheme_prompt = Some((*refusal.source, *choice, *refusal.problem));
             return;
         }
+        if let Some(choice) = refusal.a8_type.take() {
+            self.log_launch(format_args!(
+                "Launch waiting for an Atari XEGS cartridge type: {} kind={}: {}",
+                refusal.source.path.display(),
+                refusal.problem.log_kind(),
+                refusal.problem.summary
+            ));
+            self.a8_type_prompt = Some((*refusal.source, *choice, *refusal.problem));
+            return;
+        }
         if let Some(choice) = refusal.libretro_choice.take() {
             self.log_launch(format_args!(
                 "Launch waiting for a libretro core choice: {} (.{}, {} cores)",
@@ -1101,6 +1111,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.lynx_geometry_prompt = None;
         self.a5200_scheme_prompt = None;
         self.a5200 = super::a5200::A5200Desk::default();
+        self.a8_type_prompt = None;
+        self.a8 = super::a8::A8Desk::default();
         self.nes_board_prompt = None;
         self.pce_order_prompt = None;
         self.a7800_board_prompt = None;

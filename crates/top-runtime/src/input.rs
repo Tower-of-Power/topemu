@@ -11,6 +11,9 @@ pub mod a8;
 mod atari;
 mod jaguar;
 mod profiles;
+pub use a8::{
+    A8_EMPTY, A8_GUN_BEAM, A8_JOYSTICK, A8_LIGHT_GUN, A8_PADDLES, Observed as A8Observed,
+};
 pub use a5200::{
     A5200_DEAD_ZONE, A5200_JACKS, A5200Method, A5200Stick, StickCalibration, Sticks,
     a5200_stick_source,
@@ -136,10 +139,13 @@ pub enum Layout {
     Jaguar,
     /// Game.com: D-pad, A to D, Menu, Pause, Sound and Power.
     Gamecom,
+    /// Atari XEGS: the joystick and its trigger, a second paddle button, and
+    /// the console's Start, Select, Option and Reset.
+    Atari8Bit,
 }
 
 impl Layout {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::MegaDrive,
         Self::MasterSystem,
         Self::GameGear,
@@ -159,6 +165,7 @@ impl Layout {
         Self::Atari5200,
         Self::Jaguar,
         Self::Gamecom,
+        Self::Atari8Bit,
     ];
 
     #[must_use]
@@ -197,6 +204,7 @@ impl Layout {
             Self::Atari5200 => ("a52_bindings", "game_a52_bindings"),
             Self::Jaguar => ("jag_bindings", "game_jag_bindings"),
             Self::Gamecom => ("gamecom_bindings", "game_gamecom_bindings"),
+            Self::Atari8Bit => ("a8_bindings", "game_a8_bindings"),
         }
     }
 
@@ -233,6 +241,9 @@ impl Layout {
         }
         if self == Self::Jaguar {
             return default_jag_bindings();
+        }
+        if self == Self::Atari8Bit {
+            return default_a8_bindings();
         }
         if self == Self::NeoGeoPocket {
             return default_ngp_bindings();
@@ -663,6 +674,43 @@ pub(crate) fn default_a52_bindings() -> Vec<Binding> {
     }
     bindings.push(Binding::new(Control::Key(0x28), Port::One, Button::Start));
     bindings.push(Binding::new(Control::Key(0x13), Port::One, Button::Select));
+    bindings
+}
+
+/// Atari XEGS rows: the stick, the trigger on `B`, the second paddle button
+/// on `A`, and the console's Start on `Start`, Select on `Select`, Option on
+/// `X` and Reset on `R`. Reset has no default, so that a stray press cannot
+/// restart the game; its hotkey presses it.
+pub(crate) fn default_a8_bindings() -> Vec<Binding> {
+    let buttons = [
+        Button::Up,
+        Button::Down,
+        Button::Left,
+        Button::Right,
+        Button::B,
+        Button::A,
+    ];
+    let mut bindings = Vec::new();
+    for (slot, port, keys) in [
+        (0, Port::One, [0x52, 0x51, 0x50, 0x4f, 0x04, 0x16]),
+        (1, Port::Two, [0x0c, 0x0e, 0x0d, 0x0f, 0x11, 0x10]),
+    ] {
+        for (button, key) in buttons.into_iter().zip(keys) {
+            bindings.push(Binding::new(Control::Gamepad(slot, button), port, button));
+            bindings.push(Binding::new(Control::Key(key), port, button));
+        }
+        for button in [Button::Start, Button::Select, Button::X] {
+            bindings.push(Binding::new(Control::Gamepad(slot, button), port, button));
+        }
+    }
+    // Enter, R and O.
+    for (key, button) in [
+        (0x28, Button::Start),
+        (0x15, Button::Select),
+        (0x12, Button::X),
+    ] {
+        bindings.push(Binding::new(Control::Key(key), Port::One, button));
+    }
     bindings
 }
 
@@ -1167,6 +1215,7 @@ pub struct Input {
     a7800: a7800::State,
     a5200: a5200::State,
     jaguar: jaguar::State,
+    a8: a8::State,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1213,6 +1262,7 @@ impl Input {
             a7800: a7800::State::default(),
             a5200: a5200::State::default(),
             jaguar: jaguar::State::default(),
+            a8: a8::State::default(),
         }
     }
 
@@ -1312,6 +1362,7 @@ impl Input {
         self.a7800.loaded();
         self.a5200.loaded();
         self.jaguar.release();
+        self.a8.loaded();
         self.last_field = None;
     }
 
@@ -1395,6 +1446,9 @@ impl Input {
         }
         if self.layout == Layout::Jaguar {
             return self.latch_jaguar(field, cut, devices, push);
+        }
+        if self.layout == Layout::Atari8Bit {
+            return self.latch_a8(field, cut, devices, push);
         }
         // Hosted cores take live pad levels at the next run.
         let at = (self.layout != Layout::Libretro).then_some(cut);

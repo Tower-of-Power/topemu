@@ -329,11 +329,12 @@ impl System {
 
     /// Systems offered in pickers and settings. A system without a machine to
     /// launch stays out.
-    pub const CATALOG: [Self; 32] = [
+    pub const CATALOG: [Self; 33] = [
         Self::Tdo,
         Self::Atari2600,
         Self::Atari5200,
         Self::Atari7800,
+        Self::Atari8Bit,
         Self::Jaguar,
         Self::JaguarCd,
         Self::Lynx,
@@ -1023,7 +1024,7 @@ mod tests {
         }
         let expected_catalog: Vec<_> = System::ROWS
             .into_iter()
-            .filter(|&s| !matches!(s, System::All | System::Atari8Bit))
+            .filter(|&s| s != System::All)
             .collect();
         assert_eq!(System::CATALOG.as_slice(), expected_catalog.as_slice());
     }

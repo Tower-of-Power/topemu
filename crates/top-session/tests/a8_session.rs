@@ -17,8 +17,9 @@ use top_host_api::{
 use top_session::{
     FrameDigests, IntegrityClaim,
     a8::{
-        A8Boot, A8Crop, A8EventError, A8FirmwareOrigin, A8MovieError, A8Operation, A8Refusal,
-        A8RefusalReason, A8Seed, A8Session, a8_pal_colour,
+        A8_ASPECT_KEY, A8_CROP_KEY, A8_RUN_AHEAD_KEY, A8Boot, A8Crop, A8EventError,
+        A8FirmwareOrigin, A8MovieError, A8Operation, A8Refusal, A8RefusalReason, A8Seed, A8Session,
+        a8_pal_colour,
     },
 };
 
@@ -254,6 +255,38 @@ fn continuous_split_checkpoint_and_file_restore_match_on_both_standards() {
         assert_eq!(frame(&mut restored), next);
         assert_eq!(restored.save_bytes(FILE).unwrap(), next_file);
     }
+}
+
+#[test]
+fn live_picture_options_shape_the_picture_and_leave_the_machine_alone() {
+    let option = |key: &str, value: &str| HostEvent {
+        at: None,
+        kind: HostEventKind::Option {
+            key: key.into(),
+            value: value.into(),
+        },
+    };
+    let mut plain = session(VideoStandard::Ntsc);
+    let mut shaped = session(VideoStandard::Ntsc);
+    for (key, value) in [
+        (A8_ASPECT_KEY, "square"),
+        (A8_CROP_KEY, "full"),
+        (A8_RUN_AHEAD_KEY, "1"),
+    ] {
+        shaped.push_event(option(key, value)).unwrap();
+        assert!(shaped.push_event(option(key, "sideways")).is_err(), "{key}");
+    }
+    let info = shaped.av_info();
+    assert_eq!(info.aspect.numerator, u64::from(info.width));
+    assert_eq!(info.aspect.denominator.get(), u64::from(info.height));
+    assert!(info.width >= plain.av_info().width);
+    // The options are presentation only: both machines hold the same state.
+    frame(&mut plain);
+    frame(&mut shaped);
+    assert_eq!(
+        shaped.save_bytes(FILE).unwrap(),
+        plain.save_bytes(FILE).unwrap()
+    );
 }
 
 /// Run to the next stop. Returns its cut and whether the instruction is still

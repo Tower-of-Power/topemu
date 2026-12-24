@@ -49,6 +49,13 @@ pub use palette::a8_pal_colour;
 pub use present::{A8Crop, A8NtscPicture, A8PalPicture};
 pub use state::A8Checkpoint;
 
+/// The part of the raster shown: `active` or `full`. Live.
+pub const A8_CROP_KEY: &str = "a8.crop";
+/// The picture's shape: `television` or `square`. Live.
+pub const A8_ASPECT_KEY: &str = "a8.aspect";
+/// Run-ahead depth in fields: `0`, `1` or `2`. Live.
+pub const A8_RUN_AHEAD_KEY: &str = "a8.run_ahead";
+
 pub type A8Session = NativeSession<A8>;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -127,6 +134,19 @@ const CAPS: SessionCaps = SessionCaps {
 #[derive(Default)]
 pub struct A8Settings {
     crop: A8Crop,
+    square_pixels: bool,
+}
+
+impl A8Settings {
+    fn shaped<'a>(&self, frame: FrameRef<'a>) -> FrameRef<'a> {
+        if !self.square_pixels {
+            return frame;
+        }
+        FrameRef {
+            aspect: ratio(u64::from(frame.width), u64::from(frame.height.max(1))),
+            ..frame
+        }
+    }
 }
 
 impl OptionSet for A8Settings {
@@ -411,7 +431,39 @@ impl A8Session {
 
     #[must_use]
     pub fn retained_picture(&self) -> Option<FrameRef<'_>> {
-        self.staging.picture.frame(self.staging.identity.video)
+        let frame = self.staging.picture.frame(self.staging.identity.video)?;
+        Some(self.settings.shaped(frame))
+    }
+
+    /// Whether the keyboard peripheral is attached.
+    #[must_use]
+    pub fn keyboard_connected(&self) -> bool {
+        self.system.a8_keyboard_connected()
+    }
+
+    /// Apply one of the live options. `None` when the key is not one.
+    fn set_live_option(&mut self, key: &str, value: &str) -> Option<Result<(), EventError>> {
+        let unsupported = Err(EventError::Unsupported);
+        Some(match (key, value) {
+            (A8_CROP_KEY, "active" | "full") => {
+                self.set_crop(if value == "full" {
+                    A8Crop::FullRaster
+                } else {
+                    A8Crop::Active
+                });
+                Ok(())
+            }
+            (A8_ASPECT_KEY, "television" | "square") => {
+                self.settings.square_pixels = value == "square";
+                Ok(())
+            }
+            (A8_RUN_AHEAD_KEY, "0" | "1" | "2") => {
+                let depth = value.parse().ok().and_then(NonZeroU8::new);
+                self.set_run_ahead(depth).map_err(|_| EventError::Refused)
+            }
+            (A8_CROP_KEY | A8_ASPECT_KEY | A8_RUN_AHEAD_KEY, _) => unsupported,
+            _ => return None,
+        })
     }
 
     pub fn set_crop(&mut self, crop: A8Crop) {
@@ -674,6 +726,7 @@ impl A8Session {
                     .ahead
                     .as_ref()
                     .and_then(|ahead| ahead.picture.frame(self.staging.identity.video))
+                    .map(|frame| self.settings.shaped(frame))
             } else {
                 self.retained_picture()
             };
@@ -760,6 +813,11 @@ impl CoreSession for A8Session {
             VideoStandard::Pal => av::VideoStandard::Pal,
         };
         let (width, height, aspect) = present::geometry(self.settings.crop, raster_standard);
+        let aspect = if self.settings.square_pixels {
+            ratio(u64::from(width), u64::from(height))
+        } else {
+            aspect
+        };
         let (max_width, max_height, _) = present::geometry(A8Crop::FullRaster, raster_standard);
         AvInfo {
             width,
@@ -793,6 +851,12 @@ impl CoreSession for A8Session {
         None
     }
     fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
+        // Presentation options never reach the machine or a recording.
+        if let HostEventKind::Option { key, value } = &event.kind
+            && let Some(result) = self.set_live_option(key, value)
+        {
+            return result;
+        }
         let cut = self.cut();
         let at = event.at.unwrap_or(cut);
         self.push_events(&[event])

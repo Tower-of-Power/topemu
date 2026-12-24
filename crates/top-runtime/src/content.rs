@@ -17,7 +17,7 @@ use top_session::{GgPairBootError, GgSeat};
 
 pub const CARTRIDGE_SYSTEM: &str = "cartridge_system";
 pub const CARTRIDGE_SYSTEM_PREFIX: &str = "cartridge_system_prefix";
-pub const CARTRIDGE_SYSTEMS: [(&str, &str); 32] = [
+pub const CARTRIDGE_SYSTEMS: [(&str, &str); 33] = [
     ("auto", "Auto"),
     ("md", "Mega Drive"),
     (PBC_KEY, PBC_LABEL),
@@ -27,6 +27,7 @@ pub const CARTRIDGE_SYSTEMS: [(&str, &str); 32] = [
     ("a78", Family::Atari7800.label()),
     ("lynx", Family::Lynx.label()),
     ("a52", Family::Atari5200.label()),
+    ("a8", Family::Atari8Bit.label()),
     ("gb", Family::GameBoy.label()),
     ("gbc", Family::GameBoyColor.label()),
     ("gba", Family::GameBoyAdvance.label()),

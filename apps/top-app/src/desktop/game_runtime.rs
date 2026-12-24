@@ -882,6 +882,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         game.family,
                         top_content::Family::S32x
                             | top_content::Family::Atari5200
+                            | top_content::Family::Atari8Bit
                             | top_content::Family::Lynx
                             | top_content::Family::Gamecom
                             | top_content::Family::GameBoyAdvance
@@ -990,6 +991,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         Switch::LeftDifficulty => Action::ToggleLeftDifficulty,
                         Switch::RightDifficulty => Action::ToggleRightDifficulty,
                         Switch::Pause => Action::Pause,
+                        Switch::Start => Action::Start,
+                        Switch::Option => Action::Option,
                     }),
                     None,
                 )
@@ -1045,6 +1048,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Command::NeoGeoCabinet(top_runtime::NeoGeoCabinetAction::Service),
                 None,
             ),
+            // The XEGS opens its keyboard where other consoles have a keypad.
+            ShellCommand::OpenKeypadForPad if game.family == top_content::Family::Atari8Bit => {
+                self.a8.keyboard.open(true);
+                return Ok(());
+            }
             ShellCommand::ToggleKeypad
             | ShellCommand::OpenKeypadForPad
             | ShellCommand::CalibrateStick => {

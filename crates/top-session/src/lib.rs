@@ -15,7 +15,10 @@ pub use a5200::{
     A5200Palette, A5200Presentation, A5200Seed, A5200Session, A5200SharedObserver,
 };
 pub mod a8;
-pub use a8::{A8Crop, A8NtscPicture, A8PalPicture, A8Session, a8_pal_colour};
+pub use a8::{
+    A8_ASPECT_KEY, A8_CROP_KEY, A8_RUN_AHEAD_KEY, A8Crop, A8NtscPicture, A8PalPicture, A8Session,
+    a8_pal_colour,
+};
 mod achievements;
 pub use a2600::{
     A2600_AMIGA_MOUSE, A2600_ASPECT_KEY, A2600_ATARI_MOUSE, A2600_BOOSTER_GRIP, A2600_COMPUMATE,

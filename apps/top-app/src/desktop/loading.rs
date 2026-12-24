@@ -96,6 +96,7 @@ impl Load {
                             lynx_geometry: None,
                             libretro_choice: None,
                             a5200_scheme: None,
+                            a8_type: None,
                             nes_board: None,
                             pce_order: None,
                             a7800_board: None,
@@ -129,6 +130,7 @@ impl Load {
                 lynx_geometry: None,
                 libretro_choice: None,
                 a5200_scheme: None,
+                a8_type: None,
                 nes_board: None,
                 pce_order: None,
                 a7800_board: None,
@@ -214,6 +216,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 lynx_geometry: None,
                 libretro_choice: None,
                 a5200_scheme: None,
+                a8_type: None,
                 nes_board: None,
                 pce_order: None,
                 a7800_board: None,
@@ -306,6 +309,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         self.disc_prompt = None;
         self.lynx_geometry_prompt = None;
         self.a5200_scheme_prompt = None;
+        self.a8_type_prompt = None;
         self.libretro.close_picker();
         self.nes_board_prompt = None;
         self.pce_order_prompt = None;
@@ -462,6 +466,20 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 launch::pcfx::stage(config, folders, source, None, trace)
             },
         );
+    }
+
+    /// Start the Atari XEGS with no cartridge: BASIC or the built-in game.
+    pub(super) fn request_xegs(&mut self, basic: bool) {
+        let name = if basic {
+            launch::a8::BASIC
+        } else {
+            launch::a8::BUILT_IN_GAME
+        };
+        self.request_disc(Source::file(name), move |config, folders, source, trace| {
+            let mut staged = launch::a8::stage_console(config, folders, source, basic)?;
+            staged.trace = trace.clone();
+            Ok(staged)
+        });
     }
 
     pub(super) fn request_ngcd(
@@ -670,6 +688,7 @@ mod tests {
                     lynx_geometry: None,
                     libretro_choice: None,
                     a5200_scheme: None,
+                    a8_type: None,
                     nes_board: None,
                     pce_order: None,
                     a7800_board: None,

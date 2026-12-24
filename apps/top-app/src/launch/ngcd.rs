@@ -970,6 +970,7 @@ pub(crate) fn stage(
         lynx_geometry: None,
         libretro_choice: None,
         a5200_scheme: None,
+        a8_type: None,
         nes_board: None,
         pce_order: None,
         a7800_board: None,

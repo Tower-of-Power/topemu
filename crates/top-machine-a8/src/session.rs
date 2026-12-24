@@ -49,6 +49,9 @@ pub trait A8SessionExt {
 
     fn a8_port(&self, port: usize) -> Option<ControllerKind>;
 
+    /// Whether the keyboard peripheral is attached.
+    fn a8_keyboard_connected(&self) -> bool;
+
     /// # Errors
     /// Returns the canonical File codec's capacity or layout error.
     fn a8_file_requirements(
@@ -152,6 +155,10 @@ impl A8SessionExt for System<A8> {
             }
         });
         Ok(())
+    }
+
+    fn a8_keyboard_connected(&self) -> bool {
+        self.machine().keyboard.connected()
     }
 
     fn a8_port(&self, port: usize) -> Option<ControllerKind> {

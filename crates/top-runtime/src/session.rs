@@ -500,6 +500,11 @@ pub trait RuntimeSession {
         None
     }
 
+    /// An Atari XEGS's keyboard peripheral at the present cut.
+    fn a8_observed(&self) -> Option<crate::input::A8Observed> {
+        None
+    }
+
     /// The cassette deck, while a Supercharger is running.
     fn tape(&self) -> Option<top_host_api::TapeStatus> {
         None
@@ -2353,6 +2358,34 @@ impl RuntimeRewind for top_session::A5200Session {
 impl RuntimeSession for top_session::A8Session {
     fn core(&mut self) -> &mut dyn CoreSession {
         self
+    }
+
+    fn a8_observed(&self) -> Option<crate::input::A8Observed> {
+        Some(crate::input::A8Observed {
+            keyboard: self.keyboard_connected(),
+        })
+    }
+
+    fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
+        let gun = Some(crate::input::A8_LIGHT_GUN);
+        if self.port_one_device() != gun && self.port_two_device() != gun {
+            return None;
+        }
+        let picture = self.retained_picture()?;
+        // The aim covers the displayable window: the whole picture, or its
+        // place inside the full raster.
+        let [beam_width, beam_height] = crate::input::A8_GUN_BEAM;
+        let shown = [u32::from(beam_width) * 2, u32::from(beam_height)];
+        let origin = if picture.width > shown[0] {
+            [68, 8]
+        } else {
+            [0, 0]
+        };
+        Some(top_host_api::GunGeometry {
+            source: [picture.width, picture.height],
+            active: [origin[0], origin[1], shown[0], shown[1]],
+            beam: crate::input::A8_GUN_BEAM,
+        })
     }
 
     fn cut(&self) -> Time {
