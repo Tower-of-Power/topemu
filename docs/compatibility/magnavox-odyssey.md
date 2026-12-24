@@ -14,6 +14,8 @@ describes the console as the model has it.
 - **Library.** The **Odyssey** (`ODY`) sidebar row lists the twelve cards. They
   are part of TopEmu: no file, no BIOS and no library folder is needed.
   Without a library folder, All Games asks for one; choose the Odyssey row.
+- **In the box.** The details of a card list its games and what each one had in
+  its box: screen sheets, boards, dice and playing cards.
 - **Saved states** work, one set for each card.
 - **Settings.** The circuit board and the vertical hold, for all cards or for
   one card. Both are read when the card starts.

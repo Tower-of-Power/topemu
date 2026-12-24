@@ -188,6 +188,26 @@ impl Board {
         self.crowbar.release();
     }
 
+    /// Move the rifle's trigger and pump to where the player holds them, with
+    /// `light` in front of the barrel. Returns true when a shot fired the
+    /// crowbar. A pump stroke in the same sample comes first.
+    pub fn set_rifle(&mut self, trigger: bool, pump: bool, light: u16) -> bool {
+        let before = self.rifle;
+        if !before.connected {
+            return false;
+        }
+        self.rifle = Rifle {
+            trigger,
+            pump,
+            light,
+            ..before
+        };
+        if pump && !before.pump {
+            self.rifle_pump();
+        }
+        trigger && !before.trigger && self.rifle_trigger(light)
+    }
+
     /// Pull the rifle's trigger in front of `light`. Returns true when the
     /// shot fired the crowbar.
     pub fn rifle_trigger(&mut self, light: u16) -> bool {

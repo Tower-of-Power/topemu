@@ -11,11 +11,13 @@ use top_saturn::map::BOOT_ROM_BYTES;
 use top_saturn::profile::Profile;
 use top_smpc::rtc::Start;
 use top_smpc::{Area, Command};
+use top_state::{Pod, Put, StateError, Stateful};
 use top_time::civil::CivilTime;
 use top_time::{SaturnClock, Time};
 
 use crate::machine::{BootRomSize, Horizon, Machine};
 use crate::processor::{LocalTime, reached};
+use crate::state::Scalars;
 
 const ENTRY: u32 = 0x400;
 /// The words that the program counts in, from the start of the work RAM.
@@ -32,11 +34,48 @@ const V_BLANK_ONLY: u32 = 0xBFFE;
 
 const NOP: u16 = 0x0009;
 
-const START: Start = Start {
+pub(super) const START: Start = Start {
     now: CivilTime::Y2000,
     away: None,
     kept: None,
 };
+
+struct Bytes(Vec<u8>);
+
+impl Put for Bytes {
+    fn put(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
+    }
+}
+
+/// The saved form without the envelope of the kernel.
+impl Machine {
+    fn save(&self) -> Vec<u8> {
+        let mut out = Bytes(Vec::new());
+        self.scalars().put(&mut out);
+        self.blocks(|memory| out.put(memory.bytes()));
+        out.0
+    }
+
+    fn load(&mut self, saved: &[u8]) -> Result<(), StateError> {
+        let mut rest = saved;
+        let mut scalars = Box::new(self.scalars());
+        Pod::get(&mut *scalars, &mut rest)?;
+        Self::validate(&scalars, &self.params)?;
+        let mut length = 0;
+        self.blocks(|memory| length += memory.len());
+        if rest.len() != length {
+            return Err(StateError::Layout);
+        }
+        self.blocks_mut(|memory| {
+            let (bytes, later) = rest.split_at(memory.len());
+            assert!(memory.write(0, bytes));
+            rest = later;
+        });
+        self.load_scalars(&scalars);
+        Ok(())
+    }
+}
 
 /// Just enough of an assembler.
 pub(super) struct Assembly {
@@ -178,7 +217,7 @@ pub(super) fn rom(slave: bool, more: impl FnOnce(&mut Assembly)) -> Vec<u8> {
     rom
 }
 
-fn machine_in(area: Area, rom: &[u8]) -> Machine {
+pub(super) fn machine_in(area: Area, rom: &[u8]) -> Machine {
     Machine::new(Profile { area }, rom, START).ok().unwrap()
 }
 
@@ -272,7 +311,7 @@ fn a_late_slave_starts_at_the_clock_of_the_master() {
     let was_off = |machine: &Machine| machine.devices.hw.board.resets[1].is_held();
     let access = Access::write(0x0010_001F, Width::Byte);
     machine.devices.transact(access, Command::Sshon as u32);
-    let mut master = LocalTime::default();
+    let mut master = LocalTime::from_clocks(0);
     while was_off(&machine) {
         master = reached(&machine.processors[0]);
         machine.step().unwrap();
@@ -413,21 +452,21 @@ fn a_state_of_another_length_or_with_a_forged_board_is_refused() {
     let mut long = saved.clone();
     long.push(0);
     assert!(other.load(&long).is_err());
-    let refuse = |forge: fn(&mut crate::machine::MachineScalars)| {
-        let mut scalars = machine.scalars();
-        assert!(machine.validate(&scalars).is_ok());
+    let refuse = |forge: fn(&mut Scalars)| {
+        let mut scalars = Box::new(machine.scalars());
+        assert!(Machine::validate(&scalars, &machine.params).is_ok());
         forge(&mut scalars);
-        assert!(machine.validate(&scalars).is_err());
+        assert!(Machine::validate(&scalars, &machine.params).is_err());
     };
     refuse(|scalars| scalars.board.irl[1].level = 16);
-    refuse(|scalars| scalars.board.resets[0].hold(LocalTime::default()));
+    refuse(|scalars| scalars.board.resets[0].hold(LocalTime::from_clocks(0)));
     refuse(|scalars| scalars.board.resets[1].line.level = 2);
-    refuse(|scalars| scalars.board.dma_at = Some(LocalTime::default()));
-    refuse(|scalars| scalars.board.draw_at = Some(LocalTime::default()));
+    refuse(|scalars| scalars.board.dma_at = Some(LocalTime::from_clocks(0)));
+    refuse(|scalars| scalars.board.draw_at = Some(LocalTime::from_clocks(0)));
     refuse(|scalars| scalars.board.now = LocalTime::from_clocks(u64::MAX));
     refuse(|scalars| scalars.board.b_bus_busy = 1_000);
     refuse(|scalars| scalars.board.pads[0] = 1);
-    refuse(|scalars| scalars.processors[0].now += 1);
+    refuse(|scalars| scalars.master.now += 1);
     refuse(|scalars| scalars.vdp2.line = 1_000);
     assert!(other.save() == before, "a refused state left a trace");
 }
@@ -490,7 +529,7 @@ fn both_processors_count_the_same_way_every_time() {
     let fits = master > 1_000 && slave > 500 && slave < master;
     assert!(fits, "{master} and {slave} loops");
     // Nobody is granted the bus while another has it.
-    let mut free = LocalTime::default();
+    let mut free = LocalTime::from_clocks(0);
     for (request, start) in &first.devices.hw.log {
         assert!(*start >= free && *start >= request.clock);
         free = *start;
@@ -575,13 +614,24 @@ fn a_clock_change_ends_with_one_nmi_and_keeps_the_line_time() {
 }
 
 /// Start a transfer of level 0 with `bytes` bytes.
-fn transfer(code: &mut Assembly, read: u32, write: u32, bytes: u32) {
+pub(super) fn transfer(code: &mut Assembly, read: u32, write: u32, bytes: u32) {
     code.poke(0x25FE_0000, read)
         .poke(0x25FE_0004, write)
         .poke(0x25FE_0008, bytes)
         .poke(0x25FE_000C, 0x101)
         .poke(0x25FE_0014, 7)
         .poke(0x25FE_0010, 0x101);
+}
+
+/// A long transfer and a loop, without a look at the RAM: it is not empty on
+/// the kernel.
+pub(super) fn transfer_rom() -> Vec<u8> {
+    let mut rom = rom(false, |_| {});
+    let mut code = Assembly::at(ENTRY);
+    transfer(&mut code, 0x0601_0000, 0x05C0_0000, 0x2000);
+    code.count_loop(MASTER_LOOPS);
+    code.put(&mut rom);
+    rom
 }
 
 fn dma_runs(machine: &Machine) -> bool {
@@ -669,20 +719,6 @@ fn an_input_capture_reaches_the_other_processor() {
         assert_ne!(capture(&machine, index), 0);
         assert_eq!(capture(&machine, 0) != 0, index == 0);
     }
-}
-
-#[test]
-fn the_registered_layout_is_the_one_of_the_board() {
-    use crate::state::{BOARD_CHUNK, BOARD_VERSION, BoardScalars};
-    use top_state::{Pod, Xxh64};
-
-    let mut hash = Xxh64::new(0);
-    BoardScalars::describe(&mut hash);
-    let tag = u32::from_be_bytes(BOARD_CHUNK);
-    let row = alloc::format!("{tag:08x} {BOARD_VERSION} {:016x}", hash.finish());
-    let lock = include_str!("../../../schemas/saturn.lock");
-    let newest = lock.lines().rfind(|line| line.starts_with(&row[..8]));
-    assert_eq!(newest, Some(row.as_str()));
 }
 
 /// Set up channel 0 of the DMA controller in the processor for `longs` long

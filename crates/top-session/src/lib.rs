@@ -120,6 +120,7 @@ pub mod psx;
 pub use psx::PsxSession;
 pub mod vb;
 pub use vb::VbSession;
+mod history;
 mod hosted_rewind;
 pub use hosted_rewind::{HostedRewindPicture, HostedRewindRing};
 pub use top_core::sms::{GgLinkOptions, GgPairBoard, GgPairSessionIdentity, GgSeat};
@@ -253,7 +254,7 @@ pub use ngp::{
 };
 pub use ngp_saves::{
     Confirmed as NgpConfirmed, NgpSaves, NgpStart, OpenError as NgpOpenError,
-    RtcChoice as NgpRtcChoice, cartridge_key as ngp_cartridge_key, open as ngp_open_saves,
+    cartridge_key as ngp_cartridge_key, open as ngp_open_saves,
     open_factory as ngp_open_factory_saves,
 };
 pub use top_core::neogeo::{

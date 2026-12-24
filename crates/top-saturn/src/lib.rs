@@ -79,8 +79,7 @@ pub mod system_area;
 pub mod timing;
 pub mod wiring;
 
-/// The family machine tag for chunked state files. Provisional: the tag is
-/// assigned at integration (plan decision D16).
+/// The family machine tag for chunked state files (ADR-0056 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"SATN";
 
 #[cfg(test)]

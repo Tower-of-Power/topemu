@@ -29,66 +29,78 @@ use crate::{
 const GENERAL: &str = "general";
 
 /// The id of a card is permanent: the player's marks are stored under it.
-const CARDS: [(Card, BuiltInId, &str); 12] = [
+const CARDS: [(Card, BuiltInId, &str, &str); 12] = [
     (
         Card::Card1,
         BuiltInId::new("odyssey/card-1"),
         "game-odyssey-card-1",
+        "game-odyssey-notes-1",
     ),
     (
         Card::Card2,
         BuiltInId::new("odyssey/card-2"),
         "game-odyssey-card-2",
+        "game-odyssey-notes-2",
     ),
     (
         Card::Card3,
         BuiltInId::new("odyssey/card-3"),
         "game-odyssey-card-3",
+        "game-odyssey-notes-3",
     ),
     (
         Card::Card4,
         BuiltInId::new("odyssey/card-4"),
         "game-odyssey-card-4",
+        "game-odyssey-notes-4",
     ),
     (
         Card::Card5,
         BuiltInId::new("odyssey/card-5"),
         "game-odyssey-card-5",
+        "game-odyssey-notes-5",
     ),
     (
         Card::Card6,
         BuiltInId::new("odyssey/card-6"),
         "game-odyssey-card-6",
+        "game-odyssey-notes-6",
     ),
     (
         Card::Card7,
         BuiltInId::new("odyssey/card-7"),
         "game-odyssey-card-7",
+        "game-odyssey-notes-7",
     ),
     (
         Card::Card8,
         BuiltInId::new("odyssey/card-8"),
         "game-odyssey-card-8",
+        "game-odyssey-notes-8",
     ),
     (
         Card::Card9,
         BuiltInId::new("odyssey/card-9"),
         "game-odyssey-card-9",
+        "game-odyssey-notes-9",
     ),
     (
         Card::Card10,
         BuiltInId::new("odyssey/card-10"),
         "game-odyssey-card-10",
+        "game-odyssey-notes-10",
     ),
     (
         Card::Card11,
         BuiltInId::new("odyssey/card-11"),
         "game-odyssey-card-11",
+        "game-odyssey-notes-11",
     ),
     (
         Card::Card12,
         BuiltInId::new("odyssey/card-12"),
         "game-odyssey-card-12",
+        "game-odyssey-notes-12",
     ),
 ];
 
@@ -96,9 +108,10 @@ const CARDS: [(Card, BuiltInId, &str); 12] = [
 pub(crate) fn entries() -> Vec<Entry> {
     CARDS
         .iter()
-        .map(|&(card, id, name)| Entry {
+        .map(|&(card, id, name, notes)| Entry {
             id,
             name,
+            box_contents: Some(notes),
             content: rt::content(card),
             key: rt::card_key(card),
             start: stage,
@@ -107,7 +120,7 @@ pub(crate) fn entries() -> Vec<Entry> {
 }
 
 fn card(entry: &Entry) -> Option<Card> {
-    let row = CARDS.iter().find(|(_, id, _)| *id == entry.id);
+    let row = CARDS.iter().find(|(_, id, ..)| *id == entry.id);
     row.map(|(card, ..)| *card)
 }
 
@@ -257,6 +270,10 @@ mod tests {
             assert!(content_key::is_odyssey_card(&key), "{key}");
             let name = locale.t(entry.name);
             assert!(name.contains(&format!("{number:02}")), "{name}");
+            // `t` gives the id back when there is no such message.
+            let notes = entry.box_contents.unwrap();
+            assert_eq!(notes, format!("game-odyssey-notes-{number}"));
+            assert_ne!(locale.t(notes), notes);
             for (seen, text) in seen.iter_mut().zip([entry.name.to_owned(), key, name]) {
                 assert!(seen.insert(text.clone()), "{text} twice");
             }
