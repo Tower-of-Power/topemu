@@ -84,6 +84,13 @@ const BLOCK_CYCLES: u32 = 25;
 
 /// Devices on the cartridge bus. Addresses are even.
 pub trait CartridgeBus {
+    /// The interface puts an address on the bus: at the start of a burst and
+    /// again at every page of the domain. Between two of these a device
+    /// counts by itself, and [`crate::flash`] counts differently from the
+    /// interface. The other calls carry the address that the interface has
+    /// reached.
+    fn latch(&mut self, _address: u32) {}
+
     fn read(&mut self, address: u32) -> u16;
     fn write(&mut self, address: u32, value: u16);
 }
@@ -122,6 +129,12 @@ impl Domain {
     #[must_use]
     pub fn page_bytes(self) -> u32 {
         1 << (u32::from(self.page) + 2)
+    }
+
+    /// Whether an address inside a burst is sent on the bus.
+    #[must_use]
+    pub fn sends(self, address: u32) -> bool {
+        address & (self.page_bytes() - 1) == 0
     }
 
     /// RCP cycles that `words` 16-bit words from `address` on take on the
@@ -278,6 +291,10 @@ impl Pi {
             return 0;
         }
         let words = size.div_ceil(2);
+        let domain = self.domain(self.cart_address);
+        if self.first && !domain.sends(self.cart_address) {
+            bus.latch(self.cart_address);
+        }
         let mut buffer = [0; 128];
         let bytes = &mut buffer[..2 * words as usize];
         self.length = 0x7f;
@@ -290,6 +307,9 @@ impl Pi {
             ram.read(self.dram_address, bytes);
             let mut address = self.cart_address;
             for word in bytes.chunks_exact(2) {
+                if domain.sends(address) {
+                    bus.latch(address);
+                }
                 bus.write(address, u16::from_be_bytes([word[0], word[1]]));
                 address = address.wrapping_add(2);
             }
@@ -297,6 +317,9 @@ impl Pi {
         } else {
             let mut address = self.cart_address;
             for word in bytes.chunks_exact_mut(2) {
+                if domain.sends(address) {
+                    bus.latch(address);
+                }
                 word.copy_from_slice(&bus.read(address).to_be_bytes());
                 address = address.wrapping_add(2);
             }
@@ -313,9 +336,7 @@ impl Pi {
             ram.write(self.dram_address, &bytes[..written as usize]);
             written
         };
-        let cycles = self
-            .domain(self.cart_address)
-            .cycles(self.cart_address, words, !self.first);
+        let cycles = domain.cycles(self.cart_address, words, !self.first);
         self.first = false;
         self.dram_address = (self.dram_address + written).next_multiple_of(8) & DRAM_ADDRESS_MASK;
         self.cart_address = self.cart_address.wrapping_add(2 * words);
@@ -344,10 +365,15 @@ impl Pi {
         self.io_busy = true;
         self.io_word = word;
         let [a, b, c, d] = word.to_be_bytes();
+        let (domain, second) = (self.domain(address), address.wrapping_add(2));
+        bus.latch(address);
         bus.write(address, u16::from_be_bytes([a, b]));
-        bus.write(address.wrapping_add(2), u16::from_be_bytes([c, d]));
+        if domain.sends(second) {
+            bus.latch(second);
+        }
+        bus.write(second, u16::from_be_bytes([c, d]));
         self.cart_address = address.wrapping_add(4);
-        Some(self.domain(address).cycles(address, 2, false))
+        Some(domain.cycles(address, 2, false))
     }
 
     /// The processor write has left the bus.
@@ -365,13 +391,19 @@ impl Pi {
     /// the address, and ends the wait (`hardware-verified` \[7]).
     pub fn read_bus(&mut self, bus: &mut impl CartridgeBus, address: u32) -> (u32, u32) {
         let address = address & !1;
-        let cycles = self.domain(address).cycles(address, 2, false);
+        let domain = self.domain(address);
+        let cycles = domain.cycles(address, 2, false);
         if self.io_busy {
             self.io_busy = false;
             return (self.io_word, cycles);
         }
+        let second = address.wrapping_add(2);
+        bus.latch(address);
         let high = u32::from(bus.read(address));
-        let low = u32::from(bus.read(address.wrapping_add(2)));
+        if domain.sends(second) {
+            bus.latch(second);
+        }
+        let low = u32::from(bus.read(second));
         self.cart_address = address.wrapping_add(4);
         (high << 16 | low, cycles)
     }
