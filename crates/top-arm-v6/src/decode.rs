@@ -10,10 +10,31 @@
 //! The condition field (bits 31:28) is outside every mask except for the unconditional
 //! instructions, whose rows include `1111`.
 //!
-//! Provenance: each row was checked against the encoding diagram of the instruction's page
-//! in ARM DDI 0100I (chapter A4 for ARM, chapter A7 for Thumb, `A3.16` for the
-//! unconditional space). The `ARMv6K` rows are not in that manual; they follow DDI 0406C
-//! chapter A8. The unit tests hold one word per row as assembled by LLVM's `llvm-mc`.
+//! # What was checked, and how
+//!
+//! The rows were first written from memory. Since then:
+//!
+//! 1. Encoding diagrams: the fixed bits of every row were compared with the diagram on the
+//!    instruction's page. ARM DDI 0100I chapter A4 for the ARM rows (including the 36 pages
+//!    of the parallel group), chapter A7 for the Thumb rows, and ARM DDI 0406C chapter A8 for
+//!    the seven `ARMv6K` rows, which the first manual does not have. No row is unread.
+//! 2. Assembler: the unit tests hold at least one word per row as assembled by `llvm-mc`.
+//! 3. Disassembler: `tools/arm_v6_decode_compare.py` compares the ARM rows with LLVM's
+//!    disassembler on 75 200 words, of which LLVM decodes about 47 000. It needs `llvm-mc`
+//!    on the machine, so it is a procedure to repeat after a change and not a test. The
+//!    Thumb rows are not part of it.
+//!
+//! Not checked: anything on a real core (U-5403).
+//!
+//! Three kinds of row differ from their page on purpose. A name with a slash covers two
+//! instructions that differ only in a register field of 15. `CPY` covers two low registers
+//! only: with a high register the word was already `MOV` in `ARMv4T`. `LDRD`, `STRD`, `PLD`,
+//! `LDC2` and `STC2` also test bits that the text or the addressing mode fixes.
+//!
+//! Reserved fields: the manual calls an instruction with the right decode bits (27:20 and
+//! 7:4) and a wrong should-be-zero or should-be-one field UNPREDICTABLE, not UNDEFINED
+//! (section A3.16, rule 2). Some rows here test those fields and some do not; both are
+//! allowed, and what the core of this machine does is not known (U-5401).
 
 /// Architecture level at which an instruction first exists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -56,12 +77,36 @@ const PARALLEL_VALUE: u32 = 0x0600_0010;
 pub const ARM_ROWS: &[Row] = &[
     // Unconditional space (cond = 1111).
     row(0xFE00_0000, 0xFA00_0000, "BLX imm", Level::V5T),
-    row(0xFD70_F000, 0xF550_F000, "PLD", Level::V5TE),
+    row(0xFF70_F000, 0xF550_F000, "PLD immediate", Level::V5TE),
+    row(0xFF70_F010, 0xF750_F000, "PLD register", Level::V5TE),
     row(0xFFFF_FDFF, 0xF101_0000, "SETEND", Level::V6),
     row(0xFFF1_FE20, 0xF100_0000, "CPS", Level::V6),
     row(0xFE5F_FFE0, 0xF84D_0500, "SRS", Level::V6),
     row(0xFE50_FFFF, 0xF810_0A00, "RFE", Level::V6),
     row(0xFFFF_FFFF, 0xF57F_F01F, "CLREX", Level::V6K),
+    // Coprocessor forms (figure A3-6). `P` = `U` = `W` = 0 is not a load or store: bit 22
+    // then selects the double register transfers, and clear it is undefined.
+    row(0xFF00_0010, 0xFE00_0000, "CDP2", Level::V5T),
+    row(0xFF10_0010, 0xFE00_0010, "MCR2", Level::V5T),
+    row(0xFF10_0010, 0xFE10_0010, "MRC2", Level::V5T),
+    row(
+        0xFF10_0000,
+        0xFD10_0000,
+        "LDC2 offset or pre-indexed",
+        Level::V5T,
+    ),
+    row(0xFF90_0000, 0xFC90_0000, "LDC2 upward", Level::V5T),
+    row(0xFFB0_0000, 0xFC30_0000, "LDC2 downward", Level::V5T),
+    row(
+        0xFF10_0000,
+        0xFD00_0000,
+        "STC2 offset or pre-indexed",
+        Level::V5T,
+    ),
+    row(0xFF90_0000, 0xFC80_0000, "STC2 upward", Level::V5T),
+    row(0xFFB0_0000, 0xFC20_0000, "STC2 downward", Level::V5T),
+    row(0xFFF0_0000, 0xFC40_0000, "MCRR2", Level::V6),
+    row(0xFFF0_0000, 0xFC50_0000, "MRRC2", Level::V6),
     // Miscellaneous instructions in the data-processing space.
     row(0x0FFF_FFF0, 0x012F_FF30, "BLX reg", Level::V5T),
     row(0x0FFF_FFF0, 0x012F_FF20, "BXJ", Level::V5TEJ),
@@ -76,8 +121,9 @@ pub const ARM_ROWS: &[Row] = &[
     row(0x0FF0_00B0, 0x0120_00A0, "SMULWy", Level::V5TE),
     row(0x0FF0_0090, 0x0140_0080, "SMLALxy", Level::V5TE),
     row(0x0FF0_0090, 0x0160_0080, "SMULxy", Level::V5TE),
-    row(0x0E10_00F0, 0x0000_00D0, "LDRD", Level::V5TE),
-    row(0x0E10_00F0, 0x0000_00F0, "STRD", Level::V5TE),
+    // An odd `Rd` is UNDEFINED for these two (A4.1.26, A4.1.102).
+    row(0x0E10_10F0, 0x0000_00D0, "LDRD", Level::V5TE),
+    row(0x0E10_10F0, 0x0000_00F0, "STRD", Level::V5TE),
     row(0x0FF0_0000, 0x0C40_0000, "MCRR", Level::V5TE),
     row(0x0FF0_0000, 0x0C50_0000, "MRRC", Level::V5TE),
     row(0x0FF0_00F0, 0x0040_0090, "UMAAL", Level::V6),
