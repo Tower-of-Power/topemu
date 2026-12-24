@@ -2,7 +2,7 @@
 # ADR-0064 — One declaration per family on the desktop
 
 - Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation.
-  Amended 2026-12-24 in §2.3 and §2.5 by [ADR-0070](0070-save-media.md)
+  Amended 2026-12-24 in §2.5 by [ADR-0070](0070-save-media.md)
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: the registration lists in the pull requests #3772 (Game.com) and
@@ -251,10 +251,6 @@ pub struct ContentDecl {
 | `sidecars` | Extensions of files that describe the medium beside them |
 | `disc` | How a disc of the family is known, and what the desktop offers for it |
 
-*Amended 2026-12-24 (ADR-0070 §2.2).* `FamilyDecl` gets one more field,
-`saves: &'static [SaveDecl]`: every memory that the family's machines keep
-without power, one row for each physical part. It is empty in `BASE`.
-
 An earlier draft had `frame_cut`. It is gone: `Family::frame_cut` says which
 revision of the frame-cut rule in ADR-0005 a family uses, only tests read it,
 and its default is right for a new family.
@@ -420,10 +416,11 @@ pub(crate) trait FamilyDesktop: Sync {
 }
 ```
 
-*Amended 2026-12-24 (ADR-0070 §2.2).* `FamilyStart::spawn` takes a `SaveFolder` in
-place of `save: Option<PathBuf>`, because a family can have several save media,
-and the start answers which it has as a list of `SaveId`. `FamilyRuntime` gets
-three functions for them: `console`, `first_image` and `import`.
+*Amended 2026-12-24 (ADR-0070 §2.2).* `FamilyStart::spawn` takes
+`save: Option<SaveFolder>` in place of `Option<PathBuf>`, because a family can have
+several save media, and `FamilyStart::saves` answers which media the start has.
+`FamilyRuntime` gets `saves()`, the list of them, beside `ports()`, and `console`,
+`first_image`, `import` and `export`, all with defaults.
 
 `Content` is there from the first version, and it may be empty. So a disc, a
 package and a built-in entry change no signature: only a new kind of medium adds
