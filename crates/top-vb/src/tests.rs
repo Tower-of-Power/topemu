@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Each test pins rules of a module header against the documentation.
 
+use top_state::MemId;
+
 use crate::board::Board;
 use crate::link::Link;
 use crate::map::{self, HardwareRegister, Interrupt, Region, Requests, WaitControl};
@@ -66,9 +68,16 @@ fn interrupt_levels_codes_and_priority() {
     assert_eq!(requests.highest(), Some(Interrupt::Link));
 }
 
+fn board() -> Board {
+    Board::new(MemId {
+        path: [0; 4],
+        key: 1,
+    })
+}
+
 #[test]
 fn registers_after_reset() {
-    let board = Board::new();
+    let board = board();
     let read = |register| board.read_register(Some(register));
     assert_eq!(read(HardwareRegister::Ccr), 0x6d);
     assert_eq!(read(HardwareRegister::Ccsr), 0xff);
@@ -93,7 +102,7 @@ fn wait_control_selects_one_or_two_waits() {
 
 #[test]
 fn work_ram_repeats_every_64_kib() {
-    let mut board = Board::new();
+    let mut board = board();
     board.write_ram(0x1_0010, 0x5a);
     assert_eq!(board.read_ram(0x10), 0x5a);
     board.reset();

@@ -5,6 +5,13 @@ use alloc::vec::Vec;
 
 use super::*;
 
+fn cold() -> Vip {
+    Vip::new(MemId {
+        path: [2, 0, 0, 0],
+        key: 1,
+    })
+}
+
 const LEFT_ON: u16 = 0x8000;
 const RIGHT_ON: u16 = 0x4000;
 const BOTH: u16 = LEFT_ON | RIGHT_ON;
@@ -19,7 +26,7 @@ const fn at(register: u32) -> u32 {
 /// has value 3 in its top left pixel only, 3 has value `x & 3` in column x.
 /// World 30 ends the drawing.
 fn chip() -> Vip {
-    let mut vip = Vip::new();
+    let mut vip = cold();
     for row in 0..8 {
         vip.write(0x6010 + row * 2, 0x5555);
         vip.write(0x6030 + row * 2, 0xe4e4);
@@ -118,12 +125,12 @@ fn register_addresses() {
     for unused in [0x06, 0x2c, 0x46, 0x50, 0x72] {
         assert_eq!(decode(at(unused)), Target::Unmapped);
     }
-    assert_eq!(Vip::new().read(at(0x44)), 2);
+    assert_eq!(cold().read(at(0x44)), 2);
 }
 
 #[test]
 fn byte_writes_to_registers_are_odd() {
-    let mut vip = Vip::new();
+    let mut vip = cold();
     vip.write_byte(at(0x48), 0x0234);
     assert_eq!(vip.read(at(0x48)), 0x234);
     vip.write_byte(at(0x49), 0x0201);
@@ -140,7 +147,7 @@ fn resets_clear_their_interrupts() {
         ..VipState::COLD
     };
     state.xpctrl = drawing::XPEN;
-    let mut vip = Vip::new();
+    let mut vip = cold();
     vip.restore(state);
     assert!(vip.interrupt());
     vip.write(at(0x42), drawing::XPRST | drawing::XPEN);
@@ -155,7 +162,7 @@ fn resets_clear_their_interrupts() {
 
 #[test]
 fn display_frame_sequence() {
-    let mut vip = Vip::new();
+    let mut vip = cold();
     vip.write(at(0x22), display::DISP | display::SYNCE);
     // The enable counts from the next frame.
     quiet(&mut vip, LEFT_START);
@@ -186,7 +193,7 @@ fn display_frame_sequence() {
 
 #[test]
 fn game_frames_follow_frmcyc() {
-    let mut vip = Vip::new();
+    let mut vip = cold();
     vip.write(at(0x2e), 2);
     let mut starts = Vec::new();
     for _ in 0..7 {
@@ -221,7 +228,7 @@ fn drawing_pass_reports_its_blocks() {
 
 #[test]
 fn a_pass_still_running_at_the_next_game_frame_is_overtime() {
-    let mut vip = Vip::new();
+    let mut vip = cold();
     vip.restore(VipState {
         xpctrl: drawing::XPEN,
         phase: FRAME_CLOCKS - 1,
@@ -255,7 +262,7 @@ fn light_follows_pulses_rest_and_column_time() {
 
 #[test]
 fn scan_out_reads_the_table_downwards() {
-    let mut vip = Vip::new();
+    let mut vip = cold();
     for index in 0..256 {
         // The repeat count of the left table names the entry.
         vip.write(COLUMN_TABLE + index * 2, 0x00ff | (low(index) << 8));
@@ -294,7 +301,7 @@ fn low(value: u32) -> u16 {
 
 #[test]
 fn nothing_is_shown_without_sync() {
-    let mut vip = Vip::new();
+    let mut vip = cold();
     vip.write(at(0x22), display::DISP);
     let mut columns = 0;
     vip.run(2 * FRAME_CLOCKS, |_| columns += 1);

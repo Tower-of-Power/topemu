@@ -38,22 +38,47 @@
 //! 5. **Board registers** answer on the lowest byte lane of their
 //!    four-byte slot; the other lanes read zero. The documentation calls
 //!    their value undefined; zero is the project choice.
+//! 6. **Kernel.** [`VirtualBoy`] runs the machine on the kernel, on the grid
+//!    of ADR-0046 section 2: 1,323 ticks a processor clock. A cut is the first
+//!    clock at or after the tick the host asks for, before anything the
+//!    processor does at that clock.
+//! 7. **State.** The unit paths are those of ADR-0046 section 3 and the
+//!    layouts are registered in `schemas/vb.lock` and `schemas/shared.lock`.
+//!    Registers 29 and 31 of the processor have their own chunk, because the
+//!    processor's layout is shared with the PC-FX (U-4122). The phases of the
+//!    sound and video chips are checked against the time of the cut.
 //!
 //! ## What is not written yet
 //!
-//! - The picture as a kernel output (plan D3, K1, K2; ticket VB-MACH2).
-//!   The machine hands out the columns and the sound samples of the chips
-//!   through [`machine::Output`].
-//! - The kernel interface: the scheduler entry, state chunks, the session
-//!   entry and the debugger. These need the numbers the integration step
-//!   assigns (plan K4) and are tickets VB-MACH1, VB-STATE and VB-SESS.
+//! - Picture and sound as kernel outputs (ADR-0046 section 4, ticket
+//!   VB-MACH2): a kernel run drops both. The two views need the frame
+//!   contract of ADR-0063. The chunk on path `[8, 0, 0, 0]` comes with them.
+//!   Until then the machine hands out columns and samples through
+//!   [`machine::Output`].
+//! - Loading and saving battery RAM, the session entry and the debugger
+//!   (tickets VB-SESS, VB-DBG1 and VB-DBG2).
 
 #![no_std]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
 pub mod bus;
 pub mod machine;
+mod run;
+mod state;
+
+#[cfg(test)]
+mod run_tests;
 #[cfg(test)]
 mod tests;
 
-extern crate alloc;
+pub use run::{CLOCK, LaunchError, VirtualBoy, VirtualBoyExt};
+pub use state::{Parameters, Scalars};
+pub use top_vb::pad::button;
+
+/// Machine tag of the family (ADR-0046 section 3).
+pub const MACHINE_TAG: [u8; 4] = *b"VBOY";
+
+/// First behaviour profile of the board (ADR-0046 section 3).
+pub const BEHAVIOUR_EPOCH: u16 = 1;

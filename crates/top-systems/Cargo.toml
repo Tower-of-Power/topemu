@@ -34,6 +34,7 @@ top-machine-coleco = { path = "../top-machine-coleco" }
 top-machine-gamecom = { path = "../top-machine-gamecom" }
 top-machine-odyssey2 = { path = "../top-machine-odyssey2" }
 top-machine-tdo = { path = "../top-machine-tdo" }
+top-machine-vb = { path = "../top-machine-vb" }
 
 [dev-dependencies]
 top-state = { path = "../top-state" }

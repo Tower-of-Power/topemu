@@ -11,3 +11,4 @@ pub use top_machine_coleco as coleco;
 pub use top_machine_gamecom as gamecom;
 pub use top_machine_odyssey2 as odyssey2;
 pub use top_machine_tdo as tdo;
+pub use top_machine_vb as vb;

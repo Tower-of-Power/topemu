@@ -146,10 +146,7 @@
 
 extern crate alloc;
 
-use alloc::boxed::Box;
-use alloc::vec;
-
-use top_state::pod_struct;
+use top_state::{MemBlock, MemClass, MemId, pod_struct};
 
 mod draw;
 #[cfg(test)]
@@ -807,26 +804,40 @@ impl VipState {
     };
 }
 
-/// One VIP with its memory.
-#[derive(Clone, Debug)]
-pub struct Vip {
-    state: VipState,
-    memory: Box<[u8]>,
-}
-
-impl Default for Vip {
-    fn default() -> Self {
-        Self::new()
+impl VipState {
+    /// Whether the chip can be in this state. The ranges of the fields are
+    /// checked when they are decoded; this checks that the next column to
+    /// show is the one that belongs to the time.
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        if self.column >= WIDTH {
+            return true;
+        }
+        let start = if self.phase < FCLK_FALL {
+            LEFT_START
+        } else {
+            RIGHT_START
+        };
+        // The first column is shown on the edge that opens the window.
+        self.column.checked_sub(1).is_some_and(|last| {
+            (start + column_clock(last)..start + column_clock(self.column)).contains(&self.phase)
+        })
     }
 }
 
+/// One VIP with its memory.
+pub struct Vip {
+    state: VipState,
+    memory: MemBlock,
+}
+
 impl Vip {
-    /// Cold power with zero-filled memory (U-4123).
+    /// Cold power with zero-filled memory (U-4123), saved under `memory`.
     #[must_use]
-    pub fn new() -> Self {
+    pub fn new(memory: MemId) -> Self {
         Self {
             state: VipState::COLD,
-            memory: vec![0; MEMORY_BYTES as usize].into_boxed_slice(),
+            memory: MemBlock::new(memory, MemClass::Volatile, MEMORY_BYTES as usize),
         }
     }
 
@@ -843,14 +854,20 @@ impl Vip {
 
     /// The memory the chip owns, [`MEMORY_BYTES`] long.
     #[must_use]
-    pub fn memory(&self) -> &[u8] {
+    pub const fn memory(&self) -> &MemBlock {
         &self.memory
     }
 
     /// The same, writable, for snapshots and the debugger.
     #[must_use]
-    pub fn memory_mut(&mut self) -> &mut [u8] {
+    pub const fn memory_mut(&mut self) -> &mut MemBlock {
         &mut self.memory
+    }
+
+    /// Write bytes that the decode has placed inside the memory.
+    fn store_memory(&mut self, at: usize, bytes: &[u8]) {
+        let stored = self.memory.write(at, bytes);
+        debug_assert!(stored);
     }
 
     /// The level of the interrupt request line.
@@ -863,7 +880,8 @@ impl Vip {
     #[must_use]
     pub fn memory_halfword(&self, offset: u32) -> u16 {
         let at = (offset % MEMORY_BYTES) as usize & !1;
-        u16::from_le_bytes([self.memory[at], self.memory[at + 1]])
+        let bytes = self.memory.bytes();
+        u16::from_le_bytes([bytes[at], bytes[at + 1]])
     }
 
     /// World attribute `index` (0..31).
@@ -903,7 +921,7 @@ impl Vip {
     #[must_use]
     pub fn frame_buffer_pixel(&self, buffer: u32, x: u16, y: u8) -> u8 {
         let at = buffer + u32::from(x % WIDTH) * COLUMN_BYTES + u32::from(y >> 2);
-        (self.memory[(at % MEMORY_BYTES) as usize] >> ((y & 3) * 2)) & 3
+        (self.memory.bytes()[(at % MEMORY_BYTES) as usize] >> ((y & 3) * 2)) & 3
     }
 
     /// A bus read of one halfword, without side effects on this chip.
@@ -984,9 +1002,7 @@ impl Vip {
         match decode(offset) {
             Target::Memory(at) => {
                 let at = at as usize & !1;
-                let [low, high] = value.to_le_bytes();
-                self.memory[at] = low;
-                self.memory[at + 1] = high;
+                self.store_memory(at, &value.to_le_bytes());
             }
             Target::Register(register) => self.write_register(register, value),
             Target::Unmapped => {}
@@ -998,7 +1014,7 @@ impl Vip {
     pub fn write_byte(&mut self, offset: u32, source: u16) {
         let [low, _] = source.to_le_bytes();
         match decode(offset) {
-            Target::Memory(at) => self.memory[at as usize] = low,
+            Target::Memory(at) => self.store_memory(at as usize, &[low]),
             Target::Register(register) if offset & 1 == 0 => {
                 self.write_register(register, source);
             }
@@ -1204,7 +1220,7 @@ impl Vip {
             x,
             light: [0; HEIGHT as usize],
         };
-        let bytes = &self.memory[start..start + usize::from(HEIGHT) / 4];
+        let bytes = &self.memory.bytes()[start..start + usize::from(HEIGHT) / 4];
         for (rows, byte) in column.light.chunks_exact_mut(4).zip(bytes) {
             for (row, shift) in rows.iter_mut().zip([0, 2, 4, 6]) {
                 *row = levels[usize::from((byte >> shift) & 3)];

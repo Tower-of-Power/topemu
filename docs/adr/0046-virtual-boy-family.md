@@ -77,8 +77,9 @@ behaviour epoch goes up. The grid stays.
 
 | Path | Unit |
 | --- | --- |
-| `[0, 0, 0, 0]` | Board: work RAM, wait control, clock and bus receipt |
+| `[0, 0, 0, 0]` | Board: work RAM, wait control and clock |
 | `[1, 0, 0, 0]` | V810 |
+| `[1, 1, 0, 0]` | Registers 29 and 31 of the console's processor |
 | `[2, 0, 0, 0]` | VIP with its memory |
 | `[3, 0, 0, 0]` | VSU |
 | `[4, 0, 0, 0]` | Cartridge slot and battery RAM |
@@ -86,6 +87,11 @@ behaviour epoch goes up. The grid stays.
 | `[6, 0, 0, 0]` | Pad port |
 | `[7, 0, 0, 0]` | Link port |
 | `[8, 0, 0, 0]` | Picture and audio path |
+
+   *Note, 2026-12-24:* registers 29 and 31 (U-4122) belong to the console's
+   profile. They have their own chunk, `VBSR`, because the PC-FX shares the
+   chunk `V810`. The board has no bus receipt: at a cut no beat is open,
+   because the machine answers a request in the step that makes it.
 
 ### 4. Picture
 
@@ -125,6 +131,12 @@ behaviour epoch goes up. The grid stays.
    the kernel before that contract exists. The plan's interim, one packed picture
    of 768 x 224, is dropped: the frame hash and recorded movies would keep the
    packed layout after the interim ends.
+
+   *Note, 2026-12-24:* decided by the architecture guardian. The machine joins
+   the kernel first without picture and sound: composition, saved state, the
+   lock file and the facade. No layout on paths 0 to 7 depends on the frame
+   contract. The outputs and the chunk on `[8, 0, 0, 0]` come after step 3 of
+   ADR-0063. No packed picture exists in between.
 4. **Column order.** The chip reports a column when the display lights it. The
    adapter collects one view and delivers it as 224 rows, stamped at the end of
    that eye's window: 8 ms and 18 ms into the frame. Column times stay available
@@ -176,6 +188,9 @@ between. The result must be the same as with single clocks. `top-vip` and
 - one Exact profile
 - power on, reset, run, stop, save and restore
 
+*Note, 2026-12-24:* the views and the sound samples come with the second step
+(§4.3). The first merge has the rest.
+
 M1 is checked with programs written for this project. There is no firmware to
 supply.
 
@@ -190,7 +205,7 @@ supply.
 ## Consequences
 
 - Two shared changes come first: views in a frame (K1) and the processor profile
-  (K5). Until both are merged the machine stays outside the kernel.
+  (K5). The outputs wait for the first (§4.3).
 - Kernel enums: one new video source, no new time domain.
 - Savestate identity: a new tag, a new lock file and new chunk tags. No existing
   family changes.
@@ -224,13 +239,15 @@ supply.
 - The timer, video, pad and link interrupts reach their documented vectors.
 - Save, restore and run gives the same state as an uninterrupted run, with the
   cut inside a drawing block, inside an eye's window, between the two halves of a
-  word access, and during a pad read.
+  word access, and during a pad read. The halves of a load or a store move at
+  one clock; the cache dump has clocks between them.
 - The PC-FX identity tests pass without a change.
 - The rows of `schemas/vb.lock` match the layouts in the code.
 
 ## Unverified and open questions
 
-- The kernel side is not written, so nothing in §§2–6 has run inside the kernel.
+- The kernel side has no picture and no sound yet (§4.3), so nothing in §4 has
+  run inside the kernel.
 - No console software has run on this machine, and nothing has been compared
   with a console.
 - Hardware questions that can change behaviour:
