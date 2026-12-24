@@ -12,7 +12,7 @@ use crate::parameter::Values;
 use crate::state::Context;
 use crate::texture::{Compressed, Pixels, TEXTURE_2D};
 
-const PATH: [u8; 4] = [2, 0, 0, 0];
+pub(crate) const PATH: [u8; 4] = [2, 0, 0, 0];
 /// The memory of the tests: less than the machine's, but with room for its largest image and more.
 pub(crate) const CAPACITY: usize = 5 << 20;
 
@@ -63,47 +63,28 @@ impl Objects {
 }
 
 /// Numbers that look random and are the same in every run (xorshift).
-struct Numbers(u32);
+pub(crate) struct Numbers(pub(crate) u32);
 
 impl Numbers {
-    fn below(&mut self, limit: u32) -> u32 {
+    pub(crate) fn below(&mut self, limit: u32) -> u32 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 17;
         self.0 ^= self.0 << 5;
         (self.0 >> 8) % limit
     }
 
-    fn pick<T: Copy>(&mut self, all: &[T]) -> T {
+    pub(crate) fn pick<T: Copy>(&mut self, all: &[T]) -> T {
         all[self.below(u32::try_from(all.len()).unwrap()) as usize]
     }
 
-    fn signed(&mut self, limit: u32) -> i32 {
+    pub(crate) fn signed(&mut self, limit: u32) -> i32 {
         i32::try_from(self.below(limit)).unwrap()
     }
-}
 
-/// A machine that gets commands at random, in a memory that is often full.
-struct Gl {
-    context: Context,
-    client: Client,
-    objects: Objects,
-    numbers: Numbers,
-}
-
-impl Gl {
-    fn new(seed: u32) -> Self {
-        Self {
-            context: Context::initial(),
-            client: Client::initial(),
-            objects: Objects::new(PATH, 1 << 13),
-            numbers: Numbers(seed),
-        }
-    }
-
-    fn texture_command(&mut self) {
-        let numbers = &mut self.numbers;
-        let context = &mut self.context;
-        let mut commands = self.objects.edit_textures();
+    /// Give a command for textures.
+    pub(crate) fn texture_command(&mut self, context: &mut Context, objects: &mut Objects) {
+        let numbers = self;
+        let mut commands = objects.edit_textures();
         let data: Vec<u8> = (0..4096).map(|_| numbers.pick(&[0, 1, 90, 255])).collect();
         let (format, kind) = numbers.pick(&[
             (format::ALPHA, data_type::UNSIGNED_BYTE),
@@ -163,10 +144,15 @@ impl Gl {
         }
     }
 
-    fn buffer_command(&mut self) {
-        let numbers = &mut self.numbers;
-        let (context, client) = (&mut self.context, &mut self.client);
-        let mut commands = self.objects.edit_buffers();
+    /// Give a command for buffer objects.
+    pub(crate) fn buffer_command(
+        &mut self,
+        context: &mut Context,
+        client: &mut Client,
+        objects: &mut Objects,
+    ) {
+        let numbers = self;
+        let mut commands = objects.edit_buffers();
         let target = buffer_const::ARRAY_BUFFER;
         let data = vec![u8::try_from(numbers.below(256)).unwrap(); 5000];
         match numbers.below(5) {
@@ -191,18 +177,21 @@ impl Gl {
 fn the_memory_holds_every_object() {
     let mut refused = 0;
     for seed in 1..=8 {
-        let mut gl = Gl::new(seed);
+        let mut numbers = Numbers(seed);
+        let (mut context, mut client) = (Context::initial(), Client::initial());
+        // So small that it is often full.
+        let mut objects = Objects::new(PATH, 1 << 13);
         for _ in 0..60 {
-            if gl.numbers.below(3) == 0 {
-                gl.buffer_command();
+            if numbers.below(3) == 0 {
+                numbers.buffer_command(&mut context, &mut client, &mut objects);
             } else {
-                gl.texture_command();
+                numbers.texture_command(&mut context, &mut objects);
             }
-            refused += u32::from(gl.context.get_error() == error::OUT_OF_MEMORY);
-            gl.objects.assert_stored();
+            refused += u32::from(context.get_error() == error::OUT_OF_MEMORY);
+            objects.assert_stored();
         }
-        gl.objects.clear();
-        assert_eq!(gl.objects, Objects::new(PATH, 1 << 13));
+        objects.clear();
+        assert_eq!(objects, Objects::new(PATH, 1 << 13));
     }
     assert!(refused > 0, "the memory was never full");
 }
