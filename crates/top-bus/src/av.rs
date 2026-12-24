@@ -1028,7 +1028,8 @@ impl Field<'_> {
     }
 }
 
-/// Encode a complete VID2 interval with multiple source rasters and its mux track.
+/// Encode a complete interval with multiple source rasters and its mux track.
+/// One span that needs the ADR-0031 widths makes the whole stream VID3.
 #[must_use]
 pub fn muxed_video_digest(info: FieldInfo, fields: &[Field<'_>], select: &[SelRun]) -> Option<u64> {
     let count = fields.iter().try_fold(0_u32, |count, field| {
@@ -1038,12 +1039,26 @@ pub fn muxed_video_digest(info: FieldInfo, fields: &[Field<'_>], select: &[SelRu
         count.checked_add(u32::try_from(field.lines.len()).ok()?)
     })?;
     let mut hash = top_state::Xxh64::new(0);
-    video_header::<false>(info, count, &mut hash).ok()?;
-    for field in fields {
-        field.write_lines::<false>(&mut hash).ok()?;
+    if fields.iter().any(Field::is_wide) {
+        write_muxed::<true>(info, count, fields, select, &mut hash).ok()?;
+    } else {
+        write_muxed::<false>(info, count, fields, select, &mut hash).ok()?;
     }
-    video_selection::<false>(select, &mut hash).ok()?;
     Some(hash.finish())
+}
+
+fn write_muxed<const WIDE: bool>(
+    info: FieldInfo,
+    count: u32,
+    fields: &[Field<'_>],
+    select: &[SelRun],
+    h: &mut impl top_state::Put,
+) -> Result<(), VideoError> {
+    video_header::<WIDE>(info, count, h)?;
+    for field in fields {
+        field.write_lines::<WIDE>(h)?;
+    }
+    video_selection::<WIDE>(select, h)
 }
 
 fn video_header<const WIDE: bool>(
@@ -1336,6 +1351,78 @@ mod tests {
             assert_eq!(field.write_vid2(&mut Xxh64::new(0)).is_none(), wide);
             field.codes = &[];
             assert_eq!(field.digest(), None);
+        }
+    }
+
+    #[test]
+    fn a_muxed_field_is_wide_as_a_whole() {
+        let max = u64::from(u32::MAX);
+        let line = |raster| {
+            [SourceLine {
+                raster,
+                origin: 0,
+                first_span: 0,
+                span_count: 1,
+            }]
+        };
+        let (first, second) = (line(2), line(3));
+        let span = |start| {
+            [SourceSpan {
+                start,
+                period: 4,
+                first: 0,
+                count: 1,
+            }]
+        };
+        let select = [SelRun {
+            raster: 3,
+            start: 1,
+            len: 2,
+            pass: SourceId::MegaDrive,
+        }];
+        for start in [max, max + 1] {
+            let wide = start > max;
+            let (narrow, other) = (span(7), span(start));
+            let source = |lines, spans, codes| Field {
+                info: INFO,
+                source: SourceId::MegaDrive,
+                lines,
+                spans,
+                codes,
+                select: &[],
+            };
+            let fields = [
+                source(&first, &narrow, &[PixelCode(42)]),
+                source(&second, &other, &[PixelCode(43)]),
+            ];
+            let mut expected = Xxh64::new(0);
+            expected.put(if wide { b"VID3" } else { b"VID2" });
+            expected.put(&[0, 1, 0, 0, 0, 2]);
+            for (raster, start, code) in [(2, 7, 42), (3, start, 43)] {
+                // Source, raster, span count.
+                expected.put(&[0, 0, raster, 0, 0, 0, 1]);
+                if wide {
+                    expected.put(&start.to_be_bytes());
+                    expected.put(&4u64.to_be_bytes());
+                } else {
+                    expected.put(&u32::try_from(start).unwrap().to_be_bytes());
+                    expected.put(&4u32.to_be_bytes());
+                }
+                expected.put(&[0, 0, 0, 1, 0, 0, 0, code]);
+            }
+            expected.put(&[0, 0, 0, 1, 0, 3]);
+            if wide {
+                expected.put(&1u64.to_be_bytes());
+                expected.put(&2u64.to_be_bytes());
+            } else {
+                expected.put(&1u32.to_be_bytes());
+                expected.put(&2u32.to_be_bytes());
+            }
+            expected.put(&[0]);
+            assert_eq!(
+                muxed_video_digest(INFO, &fields, &select),
+                Some(expected.finish())
+            );
         }
     }
 
