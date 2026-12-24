@@ -6,7 +6,7 @@
 //! so mid-field restores without a matching A/V prefix keep `#882`'s explicit
 //! incomplete-field and omitted-digest semantics without redrawing old pixels.
 
-use alloc::vec::Vec;
+use alloc::{sync::Arc, vec::Vec};
 use top_core::{
     Slot, System,
     snes::{Machine, Snes, SnesExt, SnesRunExt, SnesStateExt},
@@ -20,13 +20,13 @@ use crate::{
     state::{encode_slot, file_error, inspect_slot, positional_error, thumbnail},
 };
 
-use super::SnesSession;
+use super::{SnesSession, StoredPicture};
 
 const DEFAULT_FIELDS: usize = 600;
 
 pub(crate) struct States {
     pub(crate) scratch: Scratch<Machine>,
-    pub(crate) rewind: Option<Ring>,
+    pub(crate) rewind: Option<Ring<StoredPicture>>,
     hash: Option<HashCache>,
     file: Option<(usize, Directory)>,
     bytes: Vec<u8>,
@@ -346,11 +346,12 @@ impl SnesSession {
             // The field captured itself. The worker still wants its bytes.
             return Ok(ring.latest_capture());
         }
+        let picture = self.picture.store(cut).map(Arc::new);
         ring.capture(
             &mut self.debug.system,
             &mut states.scratch,
             (self.next_index, len),
-            None,
+            picture,
         )
     }
 
@@ -370,7 +371,8 @@ impl SnesSession {
             .map_or(0, |ring| ring.available(self.cut()))
     }
 
-    /// Step back `fields` retained field cuts. Refused while a claim is active.
+    /// Step back `fields` retained field cuts and show the picture of that cut,
+    /// if one was drawn there. Refused while a claim is active.
     ///
     /// # Errors
     /// Refuses active claims, out-of-range steps, or invalid snapshots.
@@ -382,7 +384,7 @@ impl SnesSession {
         let states = &mut *self.states;
         let ring = states.rewind.as_mut().ok_or(StateError::Unsupported)?;
         let system = &mut self.debug.system;
-        let (restored_index, _) = ring.restore_cut(cut, fields, |bytes| {
+        let (restored_index, picture) = ring.restore_cut(cut, fields, |bytes| {
             system
                 .load_snes_positional(bytes, &mut states.scratch)
                 .map_err(positional_error)
@@ -390,7 +392,11 @@ impl SnesSession {
         self.next_index = restored_index;
         self.cold_boot_invalidated = true;
         self.states.undo = None;
+        // This clears the picture, so the one of the cut comes after it.
         self.restored_internal_timeline();
+        if let Some(stored) = picture {
+            self.picture.restore(&stored);
+        }
         Ok(())
     }
 }

@@ -490,6 +490,153 @@ fn rewind_run_ahead_and_confirmed_sram_persistence_with_separate_save_key() {
     }
 }
 
+/// Counts fields in WRAM and shows the count as the backdrop colour.
+fn counting_backdrop_lorom(interlaced: bool) -> Box<[u8]> {
+    let program = [
+        0x78, // SEI
+        0xA9,
+        u8::from(interlaced),
+        0x8D,
+        0x33,
+        0x21, // SETINI
+        0xA9,
+        0x0F,
+        0x8D,
+        0x00,
+        0x21, // INIDISP: display on
+        0xAD,
+        0x12,
+        0x42,
+        0x10,
+        0xFB, // $800B: wait for VBlank
+        0xEE,
+        0x10,
+        0x01, // INC $0110
+        0x9C,
+        0x21,
+        0x21, // CGADD = 0
+        0xAD,
+        0x10,
+        0x01,
+        0x8D,
+        0x22,
+        0x21, // CGDATA low = count
+        0x9C,
+        0x22,
+        0x21, // CGDATA high = 0
+        0xAD,
+        0x12,
+        0x42,
+        0x30,
+        0xFB, // wait for its end
+        0x4C,
+        0x0B,
+        0x80, // JMP $800B
+    ];
+    let mut rom = vec![0u8; 0x8000];
+    rom[..program.len()].copy_from_slice(&program);
+    rom[0x7FFC..0x7FFE].copy_from_slice(&0x8000u16.to_le_bytes());
+    rom.into_boxed_slice()
+}
+
+#[test]
+fn a_rewind_shows_the_picture_of_its_cut_and_leaves_the_machine_alone() {
+    fn pixels(session: &SnesSession) -> Vec<u8> {
+        session.retained_picture().unwrap().pixels.to_vec()
+    }
+
+    for interlaced in [false, true] {
+        let boot = || {
+            let rom = counting_backdrop_lorom(interlaced);
+            boot_session(Board::Ntsc3Chip213, LOROM, rom, 0, false, false)
+        };
+        let mut session = boot();
+        // Without a history no picture is stored, so this one is the reference.
+        let mut plain = boot();
+        assert!(session.enable_rewind(16 << 20));
+        let mut cuts = Vec::new();
+        for field in 0..6 {
+            step_field(&mut session, ExecutionPhase::Retained);
+            step_field(&mut plain, ExecutionPhase::Retained);
+            assert_eq!(positional(&session), positional(&plain));
+            assert_eq!(session.digests(), plain.digests());
+            assert_eq!(session.state_hash(), plain.state_hash());
+            cuts.push((
+                session.cut(),
+                positional(&session),
+                session.state_hash().unwrap(),
+                session.digests(),
+                pixels(&session),
+                session.last_presentation().unwrap(),
+            ));
+            // The worker gets the picture although the field captured itself.
+            // Half of the history stays raw, as with a busy worker.
+            let job = session.capture_rewind().unwrap().unwrap();
+            if field % 2 == 1 {
+                let before = session.rewind_storage().1;
+                assert!(session.accept_rewind(job.compress().unwrap()));
+                assert!(before - session.rewind_storage().1 > 512 * 448 * 3);
+            }
+        }
+        assert!(cuts[1..].windows(2).all(|pair| pair[0].4 != pair[1].4));
+        let row = 512 * 4;
+        let woven = &cuts[4].4;
+        assert_eq!(woven[..row] != woven[row..2 * row], interlaced);
+
+        // Cut 3 is packed, cut 2 is raw.
+        for (back, target) in [(2, 3), (1, 2)] {
+            session.rewind(back).unwrap();
+            let (cut, state, hash, _, picture, presentation) = &cuts[target];
+            assert_eq!(session.cut(), *cut);
+            assert_eq!(positional(&session), *state);
+            assert_eq!(session.state_hash().unwrap(), *hash);
+            assert_eq!(presentation.interlaced, interlaced);
+            assert_eq!(session.last_presentation(), Some(*presentation));
+            let shown = session.retained_picture().unwrap();
+            assert_eq!((shown.width, shown.height), (512, 448));
+            assert_eq!(shown.field.unwrap().end, *cut);
+            assert_eq!(shown.pixels, picture.as_slice());
+        }
+        // The first new field weaves into the restored picture.
+        for (cut, state, hash, digests, picture, _) in &cuts[3..] {
+            step_field(&mut session, ExecutionPhase::Retained);
+            assert_eq!(session.cut(), *cut);
+            assert_eq!(positional(&session), *state);
+            assert_eq!(session.state_hash().unwrap(), *hash);
+            assert_eq!(session.digests(), *digests);
+            assert_eq!(pixels(&session), *picture);
+        }
+        // The cut at power-on has no picture.
+        session.rewind(session.rewind_available()).unwrap();
+        assert!(session.retained_picture().is_none());
+    }
+}
+
+#[test]
+fn a_cut_without_a_drawn_field_does_not_keep_the_older_picture() {
+    let rom = counting_backdrop_lorom(false);
+    let mut session = boot_session(Board::Ntsc3Chip213, LOROM, rom, 0, false, false);
+    assert!(session.enable_rewind(16 << 20));
+    step_field(&mut session, ExecutionPhase::Retained);
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut CaptureAudio::default(),
+        effects: &mut CaptureEffects::default(),
+    };
+    let skipped = RunControl {
+        video: false,
+        audio: true,
+        audio_never_needed: false,
+        phase: ExecutionPhase::Retained,
+    };
+    assert_eq!(session.run_frame(skipped, &mut out), RunOutcome::FrameDone);
+    step_field(&mut session, ExecutionPhase::Retained);
+    session.rewind(1).unwrap();
+    assert!(session.retained_picture().is_none());
+    session.rewind(1).unwrap();
+    assert!(session.retained_picture().is_some());
+}
+
 #[test]
 fn movie_binary_round_trip_with_multitap_and_identity_rejection() {
     let rom = all_devices_lorom();
