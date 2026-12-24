@@ -98,30 +98,15 @@ Paula (Commodore 8364) is the same part as in the OCS machines. [R1 ch. 5] offic
 
 ### Interrupts
 
-Paula encodes the 14 `INTREQ` sources onto `IPL2..0`: level 1 (`TBE`, `DSKBLK`, `SOFT`), level 2 (`PORTS`: CIA-A and, by consensus, Akiko), level 3 (`COPER`, `VERTB`, `BLIT`), level 4 (`AUD0..3`), level 5 (`RBF`, `DSKSYN`), level 6 (`EXTER`: CIA-B). All are autovectored. Level 7 is not driven on the stock console. [R1 ch. 7] official; the Akiko line is consensus (U-4903).
+Paula encodes the 14 `INTREQ` sources onto `IPL2..0`: level 1 (`TBE`, `DSKBLK`, `SOFT`), level 2 (`PORTS`: CIA-A and, by consensus, Akiko), level 3 (`COPER`, `VERTB`, `BLIT`), level 4 (`AUD0..3`), level 5 (`RBF`, `DSKSYN`), level 6 (`EXTER`: CIA-B). All are autovectored. Level 7 is not driven on the stock console. [R1 ch. 7] official; the Akiko line is from three emulators (U-4903).
 
 ### CIAs
 
-Two 8520-compatible interface adapters at `$BFE001` (CIA-A, odd addresses, registers 256 bytes apart) and `$BFD000` (CIA-B, even addresses). Each has two 8-bit ports, two 16-bit timers, a 24-bit event counter (TOD) and a serial shift register. CIA-A counts vertical sync, CIA-B horizontal sync. CIA-A port A bit 0 is the ROM overlay (`OVL`), bit 1 the power LED / audio filter line, bits 6 and 7 the fire lines of the two controller ports. [R1 ch. 8, app. F] official. Secondary sources say Akiko absorbs board glue that earlier machines kept in discrete parts (timers, the two game ports, the auxiliary serial port) [R6]; the programming model is the same either way (U-4904 records the open details, such as which port bits are wired on this board).
+Two 8520-compatible interface adapters at `$BFE001` (CIA-A, odd addresses, registers 256 bytes apart) and `$BFD000` (CIA-B, even addresses). Each has two 8-bit ports, two 16-bit timers, a 24-bit event counter (TOD) and a serial shift register. On the computers CIA-A counts vertical sync, CIA-B horizontal sync, and CIA-A port A bit 0 is the ROM overlay (`OVL`), bit 1 the power LED / audio filter line, bits 6 and 7 the fire lines of the two controller ports. [R1 ch. 8, app. F] official. The CD32 differs in the overlay, in bit 0 and in the vertical count: see the header of [`crates/top-cd32/src/lib.rs`](../../../crates/top-cd32/src/lib.rs). Secondary sources say Akiko absorbs board glue that earlier machines kept in discrete parts (timers, the two game ports, the auxiliary serial port) [R6]; U-4904 records the open details.
 
 ### Akiko
 
-Akiko is the CD32-specific gate array at `$B80000`. It provides the CD-ROM host interface, the chunky-to-planar converter, the NVRAM lines and board glue. No manufacturer register specification is public; what follows is the consensus of secondary documentation and is the least certain part of this note.
-
-| Offset | Width | Function | Confidence |
-| --- | --- | --- | --- |
-| `$00` | long, read | identification, reads `$C0CACAFE` | consensus [R6] |
-| `$04` | long | CD interrupt request flags | recalled |
-| `$08` | long | CD interrupt enable | recalled |
-| `$10` | long | DMA address of the sector buffer area in Chip RAM | recalled |
-| `$14` | long | address of the command / response / subcode buffer page | recalled |
-| `$18..$1F` | bytes | receive and transmit ring indices and their compare values for the drive command channel | recalled |
-| `$20` | word | sector buffer slot mask (16 slots) | recalled |
-| `$24` | long | CD control flags (subcode enable, double speed, transmit / receive DMA enables …) | recalled |
-| `$30`, `$32` | byte | I²C data and direction for the NVRAM (clock and data on the top two bits) | recalled |
-| `$38` | long | chunky-to-planar: write exactly eight long words (32 chunky pixels of 8 bits), then read up to eight long words, bit plane 0 first. The operating system exposes the register through `GfxBase->ChunkyToPlanarPtr` and requires the caller to own the Blitter | contract official [R14]; the absolute address recalled |
-
-Every `recalled` row is covered by U-4910..U-4919 and must be confirmed from documentation or from the reference emulator's behaviour before the chip is implemented. The drive command set (play, seek, read TOC, pause, status, each with a checksum byte) is likewise only known at that level (U-4912).
+Akiko is the CD32-specific gate array at `$B80000`. It provides the CD-ROM host interface, the chunky-to-planar converter, the NVRAM lines and board glue. No manufacturer register specification is public. The specification, with the register map, the buffers in Chip RAM and the drive protocol, is the header of [`crates/top-akiko/src/lib.rs`](../../../crates/top-akiko/src/lib.rs). It was written from three emulators under tickets R-2 and R-3; the open points are U-4910, U-4911 and U-4912.
 
 ### CD drive and media
 
@@ -137,9 +122,9 @@ Every `recalled` row is covered by U-4910..U-4919 and must be confirmed from doc
 
 | Range | Content | Confidence |
 | --- | --- | --- |
-| `$000000..$1FFFFF` | 2 MiB Chip RAM. The ROM is overlaid at `$000000` while `OVL` is high after reset | official for the mechanism [R1]; size consensus [R6] |
+| `$000000..$1FFFFF` | 2 MiB Chip RAM. The ROM is overlaid at `$000000` after reset until the first write to CIA-A | overlay from WinUAE; size consensus [R6] |
 | `$200000..$9FFFFF` | Zorro II memory space, empty on the stock console | official [R1] |
-| `$B80000..$B8003F` | Akiko (mirroring in the block: U-4910) | consensus |
+| `$B80000..$B8003F` | Akiko, repeated through `$B87FFF` | consensus; the repeats from WinUAE |
 | `$BFD000..$BFDF00` | CIA-B, even addresses | official [R1] |
 | `$BFE001..$BFEF01` | CIA-A, odd addresses | official [R1] |
 | `$DFF000..$DFF1FF` | Custom chip registers (Alice, Lisa, Paula) | official [R1][R2] |
@@ -239,14 +224,14 @@ Filed as unknown files when the code that depends on them is written (the number
 | U-4901 | Bit-plane DMA slot pattern for each `FMODE` value and resolution |
 | U-4902 | Lisa pipeline delays from a register write to the visible pixel (colour, `BPLCON`, sprite position) |
 | U-4903 | Which `INTREQ` bit and level the Akiko interrupt uses |
-| U-4904 | CIA port bit wiring on the CD32 board, and whether both CIAs are discrete |
+| U-4904 | Level of the CD audio mute bit, and the unused CIA inputs |
 | U-4905 | Source of the CD system clock and its ratio to the master crystal |
 | U-4906 | CD-DA / Paula mixing ratio and the presence of the switchable audio filter |
 | U-4907 | Value read from unmapped addresses |
 | U-4908 | 68EC020 instruction timing with the cache enabled against Chip RAM wait states (how Alice stretches a CPU cycle that loses its slot) |
-| U-4910..U-4919 | Akiko register map details: offsets, widths, mirrors, reset values, the buffer layout in Chip RAM, the drive command set, the subcode delivery format, converter plane order |
+| U-4910..U-4919 | Akiko register details on which the emulators differ, narrow converter accesses, times and open commands of the drive |
 | U-4920 | The trademark file check at boot |
 | U-4921 | TOC-based copy deterrents and what a title reads to detect a copy |
-| U-4930 | Pad identification bits, clock edge and maximum clock rate |
+| U-4930 | Pad shift edge and the bits after the buttons |
 | U-4940..U-4944 | FMV module: address range, CL450 and L64111 host interfaces, ROM, video keying |
 | U-4950 | Whether the AROS ROM can serve as CD32 firmware |

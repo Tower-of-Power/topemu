@@ -1,16 +1,16 @@
 ---
 system: cd32
 component: "CIA ports on the console board"
-question: "Which CIA port bits are wired on the CD32 board, and are both interface adapters discrete 8520 parts or partly inside Akiko?"
+question: "Which level of CIA-A port A bit 0 mutes CD audio on the CD32, and what do the unused port bits read?"
 impact: medium
-impact_note: "controller fire lines, overlay, audio filter line, keyboard serial path"
+impact_note: "CD music silent or never muted"
 filed_from: "[8520 specification](../../crates/top-cia8520/src/lib.rs)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-4904 — CIA wiring on the CD32 board
 
-- **Question** — On the computers, CIA-A port A carries the ROM overlay, the power LED and audio filter line, floppy status inputs and the two fire lines, and CIA-B carries serial handshake and floppy control. The console has no floppy drive, no parallel port and a different serial connector. Which bits are wired, which float or are tied, and whether the two units are discrete parts or implemented inside Akiko, is not established.
+- **Question** — The wiring is known from two emulators except for two points. CIA-A port A bit 0 mutes CD audio on this board, but the sources give opposite levels. What port A bits 2 to 5 and the ports of CIA-B read, with no floppy drive and no parallel port, is not stated for this console.
 - **Why it matters** — The pad protocol drives a fire line as a clock, the boot depends on the overlay bit, and software reads the unused inputs.
-- **What the references say** — The Amiga Hardware Reference Manual, chapter 8 and appendix F, gives the wiring of the computers (official, for other boards). Secondary sources say Akiko absorbs glue that the computers kept in discrete parts, including timers and the game ports, without a bit-level description.
-- **How it could be settled** — The CD32 service manual schematics (documentation class), or reading the reference emulator's CD32 board model (plan ticket R-7).
-- **Current implementation choice** — `crates/top-cia8520` models one generic 8520; no board wiring exists yet.
+- **What the references say** — WinUAE and MAME, at the revisions of the [reference note](../research/cd32/references.md), agree that bit 0 controls CD audio and not the ROM overlay, that bit 1 low lights the power light, and that bits 6 and 7 carry the fire lines and the pad clocks. WinUAE mutes while bit 0 is low, and an undriven bit counts as high; MAME mutes while it is high. In WinUAE the overlay ends at the first write to any CIA-A register, an address selects one adapter by A13 alone, and the event counter of CIA-A counts pulses that Akiko makes every 313 or 262 lines. MAME says in a comment that Akiko contains both adapters.
+- **How it could be settled** — A test disc that plays CD audio and toggles the bit settles the level. The service manual schematics would settle the unused inputs.
+- **Current implementation choice** — The header of `crates/top-cd32` states the wiring with WinUAE's level. `decode` in `map.rs` selects one adapter per address. No port code exists yet.

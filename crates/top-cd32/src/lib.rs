@@ -19,38 +19,73 @@
 //!
 //! # Address decode
 //!
-//! 24-bit addresses; end points inclusive.
+//! 24-bit addresses; end points inclusive. Rows marked W come from WinUAE
+//! \[6] alone; the others are documented or common to the sources.
 //!
 //! ```text
-//! $000000-$1FFFFF  Chip RAM (ROM overlaid from $000000 while OVL is high)
+//! $000000-$1FFFFF  Chip RAM (ROM overlaid from $000000 after reset, quirk 1)
 //! $200000-$9FFFFF  expansion memory space, empty on the stock console
-//! $B80000-$B8FFFF  Akiko
-//! $BF0000-$BFFFFF  interface adapters: CIA-A when A12 is low (odd bytes),
-//!                  CIA-B when A13 is low (even bytes), register on A11-A8
-//! $DFF000-$DFFFFF  custom chip registers
-//! $E00000-$E7FFFF  extended ROM
+//! $A80000-$AFFFFF  Kickstart ROM again                                    W
+//! $B00000-$B7FFFF  extended ROM again                                     W
+//! $B80000-$B8FFFF  Akiko, in the lower half
+//! $B90000-$B9FFFF  custom chip registers again                            W
+//! $BE0000-$BFFFFF  interface adapters, register on A11-A8: CIA-A when A13
+//!                  is high (odd bytes), CIA-B when it is low (even
+//!                  bytes). MAME [7] decodes $BF0000-$BFFFFF only
+//! $C00000-$CFFFFF  custom chip registers again
+//! $DD0000-$DEFFFF  board identification (quirk 6)                         W
+//! $DF0000-$DFFFFF  custom chip registers, documented at $DFF000
+//! $E00000-$E7FFFF  extended ROM, on a 16-bit data bus (quirk 5)
 //! $E80000-$EFFFFF  autoconfiguration space
 //! $F00000-$F7FFFF  diagnostic / expansion ROM space
-//! $F80000-$FFFFFF  Kickstart ROM
+//! $F80000-$FFFFFF  Kickstart ROM, on a 16-bit data bus (quirk 5)
 //! ```
+//!
+//! # Interface adapter lines
+//!
+//! CIA-A port A as wired here (WinUAE \[6]; MAME \[7] agrees except where
+//! noted). The computers use the same bits as in \[1] appendix F.
+//!
+//! ```text
+//! bit 0    CD audio on when high; an input reads as high. MAME has the
+//!          opposite level (U-4904). On the computers this is the overlay
+//! bit 1    power light, on when low
+//! bits 2-5 floppy inputs of the computers; no drive on this console
+//! bit 6    port 1 fire, and the shift clock of its pad
+//! bit 7    port 2 fire, and the shift clock of its pad
+//! ```
+//!
+//! The event counter of CIA-A does not count the vertical sync of the
+//! picture. Akiko feeds it a pulse of its own every 313 lines, or every
+//! 262 lines while bit 23 of its control register is set. (WinUAE.) CIA-B
+//! counts horizontal sync. (Official \[1].)
 //!
 //! # Behaviour and quirks
 //!
-//! 1. After reset the overlay line (CIA-A port A bit 0) is high and the
-//!    Kickstart ROM answers at `$000000`, so the processor finds its
-//!    reset vectors; the ROM clears the line early in its start-up.
-//!    (Official \[1] chapter 8 for the mechanism.)
-//! 2. Both interface adapters can be selected by one address, because
-//!    each is decoded from its own address line. (Official \[1] appendix
-//!    F.)
-//! 3. What an address outside the table returns, and how far the custom
-//!    register block and Akiko are mirrored, is `U-4907`.
+//! 1. After reset the Kickstart ROM answers at `$000000`, so the processor
+//!    finds its reset vectors. The first write to any CIA-A register ends
+//!    this; port A bit 0 does not control it as it does on the computers.
+//!    (WinUAE.)
+//! 2. An address selects exactly one interface adapter. On the computers
+//!    each has its own address line and one address can select both; here
+//!    A12 is not decoded. The byte lane of the other adapter reads 0.
+//!    (WinUAE.)
+//! 3. An address that no unit answers reads 0. WinUAE has this as a
+//!    setting of its CD32 model; MAME returns ones for every Amiga. A
+//!    write-only custom register is a different case. Both are `U-4907`.
 //! 4. The firmware is two images identified by SHA-1; the values in
 //!    [`firmware`] come from an emulator's user documentation and have
 //!    not been checked against a file. (Secondary \[4].)
+//! 5. The two ROMs are 16 bits wide, so a long-word read takes two bus
+//!    cycles. (WinUAE.)
+//! 6. `$DE1000` gives an identification byte, one bit per read in bit 7,
+//!    highest bit first: `$F1`. An Amiga 1200 gives `$D1` there. (WinUAE.)
+//! 7. The interrupt of Akiko joins CIA-A on the `PORTS` request of Paula,
+//!    processor level 2. (WinUAE, MAME.)
 //!
 //! # Known unknowns
 //!
+//! - `U-4904`: the level that mutes CD audio, and the unused port bits.
 //! - `U-4907`: unmapped reads and mirrors.
 //! - `U-4930`: pad identification bits and clock edge.
 //!
@@ -63,9 +98,13 @@
 //! - \[4] FS-UAE documentation, "Kickstart ROMs".
 //! - \[5] Gerd Kautzmann, "CD32 Gamepad" pin and shift-register
 //!   description.
+//! - \[6] WinUAE, `memory.cpp`, `cia.cpp`, `custom.cpp`, `gayle.cpp`,
+//!   `inputdevice.cpp`, with its CD32 preset.
+//! - \[7] MAME, `amiga.cpp`.
 //!
-//! Research provenance: documentation only; no emulator source, vendor
-//! source or firmware disassembly was consulted for this crate.
+//! The revisions of \[6] and \[7] are pinned in
+//! `docs/research/cd32/references.md`. They were read for the behaviour
+//! above, which is described and implemented in our own words.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]

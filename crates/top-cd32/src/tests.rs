@@ -23,11 +23,26 @@ fn decode_follows_the_table() {
 }
 
 #[test]
-fn interface_adapters_have_separate_selects() {
-    assert_eq!(decode(0xBF_E001, false), Region::Cia { a: true, b: false });
-    assert_eq!(decode(0xBF_D000, false), Region::Cia { a: false, b: true });
-    assert_eq!(decode(0xBF_C000, false), Region::Cia { a: true, b: true });
-    assert_eq!(decode(0xBF_F000, false), Region::Cia { a: false, b: false });
+fn decode_repeats_units() {
+    assert_eq!(decode(0xA7_FFFF, false), Region::Unmapped);
+    assert_eq!(decode(0xA8_0000, false), Region::Kickstart);
+    assert_eq!(decode(0xB7_FFFF, false), Region::ExtendedRom);
+    assert_eq!(decode(0xB8_7FFF, false), Region::Akiko);
+    assert_eq!(decode(0xB8_8000, false), Region::Unmapped);
+    assert_eq!(decode(0xB9_0180, false), Region::Custom);
+    assert_eq!(decode(0xBA_0000, false), Region::Unmapped);
+    assert_eq!(decode(0xCF_F180, false), Region::Custom);
+    assert_eq!(decode(0xD0_0000, false), Region::Unmapped);
+    assert_eq!(decode(0xDE_1000, false), Region::Identification);
+}
+
+#[test]
+fn one_address_selects_one_interface_adapter() {
+    assert_eq!(decode(0xBF_E001, false), Region::CiaA);
+    assert_eq!(decode(0xBF_D000, false), Region::CiaB);
+    assert_eq!(decode(0xBF_C000, false), Region::CiaB);
+    assert_eq!(decode(0xBF_F000, false), Region::CiaA);
+    assert_eq!(decode(0xBD_E001, false), Region::Unmapped);
     assert_eq!(cia_register(0xBF_E401), 4);
     assert_eq!(cia_register(0xBF_DF00), 15);
 }
