@@ -138,23 +138,23 @@
 //!     `9c8b9ed3e7d7f00dff8bc872ccdd3fba1a3673fc`: `src/core/n64video/vi.c` and
 //!     `src/core/n64video/vi/`. Read for behaviour and run for expected
 //!     values; no code was taken.
-//! 14. PifChecksum, <https://github.com/jago85/PifChecksum>, commit
+//! 15. PifChecksum, <https://github.com/jago85/PifChecksum>, commit
 //!     `9cceba3b390191a3ffb2251f16aecbe456215409`: `PifChecksum.c`, linked by
 //!     \[6]. Read for behaviour and run for expected values; no code was
 //!     taken.
-//! 15. UltraCIC, <https://github.com/jago85/UltraCIC_C>, commit
+//! 16. UltraCIC, <https://github.com/jago85/UltraCIC_C>, commit
 //!     `3450b4403a1df190b9abb2dbe071ce07a546179b`: `cic_c.c:292-322`, linked
 //!     by \[6]. Read and run in the same way.
-//! 16. libdragon, commit `39d0d6096130836a65710da6730290701d060272`:
+//! 17. libdragon, commit `39d0d6096130836a65710da6730290701d060272`:
 //!     `boot/boot_trampoline.S:27-30` (registers at the end of the boot ROM)
 //!     and `boot/ipl3.c:84-90` (what registers 19 to 23 hold).
-//! 17. N64brew wiki, *Initial Program Load*,
+//! 18. N64brew wiki, *Initial Program Load*,
 //!     <https://n64brew.dev/wiki/Initial_Program_Load>. Read 2026-12-24.
-//! 18. A disassembly of the PIF firmware with a C model,
+//! 19. A disassembly of the PIF firmware with a C model,
 //!     <https://github.com/GenericHeroGuy/pif-sm5-rom>, commit
 //!     `69dfe40baeb806271e55a3bb69733ce08b1390c3`: `cmodel.c`, linked by
 //!     \[6]. Read for behaviour; no code was taken.
-//! 19. mupen64plus-core, commit `eb403312affbf1e17ad3338367e9a998b2dc90a0`:
+//! 20. mupen64plus-core, commit `eb403312affbf1e17ad3338367e9a998b2dc90a0`:
 //!     `src/device/pif/bootrom_hle.c`. Read for behaviour; no code was taken.
 
 #![no_std]

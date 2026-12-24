@@ -53,7 +53,7 @@ const fn add(word: &mut u32, value: u32) {
 }
 
 /// The checksum that the boot ROM computes over a boot code (`reference`
-/// \[14], whose author read it out of the boot ROM).
+/// \[15], whose author read it out of the boot ROM).
 ///
 /// The state is 16 words. Each word of the boot code goes through all of
 /// them, together with the word before it and the one after it. The first word
@@ -144,7 +144,7 @@ impl Cic {
     }
 
     /// The answer to the 15 bytes of a challenge. The 6105 transforms them
-    /// (`reference` \[15]); the other chips invert them (`doc-verified` \[6]).
+    /// (`reference` \[16]); the other chips invert them (`doc-verified` \[6]).
     #[must_use]
     pub fn answer(self, challenge: [u8; 15]) -> [u8; 15] {
         if !self.has_challenge() {

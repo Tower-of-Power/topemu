@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Lockout chips and direct boot. Expected values come from runs of the
-//! programs in references 14 and 15 of the crate header, over made-up data.
+//! programs in references 15 and 16 of the crate header, over made-up data.
 
 #![allow(
     clippy::cast_possible_truncation,
