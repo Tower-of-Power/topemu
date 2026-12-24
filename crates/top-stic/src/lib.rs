@@ -142,6 +142,7 @@
 //! - [U-4305](../../../docs/unknowns/U-4305-intv-pal-secam-timing-and-palette.md) — PAL and SECAM timing and palette.
 //! - [U-4311](../../../docs/unknowns/U-4311-intv-stic-foreground-background-colour-bits.md) — background colour bit order in Foreground/Background mode.
 //! - [U-4312](../../../docs/unknowns/U-4312-intv-stic-collision-edges.md) — collisions at the edges of the displayed area.
+//! - [U-4313](../../../docs/unknowns/U-4313-intv-ntsc-palette.md) — measured NTSC colours.
 //!
 //! # References
 //!
@@ -156,8 +157,7 @@
 //! # Provenance
 //!
 //! Written from the documents above. \[5] and \[6] were read for behaviour
-//! and constants; no code was copied or translated. The composition of the
-//! objects, collisions, scrolling and borders is plan tickets B5 to B7.
+//! and constants; no code was copied or translated.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -167,6 +167,7 @@ pub mod background;
 pub mod compose;
 pub mod decode;
 pub mod object;
+pub mod palette;
 pub mod picture;
 pub mod registers;
 pub mod sequencer;

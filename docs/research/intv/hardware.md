@@ -539,6 +539,10 @@ The others must be confirmed before anyone reads those projects.
 | U-4307 | Hand-controller contact behaviour under multiple presses |
 | U-4308 | Intellivision II: the cartridge check, the AY-3-8900-1 differences |
 | U-4309 | Power-on contents of RAM, GRAM and STIC registers |
+| U-4310 | CP1610 |
+| U-4311 | STIC background |
+| U-4312 | STIC collisions |
+| U-4313 | NTSC colour output |
 
 None of these blocks the skeleton. Where knowledge is missing the reference
 emulator's documented behaviour is the contract.
