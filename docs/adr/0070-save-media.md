@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0070 — Save media: what a machine keeps, whose it is, and where it is written
 
-- Status: Proposed
+- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: #3287, epic #3062; [ADR-0003](0003-state-v2.md) §2.3 and §10
@@ -17,6 +17,7 @@
   `docs/research/<system>/plan.md`
 - Amends: ADR-0064 §2.3 and §2.5 (one field, and the `save` argument of
   `FamilyStart`), ADR-0066 §2.13 F6 (the event for a change of floppy, §2.4
+  here), ADR-0042 §2.4 (the seat's `media` digest and `options` digest, §2.11
   here), decision D11 and gap KG7 of the
   [PlayStation plan](../research/psx/plan.md) (a card is imported, §2.6 here)
 - Neighbours, not decided here: ADR-0069 (session clock, #3393), ADR-0071 (size
@@ -256,7 +257,7 @@ device number. For a card that is not enough: a replay must see the same bytes. 
 there is one more event:
 
 ```rust
-/// Wire tag: from the guardian.
+/// Wire tag 46: path, device, medium, image, protected, away.
 HostEventKind::Insert {
     path: DevicePath,
     device: u32,
@@ -265,6 +266,8 @@ HostEventKind::Insert {
     /// SHA-256 of the image it holds now (§2.5), all parts.
     image: [u8; 32],
     protected: bool,
+    /// Seconds the clock part of this unit was away; 0 without one.
+    away: u64,
 }
 ```
 
@@ -272,6 +275,9 @@ HostEventKind::Insert {
   session (`shelve`), which keeps them by digest. An `Insert` that names an image
   not on the shelf is refused with `Refused`, and nothing changes. `Attach` with
   device 0 takes anything out, and also plugs units that hold no data.
+  `away` is computed on the host side by `resolve` of ADR-0069, from the stamp in
+  the unit's clock part, and is recorded with the event. The machine gets the
+  seconds and never the stamp. Playback takes the recorded value.
 - **U9.** It acts at a cut, like every input of ADR-0065 R2. The path, the device
   and the length are checked before anything changes.
 - **U10. Taking out** confirms first: the image at that cut is the last image of
@@ -286,7 +292,11 @@ HostEventKind::Insert {
 - **U13. A change of unit ends the rewind history**, on the machine or bench where
   it happens. A card that left can be in another machine a moment later, and a
   rewind to when it was here would make two of it. Run-ahead and rollback only
-  repeat admitted events, and the writer sees confirmed cuts only.
+  repeat admitted events, and the writer sees confirmed cuts only. This holds for a
+  floppy too, although a game on the Marty asks for changes of floppy during play:
+  the rule is the same and needs no exception. The desktop says nothing; the rewind
+  simply ends at the change. `History` of ADR-0071 has the call that drops its
+  records.
 - **U14.** A machine that also answers its own debugging call, such as
   `Machine::set_card` of the PlayStation, keeps it as the inside of this event.
 
@@ -329,10 +339,11 @@ player saves, and the state from a minute ago names a card that no longer exists
   outside a claim, and it changes nothing in the machine.
 - **T6. The cost.** The set of blocks is fixed when a machine is built (ADR-0003
   §2.3). So a family has one block for each socket that its start can fill, and
-  an empty one costs its full length in a file: 1 MiB for eight Dreamcast units.
+  the length of the empty ones counts too: 1 MiB for eight Dreamcast units.
   A family limits this by building only the sockets of the controllers it
-  starts with, and by the size it declares. Whether zeros are stored more cheaply
-  is ADR-0071's.
+  starts with, and by the size it declares. ADR-0071 (O1 and O5) decides what is
+  stored: the block of an empty socket is all origin, and then costs nothing in a
+  file, in the history or in host memory.
 - **T7.** Class `Durable` for everything raw, whoever owns it. `MediaBacked` where
   the machine holds the whole base in memory: a cartridge flash, a Famicom disk.
   `Durable` for the pool of §2.6.
@@ -432,26 +443,30 @@ impossible, and so would two machines with one game on a bench.
 ### 2.8 The boundary with the clock (ADR-0069)
 
 - **C1. This ADR says where clock data is kept, ADR-0069 what it is.** The clock
-  part is opaque bytes: registers, phase, an offset the guest set, and the host
-  time of the capture (the **anchor**). ADR-0069 encodes and reads them.
+  part is opaque bytes: registers, phase, and a host time, the **stamp**. What the
+  guest set is in the registers and nowhere else. ADR-0069 encodes and reads them.
 - **C2. Host time never goes from here to a machine.** Before power-on, ADR-0069
   resolves the bytes into a start record: date, source, and how long the clock was
-  away. That record is a session input, is saved in the state and is recorded by a
-  movie. A machine never sees an anchor. For writing, the store passes `now` to
-  ADR-0069's encoder, which computes the anchor; a paused or slow session is made
-  up for there.
-- **C3. The encoder can answer with new bytes, or with "keep the part as it was".** A session started on a fixed date must not write that date over the
+  away. That record is a session input. A movie holds it; a state does not, because
+  a state holds the running clock itself (ADR-0069 S6). A machine never sees a
+  stamp. For writing, the store passes the host's `now` to ADR-0069's encoder, which
+  computes the stamp; a paused or slow session is made up for there.
+- **C3. The encoder can answer with new bytes, or with "keep the part as it
+  was".** A session started on a fixed date must not write that date over the
   player's clock. The store then leaves the `.rtc` file alone, or for a clock
   inside the memory asks the codec to put the old clock bytes into the new image.
 - **C4. When.** A clock that only ticks makes nothing dirty. Its part is written
   with the next write of its memory, when a unit is taken out, and at close. A
   guest **write** to the clock (time, control or alarm) does make the medium dirty,
-  so a time set in the firmware's menu survives a crash.
+  so a time set in the firmware's menu survives a crash. The store sees a write of
+  the time or date through the counter of date writes that the chip keeps in its
+  state (ADR-0069 K3). It sees a change of the control or alarm cells by comparing
+  the clock part with the ticking cells masked (C7).
 - **C5. No transaction.** Memory and clock part are taken at the same cut and
   written as two files, the memory first. If the second write is lost, the clock
-  part is an older pair of value and anchor, and the catch-up gives the same time,
+  part is an older pair of value and stamp, and the catch-up gives the same time,
   except for a time the guest set in that moment. A file with a clock and no
-  anchor opens with the guest's time and no catch-up.
+  stamp opens with the guest's time and no catch-up.
 - **C6. A sealed session has no write authority.** A session is sealed when its
   start comes from a record: a playing or verifying movie, a netplay peer that
   received its media, a compared bench. It is given the recorded bytes unchanged
@@ -463,7 +478,8 @@ impossible, and so would two machines with one game on a bench.
 - **C7. A clock inside the memory** (the footer of a Game Boy save, a chip whose
   clock cells are part of its RAM as in the CD-i) is one medium and one file. For
   the question "did it change", the codec masks the clock cells, so that a running
-  clock does not write the file every second.
+  clock does not write the file every second. A clock part `Beside` its memory is
+  compared with the same mask.
 - **C8.** A clock with its own battery and no memory is a medium with an empty
   memory and only a clock part.
 
@@ -491,6 +507,9 @@ impossible, and so would two machines with one game on a bench.
   with the first image of its declaration.
 
 ### 2.10 Writing, backups, export and import
+
+A start without a `SaveFolder` (the headless runner, tests, benchmarks) gives every
+medium its first image and opens no file and no lock.
 
 ```rust
 // top-session. One for a session, whatever the number of media.
@@ -539,12 +558,23 @@ fn saves(&mut self) -> Option<&mut SaveSet> { None }
 
 - **M1.** Each medium that is present at the start and not equal to its first
   image is a row of `durable`. The role is the key of the declaration, for a unit
-  with its path: `flash`, `card@2`, `memory-unit@0.1`. Existing roles stay.
+  with its path: `flash`, `card@2`, `memory-unit@0.1`. Existing roles stay. One
+  function makes this text from a `SaveId` and the family's list; ADR-0069 uses it
+  for `clock.away.<role>`. In a fused link session nothing goes before the role:
+  each console has its own row in the manifest, with its own `durable` and `boot`
+  (ADR-0042 §2.4), and `SaveId::console` selects that row.
 - **M2.** Writes over a base are the body of §2.6, which holds no byte of the base.
   A clock part beside its memory is not a `durable` row: the start record is in
   `boot`, as ADR-0069 says. One inside the memory is there with it.
 - **M3.** The tags of the units at the start are pairs of `boot`,
   `unit@<path>`. They bind, because the states of the movie hold them.
+- **M5. The seat digests of a bench leave save data out.** A seat digest names what
+  a state cannot carry or check by itself. So the `media` digest of ADR-0042 §2.4
+  takes only the **role** of each durable image and no longer its `sha256`: the
+  bytes are in the state. With the hash inside, a bench file stops loading as soon
+  as one of its games has saved. The `unit@<path>` pairs stay out of the `options`
+  digest: T3 compares the tags at the load and has the better message. A movie
+  still binds every row of `durable` and `boot`, so it loses no check.
 - **M4.** A unit that comes in later needs its image in the file, and ADR-0042 has
   no place for it: the manifest is written before the first turn. Until it has
   one, a recording refuses an `Insert` whose image was not in a socket at the
@@ -563,7 +593,7 @@ fn saves(&mut self) -> Option<&mut SaveSet> { None }
 | family crate | the generator, the codecs of its cards; kernel-free, no file |
 | machine crate | the working images and tags as state; `Insert` to the hardware |
 | `top-session` | `SaveSet`, the shelf, the comparison of tags at a load |
-| `top-runtime` | names, locks, the one writer, backups, the `topw` envelope, `import` |
+| `top-runtime` | names, locks, the one writer, backups, the `topw` envelope, `import`, the role text of M1 |
 | `top-app`, `top-ui` | which card is where, titles, the commands and messages |
 
 `top-core` learns nothing. `RETAINED` manifests of two generations are not copied
@@ -654,14 +684,21 @@ Each step is one pull request.
 | 4 | The one writer: lock, compare, replace, backup, and the driver's list beside the old fields | `top-runtime` | a taken lock detaches; a replaced file is left; a crash between backup and rename loses nothing; limits of ten and three |
 | **5** | **WonderSwan: console EEPROM and cartridge** (its thread). With the clock part when ADR-0069 has its type | family files | two games of one model see one EEPROM; two models see two; save, close, start |
 | 6 | First image, factory reset, *Keep these saves*, with Game.com's extended RAM as the first console memory | `top-runtime`, `top-app`, Game.com | an unchanged first image leaves no file; a reset touches one file; its old states load |
-| 7 | Units: ids, default card, `save-units.toml`, `Insert` with its tag, the shelf, the tags in states | `top-host-api`, `top-session`, `top-runtime` | golden row; unknown image refused; a state of card A with B in the slot refused before any change |
+| 7 | Units: ids, default card, `save-units.toml`, `Insert` (wire tag 46), the shelf, the tags in states | `top-host-api`, `top-session`, `top-runtime` | golden row; unknown image refused; a state of card A with B in the slot refused before any change |
 | 8 | PlayStation cards in both slots (its thread), import and export of the raw form | family files | out and in during play; reinserted card has the newest bytes; two titles share a card |
 | 9 | `top-overlay` and the `topw` envelope | new crate, `top-runtime` | canonical; wrong base refused; a base of zeros and one of random bytes; no base byte in the body |
 | 10 | Floppy: the live slot and its writes. **This is step 10b of ADR-0066** and stays with its thread | as there | as there, and W2's patch |
 | 11 | Seats: `.seat2`, one unit in one seat | `top-runtime::bench` | two seats with one game write two files, in the same order after a restart; a card refused in the second |
 | 12 | Dreamcast flash and memory units (its thread) | family files | eight units; flash made once |
-| 13 | Movies: roles, `boot` tags, M4's refusal | `top-runtime::movie` | record and play with a card taken out and put back |
+| 13 | Movies: roles, `boot` tags, M4's refusal; the seat digests of M5 | `top-runtime::movie`, `top-workbench` | record and play with a card taken out and put back; a bench file loads after one of its games has saved |
 | 14 | The older families, one pull request each, smallest first | the driver, `io_worker`, the family | step 1, unedited |
+
+Steps 4, 6, 7, 11, 13 and 14 touch `driver.rs`, `io_worker.rs` or a desktop file.
+Each asks the guardian for its turn before the final rebase.
+
+M5 changes the digests of seats that give a manifest, so bench files of those
+families stop loading once. ADR-0069 M2 changes one of the same digests; the two
+changes go in one pull request if both are ready.
 
 Steps 1 to 4 are for this thread. Steps 5, 8, 10 and 12 belong to family threads.
 Steps 9 and 10 do not wait for 5 to 8, except that 10 needs `Insert` of 7. The
@@ -676,8 +713,8 @@ memory.
   the 32 bytes of T2; for the PlayStation, whose states no release has written, it
   is one new layout in its lock file.
 - **Determinism.** Ids and dates come from the host and enter only by `Insert`
-  and by the start record of the clock service. Whether a file could be read decides a start image,
-  which a movie holds.
+  and by the start record of ADR-0069. Whether a file could be read decides a start
+  image, which a movie holds.
 - **Speed.** One comparison per medium and confirmed field. Eight memory units are
   1 MiB to compare; a machine that has a write counter for a medium can skip it.
   Not measured.
@@ -718,15 +755,19 @@ memory.
    beside the memory and inside it.
 8. No byte sequence of 16 bytes from a random base occurs in the `topw` file, the
    state or the movie of a session that wrote parts of its sectors.
+9. A start without a `SaveFolder` runs, saves in the guest and closes, and creates
+   no file and no lock.
 
-## 8. Questions for the guardian
+## 8. Questions, answered
 
-| # | Question | Proposal |
+The guardian answered on 2026-12-24.
+
+| # | Question | Answer |
 | --- | --- | --- |
 | Q1 | A supplied memory card: import, or a difference file as KG7 says? | Import (§2.6) |
 | Q2 | Is a state refused when another card is in the slot, or loaded and detached? | Refused (T3), as ADR-0066 S7 |
 | Q3 | Second seat: a copy for console and content, refusal for a card? | Yes (§2.7) |
-| Q4 | The wire tag of `Insert` | To be assigned |
+| Q4 | The wire tag of `Insert` | 46 |
 | Q5 | Does step 10 stay with the thread of ADR-0066? | Yes |
 
 ## 9. Unverified
