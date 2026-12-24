@@ -70,9 +70,10 @@
 //!    counts from 1 on Sunday (`choice`: the chip gives the number no
 //!    meaning). A date changes neither ST nor the control register, and like
 //!    any update it does not reach halted cells.
-//! 10. **The battery image has only the cells.** An image that was taken
-//!     while the cells were halted has the time of the halt, so the clock
-//!     goes on from there. The part itself would keep its counters.
+//! 10. **The battery image has only the cells.** So that a halt loses no
+//!     time, [`M48t08::image`] puts the running counters into halted cells
+//!     and leaves R and W set. Software that finds a halt after a power-on
+//!     reads the time of the save, and not that of the halt (`choice`).
 //!
 //! ## Known unknowns
 //!
@@ -363,10 +364,17 @@ impl M48t08 {
         chip
     }
 
-    /// The whole array, for the battery file.
+    /// The whole array, for the battery file (quirk 10).
     #[must_use]
-    pub fn contents(&self) -> &[u8] {
-        self.ram.bytes()
+    pub fn image(&self) -> [u8; SIZE] {
+        let mut image = [0; SIZE];
+        image.copy_from_slice(self.ram.bytes());
+        if self.halted() {
+            for (cell, value) in self.shown() {
+                image[cell] = value;
+            }
+        }
+        image
     }
 
     /// Replaces the array from a battery file and loads the counters from
@@ -474,16 +482,25 @@ impl M48t08 {
     }
 
     fn update_cells(&mut self) {
+        for (cell, value) in self.shown() {
+            self.put(cell, value);
+        }
+    }
+
+    /// The time cells as an update writes them (quirk 3).
+    fn shown(&self) -> [(usize, u8); 7] {
         let time = self.counters;
         let stop = self.cell(SECONDS) & SECONDS_STOP;
         let test = self.cell(DAY) & DAY_FREQUENCY_TEST;
-        self.put(SECONDS, stop | time.seconds);
-        self.put(MINUTES, time.minutes);
-        self.put(HOURS, time.hours);
-        self.put(DAY, test | time.day);
-        self.put(DATE, time.date);
-        self.put(MONTH, time.month);
-        self.put(YEAR, time.year);
+        [
+            (SECONDS, stop | time.seconds),
+            (MINUTES, time.minutes),
+            (HOURS, time.hours),
+            (DAY, test | time.day),
+            (DATE, time.date),
+            (MONTH, time.month),
+            (YEAR, time.year),
+        ]
     }
 }
 
