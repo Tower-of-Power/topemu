@@ -46,7 +46,7 @@ pub mod status {
 }
 
 /// Interface state: the buffer being played and one queued buffer.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Ai {
     /// Next address of the playing buffer, and start of the queued one.
     pub address: [u32; 2],
@@ -60,6 +60,27 @@ pub struct Ai {
     /// The last buffer ended on an 8 KiB boundary and the carry of its
     /// address has not been applied yet; see [`Ai::fetch`].
     pub carry: bool,
+}
+
+impl Default for Ai {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Ai {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            address: [0; 2],
+            length: [0; 2],
+            count: 0,
+            dma_enable: false,
+            dac_rate: 0,
+            bit_rate: 0,
+            carry: false,
+        }
+    }
 }
 
 impl Ai {

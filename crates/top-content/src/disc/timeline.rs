@@ -41,15 +41,15 @@
 //! record them separately. Track start is the beginning of its first pregap extent;
 //! INDEX 01 is the first program sector. POSTGAP belongs to the preceding track,
 //! retains its last index and advances its relative time. Virtual audio is zero
-//! PCM; virtual data is a Mode 1 zero-payload sector with constructed checksums.
+//! PCM. Virtual data carries an empty sector of the declared mode with
+//! constructed checksums.
 //!
-//! Track 1 is special: INDEX 01 must map to `a=150`. Require its FILE INDEX 01=0,
-//! no nonempty stored INDEX 00, and absent or exactly `PREGAP 00:02:00`. Both forms
-//! produce the **same single** virtual initial 150-sector gap, `a=\[0,150)` (LBA
-//! \[-150,0)); the explicit directive does not add another gap. Hidden first-track
-//! audio and other initial pregaps are `UnsupportedLayout`, never shifted to fit.
-//! Track 1 start is consequently `a=0`. The 150-sector virtual pregap is
-//! materialized as ordinary timeline sectors (`a=\[0,150)`). There is no further
+//! A legacy first track normally maps INDEX 01 to `a=150`. Its FILE INDEX 01 is
+//! zero, and it has no stored INDEX 00. An absent PREGAP or an explicit
+//! `PREGAP 00:02:00` produces one materialized virtual gap, `a=\[0,150)` (LBA
+//! \[-150,0)). A first audio track with a verified CD-i Ready label can have
+//! a stored INDEX 00 at frame 0 and a later INDEX 01. Other legacy initial
+//! pregaps return `UnsupportedLayout`. There is no further
 //! lead-in: TOC Q and the physical lead-in are not synthesized, and no lead-out
 //! sector body is materialized past the exclusive lead-out point. Lead-out is that
 //! exclusive end of the final postgap. TOC lead-out reports do not grant access to
@@ -113,6 +113,15 @@ pub(crate) fn assemble(
     files: &[PlannedFile],
     markers: Option<Vec<u8>>,
 ) -> Result<BuiltDisc, DiscError> {
+    assemble_with_ready(cue, files, markers, None)
+}
+
+pub(super) fn assemble_with_ready(
+    cue: &Path,
+    files: &[PlannedFile],
+    markers: Option<Vec<u8>>,
+    ready_prefix: Option<u32>,
+) -> Result<BuiltDisc, DiscError> {
     let mut tracks = Vec::new();
     let mut cursor = 0u32;
     for (file_index, file) in files.iter().enumerate() {
@@ -125,7 +134,15 @@ pub(crate) fn assemble(
                     "session-aware CUE has an empty stored INDEX 00",
                 ));
             }
-            let pregap = virtual_pregap(cue, &extent, marked)?;
+            let ready_prefix = ready_prefix.filter(|_| extent.number == 1 && !marked);
+            let (pregap, virtual_status) = if let Some(prefix) = ready_prefix {
+                (prefix, top_core::CdRawStatus::Unavailable)
+            } else {
+                (
+                    virtual_pregap(cue, &extent, marked)?,
+                    top_core::CdRawStatus::Synthesized,
+                )
+            };
             let postgap = extent.postgap;
             let start = cursor;
             let index_one = checked_add(start, pregap, "index 01")?;
@@ -138,12 +155,13 @@ pub(crate) fn assemble(
                 number: extent.number,
                 control: extent.control,
                 data: extent.data,
+                mode2: extent.mode2,
                 start,
                 index_one,
                 indices,
                 pregap,
                 declared_pregap: extent.pregap_directive,
-                virtual_status: top_core::CdRawStatus::Synthesized,
+                virtual_status,
                 stored_gap: extent.stored_gap,
                 program: extent.program,
                 postgap,
@@ -182,6 +200,7 @@ struct Extent {
     number: u8,
     control: u8,
     data: bool,
+    mode2: bool,
     stored_frame: u32,
     stored_gap: u32,
     program: u32,
@@ -258,6 +277,7 @@ fn one_extent(
         number: track.number,
         control: control_bits(track),
         data: track.kind.data(),
+        mode2: track.kind.mode2(),
         stored_frame,
         stored_gap,
         program,

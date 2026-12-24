@@ -20,6 +20,10 @@ const CELLS_ID: MemId = MemId {
     path: *b"CELL",
     key: 0,
 };
+const RAM_ID: MemId = MemId {
+    path: *b"CART",
+    key: 1,
+};
 
 /// A console whose first firmware chip holds `program` at 0000.
 fn console(program: &[u8]) -> Board {
@@ -48,10 +52,9 @@ fn only_the_first_ntsc_board_has_timing() {
     for model in [Model::SecondNtsc, Model::FirstPal, Model::SecondPal] {
         assert_eq!(model.timing(), None);
     }
-    // 60.5307 frames a second: 315 MHz / 22 over 236,544 ticks.
+    // 60.5307 frames a second: 161,079,525 Hz over 2,661,120 ticks.
     let timing = Timing::FIRST_NTSC;
-    let (rate, scale) = timing.tick_rate;
-    let millihertz = rate * 1000 / (scale * u64::from(timing.ticks_per_frame()));
+    let millihertz = timing.tick_rate * 1000 / u64::from(timing.ticks_per_frame());
     assert_eq!(millihertz, 60_530);
 }
 
@@ -84,7 +87,10 @@ fn a_program_draws_one_cell_at_the_next_retrace() {
         board.step_cycle(&mut slot, Panel::default());
     }
     let position = (usize::from(column), usize::from(row));
-    assert_eq!(board.video().cell(position.0, position.1), Some(0));
+    assert_eq!(
+        board.video().cell(position.0, position.1),
+        Some(cell::BACKGROUND)
+    );
     // A line is 112 CPU clocks, so one of them ends within that time.
     run(&mut board, &mut slot, Panel::default(), 112);
     assert!(!board.video().state().pending);
@@ -153,10 +159,10 @@ fn a_cartridge_with_a_3853_has_ram_and_a_timer_interrupt() {
     ];
     rom[..program.len()].copy_from_slice(&program);
     rom[0x100..0x105].copy_from_slice(&[0x20, 0xa5, 0x56, 0x90, 0xff]);
-    let mut cartridge = SmiBoard::with_ram(rom.into_boxed_slice(), RAM_BASE, RAM_LEN);
+    let mut cartridge = SmiBoard::with_ram(rom.into_boxed_slice(), RAM_BASE, RAM_LEN, RAM_ID);
     let mut board = console(&[0x29, 0x08, 0x00]);
     run(&mut board, &mut cartridge, Panel::default(), 1000);
-    assert_eq!(cartridge.ram()[0], 0x5a);
+    assert_eq!(cartridge.ram().and_then(|ram| ram.get(0)), Some(0x5a));
     let registers = board.cpu().registers();
     assert_eq!(registers.scratchpad[5], 0x5a);
     assert_eq!(registers.scratchpad[6], 0xa5);
@@ -169,8 +175,9 @@ fn a_cartridge_with_a_3853_has_ram_and_a_timer_interrupt() {
 #[test]
 fn the_3853_board_decodes_rom_before_ram() {
     let rom = vec![0x11; 0x100].into_boxed_slice();
-    let mut board = SmiBoard::with_ram(rom, 0x0880, 0x100);
-    board.ram_mut().fill(0x22);
+    let mut board = SmiBoard::with_ram(rom, 0x0880, 0x100, RAM_ID);
+    let ram = board.ram_mut().expect("the board has RAM");
+    assert!(ram.fill(0, 0x100, 0x22));
     for (address, byte) in [
         (0x07ff, None),
         (0x0800, Some(0x11)),
@@ -184,7 +191,7 @@ fn the_3853_board_decodes_rom_before_ram() {
         board.commit(Romc::WriteData, 6, 0x33);
     }
     // Only the two RAM addresses outside the ROM took the write.
-    let mut written = board.ram().to_vec();
+    let mut written = board.ram().expect("the board has RAM").bytes().to_vec();
     written.retain(|&byte| byte == 0x33);
     assert_eq!(written.len(), 2);
 }
@@ -202,25 +209,25 @@ fn the_write_sequencer_lands_one_cell_per_line_and_loses_early_requests() {
     let mut video = Video::new(Timing::FIRST_NTSC, CELLS_ID);
     // Without a request a retrace writes nothing.
     video.end_line(latches(cell::BLUE, 1, 1));
-    assert_eq!(video.cell(1, 1), Some(0));
+    assert_eq!(video.cell(1, 1), Some(cell::BACKGROUND));
     // The strobe alone holds the sequencer; releasing it arms the write.
     video.write_port0(0x20);
     video.end_line(latches(cell::BLUE, 1, 1));
-    assert_eq!(video.cell(1, 1), Some(0));
+    assert_eq!(video.cell(1, 1), Some(cell::BACKGROUND));
     video.write_port0(0x00);
     video.end_line(latches(cell::BLUE, 1, 1));
     assert_eq!(video.cell(1, 1), Some(cell::BLUE));
     video.end_line(latches(cell::RED, 2, 1));
-    assert_eq!(video.cell(2, 1), Some(0));
+    assert_eq!(video.cell(2, 1), Some(cell::BACKGROUND));
     // Two requests in one line land once, with the last latches.
     for _ in 0..2 {
         video.write_port0(0x20);
         video.write_port0(0x00);
     }
-    video.end_line(latches(cell::BACKGROUND, 127, 63));
+    video.end_line(latches(cell::GREEN, 127, 63));
     video.end_line(latches(cell::RED, 0, 0));
-    assert_eq!(video.cell(127, 63), Some(cell::BACKGROUND));
-    assert_eq!(video.cell(0, 0), Some(0));
+    assert_eq!(video.cell(127, 63), Some(cell::GREEN));
+    assert_eq!(video.cell(0, 0), Some(cell::BACKGROUND));
     assert_eq!(video.cell(128, 0), None);
     assert_eq!(video.cell(0, 64), None);
 }
@@ -275,7 +282,7 @@ fn tones_follow_the_row_counter() {
 
 #[test]
 fn the_tone_halves_in_9_ms_and_restarts_on_another_selection() {
-    let mut envelope = Envelope::default();
+    let mut envelope = Envelope::POWER_ON;
     assert_eq!(envelope.output(true), 0);
     envelope.write_port5(0x40);
     assert_eq!((envelope.output(true), envelope.output(false)), (0xffff, 0));
@@ -348,7 +355,7 @@ fn image_files_run_on_the_board_they_ask_for() {
         (container(&program), 0x5a),
     ] {
         let image = top_cart::channelf::load(&file).expect("a good image");
-        let mut cartridge = Inserted::from(image);
+        let mut cartridge = Inserted::new(image, RAM_ID);
         let mut board = console(&[0x29, 0x08, 0x00]);
         run(&mut board, &mut cartridge, Panel::default(), 400);
         assert_eq!(board.cpu().registers().scratchpad[5], expected);
@@ -384,13 +391,13 @@ fn the_one_bit_ram_hangs_on_two_ports() {
         (0x00, 0x80),
     ];
     for (ports, base) in [(RamPorts::At20, 0x20), (RamPorts::At24, 0x24)] {
-        let mut board = RamBoard::from_image(&[0x55; 0x800], ports);
+        let mut board = RamBoard::from_image(&[0x55; 0x800], ports, RAM_ID);
         for (line, (first, second)) in lines.into_iter().enumerate() {
             write_port(&mut board, base + 1, second);
             // Bit 0 selects a write, bit 3 is the data.
             write_port(&mut board, base, first | 0x09);
             assert_eq!(
-                board.ram().iter().position(|&bit| bit == 1),
+                board.ram().bytes().iter().position(|&bit| bit == 1),
                 Some(1 << line)
             );
             // While the line says write, the RAM does not drive bit 7.
@@ -400,7 +407,7 @@ fn the_one_bit_ram_hangs_on_two_ports() {
             write_port(&mut board, base, first | 0x01);
             write_port(&mut board, base, first);
             assert_eq!(read_port(&mut board, base), Some(first));
-            assert!(board.ram().iter().all(|&bit| bit == 0));
+            assert!(board.ram().bytes().iter().all(|&bit| bit == 0));
         }
         // The other board's ports are silent.
         assert_eq!(read_port(&mut board, base ^ 0x04), None);
@@ -421,7 +428,7 @@ fn read_memory(board: &mut SmiBoard, address: u16) -> Option<u8> {
 fn the_multi_cartridge_banks_8_kib_and_4_kib_steps() {
     // Every 4 KiB block holds its own number.
     let rom: Vec<u8> = (0..64_u8).flat_map(|block| [block; 0x1000]).collect();
-    let mut board = SmiBoard::multi(rom.into_boxed_slice());
+    let mut board = SmiBoard::multi(rom.into_boxed_slice(), RAM_ID);
     for bank in 0..32_u8 {
         for half in 0..2_u8 {
             write_memory(&mut board, 0x3abc, bank | half << 5);
@@ -439,7 +446,7 @@ fn the_multi_cartridge_banks_8_kib_and_4_kib_steps() {
 
 #[test]
 fn the_ram_board_switches_its_light() {
-    let mut board = SmiBoard::with_ram(Box::new([0; 0x1800]), RAM_BASE, RAM_LEN);
+    let mut board = SmiBoard::with_ram(Box::new([0; 0x1800]), RAM_BASE, RAM_LEN, RAM_ID);
     write_memory(&mut board, 0x8000, 0);
     assert!(board.latches().light);
     write_memory(&mut board, 0x3000, 0);

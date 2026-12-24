@@ -819,7 +819,7 @@ impl Settings {
                 *row = sms_row(board, &config.settings, &self.default_folder);
             }
         } else {
-            let cached_sms_rows = self.page.rows.split_off(page_slots().count());
+            let cached_sms_rows = self.page.rows.split_off(Slot::ALL.len());
             self.page = page_with_sms_rows(&config.settings, &self.default_folder, cached_sms_rows);
         }
         saved
@@ -992,7 +992,7 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         System::Jaguar => jag::Slot::from_key(key).is_some_and(jag::Slot::cartridge),
         System::JaguarCd => jag::Slot::from_key(key).is_some_and(jag::Slot::disc),
         System::PcEngineLd => key == pceld::BIOS,
-        System::Gba => key == Slot::GbaBios.key(),
+        System::GameBoyAdvance => key == Slot::GbaBios.key(),
         System::PcEngineCd => pcecd::Card::from_key(key).is_some(),
         System::Snes => {
             key == Slot::SnesIpl.key() || key == Slot::SgbBios.key() || key == Slot::Sgb2Bios.key()
@@ -1164,11 +1164,6 @@ fn snapshot(config: &Config, default_folder: &Path) -> BiosPage {
     page
 }
 
-/// Slots listed on the BIOS page, in row order.
-fn page_slots() -> impl Iterator<Item = Slot> {
-    Slot::ALL.iter().copied().filter(|slot| !slot.is_a8())
-}
-
 #[allow(clippy::too_many_lines)] // Build the BIOS rows in slot order.
 fn page_with_sms_rows(
     config: &Config,
@@ -1183,13 +1178,22 @@ fn page_with_sms_rows(
             Some(format!("Could not scan the BIOS folder. {error}")),
         ),
     };
-    let mut rows: Vec<_> = page_slots()
+    let mut rows: Vec<_> = Slot::ALL
+        .iter()
+        .copied()
         .map(|slot| {
             let (label, detail) = slot_label(slot);
-            let detail = if slot == Slot::A5200Stock {
-                Cow::Owned(top_i18n::t!("settings-bios-detail-a5200-stock-bios"))
-            } else {
-                Cow::Borrowed(detail)
+            let detail = match slot {
+                Slot::A5200Stock => {
+                    Cow::Owned(top_i18n::t!("settings-bios-detail-a5200-stock-bios"))
+                }
+                Slot::A8XegsOs => Cow::Owned(top_i18n::t!("settings-bios-detail-a8-os-16k")),
+                Slot::A8Basic => Cow::Owned(top_i18n::t!("settings-bios-detail-a8-basic")),
+                Slot::A8XegsGame => Cow::Owned(top_i18n::t!("settings-bios-detail-a8-xegs-game")),
+                Slot::A8XegsCombined => {
+                    Cow::Owned(top_i18n::t!("settings-bios-detail-a8-xegs-combined"))
+                }
+                _ => Cow::Borrowed(detail),
             };
             let key = slot.key();
             let mut row = BiosRow {

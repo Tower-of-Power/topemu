@@ -936,6 +936,31 @@ class CrateRegistrationTests(FixtureCase):
                 self.assertEqual(len(errors), 1)
                 self.assertIn("'top-user' may not depend on 'top-format'", errors[0])
 
+    def test_only_top_cart_of_the_core_layer_reads_the_families(self) -> None:
+        def families(root, errors):
+            rules = arch_lint.architecture_rules(root, errors)
+            arch_lint.check_families(root, errors, arch_lint.check_crates(root, errors, rules), rules)
+
+        self.add_crate("top-families", top_arch("library"), {"family/one.rs": "pub const A: u8 = 1;\n"})
+        self.add_dependent("top-cart", "chip", "top-families")
+        self.assertEqual(self.errors_of(families), [])
+        for layer in ("library", "chip", "family", "machine"):
+            with self.subTest(layer=layer):
+                self.add_dependent("top-user", layer, "top-families")
+                self.assertEqual(len(errors := self.errors_of(families)), 1)
+                self.assertIn("'top-user' must not depend on 'top-families'", errors[0])
+        self.add_crate("top-user", top_arch("library"))
+        self.add_dependent("top-families", "library", "top-user")
+        self.assertIn("it depends on no workspace crate", self.errors_of(families)[0])
+
+    def test_family_files_are_formatted(self) -> None:
+        self.add_crate("top-families", top_arch("library"), {"family/one.rs": "pub  const A:u8=1;\n"})
+        rules = arch_lint.architecture_rules(self.root, [])
+        errors = self.errors_of(lambda root, errors: arch_lint.check_families(
+            root, errors, {"top-families": set()}, rules))
+        self.assertEqual(len(errors), 1)
+        self.assertIn("not formatted", errors[0])
+
     def test_library_rejects_every_edge_above_it(self) -> None:
         self.add_crate("top-device", top_arch("chip"))
         self.add_crate("top-family", top_arch("family"))
@@ -1920,6 +1945,72 @@ class SelectorTests(FixtureCase):
             with self.subTest(body=body):
                 errors = self.lint_two(body)
                 self.assertTrue(any(reason in error for error in errors), errors)
+
+    def test_import_of_another_processors_selector_has_its_line(self):
+        errors = self.lint_two("mod tables;\n\nuse crate::Act;")
+        self.assertTrue(any("scc68070/mod.rs:3" in error for error in errors), errors)
+
+    def test_own_actions_follow_the_action_rules(self):
+        def lint(body):
+            self.add_crate("top-m68000", top_arch("chip"), files={
+                "tables.rs": "enum Act { Next }",
+                "scc68070/tables.rs": "enum Act { Next, Own } enum OwnAct { Own, Other }",
+                "scc68070/actions.rs": body,
+            })
+            return self.errors_of(arch_lint.check_action_matches)
+
+        self.assertEqual(lint("match act { OwnAct::Own => a(), OwnAct::Other => b() }"), [])
+        for body, reason in (
+            ("match act { OwnAct::Own => a(), _ => b() }", "wildcard"),
+            ("match act { OwnAct::Own => a() }", "omits Other"),
+            ("match act { OwnAct::Own => a(2), OwnAct::Other => b() }", "numeric literal"),
+        ):
+            with self.subTest(body=body):
+                self.assertTrue(any(reason in error for error in lint(body)))
+
+    def test_only_the_crate_root_names_a_left_out_directory(self):
+        def lint(body, listed="m68000 top-m68000 src/scc68070",
+                 root="pub use scc68070::{Chip, State as Saved};"):
+            write(self.root, arch_lint.LEFT_OUT, f"# section crate directory\n{listed}\n")
+            self.add_crate("top-m68000", top_arch("chip"), files={
+                "lib.rs": f"mod engine;\nmod scc68070;\n{root}\n",
+                "scc68070/mod.rs": "mod tables; use crate::scc68070::tables::Act;",
+                "scc68070/tables.rs": "pub enum Act { Own }",
+                "engine.rs": body,
+            })
+            return self.errors_of(arch_lint.check_left_out_directories)
+
+        for body in ("fn f() {}", "// scc68070\nfn f() { g(\"scc68070\") }", "use crate::State;",
+                     "#[cfg(test)] mod tests { use crate::Chip; }"):
+            with self.subTest(body=body):
+                self.assertEqual(lint(body), [])
+        for body in ("fn f() {}\nuse crate::scc68070::tables::Act;", "\nuse super::scc68070;",
+                     "\nfn f(act: crate::scc68070::tables::Act) {}", "\nfn f(_: crate::Chip) {}",
+                     "\nuse crate::Saved;"):
+            with self.subTest(body=body):
+                errors = lint(body)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn("engine.rs:2", errors[0])
+        # A row that names nothing would leave the rule without effect.
+        self.assertTrue(lint("fn f() {}", "m68000 top-m68000 src/gone"))
+        # A glob would give every item a second name that the rule cannot see.
+        self.assertEqual(lint("fn f() {}", root="pub use engine::*;"), [])
+        for glob in ("pub use scc68070::*;", "pub use crate::scc68070::{tables::*, Chip};",
+                     "use scc68070 as other; pub use other::*;"):
+            with self.subTest(glob=glob):
+                errors = lint("fn f() {}", root=glob)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn("lib.rs:3", errors[0])
+                self.assertIn("glob import", errors[0])
+        good = "m68000 top-m68000 src/scc68070"
+        for bad in ("m68000 top-m68000", f"{good} more", "m68000 top-m68000 scc68070",
+                    "m68000 top-m68000 tests/scc68070", "m68000 top-m68000 src"):
+            with self.subTest(row=bad):
+                errors = lint("\nuse crate::Chip;", f"{bad}\n{good}")
+                # The row after it still counts.
+                self.assertEqual(len(errors), 2, errors)
+                self.assertIn("left-out.txt: line 2:", errors[0])
+                self.assertIn("engine.rs:2", errors[1])
 
     def test_variant_through_the_associated_type(self):
         for path in ("P::Phase", "Self::Phase", "Chip::Phase", "<P::Phase>",

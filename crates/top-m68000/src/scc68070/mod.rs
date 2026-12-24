@@ -10,12 +10,72 @@
 //! `scc68070.json`. The profile has its own actions and conditions; an action
 //! it shares runs the MC68000 body. `state.rs` holds its saved state.
 //!
-//! ## Differences from the MC68000
+//! # Differences from the MC68000
 //!
-//! The overlay is empty, so the profile runs as an MC68000 today. The
-//! differences P1 to P12 and the order they arrive in are in
-//! `docs/research/cdi/m68000-68070-profile.md` §2 and §6.
+//! From the Philips *SCC68070 Product specification*, April 1993, by way of
+//! `docs/research/cdi/scc68070.md`. The numbers P1 to P12 are the design's
+//! (`docs/research/cdi/m68000-68070-profile.md` §2); those not listed are not
+//! in yet.
+//!
+//! 1. **Short frame** (P1). Every exception but bus and address error stacks
+//!    four words: SR, PC high, PC low, then format 0 with the vector number in
+//!    bits 9 to 2. The format word is written last, after an interrupt's
+//!    acknowledge cycle. That order is a choice ([U-4601]).
+//! 2. **`RTE`** (P3) reads the format word first. Format 0 pops the four words.
+//!    Any other raises vector 14 and leaves the frame on the stack; the stacked
+//!    PC is the address of `RTE`. Both details of the error are choices. Format
+//!    `F` raises it too until the long frame exists (P2).
+//! 3. **`CLR`** (P8) to memory writes and does not read first.
+//! 4. **`RESET`** (P10) takes 154 clocks, with the pin edges 146 apart.
+//! 5. **Addresses** (P11) have 32 bits on the bus and in the debugger. The
+//!    family's bus decodes the on-chip ones and cuts the rest to 24.
+//! 6. **Bus and address errors** still stack the MC68000's seven words, with
+//!    the prefetch position as the PC (`fault.rs`).
+//! 7. **Times** (P6, P7). Every instruction and exception has the total of the
+//!    manual's Tables 11 to 23, which `docs/specs/cdi/scc68070-clocks.tsv`
+//!    transcribes. Multiply and divide are constant, and `DIVS` always takes
+//!    its printed maximum ([U-4603]). See below for where the clocks fall.
+//!
+//! # Times
+//!
+//! The manual prints totals and no order, so the place of every internal clock
+//! is a choice ([U-4601]). `tools/tablegen/src/clocks.rs` makes it, and
+//! `CLOCKS` in `tables.rs` holds the result:
+//!
+//! - A bus cycle has 4 clocks. Waits come from the family's bus.
+//! - The address clocks of an operand (3 for `-(An)` and `d16(An)`, 6 for an
+//!   index) go to the idle before its access, or else into the access.
+//! - The idles of the MC68000 keep 2 clocks each while the total allows it. The
+//!   rest goes to the last idle, or else into the last prefetch. Clocks in a
+//!   bus cycle reach the bus as `CycleReq::extra_clocks`.
+//! - A shift step has 3 clocks. A register moved by `MOVEM` has 7 or 11,
+//!   its bus cycles included.
+//!
+//! Not printed, and also choices:
+//!
+//! - Lines A and F take the time of an illegal instruction. A format error takes
+//!   that time after the read of the format word.
+//! - A bus error takes the time of an address error ([U-4603]).
+//! - The 43 clocks of reset end at the first fetch, so the two prefetches come
+//!   on top.
+//! - `NBCD` to memory adds the operand time in full. The manual marks it in a
+//!   way that would leave less time than the bus cycles need ([U-4603]).
+//!
+//! **Longer than printed.** The manual prints one instruction fetch fewer than
+//! the MC68000 makes after a change of flow. These two paths run for as long as
+//! their bus cycles, and the generator refuses any other
+//! (`scc68070.long.txt`):
+//!
+//! | Path | Printed | Taken | Table |
+//! |---|---|---|---|
+//! | `JMP (An)` | 7 | 8 | 20 |
+//! | `RTS` | 15 | 16 | 22 |
+//!
+//! [U-4601]: ../../../../docs/unknowns/U-4601-cdi-scc68070-bus-cycle-placement.md
+//! [U-4603]: ../../../../docs/unknowns/U-4603-cdi-scc68070-timing-table-gaps.md
 
+mod actions;
+mod fault;
 mod state;
 mod tables;
 
@@ -25,7 +85,9 @@ use crate::engine::{RequestTemplate, ResetPulseAction, reset_pulse_action};
 use crate::profile::{Condition, Sealed, Tables};
 use crate::{Edge, Entry, ExceptionEntries, NodeEdges, Scalars, Uop};
 pub use state::Scc68070Scalars;
-use tables::{Act, Cond, DECODE, EDGE_LIST, ENTRIES, EXCEPTIONS, MICRO_OPS, NODE_EDGES};
+use tables::{
+    Act, Body, CLOCKS, Cond, DECODE, EDGE_LIST, ENTRIES, EXCEPTIONS, MICRO_OPS, NODE_EDGES,
+};
 
 /// Philips SCC68070.
 #[derive(Clone, Copy, Debug)]
@@ -54,30 +116,15 @@ static REQUESTS: [Option<RequestTemplate>; MICRO_OPS.len()] = {
     list
 };
 
-/// The MC68000 action whose body runs. The generator refuses a shared action
-/// with other conditions than the MC68000 declares.
-#[inline]
-fn shared(act: Act) -> crate::Act {
-    act.shared().expect("an action of the SCC68070 has a body")
-}
-
-#[inline]
-fn shared_uop(uop: Uop<Act>) -> Uop {
-    Uop {
-        kind: uop.kind,
-        flags: uop.flags,
-        act: shared(uop.act),
-    }
-}
-
 impl Tables for Scc68070 {
     type Act = Act;
     type Cond = Cond;
 
-    const ADDRESS_MASK: u32 = 0x00ff_ffff;
-    const FRAME_BYTES: u32 = 6;
+    const ADDRESS_MASK: u32 = u32::MAX;
+    const FRAME_BYTES: u32 = 8;
     const GROUP0_FRAME_BYTES: u32 = 14;
     const EXCEPTIONS: ExceptionEntries = EXCEPTIONS;
+    const UNTIMED_IDLES: bool = true;
 
     #[inline]
     fn decode(opcode: u16) -> u16 {
@@ -112,12 +159,25 @@ impl Tables for Scc68070 {
         REQUESTS.get(usize::from(pc))
     }
     #[inline]
-    fn clocks(uop: Uop<Act>) -> u16 {
-        uop.kind.clocks()
+    fn clocks(pc: u16, uop: Uop<Act>) -> u16 {
+        let clocks = u16::from(CLOCKS[usize::from(pc)]);
+        // The table has the length of an idle. The rest have it on top.
+        if uop.kind.is_idle() {
+            clocks
+        } else {
+            clocks + uop.kind.clocks()
+        }
+    }
+    #[inline]
+    fn extra_clocks(pc: u16) -> u16 {
+        u16::from(CLOCKS[usize::from(pc)])
     }
     #[inline]
     fn reset_pulse(act: Act) -> Option<ResetPulseAction> {
-        reset_pulse_action(shared(act))
+        match act.body() {
+            Body::Shared(act) => reset_pulse_action(act),
+            Body::Own(_) => None,
+        }
     }
     #[inline]
     fn dispatch(state: &mut Scalars, act: Act, entry: &Entry<Act>, uop: Uop<Act>) -> Cond {
@@ -126,20 +186,28 @@ impl Tables for Scc68070 {
             continuation: entry.continuation,
             segments: entry.segments,
             execute: entry.execute,
-            select: entry.select.map(shared),
+            // Only the engine reads the selector, from the profile's own entry.
+            select: None,
             privileged: entry.privileged,
             size: entry.size,
             ea: entry.ea,
             dst: entry.dst,
         };
-        let cond = state.dispatch(shared(act), &entry, shared_uop(uop));
-        Cond::from_raw(cond.raw()).expect("a shared action returns a shared condition")
+        match act.body() {
+            Body::Shared(act) => {
+                let uop = Uop {
+                    kind: uop.kind,
+                    flags: uop.flags,
+                    act,
+                };
+                let cond = state.dispatch(act, &entry, uop);
+                Cond::from_raw(cond.raw()).expect("a shared action returns a shared condition")
+            }
+            Body::Own(act) => state.dispatch_own(act, &entry, uop.kind),
+        }
     }
-    /// Reads the MC68000's tables by position: right while the forms are the
-    /// same (see the test below).
-    #[inline]
-    fn capture_fault(state: &mut Scalars, req: CycleReq, uop: Uop<Act>, odd: bool) {
-        state.capture_fault(req, shared_uop(uop), odd);
+    fn capture_fault(state: &mut Scalars, req: CycleReq, uop: Uop<Act>, _odd: bool) {
+        fault::capture(state, req, uop);
     }
 }
 
@@ -155,48 +223,24 @@ mod tests {
     use top_state::{Stateful, file::CpuImage};
     use top_time::{ClockDef, DomainId, Ratio};
 
-    use super::{
-        DECODE, EDGE_LIST, ENTRIES, EXCEPTIONS, MICRO_OPS, NODE_EDGES, Scc68070, Scc68070Scalars,
-        shared,
-    };
+    use super::{DECODE, ENTRIES, EXCEPTIONS, Scc68070, Scc68070Scalars};
     use crate::{Config, Cpu, M68000, Registers, Scalars};
 
-    /// `capture_fault` and the fault-time rules read the MC68000's tables with
-    /// this profile's positions. The change that breaks this test must give the
-    /// profile its own.
+    /// The overlay replaces cycle sequences only: every opcode keeps its form
+    /// and operands, under another continuation.
     #[test]
-    fn positions_are_the_mc68000s() {
+    fn decoding_is_the_mc68000s() {
         assert_eq!(DECODE, crate::DECODE);
         assert_eq!(EXCEPTIONS, crate::EXCEPTIONS);
         assert_eq!(ENTRIES.len(), crate::ENTRIES.len());
         for (own, base) in ENTRIES.iter().zip(&crate::ENTRIES) {
             assert_eq!(
-                (own.id, own.segments, own.execute, own.size, own.ea, own.dst),
-                (
-                    base.id,
-                    base.segments,
-                    base.execute,
-                    base.size,
-                    base.ea,
-                    base.dst
-                )
+                (own.id, own.size, own.ea, own.dst),
+                (base.id, base.size, base.ea, base.dst)
             );
             assert_eq!(own.privileged, base.privileged, "{}", own.id);
-            // The same form is another continuation on another processor.
             assert_ne!(own.continuation, base.continuation, "{}", own.id);
         }
-        assert_eq!(MICRO_OPS.len(), crate::MICRO_OPS.len());
-        for (own, base) in MICRO_OPS.iter().zip(&crate::MICRO_OPS) {
-            assert_eq!(
-                (own.kind.raw(), own.flags, shared(own.act).raw()),
-                (base.kind.raw(), base.flags, base.act.raw())
-            );
-        }
-        assert_eq!(
-            format!("{NODE_EDGES:?}"),
-            format!("{:?}", crate::NODE_EDGES)
-        );
-        assert_eq!(format!("{EDGE_LIST:?}"), format!("{:?}", crate::EDGE_LIST));
     }
 
     #[test]

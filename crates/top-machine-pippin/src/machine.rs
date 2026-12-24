@@ -4,19 +4,20 @@
 use alloc::boxed::Box;
 use core::fmt;
 
+use top_cuda::{Kept, Power};
 use top_pippin::{
     memory::{Memory, MemoryError, MemoryIds},
     model::Model,
 };
 use top_ppc::{Cpu, Insn, Observer, Op, Registers, Step, cost};
 use top_state::MemId;
-use top_time::{PippinTimebase, Time};
+use top_time::{PippinTimebase, Time, civil::CivilTime};
 
 use crate::{
     PROCESSOR_REVISION,
     board::Board,
     reach::{Refusal, Refused},
-    state::Parameters,
+    state::{Parameters, power_on},
 };
 
 /// Clocks to enter an exception (crate note 3).
@@ -37,6 +38,41 @@ const MEMORY_IDS: MemoryIds = MemoryIds {
     },
 };
 
+/// Everything a console starts with.
+pub struct Launch<'a> {
+    pub model: Model,
+    /// Mebibytes of the memory module, 0 for none.
+    pub module_mib: usize,
+    pub rom: Box<[u8]>,
+    /// What the battery kept. A new console has an empty parameter memory.
+    pub kept: Option<&'a Kept>,
+    /// What the flash storage holds, 128 KiB in the order of the chip. A new
+    /// console has an erased one (crate note 30).
+    pub flash: Option<&'a [u8]>,
+    /// Date and time at tick zero, for a clock that does not go on from
+    /// `kept` (ADR-0069 §3).
+    pub now: CivilTime,
+    /// Seconds that the clock of `kept` ran since it was saved. With `None`
+    /// it takes `now` instead. Means nothing without `kept`.
+    pub away: Option<u64>,
+}
+
+impl Launch<'_> {
+    /// A new console without a memory module.
+    #[must_use]
+    pub const fn new(model: Model, rom: Box<[u8]>, now: CivilTime) -> Self {
+        Self {
+            model,
+            module_mib: 0,
+            rom,
+            kept: None,
+            flash: None,
+            now,
+            away: None,
+        }
+    }
+}
+
 /// Why a machine was not built.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BuildError {
@@ -45,6 +81,8 @@ pub enum BuildError {
     Memory { model: Model, module_mib: usize },
     /// The ROM image does not have 4 MiB.
     RomSize,
+    /// The image of the flash storage does not have 128 KiB.
+    FlashSize,
 }
 
 impl fmt::Display for BuildError {
@@ -55,6 +93,7 @@ impl fmt::Display for BuildError {
                 "the memory of the {model:?} with a module of {module_mib} MiB is not known"
             ),
             Self::RomSize => f.write_str("the ROM image does not have 4 MiB"),
+            Self::FlashSize => f.write_str("the image of the flash storage does not have 128 KiB"),
         }
     }
 }
@@ -100,7 +139,7 @@ pub struct Machine {
     pub(crate) clock: u64,
     /// Clocks already spent on the open instruction.
     pub(crate) spent: u32,
-    /// The processor is in the checkstop state.
+    /// The processor stands still (crate notes 8 and 22).
     pub(crate) halted: bool,
     /// The last refusal. It is a report and not a part of the state.
     pub(crate) refused: Option<Refused>,
@@ -109,25 +148,47 @@ pub struct Machine {
 }
 
 impl Machine {
-    /// A console with a memory module of `module_mib` mebibytes, 0 for none.
-    /// The caller has identified the ROM image; only its size is checked
-    /// here.
+    /// A console at tick zero. The caller has identified the ROM image; only
+    /// its size is checked here.
     ///
     /// # Errors
     /// Refuses a model or a module whose memory is not known, and an image
     /// of another size.
-    pub fn new(model: Model, module_mib: usize, rom: Box<[u8]>) -> Result<Self, BuildError> {
+    pub fn new(launch: Launch<'_>) -> Result<Self, BuildError> {
+        let Launch {
+            model,
+            module_mib,
+            rom,
+            kept,
+            flash,
+            now,
+            away,
+        } = launch;
         let unknown = BuildError::Memory { model, module_mib };
         let banks = model.banks(module_mib).ok_or(unknown)?;
         let params = Parameters::new(model, banks, &rom);
-        let memory = Memory::new(MEMORY_IDS, banks, rom).map_err(|error| match error {
+        let mut memory = Memory::new(MEMORY_IDS, banks, rom).map_err(|error| match error {
             MemoryError::RomSize => BuildError::RomSize,
             MemoryError::RamSize => unknown,
         })?;
+        power_on(memory.ram_mut());
+        power_on(memory.frame_buffer_mut());
+        let mut board = Board::new(memory);
+        if flash.is_some_and(|image| !board.flash.set_image(image)) {
+            return Err(BuildError::FlashSize);
+        }
+        let cuda = &mut board.desktop.cuda;
+        if let Some(kept) = kept {
+            cuda.restore(kept);
+        }
+        match (kept, away) {
+            (Some(_), Some(away)) => cuda.advance(away),
+            _ => cuda.set_date(now),
+        }
         Ok(Self {
             params,
             cpu: Cpu::new(PROCESSOR_REVISION),
-            board: Board::new(memory),
+            board,
             clock: 0,
             spent: 0,
             halted: false,
@@ -158,7 +219,8 @@ impl Machine {
         Time::pippin(self.clock * PippinTimebase::CORE_CLOCK)
     }
 
-    /// Whether the processor is in the checkstop state (crate note 8).
+    /// Whether the processor stands still: in the checkstop state (crate note
+    /// 8), or because the console is off (crate note 22).
     #[must_use]
     pub const fn is_halted(&self) -> bool {
         self.halted
@@ -170,8 +232,10 @@ impl Machine {
         self.refused.filter(|refused| refused.clock == self.clock)
     }
 
-    /// Presses the reset button (crate note 9).
+    /// Presses the reset button (crate note 9), which also starts a console
+    /// that is off.
     pub fn reset(&mut self) {
+        self.board.settle(self.now().edge);
         self.cpu.reset();
         self.board.reset();
         self.spent = 0;
@@ -216,6 +280,17 @@ impl Machine {
 
     /// One round of the order in crate note 1. Returns its clocks.
     fn part(&mut self) -> Result<u32, Refusal> {
+        let now = self.now().edge;
+        self.board.run_devices(now);
+        self.board.sound.run(now);
+        if let Some(power) = self.board.desktop.cuda.take_power() {
+            // Crate note 22.
+            self.reset();
+            if power == Power::Off {
+                self.halted = true;
+                self.board.desktop.off = true;
+            }
+        }
         let cpu = &mut self.cpu;
         self.board
             .serve_channels(|address, bytes| cpu.snoop_write(address, bytes));

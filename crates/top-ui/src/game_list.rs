@@ -29,7 +29,7 @@ pub use soundtrack::{
     AudioTrack, NOW_PLAYING_HEIGHT, SECTORS_PER_SECOND, Soundtrack, SoundtrackCommand, Transport,
     album_time, track_time,
 };
-pub use systems::{System, SystemInfo};
+pub use systems::{System, system_color};
 pub(crate) use tv::{TvPictures, system_gradient};
 pub use view::{Column, ColumnStyle, LibraryView, Sort, TileSize, ViewMode};
 
@@ -231,16 +231,20 @@ pub enum ConsoleBoot {
     NeoGeoCd,
     Tdo,
     PcFx,
+    XegsGame,
+    XegsBasic,
 }
 
 impl ConsoleBoot {
     /// Every one, in the order the menus list them.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::MegaLdUsa,
         Self::MegaLdJapan,
         Self::NeoGeoCd,
         Self::Tdo,
         Self::PcFx,
+        Self::XegsGame,
+        Self::XegsBasic,
     ];
 
     /// The catalogue message that names the item (`shell.ftl`).
@@ -252,6 +256,8 @@ impl ConsoleBoot {
             Self::NeoGeoCd => "shell-menu-console-neo-geo-cd",
             Self::Tdo => "tdo-start-console",
             Self::PcFx => "pcfx-start-console",
+            Self::XegsGame => "a8-menu-start-game",
+            Self::XegsBasic => "a8-menu-start-basic",
         }
     }
 }

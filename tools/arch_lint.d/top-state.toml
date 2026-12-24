@@ -1,3 +1,4 @@
 # SPDX-License-Identifier: MPL-2.0
 [crates.top-state]
 deps = ["top-state-derive", "top-time"]
+test_only_external_deps = ["lz4_flex", "perf-event"]

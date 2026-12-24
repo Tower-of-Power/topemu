@@ -75,13 +75,17 @@
 //!     with copies of its last vertex and stored, and everything up to the end
 //!     of the list is ignored. (measured for polygons with two or more
 //!     vertices; one sequence with three such errors stores more, U-5224)
+//! 13. `TA_LIST_CONT` starts a further pass of the same frame. It resets what
+//!     `TA_LIST_INIT` resets, but leaves `TA_NEXT_OPB` and `TA_ITP_CURRENT`
+//!     alone, so new blocks and parameters follow those of the pass before.
+//!     The program must have moved `TA_OL_BASE`. (official \[3] §3.7.3.4,
+//!     §8.4.2, confidence high)
 //!
 //! ## Known unknowns
 //!
 //! U-5224 (errors), U-5233 (blocks of different sizes) and U-5234 (mixed clip
 //! modes). Object list set
-//! parameters are ignored. `TA_LIST_CONT` and the contents of `TA_OL_POINTERS`
-//! are not implemented. Tiles past the 600 pointers of the chip get no list.
+//! parameters are ignored. The contents of `TA_OL_POINTERS` are not implemented. Tiles past the 600 pointers of the chip get no list.
 //!
 //! ## References
 //!
@@ -89,6 +93,7 @@
 //!    `test/testta.c`, `test/testta*.data`. <https://github.com/lxdream/lxdream>
 //! 2. `KallistiOS`, `pvr_misc.c` and `pvr_buffers.c`.
 //!    <https://github.com/KallistiOS/KallistiOS>
+//! 3. Sega Enterprises, *Dreamcast / `Dev.Box` System Architecture*.
 
 use top_pvr2_format::param::{
     Colour, ListType, ModifierTriangle, Pcw, PolygonGlobal, PolygonKind, SpriteGlobal,
@@ -894,11 +899,7 @@ impl TileAccelerator {
 
     /// `TA_LIST_INIT`: starts a frame (quirk 10).
     pub fn list_init(&mut self, regs: &mut CoreRegs) {
-        self.input.start();
-        self.output = Output {
-            faces: self.output.faces,
-            ..Output::START
-        };
+        self.list_continue();
         regs.set_status(TA_ITP_CURRENT, regs.read(TA_ISP_BASE) & WORD_ADDRESS);
         let alloc = TaAllocCtrl(regs.read(TA_ALLOC_CTRL));
         let mut next = (regs.read(TA_NEXT_OPB_INIT) & BLOCK_ADDRESS) / 4;
@@ -906,6 +907,15 @@ impl TileAccelerator {
             next = next.wrapping_sub(alloc.block_words(0)) & (WORD_ADDRESS / 4);
         }
         regs.set_status(TA_NEXT_OPB, next);
+    }
+
+    /// `TA_LIST_CONT`: starts a further pass of the frame (quirk 13).
+    pub fn list_continue(&mut self) {
+        self.input.start();
+        self.output = Output {
+            faces: self.output.faces,
+            ..Output::START
+        };
     }
 
     /// Takes one unit of the polygon path. `memory` is the texture memory in

@@ -6,6 +6,7 @@ use core::num::NonZeroU64;
 
 use top_bus::av::{SourceLine, SourceSpan};
 use top_core::{Play, RunOutcome};
+use top_disc::DiscSet;
 use top_psx::{Board, ConsoleProfile, ConsoleRegion};
 
 use super::*;
@@ -33,7 +34,13 @@ fn program(mode: u32) -> System<Psx> {
     program.store(GP1, 0x0800_0000 | mode);
     program.store(GP1, 0x0300_0000);
     let profile = ConsoleProfile::new(Board::Pu18, ConsoleRegion::NorthAmerica);
-    Psx::power_on(profile, program.image(), NonZeroU64::MIN).unwrap()
+    Psx::power_on(
+        profile,
+        program.image(),
+        DiscSet::default(),
+        NonZeroU64::MIN,
+    )
+    .unwrap()
 }
 
 /// Runs to the next end of a field and shows the field to `check`.

@@ -11,7 +11,9 @@ description = "Sega GD-ROM drive register and packet command model for TopEmu"
 workspace = true
 
 [dependencies]
+top-disc = { path = "../top-disc" }
 top-state = { path = "../top-state" }
 
 [package.metadata.top-arch]
 layer = "chip"
+deps = ["top-disc"]

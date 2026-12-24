@@ -38,11 +38,11 @@ use top_session::{
     gba::{
         GbaFirmware,
         link::{GbaLinkSeatBoot, GbaLinkSeatOutput, GbaLinkSession},
-        saves::{GbaSaveKey, GbaSaves, RtcTrailer},
+        saves::{GbaSaveKey, GbaSaves},
     },
 };
 
-use super::{FIELD_EDGES, GbaLaunchParams, now_unix_seconds, resolve_pak, seed_clock};
+use super::{ClockRecord, FIELD_EDGES, GbaLaunchParams, resolve_pak, seed_clock};
 use crate::{
     Clock, FrameReceiver, Runtime, RuntimeOptions,
     io_worker::{SaveWorker, atomic_replace},
@@ -163,7 +163,7 @@ impl Battery {
 struct SeatFiles {
     battery: Option<Battery>,
     /// Where the clock record goes; `None` when nothing is stored.
-    clock: Option<PathBuf>,
+    clock: Option<(PathBuf, ClockRecord)>,
 }
 
 /// The runtime session of a linked desk.
@@ -232,9 +232,12 @@ fn boot_seat(
         }
         if pak.profile().rtc {
             let record = read_seat_file(folder, &key.rtc_filename(), &standalone.rtc_filename())?;
-            let (rtc, stored) = seed_clock(params.clock, true, &key, record.as_deref())?;
+            let (rtc, utc) = seed_clock(params.clock, true, &key, record.as_deref())?;
             cold.rtc = rtc;
-            files.clock = stored.then(|| folder.join(key.rtc_filename()));
+            files.clock = utc.map(|utc| {
+                let path = folder.join(key.rtc_filename());
+                (path, ClockRecord::new(utc, GbaCut::default()))
+            });
         }
     }
     Ok((
@@ -393,12 +396,11 @@ impl GbaLinkDesktop {
             if let Some(battery) = &mut files.battery {
                 result = result.and(battery.flush(confirmed.map(|save| save.bytes)));
             }
-            if let Some(path) = &files.clock
+            if let Some((path, record)) = &files.clock
                 && let Some(clock) = confirmed.and_then(|save| save.rtc)
-                && let Some(now) = now_unix_seconds()
+                && let Some(bytes) = record.encode(clock, self.session.cut())
             {
-                let record = RtcTrailer::capture(clock, now).encode();
-                result = result.and(atomic_replace(path, &record));
+                result = result.and(atomic_replace(path, &bytes));
             }
         }
         result
@@ -716,7 +718,7 @@ impl Runtime {
 mod tests {
     use super::{
         super::{
-            GbaClockStart, GbaEntry, GbaFirmwareSource, GbaPresentation, Overrides,
+            GBA_FIXED_CLOCK, GbaEntry, GbaFirmwareSource, GbaPresentation, Overrides,
             resolve_firmware,
         },
         *,
@@ -745,7 +747,7 @@ mod tests {
                 )
                 .unwrap(),
                 overrides: Overrides::default(),
-                clock: GbaClockStart::Fixed,
+                clock: GBA_FIXED_CLOCK,
                 presentation: GbaPresentation::default(),
                 log_ports: false,
             },

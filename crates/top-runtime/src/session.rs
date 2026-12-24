@@ -12,11 +12,11 @@ use top_host_api::{
 };
 use top_session::{
     A2600Session, DebugSession, Directory, GgPairSession, GgSeat, GuardError, MediumIdentity,
-    PauseHandle, WriteAck, guarded_load, inspect_slot,
+    PauseHandle, WriteAck, guarded_load, inspect_slot, wrap_slot,
 };
 use top_workbench::{Console, DigestScheme, DurableImage, Medium, ReplayLaw};
 
-use crate::launch::md;
+use crate::launch::{md, odyssey};
 
 /// What a session says about its own settings, read at one command boundary.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -121,6 +121,7 @@ runtime_rewind!(GgPairSession, GgPairSession::integrity_mode);
 runtime_rewind!(top_session::gb_pair::GbPairSession, no_integrity_gate);
 runtime_rewind!(top_session::gb_quad::GbQuadSession, no_integrity_gate);
 runtime_rewind!(top_session::GamecomSession, no_integrity_gate);
+runtime_rewind!(top_session::OdysseySession, no_integrity_gate);
 runtime_rewind!(
     top_session::SmsSession,
     top_session::SmsSession::integrity_mode
@@ -500,6 +501,11 @@ pub trait RuntimeSession {
         None
     }
 
+    /// An Atari XEGS's keyboard peripheral and console keys at the present cut.
+    fn a8_observed(&self) -> Option<crate::input::A8Observed> {
+        None
+    }
+
     /// The cassette deck, while a Supercharger is running.
     fn tape(&self) -> Option<top_host_api::TapeStatus> {
         None
@@ -622,6 +628,25 @@ pub trait RuntimeSession {
     }
 
     fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        None
+    }
+
+    /// The declared save media (ADR-0070 §2.10). A family with a list answers
+    /// here, and has none of the methods for single stores.
+    fn saves(&mut self) -> Option<&mut top_session::save_set::SaveSet> {
+        None
+    }
+
+    /// The files of [`Self::saves`]. The driver takes them once, after the
+    /// start. `None` for a session without a folder of saves and a sealed one.
+    fn take_save_store(&mut self) -> Option<crate::save_media::SaveStore> {
+        None
+    }
+
+    /// The clock part that goes beside the memory of a medium, for the host's
+    /// time in seconds since 1970. `None` leaves the file as it is (ADR-0070
+    /// C3).
+    fn save_clock(&mut self, _id: top_host_api::SaveId, _utc: u64) -> Option<Vec<u8>> {
         None
     }
 
@@ -871,7 +896,59 @@ impl RuntimeSession for top_session::SnesSession {
     }
 }
 
+/// The answer to a player's save: `file`, which `save_user` just gave, if it can
+/// be listed as a slot, and otherwise `file` in an envelope that can. Whoever
+/// loads the answer takes the file out again with [`top_session::slot_file`].
+pub(crate) fn listable(
+    session: &mut dyn RuntimeSession,
+    label: &str,
+    file: Vec<u8>,
+) -> Result<Vec<u8>, StateError> {
+    if inspect_slot(&file, &mut Directory::new(128)).is_ok() {
+        return Ok(file);
+    }
+    let field = pictured_field(session);
+    let content = content_digest(session.manifest_consoles().as_deref().unwrap_or_default());
+    wrap_slot(field, content, label, session.restored_picture(), &file)
+}
+
+/// The number of the field that ended at the cut, by the machine's own clock. A
+/// session's own count may start again after a load. It counts fields of the
+/// nominal length.
+fn pictured_field(session: &mut dyn RuntimeSession) -> u64 {
+    let (fields, ticks) = (
+        session.core().av_info().fps,
+        session.ticks_per_second_ratio(),
+    );
+    let ended = || {
+        let above = u128::from(session.cut().edge)
+            .checked_mul(fields.numerator.into())?
+            .checked_mul(ticks.denominator.get().into())?;
+        let below = u128::from(fields.denominator.get()) * u128::from(ticks.numerator);
+        u64::try_from((above + below / 2).checked_div(below)?).ok()
+    };
+    ended().unwrap_or(0).saturating_sub(1)
+}
+
+/// The digest of the only medium, or one of all of them in order. Zeros if the
+/// session names none. A battery is not part of it.
+fn content_digest(consoles: &[Console]) -> [u8; 32] {
+    let digests: Vec<_> = consoles
+        .iter()
+        .flat_map(|console| &console.media)
+        .map(|medium| medium.digest)
+        .collect();
+    match digests[..] {
+        [] => [0; 32],
+        [only] => only,
+        _ => Sha256::digest(digests.concat()).into(),
+    }
+}
+
 /// The user state of a session at a field boundary.
+///
+/// It is for the host's own use and never listed, so here and in [`restore`] it
+/// has no envelope ([`listable`]).
 pub(crate) fn checkpoint(session: &mut dyn RuntimeSession) -> Result<Vec<u8>, StateError> {
     // A user save holds a picture. A machine that has run no field since
     // power-on or since a load has none.
@@ -1330,6 +1407,10 @@ impl RuntimeSession for top_session::SmsSession {
 }
 
 impl RuntimeSession for top_session::A2600Session {
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+
     fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
         Some(self.cheats())
     }
@@ -1464,6 +1545,10 @@ fn a7800_window(session: &top_session::A7800Session) -> (usize, usize, usize, us
 }
 
 impl RuntimeSession for top_session::A7800Session {
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+
     fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
         Some(self.cheats())
     }
@@ -2357,6 +2442,35 @@ impl RuntimeSession for top_session::A8Session {
         self
     }
 
+    fn a8_observed(&self) -> Option<crate::input::A8Observed> {
+        Some(crate::input::A8Observed {
+            keyboard: self.keyboard_connected(),
+            console: self.console_contacts(),
+        })
+    }
+
+    fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
+        let gun = Some(crate::input::A8_LIGHT_GUN);
+        if self.port_one_device() != gun && self.port_two_device() != gun {
+            return None;
+        }
+        let picture = self.retained_picture()?;
+        // The aim covers the displayable window: the whole picture, or its
+        // place inside the full raster.
+        let [beam_width, beam_height] = crate::input::A8_GUN_BEAM;
+        let shown = [u32::from(beam_width) * 2, u32::from(beam_height)];
+        let origin = if picture.width > shown[0] {
+            [68, 8]
+        } else {
+            [0, 0]
+        };
+        Some(top_host_api::GunGeometry {
+            source: [picture.width, picture.height],
+            active: [origin[0], origin[1], shown[0], shown[1]],
+            beam: crate::input::A8_GUN_BEAM,
+        })
+    }
+
     fn cut(&self) -> Time {
         top_session::A8Session::cut(self)
     }
@@ -2724,6 +2838,52 @@ impl RuntimeSession for top_session::IntvSession {
 
     fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
         self.digests()
+    }
+}
+
+impl RuntimeSession for top_session::OdysseySession {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+
+    fn cut(&self) -> Time {
+        top_session::OdysseySession::cut(self)
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        top_session::OdysseySession::ticks_per_second()
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        top_session::OdysseySession::state_hash(self)
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(odyssey::replay_law(self))
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        Some(vec![odyssey::console(self.config())])
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.av_info().height)
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 0)
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 1)
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(self)
     }
 }
 

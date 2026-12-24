@@ -68,7 +68,10 @@ use top_host_api::{
 };
 use top_state::file::{FillProfile, LoadReport};
 
-use crate::{FrameDigests, IntegrityClaim, SnesDebugSession, state::Buffer, system::stopped};
+use crate::{
+    FrameDigests, HostedRewindPicture, IntegrityClaim, SnesDebugSession, hosted_rewind,
+    state::Buffer, system::stopped,
+};
 
 mod movie;
 mod netplay;
@@ -352,6 +355,9 @@ pub enum SnesBootError {
     InvalidPeripheral,
 }
 
+/// The picture of a rewind cut and how it was presented.
+type StoredPicture = hosted_rewind::StoredPicture<(FieldInfo, SnesPresentationInfo)>;
+
 struct Picture {
     present: SnesPresentBuffer,
     pixels: Vec<[u8; 4]>,
@@ -407,6 +413,29 @@ impl Picture {
         self.height = u32::from(pres.height);
         self.info = Some(host_info);
         self.pres = Some(pres);
+    }
+
+    /// The picture for the rewind history, if the field that ends at `cut` drew it.
+    fn store(&self, cut: Time) -> Option<StoredPicture> {
+        let info = self.info.filter(|info| info.end == cut)?;
+        let pixels = HostedRewindPicture::copy_of(&self.frame()?);
+        Some(StoredPicture::new(Arc::new(pixels), (info, self.pres?)))
+    }
+
+    /// Show the picture of a rewind cut. A damaged picture loses only itself:
+    /// the machine state is intact.
+    fn restore(&mut self, stored: &StoredPicture) {
+        let Ok(picture) = stored.pixels() else {
+            return;
+        };
+        let shown = self.pixels.as_flattened_mut();
+        if let Some(shown) = shown.get_mut(..picture.pixels.len()) {
+            shown.copy_from_slice(&picture.pixels);
+            self.width = picture.width;
+            self.height = picture.height;
+            self.info = Some(stored.about.0);
+            self.pres = Some(stored.about.1);
+        }
     }
 
     fn frame(&self) -> Option<FrameRef<'_>> {
