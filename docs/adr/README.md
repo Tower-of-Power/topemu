@@ -57,7 +57,6 @@ same one. A row leaves the table when its ADR merges. The slug is the one in
 
 | Number | Reserved for | Slug |
 | --- | --- | --- |
-| 0047 | Magnavox Odyssey family | `odyssey` |
 | 0049 | Fairchild Channel F family | `channelf` |
 | 0050 | Intellivision family | `intv` |
 | 0051 | WonderSwan family | `wswan` |

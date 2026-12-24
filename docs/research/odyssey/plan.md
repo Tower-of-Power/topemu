@@ -12,7 +12,8 @@
   ADR-0002 (time), ADR-0003 (state), ADR-0005 (presentation), ADR-0031
   (video spans), ADR-0039 and `top-machine-a8` (the newest family pattern),
   ADR-0043 (packs).
-- Slug: `odyssey`. Proposed machine tag: `ODY1`.
+- Slug: `odyssey`. Machine tag `ODY1`; the family record is
+  [ADR-0047](../../adr/0047-magnavox-odyssey-family.md).
 
 ## 1. What is different about this system
 
@@ -72,8 +73,7 @@ project already has (161,079,525 ticks per second) with a nominal line of
 10,238 ticks (15,733.5 Hz, 0.003 % from the target). Rejected: a new grid
 in which 15,734 Hz is exact (for instance 241,674,240 Hz): it buys
 nothing for an oscillator with no exact frequency and costs a new domain.
-The guardian decides whether the machine still needs its own `DomainId`
-(KERNEL-GAP K5).
+The machine uses `DomainId::Md` and adds no domain (ADR-0047 §2).
 
 **D5. Two timing profiles for the vertical oscillator.** *Locked* (the
 default): a field is exactly 262 lines, which is 2,682,356 ticks or
@@ -172,7 +172,7 @@ Sizes: S up to half a day of a thread, M one day, L two to three days.
 | R3 | Card behaviour sheet: for each card, the expected picture and reactions, from R1 and the user manual; the acceptance list for T12 | M | R1 |
 | T1 | `top-odyssey` skeleton: modules, state structs, link sets, pin table (this run) | M | — |
 | T2 | `top-machine-odyssey` skeleton: `Machine`, `Config`, state description, identity (this run if time allows) | M | T1 |
-| K0 | Integration numbers from the guardian: machine tag, `SourceId`, domain, workspace membership, schema lock | S | T1, T2 |
+| K0 | Integration numbers (ADR-0047): machine tag, `SourceId`, domain, workspace membership, schema lock | S | T1, T2 |
 | T3 | Timing and sync: line and field periods, locked and free profiles, sync spans | M | T1 |
 | T4 | Spot generators: windows per line from the control voltages, with the provisional curve | M | T3 |
 | T5 | Video output: line edges to spans, three levels, field cut | M | T4, K0, K4 |
@@ -198,14 +198,15 @@ need no decision from outside.
 
 ## 5. Foundations needed from the shared architecture
 
-Each is marked KERNEL-GAP for the guardian.
+An open one is marked KERNEL-GAP for the guardian.
 
 - **K1, KERNEL-GAP: content that is not a file.** The library, the
   launch path and the identity of a session assume a medium with bytes
   and a hash. The Odyssey needs a built-in catalogue entry (card number
   and board profile) that launches with no file, and an identity made of
   the profile and the link set.
-- **K2, KERNEL-GAP: a composition with no bus master.**
+- **K2, decided (#3092, ADR-0047 §4): one nominal master and an empty
+  processor list.** The text below is the original request.
   `ResourceTable::exact` asserts at least one master, and the run loop,
   the debugger and the profiler assume a processor. The Odyssey has none.
   Either the kernel admits zero masters, or the machine declares one
@@ -218,12 +219,13 @@ Each is marked KERNEL-GAP for the guardian.
   place in the input mapping for "knob from a relative device". A shared
   analogue-control description would serve the later systems with dials
   and analogue sticks too.
-- **K4, KERNEL-GAP: a video source that is spans of analogue level.** A
+- **K4, decided (ADR-0063 §§6–7, ADR-0047 §6): the span contract, one
+  code per level.** The original request was: a
   new `SourceId`, a pixel code of three levels, lines whose spans are
   given in ticks with no dot clock, and (free profile) fields whose
-  length is not a whole number of lines. To be checked against ADR-0031,
-  which is still Proposed.
-- **K5, KERNEL-GAP: the time domain.** Reuse of the existing reference
+  length is not a whole number of lines. It still needs
+  step 2 of ADR-0063 (`PixelLayout`, `Light`) on `main`.
+- **K5, decided (ADR-0047 §2): `DomainId::Md`.** The question was: reuse of the existing reference
   grid (D4) or a new `DomainId`; either way a number from the guardian.
 - **K6, KERNEL-GAP: a light probe for light guns that see light.** The
   front end reports the luminance under the pointer over a short window,
