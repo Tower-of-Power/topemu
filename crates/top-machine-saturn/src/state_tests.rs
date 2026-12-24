@@ -9,7 +9,7 @@ use top_saturn::map::BOOT_ROM_BYTES;
 use top_smpc::Area;
 
 use super::*;
-use crate::machine_tests::{machine, machine_in, rom};
+use crate::machine_tests::{machine, machine_in, rom, transfer, until};
 
 #[test]
 fn every_instance_is_registered_in_path_order() {
@@ -110,6 +110,30 @@ fn memory_starts_with_the_fill_of_its_size() {
     let caches = 2 * 0x1000;
     let chips = 0x8_0000 + 2 * 0x4_0000 + 0x8_0000 + 0x1000 + 0x8_0000;
     assert_eq!(bytes, 2 * 0x10_0000 + caches + chips + 0x8000);
+}
+
+#[test]
+fn a_transfer_that_should_have_run_is_refused() {
+    // Between the outer buses, so the processors run on.
+    let rom = rom(false, |code| {
+        transfer(code, 0x0200_0000, 0x05E0_0000, 0x1000);
+    });
+    let mut machine = machine(&rom);
+    until(&mut machine, |machine| {
+        machine.devices.hw.board.dma_at.is_some()
+    });
+    for _ in 0..200 {
+        machine.step().unwrap();
+    }
+    let now = machine.now();
+    let mut scalars = Box::new(machine.scalars());
+    let check = |s: &Scalars| Machine::validate_cut(s, &machine.params, now).is_ok();
+    assert!(check(&scalars));
+    let board = &mut scalars.board;
+    let late = LocalTime::from_clocks(board.scu_free.clocks() - 100);
+    (board.scu_free, board.dma_at) = (late, Some(late));
+    assert!(Machine::validate(&scalars, &machine.params).is_ok());
+    assert!(!check(&scalars));
 }
 
 /// The parts of the check that `validate` leaves to the cut.

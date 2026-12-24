@@ -614,7 +614,7 @@ fn a_clock_change_ends_with_one_nmi_and_keeps_the_line_time() {
 }
 
 /// Start a transfer of level 0 with `bytes` bytes.
-fn transfer(code: &mut Assembly, read: u32, write: u32, bytes: u32) {
+pub(super) fn transfer(code: &mut Assembly, read: u32, write: u32, bytes: u32) {
     code.poke(0x25FE_0000, read)
         .poke(0x25FE_0004, write)
         .poke(0x25FE_0008, bytes)

@@ -22,7 +22,9 @@ use top_vdp1::Vdp1;
 use top_vdp2::Vdp2;
 
 use crate::devices::{SCU_CONFIG, TIE_REVISION, smpc_config, vdp2_config};
-use crate::machine::{Machine, ROOM, latest, processor_config, program_position, runs};
+use crate::machine::{
+    Machine, ROOM, dma_start, latest, processor_config, program_position, runs, waiting_transfer,
+};
 use crate::processor::{Line, LocalTime, NmiLine, ResetLine, SystemClock};
 use crate::sound::{self, SoundPins};
 use crate::{BEHAVIOUR_EPOCH, MACHINE_TAG};
@@ -275,6 +277,12 @@ impl Parameters {
                     bytes: &[self.profile.area as u8],
                 },
                 IdentityField {
+                    name: "processor revisions",
+                    bytes: top_sh7604::CONTINUATION_REVISIONS
+                        .map(u16::to_be_bytes)
+                        .as_flattened(),
+                },
+                IdentityField {
                     name: "timebase revision",
                     bytes: &SaturnTimebase::REVISION.to_be_bytes(),
                 },
@@ -426,14 +434,20 @@ impl Stateful for Machine {
         let board = &s.board;
         let tick = |at: LocalTime| board.clock.origin().time_of(at).edge;
         let processors = [&s.master, &s.slave];
-        let programs = [0, 1].into_iter().all(|index| {
+        let reached = |at: LocalTime| tick(at) >= cut.edge;
+        let masters = [0, 1].into_iter().all(|index| {
+            let cpu = processors[index];
             !runs(board, index)
-                || tick(program_position(board, processors[index], index)) >= cut.edge
+                || reached(program_position(board, cpu, index))
+                    && waiting_transfer(board, cpu).is_none_or(reached)
         });
+        let mut scu = Scu::new(SCU_CONFIG);
+        scu.load_scalars(&s.scu);
+        let transfer = dma_start(board, &scu).is_none_or(reached);
         // The devices have an event in each sample.
         let devices = tick(board.now.after(1)).saturating_add(time.sound_sample()) >= cut.edge;
         let ahead = tick(latest(board, processors)).saturating_sub(cut.edge);
-        if time.is_live(cut) && programs && devices && ahead < ROOM * time.line() {
+        if time.is_live(cut) && masters && transfer && devices && ahead < ROOM * time.line() {
             Ok(())
         } else {
             Err(StateError::InvalidScalar)

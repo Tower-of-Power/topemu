@@ -32,6 +32,7 @@ use top_time::{SaturnClock, SaturnTimebase, Time};
 use top_vdp1::{Vdp1, draw};
 use top_vdp2::{Edge, LineKind, Vdp2};
 
+use crate::machine::dma_start;
 use crate::processor::{LocalTime, SystemClock};
 use crate::sound;
 use crate::state::{BACKUP_PATH, BOARD_PATH, BoardScalars};
@@ -651,12 +652,7 @@ impl Devices {
 
     /// When the next unit of an SCU transfer has its bus.
     pub fn dma_start(&self) -> Option<LocalTime> {
-        let free = if self.scu.dma_on_cpu_bus() {
-            self.hw.board.bus_free
-        } else {
-            self.hw.board.scu_free
-        };
-        self.hw.board.dma_at.map(|at| at.max(free))
+        dma_start(&self.hw.board, &self.scu)
     }
 
     /// Move one unit of an SCU transfer.

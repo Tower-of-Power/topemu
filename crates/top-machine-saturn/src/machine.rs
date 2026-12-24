@@ -38,6 +38,7 @@ use top_bus::{CycleKind, Master, Size, Stop};
 use top_saturn::bus::{Access, Width};
 use top_saturn::map::{ADDRESS_MASK, BOOT_ROM_BYTES};
 use top_saturn::profile::Profile;
+use top_scu::Scu;
 use top_sh7604::isa::{IsaHypotheses, Registers};
 use top_sh7604::{Config, Sh7604};
 use top_smpc::rtc::{Battery, Start};
@@ -220,6 +221,24 @@ fn start_of(board: &BoardScalars, address: u32, clock: LocalTime) -> LocalTime {
     } else {
         clock.max(board.bus_free)
     }
+}
+
+/// When the next unit of an SCU transfer has its bus.
+pub(crate) fn dma_start(board: &BoardScalars, scu: &Scu) -> Option<LocalTime> {
+    let free = if scu.dma_on_cpu_bus() {
+        board.bus_free
+    } else {
+        board.scu_free
+    };
+    board.dma_at.map(|at| at.max(free))
+}
+
+/// The start of an access that the DMA controller in a processor waits for.
+pub(crate) fn waiting_transfer(
+    board: &BoardScalars,
+    cpu: &top_sh7604::Scalars,
+) -> Option<LocalTime> {
+    waiting(cpu)[1].map(|wait| start_of(board, wait.address, wait.clock))
 }
 
 /// Where a processor goes on: what it has reached, or its release from reset
@@ -413,12 +432,9 @@ impl Machine {
         if !self.runs(index) {
             return None;
         }
-        match waiting(cpu.state())[1] {
-            Some(wait) => Some(start_of(self.board(), wait.address, wait.clock)),
-            None => {
-                next_transfer(cpu, self.position(index)).map(|at| at.max(self.board().bus_free))
-            }
-        }
+        waiting_transfer(self.board(), cpu.state()).or_else(|| {
+            next_transfer(cpu, self.position(index)).map(|at| at.max(self.board().bus_free))
+        })
     }
 
     /// Everybody who wants to go on, the next one first (rule 2).
