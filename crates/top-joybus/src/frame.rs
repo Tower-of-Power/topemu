@@ -165,22 +165,22 @@ pub fn run(
         }
         let status = (start + 1) % PIF_RAM_BYTES;
         ram[status] &= marker::LENGTH;
-        let send = usize::from(flags & marker::LENGTH);
+        let length = usize::from(flags & marker::LENGTH);
         let wanted = usize::from(ram[status]);
         let mut sent = [0; marker::LENGTH as usize];
-        for (offset, byte) in sent[..send].iter_mut().enumerate() {
+        for (offset, byte) in sent[..length].iter_mut().enumerate() {
             *byte = ram[(start + 2 + offset) % PIF_RAM_BYTES];
         }
-        let came = match device(channel, Request::Command(&sent[..send]), &mut reply) {
+        let came = match device(channel, Request::Command(&sent[..length]), &mut reply) {
             Answer::NoDevice => {
                 ram[status] |= marker::NO_DEVICE;
                 continue;
             }
             Answer::Silent => 0,
-            Answer::Bytes(length) => length.min(wanted),
+            Answer::Bytes(bytes) => bytes.min(wanted),
         };
         for (offset, byte) in reply[..came].iter().enumerate() {
-            ram[(start + 2 + send + offset) % PIF_RAM_BYTES] = *byte;
+            ram[(start + 2 + length + offset) % PIF_RAM_BYTES] = *byte;
         }
         if came < wanted {
             ram[status] |= marker::TIMEOUT;
