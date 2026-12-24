@@ -20,6 +20,7 @@ No ROM data, captures, private indexes or local library paths are published.
 | Game Boy Advance | [No sweep yet](gba.md) |
 | Neo Geo Pocket / Pocket Color | [No sweep yet](neo-geo-pocket.md) |
 | Neo Geo (AES / MVS) | [No sweep yet; per-revision qualification](neo-geo.md) |
+| Magnavox Odyssey (1972) | [Does not apply: no programs](magnavox-odyssey.md) |
 
 “Runs” means the game ran 2,700 automated fields (~45 s) with a picture and audio.
 It does **not** mean it is fully playable or verified. The sweep uses scripted input;
