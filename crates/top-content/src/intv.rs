@@ -97,7 +97,7 @@ pub fn description_path(source: &Source) -> Option<PathBuf> {
 /// programs keep settings in `.cfg` files, so one without a map says nothing.
 #[must_use]
 pub fn describes(text: &[u8], len: u64) -> bool {
-    let words = u32::try_from(len / 2).ok().filter(|_| len % 2 == 0);
+    let words = u32::try_from(len / 2).ok().filter(|_| len.is_multiple_of(2));
     words.is_some_and(|words| {
         cfg::parse(text)
             .is_ok_and(|read| !read.map.rom.is_empty() && read.map.validate(words).is_ok())
