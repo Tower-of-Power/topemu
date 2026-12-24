@@ -162,7 +162,7 @@ impl Sound {
         length: 0,
         source_shadow: 0,
         length_shadow: 0,
-        control: SoundControl(0),
+        control: 0,
         timer: 0,
     };
 }
