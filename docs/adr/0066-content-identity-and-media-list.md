@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0066 — Content: an identity and a list of media
 
-- Status: Proposed
+- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: #3372, epic #3062; [ADR-0006](0006-frontend-core-contract-and-video-backends.md),
@@ -159,19 +159,25 @@ pub enum Locator {
 
 - L1. A locator says where to get the title. It is never hashed into a content
   identity, a state or a movie.
-- L2. Library rows, recent, favourite, date added and the chosen system store a
-  locator. For `File`, every stored string stays byte for byte what
+- L2. Library rows, recent, favourite, date added and the system a file last ran
+  as (§2.5) store a locator. For `File`, every stored string stays byte for byte what
   `library_meta.rs:187` writes today.
 - L3. A built-in id is text such as `odyssey/card-1`. It is permanent once
   released: it can be retired, never reused.
 - L4. Two locators may have the same content identity. They are two rows with
   the same settings, saves and states, as two copies of one file are today.
+- L5. **Presentation data belongs to the built-in locator**, not to the
+  identity: its name message now, and later things such as a default screen
+  overlay (#3316). Two game rows that share one card differ only there. A
+  difference of name or picture never makes another card, and none of it goes
+  into a key, a state or a movie. What the player changes is a setting and
+  follows the key.
 
 ### 2.3 Content identity
 
 ```rust
 pub struct ContentId {
-    pub profile: Profile,         // the system, by its family slug
+    pub profile: Profile,         // the system, one of a closed list (I8)
     pub media: Vec<MediumId>,     // in the order of §2.6; may be empty
 }
 pub struct MediumId {
@@ -206,6 +212,23 @@ pub struct MediumId {
   it (ADR-0042 §2.15). Mega Drive keeps `cartridge`. A family with one place of
   a kind uses the plain name; a second place adds a number: `cartridge.2`. The
   first is never renamed.
+- I8. **The text of a profile is the key of the system in the library**, the
+  string `System::info().key` gives
+  (`crates/top-ui/src/game_list/systems.rs`): `sega.md`, `sega.32x`,
+  `sega.mcd`, `sega.32xcd`. It is the system and not the family, because one
+  family has several. `all` is a row of the sidebar and not a system. This text
+  is already on disk in `library-meta.toml`. It is permanent like a role: a key
+  of the list is never renamed, and never used again for another system.
+  - The closed list is `Profile` in `top-content`, which cannot see `top-ui`. A
+    test compares the two lists. When ADR-0064 generates the systems, both come
+    from its `SystemDecl::key`, and the texts stay.
+  - The profile of a list is the system of the assembled machine, so one stack
+    has one profile whichever medium was the entry.
+  - The `<slug>` in a key is the family's short word (`gamecom`), as in the file
+    names of today. It is not the profile.
+  - For an image that two systems can run, the player's choice settles the
+    profile before the identity exists. The choice stays under the bare key,
+    which has no profile in it (§2.5).
 
 ### 2.4 The key
 
@@ -228,8 +251,11 @@ The key is the string that settings and file stems use. It is derived from the
   ```
 
   where `text` is a `u64` length and the UTF-8 bytes, and all integers are big
-  endian. From `count` on, these are the bytes `put_media` writes
-  (`crates/top-workbench/src/manifest.rs:278`).
+  endian. **This ADR defines these bytes and test vectors pin them.** From
+  `count` on they equal what `put_media` writes today
+  (`crates/top-workbench/src/manifest.rs:278`). A test checks that, but it is no
+  dependency: if the movie container gets a new version, the key does not move
+  and that test goes.
 - K4. A new family whose title is one ordinary cartridge file uses the bare 64
   digits, like the others. Settings files, save names and the hash index
   already handle that form.
@@ -282,9 +308,16 @@ Family by family:
 | No disc | empty list | the fixed words | as today | nothing |
 
 The bare key does not say the system, and one image can be run as more than one
-system. The choice is stored **under** the key today (`cartridge_system`). It
-stays there: adding the profile to the key would lose the choice and every
-setting beside it.
+system. The choice is stored **under** the key today. It stays there: adding the
+profile to the key would lose the choice and every setting beside it.
+
+Two records on main sound like "the chosen system". They are different, and
+neither moves:
+
+| Record | Kept by | Written | Read by |
+| --- | --- | --- | --- |
+| `cartridge_system`, in the settings of the game | the key | when the player chooses | the **scan**, to classify the file (`library/scanner.rs:580`), and the **start** (`launch.rs:658`) |
+| `system`, in `library-meta.toml` | the locator | at a start, for a file the scan could not settle (`game_switch.rs:832`) | only the list, to put the row under a system (`library_view.rs:349`) |
 
 This is an argument from reading the code. The proof that holds later is step 1
 of §4: fixed vectors for each row, written against the code before it moves.
@@ -313,11 +346,17 @@ must not answer "what is plugged where" a second time.
 | Physical case | Own medium | Attached | Units without a medium | List |
 | --- | --- | --- | --- | --- |
 | Lock-on cartridge with a game on top | the lower cartridge | the upper cartridge | the optional chip on the upper one is part of that medium | `cartridge`, `cartridge.2` |
+| The same stack, opened from the upper cartridge | the upper cartridge, role `cartridge.2` | the lower cartridge, role `cartridge` | as above | `cartridge`, `cartridge.2`: the same list |
 | The same from one combined dump | the dump | none | none | `cartridge`: one file, its own key, as today |
 | 32X with its cartridge | the cartridge | none | the 32X | `cartridge` |
 | Cartridge with a disc in the Mega CD | the cartridge | the disc | the CD unit | `cartridge`, `disc` |
 | Modem with a game on it | the modem | the game | none | `cartridge`, `cartridge.2` |
 | Two systems side by side | – | – | – | **two lists** |
+
+**The role comes from the place in the assembled machine; "own" only decides the
+key.** So the two lock-on entries have different settings and share their
+states. The upper cartridge started alone sits in the console's slot, and its
+role is then `cartridge`.
 
 The last row is ADR-0040's: two seats, each with its own content identity,
 joined by the bench identity. A list of media never spans two consoles. For a
@@ -456,13 +495,16 @@ configuration, as today.
 
 ## 3. The five cases
 
+The profiles of the Odyssey, the Intellivision and the Zeebo are examples until
+the family registers its system. The others are on main.
+
 ### 3.1 A built-in entry with no file: Odyssey
 
 The library shows twelve rows from the build, `odyssey/card-1` and so on.
 
 ```
 locator   BuiltIn("odyssey/card-1")
-profile   odyssey
+profile   magnavox.odyssey
 media     [ card, scheme 2, SHA-256("topemu/odyssey-card/v1" 00 ‖ 64 link bytes), 64 ]
 key       odyssey-card-<the same 64 digits>
 slots     odyssey-card-<…>.slotN.state
@@ -498,7 +540,7 @@ reports the source of the map (`crates/top-content/src/intv.rs:19`, `:79`).
 
 ```
 locator   File(game.bin)       sidecar: game.cfg, stamped in the row
-profile   intv
+profile   mattel.intv
 media     [ cartridge, scheme 1, SHA-256(game.bin), size ]
 key       <64 hex>             the program only
 state     geometry field = the resolved map; manifest = the image
@@ -538,7 +580,7 @@ lists the package, never the directory.
 
 ```
 locator   File(the package)
-profile   zeebo
+profile   zeebo.zeebo
 media     [ package, scheme 2, D, total size of the files ]
 key       zeebo-package-<D>
 
@@ -567,7 +609,7 @@ attached medium with a role of its own.
 
 ```
 locator   File(game.md)                      library-meta key: the path, as today
-profile   md
+profile   sega.md
 media     [ cartridge, scheme 1, SHA-256(bytes), size ]
 key       <64 hex>                           the same as today
 slots     the recorded save name, as today
@@ -582,7 +624,7 @@ Each step is a pull request. None changes the behaviour of an existing family.
 
 | # | Step | Proof |
 | --- | --- | --- |
-| 1 | `ContentId`, `MediumId` and the K3 encoding in `top-content`. Tests pin today's key and slot stem for every row of §2.5, with synthetic bytes, against the code as it is | the vectors pass before any code moves; the row bytes equal those of `put_media` |
+| 1 | `ContentId`, `MediumId` and the K3 encoding in `top-content`. Tests pin today's key and slot stem for every row of §2.5, with synthetic bytes, against the code as it is | the vectors pass before any code moves; the row bytes equal those of `put_media`; K3 vectors include one list under two profiles of one family (`sega.md`, `sega.32x`), with different results |
 | 2 | One key table in `top-runtime`; the family modules call it | the vectors of step 1, unedited |
 | 3 | `Locator` in library rows, recent, favourite and start requests, with `File` only | a stored `library-meta.toml` and a version 4 cache read and write back byte for byte |
 | 4 | Built-in entries: the declaration, the merge into the list, the `builtin` table, the row without a file | with no family declaring any, the list is unchanged; a test family gives one row that can be marked and that survives a rescan |
@@ -596,6 +638,9 @@ Each step is a pull request. None changes the behaviour of an existing family.
 Step 2 can follow later without delaying it. The step also needs the family's
 session and desktop registration, and its picture and inputs, which have their
 own issues. Without inputs it starts and cannot be played.
+
+**Turns.** Steps 3, 4 and 9 change the desktop across many files, and each asks
+for the guardian's turn. Step 1 needs none.
 
 The Zeebo package comes with the family's importer and is not a step here. It
 needs 1 to 3.
@@ -646,8 +691,8 @@ needs 1 to 3.
 1. For each row of §2.5, the key and stem from the new table equal the vector
    recorded from the old code.
 2. No key of a new form is accepted by a test for an old form.
-3. The K3 bytes of a one-medium list, from `count` on, equal the movie
-   encoding of the same list.
+3. The K3 vectors hold. While the movie container has its present version, the
+   K3 bytes from `count` on equal its encoding of the same list.
 4. A `library-meta.toml` written before step 3 is unchanged after a load and a
    save.
 5. The Odyssey starts with no library folder configured.
@@ -656,18 +701,20 @@ needs 1 to 3.
 7. With a cartridge and two discs in the list, `DiscIndex 1` selects the second
    disc.
 
-## 8. Open questions for the guardian
+## 8. Questions and answers
 
-| # | Question | Recommendation |
+The guardian answered on 2026-12-24.
+
+| # | Question | Answer |
 | --- | --- | --- |
-| Q1 | Are the board run and vertical lock of the Odyssey outside the key? #3372 reads as if they were inside | Yes, outside. They bind states and movies. Inside, the setting is lost when it is changed |
+| Q1 | Are the board run and vertical lock of the Odyssey outside the key? #3372 reads as if they were inside | Outside (I3). They bind states and movies. Inside, the setting is lost when it is changed |
 | Q2 | Twelve card rows, or one row per game? | Cards first. Game rows later as further locators with the same identity |
 | Q3 | State slots by list or by entry when something is attached? | By list. By entry only for the frozen cases of S5 |
 | Q4 | Does ADR-0064 or this ADR own the slot declaration? | ADR-0064 the form, this one the meaning. If 0064 changes the table of §2.11, it says so |
 | Q5 | Do steps 1 to 5 wait for ADR-0064? | No. The Odyssey's function moves into the declaration later |
 | Q6 | Should a console with nothing in it be a library row? | Not now. The menu command works, and a row can be added as a built-in entry |
 | Q7 | Should favourites follow the content, so that they survive a moved file? | Not here. It is a change of behaviour and needs the hash of every file first |
-| Q8 | Is the note on `DiscIndex` accepted as an amendment of ADR-0042? | Yes. The dated note in ADR-0042 goes in when this ADR is accepted |
+| Q8 | Is the note on `DiscIndex` accepted as an amendment of ADR-0042? | Yes. ADR-0042 §2.4 has the dated note |
 
 ## 9. Unverified
 
