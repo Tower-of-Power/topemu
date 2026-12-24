@@ -93,7 +93,12 @@ impl Rig {
     /// Transfers bytes from main memory to the cartridge.
     fn store(&mut self, address: u32, bytes: &[u8]) {
         self.main.0[..bytes.len()].copy_from_slice(bytes);
-        self.transfer(Register::RdLen, 0, address, bytes.len() as u32);
+        self.transfer(
+            Register::RdLen,
+            0,
+            address,
+            u32::try_from(bytes.len()).unwrap(),
+        );
     }
 
     /// Lets the operation in progress end and returns its length.
