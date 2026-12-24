@@ -5,27 +5,13 @@ use top_i18n::t;
 use top_runtime::{
     Clock, Command, CommandError, Event, Reply, atomic_replace, input, movie::MovieRefusal,
 };
-use top_session::{M68K, save_set::DetachReason};
+use top_session::M68K;
 use top_ui::{
     debugger::{self, View, ViewRequest},
-    shell::{SAVE_NEEDS_PICTURE, ShellCommand},
+    shell::{SAVE_NEEDS_PICTURE, Screen, ShellCommand},
 };
 
 use super::{Desktop, Dialog, Pending, say, slots};
-
-/// The text has three sentences, so it stays longer than an error.
-pub(super) const SAVE_DETACHED_SECONDS: f64 = 12.;
-
-/// Why the game's own saves no longer reach their file, and what the player can
-/// do (ADR-0070 T4, O4, O5 and B4).
-pub(super) fn save_detached(why: DetachReason) -> String {
-    match why {
-        DetachReason::Loaded => t!("save-detached-loaded"),
-        DetachReason::Locked => t!("save-detached-locked"),
-        DetachReason::Replaced => t!("save-detached-replaced"),
-        DetachReason::Unfit => t!("save-detached-unfit"),
-    }
-}
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     #[allow(clippy::too_many_lines)] // Synchronize frame, inspector and capture lifetimes in one pump.
@@ -785,9 +771,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
             }
             Event::SaveFailed(error) => self.report(error),
-            Event::SaveDetached(notice) => {
-                self.notify(save_detached(notice.detached), SAVE_DETACHED_SECONDS);
-            }
+            Event::SaveDetached(notice) => self.save_detached(Screen::One, notice.detached),
             Event::MegaNetDialFailed(detail) => {
                 use std::io::Write as _;
                 let message = format!("Mega Net could not connect to {detail}");

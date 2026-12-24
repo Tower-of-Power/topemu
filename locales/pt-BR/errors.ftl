@@ -125,13 +125,13 @@ error-image-allocation = Não havia memória suficiente para carregar este arqui
 # Context: Launch-failure reason: the saved game does not fit the cartridge's save memory; $path is the save file. Room: a paragraph.
 error-save-length = O jogo salvo deste cartucho não cabe na memória de save dele, então o jogo não foi iniciado. Para iniciar sem ele, mova este arquivo para outro lugar: { $path }
 # Context: Message when the game's own saves stop reaching their file, because the player loaded a state with other save data. Room: a paragraph.
-save-detached-loaded = O estado carregado tem outros dados de save, então os saves do próprio jogo não são mais gravados no arquivo. O arquivo continua como estava. Salve um estado para guardar o progresso novo, ou inicie o jogo de novo para voltar ao arquivo.
+save-detached-loaded = O estado carregado tem outros dados de save, então os saves do próprio jogo não são mais gravados no arquivo. O arquivo mantém o que foi salvo antes do carregamento. Salve um estado para guardar o progresso novo, ou inicie o jogo de novo para voltar ao arquivo.
 # Context: Message when the game's own saves stop reaching their file, because another running game has the save file open. Room: a paragraph.
 save-detached-locked = Outro jogo em execução está usando este arquivo de save, então os saves do próprio jogo não são mais gravados nele. Salve um estado para guardar o progresso novo. Para usar o arquivo, feche o outro jogo e inicie este de novo.
 # Context: Message when the game's own saves stop reaching their file, because another program changed the save file during the game. Room: a paragraph.
 save-detached-replaced = Outro programa mudou o arquivo de save, então os saves do próprio jogo não são mais gravados nele. Salve um estado para guardar o progresso novo, ou inicie o jogo de novo para usar o arquivo alterado.
 # Context: Message when the game's own saves stop reaching their file, because the game started without a save file of the wrong size or format. Room: a paragraph.
-save-detached-unfit = O arquivo de save não serve para este jogo, então ele continua como estava e os saves do próprio jogo não são mais gravados nele. Salve um estado para guardar o progresso novo.
+save-detached-unfit = O arquivo de save não tem o tamanho ou o formato deste jogo, então ele continua como estava e os saves do próprio jogo não são mais gravados nele. Salve um estado para guardar o progresso novo.
 # Context: Launch-failure reason: the chosen board is too small; $bytes and $capacity are byte counts written as plain digits. Room: a paragraph.
 error-image-too-large = Este cartucho tem { $bytes } bytes, mas a placa selecionada só endereça { $capacity } bytes. Escolha uma placa maior nas configurações deste jogo.
 # Context: Launch-failure reason: the chosen board needs a header that declares SRAM. The quoted text is the board's name in the board menu. Room: a paragraph.
