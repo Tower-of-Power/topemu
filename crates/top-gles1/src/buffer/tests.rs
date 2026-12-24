@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 use crate::consts::{client_state, data_type, primitive};
+use crate::objects::tests::objects;
 
 const ARRAY: u32 = buffer::ARRAY_BUFFER;
 const ELEMENT: u32 = buffer::ELEMENT_ARRAY_BUFFER;
@@ -10,7 +11,7 @@ const STATIC: u32 = buffer::STATIC_DRAW;
 struct Gl {
     context: Context,
     client: Client,
-    buffers: Buffers,
+    objects: Objects,
 }
 
 impl Gl {
@@ -18,32 +19,37 @@ impl Gl {
         Self {
             context: Context::initial(),
             client: Client::initial(),
-            buffers: Buffers::default(),
+            objects: objects(),
         }
     }
 
     fn bind(&mut self, target: u32, name: u32) {
-        self.buffers
+        self.objects
+            .edit_buffers()
             .bind(&mut self.context, &mut self.client, target, name);
     }
 
     fn data(&mut self, target: u32, size: i32, data: Option<&[u8]>, usage: u32) {
         let (context, client) = (&mut self.context, &mut self.client);
-        self.buffers
+        self.objects
+            .edit_buffers()
             .data(context, client, target, size, data, usage);
     }
 
     fn sub_data(&mut self, target: u32, offset: i32, data: &[u8]) {
         let (context, client) = (&mut self.context, &mut self.client);
-        self.buffers.sub_data(context, client, target, offset, data);
+        self.objects
+            .edit_buffers()
+            .sub_data(context, client, target, offset, data);
     }
 
     fn error(&mut self) -> u32 {
+        self.objects.assert_stored();
         self.context.get_error()
     }
 
     fn contents(&self, name: u32) -> &[u8] {
-        &self.buffers.get(name).unwrap().data
+        self.objects.buffer_data(name).unwrap()
     }
 }
 
@@ -66,18 +72,24 @@ fn names() {
     // A name can be used without generating it.
     gl.bind(ARRAY, 2);
     let mut names = [0; 3];
-    gl.buffers.generate(&mut names);
+    gl.objects
+        .edit_buffers()
+        .generate(&mut gl.context, &mut names);
     assert_eq!(names, [1, 3, 4]);
     // Generated names have no object until they are bound.
-    assert!(!gl.buffers.is_buffer(1));
-    assert!(gl.buffers.is_buffer(2));
+    assert!(!gl.objects.buffers().is_buffer(1));
+    assert!(gl.objects.buffers().is_buffer(2));
     gl.bind(ELEMENT, 1);
-    assert!(gl.buffers.is_buffer(1));
-    assert!(!gl.buffers.is_buffer(0));
-    gl.buffers.delete(&mut gl.client, &[0, 1, 99]);
-    assert!(!gl.buffers.is_buffer(1));
+    assert!(gl.objects.buffers().is_buffer(1));
+    assert!(!gl.objects.buffers().is_buffer(0));
+    gl.objects
+        .edit_buffers()
+        .delete(&mut gl.client, &[0, 1, 99]);
+    assert!(!gl.objects.buffers().is_buffer(1));
     let mut again = [0; 2];
-    gl.buffers.generate(&mut again);
+    gl.objects
+        .edit_buffers()
+        .generate(&mut gl.context, &mut again);
     assert_eq!(again, [1, 5]);
     assert_eq!(gl.error(), error::NO_ERROR);
 }
@@ -88,7 +100,10 @@ fn contents() {
     gl.bind(ARRAY, 1);
     assert!(gl.contents(1).is_empty());
     gl.data(ARRAY, 4, Some(&[1, 2, 3, 4]), buffer::DYNAMIC_DRAW);
-    assert_eq!(gl.buffers.get(1).unwrap().usage, buffer::DYNAMIC_DRAW);
+    assert_eq!(
+        gl.objects.buffers().get(1).unwrap().usage,
+        buffer::DYNAMIC_DRAW
+    );
     gl.sub_data(ARRAY, 1, &[8, 9]);
     assert_eq!(gl.contents(1), [1, 8, 9, 4]);
     gl.sub_data(ARRAY, 4, &[]);
@@ -108,7 +123,7 @@ fn errors_change_nothing() {
     assert_eq!(gl.error(), error::INVALID_OPERATION);
     gl.bind(0, 1);
     assert_eq!(gl.error(), error::INVALID_ENUM);
-    assert!(!gl.buffers.is_buffer(1));
+    assert!(!gl.objects.buffers().is_buffer(1));
     gl.bind(ARRAY, 1);
     gl.data(ARRAY, 2, Some(&[5, 6]), STATIC);
     for (code, target, size, usage) in [
@@ -140,7 +155,7 @@ fn deleting_clears_every_binding() {
     gl.bind(ARRAY, 2);
     let (context, client) = (&mut gl.context, &mut gl.client);
     context.vertex_pointer(client, 2, data_type::BYTE, 0, 0);
-    gl.buffers.delete(&mut gl.client, &[1]);
+    gl.objects.edit_buffers().delete(&mut gl.client, &[1]);
     let client = &gl.client;
     assert_eq!((client.color.buffer, client.tex_coord[0].buffer), (0, 0));
     assert_eq!((client.vertex.buffer, client.array_buffer), (2, 2));
@@ -162,7 +177,7 @@ fn arrays_and_indices_come_from_buffers() {
     gl.bind(ELEMENT, 2);
     gl.data(ELEMENT, 2, Some(&[1, 2]), STATIC);
     let mut memory = WithBuffers {
-        buffers: &gl.buffers,
+        objects: &gl.objects,
         guest: &mut Guest,
     };
     let kind = data_type::UNSIGNED_BYTE;

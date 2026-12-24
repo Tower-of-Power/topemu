@@ -337,7 +337,8 @@ impl<X: Exec, S: Sink> Bus for Port<'_, '_, X, S> {
 /// the pass.
 ///
 /// The processor is the seam of this crate: any bus master with the inputs
-/// of the 68000 family fits. `Cpu<Scc68070>` takes the place.
+/// of the 68000 family fits. The machine runs `Cpu<Scc68070>`, the tests of
+/// the board a plain 68000 and scripted masters.
 pub fn advance<X: Exec, S: Sink>(
     board: &mut Board,
     processor: &mut impl Master<Inputs = Inputs>,

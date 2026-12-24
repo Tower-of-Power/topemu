@@ -9,13 +9,14 @@ rust-version.workspace = true
 [features]
 default = ["board-exceptions"]
 board-exceptions = ["dep:sha1", "dep:sha2"]
-identify = ["dep:sha1", "dep:sha2"]
+identify = ["dep:sha1", "dep:sha2", "dep:top-families"]
 
 [dependencies]
 sha1 = { version = "0.10.7", default-features = false, optional = true }
 sha2 = { version = "0.10.9", default-features = false, optional = true }
 top-bus = { path = "../top-bus" }
 top-cheats = { path = "../top-cheats" }
+top-families = { path = "../top-families", optional = true }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
 
@@ -24,3 +25,4 @@ workspace = true
 
 [package.metadata.top-arch]
 layer = "chip"
+deps = ["top-families"]

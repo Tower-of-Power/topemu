@@ -687,7 +687,7 @@ fn candidate_system(error: FamilyError, evidence: Option<FamilyCandidates>) -> O
         FamilyError::AmbiguousAtari | FamilyError::Foreign(_) => return None,
     };
     [first, second]
-        .map(crate::shading::system_for_family)
+        .map(top_content::Family::system)
         .into_iter()
         .min_by_key(|&system| preference(system))
 }

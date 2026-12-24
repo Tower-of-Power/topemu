@@ -2,14 +2,20 @@
 //! The units behind the processor and the routing of each access.
 
 use top_pippin::{
+    clock::ClockGenerator,
     dma::Channel,
     interrupt::InterruptController,
     map::{DmaChannel, Interrupt, Region, Unit},
     memory::Memory,
+    video::{Unmodelled, VideoController},
 };
 use top_ppc::{Access, Bus, BusFault, Size};
 
-use crate::reach::{Master, Reach, Refusal, reach};
+use crate::{
+    beam::Beam,
+    output::Picture,
+    reach::{Master, Reach, Refusal, reach},
+};
 
 /// The interrupt source of each DMA channel.
 const SOURCES: [Interrupt; 11] = [
@@ -33,6 +39,12 @@ pub struct Board {
     pub(crate) memory: Memory,
     pub(crate) interrupts: InterruptController,
     pub(crate) channels: [Channel; CHANNELS],
+    pub(crate) video: VideoController,
+    pub(crate) generator: ClockGenerator,
+    pub(crate) beam: Beam,
+    pub(crate) picture: Picture,
+    /// Tick up to which the raster has run: the start of the present part.
+    pub(crate) now: u64,
     /// The access that stops the run, until the machine takes it.
     pub(crate) refusal: Option<Refusal>,
     /// Stores by a channel inside an access of the processor, which cannot
@@ -97,11 +109,16 @@ fn channel_register(offset: u32) -> Option<(usize, u32)> {
 }
 
 impl Board {
-    pub(crate) const fn new(memory: Memory) -> Self {
+    pub(crate) fn new(memory: Memory) -> Self {
         Self {
             memory,
             interrupts: InterruptController::new(),
             channels: [const { Channel::new() }; CHANNELS],
+            video: VideoController::new(),
+            generator: ClockGenerator::new(),
+            beam: Beam::new(),
+            picture: Picture::default(),
+            now: 0,
             refusal: None,
             stored: [None; 2],
         }
@@ -124,8 +141,50 @@ impl Board {
         &self.channels
     }
 
+    /// The video controller and its colour table.
+    #[must_use]
+    pub const fn video(&self) -> &VideoController {
+        &self.video
+    }
+
+    /// The position of the raster.
+    #[must_use]
+    pub const fn beam(&self) -> &Beam {
+        &self.beam
+    }
+
+    /// Runs the raster to tick `now` and the edges on it.
+    pub(crate) fn run_raster(&mut self, now: u64) {
+        self.now = now;
+        while self.beam.line_ends_by(now) {
+            self.picture
+                .read(&self.beam, &self.video, self.memory.frame_buffer().bytes());
+            self.beam.next_line(self.generator.clock());
+        }
+    }
+
+    fn write_video(&mut self, address: u32, offset: u32, size: Size, value: u32) {
+        match self.video.write(offset, size, value) {
+            Ok(false) => {}
+            Ok(true) => {
+                let timing = self.video.timing();
+                if self.beam.program(self.now, timing, self.generator.clock()) {
+                    self.picture.restart(self.now);
+                }
+            }
+            Err(Unmodelled::Register) => {
+                let master = Master::Processor;
+                self.refusal = Some(access(Unit::Video, address, size, true, master));
+            }
+            Err(reason) => self.refusal = Some(Refusal::Picture { address, reason }),
+        }
+    }
+
     /// Crate note 9.
     pub(crate) fn reset(&mut self) {
+        self.video = VideoController::new();
+        self.generator = ClockGenerator::new();
+        self.beam.program(self.now, None, self.generator.clock());
         self.memory.bridge = top_pippin::bridge::HostBridge::new();
         self.interrupts = InterruptController::new();
         for channel in &mut self.channels {
@@ -210,6 +269,11 @@ impl Bus for Board {
         let value = match reach(unit) {
             Reach::Bridge => return self.memory.read(address, size, kind),
             Reach::IoController => self.io_read(offset, size),
+            Reach::Video => {
+                let blank = self.beam.in_vertical_blank();
+                self.video.read(offset, size, blank).map(u64::from)
+            }
+            Reach::ColourTable => self.video.read_colour(offset, size).map(u64::from),
             Reach::Refused(_) => None,
         };
         Ok(value.unwrap_or_else(|| {
@@ -225,6 +289,11 @@ impl Bus for Board {
         let done = match reach(unit) {
             Reach::Bridge => return self.memory.write(address, size, value),
             Reach::IoController => self.io_write(offset, size, value),
+            Reach::Video => {
+                self.write_video(address, offset, size, value as u32);
+                return Ok(());
+            }
+            Reach::ColourTable => self.video.write_colour(offset, size, value as u32),
             Reach::Refused(_) => false,
         };
         if !done {

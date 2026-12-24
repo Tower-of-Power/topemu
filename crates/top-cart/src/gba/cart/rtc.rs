@@ -117,13 +117,11 @@
 //! [mGBA]: https://github.com/mgba-emu/mgba/tree/c63a312f61a6e48ba3d10b63aa6e9344f0f7801c
 
 use top_state::Pod;
-use top_time::{GbaCut, GbaTimebase};
+use top_time::{GbaCut, GbaTimebase, civil::CivilTime};
 
 const SECONDS_PER_DAY: u64 = 86_400;
 /// Days in 2000 through 2099, after which the two-digit year repeats.
 const CENTURY_DAYS: u64 = 36_525;
-/// 2000-01-01 00:00:00 as a Unix time.
-const UNIX_2000: u64 = 946_684_800;
 const MASTER_PER_SECOND: u32 = 16_777_216;
 const CONTROL_WRITABLE: u8 = 0x6a;
 const CONTROL_24_HOUR: u8 = 0x40;
@@ -207,11 +205,21 @@ impl RtcSeed {
             && self.subsecond < MASTER_PER_SECOND
     }
 
-    /// Seed from a local time expressed as Unix seconds. Times before 2000
-    /// clamp to the start of the calendar.
+    /// The chip as it is after someone set it to `date`. A date before 2000
+    /// becomes 2000-01-01 00:00:00, and the year keeps its last two digits.
     #[must_use]
-    pub fn from_unix(local_seconds: u64) -> Self {
-        Self::default().advanced_by(local_seconds.saturating_sub(UNIX_2000))
+    pub fn from_civil(date: CivilTime) -> Self {
+        let date = date.max(CivilTime::Y2000).civil();
+        Self {
+            year: low_byte(u64::from(date.year % 100)),
+            month: date.month,
+            day: date.day,
+            weekday: date.weekday,
+            hour: date.hour,
+            minute: date.minute,
+            second: date.second,
+            ..Self::default()
+        }
     }
 
     /// Seconds since 2000-01-01 00:00:00 in this calendar.

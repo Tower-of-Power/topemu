@@ -60,40 +60,6 @@ const fn profile(board: top_session::SmsBoard) -> (&'static str, &'static str) {
 }
 
 #[must_use]
-pub const fn family_key(family: Family) -> &'static str {
-    match family {
-        Family::S32x => "32x",
-        Family::MegaDrive => "md",
-        Family::MasterSystem => "sms",
-        Family::GameGear => "gg",
-        Family::Sg1000 => "sg",
-        Family::Sc3000 => "sc",
-        Family::NeoGeoCd => "ngcd",
-        Family::Atari2600 => "a26",
-        Family::NeoGeoPocket => "ngp",
-        Family::NeoGeoPocketColor => "ngpc",
-        Family::NeoGeo => "neogeo",
-        Family::GameBoy => "gb",
-        Family::GameBoyColor => "gbc",
-        Family::Lynx => "lynx",
-        Family::Atari5200 => "a52",
-        Family::Atari8Bit => "a8",
-        Family::Snes => "snes",
-        Family::Nes => "nes",
-        Family::Fds => "fds",
-        Family::GameBoyAdvance => "gba",
-        Family::Atari7800 => "a78",
-        Family::PcEngine => "pce",
-        Family::SuperGrafx => "sgx",
-        Family::Jaguar => "jag",
-        Family::Gamecom => "gamecom",
-        Family::Odyssey2 => "odyssey2",
-        Family::Intellivision => "intv",
-        Family::VirtualBoy => "vb",
-    }
-}
-
-#[must_use]
 pub const fn family_label(family: Family) -> &'static str {
     family.label()
 }
@@ -114,41 +80,20 @@ pub fn cartridge_system(
 
 #[must_use]
 pub fn family_choice(choice: Option<&str>) -> FamilyChoice {
-    match choice {
-        Some("md") => FamilyChoice::Explicit(Family::MegaDrive),
-        Some("sms") => FamilyChoice::Explicit(Family::MasterSystem),
-        Some("gg") => FamilyChoice::Explicit(Family::GameGear),
-        Some("sg") => FamilyChoice::Explicit(Family::Sg1000),
-        Some("a26") => FamilyChoice::Explicit(Family::Atari2600),
-        Some("a78") => FamilyChoice::Explicit(Family::Atari7800),
-        Some("ngp") => FamilyChoice::Explicit(Family::NeoGeoPocket),
-        Some("ngpc") => FamilyChoice::Explicit(Family::NeoGeoPocketColor),
-        Some("neogeo") => FamilyChoice::Explicit(Family::NeoGeo),
-        Some("gb") => FamilyChoice::Explicit(Family::GameBoy),
-        Some("gbc") => FamilyChoice::Explicit(Family::GameBoyColor),
-        Some("gba") => FamilyChoice::Explicit(Family::GameBoyAdvance),
-        Some("lynx") => FamilyChoice::Explicit(Family::Lynx),
-        Some("a52") => FamilyChoice::Explicit(Family::Atari5200),
-        Some("a8") => FamilyChoice::Explicit(Family::Atari8Bit),
-        Some("snes") => FamilyChoice::Explicit(Family::Snes),
-        Some("pce") => FamilyChoice::Explicit(Family::PcEngine),
-        Some("sgx") => FamilyChoice::Explicit(Family::SuperGrafx),
-        Some("jag") => FamilyChoice::Explicit(Family::Jaguar),
-        Some("gamecom") => FamilyChoice::Explicit(Family::Gamecom),
-        Some("odyssey2") => FamilyChoice::Explicit(Family::Odyssey2),
-        Some("intv") => FamilyChoice::Explicit(Family::Intellivision),
-        Some("vb") => FamilyChoice::Explicit(Family::VirtualBoy),
-        Some("nes") => FamilyChoice::Explicit(Family::Nes),
-        Some("fds") => FamilyChoice::Explicit(Family::Fds),
-        Some("sc") => FamilyChoice::Explicit(Family::Sc3000),
-        Some(key) => top_session::SmsBoard::SMS_PROFILES
+    let Some(key) = choice else {
+        return FamilyChoice::Auto;
+    };
+    match Family::from_key(key) {
+        // The picker offers neither, so neither was ever read back.
+        Some(Family::S32x | Family::NeoGeoCd) => FamilyChoice::Auto,
+        Some(family) => FamilyChoice::Explicit(family),
+        None => top_session::SmsBoard::SMS_PROFILES
             .into_iter()
             .chain(top_session::SmsBoard::SG_PROFILES)
             .find(|board| board.key() == key)
             .map_or(FamilyChoice::Auto, |board| {
                 FamilyChoice::Explicit(board.cartridge_system().into())
             }),
-        None => FamilyChoice::Auto,
     }
 }
 
