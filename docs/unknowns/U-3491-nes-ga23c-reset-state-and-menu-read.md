@@ -31,4 +31,4 @@ On a `GA23C` cartridge, read the CHR-ROM through the PPU directly after a cold s
 
 ## Current implementation choice
 
-Register 2 becomes `$0F` and the other three 0 in the three cases, as in both emulators (`crates/top-cart/src/nes/tier2/mmc3_clones.rs:239`, `crates/top-cart/src/nes/tier2/mmc3_clones.rs:319-326`). The `MMC3` then controls all CHR bank bits. Reads of `$5000-$5FFF` are open bus.
+Register 2 becomes `$0F` and the other three 0 in the three cases, as in both emulators (`crates/top-cart/src/nes/tier2/mmc3_clones.rs:239`, `crates/top-cart/src/nes/tier2/mmc3_clones.rs:321-328`). The `MMC3` then controls all CHR bank bits. Reads of `$5000-$5FFF` are open bus.

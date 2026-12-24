@@ -32,4 +32,4 @@ Read `$6002` on each mapper `115` cartridge and note the pads on the board. On a
 
 ## Current implementation choice
 
-The pads read as 0 on `D2-D0`, and `D7-D3` float (`crates/top-cart/src/nes/tier2.rs:2481-2483`). Mapper `114` uses the mask `$E001` (`crates/top-cart/src/nes/tier2/mmc3_clones.rs:308-315`), and a PRG-ROM above 256 KiB is refused.
+The pads read as 0 on `D2-D0`, and `D7-D3` float (`crates/top-cart/src/nes/tier2.rs:2481-2483`). Mapper `114` uses the mask `$E001` (`crates/top-cart/src/nes/tier2/mmc3_clones.rs:310-317`), and a PRG-ROM above 256 KiB is refused.

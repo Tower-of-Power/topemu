@@ -34,4 +34,4 @@ On a mapper `215` cartridge, set each mode and write a different bank or latch t
 
 ## Current implementation choice
 
-A reset restores only `$5001` (`crates/top-cart/src/nes/tier2/mmc3_clones.rs:326`). Mode 4 follows the three sources that disagree with the page: `$A001` is the interrupt reload and `$C001` the interrupt latch. The other tables follow the page (`crates/top-cart/src/nes/tier2/mmc3_clones.rs:205-226`).
+A reset restores only `$5001` (`crates/top-cart/src/nes/tier2/mmc3_clones.rs:328`). Mode 4 follows the three sources that disagree with the page: `$A001` is the interrupt reload and `$C001` the interrupt latch. The other tables follow the page (`crates/top-cart/src/nes/tier2/mmc3_clones.rs:205-226`).

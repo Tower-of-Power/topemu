@@ -238,6 +238,7 @@ const OUTER_BANK_COLD: u8 = 0x0f;
 /// the MMC3 controls every CHR bank bit.
 const GA23C_COLD: [u8; 8] = [0, 0, 0x0f, 0, 0, 0, 0, 0];
 
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
 pub(super) const fn cold_chr(mapper: u16) -> [u8; 8] {
     if mapper == 45 { GA23C_COLD } else { [0; 8] }
 }
