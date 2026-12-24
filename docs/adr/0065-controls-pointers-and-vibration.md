@@ -645,6 +645,17 @@ family records, plays or shows, except where the row says so.
 | 9 | `Attach` with tag 43, with the first family that has nested parts | Golden row; a pak removed and inserted in a recorded movie |
 | 10+ | One family at a time, only where it gains: Atari 5200 (its three settings keys and its calibration), Atari paddles, 3DO onto the latch | The family is on the ADR-0042 container first. Its old movies play to the same state, and an old and a new recording of the same moves reach the same state |
 
+Note of 2026-12-24: step 4 is two pull requests.
+
+- **4a:** the mapping page of declared controls, for all games and for one, with
+  capture and reset. It brings `FamilyRuntime::ports` (ADR-0064 §2.5), so that the
+  page opens without a game. A family adds its own `family/<slug>.rs` afterwards.
+- **4b:** the **Adjust** dialog with the stored calibration, and the **Console**
+  panel.
+
+With a `Stick` hint, a direction pad and keys drive the control by default. That
+came with step 3.
+
 - **Step 1 unblocks the Odyssey session** (its plan's T10, gap K3), and at the
   same time the sessions of the Virtual Boy, Channel F, Dreamcast, Nintendo 64
   and the PlayStation's digital and analogue pads. A session needs only the
