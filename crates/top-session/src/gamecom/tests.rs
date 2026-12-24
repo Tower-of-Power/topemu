@@ -4,7 +4,7 @@
 
 use alloc::{string::ToString, sync::Arc};
 
-use top_core::gamecom::{ROWS, STYLUS_DOWN, Sink};
+use top_core::gamecom::{Key, ROWS, STYLUS_DOWN, Sink};
 use top_host_api::{AudioSink, Effect, EffectSink, GunInput};
 use top_state::file::Directory;
 

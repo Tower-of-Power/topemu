@@ -39,8 +39,8 @@ pub use top_core::gamecom::{Cartridge, CartridgeError, Firmware, Model};
 use top_core::{
     Slot, System,
     gamecom::{
-        FIRMWARE, FirmwareRole, Gamecom, GamecomExt, Inputs, Key, Machine, Media, Pointer,
-        PowerOnError, TICKS_PER_SECOND,
+        FIRMWARE, FirmwareRole, Gamecom, GamecomExt, Inputs, Machine, Media, Pointer, PowerOnError,
+        TICKS_PER_SECOND,
     },
 };
 use top_host_api::{
