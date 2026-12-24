@@ -364,6 +364,19 @@ scope = "Nintendo 64 RDP comparison"
 note = "The GLSL shaders are not read by the scan."
 
 [[reference]]
+name = "n64-systemtest"
+url = "https://github.com/lemmy-64/n64-systemtest"
+commit = "196f5421173220eb2f63a7a99c64795dc0ea0698"
+scope = "Nintendo 64 console test results"
+note = "Written in Rust."
+
+[[reference]]
+name = "n64_pi_dma_test"
+url = "https://github.com/rasky/n64_pi_dma_test"
+commit = "fea460b063f6f3069c67ff8c6c200455f2224db0"
+scope = "Nintendo 64 cartridge transfer recordings"
+
+[[reference]]
 name = "cen64"
 url = "https://github.com/n64dev/cen64"
 commit = "e0641c8452a3ae8edcd2bf4e46794bb4eaafc076"
