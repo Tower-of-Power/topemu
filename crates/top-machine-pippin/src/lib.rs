@@ -8,8 +8,9 @@
 //! notes below cover what only the assembly decides. So far it has the
 //! processor, the memories, the ROM socket, the host bridge, the interrupt
 //! controller, the DMA channels, the video controller with its clock
-//! generator, the VIA with the Cuda, and the controller ports. The other units
-//! of ADR-0058 §6 join in later steps.
+//! generator, the VIA with the Cuda, the controller ports, and the SCSI
+//! controller with an empty CD-ROM drive. The other units of ADR-0058 §6 join
+//! in later steps.
 //!
 //! The machine counts core clocks from power on. One of them is
 //! `PippinTimebase::CORE_CLOCK` ticks.
@@ -24,9 +25,12 @@
 //! 1. **Order** (ADR-0058 §4, tie revision 1; a `choice`). The machine runs
 //!    one part of an instruction at a time. Each part starts on a core clock
 //!    and makes at most one access, at its start. Before it, on the same
-//!    clock, the raster runs, then the Cuda, the VIA and the DMA channels from
-//!    0 to 10, then the processor samples its interrupt input.
-//!    [`Machine::advance`] is the one place with this order; a unit that joins takes its place in the list of ADR-0058 §4.
+//!    clock, the raster runs, then the CD-ROM drive, the SCSI controller, the
+//!    Cuda, the VIA and the DMA channels from 0 to 10, then the processor
+//!    samples its interrupt input. The disc has no line to the raster, the
+//!    Cuda or the VIA, so the code runs it before them.
+//!    [`Machine::advance`] is the one place with this order; a unit that
+//!    joins takes its place in the list of ADR-0058 §4.
 //!    A cut ends the run before the first part that starts at or after it,
 //!    so the last part may be waiting beyond it.
 //! 2. **Time of an instruction.** The latency of the table in
@@ -56,7 +60,8 @@
 //!    reset; the DMA channels go on.
 //! 9. **Reset button** (`choice`). The processor, the bridge, the interrupt
 //!    controller, the channels and the video parts go back to their state at
-//!    power on, and the VIA and the Cuda take their reset. The memories, the
+//!    power on, and the VIA, the Cuda, the SCSI controller and the CD-ROM
+//!    drive take their reset. The memories, the
 //!    emulated clock and what the battery keeps are left alone.
 //! 10. **ROM image.** This crate checks the size. The table of known images
 //!     (ADR-0058 §6) belongs to the caller and does not exist yet.
@@ -108,6 +113,15 @@
 //!     acted on.
 //! 23. **Clock and parameter memory.** The battery keeps both ([`Launch`]).
 //!     The clock of a new console starts at the date of the session.
+//! 24. **SCSI controller.** The CD-ROM drive is unit 3 on the second
+//!     controller of the I/O controller (U-5055), alone on its bus. The chip
+//!     answers accesses of one byte in the first 256 bytes of its block, and
+//!     the low four address bits select nothing. The first controller is not
+//!     modelled.
+//! 25. **DMA of the disc.** Channel 10 and the SCSI controller move at most
+//!     one byte in a round (`choice`; the reference moves two).
+//! 26. **Drive.** It has no disc, and nothing can put one in yet. `disc.rs`
+//!     has its identity (U-5056).
 //!
 //! # How a run refuses
 //!
@@ -130,6 +144,7 @@
 //! - U-5024: what the DMA part does beyond the reference.
 //! - U-5028, U-5031: details of the VIA and of the Cuda.
 //! - U-5040: pixel clocks and timing. U-5041: television output.
+//! - U-5055: which controller has the drive. U-5056: identity of the drive.
 //! - U-5058: how long the DMA channels hold the bus.
 //! - U-5066: details of the `AppleJack`.
 //!
@@ -152,7 +167,9 @@ extern crate alloc;
 pub mod applejack;
 mod beam;
 mod board;
+mod clock;
 mod desktop;
+mod disc;
 mod machine;
 mod output;
 mod reach;
@@ -167,6 +184,7 @@ mod tests;
 pub use beam::Beam;
 pub use board::Board;
 pub use desktop::Desktop;
+pub use disc::Disc;
 pub use machine::{BuildError, Launch, Machine, Stop};
 pub use reach::{Master, Reach, Refusal, Refused, reach};
 pub use run::{Pippin, PippinExt, PowerOnError};
