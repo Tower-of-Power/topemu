@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::*;
+use crate::{ControlError, DevicePath, PortDevice};
+
+const fn spec(key: &'static str, kind: ControlKind) -> ControlSpec {
+    ControlSpec {
+        key,
+        label: key,
+        kind,
+        hint: Hint::None,
+    }
+}
+
+const fn action(key: &'static str, bit: u8) -> ControlSpec {
+    spec(
+        key,
+        ControlKind::Action {
+            bit,
+            latching: false,
+        },
+    )
+}
+
+const fn absolute(key: &'static str, slot: u8, low: i32, high: i32, rest: Rest) -> ControlSpec {
+    spec(
+        key,
+        ControlKind::Absolute {
+            slot,
+            low,
+            high,
+            rest,
+        },
+    )
+}
+
+const fn relative(key: &'static str, slot: u8, per_turn: u16) -> ControlSpec {
+    spec(key, ControlKind::Relative { slot, per_turn })
+}
+
+const fn pointer(key: &'static str, index: u8, surface: Surface) -> ControlSpec {
+    spec(
+        key,
+        ControlKind::Pointer {
+            index,
+            role: PointerRole::Aim,
+            surface,
+        },
+    )
+}
+
+const fn device(controls: &'static [ControlSpec]) -> DeviceControls {
+    DeviceControls {
+        key: "test-device",
+        controls,
+        motors: &[RumbleMotor::Strong, RumbleMotor::Weak],
+    }
+}
+
+/// Every kind; slots 3 to 7 and all bits but 0 and 31 are free.
+const EVERY_KIND: DeviceControls = device(&[
+    action("fire", 0),
+    action("twist", 31),
+    absolute("stick-y", 0, 85, -85, Rest::Springs(0)),
+    absolute("knob", 1, 10, 65_535, Rest::Stays),
+    relative("wheel", 2, 24),
+    pointer("aim", 0, Surface::Picture),
+    pointer(
+        "pen",
+        1,
+        Surface::Own {
+            width: 256,
+            height: 192,
+        },
+    ),
+]);
+
+const RESTING: DeviceInput = DeviceInput {
+    actions: 0,
+    axes: [0, 10, 0, 0, 0, 0, 0, 0],
+};
+
+#[test]
+fn a_sample_inside_the_declaration_passes() {
+    assert_eq!(EVERY_KIND.validate(), Ok(()));
+    assert_eq!(EVERY_KIND.check(&RESTING), Ok(()));
+    for ends in [[85, 10], [-85, 65_535]] {
+        for wheel in [i32::MIN, 0, i32::MAX] {
+            let input = DeviceInput {
+                actions: 0x8000_0001,
+                axes: [ends[0], ends[1], wheel, 0, 0, 0, 0, 0],
+            };
+            assert_eq!(EVERY_KIND.check(&input), Ok(()), "{input:?}");
+        }
+    }
+}
+
+#[test]
+fn a_sample_the_device_cannot_make_is_refused() {
+    for bit in 1..31 {
+        let input = DeviceInput {
+            actions: 1 << bit,
+            ..RESTING
+        };
+        assert_eq!(EVERY_KIND.check(&input), Err(EventError::Refused), "{bit}");
+    }
+    for (slot, value) in [
+        (0, 86),
+        (0, -86),
+        (1, 9),
+        (1, 65_536),
+        (3, 1),
+        (7, -1),
+        (7, i32::MIN),
+    ] {
+        let mut input = RESTING;
+        input.axes[slot] = value;
+        assert_eq!(
+            EVERY_KIND.check(&input),
+            Err(EventError::Refused),
+            "slot {slot} at {value}"
+        );
+    }
+    // An all-zero sample is not always a state: this knob starts at 10.
+    assert_eq!(
+        EVERY_KIND.check(&DeviceInput::default()),
+        Err(EventError::Refused)
+    );
+}
+
+#[test]
+fn a_faulty_declaration_names_its_control() {
+    use DeclarationError as E;
+    let own = |width, height| Surface::Own { width, height };
+    let faults: &[(&'static [ControlSpec], DeclarationError)] = &[
+        (&[action("", 0)], E::Key("")),
+        (&[action("12", 0)], E::Key("12")),
+        (&[action("a.b", 0)], E::Key("a.b")),
+        (&[action("Fire", 0)], E::Key("Fire")),
+        (&[action("vibration", 0)], E::Key("vibration")),
+        (&[action("a", 0), action("a", 1)], E::DuplicateKey("a")),
+        (&[action("a", 32)], E::Limit("a")),
+        (&[action("a", 3), action("b", 3)], E::Taken("b")),
+        (&[relative("a", 8, 1)], E::Limit("a")),
+        (
+            &[relative("a", 0, 1), absolute("b", 0, 0, 1, Rest::Stays)],
+            E::Taken("b"),
+        ),
+        (&[relative("a", 0, 0)], E::Range("a")),
+        (&[absolute("a", 0, 5, 5, Rest::Stays)], E::Range("a")),
+        (&[absolute("a", 0, 0, 5, Rest::Springs(6))], E::Range("a")),
+        (&[absolute("a", 0, 5, 0, Rest::Springs(-1))], E::Range("a")),
+        (&[pointer("a", 2, Surface::Picture)], E::Limit("a")),
+        (
+            &[
+                pointer("a", 1, Surface::Picture),
+                pointer("b", 1, Surface::Picture),
+            ],
+            E::Taken("b"),
+        ),
+    ];
+    for &(controls, error) in faults {
+        assert_eq!(device(controls).validate(), Err(error));
+    }
+    for surface in [own(0, 1), own(1, 0)] {
+        let controls = [pointer("a", 0, surface)];
+        let controls = alloc::boxed::Box::leak(alloc::boxed::Box::new(controls));
+        assert_eq!(device(controls).validate(), Err(E::Range("a")));
+    }
+    const PAD_16: ControlSpec = ControlSpec {
+        hint: Hint::Pad(16),
+        ..action("a", 0)
+    };
+    assert_eq!(device(&[PAD_16]).validate(), Err(E::Hint("a")));
+    let motors = DeviceControls {
+        motors: &[RumbleMotor::Weak, RumbleMotor::Weak],
+        ..device(&[])
+    };
+    assert_eq!(motors.validate(), Err(E::DuplicateMotor(RumbleMotor::Weak)));
+    let name = DeviceControls {
+        key: "Test Device",
+        ..device(&[])
+    };
+    assert_eq!(name.validate(), Err(E::Key("Test Device")));
+}
+
+/// A family that implements only the older methods.
+struct Older;
+
+impl PortSet for Older {
+    fn devices(&self, _: u32) -> &[PortDevice] {
+        &[]
+    }
+    fn device(&self, _: u32) -> Option<u32> {
+        None
+    }
+    fn set_device(&mut self, _: u32, _: u32) -> Result<(), ControlError> {
+        Err(ControlError::Unsupported)
+    }
+}
+
+/// A device in port 0 and another in the first socket of its unit.
+struct Declared;
+
+impl PortSet for Declared {
+    fn devices(&self, _: u32) -> &[PortDevice] {
+        &[]
+    }
+    fn device(&self, _: u32) -> Option<u32> {
+        None
+    }
+    fn set_device(&mut self, _: u32, _: u32) -> Result<(), ControlError> {
+        Err(ControlError::Unsupported)
+    }
+    fn controls(&self, path: DevicePath) -> Option<&'static DeviceControls> {
+        const NESTED: DevicePath = DevicePath {
+            port: 0,
+            sockets: [1, 0, 0],
+        };
+        (path == DevicePath::port(0) || path == NESTED).then_some(&EVERY_KIND)
+    }
+}
+
+#[test]
+fn a_family_without_declarations_supports_no_device_event() {
+    let cut = Time::md(100);
+    let path = DevicePath::port(0);
+    assert_eq!(Older.controls(path), None);
+    assert_eq!(Older.device_state(path), None);
+    assert!(Older.socket_devices(path).is_empty());
+    assert_eq!(
+        admit_device(&Older, cut, None, path, &RESTING),
+        Err(EventError::Unsupported)
+    );
+}
+
+#[test]
+fn the_door_checks_time_then_path_then_sample() {
+    let ports: &dyn PortSet = &Declared;
+    let cut = Time::md(100);
+    let port = DevicePath::port(0);
+    let nested = |sockets| DevicePath { port: 0, sockets };
+    let bad = DeviceInput {
+        actions: 2,
+        ..RESTING
+    };
+    for (at, path, input, answer) in [
+        (None, port, RESTING, Ok(&EVERY_KIND)),
+        (Some(cut), port, RESTING, Ok(&EVERY_KIND)),
+        (None, nested([1, 0, 0]), RESTING, Ok(&EVERY_KIND)),
+        (Some(Time::md(99)), port, RESTING, Err(EventError::Past)),
+        (Some(Time::md(101)), port, RESTING, Err(EventError::Refused)),
+        (
+            Some(Time::a7800(1)),
+            port,
+            RESTING,
+            Err(EventError::Refused),
+        ),
+        (None, nested([0, 1, 0]), RESTING, Err(EventError::Refused)),
+        (
+            None,
+            nested([2, 0, 0]),
+            RESTING,
+            Err(EventError::Unsupported),
+        ),
+        (
+            None,
+            DevicePath::CONSOLE,
+            RESTING,
+            Err(EventError::Unsupported),
+        ),
+        (None, port, bad, Err(EventError::Refused)),
+    ] {
+        assert_eq!(
+            admit_device(ports, cut, at, path, &input),
+            answer,
+            "{at:?} {path:?} {input:?}"
+        );
+    }
+}
