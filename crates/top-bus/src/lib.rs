@@ -54,6 +54,7 @@ mod record;
 pub mod sync;
 pub mod tdo_observe;
 pub mod telemetry;
+pub mod work;
 
 pub use device::{DeviceError, HackSet};
 pub use line::{EdgeRule, Filter, Received, Receiver, Receiving};

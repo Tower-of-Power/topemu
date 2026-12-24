@@ -248,8 +248,11 @@ runtime can all name that crate. It has no host type in it.
 pub trait Workers: Sync {
     /// A hint for how many jobs are worth making. Never part of a result.
     fn width(&self) -> usize;
-    fn run(&self, jobs: &mut [&mut (dyn FnMut() + Send)]);
+    fn run(&self, jobs: &mut [&mut Job<'_>]);
 }
+
+/// One piece of a batch.
+pub type Job<'a> = dyn FnMut() + Send + 'a;
 
 /// In place, in order. The default everywhere.
 pub struct Serial;

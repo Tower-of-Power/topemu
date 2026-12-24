@@ -4,6 +4,7 @@ use core::{cmp::Ordering, num::NonZeroU32};
 
 use top_bus::{
     Apply, Class, CycleReq, CycleStatus, Event, Flow, Observer, ProbeEvent, Reservation,
+    work::{Serial, Workers},
 };
 use top_state::{Cursor, HashCache, Pending, Put, Scratch, Slot, StateError, Stateful, Synced};
 use top_time::{DomainId, DomainTimebase, Time, Timebase};
@@ -436,6 +437,11 @@ pub trait Exec {
     fn resume_set(&self) -> Option<&ResumeSet> {
         None
     }
+    /// Who runs the render jobs of this run (ADR-0068 §3.1). A board asks for
+    /// it through [`Execution::policy`] and never stores it.
+    fn workers(&self) -> &dyn Workers {
+        &Serial
+    }
 }
 
 /// Keep the caller's observation and recovery policy while the development
@@ -496,6 +502,9 @@ impl<'a, X: Exec> Exec for SingleStep<'a, X> {
     fn resume_set(&self) -> Option<&ResumeSet> {
         self.0.resume_set()
     }
+    fn workers(&self) -> &dyn Workers {
+        self.0.workers()
+    }
     #[cfg(test)]
     fn path_hit(&self, path: SchedulerPath) {
         self.0.path_hit(path);
@@ -519,6 +528,103 @@ impl<'a, X: Exec> Exec for SingleStep<'a, X> {
     #[cfg(feature = "serial-measurement")]
     fn cd_measurement(&mut self, at: Time, work: crate::measurement::CdWork) {
         self.0.cd_measurement(at, work);
+    }
+}
+
+/// A policy, and who runs the render jobs of its runs (ADR-0068 §3.1).
+///
+/// A family with render jobs ships `WithWorkers<Play>` in place of [`Play`], so
+/// the number of shipped copies stays the same. A family without them keeps
+/// [`Play`].
+///
+/// An observed run and a run on the exact table use [`Serial`], whatever this
+/// holds. The bytes are the same; only a debugger could see the difference.
+pub struct WithWorkers<'a, X> {
+    /// The policy that makes every other decision.
+    pub exec: X,
+    pub workers: &'a dyn Workers,
+}
+
+impl<'a, X: Exec> Exec for WithWorkers<'a, X> {
+    type Obs = X::Obs;
+    const OBSERVED: bool = X::OBSERVED;
+    const STEPPED: bool = X::STEPPED;
+    const COUNTED: bool = X::COUNTED;
+
+    fn steps(&self) -> NonZeroU32 {
+        self.exec.steps()
+    }
+    fn table_kind(&self) -> TableKind {
+        self.exec.table_kind()
+    }
+    fn calendar_policy_id(&self) -> Option<core::any::TypeId> {
+        self.exec.calendar_policy_id()
+    }
+    fn wants_pc_registers(&self, master: u8, pc: u32) -> bool {
+        self.exec.wants_pc_registers(master, pc)
+    }
+    fn hooks(&self) -> impl crate::profile::Hooks + use<'a, X> {
+        self.exec.hooks()
+    }
+    fn run_hooks(&self) -> impl crate::profile::Hooks + '_ {
+        self.exec.run_hooks()
+    }
+    fn md_device_hooks(&self) -> impl crate::profile::Hooks + '_ {
+        self.exec.md_device_hooks()
+    }
+    fn md_hooks(
+        &self,
+        cause: impl FnOnce() -> top_bus::observe::Cause,
+    ) -> impl crate::profile::Hooks + '_ {
+        self.exec.md_hooks(cause)
+    }
+    fn activity(&mut self, master: u8) -> Option<&mut MasterActivity> {
+        self.exec.activity(master)
+    }
+    fn counters(&mut self) -> Option<&mut Counters> {
+        self.exec.counters()
+    }
+    fn observer(&mut self) -> Option<&mut X::Obs> {
+        self.exec.observer()
+    }
+    fn stopping(&self) -> bool {
+        self.exec.stopping()
+    }
+    fn resumed(&self, event: &ProbeEvent) -> bool {
+        self.exec.resumed(event)
+    }
+    fn resume_set(&self) -> Option<&ResumeSet> {
+        self.exec.resume_set()
+    }
+    fn workers(&self) -> &dyn Workers {
+        if X::OBSERVED || self.exec.table_kind() != TableKind::Fast {
+            return &Serial;
+        }
+        self.workers
+    }
+    #[cfg(test)]
+    fn path_hit(&self, path: SchedulerPath) {
+        self.exec.path_hit(path);
+    }
+    #[cfg(feature = "x32-bench")]
+    const STRUCTURAL: bool = X::STRUCTURAL;
+    #[cfg(feature = "x32-bench")]
+    fn structural(&self, record: crate::structural::Record) {
+        self.exec.structural(record);
+    }
+    #[cfg(feature = "serial-measurement")]
+    const MEASURE: bool = X::MEASURE;
+    #[cfg(feature = "serial-measurement")]
+    fn measurement(&mut self, value: crate::measurement::Measurement) {
+        self.exec.measurement(value);
+    }
+    #[cfg(feature = "serial-measurement")]
+    fn measurement_frame(&mut self, value: crate::measurement::FrameBoundary) {
+        self.exec.measurement_frame(value);
+    }
+    #[cfg(feature = "serial-measurement")]
+    fn cd_measurement(&mut self, at: Time, work: crate::measurement::CdWork) {
+        self.exec.cd_measurement(at, work);
     }
 }
 
