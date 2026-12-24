@@ -62,11 +62,14 @@ pub struct Transfer {
     pub function_code: u8,
     /// Bytes still to move. For an aligned transfer this is [`Self::size`].
     pub bytes_left: u8,
-    /// Read data once the device has answered, or write data from the start.
+    /// Operand bits, right-aligned: a byte in bits 7 to 0, a word in bits
+    /// 15 to 0, a long word in all 32 bits. The same alignment is used for
+    /// a read result and for write data.
     pub data: u32,
-    /// Clocks left once the transfer has been granted.
+    /// Minimum clocks still to run before the transfer may wait for a grant.
     pub clocks_left: u8,
-    /// True until [`crate::cpu::Cpu::complete_waiting_transfer`].
+    /// True after the minimum clocks, until
+    /// [`crate::cpu::Cpu::complete_waiting_transfer`] closes the transfer.
     pub waiting: bool,
     /// [`PURPOSE_PREFETCH`] or [`PURPOSE_DATA`]. A program-space operand
     /// read is not a prefetch, even when it is a long word.
@@ -272,7 +275,7 @@ impl BusUnit {
             bytes_left: size_bytes(size),
             data: 0,
             clocks_left: TRANSFER_CLOCKS,
-            waiting: true,
+            waiting: false,
             purpose: PURPOSE_DATA,
         }
     }
@@ -296,7 +299,7 @@ impl BusUnit {
             bytes_left: size_bytes(size),
             data,
             clocks_left: TRANSFER_CLOCKS,
-            waiting: true,
+            waiting: false,
             purpose: PURPOSE_DATA,
         }
     }

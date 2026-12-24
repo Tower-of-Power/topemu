@@ -3,19 +3,25 @@
 //! effective-address sequencer of C-3.
 //!
 //! The machine calls [`Cpu::run`] and [`Cpu::complete_waiting_transfer`].
-//! The open transfer lives in [`Cpu::bus`]. A cut copies [`Cpu`]; resume
-//! continues from that copy and never restarts an instruction or a
+//! The open transfer lives in [`Cpu::bus`]. A cut saves [`Cpu`]; resume
+//! continues from those bytes and never restarts an instruction or a
 //! transfer. (ADR-0057 section 5.)
+//!
+//! A transfer runs its minimum clocks first, then waits for a grant.
+//! [`Cpu::complete_waiting_transfer`] is the clock at which the device
+//! sees the access, and it closes the transfer. (ADR-0057 section 5.2.)
+//!
+//! [`Cpu::run`] returns early only when a transfer opens. A later call
+//! while that transfer still waits lets the clocks pass and does the
+//! internal work that can overlap the wait; the bus stays blocked.
 //!
 //! Internal sequencer steps use [`INTERNAL_STEP_CLOCKS`]. That count is
 //! not in the timing specification; C-21 will replace it. Transfer length
 //! is [`crate::bus::TRANSFER_CLOCKS`].
 //!
-//! [`Cpu::run`] currently returns as soon as a transfer waits for a
-//! grant, even when the pipe already holds the word the sequencer needs.
-//! The two parts of ADR-0057 section 5 overlap on the real part; C-21
-//! and the machine loop of M-2 must not treat this early return as the
-//! final schedule.
+//! Interrupt level and the acknowledge cycle are C-18. Reset and the
+//! reset vector reads are C-16. Bus error is a separate machine call and
+//! belongs to C-17; this form has no such input.
 
 use top_state::pod_struct;
 
@@ -143,9 +149,9 @@ impl Cpu {
         self.bus.waiting()
     }
 
-    /// Completes the waiting transfer. `read_data` is stored on a read
-    /// and ignored on a write. The device sees the access once, here.
-    /// The granted transfer then runs for [`TRANSFER_CLOCKS`] clocks.
+    /// Completes the waiting transfer and closes it. `read_data` is
+    /// stored on a read and ignored on a write; both are right-aligned.
+    /// The device sees the access once, here. (ADR-0057 section 5.2.)
     pub fn complete_waiting_transfer(&mut self, read_data: u32) {
         let Some(transfer) = self.bus.transfer.as_mut() else {
             return;
@@ -156,8 +162,7 @@ impl Cpu {
         if !transfer.write {
             transfer.data = read_data;
         }
-        transfer.waiting = false;
-        transfer.clocks_left = TRANSFER_CLOCKS;
+        self.finish_transfer();
     }
 
     /// Starts resolving `mode` of `size`. Extension words are taken from
@@ -196,32 +201,35 @@ impl Cpu {
         self.sequencer.place == PLACE_DONE
     }
 
-    /// Runs for at most `clocks` processor clocks, or until a transfer
-    /// waits for a grant.
+    /// Runs for at most `clocks` processor clocks. Returns early only
+    /// when a transfer opens. A call made while a transfer already waits
+    /// spends clocks and overlaps internal work.
     pub fn run(&mut self, clocks: u32) -> Run {
         let mut used = 0;
         while used < clocks {
-            if self.bus.waiting().is_some() {
-                return Run {
-                    clocks: used,
-                    waiting: true,
-                };
-            }
             if let Some(transfer) = self.bus.transfer.as_mut() {
-                if transfer.clocks_left > 0 {
+                if !transfer.waiting && transfer.clocks_left > 0 {
                     transfer.clocks_left -= 1;
                     used += 1;
                     if transfer.clocks_left == 0 {
-                        self.finish_transfer();
+                        transfer.waiting = true;
                     }
-                    continue;
-                }
-                if !transfer.waiting {
-                    self.finish_transfer();
+                    self.overlap_internal();
                     continue;
                 }
             }
+            if self.bus.waiting().is_some() {
+                self.overlap_internal();
+                used += 1;
+                continue;
+            }
             if self.try_prefetch() {
+                if self.bus.transfer.is_some() {
+                    return Run {
+                        clocks: used,
+                        waiting: self.bus.waiting().is_some(),
+                    };
+                }
                 continue;
             }
             if self.sequencer.place == PLACE_RESOLVE {
@@ -244,6 +252,18 @@ impl Cpu {
             clocks: used,
             waiting: self.bus.waiting().is_some(),
         }
+    }
+
+    /// Internal work that does not need the bus.
+    fn overlap_internal(&mut self) {
+        if self.sequencer.place != PLACE_RESOLVE {
+            return;
+        }
+        if self.sequencer.clocks_left > 0 {
+            self.sequencer.clocks_left -= 1;
+            return;
+        }
+        let _ = self.step_resolve();
     }
 
     fn finish_transfer(&mut self) {

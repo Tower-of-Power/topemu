@@ -45,7 +45,7 @@ fn resolve(cpu: &mut Cpu, memory: &Memory, mode: Mode, size: Size) -> Effective 
             return cpu.effective().unwrap();
         }
         let run = cpu.run(8);
-        if run.waiting {
+        if run.waiting || cpu.waiting_transfer().is_some() {
             grant(cpu, memory);
         }
     }
