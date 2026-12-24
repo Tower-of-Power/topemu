@@ -23,11 +23,8 @@
 //! - the kernel contract (`top-core` composition, machine owner and board
 //!   traits, the time domain for 12 288 000 Hz, the state file), which needs
 //!   the numbers the architecture guardian assigns at integration;
-//! - catch-up of the sound to the clock offset of each access (plan decision
-//!   D3);
-//! - the sound output and the sound DMA unit, whose ports fall through to the
-//!   raw register file below, the other end of the serial cable, and the
-//!   cartridge EEPROM, clock and flash, whose ports read as open bus;
+//! - the other end of the serial cable, and the cartridge EEPROM, clock and
+//!   flash, whose ports read as open bus;
 //! - the firmware-free start (plan decision D6): without a boot ROM the
 //!   processor is left at its reset state.
 //!
@@ -81,6 +78,13 @@
 //! 8. **Serial port.** A byte takes ten bits of the selected speed, counted
 //!    at the end of each processor step. The send interrupt holds while the
 //!    port is on and its buffer is empty (`top_wswan::serial`, U-4378).
+//! 9. **Sound.** The unit runs behind the processor and catches up to the
+//!    clock of each access to its ports, to the ports of its DMA unit and to
+//!    the wave table (`top_wswan::sound::unit`). While the sound DMA is on it
+//!    follows every processor step: a byte costs the processor 7 clocks, more
+//!    from a slow source, which are charged to the access or step after it.
+//!    `single-source (WSdev)` for the cost, `single-source (Mesen2)` for the
+//!    place in the window.
 //!
 //! ## Known unknowns
 //!
@@ -89,6 +93,7 @@
 //! - U-4375: internal EEPROM busy time and write enable at power-on.
 //! - U-4376: open-bus values outside the documented case.
 //! - U-4378: serial buffer behaviour at the edges.
+//! - U-4379: bits of the sound test port.
 
 #![no_std]
 #![forbid(unsafe_code)]

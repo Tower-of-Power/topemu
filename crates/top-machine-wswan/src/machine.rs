@@ -72,8 +72,10 @@ impl Machine {
     }
 
     /// Run to the next start of line 0: 159 lines, unless the program changed
-    /// the last line (port `0x16`).
+    /// the last line (port `0x16`). The sound samples of the frame before are
+    /// dropped.
     pub fn run_frame(&mut self) {
+        self.board.sound.clear_samples();
         loop {
             self.run_line();
             if self.board.line == 0 {
