@@ -2,9 +2,9 @@
 # Nintendo Virtual Boy: family plan (slug `vb`)
 
 - **Date:** 2026-12-23
-- **Status:** plan for review by the architecture guardian. Issues and the epic are created after that review, not by this document.
+- **Status:** in execution. Epic [#2808](https://github.com/Tower-of-Power/topemu/issues/2808); the tickets of milestone 1 (chips and board) are its sub-issues, later milestones are in its checklist.
 - **Research:** [README.md](README.md). **Unknown range:** U-4120..U-4179 (U-4120..U-4132 filed).
-- **Skeleton state (2026-12-23):** `top-vsu`, `top-vip` and `top-vb` are merged outside the workspace; `top-machine-vb` is a draft pull request (bus routing and the stepping core).
+- **State (2026-12-24):** `top-vsu`, `top-vip`, `top-vb` and `top-machine-vb` are workspace members with unit tests. The chips and the board units are complete to the documentation; what is left of milestone 1 is VB-CART. The machine runs on the PC-FX processor profile, so it cannot run console software before K5.
 
 ## 1. Scope
 
@@ -127,17 +127,15 @@ thread. Order is dependency order; items at the same depth run in parallel.
    interface every family uses. The side-by-side packing keeps the family
    moving, but screenshots, movies and the bench inherit a double-width
    picture until K1 lands.
-2. **Drawing cost (U-4127).** Documentation does not give it. Software
-   depends on it for frame pacing, and the contract will be one emulator's
-   model, single-source.
+2. **Drawing cost (U-4127).** Documentation gives only the empty picture.
+   The contract is the reference's constant time per block, single-source, so
+   OVERTIME never happens; software that draws too much is not slowed down.
 3. **A second profile in a shared processor crate (K5).** `top-v810` is in
    the PC-FX hot path with a pinned behaviour digest and savestate identity;
    the profile must cost the PC-FX nothing and must not change its state.
-4. **Part of the VSU is not read verbatim (U-4131).** The base clocks, the
-   restart rule and the mixing arithmetic were confirmed after this plan
-   was first written; the envelope, sweep, modulation and noise rules were
-   not. The first VSU ticket starts with that re-read.
-5. **Brightness to light (U-4126).** The units are confirmed (5 ns per
-   brightness count, 200 ns per column-length count). What the display
-   does when the pulses do not fit the column time is still open; it is
-   cheap to fix but visible everywhere.
+4. **Byte writes to video registers.** The chip takes 16 bits of the
+   processor register on a byte write to an even address. `top-v810` hands
+   out the byte only, so the high half is lost until K5 adds it.
+5. **Brightness to light (U-4126).** The lit time of a pixel is settled. The
+   curve from lit time to shade is a presentation choice without a
+   measurement behind it.
