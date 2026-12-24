@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MPL-2.0
+# Interface translation (ADR-0023): host-only, no workspace dependencies; only
+# top-ui and top-app may name it.
+[crates.top-i18n]
+deps = []

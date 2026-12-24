@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MPL-2.0
+[dyn_allowlist]
+FrameSource = "disc frame provider, once per CD or LaserDisc frame"
+SectorEvidenceSource = "disc protection evidence, read per sector"
+
+[dyn_sites."crates/top-disc/src/iso9660.rs"]
+FnMut = "2,048-byte block reads at identification"

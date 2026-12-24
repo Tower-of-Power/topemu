@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: MPL-2.0
+# SH-2 stage-level reference (ADR-0004 section 6.3): outside CORE_LAYER;
+# foundation only, never the fold (see also FORBIDDEN_TRANSITIVE).
+[crates.top-sh2-reference]
+foundation = true
+deps = []
