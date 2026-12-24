@@ -147,7 +147,7 @@ const ROWS: [&[Cap]; 5] = [
     ],
     &[
         wide(Position::Help, "Help", 2.),
-        wide(Position::Space, "Space", 10.),
+        wide(Position::Space, "Space", 11.5),
         wide(Position::Break, "Break", 2.),
     ],
 ];
