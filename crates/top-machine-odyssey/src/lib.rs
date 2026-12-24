@@ -62,9 +62,8 @@
 //!
 //! ## Not yet in this crate
 //!
-//! - The card as a library entry, analogue inputs in recorded sessions, and
-//!   the picture's light as the rifle's input. Each waits for the shared
-//!   architecture (plan section 5: K1, K3, K6).
+//! - The card as a library entry and the picture's light as the rifle's input.
+//!   Each waits for the shared architecture (plan section 5: K1, K6).
 //!
 //! ## Known unknowns
 //!
