@@ -40,6 +40,7 @@ pub(crate) mod a5200;
 pub(crate) mod a7800;
 pub(crate) mod a7800_symbols;
 pub(crate) mod a8;
+pub(crate) mod channelf;
 pub(crate) mod clock;
 pub(crate) mod gamecom;
 pub(crate) mod gb;
@@ -438,6 +439,7 @@ enum Launch {
     Odyssey2(Box<odyssey2::Odyssey2Start>),
     Intv(Box<intv::IntvStart>),
     Vb(vb::VbStart),
+    Channelf(Box<channelf::ChannelfStart>),
     Jag(Box<jag::Start>),
     Ngp(Box<ngp::NgpStart>),
     NeoGeo(Box<neogeo::NeoGeoStart>),
@@ -809,6 +811,7 @@ pub(crate) fn sms_settings(
         | Family::Intellivision
         | Family::Psx
         | Family::VirtualBoy
+        | Family::Channelf
         | Family::Snes
         | Family::Nes
         | Family::Fds
@@ -1941,6 +1944,9 @@ fn stage_bytes_with_key(
     if resolution.family == Family::VirtualBoy {
         return vb::stage(config, folders, source, key, bytes, resolution);
     }
+    if resolution.family == Family::Channelf {
+        return channelf::stage(config, folders, source, key, bytes, resolution);
+    }
     if resolution.family == Family::Lynx {
         return lynx::stage(config, folders, source, key, bytes, resolution);
     }
@@ -2611,6 +2617,7 @@ impl Staged {
                 info.region = Some(start.model_label().into());
                 info.firmware.extend(start.diagnostic_firmware());
             }
+            Launch::Channelf(start) => info.firmware.extend(start.diagnostic_firmware()),
             Launch::Lynx(lynx) => {
                 info.region = Some(lynx.model_label().into());
                 info.firmware.push(lynx.diagnostic_firmware());
@@ -2995,6 +3002,7 @@ impl Staged {
             | Launch::Gamecom(_)
             | Launch::Intv(_)
             | Launch::Vb(_)
+            | Launch::Channelf(_)
             | Launch::Nes(_)
             | Launch::Pce(_)
             | Launch::A5200(_)
@@ -3269,6 +3277,7 @@ impl Staged {
             | Launch::Odyssey2(_)
             | Launch::Intv(_)
             | Launch::Vb(_)
+            | Launch::Channelf(_)
             | Launch::A5200(_)
             | Launch::A8(_)
             | Launch::Ngp(_)
@@ -3308,6 +3317,7 @@ impl Staged {
             | Launch::Odyssey2(_)
             | Launch::Intv(_)
             | Launch::Vb(_)
+            | Launch::Channelf(_)
             | Launch::A5200(_)
             | Launch::A8(_)
             | Launch::Ngp(_)
@@ -3478,6 +3488,17 @@ impl Staged {
             if media.is_some() {
                 return Err(self.refusal(&io::Error::other(
                     "An Intellivision cartridge cannot start with a companion disc.",
+                )));
+            }
+            return start
+                .spawn(clock, options, bytes)
+                .map(GameRuntime::new)
+                .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::Channelf(start) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "A Channel F cartridge cannot start with a companion disc.",
                 )));
             }
             return start

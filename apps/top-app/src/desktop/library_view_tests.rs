@@ -832,6 +832,7 @@ fn listed_row(system: top_ui::game_list::System) -> Option<crate::library::Liste
         System::Odyssey2 => (Some(Family::Odyssey2), None),
         System::Intellivision => (Some(Family::Intellivision), None),
         System::VirtualBoy => (Some(Family::VirtualBoy), None),
+        System::Channelf => (Some(Family::Channelf), None),
         System::NeoGeoPocket => (Some(Family::NeoGeoPocket), None),
         System::NeoGeoPocketColor => (Some(Family::NeoGeoPocketColor), None),
         System::GameBoy => (Some(Family::GameBoy), None),

@@ -29,6 +29,7 @@ enum System {
     Intellivision,
     VirtualBoy,
     PlayStation,
+    Channelf,
     Pocket,
     NeoGeo,
     GameBoy,
@@ -75,6 +76,7 @@ pub(super) const fn recording_id(family: Family, disc: bool) -> &'static str {
         (Family::Intellivision, _) => "intv",
         (Family::VirtualBoy, _) => "vb",
         (Family::Psx, _) => "psx",
+        (Family::Channelf, _) => "channelf",
         (Family::Jaguar, _) => "jag",
     }
 }
@@ -110,6 +112,7 @@ impl System {
                 Family::Intellivision => Self::Intellivision,
                 Family::VirtualBoy => Self::VirtualBoy,
                 Family::Psx => Self::PlayStation,
+                Family::Channelf => Self::Channelf,
                 Family::Jaguar => Self::Jaguar,
                 Family::NeoGeoCd => Self::Ngcd,
                 Family::NeoGeo => Self::NeoGeo,
@@ -168,6 +171,7 @@ impl System {
                 | Self::Intellivision
                 | Self::VirtualBoy
                 | Self::PlayStation
+                | Self::Channelf
         ) {
             return matches!(stage, Presentation | Scheduler | Idle | Ui | Panel);
         }

@@ -36,7 +36,8 @@
 //!             GamecomInternal, GamecomSystem,
 //!             Odyssey2Firmware, C52Firmware, Odyssey2Characters,
 //!             IntvExec, IntvSearsExec, IntvTwoExec, IntvGrom,
-//!             PsxJapan, PsxAmerica, PsxEurope
+//!             PsxJapan, PsxAmerica, PsxEurope,
+//!             ChannelfFirst, ChannelfSecond
 //! CD BIOS     131072 bytes, SHA-1 catalogued below (28 entries)
 //! BRAM file   <Saves>/mega-cd-<usa|europe|japan>.brm (8192 bytes raw);
 //!             libretro: scd_U.brm / scd_E.brm / scd_J.brm
@@ -317,6 +318,7 @@
 //! 5. Machine identity and core inputs for the resolved BIOS: `crates/top-core/src/mcd/bios.rs`. BRAM contract: `crates/top-core/src/mcd/bram.rs`.
 pub mod a2600;
 pub mod a8;
+pub mod channelf;
 pub mod fds;
 pub mod gamecom;
 pub mod gb;
@@ -393,6 +395,10 @@ pub enum Slot {
     PsxAmerica,
     /// The `PlayStation` firmware of Europe.
     PsxEurope,
+    /// The Channel F firmware chip at address `0000`, in either version.
+    ChannelfFirst,
+    /// The Channel F firmware chip at address `0400`.
+    ChannelfSecond,
 }
 
 impl Slot {
@@ -441,6 +447,8 @@ impl Slot {
         Self::PsxJapan,
         Self::PsxAmerica,
         Self::PsxEurope,
+        Self::ChannelfFirst,
+        Self::ChannelfSecond,
     ];
 
     #[must_use]
@@ -481,6 +489,8 @@ impl Slot {
             Self::PsxJapan => "psx-bios-japan",
             Self::PsxAmerica => "psx-bios-usa",
             Self::PsxEurope => "psx-bios-europe",
+            Self::ChannelfFirst => "channelf-1",
+            Self::ChannelfSecond => "channelf-2",
         }
     }
 
@@ -491,7 +501,7 @@ impl Slot {
             Self::SgbBios => snes::SGB1_BIOS_LEN,
             Self::Sgb2Bios => snes::SGB2_BIOS_LEN,
             Self::Mars68k => 256,
-            Self::MarsSlave => 1024,
+            Self::MarsSlave | Self::ChannelfFirst | Self::ChannelfSecond => 1024,
             Self::LynxBoot => lynx::BOOT_ROM_LEN,
             Self::GbaBios => gba::BIOS_LEN,
             Self::Tmss
@@ -524,6 +534,11 @@ impl Slot {
             self,
             Self::A8XegsOs | Self::A8Basic | Self::A8XegsGame | Self::A8XegsCombined
         )
+    }
+
+    /// A firmware chip of the Channel F (ADR-0049).
+    const fn is_channelf(self) -> bool {
+        matches!(self, Self::ChannelfFirst | Self::ChannelfSecond)
     }
 
     /// A ROM of the Odyssey² family (ADR-0048).
@@ -1017,6 +1032,7 @@ impl Dump {
             .or_else(|| odyssey2::identify(size, &hash))
             .or_else(|| intv::identify(size, &hash))
             .or_else(|| psx::identify(size, &hash))
+            .or_else(|| channelf::identify(size, &hash))
             .or_else(|| {
                 sha256_hex
                     .as_deref()
@@ -1039,6 +1055,7 @@ impl Dump {
         if (slot.is_a8()
             || slot.is_odyssey2()
             || slot.is_psx()
+            || slot.is_channelf()
             || matches!(
                 slot,
                 Slot::A7800NtscBios
@@ -1201,6 +1218,7 @@ impl Folder {
                     !slot.is_a8()
                         && !slot.is_odyssey2()
                         && !slot.is_psx()
+                        && !slot.is_channelf()
                         && !matches!(
                             slot,
                             Slot::LynxBoot
@@ -1254,11 +1272,13 @@ impl Folder {
         }
         let mut candidates = self.candidates(slot);
         let first = candidates.next()?;
-        // The Odyssey² slots never take an unverified image, so they do not
-        // compete for one.
+        // The Odyssey² and Channel F slots never take an unverified image, so
+        // they do not compete for one.
         let unique_size = Slot::ALL
             .iter()
-            .filter(|other| other.size() == slot.size() && !other.is_odyssey2())
+            .filter(|other| {
+                other.size() == slot.size() && !other.is_odyssey2() && !other.is_channelf()
+            })
             .count()
             == 1;
         (unique_size && candidates.next().is_none()).then_some(first)

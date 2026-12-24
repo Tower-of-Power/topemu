@@ -43,7 +43,7 @@ pub const ROM_EXTENSIONS: &[&str] = &[
     "md", "bin", "gen", "smd", "32x", "68k", "sgd", "rom", "mgd", "sms", "gg", "sg", "sg1000",
     "sc", "sc3000", "a26", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "lnx", "lyx", "o",
     "sfc", "smc", "swc", "fig", "nes", "unf", "unif", "fds", "qd", "a52", "car", "a78", "pce",
-    "sgx", "gba", "agb", "mb", "j64", "jag", "abs", "cof", "tgc", "o2", "int", "itv", "vb",
+    "sgx", "gba", "agb", "mb", "j64", "jag", "abs", "cof", "tgc", "o2", "int", "itv", "vb", "chf",
 ];
 
 /// Whether an extension warrants inspecting an archive member.
@@ -149,6 +149,9 @@ pub fn identify(name: FileName<'_>, head: &[u8], len: u64) -> Result<Option<[u8;
     }
     if name.has_extension("vb") {
         return Err(Foreign::OtherSystem(Family::VirtualBoy.label()));
+    }
+    if name.has_extension("chf") || crate::channelf::is_container(head) {
+        return Err(Foreign::OtherSystem(Family::Channelf.label()));
     }
     if intv_extension(name)
         || (intv_evidence(head, len).is_some()
@@ -444,6 +447,8 @@ pub struct FamilyCandidates {
     /// The whole image is a known Intellivision cartridge, or the prefix
     /// starts an Intellicart container ([`intv_evidence`]).
     intv: Option<FamilyProvenance>,
+    /// The prefix starts a `.chf` container of the Channel F.
+    channelf: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -495,6 +500,7 @@ impl FamilyCandidates {
                 self.has_lynx_header().then_some(Family::Lynx),
                 self.gamecom.then_some(Family::Gamecom),
                 self.intv.map(|_| Family::Intellivision),
+                self.channelf.then_some(Family::Channelf),
                 self.a7800.map(|_| Family::Atari7800),
                 (self.atari == AtariEvidence::Catalogue).then_some(Family::Atari2600),
                 self.known_md_board.then_some(Family::MegaDrive),
@@ -549,6 +555,7 @@ impl FamilyCandidates {
                                 | Family::Odyssey2
                                 | Family::Intellivision
                                 | Family::VirtualBoy
+                                | Family::Channelf
                         )
                     })
                     .map(Family::label)
@@ -775,6 +782,7 @@ impl FamilyCandidates {
             self.has_lynx_header().then_some(Family::Lynx),
             self.gamecom.then_some(Family::Gamecom),
             (self.intv == Some(FamilyProvenance::Catalogue)).then_some(Family::Intellivision),
+            self.channelf.then_some(Family::Channelf),
         ]
         .into_iter()
         .flatten()
@@ -789,6 +797,9 @@ impl FamilyCandidates {
             return Ok(resolution);
         }
         if let Some(resolution) = self.resolve_intv(choice) {
+            return Ok(resolution);
+        }
+        if let Some(resolution) = self.resolve_channelf(choice) {
             return Ok(resolution);
         }
         if let Some(resolution) = self.resolve_jaguar(choice) {
@@ -937,6 +948,28 @@ impl FamilyCandidates {
             family,
             provenance,
             conflicting_hints: [self.extension, self.declaration, self.strong_family_hint()]
+                .into_iter()
+                .flatten()
+                .any(|hint| hint != family),
+        })
+    }
+
+    /// The 16 characters of the container count under any file name. A plain
+    /// dump has nothing of its own, whatever its name ends in.
+    fn resolve_channelf(self, choice: FamilyChoice) -> Option<FamilyResolution> {
+        let family = Family::Channelf;
+        if !self.channelf {
+            return self.resolve_by_name(family, choice);
+        }
+        let provenance = match choice {
+            FamilyChoice::Explicit(explicit) if explicit == family => FamilyProvenance::Explicit,
+            FamilyChoice::Auto => FamilyProvenance::Header,
+            FamilyChoice::Explicit(_) => return None,
+        };
+        Some(FamilyResolution {
+            family,
+            provenance,
+            conflicting_hints: [self.extension, self.declaration]
                 .into_iter()
                 .flatten()
                 .any(|hint| hint != family),
@@ -1614,6 +1647,8 @@ fn extension_family(name: FileName<'_>) -> Option<Family> {
                 Some(Family::Odyssey2)
             } else if ext.eq_ignore_ascii_case("vb") {
                 Some(Family::VirtualBoy)
+            } else if ext.eq_ignore_ascii_case("chf") {
+                Some(Family::Channelf)
             } else if jaguar_extension(name) {
                 Some(Family::Jaguar)
             } else if ext.eq_ignore_ascii_case("tgc") {
@@ -1720,6 +1755,7 @@ pub fn identify_family(
         jaguar: jaguar::classify(name.extension, head, len).is_some(),
         gamecom: has_gamecom_mark(head),
         intv,
+        channelf: crate::channelf::is_container(head),
         gba_explicit_name: name.extension.is_none() || name.has_extension("bin"),
         cart_header,
         extension,
@@ -2115,6 +2151,53 @@ mod tests {
         assert_eq!(
             identify(name, &container, 0x4000),
             Err(Foreign::OtherSystem(intv.label()))
+        );
+    }
+
+    #[test]
+    fn a_channel_f_container_counts_under_any_name_and_a_dump_under_its_own() {
+        let family = Family::Channelf;
+        let resolve = |extension, image: &[u8], choice| {
+            let name = FileName {
+                base: None,
+                extension: Some(extension),
+            };
+            identify_family(name, image, image.len() as u64, None)
+                .and_then(|candidates| candidates.resolve(choice))
+        };
+        let (auto, chosen) = (FamilyChoice::Auto, FamilyChoice::Explicit(family));
+        let plain = vec![0xa5; 0x800];
+        let mut container = plain.clone();
+        container[..16].copy_from_slice(b"CHANNEL F       ");
+
+        assert!(has_rom_extension("CHF"));
+        for (extension, image, choice, provenance) in [
+            ("CHF", &plain, auto, FamilyProvenance::Extension),
+            ("chf", &container, auto, FamilyProvenance::Header),
+            ("bin", &container, auto, FamilyProvenance::Header),
+            ("bin", &plain, chosen, FamilyProvenance::Explicit),
+            ("bin", &container, chosen, FamilyProvenance::Explicit),
+        ] {
+            let resolution = resolve(extension, image, choice).unwrap();
+            assert_eq!(resolution.family, family, "{extension}");
+            assert_eq!(resolution.provenance, provenance, "{extension}");
+            assert!(!resolution.conflicting_hints);
+        }
+        assert!(!matches!(
+            resolve("bin", &plain, auto),
+            Ok(resolution) if resolution.family == family
+        ));
+        // The contents outrank the name of another system, and say so.
+        let resolution = resolve("a52", &container, auto).unwrap();
+        assert_eq!(resolution.family, family);
+        assert!(resolution.conflicting_hints);
+        // Neither the converter nor the Mega Drive loader takes one.
+        let name = FileName::default();
+        let candidates = identify_family(name, &container, 0x800, None).unwrap();
+        assert!(candidates.resolve_launch(auto, true).is_err());
+        assert_eq!(
+            identify(name, &container, 0x800),
+            Err(Foreign::OtherSystem(family.label()))
         );
     }
 
