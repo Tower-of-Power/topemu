@@ -244,7 +244,7 @@ struct FrontScalars {
 }
 
 /// A card in a slot. An empty slot has none.
-#[derive(Clone, Copy, Pod)]
+#[derive(Clone, Copy, Default, Pod)]
 struct CardScalars {
     #[id(1)]
     card: MemoryCard,
