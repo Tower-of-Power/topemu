@@ -17,7 +17,9 @@
 //!
 //! 1. The digest is that of the medium with the save, not of the entry that
 //!    started. So one cartridge has one file in every slot, and the number of a
-//!    second place ("cartridge.2") is in no name.
+//!    second place ("cartridge.2") is in no name. A second raw row in such a
+//!    place has to take the key of the same part in the first one. No family has
+//!    one yet, and `check_saves` refuses it until then.
 //! 2. A row that is added to a list goes behind the others of its role: the
 //!    first one has a name of its own form.
 //! 3. The families before ADR-0070 keep their names, which are not made here.
