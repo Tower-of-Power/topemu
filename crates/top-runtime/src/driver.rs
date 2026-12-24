@@ -570,7 +570,6 @@ fn field_finished(outcome: &RunOutcome) -> bool {
     match outcome {
         RunOutcome::FrameDone => true,
         RunOutcome::Stopped(stop) => stop.field_finalized && !stop.wrong_float_mode(),
-        _ => false,
     }
 }
 
