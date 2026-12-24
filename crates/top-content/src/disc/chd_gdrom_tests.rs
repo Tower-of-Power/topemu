@@ -32,7 +32,7 @@ fn cdzl_hunk(raw: &[u8; HUNK_BYTES]) -> Vec<u8> {
     // CD Deflate stream stores main channel and subcode in separate planes.
     let mut main = Vec::new();
     let mut sub = Vec::new();
-    for unit in raw.chunks_exact(UNIT as usize) {
+    for unit in raw.as_chunks::<{ UNIT as usize }>().0 {
         main.extend_from_slice(&unit[..SECTOR]);
         sub.extend_from_slice(&unit[SECTOR..]);
     }
@@ -44,7 +44,7 @@ fn cdzl_hunk(raw: &[u8; HUNK_BYTES]) -> Vec<u8> {
     out
 }
 
-fn append_metadata(file: &mut Vec<u8>, tag: &[u8; 4]) {
+fn append_metadata(file: &mut Vec<u8>, tag: [u8; 4]) {
     let rows = [
         "TRACK:1 TYPE:MODE1 SUBTYPE:NONE FRAMES:4 PAD:0 PREGAP:0 PGTYPE:MODE1 PGSUB:NONE POSTGAP:0",
         "TRACK:2 TYPE:AUDIO SUBTYPE:NONE FRAMES:44996 PAD:44992 PREGAP:0 PGTYPE:AUDIO PGSUB:NONE POSTGAP:0",
@@ -59,7 +59,7 @@ fn append_metadata(file: &mut Vec<u8>, tag: &[u8; 4]) {
         } else {
             file.len() as u64 + 16 + u64::from(length)
         };
-        file.extend_from_slice(tag);
+        file.extend_from_slice(&tag);
         file.extend_from_slice(&(0x0100_0000 | length).to_be_bytes());
         file.extend_from_slice(&next.to_be_bytes());
         file.extend_from_slice(row.as_bytes());
@@ -67,7 +67,7 @@ fn append_metadata(file: &mut Vec<u8>, tag: &[u8; 4]) {
     }
 }
 
-fn packed_chd(tag: &[u8; 4]) -> Vec<u8> {
+fn packed_chd(tag: [u8; 4]) -> Vec<u8> {
     let mut file = vec![0; 124];
     file[..8].copy_from_slice(b"MComprHD");
     file[8..12].copy_from_slice(&124u32.to_be_bytes());
@@ -86,7 +86,7 @@ fn packed_chd(tag: &[u8; 4]) -> Vec<u8> {
         let (codec, offset, length, crc) = if matches!(hunk, 0 | 1 | FIRST_HIGH_HUNK) {
             let mut raw = [0; HUNK_BYTES];
             if hunk == 1 {
-                raw[..2].copy_from_slice(if tag == b"CHGT" {
+                raw[..2].copy_from_slice(if tag == *b"CHGT" {
                     &[0x34, 0x12]
                 } else {
                     &[0x12, 0x34]
@@ -150,7 +150,7 @@ fn compressed_gdrom_matches_gdi_and_identifies_dreamcast() {
     let options = ImportOptions::new();
     let gd = crate::disc::stream_disc(&gdi, &options, &StreamOptions::default()).unwrap();
 
-    for tag in [b"CHGD", b"CHGT"] {
+    for tag in [*b"CHGD", *b"CHGT"] {
         let path = root.join("disc.chd");
         std::fs::write(&path, packed_chd(tag)).unwrap();
         let scan = crate::disc::probe_disc_file(&path, &options).unwrap();

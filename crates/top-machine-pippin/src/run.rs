@@ -10,7 +10,7 @@ use top_core::{
 };
 use top_cuda::Kept;
 use top_state::{
-    Scratch, Slot, StateError, Synced,
+    MemBlock, Scratch, Slot, StateError, Synced,
     file::{self, Directory, LoadReport, MediaPolicy},
     xxh64,
 };
@@ -210,6 +210,10 @@ pub trait PippinExt {
     /// What the battery keeps now.
     fn pippin_kept(&self) -> Kept;
 
+    /// The flash storage in the order of the chip, as [`Launch::flash`] takes
+    /// it.
+    fn pippin_flash(&self) -> &MemBlock;
+
     /// Times that the program set the clock (ADR-0069 K3).
     fn pippin_date_writes(&self) -> u64;
 
@@ -346,6 +350,10 @@ impl PippinExt for System<Pippin> {
 
     fn pippin_kept(&self) -> Kept {
         self.machine().board.desktop.cuda().kept()
+    }
+
+    fn pippin_flash(&self) -> &MemBlock {
+        self.machine().board.flash.chip().array()
     }
 
     fn pippin_date_writes(&self) -> u64 {

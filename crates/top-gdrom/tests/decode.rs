@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Task file decode, reset signature and packet fields.
-use top_gdrom::packet::{PacketCommand, field16, field24, toc_selects_high_density};
+use top_gdrom::packet::{PacketCommand, address, field16, field24, toc_selects_high_density};
 use top_gdrom::regs::{
     AtaCommand, CONTROL_NIEN, DiscFormat, DriveStatus, GdRomState, Register, sector_number,
 };
@@ -37,7 +37,7 @@ fn reset_signature_is_the_packet_device_one() {
     let state = GdRomState::reset();
     assert_eq!((state.sector_count, state.reason), (1, 1));
     assert_eq!(state.byte_count.to_le_bytes(), [0x14, 0xEB]);
-    assert_eq!(state.sector_number, 0x07);
+    assert_eq!((state.status, state.error, state.drive_select), (0, 1, 0));
 }
 
 #[test]
@@ -87,4 +87,13 @@ fn packet_fields_are_big_endian() {
     assert_eq!(field24(&packet, 8), 0x01_0203);
     assert_eq!(field16(&packet, 9), 0x0203);
     assert!(toc_selects_high_density(&packet));
+}
+
+#[test]
+fn positions_are_frames_or_binary_time() {
+    let packet = [0x30, 0, 10, 2, 0, 0, 0, 0, 0, 60, 74, 0];
+    assert_eq!(address(&packet, 2, false), Some(0x0A_0200));
+    // 10 minutes and 2 seconds is the start of the high-density area.
+    assert_eq!(address(&packet, 2, true), Some(45_150));
+    assert_eq!(address(&packet, 8, true), None);
 }

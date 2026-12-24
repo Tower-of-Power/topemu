@@ -95,8 +95,8 @@
 //! in `FRAMES` and advance disc addresses. They are outside the track's
 //! program and distinct from the alignment to four units in the file.
 //! Disk geometry follows the shared GD-ROM layout in `top-disc/src/chd.rs`.
-//! Legacy `CHGT` keeps CDDA in little-endian order. Confidence: tool
-//! implementation and Flycast agree on the byte order and padding. \[5]
+//! Legacy `CHGT` keeps CDDA in little-endian order. The tool implementation
+//! and Flycast agree on the byte order and padding. \[5]
 //!
 //! # Known unknowns
 //!
@@ -801,6 +801,19 @@ struct Source {
     sidecar: Option<Arc<top_disc::subchannel::Sidecar>>,
 }
 impl Source {
+    fn restore_sessions(&mut self, options: &ImportOptions<'_>) -> Result<(), DiscError> {
+        if self.built.density.is_none() {
+            let mut resolved = self.built.clone();
+            options
+                .session_catalogue()
+                .restore(&self.path, &mut resolved, false, |built| {
+                    hash_tracks(self, built, options)
+                })?;
+            self.built = resolved;
+        }
+        Ok(())
+    }
+
     fn admit_cdi_ready(&mut self) -> Result<bool, DiscError> {
         use crate::disc::family::boot;
 
@@ -1540,15 +1553,7 @@ pub(super) fn import(
         data_track: DataTrackHashes::default(),
         sidecar: None,
     };
-    let mut resolved = source.built.clone();
-    if resolved.density.is_none() {
-        options
-            .session_catalogue()
-            .restore(path, &mut resolved, false, |built| {
-                hash_tracks(&source, built, options)
-            })?;
-    }
-    source.built = resolved;
+    source.restore_sessions(options)?;
     let ready = source.admit_cdi_ready()?;
     validate_legacy_layout(&source, ready)?;
     read_controls(&mut source)?;
