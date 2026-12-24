@@ -96,6 +96,8 @@ pub enum PakError {
     RomSize(usize),
     /// The RAM size is neither zero nor a power of two up to 16 MiB.
     RamSize(usize),
+    /// The save file is not as long as the battery RAM.
+    SaveSize(usize),
 }
 
 impl fmt::Display for PakError {
@@ -103,6 +105,10 @@ impl fmt::Display for PakError {
         match self {
             Self::RomSize(bytes) => write!(out, "unsupported game pak ROM size: {bytes} bytes"),
             Self::RamSize(bytes) => write!(out, "unsupported game pak RAM size: {bytes} bytes"),
+            Self::SaveSize(bytes) => write!(
+                out,
+                "a save file of {bytes} bytes does not fit the game pak RAM"
+            ),
         }
     }
 }
@@ -136,6 +142,33 @@ impl Pak {
             rom,
             ram: (ram_bytes != 0).then(|| MemBlock::new(ram_id, MemClass::Durable, ram_bytes)),
         })
+    }
+
+    /// Fill the battery RAM from a save file.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a file that is not exactly as long as the RAM.
+    pub fn load_ram(&mut self, saved: &[u8]) -> Result<(), PakError> {
+        match &mut self.ram {
+            Some(ram) if ram.len() == saved.len() && ram.write(0, saved) => Ok(()),
+            _ => Err(PakError::SaveSize(saved.len())),
+        }
+    }
+
+    /// The same pak in a console that was just switched on. The battery
+    /// keeps the RAM.
+    #[must_use]
+    pub fn replugged(&self) -> Self {
+        Self {
+            rom: self.rom.clone(),
+            ram: self.ram.as_ref().map(|ram| {
+                let mut kept = MemBlock::new(ram.id(), ram.class(), ram.len());
+                let stored = kept.write(0, ram.bytes());
+                debug_assert!(stored);
+                kept
+            }),
+        }
     }
 
     /// The header of the ROM.
@@ -243,6 +276,23 @@ mod tests {
         let mut bare = build(image(0x800), Some(0)).expect("no RAM");
         bare.write_ram(5, 9);
         assert!(bare.read_ram(5) == 0 && bare.ram().is_none());
+    }
+
+    #[test]
+    fn a_save_file_fills_the_ram_and_stays_through_a_power_cycle() {
+        let mut pak = build(image(0x800), Some(0x100)).expect("powers of two");
+        pak.load_ram(&[7; 0x100]).expect("the size of the RAM");
+        pak.write_ram(3, 9);
+        let again = pak.replugged();
+        assert_eq!((again.read_ram(2), again.read_ram(3)), (7, 9));
+        assert_eq!(again.rom(), pak.rom());
+        for bytes in [0, 0xff, 0x200] {
+            let saved = vec![0; bytes];
+            assert_eq!(pak.load_ram(&saved), Err(PakError::SaveSize(bytes)));
+        }
+        assert_eq!(pak.read_ram(3), 9);
+        let mut bare = build(image(0x800), Some(0)).expect("no RAM");
+        assert_eq!(bare.load_ram(&[]), Err(PakError::SaveSize(0)));
     }
 
     #[test]
