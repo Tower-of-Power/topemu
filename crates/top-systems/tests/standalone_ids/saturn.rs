@@ -80,11 +80,11 @@ fn saturn_tables_identities_and_files() {
             [
                 (
                     0xb62c_34db_8967_ada1_d085_3f0d_08b2_f7ff,
-                    0xa8f0_fde8_56b2_64d2
+                    0xc725_5443_b243_062d
                 ),
                 (
                     0xb92e_f931_83a0_8cf8_da6c_a5ed_8eed_8db7,
-                    0xdd37_325c_ea06_9dab
+                    0xe913_3912_e3c6_ccd5
                 )
             ]
         )
