@@ -161,7 +161,6 @@ fn group(profile: Profile) -> &'static str {
         Profile::PcePad | Profile::PceMultitap => "PC Engine / TurboGrafx-16",
         Profile::PcfxPad | Profile::PcfxMouse => "PC-FX",
         Profile::JagKeypad => "Jaguar",
-        Profile::ColecoKeypad => "ColecoVision",
         Profile::Odyssey2Keyboard => "Odyssey² / Videopac",
         _ => "Master System",
     }
@@ -239,7 +238,6 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     }
                     System::PcFx => matches!(p, Profile::PcfxPad | Profile::PcfxMouse),
                     System::Jaguar | System::JaguarCd => p == Profile::JagKeypad,
-                    System::ColecoVision => p == Profile::ColecoKeypad,
                     System::Odyssey2 => p == Profile::Odyssey2Keyboard,
                     System::NeoGeoCd
                     | System::Tdo
@@ -247,6 +245,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     | System::Atari7800
                     | System::Atari5200
                     | System::Atari8Bit
+                    | System::ColecoVision
                     | System::NeoGeoPocket
                     | System::NeoGeoPocketColor
                     | System::GameBoy
@@ -371,14 +370,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     .and_then(|game| self.config.settings.game_options.get(game))
                     .and_then(|opts| opts.get(&key))
                     .and_then(read);
-                // The twelve-key keypad defaults differ by port.
+                // The Jaguar keypad defaults differ by port.
                 let key_index = usize::from(action.wrapping_sub(input::JAG_KEYPAD_FIRST));
-                let keypad_button: Option<fn(usize) -> Option<input::Button>> = match profile {
-                    Profile::JagKeypad => Some(input::jag_keypad_button),
-                    Profile::ColecoKeypad => Some(input::coleco_keypad_button),
-                    _ => None,
-                };
-                let usage = if keypad_button.is_some() {
+                let usage = if profile == Profile::JagKeypad {
                     input::jag_keypad_key(port, key_index)
                 } else {
                     usage
@@ -417,11 +411,11 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     };
                     return pad_row(name, action, port, base, global_pad, overridden);
                 }
-                if let Some(keypad_button) = keypad_button.filter(|_| effective.is_none()) {
+                if profile == Profile::JagKeypad && effective.is_none() {
                     return BindingRow {
                         action: name.into(),
                         keyboard: usage.map(key_label),
-                        controller: keypad_button(key_index).map(|button| {
+                        controller: input::jag_keypad_button(key_index).map(|button| {
                             let slot = u8::try_from(port).unwrap_or(0);
                             label(Some(Control::Gamepad(slot, button)))
                         }),

@@ -1125,25 +1125,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             return Ok(());
         }
-        if launch::coleco::PORT_KEYS.contains(&changed_key.as_str()) {
-            for game in self.game.iter_mut().chain(
-                self.compare
-                    .iter_mut()
-                    .map(super::compare::Compare::running_mut),
-            ) {
-                if game.family == Family::ColecoVision
-                    && scope.as_ref().is_none_or(|key| key == &game.key)
-                {
-                    // Both ports: one controller can fill the two of them.
-                    let devices = launch::coleco::devices(&self.config.settings, &game.key);
-                    for (port, device) in [0, 1].into_iter().zip(devices) {
-                        game.core.send(Command::SetPortDevice { port, device })?;
-                    }
-                    game.refresh = true;
-                }
-            }
-            return Ok(());
-        }
         // The controllers in an Atari 5200's jacks are read at start; how the
         // host drives them applies now.
         if changed_key.starts_with("a5200.port") {

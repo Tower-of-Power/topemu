@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The on-screen controller keypad of the Atari 5200 (ADR-0036 section 6), the
-//! Jaguar and the `ColecoVision`, and the keyboard of the Odyssey².
+//! The on-screen controller keypad of the Atari 5200 (ADR-0036 section 6) and
+//! the Jaguar, and the keyboard of the Odyssey².
 //!
 //! # Overview
 //!
 //! Every 5200 controller has Start, Pause, Reset and twelve number keys, and
-//! many games do not start without them. A Jaguar pad and a `ColecoVision`
-//! controller have the twelve number keys. The Odyssey² has a membrane keyboard on the console, and every game
+//! many games do not start without them. A Jaguar pad has the twelve number
+//! keys. The Odyssey² has a membrane keyboard on the console, and every game
 //! starts with a digit. This floating window offers them over the running game: the game is
 //! not paused and the keyboard stays with the game. Keys carry the game's own
 //! names when the catalogue knows them. The player may add a picture of their
@@ -44,15 +44,13 @@ pub enum KeypadKind {
     /// The twelve number keys; bit 0 is `1`, then across and down to `#` at
     /// bit 11.
     Jaguar,
-    /// The keys and bits of [`Self::Jaguar`].
-    ColecoVision,
     /// The 48 keys of the Odyssey² keyboard and RESET. A bit is a key code
     /// (`row × 8 + column`), and bit 48 is RESET.
     Odyssey2,
 }
 
-/// The Jaguar and `ColecoVision` keys as the controllers lay them out.
-const TWELVE_MARKS: [[&str; 3]; 4] = [
+/// The Jaguar keys as the pad lays them out.
+const JAG_MARKS: [[&str; 3]; 4] = [
     ["1", "2", "3"],
     ["4", "5", "6"],
     ["7", "8", "9"],
@@ -127,21 +125,21 @@ impl KeypadKind {
     const fn rows(self) -> usize {
         match self {
             Self::Atari5200 => ROWS.len(),
-            Self::Jaguar | Self::ColecoVision => TWELVE_MARKS.len(),
+            Self::Jaguar => JAG_MARKS.len(),
             Self::Odyssey2 => ODYSSEY2_KEYS.len(),
         }
     }
 
     const fn columns(self, row: usize) -> usize {
         match self {
-            Self::Atari5200 | Self::Jaguar | Self::ColecoVision => 3,
+            Self::Atari5200 | Self::Jaguar => 3,
             Self::Odyssey2 => ODYSSEY2_KEYS[row].len(),
         }
     }
 
     const fn key_size(self) -> egui::Vec2 {
         match self {
-            Self::Atari5200 | Self::Jaguar | Self::ColecoVision => vec2(KEY_WIDTH, KEY_HEIGHT),
+            Self::Atari5200 | Self::Jaguar => vec2(KEY_WIDTH, KEY_HEIGHT),
             Self::Odyssey2 => vec2(56., 40.),
         }
     }
@@ -150,16 +148,14 @@ impl KeypadKind {
     /// free, where games print what is typed.
     const fn place(self) -> (Align2, egui::Vec2) {
         match self {
-            Self::Atari5200 | Self::Jaguar | Self::ColecoVision => {
-                (Align2::RIGHT_CENTER, vec2(-space::LG, 0.))
-            }
+            Self::Atari5200 | Self::Jaguar => (Align2::RIGHT_CENTER, vec2(-space::LG, 0.)),
             Self::Odyssey2 => (Align2::CENTER_BOTTOM, vec2(0., -space::LG)),
         }
     }
 
     fn title(self) -> String {
         match self {
-            Self::Atari5200 | Self::Jaguar | Self::ColecoVision => t!("keypad-title"),
+            Self::Atari5200 | Self::Jaguar => t!("keypad-title"),
             Self::Odyssey2 => t!("odyssey2-keyboard-title"),
         }
     }
@@ -171,9 +167,7 @@ impl KeypadKind {
                 let key = ROWS[row][column];
                 (face(key), key.mask().into())
             }
-            Self::Jaguar | Self::ColecoVision => {
-                (TWELVE_MARKS[row][column].into(), 1 << (row * 3 + column))
-            }
+            Self::Jaguar => (JAG_MARKS[row][column].into(), 1 << (row * 3 + column)),
             Self::Odyssey2 => {
                 let (mark, code) = ODYSSEY2_KEYS[row][column];
                 (mark.into(), 1 << code)
@@ -347,7 +341,6 @@ impl Keypad {
         let id = match model.kind {
             KeypadKind::Atari5200 => "a5200 keypad",
             KeypadKind::Jaguar => "jaguar keypad",
-            KeypadKind::ColecoVision => "coleco keypad",
             KeypadKind::Odyssey2 => "odyssey2 keyboard",
         };
         let (align, offset) = model.kind.place();

@@ -3,8 +3,8 @@
 use super::{Button, Control, Layout, SC_KEYS, SC_RESET};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The action names of a twelve-key keypad, in [`super::JAG_KEYPAD_LEGENDS`] order.
-const KEYPAD_NAMES: [&str; 12] = [
+/// The Jaguar keypad's action names, in [`super::JAG_KEYPAD_LEGENDS`] order.
+const JAG_KEYPAD_NAMES: [&str; 12] = [
     "Keypad 1", "Keypad 2", "Keypad 3", "Keypad 4", "Keypad 5", "Keypad 6", "Keypad 7", "Keypad 8",
     "Keypad 9", "Keypad *", "Keypad 0", "Keypad #",
 ];
@@ -46,9 +46,6 @@ pub enum Profile {
     /// The twelve keys of a Jaguar pad. Its directions and buttons are the
     /// Jaguar binding layout.
     JagKeypad,
-    /// The twelve keys of a `ColecoVision` controller. Its stick and buttons
-    /// are the `ColecoVision` binding layout.
-    ColecoKeypad,
     Activator,
     /// The membrane keyboard of the Odyssey² family.
     Odyssey2Keyboard,
@@ -89,7 +86,6 @@ impl Profile {
         Self::PcfxPad,
         Self::PcfxMouse,
         Self::JagKeypad,
-        Self::ColecoKeypad,
         Self::Activator,
         Self::Odyssey2Keyboard,
     ];
@@ -130,7 +126,6 @@ impl Profile {
             Self::PcfxPad => "PC-FX pad",
             Self::PcfxMouse => "PC-FX mouse",
             Self::JagKeypad => "Jaguar keypad",
-            Self::ColecoKeypad => "ColecoVision keypad",
             Self::Activator => "Activator",
             Self::Odyssey2Keyboard => "Odyssey² / Videopac keyboard",
         }
@@ -172,7 +167,6 @@ impl Profile {
             Self::PcfxPad => "pcfx-pad",
             Self::PcfxMouse => "pcfx-mouse",
             Self::JagKeypad => "jag-keypad",
-            Self::ColecoKeypad => "coleco-keypad",
             Self::Activator => "activator",
             Self::Odyssey2Keyboard => "odyssey2-keyboard",
         }
@@ -222,15 +216,6 @@ impl Profile {
             (Layout::PcFx, Some(top_session::PCFX_MOUSE)) => Some(Self::PcfxMouse),
             // Standard pad, Team Tap and the two rotaries all have a keypad.
             (Layout::Jaguar, Some(1..=4)) => Some(Self::JagKeypad),
-            // The steering wheel is the only unit without keys.
-            (
-                Layout::ColecoVision,
-                Some(
-                    top_session::coleco::COLECO_HAND
-                    | top_session::coleco::COLECO_SUPER_ACTION
-                    | top_session::coleco::COLECO_ROLLER,
-                ),
-            ) => Some(Self::ColecoKeypad),
             _ => None,
         }
     }
@@ -270,8 +255,8 @@ impl Profile {
             pad(Right, "Right"),
         ];
         match self {
-            Self::JagKeypad | Self::ColecoKeypad => (super::JAG_KEYPAD_FIRST..)
-                .zip(KEYPAD_NAMES)
+            Self::JagKeypad => (super::JAG_KEYPAD_FIRST..)
+                .zip(JAG_KEYPAD_NAMES)
                 .enumerate()
                 .map(|(key, (action, name))| (action, name, super::jag_keypad_key(0, key)))
                 .collect(),

@@ -2,13 +2,12 @@
 //! Starting a `ColecoVision` cartridge (ADR-0045).
 //!
 //! The board follows from the image's size and header position. The console's
-//! ROM is always needed. The controllers can change while the game runs.
+//! ROM is always needed.
 
 use std::{io, num::NonZeroU64, path::Path, sync::Arc};
 
 use top_content::{FamilyResolution, Source, firmware::Slot};
 use top_i18n::t;
-pub(crate) use top_runtime::launch::coleco::{PORT_KEYS, option_schema, visible_when};
 use top_runtime::{
     Clock, Runtime, RuntimeOptions,
     config::Config,
@@ -22,21 +21,6 @@ use crate::{
     folders::{Folders, GameFiles},
     load_error::{self, Problem},
 };
-
-/// Read one setting, the game's own value before the value for all games.
-fn option<'a>(config: &'a Config, key: &str, name: &str) -> Option<&'a str> {
-    config
-        .game_options
-        .get(key)
-        .and_then(|game| game.get(name))
-        .or_else(|| config.options.get(name))
-        .map(String::as_str)
-}
-
-/// The device ids of the two connectors.
-pub(crate) fn devices(config: &Config, key: &str) -> [u32; 2] {
-    rt::devices(PORT_KEYS.map(|name| option(config, key, name)))
-}
 
 fn firmware(config: &Config, bios_dir: &Path) -> Result<SelectedFirmware, Problem> {
     rt::firmware(crate::bios::path(config, Slot::ColecoBios.key()), bios_dir)
@@ -65,7 +49,6 @@ pub(crate) fn cartridge_status(image: &[u8]) -> (String, bool) {
 /// Everything a start needs beyond the file.
 #[derive(Clone)]
 pub(crate) struct ColecoStart {
-    devices: [u32; 2],
     firmware: SelectedFirmware,
 }
 
@@ -75,12 +58,7 @@ impl ColecoStart {
     }
 
     fn boot(&self, image: &[u8]) -> io::Result<ColecoSession> {
-        rt::boot_session(
-            image,
-            Arc::clone(&self.firmware.bytes),
-            self.devices,
-            NonZeroU64::MIN,
-        )
+        rt::boot_session(image, Arc::clone(&self.firmware.bytes), NonZeroU64::MIN)
     }
 
     pub(super) fn spawn(
@@ -106,7 +84,6 @@ pub(super) fn stage(
     let refuse = |problem| Refusal::new(&source, Some(key.clone()), problem);
     let label = board_label(&bytes).map_err(refuse)?;
     let start = ColecoStart {
-        devices: devices(config, &key),
         firmware: firmware(config, &folders.path(DataFolder::Bios, config)).map_err(refuse)?,
     };
     // A trial boot, so that a refusal leaves the running game alone.
@@ -162,11 +139,7 @@ pub(crate) fn headless(config: &Config, key: &str, image: &[u8]) -> io::Result<C
     let bios_dir = crate::bios::path(config, crate::bios::FOLDER).unwrap_or(Path::new(""));
     let firmware =
         firmware(config, bios_dir).map_err(|problem| io::Error::other(problem.summary))?;
-    ColecoStart {
-        devices: devices(config, key),
-        firmware,
-    }
-    .boot(image)
+    ColecoStart { firmware }.boot(image)
 }
 
 #[cfg(test)]
@@ -218,19 +191,5 @@ mod tests {
             refusal.problem.kind,
             ProblemKind::ColecoCartridge(_)
         ));
-    }
-
-    #[test]
-    fn a_games_own_controllers_win_over_the_shared_ones() {
-        let mut config = Config::default();
-        config.options.insert(PORT_KEYS[0].into(), "driving".into());
-        let shared = devices(&config, "game");
-        config
-            .game_options
-            .entry("game".into())
-            .or_default()
-            .insert(PORT_KEYS[0].into(), "none".into());
-        assert_ne!(devices(&config, "game"), shared);
-        assert_eq!(devices(&config, "other"), shared);
     }
 }

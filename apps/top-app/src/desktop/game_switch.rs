@@ -785,7 +785,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
         }
         let mut options = RuntimeOptions {
-            input: Some(input),
+            // The pad events of the other layouts are not this console's: its
+            // input waits for the declared controls of ADR-0065.
+            input: (staged.is_libretro() || staged.family != top_content::Family::ColecoVision)
+                .then_some(input),
             audio: audio_config,
             playback: playback::config(&self.config.settings),
             meganet_server: self

@@ -16,12 +16,13 @@ covers these systems:
 | SNK | Neo Geo (AES and MVS), Neo Geo CD, Neo Geo Pocket, Neo Geo Pocket Color |
 | Atari | 2600, 5200, 7800, XEGS (cartridges), Lynx, Jaguar, Jaguar CD |
 | 3DO | 3DO Interactive Multiplayer |
+| Coleco | ColecoVision (shows its picture, takes no input yet) |
 | Tiger | Game.com, Game.com Pocket Pro |
 
 Being listed does not mean that every game runs. The
 [compatibility pages](docs/compatibility/README.md) record what has been
-tested, and most systems have no sweep yet. Jaguar, Jaguar CD and Game.com have
-yet to be verified with real software.
+tested, and most systems have no sweep yet. Jaguar, Jaguar CD, Game.com
+and ColecoVision have yet to be verified with real software.
 
 ## Build from source
 

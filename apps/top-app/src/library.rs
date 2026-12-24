@@ -1266,22 +1266,6 @@ const JAG_ROWS: [(Button, &str); 9] = [
     (Button::Start, "Pause"),
 ];
 
-/// A `ColecoVision` port: the stick and side buttons every controller has,
-/// then what only the Super Action Controller adds. The twelve keypad keys are
-/// on the keypad device rows.
-const COLECO_ROWS: [(Button, &str); 10] = [
-    SMS_ROWS[0],
-    SMS_ROWS[1],
-    SMS_ROWS[2],
-    SMS_ROWS[3],
-    (Button::B, "Left button"),
-    (Button::A, "Right button"),
-    (Button::Y, "Purple button"),
-    (Button::X, "Blue button"),
-    (Button::L, "Speed roller back"),
-    (Button::R, "Speed roller forward"),
-];
-
 /// An Odyssey² joystick: four directions and one button.
 const ODYSSEY2_ROWS: [(Button, &str); 5] = [
     SMS_ROWS[0],
@@ -1423,7 +1407,6 @@ pub(crate) fn binding_section(
         Layout::GameBoy => GB_ROWS.as_slice(),
         Layout::GameBoyAdvance => GBA_ROWS.as_slice(),
         Layout::Lynx => LYNX_ROWS.as_slice(),
-        Layout::ColecoVision => COLECO_ROWS.as_slice(),
         Layout::Gamecom => GAMECOM_ROWS.as_slice(),
         Layout::Odyssey2 => ODYSSEY2_ROWS.as_slice(),
         Layout::Snes => SNES_ROWS.as_slice(),
@@ -1487,7 +1470,6 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
             | Layout::Nes
             | Layout::Atari5200
             | Layout::Jaguar
-            | Layout::ColecoVision
             | Layout::Odyssey2
             | Layout::PcFx,
             Port::One,
@@ -1499,7 +1481,6 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
             | Layout::Nes
             | Layout::Atari5200
             | Layout::Jaguar
-            | Layout::ColecoVision
             | Layout::Odyssey2
             | Layout::PcFx,
             Port::Two,
@@ -1677,9 +1658,6 @@ where
                     .get(index)
                     .map(|key| (*key).into()),
                 Layout::Jaguar => crate::launch::jag::PORTS
-                    .get(index)
-                    .map(|key| (*key).into()),
-                Layout::ColecoVision => crate::launch::coleco::PORT_KEYS
                     .get(index)
                     .map(|key| (*key).into()),
                 Layout::GameGear

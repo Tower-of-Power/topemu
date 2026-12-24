@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The controller screens of a running game: the on-screen keypad and the
-//! player's picture over it (Atari 5200, Jaguar, `ColecoVision` and the
-//! keyboard of the Odyssey²), and the 5200's joystick calibration.
+//! player's picture over it (Atari 5200, Jaguar and the keyboard of the
+//! Odyssey²), and the 5200's joystick calibration.
 
 use std::{
     io::{self, Cursor},
@@ -55,8 +55,6 @@ struct Picture {
 
 /// The per-game option naming the player's picture above a Jaguar keypad.
 const JAG_OVERLAY_KEY: &str = "jag_keypad_overlay";
-/// The same for a `ColecoVision` keypad.
-const COLECO_OVERLAY_KEY: &str = "coleco.overlay";
 /// The same for the Odyssey² keyboard, whose games came with overlays.
 const ODYSSEY2_OVERLAY_KEY: &str = "odyssey2_keyboard_overlay";
 
@@ -64,38 +62,36 @@ const fn overlay_key(kind: KeypadKind) -> &'static str {
     match kind {
         KeypadKind::Atari5200 => launch::OVERLAY_KEY,
         KeypadKind::Jaguar => JAG_OVERLAY_KEY,
-        KeypadKind::ColecoVision => COLECO_OVERLAY_KEY,
         KeypadKind::Odyssey2 => ODYSSEY2_OVERLAY_KEY,
     }
 }
 
-/// The runtime command for the keys held on screen. Only the
-/// Odyssey² mask has a bit above the sixteenth.
+/// The runtime command for the keys held on screen. A 5200 or Jaguar mask has
+/// no bit above the sixteenth.
 pub(super) fn keys_command(kind: KeypadKind, port: u8, keys: u64) -> Command {
     let pad = u16::try_from(keys).unwrap_or(0);
     match kind {
         KeypadKind::Atari5200 => Command::A5200Keypad { port, keys: pad },
-        KeypadKind::Jaguar | KeypadKind::ColecoVision => Command::TwelveKeypad { port, keys: pad },
+        KeypadKind::Jaguar => Command::JagKeypad { port, keys: pad },
         KeypadKind::Odyssey2 => Command::Odyssey2Keyboard(keys),
     }
 }
 
 impl super::Running {
-    /// The Jaguar and `ColecoVision` ports whose controller has twelve keys.
-    /// On a Jaguar: the pad, Team Tap and the two rotaries.
-    pub(super) fn twelve_key_ports(&self) -> Vec<u8> {
-        use top_session::coleco::{COLECO_HAND, COLECO_ROLLER, COLECO_SUPER_ACTION};
-        let has_keys = |device: u32| match self.family {
-            top_content::Family::Jaguar => (1..=4).contains(&device),
-            top_content::Family::ColecoVision => {
-                [COLECO_HAND, COLECO_SUPER_ACTION, COLECO_ROLLER].contains(&device)
-            }
-            _ => false,
-        };
+    /// The Jaguar ports whose controller has a keypad: the pad, Team Tap and
+    /// the two rotaries.
+    pub(super) fn jag_keypad_ports(&self) -> Vec<u8> {
+        if self.family != top_content::Family::Jaguar {
+            return Vec::new();
+        }
         let status = self.core.runtime.status();
         (0_u8..)
             .zip([status.port_one_device, status.port_two_device])
-            .filter_map(|(port, device)| has_keys(device.unwrap_or_default()).then_some(port))
+            .filter_map(|(port, device)| {
+                (1..=4)
+                    .contains(&device.unwrap_or_default())
+                    .then_some(port)
+            })
             .collect()
     }
 
@@ -107,12 +103,8 @@ impl super::Running {
         if self.family == top_content::Family::Odyssey2 {
             return Some((KeypadKind::Odyssey2, vec![0], None));
         }
-        let kind = match self.family {
-            top_content::Family::Jaguar => KeypadKind::Jaguar,
-            top_content::Family::ColecoVision => KeypadKind::ColecoVision,
-            _ => return None,
-        };
-        Some((kind, self.twelve_key_ports(), None))
+        let ports = self.jag_keypad_ports();
+        (self.family == top_content::Family::Jaguar).then_some((KeypadKind::Jaguar, ports, None))
     }
 }
 

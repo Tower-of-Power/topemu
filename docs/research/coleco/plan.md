@@ -12,8 +12,9 @@ saves and restores at any cut. It is checked with synthetic programs; the
 firmware title screen waits for an image. M2 (#3512) delivers the picture as
 canonical fields and the console's sound as 48 kHz frames. M4 (#3522) queues
 controller changes with their tick and adds the host session. DESK1 (#3713)
-starts a cartridge from the library, with the firmware row, the controllers and
-the on-screen keypad. The debugger is DBG1.
+starts a cartridge from the library, with the firmware row, and shows its
+picture. The controls and the keypad wait for ADR-0065 step 3 and ADR-0067. The
+debugger is DBG1.
 
 ## 1. Summary
 
@@ -98,7 +99,7 @@ reach the machine through `top-systems`).
 | SGM1 | S | M1 | Super Game Module RAM and firmware switch (U-4005). |
 | SGM2 | S | SGM1, gap 8 | AY wiring and mix (U-4002). |
 | PAL1 | S | M1 | 50 Hz console profile and European firmware (U-4000). |
-| DESK1 | M | M4, gap 6 | Desktop: system entry, firmware prompt, keypad, overlays, controller and expansion pickers, strings in `locales/<lang>/coleco.ftl`. **Done in #3713** without the expansion picker, which waits for SGM1. |
+| DESK1 | M | M4, gap 6 | Desktop: system entry, firmware prompt, keypad, overlays, controller and expansion pickers, strings in `locales/<lang>/coleco.ftl`. **Done in #3713** without any input: the controls come as declared devices (ADR-0065) and keys (ADR-0067). The expansion picker waits for SGM1. |
 | DBG1 | S | M1 | `debug/family/coleco.rs`: board latches, cartridge bank, Super Game Module state, controller lines. |
 | T1 | M | M1 | Project-authored test cartridges (decode, mirrors, latch, spinner pulse, bank latches, module detection) and their expectations. |
 | CAT1 | S | CART3, SGM1 | Catalogue rows: board, EEPROM part, required controller and module per hash. |

@@ -9,7 +9,6 @@ mod a5200;
 mod a7800;
 pub mod a8;
 mod atari;
-mod coleco;
 mod jaguar;
 mod odyssey2;
 mod profiles;
@@ -23,8 +22,6 @@ pub use a7800::{
     A7800_TRACKBALL, Observed as A7800Observed,
 };
 pub use atari::ConsoleAction;
-pub use coleco::coleco_keypad_button;
-pub(crate) use coleco::default_coleco_bindings;
 pub use jaguar::{JAG_KEYPAD_FIRST, JAG_KEYPAD_LEGENDS, jag_keypad_button, jag_keypad_key};
 pub use odyssey2::ODYSSEY2_RESET;
 pub use profiles::{Profile, ProfileBindings};
@@ -139,9 +136,6 @@ pub enum Layout {
     /// Atari Jaguar pad: D-pad, C, B, A, Option and Pause. The keypad is a
     /// device profile.
     Jaguar,
-    /// `ColecoVision`: stick, four buttons and the speed roller. The keypad
-    /// is a device profile.
-    ColecoVision,
     /// Game.com: D-pad, A to D, Menu, Pause, Sound and Power.
     Gamecom,
     /// Odyssey² and Videopac: two joysticks with one button. The keyboard is a
@@ -150,7 +144,7 @@ pub enum Layout {
 }
 
 impl Layout {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 20] = [
         Self::MegaDrive,
         Self::MasterSystem,
         Self::GameGear,
@@ -169,7 +163,6 @@ impl Layout {
         Self::PcFx,
         Self::Atari5200,
         Self::Jaguar,
-        Self::ColecoVision,
         Self::Gamecom,
         Self::Odyssey2,
     ];
@@ -209,7 +202,6 @@ impl Layout {
             Self::PcFx => ("pcfx_bindings", "game_pcfx_bindings"),
             Self::Atari5200 => ("a52_bindings", "game_a52_bindings"),
             Self::Jaguar => ("jag_bindings", "game_jag_bindings"),
-            Self::ColecoVision => ("coleco_bindings", "game_coleco_bindings"),
             Self::Gamecom => ("gamecom_bindings", "game_gamecom_bindings"),
             Self::Odyssey2 => ("odyssey2_bindings", "game_odyssey2_bindings"),
         }
@@ -248,9 +240,6 @@ impl Layout {
         }
         if self == Self::Jaguar {
             return default_jag_bindings();
-        }
-        if self == Self::ColecoVision {
-            return default_coleco_bindings();
         }
         if self == Self::Odyssey2 {
             return default_odyssey2_bindings();
@@ -1441,9 +1430,6 @@ impl Input {
         }
         if self.layout == Layout::Jaguar {
             return self.latch_jaguar(field, cut, devices, push);
-        }
-        if self.layout == Layout::ColecoVision {
-            return self.latch_coleco(field, cut, devices, push);
         }
         if self.layout == Layout::Odyssey2 {
             return self.latch_odyssey2(field, cut, push);

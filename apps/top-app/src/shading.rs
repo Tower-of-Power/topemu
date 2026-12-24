@@ -409,7 +409,7 @@ impl Default for DesktopOptions {
         let a2600 = a2600_options(&shader);
         let a7800 = a7800_options(&shader);
         let a5200 = a5200_options(&shader);
-        let coleco = coleco_options(&shader);
+        let coleco = coleco_options(&shader, video_category.clone());
         let jaguar = jaguar_options(false, &shader, video_category.clone());
         let jaguar_cd = jaguar_options(true, &shader, video_category.clone());
         let gb = gb_options(&shader);
@@ -542,13 +542,11 @@ fn a5200_options(shader: &OptionDef) -> VideoOptions {
     }
 }
 
-/// The `ColecoVision` rows: the controllers in the two ports and the shader.
-fn coleco_options(shader: &OptionDef) -> VideoOptions {
-    let (categories, mut rows) = crate::launch::coleco::option_schema();
-    rows.push(shader.clone());
+/// The `ColecoVision` has the shader row alone.
+fn coleco_options(shader: &OptionDef, video: OptionCategory) -> VideoOptions {
     VideoOptions {
-        rows,
-        categories,
+        rows: vec![shader.clone()],
+        categories: vec![video],
         shader_context: None,
     }
 }
@@ -875,7 +873,8 @@ impl DesktopOptions {
             System::Atari2600 => (&self.a2600, Layout::Atari2600, None, None, false),
             System::Atari7800 => (&self.a7800, Layout::Atari7800, None, None, false),
             System::Atari5200 => (&self.a5200, Layout::Atari5200, None, None, false),
-            System::ColecoVision => (&self.coleco, Layout::ColecoVision, None, None, false),
+            // No bindings: see `Desktop::controls_page`.
+            System::ColecoVision => (&self.coleco, Layout::MegaDrive, None, None, false),
             System::Jaguar | System::JaguarCd => (
                 if system == System::JaguarCd {
                     &self.jaguar_cd
@@ -999,10 +998,9 @@ const LYNX_SHADER_CONTEXT: &str = "lynx";
 const GBA_SHADER_CONTEXT: &str = "gba";
 
 impl OptionSet for VideoOptions {
-    // Only the Atari 5200 and the ColecoVision have conditional rows among
-    // these pages.
+    // Only the Atari 5200 has conditional rows among these pages.
     fn visible_when(&self, key: &str) -> Option<(&str, &str)> {
-        crate::launch::a5200::visible_when(key).or_else(|| crate::launch::coleco::visible_when(key))
+        crate::launch::a5200::visible_when(key)
     }
 
     fn label_context(&self, key: &str, value: Option<&str>) -> Option<&str> {
@@ -1184,7 +1182,6 @@ mod tests {
             ("SNES", top_session::snes_option_schema().1),
             ("NES", top_session::nes_option_schema().1),
             ("Atari 5200", crate::launch::a5200::option_schema().1),
-            ("ColecoVision", crate::launch::coleco::option_schema().1),
             (
                 "Atari 7800",
                 top_runtime::launch::a7800::a7800_option_schema().1,

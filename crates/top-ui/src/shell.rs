@@ -440,8 +440,7 @@ pub enum ShellCommand {
     NeoGeoTest,
     NeoGeoService,
     OpenNeoGeoManager,
-    /// Show or hide the on-screen keypad (Atari 5200, Jaguar,
-    /// `ColecoVision`).
+    /// Show or hide the on-screen keypad (Atari 5200, Jaguar).
     ToggleKeypad,
     /// Open the keypad from a controller: it takes the pads until a key is
     /// pressed or it closes.
