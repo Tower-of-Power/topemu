@@ -6,6 +6,22 @@
 
 # Context: Launch-failure reason: no Virtual Boy cartridge has this size; $size is the size in bytes as plain digits. Room: a paragraph.
 error-vb-cart-size = このファイルは { $size } バイトで、バーチャルボーイのカートリッジの大きさではありません。
+# Context: Name of a control of the Virtual Boy controller, which has two direction pads: the left pad, pressed up. Room: ~28 characters.
+control-vb-pad-left-up = 左十字キー: 上
+# Context: Name of a control of the Virtual Boy controller, which has two direction pads: the left pad, pressed down. Room: ~28 characters.
+control-vb-pad-left-down = 左十字キー: 下
+# Context: Name of a control of the Virtual Boy controller, which has two direction pads: the left pad, pressed left. Room: ~28 characters.
+control-vb-pad-left-left = 左十字キー: 左
+# Context: Name of a control of the Virtual Boy controller, which has two direction pads: the left pad, pressed right. Room: ~28 characters.
+control-vb-pad-left-right = 左十字キー: 右
+# Context: Name of a control of the Virtual Boy controller, which has two direction pads: the right pad, pressed up. Room: ~28 characters.
+control-vb-pad-right-up = 右十字キー: 上
+# Context: Name of a control of the Virtual Boy controller, which has two direction pads: the right pad, pressed down. Room: ~28 characters.
+control-vb-pad-right-down = 右十字キー: 下
+# Context: Name of a control of the Virtual Boy controller, which has two direction pads: the right pad, pressed left. Room: ~28 characters.
+control-vb-pad-right-left = 右十字キー: 左
+# Context: Name of a control of the Virtual Boy controller, which has two direction pads: the right pad, pressed right. Room: ~28 characters.
+control-vb-pad-right-right = 右十字キー: 右
 # Context: Virtual Boy setting: how the two pictures of the console, one for each eye, are shown. Room: ~28 characters.
 option-vb-3d = 3D 映像
     .help = 左右の目の映像を表示する方法です。メガネでは、赤または緑のレンズを左目側にします。
