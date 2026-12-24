@@ -5,6 +5,7 @@
 
 use crate::bits::{Extend, clz, extend, pkhbt, pkhtb, rev, rev16, revsh, sel, smm, umaal, usada8};
 use crate::decode::{ARM_ROWS, Level, Row, THUMB_ROWS, lookup_arm, lookup_thumb};
+use crate::mul::{smla_xy, smlad, smlal_xy, smlald, smlaw_y, smul_xy, smulw_y};
 use crate::sat::{qadd, qdadd, qdsub, qsub, sat_operand, ssat, ssat16, usat, usat16};
 use crate::simd::{Op, Prefix, parallel};
 use crate::{psr, simd};
@@ -326,4 +327,68 @@ fn long_and_high_multiplies() {
     assert_eq!(smm(1, 0x8000_0000, None, false, true), 0);
     assert_eq!(smm(1, 1, Some(5), true, false), 4);
     assert_eq!(smm(1, 1, Some(5), true, true), 5);
+}
+
+// A4.1.86, A4.1.74, A4.1.77: SMULxy, SMLAxy, SMLALxy.
+#[test]
+fn halfword_multiplies() {
+    let (rm, rs) = (0x8000_0002, 0x8000_FFFF);
+    assert_eq!(smul_xy(rm, false, rs, false), 0xFFFF_FFFE);
+    assert_eq!(smul_xy(rm, true, rs, false), 0x0000_8000);
+    assert_eq!(smul_xy(rm, false, rs, true), 0xFFFF_0000);
+    assert_eq!(smul_xy(rm, true, rs, true), 0x4000_0000);
+    // Overflow of the accumulation sets Q and wraps; it does not saturate.
+    assert_eq!(
+        smla_xy(rm, true, rs, true, 0x4000_0000),
+        (0x8000_0000, true)
+    );
+    assert_eq!(
+        smla_xy(rm, true, rs, true, 0x3FFF_FFFF),
+        (0x7FFF_FFFF, false)
+    );
+    assert_eq!(
+        smla_xy(rm, false, rs, false, 0x8000_0000),
+        (0x7FFF_FFFE, true)
+    );
+    assert_eq!(smlal_xy(rm, false, rs, false, (1, 0)), (u32::MAX, u32::MAX));
+    assert_eq!(
+        smlal_xy(rm, true, rs, true, (0xC000_0000, 0x7FFF_FFFF)),
+        (0, 0x8000_0000)
+    );
+}
+
+// A4.1.88, A4.1.79: SMULWy, SMLAWy.
+#[test]
+fn word_by_halfword_multiplies() {
+    assert_eq!(smulw_y(0x0001_0000, 0x1234_FFFE, false), 0xFFFF_FFFE);
+    assert_eq!(smulw_y(0x0001_0000, 0x1234_FFFE, true), 0x1234);
+    // The 48-bit product is truncated towards minus infinity.
+    assert_eq!(smulw_y(1, 0x0000_FFFF, false), u32::MAX);
+    assert_eq!(smulw_y(0x8000_0000, 0x8000_0000, true), 0x4000_0000);
+    assert_eq!(
+        smlaw_y(0x8000_0000, 0x8000_0000, true, 0x4000_0000),
+        (0x8000_0000, true)
+    );
+    assert_eq!(smlaw_y(0x0001_0000, 5, false, 10), (15, false));
+}
+
+// A4.1.85, A4.1.89, A4.1.75, A4.1.80, A4.1.78, A4.1.81.
+#[test]
+fn dual_multiplies() {
+    // Halves: Rm = (3, 2), Rs = (7, 5), written (top, bottom).
+    let (rm, rs) = (0x0003_0002, 0x0007_0005);
+    assert_eq!(smlad(rm, rs, 0, false, false), (31, false));
+    assert_eq!(smlad(rm, rs, 0, true, false), (29, false));
+    assert_eq!(smlad(rm, rs, 0, false, true), (0xFFFF_FFF5, false));
+    assert_eq!(smlad(rm, rs, 100, true, true), (99, false));
+    let min = 0x8000_8000;
+    assert_eq!(smlad(min, min, 0, false, false), (0x8000_0000, true));
+    assert_eq!(
+        smlad(min, min, u32::MAX, false, false),
+        (0x7FFF_FFFF, false)
+    );
+    assert_eq!(smlad(min, min, 0, false, true), (0, false));
+    assert_eq!(smlald(min, min, (0, 0), false, false), (0x8000_0000, 0));
+    assert_eq!(smlald(rm, rs, (0, 0), false, true), (0xFFFF_FFF5, u32::MAX));
+    assert_eq!(smlald(rm, rs, (u32::MAX, u32::MAX), false, false), (30, 0));
 }
