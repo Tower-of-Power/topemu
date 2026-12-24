@@ -3,8 +3,8 @@
 //!
 //! Part of the Dreamcast plan (`docs/research/dc/plan.md`). The registers,
 //! the interrupts, the timers, the clock, the sample playback of a slot
-//! ([`play`]), its envelopes ([`envelope`]) and the mixer ([`mixer`]) exist. The
-//! filter, the low-frequency oscillator, the noise source and the DSP do not.
+//! ([`play`]), its envelopes ([`envelope`]) and its oscillator ([`lfo`]), and
+//! the mixer ([`mixer`]) exist. The filter, the noise source and the DSP do not.
 //!
 //! ## Overview
 //!
@@ -90,6 +90,7 @@ pub mod arm_bus;
 pub mod clock;
 pub mod common;
 pub mod envelope;
+pub mod lfo;
 pub mod mixer;
 pub mod play;
 pub mod slot;
