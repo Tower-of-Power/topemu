@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Processor profiles: what [`Cpu`](crate::Cpu) reads from the processor it
+//! is instantiated for. See "Profiles" in the crate header.
+//!
+//! Every item is a constant or an inlined read of a generated static, so an
+//! instantiation compiles to the code of an engine written for that
+//! processor. The trait is sealed: a profile needs generated tables.
+
+use top_bus::CycleReq;
+
+use crate::engine::{REQUESTS, RequestTemplate, ResetPulseAction, reset_pulse_action};
+use crate::{
+    Act, Cond, DECODE, EDGE_LIST, ENTRIES, EXCEPTIONS, Edge, Entry, ExceptionEntries, MICRO_OPS,
+    NODE_EDGES, NodeEdges, Scalars, Uop,
+};
+
+/// The id a saved continuation holds for a generated condition.
+pub trait Condition: Copy + 'static {
+    fn raw(self) -> u8;
+    fn from_raw(raw: u8) -> Option<Self>;
+}
+
+impl Condition for Cond {
+    #[inline]
+    fn raw(self) -> u8 {
+        Self::raw(self)
+    }
+    #[inline]
+    fn from_raw(raw: u8) -> Option<Self> {
+        Self::from_raw(raw)
+    }
+}
+
+/// One processor of the family.
+pub trait Profile: Tables {}
+impl<P: Tables> Profile for P {}
+
+/// The sealed half of [`Profile`]. The indexed reads take positions of the
+/// profile's own tables, which only its engine and a validated savestate make.
+pub trait Tables: Sized + 'static {
+    type Act: Copy + 'static;
+    type Cond: Condition;
+
+    /// Address bits a bus request and a debugger PC carry.
+    const ADDRESS_MASK: u32;
+    /// Bytes of the exception frame, and of the bus and address error frame.
+    const FRAME_BYTES: u32;
+    const GROUP0_FRAME_BYTES: u32;
+    const EXCEPTIONS: ExceptionEntries;
+
+    fn decode(opcode: u16) -> u16;
+    fn entry(index: u16) -> &'static Entry<Self::Act>;
+    fn find_entry(index: u16) -> Option<&'static Entry<Self::Act>>;
+    fn uop(pc: u16) -> Uop<Self::Act>;
+    fn find_uop(pc: u16) -> Option<&'static Uop<Self::Act>>;
+    fn node(pc: u16) -> NodeEdges;
+    fn edges() -> &'static [Edge<Self::Cond>];
+    fn request(pc: u16) -> Option<RequestTemplate>;
+    /// Nominal clocks of a phase without a bus transaction, and of an access
+    /// refused for its odd address.
+    fn clocks(uop: Uop<Self::Act>) -> u16;
+    fn reset_pulse(act: Self::Act) -> Option<ResetPulseAction>;
+    fn dispatch(
+        state: &mut Scalars,
+        act: Self::Act,
+        entry: &Entry<Self::Act>,
+        uop: Uop<Self::Act>,
+    ) -> Self::Cond;
+    fn capture_fault(state: &mut Scalars, req: CycleReq, uop: Uop<Self::Act>, odd: bool);
+}
+
+/// Motorola MC68000 and MC68HC000.
+#[derive(Clone, Copy, Debug)]
+pub struct Mc68000;
+
+impl Tables for Mc68000 {
+    type Act = Act;
+    type Cond = Cond;
+
+    const ADDRESS_MASK: u32 = 0x00ff_ffff;
+    const FRAME_BYTES: u32 = 6;
+    const GROUP0_FRAME_BYTES: u32 = 14;
+    const EXCEPTIONS: ExceptionEntries = EXCEPTIONS;
+
+    #[inline]
+    fn decode(opcode: u16) -> u16 {
+        DECODE[usize::from(opcode)]
+    }
+    #[inline]
+    fn entry(index: u16) -> &'static Entry {
+        &ENTRIES[usize::from(index)]
+    }
+    #[inline]
+    fn find_entry(index: u16) -> Option<&'static Entry> {
+        ENTRIES.get(usize::from(index))
+    }
+    #[inline]
+    fn uop(pc: u16) -> Uop {
+        MICRO_OPS[usize::from(pc)]
+    }
+    #[inline]
+    fn find_uop(pc: u16) -> Option<&'static Uop> {
+        MICRO_OPS.get(usize::from(pc))
+    }
+    #[inline]
+    fn node(pc: u16) -> NodeEdges {
+        NODE_EDGES[usize::from(pc)]
+    }
+    #[inline]
+    fn edges() -> &'static [Edge] {
+        &EDGE_LIST
+    }
+    #[inline]
+    fn request(pc: u16) -> Option<RequestTemplate> {
+        *REQUESTS.get(usize::from(pc))?
+    }
+    #[inline]
+    fn clocks(uop: Uop) -> u16 {
+        uop.kind.clocks()
+    }
+    #[inline]
+    fn reset_pulse(act: Act) -> Option<ResetPulseAction> {
+        reset_pulse_action(act)
+    }
+    #[inline]
+    fn dispatch(state: &mut Scalars, act: Act, entry: &Entry, uop: Uop) -> Cond {
+        state.dispatch(act, entry, uop)
+    }
+    #[inline]
+    fn capture_fault(state: &mut Scalars, req: CycleReq, uop: Uop, odd: bool) {
+        state.capture_fault(req, uop, odd);
+    }
+}
+
+// The names every MC68000 machine uses stay the MC68000's own types.
+const _: fn(crate::M68000) -> crate::Cpu<Mc68000> = |cpu| cpu;
+const _: fn(Entry) -> Entry<Act> = |entry| entry;
+const _: &[Entry<Act>; 1407] = &ENTRIES;
+const _: () = assert!(core::mem::size_of::<Uop<<Mc68000 as Tables>::Act>>() == 4);

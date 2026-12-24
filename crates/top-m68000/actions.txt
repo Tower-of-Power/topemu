@@ -1,6 +1,6 @@
 # Action name, continuation revision, comma-separated Cond values
 # behaviour_rev <revision> [<new digest> <same-continuation reason>]
-behaviour_rev 2 f9b9741463913c0c The widened clock math preserves previously representable delays. bbe059c34 adds read-only debugger queries. 113b73839 adds an opt-in bypass with a distinct Jaguar identity. The new polling entry serves Jaguar Play and ordinary callers keep the same run path. Saved CPU continuations retain their meanings.
+behaviour_rev 2 772607478ed75584 The widened clock math preserves previously representable delays. bbe059c34 adds read-only debugger queries. 113b73839 adds an opt-in bypass with a distinct Jaguar identity. The new polling entry serves Jaguar Play and ordinary callers keep the same run path. Saved CPU continuations retain their meanings. The engine is generic over a sealed processor profile; Mc68000 reads the same tables, masks and frame sizes through inlined accessors, so every step and saved form is the same.
 AbcdPreStep1Idle 2 Next
 AbcdPreStep2ReadByte 2 Next
 AbcdPreStep3ReadByte 2 Next
