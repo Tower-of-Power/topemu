@@ -26,6 +26,10 @@
 //! reset vector reads are C-16. Bus error is a separate machine call and
 //! belongs to C-17; this form has no such input.
 //!
+//! [`Cpu::pending`] holds the saved fields those later steps need. Each
+//! field names its step in [`crate::pending`]. The fields are unused
+//! until that step lands.
+//!
 //! [`Cpu::rmw_locked`] is true while a read-modify-write sequence holds
 //! the bus, including the clocks between the read and the write when no
 //! transfer is open. The machine reads that flag; whether Alice respects
@@ -46,8 +50,9 @@ use crate::state::{Cache, Registers};
 /// Clocks of one internal sequencer step. Citation missing: C-21.
 pub const INTERNAL_STEP_CLOCKS: u8 = 1;
 
-/// Words a C-3 address can take: two for `(xxx).L` or a long immediate.
-const TAKEN_WORDS: usize = 2;
+/// Words an address can take. C-3 needs two. C-4 needs five: the full
+/// extension, a long base displacement and a long outer displacement.
+const TAKEN_WORDS: usize = 5;
 
 /// Place of the sequencer.
 const PLACE_IDLE: u8 = 0;
@@ -84,14 +89,14 @@ pub struct Sequencer {
 pod_struct!(Sequencer {
     1 => words: [u16; TAKEN_WORDS],
     2 => word_addresses: [u32; TAKEN_WORDS],
-    3 => word_count: u8 => 0..3,
+    3 => word_count: u8 => 0..6,
     4 => place: u8 => 0..4,
     5 => mode_field: u8 => 0..64,
     6 => size: u8 => 1..5,
     7 => address: u32,
     8 => operand: u32,
     9 => clocks_left: u8,
-    10 => words_needed: u8 => 0..3,
+    10 => words_needed: u8 => 0..6,
 });
 
 impl Sequencer {
@@ -133,6 +138,8 @@ pub struct Cpu {
     pub sequencer: Sequencer,
     /// Bus-unit continuation.
     pub bus: BusUnit,
+    /// Fields later steps save. See [`crate::pending::Pending`].
+    pub pending: crate::pending::Pending,
 }
 
 pod_struct!(Cpu {
@@ -140,6 +147,7 @@ pod_struct!(Cpu {
     2 => cache: Cache,
     3 => sequencer: Sequencer,
     4 => bus: BusUnit,
+    5 => pending: crate::pending::Pending,
 });
 
 impl Cpu {
@@ -153,6 +161,7 @@ impl Cpu {
             cache: Cache::empty(),
             sequencer: Sequencer::idle(),
             bus: BusUnit::reset(pc),
+            pending: crate::pending::Pending::idle(),
         }
     }
 

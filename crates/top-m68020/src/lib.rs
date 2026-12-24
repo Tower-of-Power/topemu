@@ -95,6 +95,7 @@ pub mod decode;
 pub mod ea;
 pub mod exception;
 pub mod ext;
+pub mod pending;
 pub mod second;
 pub mod state;
 
