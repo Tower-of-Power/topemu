@@ -131,7 +131,7 @@ fn contents_round_trip_with_the_time() {
     let mut chip = running();
     chip.set_counters(NEW_YEARS_EVE);
     chip.write(0, 0x77);
-    let saved: [u8; SIZE] = chip.contents().try_into().expect("the array size");
+    let saved = chip.image();
     let mut other = M48t08::new();
     other.restore(&saved);
     assert_eq!(other.counters(), NEW_YEARS_EVE);
@@ -298,4 +298,26 @@ fn only_a_write_that_loads_the_counters_is_a_date_write() {
         (other.date_writes(), other.counters()),
         (1, chip.counters())
     );
+}
+
+#[test]
+fn a_halt_loses_no_time_in_the_battery_image() {
+    for halt in [CONTROL_READ, CONTROL_WRITE] {
+        let mut chip = running();
+        write(&mut chip, CONTROL, halt);
+        chip.advance(3_661);
+        assert_eq!((read(&chip, HOURS), read(&chip, SECONDS)), (0, 0));
+        let mut other = M48t08::new();
+        other.restore(&chip.image());
+        assert!(other.halted());
+        assert_eq!(other.counters(), chip.counters());
+        // Taking the image leaves the halted cells alone.
+        assert_eq!((read(&chip, HOURS), read(&chip, SECONDS)), (0, 0));
+        other.advance(1);
+        write(&mut other, CONTROL, 0);
+        if halt == CONTROL_READ {
+            other.advance(1);
+            assert_eq!((read(&other, HOURS), read(&other, SECONDS)), (1, 3));
+        }
+    }
 }

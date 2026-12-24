@@ -271,8 +271,7 @@ fn a_launch_gives_the_battery_ram_and_the_date() {
     assert_eq!(clock.counters(), top_m48t08::Time::at(later));
     assert!(!clock.stopped());
 
-    let mut contents = [0; top_m48t08::SIZE];
-    contents.copy_from_slice(clock.contents());
+    let mut contents = clock.image();
     contents[5] = 0x5a;
     // A kept one goes on by the seconds it was away, or takes the date.
     let kept = machine(Some(&contents), CivilTime::MIN, Some(2));
