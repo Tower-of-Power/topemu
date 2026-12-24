@@ -4002,6 +4002,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-machine-odyssey2"
+version = "0.1.0"
+dependencies = [
+ "top-i8244",
+ "top-mcs48",
+ "top-odyssey2",
+ "top-time",
+]
+
+[[package]]
 name = "top-machine-tdo"
 version = "0.1.0"
 dependencies = [
