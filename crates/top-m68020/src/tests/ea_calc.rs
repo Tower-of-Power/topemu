@@ -153,6 +153,42 @@ fn displacement_absolute_and_immediate() {
 }
 
 #[test]
+fn immediate_byte_and_word() {
+    let mut memory = Memory::new();
+    memory.write_word(0x1000, 0x12AB);
+    memory.write_word(0x1002, 0xCDEF);
+    let mut cpu = Cpu::new(0x1000);
+    assert_eq!(
+        resolve(&mut cpu, &memory, Mode::Immediate, Size::Byte),
+        Effective::Immediate(0xAB)
+    );
+    assert_eq!(
+        resolve(&mut cpu, &memory, Mode::Immediate, Size::Word),
+        Effective::Immediate(0xCDEF)
+    );
+}
+
+#[test]
+fn memory_modes_at_each_size() {
+    let memory = Memory::new();
+    let mut cpu = Cpu::new(0x1000);
+    cpu.registers.a[1] = 0x2000;
+    for size in [Size::Byte, Size::Word, Size::Long] {
+        cpu.registers.a[1] = 0x2000;
+        assert_eq!(
+            resolve(&mut cpu, &memory, Mode::Indirect(1), size),
+            Effective::Memory(0x2000)
+        );
+        cpu.registers.a[1] = 0x2000;
+        assert_eq!(
+            resolve(&mut cpu, &memory, Mode::PostIncrement(1), size),
+            Effective::Memory(0x2000)
+        );
+        assert_eq!(cpu.registers.a[1], 0x2000 + size.bytes());
+    }
+}
+
+#[test]
 fn brief_index_uses_scale_and_word_sign() {
     let mut memory = Memory::new();
     // Brief: D1.W, scale 4, displacement +4. Word 0x1404?

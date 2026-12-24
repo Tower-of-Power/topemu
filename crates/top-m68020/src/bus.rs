@@ -68,7 +68,15 @@ pub struct Transfer {
     pub clocks_left: u8,
     /// True until [`crate::cpu::Cpu::complete_waiting_transfer`].
     pub waiting: bool,
+    /// [`PURPOSE_PREFETCH`] or [`PURPOSE_DATA`]. A program-space operand
+    /// read is not a prefetch, even when it is a long word.
+    pub purpose: u8,
 }
+
+/// Instruction-stream fetch that fills the holding register and the pipe.
+pub const PURPOSE_PREFETCH: u8 = 0;
+/// Operand or other data access. The data stays in [`Transfer::data`].
+pub const PURPOSE_DATA: u8 = 1;
 
 pod_struct!(Transfer {
     1 => address: u32,
@@ -79,6 +87,7 @@ pod_struct!(Transfer {
     6 => data: u32,
     7 => clocks_left: u8,
     8 => waiting: bool,
+    9 => purpose: u8 => 0..2,
 });
 
 impl Default for Transfer {
@@ -92,6 +101,7 @@ impl Default for Transfer {
             data: 0,
             clocks_left: 0,
             waiting: false,
+            purpose: PURPOSE_DATA,
         }
     }
 }
@@ -263,7 +273,16 @@ impl BusUnit {
             data: 0,
             clocks_left: TRANSFER_CLOCKS,
             waiting: true,
+            purpose: PURPOSE_DATA,
         }
+    }
+
+    /// Builds an instruction-stream prefetch.
+    #[must_use]
+    pub fn prefetch_request(address: u32, function_code: u8) -> Transfer {
+        let mut transfer = Self::read_request(address, Size::Long, function_code);
+        transfer.purpose = PURPOSE_PREFETCH;
+        transfer
     }
 
     /// Builds an aligned write.
@@ -278,6 +297,7 @@ impl BusUnit {
             data,
             clocks_left: TRANSFER_CLOCKS,
             waiting: true,
+            purpose: PURPOSE_DATA,
         }
     }
 

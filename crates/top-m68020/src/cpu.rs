@@ -10,6 +10,12 @@
 //! Internal sequencer steps use [`INTERNAL_STEP_CLOCKS`]. That count is
 //! not in the timing specification; C-21 will replace it. Transfer length
 //! is [`crate::bus::TRANSFER_CLOCKS`].
+//!
+//! [`Cpu::run`] currently returns as soon as a transfer waits for a
+//! grant, even when the pipe already holds the word the sequencer needs.
+//! The two parts of ADR-0057 section 5 overlap on the real part; C-21
+//! and the machine loop of M-2 must not treat this early return as the
+//! final schedule.
 
 use top_state::pod_struct;
 
@@ -28,6 +34,7 @@ const TAKEN_WORDS: usize = 2;
 const PLACE_IDLE: u8 = 0;
 const PLACE_RESOLVE: u8 = 1;
 const PLACE_DONE: u8 = 2;
+const PLACE_UNSUPPORTED: u8 = 3;
 
 /// Saved sequencer state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -38,7 +45,8 @@ pub struct Sequencer {
     pub word_addresses: [u32; TAKEN_WORDS],
     /// Number of taken words.
     pub word_count: u8,
-    /// [`PLACE_IDLE`], [`PLACE_RESOLVE`] or [`PLACE_DONE`].
+    /// [`PLACE_IDLE`], [`PLACE_RESOLVE`], [`PLACE_DONE`] or
+    /// [`PLACE_UNSUPPORTED`].
     pub place: u8,
     /// Mode being resolved, as the six-bit field.
     pub mode_field: u8,
@@ -58,7 +66,7 @@ pod_struct!(Sequencer {
     1 => words: [u16; TAKEN_WORDS],
     2 => word_addresses: [u32; TAKEN_WORDS],
     3 => word_count: u8 => 0..3,
-    4 => place: u8 => 0..3,
+    4 => place: u8 => 0..4,
     5 => mode_field: u8 => 0..64,
     6 => size: u8 => 1..5,
     7 => address: u32,
@@ -208,6 +216,10 @@ impl Cpu {
                     }
                     continue;
                 }
+                if !transfer.waiting {
+                    self.finish_transfer();
+                    continue;
+                }
             }
             if self.try_prefetch() {
                 continue;
@@ -238,10 +250,7 @@ impl Cpu {
         let Some(transfer) = self.bus.transfer.take() else {
             return;
         };
-        if !transfer.write
-            && transfer.function_code == BusUnit::program_space(&self.registers)
-            && transfer.size == 4
-        {
+        if !transfer.write && transfer.purpose == crate::bus::PURPOSE_PREFETCH {
             self.bus.pipe.holding = transfer.data;
             self.bus.pipe.holding_address = transfer.address & !3;
             self.bus.pipe.holding_valid = true;
@@ -271,9 +280,8 @@ impl Cpu {
             return true;
         }
         let aligned_address = address & !3;
-        self.bus.open(BusUnit::read_request(
+        self.bus.open(BusUnit::prefetch_request(
             aligned_address,
-            Size::Long,
             BusUnit::program_space(&self.registers),
         ));
         true
@@ -331,8 +339,12 @@ impl Cpu {
                     self.registers.a[usize::from(register)].wrapping_add(displacement);
             }
             Mode::Indexed(register) => {
-                self.sequencer.address =
-                    self.brief_address(self.registers.a[usize::from(register)]);
+                let Some(address) = self.brief_address(self.registers.a[usize::from(register)])
+                else {
+                    self.sequencer.place = PLACE_UNSUPPORTED;
+                    return;
+                };
+                self.sequencer.address = address;
             }
             Mode::AbsoluteShort => {
                 self.sequencer.address = ea::sign_extend_word(self.sequencer.words[0]);
@@ -347,7 +359,11 @@ impl Cpu {
                     self.sequencer.word_addresses[0].wrapping_add(displacement);
             }
             Mode::PcIndexed => {
-                self.sequencer.address = self.brief_address(self.sequencer.word_addresses[0]);
+                let Some(address) = self.brief_address(self.sequencer.word_addresses[0]) else {
+                    self.sequencer.place = PLACE_UNSUPPORTED;
+                    return;
+                };
+                self.sequencer.address = address;
             }
             Mode::Immediate => {
                 self.sequencer.operand = match size {
@@ -363,7 +379,7 @@ impl Cpu {
         self.sequencer.place = PLACE_DONE;
     }
 
-    fn brief_address(&self, base: u32) -> u32 {
+    fn brief_address(&self, base: u32) -> Option<u32> {
         match Extension::decode(self.sequencer.words[0]) {
             Some(Extension::Brief {
                 index,
@@ -372,12 +388,13 @@ impl Cpu {
                 let [byte] = displacement.to_be_bytes();
                 let fill = if displacement < 0 { 0xFF } else { 0 };
                 let disp = u32::from_be_bytes([fill, fill, fill, byte]);
-                base.wrapping_add(disp)
-                    .wrapping_add(ea::scaled_index(index, &self.registers))
+                Some(
+                    base.wrapping_add(disp)
+                        .wrapping_add(ea::scaled_index(index, &self.registers)),
+                )
             }
-            // Full format is C-4. Reserved encodings stay unresolved
-            // (`U-4960`); the address is left as the base.
-            Some(Extension::Full { .. }) | None => base,
+            // Full format is C-4. Reserved encodings are `U-4960`.
+            Some(Extension::Full { .. }) | None => None,
         }
     }
 }
