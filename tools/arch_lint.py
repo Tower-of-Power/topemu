@@ -1273,11 +1273,14 @@ def check_core_source_rules(root: Path, errors: list[str], *, rules: Architectur
 # Everything a HOST_FLOAT file may reach through `.` or `::`. The operators
 # and `as` are the arithmetic; library functions (mul_add, sqrt, min, floor,
 # the algebraic_* family, ...) may differ between hosts or round twice.
-HOST_FLOAT_NAMES = {"from_bits", "to_bits", "is_nan", "partial_cmp", "cmp", "Ordering"}
+HOST_FLOAT_NAMES = {"from_bits", "to_bits", "is_nan", "partial_cmp"}
+# The conversions of ADR-0068 rule N3.
+HOST_FLOAT_CASTS = {"f32", "f64", "i32", "i64"}
+HOST_FLOAT_CAST_RE = re.compile(r"\bas\s+([^\s;,(){}]+)")
 HOST_FLOAT_REACH_RE = re.compile(r"(?:\.|(?<!\bclippy)::)\s*([A-Za-z_]\w*)")
 # What would hide a name from the rule above, or an operation from a reader.
 HOST_FLOAT_BANNED_RE = re.compile(
-    r"%|\$|\b(?:macro_rules|type|extern|asm|std|include)\b|(?<!super)::\s*[{*<]|<[^<>;{}]*>\s*::")
+    r"%|\$|\b(?:macro_rules|type|extern|asm|std|include\w*)\b|(?<!super)::\s*[{*<]|<[^<>;{}]*>\s*::")
 
 
 def check_host_float(root: Path, errors: list[str]) -> None:
@@ -1301,6 +1304,9 @@ def check_host_float(root: Path, errors: list[str]) -> None:
         for match in HOST_FLOAT_REACH_RE.finditer(code):
             if match.group(1) not in HOST_FLOAT_NAMES:
                 report(match.start(), f"'{match.group(1)}' is not in the closed list of float operations")
+        for match in HOST_FLOAT_CAST_RE.finditer(code):
+            if match.group(1) not in HOST_FLOAT_CASTS:
+                report(match.start(), f"a conversion to '{match.group(1)}' is not in the closed list")
         for match in HOST_FLOAT_BANNED_RE.finditer(code):
             report(match.start(), f"'{match.group().strip()}' is not allowed beside host floats")
         # Overlapping matches: a public field lies inside its struct's match.

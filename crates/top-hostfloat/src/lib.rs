@@ -11,8 +11,8 @@
 //!
 //! [`H32`] and [`H64`] hide a host number. Their operations are the ones whose result Rust
 //! \[1]\[2] and LLVM \[3] fix to the bit: addition, subtraction, multiplication, division,
-//! comparison and conversion, each rounded once, to nearest, ties to even, with subnormal
-//! numbers kept.
+//! comparison and conversion. A result that is a binary32 or binary64 number is rounded once, to
+//! nearest, ties to even, with subnormal numbers kept.
 //!
 //! The host's numbers are named in `host.rs` only, and the architecture lint allows a closed
 //! list of names there. `soft.rs` has the same operations over `top-softfloat`. Hosts that are

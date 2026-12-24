@@ -617,7 +617,7 @@ fn exact_rational_vectors() {
         count += 1;
     }
     // 501 for each format and 63 that narrow. The types have no fused multiply-add, no
-    // operation from binary64 to binary32 and no conversion to the same format.
+    // arithmetic on binary64 that rounds to binary32 and no conversion to the same format.
     assert_eq!(count, 1065);
 }
 
