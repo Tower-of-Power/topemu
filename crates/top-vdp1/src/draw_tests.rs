@@ -7,16 +7,16 @@ use super::*;
 const END: u16 = 0x8000;
 
 /// Table words with the lower right system clipping corner of 320 x 224.
-const CLIP_320: [u16; 16] = [9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 319, 223, 0, 0, 0, 0];
+pub(super) const CLIP_320: [u16; 16] = [9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 319, 223, 0, 0, 0, 0];
 
-fn put(chip: &mut Vdp1, address: u32, words: &[u16]) {
+pub(super) fn put(chip: &mut Vdp1, address: u32, words: &[u16]) {
     for (at, word) in (address..).step_by(2).zip(words) {
         assert!(chip.write_vram(at, &word.to_be_bytes()));
     }
 }
 
 /// Load the tables from address 0, an END after them, and run the list.
-fn run(chip: &mut Vdp1, tables: &[[u16; 16]]) {
+pub(super) fn run(chip: &mut Vdp1, tables: &[[u16; 16]]) {
     let mut address = 0;
     for table in tables {
         put(chip, address, table);
@@ -31,7 +31,7 @@ fn run(chip: &mut Vdp1, tables: &[[u16; 16]]) {
 }
 
 /// A normal sprite of 8 x `height` pixels at (`x`, `y`), pattern at `1000h`.
-fn sprite(ctrl: u16, pmod: u16, colr: u16, height: u16, x: u16, y: u16) -> [u16; 16] {
+pub(super) fn sprite(ctrl: u16, pmod: u16, colr: u16, height: u16, x: u16, y: u16) -> [u16; 16] {
     let mut table = [0; 16];
     table[0] = ctrl;
     table[2] = pmod;
@@ -44,7 +44,7 @@ fn sprite(ctrl: u16, pmod: u16, colr: u16, height: u16, x: u16, y: u16) -> [u16;
 }
 
 /// `COUNT` 16-bit pixels of the draw buffer from (`x`, `y`).
-fn pixels<const COUNT: usize>(chip: &Vdp1, x: usize, y: usize) -> [u16; COUNT] {
+pub(super) fn pixels<const COUNT: usize>(chip: &Vdp1, x: usize, y: usize) -> [u16; COUNT] {
     let row = &chip.draw_buffer()[y * 1024 + x * 2..];
     core::array::from_fn(|at| u16::from_be_bytes([row[at * 2], row[at * 2 + 1]]))
 }
