@@ -417,13 +417,24 @@ fn a_bad_inner_stack_keeps_its_page_fault() {
 }
 
 #[test]
-fn enter_does_not_touch_the_page_of_the_new_stack_pointer() {
+fn enter_checks_the_page_of_the_new_stack_pointer() {
     // ENTER 1000h,0
     let mut b = paged(&[0xc8, 0x00, 0x10, 0x00], 0);
     b.r.gpr[gpr::ESP] = 0x1800;
+    b.r.gpr[gpr::EBP] = 0x1234;
+    b.poke(STACK, 0x17fe, 0xaaaa, Width::Word);
     b.map(0x1_0000, 0);
+    b.page_fault(0x1_07fe, 2);
+    assert_eq!(b.peek(STACK, 0x17fe, Width::Word), 0xaaaa);
+    b.map(0x1_0000, 0x1_0000 | ALL);
     b.done();
     assert_eq!(b.r.gpr[gpr::ESP], 0x07fe);
+    // ENTER 1001h,0 ends at the last byte of the segment, where a word would
+    // cross the limit.
+    let mut b = paged(&[0xc8, 0x01, 0x10, 0x00], 0);
+    b.r.gpr[gpr::ESP] = 0x1002;
+    b.map(0x1_f000, 0);
+    b.page_fault(0x1_ffff, 2);
 }
 
 #[test]
