@@ -1075,6 +1075,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 };
                 (super::a5200::keys_command(kind, path, keys), None)
             }
+            ShellCommand::ToggleConsolePanel | ShellCommand::OpenConsolePanelForPad => {
+                super::declared_controls::console_command(&mut self.console_panel, &command);
+                return Ok(());
+            }
             ShellCommand::OpenNeoGeoManager => {
                 self.neogeo_manager.open();
                 return Ok(());

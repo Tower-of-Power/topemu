@@ -276,7 +276,7 @@ pub struct CiaState {
 }
 
 /// Progress of the serial output (quirk 7).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SerialOutput {
     /// A byte is being shifted out.
     pub busy: bool,
@@ -288,6 +288,20 @@ pod_struct!(SerialOutput {
     1 => busy: bool,
     2 => queued: bool,
 });
+
+impl SerialOutput {
+    /// The state after reset.
+    pub const RESET: Self = Self {
+        busy: false,
+        queued: false,
+    };
+}
+
+impl Default for SerialOutput {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
 
 /// The `CNT` and `SP` pins. `true` is high; an open-drain output that is
 /// high leaves the line to the other side.
