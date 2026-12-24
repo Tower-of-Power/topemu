@@ -1008,6 +1008,8 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
             key == Slot::SnesIpl.key() || key == Slot::SgbBios.key() || key == Slot::Sgb2Bios.key()
         }
         System::Fds => key == Slot::FdsBios.key(),
+        // The console has no firmware.
+        System::VirtualBoy => false,
         System::NeoGeoPocket => ngp::bios_role(key) == Some(top_content::firmware::ngp::Role::Ngp),
         System::NeoGeoPocketColor => {
             ngp::bios_role(key) == Some(top_content::firmware::ngp::Role::Ngpc)

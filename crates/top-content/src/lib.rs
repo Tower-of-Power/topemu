@@ -14,6 +14,10 @@ pub mod a2600 {
     pub use top_cart::a2600::{CatalogueEntry, MapperSource, ResolveError, classify};
     pub use top_cart::{A2600MapperError as MapperError, A2600Scheme as Scheme};
 }
+/// Why a Virtual Boy game pak cannot be plugged in, and its usual save size.
+pub mod vb {
+    pub use top_cart::vb::{DEFAULT_RAM_BYTES, PakError};
+}
 /// Atari 5200 resolver and mounted cartridge, shared by every host.
 pub mod a5200 {
     pub use top_cart::a5200::{

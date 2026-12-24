@@ -21,14 +21,15 @@ pub fn save_filename(rom: &[u8]) -> String {
 /// exist leaves the default.
 ///
 /// # Errors
-/// Says why the cartridge or the save file cannot be used.
+/// Holds the [`LaunchError`](top_core::vb::LaunchError) that says why the
+/// cartridge or the save file cannot be used.
 pub fn boot(
     rom: Box<[u8]>,
     saved: Option<&[u8]>,
     options: impl IntoIterator<Item = (String, String)>,
 ) -> io::Result<VbSession> {
     let mut session = VbSession::boot(rom, saved, NonZeroU64::MIN)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     for (key, value) in options {
         let kind = HostEventKind::Option { key, value };
         // The session refuses what its schema does not have.

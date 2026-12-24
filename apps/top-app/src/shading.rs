@@ -69,6 +69,7 @@ pub(crate) const fn shader_key(system: System) -> &'static str {
         System::Gamecom => "shader.tiger.gamecom",
         System::Odyssey2 => "shader.magnavox.odyssey2",
         System::Intellivision => "shader.mattel.intv",
+        System::VirtualBoy => "shader.nintendo.vb",
         System::PcEngine => "shader.nec.pce",
         System::PcEngineCd => "shader.nec.pcecd",
         System::PcEngineLd => "shader.nec.pceld",
@@ -292,6 +293,7 @@ pub(crate) const fn system_for_family(family: top_content::Family) -> System {
         Family::Gamecom => System::Gamecom,
         Family::Odyssey2 => System::Odyssey2,
         Family::Intellivision => System::Intellivision,
+        Family::VirtualBoy => System::VirtualBoy,
         Family::Atari5200 => System::Atari5200,
         Family::Atari8Bit => System::Atari8Bit,
         Family::Jaguar => System::Jaguar,
@@ -328,6 +330,7 @@ pub(crate) struct DesktopOptions {
     gamecom: VideoOptions,
     odyssey2: VideoOptions,
     intv: VideoOptions,
+    vb: VideoOptions,
     ngp: VideoOptions,
     neogeo: VideoOptions,
     snes: VideoOptions,
@@ -417,6 +420,7 @@ impl Default for DesktopOptions {
         let gamecom = gamecom_options(&shader, video_category.clone());
         let odyssey2 = odyssey2_options(&shader, video_category.clone());
         let intv = intv_options(&shader, video_category.clone());
+        let vb = vb_options(&shader, video_category.clone());
         let ngp = ngp_options(&shader);
         let neogeo = neogeo_options(&shader);
         let snes = snes_options(&shader, video_category.clone());
@@ -487,6 +491,7 @@ impl Default for DesktopOptions {
             gamecom,
             odyssey2,
             intv,
+            vb,
             ngp,
             neogeo,
             snes,
@@ -627,6 +632,17 @@ fn intv_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOpti
     VideoOptions {
         rows,
         categories,
+        shader_context: None,
+    }
+}
+
+/// Virtual Boy settings: how the two pictures are shown, and the shader.
+fn vb_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
+    let mut rows = crate::launch::vb::options();
+    rows.push(shader.clone());
+    VideoOptions {
+        rows,
+        categories: vec![video_category],
         shader_context: None,
     }
 }
@@ -954,6 +970,7 @@ impl DesktopOptions {
             System::Gamecom => (&self.gamecom, Layout::Gamecom, None, None, false),
             System::Odyssey2 => (&self.odyssey2, Layout::Odyssey2, None, None, false),
             System::Intellivision => (&self.intv, Layout::Gamecom, None, None, false),
+            System::VirtualBoy => (&self.vb, Layout::Gamecom, None, None, false),
             System::PcEngine | System::SuperGrafx => {
                 (&self.pce, Layout::PcEngine, None, None, false)
             }
@@ -1201,6 +1218,7 @@ mod tests {
                 top_runtime::launch::odyssey2::odyssey2_option_schema().1,
             ),
             ("Intellivision", crate::launch::intv::options().1),
+            ("Virtual Boy", crate::launch::vb::options()),
             ("PC Engine", crate::launch::pce::options().1),
             ("PC Engine CD", crate::launch::pce::disc_options().1),
             ("Jaguar", crate::launch::jag::options(false).1),

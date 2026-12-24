@@ -291,7 +291,10 @@ pub(super) fn input_layout_or_default(family: Option<top_content::Family>) -> La
 /// its session declares its devices, and the runtime binds them (ADR-0065).
 /// Until the pages of declared controls come, nothing here shows or edits them.
 pub(super) const fn has_layout(family: top_content::Family) -> bool {
-    !matches!(family, top_content::Family::Intellivision)
+    !matches!(
+        family,
+        top_content::Family::Intellivision | top_content::Family::VirtualBoy
+    )
 }
 
 const fn input_layout(family: top_content::Family) -> Layout {
@@ -302,8 +305,10 @@ const fn input_layout(family: top_content::Family) -> Layout {
         top_content::Family::Lynx => Layout::Lynx,
         top_content::Family::Odyssey2 => Layout::Odyssey2,
         top_content::Family::Jaguar => Layout::Jaguar,
-        // Borrowed: the Intellivision has no layout of its own ([`has_layout`]).
-        top_content::Family::Gamecom | top_content::Family::Intellivision => Layout::Gamecom,
+        // Borrowed: the last two have no layout of their own ([`has_layout`]).
+        top_content::Family::Gamecom
+        | top_content::Family::Intellivision
+        | top_content::Family::VirtualBoy => Layout::Gamecom,
         top_content::Family::GameBoy | top_content::Family::GameBoyColor => Layout::GameBoy,
         top_content::Family::GameBoyAdvance => Layout::GameBoyAdvance,
         top_content::Family::MasterSystem
@@ -1229,7 +1234,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 layout,
             ),
         };
-        if selected_system == Some(System::Intellivision) && layout != Layout::Libretro {
+        if matches!(
+            selected_system,
+            Some(System::Intellivision | System::VirtualBoy)
+        ) && layout != Layout::Libretro
+        {
             page.ports.clear();
             return page;
         }

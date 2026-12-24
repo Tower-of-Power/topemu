@@ -203,6 +203,7 @@ fn a_cartridge_keeps_its_key_and_its_state_file() {
         ("fifteen.ngp", neo_geo_pocket(), "ngp-@.slot1.state"),
         ("sixteen.ngc", neo_geo_pocket(), "ngp-@.slot1.state"),
         ("seventeen.o", lynx(), "lynx-@.slot1.state"),
+        ("eighteen.vb", vec![0; 0x400], "vb-@.slot1.state"),
     ] {
         let source = player.file(name, &bytes);
         let key = game_key(&bytes);
