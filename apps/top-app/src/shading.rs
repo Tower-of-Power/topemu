@@ -1030,6 +1030,9 @@ impl OptionSet for MdDesktopOptions {
     fn dependent_edits(&self, key: &str, from: &str, to: &str) -> Vec<(&str, String)> {
         self.md.dependent_edits(key, from, to)
     }
+    fn redraws_held_picture(&self, key: &str) -> bool {
+        self.md.redraws_held_picture(key)
+    }
     fn label_context(&self, key: &str, value: Option<&str>) -> Option<&str> {
         self.md.label_context(key, value)
     }
@@ -1152,6 +1155,16 @@ mod tests {
         game_list::System,
         settings::{ApplySetting, SettingsChange},
     };
+
+    /// A page that wraps the options of a session answers as the session does.
+    #[test]
+    fn the_mega_drive_pages_pass_on_what_redraws_the_held_picture() {
+        let desktop = DesktopOptions::default();
+        for page in [&desktop.md, &desktop.mars, &desktop.x32cd] {
+            assert!(page.redraws_held_picture(top_session::S32X_VIDEO_VIEW_KEY));
+            assert!(!page.redraws_held_picture(SHADER_KEY));
+        }
+    }
 
     /// Every schema of our own families, as the settings pages and the
     /// sessions publish it. The options of a hosted libretro core are not
