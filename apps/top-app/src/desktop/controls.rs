@@ -287,9 +287,8 @@ const fn input_layout(family: top_content::Family) -> Layout {
     match family {
         top_content::Family::S32x
         | top_content::Family::MegaDrive
-        | top_content::Family::Atari8Bit
-        // Nothing reads it for this console: it has no input yet.
-        | top_content::Family::ColecoVision => Layout::MegaDrive,
+        | top_content::Family::Atari8Bit => Layout::MegaDrive,
+        top_content::Family::ColecoVision => crate::launch::coleco::stand_in_layout(),
         top_content::Family::Lynx => Layout::Lynx,
         top_content::Family::Odyssey2 => Layout::Odyssey2,
         top_content::Family::Jaguar => Layout::Jaguar,
@@ -720,6 +719,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// Give controller `slot` to the player on `port`; the player who had
     /// it takes `port`'s old one. Returns the outcome to say.
     pub(super) fn assign_pad(&mut self, port: usize, slot: u8) -> String {
+        if self.selection_takes_no_input() {
+            return t!("controls-assign-no-rows", player = player_title(port));
+        }
         let layout = self.selected_layout();
         let game = self.controls_game().map(str::to_owned);
         self.assign_pad_in(layout, game.as_deref(), port, slot)
@@ -1030,6 +1032,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .or_else(|| self.settings_window.selected_system())
     }
 
+    /// Whether the settings in front are for a console that waits for the
+    /// declared controls of ADR-0065. Its page is empty, and nothing asked of
+    /// it may reach the bindings of the stand-in layout.
+    fn selection_takes_no_input(&self) -> bool {
+        self.selected_settings_system() == Some(System::ColecoVision)
+            && self.selected_layout() != Layout::Libretro
+    }
+
     pub(super) fn selected_layout(&self) -> Layout {
         if let Some(key) = self.settings_window.game()
             && self
@@ -1123,10 +1133,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn controls_page(&self) -> ControlsPage {
         let game = self.controls_game();
         let selected_system = self.selected_settings_system();
-        // The declared controls of ADR-0065 bring this page.
-        if selected_system == Some(System::ColecoVision)
-            && self.selected_layout() != Layout::Libretro
-        {
+        if self.selection_takes_no_input() {
             return ControlsPage::default();
         }
         let layout = self.selected_layout();
@@ -1578,6 +1585,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// (Q74). In a game's settings the change becomes that game's override.
     pub(super) fn capture(&mut self, target: BindingTarget, control: Control) {
         self.controls_conflict = None;
+        if self.selection_takes_no_input() {
+            self.finish_controls_capture("Nothing changed.");
+            return;
+        }
         if target.port == top_ui::settings::PROFILE_BINDINGS {
             self.capture_profile(target.row, control);
             return;
@@ -1734,6 +1745,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn binding_edit(&mut self, edit: BindingEdit) {
+        if self.selection_takes_no_input() {
+            return;
+        }
         let game = self.controls_game().map(str::to_owned);
         let layout = self.selected_layout();
         if !matches!(edit, BindingEdit::ResolveConflict(_)) {

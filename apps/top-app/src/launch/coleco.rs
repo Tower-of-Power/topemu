@@ -22,6 +22,15 @@ use crate::{
     load_error::{self, Problem},
 };
 
+/// What this console answers where a controller layout is asked for. It has
+/// none: its controls are declared by the session (ADR-0065), and the desktop
+/// reads no input for it until that ADR's step 3. This function ends with
+/// `Layout::Declared` (ADR-0064 step 5). Until then the callers keep the
+/// bindings of this layout from being shown or written for the console.
+pub(crate) const fn stand_in_layout() -> top_runtime::input::Layout {
+    top_runtime::input::Layout::MegaDrive
+}
+
 fn firmware(config: &Config, bios_dir: &Path) -> Result<SelectedFirmware, Problem> {
     rt::firmware(crate::bios::path(config, Slot::ColecoBios.key()), bios_dir)
         .map_err(Problem::coleco_firmware)
