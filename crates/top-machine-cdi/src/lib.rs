@@ -16,10 +16,9 @@
 //! with any bus master that has the pins of the 68000. [`Machine`] is the
 //! board with its own processor, `Cpu<Scc68070>`, and [`Cdi`] runs it on the
 //! kernel. That profile has the SCC68070's addresses, frames and printed
-//! times. **Not written yet:** the rerun of a refused cycle (note 20), a
-//! change of disc while the player is on, CD-i Ready discs, and everything that
-//! needs a cartridge. No system ROM has been run on it. State files work, but
-//! none is meant to last while the machine is incomplete.
+//! times. **Not written yet:** the rerun of a refused cycle (note 20) and
+//! everything that needs a cartridge. No system ROM has been run on it. State
+//! files work, but none is meant to last while the machine is incomplete.
 //!
 //! ## Behaviour and quirks
 //!
