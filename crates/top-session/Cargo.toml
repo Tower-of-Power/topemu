@@ -16,6 +16,7 @@ x32-structural = ["x32-bench", "top-core/x32-bench"]
 packet-allocation-count = []
 
 [dependencies]
+lz4_flex = { version = "0.14.2", default-features = false, features = ["alloc", "safe-encode", "safe-decode", "checked-decode"] }
 sha1 = { version = "0.10", default-features = false }
 sha2 = { version = "0.10", default-features = false }
 top-probe = { path = "../top-probe" }

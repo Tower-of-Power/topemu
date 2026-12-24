@@ -239,6 +239,23 @@ the other at most one instruction early or late. The bus position of item 3
 keeps the cost right. Exact order inside an instruction needs a processor that
 can stop between two accesses, and can come later with a new epoch.
 
+> **Note, 2026-12-24, the machine on the kernel.** `top_systems::saturn` runs
+> the machine to a cut and saves it. The machine stands at the earliest instant
+> at which an owner of the bus or a device has something left to do. A request
+> that waits counts at the start that it can have, so a long transfer moves the
+> machine on. A run ends with the first step that reaches the target, and steps
+> do not depend on the target, so any instant can be a cut (item 7). A target
+> needs four lines before the horizon of §2: the two of a step, and two that a
+> part can be ahead.
+>
+> The identity has the values of §3. The sound processor keeps its own chunk
+> `M68K` and visitor, as the main processors do (§3.3). The memory blocks have
+> the paths of §3.6, so the internal backup RAM is `[9, 0, 0, 0]`. At power on
+> each memory has the fill of ADR-0003 §9, and the two work RAMs of 1 MiB have
+> that of ADR-0071 §2.2. A console with a save file has that file in the backup
+> RAM. The memories have 5 MiB, so the rule of ADR-0071 for large states holds
+> for rewind and run-ahead. Picture and sound output is a later step.
+
 > **Note, 2026-12-24, the step loop.** `top-sh7604` can stop between two
 > accesses, so the machine uses that from the start. A step is one stop point of
 > a processor, one access of a DMA controller, one unit of an SCU transfer, or
@@ -362,6 +379,5 @@ Each of these is a later ticket of the plan:
 
 ## Unverified and open questions
 
-- The machine is not written, so nothing in §§3 to 6 has been built or run.
 - No boot ROM has run on this board.
 - Hardware questions: [U-4800](../unknowns/U-4800-saturn-system-clock-rationals.md), [U-4801](../unknowns/U-4801-saturn-unmapped-and-mirrors.md), [U-4802](../unknowns/U-4802-saturn-blanking-and-interrupt-dots.md), [U-4803](../unknowns/U-4803-saturn-cpu-bus-hand-over.md), [U-4804](../unknowns/U-4804-saturn-bus-access-times.md), [U-4812](../unknowns/U-4812-saturn-vdp1-drawing-time.md), [U-4850](../unknowns/U-4850-saturn-smpc-command-durations.md), [U-4851](../unknowns/U-4851-saturn-clock-change-settling.md) and [U-4860](../unknowns/U-4860-saturn-cd-block-timing.md).

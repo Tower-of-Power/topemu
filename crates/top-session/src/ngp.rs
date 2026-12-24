@@ -30,10 +30,9 @@
 //!    A field run in the speculative phase leaves the timeline speculative until
 //!    the host restores a state: nothing after it is a save source, as for the
 //!    Neo Geo CD card.
-//! 4. **Host clock.** The session never reads a clock. The anchor of a
-//!    confirmed image is whatever the host last supplied
-//!    ([`NgpSession::set_anchor`]), and a boot's RTC inputs arrive in
-//!    [`NgpBoot::rtc`].
+//! 4. **Host clock.** The session never reads a clock. The host supplies its
+//!    time for each confirmed image ([`NgpSession::set_anchor`]), and where the
+//!    console's clock starts arrives in [`NgpBoot::clock`] (ADR-0069).
 //! 5. **Integrity.** A claim is entered at the cold-boot cut with stock
 //!    firmware, a qualified geometry, no cheats and (except for Verify) a
 //!    prescribed clock. It then refuses rewind, run-ahead, state loads and
@@ -113,11 +112,12 @@ use top_host_api::{
     OptionCategory, OptionDef, OptionSet, OptionValue, Parity, PcmBatch, PixelFormat, PortDevice,
     PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, SourceId, StateContext,
     StateError, StateSink, StateSource, StateToken, StopReason, Time, VideoOut, VideoStandard,
+    clock::ClockChoice,
 };
 
 use crate::{
     FrameDigests, IntegrityClaim, Pcm, PortChange, PortMovie,
-    ngp_saves::{Confirmed, NgpSaves, NgpStart, OpenError, RtcChoice, open, open_factory},
+    ngp_saves::{Confirmed, NgpSaves, NgpStart, OpenError, boot_clock, open, open_factory},
     state::Buffer,
     system::stopped,
 };
@@ -288,7 +288,8 @@ pub struct NgpBoot<'a> {
     /// optional HLE BIOS enhancement (requires a cartridge).
     pub bios: Option<Box<[u8]>>,
     pub cartridge: Option<Cartridge>,
-    pub rtc: RtcChoice,
+    /// Where the console's clock starts.
+    pub clock: ClockChoice,
     /// What the store holds, or `None` for a session with no durable saves.
     pub loaded: Option<&'a Loaded>,
     /// Boot a virgin console profile and keep the cartridge's save.
@@ -527,20 +528,20 @@ impl NgpSession {
             model,
             bios,
             cartridge,
-            rtc,
+            clock,
             loaded,
             factory,
             instance,
         } = boot;
-        let anchor = match rtc {
-            RtcChoice::Host { now, .. } => now,
-            RtcChoice::Fixed(_) => 0,
+        let anchor = match clock {
+            ClockChoice::Host(host) => host.utc,
+            ClockChoice::Fixed(_) | ClockChoice::Entered(_) => 0,
         };
         let (mut system, saves, warnings) = if let Some(loaded) = loaded {
             let opened = if factory {
-                open_factory(model, cartridge.as_ref(), loaded, rtc)
+                open_factory(model, cartridge.as_ref(), loaded, clock)
             } else {
-                open(model, cartridge.as_ref(), loaded, rtc)
+                open(model, cartridge.as_ref(), loaded, clock)
             }
             .map_err(NgpBootError::Open)?;
             let NgpStart {
@@ -558,12 +559,8 @@ impl NgpSession {
             .map_err(NgpBootError::Boot)?;
             (system, Some(saves), warnings)
         } else {
-            let inputs = match rtc {
-                RtcChoice::Fixed(seed) => Inputs::fixed(seed),
-                RtcChoice::Host { calendar, .. } => Inputs::host(calendar, 0),
-            };
             let start = Start {
-                rtc: inputs,
+                rtc: boot_clock(clock, None),
                 profile: None,
             };
             let system = if let Some(bios) = bios {
@@ -693,8 +690,8 @@ impl NgpSession {
         core::mem::take(&mut self.warnings)
     }
 
-    /// The host time of the next confirmed image, in seconds since the Unix
-    /// epoch. It is host metadata: the machine never sees it.
+    /// The host's time now, in seconds since the Unix epoch, for the next
+    /// confirmed image. It is host metadata: the machine never sees it.
     pub const fn set_anchor(&mut self, seconds: u64) {
         self.anchor = seconds;
     }
@@ -1078,6 +1075,9 @@ impl NgpSession {
         // follow its earlier events.
         self.movie = None;
         self.port_movie = None;
+        if let Some(saves) = &mut self.saves {
+            saves.follow_clock(&self.system, self.anchor);
+        }
         self.system.debug().note_timeline_changed();
     }
 

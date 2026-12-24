@@ -42,10 +42,15 @@ pub struct TickRun {
 /// processes DMA after issue when they share an edge.
 pub struct Dspp {
     pub(crate) state: DsppState,
-    // Derived from the saved promotion latches. Most ticks have no latch to publish.
-    pub(crate) promotion_pending: bool,
+    // Derived from the saved promotion latches: the EI channels with one to
+    // publish. Most ticks have none.
+    pub(crate) promotions: u16,
+    // Events of the current tick.
     pub(crate) ei_drained: u16,
     pub(crate) fifo_activity: bool,
+    pub(crate) interrupt: Option<u16>,
+    // Ends a run after the current tick: an event, or a new restart source.
+    pub(crate) stop: bool,
     pub(crate) fifo_errors: u32,
 }
 
@@ -55,9 +60,11 @@ impl Dspp {
     pub const fn power_on() -> Self {
         Self {
             state: DsppState::power_on(),
-            promotion_pending: false,
+            promotions: 0,
             ei_drained: 0,
             fifo_activity: false,
+            interrupt: None,
+            stop: false,
             fifo_errors: 0,
         }
     }
@@ -91,9 +98,14 @@ impl Dspp {
 
     fn restore(&mut self, state: &DsppState) {
         self.state = *state;
-        self.promotion_pending = state.ei_fifo.iter().any(|fifo| fifo.promotion.is_some());
-        self.ei_drained = 0;
-        self.fifo_activity = false;
+        self.promotions = state
+            .ei_fifo
+            .iter()
+            .enumerate()
+            .fold(0, |mask, (channel, fifo)| {
+                mask | u16::from(fifo.promotion.is_some()) << channel
+            });
+        self.clear_events();
         self.fifo_errors = state.fifo_error_mask();
     }
 
@@ -219,23 +231,36 @@ impl Dspp {
                 observer.frame(frame.overrun);
             }
         }
-        self.state.remaining = self.state.remaining.saturating_sub(1);
+        self.clear_events();
+        if self.promotions != 0 {
+            self.issue_with_promotions(observer);
+        } else if self.state.running {
+            self.issue(1, observer);
+        } else {
+            self.advance_clock(1);
+        }
+        self.events(frame)
+    }
+
+    /// Moves the frame counter and the noise on by `ticks`.
+    pub(crate) fn advance_clock(&mut self, ticks: u32) {
+        self.state.remaining = self.state.remaining.saturating_sub(ticks);
         // U-1048: a deterministic provisional 16-bit generator advances on
         // each X25M tick. Reads and debug peeks observe the same latched word.
-        self.state.noise = step_noise(self.state.noise);
+        self.state.noise = advance_noise(self.state.noise, ticks);
+    }
 
+    const fn clear_events(&mut self) {
         self.ei_drained = 0;
         self.fifo_activity = false;
-        let interrupt = if self.promotion_pending {
-            self.issue_with_promotions(observer)
-        } else if self.state.running {
-            self.issue(observer)
-        } else {
-            None
-        };
+        self.interrupt = None;
+        self.stop = false;
+    }
+
+    const fn events(&self, frame: Option<Frame>) -> TickEvents {
         TickEvents {
             frame,
-            interrupt,
+            interrupt: self.interrupt,
             ei_drained: self.ei_drained,
             fifo_activity: self.fifo_activity,
         }
@@ -247,32 +272,29 @@ impl Dspp {
         let total = ticks;
         let mut issued = false;
         while ticks != 0 {
+            // Ticks before a restart that this chip makes by itself.
+            let to_restart = if self.state.audlock || self.state.reload == 0 {
+                u32::MAX
+            } else {
+                self.state.remaining
+            };
+            let run = to_restart.min(u32::try_from(ticks).unwrap_or(u32::MAX));
+            let quiet = self.promotions == 0 && run != 0;
             let pipeline = &self.state.pipeline;
-            if !self.promotion_pending
-                && (!self.state.running
-                    || (pipeline.sleeping
-                        && pipeline.loader.phase == crate::state::LoadPhase::Idle
-                        && pipeline.cruncher.left == 0
-                        && !pipeline.writeback_pending()))
-            {
-                let skip = if self.state.audlock || self.state.reload == 0 {
-                    ticks
-                } else {
-                    ticks.min(u64::from(self.state.remaining))
-                };
-                if skip != 0 {
-                    self.state.remaining = self
-                        .state
-                        .remaining
-                        .saturating_sub(u32::try_from(skip).unwrap_or(u32::MAX));
-                    self.state.noise = advance_noise(self.state.noise, skip);
-                    ticks -= skip;
-                    continue;
-                }
+            if quiet && (!self.state.running || (pipeline.sleeping && pipeline.at_rest())) {
+                self.advance_clock(run);
+                ticks -= u64::from(run);
+                continue;
             }
             issued = true;
-            let events = self.tick(false);
-            ticks -= 1;
+            let events = if quiet {
+                self.clear_events();
+                ticks -= u64::from(self.issue(run, &mut ()));
+                self.events(None)
+            } else {
+                ticks -= 1;
+                self.tick(false)
+            };
             if events.frame.is_some()
                 || events.interrupt.is_some()
                 || events.ei_drained != 0
@@ -292,25 +314,27 @@ impl Dspp {
         }
     }
 
-    fn issue_with_promotions<O: crate::DsppObserver>(&mut self, observer: &mut O) -> Option<u16> {
+    fn issue_with_promotions<O: crate::DsppObserver>(&mut self, observer: &mut O) {
         // A pop strobes EI before the previous tick's refill is visible.
-        let promotions = self
-            .state
-            .ei_fifo
-            .each_mut()
-            .map(|fifo| fifo.promotion.take());
-        self.promotion_pending = false;
-        let interrupt = if self.state.running {
-            self.issue(observer)
-        } else {
-            None
-        };
-        for (fifo, promotion) in self.state.ei_fifo.iter_mut().zip(promotions) {
-            if let Some(value) = promotion {
-                fifo.presented = value;
+        let mut channels = core::mem::take(&mut self.promotions);
+        let mut promoted = [None; crate::EI_CHANNELS];
+        for (channel, value) in promoted.iter_mut().enumerate() {
+            if channels & (1 << channel) != 0 {
+                *value = self.state.ei_fifo[channel].promotion.take();
             }
         }
-        interrupt
+        if self.state.running {
+            self.issue(1, observer);
+        } else {
+            self.advance_clock(1);
+        }
+        while channels != 0 {
+            let channel = channels.trailing_zeros().to_le_bytes()[0];
+            channels &= channels - 1;
+            if let Some(value) = promoted[usize::from(channel)] {
+                self.state.ei_fifo[usize::from(channel)].presented = value;
+            }
+        }
     }
 
     fn reload_counter(&mut self) {
@@ -369,7 +393,7 @@ const NOISE_BYTE: [u16; 256] = {
     table
 };
 
-fn advance_noise(mut value: u16, mut ticks: u64) -> u16 {
+fn advance_noise(mut value: u16, mut ticks: u32) -> u16 {
     while ticks >= 8 {
         value = (value >> 8) ^ NOISE_BYTE[usize::from(value.to_le_bytes()[0])];
         ticks -= 8;
