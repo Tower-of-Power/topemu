@@ -14,6 +14,7 @@ use alloc::boxed::Box;
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError, Stateful, ordered_blocks};
 
 use crate::firmware::Part;
+use crate::glyph::Glyph;
 use crate::map::{
     BACKUP_RAM_SIZE, Location, MAIN_RAM_SIZE, Region, SETTINGS_RAM_SIZE, SPRITE_RAM_SIZE, Switches,
     decode,
@@ -103,6 +104,9 @@ pub struct Latches {
     /// The text window was written. Port `05C8h` reports it.
     #[id(4)]
     pub text_written: bool,
+    /// FM-R registers `CFF94h`-`CFF97h`: what the font port shows.
+    #[id(5)]
+    pub glyph: Glyph,
 }
 
 impl Latches {
@@ -112,6 +116,7 @@ impl Latches {
         protect_vector: false,
         font_window: false,
         text_written: false,
+        glyph: Glyph::POWER_ON,
     };
 
     /// A processor reset, by software or after a shutdown: the low view goes
@@ -176,6 +181,50 @@ impl Memory {
             },
             value,
         );
+    }
+
+    /// Read an FM-R register of the fonts at an offset from `CFF80h`: `14h` to
+    /// `17h` and `19h`. The others belong to the video board and the timers.
+    pub fn read_font_register(&mut self, offset: u16) -> u8 {
+        let value = self.peek_font_register(offset);
+        if offset == 0x17 {
+            self.latches.glyph.step();
+        }
+        value
+    }
+
+    /// The value that a read gives, without the step to the next row.
+    #[must_use]
+    pub fn peek_font_register(&self, offset: u16) -> u8 {
+        let place = self.latches.glyph.place();
+        match offset {
+            // The second level of kanji is present.
+            0x14 => 0x80,
+            0x16 => self.roms.font[place],
+            0x17 => self.roms.font[place + 1],
+            _ => 0xff,
+        }
+    }
+
+    /// Write an FM-R register of the fonts, as for the read.
+    pub fn write_font_register(&mut self, offset: u16, value: u8) {
+        match offset {
+            0x14 => self.latches.glyph.set_high(value),
+            0x15 => self.latches.glyph.set_low(value),
+            0x17 => self.latches.glyph.step(),
+            0x19 => self.latches.font_window = value & 1 != 0,
+            _ => {}
+        }
+    }
+
+    /// Read port `05C8h`: ones if the text window was written since the last
+    /// read. U-4745.
+    pub fn take_text_written(&mut self) -> u8 {
+        if core::mem::take(&mut self.latches.text_written) {
+            0xff
+        } else {
+            0
+        }
     }
 
     /// One read cycle. `address` is even when `word` is set.
@@ -319,6 +368,7 @@ impl Stateful for Memory {
             backup_protect,
             ..
         } = state.switches;
+        state.glyph.validate()?;
         if dictionary_bank & !0x0f == 0 && backup_protect & !0x0e == 0 {
             Ok(())
         } else {
