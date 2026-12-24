@@ -29,7 +29,7 @@
 //! | [`timers`] | timer channels, free-running counter, second interval timer, wait port |
 //! | [`dma`] | DMA controller, its two devices, the high address byte |
 //! | [`cd`] | command interface of the CD controller |
-//! | [`video`] | television field generator, display controller, pixels of a layer |
+//! | [`video`] | television field generator, display controller, pixels of a layer, output control and palettes |
 //! | [`firmware`] | parts, packagings, digests |
 //!
 //! # Behaviour and quirks
@@ -192,6 +192,22 @@
 //!     window leaves the clocks before it without the layer. The second field
 //!     of a picture adds the field offset. Without the carry bit, a row wraps
 //!     in its block of 256 units. `consensus` \[3]\[4].
+//! 34. **Output control.** Port `0448h` has two bits, and all four registers
+//!     read back. Register 0 selects the layers: with bit 4 set, `1` is 16
+//!     colours and `3` direct colour in the two bits of each layer; with bit 4
+//!     clear, `Ah` is 256 colours and `Fh` direct colour. Other values turn the
+//!     layer off. `single-source (Geartowns)`. Port `FDA0h` has two bits for
+//!     each layer, and one of them shows it, `consensus` \[3]\[4].
+//! 35. **Palette ports.** Bits 5 and 4 of output control register 1 select the
+//!     palette: `0` and `2` the 16 colours of layers 0 and 1, `1` and `3` the
+//!     256 colours. The low half of a component of the 16-colour palettes reads
+//!     as zero. The digital palette of the FM-R changes no picture; bit 7 of
+//!     port `044Ch` reports a write to it, until it is read.
+//!     `consensus` \[3]\[4].
+//! 36. **Priority.** Bit 0 of output control register 1 is the layer in front.
+//!     The layer behind has no transparent pixels, even where the one in front
+//!     is off, and nor has a one-layer mode: they show their colour.
+//!     `consensus` \[3]\[4].
 //!
 //! # Known unknowns
 //!
@@ -205,6 +221,7 @@
 //! - U-4714: extra hardware of the Car Marty.
 //! - U-4716: which mask ROM digests belong to good dumps.
 //! - U-4722: where the console shows the 20-dot font.
+//! - U-4738: half brightness in output control.
 //!
 //! # References
 //!

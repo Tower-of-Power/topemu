@@ -271,7 +271,7 @@ impl Crtc {
     }
 
     /// What a layer shows on the line that starts at `half_line`, in the second
-    /// field of a picture or not. None outside its window. The owner gives the
+    /// field of a picture or not. None outside its window and after a stop. The owner gives the
     /// format, which output control selects.
     #[must_use]
     pub fn row(
@@ -283,7 +283,7 @@ impl Crtc {
     ) -> Option<Row> {
         let layer = layer & 1;
         let window = self.window(layer)?;
-        if !(window.top..window.bottom).contains(&half_line) {
+        if !self.started() || !(window.top..window.bottom).contains(&half_line) {
             return None;
         }
         let register = |first: usize| u32::from(self.registers[first + 4 * layer]);
