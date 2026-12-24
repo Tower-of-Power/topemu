@@ -16,7 +16,7 @@ use super::coding::TimelineHasher;
 use super::cue;
 use super::error::{DiscError, ErrorKind};
 use super::import::{
-    Anomalies, CANCEL_STRIDE, ImportOptions, ResidentDisc, ensure_running, io_at, manifest,
+    CANCEL_STRIDE, ImportOptions, ResidentDisc, ensure_running, io_at, manifest_without_members,
 };
 use super::model::{BuiltDisc, BuiltTrack, FileRecord, IndexPoint};
 use super::sidecar;
@@ -228,7 +228,7 @@ pub(super) fn open(
     for (row, member) in rows.iter().zip(&members) {
         member.confirm(path, &row.name)?;
     }
-    let mut manifest = manifest(&built, &toc, &[], Vec::new(), &Anomalies::default());
+    let mut manifest = manifest_without_members(&built, &toc);
     manifest.provenance.schema = SCHEMA;
     manifest.provenance.decoder = "top-disc GDI";
     manifest.provenance.decoder_features = "";
@@ -236,7 +236,7 @@ pub(super) fn open(
     manifest.provenance.math = "GD-ROM Mode 1 sector and position-Q synthesis";
     manifest.provenance.source_status = "Streaming GDI track files";
     manifest.provenance.files = files;
-    manifest.sidecar = sidecar.clone();
+    manifest.sidecar.clone_from(&sidecar);
     let (identity, digest) = hashes.finish();
     let identity = sidecar::fingerprint(identity, sidecar.as_deref());
     let paths = members.iter().map(|member| member.path.clone()).collect();

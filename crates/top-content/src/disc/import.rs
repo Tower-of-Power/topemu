@@ -1818,7 +1818,11 @@ fn descriptor_identity(file: &Prepared) -> Result<(u64, u64, u64), DiscError> {
     Ok((meta.len(), dev, ino))
 }
 
-pub(super) fn manifest(
+pub(super) fn manifest_without_members(built: &BuiltDisc, toc: &CdToc) -> DiscManifest {
+    manifest(built, toc, &[], Vec::new(), &Anomalies::default())
+}
+
+fn manifest(
     built: &BuiltDisc,
     toc: &CdToc,
     prepared: &[Prepared],
