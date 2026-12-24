@@ -9,8 +9,8 @@ use top_core::{
     Composition, Exec, Execution, MachineOwner, Observer, Resource, ResourceTable, Rewind,
     RunFault, RunOutcome, System, TableKind,
 };
+use top_disc::{DiscSet, LidAction, LidError, MediaFault};
 use top_psx::{ConsoleProfile, DigitalPad, card::CARD_LEN};
-use top_psx_cdc::Tray;
 use top_state::{
     Scratch, Slot, StateError, Synced,
     file::{self, Directory, LoadReport, MediaPolicy},
@@ -19,7 +19,7 @@ use top_state::{
 use top_time::{DomainId, Time};
 
 use crate::{
-    machine::{BuildError, Machine},
+    machine::{BuildError, Halt, Machine},
     output,
     state::Scalars,
 };
@@ -43,8 +43,8 @@ pub enum PowerOnError {
 }
 
 impl Psx {
-    /// Powers a console on at tick zero, with an empty drive and nothing
-    /// plugged in.
+    /// Powers a console on at tick zero, with nothing plugged in. The first
+    /// disc of the set is in the drive; the empty set leaves it empty.
     ///
     /// # Errors
     /// Refuses a firmware image of another size, or a state layout the kernel
@@ -52,9 +52,10 @@ impl Psx {
     pub fn power_on(
         profile: ConsoleProfile,
         firmware: Box<[u8]>,
+        discs: DiscSet,
         instance: NonZeroU64,
     ) -> Result<System<Self>, PowerOnError> {
-        let machine = Machine::new(profile, firmware).map_err(PowerOnError::Build)?;
+        let machine = Machine::new(profile, firmware, discs).map_err(PowerOnError::Build)?;
         let identity = machine.identity();
         let mut synced = Synced::new(machine, instance, &identity).map_err(PowerOnError::State)?;
         synced.set_cut(Time::psx(0));
@@ -62,19 +63,31 @@ impl Psx {
     }
 }
 
-/// Runs the machine to the exclusive target of the pass.
-fn execute<X: Exec>(machine: &mut Machine, exec: &mut Execution<'_, X>, sink: &mut impl FrameSink) {
+/// Runs the machine to the exclusive target of the pass, or to where the host
+/// cannot read the disc (crate note 18).
+fn execute<X: Exec>(
+    machine: &mut Machine,
+    exec: &mut Execution<'_, X>,
+    sink: &mut impl FrameSink,
+) -> Result<(), (Time, MediaFault)> {
     let target = exec.target();
     machine.board.picture.wanted = sink.wants_pixels();
+    let mut result = Ok(());
     while machine.board.edge() < target {
-        let Ok(()) = machine.advance() else {
-            unreachable!("a target is before the end of emulated time");
-        };
+        match machine.advance() {
+            Ok(()) => {}
+            Err(Halt::Media(fault)) => {
+                result = Err((machine.now(), fault));
+                break;
+            }
+            Err(Halt::Horizon) => unreachable!("a target is before the end of emulated time"),
+        }
         exec.count(|counters| counters.masters[usize::from(CPU)].steps += 1);
         exec.note_commit(CPU, machine.board.edge());
         machine.deliver(sink);
     }
     machine.board.picture.wanted = false;
+    result
 }
 
 impl Composition for Psx {
@@ -83,6 +96,11 @@ impl Composition for Psx {
 
     fn table(_: TableKind) -> &'static ResourceTable {
         &TABLE
+    }
+
+    /// Only a disc can fail a run (crate note 18).
+    fn device_can_stop(machine: &Machine) -> bool {
+        !machine.board.discs.discs().is_empty()
     }
 
     fn scalar_seed(machine: &Machine) -> Scalars {
@@ -100,8 +118,7 @@ impl Composition for Psx {
         _: u64,
         _: Time,
     ) -> Result<(), (Time, RunFault)> {
-        execute(machine, exec, &mut ());
-        Ok(())
+        execute(machine, exec, &mut ()).map_err(|(cut, fault)| (cut, RunFault::Media(fault)))
     }
 
     fn run<X: Exec>(_: &mut Machine, _: &mut Execution<'_, X>, _: u64) {
@@ -161,15 +178,17 @@ pub trait PsxExt {
     /// Refuses a provisional machine.
     fn psx_reset(&mut self, output: &mut impl FrameSink) -> Result<(), StateError>;
 
-    /// Opens or closes the lid over the empty drive.
+    /// Does one thing to the lid and the disc under it (crate note 19).
     ///
     /// # Errors
-    /// Refuses a provisional machine.
-    fn psx_set_tray(&mut self, tray: Tray) -> Result<(), StateError>;
+    /// Refuses a provisional machine. The inner error is the refusal of the
+    /// lid, which leaves the machine as it is.
+    fn psx_move_lid(&mut self, action: LidAction) -> Result<Result<(), LidError>, StateError>;
 
     /// Runs to the exclusive target and gives picture and sound to `output`
     /// (crate notes 13 to 15). What the machine makes beyond the target,
-    /// before it stops, comes with it.
+    /// before it stops, comes with it. A frame of the disc that the host
+    /// cannot read ends the run early, at a cut (crate note 18).
     fn run_psx_with_output<X: Exec>(
         &mut self,
         exec: &mut X,
@@ -264,11 +283,9 @@ impl PsxExt for System<Psx> {
         Ok(())
     }
 
-    fn psx_set_tray(&mut self, tray: Tray) -> Result<(), StateError> {
-        self.access(&owner::KEY).admit(|machine| {
-            machine.set_tray(tray);
-            Ok(())
-        })
+    fn psx_move_lid(&mut self, action: LidAction) -> Result<Result<(), LidError>, StateError> {
+        self.access(&owner::KEY)
+            .admit(|machine| Ok(machine.move_lid(action)))
     }
 
     fn run_psx_with_output<X: Exec>(
@@ -304,9 +321,17 @@ impl PsxExt for System<Psx> {
         let mut access = self.access(&owner::KEY);
         let mut pass = access.begin_pass();
         let mut run = Execution::new_reference(exec, target, &TABLE);
-        execute(pass.machine_mut(), &mut run, output);
-        pass.commit(target);
-        RunOutcome::Reached(target)
+        match execute(pass.machine_mut(), &mut run, output) {
+            Ok(()) => {
+                pass.commit(target);
+                RunOutcome::Reached(target)
+            }
+            // Every part before it is whole, so nothing has to be undone.
+            Err((cut, fault)) => {
+                pass.commit(cut);
+                RunOutcome::MediaFault { cut, fault }
+            }
+        }
     }
 
     fn psx_field_candidate(&self) -> Option<Time> {

@@ -354,6 +354,41 @@ fn seconds() {
 }
 
 #[test]
+fn the_date_of_the_session() {
+    use top_time::civil::Civil;
+
+    let date = |year| Civil {
+        year,
+        month: 1,
+        day: 1,
+        weekday: 0,
+        hour: 0,
+        minute: 0,
+        second: 0,
+    };
+    let mut machine = Machine::new();
+    let cuda = &mut machine.cuda;
+    // The start of 1996 is 92 years with 23 leap days after that of 1904.
+    cuda.set_date(CivilTime::from_civil(&date(1996)).unwrap());
+    assert_eq!(cuda.seconds(), (92 * 365 + 23) * 86_400);
+    cuda.advance(86_401);
+    assert_eq!(cuda.seconds(), (92 * 365 + 24) * 86_400 + 1);
+    // 2^32 seconds end on the sixth of February 2040, 06:28:16.
+    cuda.set_date(CivilTime::from_civil(&date(2040)).unwrap());
+    cuda.advance(36 * 86_400 + 6 * 3_600 + 28 * 60 + 16);
+    assert_eq!(cuda.seconds(), 0);
+    assert_eq!(cuda.date_writes(), 0);
+    machine.ask(&[1, 9, 0, 0, 1, 0]);
+    machine.ask(&[1, 0x0C, 0, 7, 0x55]);
+    assert_eq!(machine.cuda.date_writes(), 1);
+    let kept = machine.cuda.kept();
+    assert_eq!((kept.seconds, kept.parameters[7]), (256, 0x55));
+    let mut other = Cuda::new();
+    other.restore(&kept);
+    assert_eq!(other.kept(), kept);
+}
+
+#[test]
 fn i2c_transfers() {
     let mut machine = Machine::new();
     assert_eq!(machine.ask(&[1, 0x22, 0x50, 7, 8]), [1, 0, 0x22]);

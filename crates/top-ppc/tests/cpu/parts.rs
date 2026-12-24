@@ -2,14 +2,14 @@
 //! The parts of a step: how many there are, that each makes at most one
 //! access, and that the processor can be saved between any two of them.
 
-use top_ppc::exception::TlbMiss;
+use top_ppc::exception::{TlbMiss, machine_check};
 use top_ppc::reg::msr;
 use top_ppc::{Access, Bus, BusFault, Cpu, CpuState, Exception, Op, Size, Step};
 use top_state::{StateError, Stateful};
 
 use super::manual::{EA, mapped};
 use super::state::save;
-use super::{CODE, Machine, Ram, d, x};
+use super::{CODE, END, Machine, Ram, d, x};
 
 const LSWX: u32 = 533;
 const LSWI: u32 = 597;
@@ -149,6 +149,25 @@ fn a_later_part_can_raise_the_exception() {
     let (step, parts, m) = check(before);
     assert_eq!((step, parts), (miss(true), 2));
     assert_eq!(m.ram.0, old);
+}
+
+#[test]
+fn bus_error_on_the_second_page_of_a_split_access() {
+    // Both translations succeed in real mode. RAM accepts the first byte
+    // and signals TEA when the second byte reaches the next page.
+    for (opcode, stored_byte) in [(41, 0x9A), (45, 0x12)] {
+        let start = END - 1;
+        let mut m = ready(&[(3, 0x1234), (4, start - 1)], d(opcode, 3, 4, 1));
+        m.ram.0[start as usize] = 0x9A;
+        let (step, parts, m) = check(m);
+        assert_eq!((step, parts), (Step::Exception(Exception::MachineCheck), 3));
+        assert_eq!((m.cpu.reg.pc, m.cpu.reg.srr0), (0x200, CODE));
+        assert_eq!(m.cpu.reg.srr1, msr::ME | machine_check::TEA);
+        assert_eq!((m.gpr(3), m.gpr(4)), (0x1234, start - 1));
+        // Pin the emulator's committed bus write, as silicon behaviour
+        // for cross-page stores remains U-5010.
+        assert_eq!(m.ram.0[start as usize], stored_byte);
+    }
 }
 
 #[test]

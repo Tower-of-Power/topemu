@@ -12,13 +12,16 @@ workspace = true
 
 [dependencies]
 sha2 = { version = "0.10", default-features = false }
+top-adb = { path = "../top-adb" }
 top-bus = { path = "../top-bus" }
 top-core = { path = "../top-core", default-features = false }
+top-cuda = { path = "../top-cuda" }
 top-pippin = { path = "../top-pippin" }
 top-ppc = { path = "../top-ppc" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
+top-via6522 = { path = "../top-via6522" }
 
 [package.metadata.top-arch]
 layer = "machine"
-deps = ["top-core", "top-pippin", "top-ppc", "top-time"]
+deps = ["top-adb", "top-core", "top-cuda", "top-pippin", "top-ppc", "top-time", "top-via6522"]

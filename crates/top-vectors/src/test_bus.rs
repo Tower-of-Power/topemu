@@ -111,6 +111,7 @@ pub struct BusConfig {
     /// Drive (crates/top-z80/src/lib.rs §15); fixtures set others to exercise IM 0 decode.
     acknowledge: u8,
     drop_rmw_write: BTreeSet<u32>,
+    address_mask: u32,
 }
 
 #[derive(Default)]
@@ -198,6 +199,7 @@ impl TestBus {
                 inputs: vector.inputs.clone(),
                 acknowledge: 0xff,
                 drop_rmw_write: BTreeSet::new(),
+                address_mask: u32::MAX,
             },
             bound: u64::MAX,
             active: 0,
@@ -210,6 +212,11 @@ impl TestBus {
             break_at_insn: None,
             log: Log::default(),
         }
+    }
+
+    /// Address bits that the board connects. The rest do not reach the memory.
+    pub(crate) fn cut_addresses(&mut self, mask: u32) {
+        self.config.address_mask = mask;
     }
 
     /// Routes a TAS write-back at this byte address to a target that drops it.
@@ -910,6 +917,10 @@ impl Bus for TestBus {
     const OBSERVED: bool = true;
 
     fn cycle(&mut self, req: &CycleReq) -> Access {
+        let req = &CycleReq {
+            addr: req.addr & self.config.address_mask,
+            ..*req
+        };
         let at = req.request.edge;
         let index = usize::from(req.master);
         let Some(slot) = self.state.slots.get(index).copied() else {

@@ -1,0 +1,5 @@
+# Directories that one processor's section of the locks leaves out, because
+# only another section's processor compiles them and that section hashes the
+# whole tree (ADR-0007 §12.1). The generator and tools/arch_lint.py read it.
+# section crate directory
+m68000 top-m68000 src/scc68070
