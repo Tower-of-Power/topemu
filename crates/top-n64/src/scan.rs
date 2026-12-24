@@ -16,7 +16,7 @@
 //!    video register, which counts half-lines and is latched for each field.
 //!    The first 8 dots of the active area and the last 7 are black
 //!    (`doc-verified` \[3] that some are; the counts are `reference`). A label
-//!    `reference` is \[13] in this module.
+//!    `reference` is \[14] in this module.
 //! 2. The position in the frame buffer is a 2.10 number in both directions.
 //!    The vertical one starts with its offset and grows by the scale after
 //!    each active line. It does not start again when a register changes
