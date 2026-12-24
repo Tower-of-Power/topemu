@@ -62,6 +62,13 @@ pub mod func {
     pub const ALWAYS: u32 = 0x0207;
 }
 
+/// Buffers named by `glClear`.
+pub mod clear_bit {
+    pub const DEPTH: u32 = 0x0100;
+    pub const STENCIL: u32 = 0x0400;
+    pub const COLOR: u32 = 0x4000;
+}
+
 /// Blend factors.
 pub mod blend {
     pub const ZERO: u32 = 0;
@@ -87,7 +94,8 @@ pub mod stencil_op {
     pub const INVERT: u32 = 0x150A;
 }
 
-/// Logical operations (`glLogicOp`): `CLEAR` + n for the sixteen operations.
+/// Logical operations (`glLogicOp`): `CLEAR` + n for the sixteen operations. The bits of n,
+/// from the lowest, are the results for source and stored bits 1 1, 1 0, 0 1 and 0 0.
 pub mod logic_op {
     pub const CLEAR: u32 = 0x1500;
     pub const COPY: u32 = 0x1503;
