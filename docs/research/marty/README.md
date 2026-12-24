@@ -361,7 +361,7 @@ console has no drive type lines (`single-source (Geartowns)`).
 
 ## 10. Controls
 
-- Pads (`04D0h`, `04D2h` in, `04D6h` out): active low. Run is left+right, Select is up+down. The common line must be 0 to read directions and the two trigger outputs 1 to read buttons (`official` \[TDB 240–246]). The Marty pad adds Zoom, bit 6 in \[GT] (`single-source`): U-4715.
+- Pads (`04D0h`, `04D2h` in, `04D6h` out): active low. Run is left+right, Select is up+down. The common line must be 0 to read directions and the two trigger outputs 1 to read buttons (`official` \[TDB 240–246]). The Marty pad adds Zoom: bit 6 reads 1 while it is held and the common line is 1 (`consensus`, \[GT] and the FPGA core): U-4715.
 - A six-button pad exists for some titles \[G-DOC].
 - Mouse: four nibbles, X high, X low, Y high, Y low, one per strobe edge; signed, right and down negative; the counters clear after a 150 µs timeout (`official`).
 - Keyboard: optional; 8042-type controller at `0600h`–`0604h`, 9600 bit/s, even parity (`official`).
