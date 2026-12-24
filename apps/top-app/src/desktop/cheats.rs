@@ -54,9 +54,12 @@ fn cheat_system(family: Family) -> Option<System> {
         | Family::Gamecom
         | Family::Coleco
         | Family::Intellivision
+        | Family::Psx
         | Family::VirtualBoy
         | Family::Channelf
-        | Family::N64 => None,
+        | Family::N64
+        // No program and no memory to change.
+        | Family::Odyssey => None,
     }
 }
 
@@ -764,6 +767,7 @@ mod tests {
             (Family::NeoGeoCd, None),
             (Family::Jaguar, None),
             (Family::Coleco, None),
+            (Family::Odyssey, None),
         ] {
             assert_eq!(cheat_system(family), system, "{family:?}");
         }

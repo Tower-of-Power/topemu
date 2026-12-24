@@ -17,6 +17,7 @@ covers these systems:
 | Atari | 2600, 5200, 7800, XEGS (cartridges), Lynx, Jaguar, Jaguar CD |
 | 3DO | 3DO Interactive Multiplayer |
 | Coleco | ColecoVision |
+| Magnavox | Odyssey (1972) |
 | Mattel | Intellivision, Intellivision II |
 | Tiger | Game.com, Game.com Pocket Pro |
 

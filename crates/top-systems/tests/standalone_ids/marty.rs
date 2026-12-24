@@ -7,8 +7,8 @@ use top_state::{
 use top_systems::{
     Play, RunOutcome, Time,
     marty::{
-        BEHAVIOUR_EPOCH, Buttons, Launch, MACHINE_TAG, Machine, Marty, MartyExt, Part, Roms, Start,
-        Unit, blank_serial_rom,
+        BEHAVIOUR_EPOCH, Battery, Buttons, Kept, Launch, MACHINE_TAG, Machine, Marty, MartyExt,
+        Part, Roms, Start, Unit, blank_serial_rom,
     },
 };
 
@@ -41,10 +41,16 @@ fn launch(power: PowerOn) -> Launch {
     Launch {
         roms: roms.unwrap_or_else(|part| panic!("{part:?}")),
         serial_rom: blank_serial_rom(),
+        battery: Battery::default(),
         clock: Start::Kept {
-            registers: [0; 13],
+            chip: Kept {
+                digits: [0; 13],
+                divider: 12,
+                armed: true,
+            },
             away: 0,
         },
+        floppy: None,
         units: [Unit::Console(Buttons::NONE), Unit::Empty],
         power,
     }
@@ -87,12 +93,12 @@ fn marty_tables_identities_and_files() {
         ids,
         [
             (
-                0xe211_b980_c2bd_3e17_78a6_9685_3f89_1666,
-                0x133c_ea40_9e53_a198
+                0x4e8e_4061_58bd_95a1_20fb_9703_1bed_6cdf,
+                0xae4b_b2e6_4977_97ce
             ),
             (
-                0x461f_54b2_a469_160a_6126_5224_dbc3_b979,
-                0xc05b_8fad_7334_c75c
+                0x8434_44d0_025d_ed73_f3df_91b6_6da0_cf95,
+                0xb2b0_5310_ab92_197e
             ),
         ]
     );

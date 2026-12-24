@@ -226,6 +226,12 @@ impl Scanner {
         &self.built_in
     }
 
+    /// A library with files only, for tests that are about files.
+    #[cfg(test)]
+    pub(crate) fn forget_built_in(&mut self) {
+        self.built_in.clear();
+    }
+
     /// The declaration behind a locator of a title of the build.
     pub(crate) fn declared(&self, locator: &Locator) -> Option<&built_in::Entry> {
         let Locator::BuiltIn(id) = locator else {

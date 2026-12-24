@@ -27,7 +27,7 @@
 //! 4. The families before ADR-0070 keep their names, which are not made here.
 //!    [`is_slug`] refuses the beginnings that they use.
 
-use sha2::{Digest as _, Sha256};
+use sha2::{Digest, Sha256};
 use top_host_api::{
     DevicePath, SaveDecl,
     saves::{ClockPart, SaveForm, SaveOwner, SaveSize},
@@ -140,15 +140,15 @@ pub fn save_files(
 /// The id is part of a file name, so none of this can change.
 #[must_use]
 pub fn default_unit(slug: &str, key: &str, at: DevicePath) -> [u8; 16] {
-    let mut sha = Sha256::new();
-    sha.update(b"topemu/unit-default/v1\0");
+    let mut hash = Sha256::new();
+    hash.update(b"topemu/unit-default/v1\0");
     for text in [slug, key] {
-        sha.update((text.len() as u64).to_be_bytes());
-        sha.update(text);
+        hash.update((text.len() as u64).to_be_bytes());
+        hash.update(text);
     }
-    sha.update(at.port.to_be_bytes());
-    sha.update(at.sockets);
-    let digest: [u8; 32] = sha.finalize().into();
+    hash.update(at.port.to_be_bytes());
+    hash.update(at.sockets);
+    let digest = hash.finalize();
     std::array::from_fn(|at| digest[at])
 }
 

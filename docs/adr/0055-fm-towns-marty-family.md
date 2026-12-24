@@ -138,7 +138,7 @@ cross the horizon.
 | `[5, 0, 0, 0]` | Video: field generator, display controller, palettes, video memory; the sprite engine is `[5, 1, 0, 0]` |
 | `[6, 0, 0, 0]` | Sound gates, mixer, converter FIFO and audio path; the FM chip is `[6, 1, 0, 0]`, the PCM chip with wave memory `[6, 2, 0, 0]`, volume chip n `[6, 3, n, 0]` |
 | `[7, 0, 0, 0]` | CD controller and drive; `[7, 1, 0, 0]` is for the disc |
-| `[8, 0, 0, 0]` | Floppy controller and drive; `[8, 1, 0, 0]` is for the disk |
+| `[8, 0, 0, 0]` | Floppy controller and drive; `[8, 1, 0, 0]` is the floppy: its tag, how each track was written, and the block of the writes (#4240) |
 | `[9, 0, 0, 0]` | Output latch of the pad ports; the unit in port p (1 or 2) is `[9, p, 0, 0]` |
 | `[10, 0, 0, 0]` | Keyboard controller; the keyboard is `[10, 1, 0, 0]` |
 | `[11, 0, 0, 0]` | Serial interface; what is plugged in is `[11, 1, 0, 0]` (superseded, see the correction in §1) |
@@ -310,9 +310,16 @@ and MACH3. Milestone 1 of the plan has no machine.
 - the video with its sprites, the FM and PCM chips and the mixer
 - the CD controller and the floppy controller with their commands, but with empty
   drives, and an empty card slot
+- *added 2026-12-24 (#4240):* a floppy in the drive from power-on, with what the
+  console writes on it. A state holds the SHA-256 of its image as a tag, which is
+  not identity, and the writes as differences to the image, by the rules T2, T3 and
+  W1 of ADR-0070. The block of the writes has a fixed size, for a format of the
+  whole floppy at the longest turn, and is there without a floppy too
 - a pad in either port, and the keyboard controller without a keyboard
 - settings memory, backup memory and the clock chip. The host gives the date once,
-  at power on, as an input of the launch
+  at power on, as an input of the launch, or what the battery kept: the bytes of
+  the two memories, and the registers of the clock with its running second. They are not identity, because
+  a state brings its own (added 2026-12-24, #4234)
 - one Exact profile
 - power on, reset, run, stop, save and restore
 
@@ -324,7 +331,7 @@ available, the machine is checked with programs written for this project.
 
 Each of these is a later ticket of the plan, or no part of it:
 
-- giving a disc or a floppy to the machine, disc audio, and media changes. The
+- giving a disc to the machine, disc audio, and media changes. The
   controllers have their transfer paths by then, tested without the machine
 - the waits that the sprite engine, the display and refresh put on the processor.
   They come with MACH2, which raises the behaviour epoch if a state file has been
@@ -352,6 +359,12 @@ Each of these is a later ticket of the plan, or no part of it:
   DMA transfer is armed. A test has to try to break the bound.
 - A state holds about 2.7 MiB of memory: 2 MiB main, 512 KiB video, 128 KiB
   sprite, 64 KiB wave and 32 KiB battery-backed, and the buffers of the drives.
+  *Amended 2026-12-24 (#4240):* the writes on a floppy add 2.2 MiB, so the capacity
+  is 5 MiB. That is above the 4 MiB of ADR-0071 §5.4 and §7 S1: rewind is off by
+  default and run-ahead is not listed until the family has its measured rows. A
+  console without writes on a floppy has no page of the block in a file or in the
+  history, because all are at their origin. It pays only for their bookkeeping: 72
+  bytes of page map in a file, and a stamp for each page in memory.
 - A savestate identity is new, and no existing family's identity changes.
 - Determinism: the record holds only what the emulated board answered.
 - Speed: every access outside main memory brings devices up to date. The cost is

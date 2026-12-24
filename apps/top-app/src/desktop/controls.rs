@@ -295,10 +295,12 @@ const fn input_layout(family: top_content::Family) -> Layout {
         top_content::Family::Lynx => Layout::Lynx,
         top_content::Family::Odyssey2 => Layout::Odyssey2,
         top_content::Family::Jaguar => Layout::Jaguar,
-        // Borrowed: the last four declare their ports, so their pages and bindings
-        // do not come from a layout.
+        // Borrowed: all but the first declare their ports, so their pages and
+        // bindings do not come from a layout.
         top_content::Family::Gamecom
         | top_content::Family::Intellivision
+        | top_content::Family::Odyssey
+        | top_content::Family::Psx
         | top_content::Family::VirtualBoy
         | top_content::Family::Channelf
         | top_content::Family::N64 => Layout::Gamecom,
@@ -1022,6 +1024,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if top_runtime::content_key::is_neogeo_set(key) {
             return Some(System::NeoGeo);
         }
+        if top_runtime::content_key::is_odyssey_card(key) {
+            return Some(System::Odyssey);
+        }
         if crate::launch::tdo::game_key(key) {
             return Some(System::Tdo);
         }
@@ -1030,6 +1035,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         if crate::launch::pcfx::game_key(key) {
             return Some(System::PcFx);
+        }
+        if crate::launch::psx::game_key(key) {
+            return Some(System::Psx);
         }
         if crate::launch::a8::console_key(key) {
             return Some(System::Atari8Bit);

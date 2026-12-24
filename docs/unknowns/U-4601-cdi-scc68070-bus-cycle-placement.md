@@ -41,7 +41,10 @@ cycles agree with each other there, so the chip must make that fetch later or no
 The profile makes these choices where the chip does something else:
 
 - The format word is the last write of the short frame, after the PC and SR.
-- `RTE` reads the format word first, spends one idle on it, then reads SR and the PC.
+- The long frame starts with the same four writes and goes on upward from the special status word.
+- `RTE` reads the format word first, spends two idles on it (one in a long frame), then reads SR and the PC.
+- For a long frame `RTE` reads the special status word next, then the words above it, and SR and
+  the PC last.
 - A format error stacks the address of the `RTE`, and leaves the refused frame on the stack.
 - `RTE` looks only at the four format bits. The bits that the manual gives as zero (11, 10, 1 and
   0) are not checked, and the vector number is not used.

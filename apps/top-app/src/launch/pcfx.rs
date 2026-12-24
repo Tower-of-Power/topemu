@@ -454,19 +454,22 @@ impl Media {
 }
 
 /// The discs to boot with and the one to mount, from the opened image.
-struct DiscSet {
-    discs: Vec<ResidentDisc>,
-    titles: Vec<String>,
-    initial: usize,
+pub(super) struct DiscSet {
+    pub(super) discs: Vec<ResidentDisc>,
+    pub(super) titles: Vec<String>,
+    pub(super) initial: usize,
 }
 
 impl DiscSet {
     /// # Errors
-    /// Reports an unreadable member or another system's disc.
-    fn prepare(
+    /// Reports an unreadable member, or another system's disc with the text
+    /// of `foreign`.
+    pub(super) fn prepare(
         config: &Config,
         folders: &Folders,
         choice: ngcd::Choice,
+        system: DiscFamily,
+        foreign: impl Fn() -> String,
     ) -> Result<Self, Box<Problem>> {
         let refuse = |summary: String| Box::new(Problem::new(summary, "Disc import"));
         let (paths, initial) = top_runtime::mdcd::disc_set_selection(&choice.path)
@@ -492,21 +495,19 @@ impl DiscSet {
             };
             // A later disc of a set may carry no boot record of its own.
             let fits = match probe.evidence.identification {
-                DiscIdentification::Identified(family) => family == DiscFamily::PcFx,
-                DiscIdentification::Ambiguous { candidates } => {
-                    candidates.contains(DiscFamily::PcFx)
-                }
+                DiscIdentification::Identified(family) => family == system,
+                DiscIdentification::Ambiguous { candidates } => candidates.contains(system),
                 DiscIdentification::AudioOnly
                 | DiscIdentification::Empty
                 | DiscIdentification::Unidentified => true,
             };
             if !fits {
-                return Err(refuse(t!("pcfx-disc-foreign")));
+                return Err(refuse(foreign()));
             }
-            titles.push(
-                path.file_stem()
-                    .map_or_else(|| NAME.into(), |stem| stem.to_string_lossy().into_owned()),
-            );
+            titles.push(path.file_stem().map_or_else(
+                || system.label().into(),
+                |stem| stem.to_string_lossy().into_owned(),
+            ));
             discs.push(probe.disc);
         }
         Ok(Self {
@@ -538,7 +539,11 @@ pub(crate) fn stage(
     });
     let set = match mounted {
         Some(choice) => {
-            Some(DiscSet::prepare(config, folders, choice).map_err(|problem| refuse(*problem))?)
+            let foreign = || t!("pcfx-disc-foreign");
+            Some(
+                DiscSet::prepare(config, folders, choice, DiscFamily::PcFx, foreign)
+                    .map_err(|problem| refuse(*problem))?,
+            )
         }
         None => None,
     };
