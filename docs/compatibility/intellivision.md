@@ -45,8 +45,9 @@ proven with test programs in the session and with the refusals below.
   | Clear | `[` | numeric `.` |
   | Enter | `]` | numeric Enter |
 
-  These are places on a US keyboard. The full stop and the numeric `.` are also
-  the shortcut that advances one frame. Change that shortcut in the settings when
+  These are places on a US keyboard. Two keys of player 2, the full
+  stop (bottom right button) and the numeric `.` (Clear), are also the shortcut
+  that advances one frame. Change that shortcut in the settings when
   the second player uses the keyboard.
 
 ## ROM images
