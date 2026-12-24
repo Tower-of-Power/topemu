@@ -309,6 +309,9 @@ pub(crate) struct MovieState {
     /// The machine stopped inside the field that it was running.
     pub(crate) turn_open: bool,
     tainted: bool,
+    /// Where the movie stood at the last cut, before any input for the next
+    /// turn.
+    last_cut: Option<Position>,
     /// The cut at power-on.
     pub(crate) origin: Time,
     /// The edges of the cuts that the rewind history can hold, and where the
@@ -326,6 +329,7 @@ impl MovieState {
             fresh: true,
             turn_open: false,
             tainted: false,
+            last_cut: None,
             origin,
             track: VecDeque::new(),
         }
@@ -358,6 +362,7 @@ impl MovieState {
         };
         self.tainted = movie.is_some_and(tainted);
         self.deck = deck;
+        self.last_cut = self.position();
         self.forget();
     }
 
@@ -440,11 +445,31 @@ impl MovieState {
             Deck::Recording(recorder) => recorder.go_back(at).is_ok(),
             Deck::Playing(playback) => playback.player.seek(at).is_ok(),
         };
+        if moved {
+            self.last_cut = Some(at);
+        }
         if moved && self.tainted {
             // The record that tainted a recording may be gone.
             self.tainted = self.movie().is_some_and(tainted);
         }
         moved
+    }
+
+    /// The turn that ran is complete.
+    pub(crate) fn end_turn(&mut self) {
+        if let Some(recorder) = self.recorder() {
+            recorder.end_turn();
+        }
+        self.last_cut = self.position();
+    }
+
+    /// The turn that ran has no results. The movie ends at the last cut, and
+    /// the machine is not there until it goes back.
+    pub(crate) fn drop_turn(&mut self) {
+        if let Some(at) = self.last_cut {
+            self.move_to(at);
+        }
+        self.turn_open = true;
     }
 
     /// The machine is somewhere that the movie does not have.

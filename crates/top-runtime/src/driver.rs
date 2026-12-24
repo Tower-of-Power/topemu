@@ -548,6 +548,8 @@ fn setup<S: RuntimeSession + 'static>(
         shutdown_reported: false,
         achievement_idle_due: None,
         movie: crate::movie::MovieState::new(cut),
+        #[cfg(test)]
+        spoil_run: false,
     };
     if let Some(input) = &driver.io.input {
         input.set_suspended(true);
@@ -556,6 +558,11 @@ fn setup<S: RuntimeSession + 'static>(
     driver.debug_status();
     driver.publish_status();
     Ok((driver, pause))
+}
+
+/// The results of the run are not to be used (ADR-0068 section 2.3).
+fn wrong_float_mode(outcome: &RunOutcome) -> bool {
+    matches!(outcome, RunOutcome::Stopped(stop) if stop.wrong_float_mode())
 }
 
 fn field_period(rate: top_host_api::Ratio) -> Duration {
@@ -620,6 +627,9 @@ struct Driver<'a> {
     /// Next virtual-clock deadline to call `AchievementHook::on_idle` while paused.
     achievement_idle_due: Option<Duration>,
     movie: crate::movie::MovieState,
+    /// The next run reports a wrong floating-point mode.
+    #[cfg(test)]
+    spoil_run: bool,
 }
 
 impl Drop for Driver<'_> {
@@ -1996,7 +2006,10 @@ impl Driver<'_> {
                 }
             }
         }
-        self.account_part(|parts| &mut parts.rewind, Self::capture_rewind);
+        // The newest capture stays the way back to right results.
+        if !wrong_float_mode(&outcome) {
+            self.account_part(|parts| &mut parts.rewind, Self::capture_rewind);
+        }
         self.report_levels();
         for diagnostic in self.session.core().take_guest_diagnostics() {
             self.emit(Event::GuestDiagnostic(diagnostic));
@@ -2180,6 +2193,12 @@ impl Driver<'_> {
         let outcome = self
             .session
             .run_field(&mut self.effects, self.field, RETAIN, &mut output);
+        #[cfg(test)]
+        let outcome = if std::mem::take(&mut self.spoil_run) {
+            RunOutcome::Stopped(movie_tests::wrong_float_mode_stop())
+        } else {
+            outcome
+        };
         let mut finished = false;
         if matches!(outcome, RunOutcome::FrameDone)
             || matches!(&outcome, RunOutcome::Stopped(reason) if reason.field_finalized)
@@ -2202,6 +2221,11 @@ impl Driver<'_> {
         }
         // The picture above is the last use of the session borrow of this run.
         self.end_turn(finished);
+        if wrong_float_mode(&outcome) {
+            packet = Delivery::None;
+            self.pcm.clear();
+            self.movie.drop_turn();
+        }
         if finished {
             self.session.finish_field();
         }

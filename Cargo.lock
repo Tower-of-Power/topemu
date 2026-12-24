@@ -4792,6 +4792,7 @@ dependencies = [
  "top-cheats",
  "top-enhance",
  "top-host-api",
+ "top-hostfloat",
  "top-mmi-synth",
  "top-probe",
  "top-state",

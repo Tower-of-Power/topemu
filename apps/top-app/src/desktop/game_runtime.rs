@@ -726,6 +726,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             })
                     })
                     .flatten();
+                let wrong_float_mode = stop.wrong_float_mode();
                 let kdebug_halt = stop
                     .stops
                     .iter()
@@ -761,6 +762,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     } else {
                         top_i18n::t!("error-a7800-2600-video")
                     });
+                }
+                if wrong_float_mode {
+                    self.report(top_i18n::t!("error-float-mode"));
                 }
                 if kdebug_halt && !self.audience.is_developer() {
                     self.notify(

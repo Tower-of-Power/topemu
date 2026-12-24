@@ -130,7 +130,8 @@ signature, size or cost is **UNVERIFIED** until its step lands.
   `aarch64`. On any other target, `wasm32-unknown-unknown` included, the same
   types compile over `top-softfloat`. A target joins the first list when it
   passes §2.4 itself.
-- **N8. Users are listed.** `top-pvr2` and `top-gles1` may depend on the crate.
+- **N8. Users are listed.** `top-pvr2` and `top-gles1` may depend on the crate,
+  and `top-session` for the check of §2.3 only (added 2026-12-24 with step 2).
   Processors are outside this ADR. A faster processor engine may use the types
   later under ADR-0004 §8. Exception flags still come from the soft path.
 - **N9. A hardware rule can overrule this.** If a measurement shows that a chip
@@ -193,6 +194,9 @@ be found, not tolerated.
     keeps anchors and that one is newer. The session takes no extra copy for this.
   - *When there is neither*, the session ends with the message and offers nothing.
     States that the player saved before that run stay as they are.
+  - *Where it is* (added 2026-12-24 with step 2). `FloatMode` in `top-session`
+    wraps the run of a family that uses the crate. The stop carries
+    `Diagnostic::FloatMode`. After it the runtime takes no rewind capture.
   - *A movie that is being recorded* keeps everything up to the last cut before
     that run, and is closed there as a valid, shorter movie. Input of the failed
     run is not in it.
@@ -672,7 +676,7 @@ without a difference; the guardian states it then.
 
 | # | Question | Who settles it |
 | --- | --- | --- |
-| O1 | Do both hosts give equal bits for the whole table of §2.4? | step 1 |
+| O1 | Do both hosts give equal bits for the whole table of §2.4? **Yes**, 2026-12-24: x86-64 and arm64 reach the digest `0x4caebe48bbed60b2` (#3964) | settled by step 1 |
 | O2 | How much faster is the Dreamcast renderer over `H32`? | the Dreamcast family, in a measurement turn after step 4 |
 | O3 | Does a driver, audio callback or libretro host really change the mode of our threads? | step 2, by the canary in use |
 | O4 | `std::thread::scope` or `rayon`, and the smallest batch worth splitting | step 6 |

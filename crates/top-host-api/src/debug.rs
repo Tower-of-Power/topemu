@@ -328,6 +328,18 @@ pub struct StopReason {
     pub field_finalized: bool,
 }
 
+impl StopReason {
+    /// The run was refused, or its results withheld, because the thread has
+    /// the wrong floating-point mode. The machine may be damaged: do not
+    /// capture it, and go back to a state from before the run.
+    #[must_use]
+    pub fn wrong_float_mode(&self) -> bool {
+        self.device_errors
+            .iter()
+            .any(|fault| fault.diagnostics.contains(&Diagnostic::FloatMode))
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DebugStop {
     pub source: SourceId,
@@ -498,6 +510,9 @@ pub enum Diagnostic {
     },
     /// Evidence ledger entry for an unresolved hardware operation.
     Evidence(&'static str),
+    /// Other code in the process changed the floating-point mode of the
+    /// thread. Nothing after `StopReason::cut` may be used (ADR-0068 §2.3).
+    FloatMode,
     Address(u64),
     Value(u64),
     Time(Time),

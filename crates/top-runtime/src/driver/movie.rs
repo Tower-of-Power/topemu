@@ -493,8 +493,8 @@ impl Driver<'_> {
     pub(super) fn end_turn(&mut self, complete: bool) {
         self.movie.fresh = false;
         self.movie.turn_open = !complete;
-        if complete && let Some(recorder) = self.movie.recorder() {
-            recorder.end_turn();
+        if complete {
+            self.movie.end_turn();
         }
     }
 }

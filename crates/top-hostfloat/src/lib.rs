@@ -32,7 +32,8 @@
 //! 5. **Hosts.** `x86_64` with SSE2 and `aarch64` with NEON use the host's arithmetic. Every
 //!    other target uses the soft path, until it passes the tests of this crate itself.
 //! 6. **Floating-point mode.** If foreign code leaves the thread in another rounding mode or
-//!    flushes subnormal numbers, results are not defined. \[2] The crate does not detect it yet.
+//!    flushes subnormal numbers, results are not defined. \[2] [`environment_holds`] detects it.
+//!    The session checks it before and after each run. This crate never restores the mode.
 //!
 //! # References
 //!
@@ -53,6 +54,7 @@ use core::ops::{Add, Div, Mul, Neg, Sub};
 
 use top_softfloat::{F32, F64};
 
+mod environment;
 #[cfg(any(
     all(target_arch = "x86_64", target_feature = "sse2"),
     all(target_arch = "aarch64", target_feature = "neon")
@@ -77,6 +79,8 @@ use host as chosen;
     all(target_arch = "aarch64", target_feature = "neon")
 )))]
 use soft as chosen;
+
+pub use environment::environment_holds;
 
 /// The only NaN that leaves the crate (note 1).
 const NAN32: u32 = 0x7FC0_0000;

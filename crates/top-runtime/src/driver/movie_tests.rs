@@ -643,3 +643,66 @@ fn an_unbound_movie_plays_after_it_was_bound() {
     player.play(&bound).unwrap();
     assert_eq!(player.paused_by(), MovieEvent::Ended(Outcome::Unchecked));
 }
+
+pub(super) fn wrong_float_mode_stop() -> top_host_api::StopReason {
+    let cut = Time::md(0);
+    top_host_api::StopReason {
+        cut,
+        stops: Vec::new(),
+        device_errors: vec![top_host_api::DeviceFault {
+            source: top_host_api::SourceId(0),
+            code: 0,
+            diagnostics: vec![top_host_api::Diagnostic::FloatMode],
+        }],
+        step_pending: false,
+        field_target: cut,
+        field_finalized: false,
+    }
+}
+
+/// ADR-0068 section 2.3, F3: the way back is the newest capture from before
+/// the run, and the movie ends at the last cut without the input of the run.
+#[test]
+fn a_run_under_a_wrong_float_mode_leaves_no_trace() {
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, reader(), None);
+    rig.record();
+    rig.pad(&[Button::Left]);
+    rig.run(5);
+    let good = rig.driver.session.cut();
+    let fields = rig.driver.status.rewind_fields;
+    assert!(fields > 0);
+    while rig.events.try_recv().is_ok() {}
+
+    rig.pad(&[Button::Down]);
+    rig.driver.spoil_run = true;
+    rig.run(1);
+    let stopped = |event| matches!(event, Event::Stopped(stop) if stop.wrong_float_mode());
+    assert!(std::iter::from_fn(|| rig.events.try_recv().ok()).any(stopped));
+    assert!(rig.driver.status.paused);
+    assert_eq!(rig.driver.status.rewind_fields, fields);
+    assert_eq!(rig.driver.movie.status().unwrap().turn, 5);
+
+    rig.driver.command(Command::Rewind { fields: 1 }).unwrap();
+    assert!(rig.driver.session.cut().edge <= good.edge);
+    rig.run(2);
+    let movie = rig.stop();
+    let input = |record: &&Record| matches!(record, Record::Input { .. });
+    assert_eq!(movie.log.records().iter().filter(input).count(), 1);
+    assert_eq!(replay(&movie, false), REPRODUCED);
+}
+
+#[test]
+fn a_movie_stopped_after_a_wrong_float_mode_is_a_shorter_valid_one() {
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, reader(), None);
+    rig.record();
+    rig.pad(&[Button::Left]);
+    rig.run(5);
+    rig.pad(&[Button::Down]);
+    rig.driver.spoil_run = true;
+    rig.run(1);
+    let movie = rig.stop();
+    assert_eq!(movie.end, 5);
+    assert_eq!(replay(&movie, false), REPRODUCED);
+}
