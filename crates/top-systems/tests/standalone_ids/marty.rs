@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: MPL-2.0
+use top_state::{
+    Stateful,
+    file::{Directory, FillProfile, PowerOn},
+    xxh64,
+};
+use top_systems::{
+    Play, RunOutcome, Time,
+    marty::{
+        BEHAVIOUR_EPOCH, Buttons, Launch, MACHINE_TAG, Machine, Marty, MartyExt, Part, Roms, Start,
+        Unit, blank_serial_rom,
+    },
+};
+
+use super::common::INSTANCE;
+
+/// Turn the sound gates and the picture on, then count into memory and into a
+/// colour, forever.
+const PROGRAM: [u8; 34] = [
+    0x31, 0xc0, 0x8e, 0xd8, // XOR AX, AX; MOV DS, AX
+    0xba, 0xd5, 0x04, 0xb0, 0x03, 0xee, // MOV DX, 04D5h; MOV AL, 3; OUT DX, AL
+    0xba, 0xa0, 0xfd, 0xb0, 0x0f, 0xee, // MOV DX, FDA0h; MOV AL, 0Fh; OUT DX, AL
+    0xba, 0x92, 0xfd, // MOV DX, FD92h
+    0x40, 0xee, // INC AX; OUT DX, AL
+    0xa3, 0x00, 0x05, // MOV [0500h], AX
+    0xff, 0x06, 0x02, 0x05, // INC WORD [0502h]
+    0xeb, 0xf5, // JMP to INC AX
+    0x90, 0x90, 0x90, 0x90,
+];
+
+fn launch(power: PowerOn) -> Launch {
+    let mut system = vec![0; Part::System.size()];
+    system[0x3_8000..][..PROGRAM.len()].copy_from_slice(&PROGRAM);
+    // JMP F800:0000
+    system[0x3_fff0..][..5].copy_from_slice(&[0xea, 0, 0, 0x00, 0xf8]);
+    let empty = vec![0; Part::Os.size()];
+    let roms = Roms::new(|part| match part {
+        Part::System => Some(&system[..]),
+        part => Some(&empty[..part.size()]),
+    });
+    Launch {
+        roms: roms.unwrap_or_else(|part| panic!("{part:?}")),
+        serial_rom: blank_serial_rom(),
+        clock: Start::Kept {
+            registers: [0; 13],
+            away: 0,
+        },
+        units: [Unit::Console(Buttons::NONE), Unit::Empty],
+        power,
+    }
+}
+
+#[test]
+fn marty_tables_identities_and_files() {
+    assert_eq!(MACHINE_TAG, *b"MRTY");
+    assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"MTBD", 1));
+    assert_eq!(BEHAVIOUR_EPOCH, 1);
+    let ids = [FillProfile::Seeded, FillProfile::Zeros].map(|profile| {
+        let boot = || Marty::power_on(launch(PowerOn { seed: 0, profile }), INSTANCE).unwrap();
+        let mut system = boot();
+        let mut recovery = system.slot();
+        // A little more than one field.
+        let at = Time::marty(600_000_000);
+        assert_eq!(
+            system.run_until(&mut Play, at, &mut recovery),
+            RunOutcome::Reached(at)
+        );
+        let mut scratch = system.state_scratch();
+        let (bytes, entries) = system.marty_file_requirements(&mut scratch).unwrap();
+        let mut file = vec![0; bytes];
+        let length = system
+            .marty_save_file(&mut file, &mut scratch, &[])
+            .unwrap();
+        boot()
+            .marty_load_file(&file[..length], &mut scratch, &mut Directory::new(entries))
+            .unwrap();
+        (
+            u128::from_be_bytes(system.machine().identity().fingerprint),
+            xxh64(0, &file[..length]),
+        )
+    });
+    assert_eq!(
+        Machine::resource_table().fingerprint(),
+        0x2cbc_a4cc_c1ca_0f6e
+    );
+    assert_eq!(
+        ids,
+        [
+            (
+                0xe211_b980_c2bd_3e17_78a6_9685_3f89_1666,
+                0x133c_ea40_9e53_a198
+            ),
+            (
+                0x461f_54b2_a469_160a_6126_5224_dbc3_b979,
+                0xc05b_8fad_7334_c75c
+            ),
+        ]
+    );
+}
