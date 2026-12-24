@@ -183,11 +183,11 @@ impl<B: Bus> Execution<'_, '_, B> {
 
     fn port_transfer(&mut self, port: u16, operand: Target, width: Width, input: bool) {
         if input {
-            let value = self.port.input(port, width);
+            let value = self.port.input(port.into(), width);
             self.store(operand, value, width);
         } else {
             let value = self.load(operand, width);
-            self.port.output(port, value, width);
+            self.port.output(port.into(), value, width);
         }
     }
 

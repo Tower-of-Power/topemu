@@ -33,6 +33,8 @@ pub struct Ram {
     pub kept: bool,
     /// The part of `accesses` that ran while it refused one.
     pub kept_accesses: usize,
+    /// Answer at the operand port of the coprocessor.
+    pub operand_port: u16,
     /// Vector that the interrupt controller gives.
     pub vector: u16,
     /// Interrupt acknowledge cycles so far.
@@ -74,6 +76,12 @@ impl Bus for Ram {
 
     fn port_in(&mut self, port: u32, word: bool, _: u32) -> Reply {
         self.count(true);
+        if port == 0x0080_00fc {
+            return Reply {
+                value: self.operand_port,
+                wait: 0,
+            };
+        }
         let at = port as usize;
         let high = if word { self.ports[at + 1] } else { 0xee };
         Reply {
@@ -107,6 +115,17 @@ pub const LOCAL: u32 = 0x5000;
 /// Offset of the last byte of either table: sixteen entries.
 pub const TABLE_LIMIT: u16 = 0x7f;
 
+/// Linear addresses of the task state segment and of its inner stack.
+pub const TSS: u32 = 0x6000;
+pub const NEW_STACK: u32 = 0x7000;
+/// Stack pointer that the task gives.
+pub const NEW_SP: u32 = 0x0800;
+
+/// Access byte of a level.
+pub const fn at(level: u8, access: u8) -> u8 {
+    access | level << 5
+}
+
 pub struct Bench {
     pub r: Registers,
     pub ram: Ram,
@@ -128,6 +147,7 @@ impl Bench {
             ram: Ram {
                 bytes: vec![0; 0x2_0000],
                 ports: vec![0; 0x1_0000],
+                operand_port: 0,
                 accesses: 0,
                 holds: 0,
                 kept: false,
@@ -166,6 +186,42 @@ impl Bench {
         self.poke(0, Self::entry(selector), 0x3456_6789, Width::Dword);
         let high = 0x12 | u32::from(access) << 8;
         self.poke(0, Self::entry(selector) + 4, high, Width::Dword);
+    }
+
+    /// Fill the table entry of a selector with a segment of up to 64 KiB.
+    pub fn segment(&mut self, selector: u16, base: u32, limit: u16, access: u8) {
+        let at = Self::entry(selector);
+        let low = base << 16 | u32::from(limit);
+        self.poke(0, at, low, Width::Dword);
+        let high = base >> 16 & 0xff | u32::from(access) << 8;
+        self.poke(0, at + 4, high, Width::Dword);
+    }
+
+    /// Fill the eight bytes at a linear address with a gate.
+    pub fn gate(&mut self, at: u32, selector: u16, offset: u32, access: u8, parameters: u8) {
+        let low = u32::from(selector) << 16 | offset & 0xffff;
+        self.poke(0, at, low, Width::Dword);
+        let high = offset & 0xffff_0000 | u32::from(access) << 8 | u32::from(parameters);
+        self.poke(0, at + 4, high, Width::Dword);
+    }
+
+    /// Give the task a stack for a level: a new stack segment at base 7000h
+    /// with limit `FFFh`, and the pointer 800h. The task state segment is at
+    /// 6000h.
+    pub fn task_stack(&mut self, wide: bool, level: u8, selector: u16) {
+        self.segment(selector, NEW_STACK, 0x0fff, at(level, 0x92));
+        self.r.tr = Segment {
+            base: TSS,
+            limit: if wide { 0x67 } else { 0x2b },
+            selector: 0x48,
+            access: if wide { 0x8b } else { 0x83 },
+            big: false,
+        };
+        let size = if wide { 4 } else { 2 };
+        let field = TSS + size * (1 + 2 * u32::from(level));
+        self.poke(0, field, NEW_SP, Width::Word);
+        let selector = u32::from(selector) | u32::from(level);
+        self.poke(0, field + size, selector, Width::Word);
     }
 
     /// Access byte in the table.

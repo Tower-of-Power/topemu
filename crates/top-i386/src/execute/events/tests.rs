@@ -4,6 +4,8 @@ use top_x86::CF;
 
 use super::super::Step;
 use super::super::bench::{Bench, CODE, DATA, STACK, START};
+use top_x86::Width;
+
 use super::*;
 use crate::regs::{CR0_PE, FLAGS_ONES, IOPL, TF, VM, gpr};
 
@@ -172,13 +174,4 @@ fn privilege_of_halt_and_the_interrupt_flag() {
         assert_eq!(run(code, 0, VM | 2 << 12), refused);
         assert_eq!(run(code, 0, VM | IOPL), Step::Done);
     }
-}
-
-#[test]
-fn protected_mode_return_is_missing() {
-    let mut b = Bench::new(&[0xcf]);
-    b.r.cr0 |= CR0_PE;
-    let before = b.r;
-    assert_eq!(b.step(), Step::Missing);
-    assert_eq!((b.r, b.ram.accesses), (before, 0));
 }

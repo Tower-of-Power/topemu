@@ -268,6 +268,7 @@ fn run_retained(session: &mut GbPairSession) {
 fn only_confirmed_frames_write_the_configuration_memory() {
     let mut script = begin_script();
     script.extend_from_slice(&packet(0x1a, &[0x10, 1, 2, 3]));
+    script.push(0x4b); // The adapter runs a command on the idle byte after it.
     let mut kept = [0; 256];
     kept[0xff] = 0xa5;
     let mut expected = kept;

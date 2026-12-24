@@ -17,8 +17,8 @@
 //! It runs on the system clock; the dot clock is the system clock / 4 in the
 //! normal modes and / 2 in the high-resolution modes. A line has 427 dots in
 //! the 320-dot modes and 455 in the 352-dot modes; a field has 263 lines on
-//! NTSC and 313 on PAL without interlace. Reading of \[1], figures to be
-//! confirmed with the page open (research ticket R-01).
+//! NTSC and 313 on PAL without interlace. \[1] gives no totals; the figures
+//! are a reading of \[3].
 //!
 //! ## Register / port map
 //!
@@ -85,46 +85,145 @@
 //!    slots per unit of dots. The cycle pattern registers give each slot to
 //!    the pattern name read or the character read of one normal plane, to a
 //!    vertical cell scroll table read, to the CPU, or to nothing. A plane
-//!    needs a number of slots that depends on its colour depth and
-//!    reduction setting, in an order that leaves time between the pattern
-//!    name and the character. Official \[1]. What the chip displays for a
-//!    plane whose slots are missing, late or in a forbidden bank is U-4820.
-//! 2. **Register latching.** Some registers act at once, some at the next
-//!    line and some at the next field. \[1] states it for the scroll
-//!    registers and the screen mode and leaves others open: U-4821. This
-//!    crate keeps the written values; the renderer takes its per-line copy
-//!    at H-blank-in (plan decision D6).
+//!    needs 1, 2 or 4 pattern name slots for a reduction of 1, 1/2 or 1/4,
+//!    and as many character slots times 1, 2, 4 or 8 for a colour depth of 4,
+//!    8, 16 or 32 bits, in an order that leaves time between the pattern name
+//!    and the character. Official \[1] pp. 31 to 36;
+//!    [`Registers::check_cycle_pattern`] checks a setting against it. The
+//!    chip checks nothing. Here a plane reads a bank if at least one slot of
+//!    the bank serves it, and reads 0 from any other bank. Reading of \[3].
+//!    The shifts that late slots cause are known but not modelled: U-4820.
+//! 2. **Register latching.** \[1] pp. 125 and 128 say that a scroll value or a
+//!    coordinate increment written in horizontal blanking changes the picture
+//!    from the next line, and p. 16 asks for DISP to be set in vertical
+//!    blanking. Reading of \[3] for the whole rule: a line is drawn from the
+//!    registers, VRAM and colour RAM as they are at its dot 0. The table
+//!    addresses are read at the first active line only and counted from there.
+//!    NBG2 and NBG3 count rows from their vertical scroll value: the first
+//!    active line loads it, and so does a write, so the line after a write
+//!    shows the row written. Clearing DISP blanks at once; setting it waits
+//!    for the next field. [`latch_class`] gives the class of each register;
+//!    what a console does between two dots 0 is U-4821.
 //! 3. **Resolutions.** `HRESO` 0 to 3 select 320, 352, 640 and 704 dots; 4
 //!    to 7 are the same widths for the 31 kHz monitor and are out of scope.
-//!    `VRESO` 0 to 2 select 224, 240 and 256 lines; 256 exists on PAL only.
-//!    `LSMD` 0 is no interlace, 2 single-density and 3 double-density
-//!    interlace. Official \[1].
-//! 4. **Colour RAM modes.** `CRMD` 0: 1024 colours of 15 bits. 1: 2048
-//!    colours of 15 bits. 2 and 3: 1024 colours of 24 bits. Official \[1].
+//!    `VRESO` 0 to 2 select 224, 240 and 256 lines; 256 exists on PAL only
+//!    and code 3 is not allowed. `LSMD` 0 is no interlace, 2 single-density
+//!    and 3 double-density interlace. Official \[1] pp. 16 to 18. On NTSC the
+//!    codes 2 and 3 count as 0 and 1; on PAL code 3 counts as 2. Reading of
+//!    \[3].
+//! 4. **Colour RAM modes.** `CRMD` 0: 1024 colours of 15 bits; a write to one
+//!    half also goes to the other. 1: 2048 colours of 15 bits. 2: 1024 colours
+//!    of 24 bits in two words. Official \[1] pp. 43 to 46. In mode 2 the two
+//!    words of a colour sit in the two halves of the memory, so data written
+//!    in one mode and read in another moves; code 3 acts as 2; a byte write
+//!    stores the whole word on the bus. Reading of \[3].
 //! 5. **Read access.** Only the first registers (TVMD to RAMCTL) are
 //!    documented as readable; reads of the others are part of U-4801. A read
-//!    of TVSTAT clears the two latch flags. Official \[1] for the flags.
+//!    of TVSTAT clears the two latch flags. Official \[1] p. 22.
 //! 6. **Counter latch.** HCNT and VCNT hold the counters as last latched: by
 //!    the external latch signal when EXTEN bit 9 enables it (the light gun),
-//!    otherwise by a read of TVSTAT. Reading of \[1], to be confirmed
-//!    (ticket V2-21). The bit position of the count inside HCNT in each
-//!    screen mode is ticket V2-02; this crate stores the raw dot and line.
+//!    otherwise by a read of EXTEN. Official \[1] p. 19.
+//! 7. **Counter format.** HCNT holds the dot from bit 1 up, with bit 0 for
+//!    the half dot of the high-resolution modes. VCNT holds the line; in
+//!    double-density interlace the line from bit 1 up, with bit 0 set in the
+//!    even field. Official \[1] p. 24 for all but one row: its table puts the
+//!    line of the other modes at bit 1 too, while \[3] and \[4] both put it at
+//!    bit 0. This crate follows them (U-4822). Both counters end at `1FFh`: the
+//!    lines from vertical sync and the dots from horizontal sync on read as
+//!    negative numbers. Reading of \[3]. The half dot is always 0 here.
+//! 8. **Raster edges.** HBLANK rises after the last active dot and falls at
+//!    dot 0. Horizontal sync starts at dot 347 (320-dot modes) or 375, and the
+//!    line counter, VBLANK and the field flag step there. The VBLANK flag
+//!    rises with the step past the last active line and falls with the step to
+//!    line 0; it also reads 1 while DISP is 0. The blanking output to the
+//!    other chips falls one line earlier and does not follow DISP. Reading of
+//!    \[3]; no console measurement (U-4802).
+//! 9. **Interlace.** The field flag flips at vertical sync, which starts one
+//!    line earlier than without interlace. The odd field has one line less
+//!    than the even one, 262 and 263 on NTSC. The odd field shows the upper
+//!    row of each pair. Without interlace the flag reads 1 (official \[1] p. 23).
+//!    Reading of \[3] for the rest.
+//! 10. **Pattern names.** An entry has two words, or one word completed by ten
+//!     supplement bits. The entry gives the character number in units of 32
+//!     bytes for every colour depth. The cells of a 2 x 2 character follow one
+//!     another in memory, and a flip acts on the whole character. The console
+//!     has 4 Mbit of VRAM, so the top bit of a character number and of a map
+//!     address is lost. Official \[1] pp. 53 to 78.
+//! 11. **Maps.** A normal plane repeats a map of 2 x 2 planes of 1, 2 or 4
+//!     pages. The nine map bits count pages of the current page size, and a
+//!     plane of several pages ignores the low bits. Official \[1] pp. 79 to 88.
+//!     With reduction up to 1/4, the map of NBG0 goes on below with the four
+//!     planes of NBG2, and that of NBG1 with those of NBG3. Official \[1] p. 85,
+//!     figure 4.16; neither \[3] nor \[4] models it. Bitmaps start on a 128 KiB
+//!     boundary and repeat. Official \[1] pp. 86 and 93.
+//! 12. **Coordinates.** NBG0 and NBG1 take `scroll + increment * counter` with
+//!     8 fraction bits, and drop the fraction of the result. NBG2 and NBG3 have
+//!     no fraction and an increment of 1. Official \[1] pp. 122 to 128. In the
+//!     high-resolution modes the counter counts the narrow dots.
+//! 13. **Planes that lose their slots.** NBG2 is not displayed while NBG0
+//!     needs four character slots or more, and NBG3 likewise for NBG1; an NBG0
+//!     of 16.7 million colours removes NBG1 to NBG3. Official \[1] p. 61 and
+//!     p. 130, table 5.2. With RBG0 and RBG1 both on, no normal plane is
+//!     displayed. Official \[1] p. 49.
+//! 14. **Transparency.** Colour code 0 is transparent in the palette formats,
+//!     and a clear top bit in the direct formats, unless BGON bits 8 to 12 say
+//!     otherwise. Official \[1] pp. 48 and 57.
+//! 15. **Colour RAM entry.** The palette number sits above the colour code to
+//!     give 11 bits, and the offset of CRAOFA or CRAOFB is added to the top
+//!     three. Official \[1] pp. 214 to 217.
+//! 16. **Sprite types.** SPCTL selects one of sixteen layouts of priority
+//!     bits, ratio bits, shadow bit and colour code; types C to F share bits
+//!     between the fields. With SPCLMD set, a pixel with its top bit set is a
+//!     15-bit colour and uses priority and ratio register 0. Official \[1]
+//!     pp. 200 to 208. The types do not follow the frame buffer shape: an 8-bit
+//!     pixel read as a 16-bit type has its top byte set, a 16-bit pixel read as
+//!     an 8-bit type gives its low byte. Reading of \[3] and \[4].
+//! 17. **Sprite transparency.** Data of 0 is transparent. The highest even
+//!     colour code of the type is the normal shadow. In types 2 to 7 a pixel
+//!     with nothing but the shadow bit is a shadow without a colour, or
+//!     transparent when the bit is used as the sprite window. Reading of \[3].
+//! 18. **Priority.** The highest priority number shows; 0 is transparent. With
+//!     equal numbers the order is sprite, RBG0, NBG0 or RBG1, NBG1, NBG2, NBG3.
+//!     Official \[1] pp. 224 to 226.
+//! 19. **Special priority.** SFPRMD can take the low bit of the priority number
+//!     from the pattern name (mode 1), or from the pattern name and the colour
+//!     code together (mode 2). Official \[1] pp. 227 to 229. In the settings that
+//!     \[1] forbids, a direct colour in mode 2 acts as in mode 1, and mode 3
+//!     clears the bit. Reading of \[3].
 //!
 //! ## Known unknowns
 //!
 //! - U-4820: display result of illegal or late VRAM cycle patterns.
 //! - U-4821: which registers latch per line, per field or at once.
+//! - U-4802: the dot of each blanking edge on a console.
+//! - U-4822: the bit position of the line in VCNT without double density.
 //!
 //! ## References
 //!
 //! 1. Sega, *VDP2 User's Manual*: registers, VRAM access, scroll screens,
-//!    rotation, windows, priority and colour calculation chapters. Page
-//!    numbers are owed (research ticket R-01 in
-//!    `docs/research/saturn/plan.md`).
+//!    rotation, windows, priority and colour calculation chapters. Document
+//!    ST-058-R2-060194; page numbers are the printed ones.
 //! 2. Tower of Power, `docs/research/saturn/README.md` §4.1 and §4.3.
+//! 3. Mednafen, Saturn module, `vdp2.c` and `vdp2_render.c`, read for
+//!    behaviour (plan decision D1).
+//! 4. Ymir, `vdp2_regs.hpp`, read as the second reference.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+
+mod access;
+mod latch;
+mod mix;
+mod plane;
+mod raster;
+mod sprite;
+
+pub use access::{CycleFault, PlaneAccess};
+pub use latch::{LatchClass, latch_class};
+pub use mix::{LINE_WIDTH, front};
+pub use plane::{Format, Pattern, PlaneDot};
+pub use raster::{Edge, LineKind, SYNC_DOT_320, SYNC_DOT_352, Vertical};
+pub use sprite::{SpriteDot, SpriteKind};
 
 use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, ordered_blocks, pod_struct};
 
@@ -132,6 +231,8 @@ use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, ordered_blocks,
 pub const VRAM_BYTES: usize = 0x8_0000;
 /// Colour RAM size in bytes.
 pub const COLOUR_RAM_BYTES: usize = 0x1000;
+/// Words in one half of the colour RAM.
+const COLOUR_RAM_HALF: usize = COLOUR_RAM_BYTES / 4;
 /// Number of 16-bit registers (offsets 0 to `11Eh`).
 pub const REGISTERS: usize = 144;
 /// Dots per line in the 320-dot modes, at the normal dot clock.
@@ -139,9 +240,9 @@ pub const LINE_DOTS_320: u32 = 427;
 /// Dots per line in the 352-dot modes, at the normal dot clock.
 pub const LINE_DOTS_352: u32 = 455;
 /// Lines per field without interlace, NTSC.
-pub const FIELD_LINES_NTSC: u32 = 263;
+pub const FIELD_LINES_NTSC: u16 = 263;
 /// Lines per field without interlace, PAL.
-pub const FIELD_LINES_PAL: u32 = 313;
+pub const FIELD_LINES_PAL: u16 = 313;
 
 /// Register offsets from the VDP2 register base.
 pub mod reg {
@@ -418,14 +519,13 @@ impl Registers {
         self.get(reg::TVMD) & 4 != 0
     }
 
-    /// Active lines per field before interlace doubling: 224, 240 or 256.
-    /// Code 3 is not defined by \[1] and is read as 256 here; 256 on an NTSC
-    /// console is likewise undefined (U-4821 covers the screen mode).
+    /// Active lines per field before interlace doubling: 224, 240 or 256
+    /// (quirk 3).
     #[must_use]
-    pub const fn height(&self) -> u32 {
-        match (self.get(reg::TVMD) >> 4) & 3 {
-            0 => 224,
-            1 => 240,
+    pub const fn height(&self, pal: bool) -> u32 {
+        match ((self.get(reg::TVMD) >> 4) & 3, pal) {
+            (0, _) | (2, false) => 224,
+            (1, _) | (3, false) => 240,
             _ => 256,
         }
     }
@@ -503,12 +603,16 @@ pub mod tvstat {
 }
 
 /// Registers, counters and latches.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each one is an independent flip-flop of the raster"
+)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Vdp2State {
     pub registers: Registers,
     /// Dot within the line, at the normal dot clock.
     pub dot: u16,
-    /// Line within the field.
+    /// Line within the field, from the first active line.
     pub line: u16,
     /// The odd field is being scanned.
     pub odd_field: bool,
@@ -518,6 +622,19 @@ pub struct Vdp2State {
     pub vcnt: u16,
     /// TVSTAT latch flags (bits 9 and 8).
     pub latch_flags: u16,
+    /// Horizontal phase: active, right border, sync to the end of the line.
+    pub h_phase: u8,
+    /// The field has passed its last active line.
+    pub past_active: bool,
+    /// The field has reached vertical sync.
+    pub in_sync: bool,
+    /// The picture is blanked: outside the active lines, or DISP was 0.
+    pub blank: bool,
+    /// Vertical position of NBG0 to NBG3 on the current line, without the
+    /// scroll value of NBG0 and NBG1. NBG0 and NBG1 have 8 fraction bits.
+    pub line_y: [u32; 4],
+    /// The same for the next line.
+    pub next_y: [u32; 4],
 }
 
 pod_struct!(Vdp2State {
@@ -528,6 +645,12 @@ pod_struct!(Vdp2State {
     5 => hcnt: u16,
     6 => vcnt: u16,
     7 => latch_flags: u16,
+    8 => h_phase: u8,
+    9 => past_active: bool,
+    10 => in_sync: bool,
+    11 => blank: bool,
+    12 => line_y: [u32; 4],
+    13 => next_y: [u32; 4],
 });
 
 impl Vdp2State {
@@ -540,10 +663,44 @@ impl Vdp2State {
             },
             dot: 0,
             line: 0,
-            odd_field: false,
+            odd_field: true,
             hcnt: 0,
             vcnt: 0,
             latch_flags: 0,
+            h_phase: 0,
+            past_active: false,
+            in_sync: false,
+            blank: true,
+            line_y: [0; 4],
+            next_y: [0; 4],
+        }
+    }
+}
+
+/// A colour of the picture, 8 bits per component.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Colour {
+    pub red: u8,
+    pub green: u8,
+    pub blue: u8,
+    /// The top bit of the stored value: the colour calculation bit of a
+    /// colour RAM entry, or the opaque bit of a direct colour.
+    pub flag: bool,
+}
+
+impl Colour {
+    /// A 15-bit colour, red in the low bits. The chip appends three 0 bits
+    /// to each component. Official \[1] pp. 43 and 58.
+    #[must_use]
+    pub const fn from_rgb555(word: u16) -> Self {
+        let [_, red] = (word << 3 & 0xF8).to_be_bytes();
+        let [_, green] = (word >> 2 & 0xF8).to_be_bytes();
+        let [_, blue] = (word >> 7 & 0xF8).to_be_bytes();
+        Self {
+            red,
+            green,
+            blue,
+            flag: word & 0x8000 != 0,
         }
     }
 }
@@ -612,18 +769,68 @@ impl Vdp2 {
         self.colour_ram.bytes()
     }
 
-    /// Store `bytes` at byte address `address`, wrapped into colour RAM. The bus
-    /// writes one, two or four bytes at an aligned address, which never cross
-    /// the end; a longer range that would is refused and returns `false`.
+    /// Position in the colour RAM of the word the bus addresses (quirk 4).
+    const fn colour_ram_word(&self, address: u32) -> usize {
+        let word = (address as usize & (COLOUR_RAM_BYTES - 1)) / 2;
+        match self.state.registers.colour_ram_mode() {
+            ColourRamMode::Rgb555x1024 | ColourRamMode::Rgb555x2048 => word,
+            ColourRamMode::Rgb888x1024 => word / 2 + (word % 2) * COLOUR_RAM_HALF,
+        }
+    }
+
+    fn colour_word(&self, word: usize) -> u16 {
+        let bytes = self.colour_ram.bytes();
+        u16::from_be_bytes([bytes[2 * word], bytes[2 * word + 1]])
+    }
+
+    /// Word read of colour RAM at byte address `address`, wrapped.
+    #[must_use]
+    pub fn read_colour_ram(&self, address: u32) -> u16 {
+        self.colour_word(self.colour_ram_word(address))
+    }
+
+    /// Word write of colour RAM at byte address `address`, wrapped. The chip
+    /// has no byte write here: the board passes the whole word on the bus.
+    /// Returns `false` only if the memory refused the write.
     #[must_use = "a refused write is a core bug"]
-    pub fn write_colour_ram(&mut self, address: u32, bytes: &[u8]) -> bool {
-        self.colour_ram
-            .write((address as usize) & (COLOUR_RAM_BYTES - 1), bytes)
+    pub fn write_colour_ram(&mut self, address: u32, value: u16) -> bool {
+        let word = self.colour_ram_word(address);
+        let bytes = value.to_be_bytes();
+        let stored = self.colour_ram.write(2 * word, &bytes);
+        if self.state.registers.colour_ram_mode() == ColourRamMode::Rgb555x1024 {
+            let twin = word ^ COLOUR_RAM_HALF;
+            stored && self.colour_ram.write(2 * twin, &bytes)
+        } else {
+            stored
+        }
+    }
+
+    /// The colour of entry `entry` in the current mode. The entry wraps at
+    /// 1024 or 2048.
+    #[must_use]
+    pub fn colour(&self, entry: u16) -> Colour {
+        let entry = usize::from(entry);
+        match self.state.registers.colour_ram_mode() {
+            ColourRamMode::Rgb555x1024 => Colour::from_rgb555(self.colour_word(entry % 1024)),
+            ColourRamMode::Rgb555x2048 => Colour::from_rgb555(self.colour_word(entry % 2048)),
+            ColourRamMode::Rgb888x1024 => {
+                let [flag, blue] = self.colour_word(entry % 1024).to_be_bytes();
+                let [green, red] = self
+                    .colour_word(entry % 1024 + COLOUR_RAM_HALF)
+                    .to_be_bytes();
+                Colour {
+                    red,
+                    green,
+                    blue,
+                    flag: flag & 0x80 != 0,
+                }
+            }
+        }
     }
 
     /// Lines per field for this console, without interlace.
     #[must_use]
-    pub const fn field_lines(&self) -> u32 {
+    pub const fn field_lines(&self) -> u16 {
         if self.config.pal {
             FIELD_LINES_PAL
         } else {
@@ -631,50 +838,38 @@ impl Vdp2 {
         }
     }
 
-    /// TVSTAT as the bus reads it now. The blanking flags follow the
-    /// counters with the active area of the current mode; the exact dot of
-    /// each edge is U-4802.
-    #[must_use]
-    pub fn tvstat(&self) -> u16 {
-        let s = &self.state;
-        let registers = &s.registers;
-        let active_dots = if registers.high_resolution() {
-            registers.width() / 2
-        } else {
-            registers.width()
+    /// The reset input: registers and field state as after power-on. The
+    /// horizontal position, the memories and the latched counters stay.
+    /// Reading of \[3].
+    pub fn reset(&mut self) {
+        let old = self.state;
+        self.state = Vdp2State {
+            dot: old.dot,
+            h_phase: old.h_phase,
+            hcnt: old.hcnt,
+            vcnt: old.vcnt,
+            latch_flags: old.latch_flags,
+            ..Vdp2State::power_on()
         };
-        let mut value = s.latch_flags & (tvstat::EXLTFG | tvstat::EXSYFG);
-        if u32::from(s.line) >= registers.height() {
-            value |= tvstat::VBLANK;
-        }
-        if u32::from(s.dot) >= active_dots {
-            value |= tvstat::HBLANK;
-        }
-        if s.odd_field || registers.interlace() == Interlace::None {
-            value |= tvstat::ODD;
-        }
-        if self.config.pal {
-            value |= tvstat::PAL;
-        }
-        value
     }
 
     /// Word read of the register at `offset`. Registers that \[1] does not
     /// document as readable return `None`; the board decides the bus value
-    /// (U-4801). A read of TVSTAT clears the latch flags, so this is a bus
-    /// read, never a debugger peek.
+    /// (U-4801). A read of TVSTAT clears the latch flags and a read of EXTEN
+    /// latches the counters, so this is a bus read, never a debugger peek.
     pub fn read(&mut self, offset: u32) -> Option<u16> {
         match offset {
-            reg::TVMD | reg::EXTEN | reg::RAMCTL => Some(self.state.registers.get(offset)),
+            reg::TVMD | reg::RAMCTL => Some(self.state.registers.get(offset)),
+            reg::EXTEN => {
+                let value = self.state.registers.get(offset);
+                if value & 0x200 == 0 {
+                    self.latch_counters();
+                }
+                Some(value)
+            }
             reg::TVSTAT => {
                 let value = self.tvstat();
                 self.state.latch_flags = 0;
-                if self.state.registers.get(reg::EXTEN) & 0x200 == 0 {
-                    // Without the external latch a status read latches the
-                    // counters (quirk 6).
-                    self.state.hcnt = self.state.dot;
-                    self.state.vcnt = self.state.line;
-                }
                 Some(value)
             }
             reg::VRSIZE => Some(
@@ -694,6 +889,10 @@ impl Vdp2 {
             return;
         }
         self.state.registers.words[index(offset)] = value;
+        if offset & !1 == reg::TVMD && value & 0x8000 == 0 {
+            self.state.blank = true;
+        }
+        self.reload_rows(offset);
     }
 }
 
@@ -723,7 +922,8 @@ impl Stateful for Vdp2 {
             FIELD_LINES_NTSC
         };
         if u32::from(st.dot) < LINE_DOTS_352
-            && u32::from(st.line) < lines
+            && st.line < lines
+            && st.h_phase < 3
             && st.latch_flags & !(tvstat::EXLTFG | tvstat::EXSYFG) == 0
         {
             Ok(())

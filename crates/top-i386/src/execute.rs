@@ -27,9 +27,12 @@
 //! The clocks count bus cycles only; instruction clocks have their own ticket.
 
 mod bits;
+mod coprocessor;
 mod data;
 mod events;
+mod far;
 mod flow;
+pub(crate) mod gate;
 mod multiply;
 mod segment;
 mod stack;
@@ -121,8 +124,8 @@ struct Execution<'a, 'b, B: Bus> {
     effect: Effect,
 }
 
-/// Fetch and execute the instruction at `CS:EIP`. The effect counts only for
-/// [`Step::Done`].
+/// Fetch and execute the instruction at `CS:EIP`. The effect counts for
+/// [`Step::Done`]; of the others, [`Effect::EndNmi`] counts for a fault too.
 pub(crate) fn step<B: Bus>(registers: &mut Registers, port: &mut Port<'_, B>) -> (Step, Effect) {
     let instruction = match fetch(registers, port) {
         Ok(instruction) => instruction,
@@ -203,6 +206,8 @@ impl<B: Bus> Execution<'_, '_, B> {
             }
             // ARPL, descriptor tables, control registers, CLTS.
             (Map::One, 0x63) | (Map::Two, 0x00..=0x03 | 0x06 | 0x20 | 0x22) => self.system(),
+            // WAIT and the coprocessor escapes.
+            (Map::One, 0x9b | 0xd8..=0xdf) => self.coprocessor(),
             // The rest moves data or computes; it reports what it lacks.
             _ => self.data(),
         }

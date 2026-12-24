@@ -23,7 +23,7 @@
 //!    before the selector is checked, and a 16-bit address wraps between
 //!    them \[2].
 //!
-//! Far transfers use the spine's real-mode segment-load path.
+//! Far transfers in protected mode are in `far.rs`.
 //!
 //! \[1] Intel, *80386 Programmer's Reference Manual* (1986).
 //! \[2] `single-source (SingleStepTests)`: every vector of a 386EX agrees.
@@ -33,7 +33,7 @@ use top_x86::{Width, ZF};
 use super::{Checked, Execution, Exit};
 use crate::access::Intent;
 use crate::bus::Bus;
-use crate::regs::{Seg, gpr};
+use crate::regs::{Mode, Seg, gpr};
 use crate::table::Map;
 
 impl<B: Bus> Execution<'_, '_, B> {
@@ -109,6 +109,11 @@ impl<B: Bus> Execution<'_, '_, B> {
     }
 
     fn transfer(&mut self, offset: u32, selector: Option<u16>, call: bool) -> Checked<()> {
+        if let Some(selector) = selector
+            && self.registers.mode() == Mode::Protected
+        {
+            return self.far_transfer(offset, selector, call);
+        }
         let segment = selector
             .map(|value| self.segment(Seg::Cs, value))
             .transpose()?;
@@ -141,6 +146,9 @@ impl<B: Bus> Execution<'_, '_, B> {
     }
 
     fn return_from_call(&mut self, far: bool) -> Checked<()> {
+        if far && self.registers.mode() == Mode::Protected {
+            return self.far_return(false);
+        }
         let width = self.operand();
         let (slot, mut pointer) = self.pop_slot(self.stack_pointer(), width)?;
         let offset = self.load(slot, width);

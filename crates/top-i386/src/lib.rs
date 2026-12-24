@@ -4,12 +4,13 @@
 //! Used in: Fujitsu FM Towns Marty (80386SX at 16 MHz, no coprocessor).
 //!
 //! **State.** The crate holds the data model, the decoder, the executor, and
-//! the processor around it ([`Cpu`]) with real-mode interrupts and exceptions.
-//! In protected mode it loads data and stack segments and the system
-//! registers. Protected-mode transfers and interrupts, virtual 8086 mode,
-//! paging, debug and test registers and instruction clocks arrive with the CPU
-//! tickets of `docs/research/marty/plan.md`; until then such an instruction
-//! reports [`Event::Missing`].
+//! the processor around it ([`Cpu`]) with interrupts and exceptions. In
+//! protected mode it loads segments and the system registers, runs far jumps,
+//! calls and returns between privilege levels, and enters interrupt and trap
+//! gates. Task switches, virtual 8086 mode, paging, debug and test registers
+//! and instruction clocks arrive with the CPU tickets of
+//! `docs/research/marty/plan.md`; until then such an instruction reports
+//! [`Event::Missing`].
 //!
 //! # Overview
 //!
@@ -454,6 +455,11 @@
 //! - U-4725, U-4726 and U-4727 cover multiply clocks, exception entry
 //!   clocks and the counts missing from the data sheet.
 //! - U-4729 covers the open bits of the system register instructions.
+//! - U-4730 covers coprocessor escapes with no coprocessor.
+//! - U-4731 covers the stack pointer and a short task state segment in a
+//!   change of level.
+//! - U-4732 covers the external bit, the return address of exception 8 and the
+//!   level check of `F1h`.
 //! - SX-only results for undefined fields, simultaneous fault precedence
 //!   where the manuals disagree, and board response to untrapped ESC
 //!   remain unmeasured. The conflicting virtual 8086 trap IF result
