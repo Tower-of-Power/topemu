@@ -3693,6 +3693,7 @@ dependencies = [
 name = "top-holly"
 version = "0.1.0"
 dependencies = [
+ "top-pvr2-format",
  "top-state",
 ]
 
@@ -4350,6 +4351,13 @@ dependencies = [
 
 [[package]]
 name = "top-psx-cdc"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-pvr2-format"
 version = "0.1.0"
 dependencies = [
  "top-state",

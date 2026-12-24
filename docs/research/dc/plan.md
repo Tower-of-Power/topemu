@@ -71,8 +71,8 @@ Dependencies follow the lint: chip crates depend on foundation and library crate
 
 The format-only crate settles the open point of D6 (guardian decision,
 2026-12-23): both `top-holly` and `top-pvr2` depend on it, and on nothing of
-each other. The skeleton still has the formats in `top-holly` (`ta`,
-`region`, `texture`); HOL-02 moves them.
+each other. HOL-02 moved the formats out of `top-holly` (`param`, `region`,
+`texture`).
 
 ### Skeleton state after the run of 2026-12-23
 
