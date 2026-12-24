@@ -384,6 +384,7 @@ impl Stateful for Machine {
             && !(s.board.halted && open)
             && s.board.bridge.is_valid()
             && s.generator.is_valid()
+            && s.video.controller.is_valid()
             && s.video.controller.is_on() == s.video.beam.is_running()
             && s.video.beam.is_valid(
                 s.board.clock * PippinTimebase::CORE_CLOCK,

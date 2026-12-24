@@ -109,7 +109,7 @@ bus decode.
 | Timing, NTSC | 525 lines per frame, two fields, field rate 60000/1001 Hz, colour subcarrier 315/88 MHz | standard |
 | Timing, PAL | 625 lines per frame, two fields, field rate 50 Hz, colour subcarrier 4.43361875 MHz | standard |
 | Dot clocks for television output, active window and overscan | Not known: U-5040 | `unknown` |
-| Vertical-blank interrupt | Bit 29 of the video controller's interrupt registers; its general-purpose pins take the bits below. How the controller reaches the I/O controller is U-5023; neither emulator raises it | `reference` \[R7] |
+| Vertical-blank interrupt | Input `0x1C` of the I/O controller, raised by bit 21 of the video controller's interrupt registers. That is the bit of pin 6, the vertical sync; bit 29 is another candidate: U-5023 | input: console \[R13] part 5; bit `reference` \[R9], one source |
 | Registers | Word registers from `0xF0800000`, fields at the most significant end. `0x00` frame-buffer address, `0x04` row length in bytes, `0x08` depth (bit 31: 16-bit), `0x0C` mode (2 bits: progressive; interlaced; interlaced with convolution; the same with scaling), `0x10`..`0x1C` field starts, active start, convolution end, `0x20` control (bit 24: output on), `0x2C`..`0x64` horizontal and vertical timing, `0x68`..`0x74` pins, `0x78`..`0x80` and `0x90` interrupt levels, enables, clear and set, `0x8C` version (`0xA5`) | `reference` \[R7]; scale of the address U-5043 |
 | Output switch | Pins 0 to 2, active low: PAL, NTSC, VGA. Pin 4 is the closed disc tray, pin 6 the vertical sync | `reference` \[R7] |
 
@@ -155,7 +155,8 @@ controller's interrupt controller (mask, pending and level registers).
 Sources expected: SCSI, the DMA channels, the SCC channels, the VIA (Cuda),
 audio, video blanking, and the expansion connector. The decrementer is
 internal to the processor. The numbers are in `crates/top-pippin/src/map.rs`
-(`reference` \[R7]). U-5023 is the input of the video controller.
+(`reference` \[R7]). The input of the video controller, `0x1C`, is
+that of the consoles' own firmware \[R13].
 
 ### 2.9 Firmware
 
@@ -319,7 +320,7 @@ Where they differ:
 | Flash storage | 128 KB at `0x40000000` | None | MAME (U-5080) |
 | Scale of the frame-buffer address | Bits 31 to 24, in units of 2 bytes | Bits 31 to 20, in bytes | MAME (U-5043) |
 | Vertical sync pin of the video controller | 0 during vertical blank | 1 during vertical blank; its comment says active low | MAME (U-5023) |
-| Vertical-blank interrupt | None | None; ClassicMac raises input `0x1C` | MAME, with `0x1C` as the candidate (U-5023) |
+| Vertical-blank interrupt | None | None; ClassicMac raises input `0x1C` | ClassicMac: the firmware of two consoles names the same input (U-5023) |
 | Event whose source falls before software clears it | Dropped | Kept, as in ClassicMac | Kept: two operating-system drivers fit it \[R10] (U-5026) |
 
 Anyone may read these sources to learn, implementers included, and no code is
@@ -351,7 +352,7 @@ copied ([CLEAN-ROOM.md](../../process/CLEAN-ROOM.md)).
 | U-5020 | Exact crystal frequencies and the processor-to-bus clock ratio | Time base and decrementer rate |
 | U-5021 | Is the memory map of the reference emulator that of the hardware? | Nothing; the decode follows the reference |
 | U-5022 | On-board RAM per model, and how a bank repeats inside its window | Machine models, memory sizing by the ROM |
-| U-5023 | Which input of the I/O controller the video controller drives | Vertical-blank interrupt |
+| U-5023 | Which bit of the video controller is the vertical blank, and how it is cleared | Nothing; one source is followed |
 | U-5024 | Details of the DMA command descriptor (the channel assignment is known) | SCSI, audio |
 | U-5026 | Whether an interrupt event outlives its source | Nothing; short pulses |
 | U-5027 | What some registers of the host bridge read as | Nothing; probes at boot |

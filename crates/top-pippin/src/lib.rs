@@ -75,8 +75,8 @@
 //! software writes its clear bit, even if its source falls (U-5026, \[4]);
 //! clear bit 31 in the second mode clears all of them. The processor input
 //! is active while an event is not masked.
-//! The input of the video controller is U-5023; `map::VIDEO_INTERRUPT` is
-//! the one place that names it.
+//! The input of the video controller comes from the firmware of two
+//! consoles (U-5023); `map::VIDEO_INTERRUPT` is the one place that names it.
 //!
 //! ## DMA channels
 //!
@@ -108,7 +108,7 @@
 //!
 //! - U-5020: clock tree. U-5021: whether the memory map is that of the
 //!   hardware. U-5022: RAM per model and bank aliases.
-//! - U-5023: interrupt input of the video controller. U-5024: DMA command
+//! - U-5023: interrupt bits of the video controller. U-5024: DMA command
 //!   descriptor. U-5026: latched events. U-5027: registers of the host
 //!   bridge. U-5055: SCSI controller of the drive. U-5080: flash.
 //! - U-5025: unmapped accesses and writes to ROM.
@@ -134,6 +134,8 @@
 //!   `arch/powerpc/platforms/powermac/pic.c`, and NetBSD
 //!   `4133890626cf48aa23d1b706909ea90e348f8e67`,
 //!   `sys/arch/macppc/macppc/pic_ohare.c`.
+//! - \[5] `ClassicMac` `980eb68d488446e0c9ca05b80b48367bf3e62626`:
+//!   `pippin/hw_display_pippin_taos.c:22-73, 296-306, 470-490`.
 //!
 //! Savestate identity (machine tag, chunk ids, memory block ids, schema
 //! rows) is in `top-machine-pippin`.
