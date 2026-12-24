@@ -11,34 +11,41 @@
 //!
 //! ## State of this crate
 //!
-//! This is the bus half of the assembly: [`Machine`] owns every unit except
-//! the processor and answers the four kinds of bus cycle and the two
-//! interrupt lines. The kernel side is **not written yet**: the
-//! `Composition`, `MachineOwner` and board traits of `top-core`, the
-//! resource table, the state visitor, the audio path and the session
-//! extension (plan tickets M1 to M4).
+//! [`Board`] owns every unit except the processor and answers its bus
+//! cycles. [`Machine`] adds the processor, the outstanding cycle and the two
+//! interrupt lines, and [`Coleco`] runs it on the kernel. One Exact profile,
+//! with saved states. **Not written yet:** the raster and 48 kHz sound
+//! outputs, timestamped host input and debugger stops (plan tickets M2, M4
+//! and DBG1). No firmware image has been run on it.
 //!
 //! ## Behaviour and quirks
 //!
-//! 1. **Order inside one port access.** The video chip is advanced to the
-//!    tick of the access before the strobe (`TiVdp::access` does both), and
-//!    the sound chips are advanced to the tick before a write reaches them.
+//! 1. **Order at one tick.** Video chip, then the effect of the bus cycle,
+//!    then the interrupt lines, then the processor. A processor sample sees
+//!    the lines as they were before any change of its own tick. The sound
+//!    chips are taken to a tick only when a write or a cut needs them.
 //! 2. **Non-maskable interrupt.** The level is the video chip's interrupt
-//!    output. The processor's edge detector and acknowledge are the
-//!    processor core's business; only a status read releases the line.
+//!    output. The processor detects its rising edge; only a status read
+//!    releases the line.
 //! 3. **Maskable interrupt.** Each connector has a one-shot fired by the
 //!    falling edge of its encoder. D7 of that connector stays high for
-//!    [`machine::ONE_SHOT_TICKS`] and the interrupt line is pulled for
-//!    [`machine::INT_PULSE_TICKS`]. Both lengths come from one emulator
+//!    [`board::ONE_SHOT_TICKS`] and the interrupt line is pulled for
+//!    [`board::INT_PULSE_TICKS`]. Both lengths come from one emulator
 //!    that marks them as not measured (`single-source`, U-4009). Edges of
 //!    both connectors share the interrupt line.
 //! 4. **Undriven reads.** A read that no device answers returns `$FF`, for
-//!    memory and for ports (`consensus`, U-4008 and U-4003).
-//! 5. **Wait states.** None are charged here. The board adds one clock to
-//!    every opcode fetch and about 32 to a sound chip write (U-4001); both
-//!    need the processor core's wait entry (KERNEL-GAP 2 of the plan).
+//!    memory and for ports (`consensus`, U-4008 and U-4003). An interrupt
+//!    acknowledge reads `$FF` too, which is `RST $38` in mode 0.
+//! 5. **Wait states** (ADR-0045 §4, U-4001). The board sets the length of
+//!    each bus cycle. An opcode fetch takes [`FETCH_CLOCKS`], prefixes and
+//!    the dummy fetches of HALT included. A sound chip write lasts
+//!    [`SOUND_HOLD_CLOCKS`] more, after the chip takes the byte. An
+//!    interrupt acknowledge keeps its normal length.
 //! 6. **Time base.** Ticks of 1/161,079,525 s on `DomainId::Md`, as the
 //!    SG-1000 and the Atari XEGS assemblies do on the same rate.
+//! 7. **State.** Unit paths are those of ADR-0045 §3 and the layouts are
+//!    registered in `schemas/coleco.lock`. A cut is exclusive: every event
+//!    at its tick is still due.
 //!
 //! ## Known unknowns
 //!
@@ -57,11 +64,19 @@
 
 extern crate alloc;
 
-pub mod machine;
+pub mod board;
+mod machine;
+mod run;
+#[cfg(test)]
+mod run_tests;
+mod state;
 #[cfg(test)]
 mod tests;
 
-pub use machine::{Config, Expansion, Machine};
+pub use board::{Board, Config, Expansion};
+pub use machine::{ColecoExt, Firmware, Machine};
+pub use run::{Coleco, FETCH_CLOCKS, PowerOnError, SOUND_HOLD_CLOCKS};
+pub use state::{Parameters, Scalars};
 pub use top_coleco::{
     MACHINE_TAG,
     cart::{BoardKind, Cartridge, CartridgeError, EepromPart},
@@ -70,6 +85,5 @@ pub use top_coleco::{
     profile::{BoardProfile, LaunchError, Model, VideoStandard},
 };
 
-/// First `ColecoVision` board behaviour profile. Provisional until the
-/// state identity lands (plan ticket M3).
+/// First `ColecoVision` board behaviour profile (ADR-0045 §3).
 pub const BEHAVIOUR_EPOCH: u16 = 1;
