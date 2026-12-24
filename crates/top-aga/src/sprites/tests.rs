@@ -198,7 +198,7 @@ fn vertical_blank_stops_a_sprite_and_starts_its_list() {
     assert_eq!(field[0], (25, Reg::SPR0POS, 5));
     // A start inside vertical blank is never seen.
     let mut bench = Bench::new(list(&[(25, 30)]));
-    assert_eq!(image(&bench.field(0), 0), []);
+    assert!(image(&bench.field(0), 0).is_empty());
 }
 
 #[test]
@@ -229,13 +229,20 @@ fn a_wide_fetch_takes_the_slots_of_the_last_sprites() {
     // `DDFSTRT` = `$30` is before the slots of sprite 7 (`$31` and `$33`).
     let mut bench = Bench::new(memory());
     bench.fetch = Some(0x30);
-    assert_eq!(bench.field(7), []);
+    assert!(bench.field(7).is_empty());
     assert_eq!(bench.sprites.pointer[7], LIST);
     assert_eq!(bench.sprites.pointer[6], LIST + 2 * 10);
-    // `$32` is between them: only the first word of each line arrives.
+    // `$32` is between them: only the first word of each line arrives. The
+    // control word stays 0, so the image starts and never stops, and takes
+    // the word after the position first.
     let mut bench = Bench::new(memory());
     bench.fetch = Some(0x32);
-    assert_eq!(bench.field(7), [(25, Reg::SPR7POS, 100 << 8)]);
+    let expected = [
+        (25, Reg::SPR7POS, 100 << 8),
+        (100, Reg::SPR7DATA, 103 << 8),
+        (101, Reg::SPR7DATA, 1),
+    ];
+    assert_eq!(bench.field(7)[..3], expected);
     // The earliest fetch, from slot `$18`, leaves only sprite 0 its slots.
     let mut bench = Bench::new(memory());
     bench.fetch = Some(0x18);
@@ -246,8 +253,10 @@ fn a_wide_fetch_takes_the_slots_of_the_last_sprites() {
 
 #[test]
 fn scan_doubling_fetches_every_second_line_of_the_image() {
-    let mut memory = list(&[(101, 105)]);
+    // Four lines on the screen, two in memory.
+    let mut memory = words(101, 105).to_vec();
     memory[0] |= SH10;
+    memory.extend([1, 2, 3, 4]);
     let mut bench = Bench::new(memory.clone());
     bench.fmode = SSCAN2;
     let field = bench.field(0);

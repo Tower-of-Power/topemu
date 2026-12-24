@@ -2,6 +2,10 @@
 //! Unit tests for the register map, the Copper model, the beam, the
 //! fixed slots, the Blitter data path and the colour table.
 
+extern crate std;
+
+use std::vec::Vec;
+
 use crate::beam::{FixedSlot, Slot, Standard, fixed_slot, refresh_register};
 use crate::blitter::{fill, logic};
 use crate::copper::{Compare, Instruction, move_allowed};
@@ -331,7 +335,7 @@ fn lisa_keeps_old_copper_lists_safe() {
 
 /// The registers on the address bus in the refresh slots of a whole field,
 /// from the slot decided first after the line number has changed.
-fn strobes(beamcon0: u16, long_field: bool) -> std::vec::Vec<(u16, u8, Reg)> {
+fn strobes(beamcon0: u16, long_field: bool) -> Vec<(u16, u8, Reg)> {
     let totals = Totals::fixed(beamcon0);
     let mut counter = Counter {
         clock: 1,
@@ -339,7 +343,7 @@ fn strobes(beamcon0: u16, long_field: bool) -> std::vec::Vec<(u16, u8, Reg)> {
         long_field,
         long_line: false,
     };
-    let mut seen = std::vec::Vec::new();
+    let mut seen = Vec::new();
     loop {
         let edge = counter.step(totals, false);
         if edge.field && !seen.is_empty() {
