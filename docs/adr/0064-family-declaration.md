@@ -733,10 +733,9 @@ Note of 2026-12-24 on step 7: it is two pull requests. The first has the common
 start with Game.com alone: `crates/top-runtime/src/start.rs`, `family.rs` in
 both crates, and `Launch::Family`. The second moves Odyssey² and Intellivision,
 and has the tools, the build script that collects the files, and the checks 2 and
-3 of §10. Until then a family adds its row by hand. **The second is not started,
-and it has no date.** Until it is on main, a new entry of the desktop may have a
-`Launch` variant of its own, and only Game.com uses the common start. The code
-differs from §2.5 in these points:
+3 of §10. Until it is on main, a family adds its row by hand, and a new entry of
+the desktop may have a `Launch` variant of its own. The code differs from §2.5 in
+these points:
 
 - `StartError::Firmware` holds every missing image at once, as Game.com lists
   them today, and `StartError::NoSlot` is the refusal of ADR-0066 §3.3.
