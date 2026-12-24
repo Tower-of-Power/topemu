@@ -18,13 +18,16 @@ impl Access for Ask {
 }
 
 /// Calls at clocks 1, 3, 5 and so on, each later by the waits before it. It
-/// adds up the answers. The step ends `tail` clocks after its last call.
+/// adds up the answers. The step ends `tail` clocks after its last call, and
+/// the next one waits for the bus if that is before the end of the call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Adder {
     calls: u8,
     tail: i8,
     sum: u32,
     rested: u32,
+    /// Clocks of the next step until the bus is free.
+    busy: u32,
 }
 
 impl Processor for Adder {
@@ -34,18 +37,20 @@ impl Processor for Adder {
     const LONGEST_STEP: usize = 4;
 
     fn step<B: Board<Ask>>(&mut self, level: bool, attempt: &mut Attempt<'_, B>) -> (bool, u32) {
-        let mut clock = 0;
+        let mut clock = self.busy;
         for call in 0..self.calls {
             clock += 1;
             let answer = attempt.call(Ask(call), clock);
             self.sum += u32::from(answer.value);
             clock += 1 + answer.wait;
         }
+        self.busy = (-i32::from(self.tail)).max(0).unsigned_abs();
         (level, clock.saturating_add_signed(self.tail.into()))
     }
 
     fn rest(&mut self, clocks: u32) {
         self.rested += clocks;
+        self.busy = self.busy.saturating_sub(clocks);
     }
 }
 
@@ -69,6 +74,7 @@ fn adder(calls: u8, tail: i8) -> Steps<Adder> {
         tail,
         sum: 0,
         rested: 0,
+        busy: 0,
     };
     Steps::new(processor, 100, RECORD)
 }
@@ -138,10 +144,47 @@ fn the_boundary_is_behind_the_last_call() {
         let progress = steps.run(false, 1000, &mut log);
         assert_eq!(progress, Ok(Progress::Complete(false)));
         assert_eq!(steps.boundary(), Some(boundary));
-        // The next step starts at the end.
+        // The next step starts at the end, and its calls behind the last one.
+        assert_eq!(steps.state().start, end);
         log.0.clear();
         steps.run(false, 1000, &mut log).unwrap();
-        assert_eq!(log.0[0].1, end + CLOCK);
+        assert_eq!(log.0[0].1, end.max(190) + CLOCK);
+    }
+}
+
+#[test]
+fn a_call_that_goes_back_does_not_reach_the_board() {
+    let (mut steps, mut log) = (adder(3, -5), Log::default());
+    steps.run(false, 1000, &mut log).unwrap();
+    // The processor forgets the end of its last call, at 190.
+    steps.processor_mut().unwrap().busy = 0;
+    for _ in 0..2 {
+        let found = steps.run(false, 1000, &mut log);
+        assert_eq!(found, Err(Defect::Backwards));
+        assert_eq!(log.0, CALLS);
+    }
+}
+
+#[test]
+fn waits_have_a_limit() {
+    struct Slow(u32);
+    impl Board<Ask> for Slow {
+        fn call(&mut self, _: Ask, _: u64) -> Answer {
+            let wait = self.0;
+            Answer { value: 0, wait }
+        }
+    }
+    let mut steps = adder(2, 0);
+    let done = Ok(Progress::Complete(false));
+    let found = steps.run(false, u64::MAX, &mut Slow(LONGEST_WAIT / 2));
+    assert_eq!(found, done);
+    for wait in [LONGEST_WAIT / 2 + 1, u32::MAX] {
+        let mut steps = adder(2, 0);
+        // The second run finds it in the record.
+        for _ in 0..2 {
+            let found = steps.run(false, u64::MAX, &mut Slow(wait));
+            assert_eq!(found, Err(Defect::Wait));
+        }
     }
 }
 
@@ -186,6 +229,10 @@ fn a_rest_ends_on_a_clock() {
         assert_eq!(steps.boundary(), Some(start));
         assert_eq!(steps.processor().rested, rested);
     }
+    let mut steps = adder(1, 0);
+    steps.rest_until(u64::MAX);
+    assert_eq!(steps.boundary(), Some(u64::MAX));
+    assert_eq!(steps.processor().rested, u32::MAX);
 }
 
 #[test]

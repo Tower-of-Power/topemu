@@ -224,6 +224,14 @@ impl Queue {
         // The difference of two clocks is small in one direction only.
         self.free = i32::try_from(i64::from(free) - i64::from(clocks)).unwrap_or(i32::MIN);
     }
+
+    /// Let clocks pass between two steps.
+    pub fn rest(&mut self, clocks: u32) {
+        let times = self.usable.iter_mut();
+        for time in times.chain([&mut self.decoded, &mut self.free]) {
+            *time = time.saturating_sub_unsigned(clocks);
+        }
+    }
 }
 
 #[cfg(test)]

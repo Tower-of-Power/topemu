@@ -11,7 +11,8 @@
 //! 1. **Time.** A step starts where the one before ended. A call is at the
 //!    start plus its clock. The *boundary* between two steps is that end or the
 //!    last call of the step before, whichever is later: a write can start
-//!    behind the end of its step.
+//!    behind the end of its step. No call is before an earlier one, also not
+//!    one of the step before.
 //! 2. **Copy.** A step works on a copy. [`Steps::processor`] stays that of the
 //!    start until the step is complete.
 //! 3. **Record.** Each call that reaches the board is recorded: its kind, its
@@ -22,10 +23,12 @@
 //! 5. **Open.** The step is then open, and also if it ends behind the target.
 //!    The next run makes it again from the start: the recorded calls are
 //!    answered from the record, and the others go to the board.
-//! 6. **Defects.** The same answers lead to the same calls. A call that differs
-//!    from its record is a defect, and so is a step with more calls than the
-//!    processor promises. The space is checked before a call reaches the board.
-//!    The step stays open, and each further run finds the defect again.
+//! 6. **Defects.** The same answers lead to the same calls. A call whose kind or
+//!    clock differs from its record is a defect, and so are a step with more
+//!    calls than the processor promises, a call that goes back in time, and
+//!    waits that no board can mean. Space and time are checked before a call
+//!    reaches the board. The step stays open, and each further run finds the
+//!    defect again.
 //! 7. **State.** Between two runs the state is the processor, [`State`] and
 //!    the memory block of the record. The block is zero behind the last call.
 
@@ -67,14 +70,16 @@ pub trait Processor: Copy {
 
     /// Make one step, with the level of the interrupt input. Returns what it
     /// did and its clocks. The calls depend on the processor, the level and the
-    /// answers only.
+    /// answers only. Their clocks never go back, also not behind the last call
+    /// of the step before.
     fn step<B: Board<Self::Access>>(
         &mut self,
         level: bool,
         attempt: &mut Attempt<'_, B>,
     ) -> (Self::Event, u32);
 
-    /// Let clocks pass between two steps.
+    /// Let clocks pass between two steps. A longer time than `u32::MAX` clocks
+    /// counts as this one.
     fn rest(&mut self, clocks: u32);
 }
 
@@ -111,13 +116,22 @@ impl Call {
     }
 }
 
-/// A broken promise of the processor. The machine must stop.
+/// The most clocks that the board can add to one step: about a minute. It keeps
+/// the clocks of a step far from the end of their range.
+const LONGEST_WAIT: u32 = 1 << 30;
+
+/// A broken promise of the processor or the board, or a state that does not
+/// come from a run. The machine must stop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Defect {
     /// The step did not repeat the calls of its record.
     Mismatch,
     /// The step has more calls than [`Processor::LONGEST_STEP`].
     TooLong,
+    /// A call is before the one that came before it.
+    Backwards,
+    /// The board added more clocks to the step than it can.
+    Wait,
 }
 
 /// Why an attempt no longer reaches the board.
@@ -139,8 +153,11 @@ pub struct Attempt<'a, B> {
     start: u64,
     clock: u64,
     target: u64,
-    /// Tick of the last call that reached the board.
+    /// Tick of the last call that reached the board, or the boundary before
+    /// the step.
     last: u64,
+    /// Clocks that the board has added.
+    waits: u32,
     stop: Option<Stop>,
 }
 
@@ -155,23 +172,23 @@ impl<B> Attempt<'_, B> {
         }
         let kind = access.kind();
         let at = position(self.start, clock, self.clock);
+        if at < self.last {
+            return self.defect(Defect::Backwards);
+        }
         if self.repeated < self.recorded {
             let call = self.calls[self.repeated];
             if (call.kind, call.clock) != (kind, clock) {
-                self.stop = Some(Stop::Defect(Defect::Mismatch));
-                return Answer::default();
+                return self.defect(Defect::Mismatch);
             }
             self.repeated += 1;
-            self.last = self.last.max(at);
-            return call.answer;
+            return self.answer(call.answer, at);
         }
         if at >= self.target {
             self.stop = Some(Stop::Target);
             return Answer::default();
         }
         if self.calls.len() == self.capacity {
-            self.stop = Some(Stop::Defect(Defect::TooLong));
-            return Answer::default();
+            return self.defect(Defect::TooLong);
         }
         let answer = self.board.call(access, at);
         self.calls.push(Call {
@@ -179,8 +196,22 @@ impl<B> Attempt<'_, B> {
             clock,
             answer,
         });
-        self.last = self.last.max(at);
+        self.answer(answer, at)
+    }
+
+    /// Pass the answer to the call at a tick on.
+    fn answer(&mut self, answer: Answer, at: u64) -> Answer {
+        self.last = at;
+        self.waits = self.waits.saturating_add(answer.wait);
+        if self.waits > LONGEST_WAIT {
+            return self.defect(Defect::Wait);
+        }
         answer
+    }
+
+    fn defect(&mut self, defect: Defect) -> Answer {
+        self.stop = Some(Stop::Defect(defect));
+        Answer::default()
     }
 }
 
@@ -277,7 +308,8 @@ impl<P: Processor> Steps<P> {
     }
 
     /// The same, to change it. None while a step is open: what changes the
-    /// processor waits for the next boundary.
+    /// processor waits for the next boundary. A processor that does not know the
+    /// last call of the one before must rest until the boundary.
     pub const fn processor_mut(&mut self) -> Option<&mut P> {
         if self.state.open {
             None
@@ -325,7 +357,8 @@ impl<P: Processor> Steps<P> {
             start: self.state.start,
             clock: P::CLOCK,
             target,
-            last: self.state.start,
+            last: self.state.boundary,
+            waits: 0,
             stop: None,
         };
         let mut processor = self.processor;
@@ -360,7 +393,8 @@ impl<P: Processor> Steps<P> {
         let clocks = (tick - self.state.start).div_ceil(P::CLOCK);
         self.processor
             .rest(u32::try_from(clocks).unwrap_or(u32::MAX));
-        self.state.start += clocks * P::CLOCK;
+        let time = clocks.saturating_mul(P::CLOCK);
+        self.state.start = self.state.start.saturating_add(time);
         self.state.boundary = self.state.boundary.max(self.state.start);
     }
 
