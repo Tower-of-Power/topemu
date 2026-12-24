@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! What happens at a tick, and which tick is next.
 
+use top_disc::MediaFault;
 use top_holly::bus_dma::Channel;
 use top_sh7750::Sh7750;
 use top_sh7750::cpg::{Block, Overflow, Reset};
@@ -14,24 +15,26 @@ const NO_REQUEST: u32 = 15;
 impl Console {
     /// Does the work of `tick`, in the order of tie revision 1. Returns the
     /// reset that the watchdog asks for.
-    pub fn events(&mut self, chip: &mut Sh7750, tick: u64) -> Option<Reset> {
+    ///
+    /// # Errors
+    /// The host could not read the disc. Nothing has changed.
+    pub fn events(&mut self, chip: &mut Sh7750, tick: u64) -> Result<Option<Reset>, MediaFault> {
+        let read = self.read_disc(tick)?;
         self.now = tick;
         self.settle(tick);
         let pixel = self.pixel();
         if self.schedule.sample == tick {
-            // Without a disc the drive is silent.
-            let sample = self.board.sample([0; 2], &mut self.memory.lend());
+            let disc = self.disc_sample(read.as_ref());
+            let sample = self.board.sample(disc, &mut self.memory.lend());
             self.sample(tick, sample);
             self.schedule.sample += SAMPLE;
         }
-        if take(&mut self.schedule.drive_wait, tick) {
-            self.board.with_drive(|drive| {
-                // No disc, so no frame that the host could fail to read.
-                let _ = drive.elapse(None);
-            });
+        if let Some(read) = read {
+            self.board.with_drive(|drive| *drive = read.drive);
         }
+        take(&mut self.schedule.drive_wait, tick);
         if take(&mut self.schedule.drive_motion, tick) {
-            self.board.with_drive(|drive| drive.settle(None));
+            self.settle_drive();
         }
         if self.schedule.maple == Some(tick) {
             self.maple_event(tick);
@@ -58,10 +61,10 @@ impl Console {
             self.schedule.dmac = Some(tick + schedule::dmac_unit(unit.bytes, both));
         }
         self.keep_pace(pixel);
-        match overflow {
+        Ok(match overflow {
             Some(Overflow::Reset(kind)) => Some(kind),
             Some(Overflow::Interval | Overflow::Settled) | None => None,
-        }
+        })
     }
 
     /// Carries the lines between the board and the processor, and starts to
@@ -74,6 +77,11 @@ impl Console {
         let schedule = &mut self.schedule;
         let time = wait.map_or(0, schedule::drive_wait);
         arm(&mut schedule.drive_wait, wait.is_some(), now + time);
+        // A new motion ends the one before, such as the wait for standby.
+        if motion != self.motion {
+            self.motion = motion;
+            schedule.drive_motion = None;
+        }
         let time = motion.map_or(0, schedule::drive_motion);
         arm(&mut schedule.drive_motion, motion.is_some(), now + time);
         for (n, channel) in Channel::ALL.into_iter().enumerate() {

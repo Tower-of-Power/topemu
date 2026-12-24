@@ -6,7 +6,8 @@ use alloc::vec::Vec;
 
 use top_dc::board::{Board, Memories};
 use top_dc::{ConsoleProfile, graphics, map};
-use top_gdrom::{GdRom, Identity};
+use top_disc::DiscSet;
+use top_gdrom::Motion;
 use top_holly::bus_dma::Channel;
 use top_holly::core_regs::{FB_R_CTRL, FbRCtrl};
 use top_holly::render::Duration;
@@ -16,6 +17,7 @@ use top_sh7750::chip::{BURST, External, Owed};
 use top_state::MemBlock;
 use top_time::DcTimebase;
 
+use crate::disc::Disc;
 use crate::output::{Beam, Pending, Sound};
 use crate::schedule::{self, Schedule};
 
@@ -52,6 +54,10 @@ pub struct Console {
     pub profile: ConsoleProfile,
     pub ports: [Option<Controller>; 4],
     pub schedule: Schedule,
+    /// The motion of the drive that the schedule waits for.
+    pub motion: Option<Motion>,
+    pub discs: DiscSet,
+    pub disc: Disc,
     /// The tick of the running part.
     pub now: u64,
     /// The running part has used a device or an on-chip register, so the
@@ -66,19 +72,18 @@ pub struct Console {
     canvases: Vec<Canvas>,
 }
 
-/// A drive without a disc, at power on.
-pub fn drive() -> GdRom {
-    GdRom::new(Identity::BLANK, None)
-}
-
 impl Console {
-    pub fn new(profile: ConsoleProfile, memory: Memory) -> Self {
+    pub fn new(profile: ConsoleProfile, memory: Memory, discs: DiscSet) -> Self {
+        let disc = Disc::new(&discs);
         Self {
-            board: Board::power_on(drive()),
+            board: Board::power_on(disc.drive(&discs)),
             memory,
             profile,
             ports: [None; 4],
             schedule: Schedule::power_on(),
+            motion: None,
+            discs,
+            disc,
             now: 0,
             touched: false,
             beam: Beam::default(),

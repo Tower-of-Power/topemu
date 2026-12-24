@@ -3,7 +3,7 @@
 #![allow(dead_code)] // Not every test file uses everything.
 
 use top_dc::{ConsoleProfile, ConsoleRegion};
-use top_machine_dc::{Machine, Setup};
+use top_machine_dc::{DiscSet, Machine, Setup};
 use top_state::file::{FillProfile, PowerOn};
 use top_time::civil::CivilTime;
 use top_time::{DcTimebase, Time};
@@ -103,6 +103,7 @@ impl Program {
             profile,
             boot: self.rom.clone().into(),
             flash: None,
+            discs: DiscSet::default(),
             date: CivilTime::new(1_000_000_000).unwrap(),
             power: EMPTY,
         }
