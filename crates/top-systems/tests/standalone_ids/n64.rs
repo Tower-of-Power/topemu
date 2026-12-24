@@ -63,6 +63,22 @@ fn n64_tables_identities_and_files() {
     });
     assert_eq!(
         (Machine::resource_table().fingerprint(), ids),
-        (0, [(0, 0); 3])
+        (
+            0x4071_6356_b400_102f,
+            [
+                (
+                    0x6dc4_3a20_8f5e_cc9c_71c9_e7fc_e65e_cdc1,
+                    0x3af1_b570_4929_6099
+                ),
+                (
+                    0x0d4b_571f_a8cc_8779_bb6f_3423_2efb_c657,
+                    0x5bcd_9602_7dd0_f864
+                ),
+                (
+                    0x6d86_8457_bd8f_d6ad_3693_9ec2_2e70_ecec,
+                    0x4ec4_bd0c_0f96_9eed
+                ),
+            ]
+        )
     );
 }
