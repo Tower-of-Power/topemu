@@ -9,7 +9,7 @@ use std::vec::Vec;
 
 use super::*;
 use crate::bus::Reply;
-use crate::regs::gpr;
+use crate::regs::{CR0_PE, Segment, TableRegister, gpr};
 
 /// Selectors of the machine, all apart from each other.
 pub const CODE: u16 = 0x0100;
@@ -101,6 +101,12 @@ impl Bus for Ram {
     }
 }
 
+/// Linear addresses of the tables in protected mode.
+pub const GLOBAL: u32 = 0x4000;
+pub const LOCAL: u32 = 0x5000;
+/// Offset of the last byte of either table: sixteen entries.
+pub const TABLE_LIMIT: u16 = 0x7f;
+
 pub struct Bench {
     pub r: Registers,
     pub ram: Ram,
@@ -134,6 +140,44 @@ impl Bench {
         bench
     }
 
+    /// Protected mode at a privilege level, with the segments of real mode and
+    /// two empty tables. The stack segment is of the same level.
+    pub fn protected(code: &[u8], level: u8) -> Self {
+        let mut bench = Self::new(code);
+        let r = &mut bench.r;
+        r.cr0 |= CR0_PE;
+        r.level = level;
+        r.gdtr = TableRegister {
+            base: GLOBAL,
+            limit: TABLE_LIMIT,
+        };
+        r.ldtr = Segment {
+            base: LOCAL,
+            limit: TABLE_LIMIT.into(),
+            selector: 0x78,
+            access: 0x82,
+            big: false,
+        };
+        bench
+    }
+
+    /// Fill the table entry of a selector: base `12_3456h`, limit `6789h`.
+    pub fn describe(&mut self, selector: u16, access: u8) {
+        self.poke(0, Self::entry(selector), 0x3456_6789, Width::Dword);
+        let high = 0x12 | u32::from(access) << 8;
+        self.poke(0, Self::entry(selector) + 4, high, Width::Dword);
+    }
+
+    /// Access byte in the table.
+    pub fn access(&self, selector: u16) -> u8 {
+        self.peek(0, Self::entry(selector) + 5, Width::Byte) as u8
+    }
+
+    fn entry(selector: u16) -> u32 {
+        let table = if selector & 4 == 0 { GLOBAL } else { LOCAL };
+        table + u32::from(selector & !7)
+    }
+
     /// Put code at `CS:EIP`.
     pub fn code(&mut self, code: &[u8]) {
         let at = (self.r.seg[Seg::Cs as usize].base + self.r.eip) as usize;
@@ -151,8 +195,13 @@ impl Bench {
 
     /// Run one instruction that must fault, and check that no register changed.
     pub fn faults(&mut self, exception: Exception) {
+        self.faults_with(exception, 0);
+    }
+
+    /// The same with an error code.
+    pub fn faults_with(&mut self, exception: Exception, code: u16) {
         let before = self.r;
-        assert_eq!(self.step(), Step::Fault(Fault::new(exception)));
+        assert_eq!(self.step(), Step::Fault(Fault { exception, code }));
         assert_eq!(self.r, before);
     }
 

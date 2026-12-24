@@ -3,10 +3,11 @@
 //!
 //! Used in: Fujitsu FM Towns Marty (80386SX at 16 MHz, no coprocessor).
 //!
-//! **State.** The crate holds the data model, the decoder, the executor of the
-//! instructions that need no privilege machinery, and the processor around it
-//! ([`Cpu`]) with real-mode interrupts and exceptions. Protected-mode transfers,
-//! system instructions, paging and instruction clocks arrive with the CPU
+//! **State.** The crate holds the data model, the decoder, the executor, and
+//! the processor around it ([`Cpu`]) with real-mode interrupts and exceptions.
+//! In protected mode it loads data and stack segments and the system
+//! registers. Protected-mode transfers and interrupts, virtual 8086 mode,
+//! paging, debug and test registers and instruction clocks arrive with the CPU
 //! tickets of `docs/research/marty/plan.md`; until then such an instruction
 //! reports [`Event::Missing`].
 //!
@@ -436,6 +437,7 @@
 //! | BT/BTC/BTR/BTS | OF, SF, ZF, AF, PF | \[1], pp. 17-29–17-36, B-1 | 386EX: OF is the exclusive or of the two top bits of the operand rotated right by the bit number; the others stay |
 //! | BSF/BSR | OF, SF, AF, PF, CF; destination if source is zero (ZF=1) | \[1], pp. 17-27–17-28, B-1 | 386EX: with a zero source the destination stays and the flags are those of a zero result; otherwise unknown, and the 386EX changes them |
 //! | MOV to/from CR, DR or TR | OF, SF, ZF, AF, PF, CF | \[1], p. 17-111, B-2 | unknown |
+//! | LAR | bits 16 to 19 of the result | \[1], `LAR` | unknown; zero here (U-4729) |
 //! | SIB with index=100b and scale≠00b | effective address | \[2], p. 100 | unknown (386EX scales base, single-source (`SingleStepTests`), \[3]) |
 //! | DR7 | R/W=10, LEN=10, execution with LEN≠00 or misaligned data breakpoint address | \[1], pp. 12-3–12-6 | unknown |
 //! | TR6/TR7 | conflicting attribute pairs, duplicate tags, and lookup frame/way on miss | \[1], pp. 10-15–10-16 | unknown |
@@ -451,6 +453,7 @@
 //! - U-4724 covers trap gates from virtual 8086 mode and address bit 20.
 //! - U-4725, U-4726 and U-4727 cover multiply clocks, exception entry
 //!   clocks and the counts missing from the data sheet.
+//! - U-4729 covers the open bits of the system register instructions.
 //! - SX-only results for undefined fields, simultaneous fault precedence
 //!   where the manuals disagree, and board response to untrapped ESC
 //!   remain unmeasured. The conflicting virtual 8086 trap IF result
