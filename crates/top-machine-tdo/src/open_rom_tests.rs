@@ -255,7 +255,8 @@ fn boot_system(version: (u8, u8), relocatable: bool) -> System<Tdo> {
         NonZeroU64::MIN,
     )
     .unwrap();
-    let budget = system.tdo_timebase().ticks_per_second() / 4;
+    // Clearing the memory takes more than a quarter of a second.
+    let budget = system.tdo_timebase().ticks_per_second();
     run_to(&mut system, budget);
     system
 }
