@@ -1043,7 +1043,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         self.open_session(crate::launch::a5200::headless(config, key, rom)?)
     }
 
-    fn open_session<S: top_runtime::RuntimeSession + 'static>(
+    fn open_session<S: top_runtime::RuntimeSession + Send + 'static>(
         &mut self,
         session: S,
     ) -> io::Result<()> {
