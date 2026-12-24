@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Starting the Game.com, the first family that starts here.
-use top_content::{FamilyProvenance, firmware::gamecom::IMAGES};
+//! Starting the families that start here.
+use top_content::{
+    FamilyProvenance,
+    firmware::{Slot as FirmwareSlot, gamecom::IMAGES, odyssey2},
+};
 use top_ui::game_list::System;
 
 use super::*;
 
-use top_runtime::attachment::Attachment;
+use top_runtime::{
+    attachment::Attachment,
+    family::odyssey2::{ODYSSEY2_MODEL_KEY, ODYSSEY2_VOICE_KEY},
+};
 use top_session::GAMECOM_MODEL_KEY;
 
 use crate::attached::{Slot, slots};
@@ -23,11 +29,21 @@ fn stem(config: &Config, key: &str, first: MediumId) -> String {
 }
 
 fn stage_file(config: &Config, dir: &Path, bytes: Vec<u8>) -> Result<Staged, Refusal> {
-    let path = dir.join("cart.tgc");
+    stage_as(Family::Gamecom, "cart.tgc", config, dir, bytes)
+}
+
+fn stage_as(
+    family: Family,
+    name: &str,
+    config: &Config,
+    dir: &Path,
+    bytes: Vec<u8>,
+) -> Result<Staged, Refusal> {
+    let path = dir.join(name);
     std::fs::write(&path, &bytes).unwrap();
     let key = crate::game_key(&bytes);
     let resolution = FamilyResolution {
-        family: Family::Gamecom,
+        family,
         provenance: FamilyProvenance::Extension,
         conflicting_hints: false,
     };
@@ -39,7 +55,7 @@ fn stage_file(config: &Config, dir: &Path, bytes: Vec<u8>) -> Result<Staged, Ref
         key,
         bytes,
         resolution,
-        top_runtime::family::of(Family::Gamecom).unwrap(),
+        top_runtime::family::starting(family).unwrap(),
     )
 }
 
@@ -186,4 +202,80 @@ fn the_settings_page_has_both_rows() {
             (top_session::GAMECOM_PALETTE_KEY, Some("video")),
         ]
     );
+}
+
+fn odyssey2_refusal(config: &Config, bytes: Vec<u8>) -> Problem {
+    let dir = tempfile::tempdir().unwrap();
+    let refusal = stage_as(Family::Odyssey2, "cart.o2", config, dir.path(), bytes);
+    *refusal.err().expect("no console ROM here").problem
+}
+
+#[test]
+fn an_odyssey2_without_the_console_rom_names_it_and_points_to_the_settings() {
+    let mut config = Config::default();
+    let problem = odyssey2_refusal(&config, vec![0; 2048]);
+    assert!(problem.firmware);
+    assert_eq!(problem.firmware_system, Some(System::Odyssey2));
+    let sha1 = |slot| odyssey2::sha1(slot).unwrap();
+    let text = problem.message();
+    assert!(
+        text.contains(sha1(FirmwareSlot::Odyssey2Firmware)),
+        "{text}"
+    );
+    assert!(text.contains("1024") || text.contains("1,024"), "{text}");
+
+    let model = ODYSSEY2_MODEL_KEY.into();
+    config.options.insert(model, "c52".into());
+    let problem = odyssey2_refusal(&config, vec![0; 2048]);
+    assert!(problem.message().contains(sha1(FirmwareSlot::C52Firmware)));
+}
+
+#[test]
+fn an_odyssey2_dump_of_another_length_is_refused_before_the_console_rom() {
+    let problem = odyssey2_refusal(&Config::default(), vec![0; 1000]);
+    assert!(!problem.firmware);
+    // The words are the whole message, as before the common start.
+    assert_eq!(
+        problem.message(),
+        "No Odyssey² or Videopac cartridge has 1000 bytes."
+    );
+}
+
+#[test]
+fn the_line_of_an_odyssey2_cartridge_names_its_board_or_its_problem() {
+    let config = Config::default();
+    let line = |family, len: usize| medium_line(&config, "key", family, &vec![0; len]);
+    assert_eq!(
+        line(Family::Odyssey2, 2048),
+        Some(("Standard cartridge · 2 KiB".into(), false))
+    );
+    assert!(line(Family::Odyssey2, 1000).unwrap().1);
+    // No line of its own.
+    assert_eq!(line(Family::Gamecom, 0x8000), None);
+}
+
+#[test]
+fn the_roms_of_the_voice_are_shown_only_while_a_game_has_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    let shown = |config: &Config, system| {
+        let page = crate::bios::page(config, dir.path());
+        crate::bios::shown_page(&page, system, config)
+            .rows
+            .iter()
+            .filter(|row| row.key.starts_with("odyssey2-voice"))
+            .count()
+    };
+    assert_eq!(shown(&config, None), 0);
+    assert_eq!(shown(&config, Some(System::Odyssey2)), 0);
+    let game = config.game_options.entry("key".into()).or_default();
+    game.insert(ODYSSEY2_VOICE_KEY.into(), "on".into());
+    assert_eq!(shown(&config, None), 2);
+    assert_eq!(shown(&config, Some(System::Odyssey2)), 2);
+    assert_eq!(shown(&config, Some(System::Lynx)), 0);
+
+    config.game_options.clear();
+    let voice = ODYSSEY2_VOICE_KEY.into();
+    config.options.insert(voice, "on".into());
+    assert_eq!(shown(&config, None), 2);
 }

@@ -764,8 +764,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     } else if resolution.family == Family::Lynx {
                         (page.in_use, page.problem) =
                             launch::lynx::cartridge_status(config, &key, &bytes);
-                    } else if resolution.family == Family::Odyssey2 {
-                        (page.in_use, page.problem) = launch::odyssey2::cartridge_status(&bytes);
+                    } else if let Some(line) =
+                        launch::family::medium_line(config, &key, resolution.family, &bytes)
+                    {
+                        (page.in_use, page.problem) = line;
                     } else if resolution.family == Family::GameBoyAdvance {
                         (page.in_use, page.problem) =
                             launch::gba::cartridge_status(config, &key, &bytes);

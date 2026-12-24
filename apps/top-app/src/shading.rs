@@ -264,7 +264,6 @@ pub(crate) struct DesktopOptions {
     /// The families that start through `top_runtime::family`.
     declared: Vec<(System, VideoOptions)>,
     odyssey: VideoOptions,
-    odyssey2: VideoOptions,
     intv: VideoOptions,
     psx: VideoOptions,
     vb: VideoOptions,
@@ -359,7 +358,6 @@ impl Default for DesktopOptions {
         let lynx = lynx_options(&shader);
         let declared = declared_options(&shader, &video_category);
         let odyssey = odyssey_options(&shader, video_category.clone());
-        let odyssey2 = odyssey2_options(&shader, video_category.clone());
         let intv = intv_options(&shader, video_category.clone());
         let psx = psx_options(&shader, video_category.clone());
         let vb = vb_options(&shader, video_category.clone());
@@ -438,7 +436,6 @@ impl Default for DesktopOptions {
             lynx,
             declared,
             odyssey,
-            odyssey2,
             intv,
             psx,
             vb,
@@ -583,18 +580,6 @@ fn declared_options(
             (family.system(), options)
         })
         .collect()
-}
-
-/// Odyssey² settings: the console, the joystick exchange and the shader.
-fn odyssey2_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
-    let (mut categories, mut rows) = top_runtime::launch::odyssey2::odyssey2_option_schema();
-    categories.push(video_category);
-    rows.push(shader.clone());
-    VideoOptions {
-        rows,
-        categories,
-        shader_context: None,
-    }
 }
 
 /// Odyssey settings: the circuit board, the vertical hold and the shader.
@@ -980,7 +965,6 @@ impl DesktopOptions {
             System::GameBoyAdvance => (&self.gba, Layout::GameBoyAdvance, None, None, false),
             System::Lynx => (&self.lynx, Layout::Lynx, None, None, false),
             System::Odyssey => (&self.odyssey, Layout::Gamecom, None, None, false),
-            System::Odyssey2 => (&self.odyssey2, Layout::Odyssey2, None, None, false),
             System::Intellivision => (&self.intv, Layout::Gamecom, None, None, false),
             System::Psx => (&self.psx, Layout::Gamecom, None, None, false),
             System::VirtualBoy => (&self.vb, Layout::Gamecom, None, None, false),
@@ -992,12 +976,16 @@ impl DesktopOptions {
             }
             System::Atari8Bit => (&self.a8, Layout::Atari8Bit, None, None, false),
             System::All => (&self.md, Layout::MegaDrive, None, None, false),
-            // The layout is borrowed, as in `input_layout`.
             _ => {
+                // Borrowed, but for the one that has its own (`input_layout`).
+                let layout = match system {
+                    System::Odyssey2 => Layout::Odyssey2,
+                    _ => Layout::Gamecom,
+                };
                 let mut declared = self.declared.iter();
                 let options = declared.find(|(row, _)| *row == system);
                 let options = options.map_or(&self.plain, |(_, options)| options);
-                (options, Layout::Gamecom, None, None, false)
+                (options, layout, None, None, false)
             }
         };
         (
@@ -1247,7 +1235,7 @@ mod tests {
             ),
             (
                 "Odyssey²",
-                top_runtime::launch::odyssey2::odyssey2_option_schema().1,
+                crate::family::options(top_content::Family::Odyssey2).1,
             ),
             ("Magnavox Odyssey", crate::launch::odyssey::options().1),
             ("Intellivision", crate::launch::intv::options().1),

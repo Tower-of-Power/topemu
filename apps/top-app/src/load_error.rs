@@ -87,7 +87,6 @@ pub(crate) enum ProblemKind {
     AttachedMissing(Vec<(&'static Slot, MediumId)>),
     /// The setting of this slot does not say which medium it is.
     AttachedUnreadable(&'static Slot),
-    Odyssey2Firmware(top_runtime::launch::odyssey2::Odyssey2FirmwareError),
     IntvFirmware(top_runtime::launch::intv::FirmwareError),
     IntvCartridge(top_content::intv::ContentError),
     PsxFirmware(top_runtime::launch::psx::FirmwareError),
@@ -309,7 +308,6 @@ impl ProblemKind {
             Self::AttachedUnreadable(slot) => {
                 t!(locale => "error-attached-unreadable", slot = locale.t(slot.label))
             }
-            Self::Odyssey2Firmware(error) => odyssey2_firmware_text(locale, error),
             Self::IntvFirmware(error) => intv_firmware_text(locale, error),
             Self::PsxFirmware(error) => psx_firmware_text(locale, error),
             Self::PsxNoDisc => t!(locale => "error-psx-no-disc"),
@@ -527,36 +525,6 @@ fn attached_missing_text(locale: &LocaleSnapshot, media: &[(&'static Slot, Mediu
 }
 
 /// The ROM is named by its length and content, never by a file.
-fn odyssey2_firmware_text(
-    locale: &LocaleSnapshot,
-    error: &top_runtime::launch::odyssey2::Odyssey2FirmwareError,
-) -> String {
-    use top_runtime::launch::odyssey2::RomProblem;
-    let slot = slot_name(locale, error.slot);
-    let bytes = error.slot.size().to_string();
-    match &error.problem {
-        RomProblem::Missing => t!(
-            locale => "error-odyssey2-firmware-missing",
-            slot = slot.as_str(),
-            bytes = bytes,
-            sha1 = error.sha1()
-        ),
-        RomProblem::Wrong { found, sha1 } => t!(
-            locale => "error-odyssey2-firmware-wrong",
-            slot = slot.as_str(),
-            bytes = bytes,
-            sha1 = error.sha1(),
-            found = found.to_string(),
-            found_sha1 = sha1.as_str()
-        ),
-        RomProblem::Unreadable(kind) => t!(
-            locale => "error-odyssey2-firmware-unreadable",
-            slot = slot.as_str(),
-            detail = kind.to_string()
-        ),
-    }
-}
-
 fn psx_firmware_text(
     locale: &LocaleSnapshot,
     error: &top_runtime::launch::psx::FirmwareError,
@@ -1085,17 +1053,6 @@ impl Problem {
     /// takes none.
     pub(crate) fn attached_file_helps(&self) -> bool {
         !matches!(&self.kind, ProblemKind::Family(problem) if problem.no_slot().is_some())
-    }
-
-    pub(crate) fn odyssey2_firmware(
-        error: top_runtime::launch::odyssey2::Odyssey2FirmwareError,
-    ) -> Self {
-        let detail = error.to_string();
-        Self {
-            firmware: true,
-            firmware_system: Some(top_ui::game_list::System::Odyssey2),
-            ..Self::typed(ProblemKind::Odyssey2Firmware(error), "", detail)
-        }
     }
 
     pub(crate) fn channelf_firmware(error: top_runtime::launch::channelf::FirmwareError) -> Self {

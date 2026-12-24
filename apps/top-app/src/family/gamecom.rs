@@ -72,6 +72,12 @@ fn firmware_text(locale: &LocaleSnapshot, fault: &FirmwareFault) -> String {
             let names: Vec<_> = images.iter().map(name).collect();
             t!(locale => "error-gamecom-firmware-missing", images = names.join("; "))
         }
+        // The slots of this family say what is wrong in words of their own.
+        FirmwareFault::Wrong { image, sha1, .. } => t!(
+            locale => "error-gamecom-firmware-unusable",
+            image = name(image),
+            detail = sha1.as_str()
+        ),
         FirmwareFault::Unusable { image, detail } => t!(
             locale => "error-gamecom-firmware-unusable",
             image = name(image),

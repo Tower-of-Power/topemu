@@ -7,10 +7,7 @@
 
 use std::{io, num::NonZeroU64, path::PathBuf, sync::Arc};
 
-use top_content::{
-    Family,
-    firmware::{Slot, gamecom::IMAGES},
-};
+use top_content::{Family, firmware::gamecom::IMAGES};
 use top_host_api::{CoreSession, FrameRef, GunGeometry, OptionDef, PortSet, StateError, Time};
 use top_session::{
     GAMECOM_MODEL_KEY, GAMECOM_PALETTE_KEY, GamecomBootError, GamecomFirmware, GamecomPalette,
@@ -96,15 +93,15 @@ impl FamilyRuntime for Gamecom {
 
 fn firmware(
     start: &StartRequest<'_>,
-) -> Result<(GamecomFirmware, Vec<(Slot, PathBuf)>), FirmwareError> {
+) -> Result<(GamecomFirmware, Vec<(Image, Option<PathBuf>)>), FirmwareError> {
     let images = images();
     let files = start.read_firmware(Family::Gamecom, &images)?;
     let (bytes, paths): (Vec<_>, Vec<_>) = files.into_iter().unzip();
     // Each slot has verified its image, so both are there.
     GamecomFirmware::find(bytes.into_iter().map(Vec::into_boxed_slice))
         .map(|firmware| {
-            let slots = images.iter().map(|image| image.slot);
-            (firmware, slots.zip(paths).collect())
+            let paths = paths.into_iter().map(Some);
+            (firmware, images.into_iter().zip(paths).collect())
         })
         .map_err(|_| FirmwareError {
             family: Family::Gamecom,
@@ -119,7 +116,7 @@ struct Start {
     palette: GamecomPalette,
     firmware: GamecomFirmware,
     /// The files of the internal ROM and the system ROM.
-    paths: Vec<(Slot, PathBuf)>,
+    paths: Vec<(Image, Option<PathBuf>)>,
     cartridges: [Option<Arc<[u8]>>; 2],
 }
 
@@ -159,6 +156,7 @@ impl FamilyStart for Start {
                 Model::Original => "Game.com",
                 Model::PocketPro => "Game.com Pocket Pro",
             }),
+            modules: Vec::new(),
             firmware: self.paths.clone(),
         }
     }
@@ -216,7 +214,10 @@ impl RuntimeSession for GamecomSession {
 mod tests {
     use std::path::Path;
 
-    use top_content::{Profile, firmware::gamecom::SYSTEM_LEN};
+    use top_content::{
+        Profile,
+        firmware::{Slot, gamecom::SYSTEM_LEN},
+    };
 
     use super::*;
     use crate::{attachment::image_medium, config::Config, start::Content};

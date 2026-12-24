@@ -58,7 +58,6 @@ pub(crate) mod nes;
 pub(crate) mod ngcd;
 pub(crate) mod ngp;
 pub(crate) mod odyssey;
-pub(crate) mod odyssey2;
 pub(crate) mod overlay;
 pub(crate) mod pce;
 pub(crate) mod pcecd;
@@ -439,7 +438,6 @@ enum Launch {
     Gba(Box<gba::GbaStart>),
     Lynx(Box<lynx::LynxStart>),
     Odyssey(Box<odyssey::OdysseyStart>),
-    Odyssey2(Box<odyssey2::Odyssey2Start>),
     Intv(Box<intv::IntvStart>),
     Vb(vb::VbStart),
     Channelf(Box<channelf::ChannelfStart>),
@@ -1957,9 +1955,6 @@ fn stage_bytes_with_key(
     if resolution.family == Family::Lynx {
         return lynx::stage(config, folders, source, key, bytes, resolution);
     }
-    if resolution.family == Family::Odyssey2 {
-        return odyssey2::stage(config, folders, source, key, bytes, resolution);
-    }
     if let Some(runtime) = top_runtime::family::starting(resolution.family) {
         return family::stage(config, folders, source, key, bytes, resolution, runtime);
     }
@@ -2627,9 +2622,13 @@ impl Staged {
                 let facts = start.facts();
                 info.region = facts.model.map(str::to_owned);
                 let files = facts.firmware.into_iter();
-                info.firmware.extend(
-                    files.map(|(slot, path)| Firmware::File(crate::bios::slot_label(slot).0, path)),
-                );
+                info.firmware.extend(files.map(|(image, path)| {
+                    let name = crate::bios::slot_label(image.slot).0;
+                    match path {
+                        Some(path) => Firmware::File(name, path),
+                        None => Firmware::Known(name.into(), format!("SHA-1 {}", image.sha1)),
+                    }
+                }));
             }
             Launch::Intv(start) => {
                 info.region = Some(start.model_label().into());
@@ -2641,10 +2640,6 @@ impl Staged {
                 info.firmware.push(lynx.diagnostic_firmware());
             }
             Launch::Odyssey(start) => info.region = Some(start.board_label().into()),
-            Launch::Odyssey2(start) => {
-                info.region = Some(start.model_name().into());
-                info.firmware.extend(start.diagnostic_firmware());
-            }
             Launch::Ngp(ngp) => info.region = Some(ngp.console().into()),
             // One model for every country, and no firmware.
             Launch::Vb(_) => {}
@@ -3057,12 +3052,15 @@ impl Staged {
                 path_hint,
                 is_patched,
             }),
-            Launch::Odyssey2(_) => Some(AchievementMedia::Cartridge {
-                console: AchievementConsole::Odyssey2,
-                bytes: &self.bytes,
-                path_hint,
-                is_patched,
-            }),
+            Launch::Family(_) => {
+                let console = crate::family::of(self.family).achievements()?;
+                Some(AchievementMedia::Cartridge {
+                    console,
+                    bytes: &self.bytes,
+                    path_hint,
+                    is_patched,
+                })
+            }
             Launch::A2600(_) => Some(AchievementMedia::Cartridge {
                 console: AchievementConsole::Atari2600,
                 bytes: &self.bytes,
@@ -3503,17 +3501,6 @@ impl Staged {
                 )));
             }
             return lynx
-                .spawn(clock, options, bytes)
-                .map(GameRuntime::new)
-                .map_err(|error| self.refusal(&error));
-        }
-        if let Launch::Odyssey2(start) = &self.launch {
-            if media.is_some() {
-                return Err(self.refusal(&io::Error::other(
-                    "An Odyssey² cartridge cannot start with a companion disc.",
-                )));
-            }
-            return start
                 .spawn(clock, options, bytes)
                 .map(GameRuntime::new)
                 .map_err(|error| self.refusal(&error));

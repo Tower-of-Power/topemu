@@ -266,7 +266,9 @@ fn read_board(config: &Config, key: &str, family: Family, source: &Source) -> Op
         }
         Family::Coleco => Some(crate::launch::coleco::cartridge_status(&bytes).0),
         Family::Lynx => Some(crate::launch::lynx::cartridge_status(config, key, &bytes).0),
-        Family::Odyssey2 => Some(crate::launch::odyssey2::cartridge_status(&bytes).0),
+        Family::Odyssey2 => {
+            Some(crate::launch::family::medium_line(config, key, family, &bytes)?.0)
+        }
         Family::Jaguar => Some(crate::launch::jag::cartridge_status(config, key, &bytes, source).0),
         Family::Atari7800 => crate::launch::a7800::describe_board_short(config, key, &bytes),
         Family::GameBoyAdvance => {
