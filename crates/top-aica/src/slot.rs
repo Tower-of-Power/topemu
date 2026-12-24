@@ -18,7 +18,7 @@
 //! | `0C` | 15..0 | Loop end |
 //! | `10` | 15..11, 10..6, 4..0 | Decay 2 rate, decay 1 rate, attack rate |
 //! | `14` | 14, 13..10, 9..5, 4..0 | Loop start link, key rate scaling, decay level, release rate |
-//! | `18` | 14..11, 10..0 | Octave (signed), frequency number |
+//! | `18` | 14..11, 9..0 | Octave (signed), frequency number |
 //! | `1C` | 15, 14..10, 9..8, 7..5, 4..3, 2..0 | Oscillator reset, frequency, pitch wave, pitch depth, amplitude wave, amplitude depth |
 //! | `20` | 7..4, 3..0 | DSP input level, DSP input select |
 //! | `24` | 11..8, 4..0 | Direct send level, direct pan |
@@ -26,6 +26,11 @@
 //! | `2C..=3C` | 12..0 | Filter levels 0 to 4 |
 //! | `40` | 12..8, 4..0 | Filter attack rate, filter decay 1 rate |
 //! | `44` | 12..8, 4..0 | Filter decay 2 rate, filter release rate |
+//!
+//! The playback step is `2^octave * (1 + frequency / 1024)` samples per output
+//! sample, so the frequency number has ten bits. Consensus \[3] of the crate
+//! header (the sound driver masks the value to ten bits). Bit 10 of `18` has
+//! no documented meaning; [`SlotRegs::raw`] keeps it.
 
 use top_state::pod_struct;
 
@@ -182,10 +187,10 @@ impl SlotRegs {
         field(self.raw[6], 11, 4)
     }
 
-    /// Frequency number.
+    /// Frequency number: the ten-bit fraction of the playback step.
     #[must_use]
     pub const fn frequency_number(&self) -> u16 {
-        field(self.raw[6], 0, 11)
+        field(self.raw[6], 0, 10)
     }
 
     /// DSP input select (which of the 16 mix inputs).

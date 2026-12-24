@@ -121,6 +121,7 @@ members = [
     "crates/top-sm85",
     "crates/top-cp1610",
     "crates/top-agb-ppu",
+    "crates/top-aica",
     "crates/top-aga",
     "crates/top-gb",
     "crates/top-gb-ppu",

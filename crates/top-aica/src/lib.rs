@@ -51,7 +51,9 @@
 //! 4. The ARM sees sound memory at address zero and the register block at
 //!    `0080_0000` of its own address space. Consensus \[2]\[3].
 //! 5. The clock counts seconds from the start of 1950 and is written
-//!    only after the write-enable register is set. Consensus \[2].
+//!    only after the write-enable register is set. The low half is written
+//!    first, because a write to the high half locks the clock again.
+//!    Consensus \[2].
 //!
 //! ## Known unknowns
 //!
@@ -66,14 +68,18 @@
 //! 1. Yamaha, *AICA sound LSI specification*, as distributed in Sega's
 //!    developer documentation: register map, slot parameters, DSP,
 //!    timers and interrupts.
-//! 2. Marcus Comstedt, "Dreamcast Programming: sound" and "real-time
-//!    clock", <https://mc.pp.se/dc/>.
-//! 3. KOS homebrew system library documentation, sound driver notes.
+//! 2. `KallistiOS`, the homebrew system library, real-time clock support
+//!    (`hardware/rtc.c`). <https://github.com/KallistiOS/KallistiOS>
+//! 3. `KallistiOS`, sound processor driver (`sound/arm/aica.c`), same
+//!    repository.
 //! 4. ARM Ltd, *ARM7DI Data Sheet* (ARM DDI 0027).
 //!
 //! Claims marked "recalled" were written from memory of the cited document
 //! in the run that created this crate and must be re-read against it
 //! (plan ticket R-04) before behaviour depends on them.
+
+#![no_std]
+#![forbid(unsafe_code)]
 
 pub mod common;
 pub mod slot;
