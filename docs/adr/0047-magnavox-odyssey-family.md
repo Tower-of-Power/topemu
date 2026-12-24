@@ -219,6 +219,9 @@ accepts only the power switch.
 - **Going back** (ticket T18). The history is the one that every native session
   uses. It keeps field edges with their pictures. A state load and the power
   switch start a new history.
+- **Slots.** A state that the player saves holds a label, the field number, the
+  digest of the card and a small copy of the last picture, as session chunks of
+  the state file. It needs a field that has ended since power-on or a load.
 - **Movies** use the container of [ADR-0042](0042-movie-container.md) and nothing
   of their own. The seat has one console, `odyssey`, with the profile `exact`:
 

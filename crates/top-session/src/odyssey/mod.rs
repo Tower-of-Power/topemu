@@ -18,7 +18,7 @@ use top_core::{
     av::{FieldPrefix, FieldWriter},
     odyssey::{
         Config, FieldTarget, MAX_ROWS, MAX_SPANS, Machine, Odyssey, OdysseyExt, PowerOnError,
-        TICKS_PER_SECOND,
+        TICKS_PER_SECOND, card_digest,
     },
 };
 use top_host_api::{
@@ -32,7 +32,7 @@ use top_state::file::{self, Directory};
 
 use crate::{
     Capture,
-    state::{file_error, positional_error},
+    state::{encode_slot, file_error, positional_error, thumbnail},
     system::{SAMPLE_RATE, stopped},
 };
 
@@ -56,6 +56,8 @@ use present::Picture;
 use timeline::History;
 
 const MAGIC: &[u8; 8] = b"TOPODY1\x01";
+/// The label and the picture of a slot.
+const SLOT_CHUNKS: usize = 2;
 const HZ: NonZeroU64 = NonZeroU64::new(TICKS_PER_SECOND).unwrap();
 
 const CAPS: SessionCaps = SessionCaps {
@@ -238,20 +240,50 @@ impl OdysseySession {
         bytes.resize(MAGIC.len() + bound, 0);
         let len = self
             .system
-            .odyssey_save_file(&mut bytes[MAGIC.len()..], &mut scratch)
+            .odyssey_save_file(&mut bytes[MAGIC.len()..], &mut scratch, &[])
             .map_err(file_error)?;
         bytes.truncate(MAGIC.len() + len);
         Ok(bytes)
     }
 
-    /// Replace the machine with a saved one of the same launch. The machine
-    /// is left alone if the state is refused.
+    /// Whether [`Self::save_slot`] has a picture to keep. There is none before
+    /// the first whole field after power-on or a load.
+    #[must_use]
+    pub const fn slot_ready(&self) -> bool {
+        self.shown.is_some()
+    }
+
+    /// A state file with a label and the last picture, as the desktop's slots
+    /// list them. It has no `MAGIC`: the container starts the file.
+    ///
+    /// # Errors
+    /// Refuses a cut without a picture.
+    pub fn save_slot(&self, label: &str) -> Result<Vec<u8>, StateError> {
+        let info = self.shown.as_ref().ok_or(StateError::Invalid)?;
+        let mut scratch = self.system.state_scratch();
+        let (bound, _) = self
+            .system
+            .odyssey_file_requirements(&mut scratch)
+            .map_err(file_error)?;
+        encode_slot(
+            info.index,
+            card_digest(&self.config().links),
+            label,
+            &thumbnail(self.picture.frame(info)),
+            bound,
+            |out, chunks| self.system.odyssey_save_file(out, &mut scratch, chunks),
+        )
+    }
+
+    /// Replace the machine with a saved one of the same launch, from
+    /// [`Self::save_bytes`] or [`Self::save_slot`]. The machine is left alone
+    /// if the state is refused.
     ///
     /// # Errors
     /// Refuses foreign or damaged states and unsupported contexts.
     pub fn load_bytes(&mut self, context: StateContext, bytes: &[u8]) -> Result<(), StateError> {
         check_context(context)?;
-        let bytes = bytes.strip_prefix(MAGIC).ok_or(StateError::Incompatible)?;
+        let bytes = bytes.strip_prefix(MAGIC).unwrap_or(bytes);
         if file::image_epoch(bytes).map_err(file_error)? != self.system.behaviour_epoch() {
             return Err(StateError::Incompatible);
         }
@@ -260,7 +292,7 @@ impl OdysseySession {
             .system
             .odyssey_file_requirements(&mut scratch)
             .map_err(file_error)?;
-        let mut directory = Directory::try_new(chunks).map_err(file_error)?;
+        let mut directory = Directory::try_new(chunks + SLOT_CHUNKS).map_err(file_error)?;
         self.system
             .odyssey_load_file(bytes, &mut scratch, &mut directory)
             .map_err(file_error)?;

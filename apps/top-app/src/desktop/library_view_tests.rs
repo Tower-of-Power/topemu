@@ -1171,7 +1171,7 @@ fn an_odyssey_card_starts_from_the_library_and_keeps_its_states() {
     let first = game(&mut app).slot_path(slot);
     let saved = game(&mut app).core.runtime.status().cut;
     app.game_command(ShellCommand::SaveSlot(slot)).unwrap();
-    wait_for("the state of card 1", || {
+    wait_for("the saved slot of card 1", || {
         pump(&mut app);
         game(&mut app).slots[slot.index()].is_some()
     });
@@ -1199,7 +1199,7 @@ fn an_odyssey_card_starts_from_the_library_and_keeps_its_states() {
     }
     assert_ne!(game(&mut app).core.runtime.status().cut, saved);
     app.game_command(ShellCommand::LoadSlot(slot)).unwrap();
-    wait_for("the state of card 1", || {
+    wait_for("the loaded state of card 1", || {
         game(&mut app).core.runtime.status().cut == saved
     });
     app.close().unwrap();

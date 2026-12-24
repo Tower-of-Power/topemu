@@ -458,6 +458,31 @@ fn a_state_continues_the_run_it_was_saved_in() {
 }
 
 #[test]
+fn a_slot_has_a_label_and_the_picture() {
+    let mut session = locked(Card::Card1);
+    assert!(!session.slot_ready());
+    assert!(session.save_slot("early").is_err());
+    run(&mut session, SETTLED);
+    let slot = session.save_slot("Slot 1").unwrap();
+    let mut directory = top_state::file::Directory::new(64);
+    let info = crate::inspect_slot(&slot, &mut directory).unwrap();
+    assert_eq!((info.label, info.field), ("Slot 1", SETTLED as u64 - 1));
+    let mut colours = info.thumbnail_rgb.chunks_exact(3);
+    let first = colours.next();
+    assert!(colours.any(|colour| Some(colour) != first), "no shapes");
+
+    let hash = session.state_hash().unwrap();
+    run(&mut session, 2);
+    session.load_bytes(StateContext::File, &slot).unwrap();
+    assert_eq!(session.state_hash().unwrap(), hash);
+    assert!(!session.slot_ready(), "a load has no picture yet");
+    run(&mut session, 1);
+    assert!(session.slot_ready());
+    let mut other = locked(Card::Card2);
+    assert!(other.load_bytes(StateContext::File, &slot).is_err());
+}
+
+#[test]
 fn the_power_switch_starts_over() {
     let mut session = locked(Card::Card1);
     let new = session.state_hash().unwrap();
