@@ -4,7 +4,7 @@
 
 use top_state::Pod;
 
-use crate::processor::ClockOrigin;
+use crate::processor::{NmiLine, SystemClock};
 
 /// The instance path of the board.
 pub const BOARD_PATH: [u8; 4] = [0, 0, 0, 0];
@@ -16,5 +16,8 @@ pub const BOARD_VERSION: u16 = 1;
 pub struct BoardScalars {
     /// The relation of both processors to the time of the board.
     #[id(1)]
-    pub clock: ClockOrigin,
+    pub clock: SystemClock,
+    /// The NMI line of the master.
+    #[id(2)]
+    pub nmi: NmiLine,
 }

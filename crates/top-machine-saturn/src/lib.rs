@@ -21,6 +21,7 @@
 //!
 //! - U-4800: the exact system clocks.
 //! - U-4851: what the processors see while the clock settles after a change.
+//! - U-4852: how long the SMPC holds the NMI line low.
 //!
 //! # References
 //!

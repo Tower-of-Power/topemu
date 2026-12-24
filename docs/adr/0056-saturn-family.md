@@ -96,6 +96,34 @@ instructions, not a constant.
 > `both_processors_take_the_new_clock_at_the_same_edge`,
 > `a_state_cut_around_a_change_goes_on_the_same` and
 > `an_interrupt_of_another_clock_is_taken_after_its_instant`.
+>
+> A change that comes before both processors have passed the last edge is kept,
+> saved, and made at the first step at which they have. The program does not see
+> this: the SMPC command ends with its documented timing and status. A program
+> cannot reach the case either. The command takes 100 ms or more (SMPC User's
+> Manual ST-169-R1, p. 18), at least 2.6 million clocks, and the processors are
+> never further apart than one instruction with its waits. On the hardware the
+> command also switches the slave off, puts VDP1, VDP2, SCU and SCSP in their
+> power-on state, keeps the CD block and the work RAM, and loses the VRAM (pp.
+> 30 and 31). The old length for the processor behind is the general case, which
+> the model keeps correct whether or not software can reach it. Tests:
+> `a_second_change_waits_for_both_processors_and_is_then_made` and
+> `a_slave_that_is_off_holds_no_change_up`.
+
+> **Note, 2026-12-24, NMI.** `top-sh7604` takes NMI as a level and finds the
+> edge by comparison. ADR-0004 §2.3 asks for a received edge with an identity,
+> so this deviates from its form. The purpose, that no edge is lost and none is
+> taken twice, is kept by the board. The line of the master is board state
+> (level and tick of the last change), and the board shows the processor both
+> edges at their clock before the processor runs on. The low time is three
+> clocks, the shortest pulse in the SH7604 Hardware Manual (table 15.5), because
+> no document gives the SMPC's own (U-4852). A second edge before the first is
+> taken adds nothing. The manual shows one request, cleared when it is taken
+> (section 5.7, figure 5.10), and does not mention a second edge that is kept.
+> Tests: `the_shortest_nmi_pulse_is_taken_exactly_once`,
+> `a_state_cut_inside_an_nmi_pulse_gives_one_nmi` and
+> `a_second_pulse_before_the_first_is_taken_adds_nothing`. The received form
+> comes with issue #3684.
 
 **The ratios are a modelling choice**, because the hardware has none between
 these oscillators. The audio clock is exact and the others are rounded to it:

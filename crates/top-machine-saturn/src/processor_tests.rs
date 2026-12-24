@@ -10,7 +10,10 @@ use top_sh7604::{
 use top_state::{Pod, Put, Stateful, file};
 use top_time::{DomainId, SaturnClock, SaturnStandard, SaturnTimebase, Time};
 
-use crate::processor::{Answer, Board, ClockOrigin, Line, LocalTime, Pins, Request, reached, run};
+use crate::processor::{
+    Answer, Board, ClockOrigin, Line, LocalTime, NmiLine, Pins, Request, SystemClock, drive_nmi,
+    reached, run,
+};
 use crate::state::{BOARD_CHUNK, BOARD_VERSION, BoardScalars};
 
 const NTSC: SaturnTimebase = SaturnTimebase::new(SaturnStandard::Ntsc);
@@ -278,7 +281,8 @@ fn load<T: Pod, U: Pod>(value: &T, into: &mut U) {
 struct Pair {
     cpus: [Sh7604; 2],
     ram: Ram,
-    origin: ClockOrigin,
+    clock: SystemClock,
+    pins: [Pins; 2],
 }
 
 fn processor(master: u8) -> Sh7604 {
@@ -301,8 +305,15 @@ impl Pair {
                 free: clocks(0),
                 seen: Vec::new(),
             },
-            origin: ClockOrigin::power_on(time, setting),
+            clock: SystemClock::power_on(time, setting),
+            pins: [Pins::IDLE; 2],
         }
+    }
+
+    /// Make a clock change now.
+    fn change(&mut self, time: SaturnTimebase, setting: SaturnClock) -> Option<LocalTime> {
+        self.clock.request(setting);
+        self.clock.settle(time, self.reached(), true)
     }
 
     fn reached(&self) -> [LocalTime; 2] {
@@ -312,18 +323,28 @@ impl Pair {
     /// One stop point of the processor that is behind; the first on a tie.
     fn step(&mut self) {
         let [first, second] = self.reached();
-        let cpu = &mut self.cpus[usize::from(second < first)];
-        let until = clocks(u64::MAX / 7);
-        run(cpu, &mut self.ram, &self.origin, &Pins::IDLE, until, 1);
+        self.step_one(usize::from(second < first), clocks(u64::MAX / 7));
+    }
+
+    fn step_one(&mut self, index: usize, until: LocalTime) {
+        let origin = self.clock.origin();
+        let pins = &self.pins[index];
+        run(&mut self.cpus[index], &mut self.ram, origin, pins, until, 1);
     }
 
     /// The same machine, built again from saved bytes.
     fn restored(&self, time: SaturnTimebase) -> Self {
         let mut board = BoardScalars {
-            clock: ClockOrigin::power_on(time, SLOW),
+            clock: SystemClock::power_on(time, SLOW),
+            nmi: NmiLine::IDLE,
         };
-        load(&BoardScalars { clock: self.origin }, &mut board);
+        let saved = BoardScalars {
+            clock: self.clock,
+            nmi: self.pins[0].nmi,
+        };
+        load(&saved, &mut board);
         assert!(board.clock.is_valid(time));
+        assert!(board.nmi.is_valid(time, board.clock.origin()));
         let cpus = [0, 1].map(|index: u8| {
             let old = &self.cpus[usize::from(index)];
             let mut image = Box::new(*old.state());
@@ -339,13 +360,21 @@ impl Pair {
         Self {
             cpus,
             ram: self.ram.clone(),
-            origin: board.clock,
+            clock: board.clock,
+            pins: [
+                Pins {
+                    nmi: board.nmi,
+                    ..Pins::IDLE
+                },
+                Pins::IDLE,
+            ],
         }
     }
 
     fn same_as(&self, other: &Self) {
         assert_eq!(self.reached(), other.reached());
-        assert_eq!(self.origin, other.origin);
+        assert_eq!(self.clock, other.clock);
+        assert_eq!(self.pins, other.pins);
         assert_eq!(self.ram.seen, other.ram.seen);
         assert_eq!(self.ram.bytes, other.ram.bytes);
         for (cpu, peer) in self.cpus.iter().zip(&other.cpus) {
@@ -371,8 +400,7 @@ fn run_with_changes(
     for step in 0..STEPS {
         for &(at, setting) in changes {
             if at == step {
-                let reached = pair.reached();
-                edges.push(pair.origin.change(time, setting, reached).unwrap());
+                edges.push(pair.change(time, setting).unwrap());
             }
         }
         pair.step();
@@ -431,7 +459,7 @@ fn both_processors_take_the_new_clock_at_the_same_edge() {
         pair.step();
     }
     let [first, second] = pair.reached();
-    let edge = pair.origin.change(NTSC, FAST, [first, second]).unwrap();
+    let edge = pair.change(NTSC, FAST).unwrap();
     assert_eq!(edge, first.max(second));
     // No request so far lies beyond the edge.
     assert!(pair.ram.seen.iter().all(|access| access.clock < edge));
@@ -472,8 +500,7 @@ fn a_state_cut_around_a_change_goes_on_the_same() {
                 pair = pair.restored(NTSC);
             }
             if step == CHANGE {
-                let reached = pair.reached();
-                assert!(pair.origin.change(NTSC, FAST, reached).is_some());
+                assert!(pair.change(NTSC, FAST).is_some());
             }
             if step == cut && changed {
                 pair = pair.restored(NTSC);
@@ -494,14 +521,14 @@ fn an_interrupt_of_another_clock_is_taken_after_its_instant() {
     // mov #0, r0; ldc r0, sr; bra self; nop: open the mask and wait.
     ram[CODE..CODE + 8].copy_from_slice(&[0xE0, 0x00, 0x40, 0x0E, 0xAF, 0xFE, 0x00, 0x09]);
     let at = Time::saturn(NTSC.sound_sample() + 1);
-    let since = pair.origin.clock_at(at);
+    let since = pair.clock.origin().clock_at(at);
     let irl = Line {
         level: 0,
         since,
         edge_id: 1,
     };
     let [cpu, _] = &mut pair.cpus;
-    let origin = pair.origin;
+    let origin = *pair.clock.origin();
     // Up to the edge the pin is idle.
     run(cpu, &mut pair.ram, &origin, &Pins::IDLE, since, u32::MAX);
     assert_eq!(cpu.last_interrupt(), None);
@@ -518,4 +545,194 @@ fn an_interrupt_of_another_clock_is_taken_after_its_instant() {
     assert!(taken >= since && taken <= since.after(60));
     assert!(origin.time_of(taken).edge >= at.edge);
     assert!((0x180..0x188).contains(&cpu.state().regs.pc));
+}
+
+#[test]
+fn a_second_change_waits_for_both_processors_and_is_then_made() {
+    // The first processor is far ahead, as after one long access.
+    let mut pair = Pair::new(NTSC, SLOW);
+    for _ in 0..500 {
+        pair.step_one(0, clocks(u64::MAX / 7));
+    }
+    let first = pair.change(NTSC, FAST).unwrap();
+    assert_eq!(first, pair.reached()[0]);
+    let short = *pair.clock.origin();
+    // It is taken at once, and nothing refuses it.
+    assert_eq!(pair.change(NTSC, SLOW), None);
+    assert!(pair.clock.is_waiting() && pair.clock.is_valid(NTSC));
+    assert_eq!(*pair.clock.origin(), short);
+    // A state cut while it waits goes on the same.
+    let mut cut = pair.restored(NTSC);
+    let settle = |pair: &mut Pair| loop {
+        let before = pair.reached();
+        if let Some(edge) = pair.clock.settle(NTSC, before, true) {
+            return edge;
+        }
+        assert!(before[1] < first);
+        pair.step();
+    };
+    let second = settle(&mut pair);
+    assert_eq!(settle(&mut cut), second);
+    assert!(!pair.clock.is_waiting());
+    // Made at the first step at which both had passed the edge before.
+    let [ahead, behind] = pair.reached();
+    assert!(behind >= first);
+    assert_eq!(second, ahead.max(behind));
+    for _ in 0..500 {
+        pair.step();
+        cut.step();
+    }
+    cut.same_as(&pair);
+    for master in [0, 1] {
+        let own = pair.ram.seen.iter().filter(|seen| seen.master == master);
+        assert!(own.map(|seen| seen.at.edge).is_sorted());
+    }
+}
+
+#[test]
+fn a_slave_that_is_off_holds_no_change_up() {
+    let mut clock = SystemClock::power_on(NTSC, SLOW);
+    // It stopped at clock 40 and the master goes on.
+    for (master, setting) in [(1_000, FAST), (2_000, SLOW), (3_000, FAST)] {
+        clock.request(setting);
+        let edge = clock.settle(NTSC, [clocks(master), clocks(40)], false);
+        assert_eq!(edge, Some(clocks(master)));
+    }
+    // What it asked for ahead of the master still lies before the edge.
+    clock.request(SLOW);
+    let edge = clock.settle(NTSC, [clocks(4_000), clocks(4_020)], false);
+    assert_eq!(edge, Some(clocks(4_020)));
+    clock.request(FAST);
+    let reached = [clocks(4_019), clocks(4_020)];
+    assert_eq!(clock.settle(NTSC, reached, false), None);
+}
+
+const NMI_COUNT: usize = 0x208;
+/// Counts at `NMI_COUNT` with registers that `PROGRAM` leaves alone.
+const NMI_HANDLER: [u16; 7] = [
+    0xE502, // mov #2, r5
+    0x4518, // shll8 r5
+    0x5652, // mov.l @(8, r5), r6
+    0x7601, // add #1, r6
+    0x1562, // mov.l r6, @(8, r5)
+    0x002B, // rte
+    0x0009, // nop
+];
+
+/// A pair whose master runs alone and counts its NMIs.
+fn nmi_rig() -> Pair {
+    let mut pair = Pair::new(NTSC, FAST);
+    let ram = &mut pair.ram.bytes[0];
+    ram[4 * 11..4 * 11 + 4].copy_from_slice(&0x180_u32.to_be_bytes());
+    for (cell, word) in ram[0x180..].chunks_exact_mut(2).zip(NMI_HANDLER) {
+        cell.copy_from_slice(&word.to_be_bytes());
+    }
+    pair
+}
+
+impl Pair {
+    fn nmi_count(&self) -> u32 {
+        let cell = &self.ram.bytes[0][NMI_COUNT..NMI_COUNT + 4];
+        u32::from_be_bytes(cell.try_into().unwrap())
+    }
+
+    fn drive(&mut self, high: bool, at: LocalTime) {
+        let origin = *self.clock.origin();
+        drive_nmi(&mut self.cpus[0], &mut self.pins[0], &origin, high, at);
+    }
+
+    fn master_until(&mut self, until: LocalTime) {
+        while reached(&self.cpus[0]) < until {
+            self.step_one(0, until);
+        }
+    }
+}
+
+#[test]
+fn the_shortest_nmi_pulse_is_taken_exactly_once() {
+    // Every phase of the loop, which is shorter than this.
+    for fall in 1_000..1_100 {
+        let mut pair = nmi_rig();
+        pair.master_until(clocks(fall));
+        pair.drive(false, clocks(fall));
+        let rise = pair.pins[0].nmi.release_at(pair.clock.origin()).unwrap();
+        // The shortest low time that the manual of the processor allows.
+        assert_eq!(rise, clocks(fall + 3));
+        pair.master_until(rise);
+        pair.drive(true, rise);
+        assert_eq!(pair.pins[0].nmi.release_at(pair.clock.origin()), None);
+        pair.master_until(clocks(3_000));
+        assert_eq!(pair.nmi_count(), 1, "fall at clock {fall}");
+        // One more pulse is one more NMI.
+        pair.drive(false, clocks(3_000));
+        pair.drive(true, clocks(3_003));
+        pair.master_until(clocks(4_000));
+        assert_eq!(pair.nmi_count(), 2);
+    }
+}
+
+#[test]
+fn a_pulse_right_after_power_on_is_seen() {
+    let mut pair = nmi_rig();
+    pair.drive(false, clocks(0));
+    pair.drive(true, clocks(3));
+    pair.master_until(clocks(1_000));
+    assert_eq!(pair.nmi_count(), 1);
+}
+
+#[test]
+fn a_state_cut_inside_an_nmi_pulse_gives_one_nmi() {
+    const FALL: LocalTime = clocks(1_000);
+    const RISE: LocalTime = clocks(1_120);
+    // A long pulse, so that the processor takes the NMI before the rise. The
+    // state is cut `cut` steps after the fall.
+    let go = |cut: Option<usize>| {
+        let mut pair = nmi_rig();
+        pair.master_until(FALL);
+        pair.drive(false, FALL);
+        let mut taken = None;
+        let mut step = 0;
+        while reached(&pair.cpus[0]) < RISE {
+            if cut == Some(step) {
+                taken = Some(pair.cpus[0].last_interrupt().is_some());
+                pair = pair.restored(NTSC);
+            }
+            pair.step_one(0, RISE);
+            step += 1;
+        }
+        pair.drive(true, RISE);
+        if cut == Some(step) {
+            pair = pair.restored(NTSC);
+        }
+        pair.master_until(clocks(2_000));
+        (pair, taken, step)
+    };
+    let (whole, _, steps) = go(None);
+    assert_eq!(whole.nmi_count(), 1);
+    let mut before = 0;
+    let mut after = 0;
+    for cut in 0..=steps {
+        let (pair, taken, _) = go(Some(cut));
+        pair.same_as(&whole);
+        match taken {
+            Some(false) => before += 1,
+            Some(true) => after += 1,
+            None => {}
+        }
+    }
+    // Cuts before the NMI was taken, and between that and the rise.
+    assert!(before > 0 && after > 0);
+}
+
+#[test]
+fn a_second_pulse_before_the_first_is_taken_adds_nothing() {
+    // The processor is inside one long access during both pulses.
+    let mut pair = nmi_rig();
+    pair.master_until(clocks(1_000));
+    for (high, at) in [(false, 0), (true, 3), (false, 6), (true, 9)] {
+        pair.drive(high, clocks(1_000 + at));
+        pair = pair.restored(NTSC);
+    }
+    pair.master_until(clocks(2_000));
+    assert_eq!(pair.nmi_count(), 1);
 }

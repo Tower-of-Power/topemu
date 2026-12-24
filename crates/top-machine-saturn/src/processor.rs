@@ -29,7 +29,17 @@
 //!    the board never goes back. The processor behind finishes the clocks up to
 //!    the edge at their old length. No clock is lost or added, so the on-chip
 //!    timers and the open occupancy of the bus, which are counts of clocks, go
-//!    on unchanged. The next change waits until both have passed the edge.
+//!    on unchanged.
+//!
+//!    A change that comes before both have passed the last edge is kept in
+//!    [`SystemClock`] and made at the first step at which they have. The program
+//!    sees none of this, because the SMPC command ends with its own timing and
+//!    status. A program cannot get there either. The SMPC takes 100 ms or more
+//!    for the command (\[1] p. 18), at least 2.6 million clocks, and the
+//!    processors are never further apart than one instruction with its waits.
+//!    The hardware also switches the slave off and puts the SCU, VDP1, VDP2 and
+//!    SCSP in their power-on state (\[1] pp. 30-31). The rule keeps the general
+//!    case right, whether or not software can reach it.
 //! 2. **Instants of other clocks.** The sound chip, the SMPC and the CD block
 //!    keep their own exact time. Only the instant at which a processor's pin
 //!    sees them is rounded, up to the next edge of the system clock. The delay
@@ -47,6 +57,20 @@
 //! 5. **DMA.** The controller inside a processor has its own time, which lags
 //!    while it is idle. The caller of `Sh7604::run_dma_at` passes the clock
 //!    that the processor has reached as the lower bound of a new transfer.
+//! 6. **NMI.** The processor finds the edge by comparing levels, so a pulse
+//!    between two observations would be lost. The board therefore keeps the line
+//!    ([`NmiLine`], saved) and moves it only through [`drive_nmi`], which shows
+//!    the processor each edge at its clock before the processor runs on. The
+//!    same level shown twice is no edge, so a cut cannot take one twice. The
+//!    line stays low for [`NMI_LOW_CLOCKS`]. A second edge before the first is
+//!    taken adds nothing: \[2] figure 5.10 shows one request, cleared after the
+//!    decoding stage of the instruction that the exception replaces.
+//!
+//! # References
+//!
+//! 1. Sega, *SMPC User's Manual*, document ST-169-R1-072694.
+//! 2. Hitachi, *SH7604 Hardware Manual*, ADE-602-085C Rev. 4.0: sections 5.2.1
+//!    and 5.7 (NMI, printed pp. 82 and 103) and table 15.5 (p. 402).
 
 use top_bus::{
     Access, AsyncIn, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, Received,
@@ -159,7 +183,7 @@ impl ClockOrigin {
     /// reached, and return that edge. `None`: a processor has yet to pass the
     /// edge of the change before, and nothing is changed.
     #[must_use = "a refused change has to be made later"]
-    pub fn change(
+    pub(crate) fn change(
         &mut self,
         time: SaturnTimebase,
         setting: SaturnClock,
@@ -193,8 +217,78 @@ impl ClockOrigin {
             .all(|&ticks| ticks == short || ticks == long)
             && self.tick < time.horizon()
             && longer.is_some_and(|excess| {
-                excess.is_multiple_of(long - short) && excess / (long - short) <= clocks
+                excess % (long - short) == 0 && excess / (long - short) <= clocks
             })
+    }
+}
+
+/// The clock of both processors: its origin, and a change that has to wait
+/// (rule 1). Saved. A loaded value must pass [`Self::is_valid`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub struct SystemClock {
+    #[id(1)]
+    origin: ClockOrigin,
+    /// 0 none, 1 to 352 dots, 2 to 320 dots.
+    #[id(2)]
+    waiting: u8,
+}
+
+impl SystemClock {
+    #[must_use]
+    pub const fn power_on(time: SaturnTimebase, setting: SaturnClock) -> Self {
+        Self {
+            origin: ClockOrigin::power_on(time, setting),
+            waiting: 0,
+        }
+    }
+
+    #[must_use]
+    pub const fn origin(&self) -> &ClockOrigin {
+        &self.origin
+    }
+
+    /// The SMPC has ended a clock change command. [`Self::settle`] makes the
+    /// change.
+    pub const fn request(&mut self, setting: SaturnClock) {
+        self.waiting = match setting {
+            SaturnClock::Dots352 => 1,
+            SaturnClock::Dots320 => 2,
+        };
+    }
+
+    /// Whether [`Self::settle`] has something to do.
+    #[must_use]
+    pub const fn is_waiting(&self) -> bool {
+        self.waiting != 0
+    }
+
+    /// Between two steps: make the change that waits, if both processors have
+    /// passed the edge of the one before. Returns the edge of a change made. A
+    /// slave that is off does not run and holds nothing up.
+    pub fn settle(
+        &mut self,
+        time: SaturnTimebase,
+        [master, slave]: [LocalTime; 2],
+        slave_on: bool,
+    ) -> Option<LocalTime> {
+        let setting = match self.waiting {
+            0 => return None,
+            1 => SaturnClock::Dots352,
+            _ => SaturnClock::Dots320,
+        };
+        let slave = if slave_on {
+            slave
+        } else {
+            slave.max(self.origin.clock)
+        };
+        let edge = self.origin.change(time, setting, [master, slave])?;
+        self.waiting = 0;
+        Some(edge)
+    }
+
+    #[must_use]
+    pub fn is_valid(&self, time: SaturnTimebase) -> bool {
+        self.origin.is_valid(time) && self.waiting <= 2
     }
 }
 
@@ -250,12 +344,58 @@ pub struct ResetLine {
     pub released: Option<LocalTime>,
 }
 
+/// How long the SMPC holds NMI low, in system clocks: the shortest pulse that
+/// the processor takes (\[2] table 15.5). The real length is U-4852.
+pub const NMI_LOW_CLOCKS: u64 = 3;
+
+/// The NMI line of a processor (rule 6). Saved for the master; that of the
+/// slave stays high.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub struct NmiLine {
+    #[id(1)]
+    high: bool,
+    /// The tick of the last change, which is a clock edge.
+    #[id(2)]
+    changed: u64,
+}
+
+impl NmiLine {
+    /// High since power on.
+    pub const IDLE: Self = Self {
+        high: true,
+        changed: 0,
+    };
+
+    #[must_use]
+    pub const fn is_high(&self) -> bool {
+        self.high
+    }
+
+    /// The clock at which a low line goes high again.
+    #[must_use]
+    pub const fn release_at(&self, origin: &ClockOrigin) -> Option<LocalTime> {
+        if self.high {
+            None
+        } else {
+            let fall = origin.clock_at(Time::saturn(self.changed));
+            Some(fall.after(NMI_LOW_CLOCKS))
+        }
+    }
+
+    /// Whether a loaded line fits the clock it was saved with.
+    #[must_use]
+    pub fn is_valid(&self, time: SaturnTimebase, origin: &ClockOrigin) -> bool {
+        let at = Time::saturn(self.changed);
+        self.changed < time.horizon()
+            && (self.high || origin.time_of(origin.clock_at(at)).edge == self.changed)
+    }
+}
+
 /// The input pins of one processor.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Pins {
     pub reset: ResetLine,
-    /// High when idle.
-    pub nmi: bool,
+    pub nmi: NmiLine,
     /// The four IRL pins, active low: 15 when idle.
     pub irl: Line,
 }
@@ -271,7 +411,7 @@ impl Pins {
             },
             released: None,
         },
-        nmi: true,
+        nmi: NmiLine::IDLE,
         irl: Line {
             level: 15,
             since: LocalTime::from_clocks(0),
@@ -291,7 +431,7 @@ impl Pins {
                     None => None,
                 },
             },
-            nmi: self.nmi,
+            nmi: self.nmi.high,
             irl: Received {
                 level: self.irl.level,
                 since: self.irl.since.units(),
@@ -329,6 +469,26 @@ pub fn run<B: Board>(
     cpu.run(&mut bus, &pins.inputs(), limit)
 }
 
+/// Move the NMI line of a processor and show it the edge (rule 6). The caller
+/// does this for the fall and for the rise, before the processor runs on.
+pub fn drive_nmi(
+    cpu: &mut Sh7604,
+    pins: &mut Pins,
+    origin: &ClockOrigin,
+    high: bool,
+    at: LocalTime,
+) {
+    // The level so far, in case the processor has not run since power on.
+    cpu.observe_pins_at(&pins.inputs(), at.units());
+    if pins.nmi.high != high {
+        pins.nmi = NmiLine {
+            high,
+            changed: origin.time_of(at).edge,
+        };
+        cpu.observe_pins_at(&pins.inputs(), at.units());
+    }
+}
+
 struct ProcessorBus<'a, B> {
     board: &'a mut B,
     origin: &'a ClockOrigin,
@@ -337,10 +497,7 @@ struct ProcessorBus<'a, B> {
 
 impl<B: Board> ProcessorBus<'_, B> {
     fn access(&mut self, request: &CycleReq, line_beat: Option<u8>) -> Access {
-        debug_assert!(
-            request.request.edge.is_multiple_of(UNITS),
-            "a request off a clock"
-        );
+        debug_assert!(request.request.edge % UNITS == 0, "a request off a clock");
         let clock = LocalTime::from_units(request.request.edge);
         let answer = self.board.access(&Request {
             master: request.master,
