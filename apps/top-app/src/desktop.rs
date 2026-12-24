@@ -14,6 +14,8 @@ mod diagnostics;
 mod disc;
 mod ereader;
 mod events;
+#[cfg(test)]
+mod family_tables_tests;
 mod fonts;
 mod game_runtime;
 mod game_switch;

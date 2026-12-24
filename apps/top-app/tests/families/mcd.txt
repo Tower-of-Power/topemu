@@ -1,0 +1,7 @@
+system sega.mcd "Sega - Mega CD & Sega CD" "Mega CD" MCD 2fb5a8 catalog
+page sega.mcd shader.sega.mcd layout=MegaDrive console=Shared_with_Mega_Drive,_Mega_CD,_32X,_32X_CD_and_Mega_LD. controls=Shared_with_Mega_Drive,_Mega_CD,_32X,_32X_CD_and_Mega_LD. enhanced-psg=false
+options sega.mcd as=sega.md
+bios sega.mcd mega_cd_usa mega_cd_europe mega_cd_japan
+bios-row mega_cd_europe "Mega CD BIOS · Europe"
+bios-row mega_cd_japan "Mega CD BIOS · Japan"
+bios-row mega_cd_usa "Mega CD BIOS · USA"

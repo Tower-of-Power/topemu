@@ -1169,7 +1169,8 @@ mod tests {
     fn every_family_option_has_a_class() {
         let desktop = DesktopOptions::default();
         let mut rows: Vec<_> = System::CATALOG
-            .into_iter()
+            .iter()
+            .copied()
             .flat_map(|system| {
                 let schema = desktop.for_system(system).schema().to_vec();
                 schema
@@ -1232,7 +1233,7 @@ mod tests {
     #[test]
     fn explicit_resolver_covers_all_catalog_systems_and_disc_and_sg_paths() {
         let desktop = DesktopOptions::default();
-        for system in System::CATALOG {
+        for &system in System::CATALOG {
             let (options, meta) = desktop.resolve(system);
             assert_eq!(meta.id, system);
             assert_eq!(meta.shader_key, shader_key(system));
@@ -1539,7 +1540,7 @@ mod tests {
 
     #[test]
     fn system_shader_keys_are_the_stable_library_ids() {
-        for system in System::ROWS {
+        for &system in System::ROWS {
             let key = shader_key(system);
             assert_eq!(key, format!("shader.{}", system.info().key), "{system:?}");
             assert!(is_shader_key(key), "{key}");

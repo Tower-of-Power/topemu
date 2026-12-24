@@ -397,8 +397,8 @@ Each of these is a later ticket of the plan, or no part of it:
 ## Unverified and open questions
 
 - **UNVERIFIED**: the machine is not written, so nothing in §§3 to 7 has been
-  built or run. This includes the scheduler and the repeated step.
-- **UNVERIFIED**: the capacity of the record in §5.
+  built or run, but for the repeated step of §5 on a test board. This includes
+  the scheduler.
 - **UNVERIFIED**: no firmware has run on this board.
 - Hardware questions: [U-4700](../unknowns/U-4700-marty-386-features-used.md),
   [U-4704](../unknowns/U-4704-marty-high-rate-modes-in-ntsc-field.md),

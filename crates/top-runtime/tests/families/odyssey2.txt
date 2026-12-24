@@ -1,0 +1,113 @@
+family odyssey2 "Odyssey² / Videopac" frame-cut=1
+picker odyssey2 "Odyssey² / Videopac"
+firmware odyssey2-c52-firmware 1024
+firmware odyssey2-characters 512
+firmware odyssey2-firmware 1024
+layout odyssey2_bindings game_odyssey2_bindings ports=2
+default odyssey2_bindings 00 {"control":{"Gamepad":[0,"Up"]},"port":"One","button":"Up"}
+default odyssey2_bindings 01 {"control":{"Key":82},"port":"One","button":"Up"}
+default odyssey2_bindings 02 {"control":{"Gamepad":[0,"Down"]},"port":"One","button":"Down"}
+default odyssey2_bindings 03 {"control":{"Key":81},"port":"One","button":"Down"}
+default odyssey2_bindings 04 {"control":{"Gamepad":[0,"Left"]},"port":"One","button":"Left"}
+default odyssey2_bindings 05 {"control":{"Key":80},"port":"One","button":"Left"}
+default odyssey2_bindings 06 {"control":{"Gamepad":[0,"Right"]},"port":"One","button":"Right"}
+default odyssey2_bindings 07 {"control":{"Key":79},"port":"One","button":"Right"}
+default odyssey2_bindings 08 {"control":{"Gamepad":[0,"B"]},"port":"One","button":"B"}
+default odyssey2_bindings 09 {"control":{"Key":4},"port":"One","button":"B"}
+default odyssey2_bindings 10 {"control":{"Gamepad":[1,"Up"]},"port":"Two","button":"Up"}
+default odyssey2_bindings 11 {"control":{"Key":12},"port":"Two","button":"Up"}
+default odyssey2_bindings 12 {"control":{"Gamepad":[1,"Down"]},"port":"Two","button":"Down"}
+default odyssey2_bindings 13 {"control":{"Key":14},"port":"Two","button":"Down"}
+default odyssey2_bindings 14 {"control":{"Gamepad":[1,"Left"]},"port":"Two","button":"Left"}
+default odyssey2_bindings 15 {"control":{"Key":13},"port":"Two","button":"Left"}
+default odyssey2_bindings 16 {"control":{"Gamepad":[1,"Right"]},"port":"Two","button":"Right"}
+default odyssey2_bindings 17 {"control":{"Key":15},"port":"Two","button":"Right"}
+default odyssey2_bindings 18 {"control":{"Gamepad":[1,"B"]},"port":"Two","button":"B"}
+default odyssey2_bindings 19 {"control":{"Key":17},"port":"Two","button":"B"}
+profile odyssey2-keyboard "Odyssey² / Videopac keyboard" 0:0:39 1:1:30 2:2:31 3:3:32 4:4:33 5:5:34 6:6:35 7:7:36 8:8:37 9:9:38 12:SPACE:44 13:?:56 14:L:15 15:P:19 16:+:87 17:W:26 18:E:8 19:R:21 20:T:23 21:U:24 22:I:12 23:O:18 24:Q:20 25:S:22 26:D:7 27:F:9 28:G:10 29:H:11 30:J:13 31:K:14 32:A:4 33:Z:29 34:X:27 35:C:6 36:V:25 37:B:5 38:M:16 39:.:55 40:-:45 41:×:85 42:÷:84 43:=:46 44:Y_/_YES:28 45:N_/_NO:17 46:CLEAR:42 47:ENTER:40 48:RESET:76
+detect game.o2 auto - | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | odyssey2 Extension
+detect game.o2 auto - | md | refused Ambiguous { first: Odyssey2, second: MegaDrive }
+detect game.o2 auto - | 32x | 32x Header
+detect game.o2 auto - | sms | refused Ambiguous { first: Odyssey2, second: MasterSystem }
+detect game.o2 auto - | gg | refused Ambiguous { first: Odyssey2, second: GameGear }
+detect game.o2 auto - | gb | gb Header conflict
+detect game.o2 auto - | gbc | gbc Header conflict
+detect game.o2 auto - | nes unif | nes Header conflict
+detect game.o2 auto - | fds quick-disk | fds Header conflict
+detect game.o2 auto - | lynx bll | lynx Header conflict
+detect game.o2 auto - | a78 | a78 Header conflict
+detect game.o2 auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.o2 auto - | ngp | ngp Header
+detect game.o2 auto - | ngpc | ngpc Header
+detect game.o2 auto - | gamecom | gamecom Header conflict
+detect game.o2 auto - | zip | refused Foreign(Archive("ZIP"))
+detect game.o2 auto odyssey2 | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | odyssey2 Extension
+detect game.o2 auto odyssey2 | md | refused Ambiguous { first: Odyssey2, second: MegaDrive }
+detect game.o2 auto odyssey2 | 32x | 32x Header
+detect game.o2 auto odyssey2 | sms | refused Ambiguous { first: Odyssey2, second: MasterSystem }
+detect game.o2 auto odyssey2 | gg | refused Ambiguous { first: Odyssey2, second: GameGear }
+detect game.o2 auto odyssey2 | gb | refused Ambiguous { first: Odyssey2, second: GameBoy }
+detect game.o2 auto odyssey2 | gbc | refused Ambiguous { first: Odyssey2, second: GameBoyColor }
+detect game.o2 auto odyssey2 | nes unif | refused Ambiguous { first: Odyssey2, second: Nes }
+detect game.o2 auto odyssey2 | fds quick-disk | refused Ambiguous { first: Odyssey2, second: Fds }
+detect game.o2 auto odyssey2 | lynx bll | lynx Header conflict
+detect game.o2 auto odyssey2 | a78 | a78 Header conflict
+detect game.o2 auto odyssey2 | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.o2 auto odyssey2 | ngp | ngp Header
+detect game.o2 auto odyssey2 | ngpc | ngpc Header
+detect game.o2 auto odyssey2 | gamecom | gamecom Header conflict
+detect game.o2 auto odyssey2 | zip | refused Foreign(Archive("ZIP"))
+detect game.o2 odyssey2 - | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | odyssey2 Explicit
+detect game.o2 odyssey2 - | md sms gg unif a78 ngp ngpc gamecom | odyssey2 Explicit conflict
+detect game.o2 odyssey2 - | 32x | refused Ambiguous { first: S32x, second: Odyssey2 }
+detect game.o2 odyssey2 - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.o2 odyssey2 - | nes | refused Foreign(OtherSystem("NES"))
+detect game.o2 odyssey2 - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.o2 odyssey2 - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.o2 odyssey2 - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.o2 odyssey2 - | zip | refused Foreign(Archive("ZIP"))
+detect game.o2 odyssey2 odyssey2 | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | odyssey2 Explicit
+detect game.o2 odyssey2 odyssey2 | md sms gg unif a78 ngp ngpc gamecom | odyssey2 Explicit conflict
+detect game.o2 odyssey2 odyssey2 | 32x | refused Ambiguous { first: S32x, second: Odyssey2 }
+detect game.o2 odyssey2 odyssey2 | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.o2 odyssey2 odyssey2 | nes | refused Foreign(OtherSystem("NES"))
+detect game.o2 odyssey2 odyssey2 | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.o2 odyssey2 odyssey2 | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.o2 odyssey2 odyssey2 | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.o2 odyssey2 odyssey2 | zip | refused Foreign(Archive("ZIP"))
+detect game.bin auto odyssey2 | plain varied small tmr jag jag-program | odyssey2 Declaration
+detect game.bin auto odyssey2 | md vectors | refused Ambiguous { first: Odyssey2, second: MegaDrive }
+detect game.bin auto odyssey2 | 32x | 32x Header
+detect game.bin auto odyssey2 | sms | refused Ambiguous { first: Odyssey2, second: MasterSystem }
+detect game.bin auto odyssey2 | gg | refused Ambiguous { first: Odyssey2, second: GameGear }
+detect game.bin auto odyssey2 | gb | refused Ambiguous { first: Odyssey2, second: GameBoy }
+detect game.bin auto odyssey2 | gbc | refused Ambiguous { first: Odyssey2, second: GameBoyColor }
+detect game.bin auto odyssey2 | nes unif | refused Ambiguous { first: Odyssey2, second: Nes }
+detect game.bin auto odyssey2 | fds quick-disk | refused Ambiguous { first: Odyssey2, second: Fds }
+detect game.bin auto odyssey2 | lynx bll | lynx Header conflict
+detect game.bin auto odyssey2 | a78 | a78 Header conflict
+detect game.bin auto odyssey2 | cart-a52 | refused Ambiguous { first: Atari5200, second: Odyssey2 }
+detect game.bin auto odyssey2 | cart-a8 | refused Ambiguous { first: Atari8Bit, second: Odyssey2 }
+detect game.bin auto odyssey2 | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin auto odyssey2 | ngp | ngp Header
+detect game.bin auto odyssey2 | ngpc | ngpc Header
+detect game.bin auto odyssey2 | gamecom | gamecom Header conflict
+detect game.bin auto odyssey2 | zip | refused Foreign(Archive("ZIP"))
+detect game.bin odyssey2 - | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | odyssey2 Explicit
+detect game.bin odyssey2 - | md sms gg unif a78 ngp ngpc gamecom | odyssey2 Explicit conflict
+detect game.bin odyssey2 - | 32x | refused Ambiguous { first: S32x, second: Odyssey2 }
+detect game.bin odyssey2 - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin odyssey2 - | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin odyssey2 - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin odyssey2 - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin odyssey2 - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin odyssey2 - | zip | refused Foreign(Archive("ZIP"))
+detect game.bin odyssey2 odyssey2 | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | odyssey2 Explicit
+detect game.bin odyssey2 odyssey2 | md sms gg unif a78 ngp ngpc gamecom | odyssey2 Explicit conflict
+detect game.bin odyssey2 odyssey2 | 32x | refused Ambiguous { first: S32x, second: Odyssey2 }
+detect game.bin odyssey2 odyssey2 | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin odyssey2 odyssey2 | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin odyssey2 odyssey2 | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin odyssey2 odyssey2 | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin odyssey2 odyssey2 | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin odyssey2 odyssey2 | zip | refused Foreign(Archive("ZIP"))

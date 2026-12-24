@@ -6,7 +6,7 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
-use top_content::{MemberId, Source};
+use top_content::{Locator, MemberId, Source};
 use top_platform_sdl::SdlAudio;
 use top_runtime::{
     Command, RuntimeOptions,
@@ -821,7 +821,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if self.shell.library.view.performance {
             self.performance = Some(performance::History::default());
         }
-        let played = (!launch::jag::game_key(&running.key)).then(|| running.source.clone());
+        let played =
+            (!launch::jag::game_key(&running.key)).then(|| Locator::from(running.source.clone()));
         let tdo = running.is_tdo();
         if running.family == top_content::Family::Jaguar {
             self.invalidate_library_details();
@@ -829,7 +830,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if !self.library.settled(&running.source)
             && let Some(system) = super::settings_ui::listed_system(&running)
         {
-            self.library_meta.ran_as(&running.source, system);
+            self.library_meta
+                .ran_as(&running.source.clone().into(), system);
         }
         self.game = Some(running);
         self.read_watch_list();

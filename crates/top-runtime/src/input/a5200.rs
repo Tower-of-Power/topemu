@@ -491,6 +491,19 @@ mod tests {
     }
 
     #[test]
+    fn the_declared_keypad_has_the_default_keys_of_this_layout() {
+        let panel = &top_session::A5200_KEYPAD;
+        assert_eq!(panel.tap, TAP_FIELDS);
+        for key in panel.keys {
+            let usual = KEYBOARD
+                .iter()
+                .find(|(other, _)| *other as u8 == key.code)
+                .map_or([0; 2], |(_, usages)| *usages);
+            assert_eq!(key.usage, usual, "{}", key.key);
+        }
+    }
+
+    #[test]
     fn a_stick_reaches_the_ends_and_rests_in_the_centre() {
         let mut rig = Rig::new(one(Profile::Cx52), [A5200Stick::default(); 4]);
         rig.host.sticks.lock().unwrap()[0] = [2_000, -2_000, 0, 0];

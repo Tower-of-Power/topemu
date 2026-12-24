@@ -25,7 +25,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use top_content::Source;
+use top_content::Locator;
 use top_ui::game_list::{LastPlayed, System};
 
 /// The file's name in the data root.
@@ -99,11 +99,14 @@ impl LibraryMeta {
 
     /// Notes a listed game, giving it a date added the first time, and
     /// returns its record.
-    pub(super) fn observe(&mut self, source: &Source, now: i64) -> Record {
-        let record = self.games.entry(key(source)).or_default();
+    pub(super) fn observe(&mut self, locator: &Locator, now: i64) -> Record {
+        let record = self.games.entry(key(locator)).or_default();
         if record.added.is_none() {
             let found = if self.fresh {
-                modified(&source.path).unwrap_or(now)
+                locator
+                    .file()
+                    .and_then(|source| modified(&source.path))
+                    .unwrap_or(now)
             } else {
                 now
             };
@@ -114,23 +117,23 @@ impl LibraryMeta {
     }
 
     /// Marks or unmarks a favourite. Returns whether it is one now.
-    pub(super) fn toggle_favourite(&mut self, source: &Source) -> bool {
-        let record = self.games.entry(key(source)).or_default();
+    pub(super) fn toggle_favourite(&mut self, locator: &Locator) -> bool {
+        let record = self.games.entry(key(locator)).or_default();
         record.favourite = !record.favourite;
         self.dirty = true;
         record.favourite
     }
 
     /// Notes that the game started.
-    pub(super) fn played(&mut self, source: &Source, now: i64) {
-        self.games.entry(key(source)).or_default().played = Some(now);
+    pub(super) fn played(&mut self, locator: &Locator, now: i64) {
+        self.games.entry(key(locator)).or_default().played = Some(now);
         self.dirty = true;
     }
 
     /// Notes the system a file the scan could not settle ran as.
-    pub(super) fn ran_as(&mut self, source: &Source, system: System) {
+    pub(super) fn ran_as(&mut self, locator: &Locator, system: System) {
         let known = system.info().key;
-        let record = self.games.entry(key(source)).or_default();
+        let record = self.games.entry(key(locator)).or_default();
         if record.system.as_deref() != Some(known) {
             record.system = Some(known.to_owned());
             self.dirty = true;
@@ -144,8 +147,8 @@ impl LibraryMeta {
 
     /// The system a file last ran as. A key this build does not know
     /// counts as none.
-    pub(super) fn system(&self, source: &Source) -> Option<System> {
-        let stored = self.games.get(&key(source))?.system.as_deref()?;
+    pub(super) fn system(&self, locator: &Locator) -> Option<System> {
+        let stored = self.games.get(&key(locator))?.system.as_deref()?;
         System::from_key(stored).filter(|&system| system != System::All)
     }
 
@@ -183,8 +186,10 @@ fn parse(text: &str) -> io::Result<BTreeMap<String, Record>> {
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
-/// A game's key: its path, and its member inside an archive.
-fn key(source: &Source) -> String {
+/// A game's key: its path, and its member inside an archive. These texts are
+/// in every player's file and never change (ADR-0066 rule L2).
+fn key(locator: &Locator) -> String {
+    let Locator::File(source) = locator;
     match &source.member {
         Some(member) => format!(
             "{}#{}:{}",
@@ -222,12 +227,14 @@ pub(super) fn last_played(seconds: i64) -> Option<LastPlayed> {
 
 #[cfg(test)]
 mod tests {
+    use top_content::Source;
+
     use super::*;
 
     const NOW: i64 = 1_734_567_890;
 
-    fn gone(name: &str) -> Source {
-        Source::file(PathBuf::from("no-such-folder-for-library-meta").join(name))
+    fn gone(name: &str) -> Locator {
+        Source::file(PathBuf::from("no-such-folder-for-library-meta").join(name)).into()
     }
 
     #[test]
@@ -275,12 +282,47 @@ mod tests {
     #[test]
     fn archive_members_are_separate_games() {
         let path = PathBuf::from("pack.zip");
-        let first = Source::archive_member(path.clone(), 0, "a.md".into());
-        let second = Source::archive_member(path, 1, "b.md".into());
+        let first = Locator::from(Source::archive_member(path.clone(), 0, "a.md".into()));
+        let second = Locator::from(Source::archive_member(path, 1, "b.md".into()));
         assert_ne!(key(&first), key(&second));
         let mut meta = LibraryMeta::default();
         meta.toggle_favourite(&first);
         assert!(!meta.observe(&second, NOW).favourite);
+    }
+
+    /// ADR-0066 step 3: a locator changes no stored byte. This text is what
+    /// the program wrote before it had locators.
+    #[test]
+    fn a_stored_file_reads_and_writes_back_byte_for_byte() {
+        const STORED: &str = r#"[games."games/a.md"]
+added = 1734567890
+favourite = true
+played = 1734567950
+
+[games."games/pack.zip#1:sub/b.md"]
+added = 1734567891
+system = "sega.gg"
+"#;
+        let mut meta = LibraryMeta {
+            games: parse(STORED).expect("parses"),
+            ..LibraryMeta::default()
+        };
+        assert_eq!(meta.to_toml().expect("serialises"), STORED);
+
+        // The locators of today's rows find those records, and add none.
+        let loose = Locator::from(Source::file("games/a.md"));
+        let member = Locator::from(Source::archive_member(
+            "games/pack.zip".into(),
+            1,
+            "sub/b.md".into(),
+        ));
+        assert!(meta.observe(&loose, NOW + 9).favourite);
+        assert_eq!(meta.observe(&member, NOW + 9).added, Some(NOW + 1));
+        assert_eq!(meta.system(&member), Some(System::GameGear));
+        meta.ran_as(&member, System::GameGear);
+        assert!(!meta.dirty);
+        meta.played(&loose, NOW + 60);
+        assert_eq!(meta.to_toml().expect("serialises"), STORED);
     }
 
     #[test]

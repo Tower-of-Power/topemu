@@ -22,8 +22,8 @@ use crate::map::{
 
 const MAIN: MemId = id(1);
 const SPRITE: MemId = id(2);
-const SETTINGS: MemId = id(3);
-const BACKUP: MemId = id(4);
+const SETTINGS: MemId = battery(1);
+const BACKUP: MemId = battery(2);
 
 /// Main memory bytes that hold the non-maskable interrupt vector.
 const NMI_VECTOR: core::ops::RangeInclusive<u32> = 0x08..=0x0b;
@@ -36,6 +36,15 @@ const FONT_8X16: u32 = 0x3_d800;
 
 const fn id(key: u8) -> MemId {
     MemId { path: [0; 4], key }
+}
+
+/// The battery-backed memories are a unit of their own in a state (ADR-0055,
+/// section 3).
+const fn battery(key: u8) -> MemId {
+    MemId {
+        path: [13, 0, 0, 0],
+        key,
+    }
 }
 
 /// Memory-mapped devices outside [`Memory`].
