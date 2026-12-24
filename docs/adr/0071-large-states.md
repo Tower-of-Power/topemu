@@ -1,7 +1,10 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0071 — States of machines with many megabytes of memory
 
-- Status: Proposed
+- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's
+  delegation. Read whole by the guardian at `c12c67340` and accepted with seven
+  edits (O11, F1 and its table, `forget`, the bench in §5.3, Z6, step 5, the
+  amendment lines), which were made after that read.
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: #3388, #2313, epic #3062; [ADR-0003](0003-state-model.md),
@@ -32,10 +35,10 @@ synthetic bytes. Every time is an **estimate** until step 0 (§9) replaces it.
    shorter, then rewind goes off. The desktop says which, in one sentence.
 5. **Default:** on where the family's cost was measured and passes. Families on
    main keep what they have. Every setting applies live.
-6. **Files keep their format.** A new large family wraps the same file in a
-   deflate envelope. No codec enters the core.
+6. **Files keep their format.** A slot longer than 1 MiB is the same file inside
+   a deflate envelope, for every family. No codec enters the core.
 7. **Run-ahead and rollback** are not offered above 4 MiB until measured.
-8. **No saved byte, hash or identity changes**, for any family.
+8. **No File image, hash or identity changes**, for any family.
 
 ## 1. Context
 
@@ -136,6 +139,8 @@ keyframes**. A better keyframe alone would not solve it.
 - **O10. Changed back to origin.** A page that was written and is zero again is
   found by reading it, as `put_file` does today. Only pages with a stamp above 0
   are read.
+- **O11. An empty socket.** The `Durable` block of a socket with no unit in it
+  (ADR-0070 T6) is all origin, so it costs its bits and stamps and not its length.
 
 `needs_block_wire` expands a block to its full length on a load
 (`file_wire`). A block that can be large must not ask for it. Its check reads
@@ -169,13 +174,29 @@ memory that a game never touches, the noise is saved in every file and no codec
 can shrink it. None of the new large crates fills its memory today, and none has
 a state yet, so this is the time:
 
-- **F1.** A block of hardware RAM of more than 1 MiB in a **new** family takes its
-  fill from `PowerOn::page_byte`. It is the frozen function of ADR-0003 §9 with
+- **F1.** A block of hardware RAM of **1 MiB or more** in a **new** family takes
+  its fill from `PowerOn::page_byte`. It is the frozen function of ADR-0003 §9 with
   the offset reduced to `(offset & !4095) | (offset & 63)`: 64 bytes that differ
-  for each page and repeat inside it.
+  for each page and repeat inside it. The table below names the blocks. A machine
+  crate that fills one of them with `PowerOn::byte` changes before or with its
+  first identity vector.
 - **F2.** Reads of memory that nobody has written still differ by address and
   seed, and deflate shrinks such a page to about 100 bytes (*computed*).
-- **F3.** Families on main keep `PowerOn::byte`. Their fill is identity.
+- **F3.** Families that already have an identity keep their fill. It is identity.
+
+| Family | Blocks of F1 | Note |
+| --- | --- | --- |
+| Saturn | the two work RAMs, 1 MiB each; a RAM cartridge | video, sound and disc RAM are below 1 MiB |
+| PlayStation | main RAM, 2 MiB; video RAM, 1 MiB | it has a state on main, with the profile `Zeros`. `page_byte` gives zero there too, so using it moves nothing |
+| Nintendo 64 | RDRAM, 4 or 8 MiB, and its ninth bits | the block of ninth bits follows its data, also at 512 KiB |
+| Dreamcast | main 16 MiB, texture 8 MiB, sound 2 MiB | |
+| Pippin | system RAM, video RAM of 1 MiB | |
+| CD32 | Chip RAM, 2 MiB; expansion RAM, if a profile has it | |
+| FM Towns Marty | main RAM, 2 MiB | video RAM of 512 KiB and smaller blocks use `byte` |
+| Zeebo | none so far | the heap and the OpenGL ES memory are arenas (§2.1) and start at zero; real RAM that a later milestone adds is under F1 |
+
+The CD-i is not in the list: its banks are 512 KiB each. Save memory, which is
+`Durable`, is never under F1: ADR-0003 §9 says what it holds.
 
 ## 3. The history: one mirror and undo records
 
@@ -236,9 +257,15 @@ impl<S: Stateful, P> History<S, P> {
     /// To the newest kept cut at or before `cut`.
     pub fn back_to(&mut self, m: &mut Synced<S>, cut: Time) -> Result<Time, StateError>;
     pub fn cuts(&self) -> impl Iterator<Item = Time>;
+    /// Drop every record and keep the mirror: no way back from here.
+    pub fn forget(&mut self);
     pub fn set_budget(&mut self, bytes: usize);
 }
 ```
+
+`forget` is for ADR-0070 U13: a change of unit or floppy ends the history. The
+mirror stays, so the next capture is an ordinary one and not a first copy.
+Anchors are records too and go with them; the session takes a new one there.
 
 `RuntimeRewind::rewind(fields)` stays and means the newest kept cut at least that
 many cuts of the field grid back. The bench (ADR-0040 §2.9) and movies go back by
@@ -343,7 +370,9 @@ percentile of the last 120 captures is above 10 % of a field, the session
 captures every second field, then every fourth. If it is still above, rewind
 stops. It tries again when the player changes a setting or starts the game, not
 by itself, so it never flips back and forth. The kept cuts depend on the host;
-the content of a cut does not.
+the content of a cut does not. **On a bench** the guard acts for the whole bench:
+the seat with the slowest capture sets the spacing for all, as §5.2 does for
+memory.
 
 ### 5.4 Defaults
 
@@ -461,10 +490,19 @@ percentile on both hosts.
   Level 1, on a host thread, never on the core thread.
 - **Z5.** Movie anchors keep hashing the File image (`xxh64` in
   `driver/movie.rs`), before it is sealed and after it is opened.
-- **Z6. Who writes it.** A session constant, false by default. New families above
-  4 MiB set it. Families on main, Neo Geo CD included, go on writing plain
-  `TOPS`. Every reader takes both, by the first four bytes. Name and extension of
-  a slot do not change.
+- **Z6. Who writes and who reads.** There is no constant for each family. The
+  writer seals when the File image is longer than 1 MiB, for every family, and
+  writes plain `TOPS` otherwise. So the Neo Geo CD gets small slots too. One
+  function in `top-runtime` opens both, by the first four bytes, and every reader
+  goes through it: the load command, the slot list of the desktop, a seat of a
+  bench file. Name and extension of a slot do not change. Golden files are File
+  images and do not move. A test that compares a slot compares the opened image.
+  An older build cannot open a sealed slot.
+
+  Two programs do not depend on `top-runtime`: the libretro core, where a state
+  comes from the frontend and is always a plain image in both directions, and
+  the command-line runners under `tools/`. They take File images only. A runner
+  that has to read a slot of the desktop gets the dependency then.
 - **Z7. Limits.** `file_len` may not be above the `size_bound` of the machine, and
   a frame that unpacks to another length is refused, before the machine is
   touched.
@@ -480,7 +518,7 @@ percentile on both hosts.
 
 ## 9. Order of work
 
-Each step is one pull request and leaves main green.
+Each step is one pull request, except 5 and 10, and leaves main green.
 
 | # | Content | Touches | What proves it |
 | --- | --- | --- | --- |
@@ -489,21 +527,23 @@ Each step is one pull request and leaves main green.
 | 2 | `PowerOn::page_byte` | `top-state` | golden vector. **Before the first state of a large family** |
 | 3 | `save_with_undo`, `undo_page`, `undo_scalars`, joining | `top-state` | random writes, saves and steps back against a full copy without stamps |
 | 4 | `History`, used by Neo Geo CD | `top-session` | old ring and new history give equal states at every cut; the cost table before and after |
-| 5 | The other native sessions; `Ring`, `positional_delta` and `positional_checkpoint` go | `top-session`, `top-core` | the rewind tests of each family, unchanged |
-| 6 | Budget, defaults, time guard, setting, the sentence | `top-runtime`, `top-app`, `top-ui`, locales | tests with an injected clock and small budgets; each setting applied during play |
+| 5 | The other native sessions, one pull request for each family or for each group that shares a session file. `Ring`, `positional_delta` and `positional_checkpoint` go with the last | `top-session`, `top-core` | the rewind tests of each family, unchanged |
+| 6 | Budget, defaults, time guard, setting, the sentence | `top-runtime`, `top-app`, `top-ui`, locales. Needs the desktop turn | tests with an injected clock and small budgets; each setting applied during play |
 | 7 | Fault recovery and run-ahead use the mirror | `top-session` | run-ahead hashes unchanged; a disc fault in a hidden frame |
-| 8 | The envelope | `top-runtime`, slot reading in `top-app`, the format document | round trip, hostile input, plain files still load |
+| 8 | The envelope, for every slot above 1 MiB | `top-runtime`, slot reading in `top-app`, the format document | round trip, hostile input, plain files still load, both sides of 1 MiB |
 | 9 | Coarser steps, anchors | `top-session` | a joined history reaches the same states; needed before step 14 of ADR-0068 |
 | 10 | One row of §5.5 for each large family | the family thread | the row |
 
-Steps 0 to 3 come first and in order, except that 2 depends on nothing. Step 8
-needs none of the others. The ring for foreign libretro cores
+The order at the start is 2, 0, 1, 3: step 2 depends on nothing and the new
+families wait for it. Step 8 needs none of the others. The ring for foreign libretro cores
 (`hosted_rewind.rs`) stays: their states are opaque bytes without stamps.
 
 ## 10. Measurements that are missing
 
 Step 0 fills this table with instruction counts, and with clock time where memory
-speed is the question. Sizes are 8, 16, 32 and 160 MiB.
+speed is the question. Sizes are 8, 16, 32 and 160 MiB. A clock time is the
+smallest of five runs and says under which load it was taken; a row marked "under
+load" is measured again on a quiet machine.
 
 | # | Case | Answers |
 | --- | --- | --- |
@@ -522,8 +562,8 @@ That is §5.5. No number of this ADR that depends on it is more than a bound.
 
 | Family | Saved bytes | Behaviour |
 | --- | --- | --- |
-| All | none: File, positional, hash, schema digest and identity are equal | step 5 replaces the memory form of rewind. Same cuts, less memory for machines with large blocks |
-| Neo Geo CD | none | no copy of 7.25 MiB each second |
+| All | none: File image, positional, hash, schema digest and identity are equal. A slot above 1 MiB is sealed (Z6) | step 5 replaces the memory form of rewind. Same cuts, less memory for machines with large blocks |
+| Neo Geo CD | none in the image; its slots are sealed | no copy of 7.25 MiB each second |
 | Cartridges with a writable media image | none | a changed page costs one page in the history, not the whole patch |
 | Machines with a drive | none | recovery copies nothing at the start of a run |
 
@@ -577,7 +617,7 @@ other kept cuts to go back to; what it plays is the same.
 9. A capture after a run with the shuffling executor of ADR-0068 §3.5 equals one
    with `Serial`.
 10. A sealed file with a wrong length, hash, front or frame is refused and the
-    machine's hash does not move. A plain file loads on a family that seals.
+    machine's hash does not move. A plain file of any length still loads.
 11. A wrong byte planted in a record between two anchors is reported by A3.
 
 ## Open questions
