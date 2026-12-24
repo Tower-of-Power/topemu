@@ -449,6 +449,11 @@ fn healthy_cartridge(family: top_content::Family) -> Option<(&'static str, Vec<u
             rom[0x23] = 0x10;
             ("a.ngc", rom)
         }
+        Family::Coleco => {
+            let mut rom = vec![0; 0x2000];
+            rom[..2].copy_from_slice(&[0xaa, 0x55]);
+            ("a.col", rom)
+        }
         Family::Gamecom => ("a.tgc", vec![0xea; 0x8000]),
         Family::Odyssey2 => ("a.o2", vec![0xea; 0x800]),
         Family::Intellivision => ("a.int", vec![0; 0x2000]),

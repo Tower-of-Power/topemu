@@ -31,12 +31,14 @@ pub(crate) const fn stand_in_layout() -> top_runtime::input::Layout {
     top_runtime::input::Layout::MegaDrive
 }
 
+#[allow(clippy::result_large_err)] // Cold launch-error path.
 fn firmware(config: &Config, bios_dir: &Path) -> Result<SelectedFirmware, Problem> {
     rt::firmware(crate::bios::path(config, Slot::ColecoBios.key()), bios_dir)
         .map_err(Problem::coleco_firmware)
 }
 
 /// The cartridge board in plain words, or why the image fits none.
+#[allow(clippy::result_large_err)] // Cold launch-error path.
 fn board_label(image: &[u8]) -> Result<String, Problem> {
     let board = rt::cartridge(image).map_err(Problem::coleco_cartridge)?;
     let size = image.len().div_ceil(1024).to_string();
@@ -144,7 +146,7 @@ pub(crate) fn save_files(folders: &Folders, config: &Config, key: &str) -> GameF
 ///
 /// # Errors
 /// Returns cartridge, firmware or boot errors.
-pub(crate) fn headless(config: &Config, key: &str, image: &[u8]) -> io::Result<ColecoSession> {
+pub(crate) fn headless(config: &Config, image: &[u8]) -> io::Result<ColecoSession> {
     let bios_dir = crate::bios::path(config, crate::bios::FOLDER).unwrap_or(Path::new(""));
     let firmware =
         firmware(config, bios_dir).map_err(|problem| io::Error::other(problem.summary))?;

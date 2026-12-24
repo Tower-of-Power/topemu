@@ -497,12 +497,11 @@ impl Slot {
             Self::A8Basic => a8::BASIC_LEN as u64,
             Self::A8XegsGame => a8::GAME_LEN as u64,
             Self::A8XegsCombined => a8::COMBINED_LEN as u64,
-            Self::ColecoBios => 0x2000,
             Self::GamecomInternal => gamecom::INTERNAL_LEN,
             Self::GamecomSystem => gamecom::SYSTEM_LEN,
             Self::Odyssey2Firmware | Self::C52Firmware => odyssey2::FIRMWARE_LEN as u64,
             Self::Odyssey2Characters => odyssey2::CHARACTER_ROM_LEN as u64,
-            Self::IntvExec | Self::IntvSearsExec => 0x2000,
+            Self::ColecoBios | Self::IntvExec | Self::IntvSearsExec => 0x2000,
             Self::IntvTwoExec => 0x2200,
             Self::CdUsa | Self::CdEurope | Self::CdJapan => 131_072,
         }

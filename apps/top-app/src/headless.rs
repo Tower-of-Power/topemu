@@ -672,7 +672,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         }
         if resolution.payload.family == top_content::Family::Coleco {
             let config = config.unwrap_or(&defaults);
-            return self.open_session(crate::launch::coleco::headless(config, &key, &rom)?);
+            return self.open_session(crate::launch::coleco::headless(config, &rom)?);
         }
         if (adapter.is_some() || m92.is_some())
             && resolution.payload.family != top_content::Family::S32x
