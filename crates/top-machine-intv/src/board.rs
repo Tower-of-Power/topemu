@@ -16,7 +16,9 @@ use top_intv::{
 };
 use top_stic::{
     COLUMNS, GRAM_BYTES, GROM_BYTES,
+    compose::{Graphics, WIDTH},
     decode::{self as stic_decode, Target},
+    picture::{self, HEIGHT, Picture},
     registers::{MODE_SELECT, Registers},
     sequencer::{FrameState, Tick},
     timing::{Timing, Window},
@@ -62,6 +64,9 @@ pub struct Board {
     cartridge: Option<Cartridge>,
     /// The next IAB phase answers with the reset address.
     reset_vector: bool,
+    /// The displayed area, complete at the start of each frame. Derived
+    /// output, not machine state.
+    picture: Box<Picture>,
     /// Machine cycles since power-on.
     cycles: u64,
 }
@@ -109,6 +114,7 @@ impl Board {
             firmware,
             cartridge,
             reset_vector: true,
+            picture: Box::new([[0; WIDTH]; HEIGHT]),
             cycles: 0,
         })
     }
@@ -129,6 +135,13 @@ impl Board {
     #[must_use]
     pub const fn frame(&self) -> &FrameState {
         &self.frame
+    }
+
+    /// The displayed area in colour numbers. Rows are drawn as the frame
+    /// advances; the picture is complete when [`Self::frame`] restarts.
+    #[must_use]
+    pub fn picture(&self) -> &Picture {
+        &self.picture
     }
 
     /// The board RAMs.
@@ -267,10 +280,20 @@ impl Board {
     /// STIC asks for it (`top-stic` notes 1 and 4).
     fn advance(&mut self) {
         self.cycles = self.cycles.wrapping_add(1);
-        if let Tick::CopyRow(row) = self.frame.tick(&self.timing, &mut self.stic) {
-            let start = u16::from(row) * COLUMNS_PER_ROW;
-            for (word, offset) in self.frame.row_buffer.iter_mut().zip(start..) {
-                *word = self.ram.read_system(offset);
+        match self.frame.tick(&self.timing, &mut self.stic) {
+            Tick::Idle | Tick::FrameStart { shown: true } => {}
+            Tick::FrameStart { shown: false } => picture::blank(&self.stic, &mut self.picture),
+            Tick::CopyRow(row) => {
+                let start = u16::from(row) * COLUMNS_PER_ROW;
+                for (word, offset) in self.frame.row_buffer.iter_mut().zip(start..) {
+                    *word = self.ram.read_system(offset);
+                }
+                let graphics = Graphics {
+                    grom: &self.firmware.grom,
+                    gram: &self.gram,
+                };
+                self.frame
+                    .draw_row(&mut self.stic, graphics, &mut self.picture);
             }
         }
     }

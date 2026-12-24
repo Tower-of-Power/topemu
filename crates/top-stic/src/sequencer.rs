@@ -24,7 +24,8 @@ pub enum Tick {
     /// Nothing.
     Idle,
     /// A new frame started: the picture of the last one is complete.
-    FrameStart,
+    /// `shown` is false when that frame had no picture.
+    FrameStart { shown: bool },
     /// The words of this row of the background table (0..=11) go into
     /// [`FrameState::row_buffer`]. Card row [`FrameState::row`] of the
     /// picture is drawn from them.
@@ -70,6 +71,10 @@ pub struct FrameState {
     /// The processor granted the current row request in time.
     #[id(11)]
     pub granted: bool,
+    /// Background colour of the card drawn last. It fills the area the delay
+    /// registers uncover.
+    #[id(12)]
+    pub backdrop: u8,
 }
 
 impl FrameState {
@@ -86,6 +91,7 @@ impl FrameState {
         request_left: 0,
         request_age: 0,
         granted: false,
+        backdrop: 0,
     };
 
     /// What the processor can reach now.
@@ -129,8 +135,9 @@ impl FrameState {
         self.request_age = self.request_age.saturating_add(1);
         self.cycle += 1;
         if self.cycle >= timing.cycles_per_frame() {
+            let shown = self.enabled;
             self.start_frame(registers);
-            return Tick::FrameStart;
+            return Tick::FrameStart { shown };
         }
         if self.cycle == u32::from(timing.interrupt_hold) {
             self.interrupt = false;
@@ -207,7 +214,8 @@ impl FrameState {
         let valid = self.cycle < timing.cycles_per_frame()
             && self.row <= LAST_ROW
             && self.table_row <= self.row
-            && self.stack_index < 4;
+            && self.stack_index < 4
+            && self.backdrop < 16;
         if valid {
             Ok(())
         } else {

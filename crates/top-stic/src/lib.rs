@@ -103,22 +103,31 @@
 //!    and interact with objects; colour 7 shows the current stack colour,
 //!    does not interact and never advances the stack (consensus \[2]).
 //! 6. **Foreground/Background.** The foreground is limited to colours
-//!    0..7 and only cards 0..63 can be shown (consensus \[2]). The
+//!    0..7 and only cards 0..63 can be shown, by objects too (consensus \[2]\[3]). The
 //!    background colour takes bit 3 from word bit 12, bit 2 from bit 13 and
 //!    bits 1:0 from bits 10:9 (single source \[5]; U-4311).
 //! 7. **Objects.** Eight objects, eight pixels wide, eight or sixteen rows
 //!    tall. Rows are half-height by default (one scan line); the two height
-//!    bits scale by 2, 4 or 8. X and Y place (8, 8) at the first visible
-//!    pixel; X = 0 hides an object. An invisible object still collides when
-//!    its interaction bit is set (consensus \[2]\[3]).
+//!    bits scale by 2, 4 or 8. Sixteen rows ignore the lowest bit of the card
+//!    number. X and Y place (8, 8) at the first visible pixel; X = 0 disables
+//!    an object. The lowest number covers the others; a set background pixel
+//!    then hides it when its priority bit asks for that, and shows the
+//!    background, not the object below (consensus \[3]\[5]).
 //! 8. **Collisions.** Bits accumulate as the picture is composed and stay
-//!    set until the program clears them. An object never reports itself
-//!    (consensus \[2]).
-//! 9. **Scrolling.** The delay registers shift the whole background right
-//!    and down by 0..7 pixels; the border extension bits hide the first
+//!    set until the program clears them. An object never reports itself. An
+//!    invisible object still collides when its interaction bit is set, and
+//!    two objects need both bits (consensus \[2]\[3]). The border counts from
+//!    the pixel next to the displayed area, one scan line above and below
+//!    it, and includes the area a border extension hides. Objects meet each
+//!    other inside the displayed area and that one-pixel border, and set
+//!    background pixels inside the displayed area and the column to its
+//!    right (single source \[7]; U-4312).
+//! 9. **Scrolling.** The delay registers move the background and the objects
+//!    right and down by 0..7 pixels; the border extension bits hide the first
 //!    column and row of cards. With a non-zero vertical delay the bottom
 //!    of the last row is cut off; there is no thirteenth row to fetch
-//!    (consensus \[3]\[5]\[6]).
+//!    (consensus \[3]\[5]\[6]). The uncovered area shows the background colour
+//!    of the last card of the previous scan line (inferred from \[5]).
 //! 10. **Read-back.** Unimplemented bits read as one within the 14-bit
 //!     path and bits 15:14 read as zero. The collision bit of an object with
 //!     itself reads as zero whatever was written (consensus \[5]\[6]). Outside
@@ -132,6 +141,7 @@
 //! - [U-4302](../../../docs/unknowns/U-4302-intv-stic-readback-and-floating-bus.md) — read-back masks and accesses outside the windows.
 //! - [U-4305](../../../docs/unknowns/U-4305-intv-pal-secam-timing-and-palette.md) — PAL and SECAM timing and palette.
 //! - [U-4311](../../../docs/unknowns/U-4311-intv-stic-foreground-background-colour-bits.md) — background colour bit order in Foreground/Background mode.
+//! - [U-4312](../../../docs/unknowns/U-4312-intv-stic-collision-edges.md) — collisions at the edges of the displayed area.
 //!
 //! # References
 //!
@@ -141,6 +151,7 @@
 //! - \[4] `TopEmu`, `docs/research/intv/hardware.md` §3.
 //! - \[5] jzIntv 1.0 beta 3, `src/stic/stic.c` lines 45-85, 120-235 and 1925-2165, `src/stic/stic.h` lines 206-217, `src/cp1600/cp1600.c` lines 200-300. Read for behaviour.
 //! - \[6] MAME, `src/mame/mattel/stic.h` lines 37-51, `src/mame/mattel/stic.cpp` (`read`, `write`), `src/mame/mattel/intv_m.cpp` (`interrupt`, `btb_fill`). Read for behaviour.
+//! - \[7] jzIntv 1.0 beta 3, `src/stic/collision_notes.txt`, prose notes.
 //!
 //! # Provenance
 //!
@@ -156,6 +167,7 @@ pub mod background;
 pub mod compose;
 pub mod decode;
 pub mod object;
+pub mod picture;
 pub mod registers;
 pub mod sequencer;
 pub mod timing;

@@ -35,8 +35,9 @@
 //!
 //! ## Not yet wired (explicit, not silent)
 //!
-//! - Composition and video output (plan tickets B4 to B7, E3). The row
-//!   buffer is filled and nothing draws from it yet.
+//! - Video output (plan ticket E3). [`Board::picture`] holds the displayed
+//!   area as colour numbers; the border around it and the palette are not
+//!   applied.
 //! - Sound: the sixteen sound chip registers are stored and read back, and
 //!   the ports read the controllers, but nothing is generated until the
 //!   AY-3-8914 variant exists in `top-ay` (plan tickets C1, C2).

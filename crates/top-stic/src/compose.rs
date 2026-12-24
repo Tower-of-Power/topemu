@@ -21,7 +21,7 @@ pub struct Graphics<'a> {
 }
 
 impl Graphics<'_> {
-    fn picture(&self, source: Source, index: u8) -> [u8; CARD_SIZE] {
+    pub(crate) fn picture(&self, source: Source, index: u8) -> [u8; CARD_SIZE] {
         let memory = match source {
             Source::Grom => self.grom,
             Source::Gram => self.gram,
@@ -43,6 +43,8 @@ pub struct CardRow {
     /// The pixels that hide objects placed behind the background and that
     /// objects collide with, one byte per card, leftmost pixel in bit 7.
     pub set: [[u8; COLUMNS]; CARD_SIZE],
+    /// Background colour of the last card.
+    pub backdrop: u8,
 }
 
 /// Composes the row held in `words`. `stack_index` is the current entry of
@@ -58,6 +60,7 @@ pub fn card_row(
     let mut row = CardRow {
         colours: [[0; WIDTH]; CARD_SIZE],
         set: [[0; COLUMNS]; CARD_SIZE],
+        backdrop: 0,
     };
     for (column, word) in words.iter().enumerate() {
         let cell = match registers.mode {
@@ -80,6 +83,7 @@ pub fn card_row(
                         stack_colour(registers, *stack_index)
                     }
                 };
+                row.backdrop = behind;
                 let picture = graphics.picture(source, index);
                 for (line, bits) in picture.into_iter().enumerate() {
                     row.put(line, column, bits, [foreground; 2], behind);
@@ -87,6 +91,7 @@ pub fn card_row(
             }
             Cell::Squares([top_left, top_right, bottom_left, bottom_right]) => {
                 let behind = stack_colour(registers, *stack_index);
+                row.backdrop = behind;
                 let top = [top_left, top_right];
                 let bottom = [bottom_left, bottom_right];
                 for line in 0..CARD_SIZE {
