@@ -647,7 +647,7 @@ mod tests {
         };
         let mut image = vec![0; 0x4000];
         let named = resolve("game.col", &image).unwrap();
-        assert_eq!(named.family, Family::ColecoVision);
+        assert_eq!(named.family, Family::Coleco);
         assert_eq!(named.provenance, FamilyProvenance::Extension);
         assert!(has_rom_extension(Path::new("GAME.COL")));
 
@@ -656,7 +656,7 @@ mod tests {
         for header in [[0xaa, 0x55], [0x55, 0xaa]] {
             image[..2].copy_from_slice(&header);
             let found = resolve("game.rom", &image).unwrap();
-            assert_eq!(found.family, Family::ColecoVision);
+            assert_eq!(found.family, Family::Coleco);
             assert_eq!(found.provenance, FamilyProvenance::Header);
         }
         // They do not outrank another system's extension or header.

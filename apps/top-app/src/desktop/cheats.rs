@@ -52,7 +52,7 @@ fn cheat_system(family: Family) -> Option<System> {
         Family::NeoGeoCd
         | Family::Jaguar
         | Family::Gamecom
-        | Family::ColecoVision
+        | Family::Coleco
         | Family::Intellivision
         | Family::VirtualBoy => None,
     }
@@ -761,7 +761,7 @@ mod tests {
             (Family::Odyssey2, Some(System::Odyssey2)),
             (Family::NeoGeoCd, None),
             (Family::Jaguar, None),
-            (Family::ColecoVision, None),
+            (Family::Coleco, None),
         ] {
             assert_eq!(cheat_system(family), system, "{family:?}");
         }

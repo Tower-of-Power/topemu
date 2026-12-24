@@ -880,7 +880,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         game.family,
                         top_content::Family::S32x
                             | top_content::Family::Atari5200
-                            | top_content::Family::ColecoVision
+                            | top_content::Family::Coleco
                             | top_content::Family::Lynx
                             | top_content::Family::Gamecom
                             | top_content::Family::Intellivision

@@ -86,8 +86,8 @@ fn database_system(family: Option<Family>) -> Option<&'static str> {
         Family::Jaguar => Some(games_index::JAGUAR),
         // The games repository publishes no SC-3000, Atari 2600 or
         // ColecoVision catalogue.
-        Family::Sc3000 | Family::Atari2600 | Family::ColecoVision => None,
-        family => Some(top_runtime::content::family_key(family)),
+        Family::Sc3000 | Family::Atari2600 | Family::Coleco => None,
+        family => Some(family.key()),
     }
 }
 

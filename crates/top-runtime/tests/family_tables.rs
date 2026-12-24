@@ -44,7 +44,7 @@ use std::{
 use top_content::{DeclaredSystem, Family, FamilyChoice, identify_family};
 use top_runtime::{
     config::{Config, ConfigFile},
-    content::{CARTRIDGE_SYSTEMS, family_choice, family_key},
+    content::{CARTRIDGE_SYSTEMS, family_choice},
     firmware::Slot,
     input::{Layout, Profile, RowOverride},
 };
@@ -122,7 +122,7 @@ fn family(key: &str) -> Family {
         // The player cannot choose these two for a file.
         ("32x", _) => Family::S32x,
         ("ngcd", _) => Family::NeoGeoCd,
-        (_, FamilyChoice::Explicit(family)) if family_key(family) == key => family,
+        (_, FamilyChoice::Explicit(family)) if family.key() == key => family,
         _ => panic!("no family has the key {key}"),
     }
 }
@@ -148,7 +148,7 @@ fn family_names_are_the_recorded_ones() {
         families().into_iter().map(|family| {
             format!(
                 "family {} \"{}\" frame-cut={}",
-                family_key(family),
+                family.key(),
                 // Movie manifests store the label as the family's identity.
                 family.label(),
                 family.frame_cut()
@@ -315,7 +315,7 @@ fn detect(file: &str, choice: &str, database: &str, bytes: &[u8]) -> String {
     {
         Ok(found) => format!(
             "{} {:?}{}",
-            family_key(found.family),
+            found.family.key(),
             found.provenance,
             if found.conflicting_hints {
                 " conflict"
@@ -335,7 +335,7 @@ fn every_recorded_file_is_detected_as_before() {
         assert!(marks.insert(name, bytes).is_none(), "used twice: {line}");
     }
     for family in families() {
-        let path = tests("families").join(format!("{}.txt", family_key(family)));
+        let path = tests("families").join(format!("{}.txt", family.key()));
         let text = fs::read_to_string(&path).unwrap_or_default();
         assert!(
             text.lines().any(|line| line.starts_with("detect ")),

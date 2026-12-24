@@ -292,7 +292,7 @@ const fn input_layout(family: top_content::Family) -> Layout {
         top_content::Family::S32x
         | top_content::Family::MegaDrive
         | top_content::Family::Atari8Bit => Layout::MegaDrive,
-        top_content::Family::ColecoVision => crate::launch::coleco::stand_in_layout(),
+        top_content::Family::Coleco => crate::launch::coleco::stand_in_layout(),
         top_content::Family::Lynx => Layout::Lynx,
         top_content::Family::Odyssey2 => Layout::Odyssey2,
         top_content::Family::Jaguar => Layout::Jaguar,
@@ -1042,7 +1042,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         // The family the launch resolves. A file it cannot resolve keeps the
         // system the library lists it under.
         self.game_family(key)
-            .map(crate::shading::system_for_family)
+            .map(top_content::Family::system)
             .or_else(|| self.listed_systems.get(key).copied())
     }
 

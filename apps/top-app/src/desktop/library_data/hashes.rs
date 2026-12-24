@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
 use top_content::{Family, Source};
-use top_runtime::{config::Config, content::family_key};
+use top_runtime::config::Config;
 use top_ui::{
     game_list::{CartridgeHashes, GameId},
     settings::DataFolder,
@@ -452,7 +452,7 @@ impl<'a> Saves<'a> {
                 @ (Family::MasterSystem | Family::GameGear | Family::Sg1000 | Family::Sc3000),
             ) => {
                 let key = key.to_owned();
-                let identity = (family_key(family).to_owned(), key.clone());
+                let identity = (family.key().to_owned(), key.clone());
                 self.battery.contains(&identity)
                     || self.states.contains(&identity)
                     || (family == Family::MasterSystem
@@ -470,7 +470,7 @@ impl<'a> Saves<'a> {
                 self.lynx_durable.contains(key)
                     || self.states.contains(&("lynx".to_owned(), key.to_owned()))
             }
-            Some(Family::ColecoVision) => {
+            Some(Family::Coleco) => {
                 self.states.contains(&("coleco".to_owned(), key.to_owned()))
             }
             Some(Family::Gamecom) => self

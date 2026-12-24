@@ -670,7 +670,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         if resolution.payload.family == top_content::Family::Atari5200 {
             return self.open_a5200(config.unwrap_or(&defaults), &key, &rom);
         }
-        if resolution.payload.family == top_content::Family::ColecoVision {
+        if resolution.payload.family == top_content::Family::Coleco {
             let config = config.unwrap_or(&defaults);
             return self.open_session(crate::launch::coleco::headless(config, &key, &rom)?);
         }

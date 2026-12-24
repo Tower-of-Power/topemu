@@ -399,7 +399,7 @@ fn system_name(running: &Running) -> &'static str {
         Family::SuperGrafx => Family::SuperGrafx.label(),
         Family::GameBoyAdvance => Family::GameBoyAdvance.label(),
         Family::Atari5200 => Family::Atari5200.label(),
-        Family::ColecoVision => Family::ColecoVision.label(),
+        Family::Coleco => Family::Coleco.label(),
         Family::Atari8Bit => Family::Atari8Bit.label(),
         Family::Atari7800 => Family::Atari7800.label(),
         Family::Jaguar if crate::launch::jag::cd_game_key(&running.key) => "Jaguar CD",

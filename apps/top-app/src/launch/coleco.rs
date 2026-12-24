@@ -169,7 +169,7 @@ mod tests {
             crate::game_key(&bytes),
             bytes,
             FamilyResolution {
-                family: Family::ColecoVision,
+                family: Family::Coleco,
                 provenance: FamilyProvenance::Extension,
                 conflicting_hints: false,
             },
@@ -184,7 +184,7 @@ mod tests {
         let mut image = vec![0; 0x2000];
         image[..2].copy_from_slice(&[0xaa, 0x55]);
         let refusal = stage_file(dir.path(), image);
-        assert_eq!(refusal.problem.firmware_system, Some(System::ColecoVision));
+        assert_eq!(refusal.problem.firmware_system, Some(System::Coleco));
         assert!(matches!(
             refusal.problem.kind,
             ProblemKind::ColecoFirmware(rt::FirmwareError::Missing)

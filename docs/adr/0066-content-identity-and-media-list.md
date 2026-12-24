@@ -419,7 +419,9 @@ a hash for that combination. ADR-0022 decides that, not this list.
 - B6. **An attachment is stored as role, scheme, digest and size, with the last
   locator as a hint.** At start: try the hint and check the digest, else look
   the digest up in the hash index, else refuse. A file that moved is found; a
-  file that changed is not silently accepted.
+  file that changed is not silently accepted. The option is `attached.<role>`
+  under the key of the entry. A value there that cannot be read stops the start,
+  because a start without the medium would show other slots.
 - B7. **A refusal names the role, the size and the hash, never a path**:
 
   > This game was set up with a second cartridge that is not in the library.
@@ -730,7 +732,7 @@ Each step is a pull request (step 10 is two). None changes the behaviour of an e
 | 4 | Built-in entries: the declaration, the merge into the list, the `builtin` table, the row without a file | with no family declaring any, the list is unchanged; a test family gives one row that can be marked and that survives a rescan |
 | **5** | **Odyssey: twelve entries, the key, slots, the start from the desktop** | twelve different keys; save, close, load; a state of another card is refused; no ROM folder is needed |
 | 6 | Attachments: the stored form of B6, the search by digest, the refusal of B7, the `-set-` stem | with nothing attached, stems equal step 1; a moved file is found; a changed file is refused; the refusal contains no path |
-| 7 | Game.com second slot, with synthetic cartridges | one cartridge: same key and stem; two: other slots, same settings |
+| 7 | Game.com second slot, with synthetic cartridges, and what a host needs for any slot: the "Attached" group, the lookup in the hash index, the text of B7 | one cartridge: same key and stem; two: other slots, same settings |
 | 8 | Intellivision: the sidecar as a dependency, with the family's desktop entry | adding or editing the `.cfg` keeps the key; an address change refuses the old state |
 | 9 | The options that hold a path today (`companion_cue`, `x32cd_mode1_v1`, the modem's game) read as attachments, with ADR-0041's assembly | old settings files still start the same machine; the stems of S5 are unchanged |
 | 10 | Floppy (§2.13): the reader in `top-content` (10a), then the drive as a slot with live change and the file of writes (10b) | a D88 file with two floppies gives two digests; a dump of a listed size without a floppy extension is not taken; a change of floppy keeps key and stem; the image is the same after a write, and the writes come back with another disc |
@@ -832,7 +834,12 @@ The guardian answered on 2026-12-24.
   built: a prepared and a running game hold a `Locator`, and an entry has the
   start that its family declares. It is proved with a family that exists only in
   tests. No family declares an entry yet: the Odyssey's cards are the rest of
-  step 5. Steps 6 to 9 and 10b are not built.
+  step 5.
+- Step 6 is built as a library, in `crates/top-runtime/src/attachment.rs`: the
+  stored form, the check of a cartridge file, the refusal as data and the stem. The host
+  gives the search its candidates. No family uses it yet, so the text of B7, the
+  "Attached" group and the lookup in the hash index come with step 7, their first
+  user. Steps 7 to 9 and 10b are not built.
 - The vectors of step 1 corrected three rows of the first version of this
   document: the XEGS (it has a key and does not start), a cartridge with a disc
   in the Mega CD, and MD+ (both have a folder of their own for states, not the

@@ -6,6 +6,8 @@ use egui::{
     vec2,
 };
 
+use top_families::Colour;
+pub use top_families::System;
 use top_i18n::t;
 
 use super::ConsoleBoot;
@@ -16,406 +18,19 @@ pub(super) const RAIL_WIDTH: f32 = 48.;
 // Leave 480 points for the collection and honor the common rail breakpoint.
 pub(super) const OPEN_AT: f32 = 760.;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum System {
-    #[default]
-    All,
-    S32x,
-    X32Cd,
-    GameGear,
-    MasterSystem,
-    MegaCd,
-    MegaDrive,
-    MegaLd,
-    Sc3000,
-    Sg1000,
-    NeoGeo,
-    NeoGeoCd,
-    Atari2600,
-    Atari7800,
-    NeoGeoPocket,
-    NeoGeoPocketColor,
-    GameBoy,
-    GameBoyColor,
-    Gba,
-    Lynx,
-    Nes,
-    Fds,
-    Snes,
-    Tdo,
-    PcEngine,
-    PcEngineCd,
-    PcEngineLd,
-    SuperGrafx,
-    PcFx,
-    Atari5200,
-    Jaguar,
-    JaguarCd,
-    Atari8Bit,
-    ColecoVision,
-    Gamecom,
-    Odyssey2,
-    Intellivision,
-    VirtualBoy,
-}
-
-pub struct SystemInfo {
-    pub key: &'static str,
-    pub label: &'static str,
-    pub short: &'static str,
-    pub color: Color32,
-    pub mark: &'static str,
-}
-
-const fn info(
-    key: &'static str,
-    label: &'static str,
-    short: &'static str,
-    color: Color32,
-    mark: &'static str,
-) -> SystemInfo {
-    SystemInfo {
-        key,
-        label,
-        short,
-        color,
-        mark,
-    }
-}
-
-impl System {
-    pub const ROWS: &'static [Self] = &[
-        Self::All,
-        Self::Tdo,
-        Self::Atari2600,
-        Self::Atari5200,
-        Self::Atari7800,
-        Self::Jaguar,
-        Self::JaguarCd,
-        Self::Lynx,
-        Self::Atari8Bit,
-        Self::ColecoVision,
-        Self::Odyssey2,
-        Self::Intellivision,
-        Self::PcEngineLd,
-        Self::PcEngine,
-        Self::PcEngineCd,
-        Self::PcFx,
-        Self::SuperGrafx,
-        Self::Fds,
-        Self::GameBoy,
-        Self::Gba,
-        Self::GameBoyColor,
-        Self::Nes,
-        Self::Snes,
-        Self::VirtualBoy,
-        Self::S32x,
-        Self::X32Cd,
-        Self::GameGear,
-        Self::MasterSystem,
-        Self::MegaCd,
-        Self::MegaDrive,
-        Self::MegaLd,
-        Self::Sc3000,
-        Self::Sg1000,
-        Self::NeoGeo,
-        Self::NeoGeoCd,
-        Self::NeoGeoPocket,
-        Self::NeoGeoPocketColor,
-        Self::Gamecom,
-    ];
-
-    #[must_use]
-    #[allow(clippy::too_many_lines)] // One metadata row per library system.
-    pub const fn info(self) -> SystemInfo {
-        let [md, mcd, s32x, sms, gg, sg] = DARK.system;
-        match self {
-            Self::All => info("all", "All Games", "All Games", DARK.text, ""),
-            Self::Tdo => info(
-                "3do.tdo",
-                "3DO",
-                "3DO",
-                Color32::from_rgb(214, 159, 73),
-                "3DO",
-            ),
-            Self::PcFx => info(
-                "nec.pcfx",
-                "NEC - PC-FX",
-                "PC-FX",
-                Color32::from_rgb(112, 176, 186),
-                "PCFX",
-            ),
-            Self::Atari2600 => info(
-                "atari.2600",
-                "Atari - 2600",
-                "Atari 2600",
-                Color32::from_rgb(204, 139, 94),
-                "2600",
-            ),
-            Self::Atari7800 => info(
-                "atari.7800",
-                "Atari - 7800",
-                "Atari 7800",
-                Color32::from_rgb(168, 116, 138),
-                "7800",
-            ),
-            Self::Atari5200 => info(
-                "atari.5200",
-                "Atari - 5200",
-                "Atari 5200",
-                Color32::from_rgb(192, 122, 110),
-                "5200",
-            ),
-            Self::Atari8Bit => info(
-                "atari.a8",
-                "Atari XEGS",
-                "Atari XEGS",
-                Color32::from_rgb(192, 145, 105),
-                "A8",
-            ),
-            Self::Odyssey2 => info(
-                "magnavox.odyssey2",
-                "Magnavox / Philips - Odyssey² / Videopac",
-                "Odyssey²",
-                Color32::from_rgb(206, 170, 108),
-                "O²",
-            ),
-            Self::Jaguar => info(
-                "atari.jaguar",
-                "Atari - Jaguar",
-                "Jaguar",
-                Color32::from_rgb(214, 98, 92),
-                "JAG",
-            ),
-            Self::JaguarCd => info(
-                "atari.jaguarcd",
-                "Atari - Jaguar CD",
-                "Jaguar CD",
-                Color32::from_rgb(178, 112, 108),
-                "JCD",
-            ),
-            Self::Lynx => info(
-                "atari.lynx",
-                "Atari - Lynx",
-                "Atari Lynx",
-                Color32::from_rgb(180, 155, 113),
-                "LYNX",
-            ),
-            Self::ColecoVision => info(
-                "coleco.colecovision",
-                "Coleco - ColecoVision",
-                "ColecoVision",
-                Color32::from_rgb(136, 172, 124),
-                "CV",
-            ),
-            Self::PcEngine => info(
-                "nec.pce",
-                "NEC - PC Engine / TurboGrafx-16",
-                "PC Engine",
-                Color32::from_rgb(222, 112, 72),
-                "PCE",
-            ),
-            Self::PcEngineLd => info(
-                "nec.pceld",
-                "NEC - LD-ROM² (LaserActive)",
-                "LD-ROM²",
-                Color32::from_rgb(182, 136, 74),
-                "LD²",
-            ),
-            Self::PcEngineCd => info(
-                "nec.pcecd",
-                "NEC - PC Engine CD / TurboGrafx-CD",
-                "PC Engine CD",
-                Color32::from_rgb(208, 148, 62),
-                "PCCD",
-            ),
-            Self::SuperGrafx => info(
-                "nec.sgx",
-                "NEC - SuperGrafx",
-                "SuperGrafx",
-                Color32::from_rgb(196, 92, 116),
-                "SGX",
-            ),
-            Self::GameBoy => info(
-                "nintendo.gb",
-                "Nintendo - Game Boy",
-                "Game Boy",
-                Color32::from_rgb(134, 168, 114),
-                "GB",
-            ),
-            Self::Gba => info(
-                "nintendo.gba",
-                "Nintendo - Game Boy Advance",
-                "Game Boy Advance",
-                Color32::from_rgb(98, 170, 180),
-                "GBA",
-            ),
-            Self::GameBoyColor => info(
-                "nintendo.gbc",
-                "Nintendo - Game Boy Color",
-                "Game Boy Color",
-                Color32::from_rgb(142, 126, 212),
-                "GBC",
-            ),
-            Self::Nes => info(
-                "nintendo.nes",
-                "Nintendo - NES / Famicom",
-                "NES / Famicom",
-                Color32::from_rgb(188, 102, 102),
-                "NES",
-            ),
-            Self::Fds => info(
-                "nintendo.fds",
-                "Nintendo - Famicom Disk System",
-                "Famicom Disk System",
-                Color32::from_rgb(196, 134, 82),
-                "FDS",
-            ),
-            Self::Snes => info(
-                "nintendo.snes",
-                "Nintendo - Super Nintendo",
-                "Super Nintendo",
-                Color32::from_rgb(126, 112, 204),
-                "SNES",
-            ),
-            Self::S32x => info("sega.32x", "Sega - 32X", "32X", s32x, "32X"),
-            Self::X32Cd => info("sega.32xcd", "Sega - 32X CD", "32X CD", s32x, "32XCD"),
-            Self::GameGear => info("sega.gg", "Sega - Game Gear", "Game Gear", gg, "GG"),
-            Self::MasterSystem => info(
-                "sega.sms",
-                "Sega - Master System - Mark III",
-                "Master System",
-                sms,
-                "SMS",
-            ),
-            Self::MegaCd => info(
-                "sega.mcd",
-                "Sega - Mega CD & Sega CD",
-                "Mega CD",
-                mcd,
-                "MCD",
-            ),
-            Self::MegaDrive => info(
-                "sega.md",
-                "Sega - Mega Drive - Genesis",
-                "Mega Drive",
-                md,
-                "MD",
-            ),
-            Self::MegaLd => info(
-                "sega.mld",
-                "Sega - Mega LD (LaserActive)",
-                "Mega LD",
-                mcd,
-                "LD",
-            ),
-            Self::Sc3000 => info("sega.sc3000", "Sega - SC-3000", "SC-3000", sg, "SC"),
-            Self::Sg1000 => info("sega.sg1000", "Sega - SG-1000", "SG-1000", sg, "SG"),
-            Self::NeoGeo => info(
-                "snk.neogeo",
-                "SNK - Neo Geo",
-                "Neo Geo",
-                Color32::from_rgb(204, 152, 92),
-                "NEO",
-            ),
-            Self::NeoGeoCd => info(
-                "snk.ngcd",
-                "SNK - Neo Geo CD",
-                "Neo Geo CD",
-                Color32::from_rgb(206, 164, 238),
-                "NGCD",
-            ),
-            Self::NeoGeoPocket => info(
-                "snk.ngp",
-                "SNK - Neo Geo Pocket",
-                "Pocket",
-                Color32::from_rgb(112, 146, 214),
-                "NGP",
-            ),
-            Self::NeoGeoPocketColor => info(
-                "snk.ngpc",
-                "SNK - Neo Geo Pocket Color",
-                "Pocket Color",
-                Color32::from_rgb(208, 120, 164),
-                "NGPC",
-            ),
-            Self::Gamecom => info(
-                "tiger.gamecom",
-                "Tiger - Game.com",
-                "Game.com",
-                Color32::from_rgb(150, 172, 104),
-                "GCOM",
-            ),
-            Self::Intellivision => info(
-                "mattel.intv",
-                "Mattel - Intellivision",
-                "Intellivision",
-                Color32::from_rgb(196, 152, 92),
-                "INTV",
-            ),
-            Self::VirtualBoy => info(
-                "nintendo.vb",
-                "Nintendo - Virtual Boy",
-                "Virtual Boy",
-                Color32::from_rgb(216, 84, 100),
-                "VB",
-            ),
-        }
-    }
-
-    /// Systems offered in pickers and settings. A system without a machine to
-    /// launch stays out.
-    pub const CATALOG: &'static [Self] = &[
-        Self::Tdo,
-        Self::Atari2600,
-        Self::Atari5200,
-        Self::Atari7800,
-        Self::Jaguar,
-        Self::JaguarCd,
-        Self::Lynx,
-        Self::ColecoVision,
-        Self::Odyssey2,
-        Self::Intellivision,
-        Self::PcEngineLd,
-        Self::PcEngine,
-        Self::PcEngineCd,
-        Self::PcFx,
-        Self::SuperGrafx,
-        Self::Fds,
-        Self::GameBoy,
-        Self::Gba,
-        Self::GameBoyColor,
-        Self::Nes,
-        Self::Snes,
-        Self::VirtualBoy,
-        Self::S32x,
-        Self::X32Cd,
-        Self::GameGear,
-        Self::MasterSystem,
-        Self::MegaCd,
-        Self::MegaDrive,
-        Self::MegaLd,
-        Self::Sc3000,
-        Self::Sg1000,
-        Self::NeoGeo,
-        Self::NeoGeoCd,
-        Self::NeoGeoPocket,
-        Self::NeoGeoPocketColor,
-        Self::Gamecom,
-    ];
-
-    /// Maker group prefix from the library label (for example `"Sega"`).
-    #[must_use]
-    pub fn maker(self) -> &'static str {
-        self.info()
-            .label
-            .split_once(" - ")
-            .map_or("", |(vendor, _)| vendor)
-    }
-
-    #[must_use]
-    pub fn from_key(key: &str) -> Option<Self> {
-        Self::ROWS.iter().copied().find(|row| row.info().key == key)
+/// The colour of a system's badge, with the slots of the theme resolved.
+#[must_use]
+pub const fn system_color(system: System) -> Color32 {
+    let [md, mcd, s32x, sms, gg, sg] = DARK.system;
+    match system.info().colour {
+        Colour::Rgb(r, g, b) => Color32::from_rgb(r, g, b),
+        Colour::MegaDrive => md,
+        Colour::MegaCd => mcd,
+        Colour::S32x => s32x,
+        Colour::MasterSystem => sms,
+        Colour::GameGear => gg,
+        Colour::Sg1000 => sg,
+        Colour::Text => DARK.text,
     }
 }
 
@@ -834,7 +449,7 @@ fn draw_fold(ui: &Ui, response: &Response, rail: bool) {
 }
 
 fn rail_mark_colors(system: System, dimmed: bool) -> (Color32, Color32, Color32) {
-    let color = system.info().color;
+    let color = system_color(system);
     let edge = if dimmed {
         DARK.surface.lerp_to_gamma(color, 0.45)
     } else {
@@ -880,9 +495,9 @@ fn draw_row(
     };
     let meta = system.info();
     let color = if count == 0 {
-        DARK.surface.lerp_to_gamma(meta.color, 0.45)
+        DARK.surface.lerp_to_gamma(system_color(system), 0.45)
     } else {
-        meta.color
+        system_color(system)
     };
     let at = if rail {
         rect.center()
@@ -1027,7 +642,6 @@ pub(super) fn draw_hints(ui: &Ui, bar: Rect, hints: &[(&str, &str)]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
 
     #[test]
     fn rail_marks_meet_aa_in_both_states() {
@@ -1040,33 +654,5 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn catalogue_keys_are_unique_and_systems_are_in_label_order() {
-        let entries: Vec<_> = System::ROWS.iter().copied().map(System::info).collect();
-        assert_eq!(entries[0].label, "All Games");
-        assert!(
-            entries[1..]
-                .windows(2)
-                .all(|pair| pair[0].label.to_ascii_lowercase() < pair[1].label.to_ascii_lowercase())
-        );
-        assert_eq!(
-            entries
-                .iter()
-                .map(|row| row.key)
-                .collect::<HashSet<_>>()
-                .len(),
-            entries.len()
-        );
-        for &system in System::ROWS {
-            assert_eq!(System::from_key(system.info().key), Some(system));
-        }
-        let expected_catalog: Vec<_> = System::ROWS
-            .iter()
-            .copied()
-            .filter(|&s| !matches!(s, System::All | System::Atari8Bit))
-            .collect();
-        assert_eq!(System::CATALOG, expected_catalog.as_slice());
     }
 }

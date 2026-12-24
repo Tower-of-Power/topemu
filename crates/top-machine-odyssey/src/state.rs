@@ -39,6 +39,38 @@ const POSITIONAL_REVISION: u16 = 1;
 const WIRING: &[u8] =
     b"Magnavox Odyssey 1TL200; card slot, two player units, console panel, accessory jack";
 
+/// The links of a card in one fixed form: the canonical nets as big-endian pin
+/// masks (ADR-0066 §3.1).
+#[must_use]
+pub fn card_bytes(links: &LinkSet) -> [u8; 64] {
+    let mut out = [0; 64];
+    for (bytes, net) in out.chunks_exact_mut(8).zip(links.canonical().nets()) {
+        bytes.copy_from_slice(&net.to_be_bytes());
+    }
+    out
+}
+
+/// The links that [`card_bytes`] gave. `None` for bytes that are no card.
+#[must_use]
+pub fn card_from_bytes(bytes: &[u8]) -> Option<LinkSet> {
+    let bytes: &[u8; 64] = bytes.try_into().ok()?;
+    let mut nets = [0; 8];
+    for (net, bytes) in nets.iter_mut().zip(bytes.chunks_exact(8)) {
+        *net = u64::from_be_bytes(bytes.try_into().ok()?);
+    }
+    LinkSet::from_nets(nets).map(LinkSet::canonical)
+}
+
+/// What identifies a card as content: it holds no bytes, so this stands for the
+/// hash of a file (ADR-0066 §3.1, scheme 2).
+#[must_use]
+pub fn card_digest(links: &LinkSet) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(b"topemu/odyssey-card/v1\0");
+    hash.update(card_bytes(links));
+    hash.finalize().into()
+}
+
 /// Launch inputs a state must agree with.
 #[derive(Clone, Copy)]
 pub struct Parameters {
@@ -54,10 +86,7 @@ pub struct Parameters {
 impl Parameters {
     pub(crate) fn new(config: Config) -> Self {
         let geometry = [config.run as u8, config.lock as u8, u8::from(config.rifle)];
-        let mut links = [0; 64];
-        for (bytes, net) in links.chunks_exact_mut(8).zip(config.links.nets()) {
-            bytes.copy_from_slice(&net.to_be_bytes());
-        }
+        let links = card_bytes(&config.links);
         let tables = Machine::resource_table().fingerprint();
         let mut hash = Sha256::new();
         hash.update(MACHINE_TAG);

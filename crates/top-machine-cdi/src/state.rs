@@ -2,16 +2,19 @@
 //! Saved state: one scalar instance per unit on the paths of ADR-0054 §3.
 //! The processor's goes between the board's and the on-chip devices'.
 
-use top_bus::RecordPhase;
-use top_cdi::slave::{POINTER_MAX_X, POINTER_MAX_Y};
+use top_bus::{CycleKind, RecordPhase, SampleAt, Size, Transaction};
+use top_cdi::{
+    board::ADDRESS_MASK,
+    slave::{POINTER_MAX_X, POINTER_MAX_Y},
+};
 use top_cdic::Cdic;
 use top_m48t08::M48t08;
-use top_m68000::{Config as CpuConfig, Cpu, Profile, Scalars as CpuScalars};
+use top_m68000::{Scalars as CpuScalars, Scc68070Scalars};
 use top_mcd212::{Mcd212, Mcd212State};
-use top_scc68070::Peripherals;
+use top_scc68070::{Peripherals, map};
 use top_state::{
     MemBlock, Pod, Put, StateError, Stateful,
-    file::{self, Schema, Visitor},
+    file::{self, FileMachine, Schema, Visitor},
     scalar_hash,
 };
 use top_time::{CdiTimebase, DomainId, Time};
@@ -22,7 +25,7 @@ use crate::{
         self, Attenuator, BOARD_PATH, Board, Config, POLL_PERIOD, Pointer, SLAVE_PERIOD, SlaveUnit,
         Target, Wires,
     },
-    machine::{Machine, POSITIONAL_REVISION, Parameters, REGISTERS, processor},
+    machine::{Machine, POSITIONAL_REVISION, Parameters, Processor, REGISTERS, processor},
 };
 
 const CPU_PATH: [u8; 4] = [1, 0, 0, 0];
@@ -77,6 +80,37 @@ const fn passed(cut: u64, period: u64) -> u64 {
     cut.saturating_sub(1) / period
 }
 
+/// Whether a granted cycle agrees with itself: who answers belongs to the
+/// address, and the length to the charge. It does not ask whether the MMU, the
+/// overlay and the video timing of the grant would have given this cycle.
+fn granted_valid(record: &Transaction, physical: u32, clock: u64, cut: u64) -> bool {
+    let req = record.req();
+    let timing = record.timing();
+    let Some(target) = Target::from_id(record.target()) else {
+        return false;
+    };
+    let answers = match target {
+        Target::ResetPin => req.kind == CycleKind::Pin && physical == 0,
+        Target::Acknowledge => req.kind == CycleKind::Iack && physical == req.addr,
+        _ if matches!(req.kind, CycleKind::Pin | CycleKind::Iack) => false,
+        Target::OnChip => map::is_on_chip(req.addr, req.fc & 4 != 0) && physical == req.addr,
+        Target::Refused => physical == req.addr & ADDRESS_MASK,
+        external => Target::of_external(physical) == external,
+    };
+    // Only an address that nobody answers can hold the bus for ever.
+    let length = match timing.end {
+        Some(end) => end - timing.grant == u64::from(record.charged()) * clock,
+        None => target == Target::Nobody && record.charged() == 1,
+    };
+    answers
+        && length
+        && timing.effect == timing.end
+        && timing.sample == SampleAt::None
+        && timing.grant < cut
+        && timing.grant % clock == 0
+        && req.size != Size::Long
+}
+
 fn wires_valid(grid: CdiTimebase, wires: &Wires, cut: u64) -> bool {
     let clock = grid.processor_clock();
     let at = &wires.at;
@@ -97,7 +131,7 @@ fn wires_valid(grid: CdiTimebase, wires: &Wires, cut: u64) -> bool {
             RecordPhase::Idle => true,
             RecordPhase::Posted => wires.dma_cycle.is_some(),
             RecordPhase::Granted => {
-                Target::from_id(record.target()).is_some()
+                granted_valid(record, wires.physical, clock, cut)
                     && due(record.pending_effect())
                     && wires.dma_cycle.is_none()
                     && !wires.locked
@@ -202,29 +236,6 @@ impl Board {
         }
     }
 
-    /// Gives each instance to a state file visitor, in path order.
-    ///
-    /// # Errors
-    ///
-    /// Returns the visitor's error.
-    pub fn visit<V: Visitor>(s: &mut BoardScalars, visitor: &mut V) -> Result<(), file::Error> {
-        macro_rules! visit {
-            ($field:ident, $path:expr, $tag:expr, $version:expr) => {
-                visitor.instance(
-                    $path,
-                    &Schema {
-                        tag: $tag,
-                        version: $version,
-                        previous: None,
-                    },
-                    &mut s.$field,
-                )?;
-            };
-        }
-        instances!(visit);
-        Ok(())
-    }
-
     /// The memories, in the order of their identities.
     pub fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
         self.dram.iter().for_each(&mut f);
@@ -245,16 +256,13 @@ pub struct Scalars {
     #[id(1)]
     pub board: BoardScalars,
     #[id(2)]
-    pub processor: CpuScalars,
+    pub processor: Scc68070Scalars,
 }
 
-impl<P: Profile> Machine<P>
-where
-    Cpu<P>: Stateful<Scalars = CpuScalars, Config = CpuConfig>,
-{
+impl Machine {
     #[must_use]
     pub fn scalars(&self) -> Scalars {
-        let mut processor = Cpu::<P>::scalar_seed(REGISTERS, 0);
+        let mut processor = Processor::scalar_seed(REGISTERS, 0).into();
         self.cpu.save_scalars(&mut processor);
         Scalars {
             board: self.board.scalars(),
@@ -263,10 +271,9 @@ where
     }
 }
 
-/// Whether the processor and the board agree about the bus and the reset. A
-/// processor that runs and is late for its next step is not refused: its
-/// scalars do not say from outside whether it sleeps.
-fn processor_valid<P: Profile>(s: &Scalars, config: Config, cut: u64) -> Result<bool, StateError> {
+/// Whether the processor and the board agree about the bus and the reset.
+/// The scalars of each are valid by themselves.
+fn processor_valid(s: &Scalars, config: Config, cut: u64) -> Result<bool, StateError> {
     let Wires {
         transaction,
         reset,
@@ -278,18 +285,19 @@ fn processor_valid<P: Profile>(s: &Scalars, config: Config, cut: u64) -> Result<
     let Some(taken) = reset.edge_id.checked_sub(to_come) else {
         return Ok(false);
     };
-    Cpu::<P>::validate_transaction(&s.processor, processor(config), transaction, taken)?;
+    let cpu = CpuScalars::from(s.processor);
+    let next = Processor::validate_transaction(&cpu, processor(config), transaction, taken)?;
+    // With a cycle on the bus, the record says when it goes on. Without one,
+    // a step before the cut would never come, unless it sleeps.
+    let late = transaction.phase() == RecordPhase::Idle && cpu.is_running() && next < cut;
     // The board locks the bus from the end of the read to the start of the
     // write, the processor from the start of the read.
-    let holds = Cpu::<P>::holds_bus_lock(&s.processor, transaction)
-        && transaction.phase() != RecordPhase::Granted;
-    Ok(holds == *locked)
+    let holds =
+        Processor::holds_bus_lock(&cpu, transaction) && transaction.phase() != RecordPhase::Granted;
+    Ok(!late && holds == *locked)
 }
 
-impl<P: Profile> Stateful for Machine<P>
-where
-    Cpu<P>: Stateful<Scalars = CpuScalars, Config = CpuConfig>,
-{
+impl Stateful for Machine {
     type Scalars = Scalars;
     type Config = Parameters;
 
@@ -311,13 +319,13 @@ where
 
     fn validate(s: &Self::Scalars, params: &Parameters) -> Result<(), StateError> {
         Board::validate(&s.board)?;
-        Cpu::<P>::validate(&s.processor, &processor(params.config))
+        Processor::validate(&s.processor, &processor(params.config))
     }
 
     fn validate_cut(s: &Self::Scalars, params: &Parameters, cut: Time) -> Result<(), StateError> {
         Self::validate(s, params)?;
         Board::validate_cut(params.config, &s.board, cut)?;
-        if processor_valid::<P>(s, params.config, cut.edge)? {
+        if processor_valid(s, params.config, cut.edge)? {
             Ok(())
         } else {
             Err(StateError::InvalidScalar)
@@ -346,7 +354,7 @@ where
         }
         instances!(
             describe,
-            top_state::describe_instance::<Cpu<P>, W>(CPU_PATH, w)
+            top_state::describe_instance::<Processor, W>(CPU_PATH, w)
         );
     }
 
@@ -366,9 +374,29 @@ where
             hash,
             f(
                 CPU_PATH,
-                Cpu::<P>::CHUNK,
-                scalar_hash(CPU_PATH, Cpu::<P>::CHUNK, &s.processor)
+                Processor::CHUNK,
+                scalar_hash(CPU_PATH, Processor::CHUNK, &s.processor)
             )
         );
+    }
+}
+
+impl FileMachine for Machine {
+    fn visit<V: Visitor>(s: &mut Scalars, visitor: &mut V) -> Result<(), file::Error> {
+        macro_rules! visit {
+            ($field:ident, $path:expr, $tag:expr, $version:expr) => {
+                visitor.instance(
+                    $path,
+                    &Schema {
+                        tag: $tag,
+                        version: $version,
+                        previous: None,
+                    },
+                    &mut s.board.$field,
+                )?;
+            };
+        }
+        instances!(visit, s.processor.visit_file(CPU_PATH, visitor)?);
+        Ok(())
     }
 }

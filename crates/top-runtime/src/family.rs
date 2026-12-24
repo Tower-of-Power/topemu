@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! What a declared family tells the desktop without a session (ADR-0064 §2.5).
 //!
-//! Only [`FamilyRuntime::ports`] exists now. The mapping page for all games
-//! reads it, because no session is open there to ask
-//! (ADR-0065 §11, ADR-0067 K9).
+//! The mapping page for all games reads [`FamilyRuntime::ports`], because no
+//! session is open there to ask (ADR-0065 §11, ADR-0067 K9). The page of saves
+//! reads [`FamilyRuntime::saves`] for the same reason (ADR-0070 §2.2).
 //!
 //! # Rules
 //!
@@ -13,11 +13,17 @@
 //!    the list and the session cannot drift apart.
 //! 3. A family adds its row to [`FAMILIES`] together with its file. The mapping
 //!    page then shows its declared controls.
+//! 4. A family with save media calls [`check_saves`] on its list in a test.
 
 use std::{collections::BTreeSet, ptr};
 
 use top_content::Family;
-use top_host_api::{DeviceControls, DeviceKeys, DevicePath, PortSet};
+use top_host_api::{
+    DeviceControls, DeviceKeys, DevicePath, PortSet, SaveDecl,
+    saves::{SaveForm, SaveOwner},
+};
+
+use crate::save_names;
 
 mod coleco;
 mod intv;
@@ -25,7 +31,7 @@ mod vb;
 
 /// The families that answer here. The others keep the mapping page they have.
 pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[
-    (Family::ColecoVision, &coleco::ColecoVision),
+    (Family::Coleco, &coleco::ColecoVision),
     (Family::Intellivision, &intv::Intellivision),
     (Family::VirtualBoy, &vb::VirtualBoy),
 ];
@@ -33,6 +39,13 @@ pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[
 pub trait FamilyRuntime: Sync {
     /// The devices each port takes, the console's own controls included.
     fn ports(&self) -> &'static [PortDecl];
+
+    /// Every save medium that its machines can have, one row for each physical
+    /// part. A start answers which of them it has. The first of several rows
+    /// of one role has a file name of its own form, so a new row goes behind.
+    fn saves(&self) -> &'static [SaveDecl] {
+        &[]
+    }
 }
 
 /// One place that takes a device.
@@ -118,6 +131,81 @@ pub fn check_ports(declared: &[PortDecl], session: &dyn PortSet) -> Result<(), S
     Ok(())
 }
 
+/// Whether a list of save media can stand: every row is sound, and no two rows
+/// can come to one role in a movie or to one file (ADR-0070 S4).
+///
+/// # Errors
+/// Names the first row that cannot stay, and why.
+pub fn check_saves(slug: &str, decls: &[SaveDecl]) -> Result<(), String> {
+    if !decls.is_empty() && !save_names::is_slug(slug) {
+        return Err(format!(
+            "{slug:?} cannot start the name of a save: it has 1 to 12 of a-z and 0-9, a letter among them, and no older family uses it"
+        ));
+    }
+    if decls.len() > usize::from(u8::MAX) + 1 {
+        return Err("a list has at most 256 rows".into());
+    }
+    for (place, decl) in decls.iter().enumerate() {
+        let (key, before) = (decl.key, &decls[..place]);
+        decl.validate()
+            .map_err(|error| format!("{key:?}: {error:?}"))?;
+        if before.iter().any(|other| other.key == key) {
+            return Err(format!("{key:?} is declared twice"));
+        }
+        // "a" of the console "b-c" and "a-b" of the console "c" are one name.
+        let begins = |long: &SaveDecl, short: &SaveDecl| {
+            short.owner == SaveOwner::Console
+                && !matches!(long.owner, SaveOwner::Content { .. })
+                && long
+                    .key
+                    .strip_prefix(short.key)
+                    .is_some_and(|rest| rest.starts_with('-'))
+        };
+        if let Some(other) = before
+            .iter()
+            .find(|other| begins(decl, other) || begins(other, decl))
+        {
+            return Err(format!(
+                "{key:?} and {:?} can come to one file name",
+                other.key
+            ));
+        }
+        let SaveOwner::Content { role } = decl.owner else {
+            continue;
+        };
+        let raw = decl.form == SaveForm::Raw;
+        let earlier = |role: &'static str| {
+            before.iter().find(|other| {
+                other.owner == SaveOwner::Content { role } && (other.form == SaveForm::Raw) == raw
+            })
+        };
+        let kind = save_names::kind(role);
+        if earlier(role).is_some() && (!raw || kind != role) {
+            return Err(format!(
+                "{key:?}: {role:?} has a row before it, and there is no name for a second one"
+            ));
+        }
+        // One medium has one file in both places (N2), so the rows say the same.
+        if kind != role {
+            let first = earlier(kind)
+                .ok_or_else(|| format!("{key:?}: {kind:?} has no such row before {role:?}"))?;
+            let same = SaveDecl {
+                key,
+                label: decl.label,
+                owner: decl.owner,
+                ..*first
+            };
+            if same != *decl {
+                return Err(format!(
+                    "{key:?} differs from {:?}, the same medium in the first place",
+                    first.key
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The same declaration, by content: a constant may have two addresses.
 fn same<T: PartialEq>(one: Option<&T>, other: Option<&T>) -> bool {
     match (one, other) {
@@ -129,7 +217,10 @@ fn same<T: PartialEq>(one: Option<&T>, other: Option<&T>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use top_host_api::{ControlError, PortDevice};
+    use top_host_api::{
+        ControlError, PortDevice,
+        saves::{ClockPart, FirstImage, SaveSize},
+    };
 
     use super::*;
 
@@ -253,5 +344,98 @@ mod tests {
             ..Session::with(None, None)
         };
         assert!(check_ports(LIST, &bare).is_err());
+    }
+
+    const CASE_MEMORY: SaveDecl = SaveDecl {
+        key: "flash",
+        label: "Console memory",
+        owner: SaveOwner::Console,
+        size: SaveSize::Fixed(0x2000),
+        form: SaveForm::Raw,
+        clock: ClockPart::None,
+        extension: "bin",
+        first: FirstImage::Fill(0),
+    };
+
+    const fn row(key: &'static str, owner: SaveOwner, form: SaveForm) -> SaveDecl {
+        SaveDecl {
+            key,
+            owner,
+            form,
+            ..CASE_MEMORY
+        }
+    }
+
+    const fn cartridge(key: &'static str, role: &'static str, form: SaveForm) -> SaveDecl {
+        row(key, SaveOwner::Content { role }, form)
+    }
+
+    #[test]
+    fn a_save_list_with_every_owner_stands() {
+        use SaveForm::{Family, Raw};
+        let list = [
+            CASE_MEMORY,
+            row("card", SaveOwner::Unit, Raw),
+            row("card-large", SaveOwner::Unit, Raw),
+            cartridge("cartridge", "cartridge", Raw),
+            cartridge("eeprom", "cartridge", Raw),
+            cartridge("program", "cartridge", Family),
+            cartridge("second", "cartridge.2", Raw),
+            cartridge("floppy", "floppy", Family),
+            cartridge("second-floppy", "floppy.2", Family),
+        ];
+        assert_eq!(check_saves("vb", &list), Ok(()));
+        // A family without saves can have any slug.
+        assert_eq!(check_saves("snes", &[]), Ok(()));
+    }
+
+    #[test]
+    fn a_save_list_that_can_lose_a_file_is_refused() {
+        use SaveForm::{Family, Raw};
+        let refused = |slug, list: &[SaveDecl], part: &str| {
+            let error = check_saves(slug, list).unwrap_err();
+            assert!(error.contains(part), "{error}");
+        };
+        let console = |key| row(key, SaveOwner::Console, Raw);
+        refused("snes", &[CASE_MEMORY], "older family");
+        refused("vb", &[console("")], "Key");
+        refused("vb", &[CASE_MEMORY, CASE_MEMORY], "twice");
+        refused("vb", &[console("a"), console("a-b")], "one file name");
+        refused("vb", &[console("a-b"), console("a")], "one file name");
+        refused(
+            "vb",
+            &[
+                cartridge("one", "floppy", Family),
+                cartridge("two", "floppy", Family),
+            ],
+            "no name for a second",
+        );
+        let first = cartridge("one", "cartridge", Raw);
+        let second = cartridge("two", "cartridge.2", Raw);
+        refused(
+            "vb",
+            &[first, second, cartridge("three", "cartridge.2", Raw)],
+            "no name for a second",
+        );
+        refused("vb", &[second], "has no such row before");
+        let floppy = cartridge("three", "floppy", Family);
+        let drive = cartridge("four", "floppy.2", SaveForm::Sectors(512));
+        refused("vb", &[floppy, drive], "differs from");
+        for other in [
+            SaveDecl {
+                extension: "sav",
+                ..second
+            },
+            SaveDecl {
+                size: SaveSize::Fixed(0x4000),
+                ..second
+            },
+            SaveDecl {
+                clock: ClockPart::Beside,
+                ..second
+            },
+        ] {
+            refused("vb", &[first, other], "differs from");
+        }
     }
 }

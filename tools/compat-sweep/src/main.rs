@@ -535,7 +535,7 @@ const fn name(family: Family) -> &'static str {
         Family::Lynx => "lynx",
         Family::Atari5200 => "a52",
         Family::Atari8Bit => "a8",
-        Family::ColecoVision => "coleco",
+        Family::Coleco => "coleco",
         Family::Jaguar => "jag",
         Family::Gamecom => "gamecom",
         Family::Odyssey2 => "odyssey2",
@@ -580,7 +580,7 @@ fn route(path: &Path, image: &[u8], choice: FamilyChoice, pal: bool) -> (Route, 
                 | Family::Lynx
                 | Family::Atari5200
                 | Family::Atari8Bit
-                | Family::ColecoVision
+                | Family::Coleco
                 | Family::Atari7800
                 | Family::Jaguar
                 | Family::Gamecom

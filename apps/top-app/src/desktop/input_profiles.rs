@@ -250,12 +250,12 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     | System::Atari7800
                     | System::Atari5200
                     | System::Atari8Bit
-                    | System::ColecoVision
+                    | System::Coleco
                     | System::NeoGeoPocket
                     | System::NeoGeoPocketColor
                     | System::GameBoy
                     | System::GameBoyColor
-                    | System::Gba
+                    | System::GameBoyAdvance
                     | System::Lynx
                     | System::Gamecom
                     | System::Intellivision

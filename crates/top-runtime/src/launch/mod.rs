@@ -15,5 +15,6 @@ pub mod intv;
 pub mod jag;
 pub mod lynx;
 pub mod md;
+pub mod odyssey;
 pub mod odyssey2;
 pub mod vb;

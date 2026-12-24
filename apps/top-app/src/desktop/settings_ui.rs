@@ -738,7 +738,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     } else if resolution.family == Family::Jaguar {
                         (page.in_use, page.problem) =
                             launch::jag::cartridge_status(config, &key, &bytes, &source);
-                    } else if resolution.family == Family::ColecoVision {
+                    } else if resolution.family == Family::Coleco {
                         (page.in_use, page.problem) = launch::coleco::cartridge_status(&bytes);
                     } else if resolution.family == Family::Lynx {
                         (page.in_use, page.problem) =
@@ -1371,7 +1371,7 @@ pub(super) fn running_system(game: &Running) -> System {
     } else if game.is_pbc() {
         System::MegaDrive
     } else {
-        shading::system_for_family(game.family)
+        game.family.system()
     }
 }
 
@@ -1390,7 +1390,7 @@ pub(super) fn listed_system(game: &Running) -> Option<System> {
         Some(System::MasterSystem)
     } else {
         // A cartridge paired with a disc is still that cartridge.
-        Some(shading::system_for_family(game.family))
+        Some(game.family.system())
     }
 }
 

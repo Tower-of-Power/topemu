@@ -525,10 +525,10 @@ fn a_console_never_touches_the_bindings_of_its_stand_in_layout() {
     assert_eq!(declared(&app), 0);
 
     let game = app.game.as_mut().unwrap();
-    game.family = top_content::Family::ColecoVision;
+    game.family = top_content::Family::Coleco;
     game.hardware_family = game.family;
-    open(&mut app, System::ColecoVision);
-    assert_eq!(app.selected_settings_system(), Some(System::ColecoVision));
+    open(&mut app, System::Coleco);
+    assert_eq!(app.selected_settings_system(), Some(System::Coleco));
     let page = app.controls_page();
     assert_eq!(page.ports.len(), 2);
     assert!(page.ports.iter().all(|port| port.rows.len() == 6));
