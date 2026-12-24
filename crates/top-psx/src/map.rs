@@ -65,7 +65,8 @@
 //! 4. KSEG2 holds only the cache control register \[1]. Other KSEG2 addresses
 //!    are reported as [`Access::Fault`] meanwhile (U-4582).
 //! 5. Addresses inside the I/O page that belong to no block decode to
-//!    [`Region::IoUnused`]. Their read values are not settled (U-4582).
+//!    [`Region::IoUnused`]. \[1] says that gaps in the I/O page raise a bus
+//!    error, but lists several as readable garbage (U-4582).
 //! 6. That KUSEG fetches use the instruction cache like KSEG0 fetches is
 //!    `inferred` from the segment description in \[1].
 //! 7. The scratchpad cannot hold code: an instruction fetch from it raises

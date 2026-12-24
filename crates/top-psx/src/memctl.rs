@@ -71,10 +71,22 @@
 //!    power-on every region has the longest read and write delay \[1]. The
 //!    other power-on values, and some of the writable bits, are not
 //!    documented (U-4583).
-//! 2. How the delay fields add up to the cycle count of one access is only
-//!    partly documented, and differs for the first and the following
-//!    accesses of a sequence. This module exposes the fields and computes no
-//!    cycle count (U-4501).
+//! 2. **Access time.** An access wider than the data bus becomes a sequence
+//!    of bus cycles. \[1] gives a formula for the first cycle and for each
+//!    following one and marks it "somewhat like so"; [`AccessTime`]
+//!    implements it (`doc (psx-spx)`, low confidence, U-4501):
+//!
+//!    - Start both at zero. Recovery adds its length minus one to both;
+//!      floating adds its length to both. Pre-strobe sets a minimum `m`,
+//!      otherwise `m` is zero. The formula has no term for hold.
+//!    - The first cycle gets one more clock when its sum is below six.
+//!    - Both add the raw delay field plus two.
+//!    - The first cycle takes at least `m` + 6, a following one `m` + 2.
+//!
+//!    The same page says that a byte access with all sixteen low bits zero
+//!    takes three clocks, where the formula gives six. A recovery length of
+//!    zero would subtract one; here it adds nothing (`choice`). Code that
+//!    runs from uncached RAM sees 0 to 4 more clocks, which are not added.
 //! 3. **RAM banks.** Two banks follow each other from address zero. Each is
 //!    1 MiB shifted left by its two size bits. An address past the enabled
 //!    banks raises a bus error \[1].
@@ -85,7 +97,8 @@
 //!    31..16 of the common delay register read as zero \[1], so the value
 //!    the firmware writes reads back as `0x1125`.
 //! 6. An access past the window size of a region raises a bus error \[1]
-//!    and sets its address error flag.
+//!    and sets its address error flag. The size is ignored for the sound
+//!    and CD-ROM regions \[1].
 //!
 //! # Known unknowns
 //!
@@ -99,6 +112,7 @@
 //!    <https://psx-spx.consoledev.net/memorycontrol/>. Community
 //!    specification.
 
+use crate::map::Region;
 use top_state::pod_struct;
 
 /// The nine registers at `0x1f80_1000`, in address order.
@@ -277,6 +291,47 @@ impl CommonDelay {
     }
 }
 
+/// Clocks of the bus cycles of one access (quirk 2).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AccessTime {
+    /// Clocks of the first bus cycle.
+    pub first: u32,
+    /// Clocks of each following bus cycle.
+    pub following: u32,
+}
+
+impl AccessTime {
+    /// The times for a delay and size value, for a write or a read.
+    #[must_use]
+    pub fn new(delay: DelaySize, common: CommonDelay, write: bool) -> Self {
+        let field = if write { delay.0 } else { delay.0 >> 4 } & 0xf;
+        let mut period = 0;
+        if delay.recovery() {
+            period += u32::from(common.recovery()).saturating_sub(1);
+        }
+        if delay.floating() {
+            period += u32::from(common.floating());
+        }
+        let minimum = if delay.pre_strobe() {
+            u32::from(common.pre_strobe())
+        } else {
+            0
+        };
+        let start = period + u32::from(period < 6);
+        Self {
+            first: (start + field + 2).max(minimum + 6),
+            following: (period + field + 2).max(minimum + 2),
+        }
+    }
+
+    /// Clocks of an access of `bytes` bytes on an 8-bit or 16-bit bus.
+    #[must_use]
+    pub const fn total(self, bytes: u32, wide_bus: bool) -> u32 {
+        let cycles = if wide_bus { bytes.div_ceil(2) } else { bytes };
+        self.first + self.following * cycles.saturating_sub(1)
+    }
+}
+
 /// The two RAM banks a RAM size value configures (quirk 3).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RamBanks {
@@ -373,6 +428,45 @@ impl MemoryControl {
     #[must_use]
     pub const fn common_delay(&self) -> CommonDelay {
         CommonDelay(self.registers[Register::CommonDelay as usize])
+    }
+
+    /// The delay and size register that governs a region, or `None` for RAM
+    /// and for everything inside the CPU package.
+    #[must_use]
+    pub const fn governing(region: Region) -> Option<Register> {
+        match region {
+            Region::Expansion1(_) => Some(Register::Expansion1Delay),
+            Region::Expansion2(_) => Some(Register::Expansion2Delay),
+            Region::Expansion3(_) => Some(Register::Expansion3Delay),
+            Region::Firmware(_) => Some(Register::FirmwareDelay),
+            Region::Spu(_) => Some(Register::SpuDelay),
+            Region::Cdrom(_) => Some(Register::CdromDelay),
+            _ => None,
+        }
+    }
+
+    /// System clocks of a CPU access of `bytes` bytes to a region (quirk 2),
+    /// or `None` when no delay register governs it.
+    #[must_use]
+    pub fn access_clocks(&self, region: Region, bytes: u32, write: bool) -> Option<u32> {
+        let delay = self.delay_size(Self::governing(region)?)?;
+        Some(AccessTime::new(delay, self.common_delay(), write).total(bytes, delay.wide()))
+    }
+
+    /// Whether an offset lies inside the window its region has now
+    /// (quirk 6). Regions without a window size always answer `true`.
+    #[must_use]
+    pub fn in_window(&self, region: Region) -> bool {
+        let (Region::Expansion1(offset)
+        | Region::Expansion2(offset)
+        | Region::Expansion3(offset)
+        | Region::Firmware(offset)) = region
+        else {
+            return true;
+        };
+        Self::governing(region)
+            .and_then(|register| self.delay_size(register))
+            .is_none_or(|delay| offset < delay.window_bytes())
     }
 
     /// The RAM size register.

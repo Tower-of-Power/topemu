@@ -3,7 +3,9 @@
 
 use top_psx::clock::{self, Board, ConsoleProfile, ConsoleRegion, GpuGeneration};
 use top_psx::dma::{self, Device, Dma, Plan};
+use top_psx::memctl::{AccessTime, CommonDelay, DelaySize};
 use top_psx::sio0::{self, ControllerPort};
+use top_psx::sio1::SerialPort;
 use top_psx::timers::{self, Timer, Timers, Which};
 use top_psx::{Access, InterruptController, MemoryControl, RamBanks, Region, Register, Source};
 use top_state::{Pod, Put};
@@ -646,4 +648,172 @@ fn frame_rates() {
     };
     assert_eq!(of(clock::VIDEO_NTSC, ntsc), 59_826);
     assert_eq!(of(clock::VIDEO_PAL, pal), 49_761);
+}
+
+/// First address, last address and the region at an offset.
+type RegionRow = (u32, u32, fn(u32) -> Region);
+
+#[test]
+fn region_edges_in_every_segment() {
+    // First and last address of each region, from the memory map tables.
+    let regions: [RegionRow; 17] = [
+        (0x0000_0000, 0x001f_ffff, Region::Ram),
+        (0x1f00_0000, 0x1f7f_ffff, Region::Expansion1),
+        (0x1f80_0000, 0x1f80_03ff, Region::Scratchpad),
+        (0x1f80_1000, 0x1f80_1023, Region::MemoryControl),
+        (0x1f80_1040, 0x1f80_104f, Region::ControllerPort),
+        (0x1f80_1050, 0x1f80_105f, Region::SerialPort),
+        (0x1f80_1060, 0x1f80_1063, |_| Region::RamSize),
+        (0x1f80_1070, 0x1f80_1077, Region::Interrupt),
+        (0x1f80_1080, 0x1f80_10ff, Region::Dma),
+        (0x1f80_1100, 0x1f80_112f, Region::Timers),
+        (0x1f80_1800, 0x1f80_1803, Region::Cdrom),
+        (0x1f80_1810, 0x1f80_1817, Region::Gpu),
+        (0x1f80_1820, 0x1f80_1827, Region::Mdec),
+        (0x1f80_1c00, 0x1f80_1fff, Region::Spu),
+        (0x1f80_2000, 0x1f80_3fff, Region::Expansion2),
+        (0x1fa0_0000, 0x1fbf_ffff, Region::Expansion3),
+        (0x1fc0_0000, 0x1fc7_ffff, Region::Firmware),
+    ];
+    for (first, last, region) in regions {
+        for segment in [0, 0x8000_0000, 0xa000_0000] {
+            for physical in [first, last] {
+                let access = top_psx::translate(segment | physical);
+                if segment == 0xa000_0000 && first == 0x1f80_0000 {
+                    assert_eq!(access, Access::Fault);
+                    continue;
+                }
+                let Access::Bus {
+                    physical: reached, ..
+                } = access
+                else {
+                    panic!("{physical:08x} is mapped");
+                };
+                assert_eq!(top_psx::decode(reached), region(physical - first));
+            }
+        }
+        // The neighbours belong to something else.
+        if first != 0 {
+            assert_ne!(top_psx::decode(first - 1), region(0));
+            assert_ne!(top_psx::decode(last + 1), region(last + 1 - first));
+        }
+    }
+}
+
+// Access times. The expected values are the published formula by hand.
+
+#[test]
+fn access_times_after_the_firmware() {
+    let control = MemoryControl::after_firmware();
+    let clocks = |region, bytes| control.access_clocks(region, bytes, false);
+    // Read delay 3, floating 1: first 1 + 1 + 3 + 2, following 1 + 3 + 2.
+    assert_eq!(clocks(Region::Firmware(0), 1), Some(7));
+    assert_eq!(clocks(Region::Firmware(0), 2), Some(13));
+    assert_eq!(clocks(Region::Firmware(0), 4), Some(25));
+    // Read delay 14, recovery 5 - 1, 16-bit bus.
+    assert_eq!(clocks(Region::Spu(0), 2), Some(21));
+    assert_eq!(clocks(Region::Spu(0), 4), Some(41));
+    // Read delay 4, pre-strobe minimum 1.
+    assert_eq!(clocks(Region::Cdrom(0), 1), Some(7));
+    // Write delay 3.
+    assert_eq!(control.access_clocks(Region::Cdrom(0), 1, true), Some(7));
+    // Write delay 15.
+    assert_eq!(
+        control.access_clocks(Region::Firmware(0), 1, true),
+        Some(19)
+    );
+    assert_eq!(clocks(Region::Ram(0), 4), None);
+    assert_eq!(clocks(Region::Gpu(0), 4), None);
+}
+
+#[test]
+fn access_time_limits() {
+    let time = |delay, common| AccessTime::new(DelaySize(delay), CommonDelay(common), false);
+    // Nothing selected: only the minimum of the first cycle acts.
+    assert_eq!(
+        time(0, 0xffff),
+        AccessTime {
+            first: 6,
+            following: 2
+        }
+    );
+    // Pre-strobe 15 raises both minimums.
+    assert_eq!(
+        time(0x0800, 0xf000),
+        AccessTime {
+            first: 21,
+            following: 17
+        }
+    );
+    // From a sum of six on, the first cycle gets no extra clock.
+    assert_eq!(
+        time(0x0400, 0x0600),
+        AccessTime {
+            first: 8,
+            following: 8
+        }
+    );
+    // Recovery zero adds nothing.
+    assert_eq!(time(0x0100, 0), time(0, 0));
+}
+
+#[test]
+fn windows_after_the_firmware() {
+    let control = MemoryControl::after_firmware();
+    for (inside, outside) in [
+        (Region::Expansion1(0x7_ffff), Region::Expansion1(0x8_0000)),
+        (Region::Expansion2(0x7f), Region::Expansion2(0x80)),
+        (Region::Expansion3(0), Region::Expansion3(1)),
+    ] {
+        assert!(control.in_window(inside));
+        assert!(!control.in_window(outside));
+    }
+    assert!(control.in_window(Region::Firmware(0x7_ffff)));
+    assert!(control.in_window(Region::Spu(0x3ff)));
+}
+
+// Serial port.
+
+#[test]
+fn serial_port_registers() {
+    let mut port = SerialPort::new();
+    port.write_mode(0xffff);
+    assert_eq!(port.read_mode(), 0x00ff);
+    port.write_control(0xffbf);
+    assert_eq!(port.read_control(), 0x1faf);
+    port.write_mode(0);
+    assert_eq!(port.read_control(), 0x1f2f);
+    assert_eq!(port.clocks_per_bit(), None);
+    port.write_baud(3);
+    for (mode, clocks) in [(1, 2), (2, 48), (3, 192)] {
+        port.write_mode(mode);
+        assert_eq!(port.clocks_per_bit(), Some(clocks));
+    }
+    port.write_baud(0);
+    assert_eq!(port.clocks_per_bit(), Some(64));
+
+    let mut copy = SerialPort::new();
+    round_trip(&port, &mut copy);
+    assert_eq!(copy, port);
+}
+
+#[test]
+fn serial_port_with_nothing_attached() {
+    let mut port = SerialPort::new();
+    assert_eq!(port.read_status(), 0x0005);
+    // The transmit interrupt repeats while the port is ready.
+    port.write_control(0x0401);
+    assert!(port.interrupt());
+    port.write_control(0x0411);
+    assert_eq!(port.read_status(), 0x0205);
+    // A written byte waits for ever.
+    port.write_data(0x12);
+    port.write_data(0x34);
+    assert_eq!(port.waiting(), Some(0x34));
+    port.write_control(0x0411);
+    assert_eq!(port.read_status(), 0);
+    assert!(!port.interrupt());
+    assert_eq!(port.read_data(), 0);
+    port.write_control(0x0040);
+    assert_eq!(port, SerialPort::new());
 }
