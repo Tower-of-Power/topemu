@@ -103,43 +103,43 @@ fn refusal(cut: Time) -> StopReason {
 
 #[cfg(test)]
 mod tests {
-    extern crate std;
-
-    use core::cell::Cell;
-    use std::thread_local;
+    use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
     use super::*;
 
-    thread_local! {
-        /// Checks that still succeed.
-        static GOOD: Cell<u32> = const { Cell::new(0) };
+    type Script = (&'static AtomicU32, fn() -> bool);
+
+    /// A check of its own for each test, and how many times it still succeeds.
+    macro_rules! script {
+        () => {{
+            static GOOD: AtomicU32 = AtomicU32::new(0);
+            fn holds() -> bool {
+                let next = |left: u32| left.checked_sub(1);
+                GOOD.fetch_update(Relaxed, Relaxed, next).is_ok()
+            }
+            (&GOOD, holds as fn() -> bool)
+        }};
     }
 
-    fn scripted() -> bool {
-        GOOD.with(|good| {
-            let left = good.get();
-            good.set(left.saturating_sub(1));
-            left > 0
-        })
-    }
-
-    fn after(good: u32) -> FloatMode {
-        GOOD.set(good + 1);
-        FloatMode::with(scripted).unwrap()
+    /// A session that started, and whose next `good` checks succeed.
+    fn after((left, holds): Script, good: u32) -> FloatMode {
+        left.store(good + 1, Relaxed);
+        FloatMode::with(holds).unwrap()
     }
 
     const CUT: Time = Time::md(7);
 
     #[test]
     fn a_session_does_not_start_under_a_wrong_mode() {
-        GOOD.set(0);
-        assert_eq!(FloatMode::with(scripted).unwrap_err(), WrongFloatMode);
+        let (_, holds) = script!();
+        assert_eq!(FloatMode::with(holds).unwrap_err(), WrongFloatMode);
         assert!(FloatMode::new().is_ok());
     }
 
     #[test]
     fn a_wrong_mode_at_entry_does_not_run_the_machine() {
-        let mut mode = after(0);
+        let script = script!();
+        let mut mode = after(script, 0);
         let stop = mode
             .run(CUT, || -> Result<(), _> { panic!("the machine ran") })
             .unwrap_err();
@@ -147,18 +147,19 @@ mod tests {
         assert_eq!(stop.cut, CUT);
         // The machine is as it was, so the next run may go on.
         assert!(mode.usable());
-        GOOD.set(2);
+        script.0.store(2, Relaxed);
         assert_eq!(mode.run(CUT, || Ok(5)), Ok(5));
     }
 
     #[test]
     fn a_wrong_mode_at_exit_withholds_the_result_until_the_machine_is_replaced() {
-        let mut mode = after(1);
+        let script = script!();
+        let mut mode = after(script, 1);
         let stop = mode.run(CUT, || Ok(5)).unwrap_err();
         assert!(stop.wrong_float_mode());
         assert!(!mode.usable());
         // The mode is right again, but the machine is not.
-        GOOD.set(9);
+        script.0.store(9, Relaxed);
         assert!(mode.run(CUT, || Ok(5)).unwrap_err().wrong_float_mode());
         mode.restored();
         assert!(mode.usable());
@@ -167,7 +168,7 @@ mod tests {
 
     #[test]
     fn an_ordinary_stop_passes() {
-        let mut mode = after(2);
+        let mut mode = after(script!(), 2);
         let stop = mode.run(CUT, || Err::<(), _>(stopped(CUT, CUT)));
         assert_eq!(stop, Err(stopped(CUT, CUT)));
         assert!(!stop.unwrap_err().wrong_float_mode());
