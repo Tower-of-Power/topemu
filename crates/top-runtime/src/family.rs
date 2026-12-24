@@ -11,10 +11,16 @@
 //!    repeats a control or a key.
 //! 2. A family's tests plug in each device and call [`check_ports`], so that
 //!    the list and the session cannot drift apart.
+//! 3. A family adds its row to [`FAMILIES`] together with its file. The mapping
+//!    page then shows its declared controls.
 
 use std::{collections::BTreeSet, ptr};
 
+use top_content::Family;
 use top_host_api::{DeviceControls, DeviceKeys, DevicePath, PortSet};
+
+/// The families that answer here. The others keep the mapping page they have.
+pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[];
 
 pub trait FamilyRuntime: Sync {
     /// The devices each port takes, the console's own controls included.

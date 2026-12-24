@@ -515,6 +515,22 @@ which opens the calibration dialog of the Atari 5200, made general
 the game. The labels are `control-<device key>-<control key>` in the family's
 `.ftl` file, with the declared English as the fallback.
 
+Note of 2026-12-24, on the page of step 4a:
+
+- An axis has one row for each way that it moves, "Stick: left" and "Stick:
+  right", in place of one row for a pair. The page then keeps its capture, test
+  mode, guided setup and reset. A stick answers either row and drives both ways;
+  the way it is pushed sets the direction. A key or a button answers one row.
+  One half of `Controls { low, high }` can be `null`.
+- A trigger drives one way, so two triggers can share an axis.
+- A row that shares a key with another row says so. The key stays on both.
+- The mouse is a source by default only. It cannot be captured.
+- `Hint::SecondPad` has default keys for the first player: T, G, F and H for up,
+  down, left and right. No pad layout and no default shortcut uses them. The
+  other players have the right stick only.
+- The bar, the dial, the sensitivity and **Follow the stick** come with
+  **Adjust** in step 4b.
+
 ### 12. The systems, written out
 
 Notation: `act` an action, `abs` an absolute axis, `rel` a relative one. `pad
