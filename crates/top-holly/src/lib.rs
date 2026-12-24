@@ -6,9 +6,10 @@
 //! of scope. (official \[1])
 //!
 //! **Status:** skeleton. This crate holds the register map and the bit
-//! fields. The parameter, region, object-list and texture formats are in
-//! `top-pvr2-format`, which the renderer shares. Nothing here bins or raises
-//! an interrupt yet.
+//! fields, the interrupt block (`sb.rs`) and the sync generator (`spg.rs`).
+//! The parameter, region, object-list and texture formats are in
+//! `top-pvr2-format`, which the renderer shares. The tile accelerator does
+//! not bin anything yet.
 //!
 //! ## Overview
 //!
@@ -100,4 +101,5 @@
 
 pub mod core_regs;
 pub mod sb;
+pub mod spg;
 pub mod ta;
