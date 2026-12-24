@@ -20,6 +20,8 @@
 //!   the lighting equation ([`light`]) and its fog factor. [`assembly`] groups vertices
 //!   into points, lines and triangles, [`clip`] cuts them to the view volume, and [`window`]
 //!   gives window coordinates, facing and culling.
+//! - Rasterisation: [`raster`] finds the pixels of a polygon and [`interpolate`] the values at
+//!   each of them.
 //! - [`atitc`], the vendor's compressed texture blocks.
 //!
 //! # Numbered rules (choices the specification leaves to the implementation)
@@ -77,6 +79,14 @@
 //!     (`w` = 0: it is seen edge-on), is not drawn.
 //! 20. Window x and y have 4 fraction bits ([`limits::SUBPIXEL_BITS`]), rounded to nearest.
 //!     Facing uses these rounded coordinates, the ones that are rasterised.
+//! 21. A polygon covers a pixel when the pixel's centre is inside it, computed exactly in
+//!     integers. A centre on an edge belongs to the polygon when that edge is a left edge or
+//!     a horizontal top edge, with y upwards. Of two polygons with a common edge one alone
+//!     has it as such, so the pixel is drawn once.
+//! 22. Colours, fog and texture coordinates are interpolated with the division by `w`
+//!     (equation 3.6), depth without it, as §3.5.1 demands. The weights are computed in
+//!     binary64 and each value is rounded once. A texture coordinate `q` of zero or less,
+//!     which the specification leaves undefined, goes through the same division.
 //!
 //! # Open rules (what the specification leaves to the implementation)
 //!
@@ -85,15 +95,12 @@
 //! and says why. What the console does for each is U-5431.
 //!
 //! - O1. Closed: rule 20.
-//! - O2. Polygons: which of two triangles gets a fragment whose centre lies on their common
-//!   edge. Exactly one must (§3.5.1).
+//! - O2. Closed: rule 21.
 //! - O3. Lines: any algorithm within one unit and one fragment of the diamond-exit rule, with
 //!   one fragment per major-axis step and no gap or double at a shared end (§3.4.1).
 //! - O4. Points and lines: the size and width ranges, and the gradations of the smooth ones
 //!   (§3.3, §3.4.2, table 6.21); how coverage of smooth primitives is computed (§3.2).
-//! - O5. Interpolation: whether attributes are divided by `w` (equations 3.4, 3.6) or
-//!   interpolated linearly in window space. The specification allows the second and warns
-//!   about the distortion.
+//! - O5. Closed: rule 22.
 //! - O6. Depth: the smallest resolvable difference `r` used by the polygon offset (§3.5.2).
 //! - O7. Level of detail: the function that stands for the ideal scale factor, bounded by
 //!   the larger and the sum of the two axis maxima (§3.7.7, equation 3.15).
@@ -108,9 +115,8 @@
 //!   the incoming value and the pixel's x and y (§4.1.8). Without dithering the component is
 //!   truncated, which is not open.
 //! - O13. Results the specification calls undefined: an attenuated point size with minimum
-//!   above maximum (§3.3), a texture
-//!   coordinate `q` of zero or less in the interpolation (§3.4.1, §3.5.1), pixels read
-//!   from outside the framebuffer (§4.3.1), and the first contents of every buffer (chapter 4).
+//!   above maximum (§3.3), pixels read from outside the framebuffer (§4.3.1), and the first
+//!   contents of every buffer (chapter 4).
 //!
 //! # Known unknowns
 //!
@@ -155,10 +161,12 @@ pub mod clip;
 pub mod consts;
 pub mod egl;
 mod fog;
+pub mod interpolate;
 pub mod light;
 pub mod limits;
 pub mod matrix;
 pub mod parameter;
+pub mod raster;
 mod real;
 pub mod set;
 pub mod state;

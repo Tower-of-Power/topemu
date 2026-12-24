@@ -57,6 +57,16 @@ impl Wide {
         Self(ENV.from_signed::<F64>(value).0)
     }
 
+    /// An integer below 2^84 in magnitude, rounded once.
+    pub fn from_wide_int(value: i128) -> Self {
+        /// 2^32 in binary64.
+        const HIGH: Wide = Wide(F64((1023 + 32) << 52));
+        // Both parts are exact, so only their sum rounds.
+        let high = i64::try_from(value >> 32).unwrap_or(0);
+        let low = i64::try_from(value & 0xFFFF_FFFF).unwrap_or(0);
+        Self::from_int(high).times(HIGH).plus(Self::from_int(low))
+    }
+
     /// The nearest integer, the even one of two. Values out of range, and a NaN, give the
     /// nearest end.
     pub fn to_int(self) -> i64 {
