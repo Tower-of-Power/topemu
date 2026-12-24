@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Sprite engine \[1, section 7.4] (quirks 56-58): ports `0450h` and `0452h`,
+//! Sprite engine \[1, section 7.4] (quirks 56-58, 64, 65): ports `0450h` and `0452h`,
 //! and bits 0 and 1 of port `044Ch`.
 //!
 //! The engine draws into one half of the second page of video memory while layer
 //! 1 shows the other. At the start of a field the halves change places. The
 //! engine then clears its half and walks through the index, from the first
-//! entry to the last. This module has the registers and the course of a
-//! transfer; the entries take their time but draw nothing yet.
+//! entry to the last, so a later entry covers an earlier one, U-4701. This
+//! module has the registers and the course of a transfer; `entry` draws.
 
 use top_state::{MemBlock, Pod, StateError};
 
 use crate::clock::{CPU, FIELD};
 use crate::video::field::next_field;
+
+mod entry;
+
+use entry::{COORDINATE, Entry, PIXELS};
 
 /// Entries of the index.
 const ENTRIES: u16 = 1024;
@@ -21,6 +25,9 @@ const CLEAR: u64 = 944 * CPU;
 /// Time of an entry, 68.53 µs, whatever it holds. A console takes 68.4 to
 /// 68.9 µs, `single-source (FMT)`; the value is the one of \[3].
 const ENTRY: u64 = 2193 * CPU / 2;
+/// Part of the time of an entry before its first pixel. The rest is spread over
+/// the pixels. `single-source (Geartowns)`, U-4747.
+const LEAD: u64 = 214 * CPU / 2;
 
 /// The second page of video memory, which holds the two halves.
 const HALVES: usize = 0x4_0000;
@@ -37,7 +44,7 @@ const PIECES: u64 = (HALF / PATTERN) as u64;
 ///
 /// Times are grid ticks since power-on. The owner calls [`Self::advance`]
 /// before each access to a port, to video memory or to sprite memory.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Sprites {
     /// Register that port `0452h` reaches.
     #[id(1)]
@@ -68,20 +75,32 @@ pub struct Sprites {
     /// Time that the transfer in progress has had. Zero without one.
     #[id(10)]
     elapsed: u64,
+    /// The entry whose time runs.
+    #[id(11)]
+    entry: Option<Entry>,
 }
 
 impl Sprites {
     /// The engine at power-on: off, with all registers zero.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
+    pub const POWER_ON: Self = Self {
+        index: 0,
+        enabled: false,
+        first: 0,
+        offsets: [0; 2],
+        display: 0,
+        work: false,
+        now: 0,
+        busy: false,
+        start: 0,
+        elapsed: 0,
+        entry: None,
+    };
 
     /// Reset input at the time of the last [`Self::advance`].
     pub fn reset(&mut self) {
         *self = Self {
             now: self.now,
-            ..Self::default()
+            ..Self::POWER_ON
         };
     }
 
@@ -115,7 +134,12 @@ impl Sprites {
                 let (offset, byte) = (self.offset(), self.byte());
                 let mut bytes = self.offsets[offset].to_le_bytes();
                 bytes[byte] = value;
-                self.offsets[offset] = u16::from_le_bytes(bytes) & 0x1ff;
+                let before = self.offsets;
+                self.offsets[offset] = u16::from_le_bytes(bytes) & COORDINATE;
+                // The pixels still to come move, U-4747.
+                if let Some(entry) = &mut self.entry {
+                    entry.shift(before, self.offsets);
+                }
             }
             (0x0452, 6) => self.display = value & 0x88,
             _ => {}
@@ -150,13 +174,14 @@ impl Sprites {
         }
     }
 
-    /// Run the engine until `now`.
-    pub fn advance(&mut self, now: u64, vram: &mut MemBlock) {
+    /// Run the engine until `now`, with sprite memory `ram`
+    /// ([`crate::memory::Memory::sprite_ram`]) and video memory `vram`.
+    pub fn advance(&mut self, now: u64, ram: &[u8], vram: &mut MemBlock) {
         while self.now < now {
             let field = next_field(self.now);
             let until = field.map_or(now, |field| field.min(now));
             if self.busy {
-                self.run(until - self.now, vram);
+                self.run(until - self.now, ram, vram);
             }
             self.now = until;
             // An engine that is still busy starts nothing, and the shown half
@@ -170,15 +195,33 @@ impl Sprites {
     }
 
     /// Give `time` to the transfer in progress.
-    fn run(&mut self, time: u64, vram: &mut MemBlock) {
+    fn run(&mut self, time: u64, ram: &[u8], vram: &mut MemBlock) {
         let before = self.elapsed;
         self.elapsed += time;
         if before < CLEAR {
             self.clear(copies(before), copies(self.elapsed), vram);
         }
-        if self.elapsed >= duration(self.start) {
+        let end = duration(self.start);
+        self.draw(before.max(CLEAR), self.elapsed.min(end), ram, vram);
+        if self.elapsed >= end {
             self.busy = false;
             self.elapsed = 0;
+        }
+    }
+
+    /// Draw what falls between two times of the transfer.
+    fn draw(&mut self, mut from: u64, to: u64, ram: &[u8], vram: &mut MemBlock) {
+        let base = HALVES + usize::from(self.work) * HALF;
+        while from < to {
+            let (index, since) = ((from - CLEAR) / ENTRY, (from - CLEAR) % ENTRY);
+            let until = to - (from - since);
+            // An entry whose time runs was read when it began.
+            let entry = self
+                .entry
+                .unwrap_or_else(|| Entry::read(ram, self.start + index as u16, self.offsets));
+            entry.draw(pixels(since)..pixels(until), ram, base, vram);
+            self.entry = (until < ENTRY).then_some(entry);
+            from += until.min(ENTRY) - since;
         }
     }
 
@@ -225,7 +268,9 @@ impl Sprites {
             && self.display & !0x88 == 0
             // The first transfer draws the second half.
             && (!self.work || self.now >= FIELD)
-            && self.offsets.iter().all(|&offset| offset < 0x200)
+            && self.offsets.iter().all(|&offset| offset <= COORDINATE)
+            && self.entry.is_none_or(Entry::valid)
+            && self.entry.is_some() == (self.elapsed > CLEAR && (self.elapsed - CLEAR) % ENTRY != 0)
             && transfer
         {
             Ok(())
@@ -238,6 +283,12 @@ impl Sprites {
 /// Copies that are done after `elapsed` ticks of a transfer.
 fn copies(elapsed: u64) -> usize {
     (elapsed.min(CLEAR) * PIECES / CLEAR).min(PIECES - 1) as usize
+}
+
+/// Pixels of an entry that are drawn `elapsed` ticks after its start.
+fn pixels(elapsed: u64) -> u16 {
+    let drawn = elapsed.saturating_sub(LEAD) * u64::from(PIXELS) / (ENTRY - LEAD);
+    drawn.min(u64::from(PIXELS)) as u16
 }
 
 /// Time of a transfer from entry `first` to the last one.

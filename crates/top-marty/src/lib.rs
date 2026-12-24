@@ -348,9 +348,23 @@
 //! 63. **Text flag.** A read of port `05C8h` tells whether the text window was
 //!     written since the last one, and clears that, `consensus` \[3]\[4]. The
 //!     bits other than bit 7, and a write to `CB000h`, are U-4745.
+//! 64. **Sprite entry.** X, Y, attributes and colour, a word each, `official`
+//!     \[1]. Coordinates wrap at 512, and only the pixels on lines 2 to 255 and
+//!     columns 0 to 255 are drawn (lines 0 and 1: U-4702). Bit 14 of the
+//!     attributes exchanges the axes of the pattern, then bits 13 and 12 mirror
+//!     the picture in X and Y, then bits 10 and 11 halve it in X and Y; of the
+//!     pixels that fall on one place the last opaque one in the order of the
+//!     pattern stays. With a colour table, colour 0 is transparent; in direct colour
+//!     bit 15 of the pixel makes it so. Bit 15 of what is drawn is bit 14 of the
+//!     colour word. `consensus` \[3]\[4]. Later entries cover earlier ones,
+//!     U-4701; the number of a direct pattern is U-4748.
+//! 65. **Sprite drawing time.** The engine reads an entry when its time starts
+//!     and spreads the pixels over that time, so new offsets move the pixels
+//!     still to come. `single-source (Geartowns)`, U-4747.
 //!
 //! # Known unknowns
 //!
+//! - U-4701: which of two sprites covers the other.
 //! - U-4702: the first two lines of the sprite half.
 //! - U-4704: 24 and 31 kHz modes in the television field.
 //! - U-4705: exact dot clocks.
@@ -374,6 +388,8 @@
 //! - U-4744: the FM-R display page past the end of page 0.
 //! - U-4745: port `05C8h` below bit 7, and which writes set it.
 //! - U-4746: the font port at the end of the font and outside it, and its writes.
+//! - U-4747: when a sprite entry is read and its pixels are drawn.
+//! - U-4748: the low two bits of the number of a direct colour pattern.
 //!
 //! # References
 //!
