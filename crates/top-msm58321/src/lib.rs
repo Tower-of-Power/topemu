@@ -421,7 +421,8 @@ impl From<Civil> for Time {
 }
 
 /// What the battery keeps while the console is off, with the pins released
-/// (quirk 13). The pulses of quirk 10 are not in it: one that a power cut
+/// (quirk 13). The one-second pulse of quirk 10 follows from the divider, so
+/// it goes on. The minute and hour pulses are not in it: one that a power cut
 /// interrupts, 122 us long, is lost.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Kept {
