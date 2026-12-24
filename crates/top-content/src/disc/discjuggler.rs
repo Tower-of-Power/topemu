@@ -12,14 +12,17 @@
 //!    records. The session trailer is 12 bytes in 2.0 and 13 thereafter. \[1]
 //! 2. Each track record has an optional eight-byte prefix extension and two
 //!    ten-byte markers. The embedded name is length-prefixed. The fields
-//!    after the name give stored pregap length, program length, recording
-//!    mode, track start, total stored frames and sector-width code. The
-//!    extensions for later DiscJuggler builds are delimited by a flag word
-//!    and a tail sentinel. Embedded names are metadata. \[1]
-//! 3. The track start is already biased to FAD zero at the beginning of the
-//!    lead-in-relative timeline. INDEX 01 is the recorded start plus the
-//!    stored pregap. File offsets advance by the total stored frames times
-//!    that track's sector width, independent of gaps between sessions. \[2]
+//!    after the name include a 19-byte reserved area, a four-byte extension
+//!    tag, and eight extra bytes when that tag is `0x80000000`. The fixed
+//!    89-byte suffix has 32-bit fields for pregap length at byte 2,
+//!    program length at 6, mode at 16, track start at 32, total stored
+//!    frames at 36 and width code at 56. In 3.0 and 3.5 the suffix is
+//!    followed by five reserved bytes and a four-byte sentinel. The
+//!    sentinel `0xffffffff` introduces a further 78 bytes. \[1]
+//! 3. The track start is already a frame address. INDEX 01 is the recorded
+//!    start plus the stored pregap. File offsets advance by the total
+//!    stored frames times that track's sector width, independent of gaps
+//!    between sessions. \[2]
 //! 4. Width codes 0, 1, 2 and 4 identify 2,048, 2,336, 2,352 and 2,448
 //!    bytes. A 2,336-byte Mode 2 sector omits the first 16 bytes of the
 //!    raw sector. The 2,448-byte width carries 96 packed P–W symbols after
@@ -122,23 +125,17 @@ fn record(bytes: &mut Bytes<'_>, version: Version) -> Option<Record> {
     if bytes.u32()? == 0x8000_0000 {
         bytes.take(8)?;
     }
-    bytes.take(2)?;
-    let pregap = bytes.u32()?;
-    let program = bytes.u32()?;
-    bytes.take(6)?;
-    let mode = bytes.u32()?;
-    bytes.take(12)?;
-    let start = bytes.u32()?;
-    let total = bytes.u32()?;
-    bytes.take(16)?;
-    let width = match (mode, bytes.u32()?) {
+    let fields = bytes.take(89)?;
+    let read = |offset| Bytes(fields.get(offset..)?).u32();
+    let (pregap, program, mode) = (read(2)?, read(6)?, read(16)?);
+    let (start, total) = (read(32)?, read(36)?);
+    let width = match (mode, read(56)?) {
         (1, 0) => 2048,
         (2, 1) => 2336,
         (0..=2, 2) => 2352,
         (0..=2, 4) => 2448,
         _ => return None,
     };
-    bytes.take(29)?;
     if version != Version::V2 {
         bytes.take(5)?;
         if bytes.u32()? == u32::MAX {
