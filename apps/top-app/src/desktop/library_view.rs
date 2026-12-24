@@ -341,6 +341,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     #[allow(clippy::too_many_lines)] // Collects catalogue, hashes, saves, and metadata.
     pub(super) fn publish_library(&mut self) {
+        let titles = self.attached_titles();
         let mut report_names = std::collections::HashMap::new();
         let logging = self.config.settings.save_diagnostic_logs;
         let current_log = self.game.as_ref().and_then(super::Running::report_log);
@@ -354,7 +355,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             let meta = &self.library_meta;
             self.library.place(|source| meta.system(source));
         }
-        let titles = self.attached_titles();
         let locale = self.bridge.locale();
         let mut games: Vec<_> = self
             .library
