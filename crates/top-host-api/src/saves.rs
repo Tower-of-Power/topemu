@@ -183,7 +183,8 @@ impl SaveId {
         let decl = decls
             .get(usize::from(self.decl))
             .ok_or(SaveIdError::NoDeclaration)?;
-        let place = decl.owner == SaveOwner::Unit || self.at == DevicePath::CONSOLE;
+        let place = self.at == DevicePath::CONSOLE
+            || decl.owner == SaveOwner::Unit && self.at.port != DevicePath::CONSOLE.port;
         if place && self.at.is_valid() {
             Ok(())
         } else {
@@ -194,7 +195,8 @@ impl SaveId {
     /// The role of the medium in a movie: the key of its declaration, and for a
     /// unit in a socket `@` and the socket: "flash", "card@2", "card@0.1".
     /// The console is not in it, because each has a row of its own in the
-    /// movie. No two media of one console have the same role.
+    /// movie. Two media of one console have two roles, because keys are unique
+    /// and a socket holds one unit.
     ///
     /// # Panics
     /// If the list has no such declaration, which [`Self::validate`] refuses.
@@ -402,6 +404,7 @@ mod tests {
             (id(0, DevicePath::port(0)), SaveIdError::Place),
             (id(2, DevicePath::port(0)), SaveIdError::Place),
             (id(1, socket(0, [0, 1, 0])), SaveIdError::Place),
+            (id(1, socket(u32::MAX, [1, 0, 0])), SaveIdError::Place),
         ] {
             assert_eq!(id.validate(&decls), Err(error), "{id:?}");
         }

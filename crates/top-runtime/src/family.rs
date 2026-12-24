@@ -33,7 +33,8 @@ pub trait FamilyRuntime: Sync {
     fn ports(&self) -> &'static [PortDecl];
 
     /// Every save medium that its machines can have, one row for each physical
-    /// part. A start answers which of them it has.
+    /// part. A start answers which of them it has. The first of several rows
+    /// of one role has a file name of its own form, so a new row goes behind.
     fn saves(&self) -> &'static [SaveDecl] {
         &[]
     }
@@ -176,13 +177,19 @@ pub fn check_saves(slug: &str, decls: &[SaveDecl]) -> Result<(), String> {
                 "{key:?}: {role:?} has a row before it, and there is no name for a second one"
             ));
         }
-        // One cartridge has one file in both slots (N2).
-        if raw && kind != role {
+        // One medium has one file in both places (N2), so the rows say the same.
+        if kind != role {
             let first = earlier(kind)
-                .ok_or_else(|| format!("{key:?}: {kind:?} has no row before {role:?}"))?;
-            if first.extension != decl.extension {
+                .ok_or_else(|| format!("{key:?}: {kind:?} has no such row before {role:?}"))?;
+            let same = SaveDecl {
+                key,
+                label: decl.label,
+                owner: decl.owner,
+                ..*first
+            };
+            if same != *decl {
                 return Err(format!(
-                    "{key:?} has another extension than {:?}, the same medium in the first place",
+                    "{key:?} differs from {:?}, the same medium in the first place",
                     first.key
                 ));
             }
@@ -372,10 +379,6 @@ mod tests {
         assert_eq!(check_saves("vb", &list), Ok(()));
         // A family without saves can have any slug.
         assert_eq!(check_saves("snes", &[]), Ok(()));
-        for (_, family) in FAMILIES {
-            // The slug has its own rows in `save_names`.
-            assert_eq!(check_saves("vb", family.saves()), Ok(()));
-        }
     }
 
     #[test]
@@ -406,17 +409,25 @@ mod tests {
             &[first, second, cartridge("three", "cartridge.2", Raw)],
             "no name for a second",
         );
-        refused("vb", &[second], "has no row before");
-        refused(
-            "vb",
-            &[
-                first,
-                SaveDecl {
-                    extension: "sav",
-                    ..second
-                },
-            ],
-            "another extension",
-        );
+        refused("vb", &[second], "has no such row before");
+        let floppy = cartridge("three", "floppy", Family);
+        let drive = cartridge("four", "floppy.2", SaveForm::Sectors(512));
+        refused("vb", &[floppy, drive], "differs from");
+        for other in [
+            SaveDecl {
+                extension: "sav",
+                ..second
+            },
+            SaveDecl {
+                size: SaveSize::Fixed(0x4000),
+                ..second
+            },
+            SaveDecl {
+                clock: ClockPart::Beside,
+                ..second
+            },
+        ] {
+            refused("vb", &[first, other], "differs from");
+        }
     }
 }

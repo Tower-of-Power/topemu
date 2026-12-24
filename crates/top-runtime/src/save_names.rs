@@ -22,7 +22,9 @@
 //!    one yet, and `check_saves` refuses it until then.
 //! 2. A row that is added to a list goes behind the others of its role: the
 //!    first one has a name of its own form.
-//! 3. The families before ADR-0070 keep their names, which are not made here.
+//! 3. Two copies of one cartridge have one name. The copy of a second seat gets
+//!    its own from `.seat2` (ADR-0070 §2.7), which is not here yet.
+//! 4. The families before ADR-0070 keep their names, which are not made here.
 //!    [`is_slug`] refuses the beginnings that they use.
 
 use top_host_api::{
@@ -75,8 +77,8 @@ pub enum NoName {
 /// The files of the medium that row `decl` of a family's list declares.
 ///
 /// # Errors
-/// Refuses what could give two media one file. A list that passes
-/// [`check_saves`](crate::family::check_saves) is only refused for its holder.
+/// Refuses a slug, a row or a holder that cannot stand in a name. The rules
+/// between the rows are [`check_saves`](crate::family::check_saves).
 pub fn save_files(
     slug: &str,
     decls: &[SaveDecl],
@@ -192,7 +194,7 @@ mod tests {
         SaveDecl {
             key: "second-floppy",
             owner: SaveOwner::Content { role: "floppy.2" },
-            form: SaveForm::Sectors(512),
+            form: SaveForm::Family,
             clock: ClockPart::None,
             ..CARTRIDGE
         },
