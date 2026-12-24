@@ -4,9 +4,10 @@
 //! The binding of each unit is in the context; the objects are here. Saving them is part of the
 //! machine's savestate, which does not exist yet.
 //!
-//! Not here: images taken from the framebuffer (`glCopyTexImage2D`), because there is none yet;
-//! the crop rectangle of `OES_draw_texture`; and mipmap generation, which this console does not
-//! have (crate header, rule 5).
+//! Images taken from the framebuffer are in [`copy`]. Not here: mipmap generation, which this
+//! console does not have (crate header, rule 5).
+
+pub mod copy;
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -44,6 +45,44 @@ pub struct Image {
     bytes: usize,
 }
 
+/// A rectangle that lies within an image.
+struct Part {
+    left: usize,
+    bottom: usize,
+    width: usize,
+    height: usize,
+}
+
+impl Image {
+    fn part(&self, offset: [i32; 2], size: [i32; 2]) -> Result<Part, u32> {
+        let span = |axis: usize, limit: usize| {
+            let [start, size] = [offset[axis], size[axis]].map(usize::try_from);
+            match (start, size) {
+                (Ok(start), Ok(size)) if start + size <= limit => Ok((start, size)),
+                _ => Err(error::INVALID_VALUE),
+            }
+        };
+        let (left, width) = span(0, self.width)?;
+        let (bottom, height) = span(1, self.height)?;
+        Ok(Part {
+            left,
+            bottom,
+            width,
+            height,
+        })
+    }
+
+    /// Put texels of these bits into a part, at the resolution of the image.
+    fn replace(&mut self, part: &Part, texels: &[Texel], bits: [u8; 4]) {
+        for (row, texels) in texels.chunks(part.width.max(1)).enumerate() {
+            let start = (part.bottom + row) * self.width + part.left;
+            for (slot, texel) in self.texels[start..].iter_mut().zip(texels) {
+                *slot = core::array::from_fn(|i| resize(texel[i], bits[i], self.bits[i]));
+            }
+        }
+    }
+}
+
 /// One texture object.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Texture {
@@ -79,7 +118,7 @@ pub struct Compressed<'a> {
 
 /// How one pixel is stored.
 #[derive(Clone, Copy)]
-struct Layout {
+pub(crate) struct Layout {
     /// Bytes of a pixel.
     bytes: usize,
     bits: [u8; 4],
@@ -89,7 +128,7 @@ struct Layout {
 const OCTETS: [u8; 4] = [8; 4];
 
 /// The layout of a valid pair of format and type (table 3.4).
-fn layout(format: u32, kind: u32) -> Result<Layout, u32> {
+pub(crate) fn layout(format: u32, kind: u32) -> Result<Layout, u32> {
     let octets = match format {
         format::ALPHA | format::LUMINANCE => 1,
         format::LUMINANCE_ALPHA => 2,
@@ -140,7 +179,7 @@ fn unpack(format: u32, kind: u32, pixel: &[u8]) -> Texel {
 }
 
 /// `value` of `from` bits at a resolution of `to` bits, rounded to nearest (§3.7.1).
-fn resize(value: u8, from: u8, to: u8) -> u8 {
+pub(crate) fn resize(value: u8, from: u8, to: u8) -> u8 {
     if from == to {
         return value;
     }
@@ -150,7 +189,7 @@ fn resize(value: u8, from: u8, to: u8) -> u8 {
 }
 
 /// Bytes from one row to the next (equation 3.11): the row's own, filled up to the alignment.
-fn row_stride(row: usize, alignment: u8) -> usize {
+pub(crate) fn row_stride(row: usize, alignment: u8) -> usize {
     row.next_multiple_of(usize::from(alignment.max(1)))
 }
 
@@ -547,25 +586,9 @@ impl Textures {
         if image.internal_format != pixels.format {
             return Err(error::INVALID_OPERATION);
         }
-        let span = |start: i32, size: i32, limit: usize| {
-            let [start, size] = [start, size].map(usize::try_from);
-            match (start, size) {
-                (Ok(start), Ok(size)) if start + size <= limit => Ok((start, size)),
-                _ => Err(error::INVALID_VALUE),
-            }
-        };
-        let (left, width) = span(offset[0], pixels.width, image.width)?;
-        let (bottom, height) = span(offset[1], pixels.height, image.height)?;
-        if width == 0 || height == 0 {
-            return Ok(());
-        }
-        let texels = context.unpack_rows(pixels, bytes, width, height);
-        for (row, texels) in texels.chunks(width).enumerate() {
-            let start = (bottom + row) * image.width + left;
-            for (slot, texel) in image.texels[start..].iter_mut().zip(texels) {
-                *slot = core::array::from_fn(|i| resize(texel[i], bits[i], image.bits[i]));
-            }
-        }
+        let part = image.part(offset, [pixels.width, pixels.height])?;
+        let texels = context.unpack_rows(pixels, bytes, part.width, part.height);
+        image.replace(&part, &texels, bits);
         Ok(())
     }
 
@@ -662,6 +685,11 @@ impl Textures {
         const MIPMAPS: core::ops::RangeInclusive<u32> =
             tex_param::NEAREST_MIPMAP_NEAREST..=tex_param::LINEAR_MIPMAP_LINEAR;
         check_target(target)?;
+        if name == tex_param_name::CROP_RECT_OES {
+            let crop = values.integers().ok_or(error::INVALID_ENUM)?;
+            self.bound(context).params.crop = crop;
+            return Ok(());
+        }
         let value = values.enumerant().ok_or(error::INVALID_ENUM)?;
         let is_filter = matches!(value, tex_param::NEAREST | tex_param::LINEAR);
         let is_wrap = matches!(value, tex_param::REPEAT | tex_param::CLAMP_TO_EDGE);
