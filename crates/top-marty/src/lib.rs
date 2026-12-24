@@ -282,12 +282,27 @@
 //! 49. **Sound interrupt.** Line 13 is high while a timer flag of the FM chip or
 //!     a PCM flag is set. Port `04E9h` tells which: bit 0 the FM chip, bit 3
 //!     the PCM chip, the others zero. `official`; \[2] agrees.
+//! 50. **Sound gates.** Port `04D5h` lets FM (bit 1) and PCM (bit 0) pass, and
+//!     bit 6 of `04ECh` the whole output with CD audio and the buzzer. All are
+//!     closed after a reset. `consensus` \[3]\[4]. They silence only: the chips,
+//!     their timers and their interrupts go on, `single-source (Geartowns)`.
+//! 51. **Volumes.** `04E0h` and `04E1h` are data and control of the volume of
+//!     the line input, which the console does not have. `04E2h` and `04E3h` are
+//!     those of CD audio left and right (channels 0 and 1), the microphone and
+//!     the modem. FM, PCM and the buzzer pass no volume. `consensus` \[3]\[4].
+//! 52. **Levels.** One step of an FM channel is 16 steps of the output. PCM has
+//!     5/8 of its scale; CD audio and the buzzer (4096 each side) are 12 dB
+//!     down. `single-source (Geartowns)`, from recordings of a Marty 2, U-4707.
+//! 53. **Output filters.** PCM passes a low-pass filter of about 4 kHz with
+//!     12 dB per octave, `official`. The output is AC coupled near 6.9 Hz,
+//!     `single-source (Geartowns)`.
 //!
 //! # Known unknowns
 //!
 //! - U-4704: 24 and 31 kHz modes in the television field.
 //! - U-4705: exact dot clocks.
 //! - U-4706: the PCM chip marked RU6101MF.
+//! - U-4707: levels of the sound sources.
 //! - U-4710: high byte of a DMA address.
 //! - U-4708: seek, spin-up and rotation of the CD drive.
 //! - U-4709: purpose of CD commands `81h`, `86h`, `1Fh` and `9Fh`.
@@ -299,6 +314,7 @@
 //! - U-4722: where the console shows the 20-dot font.
 //! - U-4738: half brightness in output control.
 //! - U-4739: a status read of the FM chip right after a data write.
+//! - U-4740: control register of the electronic volume.
 //!
 //! # References
 //!
@@ -316,8 +332,8 @@
 //!    `system/machine_profiles.h`, `system/system_control.cpp`,
 //!    `system/io.cpp`, `system/pit.cpp`, `system/pic.cpp`,
 //!    `system/upd71071.cpp`, `cdrom/cdrom.cpp`, `video/video.cpp`,
-//!    `audio/ym3438.cpp`, `audio/rf5c68.cpp`, the wave window of
-//!    `audio.cpp`.
+//!    `audio/ym3438.cpp`, `audio/rf5c68.cpp`, `audio/audio.cpp`,
+//!    `audio/audio_inline.h`.
 //! 4. `Marty_MiSTer`, commit `06075787`: `rtl/mainboard/towns_memmap.sv`,
 //!    `rtl/mainboard/marty_mainboard.sv`, `rtl/cdrom/towns_cdc.sv`,
 //!    `rtl/cdrom/cd_sub_mpu.sv`, `rtl/gatearray/towns_crtc.sv`,
@@ -348,6 +364,7 @@ pub mod fm;
 pub mod interrupt;
 pub mod map;
 pub mod memory;
+pub mod mixer;
 pub mod pcm;
 pub mod port;
 pub mod sound;

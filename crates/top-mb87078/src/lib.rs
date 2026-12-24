@@ -3,7 +3,7 @@
 //!
 //! ## Used in
 //!
-//! Fujitsu FM Towns Marty. Not wired into a machine yet.
+//! Fujitsu FM Towns Marty.
 //!
 //! ## Overview
 //!
