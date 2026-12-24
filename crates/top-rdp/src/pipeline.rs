@@ -7,7 +7,8 @@
 //! with the same parts instead.
 //!
 //! The noise source moves on by the clocks that each of these returns. A
-//! machine adds the clocks between commands with [`crate::Noise::pass`].
+//! machine adds the clocks between commands with [`crate::Noise::pass`], and
+//! with [`Rasterizer::start`] also those of the command's words.
 
 use crate::command::Opcode;
 use crate::cost;

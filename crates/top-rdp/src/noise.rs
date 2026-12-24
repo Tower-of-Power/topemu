@@ -103,6 +103,21 @@ impl Default for Noise {
 }
 
 impl Noise {
+    /// The registers, for a capture.
+    pub(crate) const fn registers(&self) -> [u32; 3] {
+        self.registers
+    }
+
+    /// The state with these registers. Bits that a register does not have are
+    /// dropped.
+    pub(crate) fn from_registers(registers: [u32; 3]) -> Self {
+        Self {
+            registers: core::array::from_fn(|index| {
+                registers[index] & ((1 << REGISTERS[index].bits) - 1)
+            }),
+        }
+    }
+
     /// One RCP clock.
     pub(crate) fn step(&mut self) {
         for (state, register) in self.registers.iter_mut().zip(&REGISTERS) {
