@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0050 — Intellivision family
 
-- Status: Proposed
+- Status: Accepted, 2026-12-24
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: [plan](../research/intv/plan.md) (decisions D1 to D14), [hardware research](../research/intv/hardware.md), the specifications in `crates/top-cp1610/src/lib.rs`, `crates/top-stic/src/lib.rs` and `crates/top-intv/src/lib.rs`, [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0041](0041-pluggable-connections-mega-drive.md), [ADR-0045](0045-colecovision-family.md), [ADR-0048](0048-odyssey2-family.md), epic #2861
@@ -44,8 +44,15 @@ in advance.
 
 ### 2. Time
 
-Use `DomainId::Md` at 161,079,525 ticks per second. The NTSC crystal is
-39,375,000 / 11 Hz, which is this rate divided by 45. No domain is added.
+Use `DomainId::Md` at 161,079,525 ticks per second, which is 45 × 3,579,545.
+No domain is added.
+
+The nominal crystal is 39,375,000 / 11 Hz, or 3,579,545.45 Hz. The family runs it
+at the grid value of 3,579,545 Hz, as the Mega Drive, the SG-1000 and the
+ColecoVision (ADR-0045) do. The grid value is 0.127 parts per million low, far
+inside the tolerance of a crystal. This is the adjusted nominal rate that the
+ruling on #3063 allows up to 2 parts per million. The frame rate is
+3,579,545 / 59,736 = 59.9227 Hz.
 
 | Interval | Ticks |
 | --- | ---: |
@@ -60,7 +67,9 @@ them until then. Their 4 MHz crystal is not on this grid, and it is not rounded
 to it. The proposed model is one new domain at 180,000,000 ticks per second.
 The crystal period is then 45 ticks again, and every constant in ticks keeps
 its value. A console has one crystal for all its chips, so no second oscillator
-has to be compared with it. The pull request of ticket I3 appends the domain.
+has to be compared with it. Ticket I3 first looks for an existing domain whose
+rate is a whole multiple of 4 MHz and uses it if there is one. Otherwise the
+architecture guardian assigns the number when I3 opens.
 The frame structure of these consoles is U-4305.
 
 The Intellivoice has its own 3.12 MHz crystal. Its edges go on the console's
@@ -95,6 +104,15 @@ The ECS, the Intellivoice and the cartridge form a chain in one slot. Each kind
 can be there once, so the path names the kind and not the position. A
 cartridge keeps its path when an Intellivoice is added.
 
+The order of the ECS and the Intellivoice in the chain changes no behaviour, so
+it is not saved. They answer different addresses: the Intellivoice only `$0080`
+and `$0081`, the ECS its sound chip at `$00F0` to `$00FF`, its RAM at `$4000` to
+`$47FF` and its three ROM pages. The Intellivoice passes every other address on.
+Only the ECS and the cartridge can answer the same address. The page latch of
+the ECS decides which one does, and the cartridge is always the last in the
+chain. This is what the MAME slot devices and the SDK-1600 notes describe
+(`consensus`). Tickets H2 and H3 check it again before they compose the units.
+
 Firmware and cartridge ROM are launch media. A state names them by hash and
 does not contain them.
 
@@ -102,7 +120,9 @@ does not contain them.
 
 The processor drives the board, one machine cycle per step. A machine cycle
 starts at tick T and ends at T + 180. Everything that happens in it takes
-effect at T, in this order:
+effect at T, in the order below. One function of `top-machine-intv` runs a
+machine cycle and holds this order, so a later measurement changes that function
+and the behaviour epoch.
 
 1. **STIC event.** The frame position moves to T, and the event of that
    position happens: frame start and interrupt request, end of a window, start
@@ -138,9 +158,26 @@ The board does not use the non-maskable input.
   (`official`, §2.3). The next request sample is at E + 360 ticks, and an
   interrupt can be taken there.
 
-The lengths of the STIC's requests stay as they are in `top-stic` note 1.
-Whether the published lengths already contain the two cycles is not known
-(U-4300, U-4310).
+The count is one named constant of the bus-release sequence in `top-cp1610`. A
+change of it raises the behaviour epoch.
+
+**Why the two cycles are added.** The question is whether the published lengths
+already contain them:
+
+| Source | Reading |
+| --- | --- |
+| CP-1600 manual, §2.3 | Two idle cycles between the end of the request and the next address cycle. |
+| SDK-1600 technical notes | Give the cycles at which `BUSRQ` is asserted and de-asserted, 110 cycles apart for a table row. The length is that of the request signal. |
+| jzIntv (reference, plan D2), releases 1.0 beta 3 and 2020-07-12 | The constant is defined as how long the STIC holds `BUSRQ`: 108, later 110. The processor goes on in the cycle the request ends. No idle cycle is added. |
+| MAME | Takes 110 cycles a row off the processor's budget at the start of the frame. It has no grant and adds nothing. |
+
+The published lengths are lengths of the request signal, so the manual governs
+what the processor does after it. Neither emulator adds the cycles. One doubt
+stays: the SDK-1600 author measured with a program, and a program sees the
+processor stop and not the signal. The measured loss is about 1,362 cycles a frame
+with a vertical delay and 1,416 without. That is a total, and it depends on how
+long each grant waited, so it does not settle the question. The test that would
+is in U-4300.
 
 **Interrupt.** The request rises at frame start. The STIC drops it in the
 `INTAK` cycle, which tells the devices that the processor has accepted the
@@ -201,8 +238,9 @@ words are copied (plan D5).
   and nothing else.
 - `Cpu::step` and `Board::grant_bus` are replaced by a per-cycle call. Only
   `top-machine-intv` uses them.
-- Each bus request costs the processor up to two more cycles than today, about
-  28 of the 14,934 cycles of a frame.
+- Each granted bus request costs the processor two more cycles than today and
+  than in either emulator. That is 26 or 28 of the 14,934 cycles of a frame, or
+  0.19 %.
 - Determinism: none. The board has no source outside the tick grid.
 - Speed: 0.9 million processor cycles a second and one row drawing per 912
   cycles. The cost of the machine is **UNVERIFIED**.
@@ -219,8 +257,8 @@ words are copied (plan D5).
 - **One grid for the NTSC and PAL crystals.** A console has one of the two, so
   nothing ever compares them.
 - **Leaving out the two idle cycles until they are measured.** The manual is the
-  only official source on the processor's side of the request, and nothing
-  contradicts it.
+  only official source on the processor's side of the request, and the published
+  lengths describe the other side.
 
 ## Acceptance tests
 
@@ -229,10 +267,15 @@ words are copied (plan D5).
 - A bus request at a boundary that allows it is granted at that tick. One raised
   during a run of instructions that do not allow it is granted after the run.
 - A grant at 68 cycles advances the table row, and a grant at 69 repeats it.
-- After a request ends, the next address cycle comes two cycles later.
+- After a request ends, the next address cycle comes after the idle cycles of the
+  constant in `top-cp1610`, now two.
 - A synthetic program gets one interrupt per frame, 2,688,120 ticks apart. It
   reaches the video registers after the acknowledge and not after the window
   closes.
+- After a frame with a picture, the first register read of the handler returns
+  the register. With the bus phases driven by the test, a read in the cycle right
+  after `INTAK` returns the register, and a read one cycle before `INTAK` does
+  not.
 - Save, restore and run gives the same state as an uninterrupted run, with the
   cut inside a direct read, between `SDBD` and its instruction, inside a bus
   release, in the two idle cycles, inside an interrupt entry and inside the
