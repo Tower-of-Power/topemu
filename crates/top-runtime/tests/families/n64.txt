@@ -1,0 +1,5 @@
+family n64 "Nintendo 64" frame-cut=1
+picker n64 "Nintendo 64"
+firmware n64-pif-ntsc 1984
+firmware n64-pif-pal 1984
+firmware n64-pif-mpal 1984

@@ -442,6 +442,8 @@ fn a_card_keeps_its_contents_while_something_else_is_plugged_in() {
 fn what_a_program_writes_is_offered_after_a_confirmed_field_only() {
     let mut program = Program(Vec::new());
     program.memory();
+    // The pak answers after an info command has announced it.
+    program.joybus(&[1, 3, 0x00, 0xff, 0xff, 0xff]);
     // The first 32 bytes of the Controller Pak: the check of address 0 is 0.
     let mut write = [1; 38];
     write[..5].copy_from_slice(&[35, 1, 0x03, 0, 0]);

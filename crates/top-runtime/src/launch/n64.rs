@@ -466,7 +466,7 @@ pub(crate) mod tests {
         fs::write(&save, [5; 512]).unwrap();
         let (_, card, _) = &cartridge().media()[1];
         let card = dir.path().join(card.memory.as_ref().unwrap());
-        fs::write(&card, [6; CONTROLLER_PAK_BYTES]).unwrap();
+        fs::write(&card, vec![6; CONTROLLER_PAK_BYTES]).unwrap();
 
         let mut game = start().unwrap();
         assert_eq!(game.session.cartridge_save(), [5; 512]);
