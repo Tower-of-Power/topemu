@@ -341,6 +341,9 @@ impl Machine {
 
     /// Tells the observer what is about to start.
     fn probe_boundary<X: Exec>(&self, run: &mut Execution<'_, X>) -> bool {
+        if !X::OBSERVED {
+            return false;
+        }
         let at = self.board.edge();
         run.probe(&ProbeEvent::InsnEnd { master: CPU, at });
         if !self.cpu.takes_interrupt(self.board.cpu_line()) {
@@ -371,6 +374,9 @@ impl Machine {
         let step = self.cpu.step(&mut bus, &mut self.geometry);
         let moved = bus.moved;
         self.finish_instruction(step.cycles);
+        if !X::OBSERVED {
+            return;
+        }
 
         let interrupted = step
             .exception
