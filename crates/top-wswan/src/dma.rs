@@ -163,3 +163,22 @@ const fn replace_byte(word: u32, byte: u8, value: u8) -> u32 {
     let shift = (byte as u32 & 3) * 8;
     (word & !(0xFF << shift)) | ((value as u32) << shift)
 }
+
+/// What the chip keeps of a write to a DMA port, `0x40-0x53`: addresses and
+/// the sound length have 20 bits, the general unit moves words, and bits
+/// without a function read zero. `single-source (Mesen2)`:
+/// `ref: Mesen2@b9fa69dd:Core/WS/WsDmaController.cpp:118-195`.
+#[must_use]
+pub const fn written(index: u8, value: u8) -> u8 {
+    value
+        & match index {
+            // Source, destination and length of the general unit: bit 0.
+            0x40 | 0x44 | 0x46 => 0xFE,
+            // Top bytes of the 20-bit values.
+            0x42 | 0x4C | 0x50 => 0x0F,
+            0x48 => 0xC0,
+            0x52 => 0xDF,
+            0x41 | 0x45 | 0x47 | 0x4A | 0x4B | 0x4E | 0x4F => 0xFF,
+            _ => 0,
+        }
+}

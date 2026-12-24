@@ -6,7 +6,7 @@ use alloc::boxed::Box;
 use top_v30mz::Bus;
 use top_wswan::{
     cart::Banks,
-    dma::{General, GeneralControl},
+    dma::{self, General, GeneralControl},
     eeprom::{self, Part},
     irq::{Controller, Source},
     keys::{self, Held},
@@ -50,6 +50,8 @@ pub struct Board {
     pub ports: [u8; SOC_PORTS],
     pub held: Held,
     pub key_select: u8,
+    /// Port `0xB5` as it read at the last key check.
+    key_read: u8,
     pub serial: serial::Port,
     /// Current line, port `0x02`.
     pub line: u8,
@@ -75,6 +77,9 @@ impl Board {
         save_bytes: usize,
         boot_rom: Option<Box<[u8]>>,
     ) -> Self {
+        let mut ports = [0; SOC_PORTS];
+        // 158, the default of every model (U-4364).
+        ports[usize::from(port::LAST_LINE)] = timing::LINES_PER_FRAME as u8 - 1;
         Self {
             model,
             ram: alloc::vec![0; 0x1_0000].into_boxed_slice(),
@@ -88,9 +93,10 @@ impl Board {
             timer_control: Control(0),
             system: SystemControl(model.power_on_system_control()),
             system2: SystemControl2(0),
-            ports: [0; SOC_PORTS],
+            ports,
             held: Held(0),
             key_select: 0,
+            key_read: 0,
             serial: serial::Port::default(),
             line: 0,
             eeprom: eeprom::Port::new(),
@@ -238,20 +244,20 @@ impl Board {
         self.irq.set_level(Source::SerialReceive, receive);
     }
 
-    /// Events at the start of a line (quirk 1 of the crate header).
-    pub fn begin_line(&mut self) {
-        let next = u32::from(self.line) + 1;
-        self.line = if next >= timing::LINES_PER_FRAME {
-            0
-        } else {
-            next as u8
-        };
+    /// Event at clock 224 of a line (quirk 1 of the crate header).
+    pub fn horizontal_blank(&mut self) {
         if self.hblank_timer.tick(
             self.timer_control.hblank_enable(),
             self.timer_control.hblank_repeat(),
         ) {
             self.irq.raise(Source::HblankTimer);
         }
+    }
+
+    /// Events at the start of a line (quirk 1 of the crate header).
+    pub fn begin_line(&mut self) {
+        let last = self.ports[usize::from(port::LAST_LINE)];
+        self.line = if self.line >= last { 0 } else { self.line + 1 };
         if self.line == self.ports[usize::from(port::LINE_COMPARE)] {
             self.irq.raise(Source::LineMatch);
         }
@@ -259,6 +265,11 @@ impl Board {
             let base = usize::from(self.video_registers().sprite_table(self.colour_mode()));
             self.sprite_table
                 .copy_from_slice(&self.ram[base..base + SPRITE_TABLE_BYTES]);
+            let keys = keys::read(self.key_select, self.held);
+            if keys::pressed(self.key_read, keys) {
+                self.irq.raise(Source::Key);
+            }
+            self.key_read = keys;
             self.irq.raise(Source::Vblank);
             if self.vblank_timer.tick(
                 self.timer_control.vblank_enable(),
@@ -341,11 +352,12 @@ impl Board {
                 self.serial_lines();
             }
             port::GDMA_CONTROL => {
-                self.ports[usize::from(index)] = value;
+                self.ports[usize::from(index)] = dma::written(index, value);
                 if GeneralControl(value).enable() {
                     self.general_dma();
                 }
             }
+            0x40..=0x53 => self.ports[usize::from(index)] = dma::written(index, value),
             _ => self.ports[usize::from(index)] = value,
         }
     }

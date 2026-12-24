@@ -58,8 +58,7 @@ fn frame(machine: &mut Machine, mut watch: impl FnMut(&Machine)) {
             watch(machine);
             machine.step();
         }
-        machine.line_clock -= CLOCKS_PER_LINE;
-        machine.board.begin_line();
+        machine.next_line();
     }
 }
 
@@ -222,9 +221,11 @@ fn timing_counts(machine: &Machine) -> Vec<Count> {
 
 /// Every page of the program. The loop around the tested instruction takes
 /// one clock more on the console, which its author cannot explain either
-/// (U-4360), so counts are compared after taking the first row, the empty
-/// loop, away from both sides. Rows below the empty loop do not use it and
-/// are compared as they are. One line of tolerance is the program's own.
+/// (U-4360): `LOOP_LINES` over the rounds of a row. The count of the first
+/// row, the empty loop, is not used for this, because it is rounded and moves
+/// by one with the place of the timer event in the line. Rows below the empty
+/// loop do not use it and are compared as they are. One line of tolerance is
+/// the program's own.
 ///
 /// `timing_differences.txt` has the rows that still differ: page, name and
 /// lines too many or too few. `IRQ` takes 57 clocks here for an external
@@ -234,6 +235,8 @@ fn timing_counts(machine: &Machine) -> Vec<Count> {
 /// may depend on the cartridge the program ran from; the cause is not known.
 #[test]
 fn instruction_timing() {
+    /// One clock in each of 1000 rounds, in lines of 256 clocks: 3.9.
+    const LOOP_LINES: i32 = 4;
     const PAGES: usize = 29;
     let Some(rom) = program(TIMING_TEST) else {
         return;
@@ -271,7 +274,7 @@ fn instruction_timing() {
         for row in rows {
             let mut off = row.here - row.console;
             if row.console >= base.console {
-                off += base.console - base.here;
+                off += LOOP_LINES;
             }
             if off.abs() > 1 {
                 writeln!(different, "{page:2} {:<10} {off:+}", row.name).unwrap();

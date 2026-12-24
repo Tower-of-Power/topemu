@@ -52,8 +52,22 @@ impl Machine {
     pub fn step(&mut self) {
         let irq = self.board.interrupt_line();
         let step = self.cpu.step(&mut self.board, irq);
+        let before = self.line_clock;
         self.line_clock += step.clocks;
         self.board.advance(step.clocks);
+        if before < timing::HBLANK_CLOCK && self.line_clock >= timing::HBLANK_CLOCK {
+            self.board.horizontal_blank();
+        }
+    }
+
+    /// Leave a line whose clocks have run. A step longer than a line, such as
+    /// a DMA transfer, is already past the events of the next one.
+    pub fn next_line(&mut self) {
+        self.line_clock -= timing::CLOCKS_PER_LINE;
+        self.board.begin_line();
+        if self.line_clock >= timing::HBLANK_CLOCK {
+            self.board.horizontal_blank();
+        }
     }
 
     /// Run the processor to the end of the current line, draw the line, then
@@ -62,9 +76,8 @@ impl Machine {
         while self.line_clock < timing::CLOCKS_PER_LINE {
             self.step();
         }
-        self.line_clock -= timing::CLOCKS_PER_LINE;
         self.draw_line();
-        self.board.begin_line();
+        self.next_line();
     }
 
     /// Compose the current line into the picture from the registers as they
@@ -92,10 +105,14 @@ impl Machine {
         );
     }
 
-    /// Run one frame of 159 lines.
+    /// Run to the next start of line 0: 159 lines, unless the program changed
+    /// the last line (port `0x16`).
     pub fn run_frame(&mut self) {
-        for _ in 0..timing::LINES_PER_FRAME {
+        loop {
             self.run_line();
+            if self.board.line == 0 {
+                break;
+            }
         }
     }
 }
