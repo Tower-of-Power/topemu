@@ -95,7 +95,10 @@ diodes. No equalising pulses, serrations, or separate blanking generator
 were found on the schematic (`inferred`). The production pulse widths are
 not printed in the manual; the prototype used a 4 to 5 µs horizontal pulse
 and a vertical pulse of about 1 ms ([P480] Figs. 5A and 5B, [P284]
-description of Fig. 3; `official` for the prototype only, U-4241).
+description of Fig. 3; `official` for the prototype only, U-4241). The
+voltmeter readings on the sync lines, 0.3 V and 0.1 V ([SM] 6500-9;
+`official`), are the means of 4.85 V pulses of 3.9 µs and 0.34 ms
+(`inferred`).
 
 Timing parts of the oscillators (BLAK, [SM] 6500-9 and 6500-10,
 `official`): horizontal C1 470 pF with R2 150 kΩ, C2 680 pF, R5 300 kΩ;
@@ -131,14 +134,16 @@ horizontal about 3.6 V at the left edge and 1.8 V at the right; vertical
 about 4 V at the top and 2 V at the bottom, so a higher voltage is a
 shorter delay ([SM] 6500-9; `official`). The prototype delay ranges were
 9 to 57 µs and 1.5 to 15.5 ms ([P480]; prototype). The transfer curve
-from knob angle to delay on the production module is not published
-(U-4242).
+from knob angle to delay on the production module is not published.
+`tools/odyssey_derive.py` derives it from the parts above: a logarithm of
+the control voltage that puts the printed voltages at 8.6 and 54.6 µs and
+at 0.9 and 14.6 ms (`inferred`, U-4242).
 
 Size is set by factory trimmers: width and height for player 1 (R26,
 R28), player 2 (R32, R31) and ball (R6, R4), width only for the wall (R17)
 ([SM] 6500-4, 6500-7; `official`). No nominal size is printed. An RC
-estimate gives 2 to 6 µs of width and 0.7 to 1.7 ms (11 to 27 lines) of
-height (`inferred`, U-4242).
+derivation from the parts gives 2.4 to 6.9 µs of width and 0.8 to 1.9 ms
+(12 to 30 lines) of height over the travel of the trimmers (`inferred`, U-4242).
 
 The **wall** is the fourth spot generator. Its height network has a fixed
 120 kΩ resistor where the others have a trimmer, which makes the vertical

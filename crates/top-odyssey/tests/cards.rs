@@ -32,6 +32,9 @@ const ENGLISH_CARDS: [Card; 5] = [
 ];
 const WALL_CARDS: [Card; 2] = [Card::Card8, Card::Card11];
 
+/// Column between the right edge and the wall of card 1, in ticks.
+const MIDDLE: u64 = 7_500;
+
 /// Fields after which a glide has settled.
 const LONG: u64 = 420;
 
@@ -50,7 +53,7 @@ struct Scene {
 
 impl Scene {
     /// Player 1 in the left half, player 2 in the right half, both at half
-    /// height; the ball sent to the right, where it waits.
+    /// height; the ball sent to the right, where it waits off the picture.
     fn new(card: Card) -> Self {
         let mut board = Board::new(BoardRun::BlakRun2, VerticalLock::Locked).unwrap();
         board.insert(card.links(), PowerOn::default());
@@ -101,12 +104,17 @@ impl Scene {
                 if edge.level != Level::Spot {
                     continue;
                 }
-                let spot = SpotId::ALL.into_iter().find(|spot| {
-                    let generator = &self.board.spots[spot.index()];
-                    generator
-                        .h_window(0, &self.board.timing)
-                        .contains(edge.offset)
-                });
+                // An exact start wins: a dark spot may stand in the way.
+                let column =
+                    |spot: &SpotId| self.board.spots[spot.index()].h_window(0, &self.board.timing);
+                let spot = SpotId::ALL
+                    .into_iter()
+                    .find(|spot| column(spot).start == edge.offset)
+                    .or_else(|| {
+                        SpotId::ALL
+                            .into_iter()
+                            .find(|spot| column(spot).contains(edge.offset))
+                    });
                 let place: &mut Option<Seen> = &mut seen[spot.expect("a known spot").index()];
                 let top = place.map_or(row, |s| s.top);
                 *place = Some(Seen {
@@ -119,13 +127,47 @@ impl Scene {
         seen
     }
 
-    fn lit(&mut self) -> [bool; 4] {
-        self.look().map(|spot| spot.is_some())
+    /// What stands still in the picture: everything but the ball.
+    fn still(&mut self) -> [bool; 4] {
+        let mut lit = self.look().map(|spot| spot.is_some());
+        lit[BALL] = false;
+        lit
+    }
+
+    /// Every place where the ball shows during `fields` looks.
+    fn flight(&mut self, fields: u64) -> Vec<Seen> {
+        (0..fields).filter_map(|_| self.look()[BALL]).collect()
+    }
+
+    /// The player whose RESET sends the ball to the left.
+    fn server(&self) -> usize {
+        let wall = WALL_CARDS.iter().any(|c| c.links() == self.board.links);
+        if wall { P1 } else { P2 }
+    }
+
+    /// Serve to the left and wait until the ball is in the middle.
+    fn serve_to_the_middle(&mut self) -> Seen {
+        self.reset(self.server());
+        for _ in 0..LONG {
+            if let Some(ball) = self.look()[BALL]
+                && ball.x < MIDDLE
+            {
+                return ball;
+            }
+        }
+        panic!("the ball never reached the middle");
     }
 
     fn see(&mut self, spot: usize) -> Seen {
         self.look()[spot].expect("the spot is lit")
     }
+}
+
+/// What stands still on each card.
+fn sheet_still(card: Card) -> [bool; 4] {
+    let mut lit = sheet_lit(card);
+    lit[BALL] = false;
+    lit
 }
 
 /// Which spots the sheet says each card lights: 1.1 to 12.1.
@@ -151,7 +193,13 @@ fn no_card_gives_no_signal() {
 fn every_card_lights_the_spots_on_the_sheet() {
     // A.2 and the first line of each card
     for card in Card::ALL {
-        assert_eq!(Scene::new(card).lit(), sheet_lit(card), "{card:?}");
+        let mut scene = Scene::new(card);
+        scene.clear_the_way();
+        let mut lit = scene.still();
+        let server = scene.server();
+        scene.reset(server);
+        lit[BALL] = !scene.flight(60).is_empty();
+        assert_eq!(lit, sheet_lit(card), "{card:?}");
     }
 }
 
@@ -166,17 +214,20 @@ fn players_that_meet_and_part() {
         scene.board.players[P2].horizontal = home;
         scene.run(LONG);
 
-        let mut expected = sheet_lit(card);
+        let mut expected = sheet_still(card);
         let goes_dark = matches!(card, Card::Card4 | Card::Card12);
         expected[P2] = !goes_dark;
-        assert_eq!(scene.lit(), expected, "{card:?}");
+        assert_eq!(scene.still(), expected, "{card:?}");
 
         if goes_dark {
             scene.board.players[P1].reset = true;
             scene.run(2);
-            assert!(!scene.lit()[P2], "{card:?}: dark while the button is held");
+            assert!(
+                !scene.still()[P2],
+                "{card:?}: dark while the button is held"
+            );
             scene.board.players[P1].reset = false;
-            assert!(scene.lit()[P2], "{card:?}: back when it is let go");
+            assert!(scene.still()[P2], "{card:?}: back when it is let go");
         }
     }
 }
@@ -185,26 +236,29 @@ fn players_that_meet_and_part() {
 fn a_player_turns_the_ball_and_the_wall_does_not() {
     // E.1 to E.5
     for card in ENGLISH_CARDS {
+        // Nobody in the way: the ball crosses to the left, also past the
+        // wall of card 1, and leaves. On card 7 it flies above the wall.
         let mut scene = Scene::new(card);
-        let right = scene.see(BALL).x;
-
-        // Nobody in the way: the ball crosses and waits at the left, also
-        // past the wall of card 1. On card 7 it flies above the wall.
         scene.clear_the_way();
         scene.reset(P2);
-        scene.run(LONG);
-        let left = scene.see(BALL).x;
-        assert!(left < right / 2, "{card:?}: {left} {right}");
+        let path = scene.flight(LONG);
+        assert!(path.is_sorted_by_key(|ball| u64::MAX - ball.x), "{card:?}");
+        assert!(path.last().unwrap().x < 2_500, "{card:?}");
+        assert!(scene.flight(LONG).is_empty(), "{card:?}: it stays away");
+        // Player 1's button brings it back to the right.
         scene.reset(P1);
-        scene.run(LONG);
-        assert_eq!(scene.see(BALL).x, right, "{card:?}");
+        let path = scene.flight(LONG);
+        assert!(path.is_sorted_by_key(|ball| ball.x), "{card:?}");
+        assert!(path.last().unwrap().x > 8_000, "{card:?}");
 
         // Player 1 in the way sends it back.
         scene.board.players[P1].vertical = u16::MAX / 2;
         scene.run(60);
         scene.reset(P2);
-        assert!(scene.run(LONG) & coincidence::BALL_PLAYER1 != 0, "{card:?}");
-        assert_eq!(scene.see(BALL).x, right, "{card:?}");
+        let path = scene.flight(LONG);
+        let nearest = path.iter().map(|ball| ball.x).min().unwrap();
+        assert!(nearest > 2_500, "{card:?}: {nearest}");
+        assert!(path.last().unwrap().x > 8_000, "{card:?}");
     }
 }
 
@@ -213,18 +267,24 @@ fn english_belongs_to_the_last_player_on_the_ball() {
     // E.1 to E.3, 8.6
     for card in ENGLISH_CARDS.into_iter().chain(WALL_CARDS) {
         let mut scene = Scene::new(card);
+        scene.board.panel.speed = u16::MAX;
         scene.clear_the_way();
-        // Player 1 steers a little higher than player 2, both above the
-        // short wall.
+        // Player 1 steers higher than player 2, both above the short wall.
         scene.board.players[P1].english = 41_400;
         scene.board.players[P2].english = 34_492;
-        scene.reset(P1);
-        scene.run(LONG);
-        let first = scene.see(BALL).top;
-        scene.reset(P2);
-        scene.run(LONG);
-        let second = scene.see(BALL).top;
-        assert!(first + 20 < second, "{card:?}: {first} {second}");
+        let server = scene.server();
+        let outbound = scene.serve_to_the_middle();
+        scene.reset(1 - server);
+        let sent_back = *scene.flight(LONG).last().unwrap();
+        let [first, second] = if server == P1 {
+            [outbound, sent_back]
+        } else {
+            [sent_back, outbound]
+        };
+        assert!(
+            first.top + 20 < second.top,
+            "{card:?}: {first:?} {second:?}"
+        );
     }
 }
 
@@ -249,7 +309,9 @@ fn cards_3_and_7_follow_english_twice_as_fast() {
     // 3.2, 7.4
     let climbed = |card| {
         let mut scene = Scene::new(card);
-        let before = scene.see(BALL).top;
+        scene.board.panel.speed = u16::MAX;
+        scene.clear_the_way();
+        let before = scene.serve_to_the_middle().top;
         for unit in &mut scene.board.players {
             unit.english = 41_400;
         }
@@ -269,15 +331,18 @@ fn card_5_ball_and_player_2_go_dark_together() {
     // 5.2, 5.3
     let mut scene = Scene::new(Card::Card5);
     scene.reset(P2);
-    scene.run(60);
-    assert_eq!(scene.lit(), [true, false, false, false]);
+    assert!(scene.run(60) & coincidence::BALL_PLAYER2 != 0);
+    assert_eq!(scene.still(), [true, false, false, false]);
+    assert!(scene.flight(60).is_empty());
 
     let mut scene = Scene::new(Card::Card5);
     scene.board.players[P2].vertical = 0;
     scene.run(60);
     scene.reset(P2);
-    assert!(scene.run(LONG) & coincidence::BALL_PLAYER1 != 0);
-    assert_eq!(scene.lit(), sheet_lit(Card::Card5));
+    let path = scene.flight(LONG);
+    let nearest = path.iter().map(|ball| ball.x).min().unwrap();
+    assert!(nearest > 2_500 && path.last().unwrap().x > 8_000);
+    assert_eq!(scene.still(), sheet_still(Card::Card5));
 }
 
 #[test]
@@ -312,9 +377,11 @@ fn card_6_resets_throw_player_2_to_the_corner_or_the_side() {
         let mut scene = Scene::new(Card::Card6);
         let before = scene.see(P2);
         scene.reset(player);
-        let thrown = scene.see(P2);
-        assert!(thrown.x > before.x + 1_000);
-        assert_eq!(thrown.top > before.top + 40, falls);
+        // It leaves the picture and comes back from the right.
+        assert_eq!(scene.look()[P2], None);
+        let back = (0..LONG).find_map(|_| scene.look()[P2]).unwrap();
+        assert!(back.x > before.x);
+        assert_eq!(back.top > before.top + 20, falls, "{back:?} {before:?}");
         scene.run(LONG);
         let after = scene.see(P2);
         assert!(after.x.abs_diff(before.x) < 100, "{after:?} {before:?}");
@@ -337,10 +404,12 @@ fn card_7_short_wall_swallows_a_low_ball() {
         }
         scene.run(LONG);
         scene.reset(P2);
-        scene.run(LONG);
-        assert_eq!(scene.lit(), [true, true, !dark, true], "{english}");
+        let last = *scene.flight(LONG).last().unwrap();
+        assert_eq!(last.x > wall.x, dark, "{english}: {last:?} {wall:?}");
+        assert_eq!(scene.still(), sheet_still(Card::Card7));
+        // RESET lights it again.
         scene.reset(P1);
-        assert!(scene.lit()[BALL]);
+        assert!(!scene.flight(60).is_empty());
     }
 }
 
@@ -351,13 +420,15 @@ fn cards_8_and_11_play_the_ball_against_the_wall() {
     for card in WALL_CARDS {
         let mut scene = Scene::new(card);
         assert!(scene.see(WALL).x < plain, "{card:?}");
-        let right = scene.see(BALL).x;
 
         // Served to the wall, it comes back and nobody meets it.
         scene.clear_the_way();
         scene.reset(P1);
-        assert!(scene.run(LONG) & coincidence::BALL_WALL != 0, "{card:?}");
-        assert_eq!(scene.see(BALL).x, right, "{card:?}");
+        let path = scene.flight(LONG);
+        let nearest = path.iter().map(|ball| ball.x).min().unwrap();
+        assert!(nearest < 3_000, "{card:?}: {nearest}");
+        assert!(path.last().unwrap().x > 8_000, "{card:?}");
+        assert!(scene.flight(60).is_empty(), "{card:?}: it stays away");
 
         // Either player returns it: it never settles at the right.
         for player in [P1, P2] {
@@ -380,10 +451,12 @@ fn card_11_pulls_the_ball_down_while_reset_is_held() {
     // 11.2
     for (card, falls) in [(Card::Card8, false), (Card::Card11, true)] {
         let mut scene = Scene::new(card);
-        let before = scene.see(BALL).top;
+        scene.board.panel.speed = u16::MAX;
+        scene.clear_the_way();
+        let before = scene.serve_to_the_middle().top;
         scene.board.players[P2].reset = true;
-        scene.run(60);
-        assert_eq!(scene.see(BALL).top > before + 60, falls, "{card:?}");
+        scene.run(5);
+        assert_eq!(scene.see(BALL).top > before + 40, falls, "{card:?}");
     }
 }
 
@@ -393,20 +466,27 @@ fn cards_9_and_10_give_the_rifle_a_target() {
     for card in Card::ALL {
         let mut scene = Scene::new(card);
         scene.board.rifle = Rifle::CONNECTED;
-        let target = match card {
-            Card::Card9 => Some(P2),
-            Card::Card10 => Some(BALL),
-            _ => None,
-        };
+        scene.board.panel.speed = u16::MAX;
+        scene.clear_the_way();
+        let has_ball = sheet_lit(card)[BALL];
+        if has_ball {
+            scene.serve_to_the_middle();
+        }
         assert!(!scene.board.rifle_trigger(0), "{card:?}: no light");
         let hit = scene.board.rifle_trigger(u16::MAX);
         let mut expected = sheet_lit(card);
-        if let Some(spot) = target {
+        match card {
+            Card::Card9 => expected[P2] = false,
+            Card::Card10 => expected[BALL] = false,
+            _ => {}
+        }
+        let lit = scene.look().map(|spot| spot.is_some());
+        assert_eq!(lit, expected, "{card:?}");
+        if expected != sheet_lit(card) {
             assert!(hit, "{card:?}");
-            expected[spot] = false;
-            assert_eq!(scene.lit(), expected, "{card:?}");
             scene.board.rifle_pump();
         }
-        assert_eq!(scene.lit(), sheet_lit(card), "{card:?}");
+        let lit = scene.look().map(|spot| spot.is_some());
+        assert_eq!(lit, sheet_lit(card), "{card:?}");
     }
 }

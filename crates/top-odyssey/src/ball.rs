@@ -12,10 +12,14 @@
 //!    times the series resistance in parallel with the shunt, and its
 //!    target is the source voltage divided by the same two resistors. This
 //!    is our reading of the printed parts, not a measured curve: it
-//!    ignores the load of the generator input and the output resistance of
-//!    the flip-flop and of the 100 kΩ ENGLISH control (U-4244).
-//! 2. The manual prints 1.5 to 4.5 V for the horizontal node, a narrower
-//!    range than the divider gives; the difference is part of U-4244.
+//!    ignores the output resistance of the flip-flop and of the 100 kΩ
+//!    ENGLISH control (U-4244).
+//! 2. The generator input is a load. Once per sync it gives back the
+//!    charge of its timing capacitor, which on average is a resistor to
+//!    4.25 V: about 34 kΩ on HORIZ IN and 86 kΩ on VERT IN
+//!    ([`crate::derived`]). With it the horizontal node settles between
+//!    0.6 and 4.9 V at the fast end of SPEED and between 1.1 and 4.0 V at
+//!    the slow end; the manual prints 1.5 to 4.5 V (U-4244).
 //! 3. The lag is integrated once per line with a backward step,
 //!    `v += (target - v) * dt / (tau + dt)`, in integer nanovolts. It is
 //!    stable for any step and deterministic. Over a whole crossing it stays
@@ -25,15 +29,13 @@
 //!    target and stays there, off the screen: at every SPEED the two
 //!    targets lie outside the 1.8 to 3.6 V that the picture spans.
 //! 5. With these values the ball crosses the printed range (3.6 to 1.8 V)
-//!    in 0.46 s to the left and 0.45 s to the right at the fast end of
-//!    SPEED, and in 3.3 s and 1.5 s at the slow end. The slow end is not
-//!    symmetric because the divider pulls the high target down to 4.0 V,
-//!    close to the edge of the picture. All four follow from item 1 and
-//!    share its uncertainty (U-4244).
+//!    in 0.44 s to the left and 0.48 s to the right at the fast end of
+//!    SPEED, and in 2.5 s and 1.9 s at the slow end. All four follow from
+//!    items 1 and 2 and share their uncertainty (U-4244).
 //! 6. SPEED moves both the time constant and the target. Turning it in
 //!    flight bends the path from that line on; the voltage never jumps.
 
-use crate::timing::rc_ticks;
+use crate::{derived, timing::rc_ticks};
 
 const NANOVOLTS_PER_MILLIVOLT: i64 = 1_000_000;
 
@@ -94,6 +96,11 @@ pub struct BallNetwork {
     pub english_pull_ohms: u32,
     /// C4, the vertical capacitor, in microfarads.
     pub vertical_uf: u32,
+    /// Load of the generator on HORIZ IN and on VERT IN, in ohms, toward
+    /// `load_mv`.
+    pub horizontal_load_ohms: u32,
+    pub vertical_load_ohms: u32,
+    pub load_mv: u16,
     /// Flip-flop output when low, in millivolts.
     pub drive_low_mv: u16,
     /// Flip-flop output when high, in millivolts.
@@ -111,6 +118,9 @@ impl BallNetwork {
         english_second_ohms: 6_800,
         english_pull_ohms: 4_700,
         vertical_uf: 47,
+        horizontal_load_ohms: derived::HORIZONTAL_LOAD_OHMS,
+        vertical_load_ohms: derived::VERTICAL_LOAD_OHMS,
+        load_mv: derived::LOAD_MV,
         drive_low_mv: 400,
         drive_high_mv: 5_400,
     };
@@ -125,43 +135,61 @@ impl BallNetwork {
     /// Time constant of the horizontal node for a SPEED position.
     #[must_use]
     pub fn horizontal_tau(&self, speed: u16) -> u64 {
-        let series = self.series_for(speed);
-        let shunt = u64::from(self.shunt_ohms);
-        let parallel = series * shunt / (series + shunt).max(1);
-        rc_ticks(parallel, u64::from(self.horizontal_uf))
+        let (_, ohms) = self.horizontal_node(0, speed);
+        rc_ticks(ohms, u64::from(self.horizontal_uf))
     }
 
     /// Voltage the horizontal node settles at for a flip-flop level.
     #[must_use]
     pub fn horizontal_target(&self, drive_high: bool, speed: u16) -> u16 {
-        let source = u64::from(if drive_high {
+        let source = if drive_high {
             self.drive_high_mv
         } else {
             self.drive_low_mv
-        });
-        let series = self.series_for(speed);
-        let shunt = u64::from(self.shunt_ohms);
-        u16::try_from(source * shunt / (series + shunt).max(1)).unwrap_or(u16::MAX)
+        };
+        self.horizontal_node(source, speed).0
+    }
+
+    fn horizontal_node(&self, source_mv: u16, speed: u16) -> (u16, u64) {
+        self.node(
+            source_mv,
+            siemens(self.series_for(speed)),
+            siemens(u64::from(self.shunt_ohms)),
+            siemens(u64::from(self.horizontal_load_ohms)),
+        )
+    }
+
+    /// Voltage and source resistance of a capacitor's node between a source,
+    /// a path to ground and the load, given as conductances.
+    fn node(&self, source_mv: u16, series: u64, ground: u64, load: u64) -> (u16, u64) {
+        let total = (series + ground + load).max(1);
+        let current = u64::from(source_mv) * series + u64::from(self.load_mv) * load;
+        (
+            u16::try_from(current / total).unwrap_or(u16::MAX),
+            PICO / total,
+        )
     }
 
     /// Target and time constant of the vertical node for an ENGLISH wiper
     /// voltage. `second` puts R14 beside R9; `pulled` grounds R8.
     #[must_use]
     pub fn vertical(&self, wiper_mv: u16, second: bool, pulled: bool) -> (u16, u64) {
-        let beside = |a: u64, b: u64| a * b / (a + b).max(1);
-        let mut series = u64::from(self.english_ohms);
-        if second {
-            series = beside(series, u64::from(self.english_second_ohms));
-        }
-        let mut target = wiper_mv;
-        if pulled {
-            let pull = u64::from(self.english_pull_ohms);
-            let divided = u64::from(wiper_mv) * pull / (series + pull).max(1);
-            target = u16::try_from(divided).unwrap_or(wiper_mv);
-            series = beside(series, pull);
-        }
-        (target, rc_ticks(series, u64::from(self.vertical_uf)))
+        let when = |on, ohms| if on { siemens(u64::from(ohms)) } else { 0 };
+        let (target, ohms) = self.node(
+            wiper_mv,
+            when(true, self.english_ohms) + when(second, self.english_second_ohms),
+            when(pulled, self.english_pull_ohms),
+            when(true, self.vertical_load_ohms),
+        );
+        (target, rc_ticks(ohms, u64::from(self.vertical_uf)))
     }
+}
+
+/// Conductances are in picosiemens, so that they stay integers.
+const PICO: u64 = 1_000_000_000_000;
+
+fn siemens(ohms: u64) -> u64 {
+    PICO / ohms.max(1)
 }
 
 /// The two capacitor voltages of the ball.
@@ -213,11 +241,11 @@ mod tests {
         for (speed, points) in [
             (
                 0,
-                [(1_000, 1_436_377), (8_000, 3_410_566), (30_000, 4_867_281)],
+                [(1_000, 1_460_758), (8_000, 3_483_189), (30_000, 4_845_562)],
             ),
             (
                 u16::MAX,
-                [(1_000, 1_098_228), (8_000, 1_701_062), (30_000, 2_891_332)],
+                [(1_000, 1_125_172), (8_000, 1_868_358), (30_000, 3_178_900)],
             ),
         ] {
             let tau = network.horizontal_tau(speed);
@@ -248,10 +276,10 @@ mod tests {
     fn crossing_times_are_the_ones_in_the_header() {
         let milliseconds =
             |speed, left| crossing_lines(speed, left) * LINE_TICKS * 1_000 / TICKS_PER_SECOND;
-        assert!((450..=460).contains(&milliseconds(0, true)));
-        assert!((440..=450).contains(&milliseconds(0, false)));
-        assert!((3_250..=3_350).contains(&milliseconds(u16::MAX, true)));
-        assert!((1_450..=1_550).contains(&milliseconds(u16::MAX, false)));
+        assert!((430..=440).contains(&milliseconds(0, true)));
+        assert!((473..=483).contains(&milliseconds(0, false)));
+        assert!((2_440..=2_480).contains(&milliseconds(u16::MAX, true)));
+        assert!((1_910..=1_950).contains(&milliseconds(u16::MAX, false)));
     }
 
     #[test]
@@ -292,7 +320,7 @@ mod tests {
     fn lag_approaches_its_target_and_never_passes_it() {
         let network = BallNetwork::BLAK;
         let tau = network.horizontal_tau(0);
-        // 2.7 kΩ in parallel with 33 kΩ, times 220 µF, is about 0.55 s.
+        // 2.7 kΩ, 33 kΩ and 33.6 kΩ in parallel, times 220 µF: 0.51 s.
         assert!(tau > TICKS_PER_SECOND / 2 && tau < TICKS_PER_SECOND * 3 / 5);
         let mut lag = Lag::at(1_000);
         let mut previous = lag.millivolts();
@@ -309,11 +337,12 @@ mod tests {
         let network = BallNetwork::BLAK;
         let (plain, slow) = network.vertical(3_000, false, false);
         let (second, fast) = network.vertical(3_000, true, false);
-        assert_eq!((plain, second), (3_000, 3_000));
+        // The load of the generator lifts both a little.
+        assert_eq!((plain, second), (3_109, 3_051));
         assert!(fast * 2 < slow && fast * 9 > slow * 4);
-        // 4.7 kΩ against 8.2 kΩ.
+        // 4.7 kΩ against 8.2 kΩ, and the load.
         let (pulled, quick) = network.vertical(3_000, false, true);
-        assert_eq!(pulled, 1_093);
+        assert_eq!(pulled, 1_199);
         assert!(quick < slow);
     }
 
