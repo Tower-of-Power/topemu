@@ -185,16 +185,20 @@ fn command(machine: &mut Machine, block: &[u8], cuts: bool) {
 
 /// Takes the status, and lets the bus go after the last message.
 fn finish(machine: &mut Machine, cuts: bool) -> u8 {
-    let mut byte = |sequence| {
-        count(machine, 1);
-        step(machine, sequence, cuts);
-        read(machine, Register::Fifo)
-    };
-    let (status, message) = (byte(4), byte(8));
-    assert_eq!(message, 0);
+    count(machine, 1);
+    step(machine, 4, cuts);
+    let status = read(machine, Register::Fifo);
+    leave(machine, cuts);
+    status
+}
+
+/// Takes the last message and lets the bus go.
+fn leave(machine: &mut Machine, cuts: bool) {
+    count(machine, 1);
+    step(machine, 8, cuts);
+    assert_eq!(read(machine, Register::Fifo), 0);
     step(machine, 9, cuts);
     assert!(bus_is_free(machine));
-    status
 }
 
 /// Key and additional codes of REQUEST SENSE, through the FIFO.
@@ -221,8 +225,15 @@ fn plain(machine: &mut Machine, block: [u8; 6]) -> Result<(), [u8; 3]> {
 /// Brings the head to a sector and reads it through channel 10.
 fn read_sector(machine: &mut Machine, sector: u8, cuts: bool) {
     command(machine, &seek(sector), cuts);
+    // The wait for the status hands over the last byte of the command. The
+    // drive then takes 0.2 ms to start.
+    count(machine, 1);
+    write(machine, Register::Sequence, 4);
+    machine.run(20_000).unwrap();
     spin_up(machine);
-    assert_eq!(finish(machine, cuts), GOOD);
+    assert_eq!(wait(machine, cuts), interrupt::DONE);
+    assert_eq!(read(machine, Register::Fifo), GOOD);
+    leave(machine, cuts);
     command(machine, &read_one(sector), cuts);
     // The count of the command, then its address.
     let commands = [[0x3000_0800_u32, DATA, 0, 0], [0x7000_0000, 0, 0, 0]];
