@@ -74,7 +74,8 @@ impl Default for Time {
 impl Time {
     /// The free-running clock counter behind `DP_CLOCK`. [`Dp::clock`] holds
     /// its value at the last clear.
-    fn counter(self) -> u32 {
+    #[allow(clippy::cast_possible_truncation, reason = "the counter wraps")]
+    const fn counter(self) -> u32 {
         (self.now / self.cycle) as u32
     }
 }

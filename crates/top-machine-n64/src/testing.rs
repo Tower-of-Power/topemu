@@ -81,7 +81,7 @@ impl Program {
         image[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
         image[BOOT_CODE_OFFSET..][..code.len()].copy_from_slice(&code);
         for (at, byte) in image[0x1000..].iter_mut().enumerate() {
-            *byte = (at * 7 >> 2) as u8;
+            *byte = (at * 7 >> 2).to_le_bytes()[0];
         }
         image
     }

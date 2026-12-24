@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Picture and sound output (crate notes 8 to 10).
 
+#![allow(
+    clippy::cast_possible_truncation,
+    reason = "an average of 16-bit values has 16 bits"
+)]
+
 use alloc::vec::Vec;
 
 use top_bus::av::{
@@ -155,7 +160,6 @@ impl Converter {
             self.time = until;
             if until == end {
                 let area = core::mem::take(&mut self.area);
-                // An average of 16-bit values.
                 let frame = area.map(|area| (area / period.cast_signed()) as i16);
                 picture.sound(end / period - 1, frame);
             }
