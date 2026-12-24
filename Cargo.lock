@@ -4169,6 +4169,7 @@ dependencies = [
  "top-audio",
  "top-bus",
  "top-core",
+ "top-disc",
  "top-gte",
  "top-mdec",
  "top-psx",
@@ -4654,6 +4655,7 @@ dependencies = [
 name = "top-psx-cdc"
 version = "0.1.0"
 dependencies = [
+ "top-disc",
  "top-state",
 ]
 

@@ -3,6 +3,7 @@
 
 use alloc::{boxed::Box, vec, vec::Vec};
 
+use top_disc::{CdMedia, CdSector, CdTrack, DiscSet, LeadIn, LidAction, mode2, subchannel::SubQ};
 use top_psx::{
     Board as Model, ConsoleProfile, ConsoleRegion, DigitalPad,
     card::{CARD_LEN, FRAME_LEN},
@@ -15,7 +16,7 @@ use top_r3000::{
     cop0::{Excode, SR_IEC},
 };
 
-use crate::{BuildError, Horizon, Machine, Tray, output::Sound};
+use crate::{BuildError, Halt, Machine, output::Sound};
 
 const T0: u32 = 8;
 const T1: u32 = 9;
@@ -87,7 +88,8 @@ impl Program {
     fn build_for(self, board: Model, region: ConsoleRegion) -> (Machine, usize) {
         let length = self.0.len();
         let profile = ConsoleProfile::new(board, region);
-        (Machine::new(profile, self.image()).unwrap(), length)
+        let machine = Machine::new(profile, self.image(), DiscSet::default()).unwrap();
+        (machine, length)
     }
 
     /// The program as a firmware image that ends in a closing loop.
@@ -126,7 +128,7 @@ fn the_firmware_must_have_its_size() {
     let profile = ConsoleProfile::new(Model::Pu18, ConsoleRegion::Japan);
     let image: Box<[u8]> = vec![0; 16].into();
     assert_eq!(
-        Machine::new(profile, image).err(),
+        Machine::new(profile, image, DiscSet::default()).err(),
         Some(BuildError::FirmwareSize(16))
     );
 }
@@ -371,7 +373,11 @@ fn the_vertical_blank_interrupts_the_processor() {
 fn disc_bench(board: Model, region: ConsoleRegion) -> Machine {
     let mut program = Program::start();
     program.store(0x1f80_1018, 0x0002_0843);
-    let (mut machine, length) = program.build_for(board, region);
+    let (machine, length) = program.build_for(board, region);
+    ready_bench(machine, length)
+}
+
+fn ready_bench(mut machine: Machine, length: usize) -> Machine {
     for _ in 0..length {
         machine.step().unwrap();
     }
@@ -391,7 +397,7 @@ fn disc_write(machine: &mut Machine, port: u32, value: u32) {
 /// passed, the response type and its bytes.
 fn disc_answer(machine: &mut Machine) -> (u64, u32, Vec<u32>) {
     let start = machine.board().clock();
-    let limit = start + 200_000;
+    let limit = start + 3_000_000;
     while machine.board_mut().load(0x1f80_1070, Width::Word).unwrap() & 4 == 0 {
         assert!(machine.board().clock() < limit, "no response");
         machine.step().unwrap();
@@ -429,7 +435,7 @@ fn the_disc_controller_answers_with_an_interrupt() {
 #[test]
 fn an_opened_lid_interrupts() {
     let mut machine = disc_bench(Model::Pu18, ConsoleRegion::NorthAmerica);
-    machine.set_tray(Tray::Open);
+    machine.move_lid(LidAction::Open).unwrap();
     assert_eq!(disc_answer(&mut machine), (0, 5, vec![0x11, 0x08]));
 }
 
@@ -513,7 +519,7 @@ fn time_ends_with_an_error_and_an_unchanged_machine() {
     assert!(steps > 0);
     let before = (machine.now(), *machine.cpu().snapshot());
     assert!(before.0.edge >= time.horizon());
-    assert_eq!(machine.step().unwrap_err(), Horizon);
+    assert_eq!(machine.step().unwrap_err(), Halt::Horizon);
     assert_eq!((machine.now(), *machine.cpu().snapshot()), before);
 }
 
@@ -557,7 +563,7 @@ fn a_reset_keeps_the_memories_and_what_is_plugged_in() {
     let mut machine = program.run();
     machine.set_pad(0, Some(DigitalPad::new()));
     machine.set_card(1, Some(&card_of(7)));
-    machine.set_tray(Tray::Open);
+    machine.move_lid(LidAction::Open).unwrap();
     machine.board_mut().video_memory.set(5, 0x7fff);
     let before = machine.now().edge;
     let frames = machine.take_audio().len();
@@ -574,7 +580,7 @@ fn a_reset_keeps_the_memories_and_what_is_plugged_in() {
     assert_eq!(machine.board().video_memory().get(5), 0x7fff);
     assert_eq!(machine.board().front.pads()[0], Some(DigitalPad::new()));
     assert_eq!(machine.card(1), Some(&card_of(7)[..]));
-    assert_eq!(machine.board().drive.tray(), Tray::Open);
+    assert_eq!(machine.lid(), (true, None));
 
     // The program runs again, and the sound goes on where it was.
     machine.run(20_000).unwrap();
@@ -582,4 +588,140 @@ fn a_reset_keeps_the_memories_and_what_is_plugged_in() {
     let time = machine.board().timebase();
     let total = machine.now().edge.div_ceil(time.host_sample());
     assert_eq!(frames as u64 + machine.take_audio().len() as u64, total);
+}
+
+/// A disc with one data track of 40 sectors, for consoles sold in Europe.
+/// Every user byte of a sector is its frame number.
+pub(crate) fn data_disc() -> CdMedia {
+    let track = CdTrack {
+        start: 0,
+        index_one: 150,
+        data: true,
+    };
+    let sectors: Vec<_> = (0..190_u32).map(data_sector).collect();
+    let lead_in = LeadIn {
+        disc_type: None,
+        wobble: Some(*b"SCEE"),
+    };
+    CdMedia::new(Box::new([track]), 190)
+        .unwrap()
+        .with_sectors(sectors.into())
+        .unwrap()
+        .with_lead_in(lead_in)
+}
+
+fn data_sector(frame: u32) -> CdSector {
+    let bcd = |value: u32| (((value / 10) << 4) | (value % 10)) as u8;
+    let time = [0, bcd(frame / 75), bcd(frame % 75)];
+    let mut raw = [0; mode2::SECTOR_BYTES];
+    raw[..12].copy_from_slice(&mode2::SYNC);
+    raw[12..15].copy_from_slice(&time);
+    raw[15] = mode2::MODE;
+    raw[16..24].copy_from_slice(&[0, 0, 8, 0, 0, 0, 8, 0]);
+    raw[24..24 + 2048].fill(frame as u8);
+    mode2::seal_form1(&mut raw);
+    let mut subcode = [0; 96];
+    let index = u8::from(frame >= 150);
+    let [m, s, f] = time;
+    SubQ::sealed([0x41, 1, index, 0, 0, 0, 0, m, s, f]).pack(&mut subcode);
+    CdSector { raw, subcode }
+}
+
+/// Lets time pass with the processor stopped, as in a transfer.
+pub(crate) fn idle(machine: &mut Machine, clocks: u32) -> Result<(), Halt> {
+    machine.board_mut().stopped = clocks;
+    while machine.board().stopped > 0 {
+        machine.advance()?;
+    }
+    Ok(())
+}
+
+/// The console with a disc in it, after its motor has started.
+fn turning_disc(discs: Vec<CdMedia>) -> Machine {
+    let mut program = Program::start();
+    program.store(0x1f80_1018, 0x0002_0843);
+    let length = program.0.len();
+    let profile = ConsoleProfile::new(Model::Pu18, ConsoleRegion::Europe);
+    let discs = DiscSet::new(discs.into()).unwrap();
+    let machine = Machine::new(profile, program.image(), discs).unwrap();
+    let mut machine = ready_bench(machine, length);
+    idle(&mut machine, 34_000_000).unwrap();
+    machine
+}
+
+/// Sends a command and expects its acknowledge.
+fn disc_command(machine: &mut Machine, number: u32, parameters: &[u32]) {
+    for &parameter in parameters {
+        disc_write(machine, 2, parameter);
+    }
+    disc_write(machine, 1, number);
+    assert_eq!(disc_answer(machine).1, 3);
+    end_answer(machine);
+}
+
+/// Acknowledges a response in the controller and at the processor.
+fn end_answer(machine: &mut Machine) {
+    disc_write(machine, 0, 1);
+    disc_write(machine, 3, 0x1f);
+    disc_write(machine, 0, 0);
+    let board = machine.board_mut();
+    board.store(0x1f80_1070, Width::Word, !4).unwrap();
+    board.finish(0);
+}
+
+#[test]
+fn a_transfer_takes_a_sector_from_the_disc() {
+    let mut machine = turning_disc(vec![data_disc()]);
+    disc_command(&mut machine, 0x0e, &[0x80]);
+    disc_command(&mut machine, 0x02, &[0, 2, 4]);
+    disc_command(&mut machine, 0x06, &[]);
+    let (_, kind, bytes) = disc_answer(&mut machine);
+    assert_eq!((kind, bytes), (1, vec![0x22]));
+    disc_write(&mut machine, 0, 0);
+    disc_write(&mut machine, 3, 0x80);
+
+    let board = machine.board_mut();
+    assert_eq!(board.load(0x1f80_1800, Width::Byte).unwrap() & 0x40, 0x40);
+    for (address, value) in [
+        (0x1f80_10f0, 0x8000),
+        (0x1f80_10b0, 0x2000),
+        (0x1f80_10b4, 0x0001_0200),
+        (0x1f80_10b8, 0x1100_0000),
+    ] {
+        board.store(address, Width::Word, value).unwrap();
+    }
+    board.finish(0);
+    for _ in 0..4 {
+        machine.step().unwrap();
+    }
+    let board = machine.board_mut();
+    assert_eq!(board.load(0x1f80_10b8, Width::Word).unwrap() & CHCR_BUSY, 0);
+    assert_eq!(board.load(0x1f80_1800, Width::Byte).unwrap() & 0x40, 0);
+    assert!(board.ram()[0x2000..0x2800].iter().all(|&byte| byte == 154));
+    assert_eq!(board.ram()[0x2800], 0);
+}
+
+/// Crate note 19.
+#[test]
+fn discs_change_under_the_open_lid() {
+    let mut machine = turning_disc(vec![data_disc(), data_disc()]);
+    assert_eq!(machine.lid(), (false, Some(0)));
+    assert!(machine.move_lid(LidAction::Insert(1)).is_err());
+    machine.move_lid(LidAction::Open).unwrap();
+    assert_eq!(disc_answer(&mut machine).2, [0x11, 0x08]);
+    end_answer(&mut machine);
+    assert!(machine.move_lid(LidAction::Insert(2)).is_err());
+    machine.move_lid(LidAction::Insert(1)).unwrap();
+    machine.move_lid(LidAction::Close).unwrap();
+    assert_eq!(machine.lid(), (false, Some(1)));
+    // The motor starts, and a reset starts it again.
+    disc_write(&mut machine, 1, 0x01);
+    assert_eq!(disc_answer(&mut machine).2, [0x10]);
+    end_answer(&mut machine);
+    idle(&mut machine, 34_000_000).unwrap();
+    disc_write(&mut machine, 1, 0x01);
+    assert_eq!(disc_answer(&mut machine).2, [0x02]);
+    machine.reset();
+    assert_eq!(machine.lid(), (false, Some(1)));
+    assert_eq!(machine.board().drive.motion(), top_psx_cdc::Motion::Stopped);
 }
