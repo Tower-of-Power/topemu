@@ -41,7 +41,7 @@
 //! ```
 //!
 //! `FMODE` 0 with up to six low-resolution or four high-resolution planes
-//! is official \[1], figure 6-9. The other rows are a consensus of \[9]
+//! is official \[1], figures 6-11 and 6-12. The other rows are a consensus of \[9]
 //! `custom.cpp:962-1040` and \[11] `agnus_bitplanedma.v:479-491`, which
 //! agree on every slot. No measurement on hardware is cited by either.
 //!
@@ -60,10 +60,13 @@
 //!    in a row takes the next one from the Blitter. With `BLTPRI` set, the
 //!    Blitter keeps every clock it wants. (Official \[1]; clocks lost to any
 //!    user count, \[9] `blitter.cpp:1755`, `custom.cpp:12797-12804`, \[11]
-//!    `agnus.v:426-430`. \[10] `Agnus.cpp:528-533` counts two.)
+//!    `agnus.v:426-430`. \[10] lets the
+//!    processor in after two, `Agnus.cpp:528-533`, `AgnusDma.cpp:50, 75`.)
 //! 4. The Blitter's last write, after its interrupt request is raised, does
-//!    not yield to the processor on this chipset's boards. (Consensus \[9]
-//!    `custom.cpp:12959-12966`, \[11] `agnus.v:208`.)
+//!    not yield to the processor. (Consensus \[9]
+//!    `custom.cpp:12959-12966`, \[11] `agnus.v:208`. \[9] places the cause in
+//!    the board logic of two AGA computers; that the CD32 board has it too is
+//!    assumed, `U-4901`.)
 //! 5. The fetch runs in units of 8 colour clocks, or one block when that is
 //!    longer. It ends with the first unit that starts at or after `DDFSTOP`
 //!    or the hardware limit, whichever comes first. Of that final unit only
@@ -73,7 +76,8 @@
 //! 6. The block starts at `DDFSTRT` itself, not at a multiple of its
 //!    length. `DDFSTRT` and `DDFSTOP` have a resolution of 2 colour clocks.
 //!    (Official for the resolution \[2]; consensus \[9]
-//!    `custom.cpp:9768-9778`.)
+//!    `custom.cpp:1258, 3830, 3841` for the mask, `9711-9730` for the
+//!    comparison.)
 //! 7. Sprite slots do not move with `FMODE` bits 3-2; each slot moves one,
 //!    two or four words. (Official for the widths \[2]; consensus for the
 //!    slots \[9] `custom.cpp:12275-12313`, \[11] `agnus_spritedma.v`.)
@@ -85,7 +89,7 @@
 //!
 //! - `U-4901`: no hardware measurement backs the patterns of `FMODE` 1 to
 //!   3, and the references differ on quirks 2 and 8 and on `DDFSTRT` equal
-//!   to `DDFSTOP`.
+//!   to `DDFSTOP`. Quirk 4 is not confirmed for the CD32 board.
 //!
 //! References are numbered in the crate header.
 
