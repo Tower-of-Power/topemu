@@ -37,7 +37,7 @@ fn library_and_open_share_disc_evidence_and_explicit_retry() {
     );
 
     let mut app = desktop(&scratch.0.join("config"));
-    let refusal = app.stage(&top_content::Source::file(&ngcd)).err().unwrap();
+    let refusal = app.stage(top_content::Source::file(&ngcd)).err().unwrap();
     assert!(
         refusal
             .key
@@ -45,7 +45,7 @@ fn library_and_open_share_disc_evidence_and_explicit_retry() {
             .is_some_and(|key| key.starts_with("ngcd-disc-"))
     );
     assert!(refusal.problem.summary.contains("TOP-SP1"));
-    let refusal = app.stage(&top_content::Source::file(&sega)).err().unwrap();
+    let refusal = app.stage(top_content::Source::file(&sega)).err().unwrap();
     assert!(!refusal.problem.firmware);
     assert!(refusal.problem.summary.contains("Mega CD"));
     app.open(&dual).unwrap();
@@ -118,7 +118,7 @@ fn tdo_and_three_way_ambiguity_surface_cleanly_in_library_and_open() {
 
     let mut app = desktop(&scratch.0.join("config"));
     let tdo_refusal = app
-        .stage(&top_content::Source::file(&tdo_iso))
+        .stage(top_content::Source::file(&tdo_iso))
         .err()
         .unwrap();
     assert_eq!(
@@ -391,7 +391,7 @@ fn private_ngcd_desktop_smoke() {
             .to_string()
             .into(),
     );
-    let refusal = app.stage(&top_content::Source::file(&disc)).err().unwrap();
+    let refusal = app.stage(top_content::Source::file(&disc)).err().unwrap();
     assert!(refusal.problem.summary.contains("000-lo.lo"));
     app.config.settings.bios.remove("ngcd-zoom");
     app.request_ngcd(None);
@@ -724,7 +724,7 @@ fn pce_disc_scan_and_launch_match_resident_cue_streaming_cue_and_chd() {
             assert_eq!(scanned.and_then(|row| row.disc), listed, "{path:?}");
             let probe = top_content::probe_disc_file(&path, &options).unwrap();
             assert_eq!(probe.evidence, evidence, "{path:?}");
-            let refusal = app.stage(&top_content::Source::file(&path)).err().unwrap();
+            let refusal = app.stage(top_content::Source::file(&path)).err().unwrap();
             if identification == DiscIdentification::Identified(DiscFamily::PceCd) {
                 // No System Card is at hand, so the disc asks for one.
                 assert!(refusal.problem.firmware, "{}", refusal.problem.summary);
@@ -740,7 +740,7 @@ fn pce_disc_scan_and_launch_match_resident_cue_streaming_cue_and_chd() {
 
     for path in write_disc_formats(&scratch.0, "Empty", &[Some(&[])]) {
         assert!(top_content::probe_disc_file(&path, &options).is_err());
-        let refusal = app.stage(&top_content::Source::file(&path)).err().unwrap();
+        let refusal = app.stage(top_content::Source::file(&path)).err().unwrap();
         assert!(refusal.disc_choice.is_none());
     }
 }
@@ -867,7 +867,7 @@ fn an_unreadable_3do_directory_is_explained_once() {
     sectors[1][0x0c..0x10].copy_from_slice(&u32::MAX.to_be_bytes());
     let [cue, _] = write_disc_formats(&scratch.0, "Broken", &[Some(&sectors)]);
     let app = desktop(&scratch.0.join("config"));
-    let refusal = app.stage(&top_content::Source::file(cue)).err().unwrap();
+    let refusal = app.stage(top_content::Source::file(cue)).err().unwrap();
     let choice = refusal.disc_choice.unwrap();
     assert_eq!(choice.probe.evidence.opera.diagnostics.len(), 2);
     assert_eq!(

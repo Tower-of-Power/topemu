@@ -108,7 +108,7 @@ pub(super) fn stage(
         mdplus_off: None,
         patch_title: None,
         content: Vec::new(),
-        source,
+        locator: source.into(),
         key,
         files,
         board: super::system_status(resolution),

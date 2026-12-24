@@ -30,6 +30,7 @@
 //! Starting a file whose system the scan could not settle records the system
 //! it ran as (`library-meta.toml`), and the file is listed there from then
 //! on, including one the scan had left out.
+pub(crate) mod built_in;
 mod cache;
 mod scanner;
 
@@ -2786,7 +2787,7 @@ pub(crate) mod tests {
             assert_eq!(opened.key, crate::game_key(&loose));
         }
         let opened = crate::launch::stage(&config, &root, &path).unwrap();
-        assert_eq!(opened.source, members[0].source);
+        assert_eq!(opened.locator.file(), Some(&members[0].source));
     }
 
     #[test]

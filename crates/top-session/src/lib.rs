@@ -156,6 +156,7 @@ pub mod mld;
 pub use mld::MldSession;
 pub mod nes;
 pub mod odyssey;
+pub use odyssey::OdysseySession;
 pub mod pcfx;
 pub use nes::{
     ApuDebugSnapshot, ApuDmcView, ApuEnvelopeView, ApuFrameCounterView, ApuNoiseView, ApuPulseView,

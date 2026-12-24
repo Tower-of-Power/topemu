@@ -379,6 +379,16 @@ impl Cpu {
         !self.transfer.active
     }
 
+    /// The instruction in progress between two parts, if one is.
+    #[must_use]
+    pub const fn open_word(&self) -> Option<u32> {
+        if self.transfer.active {
+            Some(self.transfer.word)
+        } else {
+            None
+        }
+    }
+
     /// Execute one instruction with all its parts, or take one pending
     /// interrupt. For a host that has nothing to do between two accesses.
     /// Never returns [`Step::Continues`].

@@ -653,7 +653,7 @@ impl State {
             self.context_used = true;
             let edge = |size: u32| i32::try_from(size).unwrap_or(i32::MAX);
             let window = [0, 0, edge(self.surface.width), edge(self.surface.height)];
-            gl.raster.viewport = window;
+            gl.viewport(0, 0, window[2], window[3]);
             gl.fragment.scissor = window;
         }
         true

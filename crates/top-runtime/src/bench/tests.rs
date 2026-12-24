@@ -57,6 +57,8 @@ impl Player {
         let (runtime, frames) = Runtime::spawn_with(clock.clone(), None, options, move |_| {
             Ok(ScriptedPattern {
                 fps,
+                fps_divisor: std::num::NonZeroU64::MIN,
+                samples: FIELD,
                 fixture: TestPatternSession::new(),
                 mark_audio: false,
                 pad_events,

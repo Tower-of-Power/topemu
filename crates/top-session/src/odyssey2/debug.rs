@@ -40,9 +40,9 @@ use top_core::{
 };
 use top_host_api::{
     AccessFilter, AccessKind, AccessPhase, AccessSpace, AddressSpace, BeamPosition, DebugCpu,
-    DebugError, DebugStop, ListingLine, Location, Probe, Register, RegisterPoke, Rule, RuleAction,
-    RuleHit, RuleHitCategory, RuleId, RuleOptions, RuleSelector, RuleStatus, RuleTrigger, SourceId,
-    StepUnit, StopDetail, StopReason,
+    DebugError, DebugStop, ListingLine, Location, Odyssey2ProbeExt, Probe, Register, RegisterPoke,
+    Rule, RuleAction, RuleHit, RuleHitCategory, RuleId, RuleOptions, RuleSelector, RuleStatus,
+    RuleTrigger, SourceId, StepUnit, StopDetail, StopReason,
 };
 
 use super::Odyssey2Session;
@@ -732,6 +732,14 @@ fn register_file(machine: &Machine) -> [Register; 13] {
 impl Probe for Odyssey2Session {
     fn cpus(&self) -> &[DebugCpu] {
         CPUS
+    }
+
+    fn odyssey2_ext(&self) -> Option<&dyn Odyssey2ProbeExt> {
+        Some(self)
+    }
+
+    fn odyssey2_ext_mut(&mut self) -> Option<&mut dyn Odyssey2ProbeExt> {
+        Some(self)
     }
 
     fn sources(&self) -> &[(SourceId, &'static str)] {

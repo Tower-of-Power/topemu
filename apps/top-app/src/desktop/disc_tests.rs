@@ -576,7 +576,7 @@ fn mega_cd_disc_is_listed_under_mega_cd_and_starts_from_the_library() {
         app.loading.is_none()
     });
     let launched = game(&mut app);
-    assert_eq!(launched.source.path, path);
+    assert_eq!(launched.locator.file(), Some(&top_content::Source::file(&path)));
     assert!(!launched.no_disc);
     assert!(launched.cd.is_some());
     app.close().unwrap();

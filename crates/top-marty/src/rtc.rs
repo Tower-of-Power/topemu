@@ -2,7 +2,8 @@
 //! Clock chip on ports `0070h` and `0080h` (quirk 90). The chip itself is
 //! `top-msm58321`.
 
-use top_msm58321::{Control, Msm58321, Time};
+pub use top_msm58321::Time;
+use top_msm58321::{Control, Msm58321};
 use top_state::{Pod, StateError};
 
 use crate::clock::{RTC_HZ, Rate};

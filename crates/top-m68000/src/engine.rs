@@ -312,7 +312,7 @@ pub struct RequestTemplate {
 }
 
 impl RequestTemplate {
-    const fn new(uop: Uop) -> Option<Self> {
+    pub(crate) const fn new<A: Copy>(uop: Uop<A>) -> Option<Self> {
         if uop.kind.is_pin() {
             return Some(Self {
                 kind: CycleKind::Pin,
@@ -422,7 +422,7 @@ pub struct CompletionCoverage {
 /// One processor of the family, independent of the bus composition.
 pub struct Cpu<P: Profile> {
     pub(crate) st: Scalars,
-    cfg: Config,
+    pub(crate) cfg: Config,
     profile: PhantomData<P>,
     #[cfg(feature = "fold-coverage")]
     folded_starts: u64,
@@ -1958,6 +1958,14 @@ impl crate::Scalars {
     #[must_use]
     pub const fn in_reset(&self) -> bool {
         matches!(self.run_state, RunState::InReset)
+    }
+
+    /// Whether the CPU executes instructions. While it does not (after `STOP`,
+    /// halted by a double fault, or held in reset) its next step may lie
+    /// before the cut: only an input or `skip_to` moves it.
+    #[must_use]
+    pub const fn is_running(&self) -> bool {
+        matches!(self.run_state, RunState::Running)
     }
 
     /// Restore a resolved address in the File decoder's scratch image.

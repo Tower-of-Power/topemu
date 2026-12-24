@@ -285,6 +285,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .filter(|root| !self.library.covered(root))
             .cloned()
             .collect();
+        self.library
+            .add_built_in(crate::library::built_in::entries());
         self.library_scan_finished();
         self.publish_library();
         if !uncovered.is_empty() {
@@ -316,8 +318,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.disc_reports.clear();
             if let Some(game) = &self.game
                 && let Some(cd) = &game.cd
+                && let Some(source) = game.locator.file()
             {
-                self.disc_reports.insert(game.source.clone(), cd.badge());
+                self.disc_reports.insert(source.clone(), cd.badge());
             }
             self.folder_note = None;
             self.scan();
@@ -347,8 +350,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let now = super::library_meta::now();
         if self.library_meta.has_systems() {
             let meta = &self.library_meta;
-            self.library
-                .place(|source| meta.system(&source.clone().into()));
+            self.library.place(|source| meta.system(source));
         }
         let mut games: Vec<_> = self
             .library
@@ -395,6 +397,31 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 })
             })
             .collect();
+        let locale = self.bridge.locale();
+        for (id, entry) in self.library.built_in() {
+            // No path, size or hash: the row has none, and the commands that
+            // need a file are absent (ADR-0066 rule B2).
+            let Some(system) = entry.system() else {
+                continue;
+            };
+            let meta = self.library_meta.observe(&Locator::BuiltIn(entry.id), now);
+            games.push(Game {
+                id: *id,
+                title: locale.t(entry.name),
+                system: Some(system.info().label.into()),
+                details: top_ui::game_list::CartridgeDetails {
+                    built_in: true,
+                    ..Default::default()
+                },
+                sha1: None,
+                catalogue_system: system,
+                size_bytes: None,
+                region: None,
+                date_added: meta.added,
+                favourite: meta.favourite,
+                last_played: meta.played.and_then(super::library_meta::last_played),
+            });
+        }
         self.recent_xband.clear();
         for (source, (family, played)) in recent {
             let id = self.library.id_for(&source);
@@ -509,7 +536,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let Some(key) = self
             .game
             .as_ref()
-            .filter(|game| game.source == source)
+            .filter(|game| game.locator.file() == Some(&source))
             .map(|game| game.key.clone())
             .or_else(|| {
                 if self.library.uses_saved_row(&source.path) {
@@ -734,18 +761,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }));
             return;
         };
-        let Locator::File(source) = &locator;
-        if self.recent_xband.contains_key(&id) && !source.path.is_file() {
-            let missing = io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("{}: file not found", source.path.display()),
-            );
-            self.refuse(source, None, crate::load_error::unreadable(&missing));
-            return;
-        }
-        if crate::library::is_music_path(&source.path) {
-            self.shell.library.open_soundtrack(id);
-            return;
+        if let Locator::File(source) = &locator {
+            if self.recent_xband.contains_key(&id) && !source.path.is_file() {
+                let missing = io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("{}: file not found", source.path.display()),
+                );
+                self.refuse(source, None, crate::load_error::unreadable(&missing));
+                return;
+            }
+            if crate::library::is_music_path(&source.path) {
+                self.shell.library.open_soundtrack(id);
+                return;
+            }
         }
         self.request_library(id, &locator);
     }

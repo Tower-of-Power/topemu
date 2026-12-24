@@ -279,6 +279,9 @@ pub(super) struct Details {
     sgb_enhanced: bool,
     recent_only: bool,
     missing: bool,
+    // Such a row never comes from a scan.
+    #[serde(skip)]
+    built_in: bool,
     #[serde(with = "badge")]
     disc: Option<DiscBadge>,
     // Filled from the settings when the library is published.

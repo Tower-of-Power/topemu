@@ -315,4 +315,29 @@ mod tests {
             "Drawable   0.00 ms"
         );
     }
+
+    #[test]
+    fn a_machine_with_nothing_to_measure_shows_no_false_number() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let panel = super::PanelData {
+            fields: 1,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            panel.show(ui);
+        });
+        output.textures_delta.clear();
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let texts: Vec<_> = tree
+            .nodes
+            .iter()
+            .flat_map(|(_, node)| [node.label(), node.value()])
+            .flatten()
+            .collect();
+        assert!(!texts.is_empty());
+        for text in texts {
+            assert!(!text.contains("NaN") && !text.contains("inf"), "{text}");
+        }
+    }
 }
