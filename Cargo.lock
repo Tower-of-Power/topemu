@@ -4038,6 +4038,7 @@ name = "top-machine-odyssey"
 version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
+ "top-bus",
  "top-core",
  "top-odyssey",
  "top-state",

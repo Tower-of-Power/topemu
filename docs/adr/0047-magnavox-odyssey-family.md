@@ -98,7 +98,8 @@ The line's level changes stay in the state until the line has ended. A run can
 stop at any tick, also inside a line, and the part at or after the stop belongs
 to the next run.
 
-**A stop never cuts a span.** Only a level change, the end of the line or a
+**A stop never cuts a span.** The run that contains the first tick of a span
+delivers it whole. Only a level change, the end of the line or a
 field edge ends one. A field run in many pieces gives the same digest as a
 field run in one.
 
@@ -226,8 +227,8 @@ A board run without a characterised table is refused.
 
 ## Unverified and open questions
 
-- §§3–5 are in code since ticket T9 (`top-machine-odyssey`), with tests. §6, the
-  picture, is not.
+- §§3–6 are in code since tickets T9 and T5 (`top-machine-odyssey`), with tests.
+  The session profile that gives a level its brightness is not.
 - Nothing in the model has been compared with a real console.
 - Hardware questions: [U-4241](../unknowns/U-4241-odyssey-sync-pulse-shape.md),
   [U-4243](../unknowns/U-4243-odyssey-vertical-lock.md),

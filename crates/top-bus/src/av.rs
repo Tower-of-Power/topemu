@@ -506,7 +506,9 @@ pub enum SourceId {
     VbVip = 27,
     /// Intellivision STIC, 4-bit colour numbers with their border (ADR-0050).
     Stic = 28,
-    // 29 is the Odyssey's summer.
+    /// Magnavox Odyssey video summer: 1 for the background grey and 2 for a
+    /// spot, blank during sync (ADR-0047 §6).
+    OdysseySummer = 29,
     /// Philips CD-i `MCD212` mixer output as RGB888, 768 samples to a line
     /// (ADR-0054).
     CdiMcd212 = 30,
@@ -530,7 +532,7 @@ impl SourceId {
     pub const fn layout(self) -> PixelLayout {
         match self {
             Self::TdoClio | Self::JagTom | Self::PsxGpu | Self::CdiMcd212 => PixelLayout::Rgb888,
-            Self::VbVip => PixelLayout::Light,
+            Self::VbVip | Self::OdysseySummer => PixelLayout::Light,
             Self::MegaDrive
             | Self::MasterSystem
             | Self::GameGear
@@ -1592,7 +1594,7 @@ mod tests {
 
     #[test]
     fn native_video_source_ids_are_stable_in_recordings() {
-        const SOURCES: [SourceId; 30] = [
+        const SOURCES: [SourceId; 31] = [
             SourceId::MegaDrive,
             SourceId::MasterSystem,
             SourceId::GameGear,
@@ -1622,6 +1624,7 @@ mod tests {
             SourceId::I8244,
             SourceId::VbVip,
             SourceId::Stic,
+            SourceId::OdysseySummer,
             SourceId::CdiMcd212,
         ];
         const {
@@ -1635,7 +1638,7 @@ mod tests {
             SOURCES.map(|source| source as u8),
             [
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
-                23, 24, 25, 26, 27, 28, 30
+                23, 24, 25, 26, 27, 28, 29, 30
             ]
         );
     }
