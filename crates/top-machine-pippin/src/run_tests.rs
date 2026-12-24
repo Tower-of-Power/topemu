@@ -6,12 +6,12 @@ use core::num::NonZeroU64;
 
 use top_core::{Play, RunOutcome, System};
 use top_pippin::model::Model;
-use top_state::{Slot, StateHash, file::Directory};
+use top_state::{Slot, file::Directory};
 use top_time::{PippinTimebase, Time, civil::CivilTime};
 
 use crate::{
     Launch, Machine, Pippin, PippinExt, PowerOnError,
-    tests::{Program, RESET, with_channel_interrupt},
+    tests::{Program, RESET, hash, run_to, with_channel_interrupt},
 };
 
 const CORE: u64 = PippinTimebase::CORE_CLOCK;
@@ -46,20 +46,6 @@ fn busy() -> Program {
 
 fn power_on(program: &Program) -> System<Pippin> {
     Pippin::power_on(program.launch(), NonZeroU64::MIN).unwrap()
-}
-
-fn run_to(system: &mut System<Pippin>, clock: u64) {
-    let mut recovery = system.slot();
-    let at = Time::pippin(clock * CORE);
-    assert_eq!(
-        system.run_until(&mut Play, at, &mut recovery),
-        RunOutcome::Reached(at)
-    );
-}
-
-fn hash(system: &mut System<Pippin>) -> StateHash {
-    let (mut scratch, mut cache) = system.hash_tools();
-    system.state_hash(&mut scratch, &mut cache).unwrap()
 }
 
 /// ADR-0058, acceptance tests: a cut at every core clock of the

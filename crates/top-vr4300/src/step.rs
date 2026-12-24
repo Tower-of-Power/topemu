@@ -88,13 +88,30 @@ pub enum Part {
 }
 
 /// The part of an instruction that is still to do.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Pending {
     /// The instruction word is known.
     fetched: bool,
     word: u32,
     /// Clocks that parts reported so far.
     waited: u32,
+}
+
+impl Default for Pending {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Pending {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            fetched: false,
+            word: 0,
+            waited: 0,
+        }
+    }
 }
 
 pod_struct!(Pending { 1 => fetched: bool, 2 => word: u32, 3 => waited: u32 });
@@ -149,7 +166,7 @@ enum Flow {
 }
 
 /// The processor: registers, system control, translation buffer and caches.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Cpu {
     pub registers: Registers,
     pub cp0: Cp0,
@@ -158,6 +175,27 @@ pub struct Cpu {
     pub data: DataCache,
     pub interlock: Interlock,
     pub pending: Pending,
+}
+
+impl Default for Cpu {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Cpu {
+    /// The value before anything has happened.
+    fn blank() -> Self {
+        Self {
+            registers: Registers::blank(),
+            cp0: Cp0::blank(),
+            tlb: Tlb::blank(),
+            instructions: InstructionCache::default(),
+            data: DataCache::default(),
+            interlock: Interlock::blank(),
+            pending: Pending::blank(),
+        }
+    }
 }
 
 pod_struct!(Cpu {

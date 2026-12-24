@@ -205,6 +205,23 @@ pod_struct!(State {
     34 => identified: bool,
 });
 
+impl State {
+    /// Whether a drive of this profile can be in the state.
+    #[must_use]
+    pub const fn is_valid(&self, profile: &Profile) -> bool {
+        !matches!(self.phase, 4 | 5)
+            && !matches!(self.resume, 4 | 5)
+            && (self.format as usize) < profile.formats.len()
+            && !match self.phase() {
+                ScsiPhase::DataIn => self.req && self.fifo_len == 0,
+                ScsiPhase::DataOut => self.fifo_len > self.list as u32,
+                ScsiPhase::MessageOut => self.awaiting_ack_low && self.message_pos == 0,
+                ScsiPhase::BusFree => self.req,
+                _ => false,
+            }
+    }
+}
+
 /// The drive as a debugger sees it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct View {
@@ -297,17 +314,7 @@ impl CdDrive {
     /// # Errors
     /// Refuses values that this drive cannot reach.
     pub fn load_state(&mut self, state: State) -> Result<(), StateError> {
-        if matches!(state.phase, 4 | 5)
-            || matches!(state.resume, 4 | 5)
-            || usize::from(state.format) >= self.profile.formats.len()
-            || match state.phase() {
-                ScsiPhase::DataIn => state.req && state.fifo_len == 0,
-                ScsiPhase::DataOut => state.fifo_len > u32::from(state.list),
-                ScsiPhase::MessageOut => state.awaiting_ack_low && state.message_pos == 0,
-                ScsiPhase::BusFree => state.req,
-                _ => false,
-            }
-        {
+        if !state.is_valid(self.profile) {
             return Err(StateError::InvalidScalar);
         }
         self.state = state;
