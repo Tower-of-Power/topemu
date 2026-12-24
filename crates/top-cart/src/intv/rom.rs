@@ -127,6 +127,21 @@ pub fn checksum(bytes: &[u8]) -> u16 {
     })
 }
 
+/// Whether a file starts like a container: the first byte, a segment count
+/// that matches its complement, and a first segment in page order.
+#[must_use]
+pub const fn has_mark(head: &[u8]) -> bool {
+    match head {
+        [0xa8 | 0x41 | 0x61, segments, complement, first, last, ..] => {
+            *segments == !*complement
+                && *segments >= 1
+                && *segments <= MAX_SEGMENTS
+                && *first <= *last
+        }
+        _ => false,
+    }
+}
+
 impl Intellicart {
     /// Reads a container.
     ///
