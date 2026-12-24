@@ -29,8 +29,8 @@
 //! and belongs to C-17; this form has no such input.
 //!
 //! [`Cpu::pending`] holds the saved fields those later steps need. Each
-//! field names its step in [`crate::pending`]. The fields are unused
-//! until that step lands.
+//! field names its step in [`crate::pending`]. `reset_step` is in use;
+//! the other fields wait for their steps.
 //!
 //! [`Cpu::rmw_locked`] is true while a read-modify-write sequence holds
 //! the bus, including the clocks between the read and the write when no
@@ -193,9 +193,14 @@ impl Cpu {
     /// is cleared, the processor enters supervisor interrupt mode with
     /// mask 7, `VBR` and `CACR` clear, and the cache is emptied. The two
     /// vector reads follow on later [`Self::run`] calls. Data registers
-    /// and `A0..A6` keep their values. (Official \[1] section 6.1.1.)
+    /// and `A0..A6` keep their values. The live user or master stack
+    /// pointer is saved before `A7` becomes the interrupt stack.
+    /// Condition codes keep their values: the reset sequence does not
+    /// name them. (Official \[1] section 6.1.1.)
     pub fn begin_reset(&mut self) {
-        self.registers.sr = crate::state::SR_S | crate::state::SR_I;
+        let ccr = self.registers.sr & 0x001F;
+        self.registers
+            .set_sr(ccr | crate::state::SR_S | crate::state::SR_I);
         self.registers.vbr = 0;
         self.registers.cacr = 0;
         self.registers.stopped = false;
@@ -204,7 +209,11 @@ impl Cpu {
         self.bus.transfer = None;
         self.bus.unlock_rmw();
         self.bus.pipe = crate::bus::Pipe::empty(0);
+        let ipl = self.pending.ipl;
+        let ipl_previous = self.pending.ipl_previous;
         self.pending = crate::pending::Pending::idle();
+        self.pending.ipl = ipl;
+        self.pending.ipl_previous = ipl_previous;
         self.pending.reset_step = crate::pending::RESET_SSP;
     }
 

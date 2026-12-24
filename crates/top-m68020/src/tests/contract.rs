@@ -453,9 +453,20 @@ fn prefetch_does_not_start_while_the_rmw_lock_is_held() {
 fn reset_reads_the_stack_pointer_and_the_program_counter() {
     let mut cpu = Cpu::new(0x1000);
     cpu.registers.d[0] = 0x1111_1111;
+    cpu.registers.a[0] = 0x2222_2222;
+    cpu.registers.sr |= 0x001F;
+    cpu.registers.vbr = 0x8000;
+    cpu.registers.cacr = 1;
+    cpu.registers.stopped = true;
+    cpu.lock_rmw();
     cpu.begin_reset();
-    assert_eq!(cpu.registers.sr, 0x2700);
+    assert_eq!(cpu.registers.sr, 0x271F);
     assert_eq!(cpu.registers.d[0], 0x1111_1111);
+    assert_eq!(cpu.registers.a[0], 0x2222_2222);
+    assert_eq!(cpu.registers.vbr, 0);
+    assert_eq!(cpu.registers.cacr, 0);
+    assert!(!cpu.registers.stopped);
+    assert!(!cpu.rmw_locked());
     assert_eq!(cpu.pending.reset_step, crate::pending::RESET_SSP);
     run_until_waiting(&mut cpu);
     let first = cpu.waiting_transfer().unwrap();
@@ -488,4 +499,31 @@ fn a_cut_between_the_reset_vector_reads_resumes_the_second_read() {
     assert_eq!(resumed.registers.a[7], 0x0000_2000);
     run_until_waiting(&mut resumed);
     assert_eq!(resumed.waiting_transfer().unwrap().driven_address(), 4);
+}
+
+#[test]
+fn reset_from_user_state_keeps_the_user_stack_pointer() {
+    let mut cpu = Cpu::new(0x1000);
+    cpu.registers.set_sr(0x0000);
+    cpu.registers.a[7] = 0x2000;
+    cpu.begin_reset();
+    assert_eq!(cpu.registers.usp, 0x2000);
+    run_until_waiting(&mut cpu);
+    cpu.complete_waiting_transfer(0x0000_3000, crate::bus::Port::Long);
+    assert_eq!(cpu.registers.a[7], 0x0000_3000);
+    assert_eq!(cpu.registers.usp, 0x2000);
+}
+
+#[test]
+fn reset_from_master_state_keeps_the_master_stack_pointer() {
+    let mut cpu = Cpu::new(0x1000);
+    cpu.registers
+        .set_sr(crate::state::SR_S | crate::state::SR_M | crate::state::SR_I);
+    cpu.registers.a[7] = 0x4000;
+    cpu.begin_reset();
+    assert_eq!(cpu.registers.msp, 0x4000);
+    run_until_waiting(&mut cpu);
+    cpu.complete_waiting_transfer(0x0000_3000, crate::bus::Port::Long);
+    assert_eq!(cpu.registers.a[7], 0x0000_3000);
+    assert_eq!(cpu.registers.msp, 0x4000);
 }
