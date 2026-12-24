@@ -34,15 +34,19 @@
 //!    listings give the correct ZF polarity, which the prose reverses.
 //!    A zero source leaves the destination alone and sets the flags as for
 //!    a zero result, with CF, OF and AF clear \[2]. A nonzero source clears
-//!    ZF and writes the index. The other flags change on the 386EX by a rule
-//!    that is not known; here they stay \[1, `BSF`, `BSR`].
+//!    ZF and writes the index \[1, `BSF`, `BSR`]. The other flags \[2]: BSF
+//!    with an index above 0 has SF and PF of the index, and clears CF, OF and
+//!    AF. In the other cases SF, AF and PF are those of zero minus the source.
+//!    BSF then takes CF from bit 1 of the source and OF from its sign. BSR
+//!    takes CF from the bit below the found one, and OF from the exclusive or
+//!    of the two bits below it; for a source of 1, OF is set.
 //!
 //! See the crate's undefined-results table for behavior unconfirmed on the SX.
 //!
 //! \[1] Intel, *80386 Programmer's Reference Manual* (1986), section 17.2.2.
 //! \[2] `single-source (SingleStepTests)`: every vector of a 386EX agrees.
 
-use top_x86::{AF, CF, OF, Width, ZF, logic, shift, szp};
+use top_x86::{AF, CF, OF, Width, logic, shift, sub, szp};
 
 use super::{Checked, Execution, Exit, Target};
 use crate::access::Intent;
@@ -50,6 +54,32 @@ use crate::bus::Bus;
 use crate::decode::Place;
 use crate::regs::gpr;
 use crate::table::Map;
+
+/// Flags of a bit scan that found the bit `index` of `value`, by rule 5.
+fn scan_flags(flags: u32, value: u32, index: u32, reverse: bool, width: Width) -> u32 {
+    if !reverse && index != 0 {
+        return logic(flags, index, width).flags;
+    }
+    let (carry, overflow) = if reverse {
+        // Both bits below the found one, in the places 1 and 0.
+        let below = u64::from(value) << 2 >> index & 3;
+        (
+            below >> 1,
+            if value == 1 {
+                1
+            } else {
+                below >> 1 ^ below & 1
+            },
+        )
+    } else {
+        (
+            u64::from(value >> 1 & 1),
+            u64::from(value >> (width.bits() - 1)),
+        )
+    };
+    let negated = sub(flags, 0, value, false, width).flags & !(CF | OF);
+    negated | (CF * carry as u32) | (OF * overflow as u32)
+}
 
 impl<B: Bus> Execution<'_, '_, B> {
     pub(super) fn bits(&mut self) -> Checked<()> {
@@ -218,7 +248,7 @@ impl<B: Bus> Execution<'_, '_, B> {
                 value.trailing_zeros()
             };
             self.store(Target::Register(self.field()), index, width);
-            self.registers.eflags &= !ZF;
+            self.registers.eflags = scan_flags(self.registers.eflags, value, index, reverse, width);
         }
         Ok(())
     }

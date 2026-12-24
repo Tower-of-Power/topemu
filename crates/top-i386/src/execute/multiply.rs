@@ -9,16 +9,16 @@
 //! | 27, 2F, 37, 3F, D4, D5 | DAA, DAS, AAA, AAS, AAM, AAD |
 //!
 //! 1. MUL sets CF and OF if the upper half is nonzero. IMUL sets both if the
-//!    product cannot be sign-extended from its low half. 6B sign-extends imm8.
-//!    SF, ZF, AF and PF change on the 386EX by a rule that is not known; here
-//!    they stay \[1, `MUL`, `IMUL`].
+//!    product cannot be sign-extended from its low half. 6B sign-extends imm8
+//!    \[1, `MUL`, `IMUL`]. SF, ZF, AF and PF are those of the last step of
+//!    rule 6 \[3].
 //! 2. Division truncates toward zero and the remainder follows the dividend's
 //!    sign. Zero divisors and out-of-range quotients fault before writeback.
 //!    The signed minimum is in range. IDIV misses some overflows: when the
 //!    division, done bit by bit in a remainder of the operand width, ends in
-//!    the signed minimum, there is no fault and the result stands \[3]. All
-//!    arithmetic flags change on the 386EX, also before the fault, by a rule
-//!    that is not known; here they stay \[1, `DIV`, `IDIV`; crate rule 31].
+//!    the signed minimum, there is no fault and the result stands \[3]
+//!    \[1, `DIV`, `IDIV`; crate rule 31]. The flags follow rule 7, also those
+//!    that a fault saves.
 //! 3. DAA/DAS correct the low digit by six and the high digit by 60h. The
 //!    high correction uses the original AL above 99h or old CF, per the
 //!    later manual \[2]. DAS also retains a borrow from the low correction.
@@ -38,6 +38,26 @@
 //!    SZP follow AL. AAM clears OF, AF and CF, and AAD sets them as the
 //!    addition does \[3] \[1, `AAM`, `AAD`].
 //!
+//! 6. **Flags of a product** \[3]: the processor takes the magnitude of the
+//!    multiplier one bit at a time, from the lowest. Each step adds the
+//!    multiplicand to the upper part of the product if the bit is set, or
+//!    subtracts it for a negative multiplier, and shifts the product right.
+//!    The steps end after the highest set bit, but there are at least three,
+//!    and with a negative multiplier at least three after the lowest set bit,
+//!    within the operand width. SF, ZF, AF and PF are those of the addition
+//!    or subtraction of the last step, which happens in the adder even if the
+//!    bit is clear. The multiplier is the `r/m` operand, or the immediate.
+//! 7. **Flags of a division** \[3]: DIV subtracts the divisor from the partial
+//!    remainder in each step, and all six flags are those of the subtraction
+//!    for the last quotient bit. If the quotient does not fit, or the divisor
+//!    is zero, the divisor also comes off the upper half once before the first
+//!    step, and the flags are those of the step before the last. AAM by zero
+//!    does the same with a zero upper half. IDIV ends with an operation of its
+//!    own: the remainder with its sign, minus the divisor if the signs of
+//!    dividend and divisor are equal, else plus the divisor. A negative
+//!    dividend without remainder counts there as a remainder of minus the
+//!    magnitude of the divisor. Its flags are the same before a fault.
+//!
 //! Undefined flag values on the 386SX itself are unmeasured.
 //!
 //! \[1] Intel, *80386 Programmer's Reference Manual*, chapter 17.
@@ -45,7 +65,7 @@
 //!      volume 2A, DAA and DAS instruction pages.
 //! \[3] `single-source (SingleStepTests)`: every vector of a 386EX agrees.
 
-use top_x86::{AF, CF, Flagged, OF, Width, add, logic, sub};
+use top_x86::{AF, CF, Flagged, OF, PF, SF, Width, ZF, add, logic, sub};
 
 use super::{Checked, Execution, Exit, Target};
 use crate::access::{Fault, Intent};
@@ -90,6 +110,61 @@ fn long_division(dividend: u64, divisor: u64, width: Width) -> (u64, u64) {
     (quotient, remainder)
 }
 
+/// The flags of rule 6.
+const PRODUCT: u32 = SF | ZF | AF | PF;
+
+/// Flags after `left * right`, by rule 6. Both have their sign.
+fn product_flags(flags: u32, left: i64, right: i64, width: Width) -> u32 {
+    let (negative, size) = (right < 0, right.unsigned_abs());
+    let minimum = if negative {
+        size.trailing_zeros() + 4
+    } else {
+        3
+    };
+    let steps = (u64::BITS - size.leading_zeros()).max(minimum);
+    let last = steps.min(width.bits()) - 1;
+    // What the steps before the last leave in the upper part.
+    let lower = left * (size & ((1 << last) - 1)) as i64;
+    let (upper, operation): (_, fn(_, _, _, _, _) -> _) = if negative {
+        (-lower >> last, sub)
+    } else {
+        (lower >> last, add)
+    };
+    let cut = |value: i64| value as u32 & width.mask();
+    let changed = operation(flags, cut(upper), cut(left), false, width).flags;
+    flags & !PRODUCT | changed & PRODUCT
+}
+
+/// Flags after `DIV` without a fault, by rule 7.
+fn division_flags(flags: u32, dividend: u64, divisor: u64, width: Width) -> u32 {
+    let partial = ((dividend >> 1) % divisor) << 1 | dividend & 1;
+    sub(
+        flags,
+        partial as u32 & width.mask(),
+        divisor as u32,
+        false,
+        width,
+    )
+    .flags
+}
+
+/// Flags that a faulting `DIV` or `AAM` leaves, by rule 7.
+fn failed_division_flags(flags: u32, dividend: u64, divisor: u64, width: Width) -> u32 {
+    let mask = u64::from(width.mask());
+    let mut partial = dividend >> width.bits();
+    if partial >= divisor {
+        partial -= divisor;
+    }
+    for bit in (1..width.bits()).rev() {
+        partial = partial << 1 | dividend >> bit & 1;
+        if bit > 1 && partial >= divisor {
+            partial = partial.wrapping_sub(divisor);
+        }
+        partial &= mask;
+    }
+    sub(flags, partial as u32, divisor as u32, false, width).flags
+}
+
 impl<B: Bus> Execution<'_, '_, B> {
     pub(super) fn multiply(&mut self) -> Checked<()> {
         match (self.instruction.map, self.instruction.opcode) {
@@ -122,16 +197,21 @@ impl<B: Bus> Execution<'_, '_, B> {
         let source = self.place(width, Intent::Read)?;
         let right = self.load(source, width);
         let left = self.load(ACC, width);
-        let (product, overflow) = match self.field() {
+        let (product, overflow, factors) = match self.field() {
             4 => {
                 let product = u64::from(left) * u64::from(right);
-                (product, product > u64::from(width.mask()))
+                let factors = (i64::from(left), i64::from(right));
+                (product, product > u64::from(width.mask()), factors)
             }
-            5 => signed_product(width, left, right),
+            5 => {
+                let (product, overflow) = signed_product(width, left, right);
+                let factors = (signed(width, left), signed(width, right));
+                (product, overflow, factors)
+            }
             field => return self.divide(width, field == 7, right),
         };
         self.store_pair(width, product);
-        self.set_adjusted_flags(CF | OF, if overflow { CF | OF } else { 0 });
+        self.set_product_flags(width, factors, overflow);
         Ok(())
     }
 
@@ -147,14 +227,24 @@ impl<B: Bus> Execution<'_, '_, B> {
         };
         let (product, overflow) = signed_product(width, left, right);
         self.store(destination, product as u32, width);
-        self.set_adjusted_flags(CF | OF, if overflow { CF | OF } else { 0 });
+        let (left, right) = (signed(width, left), signed(width, right));
+        let factors = match self.instruction.map {
+            Map::Two => (right, left),
+            Map::One => (left, right),
+        };
+        self.set_product_flags(width, factors, overflow);
         Ok(())
     }
 
+    /// `factors` are the multiplicand and the multiplier.
+    fn set_product_flags(&mut self, width: Width, factors: (i64, i64), overflow: bool) {
+        self.set_adjusted_flags(CF | OF, if overflow { CF | OF } else { 0 });
+        let flags = self.registers.eflags;
+        self.registers.eflags = product_flags(flags, factors.0, factors.1, width);
+    }
+
     fn divide(&mut self, width: Width, is_signed: bool, divisor: u32) -> Checked<()> {
-        if divisor == 0 {
-            return Err(Fault::new(Exception::Divide).into());
-        }
+        let flags = self.registers.eflags;
         let bits = width.bits();
         let dividend = if width == Width::Byte {
             u64::from(self.load(ACC, Width::Word))
@@ -165,10 +255,18 @@ impl<B: Bus> Execution<'_, '_, B> {
             let shift = 64 - 2 * bits;
             let dividend = ((dividend << shift) as i64) >> shift;
             let divisor = signed(width, divisor);
-            let (quotient, remainder) =
-                long_division(dividend.unsigned_abs(), divisor.unsigned_abs(), width);
+            let size = divisor.unsigned_abs();
+            let (quotient, remainder) = long_division(dividend.unsigned_abs(), size, width);
             let negative = (dividend < 0) != (divisor < 0);
-            if quotient > u64::from(width.sign()) - u64::from(!negative) {
+            let last = match (dividend < 0, remainder) {
+                (true, 0) => size.wrapping_neg(),
+                (true, _) => remainder.wrapping_neg(),
+                (false, _) => remainder,
+            };
+            let operation = if negative { add } else { sub };
+            let [last, by] = [last as u32, divisor as u32].map(|value| value & width.mask());
+            self.registers.eflags = operation(flags, last, by, false, width).flags;
+            if divisor == 0 || quotient > u64::from(width.sign()) - u64::from(!negative) {
                 return Err(Fault::new(Exception::Divide).into());
             }
             let sign = |value: u64, negative| {
@@ -181,11 +279,13 @@ impl<B: Bus> Execution<'_, '_, B> {
             (sign(quotient, negative), sign(remainder, dividend < 0))
         } else {
             let divisor = u64::from(divisor);
-            let quotient = dividend / divisor;
-            if quotient > u64::from(width.mask()) {
+            // The quotient does not fit, or the divisor is zero.
+            if dividend >> bits >= divisor {
+                self.registers.eflags = failed_division_flags(flags, dividend, divisor, width);
                 return Err(Fault::new(Exception::Divide).into());
             }
-            (quotient, dividend % divisor)
+            self.registers.eflags = division_flags(flags, dividend, divisor, width);
+            (dividend / divisor, dividend % divisor)
         };
         self.store_pair(
             width,
@@ -245,6 +345,7 @@ impl<B: Bus> Execution<'_, '_, B> {
         let flags = self.registers.eflags;
         let (result, high) = if split {
             if base == 0 {
+                self.registers.eflags = failed_division_flags(flags, al.into(), 0, Width::Byte);
                 return Err(Fault::new(Exception::Divide).into());
             }
             (logic(flags, u32::from(al % base), Width::Byte), al / base)

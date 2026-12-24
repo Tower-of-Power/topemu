@@ -2,13 +2,14 @@
 
 use super::super::bench::{Bench, DATA as DS, START};
 use super::*;
+use crate::execute::Step;
 use crate::regs::Seg;
-use top_x86::{PF, SF, ZF};
 
 const WIDTHS: [Width; 3] = [Width::Byte, Width::Word, Width::Dword];
 const UPPER: u32 = 0xa5a5_0000;
 const OTHER: u32 = 0x5a5a_ba00;
-const FLAGS: u32 = 2 | AF | CF | OF | PF | SF | ZF;
+const FLAGS: u32 = 2 | ARITHMETIC;
+const ARITHMETIC: u32 = OF | SF | ZF | AF | PF | CF;
 
 fn with_width(width: Width, code: &[u8]) -> Bench {
     if width == Width::Dword {
@@ -59,6 +60,153 @@ fn assert_pair(bench: &Bench, width: Width, expected: u64) {
     assert_eq!((bench.r.gpr[gpr::EAX], bench.r.gpr[gpr::EDX]), (acc, data));
 }
 
+/// Run a division that must fault. Only the flags can change.
+fn divide_error(bench: &mut Bench) {
+    let mut before = bench.r;
+    let fault = Fault::new(Exception::Divide);
+    assert_eq!(bench.step(), Step::Fault(fault));
+    assert_eq!(bench.r.eflags & !ARITHMETIC, before.eflags & !ARITHMETIC);
+    before.eflags = bench.r.eflags;
+    assert_eq!(bench.r, before);
+}
+
+/// The steps of rule 6, one at a time.
+fn stepped_product_flags(left: i64, right: i64, width: Width) -> u32 {
+    let (negative, size) = (right < 0, right.unsigned_abs());
+    let (mut upper, mut lowest) = (0_i64, None);
+    let mut step = 0;
+    loop {
+        let set = size >> step & 1 != 0;
+        if set && lowest.is_none() {
+            lowest = Some(step);
+        }
+        let operation = if negative { sub } else { add };
+        let [a, b] = [upper, left].map(|value| value as u32 & width.mask());
+        let flags = operation(0, a, b, false, width).flags;
+        if set {
+            upper += if negative { -left } else { left };
+        }
+        upper >>= 1;
+        step += 1;
+        let least = match (negative, lowest) {
+            (false, _) => 3,
+            (true, Some(lowest)) => lowest + 4,
+            (true, None) => u32::MAX,
+        };
+        if step == width.bits() || size >> step == 0 && step >= least {
+            return flags & PRODUCT;
+        }
+    }
+}
+
+#[test]
+fn product_flags_are_those_of_the_last_step() {
+    for left in 0..=0xff {
+        for right in 0..=0xff {
+            let width = Width::Byte;
+            for (left, right) in [
+                (i64::from(left), i64::from(right)),
+                (signed(width, left), signed(width, right)),
+            ] {
+                assert_eq!(
+                    product_flags(2, left, right, width),
+                    2 | stepped_product_flags(left, right, width),
+                    "{left} * {right}"
+                );
+            }
+        }
+    }
+    let edges = [
+        0,
+        1,
+        0x10,
+        0x7fff_ffff,
+        0x8000_0000,
+        0xffff_fff0,
+        0xffff_ffff,
+    ];
+    for left in edges {
+        for right in edges {
+            let width = Width::Dword;
+            for (left, right) in [
+                (i64::from(left), i64::from(right)),
+                (signed(width, left), signed(width, right)),
+            ] {
+                assert_eq!(
+                    product_flags(2, left, right, width),
+                    2 | stepped_product_flags(left, right, width),
+                    "{left} * {right}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_multiplier_of_each_form() {
+    // 40h * 1 ends in 10h + 40h, 1 * 40h in 0 + 1.
+    let (small, large) = (0, PF);
+    for (field, left, right, flags) in [(4, 0x40, 1, large), (4, 1, 0x40, small)] {
+        let mut bench = implicit(Width::Byte, field, left, right, false);
+        bench.done();
+        assert_eq!(bench.r.eflags & PRODUCT, flags);
+    }
+    // IMUL AX,CX and IMUL AX,CX,1
+    for (code, ax, cx, flags) in [
+        (&[0x0f, 0xaf, 0xc1][..], 0x40, 1, large),
+        (&[0x0f, 0xaf, 0xc1], 1, 0x40, small),
+        (&[0x6b, 0xc1, 0x01], 0, 0x40, large),
+        (&[0x69, 0xc1, 0x40, 0x00], 0, 1, small),
+    ] {
+        let mut bench = Bench::new(code);
+        bench.r.gpr[gpr::EAX] = ax;
+        bench.r.gpr[gpr::ECX] = cx;
+        bench.r.eflags = FLAGS;
+        bench.done();
+        assert_eq!(bench.r.eflags & PRODUCT, flags);
+    }
+}
+
+#[test]
+fn division_flags_are_those_of_a_subtraction() {
+    for (field, dividend, divisor, faults, flags) in [
+        // DIV: 1 - 2, and 3 - 2 for an odd quotient.
+        (6, 5, 2, false, SF | AF | PF | CF),
+        (6, 7, 2, false, 0),
+        // Overflow: 1 - 1 = 0 is left of the upper half, then 0 - 1.
+        (6, 0x0100, 1, true, SF | AF | PF | CF),
+        // Zero: the dividend without its last bit.
+        (6, 0x0001, 0, true, ZF | PF),
+        // IDIV: 1 - 2, 1 + -2, -1 + 2, -1 - -2.
+        (7, 5, 2, false, SF | AF | PF | CF),
+        (7, 5, 0xfe, false, SF | PF),
+        (7, 0xfffb, 2, false, AF | CF),
+        (7, 0xfffb, 0xfe, false, 0),
+        // No remainder: -2 + 2 and -2 - -2.
+        (7, 0xfffc, 2, false, ZF | AF | PF | CF),
+        (7, 0xfffc, 0xfe, false, ZF | PF),
+        (7, 0x0100, 2, true, SF | AF | CF),
+        (7, 0x0001, 0, true, 0),
+    ] {
+        let mut bench = implicit(Width::Byte, field, dividend, divisor, false);
+        if faults {
+            divide_error(&mut bench);
+        } else {
+            bench.done();
+        }
+        let actual = bench.r.eflags & ARITHMETIC;
+        assert_eq!(
+            actual, flags,
+            "/{field} {dividend:x} {divisor:x}: {actual:x}"
+        );
+    }
+    // AAM by zero
+    let mut bench = Bench::new(&[0xd4, 0]);
+    bench.r.gpr[gpr::EAX] = 0xff07;
+    divide_error(&mut bench);
+    assert_eq!(bench.r.eflags & ARITHMETIC, PF);
+}
+
 #[test]
 fn mul_and_implicit_imul_at_carry_boundaries() {
     for width in WIDTHS {
@@ -82,8 +230,8 @@ fn mul_and_implicit_imul_at_carry_boundaries() {
                 bench.done();
                 assert_pair(&bench, width, expected);
                 assert_eq!(
-                    bench.r.eflags,
-                    (FLAGS & !(CF | OF)) | if overflow { CF | OF } else { 0 }
+                    bench.r.eflags & !PRODUCT,
+                    2 | if overflow { CF | OF } else { 0 }
                 );
                 let length = if memory { 4 } else { 2 } + u32::from(width == Width::Dword);
                 assert_eq!(bench.r.eip, START + length);
@@ -161,7 +309,6 @@ fn explicit_imul_at_signed_boundaries() {
                         bench.r.eflags & (CF | OF),
                         if overflow { CF | OF } else { 0 }
                     );
-                    assert_eq!(bench.r.eflags & !(CF | OF), FLAGS & !(CF | OF));
                     assert_eq!(bench.r.eip, START + len as u32);
                 }
             }
@@ -191,9 +338,8 @@ fn div_at_unsigned_boundaries() {
                 if let Some(pair) = expected {
                     bench.done();
                     assert_pair(&bench, width, pair);
-                    assert_eq!(bench.r.eflags, FLAGS);
                 } else {
-                    bench.faults(Exception::Divide);
+                    divide_error(&mut bench);
                 }
             }
         }
@@ -225,9 +371,8 @@ fn idiv_at_signed_boundaries_and_with_signed_remainders() {
                         width,
                         ((remainder as u64 & mask) << width.bits()) | (quotient as u64 & mask),
                     );
-                    assert_eq!(bench.r.eflags, FLAGS);
                 } else {
-                    bench.faults(Exception::Divide);
+                    divide_error(&mut bench);
                 }
             }
         }
@@ -459,10 +604,8 @@ fn signed_divide_misses_an_overflow_that_ends_in_the_signed_minimum() {
     let mut b = Bench::new(&[0xf6, 0xf9]);
     b.r.gpr[gpr::EAX] = UPPER | 0x8000;
     b.r.gpr[gpr::ECX] = 1;
-    b.faults(Exception::Divide);
+    divide_error(&mut b);
 }
-
-const ARITHMETIC: u32 = OF | SF | ZF | AF | PF | CF;
 
 #[test]
 fn aam_and_aad_across_radices() {
@@ -483,7 +626,7 @@ fn aam_and_aad_across_radices() {
                 assert_eq!(aam.r.eflags, (FLAGS & !ARITHMETIC) | result_flags(low));
                 assert_eq!(aam.r.eip, START + 2);
             } else {
-                aam.faults(Exception::Divide);
+                divide_error(&mut aam);
             }
             for ah in [0u8, 1, 9, 15, 127, 255] {
                 aad.r.eip = START;
