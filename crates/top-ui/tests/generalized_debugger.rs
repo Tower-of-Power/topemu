@@ -69,6 +69,7 @@ const SPACES: [(AddressSpace, &str); 5] = [
 ];
 
 struct SyntheticRiscProbe {
+    cpus: &'static [DebugCpu],
     dram: Vec<u8>,
     vram: Vec<u8>,
     rom: Vec<u8>,
@@ -140,6 +141,7 @@ impl SyntheticRiscProbe {
         writers.retain(Time::md(65));
 
         Self {
+            cpus: &CPUS,
             dram,
             vram,
             rom,
@@ -220,7 +222,7 @@ impl SyntheticRiscProbe {
 
 impl Probe for SyntheticRiscProbe {
     fn cpus(&self) -> &[DebugCpu] {
-        &CPUS
+        self.cpus
     }
 
     fn sources(&self) -> &[(SourceId, &'static str)] {
@@ -1255,6 +1257,25 @@ fn cpu_context_selector_registers_listing_and_32bit_breakpoints() {
     assert!(dspp.contains_substring("DSPP $0200  mix_tick  00 01"));
     assert!(dspp.contains_substring("ACC  BEEF"));
     assert!(dspp.contains_substring("0200  mix_tick  00 01  MAC R0, R1"));
+}
+
+#[test]
+fn a_machine_without_a_processor_opens_the_debugger_and_its_memory() {
+    let mut probe = SyntheticRiscProbe::new();
+    probe.cpus = &[];
+    let mut harness = Harness::default();
+    harness.workspace.open_memory_window();
+    harness.frame(&mut probe, []);
+    let state = harness.frame(&mut probe, []);
+    assert!(state.contains_substring("This machine has no processor."));
+    assert_eq!(harness.workspace.selected_cpu(&probe), None);
+    harness.memory_frame(&mut probe, []);
+    let memory = harness.memory_frame(&mut probe, []);
+    assert!(
+        memory.contains_substring("Select byte at $0010, value $DE"),
+        "{:#?}",
+        memory.texts()
+    );
 }
 
 #[test]
