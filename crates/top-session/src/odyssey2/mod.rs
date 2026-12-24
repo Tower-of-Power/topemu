@@ -50,6 +50,7 @@ mod cheats;
 mod debug;
 mod input;
 mod keys;
+mod processor_view;
 #[cfg(test)]
 mod tests;
 mod video_view;
