@@ -102,6 +102,7 @@ members = [
     "crates/top-huc6273",
     "crates/top-cortexm",
     "crates/top-sm83",
+    "crates/top-mcs48",
     "crates/top-sm85",
     "crates/top-cp1610",
     "crates/top-agb-ppu",
