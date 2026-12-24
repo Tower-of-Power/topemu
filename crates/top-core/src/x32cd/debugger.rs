@@ -43,7 +43,9 @@ impl System<S32xCd> {
     /// cartridge ROM read path. Session state only.
     pub fn set_cheats(&mut self, patches: &top_cheats::Patches) -> top_cheats::Support {
         top_cheats::Support {
-            rom: self.machine.sys.md.set_cheats(patches),
+            rom: self
+                .access(&crate::md::OWNER_KEY)
+                .with_auxiliary(|m| m.md.set_cheats(patches)),
             ram: true,
         }
     }
@@ -51,10 +53,13 @@ impl System<S32xCd> {
     /// Apply one field of cheat RAM writes to MD-side RAM at the
     /// current cut. Returns true when a page changed.
     pub fn apply_cheat_ram(&mut self, patches: &top_cheats::Patches) -> bool {
-        let pages = self.machine.sys.md.cheat_ram_pages(patches);
+        let pages = self.machine().md.cheat_ram_pages(patches);
         let mut changed = false;
         for (id, page, bytes) in pages {
-            changed |= self.machine.import_page(id, page, &bytes).unwrap_or(false);
+            changed |= self
+                .access(&crate::md::OWNER_KEY)
+                .patch_page(id, page, &bytes)
+                .unwrap_or(false);
         }
         changed
     }
@@ -63,7 +68,7 @@ impl System<S32xCd> {
     #[must_use]
     pub fn debug_68k(&self, sub: bool) -> (crate::M68kRegisters, Option<u32>, u32) {
         use crate::MasterSlot;
-        let m = &self.machine.sys;
+        let m = self.machine();
         let receipts = self.joint_receipts();
         if sub {
             let owed = receipts.second_instruction_end_announced(0);
@@ -85,7 +90,7 @@ impl System<S32xCd> {
     /// Z80 registers and instruction address at the current cut.
     #[must_use]
     pub fn debug_z80(&self) -> (crate::Z80Registers, Option<u32>) {
-        let md = &self.machine.sys.md;
+        let md = &self.machine().md;
         let owed = self.receipts().instruction_end_announced(1);
         (
             md.sound_registers(),
@@ -96,7 +101,7 @@ impl System<S32xCd> {
     /// Architectural SH-2 state at the current cut.
     #[must_use]
     pub fn debug_sh_registers(&self) -> [top_sh7604::Scalars; 2] {
-        self.machine.sys.slot.island.debug_sh_registers()
+        self.machine().slot.island.debug_sh_registers()
     }
 
     /// Read mapped storage without asserting any device strobes.
@@ -104,7 +109,7 @@ impl System<S32xCd> {
     pub fn debug_cpu_byte(&self, master: u8, address: u32) -> Option<u8> {
         use crate::MasterSlot;
         use crate::x32::{decode::MdSelect, map::Select};
-        let m = &self.machine.sys;
+        let m = self.machine();
         match master {
             0 | 1 => m.md.debug_expansion_byte(
                 if master == 0 {
@@ -141,13 +146,13 @@ impl System<S32xCd> {
     /// Byte offset in physical Word RAM, independent of the current bank and owner.
     #[must_use]
     pub fn debug_word_byte(&self, offset: usize) -> Option<u8> {
-        self.machine.sys.expansion.island.debug_word_byte(offset)
+        self.machine().expansion.island.debug_word_byte(offset)
     }
 
     /// Compare a reported stop cut with an MD field target on the joint timeline.
     #[must_use]
     pub fn debug_same_instant(&self, a: Time, b: Time) -> bool {
-        self.machine.sys.config.cd.timebase().cmp(a, b).is_eq()
+        self.machine().config.cd.timebase().cmp(a, b).is_eq()
     }
 
     /// Run an armed Exact debugger command. Both slots must belong to this machine.

@@ -723,14 +723,11 @@ impl Devices {
         let vector = if slave {
             Some(wiring::slave_vector(self.hw.vdp2.vblank_out()))
         } else {
-            self.scu.request().map(|request| {
-                self.scu.accept(request);
-                request.vector
-            })
+            self.scu.acknowledge().map(|request| request.vector)
         };
         self.sync();
-        // A request to the master that software took back meanwhile leaves the
-        // lines alone (U-4833).
+        // Only a reset of the SCU takes a request back. Then nothing drives the
+        // lines (U-4833).
         vector.map_or(self.hw.board.data & 0xFF, u32::from)
     }
 

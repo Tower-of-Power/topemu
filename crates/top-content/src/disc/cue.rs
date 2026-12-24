@@ -33,7 +33,7 @@
 //! ```text
 //! | Directive | Accepted form and ordering |
 //! | `FILE path type` | Before its tracks. Path is unquoted without whitespace, or double-quoted including spaces; no escape syntax inside quotes. Type is BINARY, WAVE, MP3 or the project extensions FLAC and OGG. |
-//! | `TRACK nn type` | Inside current FILE. Type is AUDIO, MODE1/2048, MODE1/2352 or MODE2/2352. |
+//! | `TRACK nn type` | Inside current FILE. Type is AUDIO, MODE1/2048, MODE1/2352, MODE2/2352 or CDI/2352, which is the same as MODE2/2352 (`doc`: libodraw, "CUE sheet format", track types). The Mode 2 types without sync and header (MODE2/2048, /2324, /2336, CDI/2336) are refused. |
 //! | `FLAGS ...` | Once per track, before indices. PRE and DCP accepted; data bit derives from track type. PRE on data, 4CH, SCMS or unknown flags fail. |
 //! | `PREGAP mm:ss:ff` | At most once, before indices. Adds virtual sectors; never consumes file bytes. |
 //! | `INDEX nn mm:ss:ff` | Exactly one INDEX 01; optional 00 first and 02–99 afterwards. Numbers strictly increase; times strictly increase except equal 00/01 may describe an empty stored gap. No missing or duplicate 01. |
@@ -134,7 +134,8 @@ impl TrackKind {
             Some(Self::Mode1Cooked)
         } else if token.eq_ignore_ascii_case("MODE1/2352") {
             Some(Self::Mode1Raw)
-        } else if token.eq_ignore_ascii_case("MODE2/2352") {
+        } else if token.eq_ignore_ascii_case("MODE2/2352") || token.eq_ignore_ascii_case("CDI/2352")
+        {
             Some(Self::Mode2Raw)
         } else {
             None
@@ -143,6 +144,10 @@ impl TrackKind {
 
     pub(crate) fn data(self) -> bool {
         !matches!(self, Self::Audio)
+    }
+
+    pub(crate) fn mode2(self) -> bool {
+        matches!(self, Self::Mode2Raw)
     }
 
     pub(crate) fn width(self) -> u32 {

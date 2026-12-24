@@ -50,10 +50,15 @@
 //!
 //! Raw BINARY AUDIO is **little-endian** signed interleaved L,R (CUE BINARY convention,
 //! not the optical serial bit order). Pair `(L=0x1234, R=-2)` is `34 12 FE FF`;
-//! do not swap its channels or words. MODE1/2352 preserves all raw bytes, including
+//! do not swap its channels or words. MODE1/2352 and MODE2/2352 preserve all raw bytes, including
 //! anomalous header/EDC/ECC; importer validation reports anomalies as provenance,
 //! not repairs. MODE1/2048 constructs sync, absolute BCD MSF, mode 1, EDC, eight zero
 //! reserved bytes and ECC per H2, without scrambling the already normalized bytes.
+//! A Mode 2 track holds Form 1, Form 2 and formless sectors in any order; each
+//! sector's own subheader tells which (`top_disc::mode2`, quirk 2 there), and only
+//! the codes of that form are checked. A virtual gap of a Mode 2 track is empty
+//! Form 2 sectors: single-source (Beetle PSX), ref: beetle-psx-libretro@afb665d0b73f:
+//! mednafen/cdrom/CDAccess_CHD.c:817-823.
 //! Track control and sector type remain explicit even when raw header bytes disagree.
 //!
 //! Within a BINARY FILE all track sector widths must match. Shared 2352 data/audio
@@ -293,8 +298,10 @@ impl ResidentDisc {
         Ok(hash.finalize().into())
     }
 
-    /// The Mode 1 or Mode 2 Form 1 user bytes of sector `relative` of the
-    /// first data track, counted from INDEX 01. `None` without such a sector.
+    /// The 2,048 user bytes of sector `relative` of the first data track,
+    /// counted from INDEX 01. `None` without such a sector. In a Mode 2
+    /// track they start after the subheader, and a Form 2 sector gives the
+    /// first 2,048 of its data bytes.
     ///
     /// # Errors
     /// Reports a host failure reading admitted media.
@@ -309,7 +316,7 @@ impl ResidentDisc {
         self.toc
             .read_normalized(track.index_one + relative, &mut frame)
             .map_err(|error| super::family::read_error(&error))?;
-        Ok(super::family::raw_payload(&frame.raw).map(Box::new))
+        Ok(Some(Box::new(super::family::user_bytes(&frame.raw))))
     }
 
     /// Versioned SHA-256 of the NGCD sector-evidence view, when available.
@@ -318,7 +325,7 @@ impl ResidentDisc {
         self.toc.evidence().map(|ev| ev.evidence_digest())
     }
 
-    /// SHA-256 of track 1's 2,048 user bytes from INDEX 01 through its last
+    /// SHA-256 of bytes 16-2063 of track 1, the user bytes of Mode 1, from INDEX 01 through its last
     /// program sector in ascending LBA order (`None` for audio-only discs).
     #[must_use]
     pub fn data_track_user_sha256(&self) -> Option<[u8; 32]> {
@@ -418,7 +425,7 @@ pub fn import_cooked_iso(bytes: &[u8]) -> Result<ResidentDisc, DiscError> {
     allocate(&mut sectors, built.lead_out)?;
     for (absolute, sector) in (0..built.lead_out).zip(&mut sectors) {
         sector.raw = if absolute < first {
-            coding::virtual_data(absolute)?
+            coding::virtual_data(absolute, false)?
         } else {
             coding::cook_mode1(&payloads[(absolute - first) as usize], absolute)?
         };
@@ -580,13 +587,6 @@ struct FilePlan<'a> {
     token: &'a str,
     frames: u32,
     width: u32,
-    tracks: &'a [CueTrack],
-}
-
-fn declared_mode2(tracks: &[CueTrack], number: u8) -> bool {
-    tracks
-        .iter()
-        .any(|track| track.number == number && track.kind == TrackKind::Mode2Raw)
 }
 
 struct Placement<'a> {
@@ -1361,7 +1361,6 @@ fn fill_one(
         token: &token,
         frames: plan_frames,
         width: plan_width,
-        tracks: &file.tracks,
     };
     let (hash, second) = {
         let mut reader = HashingFile::start(&mut file.file, &path, len, &probe)?;
@@ -1477,7 +1476,6 @@ fn place_decoded(
             token: &file.token,
             frames: file.frames,
             width: file.width,
-            tracks: &file.tracks,
         };
         let absolutes = stored_absolutes(cue, &plan, &built.tracks, file_index)?;
         for (index, absolute) in absolutes.into_iter().enumerate().rev() {
@@ -1653,14 +1651,12 @@ fn fill_binary(
             return Err(gap(cue, plan, track.number, frame));
         }
         let stored = track.stored_gap.saturating_add(track.program);
-        let check_mode1 = track.data && !declared_mode2(plan.tracks, track.number);
         for offset in 0..stored {
             if offset % CANCEL_STRIDE == 0 {
                 ensure_running(options)?;
             }
             let absolute = abs_stored(track, offset)?;
-            let raw =
-                read_binary_sector(reader, plan.width, track, absolute, check_mode1, anomalies)?;
+            let raw = read_binary_sector(reader, plan.width, track, absolute, anomalies)?;
             put(placed.sectors, absolute, &raw)?;
             frame = frame.saturating_add(1);
         }
@@ -1676,7 +1672,6 @@ fn read_binary_sector(
     width: u32,
     track: &BuiltTrack,
     absolute: u32,
-    check_mode1: bool,
     anomalies: &mut Anomalies,
 ) -> Result<[u8; SECTOR], DiscError> {
     if width == payload_width()? {
@@ -1692,7 +1687,9 @@ fn read_binary_sector(
             .map_err(|_| overflow("raw audio tail"))?
     };
     reader.read_exact(&mut raw[..count])?;
-    if check_mode1 && let Some(note) = coding::header_anomaly(&raw, absolute)? {
+    if track.data
+        && let Some(note) = coding::header_anomaly(&raw, absolute, track.mode2)?
+    {
         anomalies.push(note);
     }
     Ok(raw)
@@ -1772,7 +1769,7 @@ fn fill_virtual(built: &BuiltDisc, sectors: &mut [CdSector]) -> Result<(), DiscE
 
 fn virtual_raw(track: &BuiltTrack, absolute: u32) -> Result<[u8; SECTOR], DiscError> {
     if track.data {
-        coding::virtual_data(absolute)
+        coding::virtual_data(absolute, track.mode2)
     } else {
         Ok(coding::virtual_audio())
     }

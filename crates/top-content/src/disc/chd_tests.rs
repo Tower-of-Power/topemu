@@ -29,9 +29,7 @@ fn open(path: &Path) -> Result<ResidentDisc, DiscError> {
         },
     )
 }
-#[path = "../../../../testroms/disc/chd_fixture.rs"]
-mod chd_fixture;
-use chd_fixture::{synthetic, synthetic_with_data};
+use crate::disc::chd_fixture::{synthetic, synthetic_with_data};
 
 const AUDIO: &str =
     "TRACK:1 TYPE:AUDIO SUBTYPE:NONE FRAMES:4 PREGAP:0 PGTYPE:AUDIO PGSUB:NONE POSTGAP:0";
@@ -43,11 +41,7 @@ fn generated_header_metadata_refusals() {
     for (text, units, reason) in [
         (AUDIO.replace("TRACK:1", "TRACK:2"), 4, "out-of-order"),
         (AUDIO.replace("FRAMES:4", "FRAMES:-1"), 4, "negative"),
-        (
-            AUDIO.replace("TYPE:AUDIO", "TYPE:MODE2_FORM1"),
-            4,
-            "unsupported CHD track type",
-        ),
+        (AUDIO.replace("TYPE:AUDIO", "TYPE:MODE2_FORM1"), 4, "Mode 2"),
         (AUDIO.replace("FRAMES:4", "FRAMES:5"), 4, "padded"),
         (AUDIO.replace("FRAMES:4", "FRAMES:0"), 4, "empty program"),
         (
@@ -111,6 +105,7 @@ fn generated_uncompressed_audio_and_subcode_are_normalized() {
                 number: 1,
                 control: 0b1011,
                 data: false,
+                mode2: false,
                 start: 0,
                 index_one: 150,
                 indices: vec![

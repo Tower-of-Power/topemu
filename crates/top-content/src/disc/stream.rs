@@ -469,7 +469,7 @@ impl Storage {
         let stored_end = track.index_one + track.program;
         let raw = if absolute < stored_start || absolute >= stored_end {
             if track.data {
-                coding::virtual_data(absolute).map_err(|e| self.fault(absolute, &e))?
+                coding::virtual_data(absolute, track.mode2).map_err(|e| self.fault(absolute, &e))?
             } else {
                 [0; 2352]
             }
@@ -721,6 +721,7 @@ mod tests {
                 number: 1,
                 control: 0,
                 data: false,
+                mode2: false,
                 start: 0,
                 index_one: 150,
                 indices: vec![

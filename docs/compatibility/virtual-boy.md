@@ -22,18 +22,14 @@ programs in the session only. Expect games that do not work.
 
 ## Controls
 
-The controls cannot be changed in the settings yet: the pages come with a later
-step of [ADR-0065](../adr/0065-controls-pointers-and-vibration.md).
+**Settings → Controls** changes them, for every game or for one.
 
-| Virtual Boy controller | Controller |
-| --- | --- |
-| Left direction pad | D-pad |
-| Right direction pad | right stick |
-| A, B, L, R | the same buttons |
-| Select, Start | the same buttons |
-
-**The right direction pad has no keys on the keyboard yet**, so games that need
-it need a controller.
+| Virtual Boy controller | Controller | Keyboard |
+| --- | --- | --- |
+| Left direction pad | D-pad | the direction keys |
+| Right direction pad | right stick | T, G, F, H for up, down, left, right |
+| A, B, L, R | the same buttons | the keys of those buttons |
+| Select, Start | the same buttons | the keys of those buttons |
 
 ## Picture
 

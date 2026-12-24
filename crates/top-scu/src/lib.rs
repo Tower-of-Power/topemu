@@ -70,13 +70,13 @@
 //! 2. **External vectors.** The vectors do not follow the SH7604 automatic
 //!    rule, so the master SH-2 must run in external vector mode and the SCU
 //!    answers the acknowledge cycle. Derived from \[1] and \[3] §5.
-//! 3. **Status and mask.** A pending source stays in IST until it is
-//!    accepted or software clears it by writing 0 to its bit; writing 1
-//!    leaves it. Whether acceptance clears the bit at the acknowledge cycle
-//!    or at the level change is not stated: U-4833. \[1] p. 59, table 3.8.
-//!    Acceptance also masks every source, so a handler has to write IMS before
-//!    the next interrupt. The manual does not say so; it is a reading of the
-//!    reference emulator (U-4833).
+//! 3. **Status and mask.** A pending source stays in IST until it goes to the
+//!    pins or software clears it by writing 0 to its bit; writing 1 leaves it.
+//!    \[1] p. 59, table 3.8. A request on the pins stays there until the
+//!    acknowledge cycle. Neither the mask nor a source of a higher level
+//!    changes it. The acknowledge masks every source, so a handler has to
+//!    write IMS before the next interrupt. The manual gives none of this; it
+//!    is a reading of the reference emulator (U-4833).
 //! 4. **Reset values.** The address add registers reset to `101h`, the mode
 //!    registers to 7 and the mask register to `BFFFh` (every source masked).
 //!    Official \[1] pp. 42, 46 and 57.
@@ -119,7 +119,7 @@
 //! - U-4830: legal SCU DMA setups and the result of illegal ones.
 //! - U-4831: the duration of a DMA; the board times each step.
 //! - U-4832: SCU DSP flag rules, errata and control-port writes while running.
-//! - U-4833: when an accepted interrupt leaves the status register.
+//! - U-4833: when an interrupt leaves the status register, and what holds it.
 //!
 //! ## References
 //!
@@ -248,7 +248,7 @@ impl Source {
 pub struct Request {
     pub level: u8,
     pub vector: u8,
-    /// The IST bit to clear when the request is accepted.
+    /// The IST bit that is cleared when the request goes to the pins.
     pub status_bit: u32,
 }
 
@@ -297,6 +297,25 @@ pub fn highest_request(status: u32, mask: u32) -> Option<Request> {
         }
     }
     best
+}
+
+/// The request with a given vector, or `None` if no source has it.
+fn request_of(vector: u8) -> Option<Request> {
+    let (first, count, shift) = if vector < EXTERNAL_VECTOR_BASE {
+        (INTERNAL_VECTOR_BASE, INTERNAL_SOURCES, 0)
+    } else {
+        (EXTERNAL_VECTOR_BASE, EXTERNAL_SOURCES, 16)
+    };
+    let source = u32::from(vector.checked_sub(first)?);
+    (source < count).then(|| Request {
+        level: if shift == 0 {
+            INTERNAL_LEVELS[source as usize]
+        } else {
+            external_level(source)
+        },
+        vector,
+        status_bit: 1 << (source + shift),
+    })
 }
 
 #[allow(
@@ -460,6 +479,8 @@ pub struct ScuState {
     pub dsp: dsp::DspState,
     /// Progress of each DMA level.
     pub runs: [dma::DmaRun; DMA_LEVELS],
+    /// Vector of the request on the pins of the master, 0 for none (quirk 3).
+    pub presented: u8,
 }
 
 pod_struct!(ScuState {
@@ -477,6 +498,7 @@ pod_struct!(ScuState {
     13 => sdram_select: u32,
     14 => dsp: dsp::DspState,
     15 => runs: [dma::DmaRun; DMA_LEVELS],
+    16 => presented: u8,
 });
 
 impl ScuState {
@@ -507,6 +529,30 @@ impl ScuState {
             sdram_select: 0,
             dsp: dsp::DspState::power_on(),
             runs: [dma::DmaRun::IDLE; DMA_LEVELS],
+            presented: 0,
+        }
+    }
+}
+
+impl ScuState {
+    /// The request that goes to the pins when they are free. A-bus sources wait
+    /// while AIACK is 0 (quirk 11).
+    fn candidate(&self) -> Option<Request> {
+        let status = if self.abus_ack == 0 {
+            self.status & 0xFFFF
+        } else {
+            self.status
+        };
+        highest_request(status, self.mask)
+    }
+
+    /// Put the next request on the pins, unless one is there already.
+    fn present(&mut self) {
+        if self.presented == 0
+            && let Some(request) = self.candidate()
+        {
+            self.presented = request.vector;
+            self.status &= !request.status_bit;
         }
     }
 }
@@ -554,39 +600,35 @@ impl Scu {
         self.state = ScuState::power_on();
     }
 
-    /// The request the master SH-2 sees now. A-bus sources wait while AIACK
-    /// is 0 (quirk 11).
+    /// The request on the pins of the master SH-2.
     #[must_use]
     pub fn request(&self) -> Option<Request> {
-        let s = &self.state;
-        let status = if s.abus_ack == 0 {
-            s.status & 0xFFFF
-        } else {
-            s.status
-        };
-        highest_request(status, s.mask)
+        request_of(self.state.presented)
     }
 
     /// Raise an internal source and start the DMA levels that wait for it.
     pub fn raise(&mut self, source: Source) {
         self.state.status |= source.bit();
+        self.state.present();
         self.state.trigger(source);
     }
 
     /// Raise external (A-bus) source `source` (0..=15).
     pub fn raise_external(&mut self, source: u32) {
         self.state.status |= 1 << (16 + (source & 15));
+        self.state.present();
     }
 
-    /// The master accepted `request`: the source leaves the status register and
-    /// every source is masked (quirk 3).
-    /// The instant is U-4833; the board calls this at the acknowledge cycle.
-    pub fn accept(&mut self, request: Request) {
-        self.state.status &= !request.status_bit;
+    /// The acknowledge cycle of the master: the request leaves the pins and
+    /// every source is masked (quirk 3). `None` when no request is there.
+    pub fn acknowledge(&mut self) -> Option<Request> {
+        let request = self.request()?;
+        self.state.presented = 0;
         self.state.mask = IMS_MASK;
         if request.status_bit > 0xFFFF {
             self.state.abus_ack = 0;
         }
+        Some(request)
     }
 
     /// The raster reached V-blank-out: raises the interrupt and clears
@@ -729,6 +771,7 @@ impl Scu {
             }
             reg::IMS => {
                 s.mask = value & IMS_MASK;
+                s.present();
                 Effect::Interrupts
             }
             reg::IST => {
@@ -738,6 +781,7 @@ impl Scu {
             }
             reg::AIACK => {
                 s.abus_ack = value & 1;
+                s.present();
                 Effect::Interrupts
             }
             reg::ASR0 => {
@@ -785,9 +829,8 @@ fn write_dma(dma: &mut [DmaLevel; DMA_LEVELS], offset: u32, value: u32) -> Effec
 impl Stateful for Scu {
     type Scalars = ScuState;
     type Config = Config;
-    /// Provisional: the tag is assigned at integration (plan decision D16).
-    const CHUNK: [u8; 4] = *b"SCU ";
-    const VERSION: u16 = 1;
+    const CHUNK: [u8; 4] = *b"SACU";
+    const VERSION: u16 = 2;
 
     fn config(&self) -> &Self::Config {
         &self.config
@@ -821,7 +864,13 @@ impl Stateful for Scu {
                 && d.mode & !DMA_MODE_MASK == 0
                 && st.runs[level].fits(level)
         });
-        if registers_fit && dma_fits && st.dsp.fits() {
+        // A source that can go to free pins is never left waiting.
+        let pins_fit = if st.presented == 0 {
+            st.candidate().is_none()
+        } else {
+            request_of(st.presented).is_some()
+        };
+        if registers_fit && pins_fit && dma_fits && st.dsp.fits() {
             Ok(())
         } else {
             Err(StateError::InvalidScalar)

@@ -19,8 +19,10 @@ use std::{collections::BTreeSet, ptr};
 use top_content::Family;
 use top_host_api::{DeviceControls, DeviceKeys, DevicePath, PortSet};
 
+mod vb;
+
 /// The families that answer here. The others keep the mapping page they have.
-pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[];
+pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[(Family::VirtualBoy, &vb::VirtualBoy)];
 
 pub trait FamilyRuntime: Sync {
     /// The devices each port takes, the console's own controls included.

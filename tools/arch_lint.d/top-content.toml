@@ -3,6 +3,5 @@
 # typed media interface carries the normalized frame to the board; the core
 # never depends on top-content).
 [crates.top-content]
-# The importer applies sidecars and reads Mode 2 sectors through top-disc.
 deps = ["top-cart", "top-disc", "top-floppy", "top-music", "top-systems"]
 test_only_deps = ["top-mmi-synth"]

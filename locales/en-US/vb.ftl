@@ -3,6 +3,22 @@
 
 # Context: Launch-failure reason: no Virtual Boy cartridge has this size; $size is the size in bytes as plain digits. Room: a paragraph.
 error-vb-cart-size = This file is { $size } bytes, which is not the size of a Virtual Boy cartridge.
+# Context: Name of a control of the Virtual Boy controller, which has two direction pads: the left pad, pressed up. Room: ~28 characters.
+control-vb-pad-left-up = Left pad up
+# Context: Name of a control of the Virtual Boy controller, which has two direction pads: the left pad, pressed down. Room: ~28 characters.
+control-vb-pad-left-down = Left pad down
+# Context: Name of a control of the Virtual Boy controller, which has two direction pads: the left pad, pressed left. Room: ~28 characters.
+control-vb-pad-left-left = Left pad left
+# Context: Name of a control of the Virtual Boy controller, which has two direction pads: the left pad, pressed right. Room: ~28 characters.
+control-vb-pad-left-right = Left pad right
+# Context: Name of a control of the Virtual Boy controller, which has two direction pads: the right pad, pressed up. Room: ~28 characters.
+control-vb-pad-right-up = Right pad up
+# Context: Name of a control of the Virtual Boy controller, which has two direction pads: the right pad, pressed down. Room: ~28 characters.
+control-vb-pad-right-down = Right pad down
+# Context: Name of a control of the Virtual Boy controller, which has two direction pads: the right pad, pressed left. Room: ~28 characters.
+control-vb-pad-right-left = Right pad left
+# Context: Name of a control of the Virtual Boy controller, which has two direction pads: the right pad, pressed right. Room: ~28 characters.
+control-vb-pad-right-right = Right pad right
 # Context: Virtual Boy setting: how the two pictures of the console, one for each eye, are shown. Room: ~28 characters.
 option-vb-3d = 3-D picture
     .help = How the picture for each eye is shown. For the glasses, the red or green lens goes over your left eye.
