@@ -4032,6 +4032,7 @@ dependencies = [
 name = "top-machine-vb"
 version = "0.1.0"
 dependencies = [
+ "top-cart",
  "top-v810",
  "top-vb",
  "top-vip",

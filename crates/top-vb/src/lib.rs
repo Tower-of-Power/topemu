@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Nintendo Virtual Boy (VUE-001) board units: address decode, work RAM,
-//! the hardware timer, the game pad port, the link port, wait control,
-//! interrupt levels and the game pak.
+//! the hardware timer, the game pad port, the link port, wait control
+//! and interrupt levels.
 //!
 //! The plan is `docs/research/vb/plan.md`; the machine assembly belongs to
-//! `top-machine-vb`.
+//! `top-machine-vb` and the game pak is `top_cart::vb`.
 //!
 //! # Overview
 //!
@@ -23,7 +23,6 @@
 //! - [`timer`]: the 16-bit timer.
 //! - [`pad`]: the game pad port.
 //! - [`link`]: the link port, modelled with nothing connected (plan D11).
-//! - [`pak`]: the game pak, its header and its memory.
 //! - [`board`]: the units above with the work RAM behind one register
 //!   interface.
 //!
@@ -45,7 +44,6 @@ pub mod board;
 pub mod link;
 pub mod map;
 pub mod pad;
-pub mod pak;
 pub mod timer;
 
 /// The family machine tag for chunked state files (plan D13).
