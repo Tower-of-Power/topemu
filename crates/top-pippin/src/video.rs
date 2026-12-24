@@ -378,7 +378,7 @@ impl VideoController {
 }
 
 fn whole(offset: u32, size: Size) -> bool {
-    size == Size::Word && offset & 3 == 0
+    size == Size::Word && offset.is_multiple_of(4)
 }
 
 #[cfg(test)]
