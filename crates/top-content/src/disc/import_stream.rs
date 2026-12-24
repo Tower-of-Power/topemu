@@ -61,14 +61,14 @@ pub fn stream_disc(
 pub struct DiscFileProbe {
     pub evidence: super::super::DiscEvidence,
     pub members: Vec<PathBuf>,
-    /// Canonical identity when session geometry or a sidecar needed full admission.
+    /// Canonical identity for an admitted session-aware timeline.
     pub fingerprint: Option<[u8; 32]>,
     /// The opened disc, when the evidence needed full admission.
     pub disc: Option<ResidentDisc>,
 }
 
 /// Inspect family evidence. Legacy media uses bounded reads of the probe
-/// sectors. Sessions and sidecars use full admission to prove track identity
+/// sectors. Session-aware inputs use full admission to prove track identity
 /// and compute the same canonical fingerprint as open.
 ///
 /// # Errors
@@ -106,8 +106,7 @@ pub fn probe_disc(
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("chd"))
     {
-        let (evidence, fingerprint, disc) =
-            chd::probe(path, options, streaming, sidecar.is_some())?;
+        let (evidence, fingerprint, disc) = chd::probe(path, options, streaming)?;
         return Ok(DiscFileProbe {
             evidence,
             fingerprint,
@@ -124,7 +123,7 @@ pub fn probe_disc(
         }
         (sidecar, _) => sidecar,
     };
-    if sheet.sessions.is_some() || sidecar.is_some() {
+    if sheet.sessions.is_some() {
         let disc = stream_disc(path, options, streaming)?;
         let members = sheet
             .files
@@ -141,7 +140,9 @@ pub fn probe_disc(
             disc: Some(disc),
         });
     }
-    probe_cue_members(path, options, &sheet)
+    let mut probe = probe_cue_members(path, options, &sheet)?;
+    probe.members.extend(sidecar);
+    Ok(probe)
 }
 
 fn probe_cue_members(

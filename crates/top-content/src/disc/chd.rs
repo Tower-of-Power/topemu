@@ -1273,7 +1273,6 @@ pub(super) fn probe(
     path: &Path,
     options: &ImportOptions<'_>,
     streaming: &StreamOptions,
-    has_sidecar: bool,
 ) -> Result<Probe, DiscError> {
     use crate::disc::family;
 
@@ -1281,11 +1280,10 @@ pub(super) fn probe(
     let h = header(&mut file, path)?;
     let size = file.metadata().map_err(|e| io_at(path, &e))?.len();
     let (built, tracks) = layout(&mut file, path, &h)?;
-    if built.markers.is_some() || options.session_catalogue().may_match(&built) || has_sidecar {
+    if built.markers.is_some() || options.session_catalogue().may_match(&built) {
         let disc = import(path, options, streaming)?;
-        let fingerprint = (disc.manifest().provenance.schema == crate::disc::model::SESSION_SCHEMA
-            || disc.manifest().sidecar.is_some())
-        .then(|| disc.fingerprint());
+        let fingerprint = (disc.manifest().provenance.schema == crate::disc::model::SESSION_SCHEMA)
+            .then(|| disc.fingerprint());
         let evidence = family::identify_disc(Some(&disc))?;
         return Ok((evidence, fingerprint, Some(disc)));
     }

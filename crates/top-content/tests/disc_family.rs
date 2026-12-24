@@ -1324,7 +1324,7 @@ fn chd_import_resolves_mode2_and_applies_sbi_after_subcode_normalization() {
         b"SBI\0\x00\x02\x01\x02\x00\x00\x07",
     )
     .unwrap();
-    let (patched, evidence_with_sidecar) = open_and_scan(&path, &ImportOptions::new());
+    let (patched, evidence_with_sidecar) = open_and_scan_legacy(&path);
     assert_eq!(evidence, evidence_with_sidecar);
     assert_ne!(base.fingerprint(), patched.fingerprint());
     let mut frame = Frame::default();
@@ -1375,7 +1375,7 @@ fn sidecar_changes_only_listed_q_and_binds_import_identity() {
     let resident = import_cue(&cue, &options).unwrap();
     let probe = probe_disc_file(&cue, &options).unwrap();
     assert!(probe.members.contains(&lsd));
-    assert_eq!(probe.fingerprint, Some(repaired.fingerprint()));
+    assert_eq!(probe.fingerprint, None);
     assert_eq!(resident.fingerprint(), repaired.fingerprint());
     assert_eq!(resident.toc().media_digest(), repaired.toc().media_digest());
     assert_ne!(base.fingerprint(), repaired.fingerprint());
@@ -1429,7 +1429,7 @@ fn sidecar_changes_only_listed_q_and_binds_import_identity() {
     .unwrap();
     let fallback = probe_disc_file(&cue, &options).unwrap();
     assert!(fallback.members.contains(&cue.with_file_name("data.lsd")));
-    assert_ne!(fallback.fingerprint, Some(base.fingerprint()));
+    assert_ne!(reopen().unwrap().fingerprint(), base.fingerprint());
 
     std::fs::write(
         cue.with_file_name("data.lsd"),
