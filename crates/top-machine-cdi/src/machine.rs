@@ -374,7 +374,8 @@ pub trait CdiExt {
     ) -> Result<(), StateError>;
 
     /// Moves the tray or changes the disc in it (note 18 of the crate
-    /// header).
+    /// header). Takes any tray that a cut can have. That another disc needs an
+    /// open tray is for the caller to see to.
     ///
     /// # Errors
     ///
