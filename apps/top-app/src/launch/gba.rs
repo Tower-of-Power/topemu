@@ -133,9 +133,7 @@ fn clock_start(config: &Config, key: &str) -> io::Result<ClockChoice> {
     if fixed_clock(config, key) {
         return Ok(GBA_FIXED_CLOCK);
     }
-    Ok(ClockChoice::Host(
-        top_platform_sdl::local_clock()?.instant(),
-    ))
+    Ok(ClockChoice::Host(super::clock::host_now()?))
 }
 
 /// The launch parameters one configuration selects for `key`. A multiboot
@@ -644,26 +642,5 @@ mod tests {
         };
         assert!(refusal.problem.firmware);
         assert_eq!(refusal.problem.firmware_system, Some(System::Gba));
-    }
-
-    #[test]
-    fn the_wall_ahead_of_utc_is_the_offset_of_the_zone() {
-        // 2024-03-01 12:34:56 on the wall, after a leap day.
-        let wall = 1_709_296_496_u64;
-        for offset_seconds in [-8 * 3600, 0, 5 * 3600 + 1800] {
-            let clock = top_platform_sdl::LocalClock {
-                unix_seconds: wall.wrapping_add_signed(-i64::from(offset_seconds)),
-                year: 2024,
-                month: 3,
-                day: 1,
-                hour: 12,
-                minute: 34,
-                second: 56,
-                weekday: 5,
-            };
-            let instant = clock.instant();
-            assert_eq!(instant.offset_seconds, offset_seconds);
-            assert_eq!(instant.civil().seconds(), wall);
-        }
     }
 }

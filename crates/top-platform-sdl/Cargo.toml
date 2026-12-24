@@ -7,7 +7,6 @@ license.workspace = true
 rust-version = "1.95"
 
 [dependencies]
-top-host-api = { path = "../top-host-api" }
 top-ui = { path = "../top-ui" }
 
 [target.'cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))'.dependencies]
@@ -33,6 +32,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["NSCont
 [dev-dependencies]
 top-core = { package = "top-systems", path = "../top-systems" }
 egui = { version = "=0.37.0", default-features = false }
+top-host-api = { path = "../top-host-api" }
 top-session = { path = "../top-session" }
 top-sound-rig = { path = "../top-sound-rig" }
 top-test-pattern = { path = "../top-test-pattern" }

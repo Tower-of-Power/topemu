@@ -40,7 +40,6 @@ use std::{
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
 };
-use top_host_api::clock::{Civil, CivilTime, HostInstant};
 
 static WINDOW_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
 static AUDIO_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
@@ -103,32 +102,6 @@ pub struct LocalClock {
     pub second: u8,
     /// 0 is Sunday.
     pub weekday: u8,
-}
-
-impl LocalClock {
-    /// This reading as the start of a session's clocks takes it.
-    #[must_use]
-    pub fn instant(&self) -> HostInstant {
-        let wall = u16::try_from(self.year).ok().and_then(|year| {
-            CivilTime::from_civil(&Civil {
-                year,
-                month: self.month,
-                day: self.day,
-                weekday: self.weekday,
-                hour: self.hour,
-                minute: self.minute,
-                second: self.second,
-            })
-        });
-        let offset = wall.and_then(|wall| {
-            let ahead = i128::from(wall.seconds()) - i128::from(self.unix_seconds);
-            i32::try_from(ahead).ok()
-        });
-        HostInstant {
-            utc: self.unix_seconds,
-            offset_seconds: offset.unwrap_or(0),
-        }
-    }
 }
 
 /// The local calendar now, as the operating system reports it.

@@ -772,7 +772,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let bios_dir = self.folders.path(DataFolder::Bios, &self.config.settings);
         let saves_dir = self.folders.path(DataFolder::Saves, &self.config.settings);
         fs::create_dir_all(&saves_dir)?;
-        let now = top_platform_sdl::local_clock()?.instant();
+        let now = crate::launch::clock::host_now()?;
         let launches = (0..count)
             .map(|seat| {
                 self.gba_link_seat(seat, &bios_dir, now).map_err(|error| {
