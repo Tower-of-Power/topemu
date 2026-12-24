@@ -6,7 +6,7 @@ use top_bus::RecordPhase;
 use top_cdi::slave::{POINTER_MAX_X, POINTER_MAX_Y};
 use top_cdic::Cdic;
 use top_m48t08::M48t08;
-use top_m68000::{Config as CpuConfig, Cpu, Profile, Scalars as CpuScalars};
+use top_m68000::{Scalars as CpuScalars, Scc68070Scalars};
 use top_mcd212::{Mcd212, Mcd212State};
 use top_scc68070::Peripherals;
 use top_state::{
@@ -22,7 +22,7 @@ use crate::{
         self, Attenuator, BOARD_PATH, Board, Config, POLL_PERIOD, Pointer, SLAVE_PERIOD, SlaveUnit,
         Target, Wires,
     },
-    machine::{Machine, POSITIONAL_REVISION, Parameters, REGISTERS, processor},
+    machine::{Machine, POSITIONAL_REVISION, Parameters, Processor, REGISTERS, processor},
 };
 
 const CPU_PATH: [u8; 4] = [1, 0, 0, 0];
@@ -245,16 +245,13 @@ pub struct Scalars {
     #[id(1)]
     pub board: BoardScalars,
     #[id(2)]
-    pub processor: CpuScalars,
+    pub processor: Scc68070Scalars,
 }
 
-impl<P: Profile> Machine<P>
-where
-    Cpu<P>: Stateful<Scalars = CpuScalars, Config = CpuConfig>,
-{
+impl Machine {
     #[must_use]
     pub fn scalars(&self) -> Scalars {
-        let mut processor = Cpu::<P>::scalar_seed(REGISTERS, 0);
+        let mut processor = Processor::scalar_seed(REGISTERS, 0).into();
         self.cpu.save_scalars(&mut processor);
         Scalars {
             board: self.board.scalars(),
@@ -263,10 +260,9 @@ where
     }
 }
 
-/// Whether the processor and the board agree about the bus and the reset. A
-/// processor that runs and is late for its next step is not refused: its
-/// scalars do not say from outside whether it sleeps.
-fn processor_valid<P: Profile>(s: &Scalars, config: Config, cut: u64) -> Result<bool, StateError> {
+/// Whether the processor and the board agree about the bus and the reset.
+/// The scalars of each are valid by themselves.
+fn processor_valid(s: &Scalars, config: Config, cut: u64) -> Result<bool, StateError> {
     let Wires {
         transaction,
         reset,
@@ -278,18 +274,19 @@ fn processor_valid<P: Profile>(s: &Scalars, config: Config, cut: u64) -> Result<
     let Some(taken) = reset.edge_id.checked_sub(to_come) else {
         return Ok(false);
     };
-    Cpu::<P>::validate_transaction(&s.processor, processor(config), transaction, taken)?;
+    let cpu = CpuScalars::from(s.processor);
+    let next = Processor::validate_transaction(&cpu, processor(config), transaction, taken)?;
+    // With a cycle on the bus, the record says when it goes on. Without one,
+    // a step before the cut would never come, unless it sleeps.
+    let late = transaction.phase() == RecordPhase::Idle && cpu.is_running() && next < cut;
     // The board locks the bus from the end of the read to the start of the
     // write, the processor from the start of the read.
-    let holds = Cpu::<P>::holds_bus_lock(&s.processor, transaction)
-        && transaction.phase() != RecordPhase::Granted;
-    Ok(holds == *locked)
+    let holds =
+        Processor::holds_bus_lock(&cpu, transaction) && transaction.phase() != RecordPhase::Granted;
+    Ok(!late && holds == *locked)
 }
 
-impl<P: Profile> Stateful for Machine<P>
-where
-    Cpu<P>: Stateful<Scalars = CpuScalars, Config = CpuConfig>,
-{
+impl Stateful for Machine {
     type Scalars = Scalars;
     type Config = Parameters;
 
@@ -311,13 +308,13 @@ where
 
     fn validate(s: &Self::Scalars, params: &Parameters) -> Result<(), StateError> {
         Board::validate(&s.board)?;
-        Cpu::<P>::validate(&s.processor, &processor(params.config))
+        Processor::validate(&s.processor, &processor(params.config))
     }
 
     fn validate_cut(s: &Self::Scalars, params: &Parameters, cut: Time) -> Result<(), StateError> {
         Self::validate(s, params)?;
         Board::validate_cut(params.config, &s.board, cut)?;
-        if processor_valid::<P>(s, params.config, cut.edge)? {
+        if processor_valid(s, params.config, cut.edge)? {
             Ok(())
         } else {
             Err(StateError::InvalidScalar)
@@ -346,7 +343,7 @@ where
         }
         instances!(
             describe,
-            top_state::describe_instance::<Cpu<P>, W>(CPU_PATH, w)
+            top_state::describe_instance::<Processor, W>(CPU_PATH, w)
         );
     }
 
@@ -366,8 +363,8 @@ where
             hash,
             f(
                 CPU_PATH,
-                Cpu::<P>::CHUNK,
-                scalar_hash(CPU_PATH, Cpu::<P>::CHUNK, &s.processor)
+                Processor::CHUNK,
+                scalar_hash(CPU_PATH, Processor::CHUNK, &s.processor)
             )
         );
     }
