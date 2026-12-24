@@ -6498,10 +6498,10 @@ const WIDE_KEYBOARD: top_host_api::DeviceKeys = {
             ],
         ],
         keys: &[
+            key(200, "shift", true),
             key(0, "a", false),
             key(100, "b", false),
             key(255, "c", false),
-            key(200, "shift", true),
         ],
         characters: &[],
         serial: false,
