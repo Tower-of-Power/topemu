@@ -146,8 +146,11 @@ pub(crate) struct OdysseyStart(Console);
 impl OdysseyStart {
     /// The game's own value of a setting comes before the one for all games.
     fn new(config: &Config, key: &str, card: Card) -> Self {
+        let links = card.links();
         let mut console = Console {
-            links: card.links(),
+            // The rifle came in a box of its own, with the games that use it.
+            rifle: links.powers_rifle(),
+            links,
             ..Console::default()
         };
         for option in [ODYSSEY_RUN_KEY, ODYSSEY_VERTICAL_KEY] {
@@ -207,8 +210,10 @@ fn stage(config: &Config, folders: &Folders, entry: &Entry) -> Result<Staged, Re
     })?;
     let label = start.board_label();
     let mut full = label.to_owned();
-    if matches!(card, Card::Card9 | Card::Card10) {
-        full.push_str("\nThis card is played with the rifle, which is not available yet.");
+    if start.0.rifle {
+        full.push_str(
+            "\nThe rifle is plugged in. Aim and fire with the mouse, and slide the pump after a hit.",
+        );
     }
     Ok(Staged {
         trace: crate::load_trace::Trace::default(),
@@ -294,6 +299,13 @@ mod tests {
             let slot = staged.files.slots[0].file_name().unwrap();
             assert_eq!(slot.to_str(), Some(&*format!("{}.slot1.state", staged.key)));
             assert!(staged.bytes.is_empty() && !staged.save_enabled);
+            // The two cards of the rifle games start with the rifle.
+            let Launch::Odyssey(start) = &staged.launch else {
+                panic!("another machine");
+            };
+            let shooting = ["odyssey/card-9", "odyssey/card-10"].contains(&entry.id.as_str());
+            assert_eq!(start.0.rifle, shooting, "{}", entry.id.as_str());
+            assert_eq!(staged.board.full.contains("rifle"), shooting);
         }
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }

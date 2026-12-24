@@ -717,6 +717,10 @@ controls-source-left-trigger = コントローラー{ $number } 左トリガー
 controls-source-right-trigger = コントローラー{ $number } 右トリガー
 # Context: Controls tab, the mouse moved in one direction. $way is the direction. Room: ~20 characters.
 controls-source-mouse = マウス：{ $way }
+# Context: Controls tab, what drives a control: how bright the game's picture is where the mouse pointer aims. Room: ~28 characters.
+controls-source-pointer-light = ポインター位置の明るさ
+# Context: Controls tab, what drives a control: a click with the main mouse button on the game. Room: ~28 characters.
+controls-source-pointer-press = マウスの主ボタン
 # Context: Controls tab, warning under a row: its key is a hotkey too. $control is the key, $hotkey the action. Room: one line.
 controls-also-hotkey = { $control }は{ $hotkey }のホットキーでもあります。
 # Context: Controls tab, warning under a row: its key or button is on another row too. $control is the key or button, $row the other row. Room: one line.
