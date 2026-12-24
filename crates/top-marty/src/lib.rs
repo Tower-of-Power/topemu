@@ -401,9 +401,11 @@
 //!     `A1h` with the last one, `A2h` with the end of the disc, and then each
 //!     track with its index 1, all in decimal digits. If bit 5 asks for an
 //!     answer, a missing or changed disc gets its one packet instead, without
-//!     the interrupt. `consensus` \[3]\[4]. The
-//!     control and address byte is `41h` for data and `01h` for audio,
-//!     `single-source (Geartowns)`; the FPGA core has a zero address. A disc
+//!     the interrupt. `consensus` \[3]\[4]. The control and address byte has the
+//!     control bits of the track in its high half (pre-emphasis 1, copy
+//!     permitted 2, data 4, four channels 8) and 1 in its low half; the three
+//!     points before the tracks have those of the first track,
+//!     `single-source (Geartowns)`. The FPGA core has a zero address. A disc
 //!     that stands turns first, and its entries come one by one,
 //!     `single-source (Geartowns)`.
 //! 71. **CD drive.** The disc turns at 1.218 m/s under the pickup, with its
@@ -443,6 +445,11 @@
 //!     JIS code, and `CFF9Eh` the row, which a write there also sets. With the
 //!     switch off they read `FFh`. `FDA4h` itself always reads its bit. All of
 //!     it is `single-source (Geartowns)`, U-4751.
+//! 75. **CD de-emphasis.** The sound of a track with the pre-emphasis bit goes
+//!     through a filter with the 50/15 µs curve. It starts anew at the start
+//!     of a play, of each round of a repeat, and after a frame without the
+//!     bit. That the console has it is `single-source (Geartowns)`; the filter
+//!     is our own, within 0.08 dB of the curve up to 20 kHz, U-4752.
 //!
 //! # Known unknowns
 //!
@@ -475,6 +482,7 @@
 //! - U-4749: which other accesses hold the sprite engine back.
 //! - U-4750: when the CD drive gives subcode, and how its flags clear.
 //! - U-4751: the readback of video registers through port `FDA4h`.
+//! - U-4752: the de-emphasis of CD audio.
 //!
 //! # References
 //!
