@@ -4,25 +4,27 @@
 use top_holly::maple::{NO_RESPONSE, Pattern, Step};
 use top_maple::frame::{Header, MAX_PAYLOAD_WORDS};
 use top_maple::{Command, Device};
+use top_state::Pod;
 
 use crate::console::Console;
 use crate::schedule::{maple_delay, maple_frame, maple_pattern, maple_timeout};
 
 /// What the time in the schedule is spent on.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[repr(u8)]
 pub enum Exchange {
     #[default]
-    None,
+    None = 0,
     /// The delay after vertical blanking.
-    Delay,
+    Delay = 1,
     /// The host sends a frame.
-    Request,
+    Request = 2,
     /// The device sends its reply, which is already in memory.
-    Reply,
+    Reply = 3,
     /// Nobody answers.
-    Silence,
+    Silence = 4,
     /// The host sends a pattern.
-    Pattern,
+    Pattern = 5,
 }
 
 impl Console {

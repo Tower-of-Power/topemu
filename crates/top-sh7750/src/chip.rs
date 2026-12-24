@@ -313,6 +313,13 @@ pod_struct!(Sh7750 {
 });
 
 impl Sh7750 {
+    /// Whether the parts of the serial ports fit together. A saved state is
+    /// checked with it.
+    #[must_use]
+    pub const fn is_valid(&self) -> bool {
+        self.on_chip.sci.is_valid() && self.on_chip.scif.is_valid()
+    }
+
     /// State after a power-on reset. `mode` holds the levels of the pins MD7 to
     /// MD0, one bit each; `version` is what PVR reads.
     #[must_use]

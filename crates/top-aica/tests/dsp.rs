@@ -52,7 +52,8 @@ impl Bench {
     fn sample(&mut self, input: i32) -> i16 {
         let mut inputs = [0; 16];
         inputs[0] = input << 4;
-        self.dsp.sample(&inputs, [0x700, 0], 0, &mut self.memory);
+        self.dsp
+            .sample(&inputs, [0x700, 0], 0, &mut self.memory[..]);
         self.dsp.outputs()[0]
     }
 }
