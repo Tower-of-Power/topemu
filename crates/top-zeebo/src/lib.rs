@@ -30,8 +30,8 @@
 //!
 //! 1. Both regions output 525 lines at 60000/1001 fields per second; Brazil encodes colour
 //!    as PAL-M, Mexico as NTSC. A game cannot tell them apart through video.
-//! 2. Games are asked to stay at or below 35 frames per second "to avoid flicker"; there is
-//!    no documented vertical-sync event (U-5430).
+//! 2. Games are asked to stay at or below 35 frames per second, because the picture
+//!    flickers above that; there is no documented vertical-sync event (U-5430).
 //! 3. Floating point is not hardware accelerated: the processor has no VFP and games use
 //!    s15.16 fixed point or software floating point.
 //! 4. A surface smaller or larger than 640 × 480 is scaled when it is posted

@@ -14,6 +14,10 @@
 //! of layer III has the same shape and its own header; the search for frames and the synthesis
 //! filter are common.
 //!
+//! The saved layout of [`Audio`] is a public contract, because the CD-i and the CD32 will use
+//! it: the first machine that does adds its row to `schemas/shared.lock`, and every later
+//! change is an appended version.
+//!
 //! [`Audio::push`] buffers coded bytes and [`Audio::step`] turns them into at
 //! most one frame of 16-bit stereo samples. The crate takes input in pieces
 //! of any size, uses integers only, reads no clock, and gives the same output

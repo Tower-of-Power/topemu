@@ -16,7 +16,7 @@ pub enum Support {
     No,
     /// Optional.
     Optional,
-    /// Printed as "yes / to be decided" in the revision of the guide that was read.
+    /// Supported, but not settled in the revision of the guide that was read.
     Undecided,
 }
 

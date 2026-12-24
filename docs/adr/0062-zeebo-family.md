@@ -4,7 +4,7 @@
 - Status: Accepted, except the parts marked **Open: Q-A**
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation. The parts marked **Open: Q-A** wait for the owner
-- Inputs: [plan](../research/zeebo/plan.md) (decisions D1 to D16), [research note](../research/zeebo/README.md), the specifications in `crates/top-zeebo`, `crates/top-brew`, `crates/top-gles1` and `crates/top-arm-v6`, [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0053](0053-playstation-family.md), [ADR-0063](0063-video-frame-contract-views-interlace-rasters.md), ADR-0066 (content as an identity and a list of media, PR #3860), the ruling on second clocks in #3063, #3112, #3230, #3417, epic #2817
+- Inputs: [plan](../research/zeebo/plan.md) (decisions D1 to D16), [research note](../research/zeebo/README.md), the specifications in `crates/top-zeebo`, `crates/top-brew`, `crates/top-gles1` and `crates/top-arm-v6`, [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0053](0053-playstation-family.md), [ADR-0063](0063-video-frame-contract-views-interlace-rasters.md), [ADR-0066](0066-content-identity-and-media-list.md), the ruling on second clocks in #3063, #3112, #3230, #3417, epic #2817
 
 ## Context
 
@@ -54,8 +54,8 @@ touches neither. The answer changes only the parts marked **Open: Q-A**.
 3. `top-brew` names foundation and library crates only. What it needs from the
    machine (guest memory, graphics, display, sound, storage, pad) is a set of
    traits that it defines and the machine implements.
-4. The lint has no `os` layer yet, so `top-brew` declares `family` until #3112
-   adds it.
+4. `top-brew` declares the layer `os`, which the lint knows since #3112. Only a
+   machine can name an `os` crate.
 
 ### 2. What is hardware and what is re-implemented
 
@@ -130,8 +130,8 @@ ends after about 1,107 years. The rule for the last edge is that of ADR-0053 §2
    - the hash of each substituted asset
    - the hash of the title's package manifest
 
-   In the terms of ADR-0066 (PR #3860) a title is an ordered list of media, each
-   with a role, a digest scheme, a digest and a size. The package is one medium of
+   In the terms of [ADR-0066](0066-content-identity-and-media-list.md)
+   a title is an ordered list of media, each with a role, a digest scheme, a digest and a size. The package is one medium of
    that list. Its digest is the manifest hash, a family fingerprint (scheme 2) with
    a domain string of its own. The substituted assets are not media: they belong to
    the identity of the machine, not to that of the content.
@@ -277,8 +277,7 @@ This composition goes ahead without the owner's answer.
 - what the importer does with a signature file beyond recording its hash
 
 Needed before it, from elsewhere: the processor levels and the exit on a reserved
-range (#3408), the `os` layer (#3112), and the versions of §4 in states and movies
-(#3417).
+range (#3408), and the versions of §4 in states and movies (#3417).
 
 ### 9. Out of scope
 
