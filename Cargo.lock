@@ -5203,6 +5203,7 @@ name = "top-vectors"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "perf-event",
  "serde",
  "serde_json",
  "sha1",
