@@ -86,6 +86,9 @@
 //!    <https://github.com/lemmy-64/n64-systemtest>, commit
 //!    `196f5421173220eb2f63a7a99c64795dc0ea0698`, `src/tests/rsp/`. File
 //!    names in this crate are relative to that folder.
+//! 3. N64brew wiki, *Reality Signal Processor/Interface*,
+//!    <https://n64brew.dev/wiki/Reality_Signal_Processor/Interface>, revision
+//!    5376 of 2024-03-19.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -100,6 +103,7 @@
 mod compare;
 mod compute;
 mod decode;
+mod disassemble;
 mod execute;
 mod multiply;
 mod reciprocal;
@@ -112,10 +116,11 @@ pub use decode::{
     LoadStore, Op, VectorOp, decode, decode_load_store, decode_vector, element, move_element,
     offset, vd, vs, vt,
 };
+pub use disassemble::Instruction;
 pub use execute::execute_vector;
 pub use reciprocal::{Function, divide};
 pub use scalar::{Core, Interface, Step};
-pub use sp::{Interrupt, Sp};
+pub use sp::{Interrupt, Ram, Sp, Transfer};
 pub use transfer::Memory;
 pub use vector::{Accumulator, ELEMENTS, Registers, Vector, VectorUnit, select};
 
