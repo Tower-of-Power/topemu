@@ -32,6 +32,7 @@
 //! | [`floppy`] | floppy controller and its ports, the drive: head, motor, ready, index, reads, writes |
 //! | [`card`] | IC card slot: window, bank, status |
 //! | [`pad`] | pad ports, pads, mouse |
+//! | [`keyboard`] | keyboard controller, the line and the answers of the keyboard |
 //! | [`fm`] | FM chip: clock, ports, output samples |
 //! | [`pcm`] | PCM chip: clock, registers, wave memory, block interrupts, output samples |
 //! | [`sound`] | interrupt line that the two sound chips share |
@@ -535,6 +536,21 @@
 //!     allow 1 ms. A report has at most 127 counts each way, and what is over
 //!     goes into later reports. The lines change at once. A reset of the board
 //!     clears the movement. `single-source (Geartowns)` (U-4755).
+//! 85. **Keyboard line** \[1, section 10]. `0600h` gives the byte in the
+//!     buffer and empties it, `0602h` bit 0 says that there is one, and an
+//!     empty buffer reads zero, `consensus` \[3]\[4]. A byte takes eleven bits
+//!     at 9600 bit/s: speed and parity are `official`, one stop bit is
+//!     `inferred`. The keyboard waits for the buffer to be empty, `inferred`.
+//!     `0604h` bit 0 enables interrupt 1 and reads as its cause, `consensus`;
+//!     it does so also while the interrupt is off, `single-source (Geartowns)`
+//!     (U-4756).
+//! 86. **Keyboard reset.** `A0h` on port `0602h` is answered with `B0h`,
+//!     `7Fh`, `E8h`, `25h`, `A1h` with the first two or with all four, and
+//!     both turn the interrupt off. `A1h` and `A2h` on port `0600h` are
+//!     answered with the four bytes and keep the interrupt. The answers are
+//!     `consensus` \[3]\[4]; that `A1h` is long only right after `A0h`, and
+//!     that `0602h` turns the interrupt off, is `single-source (Geartowns)`.
+//!     Without a keyboard nothing arrives, `choice` (U-4757).
 //!
 //! # Known unknowns
 //!
@@ -572,6 +588,8 @@
 //! - U-4753: battery, ready and attribute memory of an IC card.
 //! - U-4754: bit 7 and the trigger lines with a six-button pad.
 //! - U-4755: pauses and delays of the mouse, and its largest movement.
+//! - U-4756: how the bytes of the keyboard are paced.
+//! - U-4757: answers to a keyboard reset, also without a keyboard.
 //!
 //! # References
 //!
@@ -591,6 +609,7 @@
 //!    `disc3-sound-cd/t313_irq.c`, `disc2-video/t29_sprite.c`,
 //!    `disc2-video/t210_regs.c`, `disc5-pass-fail/c29_sprite.c`,
 //!    `disc5-pass-fail/c210_regs.c`, `disc4-input-storage/t44_drive.c`,
+//!    `disc4-input-storage/t43_keyboard.c`,
 //!    `disc4-input-storage/t49_card.c`, `disc5-pass-fail/c49_card.c`.
 //! 3. Geartowns, commit `c2fcd462`: `system/memory.cpp`,
 //!    `system/machine_profiles.h`, `system/system_control.cpp`,
@@ -601,7 +620,8 @@
 //!    `audio/audio_inline.h`, `drive/fdc.cpp`, `drive/fdc.h`,
 //!    `drive/fdc_inline.h`, `drive/mb8877.h`,
 //!    `drive/mb8877.cpp`, `drive/memory_card.cpp`,
-//!    `input/input.cpp`, `input/input.h`.
+//!    `input/input.cpp`, `input/input.h`, `input/keyboard.cpp`,
+//!    `input/keyboard.h`.
 //! 4. `Marty_MiSTer`, commit `06075787`: `rtl/mainboard/towns_memmap.sv`,
 //!    `rtl/mainboard/marty_mainboard.sv`, `rtl/cdrom/towns_cdc.sv`,
 //!    `rtl/cdrom/cd_sub_mpu.sv`, `rtl/gatearray/towns_crtc.sv`,
@@ -609,7 +629,7 @@
 //!    `rtl/mainboard/towns_intctrl.sv`, `rtl/gatearray/towns_sprite.sv`,
 //!    `rtl/gatearray/towns_vram_ctrl.sv`,
 //!    `rtl/mainboard/towns_iccard.sv`,
-//!    `rtl/mainboard/towns_padport.sv`.
+//!    `rtl/mainboard/towns_padport.sv`, `rtl/mainboard/towns_keyboard.sv`.
 //! 5. MAME, commit `938df4c2`: `fujitsu/fmtowns.cpp`, console memory map and
 //!    firmware digests.
 //!
@@ -637,6 +657,7 @@ pub mod floppy;
 pub mod fm;
 pub mod glyph;
 pub mod interrupt;
+pub mod keyboard;
 pub mod map;
 pub mod memory;
 pub mod mixer;
