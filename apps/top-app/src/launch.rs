@@ -17,7 +17,7 @@ use top_runtime::{
     config::Config,
     content::{
         CARTRIDGE_SYSTEM, CartridgeLaunch, LinkedBootError, PBC_LABEL, cartridge_system,
-        family_key, family_label, seat_label,
+        family_label, seat_label,
     },
     content_key,
 };
@@ -1687,7 +1687,7 @@ pub(crate) fn stage_pce_patched(
         source.game_path(),
         &bytes,
         bytes.len() as u64,
-        Some(top_runtime::content::family_key(family)),
+        Some(family.key()),
     )
     .map_err(|error| {
         Refusal::new(
@@ -2210,7 +2210,7 @@ fn stage_sms(
     let session = load_sms(sms.clone(), bytes.clone(), None, bios.clone())
         .map_err(|error| refuse(load_error::from_start(&error, rom)))?;
     let family = resolution.family;
-    let stem = format!("{}-{key}", family_key(family));
+    let stem = format!("{}-{key}", family.key());
     let save_name = session.battery_save_filename();
     let save_enabled = save_name.is_some();
     let board_warning = config
@@ -3766,6 +3766,9 @@ pub(crate) mod mars_fixture;
 
 #[cfg(test)]
 pub(crate) mod identity_tests;
+
+#[cfg(test)]
+mod save_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

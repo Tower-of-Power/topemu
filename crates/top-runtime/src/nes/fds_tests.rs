@@ -188,6 +188,35 @@ fn run_ahead_rollback_flush_retry_and_reopen_use_only_confirmed_delta() {
     ));
 }
 
+/// The bytes of `fds-<key>.fdsd` that players have (ADR-0070, step 1): a tag,
+/// the kind of image, its SHA-256, and a checked patch. The patch is one bit for
+/// each cell of 64 bytes, then the XOR of the changed cells and the disk, without
+/// the zeros at its end.
+#[test]
+fn a_disk_save_file_put_together_by_hand_reads_back() {
+    use sha2::{Digest, Sha256};
+
+    let image = disk();
+    let clean = session(&image, None);
+    let base = clean.system().nes_fds().unwrap().disk_block().bytes();
+    let cells = base.len().div_ceil(64);
+    let mut patch = vec![0; cells.div_ceil(8)];
+    patch[0] = 0b0000_0010;
+    patch.extend_from_slice(&[0; 6]);
+    patch.push(0x5a);
+    let mut file = b"FDSD\x01\x02".to_vec();
+    file.extend_from_slice(&Sha256::digest(&image));
+    file.extend_from_slice(&top_session::xxh64(0, &patch).to_be_bytes());
+    file.extend_from_slice(&patch);
+
+    let reopened = session(&image, Some(&file));
+    let mut expected = base.to_vec();
+    expected[64 + 6] ^= 0x5a;
+    let bytes = reopened.system().nes_fds().unwrap().disk_block().bytes();
+    assert_eq!(bytes, expected);
+    assert_eq!(reopened.confirmed_save(), Some(file.as_slice()));
+}
+
 #[test]
 fn old_file_from_before_confirmed_write_detaches_reopened_disk() {
     let image = disk();

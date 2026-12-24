@@ -738,6 +738,22 @@ Step 1 is useful alone: it ends the silent merge. Steps 4, 5 and 6 are
 independent. They can be *written* at the same time after step 3, and land one
 after the other.
 
+**Added to step 7 on 2026-12-24.** The headless runner has no start for
+seven systems, because each start is written by hand. The step gives a start to
+every family with a runtime file, through `FamilyStart::session()`:
+
+- The Intellivision's start moves too, beside Game.com's and Odyssey²'s.
+- `top-bench` uses the same table as `top-run` and the sweep. Its benches for one
+  family stay.
+- The three tools take two shared arguments: the family by `FamilyDecl::key`, and
+  the folder of firmware files. A missing image is reported as "needs firmware",
+  with the slot.
+- Four systems are not reached by the step alone. ColecoVision, Magnavox Odyssey,
+  Virtual Boy and PlayStation each need a declaration and a runtime file. The
+  Odyssey also needs `built_in()`. The PlayStation needs step 9 before a disc is
+  recognised; until then the family is named on the command line. An entry that
+  lands before step 7 is moved afterwards.
+
 **Turns.** Steps 1 to 7 and 9 all edit files that the desktop entry of a family
 edits. Each asks the architecture guardian for the turn before its last rebase,
 and names the open desktop entries that it will meet.

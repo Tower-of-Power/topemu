@@ -4,13 +4,14 @@
 use alloc::boxed::Box;
 use core::{fmt, num::NonZeroU64};
 
+use top_bus::av::{Field, FieldWriter, FrameSink};
 use top_core::{
-    Composition, Exec, Execution, MachineOwner, Resource, ResourceTable, RunFault, System,
-    TableKind,
+    Composition, Exec, Execution, MachineOwner, Observer, Resource, ResourceTable, Rewind,
+    RunFault, RunOutcome, System, TableKind, run::RunMark,
 };
 use top_pippin::model::Model;
 use top_state::{
-    Scratch, StateError, Synced,
+    Scratch, Slot, StateError, Synced,
     file::{self, Directory, LoadReport, MediaPolicy},
     xxh64,
 };
@@ -18,6 +19,7 @@ use top_time::{DomainId, PippinTimebase, Time};
 
 use crate::{
     machine::{BuildError, Machine, Stop},
+    output,
     reach::Refused,
     state::Scalars,
 };
@@ -72,6 +74,38 @@ impl Pippin {
     }
 }
 
+/// Runs the machine to the exclusive target of the pass.
+fn execute<X: Exec>(
+    machine: &mut Machine,
+    exec: &mut Execution<'_, X>,
+    sink: &mut impl FrameSink,
+) -> Result<(), (Time, RunFault)> {
+    let target = exec.target();
+    machine.board.picture.wanted = sink.wants_pixels();
+    let mut result = Ok(());
+    while machine.now().edge < target {
+        match machine.advance() {
+            Ok(()) => {}
+            Err(Stop::Refused(refused)) => {
+                let evidence = refused.refusal.evidence();
+                result = Err((machine.now(), RunFault::UnknownHardware(evidence)));
+                break;
+            }
+            Err(Stop::Horizon) => unreachable!("a target is before the end of emulated time"),
+        }
+        exec.count(|counters| counters.masters[usize::from(CPU)].steps += 1);
+        exec.note_commit(CPU, machine.now().edge);
+        machine.board.picture.deliver(sink);
+    }
+    if result.is_ok() {
+        // The edges since the start of the last part.
+        machine.board.run_raster(target);
+    }
+    machine.board.picture.deliver(sink);
+    machine.board.picture.wanted = false;
+    result
+}
+
 impl Composition for Pippin {
     type Machine = Machine;
     const REFERENCE_DOMAIN: DomainId = DomainId::Pippin;
@@ -107,22 +141,7 @@ impl Composition for Pippin {
         _: u64,
         _: Time,
     ) -> Result<(), (Time, RunFault)> {
-        let target = exec.target();
-        while machine.now().edge < target {
-            match machine.advance() {
-                Ok(()) => {}
-                Err(Stop::Refused(refused)) => {
-                    let evidence = refused.refusal.evidence();
-                    return Err((machine.now(), RunFault::UnknownHardware(evidence)));
-                }
-                Err(Stop::Horizon) => {
-                    unreachable!("a target is before the end of emulated time")
-                }
-            }
-            exec.count(|counters| counters.masters[usize::from(CPU)].steps += 1);
-            exec.note_commit(CPU, machine.now().edge);
-        }
-        Ok(())
+        execute(machine, exec, &mut ())
     }
 
     fn run<X: Exec>(_: &mut Machine, _: &mut Execution<'_, X>, _: u64) {
@@ -149,11 +168,38 @@ impl Machine {
 
 /// Host access to a Pippin system at its published cut.
 pub trait PippinExt {
-    /// Presses the reset button (crate note 9).
+    /// Presses the reset button (crate note 9) and tells `output` that the
+    /// picture starts again.
     ///
     /// # Errors
     /// Refuses a provisional machine.
-    fn pippin_reset(&mut self) -> Result<(), StateError>;
+    fn pippin_reset(&mut self, output: &mut impl FrameSink) -> Result<(), StateError>;
+
+    /// Runs to the exclusive target, rounded up to a core clock, and gives
+    /// the picture to `output` (crate notes 12 to 14). After a refusal it has
+    /// the lines before the refused part.
+    fn run_pippin_with_output<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind;
+
+    /// The cut at which the present frame ends if the program leaves the
+    /// video controller alone. `None` while the output is off and at the end
+    /// of emulated time.
+    fn pippin_field_candidate(&self) -> Option<Time>;
+
+    /// Frames that have ended since power on.
+    fn pippin_fields_completed(&self) -> u64;
+
+    /// The frame that ended last, with the lines that `writer` has captured
+    /// since the one before it ended. `None` before the first has ended, and
+    /// after the output starts again until the next one has.
+    fn pippin_finish_field<'a>(&self, writer: FieldWriter<'a>) -> Option<Field<'a>>;
 
     /// The unit, the address and the program behind a run that ended with
     /// `UnknownHardware` at this cut.
@@ -192,11 +238,78 @@ pub trait PippinExt {
 }
 
 impl PippinExt for System<Pippin> {
-    fn pippin_reset(&mut self) -> Result<(), StateError> {
+    fn pippin_reset(&mut self, output: &mut impl FrameSink) -> Result<(), StateError> {
         self.access(&owner::KEY).admit(|machine| {
             machine.reset();
             Ok(())
-        })
+        })?;
+        output.field_restart(self.machine().now().edge);
+        Ok(())
+    }
+
+    fn run_pippin_with_output<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind,
+    {
+        let from = self.cut();
+        let Some(target) = Pippin::normalize_target(self.machine(), target)
+            .filter(|target| PippinTimebase.reference_bounds(from, *target).is_some())
+        else {
+            return RunOutcome::InvalidTarget;
+        };
+        if exec.stopping() {
+            return RunOutcome::InvalidPolicy;
+        }
+        if let Err(error) = self
+            .state()
+            .canonical()
+            .and_then(|()| recovery.check(self.state()))
+        {
+            return RunOutcome::StateError(error);
+        }
+        if from == target {
+            return RunOutcome::Reached(from);
+        }
+        if let Err(error) = self.save(recovery) {
+            return RunOutcome::StateError(error);
+        }
+        let entry = RunMark::take(exec);
+        let mut access = self.access(&owner::KEY);
+        let mut pass = access.begin_pass();
+        let mut run = Execution::new_reference(exec, target, &TABLE);
+        match execute(pass.machine_mut(), &mut run, output) {
+            Ok(()) => {
+                pass.commit(target);
+                RunOutcome::Reached(target)
+            }
+            Err(fault) => {
+                match access.retain_fault_prefix(exec, &TABLE, recovery, &entry, from, fault) {
+                    Ok((cut, RunFault::UnknownHardware(evidence))) => {
+                        RunOutcome::UnknownHardware { cut, evidence }
+                    }
+                    Ok((cut, RunFault::Media(fault))) => RunOutcome::MediaFault { cut, fault },
+                    Err(error) => RunOutcome::StateError(error),
+                }
+            }
+        }
+    }
+
+    fn pippin_field_candidate(&self) -> Option<Time> {
+        output::field_candidate(self)
+    }
+
+    fn pippin_fields_completed(&self) -> u64 {
+        self.machine().board.beam.fields()
+    }
+
+    fn pippin_finish_field<'a>(&self, writer: FieldWriter<'a>) -> Option<Field<'a>> {
+        output::finish_field(self, writer)
     }
 
     fn pippin_refused(&self) -> Option<Refused> {

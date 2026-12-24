@@ -94,7 +94,7 @@ impl Tile {
         } else {
             let registers = snapshot.registers;
             self.pixels.fill(Pixel {
-                depth: Real(registers.background_depth & !0xF),
+                depth: Real::from_bits(registers.background_depth & !0xF),
                 tag: Some(Tag(registers.background_tag)),
                 ..Pixel::default()
             });

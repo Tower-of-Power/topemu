@@ -15,6 +15,8 @@ use top_f8::{Psu3851, PsuMask, PsuPins, ROM_LEN, Romc};
 pub const FIRST_PAGE: u8 = 2;
 /// The last 1 KiB page of the 16-bit address space.
 pub const LAST_PAGE: u8 = 63;
+/// The most 3851 chips a cartridge can hold.
+pub const MAX_CHIPS: usize = (LAST_PAGE - FIRST_PAGE + 1) as usize;
 /// Port group given to cartridge chips whose mask is not known. Ports `FC`
 /// to `FF` are used by no documented device.
 const UNKNOWN_PORT_GROUP: u8 = 0x3f;

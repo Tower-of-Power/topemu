@@ -24,6 +24,7 @@ symphonia = { version = "=0.6.1", default-features = false, features = ["wav", "
 top-cart = { path = "../top-cart", features = ["identify"] }
 top-core = { package = "top-systems", path = "../top-systems" }
 top-disc = { path = "../top-disc" }
+top-families = { path = "../top-families" }
 top-floppy = { path = "../top-floppy" }
 top-music = { path = "../top-music" }
 # Pack manifests, and the normalised comparison of the names in them.

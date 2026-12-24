@@ -3216,6 +3216,7 @@ name = "top-aica"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -3360,6 +3361,7 @@ dependencies = [
  "sha2 0.10.9",
  "top-bus",
  "top-cheats",
+ "top-families",
  "top-state",
  "top-time",
 ]
@@ -3452,6 +3454,7 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "top-cart",
  "top-disc",
+ "top-families",
  "top-floppy",
  "top-mmi-synth",
  "top-music",
@@ -3612,6 +3615,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-families"
+version = "0.1.0"
+
+[[package]]
 name = "top-floppy"
 version = "0.1.0"
 
@@ -3710,6 +3717,7 @@ version = "0.1.0"
 dependencies = [
  "top-softfloat",
  "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -3977,6 +3985,7 @@ name = "top-m48t08"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -4032,6 +4041,20 @@ dependencies = [
  "top-m68000",
  "top-mcd212",
  "top-scc68070",
+ "top-state",
+ "top-time",
+]
+
+[[package]]
+name = "top-machine-channelf"
+version = "0.1.0"
+dependencies = [
+ "sha1",
+ "sha2 0.10.9",
+ "top-cart",
+ "top-channelf",
+ "top-core",
+ "top-f8",
  "top-state",
  "top-time",
 ]
@@ -4131,6 +4154,7 @@ name = "top-machine-pippin"
 version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
+ "top-bus",
  "top-core",
  "top-pippin",
  "top-ppc",
@@ -4652,8 +4676,8 @@ dependencies = [
 name = "top-pvr2"
 version = "0.1.0"
 dependencies = [
+ "top-hostfloat",
  "top-pvr2-format",
- "top-softfloat",
 ]
 
 [[package]]
@@ -4983,6 +5007,8 @@ dependencies = [
 name = "top-state"
 version = "0.1.0"
 dependencies = [
+ "lz4_flex",
+ "perf-event",
  "top-state-derive",
  "top-time",
 ]
@@ -5025,6 +5051,7 @@ version = "0.1.0"
 dependencies = [
  "top-core",
  "top-machine-a8",
+ "top-machine-channelf",
  "top-machine-coleco",
  "top-machine-gamecom",
  "top-machine-intv",
@@ -5095,6 +5122,7 @@ dependencies = [
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
  "top-cheats",
+ "top-families",
  "top-gfx",
  "top-host-api",
  "top-i18n",

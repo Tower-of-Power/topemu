@@ -277,7 +277,7 @@ impl Target {
         Self::Refused,
     ];
 
-    const fn of_external(address: u32) -> Self {
+    pub(crate) const fn of_external(address: u32) -> Self {
         match board::decode(address) {
             board::Device::Dram { .. } => Self::Dram,
             board::Device::Cdic { .. } => Self::Cdic,

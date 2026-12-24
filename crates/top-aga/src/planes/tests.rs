@@ -124,6 +124,10 @@ fn the_fetch_starts_inside_the_hardware_limits() {
         ..control(LORES, 0, 8, 0x10, 0xD8)
     };
     assert_eq!(first_line(unlimited), Some((0x10, 0xE0)));
+    assert!(!super::unlimited(0x0020, HIRES));
+    assert!(super::unlimited(HARDDIS, LORES));
+    assert!(super::unlimited(VARBEAMEN, LORES));
+    assert!(super::unlimited(0, SHRES));
 }
 
 #[test]
@@ -224,4 +228,70 @@ fn pointers_stay_in_chip_ram() {
     dma.modulo = [0, 0x8001];
     dma.fetch(7, 1, Some(1));
     assert_eq!(dma.pointer[7], 0x1F_8002);
+}
+
+/// Runs a fetch from slot `$38` in which plane 1 is fetched in slot `$3F`,
+/// with a call of `write` in every slot. Returns the address of that fetch
+/// and the pointer after it.
+fn write_at(modulo: bool, write: impl Fn(u8, &mut PlaneDma)) -> (u32, u32) {
+    let mut dma = PlaneDma {
+        pointer: [0x1_2340; 8],
+        modulo: [0x100, 0x200],
+        ..PlaneDma::default()
+    };
+    let control = control(LORES, 0, 1, 0x38, 0xD0);
+    let mut address = 0;
+    for clock in 0x30..0x42 {
+        if dma.advance(Slot::short(clock), control).fetch == Fetch::Plane(0) {
+            assert_eq!(clock, 0x3F);
+            address = dma.fetch(0, 1, modulo.then_some(0));
+        }
+        write(clock, &mut dma);
+    }
+    (address, dma.pointer[0])
+}
+
+#[test]
+fn a_pointer_write_in_the_slot_before_the_fetch_is_lost() {
+    let low_at = |slot| {
+        write_at(false, move |clock, dma| {
+            if clock == slot {
+                dma.write_pointer_low(0, 0x5000);
+            }
+        })
+    };
+    assert_eq!(low_at(0x3D), (0x1_5000, 0x1_5002));
+    assert_eq!(low_at(0x3E), (0x1_2340, 0x1_2342));
+    // After the fetch the write replaces the moved pointer.
+    assert_eq!(low_at(0x40), (0x1_2340, 0x1_5000));
+    // The two halves are two writes: here only the high one is in time.
+    let both = write_at(false, |clock, dma| match clock {
+        0x3D => dma.write_pointer_high(0, 0x0004),
+        0x3E => dma.write_pointer_low(0, 0x5000),
+        _ => {}
+    });
+    assert_eq!(both, (0x4_2340, 0x4_2342));
+    // A write to another plane works, and does not touch this one.
+    let other = write_at(false, |clock, dma| {
+        if clock == 0x3E {
+            dma.write_pointer_low(1, 0x5000);
+            assert_eq!(dma.pointer[1], 0x1_5000);
+        }
+    });
+    assert_eq!(other, (0x1_2340, 0x1_2342));
+}
+
+#[test]
+fn a_modulo_write_in_the_slot_before_the_fetch_works_from_the_next() {
+    let pointer = |slot, index| {
+        write_at(true, move |clock, dma| {
+            if clock == slot {
+                dma.write_modulo(index, 0x0801);
+            }
+        })
+        .1
+    };
+    assert_eq!(pointer(0x3D, 0), 0x1_2342 + 0x800);
+    assert_eq!(pointer(0x3E, 0), 0x1_2342 + 0x100);
+    assert_eq!(pointer(0x3D, 1), 0x1_2342 + 0x100);
 }

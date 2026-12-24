@@ -305,6 +305,47 @@ range (#3408), and the versions of §4 in states and movies (#3417).
   hardware must match (§4 and §6 there), next to
   [ADR-0044](0044-draw-list-enhancement-contract.md)
 
+### 10. One arena for the driver's memory
+
+*Added 2026-12-24. Accepted by the architecture guardian under the owner's
+delegation.*
+
+Textures, buffer objects and the surface have sizes that the game chooses while it
+runs. The blocks of a saved state have fixed sizes. So `top-gles1` has **one arena
+of fixed capacity** for all three. It follows the rules of
+[ADR-0071](0071-large-states.md) §2.1.
+
+1. The arena has two blocks: the memory, and a small one with an index table of
+   16,384 records. Both start at zero. The length of the memory is a configuration
+   value of the machine and part of its identity. For
+   this console it is 8 MB, the memory that the developer guide says the console's
+   software sets aside for 3D graphics (2 MB inside the chip's package and 6 MB of
+   main memory). This answers L5 of ADR-0071.
+2. The allocator is first fit over the table. It keeps nothing outside the table, so
+   the same calls give the same places in every run and after every load. The free
+   memory is what no record has: there is no separate list that could disagree.
+3. A request that does not fit fails as the interface says, with
+   `GL_OUT_OF_MEMORY` or `EGL_BAD_ALLOC`, and changes nothing. A game can see this.
+   Where the console's own driver failed is
+   [U-5433](../unknowns/U-5433-zeebo-graphics-memory-use.md).
+4. Released memory is set to zero before the call returns.
+5. A load checks the table before it changes the machine. It refuses a record that
+   points outside the memory, an overlap, and an object that no call can make. The
+   memory needs no check, because all its bytes mean something.
+6. Decoded texels, and names in order, exist a second time outside the blocks, for
+   drawing. They are derived: a load makes them again.
+
+`top-brew` gets no arena. Its tables have a fixed number of entries, as its timers
+have today. The guest's own heap is guest memory. Each table that the runtime adds
+states its size and its source, or an unknown when there is none.
+
+**Rejected: a kernel form for blocks whose length is part of the state.** The state
+library rests on a fixed set of blocks with a stamp for each page of 4,096 bytes.
+Delta snapshots, the hash tree, rewind and the positional format all need the same
+blocks for the life of the machine. A block that changes its length would need a new
+form in each of them, for one family. The arena is also closer to the console, where
+a driver divides a fixed amount of memory.
+
 ## Consequences
 
 - One value is appended to `DomainId` and one to `SourceId`, with the decoders
@@ -375,6 +416,7 @@ range (#3408), and the versions of §4 in states and movies (#3417).
   [U-5430](../unknowns/U-5430-zeebo-frame-post-and-pacing.md),
   [U-5431](../unknowns/U-5431-zeebo-adreno-rasterisation-rules.md),
   [U-5432](../unknowns/U-5432-zeebo-pointer-to-surface-pixels.md),
+  [U-5433](../unknowns/U-5433-zeebo-graphics-memory-use.md),
   [U-5440](../unknowns/U-5440-zeebo-audio-synthesis-and-mixing.md),
   [U-5460](../unknowns/U-5460-zeebo-millisecond-clock-source.md) and
   [U-5462](../unknowns/U-5462-zeebo-event-loop-order.md).

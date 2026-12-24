@@ -13,3 +13,9 @@ workspace = true
 [dependencies]
 top-time = { path = "../top-time" }
 top-state-derive = { path = "../top-state-derive" }
+
+[dev-dependencies]
+lz4_flex = "0.14.2"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+perf-event = "0.4.9"

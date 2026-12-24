@@ -18,6 +18,8 @@ use crate::{
     tests::{FIELD, VirtualClock, native_running},
 };
 
+mod odyssey;
+
 struct Rig<'a> {
     driver: Driver<'a>,
     events: EventReceiver,
