@@ -20,8 +20,8 @@
 //! Numbered notes:
 //!
 //! 1. A divide by zero, and `0x8000_0000 / -1`, leave an undefined value in
-//!    `rD` \[2] ch. 8. This executor writes zero. What the 603 leaves is
-//!    U-5009.
+//!    `rD` \[2] ch. 8. This executor writes zero, as the reference emulator
+//!    does for every model but the 601 \[7]. What the 603 leaves is U-5009.
 //! 2. An access that crosses a page boundary translates both pages before
 //!    any byte moves, so a miss on the second page leaves memory untouched.
 //!    Whether the 603 can store to the first page before faulting on the

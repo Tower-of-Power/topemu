@@ -114,7 +114,8 @@
 //! - U-5010: stores that cross a page boundary.
 //! - U-5011: undefined halves after `mffs` and `fctiw`. U-5012: denormal
 //!   operands and status bits in `NI` mode.
-//! - U-5013: estimate tables of `fres` and `frsqrte`.
+//! - U-5013: estimate tables of `fres` and `frsqrte`. U-5014: single
+//!   products of operands wider than binary32.
 //! - U-5020: bus clock of the board (time base and decrementer rate).
 //!
 //! ## Not verified
@@ -173,6 +174,16 @@
 //!   not encode for the 603 and for the special-purpose register numbers.
 //! - \[5] Linux 6.1 `arch/powerpc/include/asm/reg.h`: `MSR` bits and
 //!   special-purpose register numbers.
+//! - \[6] A. Church, `ppc750cl.s` (2019; libbinrec `7323ae79`), a
+//!   self-checking program validated on a 750CL-compatible processor.
+//!   Evidence for a later part of the family, not for the 603.
+//! - \[7] `DingusPPC` `82aa59be`: the proposed reference emulator
+//!   (`cpu/ppc/ppcopcodes.cpp:489-557`, `cpu/ppc/ppcfpopcodes.cpp:604-632`,
+//!   `958-1013`, `1227-1234`) and its instruction vectors (`cpu/ppc/test`),
+//!   whose origin is not stated.
+//!
+//! `tests/corpus.rs` runs \[6] and the vectors of \[7]. It lists the rows
+//! whose result depends on the model, with the value this core gives.
 
 #![no_std]
 #![forbid(unsafe_code)]
