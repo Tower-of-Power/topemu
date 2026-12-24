@@ -4075,6 +4075,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-machine-marty"
+version = "0.1.0"
+dependencies = [
+ "top-i386",
+ "top-marty",
+ "top-state",
+ "top-time",
+]
+
+[[package]]
 name = "top-machine-odyssey"
 version = "0.1.0"
 dependencies = [
