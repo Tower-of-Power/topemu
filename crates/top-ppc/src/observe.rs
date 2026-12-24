@@ -11,7 +11,8 @@ use crate::reg::Registers;
 /// Receives what [`Cpu::step_observed`](crate::Cpu::step_observed) does. An
 /// observer cannot change the processor.
 pub trait Observer {
-    /// The instruction `word` at `reg.pc` is about to execute.
+    /// The instruction `word` at `reg.pc` is about to execute. Called once,
+    /// before its first part.
     fn instruction(&mut self, reg: &Registers, word: u32) {
         let _ = (reg, word);
     }

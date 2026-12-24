@@ -402,7 +402,9 @@ pub use pcm::{PcmInput, StereoBox};
 pub use snes::{SnesMixer, SnesSample};
 mod psg;
 pub mod pwm;
+mod rf5c;
 pub mod rf5c164;
+pub mod rf5c68;
 pub use psg::{PsgFilter, PsgMixer, StemHistory};
 pub use pwm::PwmReconstruction;
 

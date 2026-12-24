@@ -29,12 +29,12 @@ pub enum Mapper {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SaveType {
     None,
-    /// Battery-backed RAM. `bytes` is `None` for code `0x02`, whose size was
-    /// not captured in the research notes and must be read from the page
-    /// before use. Code `0x01` is 32 KiB by the boards seen and 8 KiB by
-    /// older documents (U-4368); 32 KiB is used.
+    /// Battery-backed RAM. Code `0x01` is 32 KiB by the boards seen and 8 KiB
+    /// by older documents (U-4368). Codes `0x01` and `0x02` give 32 KiB,
+    /// `single-source (Mesen2)`:
+    /// `ref: Mesen2@b9fa69dd:Core/WS/WsConsole.cpp:57-71`.
     Ram {
-        bytes: Option<u32>,
+        bytes: u32,
     },
     Eeprom(Part),
     /// A code the page does not list.
@@ -47,19 +47,10 @@ impl SaveType {
     pub const fn from_code(code: u8) -> Self {
         match code {
             0x00 => Self::None,
-            0x01 => Self::Ram {
-                bytes: Some(0x8000),
-            },
-            0x02 => Self::Ram { bytes: None },
-            0x03 => Self::Ram {
-                bytes: Some(0x2_0000),
-            },
-            0x04 => Self::Ram {
-                bytes: Some(0x4_0000),
-            },
-            0x05 => Self::Ram {
-                bytes: Some(0x8_0000),
-            },
+            0x01 | 0x02 => Self::Ram { bytes: 0x8000 },
+            0x03 => Self::Ram { bytes: 0x2_0000 },
+            0x04 => Self::Ram { bytes: 0x4_0000 },
+            0x05 => Self::Ram { bytes: 0x8_0000 },
             0x10 => Self::Eeprom(Part::C46),
             0x20 => Self::Eeprom(Part::C86),
             0x50 => Self::Eeprom(Part::C76),
@@ -222,14 +213,13 @@ pub struct Banks {
 }
 
 impl Default for Banks {
-    /// The state the boot ROM leaves: ROM banks `0xFF`. The values of the
-    /// linear and RAM banks after reset are not documented and start at
-    /// `0xFF` and zero here (`inferred`: the reset vector at `0xFFFF0` must
-    /// lie in the last bank).
+    /// Every register starts at `0xFF`: the pages give it for the ROM banks,
+    /// the others are `single-source (Mesen2)`:
+    /// `ref: Mesen2@b9fa69dd:Core/WS/Carts/WsCart.cpp:17-23`.
     fn default() -> Self {
         Self {
             linear: 0xFF,
-            ram: 0,
+            ram: 0xFF,
             rom0: 0xFF,
             rom1: 0xFF,
         }

@@ -73,7 +73,7 @@ use alloc::{boxed::Box, vec, vec::Vec};
 use top_core::{
     CycleBacking, CycleFact, CycleKind, CycleRole,
     a2600::{BACKING_CART_RAM, BACKING_RIOT_RAM, CPU_TICKS, LINE_TICKS},
-    av::{FieldInfo, VideoStandard},
+    av::{FieldInfo, FieldRate},
 };
 use top_host_api::{
     A2600FaultsView, DebugError,
@@ -1271,7 +1271,7 @@ impl Faults {
             detail: GuestDetail::FieldLines {
                 lines,
                 previous: previous.unwrap_or(0),
-                pal: !matches!(info.standard, VideoStandard::Ntsc),
+                pal: info.standard.fields_per_second_class() == FieldRate::Hz50,
             },
         };
         self.found.push(diagnostic);

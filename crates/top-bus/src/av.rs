@@ -506,9 +506,15 @@ pub enum SourceId {
     VbVip = 27,
     /// Intellivision STIC, 4-bit colour numbers with their border (ADR-0050).
     Stic = 28,
+    /// Magnavox Odyssey video summer: 1 for the background grey and 2 for a
+    /// spot, blank during sync (ADR-0047 §6).
+    OdysseySummer = 29,
+    /// Philips CD-i `MCD212` mixer output as RGB888, 768 samples to a line
+    /// (ADR-0054).
+    CdiMcd212 = 30,
 }
 
-const _: () = assert!(SourceId::Stic as u8 <= 0x7f);
+const _: () = assert!(SourceId::CdiMcd212 as u8 <= 0x7f);
 
 impl SourceId {
     /// Source bits for a tagged pixel. Bit 31 is reserved for blanking.
@@ -525,8 +531,8 @@ impl SourceId {
     #[must_use]
     pub const fn layout(self) -> PixelLayout {
         match self {
-            Self::TdoClio | Self::JagTom | Self::PsxGpu => PixelLayout::Rgb888,
-            Self::VbVip => PixelLayout::Light,
+            Self::TdoClio | Self::JagTom | Self::PsxGpu | Self::CdiMcd212 => PixelLayout::Rgb888,
+            Self::VbVip | Self::OdysseySummer => PixelLayout::Light,
             Self::MegaDrive
             | Self::MasterSystem
             | Self::GameGear
@@ -561,6 +567,29 @@ pub enum VideoStandard {
     Ntsc,
     Pal,
     Secam,
+    /// 60 Hz scanning with PAL colour (ADR-0063 §8). It selects a colour
+    /// profile, a composite filter and a label. It never selects a clock, a
+    /// line count or a console model: the machine profile does.
+    PalM,
+}
+
+/// The scanning family of a [`VideoStandard`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FieldRate {
+    Hz50,
+    Hz60,
+}
+
+impl VideoStandard {
+    /// The answer to "50 or 60", which a comparison with [`Self::Pal`] gets
+    /// wrong for the other two standards. Not an exact rate.
+    #[must_use]
+    pub const fn fields_per_second_class(self) -> FieldRate {
+        match self {
+            Self::Ntsc | Self::PalM => FieldRate::Hz60,
+            Self::Pal | Self::Secam => FieldRate::Hz50,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -1031,7 +1060,8 @@ impl Field<'_> {
     }
 }
 
-/// Encode a complete VID2 interval with multiple source rasters and its mux track.
+/// Encode a complete interval with multiple source rasters and its mux track.
+/// One span that needs the ADR-0031 widths makes the whole stream VID3.
 #[must_use]
 pub fn muxed_video_digest(info: FieldInfo, fields: &[Field<'_>], select: &[SelRun]) -> Option<u64> {
     let count = fields.iter().try_fold(0_u32, |count, field| {
@@ -1041,12 +1071,26 @@ pub fn muxed_video_digest(info: FieldInfo, fields: &[Field<'_>], select: &[SelRu
         count.checked_add(u32::try_from(field.lines.len()).ok()?)
     })?;
     let mut hash = top_state::Xxh64::new(0);
-    video_header::<false>(info, count, &mut hash).ok()?;
-    for field in fields {
-        field.write_lines::<false>(&mut hash).ok()?;
+    if fields.iter().any(Field::is_wide) {
+        write_muxed::<true>(info, count, fields, select, &mut hash).ok()?;
+    } else {
+        write_muxed::<false>(info, count, fields, select, &mut hash).ok()?;
     }
-    video_selection::<false>(select, &mut hash).ok()?;
     Some(hash.finish())
+}
+
+fn write_muxed<const WIDE: bool>(
+    info: FieldInfo,
+    count: u32,
+    fields: &[Field<'_>],
+    select: &[SelRun],
+    h: &mut impl top_state::Put,
+) -> Result<(), VideoError> {
+    video_header::<WIDE>(info, count, h)?;
+    for field in fields {
+        field.write_lines::<WIDE>(h)?;
+    }
+    video_selection::<WIDE>(select, h)
 }
 
 fn video_header<const WIDE: bool>(
@@ -1343,6 +1387,78 @@ mod tests {
     }
 
     #[test]
+    fn a_muxed_field_is_wide_as_a_whole() {
+        let max = u64::from(u32::MAX);
+        let line = |raster| {
+            [SourceLine {
+                raster,
+                origin: 0,
+                first_span: 0,
+                span_count: 1,
+            }]
+        };
+        let (first, second) = (line(2), line(3));
+        let span = |start| {
+            [SourceSpan {
+                start,
+                period: 4,
+                first: 0,
+                count: 1,
+            }]
+        };
+        let select = [SelRun {
+            raster: 3,
+            start: 1,
+            len: 2,
+            pass: SourceId::MegaDrive,
+        }];
+        for start in [max, max + 1] {
+            let wide = start > max;
+            let (narrow, other) = (span(7), span(start));
+            let source = |lines, spans, codes| Field {
+                info: INFO,
+                source: SourceId::MegaDrive,
+                lines,
+                spans,
+                codes,
+                select: &[],
+            };
+            let fields = [
+                source(&first, &narrow, &[PixelCode(42)]),
+                source(&second, &other, &[PixelCode(43)]),
+            ];
+            let mut expected = Xxh64::new(0);
+            expected.put(if wide { b"VID3" } else { b"VID2" });
+            expected.put(&[0, 1, 0, 0, 0, 2]);
+            for (raster, start, code) in [(2, 7, 42), (3, start, 43)] {
+                // Source, raster, span count.
+                expected.put(&[0, 0, raster, 0, 0, 0, 1]);
+                if wide {
+                    expected.put(&start.to_be_bytes());
+                    expected.put(&4u64.to_be_bytes());
+                } else {
+                    expected.put(&u32::try_from(start).unwrap().to_be_bytes());
+                    expected.put(&4u32.to_be_bytes());
+                }
+                expected.put(&[0, 0, 0, 1, 0, 0, 0, code]);
+            }
+            expected.put(&[0, 0, 0, 1, 0, 3]);
+            if wide {
+                expected.put(&1u64.to_be_bytes());
+                expected.put(&2u64.to_be_bytes());
+            } else {
+                expected.put(&1u32.to_be_bytes());
+                expected.put(&2u32.to_be_bytes());
+            }
+            expected.put(&[0]);
+            assert_eq!(
+                muxed_video_digest(INFO, &fields, &select),
+                Some(expected.finish())
+            );
+        }
+    }
+
+    #[test]
     fn wide_prefix_and_resumed_spans_coalesce_without_wrapping() {
         let mut lines = [SourceLine::default(); 1];
         let mut spans = [SourceSpan::default(); 2];
@@ -1395,6 +1511,14 @@ mod tests {
         let field = writer.finish_source(INFO, SourceId::TdoClio, period + 1);
         assert_eq!(field.spans.len(), 2);
         assert_eq!(field.digest(), None);
+    }
+
+    #[test]
+    fn field_rate_classes_follow_the_scanning() {
+        use VideoStandard::{Ntsc, Pal, PalM, Secam};
+        let class = |standard: VideoStandard| standard.fields_per_second_class();
+        assert_eq!([Ntsc, PalM].map(class), [FieldRate::Hz60; 2]);
+        assert_eq!([Pal, Secam].map(class), [FieldRate::Hz50; 2]);
     }
 
     #[test]
@@ -1470,7 +1594,7 @@ mod tests {
 
     #[test]
     fn native_video_source_ids_are_stable_in_recordings() {
-        const SOURCES: [SourceId; 29] = [
+        const SOURCES: [SourceId; 31] = [
             SourceId::MegaDrive,
             SourceId::MasterSystem,
             SourceId::GameGear,
@@ -1500,6 +1624,8 @@ mod tests {
             SourceId::I8244,
             SourceId::VbVip,
             SourceId::Stic,
+            SourceId::OdysseySummer,
+            SourceId::CdiMcd212,
         ];
         const {
             let mut i = 0;
@@ -1512,13 +1638,13 @@ mod tests {
             SOURCES.map(|source| source as u8),
             [
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
-                23, 24, 25, 26, 27, 28
+                23, 24, 25, 26, 27, 28, 29, 30
             ]
         );
     }
 
     /// The encodings and `VID2` bytes of the sources that predate the
-    /// Jaguar tags and of the `PlayStation`, written out by hand (ADR-0005 §6).
+    /// Jaguar tags, of the `PlayStation` and of the CD-i, written out by hand (ADR-0005 §6).
     #[test]
     fn existing_source_encodings_hash_unchanged() {
         let cases = [
@@ -1540,6 +1666,8 @@ mod tests {
             (SourceId::TdoClio, 0x8e00_0000),
             (SourceId::PsxGpu, 0x1912_3456),
             (SourceId::PsxGpu, 0x9900_0000),
+            (SourceId::CdiMcd212, 0x1e12_3456),
+            (SourceId::CdiMcd212, 0x9e00_0000),
         ];
         for (source, word) in cases {
             let [tag, ..] = word.to_be_bytes();

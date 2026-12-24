@@ -7,8 +7,7 @@
 pub const NTSC_SUBCARRIER: (u64, u64) = (315_000_000, 88);
 
 /// NTSC video clock: the subcarrier times 13.6, about 48 681 818.18 Hz
-/// (`derived` from \[3]). The development kit's constant, 48 681 812, is a
-/// rounded value (`doc-recalled`).
+/// (`derived` from \[3]). libdragon rounds it to 48 681 818 \[9].
 pub const NTSC_VIDEO: (u64, u64) = (535_500_000, 11);
 
 /// PAL video clock: 4 433 618.75 Hz times 11.2, exactly 49 656 530 Hz
@@ -17,10 +16,10 @@ pub const PAL_VIDEO: (u64, u64) = (49_656_530, 1);
 
 /// MPAL video clock: the PAL-M subcarrier (227.25 times the line rate of
 /// 4 500 000 / 286 Hz) times 13.6, about 48 628 321.68 Hz (`derived` from
-/// \[3]). The development kit's constant is 48 628 316 (`doc-recalled`).
+/// \[3]). libdragon rounds it to 48 628 322 \[9].
 pub const MPAL_VIDEO: (u64, u64) = (6_953_850_000, 143);
 
-/// RCP clock (`doc-recalled` \[2]).
+/// RCP clock (`doc-verified` \[9]).
 pub const RCP_HZ: u64 = 62_500_000;
 
 /// Processor pipeline clock: the RCP clock times 3/2 (`doc-verified` \[2]).

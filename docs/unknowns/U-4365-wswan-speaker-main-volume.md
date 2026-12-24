@@ -19,4 +19,4 @@ filed_from: "[top-wswan](../../crates/top-wswan/src/sound.rs)"
 
 **How it could be settled** — Record the speaker of a colour console at the four settings with a constant tone.
 
-**Current implementation choice** — The register is stored; no scaling is applied yet. The speaker path arrives with ticket SND1 and takes these levels.
+**Current implementation choice** — `top_wswan::sound::unit` has these levels and the sound button.

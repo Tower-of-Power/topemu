@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The core through `Cpu::step`, on a RAM that ends transfers beyond its
-//! size with an error.
+//! The core through `Cpu::run_instruction` and, in `parts`, `Cpu::step`, on a
+//! RAM that ends transfers beyond its size with an error.
 #![allow(
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
@@ -11,6 +11,7 @@
 mod debug;
 mod integer;
 mod manual;
+mod parts;
 mod state;
 mod timing;
 mod translation;
@@ -76,7 +77,7 @@ impl Machine {
         self.ram
             .write(pc, Size::Word, u64::from(word))
             .expect("code is in RAM");
-        self.cpu.step(&mut self.ram)
+        self.cpu.run_instruction(&mut self.ram)
     }
 
     fn run(&mut self, word: u32) {

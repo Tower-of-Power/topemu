@@ -52,6 +52,7 @@ pub(crate) mod neogeo;
 pub(crate) mod nes;
 pub(crate) mod ngcd;
 pub(crate) mod ngp;
+pub(crate) mod odyssey2;
 pub(crate) mod overlay;
 pub(crate) mod pce;
 pub(crate) mod pcecd;
@@ -432,6 +433,7 @@ enum Launch {
     Gba(Box<gba::GbaStart>),
     Lynx(Box<lynx::LynxStart>),
     Gamecom(Box<gamecom::GamecomStart>),
+    Odyssey2(Box<odyssey2::Odyssey2Start>),
     Jag(Box<jag::Start>),
     Ngp(Box<ngp::NgpStart>),
     NeoGeo(Box<neogeo::NeoGeoStart>),
@@ -799,6 +801,7 @@ pub(crate) fn sms_settings(
         | Family::GameBoyColor
         | Family::Lynx
         | Family::Gamecom
+        | Family::Odyssey2
         | Family::Snes
         | Family::Nes
         | Family::Fds
@@ -1874,6 +1877,9 @@ fn stage_bytes_with_key(
     if resolution.family == Family::Lynx {
         return lynx::stage(config, folders, source, key, bytes, resolution);
     }
+    if resolution.family == Family::Odyssey2 {
+        return odyssey2::stage(config, folders, source, key, bytes, resolution);
+    }
     if resolution.family.is_pc_engine() {
         return pce::stage(config, folders, source, key, bytes, resolution, None);
     }
@@ -2537,6 +2543,10 @@ impl Staged {
                 info.region = Some(lynx.model_label().into());
                 info.firmware.push(lynx.diagnostic_firmware());
             }
+            Launch::Odyssey2(start) => {
+                info.region = Some(start.model_name().into());
+                info.firmware.extend(start.diagnostic_firmware());
+            }
             Launch::Ngp(ngp) => info.region = Some(ngp.console().into()),
             Launch::NeoGeo(ng) => return ng.diagnostic_media(),
             Launch::Snes(snes) => return snes.diagnostic_media(),
@@ -2897,6 +2907,7 @@ impl Staged {
             | Launch::Jag(_)
             | Launch::Lynx(_)
             | Launch::Gamecom(_)
+            | Launch::Odyssey2(_)
             | Launch::Nes(_)
             | Launch::Pce(_)
             | Launch::A5200(_)
@@ -3160,6 +3171,7 @@ impl Staged {
             | Launch::Jag(_)
             | Launch::Lynx(_)
             | Launch::Gamecom(_)
+            | Launch::Odyssey2(_)
             | Launch::A5200(_)
             | Launch::A8(_)
             | Launch::Ngp(_)
@@ -3195,6 +3207,7 @@ impl Staged {
             | Launch::Jag(_)
             | Launch::Lynx(_)
             | Launch::Gamecom(_)
+            | Launch::Odyssey2(_)
             | Launch::A5200(_)
             | Launch::A8(_)
             | Launch::Ngp(_)
@@ -3363,6 +3376,17 @@ impl Staged {
                 )));
             }
             return lynx
+                .spawn(clock, options, bytes)
+                .map(GameRuntime::new)
+                .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::Odyssey2(start) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "An Odyssey² cartridge cannot start with a companion disc.",
+                )));
+            }
+            return start
                 .spawn(clock, options, bytes)
                 .map(GameRuntime::new)
                 .map_err(|error| self.refusal(&error));

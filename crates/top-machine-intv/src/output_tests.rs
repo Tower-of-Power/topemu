@@ -19,7 +19,7 @@ const PROFILE: BoardProfile = BoardProfile {
 };
 /// Every row of every card.
 const CARD: u8 = 0x5a;
-const FIELD_LINES: usize = 240;
+const FIELD_LINES: usize = super::FIELD_LINES as usize;
 
 /// The handler sets border colour 5, stack colour 2 and both delay registers
 /// every frame and, when asked, turns the picture on. The main program plays a tone of period 254

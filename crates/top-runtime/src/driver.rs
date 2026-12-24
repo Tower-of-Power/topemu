@@ -1250,6 +1250,9 @@ impl Driver<'_> {
             Command::JagKeypad { port, keys } => {
                 self.update_input(|input| input.set_jag_keys(port, keys));
             }
+            Command::Odyssey2Keyboard(keys) => {
+                self.update_input(|input| input.set_odyssey2_keys(keys));
+            }
             Command::A5200Sticks(sticks) => {
                 self.update_input(|input| input.set_a5200_sticks(sticks));
             }

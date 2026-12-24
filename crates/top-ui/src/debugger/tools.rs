@@ -32,6 +32,7 @@ mod neo_events;
 mod neo_faults;
 pub(super) mod neo_system;
 mod ngp;
+pub(super) mod odyssey;
 mod pce_audio_cd;
 mod pce_events;
 mod pce_faults;

@@ -24,8 +24,8 @@
 //!
 //! Evidence labels: `hardware-verified` means an expected result of \[7],
 //! whose author ran it on consoles, or a console recording of \[8]; `doc-verified` means read in the cited
-//! page on 2026-12-23 or 2026-12-24; `doc-recalled` means stated from
-//! knowledge of the cited page and re-read by the matching R-SPEC ticket;
+//! page on 2026-12-23 or 2026-12-24;
+//! `reference` means that only another implementation states it;
 //! `derived` is arithmetic on verified values.
 //!
 //! # Register / port map
@@ -52,15 +52,14 @@
 //! 0x1FD0_0000-0x7FFF_FFFF    cartridge bus, domain 1
 //! ```
 //!
-//! The cartridge-bus rows are `doc-verified` \[5]; the rest is `doc-recalled`
+//! The cartridge-bus rows are `doc-verified` \[5]; the rest is `doc-verified`
 //! \[1].
 //!
 //! # Behaviour and quirks
 //!
 //! 1. Two unrelated crystals: one gives the video clock, which also times
 //!    audio; the other gives the 62.5 MHz RCP clock, from which the
-//!    processor's 93.75 MHz is made (`doc-verified` value \[2];
-//!    `doc-recalled` mechanism). See [`clock`].
+//!    processor's 93.75 MHz is made (`doc-verified` \[2]\[9]). See [`clock`].
 //! 2. The video clock is 13.6 colour-subcarrier periods on NTSC and MPAL
 //!    boards and 11.2 on PAL boards (`doc-verified` \[3], "Derivation of
 //!    numbers"), which gives the rationals in [`clock`] (`derived`).
@@ -74,7 +73,7 @@
 //!    one, and a write starts the transfer (`doc-verified` \[5]). Odd
 //!    lengths and misaligned addresses follow the rules in [`pi`].
 //! 6. RDRAM bytes have a ninth bit that only the display processor and the
-//!    video interface use (`doc-recalled` \[1]). Storage is ticket IO-01.
+//!    video interface use (`doc-verified` \[1], *MIPS Interface*). Storage is ticket IO-01.
 //! 7. What reads of addresses between the fitted RDRAM and `0x03EF_FFFF`
 //!    return is not settled here; [`map::decode`] reports them as RDRAM and
 //!    the board decides (ticket IO-04).
@@ -107,6 +106,12 @@
 //! 8. `n64_pi_dma_test`, a test ROM with recordings from a console,
 //!    <https://github.com/rasky/n64_pi_dma_test>, commit
 //!    `fea460b063f6f3069c67ff8c6c200455f2224db0`.
+//! 9. libdragon, a development kit whose programs run on consoles,
+//!    <https://github.com/DragonMinded/libdragon>, commit
+//!    `e356bf3f56f7afbf7e5246329562f145965cfdfc`: `src/audio.c:23-27` (video
+//!    clocks), `include/n64sys.h:47-52` (RCP and processor clocks).
+//! 10. ares, `ares/n64/pi/io.cpp:89-91`, commit
+//!     `99a40a48677075c4b6b120ef69c656fe48fbed98`.
 
 #![no_std]
 #![forbid(unsafe_code)]

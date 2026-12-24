@@ -83,3 +83,16 @@ fn disabled_fog_is_clear() {
     fog.enabled = false;
     assert_eq!(at(&fog, 100.0), F_ONE);
 }
+
+#[test]
+fn blending() {
+    let mut fog = fog(fog::EXP, 1.0, 0.0, 1.0);
+    fog.color = [1.0, 0.5, 0.0, 1.0].map(f);
+    let color = [0.0, 0.5, 1.0, 0.25].map(f);
+    assert_eq!(fog.blend(color, F_ONE), color);
+    let want = [0.75, 0.5, 0.25, 0.25].map(f);
+    assert_eq!(fog.blend(color, f(0.25)), want);
+    assert_eq!(fog.blend(color, F_ZERO)[..3], fog.color[..3]);
+    fog.enabled = false;
+    assert_eq!(fog.blend(color, F_ZERO), color);
+}

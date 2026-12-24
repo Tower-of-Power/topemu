@@ -6,7 +6,13 @@ use crate::decode::{Mnemonic, decode};
 use crate::ea::{Mode, Size};
 use crate::exception::{Frame, Vector};
 use crate::ext::{Displacement, Extension, Index, Indirect};
-use crate::state::{CCR_C, CCR_N, CCR_V, CCR_Z, Cache, Registers};
+use crate::second::{
+    AlternateMove, BitField, BoundsCheck, CompareAndSwap, ControlMove, FieldValue, GeneralRegister,
+    LongArithmetic,
+};
+use crate::state::{CCR_C, CCR_N, CCR_V, CCR_Z, Cache, ControlRegister, Registers};
+
+mod opmap;
 
 fn check(cases: &[(u16, Mnemonic)]) {
     for &(op, expected) in cases {
@@ -129,6 +135,78 @@ fn decode_lines_5_to_f() {
         (0xE148, Mnemonic::ShiftRegister),
         (0xF200, Mnemonic::LineF),
     ]);
+}
+
+#[test]
+fn second_words() {
+    let register = |address, number| GeneralRegister { address, number };
+    // MULS.L D1,D3:D2 and DIVUL.L D1,D3:D2.
+    let words = [
+        (0x2C03, true, true),
+        (0x2803, true, false),
+        (0x2403, false, true),
+        (0x2003, false, false),
+    ];
+    for (word, signed, wide) in words {
+        let expected = LongArithmetic {
+            low: 2,
+            high: 3,
+            signed,
+            wide,
+        };
+        assert_eq!(LongArithmetic::from_word(word), expected);
+    }
+    let bounds = |register, trap| BoundsCheck { register, trap };
+    assert_eq!(
+        BoundsCheck::from_word(0x9800),
+        bounds(register(true, 1), true)
+    );
+    assert_eq!(
+        BoundsCheck::from_word(0x5000),
+        bounds(register(false, 5), false)
+    );
+    let moves = AlternateMove::from_word(0xF800);
+    assert_eq!((moves.register, moves.to_memory), (register(true, 7), true));
+    let control = ControlMove {
+        register: register(false, 1),
+        control: ControlRegister::Vbr,
+    };
+    assert_eq!(ControlMove::from_word(0x1801), Some(control));
+    // The 68040 has a register at this code, the 68020 has not.
+    assert_eq!(ControlMove::from_word(0x1003), None);
+    let swap = CompareAndSwap {
+        update: 5,
+        compare: 2,
+    };
+    assert_eq!(CompareAndSwap::from_word(0x0142), swap);
+}
+
+#[test]
+fn bit_field_words() {
+    let field = |register, offset, width| BitField {
+        register,
+        offset,
+        width,
+    };
+    let immediate = FieldValue::Immediate;
+    let by_register = FieldValue::Register;
+    assert_eq!(
+        BitField::from_word(0x37C1),
+        field(3, immediate(31), immediate(1))
+    );
+    assert_eq!(
+        BitField::from_word(0x0000),
+        field(0, immediate(0), immediate(32))
+    );
+    assert_eq!(
+        BitField::from_word(0x7926),
+        field(7, by_register(4), by_register(6))
+    );
+    // Only three bits of a register number count.
+    assert_eq!(
+        BitField::from_word(0x0FBF),
+        field(0, by_register(6), by_register(7))
+    );
 }
 
 #[test]

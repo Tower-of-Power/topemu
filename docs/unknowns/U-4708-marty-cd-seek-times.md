@@ -17,4 +17,4 @@ filed_from: "[research note](../research/marty/README.md)"
 
 **How it could be settled** — The CD timing test of the public discs on more consoles.
 
-**Current implementation choice** — The reference emulator's model, with every constant in one table.
+**Current implementation choice** — The reference emulator's model, with every constant in one table. Until the seek command exists, `crates/top-marty/src/cd.rs` has two fixed times in its place: 96 ms to the first sector, the shortest of that model, and 129 ms for a turn of the disc.

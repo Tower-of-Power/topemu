@@ -62,7 +62,9 @@ pub(super) fn devices() -> Vec<PortDevice> {
 
 const SWITCH: [(&str, &str); 2] = [("off", "Off"), ("on", "On")];
 
-pub(super) fn options() -> Vec<OptionDef> {
+/// The options a running session has.
+#[must_use]
+pub fn option_schema() -> Vec<OptionDef> {
     vec![OptionDef {
         key: ODYSSEY2_SWAP_JOYSTICKS_KEY.into(),
         label: "Swap joysticks".into(),

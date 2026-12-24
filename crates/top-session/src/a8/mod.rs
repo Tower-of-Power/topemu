@@ -181,7 +181,7 @@ impl Picture {
             av::VideoStandard::Pal => {
                 self.pal.render(field, crop);
             }
-            av::VideoStandard::Secam => {}
+            av::VideoStandard::Secam | av::VideoStandard::PalM => {}
         }
     }
 

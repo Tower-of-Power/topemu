@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: MPL-2.0
+//! FM chip of the board \[1, section 8], ports `04D8h` to `04DEh`: its clock,
+//! its ports and its output samples. The chip itself is `top-opn2`.
+
+use top_opn2::{Config, Opn2, Opn2State, SLOT_TICKS};
+use top_state::{Pod, StateError, Stateful};
+
+use crate::clock::SOUND;
+
+/// The chip as this board uses it: a YM3438 that gives the live status at its
+/// first port only.
+pub const CONFIG: Config = Config {
+    all_status_ports: false,
+    ..Config::YM3438
+};
+
+/// Chip clocks in one slot of the chip.
+const SLOT_CLOCKS: u64 = 6;
+/// Slots in one output sample.
+const SAMPLE_SLOTS: u8 = 24;
+/// The chip crate counts in ticks of another board's clock. Only the number of
+/// them in one chip clock matters here.
+const CLOCK_TICKS: u64 = SLOT_TICKS as u64 / SLOT_CLOCKS;
+const _: () = assert!(CLOCK_TICKS * SLOT_CLOCKS == SLOT_TICKS as u64);
+
+/// What the board adds to the state of the chip.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+pub struct FmState {
+    /// Chip clocks since power-on.
+    #[id(1)]
+    clocks: u64,
+    /// Sum of the output levels in the sample in progress, left and right.
+    #[id(2)]
+    sum: [i16; 2],
+}
+
+/// FM chip with its clock and ports.
+///
+/// Times are grid ticks since power-on. The owner calls [`Self::advance`]
+/// before every access and before it saves the state. The chip takes a write at
+/// the end of the slot in progress, which lasts 0.75 µs.
+pub struct Fm {
+    chip: Opn2,
+    board: FmState,
+}
+
+impl Default for Fm {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Fm {
+    /// The chip at power-on.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            chip: Opn2::new(CONFIG),
+            board: FmState::default(),
+        }
+    }
+
+    /// Reset input of the chip. The sample in progress is lost and the next one
+    /// starts at the last chip clock.
+    pub fn reset(&mut self) {
+        self.chip.reset();
+        self.board.sum = [0; 2];
+    }
+
+    /// Let time pass until `now`. `output` gets each sample that ends, with the
+    /// time of its end: the sum of the levels of the 24 slots, left and right.
+    pub fn advance(&mut self, now: u64, mut output: impl FnMut(u64, [i16; 2])) {
+        let clocks = (now / SOUND).saturating_sub(self.board.clocks);
+        let state = self.chip.state();
+        let mut slot = state.slot;
+        // Clocks since power-on at the end of the slot in progress.
+        let mut end = self.board.clocks + SLOT_CLOCKS - u64::from(state.remainder) / CLOCK_TICKS;
+        let sum = &mut self.board.sum;
+        self.chip.advance(clocks * CLOCK_TICKS, |levels| {
+            for (sum, level) in sum.iter_mut().zip(levels) {
+                *sum += level;
+            }
+            slot += 1;
+            if slot == SAMPLE_SLOTS {
+                output(end * SOUND, *sum);
+                *sum = [0; 2];
+                slot = 0;
+            }
+            end += SLOT_CLOCKS;
+        });
+        self.board.clocks += clocks;
+    }
+
+    /// Level of the interrupt output: a timer of the chip ended with its flag
+    /// enabled.
+    #[must_use]
+    pub const fn interrupt(&self) -> bool {
+        self.chip.irq()
+    }
+
+    /// Read a port. `04D8h` gives the live status and latches it; the other
+    /// three give the latch.
+    pub fn read(&mut self, port: u16) -> u8 {
+        chip_port(port).map_or(0xff, |port| self.chip.read(port))
+    }
+
+    /// Value of a port without the effect of the read.
+    #[must_use]
+    pub fn peek(&self, port: u16) -> u8 {
+        let mut copy = Self::new();
+        copy.chip.load_scalars(self.chip.state());
+        copy.read(port)
+    }
+
+    /// Write a port: the two register addresses at `04D8h` and `04DCh`, their
+    /// data at `04DAh` and `04DEh`.
+    pub fn write(&mut self, port: u16, value: u8) {
+        if let Some(port) = chip_port(port) {
+            self.chip.write(port, value);
+        }
+    }
+
+    /// The chip, which has its own chunk in a state file.
+    #[must_use]
+    pub const fn chip(&self) -> &Opn2 {
+        &self.chip
+    }
+
+    /// The rest of the state.
+    #[must_use]
+    pub const fn state(&self) -> &FmState {
+        &self.board
+    }
+
+    /// Take a saved state that the owner saved at the time `now`. Nothing
+    /// changes on an error.
+    ///
+    /// # Errors
+    /// No sequence of accesses leads to the state.
+    pub fn restore(
+        &mut self,
+        chip: &Opn2State,
+        board: &FmState,
+        now: u64,
+    ) -> Result<(), StateError> {
+        Opn2::validate(chip, &CONFIG)?;
+        // Clocks since the sample in progress began.
+        let sample = u64::from(chip.slot) * SLOT_CLOCKS + u64::from(chip.remainder) / CLOCK_TICKS;
+        // A level has nine bits with the sign.
+        let slots = i16::from(chip.slot);
+        let sums = -256 * slots..=255 * slots;
+        // The counter of the busy flag stops at zero only.
+        let busy_ended = !chip.host.busy_latch && chip.host.busy_count != 0;
+        if board.clocks != now / SOUND
+            || sample > board.clocks
+            || u64::from(chip.remainder) % CLOCK_TICKS != 0
+            || busy_ended
+            || board.sum.iter().any(|sum| !sums.contains(sum))
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        self.chip.load_scalars(chip);
+        self.board = *board;
+        Ok(())
+    }
+}
+
+/// Port of the chip behind an I/O port. The chip sits on the even ports.
+const fn chip_port(port: u16) -> Option<u8> {
+    match port {
+        0x04d8 => Some(0),
+        0x04da => Some(1),
+        0x04dc => Some(2),
+        0x04de => Some(3),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests;

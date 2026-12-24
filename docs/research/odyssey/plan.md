@@ -223,8 +223,8 @@ An open one is marked KERNEL-GAP for the guardian.
   code per level.** The original request was: a
   new `SourceId`, a pixel code of three levels, lines whose spans are
   given in ticks with no dot clock, and (free profile) fields whose
-  length is not a whole number of lines. It still needs
-  step 2 of ADR-0063 (`PixelLayout`, `Light`) on `main`.
+  length is not a whole number of lines. Done in T5 with
+  `SourceId::OdysseySummer`.
 - **K5, decided (ADR-0047 §2): `DomainId::Md`.** The question was: reuse of the existing reference
   grid (D4) or a new `DomainId`; either way a number from the guardian.
 - **K6, KERNEL-GAP: a light probe for light guns that see light.** The

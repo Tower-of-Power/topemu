@@ -20,8 +20,8 @@ pub enum Delay {
 /// General, multiply/divide and floating-point registers.
 ///
 /// Floating-point registers hold raw bits. With `Status.FR` clear only the
-/// even registers are addressable as 64-bit values (`official-recalled` \[1]
-/// ch. 7); that view is applied by the execution code, not stored here.
+/// even registers are addressable as 64-bit values (`official` \[1]
+/// p. 210); that view is applied by the execution code, not stored here.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Registers {
     /// General registers. Index 0 is kept at zero by [`Registers::set`].

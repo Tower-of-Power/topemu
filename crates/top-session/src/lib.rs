@@ -103,6 +103,8 @@ pub use gg_pair::{GG_AUDIO_FOCUS_KEY, GgPairSession, GgSeatDigests};
 mod cd_rewind;
 pub mod coleco;
 pub use coleco::ColecoSession;
+pub mod intv;
+pub use intv::IntvSession;
 mod hd;
 pub mod odyssey2;
 pub use odyssey2::Odyssey2Session;
@@ -154,6 +156,7 @@ pub use md_replay::{MdFirmwareIdentity, MediumIdentity};
 pub mod mld;
 pub use mld::MldSession;
 pub mod nes;
+pub mod odyssey;
 pub mod pcfx;
 pub use nes::{
     ApuDebugSnapshot, ApuDmcView, ApuEnvelopeView, ApuFrameCounterView, ApuNoiseView, ApuPulseView,

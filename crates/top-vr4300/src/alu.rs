@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Integer instructions: arithmetic, logic, comparisons, shifts, multiply
-//! and divide (`official-recalled` \[1] ch. 3 and the instruction appendix).
+//! and divide (`official` \[1] pp. 68 to 77 and the pages of ch. 16).
 //!
 //! Each function executes the instructions of its group and reports whether
 //! `op` belonged to it. Timing is separate ([`crate::clocks`]).

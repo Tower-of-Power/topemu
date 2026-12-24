@@ -29,6 +29,9 @@
 //! | [`timers`] | timer channels, free-running counter, second interval timer, wait port |
 //! | [`dma`] | DMA controller, its two devices, the high address byte |
 //! | [`cd`] | command interface of the CD controller |
+//! | [`fm`] | FM chip: clock, ports, output samples |
+//! | [`pcm`] | PCM chip: clock, registers, wave memory, block interrupts, output samples |
+//! | [`sound`] | interrupt line that the two sound chips share |
 //! | [`video`] | television field generator, display controller, pixels of a layer, output control and palettes, access to video memory |
 //! | [`firmware`] | parts, packagings, digests |
 //!
@@ -156,7 +159,9 @@
 //!     is `00` until a command moves the head, `single-source (Geartowns)`.
 //! 26. **CD request.** Status bit 7 rises with the answer and again with each
 //!     packet that is left when one was read, if the last command asked for the
-//!     interrupt; only control bit 7 or a reset clears it. `consensus` \[3]\[4].
+//!     interrupt; control bit 7 or a reset clears it. `consensus` \[3]\[4]. A
+//!     sector sets it without the interrupt line if the command did not ask for
+//!     that, `single-source (Geartowns)`.
 //! 27. **Display controller registers.** The index has five bits. The
 //!     registers keep all 16 bits, `single-source (Geartowns)`. The high byte of
 //!     register `1Eh` is live: the display windows, the field and the syncs,
@@ -224,12 +229,91 @@
 //!     `choice`. In a high-rate mode with the dot clock of the 31 kHz modes, a
 //!     palette write shows 17 television lines below the beam,
 //!     `single-source (Geartowns)`, U-4704.
+//! 40. **CD reads.** The parameters are the first and the last frame, each as
+//!     minute, second and frame in decimal digits, counted from 150 frames
+//!     before the first sector. `02h` gives the 2048 bytes after the header,
+//!     `01h` the 2336 bytes after it, and `03h` the 2340 bytes from it on,
+//!     `consensus` \[3]\[4]. The answer `00` and the state comes even if bit 5
+//!     does not ask for it, then `22 02` for each sector and `06 02` at the
+//!     end, `single-source (Geartowns)`. Port `04C6h` starts the transfer of
+//!     the sector that is ready: bit 4 by DMA, bit 3 by the processor, and DMA
+//!     if both are set. The controller ends it after the last byte; a DMA count
+//!     that ends sooner drops the rest. Only DMA sets status bit 6, with its
+//!     own enable and clear. `single-source (Geartowns)`.
+//! 41. **CD buffer.** The pickup reads a sector each 1/75 s and stops when the
+//!     8 KiB buffer holds three whole ones. A place that gets free starts it
+//!     again, one sector time later. The next packet comes 1 ms after a
+//!     transfer or when its sector arrives. `single-source (Geartowns)`.
+//! 42. **End of a read.** `06 02` comes 0.8 ms after the packet of the last
+//!     sector, also if nobody took that sector. Its request then waits for the
+//!     end of the transfer, and the packet itself waits for a processor
+//!     transfer that has begun. A last transfer that ends sooner puts the
+//!     packet 1 ms after its own end. `single-source (Geartowns)`.
+//! 43. **CD errors.** A sector whose transfer does not start in 0.1 s is lost:
+//!     the queue is emptied and gets `21 0F`, and the read stops. The last
+//!     sector has no such limit. A read that starts after the last track gets
+//!     `21 80` after 2.65 s, and a sector that cannot be read or is audio after
+//!     two turns of the disc. One that starts before frame 150 gets no more
+//!     answer, and one without a disc gets `21 09`. `single-source (Geartowns)`.
+//! 44. **FM ports.** `04D8h` gives the live status and latches it. The other
+//!     three ports give the latch, for about 30 s, and then zero. A data write
+//!     makes the chip busy for 24 µs, quirk 45; an address write does not.
+//!     `single-source (FMT)`; the 30 s are `single-source (Geartowns)`.
+//! 45. **FM clock.** The chip runs at 8 MHz, so a sample lasts 144 clocks,
+//!     18 µs. It takes a write at the end of a slot of 0.75 µs: an address and
+//!     its data in the same slot would both see the data (`inferred`). Two port
+//!     writes of the processor are further apart. The busy flag shows
+//!     0.75 to 1.5 µs after the write and lasts 32 slots, so a read right after
+//!     a write can miss it, U-4739.
+//! 46. **PCM ports.** Registers 0 to 8 of the chip are at `04F0h`-`04F8h`,
+//!     `consensus` \[3]\[4], and read as `FFh`, `single-source (FMT)`. The chip runs at 8 MHz, so a
+//!     sample lasts 384 clocks, 48 µs. `single-source (FMT)`. The behaviour of
+//!     the chip is in `top_audio::rf5c68`.
+//! 47. **Wave memory.** The window shows 4 KiB of the 64 KiB; the bank is in
+//!     the chip. It reads as `FFh` while the chip runs, and a write always
+//!     works: `single-source (Geartowns)`. The memory holds `FFh` at power-on
+//!     and keeps its content in a reset, `consensus` \[3]\[4].
+//! 48. **PCM interrupts.** Port `04EBh` has one flag for each 8 KiB of wave
+//!     memory. It rises when a channel leaves a 4 KiB block of that region and
+//!     the bit of port `04EAh` is set at that moment, `official`; \[2] agrees.
+//!     A read of the flags clears them, `official`, and a write does nothing,
+//!     `consensus` \[3]\[4]. The mask reads back, `single-source (FMT)`. What
+//!     counts as leaving is in `top_audio::rf5c68`.
+//! 49. **Sound interrupt.** Line 13 is high while a timer flag of the FM chip or
+//!     a PCM flag is set. Port `04E9h` tells which: bit 0 the FM chip, bit 3
+//!     the PCM chip, the others zero. `official`; \[2] agrees.
+//! 50. **Sound gates.** Port `04D5h` lets FM (bit 1) and PCM (bit 0) pass, and
+//!     bit 6 of `04ECh` the whole output with CD audio and the buzzer. All are
+//!     closed after a reset. `consensus` \[3]\[4]. They silence only: the chips,
+//!     their timers and their interrupts go on, `single-source (Geartowns)`.
+//! 51. **Volumes.** `04E0h` and `04E1h` are data and control of the volume of
+//!     the line input, which the console does not have. `04E2h` and `04E3h` are
+//!     those of CD audio left and right (channels 0 and 1), the microphone and
+//!     the modem. FM, PCM and the buzzer pass no volume. `consensus` \[3]\[4].
+//! 52. **Levels.** One step of an FM channel is 16 steps of the output. PCM has
+//!     5/8 of its scale; CD audio and the buzzer (4096 each side) are 12 dB
+//!     down. `single-source (Geartowns)`, from recordings of a Marty 2, U-4707.
+//! 53. **Output filters.** PCM passes a low-pass filter of about 4 kHz with
+//!     12 dB per octave, `official`. The output is AC coupled near 6.9 Hz,
+//!     `single-source (Geartowns)`.
+//! 54. **Converter.** It records the mix at 19.2 kHz into a queue of eight
+//!     samples, `official`: port `04E7h` gives the oldest, bit 0 of `04E8h`
+//!     tells that there is one, `consensus` \[2]\[3], and a write to `04E8h`
+//!     empties the queue, `inferred` from the name of the port in \[3]. The mix
+//!     is taken behind the gates of `04D5h` and ahead of the one of `04ECh`,
+//!     `single-source (Geartowns)`. What a full queue does is U-4741.
+//! 55. **Buzzer.** Timer channel 2 sounds while the sound bit of port `0060h` is
+//!     set or the switch at `CFF98h` is on: a read there turns it on, a write
+//!     turns it off. `consensus` \[3]\[4].
 //!
 //! # Known unknowns
 //!
 //! - U-4704: 24 and 31 kHz modes in the television field.
 //! - U-4705: exact dot clocks.
+//! - U-4706: the PCM chip marked RU6101MF.
+//! - U-4707: levels of the sound sources.
 //! - U-4710: high byte of a DMA address.
+//! - U-4708: seek, spin-up and rotation of the CD drive.
 //! - U-4709: purpose of CD commands `81h`, `86h`, `1Fh` and `9Fh`.
 //! - U-4711: memory expansion.
 //! - U-4712: mirrors of the video memory views.
@@ -238,6 +322,9 @@
 //! - U-4716: which mask ROM digests belong to good dumps.
 //! - U-4722: where the console shows the 20-dot font.
 //! - U-4738: half brightness in output control.
+//! - U-4739: a status read of the FM chip right after a data write.
+//! - U-4740: control register of the electronic volume.
+//! - U-4741: the converter's queue when it is full or empty.
 //!
 //! # References
 //!
@@ -249,15 +336,19 @@
 //!    `disc5-pass-fail/c24_crtc.c`, `disc5-pass-fail/c21_sync.c`, `disc1-cpu-board/t13_bus.c`,
 //!    `disc1-cpu-board/t14_timer2.c`, `disc5-pass-fail/c14_timer2.c`,
 //!    `disc5-pass-fail/c23_irq.c`, `disc5-pass-fail/c44_drive.c`,
-//!    `disc5-pass-fail/c310_errors.c`.
+//!    `disc5-pass-fail/c310_errors.c`, `disc3-sound-cd/t33_ym.c`,
+//!    `disc3-sound-cd/t313_irq.c`.
 //! 3. Geartowns, commit `c2fcd462`: `system/memory.cpp`,
 //!    `system/machine_profiles.h`, `system/system_control.cpp`,
 //!    `system/io.cpp`, `system/pit.cpp`, `system/pic.cpp`,
-//!    `system/upd71071.cpp`, `cdrom/cdrom.cpp`, `video/video.cpp`, the
-//!    wave window of `audio.cpp`.
+//!    `system/upd71071.cpp`, `cdrom/cdrom.cpp`, `video/video.cpp`,
+//!    `audio/ym3438.cpp`, `audio/rf5c68.cpp`, `audio/audio.cpp`,
+//!    `audio/audio_inline.h`.
 //! 4. `Marty_MiSTer`, commit `06075787`: `rtl/mainboard/towns_memmap.sv`,
 //!    `rtl/mainboard/marty_mainboard.sv`, `rtl/cdrom/towns_cdc.sv`,
-//!    `rtl/cdrom/cd_sub_mpu.sv`, `rtl/gatearray/towns_crtc.sv`.
+//!    `rtl/cdrom/cd_sub_mpu.sv`, `rtl/gatearray/towns_crtc.sv`,
+//!    `rtl/gatearray/towns_audio_mixer.sv`, `rtl/chips/rf5c68/rf5c68.sv`,
+//!    `rtl/mainboard/towns_intctrl.sv`.
 //! 5. MAME, commit `938df4c2`: `fujitsu/fmtowns.cpp`, console memory map and
 //!    firmware digests.
 //!
@@ -280,10 +371,14 @@ pub mod cd;
 pub mod clock;
 pub mod dma;
 pub mod firmware;
+pub mod fm;
 pub mod interrupt;
 pub mod map;
 pub mod memory;
+pub mod mixer;
+pub mod pcm;
 pub mod port;
+pub mod sound;
 pub mod system;
 pub mod timers;
 pub mod video;

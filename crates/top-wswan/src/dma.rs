@@ -74,7 +74,8 @@ pub enum SoundTarget {
 pub const SOUND_DIVISORS: [u8; 4] = [6, 4, 2, 1];
 /// Sound DMA runs once per window of this many processor clocks.
 pub const SOUND_WINDOW: u32 = 128;
-/// Clock inside the window at which a sound DMA transfer starts.
+/// Clock of the window, counted from one, at which a sound DMA transfer
+/// starts.
 pub const SOUND_PHASE: u32 = 117;
 
 impl SoundControl {
@@ -134,9 +135,76 @@ pub struct Sound {
     /// Port `0x52`.
     #[id(5)]
     pub control: u8,
+    /// Sample windows to wait before the next transfer.
+    #[id(6)]
+    pub timer: u8,
 }
 
+/// `single-source (Mesen2)` for the turn of the unit and the port values:
+/// `ref: Mesen2@b9fa69dd:Core/WS/WsDmaController.cpp:51-97`,
+/// `ref: Mesen2@b9fa69dd:Core/WS/WsDmaController.cpp:145-195`.
 impl Sound {
+    /// The turn of the unit in a sample window: the address to read when a
+    /// transfer is due. [`Self::transfer`] must follow.
+    pub const fn turn(&mut self) -> Option<u32> {
+        let control = SoundControl(self.control);
+        if !control.enable() {
+            return None;
+        }
+        if self.timer != 0 {
+            self.timer -= 1;
+            return None;
+        }
+        self.timer = control.divisor() - 1;
+        Some(self.source)
+    }
+
+    /// Takes the byte read for the transfer and gives the one to write. The
+    /// unit moves on, and at the end starts over or switches itself off.
+    pub const fn transfer(&mut self, value: u8) -> u8 {
+        let control = SoundControl(self.control);
+        if control.hold() {
+            return 0;
+        }
+        let step = if control.decrement() { 0xF_FFFF } else { 1 };
+        self.source = (self.source + step) & 0xF_FFFF;
+        self.length = self.length.wrapping_sub(1) & 0xF_FFFF;
+        if self.length == 0 {
+            if control.repeat() {
+                self.source = self.source_shadow;
+                self.length = self.length_shadow;
+            } else {
+                self.control &= 0x7F;
+            }
+        }
+        value
+    }
+
+    /// Reads ports `0x4A-0x53`: the running values.
+    #[must_use]
+    pub const fn read(&self, index: u8) -> u8 {
+        match index {
+            0x4A..=0x4C => (self.source >> ((index - 0x4A) * 8)) as u8,
+            0x4E..=0x50 => (self.length >> ((index - 0x4E) * 8)) as u8,
+            0x52 => self.control,
+            _ => 0,
+        }
+    }
+
+    /// Writes ports `0x4A-0x53`. The unit does not start with a length of
+    /// zero.
+    pub fn write(&mut self, index: u8, value: u8) {
+        match index {
+            0x4A..=0x4C => self.write_source(index - 0x4A, value),
+            0x4E..=0x50 => self.write_length(index - 0x4E, value),
+            0x52 => {
+                let start = if self.length == 0 { 0x7F } else { 0xFF };
+                self.control = written(index, value) & start;
+            }
+            _ => {}
+        }
+    }
+
     /// Processor clocks one transfer takes: `6 + n`, `n` being the access
     /// time of the source (normally 1).
     #[must_use]

@@ -260,6 +260,7 @@ Where they differ:
 | Scale of the frame-buffer address | Bits 31 to 24, in units of 2 bytes | Bits 31 to 20, in bytes | MAME (U-5043) |
 | Vertical sync pin of the video controller | 0 during vertical blank | 1 during vertical blank; its comment says active low | MAME (U-5023) |
 | Vertical-blank interrupt | None | None; ClassicMac raises input `0x1C` | MAME, with `0x1C` as the candidate (U-5023) |
+| Event whose source falls before software clears it | Dropped | Kept, as in ClassicMac | Kept: two operating-system drivers fit it \[R10] (U-5026) |
 
 Anyone may read these sources to learn, implementers included, and no code is
 copied ([CLEAN-ROOM.md](../../process/CLEAN-ROOM.md)).
@@ -292,6 +293,7 @@ copied ([CLEAN-ROOM.md](../../process/CLEAN-ROOM.md)).
 | U-5022 | On-board RAM per model, and how a bank repeats inside its window | Machine models, memory sizing by the ROM |
 | U-5023 | Which input of the I/O controller the video controller drives | Vertical-blank interrupt |
 | U-5024 | Details of the DMA command descriptor (the channel assignment is known) | SCSI, audio |
+| U-5026 | Whether an interrupt event outlives its source | Nothing; short pulses |
 | U-5040 | Video timing per output (VGA, NTSC, PAL): dot clocks, totals, active window | Video |
 | U-5041 | Convolution filter: weights, which depths, how it is switched | Video |
 | U-5050 | Audio codec: clock source, rates, control and status words | Audio |
@@ -313,5 +315,6 @@ copied ([CLEAN-ROOM.md](../../process/CLEAN-ROOM.md)).
 - \[R7] DingusPPC, commit `82aa59be4a51fd1c891925433d8afe2f6477fb49` (GPL-3.0), read as evidence of behaviour: the files and lines are in the header of `crates/top-pippin/src/lib.rs`.
 - \[R8] MAME, commit `43299ee947b34307404b8c726a19cefd1357d1ad` (BSD-3-Clause for the files used): `src/mame/apple/pippin.cpp`, `taos.cpp`, `heathrow.cpp`, `bandit.cpp`, `athensprime.cpp`, `hash/pippin.xml`; commit `81c45c5bdf00` for the change of status.
 - \[R9] ClassicMac, commit `980eb68d488446e0c9ca05b80b48367bf3e62626`, folder `pippin/` (<https://github.com/amcchord/ClassicMac>): machine, video, I/O controller, SCSI and controller files, patches and hardware test; commit `a0526b1a57` for the interrupt. Read 2026-12-24.
+- \[R10] Drivers of the interrupt controller on Power Macintosh machines: Linux, commit `19ccdec18fd37b0d8444f1eccf231f2e344450a2`, `arch/powerpc/platforms/powermac/pic.c` (GPL-2.0); NetBSD, commit `4133890626cf48aa23d1b706909ea90e348f8e67`, `sys/arch/macppc/macppc/pic_ohare.c` (BSD). Read 2026-12-24.
 - \[R10] "Apple Pippin", Higher Intellect Vintage Wiki, <https://wiki.preterhuman.net/Apple_Pippin>, read 2026-12-24. It reproduces Apple's specifications and "Pippin Technical Notes": startup, storage, disc authentication, controller driver, `PippinVideo.h`. A copy, not the original.
 - \[R11] Pippin questions and answers, MacGeek museum, <https://www.macgeek.org/museum/pippin/faq.html>, read 2026-12-24.

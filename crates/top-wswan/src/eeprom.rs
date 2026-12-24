@@ -11,6 +11,8 @@
 
 use top_state::Pod;
 
+use crate::model::Model;
+
 /// EEPROM part. All are used in 16-bit word organisation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
 #[repr(u8)]
@@ -171,16 +173,25 @@ impl Default for Port {
 }
 
 impl Port {
-    /// Power-on state: idle, write protection off. The chip's write enable
-    /// starts off here; the documentation does not say (U-4375).
+    /// Power-on state: idle, done bit set, write protection off, and the chip
+    /// not enabled for writes. `single-source (Mesen2)` (U-4375).
     #[must_use]
     pub const fn new() -> Self {
         Self {
             read_data: 0,
             write_data: 0,
             command: 0,
-            flags: FLAG_READY,
+            flags: FLAG_READY | FLAG_DONE,
         }
+    }
+
+    /// The state the boot ROM leaves the internal part in: enabled for
+    /// writes. `single-source (Mesen2)` (U-4375).
+    #[must_use]
+    pub const fn after_boot() -> Self {
+        let mut port = Self::new();
+        port.flags |= FLAG_WRITE_ENABLED;
+        port
     }
 
     /// Read of the data port.
@@ -334,4 +345,28 @@ pub mod owner {
     pub const NAME_COLOUR: usize = 0x84;
     /// Colour consoles: custom splash data, if present.
     pub const SPLASH: usize = 0x85;
+}
+
+/// Fills the content of an internal EEPROM nobody has set up yet: zeros, a
+/// name, and on the colour chips the loudest volume. Every unit leaves the
+/// factory with its own content; this one is the reference emulator's,
+/// `single-source (Mesen2)`: `ref: Mesen2@b9fa69dd:Core/WS/WsEeprom.cpp:95-125`.
+///
+/// # Panics
+///
+/// `memory` is shorter than the part of the model.
+pub fn default_owner(model: Model, memory: &mut [u8]) {
+    let name: &[u8] = match model {
+        Model::Aswan => b"WONDERSWAN",
+        Model::Sphinx => b"WONDERSWANCOLOR",
+        Model::Sphinx2 => b"SWANCRYSTAL",
+    };
+    memory.fill(0);
+    for (slot, letter) in memory[owner::NAME..].iter_mut().zip(name) {
+        // The letters of the console's character set start at 11.
+        *slot = letter - b'A' + 11;
+    }
+    if model.is_colour() {
+        memory[owner::SETTINGS] = 0x03;
+    }
 }

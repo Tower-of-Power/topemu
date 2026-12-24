@@ -15,7 +15,7 @@
 use std::{fmt::Write as _, path::PathBuf};
 
 use sha1::{Digest, Sha1};
-use top_machine_wswan::Machine;
+use top_machine_wswan::{Cartridge, Machine};
 use top_v30mz::Seg;
 use top_wswan::{
     keys::Button,
@@ -114,7 +114,7 @@ fn cpu_group(model: Model, entry: usize, tests: usize) {
     let Some(rom) = program(CPU_TEST) else {
         return;
     };
-    let mut machine = Machine::new(model, rom, 0, None);
+    let mut machine = Machine::new(model, Cartridge::from_rom(rom).unwrap(), None);
     let mut text = String::new();
     // The menu is on the screen well before this.
     for _ in 0..30 {
@@ -241,7 +241,7 @@ fn instruction_timing() {
     let Some(rom) = program(TIMING_TEST) else {
         return;
     };
-    let mut machine = Machine::new(Model::Sphinx, rom, 0, None);
+    let mut machine = Machine::new(Model::Sphinx, Cartridge::from_rom(rom).unwrap(), None);
     let mut pages = Vec::new();
     for page in 0..PAGES {
         if page != 0 {

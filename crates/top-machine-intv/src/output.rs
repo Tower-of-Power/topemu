@@ -34,7 +34,9 @@ const FIELD_LINE: u16 = BORDER_LINES;
 const LINES: u16 = 262;
 const LINE_CYCLES: u16 = 57;
 /// First raster line of a field that is not blank.
-pub const FIRST_RASTER: u16 = LINES - 2 * BORDER_LINES - ACTIVE_LINES;
+pub const FIRST_RASTER: u16 = LINES - FIELD_LINES;
+/// Lines of a field that are not blank.
+pub const FIELD_LINES: u16 = ACTIVE_LINES + 2 * BORDER_LINES;
 const ACTIVE_LINES: u16 = 192;
 const _: () = assert!(HEIGHT == ACTIVE_LINES as usize);
 const LINE_TICKS: u64 = LINE_CYCLES as u64 * NTSC_TICKS_PER_CYCLE;
@@ -263,7 +265,7 @@ pub(crate) fn finish_field<'a>(
         .take_while(|line| line.origin < field.start.edge)
         .count();
     captured.lines = &captured.lines[early..];
-    captured.info.complete &= captured.lines.len() == usize::from(LINES - FIRST_RASTER)
+    captured.info.complete &= captured.lines.len() == usize::from(FIELD_LINES)
         && captured
             .lines
             .iter()

@@ -273,6 +273,26 @@ fn cartridge_memory_is_part_of_the_state() {
 }
 
 #[test]
+fn a_power_cycle_starts_the_same_cartridge_afresh() {
+    for cartridge in [ram_cartridge, intellicart] {
+        let cold = hash(&mut power_on(cartridge()));
+        let mut system = power_on(cartridge());
+        run_to(&mut system, 2_000);
+        let read = |system: &System<Intellivision>, address| {
+            system.machine().board().cartridge().unwrap().read(address)
+        };
+        let fresh = power_on(cartridge());
+        assert_ne!(read(&system, 0x9000), read(&fresh, 0x9000));
+        let mut cycled = Intellivision::power_cycle(&system, NonZeroU64::MIN).unwrap();
+        assert_eq!(cycled.cut(), Time::md(0));
+        assert_eq!(hash(&mut cycled), cold);
+        for address in [0x5000, 0x9000, 0x9001] {
+            assert_eq!(read(&cycled, address), read(&fresh, address));
+        }
+    }
+}
+
+#[test]
 fn input_and_reset_act_at_the_cut() {
     let mut system = power_on(ram_cartridge());
     run_to(&mut system, 1_000);

@@ -97,7 +97,8 @@ pub enum DomainId {
     Gamecom = 19,
     /// `PlayStation` grid with a rate selected by model (ADR-0053).
     Psx = 20,
-    // 21 is the CD-i family (ADR-0054).
+    /// Philips CD-i board grid (ADR-0054): 423,360,000,000 Hz ticks.
+    Cdi = 21,
     /// Sega Saturn grid with a rate selected by video standard (ADR-0056).
     Saturn = 22,
     /// Sega Dreamcast grid (ADR-0060).
@@ -105,7 +106,9 @@ pub enum DomainId {
     /// Amiga CD32 grid with one rate for both video standards (ADR-0057):
     /// 401.31 GHz ticks.
     Cd32 = 24,
-    // 25 is the Nintendo 64 (ADR-0059), 26 the Pippin (ADR-0058).
+    // 25 is the Nintendo 64 (ADR-0059).
+    /// Apple Pippin grid (ADR-0058): 9,702,000,000 Hz ticks.
+    Pippin = 26,
     /// FM Towns Marty grid (ADR-0055).
     Marty = 27,
 }
@@ -118,6 +121,7 @@ pub struct Time {
 
 mod a7800;
 mod cd32;
+mod cdi;
 mod dc;
 pub mod gba;
 mod jag;
@@ -126,11 +130,13 @@ mod nes;
 mod odyssey2;
 mod pce;
 mod pcfx;
+mod pippin;
 mod psx;
 mod saturn;
 mod snes;
 pub use a7800::{A7800Timebase, A7800TimingProfile};
 pub use cd32::{Cd32Standard, Cd32Timebase};
+pub use cdi::{CdiStandard, CdiTimebase};
 pub use dc::DcTimebase;
 pub use gba::{GbaCut, GbaTimebase};
 pub use jag::{JagStandard, JagTimebase};
@@ -139,6 +145,7 @@ pub use nes::{NesTimebase, NesTimingProfile};
 pub use odyssey2::{Odyssey2Timebase, Odyssey2TimingProfile};
 pub use pce::{PceTimeError, PceTimebase};
 pub use pcfx::PcfxTimebase;
+pub use pippin::PippinTimebase;
 pub use psx::{PsxTimebase, PsxTimingProfile};
 pub use saturn::{SaturnClock, SaturnStandard, SaturnTimebase};
 pub use snes::SnesTimebase;
@@ -156,6 +163,14 @@ impl Time {
     pub const fn psx(edge: u64) -> Self {
         Self {
             domain: DomainId::Psx,
+            edge,
+        }
+    }
+
+    #[must_use]
+    pub const fn cdi(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Cdi,
             edge,
         }
     }
@@ -188,6 +203,14 @@ impl Time {
     pub const fn cd32(edge: u64) -> Self {
         Self {
             domain: DomainId::Cd32,
+            edge,
+        }
+    }
+
+    #[must_use]
+    pub const fn pippin(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Pippin,
             edge,
         }
     }
@@ -2140,9 +2163,11 @@ mod ngcd_tests {
             DomainId::Odyssey2,
             DomainId::Gamecom,
             DomainId::Psx,
+            DomainId::Cdi,
             DomainId::Saturn,
             DomainId::Dc,
             DomainId::Cd32,
+            DomainId::Pippin,
             DomainId::Marty,
         ];
         for (grid, own) in [
