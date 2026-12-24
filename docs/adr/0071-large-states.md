@@ -4,7 +4,8 @@
 - Status: Accepted, 2026-12-24, by the architecture guardian under the owner's
   delegation. Read whole by the guardian at `c12c67340` and accepted with seven
   edits (O11, F1 and its table, `forget`, the bench in §5.3, Z6, step 5, the
-  amendment lines), which were made after that read.
+  amendment lines) and five more to R1 and §6 from the ADR-0068 thread's reading,
+  which were all made after that read.
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: #3388, #2313, epic #3062; [ADR-0003](0003-state-model.md),
@@ -316,9 +317,11 @@ issue closes with a census run, not here.
 
 - **R1. A cut sees settled memory.** ADR-0068 Q3 item 6 draws and merges every
   queued job before a run call returns. A capture happens only at a canonical cut
-  after that, so it needs no lock and knows no thread. This also holds for
-  overlapped jobs (ADR-0068 §3.3) and for a GPU engine with authority: the run
-  call waits for them.
+  after that, so it needs no lock and knows no thread. For overlapped jobs
+  (ADR-0068 §3.3) the run call also waits. If the output is not yet visible at the
+  cut, the family keeps what is needed to finish it in its state. No thread or job
+  is ever part of a cut. How a family does it belongs to step 11 of ADR-0068. For a
+  GPU engine with authority the run call waits too.
 - **R2. Stamps.** All merged bytes go through `MemBlock`. A band writes the rows
   it changed, not the whole buffer. A range that is too wide is correct and costs
   time: H3 finds the pages equal.
@@ -425,9 +428,15 @@ keeps. Both are history of the same machine.
   between two anchors are joined into one. It holds each page that changed in
   those 600 fields once. Three of them can never be larger than three images, so
   78 MiB is the upper bound for a Dreamcast and not the price.
-- **A3.** The repair goes back to the oldest anchor (H4), checks the hash of the
-  mirror against the stored one, and then replays. A wrong hash means damaged
-  history, and the session says so instead of replaying.
+- **A3.** The repair takes the mirror back to the oldest anchor (H4) and compares
+  its hash with the stored one **before** the load into the machine, as in H9. A
+  wrong hash means damaged history: the session says so, does not replay, and the
+  running machine is untouched. Otherwise it loads the mirror and replays. Going
+  back uses up the records, so the later anchors are no longer cuts then. Their
+  hashes, and all host events up to the present, survive `back_to` until the
+  replay ends, because ADR-0068 A5 item 2 compares each of them.
+  `top_state::hash_slot` hashes a slot without a machine. By its code it builds the
+  same tree as `hash`; no test says so yet (L7).
 - **A4.** The spacing of 600 fields and the count of three stay provisional. They
   are constants of the history now. The limit of 30 seconds of replay stays with
   ADR-0068.
@@ -436,6 +445,10 @@ keeps. Both are history of the same machine.
   does not offer the engine. That is the last sentence of ADR-0068 A6 with a
   number in it.
 - **A6.** ADR-0068 F3 is unchanged: it goes back to the newest kept cut.
+- **A7.** When the player rewinds or loads a state, the anchors and the events
+  after that cut go. If no anchor is left, the landing cut becomes the first one.
+- **A8.** With the authority of the GPU on and visible rewind off (§5.2 step 3 or
+  §5.3), the mirror and the anchor captures go on.
 
 ## 7. Run-ahead and rollback
 
@@ -495,9 +508,9 @@ percentile on both hosts.
   writes plain `TOPS` otherwise. So the Neo Geo CD gets small slots too. One
   function in `top-runtime` opens both, by the first four bytes, and every reader
   goes through it: the load command, the slot list of the desktop, a seat of a
-  bench file, `top-run`. Name and extension of a slot do not change. Golden files are File
-  images and do not move. A test that compares a slot compares the opened image.
-  An older build cannot open a sealed slot.
+  bench file, `top-run`. Name and extension of a slot do not change. Golden files
+  are File images and do not move. A test that compares a slot compares the opened
+  image. An older build cannot open a sealed slot.
 
   `tools/top-run` reads slots too and depends on `top-runtime` already, so it
   uses the same function. The one exception is the libretro core: it does not
@@ -525,7 +538,7 @@ Each step is one pull request, except 5 and 10, and leaves main green.
 | 0 | Benchmark of the present code: §10 | an example in `top-state` | the table of §10, as the first amendment here |
 | 1 | Origin pages: O1 to O7, O10 | `top-state` | golden files and hashes unchanged; a machine with origin pages equals one with all stamps 1, for every consumer; §10 again |
 | 2 | `PowerOn::page_byte` | `top-state` | golden vector. **Before the first state of a large family** |
-| 3 | `save_with_undo`, `undo_page`, `undo_scalars`, joining | `top-state` | random writes, saves and steps back against a full copy without stamps |
+| 3 | `save_with_undo`, `undo_page`, `undo_scalars`, joining | `top-state` | random writes, saves and steps back against a full copy without stamps; `hash_slot` equals `hash` (L7) |
 | 4 | `History`, used by Neo Geo CD | `top-session` | old ring and new history give equal states at every cut; the cost table before and after |
 | 5 | The other native sessions, one pull request for each family or for each group that shares a session file. `Ring`, `positional_delta` and `positional_checkpoint` go with the last | `top-session`, `top-core` | the rewind tests of each family, unchanged |
 | 6 | Budget, defaults, time guard, setting, the sentence | `top-runtime`, `top-app`, `top-ui`, locales. Needs the desktop turn | tests with an injected clock and small budgets; each setting applied during play |
@@ -630,5 +643,6 @@ other kept cuts to go back to; what it plays is the same.
 | L4 | Is joining worth its work, or is a shorter history enough? | step 9, with the first family row |
 | L5 | The capacity of the Zeebo's OpenGL ES arena | the Zeebo family |
 | L6 | Are 5 %, 10 %, two seconds and five seconds the right limits? They are choices | the first two family rows |
+| L7 | Is the root of `hash_slot` equal to `hash` at the same cut? If not, an anchor stores the value of `hash_slot` | a test in step 3 |
 
 This text raises no question about hardware, so it files no unknown.
