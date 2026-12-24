@@ -16,7 +16,10 @@ use crate::board::Board;
 struct OutsideRam;
 
 impl Board {
-    /// Runs one uninterrupted part of a transfer, if a channel can run.
+    /// Moves the words of one uninterrupted part of a transfer, if a channel
+    /// can run, and stops the processor for its time. The registers and the
+    /// interrupt change at once: nothing can see them before the processor
+    /// goes on.
     pub(crate) fn serve_transfer(&mut self) {
         if self.window > 0 {
             return;
@@ -31,13 +34,16 @@ impl Board {
                 let part = chop.map_or(words, |chop| words.min(chop.dma_words));
                 self.move_words(device, direction, from, step, part)
                     .map(|()| {
-                        self.pass(device, part);
+                        let clocks = self.clocks(device, part);
                         match chop {
                             Some(chop) if self.dma.finish_window(device, part) > 0 => {
                                 self.open |= 1 << device.index();
-                                self.window = chop.cpu_clocks;
+                                self.stop(clocks, chop.cpu_clocks);
                             }
-                            _ => self.complete(device),
+                            _ => {
+                                self.stop(clocks, 0);
+                                self.complete(device);
+                            }
                         }
                     })
             }
@@ -46,7 +52,7 @@ impl Board {
             } => self
                 .move_words(device, direction, from, step, words_per_block)
                 .map(|()| {
-                    self.pass(device, words_per_block);
+                    self.stop(self.clocks(device, words_per_block), 0);
                     if self.dma.finish_block(device) == 0 {
                         self.complete(device);
                     } else {
@@ -55,7 +61,7 @@ impl Board {
                 }),
             Plan::LinkedList => self.list_node(device, from),
             Plan::OrderingTable { words } => self.clear_table(from, words).map(|()| {
-                self.pass(device, words);
+                self.stop(self.clocks(device, words), 0);
                 self.complete(device);
             }),
             Plan::Hang => Ok(()),
@@ -93,15 +99,15 @@ impl Board {
         }
     }
 
-    /// Lets the time of a transfer pass in the devices.
-    fn pass(&mut self, device: Device, words: u32) {
+    /// Clocks of a transfer.
+    fn clocks(&self, device: Device, words: u32) -> u32 {
         let delay = Register::CdromDelay;
         let cd_word = if self.memory.register(delay) == FIRMWARE_VALUES[delay as usize] {
             CD_WORD_CLOCKS_FIRMWARE
         } else {
             CD_WORD_CLOCKS_USUAL
         };
-        self.run(transfer_clocks(device, words, cd_word));
+        transfer_clocks(device, words, cd_word)
     }
 
     /// The place of a word in main RAM.
@@ -184,8 +190,7 @@ impl Board {
     fn list_node(&mut self, device: Device, header: u32) -> Result<(), OutsideRam> {
         let (next, words) = list_header(self.read_word(header)?);
         self.move_words(device, Direction::FromRam, header.wrapping_add(4), 4, words)?;
-        self.run(list_header_clocks(words));
-        self.pass(device, words);
+        self.stop(list_header_clocks(words) + self.clocks(device, words), 0);
         self.dma.set_address(device, next);
         if list_ends(next) {
             self.complete(device);
