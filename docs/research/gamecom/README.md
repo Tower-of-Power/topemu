@@ -9,7 +9,7 @@
   Internet cartridge service and the PC score-upload service are out of scope beyond the serial
   port model.
 
-This note follows the citation and confidence rules in [CLEAN-ROOM.md](../process/CLEAN-ROOM.md).
+This note follows the citation and confidence rules in [CLEAN-ROOM.md](../../process/CLEAN-ROOM.md).
 It was written from documents only. No emulator source, vendor source or firmware disassembly was
 opened. The plan is in [plan.md](plan.md).
 
@@ -280,7 +280,7 @@ later, run them on a console through a flash cartridge.
 
 A historical emulator by the author of the 2006 notes exists and is not maintained. The vendor
 had an internal emulator that was never released. The reference is therefore MAME, as
-`single-source (MAME)`, read by a research agent that does not implement.
+`single-source (MAME)`. Whoever reads it may also implement; no code is copied from it.
 
 ## 17. Open questions that need a hardware owner
 

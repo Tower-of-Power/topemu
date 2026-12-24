@@ -9,12 +9,12 @@ filed_from: "[Virtual Boy research note](../research/vb/README.md)"
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-4120 — Frame period of the display
 
-**Question** — The mirror is a mechanical resonator. Is the 20 ms frame of the documentation exact in processor clocks, or does the chip follow the mirror, with a rate near 50.2 Hz as emulator documentation quotes?
+**Question** — The mirror is a mechanical resonator. Is the 20 ms frame of the documentation exact in processor clocks, or does the chip follow the mirror?
 
-**Why it matters** — Frame pacing, the timer-to-frame ratio that music drivers rely on, and audio/video drift over long sessions.
+**Why it matters** — The frame rate of every title: 50.0 Hz or about 50.27 Hz.
 
-**What the references say** — The Sacred Tech Scroll gives 50 Hz and 20 ms with events at 0, 3, 8, 10, 13 and 18 ms (doc-recalled). Mednafen's documentation quotes a rate slightly above 50 Hz (single-source, not re-read).
+**What the references say** — Sacred Tech Scroll, read in full on 2026-12-24 (doc-verified): 20 ms, 50 Hz, with both eyes at fixed times inside the frame. Mednafen 1.32.1 (`src/vb/vip.cpp:1393-1430`): four equal parts of 384 columns by 259 clocks, 397,824 clocks in all (single-source).
 
-**How it could be settled** — Measure FCLK on a console with a logic analyser over several minutes and units; read the reference emulator's documented constant in the spec ticket.
+**How it could be settled** — A capture of the servo clock or of the time between two FRAMESTART interrupts on a console.
 
-**Current implementation choice** — 400,000 processor clocks (20 ms) as a board constant in `top-vip`, isolated in one constant so the reference value can replace it.
+**Current implementation choice** — 400,000 clocks in one constant of `top-vip`, with the event times of the documentation.

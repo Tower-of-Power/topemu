@@ -304,3 +304,85 @@ fn malformed_windows_are_refused() {
     };
     assert_eq!(run(RFC_BASE, &huge.file()), Err(PatchError::OutputTooLarge));
 }
+
+/// A window whose data section is marked as compressed: one ADD of a byte.
+fn lzma_file(section: &[u8]) -> Vec<u8> {
+    let mut body = vec![1, 1];
+    for len in [section.len(), 1, 0] {
+        integer(len, &mut body);
+    }
+    body.extend(section);
+    body.push(2);
+    let mut file = vec![0xd6, 0xc3, 0xc4, 0, 1, 2, 0];
+    integer(body.len(), &mut file);
+    file.extend(body);
+    file
+}
+
+/// The start of an xz stream without a check, and one stored byte `!`.
+fn xz(dictionary: u8) -> Vec<u8> {
+    let mut stream = b"\xfd7zXZ\0\0\0".to_vec();
+    stream.extend(crc32fast::hash(&[0, 0]).to_le_bytes());
+    let block = [2, 0, 0x21, 1, dictionary, 0, 0, 0];
+    stream.extend(block);
+    stream.extend(crc32fast::hash(&block).to_le_bytes());
+    stream.extend([1, 0, 0, b'!']);
+    stream
+}
+
+#[test]
+fn a_small_patch_cannot_ask_for_much_memory() {
+    let section = |len: usize, stream: &[u8]| {
+        let mut section = Vec::new();
+        integer(len, &mut section);
+        section.extend(stream);
+        section
+    };
+    assert_eq!(run(b"", &lzma_file(&section(1, &xz(0)))).unwrap(), b"!");
+    // 28 is a dictionary of 64 MiB, 29 one of 96 MiB and 40 one of 4 GiB.
+    assert_eq!(run(b"", &lzma_file(&section(1, &xz(28)))).unwrap(), b"!");
+    for dictionary in [29, 40] {
+        assert_eq!(
+            run(b"", &lzma_file(&section(1, &xz(dictionary)))),
+            Err(PatchError::InvalidData("VCDIFF LZMA section"))
+        );
+    }
+    for len in [MAX_OUTPUT_BYTES + 1, usize::MAX >> 1] {
+        assert_eq!(
+            run(b"", &lzma_file(&section(len, &xz(0)))),
+            Err(PatchError::OutputTooLarge)
+        );
+    }
+    // More than one byte is claimed, and the stream has no more.
+    assert!(run(b"", &lzma_file(&section(2, &xz(0)))).is_err());
+}
+
+#[test]
+fn sizes_that_pass_the_integer_range_are_refused() {
+    let huge = [[0xff; 9].as_slice(), &[0x7f]].concat();
+    // A segment length, then the length of a window.
+    for indicator in [1, 0] {
+        let mut file = [FILE.as_slice(), &[indicator]].concat();
+        file.extend(&huge);
+        assert_eq!(run(RFC_BASE, &file), Err(PatchError::OffsetOverflow));
+    }
+    let largest = [[0xff; 8].as_slice(), &[0x7f]].concat();
+    // COPY and RUN of 2^63 - 1 bytes, and an address of the same value.
+    for (codes, addresses) in [
+        ([&[19], largest.as_slice()].concat(), vec![0]),
+        ([&[0], largest.as_slice()].concat(), vec![]),
+        (vec![20], largest.clone()),
+        (vec![52], largest.clone()),
+        (vec![36], largest.clone()),
+    ] {
+        let window = Window {
+            segment: Some((1, 16, 0)),
+            len: 4,
+            checksum: None,
+            data: b"",
+            codes: &codes,
+            addresses: &addresses,
+        };
+        assert!(run(RFC_BASE, &window.file()).is_err(), "{codes:?}");
+    }
+}

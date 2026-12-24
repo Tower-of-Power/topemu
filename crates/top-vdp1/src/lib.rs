@@ -24,8 +24,10 @@
 //! 02 FBCR  W  bit 4 EOS, bit 3 DIE, bit 2 DIL, bit 1 FCM, bit 0 FCT
 //! 04 PTMR  W  bits 1..0 PTM: 0 idle, 1 start now, 2 start at each frame change
 //! 06 EWDR  W  erase / write data (one 16-bit pixel or two 8-bit pixels)
-//! 08 EWLR  W  erase upper left: bits 14..9 X1 / 8, bits 8..0 Y1
-//! 0A EWRR  W  erase lower right: bits 15..9 X3 / 8, bits 8..0 Y3
+//! 08 EWLR  W  erase upper left: bits 14..9 X1, bits 8..0 Y1
+//! 0A EWRR  W  erase lower right: bits 15..9 X3, bits 8..0 Y3
+//!             X counts 8 pixels, or 16 with 8-bit pixels; the right edge is
+//!             X3 times the unit, minus 1 (pp. 47, 137)
 //! 0C ENDR  W  any write ends drawing
 //! 10 EDSR  R  bit 1 CEF (the list ended in this frame), bit 0 BEF (in the
 //!             frame before)
@@ -76,11 +78,13 @@
 //!    and on double plotting. Gouraud adds a per-corner signed offset to each
 //!    5-bit channel. These modes are defined only for RGB frame buffer
 //!    pixels. Official \[1].
-//! 5. **Frame change and erase.** With `FCM` = 0 the buffers change every
-//!    field (or every other field when the list is long) and the displayed
-//!    buffer is erased before it is drawn. With `FCM` = 1 software triggers
-//!    change and erase with `FCT` and `VBE`. Erase writes EWDR into the
-//!    rectangle EWLR..EWRR. Official \[1]; the lines at which the erase and
+//! 5. **Frame change and erase.** With `VBE`, `FCM` and `FCT` all 0 the
+//!    buffers change every field and the displayed buffer is erased before it
+//!    is drawn. `FCM` alone erases in the next field, `FCM` with `FCT`
+//!    changes in the next field, and all three erase in V-blank and then
+//!    change; the other combinations are prohibited. `FCM` and `FCT` take
+//!    effect at the field change. Erase writes EWDR into the rectangle
+//!    EWLR..EWRR. Official \[1] pp. 38 to 40; the lines at which the erase and
 //!    the change happen are U-4811 (filed with the timing work).
 //! 6. **Drawing takes time.** The draw-end signal goes to the SCU when the
 //!    list ends. The time per command and per pixel is not documented:
@@ -92,23 +96,22 @@
 //!
 //! - U-4810: edge stepping and plotting rule for forward-mapped shapes.
 //! - U-4812: drawing time per command and per pixel.
+//! - U-4813: whether the user clipping rectangle includes its edges.
+//! - U-4814: nested calls and returns without a call.
 //!
 //! ## References
 //!
-//! 1. Sega, *VDP1 User's Manual*: registers, command tables, drawing and
-//!    frame buffer chapters. Page numbers are owed (research ticket R-01 in
-//!    `docs/research/saturn/plan.md`).
+//! 1. Sega, *VDP1 User's Manual*, document ST-013-R3-061694: registers,
+//!    command tables, drawing and frame buffer chapters. Page numbers are the
+//!    printed ones.
 //! 2. Tower of Power, `docs/research/saturn/README.md` §4.2.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
-extern crate alloc;
+pub mod draw;
 
-use alloc::boxed::Box;
-use alloc::vec;
-
-use top_state::{StateError, Stateful, pod_struct};
+use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, ordered_blocks, pod_struct};
 
 /// VRAM size in bytes.
 pub const VRAM_BYTES: usize = 0x8_0000;
@@ -132,6 +135,14 @@ pub mod reg {
     pub const LOPR: u32 = 0x12;
     pub const COPR: u32 = 0x14;
     pub const MODR: u32 = 0x16;
+}
+
+/// EDSR bits.
+pub mod edsr {
+    /// The list ended in the frame before.
+    pub const BEF: u16 = 1 << 0;
+    /// The list ended in this frame.
+    pub const CEF: u16 = 1 << 1;
 }
 
 /// Frame buffer shape, TVMR bits 2..0. Official \[1].
@@ -509,15 +520,21 @@ impl Vdp1State {
     }
 
     /// The erase rectangle in pixels: left, top, right, bottom, both ends
-    /// included. Reading of \[1]: the horizontal fields count 8-pixel units.
+    /// included. The horizontal fields count 8 pixels, or 16 when a pixel is
+    /// 8 bits wide, and the right field names the unit after the last one.
+    /// `None` when that field is 0, which gives no last pixel. Official \[1]
+    /// pp. 47 and 137 for the units.
     #[must_use]
-    pub fn erase_rectangle(&self) -> (u32, u32, u32, u32) {
-        (
-            u32::from((self.ewlr >> 9) & 0x3F) * 8,
+    pub fn erase_rectangle(&self) -> Option<(u32, u32, u32, u32)> {
+        let (_, _, pixel_bytes) = FrameShape::from_tvmr(self.tvmr).geometry();
+        let unit = if pixel_bytes == 1 { 16 } else { 8 };
+        let right = (u32::from((self.ewrr >> 9) & 0x7F) * unit).checked_sub(1)?;
+        Some((
+            u32::from((self.ewlr >> 9) & 0x3F) * unit,
             u32::from(self.ewlr & 0x1FF),
-            u32::from((self.ewrr >> 9) & 0x7F) * 8,
+            right,
             u32::from(self.ewrr & 0x1FF),
-        )
+        ))
     }
 }
 
@@ -525,24 +542,37 @@ impl Vdp1State {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Effect {
     None,
-    /// PTMR was written with 1: start processing the list now.
+    /// PTMR was written with 1: the list started, call [`Vdp1::step_list`].
     StartDrawing,
-    /// ENDR was written: stop processing the list.
+    /// ENDR was written: the list stopped.
     EndDrawing,
 }
 
 /// Board identity of the fitted VDP1. Nothing varies between consoles that
 /// this model knows of; the type exists for the state contract.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct Config;
 
+const VRAM_ID: MemId = MemId {
+    path: [0; 4],
+    key: 1,
+};
+const FB0_ID: MemId = MemId {
+    path: [0; 4],
+    key: 2,
+};
+const FB1_ID: MemId = MemId {
+    path: [0; 4],
+    key: 3,
+};
+
 /// The VDP1.
-#[derive(Clone, Debug)]
 pub struct Vdp1 {
     config: Config,
     state: Vdp1State,
-    vram: Box<[u8]>,
-    frame_buffers: [Box<[u8]>; 2],
+    vram: MemBlock,
+    frame_buffer_0: MemBlock,
+    frame_buffer_1: MemBlock,
 }
 
 impl Vdp1 {
@@ -554,11 +584,9 @@ impl Vdp1 {
         Self {
             config,
             state: Vdp1State::power_on(),
-            vram: vec![0; VRAM_BYTES].into_boxed_slice(),
-            frame_buffers: [
-                vec![0; FRAME_BUFFER_BYTES].into_boxed_slice(),
-                vec![0; FRAME_BUFFER_BYTES].into_boxed_slice(),
-            ],
+            vram: MemBlock::new(VRAM_ID, MemClass::Volatile, VRAM_BYTES),
+            frame_buffer_0: MemBlock::new(FB0_ID, MemClass::Volatile, FRAME_BUFFER_BYTES),
+            frame_buffer_1: MemBlock::new(FB1_ID, MemClass::Volatile, FRAME_BUFFER_BYTES),
         }
     }
 
@@ -569,28 +597,49 @@ impl Vdp1 {
 
     #[must_use]
     pub fn vram(&self) -> &[u8] {
-        &self.vram
+        self.vram.bytes()
     }
 
-    pub fn vram_mut(&mut self) -> &mut [u8] {
-        &mut self.vram
+    /// Store `bytes` at byte address `address`, wrapped into VRAM. The bus
+    /// writes one, two or four bytes at an aligned address, which never cross
+    /// the end; a longer range that would is refused and returns `false`.
+    #[must_use = "a refused write is a core bug"]
+    pub fn write_vram(&mut self, address: u32, bytes: &[u8]) -> bool {
+        self.vram
+            .write((address as usize) & (VRAM_BYTES - 1), bytes)
     }
 
     /// The buffer the list is drawn into; the CPU's frame buffer window
     /// reaches this one.
     #[must_use]
     pub fn draw_buffer(&self) -> &[u8] {
-        &self.frame_buffers[usize::from(self.state.draw_buffer & 1)]
+        self.frame_buffer(self.state.draw_buffer)
     }
 
-    pub fn draw_buffer_mut(&mut self) -> &mut [u8] {
-        &mut self.frame_buffers[usize::from(self.state.draw_buffer & 1)]
+    /// Store `bytes` at byte address `address` of the draw buffer, wrapped
+    /// into it. Refused, returning `false`, when the range crosses its end.
+    #[must_use = "a refused write is a core bug"]
+    pub fn write_draw_buffer(&mut self, address: u32, bytes: &[u8]) -> bool {
+        let buffer = if self.state.draw_buffer & 1 == 0 {
+            &mut self.frame_buffer_0
+        } else {
+            &mut self.frame_buffer_1
+        };
+        buffer.write((address as usize) & (FRAME_BUFFER_BYTES - 1), bytes)
     }
 
     /// The buffer VDP2 reads as the sprite layer.
     #[must_use]
     pub fn display_buffer(&self) -> &[u8] {
-        &self.frame_buffers[usize::from(!self.state.draw_buffer & 1)]
+        self.frame_buffer(!self.state.draw_buffer)
+    }
+
+    fn frame_buffer(&self, number: u8) -> &[u8] {
+        if number & 1 == 0 {
+            self.frame_buffer_0.bytes()
+        } else {
+            self.frame_buffer_1.bytes()
+        }
     }
 
     /// The command table at VRAM byte address `address` (wrapped into VRAM
@@ -601,7 +650,7 @@ impl Vdp1 {
         let mut bytes = [0; COMMAND_BYTES];
         let base = (address as usize) & (VRAM_BYTES - 1) & !7;
         for (index, byte) in bytes.iter_mut().enumerate() {
-            *byte = self.vram[(base + index) & (VRAM_BYTES - 1)];
+            *byte = self.vram.bytes()[(base + index) & (VRAM_BYTES - 1)];
         }
         Command::parse(&bytes)
     }
@@ -624,26 +673,29 @@ impl Vdp1 {
     pub fn write(&mut self, offset: u32, value: u16) -> Effect {
         let s = &mut self.state;
         match offset {
-            reg::TVMR => {
-                s.tvmr = value & 0xF;
-                // VBE asks for an erase in the next V-blank (quirk 5).
-                s.erase_pending |= value & 8 != 0;
-            }
+            reg::TVMR => s.tvmr = value & 0xF,
             reg::FBCR => {
                 s.fbcr = value & 0x1F;
-                // FCM with FCT asks for a manual change (quirk 5).
+                // FCM alone asks for a manual erase and FCM with FCT for a
+                // manual change; VBE adds the V-blank erase to the change
+                // (quirk 5).
+                s.erase_pending |= value & 3 == 2;
                 s.change_pending |= value & 3 == 3;
             }
             reg::PTMR => {
                 s.ptmr = value & 3;
                 if s.ptmr == 1 {
+                    self.start_list();
                     return Effect::StartDrawing;
                 }
             }
             reg::EWDR => s.ewdr = value,
             reg::EWLR => s.ewlr = value & 0x7FFF,
             reg::EWRR => s.ewrr = value,
-            reg::ENDR => return Effect::EndDrawing,
+            reg::ENDR => {
+                s.drawing = false;
+                return Effect::EndDrawing;
+            }
             _ => {}
         }
         Effect::None
@@ -678,12 +730,23 @@ impl Stateful for Vdp1 {
             && st.draw_buffer <= 1;
         let walk_fits = (st.next_command as usize) < VRAM_BYTES
             && (st.return_command as usize) < VRAM_BYTES
-            && st.next_command & 7 == 0
-            && st.return_command & 7 == 0;
+            && st.next_command % 8 == 0
+            && st.return_command % 8 == 0;
         if registers_fit && walk_fits {
             Ok(())
         } else {
             Err(StateError::InvalidScalar)
         }
     }
+
+    ordered_blocks!(
+        vram => VRAM_ID,
+        frame_buffer_0 => FB0_ID,
+        frame_buffer_1 => FB1_ID,
+    );
 }
+
+#[cfg(test)]
+mod draw_tests;
+#[cfg(test)]
+mod tests;

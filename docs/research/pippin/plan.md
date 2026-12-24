@@ -305,7 +305,7 @@ shared phases): F (7), C (27), and 11 of S and B: **45**.
 1. **Board knowledge.** The memory map, interrupt numbers, DMA assignment and
    video registers are not established from documentation in this session.
    If the developer notes do not cover the Pippin-specific ASICs, the only
-   source is a reference emulator read by a research agent, and its Pippin
+   source is a reference emulator, and its Pippin
    support may itself be incomplete. Mitigation: G1 and G2; the decode table
    never guesses.
 2. **Speed.** A 66 MHz processor with an MMU, running a 68k emulator that

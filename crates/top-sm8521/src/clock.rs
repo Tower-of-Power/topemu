@@ -18,6 +18,13 @@ pub const WARM_UP: u8 = 0x03;
 
 /// The frequency of the sub oscillator in hertz.
 pub const SUB_CLOCK_HZ: u32 = 32_768;
+/// The frequency of the main oscillator in hertz, `single-source (MAME)`
+/// \[4] (U-4420). One period is one tick of the console's time base.
+pub const MAIN_CLOCK_HZ: u32 = 11_059_200;
+/// One sub-oscillator period is 337.5 ticks, so the ratio is kept in
+/// half ticks.
+pub const HALF_TICKS_PER_SUB_PERIOD: u32 = 2 * MAIN_CLOCK_HZ / SUB_CLOCK_HZ;
+const _: () = assert!(HALF_TICKS_PER_SUB_PERIOD * SUB_CLOCK_HZ == 2 * MAIN_CLOCK_HZ);
 /// Main-oscillator periods of the warm-up after a hardware reset, spent
 /// in HALT.
 pub const RESET_WARM_UP_PERIODS: u32 = 1 << 18;
@@ -81,6 +88,20 @@ impl ClockControl {
         match system_clock(self.register) {
             Some(SystemClock::Main { divider }) => Some(divider),
             Some(SystemClock::Sub) | None => None,
+        }
+    }
+
+    /// Ticks in one system-clock cycle for every register value.
+    ///
+    /// A cycle on the sub oscillator is two of its periods, a whole
+    /// number of ticks. The two codes that are not allowed run at the
+    /// reset speed here (`inferred`).
+    #[must_use]
+    pub const fn ticks(self) -> u32 {
+        match system_clock(self.register) {
+            Some(SystemClock::Main { divider }) => divider as u32,
+            Some(SystemClock::Sub) => HALF_TICKS_PER_SUB_PERIOD,
+            None => 32,
         }
     }
 }

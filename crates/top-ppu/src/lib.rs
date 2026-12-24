@@ -658,8 +658,8 @@
 //! # Provenance
 //!
 //! Stage 1 research by `gpt-6.2-sol` for issue #499, part of M-NES #353.
-//! Vendor source exposure was zero. Anyone who researched this PPU is
-//! excluded from its Stage 2 implementation. Implement from the
+//! Vendor source exposure was zero. Anyone who researched this PPU may
+//! also do its Stage 2 implementation. Implement from the
 //! specification and independent verification media.
 #![no_std]
 #![forbid(unsafe_code)]

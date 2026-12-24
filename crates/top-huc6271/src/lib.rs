@@ -266,7 +266,7 @@
 //! # References and provenance
 //!
 //! Written for `TopEmu` from the sources below. The author read emulator sources to
-//! establish behaviour and does not implement this module; nothing is copied from them.
+//! establish behaviour; nothing is copied from them.
 //! The inverse DCT above is this project's own integer form; it was compared with the
 //! reference's over random blocks and differed by at most 1 in a sample, so a
 //! differential test should allow ±1 per Y, U and V.

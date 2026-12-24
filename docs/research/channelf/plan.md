@@ -23,7 +23,7 @@
 | D11 | **Cartridge images:** raw image at `0800` and the `.chf` container. Board type comes from the container, else from a hash table, else standard. | Heuristics on raw content for the RAM boards: unreliable for 1-bit serial RAM. |
 | D12 | **The 3851 and 3853 timers and interrupt logic are implemented**, although the console wires neither PSU's interrupt pins: the INT REQ line reaches the cartridge connector, and the chess board has a 3853. | Leaving them out until a title needs them: homebrew can use them, and the chips are documented completely. |
 | D13 | **The hand controller is one device with eight switches** (four directions, twist both ways, pull, push), detachable on the profiles that had a connector. Default mapping: directions on the stick or pad, twist on the shoulder buttons, pull and push on two face buttons; a second layout puts twist and pull/push on the right stick. | Treating twist or plunger as analogue: they are switches. |
-| D14 | **Tests are ours.** No F8 test suite exists, so instruction vectors are generated from the manual tables in the processor header, plus the manuals' worked examples; differential traces against the reference are research-side only. | Waiting for a third-party suite: there is none. |
+| D14 | **Tests are ours.** No F8 test suite exists, so instruction vectors are generated from the manual tables in the processor header, plus the manuals' worked examples; differential traces against the reference are research evidence, not tests. | Waiting for a third-party suite: there is none. |
 
 ## Crate map
 
@@ -64,7 +64,7 @@ Dependency order. Sizes: S up to half a day of an agent, M a day, L more.
 | 16 | CHF-CART3: chess board (RAM, light) and multi-cartridge | S | 10 | |
 | 17 | CHF-MODEL2: System II profile and the SL90025 set | M | 11 | Q2, Q5 |
 | 18 | CHF-PAL1: PAL first and second generation profiles | M | 11 | Q1, Q2, Q8 |
-| 19 | CHF-ORACLE: research-side reference recipe and differential traces | S | 1 | |
+| 19 | CHF-ORACLE: reference recipe and differential traces | S | 1 | |
 | 20 | CHF-FIN: library check by hash, throughput figure, achievements/cheats/movie hooks, epic close | S | 13–18 | |
 | 21 | CHF-REF1: reference read that settles the open questions (PAL and System II timing, palette, tone, RAM board wiring, processor gaps) | M | 1 | First milestone |
 | — | Optional: open firmware feasibility note | L | 20 | Not in the count |

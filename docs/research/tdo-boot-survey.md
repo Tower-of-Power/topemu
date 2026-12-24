@@ -5,7 +5,7 @@
 - **Tracking:** [#905](https://github.com/Tower-of-Power/topemu/issues/905), cut T2 of the [design note](tdo-open-firmware.md). Results are used by the [boot specification](../specs/3do-open-firmware-boot.md).
 - **Status:** complete for the 623 dumps in the maintainer's private set.
 
-**Provenance.** The author has read archived vendor source and must not implement the open ROM. No title, file name, disc content or address inside a kernel image is recorded here. Discs are named by the SHA-1 of the dump's data. Kernels are named by the first 10 digits of the SHA-1 of the stored image.
+**Provenance.** The author has read archived vendor source. No title, file name, disc content or address inside a kernel image is recorded here. Discs are named by the SHA-1 of the dump's data. Kernels are named by the first 10 digits of the SHA-1 of the stored image.
 
 ## Method
 

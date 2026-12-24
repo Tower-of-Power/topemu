@@ -268,7 +268,7 @@
 //!     rows for payloads `65b723b470d287af51e9888813149c43fb11ac26` and
 //!     `7825c1946e3c7492fa9bbfae33029cd68c0d1135`.
 //!
-//! These notes were authored on the research side of the clean-room process.
+//! These notes are research written under the clean-room policy.
 //! The pinned references are evidence for the prose specification.
 
 use alloc::vec;

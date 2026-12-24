@@ -7,6 +7,7 @@ use crate::limits::HEAP_BYTES;
 use crate::module::{FileKind, InfoError, LoadError, check_flat_size, parse_info};
 use crate::object::{GateRange, IAPPLET, IBASE, Interface, SOURCED, slot_of};
 use crate::state::Runtime;
+use crate::storage::{fits_save_quota, is_save_path};
 
 #[test]
 fn key_map_and_function_agree() {
@@ -97,4 +98,15 @@ fn runtime_starts_with_no_timer() {
     assert_eq!(runtime.clock.time_base_ms, 1_234);
     assert_eq!(runtime.clock.uptime_ms, 0);
     assert!(runtime.timers.iter().all(|t| !t.active));
+}
+
+#[test]
+fn save_data_rules() {
+    assert!(is_save_path("udata"));
+    assert!(is_save_path("udata/slot1"));
+    assert!(!is_save_path("udata2/slot1"));
+    assert!(!is_save_path("data/udata"));
+    assert!(fits_save_quota(65_535, 1));
+    assert!(!fits_save_quota(65_536, 1));
+    assert!(!fits_save_quota(u32::MAX, 1));
 }
