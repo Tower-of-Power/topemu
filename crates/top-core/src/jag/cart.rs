@@ -47,7 +47,7 @@ pub(super) const EEPROM: MemId = MemId {
     key: 16,
 };
 pub(super) const SKUNKBOARD: ([u8; 4], [u8; 4]) = (*b"JSKB", [6, 1, 0, 0]);
-pub(super) const SKUNKBOARD_VERSION: u16 = 1;
+pub(super) const SKUNKBOARD_VERSION: u16 = 2;
 pub(super) const GAMEDRIVE: ([u8; 4], [u8; 4]) = (*b"JGDV", [6, 2, 0, 0]);
 pub(super) const GAMEDRIVE_VERSION: u16 = 1;
 /// Firmware and ASIC versions: the oldest firmware that programs accept.
@@ -106,6 +106,7 @@ pub struct Cartridge {
     sha1: [u8; 20],
     profile: CartridgeProfile,
     board: CartridgeBoard,
+    host: bool,
 }
 
 impl Cartridge {
@@ -129,7 +130,21 @@ impl Cartridge {
                 eeprom: None,
             },
             board: CartridgeBoard::Skunkboard,
+            host: false,
         })
+    }
+
+    /// Connect a computer that shows a Skunkboard program's text. The program
+    /// can tell, so this is another machine. Other boards ignore it.
+    #[must_use]
+    pub fn with_host_console(mut self) -> Self {
+        self.host = self.board == CartridgeBoard::Skunkboard;
+        self
+    }
+
+    #[must_use]
+    pub const fn has_host_console(&self) -> bool {
+        self.host
     }
 
     /// A GameDrive with this image loaded, without a memory card. A copier
@@ -149,6 +164,7 @@ impl Cartridge {
             // As for the Skunkboard, the length keeps the identities apart.
             profile: profile(sha1, MEMORY_LEN),
             board: CartridgeBoard::GameDrive,
+            host: false,
         })
     }
 
@@ -188,6 +204,7 @@ impl Cartridge {
             sha1,
             profile: profile(sha1, bytes.len()),
             board: CartridgeBoard::Standard,
+            host: false,
         })
     }
 
@@ -203,6 +220,7 @@ impl Cartridge {
             image: Image::new(&bytes),
             sha1,
             board: CartridgeBoard::Standard,
+            host: false,
         }
     }
 
@@ -265,12 +283,16 @@ impl Cart {
         let block = |path, key| MemId { path, key };
         let fitted = |board| cartridge.as_ref().filter(|cart| cart.board == board);
         let skunkboard = fitted(CartridgeBoard::Skunkboard).and_then(|cart| {
-            Skunkboard::new(
+            let mut board = Skunkboard::new(
                 &cart.image.bytes,
                 grid.ticks_per_second(),
                 block(SKUNKBOARD.1, 16),
                 block(SKUNKBOARD.1, 17),
-            )
+            )?;
+            if cart.host {
+                board.attach_host();
+            }
+            Some(board)
         });
         let gamedrive = fitted(CartridgeBoard::GameDrive).and_then(|cart| {
             GameDrive::new(
@@ -286,6 +308,17 @@ impl Cart {
             eeprom,
             skunkboard,
             gamedrive,
+        }
+    }
+
+    /// Hand over the text a program sent to the connected computer.
+    pub fn publish_text(&mut self, sink: &mut impl top_bus::av::FrameSink) {
+        let sent = [
+            self.skunkboard.as_mut().map(Skunkboard::take_text),
+            self.gamedrive.as_mut().map(GameDrive::take_text),
+        ];
+        for (at, byte) in sent.into_iter().flatten().flatten() {
+            sink.debug_log(at, None, &[byte]);
         }
     }
 

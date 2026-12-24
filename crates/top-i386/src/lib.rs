@@ -30,6 +30,7 @@
 //! | [`mod@fetch`] | instruction fetch through the code segment |
 //! | [`mod@decode`] | instruction decoder |
 //! | [`mod@execute`] | execution of one instruction |
+//! | [`disasm`] | text of one instruction |
 //! | [timing] | instruction clocks, bus and prefetch |
 //!
 //! # Register map
@@ -488,6 +489,7 @@ pub mod access;
 mod bus;
 pub mod decode;
 pub mod descriptor;
+pub mod disasm;
 pub mod exception;
 pub mod execute;
 pub mod fetch;
@@ -499,6 +501,7 @@ pub mod timing;
 pub use access::{Fault, Intent, Port};
 pub use bus::{Bus, Cycle, Purpose, Reply, cycles};
 pub use decode::{Instruction, Source, Stop, decode};
+pub use disasm::{Line, disassemble};
 pub use exception::Exception;
 pub use execute::{Step, step};
 pub use fetch::fetch;

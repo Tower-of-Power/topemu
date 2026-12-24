@@ -753,6 +753,117 @@ fn a_skunkboard_is_another_machine_and_starts_from_its_saved_flash() {
     assert!(start(&firmware).is_err());
 }
 
+/// A program that waits for the host, sends a text and asks for a line.
+#[test]
+fn a_connected_computer_gets_the_text_once_and_answers() {
+    use super::ExecutionProfile;
+
+    #[derive(Default)]
+    struct Text(Vec<u8>);
+    impl top_bus::av::FrameSink for Text {
+        fn span(&mut self, _: top_bus::av::Span, _: &[top_bus::av::PixelCode]) {}
+        fn debug_log(&mut self, _: u64, _: Option<u8>, text: &[u8]) {
+            self.0.extend_from_slice(text);
+        }
+    }
+    struct Silent;
+    impl top_bus::av::AudioSink for Silent {
+        fn push(&mut self, _: top_bus::av::PcmBatch<'_>) {}
+    }
+
+    let mut code = Vec::new();
+    let store = |code: &mut Vec<u8>, writes: &[(u32, u16)]| {
+        for (addr, value) in writes {
+            code.extend_from_slice(&[0x33, 0xfc]);
+            code.extend_from_slice(&value.to_be_bytes());
+            code.extend_from_slice(&addr.to_be_bytes());
+        }
+    };
+    // Set the address and read the word there until it has this value.
+    let wait = |code: &mut Vec<u8>, addr: u16, value: u16| {
+        store(code, &[(0x00c0_0000, addr)]);
+        code.extend_from_slice(&[0x0c, 0x79]); // CMPI.W #value,$800000
+        code.extend_from_slice(&value.to_be_bytes());
+        code.extend_from_slice(&0x0080_0000_u32.to_be_bytes());
+        code.extend_from_slice(&[0x66, 0xee]); // BNE to the address write
+    };
+    store(
+        &mut code,
+        &[
+            (0x00f0_0000, 0x001b),
+            (0x00f0_0002, 0x100c),
+            (0x00c0_0000, 0x7bad),
+            (0x00c0_0000, 0x4004),
+        ],
+    );
+    wait(&mut code, 0x27ea, 0xffff);
+    store(
+        &mut code,
+        &[
+            (0x00c0_0000, 0x1800),
+            (0x0080_0000, 0x4869),
+            (0x0080_0000, 0x0000),
+            (0x00c0_0000, 0x27ea),
+            (0x0080_0000, 3),
+        ],
+    );
+    wait(&mut code, 0x27ea, 0xffff);
+    store(
+        &mut code,
+        &[
+            (0x00c0_0000, 0x1800),
+            (0x0080_0000, 0xffff),
+            (0x0080_0000, 2),
+            (0x00c0_0000, 0x27ea),
+            (0x0080_0000, 4),
+        ],
+    );
+    wait(&mut code, 0x37ea, 1);
+    store(&mut code, &[(0x0000_1000, 0x600d)]);
+    code.extend_from_slice(&[0x60, 0xfe]);
+
+    let mut firmware = firmware(Profile::default());
+    let mut rom = firmware.console.bytes.to_vec();
+    rom[0x100..0x100 + code.len()].copy_from_slice(&code);
+    firmware.console = Image::new(&rom);
+    let board = super::Cartridge::skunkboard(&[0; 0x2000]).unwrap();
+    let start = |host: bool, execution| {
+        let board = board.clone();
+        let board = if host {
+            board.with_host_console()
+        } else {
+            board
+        };
+        power_on_with_profile(firmware.clone(), Some(board), execution)
+    };
+    for execution in [ExecutionProfile::Exact, ExecutionProfile::Play] {
+        let mut plain = start(false, execution);
+        let mut system = start(true, execution);
+        assert_ne!(plain.jag_state_identity().0, system.jag_state_identity().0);
+        // Ten of the host's polls.
+        let end = system.jag_timebase().ticks_per_second() / 100;
+        let mut text = Text::default();
+        for sys in [&mut plain, &mut system] {
+            let mut slot = sys.slot();
+            while sys.cut().edge < end {
+                let next = sys.cut().edge + end / 16;
+                let next = sys.jag_turn_cut(Time::jag(next)).unwrap();
+                sys.jag_run_until_av(&mut Play, next, &mut slot, &mut text, &mut Silent);
+            }
+        }
+        assert_eq!(plain.jag_dram()[0x1000..0x1002], [0, 0]);
+        assert_eq!(system.jag_dram()[0x1000..0x1002], [0x60, 0x0d]);
+        assert_eq!(text.0, b"Hi");
+
+        let file = file_image(&system);
+        let mut fresh = start(true, execution);
+        let mut tools = fresh.jag_file_tools().unwrap();
+        fresh.jag_load_file(&file, &mut tools).unwrap();
+        assert_eq!(position(&fresh), position(&system));
+        assert!(plain.jag_load_file(&file, &mut tools).is_err());
+    }
+}
+
 /// Code that asks a GameDrive for its versions, then uses its paging and write
 /// enable through the block at `$E01000`.
 fn gamedrive_system(execution: super::ExecutionProfile) -> System<Jag> {

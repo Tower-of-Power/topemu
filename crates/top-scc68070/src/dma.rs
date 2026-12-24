@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! DMA channels and MMU registers of the SCC68070.
+//! DMA controller of the SCC68070.
 //!
 //! # Register map
 //!
@@ -9,44 +9,67 @@
 //! |---|---|---|
 //! | `00` | `CSR` channel status | 7 operation complete, 5 normal device termination, 4 error, 3 channel active. Write 1 to clear 7, 5 and 4 |
 //! | `01` | `CER` channel error | error code; cleared when the error bit is cleared |
-//! | `04` | `DCR` device control | |
-//! | `05` | `OCR` operation control | |
-//! | `06` | `SCR` sequence control | |
-//! | `07` | `CCR` channel control | 7 start, 4 abort, 3 interrupt enable, 2–0 interrupt level |
+//! | `04` | `DCR` device control | 7 request mode (0 burst, 1 cycle steal), 5–4 device type (`00` addressed by `DAC`, `11` addressed by the acknowledge line, others reserved), 3 device port size (0 byte, 1 word; channel 2). On channel 1 bit 3 reads 1 when either size bit of `OCR` is set |
+//! | `05` | `OCR` operation control | 7 direction (0 memory to device), 5–4 operand size (`00` byte, `01` word, others reserved); bit 1 reads 1 |
+//! | `06` | `SCR` sequence control | channel 2 only: 3–2 memory address count, 1–0 device address count (`00` fixed, `01` up, others reserved) |
+//! | `07` | `CCR` channel control | 7 start, 4 abort (reads 0), 3 interrupt enable, 2–0 interrupt level |
 //! | `0A`–`0B` | `MTC` transfer count | word |
 //! | `0C`–`0F` | `MAC` memory address | long, 24 bits implemented |
 //! | `14`–`17` | `DAC` device address | long, channel 2 only |
 //! | `2D` | `CPR` channel priority | dummy: reads `00` on channel 1 and `01` on channel 2 |
 //!
-//! MMU: `8000` status (read-only), `8001` control (bit 7 enable, bit 6
-//! selects 128 or 8 segments), then eight descriptors of 8 bytes from
-//! `8040`: `+0` attributes (word), `+2` length (word), `+5` segment number
-//! (byte), `+6` base (word).
-//!
-//! Official \[1] §14.
+//! Official \[1] §8.5 and §14. Unused bits read as their default value
+//! whatever was written.
 //!
 //! # Behaviour and quirks
 //!
 //! 1. **Reserved bytes.** Reserved locations inside a DMA block read as all
 //!    ones.
 //! 2. **Error codes.** `02` timing error, `09` memory bus error, `0A` device
-//!    bus error, `11` software abort. From a published register list \[2]
-//!    (medium confidence).
-//! 3. **Memory to memory.** Only channel 2 can do it; channel 1 has no
-//!    device address register.
-//! 4. **MMU cost.** With the MMU enabled every external bus cycle of the
-//!    processor takes one more clock. A fault raised by the MMU sets `BM` in
-//!    the special status word.
-//! 5. **Not modelled yet.** The transfer engine, the request and acknowledge
-//!    pins, and address translation are later tickets. The fields of `DCR`,
-//!    `OCR`, `SCR` and of the segment attributes are transcribed with them.
+//!    bus error, `11` software abort. Official \[1] Table 44.
+//! 3. **Memory to memory.** Only channel 2 has a device address. With device
+//!    type `00` it moves each operand with a read cycle and a write cycle;
+//!    with type `11` one cycle moves it between memory and the acknowledged
+//!    device.
+//! 4. **Addresses are physical.** DMA cycles do not go through the MMU.
+//!    Official \[1] §7.1.
+//! 5. **Start.** Writing 1 to `CCR` bit 7 clears pending requests and sets
+//!    the active flag; the start bit itself reads 0 again. A start while any
+//!    `CSR` bit is set is a timing error. Official \[1] §8.4.1, Table 44.
+//!    What a timing error does beyond the error flag and code is not stated
+//!    ([U-4610]); here it sets those two and nothing else, so a running
+//!    operation goes on.
+//! 6. **One operand.** Each operand lowers `MTC` by one and steps the address
+//!    counters by 1 (byte) or 2 (word) when they count. A word operand on a
+//!    byte port takes two device cycles, and the device address steps by 2 at
+//!    each of them, so the bytes stay on one half of the bus. Official \[1]
+//!    §8.5.2, §8.5.5.
+//! 7. **End.** The operation ends when `MTC` reaches zero, when the device
+//!    asserts `DONE` during its acknowledge (also sets normal device
+//!    termination), on a bus error, or by software abort. Every end sets
+//!    operation complete and clears active; the last two set error and the
+//!    code. Official \[1] §8.4.3, §8.4.4, §8.5.6.
+//! 8. **Interrupt.** The channel requests its interrupt while operation
+//!    complete is set, if enabled. Official \[1] §8.4.6.
+//! 9. **Order.** Channel 1 comes before channel 2, then external masters,
+//!    then the processor. Official \[1] §8.3.
+//! 10. **Transfer count of zero.** Decrementing first gives 65536 operands.
+//!     Inferred; not stated ([U-4610]).
+//!
+//! This module decides what the next operand is; the bus owner performs the
+//! cycles, because only it knows the devices behind the acknowledge lines and
+//! how long a cycle takes.
+//!
+//! # Known unknowns
+//!
+//! - [U-4610]: start errors, abort while idle, a transfer count of zero.
 //!
 //! # References
 //!
 //! - \[1] Philips Semiconductors, *SCC68070 Product specification*, April
-//!   1993, §14 and the DMA and MMU sections.
-//! - \[2] Chipdir register list for the 68070 (archived copy cited in
-//!   `docs/research/cdi/scc68070.md`).
+//!   1993, §7.1, §8 (pages 45–56), §14.
+//!
+//! [U-4610]: ../../../docs/unknowns/U-4610-cdi-scc68070-dma-start-rules.md
 
 use top_state::pod_struct;
 
@@ -75,6 +98,24 @@ pub const CCR_ABORT: u8 = 0x10;
 pub const CCR_INTERRUPT_ENABLE: u8 = 0x08;
 pub const CCR_LEVEL: u8 = 0x07;
 
+/// `DCR` bits.
+pub const DCR_CYCLE_STEAL: u8 = 0x80;
+pub const DCR_DEVICE_TYPE: u8 = 0x30;
+pub const DCR_WORD_PORT: u8 = 0x08;
+
+/// `OCR` bits.
+pub const OCR_TO_MEMORY: u8 = 0x80;
+pub const OCR_SIZE: u8 = 0x30;
+pub const OCR_WORD: u8 = 0x10;
+/// Bit that reads 1.
+pub const OCR_ONES: u8 = 0x02;
+
+/// `SCR` fields and their only counting code.
+pub const SCR_MEMORY: u8 = 0x0c;
+pub const SCR_MEMORY_UP: u8 = 0x04;
+pub const SCR_DEVICE: u8 = 0x03;
+pub const SCR_DEVICE_UP: u8 = 0x01;
+
 /// `CER` codes (quirk 2).
 pub const CER_TIMING: u8 = 0x02;
 pub const CER_MEMORY_BUS: u8 = 0x09;
@@ -83,6 +124,40 @@ pub const CER_SOFTWARE_ABORT: u8 = 0x11;
 
 /// Implemented bits of the address counters.
 pub const ADDRESS_MASK: u32 = 0x00ff_ffff;
+
+/// Where the device side of an operand is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Device {
+    /// Behind the channel's acknowledge line: one bus cycle per operand.
+    Acknowledged,
+    /// At an address: a read cycle and a write cycle per operand. On a byte
+    /// port a word operand takes two device cycles; the second one is at
+    /// `address + 2` when the address counts and at `address` when it does
+    /// not (quirk 6).
+    Addressed {
+        address: u32,
+        counts: bool,
+        word_port: bool,
+    },
+}
+
+/// The next transfer of an active channel.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Operand {
+    /// True from device to memory.
+    pub to_memory: bool,
+    /// True for a word, false for a byte.
+    pub word: bool,
+    pub memory_address: u32,
+    pub device: Device,
+}
+
+/// Which side of a transfer met a bus error.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BusSide {
+    Memory,
+    Device,
+}
 
 /// Registers of one DMA channel.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -136,9 +211,16 @@ impl DmaChannel {
         match offset {
             0x00 => self.status,
             0x01 => self.error,
-            0x04 => self.device_control,
-            0x05 => self.operation_control,
-            0x06 => self.sequence_control,
+            0x04 if channel != 0 => self.device_control & 0xb8,
+            0x04 => {
+                let sized = self.operation_control & OCR_SIZE != 0;
+                (self.device_control & 0xb0) | if sized { DCR_WORD_PORT } else { 0 }
+            }
+            0x05 => (self.operation_control & (OCR_TO_MEMORY | OCR_SIZE)) | OCR_ONES,
+            // Channel 1 always counts its memory address up; that its fixed
+            // field reads as the counting code is inferred.
+            0x06 if channel == 0 => SCR_MEMORY_UP,
+            0x06 => self.sequence_control & (SCR_MEMORY | SCR_DEVICE),
             0x07 => self.channel_control,
             0x0a..=0x0b => self.transfer_count.to_be_bytes()[(offset - 0x0a) as usize],
             0x0c..=0x0f => self.memory_address.to_be_bytes()[(offset - 0x0c) as usize],
@@ -164,7 +246,7 @@ impl DmaChannel {
             0x04 => self.device_control = value,
             0x05 => self.operation_control = value,
             0x06 => self.sequence_control = value,
-            0x07 => self.channel_control = value,
+            0x07 => self.write_channel_control(value),
             0x0a..=0x0b => {
                 let mut bytes = self.transfer_count.to_be_bytes();
                 bytes[(offset - 0x0a) as usize] = value;
@@ -196,11 +278,114 @@ impl DmaChannel {
         }
     }
 
-    /// True while a status flag that can interrupt is set. Which flags
-    /// request the interrupt is inferred from their names (quirk 5).
+    /// Quirks 5 and 7: an abort also drops a start in the same write.
+    const fn write_channel_control(&mut self, value: u8) {
+        self.channel_control = value & (CCR_INTERRUPT_ENABLE | CCR_LEVEL);
+        if value & CCR_ABORT != 0 {
+            if self.active() {
+                self.fail(CER_SOFTWARE_ABORT);
+            }
+        } else if value & CCR_START != 0 {
+            if self.status == 0 {
+                self.status = CSR_ACTIVE;
+            } else {
+                self.status |= CSR_ERROR;
+                self.error = CER_TIMING;
+            }
+        }
+    }
+
+    const fn fail(&mut self, code: u8) {
+        self.status = (self.status & !CSR_ACTIVE) | CSR_COMPLETE | CSR_ERROR;
+        self.error = code;
+    }
+
+    /// True from the start until the operation ends.
+    #[must_use]
+    pub const fn active(&self) -> bool {
+        self.status & CSR_ACTIVE != 0
+    }
+
+    /// True when the device asks for each operand separately; false when one
+    /// request may move several operands over consecutive cycles.
+    #[must_use]
+    pub const fn cycle_steal(&self) -> bool {
+        self.device_control & DCR_CYCLE_STEAL != 0
+    }
+
+    /// The transfer the channel does at its next request, `None` while it is
+    /// idle. `channel` is 0 or 1.
+    #[must_use]
+    pub const fn operand(&self, channel: u8) -> Option<Operand> {
+        if !self.active() {
+            return None;
+        }
+        Some(Operand {
+            to_memory: self.operation_control & OCR_TO_MEMORY != 0,
+            word: self.word(),
+            memory_address: self.memory_address,
+            device: if self.addressed(channel) {
+                Device::Addressed {
+                    address: self.device_address,
+                    counts: self.sequence_control & SCR_DEVICE == SCR_DEVICE_UP,
+                    word_port: self.device_control & DCR_WORD_PORT != 0,
+                }
+            } else {
+                Device::Acknowledged
+            },
+        })
+    }
+
+    const fn word(&self) -> bool {
+        self.operation_control & OCR_SIZE == OCR_WORD
+    }
+
+    const fn addressed(&self, channel: u8) -> bool {
+        channel != 0 && self.device_control & DCR_DEVICE_TYPE == 0
+    }
+
+    /// The operand moved. `device_done` is the `DONE` line driven by the
+    /// device during its acknowledge. Returns true when the transfer count
+    /// ran out, which is when the chip drives `DONE` itself.
+    pub const fn complete(&mut self, channel: u8, device_done: bool) -> bool {
+        if !self.active() {
+            return false;
+        }
+        let step = if self.word() { 2 } else { 1 };
+        if channel == 0 || self.sequence_control & SCR_MEMORY == SCR_MEMORY_UP {
+            self.memory_address = (self.memory_address + step) & ADDRESS_MASK;
+        }
+        if self.addressed(channel) && self.sequence_control & SCR_DEVICE == SCR_DEVICE_UP {
+            let split = self.word() && self.device_control & DCR_WORD_PORT == 0;
+            let step = if split { 2 * step } else { step };
+            self.device_address = (self.device_address + step) & ADDRESS_MASK;
+        }
+        self.transfer_count = self.transfer_count.wrapping_sub(1);
+        let exhausted = self.transfer_count == 0;
+        if exhausted || device_done {
+            self.status = (self.status & !CSR_ACTIVE) | CSR_COMPLETE;
+        }
+        if device_done {
+            self.status |= CSR_DEVICE_TERMINATION;
+        }
+        exhausted
+    }
+
+    /// A cycle of the operand ended in a bus error without a rerun.
+    pub const fn bus_error(&mut self, side: BusSide) {
+        if self.active() {
+            self.fail(match side {
+                BusSide::Memory => CER_MEMORY_BUS,
+                BusSide::Device => CER_DEVICE_BUS,
+            });
+        }
+    }
+
+    /// The condition of the channel's interrupt (quirk 8). The level is 0
+    /// while the interrupt is disabled.
     #[must_use]
     pub const fn interrupt(&self) -> bool {
-        self.status & (CSR_COMPLETE | CSR_DEVICE_TERMINATION | CSR_ERROR) != 0
+        self.status & CSR_COMPLETE != 0
     }
 
     #[must_use]
@@ -216,133 +401,5 @@ impl DmaChannel {
     #[must_use]
     pub const fn device_address(&self) -> u32 {
         self.device_address
-    }
-}
-
-/// `MCR` bits.
-pub const MCR_ENABLE: u8 = 0x80;
-pub const MCR_SEGMENTS_128: u8 = 0x40;
-
-/// One MMU segment descriptor.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Segment {
-    pub attributes: u16,
-    pub length: u16,
-    pub number: u8,
-    pub base: u16,
-}
-
-pod_struct!(Segment {
-    1 => attributes: u16,
-    2 => length: u16,
-    3 => number: u8,
-    4 => base: u16,
-});
-
-impl Default for Segment {
-    fn default() -> Self {
-        Self::CLEARED
-    }
-}
-
-impl Segment {
-    /// A descriptor with every field zero.
-    pub const CLEARED: Self = Self {
-        attributes: 0,
-        length: 0,
-        number: 0,
-        base: 0,
-    };
-}
-
-/// MMU registers.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Mmu {
-    status: u8,
-    control: u8,
-    segments: [Segment; 8],
-}
-
-pod_struct!(Mmu {
-    1 => status: u8,
-    2 => control: u8,
-    3 => segments: [Segment; 8],
-});
-
-impl Default for Mmu {
-    fn default() -> Self {
-        Self::RESET
-    }
-}
-
-impl Mmu {
-    /// Translation off, descriptors zero.
-    pub const RESET: Self = Self {
-        status: 0,
-        control: 0,
-        segments: [Segment::CLEARED; 8],
-    };
-
-    /// True when translation is on (and bus cycles take one more clock).
-    #[must_use]
-    pub const fn enabled(&self) -> bool {
-        self.control & MCR_ENABLE != 0
-    }
-
-    #[must_use]
-    pub const fn status(&self) -> u8 {
-        self.status
-    }
-
-    #[must_use]
-    pub const fn control(&self) -> u8 {
-        self.control
-    }
-
-    pub const fn write_control(&mut self, value: u8) {
-        self.control = value;
-    }
-
-    /// Descriptor `index` (0–7).
-    #[must_use]
-    pub const fn segment(&self, index: u8) -> &Segment {
-        &self.segments[(index & 7) as usize]
-    }
-
-    /// Reads byte `offset` (0–7) of descriptor `index`. Byte 4 is not
-    /// assigned and reads as written zero.
-    #[must_use]
-    pub const fn read_descriptor(&self, index: u8, offset: u8) -> u8 {
-        let segment = self.segment(index);
-        match offset & 7 {
-            0 => segment.attributes.to_be_bytes()[0],
-            1 => segment.attributes.to_be_bytes()[1],
-            2 => segment.length.to_be_bytes()[0],
-            3 => segment.length.to_be_bytes()[1],
-            5 => segment.number,
-            6 => segment.base.to_be_bytes()[0],
-            7 => segment.base.to_be_bytes()[1],
-            _ => 0,
-        }
-    }
-
-    /// Writes byte `offset` (0–7) of descriptor `index`.
-    pub const fn write_descriptor(&mut self, index: u8, offset: u8, value: u8) {
-        let segment = &mut self.segments[(index & 7) as usize];
-        match offset & 7 {
-            0 => segment.attributes = (segment.attributes & 0x00ff) | ((value as u16) << 8),
-            1 => segment.attributes = (segment.attributes & 0xff00) | value as u16,
-            2 => segment.length = (segment.length & 0x00ff) | ((value as u16) << 8),
-            3 => segment.length = (segment.length & 0xff00) | value as u16,
-            5 => segment.number = value,
-            6 => segment.base = (segment.base & 0x00ff) | ((value as u16) << 8),
-            7 => segment.base = (segment.base & 0xff00) | value as u16,
-            _ => {}
-        }
-    }
-
-    /// Reset: translation off.
-    pub const fn reset(&mut self) {
-        self.control &= !MCR_ENABLE;
     }
 }

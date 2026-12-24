@@ -47,13 +47,13 @@ impl Bus for Board<'_> {
         0xff
     }
 
-    fn write_bus(&mut self, _: u8) {}
+    fn write_bus(&mut self, _: u8, _: u8) {}
 
     fn read_port(&mut self, _: Port) -> u8 {
         0xff
     }
 
-    fn write_port(&mut self, _: Port, _: u8) {}
+    fn write_port(&mut self, _: Port, _: u8, _: u8) {}
 
     fn expander(&mut self, _: ExpanderOp, _: u8, _: u8) -> u8 {
         0x0f

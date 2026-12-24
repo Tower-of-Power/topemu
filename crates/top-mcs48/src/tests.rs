@@ -187,6 +187,10 @@ struct Board {
     bus_out: u8,
     last_source: ProgramSource,
     expander: (u8, u8),
+    /// Position of the last latch change, in states.
+    states: u8,
+    /// Pin levels that a `MOVX` write produces.
+    after_write: Option<Inputs>,
 }
 
 impl Board {
@@ -200,6 +204,8 @@ impl Board {
             bus_out: 0xff,
             last_source: ProgramSource::Internal,
             expander: (0, 0),
+            states: 0xff,
+            after_write: None,
         }
     }
 
@@ -235,18 +241,23 @@ impl Bus for Board {
     }
     fn write_external(&mut self, address: u8, data: u8) {
         self.external[usize::from(address)] = data;
+        if let Some(inputs) = self.after_write {
+            self.inputs = inputs;
+        }
     }
     fn read_bus(&mut self) -> u8 {
         0x5a
     }
-    fn write_bus(&mut self, data: u8) {
+    fn write_bus(&mut self, data: u8, states: u8) {
         self.bus_out = data;
+        self.states = states;
     }
     fn read_port(&mut self, port: Port) -> u8 {
         self.outside[index(port)]
     }
-    fn write_port(&mut self, port: Port, latch: u8) {
+    fn write_port(&mut self, port: Port, latch: u8, states: u8) {
         self.latches[index(port)] = latch;
+        self.states = states;
     }
     fn expander(&mut self, op: ExpanderOp, port: u8, data: u8) -> u8 {
         self.expander = (port, data);
@@ -646,6 +657,41 @@ fn jtf_clears_the_flag_and_overflow_without_enable_does_not_interrupt() {
     assert!(!cpu.registers().timer_flag);
 }
 
+/// Instruction timing figure: the count is in state 4. `MOV T,A` therefore
+/// replaces the counted value, and the overflow has already set the flag.
+#[test]
+fn a_timer_load_in_the_overflow_cycle_keeps_the_flag() {
+    // MOV T,A.
+    let mut board = Board::with(0, &[0x62]);
+    let mut cpu = cpu();
+    cpu.state.a = 0x34;
+    cpu.state.timer_mode = TimerMode::Timer;
+    cpu.state.timer = 0xff;
+    cpu.state.prescaler = 31;
+    step(&mut cpu, &mut board);
+    let regs = cpu.registers();
+    assert_eq!((regs.timer, regs.prescaler), (0x34, 0));
+    assert!(regs.timer_flag);
+}
+
+/// Crate note 7: `DIS TCNTI` drops a waiting request, and `EN TCNTI` does
+/// not bring it back.
+#[test]
+fn disabling_the_timer_interrupt_drops_a_waiting_request() {
+    // DIS TCNTI; EN TCNTI; NOPs.
+    let mut board = Board::with(0, &[0x35, 0x25]);
+    let mut cpu = cpu();
+    cpu.state.timer_enabled = true;
+    cpu.state.timer_request = true;
+    cpu.state.timer_flag = true;
+    step(&mut cpu, &mut board);
+    assert!(!cpu.registers().timer_request);
+    for _ in 0..4 {
+        assert!(matches!(cpu.cycle(&mut board), Step::Completed { .. }));
+    }
+    assert!(cpu.registers().timer_flag && !cpu.registers().timer_request);
+}
+
 #[test]
 fn counter_counts_falling_edges_of_t1() {
     // STRT CNT; NOPs.
@@ -679,6 +725,66 @@ fn test_pins_drive_their_jumps() {
     let mut cpu = cpu();
     run(&mut cpu, &mut board, 3);
     assert_eq!(cpu.registers().pc, 0x032);
+}
+
+/// Instruction timing figure: state 3 of the first cycle.
+#[test]
+fn a_conditional_jump_samples_in_its_first_cycle() {
+    for level in [false, true] {
+        // JT1 0x40.
+        let mut board = Board::with(0, &[0x56, 0x40]);
+        let mut cpu = cpu();
+        board.inputs.t1 = level;
+        cpu.cycle(&mut board);
+        board.inputs.t1 = !level;
+        cpu.cycle(&mut board);
+        let expected = if level { 0x40 } else { 0x02 };
+        assert_eq!(cpu.registers().pc, expected);
+    }
+}
+
+/// Instruction timing figure: the timer counts in state 4, after the
+/// sample of the condition.
+#[test]
+fn jtf_misses_an_overflow_of_its_first_cycle() {
+    // JTF 0x40, reached with the overflow due in the given cycle.
+    for (cycles_before, expected) in [(0, 0x02), (1, 0x40)] {
+        let mut board = Board::with(cycles_before, &[0x16, 0x40]);
+        let mut cpu = cpu();
+        cpu.state.timer_mode = TimerMode::Timer;
+        cpu.state.timer = 0xff;
+        cpu.state.prescaler = 31;
+        for _ in 0..cycles_before {
+            step(&mut cpu, &mut board);
+        }
+        step(&mut cpu, &mut board);
+        assert_eq!(cpu.registers().pc, expected);
+        // An overflow that came too late is still there for the next one.
+        assert_eq!(cpu.registers().timer_flag, cycles_before == 0);
+    }
+}
+
+/// Instruction timing figure: `OUTL` in state 5 of the first cycle, `ANL`
+/// and `ORL` in state 4 of the second.
+#[test]
+fn port_latches_change_at_their_state() {
+    // MOV A,#0x5a, then the instruction.
+    for (code, first, port_1, bus) in [
+        ([0x39, 0x00], true, 0x5a, 0xff),
+        ([0x02, 0x00], true, 0xff, 0x5a),
+        ([0x99, 0x0f], false, 0x0f, 0xff),
+        ([0x98, 0x0f], false, 0xff, 0x0f),
+        ([0x89, 0x00], false, 0xff, 0xff),
+    ] {
+        let mut board = Board::with(0, &[0x23, 0x5a, code[0], code[1]]);
+        let mut cpu = cpu();
+        step(&mut cpu, &mut board);
+        cpu.cycle(&mut board);
+        assert_eq!(board.states, if first { 4 } else { 0xff });
+        cpu.cycle(&mut board);
+        assert_eq!(board.states, if first { 4 } else { 3 });
+        assert_eq!((board.latches[0], board.bus_out), (port_1, bus));
+    }
 }
 
 #[test]
@@ -731,6 +837,26 @@ fn reset_keeps_what_the_manual_says_it_keeps() {
     assert!(regs.carry());
     assert_eq!((regs.pc, regs.p1, regs.stack_pointer()), (0, 0xff, 0));
     assert!(!regs.dbf && !regs.external_enabled);
+}
+
+#[test]
+fn the_pins_are_sampled_after_an_external_strobe() {
+    // STRT CNT; EN I; NOP; MOVX @R0,A. The write lowers T1 and INT.
+    let mut board = Board::with(0, &[0x45, 0x05, 0x00, 0x90]);
+    board.inputs.t1 = true;
+    board.after_write = Some(Inputs {
+        int_low: true,
+        ..Inputs::default()
+    });
+    let mut cpu = cpu();
+    run(&mut cpu, &mut board, 3);
+    assert!(matches!(cpu.cycle(&mut board), Step::Fetched { .. }));
+    assert_eq!(cpu.registers().timer, 0);
+    // The cycle of the write counts the edge and sees the request.
+    assert!(matches!(cpu.cycle(&mut board), Step::Completed { .. }));
+    assert_eq!(cpu.registers().timer, 1);
+    assert!(cpu.registers().int_sampled);
+    assert!(matches!(cpu.cycle(&mut board), Step::InterruptEntry { .. }));
 }
 
 /// A byte sink for the state codec.

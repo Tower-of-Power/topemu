@@ -86,7 +86,7 @@ When manuals are silent or incomplete:
   that a hardware test should confirm later. It never blocks implementation
   when an emulator already models the behaviour.
 
-Reference emulators (owner, 2026-12-09; Neo Geo CD row added by the orchestrator under the owner's delegation, 2026-12-11; Neo Geo Pocket and NES / Famicom / Famicom Disk System rows added the same way, 2026-12-17; Atari 2600 row added the same way, 2026-12-17; Neo Geo AES / MVS cartridge row added the same way, 2026-12-17; Game Boy row added the same way, 2026-12-17; 3DO row added the same way, 2026-12-20, #423; Atari Lynx row added the same way, 2026-12-20, #375; SNES / Super Famicom row added the same way, 2026-12-20, #677; Atari Jaguar row added the same way, 2026-12-21, #528; Atari 5200 and 7800 rows added the same way, 2026-12-21, #441 and #538; Game Boy Advance row added the same way, 2026-12-21, #459; ColecoVision row added the same way, 2026-12-24, #2818; FM Towns Marty row proposed 2026-12-24, #3207):
+Reference emulators (owner, 2026-12-09; Neo Geo CD row added by the orchestrator under the owner's delegation, 2026-12-11; Neo Geo Pocket and NES / Famicom / Famicom Disk System rows added the same way, 2026-12-17; Atari 2600 row added the same way, 2026-12-17; Neo Geo AES / MVS cartridge row added the same way, 2026-12-17; Game Boy row added the same way, 2026-12-17; 3DO row added the same way, 2026-12-20, #423; Atari Lynx row added the same way, 2026-12-20, #375; SNES / Super Famicom row added the same way, 2026-12-20, #677; Atari Jaguar row added the same way, 2026-12-21, #528; Atari 5200 and 7800 rows added the same way, 2026-12-21, #441 and #538; Game Boy Advance row added the same way, 2026-12-21, #459; ColecoVision row added the same way, 2026-12-24, #2818; FM Towns Marty row proposed 2026-12-24, #3207; WonderSwan row added the same way, 2026-12-24, #2963):
 
 | Scope | Reference | Then compare with |
 |---|---|---|
@@ -115,6 +115,7 @@ Reference emulators (owner, 2026-12-09; Neo Geo CD row added by the orchestrator
 | Magnavox Odyssey² / Philips Videopac G7000, C52, G7400 / Brazilian Philips Odyssey (MCS-48, 8244/8245, The Voice, chess module, cartridge boards) | MAME ([`43299ee947b34307404b8c726a19cefd1357d1ad`](https://github.com/mamedev/mame/commit/43299ee947b34307404b8c726a19cefd1357d1ad): `src/mame/philips/odyssey2.cpp`, `src/devices/video/i8244.cpp`, `src/devices/cpu/mcs48/`, `src/devices/bus/odyssey2/`). Processor behaviour comes first from the Intel MCS-48 manual. | O2Hawk, part of [BizHawk](https://github.com/TASEmulators/BizHawk) ([`b477505714cbfb0656f2022e3c904c007dbe2ab1`](https://github.com/TASEmulators/BizHawk/commit/b477505714cbfb0656f2022e3c904c007dbe2ab1), `src/BizHawk.Emulation.Cores/Consoles/Magnavox/Odyssey2`). |
 | FM Towns Marty (386SX, console gate arrays, sprites, YM3438, RF5C68, CD and floppy) | [Geartowns](https://github.com/drhelius/Geartowns) ([`c2fcd462ea2c471ac5675fb8b00b38a5607a2acc`](https://github.com/drhelius/Geartowns/commit/c2fcd462ea2c471ac5675fb8b00b38a5607a2acc)), with the settings [below](#fm-towns-marty-reference-settings-and-sources). Where [fmtowns-tests](https://github.com/drhelius/fmtowns-tests) ([`248c37a0385aa92ca4736249ea8e3d1bfe500ee0`](https://github.com/drhelius/fmtowns-tests/commit/248c37a0385aa92ca4736249ea8e3d1bfe500ee0)) has an expected range, that range is the contract. | [Tsugaru](https://github.com/captainys/TOWNSEMU) ([`778cfd689891dbc055a0403b5ea31cc10bae3410`](https://github.com/captainys/TOWNSEMU/commit/778cfd689891dbc055a0403b5ea31cc10bae3410)), MAME `fmtmarty` ([`938df4c2bfd607a4632619e2fa91a1e5145cda25`](https://github.com/mamedev/mame/commit/938df4c2bfd607a4632619e2fa91a1e5145cda25)) and the [Marty_MiSTer](https://github.com/MiSTer-devel/Marty_MiSTer) core ([`06075787a98427c88db447717e09fb4b066de097`](https://github.com/MiSTer-devel/Marty_MiSTer/commit/06075787a98427c88db447717e09fb4b066de097)). |
 | Nintendo 64 and 64DD (VR4300, RCP signal and display processors, PIF, joybus, cartridges) | [ares](https://github.com/ares-emulator/ares) ([`99a40a48677075c4b6b120ef69c656fe48fbed98`](https://github.com/ares-emulator/ares/commit/99a40a48677075c4b6b120ef69c656fe48fbed98), ISC) for the whole system, and [Angrylion RDP Plus](https://github.com/ata4/angrylion-rdp-plus) ([`9c8b9ed3e7d7f00dff8bc872ccdd3fba1a3673fc`](https://github.com/ata4/angrylion-rdp-plus/commit/9c8b9ed3e7d7f00dff8bc872ccdd3fba1a3673fc), MAME License, non-commercial) for display-processor pixels and video filters. Console results outrank both: [n64-systemtest](https://github.com/lemmy-64/n64-systemtest) ([`196f5421173220eb2f63a7a99c64795dc0ea0698`](https://github.com/lemmy-64/n64-systemtest/commit/196f5421173220eb2f63a7a99c64795dc0ea0698), MIT) and [n64_pi_dma_test](https://github.com/rasky/n64_pi_dma_test) ([`fea460b063f6f3069c67ff8c6c200455f2224db0`](https://github.com/rasky/n64_pi_dma_test/commit/fea460b063f6f3069c67ff8c6c200455f2224db0)). | CEN64 and MAME `n64`. Documentation: the [N64brew wiki](https://n64brew.dev/wiki/Main_Page) and NEC's VR4300 user's manual (U10504E). |
+| WonderSwan / WonderSwan Color / SwanCrystal (V30MZ, system chip, cartridge boards) | [Mesen2](https://github.com/SourMesen/Mesen2) ([`b9fa69ddc6d0a331fb103fdb5eef6904305703c2`](https://github.com/SourMesen/Mesen2/commit/b9fa69ddc6d0a331fb103fdb5eef6904305703c2), `Core/WS`). Published counts and hardware measurements in the WSdev wiki come first; the reference decides where they are silent. | ares, the MiSTer WonderSwan core. Mednafen `wswan` only for specific points: it has no prefetch model. |
 | Cross-system composition (the "tower": MD + CD + 32X together) | ares | the per-system references above |
 
 The per-system reference decides behaviour inside one system. ares decides how
@@ -207,6 +208,15 @@ The Nintendo source folder in the owner's corpus and the Catapult XBAND source
 follow the [original vendor source rule](#original-vendor-source-owner-2026-12-11).
 Keep vendor material out of project artifacts. Use `snes` as the
 knowledge desk platform tag.
+
+### WonderSwan reference settings
+
+Take comparison runs with a boot ROM image when one is available and record
+its hash; without one the reference starts from the state it assumes the boot
+ROM leaves. Record the model, start with zero-filled RAM and a blank EEPROM,
+turn off the frame blending, the panel icons and the colour adjustment, set
+every channel volume to 100, and record whether the output is speaker or
+headphones, because the two mixes differ.
 
 ### NEC PC-FX reference settings and sources
 

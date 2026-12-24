@@ -73,13 +73,21 @@ debug-jag-bios-seek = solo búsqueda
 
 # Context: Jaguar General tab, the circuit board the cartridge image is put on. Room: ~24 characters.
 option-jag-cartridge-board = Placa del cartucho
-    .help = Skunkboard y GameDrive son para homebrew. Skunkboard necesita su firmware en Ajustes → BIOS: en su pantalla verde, pulsa Arriba para iniciar el juego, o A y Arriba si ocupa más de 4 MB. GameDrive admite imágenes de hasta 16 MB y no tiene tarjeta de memoria. No disponible en el modo Hardcore.
+    .help = Skunkboard y GameDrive son para homebrew. Skunkboard necesita su firmware en Ajustes → BIOS: en su pantalla verde, pulsa Arriba para iniciar el juego, o A y Arriba si ocupa más de 4 MB. GameDrive admite imágenes de hasta 16 MB y no tiene tarjeta de memoria. El texto del programa aparece en la consola de texto del depurador: siempre con GameDrive, y con Skunkboard si eliges su consola de texto, que no tiene archivos ni teclado. No disponible en el modo Hardcore.
 # Context: Cartridge board choice: the board games were sold on.
 option-jag-cartridge-board-standard = Estándar
 # Context: Cartridge board choice: Skunkboard is a product name.
 option-jag-cartridge-board-skunkboard = Skunkboard
+# Context: Cartridge board choice: the Skunkboard, connected to a computer that shows the program's text. Room: ~32 characters.
+option-jag-cartridge-board-skunkboard-console = Skunkboard con consola de texto
 # Context: Cartridge board choice: GameDrive is a product name.
 option-jag-cartridge-board-gamedrive = GameDrive
+# Context: Debugger button and window title: text a program sends through its development cartridge. Room: ~24 characters.
+debug-jag-console = Consola de texto
+# Context: Debugger text console, checkbox that turns the console on.
+debug-jag-console-capture = Capturar el texto del programa
+# Context: Debugger text console with no text yet.
+debug-jag-console-waiting = Esperando texto del programa.
 # Context: Launch-failure reason: a development board is chosen and Hardcore is on. $board is Skunkboard or GameDrive. Room: a paragraph.
 jaguar-board-hardcore = Un cartucho { $board } no puede ejecutarse en el modo Hardcore de RetroAchievements. Desactiva Hardcore o elige la placa de cartucho Estándar.
 # Context: BIOS settings row and launch-failure text: the Skunkboard development cartridge's own program. Room: ~32 characters.

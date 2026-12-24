@@ -402,8 +402,8 @@ fn save_and_block(regs: &mut Registers, saved_pc: u32) {
 }
 
 /// RTE: restores SR from SSR and returns the PC to continue at (SPC). The
-/// delay slot of RTE runs before the jump; the SR the slot sees is part of
-/// the execution engine's contract and is not decided here.
+/// delay slot runs after this call and before the jump: it was fetched with
+/// the old SR and executes with the restored one (\[4], RTE).
 pub fn rte(regs: &mut Registers) -> u32 {
     regs.set_sr(regs.ssr);
     regs.spc

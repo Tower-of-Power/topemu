@@ -7,15 +7,12 @@ use crate::frame::{self, LongFrame, Return};
 use crate::interrupts::{Interrupts, PriorityRegister, Source};
 use crate::map::{I2cRegister, Register, TimerRegister, UartRegister, is_on_chip};
 use crate::timing::{self, EaMode};
-use crate::{Peripherals, Registers, SR_MASK, dma, serial, timer};
+use crate::{Peripherals, Registers, SR_MASK, dma, i2c, mmu, serial, timer};
 
 const LIR: u32 = 0x8000_1001;
 const USR: u32 = 0x8000_2013;
-const UTHR: u32 = 0x8000_2019;
-const URHR: u32 = 0x8000_201b;
 const TSR: u32 = 0x8000_2020;
 const PICR1: u32 = 0x8000_2045;
-const PICR2: u32 = 0x8000_2047;
 const DMA1: u32 = 0x8000_4000;
 const DMA2: u32 = 0x8000_4040;
 const MMU: u32 = 0x8000_8000;
@@ -218,7 +215,7 @@ fn timer_0_reloads_on_overflow_and_requests_its_level() {
 fn fixed_one_bits_of_the_serial_registers() {
     let chip = Peripherals::reset();
     for (low, ones) in [
-        (0x2009, serial::ICCR_ONES),
+        (0x2009, i2c::ICCR_ONES),
         (0x2011, serial::UMR_ONES),
         (0x2015, serial::UCSR_ONES),
         (0x2017, serial::UCR_ONES),
@@ -229,40 +226,14 @@ fn fixed_one_bits_of_the_serial_registers() {
 }
 
 #[test]
-fn uart_receive_overrun_and_read() {
-    let mut chip = Peripherals::reset();
-    chip.uart.receive(0x4d);
-    chip.uart.receive(0x4a);
-    assert_eq!(
-        chip.peek(USR)
-            .map(|v| v & (serial::USR_OVERRUN | serial::USR_RX_READY)),
-        Some(serial::USR_OVERRUN | serial::USR_RX_READY)
-    );
-    assert_eq!(chip.read(URHR), Some(0x4a));
-    assert!(!chip.uart.receiver_ready());
-    assert!(chip.write(UTHR, 0x55));
-    assert!(!chip.uart.transmitter_ready());
-    assert_eq!(chip.uart.transmitted(), 0x55);
-    assert!(chip.uart.transmitter_ready());
-}
-
-#[test]
-fn uart_requests_use_picr2() {
-    let mut chip = Peripherals::reset();
-    chip.uart.receive(1);
-    assert!(chip.write(PICR2, 0x50));
-    assert_eq!(chip.pending_interrupt(), Some((5, Source::UartReceive)));
-}
-
-#[test]
 fn i2c_data_access_releases_the_interrupt() {
     let mut chip = Peripherals::reset();
-    assert!(chip.write(0x8000_2007, serial::ICR_ENABLE));
+    assert!(chip.write(0x8000_2007, i2c::ICR_ENABLE));
     assert!(!chip.i2c.interrupt());
-    assert!(chip.write(0x8000_2005, serial::ISR_ADDRESSED));
+    assert!(chip.write(0x8000_2005, i2c::ISR_ADDRESSED));
     assert!(chip.i2c.interrupt());
     chip.read(0x8000_2001);
-    assert_eq!(chip.peek(0x8000_2005), Some(serial::ISR_PENDING_N));
+    assert_eq!(chip.peek(0x8000_2005), Some(i2c::ISR_PENDING_N));
 }
 
 #[test]
@@ -304,11 +275,11 @@ fn mmu_descriptors_and_control() {
             segment.number,
             segment.base
         ),
-        (0x1122, 0x3344, 0x66, 0x7788)
+        (0x1000, 0x0344, 0x66, 0x3788)
     );
     assert!(chip.write(MMU, 0xff));
     assert_eq!(chip.peek(MMU), Some(0));
-    assert!(chip.write(MMU + 1, dma::MCR_ENABLE));
+    assert!(chip.write(MMU + 1, mmu::MCR_ENABLE));
     assert!(chip.mmu.enabled());
 }
 

@@ -3,7 +3,7 @@
 //! (crate reference \[1] ch. 4). Note numbers refer to the crate header.
 
 use crate::{
-    alu,
+    EXTERNAL_STATES, LOGIC_STATES, OUTL_STATES, alu,
     bus::{Bus, ExpanderOp, Fetch, Inputs, Port},
     cpu::{Mcs48, PRESCALER_START, PSW_AC, PSW_BS, PSW_CY, PSW_F0, PSW_ONE, TimerMode},
     table::{Entry, Mnemonic as M, Operand as O, TABLE},
@@ -135,7 +135,7 @@ impl Mcs48 {
     /// Executes the second cycle of a two-cycle instruction. The operand
     /// byte, if there is one, is fetched in this cycle.
     #[allow(clippy::too_many_lines, reason = "one arm per instruction form")]
-    pub(crate) fn execute_double<B: Bus>(&mut self, opcode: u8, bus: &mut B, inputs: Inputs) {
+    pub(crate) fn execute_double<B: Bus>(&mut self, opcode: u8, bus: &mut B) {
         let entry = TABLE[usize::from(opcode)];
         let operand_address = self.state.pc;
         let operand = if entry.bytes == 2 {
@@ -173,7 +173,7 @@ impl Mcs48 {
                 }
             }
             (_, O::Addr8 | O::BitAddr8(_)) => {
-                if self.condition(entry, inputs) {
+                if self.state.condition {
                     self.jump_in_page(operand_address, operand);
                 }
             }
@@ -194,6 +194,40 @@ impl Mcs48 {
                 self.state.pc = page | u16::from(target);
             }
 
+            // BUS as a port (note 9).
+            (M::Ins, _) => self.state.a = bus.read_bus(),
+            (M::Orl, O::BusImm) => {
+                self.write_bus_latch(bus, self.state.bus_latch | operand, LOGIC_STATES);
+            }
+            (M::Anl, O::BusImm) => {
+                self.write_bus_latch(bus, self.state.bus_latch & operand, LOGIC_STATES);
+            }
+
+            // Ports 1 and 2 (note 9). ANL and ORL use the latch (U-4202).
+            (M::In, O::APort(number)) => {
+                let port = port_of(number);
+                self.state.a = self.port_latch(port) & bus.read_port(port);
+            }
+            (M::Orl, O::PortImm(number)) => {
+                let port = port_of(number);
+                self.write_port_latch(bus, port, self.port_latch(port) | operand, LOGIC_STATES);
+            }
+            (M::Anl, O::PortImm(number)) => {
+                let port = port_of(number);
+                self.write_port_latch(bus, port, self.port_latch(port) & operand, LOGIC_STATES);
+            }
+
+            // OUTL was done in the first cycle, and MOVX and the expander
+            // accesses before the pins were sampled. No other two-cycle
+            // form exists in the table.
+            _ => {}
+        }
+    }
+
+    /// Accesses whose strobe ends with state 2 of the second cycle. They
+    /// come before the sample of the pins in that cycle (note 13).
+    pub(crate) fn execute_strobe<B: Bus>(&mut self, entry: Entry, bus: &mut B) {
+        match (entry.mnemonic, entry.operand) {
             // External data memory. MOVX loses the BUS latch (note 9).
             (M::Movx, O::AInd(i)) => {
                 let address = self.reg(i);
@@ -202,29 +236,6 @@ impl Mcs48 {
             (M::Movx, O::IndA(i)) => {
                 let address = self.reg(i);
                 bus.write_external(address, self.state.a);
-            }
-
-            // BUS as a port (note 9).
-            (M::Ins, _) => self.state.a = bus.read_bus(),
-            (M::Outl, O::BusA) => self.write_bus_latch(bus, self.state.a),
-            (M::Orl, O::BusImm) => self.write_bus_latch(bus, self.state.bus_latch | operand),
-            (M::Anl, O::BusImm) => self.write_bus_latch(bus, self.state.bus_latch & operand),
-
-            // Ports 1 and 2 (note 9). ANL and ORL use the latch (U-4202).
-            (M::In, O::APort(number)) => {
-                let port = port_of(number);
-                self.state.a = self.port_latch(port) & bus.read_port(port);
-            }
-            (M::Outl, O::PortA(number)) => {
-                self.write_port_latch(bus, port_of(number), self.state.a);
-            }
-            (M::Orl, O::PortImm(number)) => {
-                let port = port_of(number);
-                self.write_port_latch(bus, port, self.port_latch(port) | operand);
-            }
-            (M::Anl, O::PortImm(number)) => {
-                let port = port_of(number);
-                self.write_port_latch(bus, port, self.port_latch(port) & operand);
             }
 
             // Expander ports 4 to 7 (note 10).
@@ -240,8 +251,18 @@ impl Mcs48 {
             (M::Anld, O::ExpanderA(port)) => {
                 self.expander(bus, ExpanderOp::And, port);
             }
+            _ => {}
+        }
+    }
 
-            // No other two-cycle form exists in the table.
+    /// What a two-cycle instruction does in its first cycle besides the
+    /// jump condition: `OUTL` changes its latch (note 13).
+    pub(crate) fn execute_first_half<B: Bus>(&mut self, entry: Entry, bus: &mut B) {
+        match (entry.mnemonic, entry.operand) {
+            (M::Outl, O::BusA) => self.write_bus_latch(bus, self.state.a, OUTL_STATES),
+            (M::Outl, O::PortA(number)) => {
+                self.write_port_latch(bus, port_of(number), self.state.a, OUTL_STATES);
+            }
             _ => {}
         }
     }
@@ -264,9 +285,10 @@ impl Mcs48 {
         }
     }
 
-    /// Evaluates the condition of a conditional jump. `JTF` clears the
-    /// timer flag it tests (note 7); `JNI` reads the pin (note 6).
-    fn condition(&mut self, entry: Entry, inputs: Inputs) -> bool {
+    /// Evaluates the condition of a conditional jump; `false` for other
+    /// instructions. `JTF` clears the timer flag it tests (note 7); `JNI`
+    /// reads the pin (note 6).
+    pub(crate) fn sample_condition(&mut self, entry: Entry, inputs: Inputs) -> bool {
         match (entry.mnemonic, entry.operand) {
             (M::Jb, O::BitAddr8(bit)) => self.state.a & (1 << (bit & 7)) != 0,
             (M::Jtf, _) => {
@@ -312,7 +334,12 @@ impl Mcs48 {
         let read = matches!(op, ExpanderOp::Read);
         let data = if read { 0x0f } else { self.state.a & 0x0f };
         let answer = bus.expander(op, port, data) & 0x0f;
-        self.write_port_latch(bus, Port::P2, (self.state.p2 & 0xf0) | data);
+        self.write_port_latch(
+            bus,
+            Port::P2,
+            (self.state.p2 & 0xf0) | data,
+            EXTERNAL_STATES,
+        );
         answer
     }
 
@@ -323,16 +350,16 @@ impl Mcs48 {
         }
     }
 
-    fn write_port_latch<B: Bus>(&mut self, bus: &mut B, port: Port, latch: u8) {
+    fn write_port_latch<B: Bus>(&mut self, bus: &mut B, port: Port, latch: u8, states: u8) {
         match port {
             Port::P1 => self.state.p1 = latch,
             Port::P2 => self.state.p2 = latch,
         }
-        bus.write_port(port, latch);
+        bus.write_port(port, latch, states);
     }
 
-    fn write_bus_latch<B: Bus>(&mut self, bus: &mut B, latch: u8) {
+    fn write_bus_latch<B: Bus>(&mut self, bus: &mut B, latch: u8, states: u8) {
         self.state.bus_latch = latch;
-        bus.write_bus(latch);
+        bus.write_bus(latch, states);
     }
 }

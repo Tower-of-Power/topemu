@@ -118,6 +118,9 @@ const CD_DEVELOPER_SHA1: &str = "d61b7b5912118f114ef00cf44966a5ef62e455a5";
 const BOOT_LEN: u64 = 0x2_0000;
 const WAVE_LEN: u64 = 0x1000;
 const CD_LEN: u64 = 0x4_0000;
+/// The board choice that also connects a computer for the program's text.
+const SKUNKBOARD_CONSOLE: &str = "skunkboard_console";
+
 const SKUNKBOARD_LEN: u64 = jaguar::BOOT_HEADER_LEN as u64;
 /// Skunkboard firmware 3.0.2, 3.0.1 and 2.0.5, for the board revisions that
 /// `top_cart::skunkboard` models.
@@ -151,7 +154,7 @@ fn upload(bytes: &[u8], path: &Path) -> Option<Result<Executable, SideloadError>
 /// The board a game's cartridge image is put on.
 fn cartridge_board(config: &Config, game: &str) -> CartridgeBoard {
     match option(config, game, CARTRIDGE_BOARD_KEY) {
-        Some("skunkboard") => CartridgeBoard::Skunkboard,
+        Some("skunkboard" | SKUNKBOARD_CONSOLE) => CartridgeBoard::Skunkboard,
         Some("gamedrive") => CartridgeBoard::GameDrive,
         _ => CartridgeBoard::Standard,
     }
@@ -515,10 +518,11 @@ pub(crate) fn options(cd: bool) -> (Vec<OptionCategory>, Vec<OptionDef>) {
         let mut board = row(
             CARTRIDGE_BOARD_KEY,
             "Cartridge board",
-            "Skunkboard and GameDrive are for homebrew. Skunkboard needs its firmware in Settings → BIOS: on its green screen, press Up to start the game, or A and Up when it is larger than 4 MB. GameDrive takes images up to 16 MB and has no memory card. Not available in Hardcore mode.",
+            "Skunkboard and GameDrive are for homebrew. Skunkboard needs its firmware in Settings → BIOS: on its green screen, press Up to start the game, or A and Up when it is larger than 4 MB. GameDrive takes images up to 16 MB and has no memory card. Text from the program appears in the debugger's text console: always with GameDrive, and with Skunkboard when you choose its text console, which has no files and no keyboard. Not available in Hardcore mode.",
             &[
                 ("standard", "Standard"),
                 ("skunkboard", "Skunkboard"),
+                (SKUNKBOARD_CONSOLE, "Skunkboard with text console"),
                 ("gamedrive", "GameDrive"),
             ],
             "standard",
@@ -1096,8 +1100,11 @@ fn program(
         let program = program.map_err(invalid)?;
         let mut flash = skunkboard_firmware(config, folder)?;
         flash.extend_from_slice(&program);
-        let cartridge =
+        let mut cartridge =
             Cartridge::skunkboard(&flash).map_err(|error| invalid(error.to_string()))?;
+        if option(config, game, CARTRIDGE_BOARD_KEY) == Some(SKUNKBOARD_CONSOLE) {
+            cartridge = cartridge.with_host_console();
+        }
         return Ok((Some(cartridge), None));
     }
     if let Some(executable) = upload(bytes, path) {
@@ -1845,6 +1852,7 @@ mod tests {
         };
         let cartridge = start(&image, path);
         assert_eq!(cartridge.board(), CartridgeBoard::Skunkboard);
+        assert!(!cartridge.has_host_console());
         assert_eq!(&cartridge.bytes()[..0x2000], &firmware[..]);
         assert_eq!(&cartridge.bytes()[0x2000..], &image[0x2000..]);
         let source = Source::file(path);
@@ -1855,6 +1863,16 @@ mod tests {
         headerless[..6].copy_from_slice(&[0x4e, 0xf9, 0x00, 0x80, 0x20, 0x10]);
         let cartridge = start(&headerless, Path::new("demo.rom"));
         assert_eq!(&cartridge.bytes()[0x2000..], &headerless[..]);
+
+        config
+            .game_options
+            .get_mut("game")
+            .unwrap()
+            .insert(CARTRIDGE_BOARD_KEY.into(), SKUNKBOARD_CONSOLE.into());
+        let (cartridge, _) = program(&config, dir.path(), "game", &image, path)
+            .ok()
+            .unwrap();
+        assert!(cartridge.unwrap().has_host_console());
     }
 
     #[test]

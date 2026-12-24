@@ -92,7 +92,7 @@ says otherwise. 96 tickets.
 | A5 | Board header: memory map, interrupts, clocks, reset sequence | S | A1–A4 |
 | A6 | SLAVE protocol and pointing-device header | S | — |
 | A7 | Cartridge header (versions, RAM, decoder model, unknowns) | M | — |
-| A8 | Disc format note: Mode 2 forms, label, real-time records, Ready and bridge | M | — |
+| A8 | Disc format note: Mode 2 forms, label, real-time records (written, `top-cdi`); Ready and bridge open, U-4695 | M | — |
 | A9 | ADR for the CD-i family (domain, crates, profiles, firmware policy) | S | A1–A8 |
 
 ### B. Shared foundations (8)
@@ -122,12 +122,12 @@ says otherwise. 96 tickets.
 | C8 | Exception processing with format-word frames; `RTE` format check (part of the `top-m68000` profile, D2) | M | C4 |
 | C9 | Bus error and address error long frame; instruction restart (part of the `top-m68000` profile, D2) | L | C8, B5 |
 | C10 | Timing table per instruction and addressing mode (part of the `top-m68000` profile, D2) | M | C4–C7 |
-| C11 | Interrupt controller: latched inputs, priority registers, autovectors | M | C8 |
-| C12 | Timer module | M | C11 |
-| C13 | UART | M | C11 |
-| C14 | I²C interface | S | C11 |
-| C15 | DMA channels | M | C11 |
-| C16 | MMU (segment descriptors; off by default if firmware never enables it) | M | C9 |
+| C11 | Interrupt controller: latched inputs, priority registers, autovectors (written; `top-scc68070`) | M | C8 |
+| C12 | Timer module (written; `top-scc68070`) | M | C11 |
+| C13 | UART (written; `top-scc68070`) | M | C11 |
+| C14 | I²C interface (written; master side; `top-scc68070`) | S | C11 |
+| C15 | DMA channels (written; the bus owner performs the cycles; `top-scc68070`) | M | C11 |
+| C16 | MMU (segment descriptors; off after reset; written, `top-scc68070`) | M | C9 |
 | C17 | Own test programs: instruction results against 68000 vectors, frames and timing against the datasheet | M | C10 |
 
 ### D. Video (18)
@@ -135,21 +135,21 @@ says otherwise. 96 tickets.
 | ID | Ticket | Size | Depends on |
 | --- | --- | --- | --- |
 | D1 | Crate skeleton: register file, control-program instruction decode, state | S | A3 |
-| D2 | Raster timing: line and field counters for 50 Hz, 60 Hz, 28 MHz, interlace | M | D1 |
-| D3 | ICA execution per field | M | D2 |
-| D4 | DCA execution per line, pointer stepping, automatic stop | M | D3 |
-| D5 | Status bits, interrupt sources and acknowledge | S | D3 |
-| D6 | CLUT banks and CLUT8, CLUT7, CLUT7+7, CLUT4 decoding | M | D4 |
-| D7 | RL7 and RL3 decoding | S | D6 |
-| D8 | DYUV decoding with interpolation and conversion | M | D4 |
-| D9 | RGB555 decoding | S | D4 |
-| D10 | Pixel repeat (mosaic file type) and pixel hold | S | D6 |
-| D11 | Transparency conditions and colour key with mask | M | D6 |
-| D12 | Matte registers and flags | M | D11 |
-| D13 | Plane weights and mixing, plane order, backdrop | M | D11 |
-| D14 | Cursor | S | D13 |
-| D15 | Memory control: ROM overlay after reset, DRAM slots, acknowledge delays, bus-error timer | M | D2 |
-| D16 | Standard-window (`ST`) cropping and overscan presentation | S | D13 |
+| D2 | Raster timing: line and field counters for 50 Hz, 60 Hz, 28 MHz, interlace (written, `top-mcd212`) | M | D1 |
+| D3 | ICA execution per field (written, `top-mcd212`) | M | D2 |
+| D4 | DCA execution per line, pointer stepping, automatic stop (written, `top-mcd212`) | M | D3 |
+| D5 | Status bits, interrupt sources and acknowledge (written, `top-mcd212`) | S | D3 |
+| D6 | CLUT banks and CLUT8, CLUT7, CLUT7+7, CLUT4 decoding (written, `top-mcd212`) | M | D4 |
+| D7 | RL7 and RL3 decoding (written, `top-mcd212`) | S | D6 |
+| D8 | DYUV decoding with interpolation and conversion (written, `top-mcd212`) | M | D4 |
+| D9 | RGB555 decoding (written, `top-mcd212`) | S | D4 |
+| D10 | Pixel repeat (mosaic file type) and pixel hold (written, `top-mcd212`) | S | D6 |
+| D11 | Transparency conditions and colour key with mask (written, `top-mcd212`) | M | D6 |
+| D12 | Matte registers and flags (written, `top-mcd212`) | M | D11 |
+| D13 | Plane weights and mixing, plane order, backdrop (written, `top-mcd212`) | M | D11 |
+| D14 | Cursor (written, `top-mcd212`) | S | D13 |
+| D15 | Memory control: ROM overlay after reset, DRAM slots, acknowledge delays, bus-error timer (written, `top-mcd212`) | M | D2 |
+| D16 | Standard-window (`ST`) cropping and overscan presentation (written, `top-mcd212`) | S | D13 |
 | D17 | Interlaced output and field parity to the presentation layer | M | D13 |
 | D18 | Own test programs for every coding and for the control program | M | D14 |
 

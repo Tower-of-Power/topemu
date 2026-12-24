@@ -235,7 +235,17 @@ No other attempt was found in this session; the emulation wiki page that tracks 
 No public test suite for BREW or for this console was found. Usable material:
 
 - Khronos publishes the OpenGL ES 1.x conformance tests to adopters, not to the public; the public specification and the public reference pages are the oracle for our own tests.
-- ARM instruction tests: public single-step vector sets cover ARMv4T; coverage of the ARMv6 additions by a public, licence-clean set is not established (`unknown`, U-5403).
+- ARM instruction tests: no public *single-step* set covers ARMv5TE or ARMv6. Two public test programs do cover most of the additions, with expected values in their source:
+
+  | Suite | Licence | Covers | Format |
+  | --- | --- | --- | --- |
+  | Arm, CMSIS 5 `CoreValidation` (`CV_CoreSimd.c`, `CV_CoreInstr.c`) | Apache-2.0 | the 36 parallel add and subtract forms, `SEL`, `QADD`, `QSUB`, `SSAT`, `USAT`, `SSAT16`, `USAT16`, the `XTB16` and `XTAB16` extensions, `USAD8`, `USADA8`, the dual multiplies, `PKHBT`, `PKHTB`, `SMMLA`, `CLZ`, the `REV` family, exclusive byte and halfword access | C, written for Cortex-M; one to a few values per instruction |
+  | rockwrestler | none stated | `CLZ`, `QADD`, `QSUB`, `QDADD`, `QDSUB`, `BLX`, the halfword multiplies, loads into the program counter that change state | assembly, a Nintendo DS program |
+  | armwrestler (ARM9 version) | none stated | part of ARMv5TE | assembly, a Nintendo DS program |
+  | SingleStepTests ARM7TDMI; jsmolka gba-tests | MIT | ARMv4T only | vectors; programs |
+  | GNU assembler test suite | GPL | the encodings of ARMv6, not the results | assembly and listings |
+
+  In none of them: `UMAAL`, `SMMLS`, and the rounding forms of the most-significant-word multiplies. `LDRD`, `STRD` and the Thumb encodings of the ARMv6 additions were not seen either (`unknown`, U-5403). QEMU's `tests/tcg/arm` has no test of the media instructions.
 - Our own test applets, built with a free ARM toolchain against our own headers written from the public API reference, are the practical route. Running them on a real console needs a development-enabled unit and is a volunteer task.
 
 ## 10. Firmware
@@ -266,4 +276,4 @@ Unknowns filed with this note are marked ●.
 | Q8 ● | U-5450, U-5451: the library inventory, hardware revisions and system software versions. |
 | Q9 ● | U-5460, U-5461: tick source of the millisecond clock; the watchdog limit. |
 | Q10 ● | U-5470: the motion controller's HID report. |
-| Q11 ● | U-5403: a licence-clean instruction test set for the ARMv5TE and ARMv6 additions. |
+| Q11 ● | U-5403: tests for the ARMv6 instructions that no public suite covers. |

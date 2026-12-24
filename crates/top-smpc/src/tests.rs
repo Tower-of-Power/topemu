@@ -238,3 +238,79 @@ fn a_break_request_ends_intback() {
     chip.write(reg::IREG0, 0xC0);
     assert_eq!(chip.advance(1000, &inputs), Effect::None);
 }
+
+#[test]
+fn each_command_takes_its_configured_time_and_then_gives_its_effect() {
+    let durations: [u32; 16] = core::array::from_fn(|at| 10 + u32::try_from(at).unwrap_or(0));
+    for (command, duration) in Command::ALL.into_iter().zip(durations) {
+        let mut chip = Smpc::new(Config {
+            area: Area::Japan,
+            durations,
+        });
+        chip.write(reg::IREG0, 1);
+        chip.write(reg::SF, 1);
+        chip.write(reg::COMREG, command as u8);
+        let before = *chip.state();
+        assert_eq!(
+            chip.advance(duration - 1, &Inputs::default()),
+            Effect::None,
+            "{command:?}"
+        );
+        // Nothing but the time left changes before the end.
+        let waiting = SmpcState {
+            remaining: before.remaining,
+            ..*chip.state()
+        };
+        assert_eq!(waiting, before, "{command:?}");
+        chip.advance(1, &Inputs::default());
+        assert!(!chip.state().busy, "{command:?}");
+        assert_eq!(chip.state().oreg[31], command as u8);
+    }
+}
+
+#[test]
+fn a_command_written_during_another_replaces_it() {
+    let mut chip = smpc();
+    chip.write(reg::SF, 1);
+    chip.write(reg::COMREG, Command::Sysres as u8);
+    chip.advance(60, &Inputs::default());
+    chip.write(reg::COMREG, Command::Nmireq as u8);
+    assert_eq!(chip.advance(99, &Inputs::default()), Effect::None);
+    assert_eq!(chip.advance(1, &Inputs::default()), Effect::Nmi);
+    assert_eq!(chip.advance(1000, &Inputs::default()), Effect::None);
+}
+
+#[test]
+fn intback_gives_the_area_and_the_system_flags_of_the_board() {
+    for area in [
+        Area::Japan,
+        Area::AsiaNtsc,
+        Area::NorthAmerica,
+        Area::CentralSouthAmericaNtsc,
+        Area::Korea,
+        Area::AsiaPal,
+        Area::EuropePal,
+        Area::CentralSouthAmericaPal,
+    ] {
+        let mut chip = Smpc::new(Config {
+            area,
+            durations: [100; 16],
+        });
+        intback(&mut chip, 1, 0, &Inputs::default());
+        assert_eq!(chip.state().oreg[9], area as u8);
+        // DOTSEL, SNDRES and CDRES are 0; the fixed bits read 1.
+        assert_eq!(chip.state().oreg[10..12], [0x34, 0]);
+        let sound_reset = Inputs {
+            sound_reset: true,
+            ..Inputs::default()
+        };
+        intback(&mut chip, 1, 0, &sound_reset);
+        assert_eq!(chip.state().oreg[10..12], [0x35, 0]);
+        let cd_reset = Inputs {
+            cd_reset: true,
+            ..Inputs::default()
+        };
+        intback(&mut chip, 1, 0, &cd_reset);
+        assert_eq!(chip.state().oreg[10..12], [0x34, 0x40]);
+    }
+}

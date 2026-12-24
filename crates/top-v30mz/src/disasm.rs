@@ -97,7 +97,7 @@ const SEGMENTS: [&str; 4] = ["es", "cs", "ss", "ds"];
 const ADDRESSES: [&str; 8] = ["bx+si", "bx+di", "bp+si", "bp+di", "si", "di", "bp", "bx"];
 const ARITHMETIC: [&str; 8] = ["add", "or", "adc", "sbb", "and", "sub", "xor", "cmp"];
 const SHIFTS: [&str; 8] = ["rol", "ror", "rcl", "rcr", "shl", "shr", "shl", "sar"];
-const GROUP3: [&str; 8] = ["test", "test", "not", "neg", "mul", "imul", "div", "idiv"];
+const GROUP3: [&str; 8] = ["test", "db", "not", "neg", "mul", "imul", "div", "idiv"];
 const CONDITIONS: [&str; 16] = [
     "jo", "jno", "jb", "jnb", "jz", "jnz", "jbe", "ja", "js", "jns", "jp", "jnp", "jl", "jge",
     "jle", "jg",
@@ -253,23 +253,20 @@ impl Instruction {
                 self.operand(f, wide, size)?;
                 f.write_str(if self.opcode < 0xd2 { ",1" } else { ",cl" })
             }
-            0xd8..=0xdf => {
-                write!(f, "esc {},", ((self.opcode & 7) << 3) | self.field())?;
-                self.operand(f, true, "")
-            }
             _ => {
-                let name = match (self.opcode, field) {
-                    (_, 0) => "inc",
-                    (_, 1) => "dec",
-                    (0xff, 2) => "call",
-                    (0xff, 3) => "call far",
-                    (0xff, 4) => "jmp",
-                    (0xff, 5) => "jmp far",
-                    (0xff, 6) => "push",
+                // Only INC and DEC have a byte form.
+                let (name, wide, size) = match field {
+                    0 => ("inc", wide, size),
+                    1 => ("dec", wide, size),
+                    2 => ("call", true, "word "),
+                    3 => ("call far", true, ""),
+                    4 => ("jmp", true, "word "),
+                    5 => ("jmp far", true, ""),
+                    6 => ("push", true, "word "),
                     _ => return write!(f, "db {:#04x},{:#04x}", self.opcode, self.modrm),
                 };
                 write!(f, "{name} ")?;
-                self.operand(f, wide, if matches!(field, 3 | 5) { "" } else { size })
+                self.operand(f, wide, size)
             }
         }
     }
@@ -314,6 +311,7 @@ impl Instruction {
             0xcd => write!(f, "int {value:#04x}"),
             0xd4 => write!(f, "aam {value:#04x}"),
             0xd5 => write!(f, "aad {value:#04x}"),
+            0xd8..=0xdf => write!(f, "esc {},{value:#04x}", self.opcode & 7),
             0xe4 | 0xe5 => write!(f, "in {accumulator},{value:#04x}"),
             _ => write!(f, "out {value:#04x},{accumulator}"),
         }
@@ -407,9 +405,12 @@ impl fmt::Display for Instruction {
                 write!(f, ",{value:#x}")
             }
             Form::Group3 => {
+                if field == 1 {
+                    return write!(f, "db {:#04x},{:#04x}", self.opcode, self.modrm);
+                }
                 write!(f, "{} ", GROUP3[field])?;
                 self.operand(f, wide, size)?;
-                if field < 2 {
+                if field == 0 {
                     write!(f, ",{:#x}", self.immediate)?;
                 }
                 Ok(())
@@ -523,6 +524,8 @@ mod tests {
             (&[0x97], "xchg ax,di"),
             (&[0xcf], "iret"),
             (&[0x0f], "db 0x0f"),
+            (&[0xd9, 0x86], "esc 1,0x86"),
+            (&[0xfe, 0x36, 0x10, 0x00], "push word [0x0010]"),
         ] {
             assert_eq!(text(code), expected);
         }
@@ -545,8 +548,8 @@ mod tests {
                 }
                 expected += trailing_bytes(opcode, (modrm >> 3) & 7);
                 assert_eq!(found.len, expected);
-                let undefined_group = matches!(opcode, 0xfe | 0xff)
-                    && (found.field() == 7 || (opcode == 0xfe && found.field() > 1));
+                let undefined_group =
+                    matches!((opcode, found.field()), (0xfe | 0xff, 7) | (0xf6 | 0xf7, 1));
                 assert_eq!(
                     found.to_string().starts_with("db"),
                     form == Form::Undefined || undefined_group,
