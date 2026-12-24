@@ -75,6 +75,18 @@ pub struct Registers {
     pub clamp_max: u32,
     /// `FOG_CLAMP_MIN`.
     pub clamp_min: u32,
+    /// `FB_W_CTRL`.
+    pub write_control: u32,
+    /// `FB_W_LINESTRIDE`.
+    pub write_stride: u32,
+    /// `FB_W_SOF1` and `FB_W_SOF2`.
+    pub write_start: [u32; 2],
+    /// `FB_X_CLIP`.
+    pub clip_x: u32,
+    /// `FB_Y_CLIP`.
+    pub clip_y: u32,
+    /// `SCALER_CTL`.
+    pub scaler: u32,
 }
 
 impl Registers {

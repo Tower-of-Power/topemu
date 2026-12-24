@@ -5,9 +5,9 @@
 //! the processor sees (registers, tile accelerator, video output) is
 //! `top-holly`.
 //!
-//! **Status:** the reader of the display list, and the depth and shading stages
-//! for the background and opaque polygons. No punch-through or translucent
-//! polygons, modifier volumes or frame buffer yet.
+//! **Status:** draws the background and the opaque polygons of a display list
+//! into the frame buffer. No punch-through or translucent polygons and no
+//! modifier volumes yet.
 //!
 //! ## Overview
 //!
@@ -29,6 +29,7 @@
 //! | [`isp`] | depth and visible primitive of each pixel of a tile |
 //! | [`texture`] | texel formats and filters |
 //! | [`shade`] | colours, fog and the blend unit |
+//! | [`frame`] | the whole render, and the frame buffer formats |
 //!
 //! ## Known unknowns
 //!
@@ -43,6 +44,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod frame;
 pub mod isp;
 pub mod number;
 pub mod params;
