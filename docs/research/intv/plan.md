@@ -32,7 +32,7 @@ the other console models.
 | D10 | **Intellivoice is emulated at chip level**: `top-sp0256` implements the filter, tables and instruction set of General Instrument's 1981 design specification, checked against the community write-up, plus the 64-entry FIFO chip. The crate names no console; the Intellivoice addresses belong to `top-intv`. | Playing recorded samples: cartridges stream their own speech data. |
 | D11 | **Controllers are faithful:** the port value is the OR of the contact patterns, conflicts included. The disc takes 16 directions from an analogue stick or 8 from keys; the keypad maps to the numeric pad and to an on-screen keypad that shows the user's overlay image. | "Fixing" disc and keypad conflicts: changes how games behave. |
 | D12 | **One execution profile, Exact.** The machine is small (0.9 MHz processor, 160 × 96 picture); Play is the same engine. A fast engine is added beside it only if measurement asks for it. | Writing a fast path now: no evidence of need. |
-| D13 | **State identity:** machine tag, chunk ids, schema lock and domain use are assigned by the guardian at integration; the skeleton carries provisional names and stays out of the workspace. | Self-assigned numbers: parallel plans already collided once. |
+| D13 | **State identity:** machine tag, chunk prefix, lock file, domain and instance paths are fixed by [ADR-0050](../../adr/0050-intellivision-family.md). | Self-assigned numbers: parallel plans already collided once. |
 | D14 | **The debugger is word-oriented:** addresses are word addresses, cells are 8, 10, 14 or 16 bits wide. | Presenting memory as bytes: wrong for this machine and confusing for homebrew authors. |
 
 ## Crate map
