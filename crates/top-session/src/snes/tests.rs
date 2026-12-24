@@ -490,49 +490,20 @@ fn rewind_run_ahead_and_confirmed_sram_persistence_with_separate_save_key() {
     }
 }
 
-/// Counts fields in WRAM and shows the count as the backdrop colour.
+/// Counts fields in WRAM and shows the count as the backdrop colour. Writes
+/// SETINI in VBlank: interlace switched on in line 0 makes that field longer
+/// than predicted, and it ends off the raster wrap, where no cut is kept.
 fn counting_backdrop_lorom(interlaced: bool) -> Box<[u8]> {
-    let program = [
-        0x78, // SEI
-        0xA9,
-        u8::from(interlaced),
-        0x8D,
-        0x33,
-        0x21, // SETINI
-        0xA9,
-        0x0F,
-        0x8D,
-        0x00,
-        0x21, // INIDISP: display on
-        0xAD,
-        0x12,
-        0x42,
-        0x10,
-        0xFB, // $800B: wait for VBlank
-        0xEE,
-        0x10,
-        0x01, // INC $0110
-        0x9C,
-        0x21,
-        0x21, // CGADD = 0
-        0xAD,
-        0x10,
-        0x01,
-        0x8D,
-        0x22,
-        0x21, // CGDATA low = count
-        0x9C,
-        0x22,
-        0x21, // CGDATA high = 0
-        0xAD,
-        0x12,
-        0x42,
-        0x30,
-        0xFB, // wait for its end
-        0x4C,
-        0x0B,
-        0x80, // JMP $800B
-    ];
+    let mut program = vec![0x78]; // SEI
+    program.extend([0xA9, 0x0F, 0x8D, 0x00, 0x21]); // INIDISP: display on
+    program.extend([0xAD, 0x12, 0x42, 0x10, 0xFB]); // $8006: wait for VBlank
+    program.extend([0xA9, u8::from(interlaced), 0x8D, 0x33, 0x21]); // SETINI
+    program.extend([0xEE, 0x10, 0x01]); // INC $0110
+    program.extend([0x9C, 0x21, 0x21]); // CGADD = 0
+    program.extend([0xAD, 0x10, 0x01, 0x8D, 0x22, 0x21]); // CGDATA low = count
+    program.extend([0x9C, 0x22, 0x21]); // CGDATA high = 0
+    program.extend([0xAD, 0x12, 0x42, 0x30, 0xFB]); // wait for its end
+    program.extend([0x4C, 0x06, 0x80]); // JMP $8006
     let mut rom = vec![0u8; 0x8000];
     rom[..program.len()].copy_from_slice(&program);
     rom[0x7FFC..0x7FFE].copy_from_slice(&0x8000u16.to_le_bytes());
