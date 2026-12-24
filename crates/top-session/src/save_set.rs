@@ -8,8 +8,9 @@
 //!
 //! # Rules
 //!
-//! 1. Only [`SaveSet::confirm`] brings bytes towards a file, and a session calls
-//!    it at a confirmed cut only (ADR-0003 §10). A prediction is never offered.
+//! 1. Bytes come from [`SaveSet::confirm`], which a session calls at a confirmed
+//!    cut only (ADR-0003 §10), or from the player's own [`SaveSet::keep`]. A
+//!    prediction is never offered.
 //! 2. A medium has one write under way at a time. One that fails is offered
 //!    again with the same bytes, and a newer image waits for it.
 //! 3. A state of another time that brings other bytes detaches the medium
@@ -223,8 +224,8 @@ impl SaveSet {
             .map(|(&id, medium)| (id, medium.revision))
     }
 
-    /// Takes the next write of a medium. `None` if nothing is due or one is
-    /// under way.
+    /// Takes the next write of a medium. Its image does not change any more.
+    /// `None` if nothing is due, one is under way or the set is sealed.
     pub fn offer(&mut self, id: SaveId) -> Option<SaveOffer> {
         if self.sealed {
             return None;
@@ -273,13 +274,14 @@ impl SaveSet {
             debug_assert!(false, "{id:?} is not in the set");
             return;
         };
+        let before = medium.detached.as_ref().map(|(why, _)| *why);
         let image = medium.image().to_vec();
         medium.wanted = medium.persisted.to_vec();
         medium.pending = None;
         medium.touched = false;
         medium.keep = false;
         medium.detached = Some((why, image));
-        if !self.sealed {
+        if !self.sealed && before != Some(why) {
             self.notices.push_back(SaveNotice { id, detached: why });
         }
     }
@@ -292,12 +294,14 @@ impl SaveSet {
     }
 
     /// *Keep these saves*: the medium takes these bytes and goes to its file
-    /// again. The caller has the file's lock. Returns whether the set could.
+    /// again. A write that failed gives way to it. The caller has the file's
+    /// lock. Returns `false` for a sealed set and for an unknown medium.
     pub fn keep(&mut self, id: SaveId, image: &[u8]) -> bool {
         let Some(medium) = self.media.get_mut(&id).filter(|_| !self.sealed) else {
             return false;
         };
         medium.detached = None;
+        medium.pending.take_if(|pending| !pending.under_way);
         medium.keep = true;
         medium.want(image);
         medium.revision += 1;
@@ -472,6 +476,55 @@ mod tests {
         assert_eq!(set.waiting().count(), 0);
         assert_eq!(set.image(FLASH), Some(&[1; 4][..]));
         assert_eq!(set.detached(FLASH), Some(DetachReason::Replaced));
+    }
+
+    #[test]
+    fn a_load_does_not_stop_a_write_that_is_under_way() {
+        for ack in [WriteAck::Complete, WriteAck::Incomplete] {
+            let mut set = set();
+            set.confirm(FLASH, &[1; 4]);
+            let offer = set.offer(FLASH).unwrap();
+            set.restored(FLASH, &[7; 4], Lineage::Foreign);
+            assert_eq!(set.offer(FLASH), None);
+            set.acknowledge(FLASH, offer.write, ack);
+            let again = (ack == WriteAck::Incomplete).then_some((vec![1; 4], false));
+            assert_eq!(write(&mut set, FLASH), again);
+            assert_eq!(set.offer(FLASH), None);
+            assert_eq!(set.image(FLASH), Some(&[7; 4][..]));
+        }
+    }
+
+    #[test]
+    fn keeping_waits_for_a_write_and_replaces_a_failed_one() {
+        let mut set = set();
+        set.confirm(FLASH, &[1; 4]);
+        let offer = set.offer(FLASH).unwrap();
+        assert!(set.keep(FLASH, &[5; 4]));
+        assert_eq!(set.offer(FLASH), None, "one is under way");
+        set.acknowledge(FLASH, offer.write, WriteAck::Complete);
+        assert_eq!(write(&mut set, FLASH), Some((vec![5; 4], true)));
+
+        set.confirm(FLASH, &[6; 4]);
+        let offer = set.offer(FLASH).unwrap();
+        set.acknowledge(FLASH, offer.write, WriteAck::Incomplete);
+        set.restored(FLASH, &[7; 4], Lineage::Foreign);
+        assert!(set.keep(FLASH, &[7; 4]));
+        assert_eq!(write(&mut set, FLASH), Some((vec![7; 4], true)));
+        assert_eq!(set.offer(FLASH), None);
+    }
+
+    #[test]
+    fn each_reason_is_told_once() {
+        let mut set = set();
+        set.restored(FLASH, &[7; 4], Lineage::Foreign);
+        for why in [DetachReason::Replaced, DetachReason::Replaced] {
+            set.detach(FLASH, why);
+        }
+        for detached in [DetachReason::Loaded, DetachReason::Replaced] {
+            let id = FLASH;
+            assert_eq!(set.take_notice(), Some(SaveNotice { id, detached }));
+        }
+        assert_eq!(set.take_notice(), None);
     }
 
     #[test]
