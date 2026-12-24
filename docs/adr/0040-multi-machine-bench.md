@@ -9,7 +9,9 @@
   router and the origin leave the bench identity (§2.10, I4). Amended on
   2026-12-23: early starts, the rule that lets stage 2 of §2.12 run seats on
   worker threads (§2.12.1). Note of 2026-12-24: machines that take up states
-  right after power-on (§2.11.1)
+  right after power-on (§2.11.1). Amended on 2026-12-24 by
+  [ADR-0065](0065-controls-pointers-and-vibration.md) §7: routes carry more than
+  pads (§2.6)
 - Inputs: [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0003](0003-state-model.md),
   [ADR-0006](0006-frontend-core-contract-and-video-backends.md),
   [ADR-0010](0010-island-threads.md), [ADR-0013](0013-debugger-stop-and-replay.md),
@@ -304,6 +306,11 @@ Each seat still translates through its own system layout
 at its own cut. Changing a route is a bench event and is logged like input.
 The routes are state, not identity: the bench file stores and restores them.
 This replaces the gated providers of the compare view for a locked bench.
+
+*Note of 2026-12-24.* [ADR-0065](0065-controls-pointers-and-vibration.md) §7
+amends this section: a route carries the host player and not a finished event,
+and each seat maps that player's controls through its own declaration. `PadMap`
+still acts on the pad ids. The code follows in step 8 of that ADR.
 
 ### 2.7 Cables
 

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0065 — Controls beyond the pad, one pointer contract, and vibration
 
-- Status: Proposed
+- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: #3334, #3321, epic #3062; the gaps channelf 4, coleco 7, dc G12,
@@ -164,7 +164,8 @@ pub enum ControlKind {
     /// Motion since the last sample, positive right, down or clockwise.
     /// `per_turn` is the counts of one turn or, for a mouse, of one inch.
     Relative { slot: u8, per_turn: u16 },
-    /// The position of a pointer; it travels in `Gun` (§4).
+    /// The position of a pointer; it travels in `Gun` (§4). `index` is 0 or 1
+    /// until the tag of P6 exists: `Gun::secondary` is one bit.
     Pointer { index: u8, role: PointerRole, surface: Surface },
 }
 
@@ -224,14 +225,17 @@ pub struct DeviceInput {
 ```
 
 Wire fields in order: `port: u32`, `sockets: [u8; 3]`, `actions: u32`,
-`axes: [i32; 8]`: 43 bytes after the tag.
+`axes: [i32; 8]`: 43 bytes after the tag. A host event tag is assigned by the
+architecture guardian, like a `DomainId`, because several families add events in
+parallel. 42 and 43 (§7) are assigned to this ADR.
 
 - E1. **One sample is the whole device.** Levels are set, so the same sample
   twice changes nothing. Relative slots are added once for each accepted event.
 - E2. The session checks the sample before it touches anything. A path without
   a declaration is `Unsupported`. An undeclared bit, a nonzero undeclared slot
   or a value outside its range is `Refused`. The machine never holds a position
-  that the hardware cannot have.
+  that the hardware cannot have. A declaration is checked too: a pointer `index`
+  above 1 is an error in it, since a port has at most two pointers in `Gun`.
 - E3. **A device born after this ADR takes only `Device`** (and `Gun` for a
   pointer, and the events of #3341 for its keys). It refuses `Pad`, so there is
   one door for each control.
@@ -371,7 +375,9 @@ pub struct AxisBinding {
   they have. `Device` with a later time is `Refused` until that queue exists.
 - R3. The latch sends a sample when its levels differ from the last accepted
   ones, or when a relative slot is not zero. After a load it always sends one.
-  An accepted sample is always recorded (ADR-0042 L2).
+  An accepted sample is always recorded (ADR-0042 L2). After `Full` or `Refused`
+  the latch has not moved its copy of the last accepted sample, so the next
+  field sends the sample again.
 - R4. The machine holds the levels as state, in the family's own chunk. So
   `device_state` answers after any load, and a state file needs nothing from
   the host.
@@ -586,7 +592,9 @@ control. *Still lacks:* the session, which waits for the two views of ADR-0063.
 | `n64-mouse` | two act; `x`, `y` rel |
 
 `Absolute` holds the range that a real stick reaches, about two thirds of the
-byte, so a host stick at its end does not give a value that no game expects.
+byte, so a host stick at its end does not give a value that no game expects. No
+unknown is filed for that range here: the N64 family files one when it writes
+its declaration, and this ADR is not a source for the number.
 *Still lacks:* a measured range, `Attach` for a pak changed during play (G6),
 and the Rumble Pak (JOY-05).
 
@@ -610,7 +618,7 @@ family records, plays or shows, except where the row says so.
 | 5 | `Level::Rumble` with a path; the desktop drives every port | Game Boy and Game Boy Advance levels equal for port 0. **Visible change:** the controller of a linked second player now vibrates |
 | 6 | Pointer: `PointerInput`, `ControlKind::Pointer` replaces `contact_pointer` and the device names for the families that move | The stylus tests and the gun tests unchanged |
 | 7 | The light probe (§4.2) | The same field and point give the same level in two window sizes |
-| 8 | Bench: routes by host player (§7) | A bench movie of today plays; one knob drives two seats |
+| 8 | Bench: routes by host player (§7) | A bench movie of today plays; with two pad families linked to one host player, the event bytes of each seat are the same before and after; one knob drives two seats |
 | 9 | `Attach` with tag 43, with the first family that has nested parts | Golden row; a pak removed and inserted in a recorded movie |
 | 10+ | One family at a time, only where it gains: Atari 5200 (its three settings keys and its calibration), Atari paddles, 3DO onto the latch | The family is on the ADR-0042 container first. Its old movies play to the same state, and an old and a new recording of the same moves reach the same state |
 
@@ -623,12 +631,20 @@ family records, plays or shows, except where the row says so.
 - **For the PlayStation:** step 1 for the session, steps 2 and 3 for the
   desktop, and step 5 for vibration.
 - Steps 2, 5 and 6 need only step 1. Step 4 needs 3. Step 7 needs 3 and 6.
+- **Steps that ask the guardian for a turn:** 2, 3 and 4, which touch
+  `rt/input.rs`, `rt/config.rs` and the mapping page, as every desktop entry
+  does; 5, which changes `Level::Rumble` in `top-bus` under the Game Boy
+  families; and 8, the bench. Step 1 needs none.
 
 ## Consequences
 
 - A new system writes a table of its controls and one function from
   `DeviceInput` to its machine. It gets the page, the settings, the dead zone,
   the bench and movies with that.
+- A device with a declaration needs no `Profile` value, no `Layout` row and no
+  latch branch of its own. That removes those places from a family's desktop
+  registration (ADR-0064 counts eight places for controls in `rt/config.rs`
+  today).
 - **Cost: two generations of events live side by side.** The old latch branches
   stay until their family gains from moving, and some never move.
 - **Cost: a wide event.** `DeviceInput` is 36 bytes for a device that may use
@@ -688,13 +704,15 @@ own code and plans.
 9. A settings file with an axis binding opens in a build from before step 4 with
    its other bindings intact.
 
-## Unverified and open questions
+## Unverified points and decided questions
 
 Not checked: that every session's event match has a last arm that answers
 `Unsupported` (step 1 will show it); the sizes in §6; touch screens and pens,
 which the Game.com change did not try either.
 
-| # | Question | Recommendation |
+The guardian decided Q1 to Q7 on acceptance, each as written here.
+
+| # | Question | Decision |
 | --- | --- | --- |
 | Q1 | Is `Gun` the pointer event for ever, or does a new tag with a path replace it? | Keep `Gun`. Add a tag when a pointer behind a multitap is real (P6) |
 | Q2 | `Device` only on change (R3), or every field as `Pad` is sent? | On change. The state is the same, since levels are state |
