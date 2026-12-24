@@ -4,7 +4,7 @@
 - **Date:** 2026-12-23
 - **Slug:** `zeebo`. Unknown range: U-5400..U-5499.
 - **Input:** [the research note](README.md). Section numbers below (§) refer to it.
-- **Status:** the epic is #2817. Issues exist for milestone 1 only (§4, last table): the parts that serve other systems too or wait for no answer. The skeleton crates are `top-arm-v6`, `top-gles1`, `top-brew` and `top-zeebo`. Q-A, Q-B and Q-C are with the owner, and Q-A gates checkpoint C0.
+- **Status:** the epic is #2817. Issues exist for milestone 1 only (§4, last table): the parts that serve other systems too or wait for no answer. The skeleton crates are `top-arm-v6`, `top-gles1`, `top-brew` and `top-zeebo`. All 35 are done. Q-B is answered (§1). Q-A and Q-C are with the owner, and Q-A gates checkpoint C0.
 
 **Read this first.** This is the hardest system on the list, and most of it is not hardware emulation. The console is a phone chipset running a closed operating environment; its games are native ARM programs that call that environment and OpenGL ES through tables of function pointers (§3). Nothing below the application interface is publicly documented (§5), no open reference emulator exists (§8), no test suite exists (§9), and the library has no public, verifiable inventory (§11). The plan is therefore ordered as research gates with go / no-go checkpoints, and for a long time the deliverables are specifications, tables and test applets, not a playable machine.
 
@@ -29,7 +29,7 @@
 | D15 | **Two execution profiles.** Exact: the interpreter with the cost model of D5. Play: a block engine (foundation B) that must produce the same architectural state at every gate and every frame post. | One profile: an interpreter for a 528 MHz processor will not reach full speed on small hosts. |
 | D16 | **Rights checks are not re-created**; what the licence interface answers is an owner decision (Q-A below) before any code depends on it. | Deciding it silently in an interface table. |
 
-Owner questions: **Q-A** the posture on the licence interface and signature files (D16, U-5412). **Q-B** whether the project keeps citing the developer guide that carries a confidentiality notice (research note Q1). **Q-C** whether a real console and a development-enabled unit can be reached through volunteers: every measurement-shaped unknown depends on it.
+Owner questions: **Q-A** the posture on the licence interface and signature files (D16, U-5412). **Q-B**, answered: the project keeps using the developer guide that carries a confidentiality notice. By the owner's rule of 2026-12-23 the source of a fact does not matter, and nobody's code or text is copied. The guide is cited by title and version, everything is said in our own words, no passage or table of it is reproduced, and no hosted copy is linked. **Q-C** whether a real console and a development-enabled unit can be reached through volunteers: every measurement-shaped unknown depends on it.
 
 ## 2. Crate map
 
@@ -70,7 +70,7 @@ Sizes: S (a day), M (a few days), L (a week or two), XL (more). A range such as 
 
 | Ticket | Title | Size | Depends |
 |---|---|---|---|
-| R-01 | Owner answers Q-A, Q-B, Q-C | S | — |
+| R-01 | Owner answers Q-A and Q-C (Q-B is answered) | S | — |
 | R-02 | Re-read the public BREW API reference; list every interface of the supported list with its documentation section | M | — |
 | R-03..R-08 | Transcribe method order and class identifiers (U-5420), one ticket per group: base and module; shell; file and file manager; display, bitmap and 2D renderer; media and sound; HID, signal and thread | M each | R-02 |
 | R-09 | Module binary layout (U-5410) from public tool documentation | M | R-02 |
@@ -219,5 +219,5 @@ Listed as Z-15..Z-28. The two that matter most for bring-up are the gate call tr
 | 1 | **No runnable library.** Titles may be few, unverifiable, or unusable without a rights analysis the project will not do. | Checkpoint C0 before any runtime code; inventory by hash with preservation groups; our own test applets keep the work provable without titles. |
 | 2 | **No contract and no oracle.** No open reference, no hardware documentation below the interface, no test suite; behaviours games lean on are found one title at a time. | D2: specification first, numbered models, unknown files; volunteer measurements on a real console; the gate trace as the main tool. |
 | 3 | **Size and speed.** About 130 interfaces, a full fixed-function pipeline, four audio paths, and a 528 MHz processor that needs foundation B. | Order interfaces by the import survey; build the pipeline as a shared component; Play profile only with parity. |
-| 4 | Sources: the main platform document carries a confidentiality notice (Q-B). | Owner decision; the plan's shape survives without it. |
+| 4 | Sources: the main platform document carries a confidentiality notice. | Settled by the answer to Q-B: cited, never copied or linked. |
 | 5 | Shared-core churn: adding levels to `top-arm` while other families depend on it. | A level parameter that leaves the ARMv4T tables untouched; guardian review of A-01 before anything else lands. |
