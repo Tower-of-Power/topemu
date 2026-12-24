@@ -21,7 +21,7 @@ pub mod vb {
 }
 /// The Channel F cartridge reader and firmware, shared by every host.
 pub mod channelf {
-    pub use top_core::channelf::{Chip, FirmwareError, Image, ImageError, load_cartridge};
+    pub use top_core::channelf::{Firmware, Image, ImageError, Model, load_cartridge};
 }
 /// Atari 5200 resolver and mounted cartridge, shared by every host.
 pub mod a5200 {

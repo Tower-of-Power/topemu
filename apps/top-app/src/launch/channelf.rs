@@ -10,9 +10,8 @@ use std::{
 
 use top_content::{
     FamilyResolution, Source,
-    channelf::{ImageError, load_cartridge},
+    channelf::{Firmware as Chips, ImageError, Model, load_cartridge},
 };
-use top_core::channelf::Model;
 use top_i18n::t;
 use top_runtime::{Clock, Runtime, RuntimeOptions, config::Config, launch::channelf as rt};
 use top_session::channelf::{ChannelFBoot, ChannelFSession};
@@ -28,7 +27,7 @@ use crate::{
 /// Everything a start needs beyond the file.
 #[derive(Clone)]
 pub(crate) struct ChannelfStart {
-    firmware: top_core::channelf::Firmware,
+    firmware: Chips,
     /// The files of the first and the second chip.
     paths: [PathBuf; 2],
 }

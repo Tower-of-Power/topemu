@@ -105,7 +105,7 @@ pub(crate) mod tests {
     #[test]
     fn a_refusal_names_every_image_a_chip_takes() {
         let dir = tempfile::tempdir().unwrap();
-        let error = resolve_firmware(|_| None, dir.path()).unwrap_err();
+        let error = resolve_firmware(|_| None, dir.path()).err().unwrap();
         assert_eq!(error, FirmwareError::Missing(SLOTS.to_vec()));
         let text = error.to_string();
         for image in SLOTS.into_iter().flat_map(images) {
@@ -118,16 +118,18 @@ pub(crate) mod tests {
         let path = dir.path().join("private-name.bin");
         std::fs::write(&path, [0; 1024]).unwrap();
         assert_eq!(
-            resolve_firmware(|_| None, dir.path()).unwrap_err(),
+            resolve_firmware(|_| None, dir.path()).err().unwrap(),
             FirmwareError::Missing(SLOTS.to_vec())
         );
         let [first, second] = SLOTS;
         let one = |slot| (slot == first).then_some(path.as_path());
         assert_eq!(
-            resolve_firmware(one, dir.path()).unwrap_err(),
+            resolve_firmware(one, dir.path()).err().unwrap(),
             FirmwareError::Missing(vec![second])
         );
-        let error = resolve_firmware(|_| Some(path.as_path()), dir.path()).unwrap_err();
+        let error = resolve_firmware(|_| Some(path.as_path()), dir.path())
+            .err()
+            .unwrap();
         assert!(matches!(&error, FirmwareError::Unusable { slot, .. } if *slot == first));
         assert!(!error.to_string().contains("private-name"), "{error}");
     }
