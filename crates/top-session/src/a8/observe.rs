@@ -2,6 +2,7 @@
 //! Native SALLY probes and retained output at an exclusive stop.
 
 use alloc::{
+    boxed::Box,
     collections::{BTreeMap, VecDeque},
     vec::Vec,
 };
@@ -32,6 +33,7 @@ use crate::{
         gtia::Render,
         pokey::{Monitor, MonitorMark},
     },
+    debug::a2600_collect::{Collector, Snapshot},
     system::stopped,
 };
 
@@ -42,6 +44,7 @@ pub(super) const RULE: u64 = 1;
 /// The observer behind every inspected run. It holds what the debugger armed.
 #[derive(Default)]
 pub(super) struct A8Observer {
+    pub collector: Option<Box<Collector>>,
     pub journal: Vec<ProbeEvent>,
     pub collect: bool,
     pub stop_pc: Option<u16>,
@@ -80,6 +83,7 @@ impl A8Observer {
             || self.monitor.is_some()
             || self.stopping()
             || self.rules.keys().any(|id| self.live(*id))
+            || self.collector.is_some()
     }
 
     fn live(&self, id: RuleId) -> bool {
@@ -95,6 +99,7 @@ impl A8Observer {
             && self.stop_pc.is_none()
             && self.step.is_none()
             && self.rules.is_empty()
+            && self.collector.is_none()
     }
 
     /// Forget everything tied to a timeline that a load or a power cycle left.
@@ -164,6 +169,11 @@ impl Observer for A8Observer {
     }
 
     fn a5200_event(&mut self, mut event: BoardEvent) {
+        if matches!(event.detail, Detail::Reset)
+            && let Some(collector) = &mut self.collector
+        {
+            collector.reset();
+        }
         match event.detail {
             Detail::NmiEdge {
                 source,
@@ -206,6 +216,9 @@ impl Observer for A8Observer {
         _: bool,
         waived: &[u64],
     ) -> Flow<Self::Reason> {
+        if let Some(collector) = &mut self.collector {
+            collector.sally_probe(event, ctx);
+        }
         if self.collect && self.journal.len() < MAX_PROBES {
             self.journal.push(*event);
         }
@@ -253,6 +266,7 @@ impl Observer for A8Observer {
 }
 
 pub(super) struct Mark {
+    collector: Option<Snapshot>,
     probes: usize,
     writers: Option<(usize, Option<u32>)>,
     render: usize,
@@ -268,6 +282,7 @@ impl Rewind for A8Observer {
 
     fn mark(&mut self) -> Mark {
         Mark {
+            collector: self.collector.as_deref().map(Collector::mark),
             probes: self.journal.len(),
             writers: self.writers.as_ref().map(Writers::mark),
             render: self.render.as_ref().map_or(0, Render::mark),
@@ -280,6 +295,9 @@ impl Rewind for A8Observer {
     }
 
     fn rewind(&mut self, mark: &Mark) {
+        if let (Some(collector), Some(snapshot)) = (&mut self.collector, &mark.collector) {
+            collector.rewind(snapshot);
+        }
         self.journal.truncate(mark.probes);
         if let (Some(writers), Some(mark)) = (&mut self.writers, mark.writers) {
             writers.rewind(mark);
@@ -331,7 +349,9 @@ impl A8Session {
     }
 
     pub fn detach_inspect(&mut self) {
-        self.staging.inspect = None;
+        if let Some(mut inspect) = self.staging.inspect.take() {
+            self.staging.collected.clear(&mut inspect.obs.collector);
+        }
     }
 
     #[must_use]
@@ -407,6 +427,14 @@ pub(super) fn play(
     inspect.stopping = inspect.obs.stopping();
     if !inspect.stopping {
         let result = system.run_a8_with_output(inspect, target, &mut staging.recovery, &mut output);
+        if inspect.obs.collector.is_some() {
+            staging.collected.end(
+                &mut inspect.obs.collector,
+                system.cut(),
+                matches!(result, top_core::RunOutcome::Reached(cut) if cut == target),
+                SALLY,
+            );
+        }
         commit_writers(&mut inspect.obs, system.cut());
         return match result {
             top_core::RunOutcome::Reached(cut) if cut == target => Ok(()),
@@ -423,6 +451,16 @@ pub(super) fn play(
         },
         &mut output,
     );
+    if inspect.obs.collector.is_some() {
+        let kept = match &result {
+            top_core::RunOutcome::Reached(cut) => *cut == target,
+            top_core::RunOutcome::Stopped { .. } => true,
+            _ => false,
+        };
+        staging
+            .collected
+            .end(&mut inspect.obs.collector, system.cut(), kept, SALLY);
+    }
     commit_writers(&mut inspect.obs, system.cut());
     match result {
         top_core::RunOutcome::Reached(cut) if cut == target => Ok(()),

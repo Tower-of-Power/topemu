@@ -1544,3 +1544,95 @@ fn rom_views_show_the_whole_rom_and_refuse_edits() {
         Err(DebugError::Refused)
     );
 }
+
+#[test]
+fn cdl_and_trace_follow_physical_banks_across_a_stop_without_changing_the_run() {
+    use top_host_api::{CdlConfig, CdlFlags, TraceConfig};
+
+    // The memory catalog is the source of the physical cartridge space.
+    let mut machine = banked();
+    let rom = machine
+        .address_spaces()
+        .iter()
+        .find(|(_, name)| *name == "Cartridge ROM")
+        .unwrap()
+        .0;
+    let mut plain = banked();
+    let expected = frame(&mut plain);
+    let expected_state = plain.save_bytes(FILE).unwrap();
+
+    assert!(machine.trace_config().is_none());
+    assert!(machine.cdl_summary().unwrap().spaces.is_empty());
+    assert_eq!(machine.cdl_export_source(), Err(DebugError::Unavailable));
+
+    let cpus = machine.trace_cpus();
+    machine.set_cdl_logging(Some(CdlConfig { cpus })).unwrap();
+    machine
+        .set_trace_logging(Some(TraceConfig {
+            capacity: 64,
+            cpus,
+            capture_registers: true,
+        }))
+        .unwrap();
+    let id = machine.break_at_label("03:A000").unwrap();
+    assert_eq!(debug_stop(&mut machine).stops[0].rule_id, id);
+
+    let bank2 = 2 * 0x2000;
+    let bank3 = 3 * 0x2000;
+    assert_eq!(
+        machine.cdl_read(rom, bank2, 3).unwrap(),
+        [CdlFlags::CODE, CdlFlags::OPERAND, CdlFlags::CODE]
+    );
+    assert_eq!(
+        machine.cdl_read(rom, bank3, 3).unwrap(),
+        [CdlFlags::NONE; 3]
+    );
+    let trace = machine.trace_log().unwrap();
+    let row = trace.entries.iter().find(|row| row.pc == 0xa000).unwrap();
+    assert_eq!(row.bank, Some(2));
+    assert_eq!(row.instruction_bytes(), [0xa9, 2]);
+    assert!(row.registers.is_some());
+
+    let source = machine.cdl_export_source().unwrap();
+    let mut banks = source.split("\n; Payload ").skip(1);
+    let unexplored = banks.next().unwrap();
+    assert!(unexplored.starts_with("$000000, bank $00, CPU $A000"));
+    assert!(unexplored.contains(".byte $A9, $00, $60"));
+    let executed = banks.nth(1).unwrap();
+    assert!(executed.starts_with("$004000, bank $02, CPU $A000"));
+    assert!(executed.contains("LDA #$02"));
+    let pending = banks.next().unwrap();
+    assert!(pending.starts_with("$006000, bank $03, CPU $A000"));
+    assert!(pending.contains(".byte $A9, $03, $60"));
+
+    machine.clear_rule(id).unwrap();
+    assert_eq!(frame(&mut machine), expected);
+    assert_eq!(machine.save_bytes(FILE).unwrap(), expected_state);
+    assert_eq!(
+        machine.cdl_read(rom, bank3, 3).unwrap(),
+        [CdlFlags::CODE, CdlFlags::OPERAND, CdlFlags::CODE]
+    );
+    assert!(
+        machine
+            .a5200_cdl_export_mads()
+            .unwrap()
+            .contains("LDA #$03")
+    );
+
+    machine.set_trace_logging(None).unwrap();
+    machine.clear_cdl().unwrap();
+    assert_eq!(
+        machine.cdl_read(rom, bank2, 3).unwrap(),
+        [CdlFlags::NONE; 3]
+    );
+    machine.set_cdl_logging(None).unwrap();
+    assert!(machine.trace_log().unwrap().entries.is_empty());
+    assert!(machine.cdl_summary().unwrap().spaces.is_empty());
+    assert_eq!(frame(&mut machine), frame(&mut plain));
+    assert_eq!(
+        machine.save_bytes(FILE).unwrap(),
+        plain.save_bytes(FILE).unwrap()
+    );
+    // An attached observer would refuse prediction even with no stopping rule.
+    machine.set_run_ahead(Some(NonZeroU8::MIN)).unwrap();
+}

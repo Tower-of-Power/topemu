@@ -373,6 +373,12 @@ impl Board for Machine {
         selected: Self::Select,
         request: Proposal,
     ) -> u8 {
+        // Cartridge strobes may change the map used by the next transfer.
+        let backing = if X::OBSERVED {
+            self.request_backing(request)
+        } else {
+            None
+        };
         let byte = self.cpu_bus(at, selected, request.pin_address, request.direction);
         if X::OBSERVED {
             let event = ProbeEvent::After {
@@ -384,7 +390,7 @@ impl Board for Machine {
                 kind: cycle_kind(request),
                 at,
             };
-            self.probe_request(run, &event, (at, beam), request);
+            self.probe_request(run, &event, (at, beam), request, backing);
             if let Direction::Write(value) = request.direction {
                 let address = request.pin_address;
                 let detail = Detail::Write {
@@ -645,7 +651,13 @@ impl Board for Machine {
             pc: u32::from(request.pin_address),
             at,
         };
-        self.probe_request(run, &event, (at, beam), request);
+        self.probe_request(
+            run,
+            &event,
+            (at, beam),
+            request,
+            self.request_backing(request),
+        );
     }
 
     fn observe_before<X: Exec>(
@@ -664,7 +676,13 @@ impl Board for Machine {
             kind: cycle_kind(request),
             at,
         };
-        self.probe_request(run, &event, (at, beam), request);
+        self.probe_request(
+            run,
+            &event,
+            (at, beam),
+            request,
+            self.request_backing(request),
+        );
     }
 }
 

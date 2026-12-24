@@ -525,3 +525,5 @@ capture with `GbaSession::set_guest_console`.
 ## Atari 5200
 
 See [Names and source](debug-atari-5200.md#names-and-source) for supported sidecars, banked breakpoints and the symbol browser, and [assembler export](debug-atari-5200.md#export-what-ran-as-assembler-source) for using the loaded labels in a CDL listing.
+
+The [Atari XEGS debugger guide](debug-atari-xegs.md) covers bank-qualified addresses and CDL export on XEGS.

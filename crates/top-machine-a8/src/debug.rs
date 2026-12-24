@@ -28,15 +28,15 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 pub use top_6502::DebugRegister;
-use top_6502::{DebugPokeError, Direction, Proposal};
+use top_6502::{AccessKind, DebugPokeError, Direction, Proposal};
 use top_a8::mmu::{Io, Region};
 use top_antic::{Beam, DmaKind, MemoryLayout};
 use top_audio::a5200::Mixer;
 use top_bus::{
     CycleBacking, Observer, ProbeEvent,
     a5200::{
-        BIOS_BACKING, Chip, Context, Detail, Event, Interrupt, Owner, Position, RAM_BACKING,
-        ROM_BACKING,
+        AccessRole, BIOS_BACKING, Chip, Context, Detail, Event, Interrupt, Owner, Position,
+        RAM_BACKING, ROM_BACKING,
     },
 };
 use top_cart::a8::Slot;
@@ -62,8 +62,7 @@ pub const GAME: u8 = 4;
 pub(crate) struct Facts {
     pub interrupt: Option<Interrupt>,
     pub returning: bool,
-    /// A write reaches only the storage that accepts it.
-    pub write: bool,
+    pub transfer: Option<(AccessRole, Option<CycleBacking>)>,
 }
 
 /// One PIA port, read without acknowledging its interrupt flags.
@@ -239,10 +238,11 @@ impl Machine {
             interrupt: facts.interrupt,
             returning: facts.returning,
             window: None,
-            access_role: None,
-            backing: address
-                .and_then(|address| self.backing(address))
-                .filter(|backing| !facts.write || backing.space == RAM),
+            access_role: facts.transfer.map(|(role, _)| role),
+            backing: facts.transfer.map_or_else(
+                || address.and_then(|address| self.backing(address)),
+                |(_, backing)| backing,
+            ),
         };
         run.probe_contextual(event, None, |observer, resumed, waived| {
             Observer::a5200_probe(observer, event, &context, resumed, waived)
@@ -292,15 +292,33 @@ impl Machine {
         self.cpu.debug_nmi_pending()
     }
 
+    pub(crate) fn request_backing(&self, request: Proposal) -> Option<CycleBacking> {
+        self.backing(request.pin_address).filter(|backing| {
+            !matches!(request.direction, Direction::Write(_)) || backing.space == RAM
+        })
+    }
+
     pub(crate) fn probe_request<X: Exec>(
         &self,
         run: &mut Execution<'_, X>,
         event: &ProbeEvent,
         slot: (u64, Beam),
         request: Proposal,
+        backing: Option<CycleBacking>,
     ) {
+        let role = match request.kind {
+            AccessKind::Opcode => AccessRole::Opcode,
+            AccessKind::Operand => AccessRole::Operand,
+            AccessKind::DataRead | AccessKind::DataWrite => AccessRole::Data,
+            AccessKind::DummyRead | AccessKind::DummyWrite | AccessKind::DiscardedOpcode => {
+                AccessRole::Dummy
+            }
+            AccessKind::StackPush => AccessRole::StackPush,
+            AccessKind::StackPull => AccessRole::StackPull,
+            AccessKind::Vector => AccessRole::Vector,
+        };
         let facts = Facts {
-            write: matches!(request.direction, Direction::Write(_)),
+            transfer: Some((role, backing)),
             ..Facts::default()
         };
         self.probe(run, event, slot, Some(request.pin_address), facts);

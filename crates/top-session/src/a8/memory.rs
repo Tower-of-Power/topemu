@@ -43,6 +43,18 @@ const ROMS: [(AddressSpace, &str, u8); 4] = [
     (AddressSpace(6), "Cartridge ROM", CARTRIDGE),
 ];
 
+pub(super) const CART_ROM: AddressSpace = ROMS[3].0;
+
+/// CDL storage IDs, matching the corresponding physical memory views.
+pub(super) fn coverage_spaces(
+    machine: &Machine,
+) -> impl Iterator<Item = (u8, AddressSpace, usize)> + '_ {
+    core::iter::once((RAM, DRAM, machine.ram().len())).chain(
+        ROMS.into_iter()
+            .filter_map(|(space, _, backing)| Some((backing, space, machine.rom(backing)?.len()))),
+    )
+}
+
 const CPU_LEN: u64 = 0x1_0000;
 // PORTA, PORTB, PACTL and PBCTL, in address order.
 const PIA_LEN: usize = 4;

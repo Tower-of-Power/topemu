@@ -32,6 +32,7 @@ use crate::{
 mod cheats;
 mod chips;
 mod claims;
+mod collect;
 mod debug;
 mod input;
 mod memory;
@@ -199,6 +200,7 @@ pub struct A8Staging {
     equality: Slot<Machine>,
     inspect: Option<top_core::Inspect<observe::A8Observer>>,
     debug_serial: u64,
+    collected: crate::debug::a2600_collect::Collected,
     memory: mutation::Memory,
     /// The debugger's address spaces, fixed by the fitted ROMs.
     spaces: Vec<(top_host_api::AddressSpace, &'static str)>,
@@ -261,6 +263,7 @@ impl SessionSystem for System<A8> {
             equality: self.slot(),
             inspect: None,
             debug_serial: 0,
+            collected: Default::default(),
             memory: mutation::Memory::default(),
             spaces: memory::spaces(self.machine()),
             partial: None,

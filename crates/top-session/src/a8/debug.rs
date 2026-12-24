@@ -631,6 +631,74 @@ impl Probe for A8Session {
         self.set_pokey_presentation(mix)
     }
 
+    fn trace_cpus(&self) -> top_host_api::TraceCpuMask {
+        super::collect::SALLY_MASK
+    }
+
+    fn trace_config(&self) -> Option<top_host_api::TraceConfig> {
+        self.staging.collected.trace_config()
+    }
+
+    fn set_trace_logging(
+        &mut self,
+        config: Option<top_host_api::TraceConfig>,
+    ) -> Result<(), DebugError> {
+        self.configure_trace(config)
+    }
+
+    fn trace_log(&self) -> Result<top_host_api::TraceLogView, DebugError> {
+        self.admit_debug()?;
+        Ok(self.staging.collected.trace_view())
+    }
+
+    fn clear_trace_log(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.staging.collected.clear_trace()
+    }
+
+    fn cdl_config(&self) -> Option<top_host_api::CdlConfig> {
+        self.coverage().map(crate::debug::a2600_cdl::Cdl::config)
+    }
+
+    fn set_cdl_logging(
+        &mut self,
+        config: Option<top_host_api::CdlConfig>,
+    ) -> Result<(), DebugError> {
+        self.configure_coverage(config)
+    }
+
+    fn cdl_read(
+        &self,
+        space: AddressSpace,
+        address: u64,
+        len: usize,
+    ) -> Result<Vec<top_host_api::CdlFlags>, DebugError> {
+        self.admit_debug()?;
+        self.coverage()
+            .ok_or(DebugError::Unavailable)?
+            .read(space, address, len)
+    }
+
+    fn cdl_summary(&self) -> Result<top_host_api::CdlSummary, DebugError> {
+        self.admit_debug()?;
+        Ok(self.coverage().map_or_else(
+            top_host_api::CdlSummary::default,
+            crate::debug::a2600_cdl::Cdl::summary,
+        ))
+    }
+
+    fn clear_cdl(&mut self) -> Result<(), DebugError> {
+        self.clear_coverage()
+    }
+
+    fn cdl_export_source(&self) -> Result<String, DebugError> {
+        self.export_cart_source(top_probe::a5200::export::Dialect::Ca65)
+    }
+
+    fn a5200_cdl_export_mads(&self) -> Result<String, DebugError> {
+        self.export_cart_source(top_probe::a5200::export::Dialect::Mads)
+    }
+
     fn field(&self) -> Option<top_host_api::Field<'_>> {
         self.native_field()
     }
