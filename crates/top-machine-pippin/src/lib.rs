@@ -26,8 +26,11 @@
 //!    one part of an instruction at a time. Each part starts on a core clock
 //!    and makes at most one access, at its start. Before it, on the same
 //!    clock, the raster runs, then the CD-ROM drive, the SCSI controller, the
-//!    Cuda, the VIA and the DMA channels from 0 to 10, then the processor samples its interrupt input.
-//!    [`Machine::advance`] is the one place with this order; a unit that joins takes its place in the list of ADR-0058 §4.
+//!    Cuda, the VIA and the DMA channels from 0 to 10, then the processor
+//!    samples its interrupt input. The disc has no line to the raster, the
+//!    Cuda or the VIA, so the code runs it before them.
+//!    [`Machine::advance`] is the one place with this order; a unit that
+//!    joins takes its place in the list of ADR-0058 §4.
 //!    A cut ends the run before the first part that starts at or after it,
 //!    so the last part may be waiting beyond it.
 //! 2. **Time of an instruction.** The latency of the table in

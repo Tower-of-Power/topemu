@@ -244,6 +244,8 @@ fn stopping_at_every_part_changes_nothing() {
     };
     assert_eq!(states(&whole), states(&parts));
     assert_eq!(whole.board.channels, parts.board.channels);
+    let lines = |machine: &Machine| machine.board.interrupts.read(0x2C);
+    assert_eq!(lines(&whole), lines(&parts));
     assert_eq!(data(&whole), data(&parts));
     assert_eq!(whole.cpu(), parts.cpu());
 }
