@@ -67,6 +67,9 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+#[cfg(test)]
+extern crate alloc;
+
 pub mod backup;
 pub mod bus;
 pub mod controller;

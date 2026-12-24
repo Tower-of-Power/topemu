@@ -2,6 +2,8 @@
 //! Decode at the edges, access costs, backup RAM and interrupt wiring. The
 //! costs pin the table that [`crate::bus`] states.
 
+use alloc::boxed::Box;
+
 use top_scu::{Scu, Source, reg};
 use top_smpc::Effect;
 
@@ -305,7 +307,9 @@ fn the_a_bus_set_register_gives_the_waits() {
 
 #[test]
 fn the_backup_ram_is_on_the_odd_bytes_and_mirrors() {
-    let mut bytes = [0; backup::BYTES];
+    // On the heap: the array is too large for the lint on stack arrays.
+    let zeros = alloc::vec![0; backup::BYTES].into_boxed_slice();
+    let mut bytes: Box<[u8; backup::BYTES]> = zeros.try_into().expect("one size");
     let mut ram = BackupRam::new(&mut bytes);
     assert!(ram.write_byte(0x018_0001, 0x5A));
     assert!(!ram.write_byte(0x018_0001, 0x5A));
@@ -316,8 +320,7 @@ fn the_backup_ram_is_on_the_odd_bytes_and_mirrors() {
     assert_eq!(ram.read_word(0x019_FFFE), 0xFF34);
     assert_eq!((bytes[0], bytes[0x7FFF]), (0x5A, 0x34));
     // The file is the memory itself.
-    let loaded = backup::load(&bytes).copied();
-    assert_eq!(loaded, Some(bytes));
+    assert_eq!(backup::load(&bytes[..]), Some(&*bytes));
     assert_eq!(backup::load(&bytes[1..]), None);
 }
 
