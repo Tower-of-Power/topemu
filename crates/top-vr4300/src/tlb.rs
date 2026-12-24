@@ -221,7 +221,7 @@ impl Default for Tlb {
 
 impl Tlb {
     /// The value before anything has happened.
-    const fn blank() -> Self {
+    pub(crate) const fn blank() -> Self {
         Self {
             entries: [TlbEntry::blank(); TLB_ENTRIES],
         }

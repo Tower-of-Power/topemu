@@ -67,7 +67,7 @@ impl Default for WriteBuffer {
 
 impl WriteBuffer {
     /// The value before anything has happened.
-    const fn blank() -> Self {
+    pub(crate) const fn blank() -> Self {
         Self {
             hidden: [0; 8],
             waiting: 0,

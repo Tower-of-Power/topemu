@@ -46,7 +46,7 @@ impl Default for Registers {
 
 impl Registers {
     /// The value before anything has happened.
-    const fn blank() -> Self {
+    pub(crate) const fn blank() -> Self {
         Self {
             gpr: [0; 32],
             pc: 0,

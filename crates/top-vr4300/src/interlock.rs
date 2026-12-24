@@ -42,7 +42,7 @@ impl Default for Interlock {
 
 impl Interlock {
     /// The value before anything has happened.
-    const fn blank() -> Self {
+    pub(crate) const fn blank() -> Self {
         Self {
             general: 0,
             float: 0,

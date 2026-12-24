@@ -239,7 +239,7 @@ impl Default for Cp0 {
 
 impl Cp0 {
     /// The value before anything has happened.
-    const fn blank() -> Self {
+    pub(crate) const fn blank() -> Self {
         Self {
             index: 0,
             random: 0,

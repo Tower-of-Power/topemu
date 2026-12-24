@@ -66,7 +66,7 @@ impl Default for Line {
 
 impl Line {
     /// The value before anything has happened.
-    const fn blank() -> Self {
+    pub(crate) const fn blank() -> Self {
         Self {
             y: 0,
             visible: false,
@@ -109,7 +109,7 @@ impl Default for Walker {
 
 impl Walker {
     /// The value before anything has happened.
-    const fn blank() -> Self {
+    pub(crate) const fn blank() -> Self {
         Self {
             primitive: Primitive::blank(),
             scissor: 0,

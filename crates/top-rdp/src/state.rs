@@ -139,7 +139,7 @@ impl Default for Attributes {
 
 impl Attributes {
     /// The value before anything has happened.
-    const fn blank() -> Self {
+    pub(crate) const fn blank() -> Self {
         Self {
             other_modes: 0,
             combine: 0,
