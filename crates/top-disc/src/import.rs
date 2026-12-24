@@ -187,7 +187,7 @@ pub(crate) fn place_tracks(
     if index_ones.is_empty() || index_ones.len() != lengths.len() || lengths.len() != data.len() {
         return Err(ImportError::Track);
     }
-    let mut tracks = Vec::new();
+    let mut tracks: Vec<BuiltTrack> = Vec::new();
     let mut previous_end = 0;
     for (i, ((&index_one, &length), &is_data)) in
         index_ones.iter().zip(lengths).zip(data).enumerate()
