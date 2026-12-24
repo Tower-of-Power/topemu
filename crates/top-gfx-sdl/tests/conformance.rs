@@ -17,7 +17,7 @@ mod desktop {
         nothing_reached_a_display();
         println!(
             "SDL surface conformance passed: 12 source scenes, channel levels, 2 fractional scales, \
-             mesh wrap modes and coverage, texture lifetime, surface lifecycle, two painter pages, painter device loss"
+             mesh wrap modes and coverage, films, texture lifetime, surface lifecycle, two painter pages, painter device loss"
         );
     }
 

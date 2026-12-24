@@ -31,6 +31,7 @@ use top_time::{DcTimebase, Time};
 
 use crate::console::drive;
 use crate::machine::Machine;
+use crate::output::{Beam, Sound as Output};
 use crate::schedule::{self, CORE, Schedule};
 use crate::{BEHAVIOUR_EPOCH, MACHINE_TAG, TIE_REVISION};
 
@@ -41,7 +42,7 @@ const WIRING: &[u8] = b"Dreamcast; 16 MiB main RAM, 8 MiB texture RAM, 2 MiB sou
 /// More core clocks than any step takes.
 const LONGEST_STEP: u64 = 0x1_0000;
 
-static TABLE: ResourceTable =
+pub(crate) static TABLE: ResourceTable =
     ResourceTable::exact::<1, { Resource::Global as usize + 1 }>(|seed| {
         xxh64(seed, b"DCST SH7750, tie revision 1")
     });
@@ -82,6 +83,10 @@ impl Parameters {
             boot_len,
             fingerprint,
         }
+    }
+
+    pub(crate) const fn power(&self) -> PowerOn {
+        self.power
     }
 
     /// Passes the identity of the launch to the state file codec.
@@ -192,6 +197,10 @@ pub struct Scalars {
     port_4: Option<Controller>,
     #[id(12)]
     flash: Flash,
+    #[id(13)]
+    beam: Beam,
+    #[id(14)]
+    output: Output,
 }
 
 macro_rules! instances {
@@ -206,6 +215,7 @@ macro_rules! instances {
         $visit!(processor, Sh7750, [1, 0, 0, 0], *b"DCSH", 1_u16);
         $visit!(holly, HollyScalars, [2, 0, 0, 0], *b"DCHO", 1_u16);
         $visit!(render, RenderControl, [2, 1, 0, 0], *b"DCRE", 1_u16);
+        $visit!(beam, Beam, [2, 2, 0, 0], *b"DCBM", 1_u16);
         $visit!(sound, SoundScalars, [3, 0, 0, 0], *b"DCAI", 1_u16);
         // The chunk of the processor crate, in `schemas/shared.lock`.
         $visit!(arm, Arm60State, [3, 1, 0, 0], *b"AR60", 1_u16);
@@ -215,6 +225,7 @@ macro_rules! instances {
         $visit!(port_3, Option<Controller>, [5, 3, 0, 0], *b"DCCT", 1_u16);
         $visit!(port_4, Option<Controller>, [5, 4, 0, 0], *b"DCCT", 1_u16);
         $visit!(flash, Flash, [6, 0, 0, 0], *b"DCFL", 1_u16);
+        $visit!(output, Output, [9, 0, 0, 0], *b"DCAU", 1_u16);
     };
 }
 
@@ -282,6 +293,8 @@ impl Machine {
             port_3,
             port_4,
             flash: board.flash,
+            beam: console.beam,
+            output: console.sound,
         }
     }
 }
@@ -349,7 +362,9 @@ impl Stateful for Machine {
         console.ports = [s.port_1, s.port_2, s.port_3, s.port_4];
         console.now = s.board.next;
         console.touched = false;
-        console.audio.clear();
+        console.beam = s.beam;
+        console.sound = s.output;
+        console.pending.clear();
         self.due = console.due(&self.chip);
     }
 
@@ -372,6 +387,8 @@ impl Stateful for Machine {
             && cut.edge % CORE == 0
             && ahead.is_some_and(|ticks| ticks < LONGEST_STEP * CORE)
             && s.board.schedule.is_valid(cut.edge)
+            && s.beam.is_valid(s.board.schedule.raster)
+            && s.output.is_valid(cut.edge)
         {
             Ok(())
         } else {

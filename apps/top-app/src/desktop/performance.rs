@@ -29,6 +29,7 @@ enum System {
     Gamecom,
     Intellivision,
     VirtualBoy,
+    PlayStation,
     Channelf,
     Pocket,
     NeoGeo,
@@ -41,6 +42,7 @@ enum System {
     Pcfx,
     PcEngine,
     Jaguar,
+    Odyssey,
     Odyssey2,
 }
 
@@ -67,6 +69,7 @@ pub(super) const fn recording_id(family: Family, disc: bool) -> &'static str {
         (Family::Nes, _) => "nes",
         (Family::Fds, _) => "fds",
         (Family::Lynx, _) => "lynx",
+        (Family::Odyssey, _) => "odyssey",
         (Family::Odyssey2, _) => "odyssey2",
         (Family::PcEngine, _) => "pce",
         (Family::SuperGrafx, _) => "sgx",
@@ -76,6 +79,7 @@ pub(super) const fn recording_id(family: Family, disc: bool) -> &'static str {
         (Family::Gamecom, _) => "gamecom",
         (Family::Intellivision, _) => "intv",
         (Family::VirtualBoy, _) => "vb",
+        (Family::Psx, _) => "psx",
         (Family::Channelf, _) => "channelf",
         (Family::Jaguar, _) => "jag",
     }
@@ -112,6 +116,7 @@ impl System {
                 Family::Gamecom => Self::Gamecom,
                 Family::Intellivision => Self::Intellivision,
                 Family::VirtualBoy => Self::VirtualBoy,
+                Family::Psx => Self::PlayStation,
                 Family::Channelf => Self::Channelf,
                 Family::Jaguar => Self::Jaguar,
                 Family::NeoGeoCd => Self::Ngcd,
@@ -123,6 +128,7 @@ impl System {
                 Family::Snes => Self::Snes,
                 Family::Nes | Family::Fds => Self::Nes,
                 Family::Lynx => Self::Lynx,
+                Family::Odyssey => Self::Odyssey,
                 Family::Odyssey2 => Self::Odyssey2,
                 Family::PcEngine | Family::SuperGrafx => Self::PcEngine,
                 Family::MasterSystem | Family::GameGear | Family::Sg1000 | Family::Sc3000 => {
@@ -167,10 +173,12 @@ impl System {
             Self::GameBoyAdvance
                 | Self::Atari5200
                 | Self::Gamecom
+                | Self::Odyssey
                 | Self::Odyssey2
                 | Self::ColecoVision
                 | Self::Intellivision
                 | Self::VirtualBoy
+                | Self::PlayStation
                 | Self::Channelf
         ) {
             return matches!(stage, Presentation | Scheduler | Idle | Ui | Panel);

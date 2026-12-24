@@ -89,9 +89,11 @@ line, field and rate constants are Neo Geo Pocket values. The WonderSwan's are i
    so it has the standalone chunk `V30M` and its row goes in
    `schemas/shared.lock`, as for the SM85CPU and the V810.
 4. The behaviour epoch starts at 1.
-5. Append one video source, `SourceId::WswanLcd = 35`, with the layout
+5. Append one video source, `SourceId::WswanLcd = 38`, with the layout
    **`Native`**: the 12-bit colour `0x0RGB` in bits 0 to 11, as in the source
-   itself. Sound needs no source id.
+   itself. Sound needs no source id. *Note of 2026-12-24: this record first said
+   35, which the Dreamcast took on main before the WonderSwan's picture did.
+   Nothing was recorded with the old number.*
 6. The state names the model, the boot ROM, or its absence, the cartridge ROM and
    the cartridge board. A load on another one is refused. ROM bytes are launch
    media: a state holds their hash and not their contents.
@@ -111,7 +113,7 @@ line, field and rate constants are Neo Geo Pocket values. The WonderSwan's are i
 | `[8, 1, 0, 0]` | Save RAM or cartridge EEPROM |
 | `[8, 2, 0, 0]` | Clock chip and its serial interface |
 | `[8, 3, 0, 0]` | Flash, with its contents |
-| `[9, 0, 0, 0]` | Picture and audio path to the host |
+| `[9, 0, 0, 0]` | Reserved for the path to the host. The output of §6 needs no state there: the picture is in the display and the sound is not filtered |
 
 **Why `Native`.** The colour chips put out 12 bits, and the layout keeps them
 without a change. `Rgb888` would put a rule for widening 4 bits to 8 into the
@@ -318,7 +320,7 @@ older path.
 ## Unverified and open questions
 
 - The first step of §7 is built: composition, saved state, facade and identity.
-  Of §6 only the field boundary is. Nothing of §8 is written.
+  So is the output of §6. Nothing of §8 is written.
 - No boot ROM and no released cartridge has been run on this board. The
   programs `WSCpuTest` and `WSTimingTest` run on it
   (`crates/top-machine-wswan/tests/cpu_programs.rs`).

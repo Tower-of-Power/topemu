@@ -29,6 +29,7 @@ mod coleco;
 mod gb;
 mod gba;
 mod gtia;
+mod intv;
 mod jag;
 mod lspc;
 mod lynx;
@@ -64,6 +65,7 @@ macro_rules! with_families {
             gb, Gb, gb_ext, gb_ext_mut, GbProbeExt, GbCommand;
             gba, Gba, gba_ext, gba_ext_mut, GbaProbeExt, GbaCommand;
             gtia, Gtia, gtia_ext, gtia_ext_mut, GtiaProbeExt, GtiaCommand;
+            intv, Intv, intv_ext, intv_ext_mut, IntvProbeExt, IntvCommand;
             jag, Jag, jag_ext, jag_ext_mut, JagProbeExt, JagCommand;
             lspc, Lspc, lspc_ext, lspc_ext_mut, LspcProbeExt, LspcCommand;
             lynx, Lynx, lynx_ext, lynx_ext_mut, LynxProbeExt, LynxCommand;

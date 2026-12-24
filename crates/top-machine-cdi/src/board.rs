@@ -33,7 +33,7 @@ use top_state::{MemBlock, MemClass, MemId, Pod};
 use top_time::{CdiStandard, CdiTimebase};
 
 use crate::{
-    drive::{Drive, Loaded},
+    drive::{Drive, Loaded, Tray},
     sound::Sound,
 };
 
@@ -331,6 +331,11 @@ pub trait Sink {
     /// reported.
     fn mmu_fault(&mut self, _tick: u64, _address: u32) {}
 
+    /// The processor raised a format error for the `RTE` at `pc`, because
+    /// the long frame's special status word asks for the refused cycle to run
+    /// again (note 20 of the crate header).
+    fn refused_rerun(&mut self, _tick: u64, _pc: u32, _special: u16) {}
+
     /// Samples of the 48 kHz grid, from this one of the grid on.
     fn sound(&mut self, _first: u64, _frames: &[[i16; 2]]) {}
 }
@@ -451,6 +456,17 @@ impl Board {
         })
     }
 
+    /// See [`crate::Machine::power_cycled`].
+    pub(crate) fn power_cycled(&self) -> Result<Self, LaunchError> {
+        let mut board = Self::new(self.config, Some(Arc::clone(&self.rom)))?;
+        board.battery = self.battery.power_cycled();
+        board.drive = self.drive.power_cycled();
+        for (new, old) in board.pointers.iter_mut().zip(&self.pointers) {
+            new.connected = old.connected;
+        }
+        Ok(board)
+    }
+
     #[must_use]
     pub const fn config(&self) -> Config {
         self.config
@@ -488,6 +504,18 @@ impl Board {
     }
 
     /// The battery RAM and calendar, to read the battery file.
+    /// The tray, and which disc of the set is in it.
+    #[must_use]
+    pub const fn tray(&self) -> Tray {
+        self.drive.tray
+    }
+
+    /// Discs of the set.
+    #[must_use]
+    pub fn disc_count(&self) -> usize {
+        self.drive.count()
+    }
+
     #[must_use]
     pub const fn battery(&self) -> &M48t08 {
         &self.battery
@@ -866,6 +894,24 @@ impl Board {
             );
         }
         (Target::of_external(address), address)
+    }
+
+    /// The word that the supervisor would read from DRAM at this logical
+    /// address, without a cycle and without any effect.
+    pub(crate) fn peek_dram(&self, address: u32) -> Option<u16> {
+        if map::is_on_chip(address, true) {
+            return None;
+        }
+        // A refusal changes the status register, so a copy is asked.
+        let mut mmu = self.chip.mmu;
+        let logical = address & board::ADDRESS_MASK;
+        let physical = mmu.translate(logical, mmu::Access::Read, true).ok()?;
+        let board::Device::Dram { channel, offset } = board::decode(physical) else {
+            return None;
+        };
+        let offset = offset as usize;
+        let bytes = self.dram(channel).get(offset..offset + 2)?;
+        Some(u16::from_be_bytes([bytes[0], bytes[1]]))
     }
 
     /// Who answers DMA at a physical address, and that address.

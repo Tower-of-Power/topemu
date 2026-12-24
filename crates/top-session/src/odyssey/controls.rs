@@ -5,10 +5,17 @@
 //! | --- | --- | --- |
 //! | Port 0, port 1 | Player control unit 1, 2 | HORIZONTAL, VERTICAL, ENGLISH, RESET |
 //! | Console | Master control unit | SPEED, CENTER |
+//! | Port 2 | Rifle on the accessory jack | Trigger, pump, light |
 //!
 //! A key, a bit and a slot never change meaning: movies and settings rely on
 //! them. The values are the 16-bit knob positions that the machine keeps in
 //! its own state, so nothing is scaled on the way.
+//!
+//! The rifle is plugged in or not for a whole power cycle (`Config::rifle`).
+//! The jack is always there, so port 2 always offers the rifle, and holds no
+//! device without it. The rifle measures light and gives no position. The front
+//! end supplies the light of the picture where the player aims, in the same
+//! sample as the trigger.
 
 use alloc::vec::Vec;
 
@@ -25,6 +32,8 @@ use super::OdysseySession;
 
 /// The only unit that fits a player connector.
 pub const PLAYER_UNIT: u32 = 1;
+/// The rifle on the accessory jack.
+pub const RIFLE_UNIT: u32 = 2;
 
 const RESET: u8 = 0;
 const HORIZONTAL: u8 = 0;
@@ -32,6 +41,9 @@ const VERTICAL: u8 = 1;
 const ENGLISH: u8 = 2;
 const SPEED: u8 = 0;
 const CENTER: u8 = 1;
+const TRIGGER: u8 = 0;
+const PUMP: u8 = 1;
+const LIGHT: u8 = 0;
 
 /// A knob over its whole travel. It stays where the player leaves it.
 const fn knob(key: &'static str, label: &'static str, slot: u8, hint: Hint) -> ControlSpec {
@@ -57,15 +69,7 @@ const fn stick(index: u8, axis: Axis) -> Hint {
 pub const PLAYER_CONTROLS: DeviceControls = DeviceControls {
     key: "odyssey-control",
     controls: &[
-        ControlSpec {
-            key: "reset",
-            label: "Reset",
-            kind: ControlKind::Action {
-                bit: RESET,
-                latching: false,
-            },
-            hint: Hint::Pad(0),
-        },
+        action("reset", "Reset", RESET),
         knob("horizontal", "Horizontal", HORIZONTAL, stick(0, Axis::X)),
         knob("vertical", "Vertical", VERTICAL, stick(0, Axis::Y)),
         knob("english", "English", ENGLISH, stick(1, Axis::Y)),
@@ -83,24 +87,60 @@ pub const CONSOLE_CONTROLS: DeviceControls = DeviceControls {
     motors: &[],
 };
 
-pub(super) const PATHS: [DevicePath; 3] = [
-    DevicePath::port(0),
-    DevicePath::port(1),
-    DevicePath::CONSOLE,
-];
+const fn action(key: &'static str, label: &'static str, bit: u8) -> ControlSpec {
+    ControlSpec {
+        key,
+        label,
+        kind: ControlKind::Action {
+            bit,
+            latching: false,
+        },
+        hint: Hint::Pad(bit),
+    }
+}
 
-pub(super) fn devices() -> Vec<PortDevice> {
-    [PortDevice {
-        id: PLAYER_UNIT,
-        label: "Player Control Unit".into(),
-    }]
-    .into()
+/// The rifle. It fires when the trigger goes from off to on, with the light of
+/// that sample; the pump brings the target back.
+pub const RIFLE_CONTROLS: DeviceControls = DeviceControls {
+    key: "odyssey-rifle",
+    controls: &[
+        action("trigger", "Trigger", TRIGGER),
+        action("pump", "Pump", PUMP),
+        ControlSpec {
+            key: "light",
+            label: "Light",
+            kind: ControlKind::Absolute {
+                slot: LIGHT,
+                low: 0,
+                high: u16::MAX as i32,
+                rest: Rest::Springs(0),
+            },
+            hint: Hint::Light,
+        },
+    ],
+    motors: &[],
+};
+
+const PLAYERS: [DevicePath; 2] = [DevicePath::port(0), DevicePath::port(1)];
+const JACK: DevicePath = DevicePath::port(2);
+const PATHS: [DevicePath; 4] = [PLAYERS[0], PLAYERS[1], DevicePath::CONSOLE, JACK];
+
+/// What fits each port: the two player connectors, then the accessory jack.
+pub(super) fn devices() -> [Vec<PortDevice>; 3] {
+    let one = |id, label: &str| {
+        Vec::from([PortDevice {
+            id,
+            label: label.into(),
+        }])
+    };
+    let unit = || one(PLAYER_UNIT, "Player Control Unit");
+    [unit(), unit(), one(RIFLE_UNIT, "Rifle")]
 }
 
 fn player(path: DevicePath) -> Option<Player> {
     [Player::One, Player::Two]
         .into_iter()
-        .zip(PATHS)
+        .zip(PLAYERS)
         .find_map(|(player, at)| (at == path).then_some(player))
 }
 
@@ -129,6 +169,11 @@ pub(super) fn apply(
         system
             .odyssey_set_speed(speed)
             .and_then(|()| system.odyssey_set_center(center))
+    } else if path == JACK {
+        let held = |bit: u8| input.actions & (1 << bit) != 0;
+        system
+            .odyssey_set_rifle(held(TRIGGER), held(PUMP), at(LIGHT)?)
+            .map(|_| ())
     } else {
         return Err(EventError::Unsupported);
     };
@@ -136,13 +181,41 @@ pub(super) fn apply(
     done.map_err(|_| EventError::Refused)
 }
 
+impl OdysseySession {
+    /// Leave every control where it is over the power switch.
+    pub(super) fn carry_controls(&self, system: &mut System<Odyssey>) -> Result<(), EventError> {
+        for path in PATHS {
+            let Some(input) = self.device_state(path) else {
+                continue;
+            };
+            if path == JACK {
+                // A trigger that stays pulled is not a new shot. In the dark
+                // none counts.
+                let dark = DeviceInput {
+                    axes: [0; AXES],
+                    ..input
+                };
+                apply(system, path, &dark)?;
+            }
+            apply(system, path, &input)?;
+        }
+        Ok(())
+    }
+}
+
 impl PortSet for OdysseySession {
     fn devices(&self, port: u32) -> &[PortDevice] {
-        if port < 2 { &self.devices } else { &[] }
+        let port = usize::try_from(port).ok();
+        port.and_then(|port| self.devices.get(port))
+            .map_or(&[], Vec::as_slice)
     }
 
     fn device(&self, port: u32) -> Option<u32> {
-        (port < 2).then_some(PLAYER_UNIT)
+        match port {
+            0 | 1 => Some(PLAYER_UNIT),
+            2 => self.config().rifle.then_some(RIFLE_UNIT),
+            _ => None,
+        }
     }
 
     fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
@@ -156,6 +229,8 @@ impl PortSet for OdysseySession {
     fn controls(&self, path: DevicePath) -> Option<&'static DeviceControls> {
         if player(path).is_some() {
             Some(&PLAYER_CONTROLS)
+        } else if path == JACK {
+            self.config().rifle.then_some(&RIFLE_CONTROLS)
         } else {
             (path == DevicePath::CONSOLE).then_some(&CONSOLE_CONTROLS)
         }
@@ -175,6 +250,10 @@ impl PortSet for OdysseySession {
         } else if path == DevicePath::CONSOLE {
             set(SPEED, board.panel.speed);
             set(CENTER, board.panel.center);
+        } else if path == JACK && self.config().rifle {
+            set(LIGHT, board.rifle.light);
+            actions =
+                u32::from(board.rifle.trigger) << TRIGGER | u32::from(board.rifle.pump) << PUMP;
         } else {
             return None;
         }

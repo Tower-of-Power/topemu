@@ -800,9 +800,10 @@ fn ngp_mcu_and_tlcs_chunk_identity() {
     );
     assert_eq!((Mcu::CHUNK, Mcu::VERSION), (*b"NMCU", 2));
     assert_eq!(file::layout::<Mcu>(), 0xa4f8_b1cb_9371_107c);
-    // NRTC v1 (0x2f36_fb00_35fa_d4ce) kept its row in schemas/ngp.lock. v2 adds the alarm.
-    assert_eq!((Rtc::CHUNK, Rtc::VERSION), (*b"NRTC", 2));
-    assert_eq!(file::layout::<Rtc>(), 0xd7d0_9115_f936_9aee);
+    // NRTC v1 (0x2f36_fb00_35fa_d4ce) and v2 (0xd7d0_9115_f936_9aee) kept their rows in
+    // schemas/ngp.lock. v3 adds the count of date writes.
+    assert_eq!((Rtc::CHUNK, Rtc::VERSION), (*b"NRTC", 3));
+    assert_eq!(file::layout::<Rtc>(), 0x6c7c_ba7f_0e88_d907);
 }
 
 #[test]

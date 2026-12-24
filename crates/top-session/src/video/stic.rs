@@ -18,7 +18,7 @@ const RGB: [u32; 16] = {
     let mut table = [0; 16];
     let mut index = 0;
     while index < table.len() {
-        let [red, green, blue] = top_core::intv::palette::NTSC[index];
+        let [red, green, blue] = top_core::intv::stic::palette::NTSC[index];
         table[index] = u32::from_be_bytes([0, red, green, blue]);
         index += 1;
     }

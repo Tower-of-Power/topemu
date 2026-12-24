@@ -107,7 +107,7 @@ pub use top_intv::{
         BoardProfile, FIRMWARE, FirmwareIdentity, FirmwareRole, LaunchError, Model, VideoStandard,
     },
 };
-pub use top_stic::palette;
+pub use top_stic as stic;
 
 /// Revision of the machine's timing and behaviour. A change that makes an old
 /// state or movie continue differently raises it.

@@ -42,6 +42,7 @@ fn system_label(disc: Option<ListedDisc>, game: &Listed, paired: bool) -> Option
         Some(ListedDisc::NeoGeoCd) => crate::launch::ngcd::NAME,
         Some(ListedDisc::Tdo) => "3DO",
         Some(ListedDisc::PcFx) => crate::launch::pcfx::NAME,
+        Some(ListedDisc::Psx) => System::Psx.info().short,
         Some(ListedDisc::PceCd) => top_content::DiscFamily::PceCd.label(),
         Some(ListedDisc::JaguarCd) => top_content::DiscFamily::JaguarCd.label(),
         _ if paired && game.family == Some(top_content::Family::S32x) => MODE1_BADGE,
@@ -247,6 +248,7 @@ fn catalogue_system(disc: Option<ListedDisc>, game: &Listed) -> Option<System> {
         Some(ListedDisc::Tdo) => System::Tdo,
         Some(ListedDisc::PceCd) => System::PcEngineCd,
         Some(ListedDisc::PcFx) => System::PcFx,
+        Some(ListedDisc::Psx) => System::Psx,
         Some(ListedDisc::JaguarCd) => System::JaguarCd,
         None if game.pbc => System::MasterSystem,
         Some(ListedDisc::Ambiguous) => return game.candidate,
@@ -411,6 +413,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 system: Some(system.info().label.into()),
                 details: top_ui::game_list::CartridgeDetails {
                     built_in: true,
+                    box_contents: entry.box_contents.map(|id| locale.t(id)),
                     ..Default::default()
                 },
                 sha1: None,
@@ -523,6 +526,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     pub(super) fn open_library_settings(&mut self, id: GameId, opener: &top_ui::Response) {
         self.library_settings = None;
+        if let Some((_, entry)) = self.library.built_in().iter().find(|(row, _)| *row == id) {
+            // No file to read: the build knows the key.
+            let title = self.bridge.locale().t(entry.name);
+            if let Some(system) = entry.system() {
+                self.listed_systems.insert(entry.key.clone(), system);
+            }
+            self.settings_window
+                .open_game(opener, entry.key.clone(), title);
+            return;
+        }
         let Some(game) = self.library.game_of(id) else {
             return;
         };

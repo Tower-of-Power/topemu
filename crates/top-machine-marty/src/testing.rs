@@ -6,7 +6,7 @@ use alloc::{vec, vec::Vec};
 
 use top_marty::firmware::Part;
 use top_marty::map::Location;
-use top_marty::memory::{Memory, Roms, Windows};
+use top_marty::memory::{Battery, Memory, Roms, Windows};
 use top_marty::pad::{Buttons, Unit};
 use top_marty::rtc::Start;
 use top_marty::system::blank_serial_rom;
@@ -124,7 +124,9 @@ pub fn launch(pieces: &[(usize, &Code)]) -> Launch {
     Launch {
         roms: roms.unwrap_or_else(|part| panic!("{part:?}")),
         serial_rom: blank_serial_rom(),
+        battery: Battery::default(),
         clock: Start::Date(CivilTime::Y2000),
+        floppy: None,
         units: [Unit::Console(Buttons::NONE), Unit::Empty],
         power: ZEROS,
     }

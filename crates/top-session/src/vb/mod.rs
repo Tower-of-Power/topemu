@@ -3,14 +3,16 @@
 //! the battery RAM and state files at a cut (ADR-0046, ADR-0063).
 //!
 //! A frame is both eyes. The session composes them for the host, and keeps
-//! them, so that a changed option applies to a still picture too.
+//! them, so that a changed option applies to a still picture too. A stop of the
+//! debugger ([`debug`]) leaves the frame open, and the next run continues it.
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU64;
 
 use top_core::{
-    Play, Slot, System, av,
-    vb::{LaunchError, VirtualBoy, VirtualBoyExt, machine::Machine},
+    Slot, System,
+    av::{self, Retain},
+    vb::{FrameTarget, LaunchError, VirtualBoy, VirtualBoyExt, machine::Machine},
 };
 use top_host_api::{
     AvInfo, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs, FrameRef, HostEvent,
@@ -27,6 +29,7 @@ use crate::{
     system::{SAMPLE_RATE, stopped},
 };
 
+mod debug;
 mod input;
 mod present;
 mod saves;
@@ -59,7 +62,7 @@ const fn ratio(numerator: u64, denominator: u64) -> Ratio {
 const PCM_RATE: Ratio = ratio(SAMPLE_RATE as u64, 1);
 
 const CAPS: SessionCaps = SessionCaps {
-    probe: false,
+    probe: true,
     layers: false,
     timestamped_input: false,
     managed_states: false,
@@ -74,6 +77,9 @@ pub struct VbSession {
     instance: NonZeroU64,
     picture: Picture,
     pcm: Pcm,
+    /// The frame that a debugger stop interrupted, and its pictures so far.
+    partial: Option<(FrameTarget, [av::FieldPrefix; 2])>,
+    debugger: debug::Debugger,
     digests: Option<FrameDigests>,
     battery: Option<Battery>,
     devices: Vec<PortDevice>,
@@ -108,6 +114,8 @@ impl VbSession {
                 frames: Vec::with_capacity(PCM_FRAMES),
                 complete: true,
             },
+            partial: None,
+            debugger: debug::Debugger::default(),
             digests: None,
             devices: input::devices(),
             options: vb_option_schema(),
@@ -148,31 +156,42 @@ impl VbSession {
         self.picture.frame()
     }
 
-    /// Run to the next display frame. A frame entered at a restored cut that
-    /// is not a boundary comes out incomplete.
-    fn run_display_frame(&mut self) -> Result<(), StopReason> {
+    /// Run to the next display frame, or to an earlier stop of the debugger. A
+    /// stop at the end of the frame is returned with a finished frame. A
+    /// frame entered at a restored cut that is not a boundary comes out
+    /// incomplete.
+    fn run_display_frame(&mut self) -> Result<Option<StopReason>, StopReason> {
         let from = self.cut();
+        let open = self.partial.take();
         self.digests = None;
-        self.picture.clear();
-        let Some(frame) = self.system.vb_frame_target() else {
+        let next = open.map(|(frame, _)| frame);
+        let Some(frame) = next.or_else(|| self.system.vb_frame_target()) else {
+            self.picture.clear();
             return Err(stopped(from, from));
         };
         let pcm = &mut self.pcm;
-        pcm.first = self.system.vb_audio_position();
-        pcm.frames.clear();
-        pcm.complete = true;
         let mut writer = self.picture.begin();
-        let outcome = self.system.run_vb_with_output(
-            &mut Play,
-            frame.target,
+        if let Some((_, pictures)) = open {
+            writer.resume(pictures);
+        } else {
+            pcm.first = self.system.vb_audio_position();
+            pcm.frames.clear();
+            pcm.complete = true;
+        }
+        let result = debug::play(
+            &mut self.system,
+            &mut self.debugger,
+            &frame,
             &mut self.recovery,
-            &mut av::AvSink {
-                video: &mut writer,
-                audio: pcm,
-            },
+            &mut writer,
+            pcm,
         );
-        if outcome != top_core::RunOutcome::Reached(frame.target) {
-            return Err(stopped(self.system.cut(), frame.target));
+        if self.system.cut() != frame.target {
+            self.partial = Some((frame, writer.mark()));
+            let cut = self.system.cut();
+            let mut stop = result.err().unwrap_or_else(|| stopped(cut, frame.target));
+            self.locate(&mut stop);
+            return Err(stop);
         }
         let Some(views) = self.system.vb_finish_frame(frame, writer) else {
             return Err(stopped(self.system.cut(), frame.target));
@@ -185,12 +204,20 @@ impl VbSession {
             .zip(pcm.digest())
             .map(|(vid2, aud1)| FrameDigests { vid2, aud1 });
         self.picture.keep(&taken);
-        Ok(())
+        let mut stop = result.err();
+        self.debugger.frame_ended(frame.target, &mut stop);
+        if let Some(stop) = &mut stop {
+            stop.field_finalized = true;
+            self.locate(stop);
+        }
+        Ok(stop)
     }
 
     /// Forget what belongs to the timeline that was left.
     fn after_restore(&mut self) {
         self.picture.clear();
+        self.partial = None;
+        self.debugger.timeline_changed();
         self.digests = None;
         self.detach_divergent_battery();
     }
@@ -325,9 +352,10 @@ impl CoreSession for VbSession {
         out: &mut FrameOutputs<'_, 'frame>,
     ) -> RunOutcome {
         out.video = VideoOut::None;
-        if let Err(stop) = self.run_display_frame() {
-            return RunOutcome::Stopped(stop);
-        }
+        let stop = match self.run_display_frame() {
+            Ok(stop) => stop,
+            Err(stop) => return RunOutcome::Stopped(stop),
+        };
         let shown = ctl.phase != ExecutionPhase::Speculative;
         if shown {
             self.confirm_battery();
@@ -345,7 +373,7 @@ impl CoreSession for VbSession {
         out.video = self
             .retained_picture()
             .map_or(VideoOut::None, VideoOut::Software);
-        RunOutcome::FrameDone
+        stop.map_or(RunOutcome::FrameDone, RunOutcome::Stopped)
     }
 
     fn save_state(
@@ -381,7 +409,7 @@ impl CoreSession for VbSession {
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        Some(self)
     }
 
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
@@ -390,6 +418,11 @@ impl CoreSession for VbSession {
 }
 
 impl OptionSet for VbSession {
+    /// Every option is about how the two eyes are shown.
+    fn redraws_held_picture(&self, key: &str) -> bool {
+        OPTION_KEYS.contains(&key)
+    }
+
     fn categories(&self) -> &[OptionCategory] {
         &[]
     }

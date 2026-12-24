@@ -98,7 +98,7 @@ pub use machine::{Boot, Launch, LaunchError, Machine, Stopped};
 pub use plugs::{CONNECTOR, Pak};
 pub use run::{HostError, N64, N64Ext};
 pub use state::{Parameters, Scalars};
-pub use top_joybus::button;
+pub use top_joybus::{CONTROLLER_PAK_BYTES, Controller, button};
 pub use top_n64::cartridge::SaveKind;
 pub use top_n64::clock::Standard;
 pub use top_n64::flash::Model as FlashModel;

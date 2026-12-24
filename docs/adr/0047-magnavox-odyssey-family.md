@@ -171,8 +171,12 @@ A board run without a characterised table is refused.
 
 ### 8. Out of scope
 
-- launching a card from the library, which has no file (#3372)
-- input mapping for the knobs (#3334), the light probe of the rifle (#3321) and
+- SPEED and CENTER on the screen (ADR-0065 step 4b) and the rifle on the
+  desktop. The twelve cards start from the library as built-in entries
+  (ADR-0066 §3.1), and the Controls page shows the ports that
+  `family/odyssey.rs` declares. SPEED and CENTER have no source there until the
+  player gives them one
+- the light probe of the rifle in the front end (#3321, ADR-0065 step 7) and
   the screen overlay slot (#3316)
 - the 50 Hz export board, until a schematic of it is found (U-4249)
 - detuning the two trimmers, which changes the field period
@@ -193,17 +197,32 @@ accepts only the power switch.
 | | | `english` | absolute, slot 2 | stick 1, Y |
 | `CONSOLE` | `odyssey-console` | `speed` | absolute, slot 0 | knob |
 | | | `center` | absolute, slot 1 | knob |
+| `port(2)` | `odyssey-rifle` | `trigger` | action, bit 0, not latching | pad button 0 |
+| | | `pump` | action, bit 1, not latching | pad button 1 |
+| | | `light` | absolute, slot 0, springs to 0 | light |
 
-- Every absolute control goes from 0 to 65,535 and stays where it is left.
+- Every absolute control goes from 0 to 65,535. A knob stays where it is left.
   Position 0 is the left edge, the top edge, the low end of the ENGLISH
   voltage, the fastest ball and the leftmost wall.
 - These are the values that `ODPU` and `ODPN` already hold. A session reads back
-  exactly what the last event pushed, before and after a saved state. No chunk
-  version, epoch or lock row changes.
+  exactly what the last event pushed, before and after a saved state.
 - An event acts at the present cut. The line rule of §5 applies to it.
 - Power off and on keeps every knob and button where it is.
-- The rifle is not declared yet, so a session refuses a console that has it. Its
-  row in ADR-0065 §12 stays reserved for ticket T13.
+- **The rifle (ticket T13).** It is plugged in or not for a whole power cycle
+  and belongs to the launch identity. Port 2 always offers it, and holds a
+  device only when it is plugged in. The front end puts the light of the
+  picture where the player aims in the same sample as the trigger. A shot is
+  taken when the trigger goes from off to on, and the target returns when the
+  pump does; light alone does nothing. A pump stroke in the same sample comes
+  first. A trigger that is held over the power switch is not another shot.
+  A shot counts from level 32,767 (U-4248), so the grey of the picture is not
+  enough and a third of white in it is.
+- **State of the rifle.** `ODRF` version 2 adds the trigger, the pump and the
+  light. A file with version 1 loads with nobody at the rifle. The epoch stays
+  1, because no other machine runs differently.
+- **A movie** names the rifle in `boot` as `rifle`, with the byte 1. A console
+  without it has no such entry, so its row is the same as before. The state
+  layout is another one, so movies of before version 2 are refused.
 - **Picture, version 1.** The levels of §6 become black, `#404040` and white. The
   grey is a choice (U-4250). The picture is 640 by 240 dots at 4:3. A dot is
   13 ticks and takes the level at its centre. The first dot starts 1,360 ticks
@@ -215,6 +234,9 @@ accepts only the power switch.
 - **Going back** (ticket T18). The history is the one that every native session
   uses. It keeps field edges with their pictures. A state load and the power
   switch start a new history.
+- **Slots.** The session writes a plain state file. The driver puts a label and the
+  last picture around it, as for every session that has no slot format of its own
+  (`crates/top-session/src/state.rs`).
 - **Movies** use the container of [ADR-0042](0042-movie-container.md) and nothing
   of their own. The seat has one console, `odyssey`, with the profile `exact`:
 

@@ -15,6 +15,7 @@
 //! | [`step`] | steps of a processor that can stop at any tick |
 //! | [`processor`] | the 386SX as such a processor |
 //! | [`board`] | the devices, their time, their interrupt lines, the cycles of the processor and of DMA |
+//! | [`disk`] | the floppy in the drive |
 //! | `video` | the video devices and the picture that they make |
 //! | [`machine`] | the console: boundaries, reset, halt, a run to a target |
 //! | [`state`] | what a state holds, its checks, and the identity of a launch |
@@ -35,12 +36,21 @@
 //!    pairs to a [`board::Sink`]. The rules are in `video` and in
 //!    [`top_marty::mixer`]. [`output`] turns them into the fields of ADR-0063.
 //! 4. **State.** A state can be taken between any two runs, also inside an
-//!    instruction. Its blocks are 2.7 MiB, so by ADR-0071 section 5 rewind is on
-//!    by default. The rules are in [`state`].
+//!    instruction. Its blocks are 5 MiB, 2.2 MiB of them for the writes on a
+//!    floppy. By ADR-0071 section 5.4 rewind is off by default until the family has
+//!    its row of section 5.5. The rules are in [`state`].
+//! 5. **Battery.** [`Launch`] takes what the battery kept of the settings memory,
+//!    the backup memory and the clock. At a cut [`machine::Machine::memory`] and
+//!    [`machine::Machine::clock`] give it back. None of it is part of the
+//!    identity: a state brings its own.
+//!
+//! 6. **Floppy.** [`Launch`] takes a [`Disk`], and [`machine::Machine::disk`]
+//!    gives it back with its writes. The rules are in [`disk`].
 //!
 //! # Not here yet
 //!
-//! - A disc, a disk, an IC card and a keyboard.
+//! - A disc, an IC card and a keyboard.
+//! - A change of the floppy while the console runs.
 //! - A reset of the whole board. Only the processor can be reset.
 //! - The session.
 //!
@@ -62,6 +72,7 @@ extern crate alloc;
 pub const BEHAVIOUR_EPOCH: u16 = 1;
 
 pub mod board;
+pub mod disk;
 pub mod machine;
 pub mod output;
 pub mod processor;
@@ -71,15 +82,17 @@ pub mod step;
 mod video;
 
 pub use board::Launch;
+pub use disk::Disk;
 pub use machine::Machine;
 pub use output::{FIELD_CODES, FIELD_ROWS, FieldTarget};
 pub use run::{Marty, MartyExt, PowerOnError};
+pub use top_floppy::{FloppyImage, ImageError};
 pub use top_marty::{
     MACHINE_TAG,
     firmware::Part,
-    memory::Roms,
+    memory::{Battery, Roms},
     pad::{Buttons, Unit},
-    rtc::Start,
+    rtc::{Kept, KeptClock, Start},
     system::blank_serial_rom,
 };
 

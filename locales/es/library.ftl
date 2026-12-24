@@ -27,6 +27,8 @@ library-rom-hacks-title = Hacks de ROM
 
 # Context: Game details sidebar, Details tab: fold header over the code, header name, file path, CRC32, SHA-1, board and Copy hashes. Closed in the Player view. Room: ~16 characters.
 library-details-technical = Técnico
+# Context: Game details sidebar, Details tab: heading over what the original package of a title of the build held, such as cards, dice and a screen sheet. Room: ~24 characters.
+library-details-box = En la caja
 # Context: Systems sidebar entry under All Games that lists the games played most recently. Also its accessible name. Room: ~20 characters.
 library-recently-played = Jugados recientemente
 # Context: Library controls, icon-only button that rescans every library folder: its accessible name. Read by screen readers.

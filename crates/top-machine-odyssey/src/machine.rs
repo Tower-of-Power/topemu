@@ -177,20 +177,20 @@ pub trait OdysseyExt {
     /// Refuses a provisional machine.
     fn odyssey_set_center(&mut self, position: u16) -> Result<(), StateError>;
 
-    /// Pull the rifle's trigger with `light` in front of the barrel.
-    /// Returns true when the shot counted.
+    /// Move the rifle's trigger and pump, with `light` in front of the barrel.
+    /// A shot is taken when the trigger goes from off to on, and the target
+    /// returns when the pump does. Returns true when a shot counted. Without
+    /// the rifle nothing happens.
     ///
     /// # Errors
     ///
     /// Refuses a provisional machine.
-    fn odyssey_rifle_trigger(&mut self, light: u16) -> Result<bool, StateError>;
-
-    /// Slide the rifle's pump, which readies the next shot.
-    ///
-    /// # Errors
-    ///
-    /// Refuses a provisional machine.
-    fn odyssey_rifle_pump(&mut self) -> Result<(), StateError>;
+    fn odyssey_set_rifle(
+        &mut self,
+        trigger: bool,
+        pump: bool,
+        light: u16,
+    ) -> Result<bool, StateError>;
 
     /// Run to an exclusive target, delivering the picture of the interval.
     fn run_odyssey_with_output<X: Exec>(
@@ -297,14 +297,15 @@ impl OdysseyExt for System<Odyssey> {
         change(self, |board| board.panel.center = position)
     }
 
-    fn odyssey_rifle_trigger(&mut self, light: u16) -> Result<bool, StateError> {
+    fn odyssey_set_rifle(
+        &mut self,
+        trigger: bool,
+        pump: bool,
+        light: u16,
+    ) -> Result<bool, StateError> {
         let mut hit = false;
-        change(self, |board| hit = board.rifle_trigger(light))?;
+        change(self, |board| hit = board.set_rifle(trigger, pump, light))?;
         Ok(hit)
-    }
-
-    fn odyssey_rifle_pump(&mut self) -> Result<(), StateError> {
-        change(self, Board::rifle_pump)
     }
 
     fn run_odyssey_with_output<X: Exec>(
