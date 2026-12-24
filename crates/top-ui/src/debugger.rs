@@ -942,7 +942,7 @@ impl Debugger {
         }
         let cpus = probe.cpus();
         if cpus.is_empty() {
-            ui.label("This session has no debugger.");
+            ui.label("This machine has no processor.");
             return None;
         }
         self.cpu = self.cpu.min(cpus.len() - 1);
