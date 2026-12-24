@@ -66,6 +66,15 @@ impl Rate {
         self.hertz as u128 >= hertz as u128 * self.divisor as u128
     }
 
+    /// Whole ticks in one period. The rest of a tick is lost.
+    ///
+    /// # Panics
+    /// The clock stands still.
+    #[must_use]
+    pub const fn period(self) -> u64 {
+        GRID_HZ * self.divisor as u64 / self.hertz as u64
+    }
+
     /// Whole periods in `ticks`. The count comes from the time, so it never
     /// drifts.
     #[must_use]

@@ -68,14 +68,14 @@ impl Machine {
 
     /// Run to a target, as a machine does.
     fn run(&mut self, steps: &mut Steps<Cpu>, target: u64) {
-        self.target = target;
+        let from = core::mem::replace(&mut self.target, target);
         loop {
             let boundary = steps.boundary();
             if boundary.is_some_and(|boundary| boundary >= target) {
                 return;
             }
             let level = boundary.is_some_and(|boundary| boundary >= self.rises);
-            match steps.run(level, 0, target, self).unwrap() {
+            match steps.run(level, from, target, self).unwrap() {
                 Progress::Open => return,
                 Progress::Complete(event) => {
                     assert!(matches!(event, Event::Instruction | Event::Interrupt(_)));
