@@ -122,10 +122,10 @@ fn data_has_two_to_eight_bytes() {
 #[test]
 fn a_device_answers_only_with_new_data() {
     let mut probe = Probe::new(1);
-    let mut devices: [&mut dyn Device; 1] = [&mut probe];
+    let mut devices = [&mut probe];
     assert_eq!(transact(&mut devices, TALK_0, None).data, None);
     probe.pending = Some(0x8081);
-    let mut devices: [&mut dyn Device; 1] = [&mut probe];
+    let mut devices = [&mut probe];
     let outcome = transact(&mut devices, TALK_0, None);
     assert_eq!(word(outcome), Some(0x8081));
     assert!(!outcome.service_request);
@@ -138,7 +138,7 @@ fn a_device_answers_only_with_new_data() {
 fn listen_and_flush_reach_the_device() {
     let mut probe = Probe::new(1);
     probe.pending = Some(5);
-    let mut devices: [&mut dyn Device; 1] = [&mut probe];
+    let mut devices = [&mut probe];
     transact(&mut devices, 0x3A, Some(Data::word(0xBEEF)));
     assert_eq!(word(transact(&mut devices, 0x3E, None)), Some(0xBEEF));
     transact(&mut devices, 0x31, None);
@@ -149,7 +149,7 @@ fn listen_and_flush_reach_the_device() {
 fn a_waiting_device_asks_while_another_is_addressed() {
     let mut probe = Probe::new(1);
     probe.pending = Some(5);
-    let mut devices: [&mut dyn Device; 1] = [&mut probe];
+    let mut devices = [&mut probe];
     assert!(transact(&mut devices, 0x2C, None).service_request);
     // Keep the address, forbid the request.
     transact(&mut devices, LISTEN_3, Some(Data::word(0x0300)));
@@ -185,7 +185,7 @@ fn the_smaller_answer_wins_and_the_other_keeps_its_data() {
     let mut second = Probe::new(2);
     first.pending = Some(0x8100);
     second.pending = Some(0x80FF);
-    let mut devices: [&mut dyn Device; 2] = [&mut first, &mut second];
+    let mut devices = [&mut first, &mut second];
     assert_eq!(word(transact(&mut devices, TALK_0, None)), Some(0x80FF));
     assert_eq!(word(transact(&mut devices, TALK_0, None)), Some(0x8100));
     assert_eq!(transact(&mut devices, TALK_0, None).data, None);
@@ -195,7 +195,7 @@ fn the_smaller_answer_wins_and_the_other_keeps_its_data() {
 fn the_host_separates_equal_devices() {
     let mut first = Probe::new(0x1234);
     let mut second = Probe::new(0x4321);
-    let mut devices: [&mut dyn Device; 2] = [&mut first, &mut second];
+    let mut devices = [&mut first, &mut second];
     let mut free = 0x0F_u16;
     // Two equal random numbers can move both at once; the seeds avoid it.
     while transact(&mut devices, TALK_3, None).data.is_some() {
@@ -212,7 +212,7 @@ fn the_host_separates_equal_devices() {
 fn equal_answers_move_together() {
     let mut first = Probe::new(7);
     let mut second = Probe::new(7);
-    let mut devices: [&mut dyn Device; 2] = [&mut first, &mut second];
+    let mut devices = [&mut first, &mut second];
     assert!(transact(&mut devices, TALK_3, None).data.is_some());
     transact(&mut devices, LISTEN_3, Some(Data::word(0x0FFE)));
     assert_eq!((first.link.address, second.link.address), (15, 15));
@@ -221,7 +221,7 @@ fn equal_answers_move_together() {
 #[test]
 fn nominal_times() {
     let mut probe = Probe::new(1);
-    let mut devices: [&mut dyn Device; 1] = [&mut probe];
+    let mut devices = [&mut probe];
     let command = 800 + 65 + 800 + 65;
     assert_eq!(
         transact(&mut devices, TALK_0, None).duration_us(),
@@ -233,7 +233,7 @@ fn nominal_times() {
         command + 200 + 1700 + 65
     );
     probe.pending = Some(0);
-    let mut devices: [&mut dyn Device; 1] = [&mut probe];
+    let mut devices = [&mut probe];
     assert_eq!(
         transact(&mut devices, 0x2C, None).duration_us(),
         command - 65 + 300 + 260

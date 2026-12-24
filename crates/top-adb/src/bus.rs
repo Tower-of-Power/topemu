@@ -46,6 +46,53 @@ pub trait Device {
     fn self_test(&mut self) {}
 }
 
+/// A borrowed device, for owners that keep their devices apart.
+impl<D: Device> Device for &mut D {
+    fn link(&self) -> &Link {
+        (**self).link()
+    }
+
+    fn link_mut(&mut self) -> &mut Link {
+        (**self).link_mut()
+    }
+
+    fn reset(&mut self) {
+        (**self).reset();
+    }
+
+    fn flush(&mut self) {
+        (**self).flush();
+    }
+
+    fn talk(&self, register: u8) -> Option<Data> {
+        (**self).talk(register)
+    }
+
+    fn sent(&mut self, register: u8) {
+        (**self).sent(register);
+    }
+
+    fn listen(&mut self, register: u8, data: &Data) {
+        (**self).listen(register, data);
+    }
+
+    fn wants_service(&self) -> bool {
+        (**self).wants_service()
+    }
+
+    fn knows_handler(&self, handler: u8) -> bool {
+        (**self).knows_handler(handler)
+    }
+
+    fn activator_pressed(&self) -> bool {
+        (**self).activator_pressed()
+    }
+
+    fn self_test(&mut self) {
+        (**self).self_test();
+    }
+}
+
 /// What the host saw.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Outcome {
@@ -88,8 +135,9 @@ impl Outcome {
 }
 
 /// Runs one transaction. `data` is what the host sends for a Listen; other
-/// commands ignore it.
-pub fn transact(devices: &mut [&mut dyn Device], command: u8, data: Option<Data>) -> Outcome {
+/// commands ignore it. A machine with devices of several kinds puts them in an
+/// enum that implements [`Device`].
+pub fn transact<D: Device>(devices: &mut [D], command: u8, data: Option<Data>) -> Outcome {
     let command = Command::from_byte(command);
     // Quirk 5. The request comes in the stop bit of the command, before the
     // command has any effect.
@@ -135,17 +183,13 @@ pub fn transact(devices: &mut [&mut dyn Device], command: u8, data: Option<Data>
     }
 }
 
-fn at<'a, 'b>(
-    devices: &'a mut [&'b mut (dyn Device + 'b)],
-    address: u8,
-) -> impl Iterator<Item = &'a mut (dyn Device + 'b)> {
+fn at<D: Device>(devices: &mut [D], address: u8) -> impl Iterator<Item = &mut D> {
     devices
         .iter_mut()
-        .map(|device| &mut **device)
         .filter(move |device| device.link().address == address)
 }
 
-fn answer(device: &dyn Device, register: u8) -> Option<Data> {
+fn answer(device: &impl Device, register: u8) -> Option<Data> {
     if register == REGISTER_IDENTITY {
         Some(device.link().identity())
     } else {
@@ -154,7 +198,7 @@ fn answer(device: &dyn Device, register: u8) -> Option<Data> {
 }
 
 /// Quirks 2 to 4.
-fn talk(devices: &mut [&mut dyn Device], address: u8, register: u8) -> Option<Data> {
+fn talk<D: Device>(devices: &mut [D], address: u8, register: u8) -> Option<Data> {
     if register == REGISTER_IDENTITY {
         for device in at(devices, address) {
             device.link_mut().stir();
@@ -177,7 +221,7 @@ fn talk(devices: &mut [&mut dyn Device], address: u8, register: u8) -> Option<Da
 }
 
 /// A Listen to register 3.
-fn listen_identity(device: &mut dyn Device, data: &Data) {
+fn listen_identity(device: &mut impl Device, data: &Data) {
     let [high, handler] = data.first_word().to_be_bytes();
     let address = high & 0x0F;
     let free = !device.link().collided;
