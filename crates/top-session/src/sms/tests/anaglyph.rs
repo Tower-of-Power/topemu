@@ -425,21 +425,24 @@ fn segascope_swap_eyes_exchanges_anaglyph_lenses_without_changing_state() {
     }
 }
 
-/// The samples of a new picture, or `None` for a repeat.
+/// The samples of a new picture, or `None` for a repeat. Its sound plays anyway.
 fn delivery(session: &mut SmsSession, video: bool) -> Option<[u32; 2]> {
+    let mut pcm = Pcm::default();
     let mut out = FrameOutputs {
         video: VideoOut::None,
-        audio: &mut Pcm::default(),
+        audio: &mut pcm,
         effects: &mut Effects,
     };
     let control = RunControl {
         video,
-        audio: false,
+        audio: true,
         audio_never_needed: false,
         phase: ExecutionPhase::Retained,
     };
     assert_eq!(session.run_frame(control, &mut out), RunOutcome::FrameDone);
-    (out.video != VideoOut::Duplicate && video).then(|| samples(&out.video))
+    let shown = (out.video != VideoOut::Duplicate && video).then(|| samples(&out.video));
+    assert!(!pcm.0.is_empty());
+    shown
 }
 
 const LEFT_PICTURE: Option<[u32; 2]> = Some([0x0055_aaff, 0x00ff_55aa]);
