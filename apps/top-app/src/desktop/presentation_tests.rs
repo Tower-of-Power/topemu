@@ -257,6 +257,38 @@ fn dither_settings_are_per_system_and_game_and_never_reach_the_core() {
 }
 
 #[test]
+fn interlace_follows_the_running_system_and_changes_live() {
+    use crate::shading::{INTERLACE_TDO, interlace_chosen};
+    use top_gfx::deinterlace::Interlace;
+    use top_ui::game_list::System;
+    let scratch = Scratch::new("desktop-interlace");
+    let cart = counter(b'I');
+    let rom = write(&scratch.0, "test.bin", &cart);
+    let mut app = desktop(&scratch.0.join("config"));
+    app.open(&rom).unwrap();
+    assert_eq!(app.presenter.interlace, Interlace::Bob);
+    app.apply(SettingsChange {
+        game: Some(game_key(&cart)),
+        key: top_session::INTERLACE_KEY.into(),
+        value: Some("weave".into()),
+        apply: ApplySetting::Stored,
+    })
+    .unwrap();
+    assert_eq!(app.presenter.interlace_shown(), Interlace::Weave);
+    app.presenter.compare_active = true;
+    assert_eq!(app.presenter.interlace_shown(), Interlace::Single);
+
+    let config = &mut app.config.settings;
+    let chosen = |config: &_, system| interlace_chosen(config, None, Some(system));
+    assert_eq!(chosen(config, System::Tdo), Interlace::Single);
+    assert_eq!(chosen(config, System::Snes), Interlace::Single);
+    config.options.insert(INTERLACE_TDO.into(), "bob".into());
+    assert_eq!(chosen(config, System::Tdo), Interlace::Bob);
+    assert_eq!(chosen(config, System::MegaCd), Interlace::Bob);
+    app.close().unwrap();
+}
+
+#[test]
 fn game_only_defers_desktop_dialogs_without_capturing_input() {
     use top_ui::accesskit::{Action, ActionRequest, TreeId};
     let scratch = Scratch::new("desktop-obs");

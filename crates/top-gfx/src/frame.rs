@@ -12,6 +12,7 @@ pub struct OwnedFrame {
     raster_view: Option<Range<usize>>,
     layout: FrameLayout,
     integer_lines: u32,
+    row_step: u32,
     pub palette: Option<std::sync::Arc<top_host_api::PalettePixels>>,
     pub gun_geometry: Option<top_host_api::GunGeometry>,
 }
@@ -22,6 +23,7 @@ impl From<FrameRef<'_>> for OwnedFrame {
             raster_view: None,
             layout: f.into(),
             integer_lines: f.height,
+            row_step: 1,
             gun_geometry: None,
             palette: None,
         }
@@ -40,6 +42,7 @@ impl OwnedFrame {
             raster_view: Some(view),
             layout,
             integer_lines: layout.height,
+            row_step: 1,
             palette: None,
             gun_geometry: None,
         }
@@ -64,6 +67,7 @@ impl OwnedFrame {
         self.raster_view = None;
         self.layout = frame.into();
         self.integer_lines = frame.height;
+        self.row_step = 1;
         self.gun_geometry = None;
         self.palette = None;
     }
@@ -77,6 +81,29 @@ impl OwnedFrame {
 
     pub const fn set_integer_lines(&mut self, lines: u32) {
         self.integer_lines = lines;
+    }
+
+    /// Rows from one row of a field to the next: two in a picture that
+    /// [`crate::deinterlace`] made of two fields.
+    #[must_use]
+    pub const fn row_step(&self) -> u32 {
+        self.row_step
+    }
+
+    /// Fill this buffer with the woven picture of `field`, whose rows are
+    /// twice as many as those of `field`.
+    pub fn refill_woven(&mut self, woven: FrameRef<'_>, field: &Self) {
+        self.refill(woven);
+        self.integer_lines = field.integer_lines;
+        self.row_step = 2;
+        self.gun_geometry = field.gun_geometry.map(|mut geometry| {
+            geometry.source[1] *= 2;
+            geometry.active[1] *= 2;
+            geometry.active[3] *= 2;
+            geometry
+        });
+        // Attribution belongs to the dots of one field.
+        self.palette = None;
     }
 
     #[must_use]
