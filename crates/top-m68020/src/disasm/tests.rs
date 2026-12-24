@@ -169,7 +169,7 @@ fn effective_address_forms() {
             "move.w (1024.l,a0,d1.w),d0",
         ),
         (&[0x303b, 0x1120, 0x0006], "move.w ($001008,pc,d1.w),d0"),
-        (&[0x303b, 0x11a0, 0x0006], "move.w (6.w,d1.w),d0"),
+        (&[0x303b, 0x11a0, 0x0006], "move.w (6.w,zpc,d1.w),d0"),
         (&[0x3030, 0x1150], "move.w (a0),d0"),
         (&[0x3030, 0x1111], "move.w ([a0,d1.w]),d0"),
         (

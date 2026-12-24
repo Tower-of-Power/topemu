@@ -11,6 +11,8 @@
 //! The 68000 debugger's punctuation, immediate values, register lists and
 //! 24-bit PC-relative targets are retained here in lowercase. Full indexed
 //! operands use square brackets around the inputs to the indirect read.
+//! A suppressed PC prints as `zpc` to identify a program-space operand
+//! (official, reference 2, sections 2.2.16–2.2.18).
 
 extern crate alloc;
 
@@ -179,6 +181,7 @@ impl Input<'_> {
 
     fn immediate(&mut self, size: Size) -> Result<String> {
         Ok(match size {
+            // A byte immediate occupies one word. Display its low byte.
             Size::Byte => format!("#${:02x}", self.word()? & 0xff),
             Size::Word => format!("#${:04x}", self.word()?),
             Size::Long => format!("#${:08x}", self.long()?),
@@ -228,6 +231,8 @@ impl Input<'_> {
         }
         if !base_suppressed {
             inner.push(base);
+        } else if register.is_none() {
+            inner.push("zpc".into());
         }
         let mut index = index.map(index_text);
         if !matches!(indirect, Indirect::PostIndexed(_)) {
