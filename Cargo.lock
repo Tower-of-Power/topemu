@@ -3522,6 +3522,7 @@ dependencies = [
  "top-ppu",
  "top-psg",
  "top-riot",
+ "top-scsi",
  "top-sdsp",
  "top-sh7604",
  "top-sm83",
