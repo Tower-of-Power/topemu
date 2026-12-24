@@ -30,10 +30,13 @@ cd "$work"
 curl --fail --location --retry 3 https://ftp.gnu.org/gnu/binutils/binutils-2.44.tar.xz -o binutils.tar.xz
 echo 'ce2017e059d63e67ddb9240e9d4ec49c2893605035cd60e92ad53177f4377237  binutils.tar.xz' | sha256sum -c -
 tar -xf binutils.tar.xz
+# The zlib in the tarball does not compile with the macOS SDK. The system's zlib
+# and its headers are needed instead.
 for arch in "${missing[@]}"; do
     mkdir "$arch-build"
     (cd "$arch-build" && ../binutils-2.44/configure --target="$arch-elf" --prefix="$prefix" \
-        --disable-nls --disable-gdb --disable-gprofng --disable-werror >/dev/null \
+        --disable-nls --disable-gdb --disable-gprofng --disable-werror \
+        --with-system-zlib >/dev/null \
         && make -j"$(getconf _NPROCESSORS_ONLN)" all-gas all-ld all-binutils >/dev/null \
         && make install-gas install-ld install-binutils >/dev/null)
     rm -rf "$arch-build"
