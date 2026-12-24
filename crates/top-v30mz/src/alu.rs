@@ -1,152 +1,93 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Flag arithmetic. Operands of byte operations arrive already limited to
-//! eight bits.
+//! Flag arithmetic on the register file: `top-x86` at this core's two operand
+//! widths. Operands of byte operations arrive already limited to eight bits.
 //!
-//! The results the manuals leave undefined are measured per chip by \[6] and
-//! not yet tabulated here (U-4372). Until then this module follows the
-//! documented 80186 results and leaves an undefined flag unchanged, except
-//! where a comment says otherwise.
+//! The results the manuals leave undefined follow \[9], `single-source
+//! (Mesen2)` (U-4372). Where they differ from the fixed rules of `top-x86`
+//! they are corrected here.
 
-use crate::regs::{AF, CF, OF, PF, Registers, SF, ZF};
+use top_x86::{Flagged, Width};
 
-pub(crate) const fn mask(wide: bool) -> u32 {
-    if wide { 0xffff } else { 0xff }
+use crate::regs::{AF, CF, OF, Registers};
+
+const fn width(wide: bool) -> Width {
+    if wide { Width::Word } else { Width::Byte }
 }
 
-pub(crate) const fn sign(wide: bool) -> u32 {
-    if wide { 0x8000 } else { 0x80 }
+pub(crate) const fn mask(wide: bool) -> u32 {
+    width(wide).mask()
+}
+
+/// Store the flags of a result and return its value.
+fn commit(r: &mut Registers, result: Flagged) -> u16 {
+    r.flags = result.flags as u16;
+    result.value as u16
 }
 
 /// Sign, zero and parity from a result.
 pub(crate) fn set_szp(r: &mut Registers, value: u32, wide: bool) {
-    let value = value & mask(wide);
-    r.set_flag(ZF, value == 0);
-    r.set_flag(SF, value & sign(wide) != 0);
-    r.set_flag(PF, (value & 0xff).count_ones() % 2 == 0);
+    r.flags = top_x86::szp(u32::from(r.flags), value, width(wide)) as u16;
 }
 
 pub(crate) fn add(r: &mut Registers, a: u16, b: u16, carry: bool, wide: bool) -> u16 {
-    let (a, b) = (u32::from(a), u32::from(b));
-    let sum = a + b + u32::from(carry);
-    r.set_flag(CF, sum > mask(wide));
-    r.set_flag(AF, (a ^ b ^ sum) & 0x10 != 0);
-    r.set_flag(OF, (a ^ sum) & (b ^ sum) & sign(wide) != 0);
-    set_szp(r, sum, wide);
-    (sum & mask(wide)) as u16
+    let flags = u32::from(r.flags);
+    let result = top_x86::add(flags, u32::from(a), u32::from(b), carry, width(wide));
+    commit(r, result)
 }
 
 pub(crate) fn sub(r: &mut Registers, a: u16, b: u16, borrow: bool, wide: bool) -> u16 {
-    let (a, b) = (u32::from(a), u32::from(b));
-    let take = b + u32::from(borrow);
-    let diff = a.wrapping_sub(take);
-    r.set_flag(CF, take > a);
-    r.set_flag(AF, (a ^ b ^ diff) & 0x10 != 0);
-    r.set_flag(OF, (a ^ b) & (a ^ diff) & sign(wide) != 0);
-    set_szp(r, diff, wide);
-    (diff & mask(wide)) as u16
+    let flags = u32::from(r.flags);
+    let result = top_x86::sub(flags, u32::from(a), u32::from(b), borrow, width(wide));
+    commit(r, result)
 }
 
-/// Result flags of `AND`, `OR`, `XOR` and `TEST`: carry and overflow clear.
-/// The auxiliary carry is undefined in the manuals; it is cleared here
-/// (U-4372).
+/// Result flags of `AND`, `OR`, `XOR` and `TEST`.
 pub(crate) fn logic(r: &mut Registers, value: u16, wide: bool) -> u16 {
-    r.set_flag(CF | OF | AF, false);
-    set_szp(r, u32::from(value), wide);
-    value
+    let result = top_x86::logic(u32::from(r.flags), u32::from(value), width(wide));
+    commit(r, result)
 }
 
-/// The eight operations selected by bits 5..3 of opcodes `0x00-0x3F` and by
-/// the register field of group `0x80-0x83`: `ADD OR ADC SBB AND SUB XOR CMP`.
-/// Returns the result and whether it is stored.
+/// The eight operations of the arithmetic group. Returns the result and
+/// whether it is stored.
 pub(crate) fn binary(r: &mut Registers, op: u8, a: u16, b: u16, wide: bool) -> (u16, bool) {
-    match op & 7 {
-        0 => (add(r, a, b, false, wide), true),
-        1 => (logic(r, a | b, wide), true),
-        2 => {
-            let carry = r.flag(CF);
-            (add(r, a, b, carry, wide), true)
-        }
-        3 => {
-            let borrow = r.flag(CF);
-            (sub(r, a, b, borrow, wide), true)
-        }
-        4 => (logic(r, a & b, wide), true),
-        5 => (sub(r, a, b, false, wide), true),
-        6 => (logic(r, a ^ b, wide), true),
-        _ => (sub(r, a, b, false, wide), false),
-    }
+    let flags = u32::from(r.flags);
+    let (result, store) = top_x86::binary(flags, op, u32::from(a), u32::from(b), width(wide));
+    (commit(r, result), store)
 }
 
-/// `INC` and `DEC`: as `ADD` / `SUB` of one, with the carry flag kept.
+/// `INC` and `DEC`.
 pub(crate) fn step(r: &mut Registers, value: u16, down: bool, wide: bool) -> u16 {
-    let carry = r.flag(CF);
-    let result = if down {
-        sub(r, value, 1, false, wide)
-    } else {
-        add(r, value, 1, false, wide)
-    };
-    r.set_flag(CF, carry);
-    result
+    let result = top_x86::step(u32::from(r.flags), u32::from(value), down, width(wide));
+    commit(r, result)
 }
 
-/// The shift and rotate group selected by the register field of opcodes
-/// `0xC0`, `0xC1` and `0xD0-0xD3`: `ROL ROR RCL RCR SHL SHR SHL SAR`.
+/// The shift and rotate group. `count` is the count after the processor's
+/// masking. Beyond the manuals, this core \[9]
 ///
-/// `count` is the count after the processor's masking. A count of zero
-/// changes nothing. The overflow flag is defined by the manuals for a count
-/// of one only; for larger counts the same rule is applied to the final
-/// result (U-4372). The auxiliary carry is left unchanged.
+/// - answers zero for the undefined operation 6 and keeps the flags,
+/// - computes the overflow flag for a count of zero too, and with it the
+///   sign, zero and parity flags of a shift,
+/// - clears the auxiliary carry in a shift.
 pub(crate) fn shift(r: &mut Registers, op: u8, value: u16, count: u8, wide: bool) -> u16 {
-    if count == 0 {
-        return value;
-    }
-    let (mask, sign) = (mask(wide), sign(wide));
     let op = op & 7;
-    let mut v = u32::from(value);
-    let mut carry = r.flag(CF);
-    for _ in 0..count {
-        match op {
-            0 => {
-                carry = v & sign != 0;
-                v = ((v << 1) | u32::from(carry)) & mask;
-            }
-            1 => {
-                carry = v & 1 != 0;
-                v = (v >> 1) | if carry { sign } else { 0 };
-            }
-            2 => {
-                let out = v & sign != 0;
-                v = ((v << 1) | u32::from(carry)) & mask;
-                carry = out;
-            }
-            3 => {
-                let out = v & 1 != 0;
-                v = (v >> 1) | if carry { sign } else { 0 };
-                carry = out;
-            }
-            4 | 6 => {
-                carry = v & sign != 0;
-                v = (v << 1) & mask;
-            }
-            5 => {
-                carry = v & 1 != 0;
-                v >>= 1;
-            }
-            _ => {
-                carry = v & 1 != 0;
-                v = (v >> 1) | (v & sign);
-            }
-        }
+    if op == 6 {
+        return 0;
     }
-    r.set_flag(CF, carry);
-    let overflow = match op {
-        0 | 2 | 4 | 6 => (v & sign != 0) != carry,
-        7 => false,
-        _ => (v ^ (v << 1)) & sign != 0,
-    };
-    r.set_flag(OF, overflow);
+    let flags = u32::from(r.flags);
+    let result = top_x86::shift(flags, op, u32::from(value), count, width(wide));
+    let value = commit(r, result);
+    if count == 0 {
+        let sign = width(wide).sign();
+        let bits = result.value;
+        let overflow = match op {
+            0 | 2 | 4 => (bits & sign != 0) != r.flag(CF),
+            _ => (bits ^ (bits << 1)) & sign != 0,
+        };
+        r.set_flag(OF, overflow);
+    }
     if op >= 4 {
-        set_szp(r, v, wide);
+        set_szp(r, result.value, wide);
+        r.set_flag(AF, false);
     }
-    v as u16
+    value
 }

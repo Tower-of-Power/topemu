@@ -33,8 +33,9 @@ An incorrect rate changes the pitch and duration of exported PCM.
 
 In M14-15, identify an authorized release and measure playback duration
 or strobe cadence with an authored synthetic sample and a named clock
-profile. Record the release, timing and result. Use public documentation
-and black-box playback under the M14 clean-room rule.
+profile. Record the release, timing and result. Public documentation that
+states the rate for that release, the driver's source read as evidence, or a
+measured playback would each settle it.
 
 ## Current implementation choice
 

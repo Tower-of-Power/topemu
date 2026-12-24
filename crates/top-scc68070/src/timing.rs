@@ -6,7 +6,8 @@
 //! | Consumer | Divider of the oscillator |
 //! |---|---|
 //! | processor, MMU, DMA | 2 |
-//! | UART, I²C | 4 |
+//! | UART | 4 |
+//! | I²C bit clock | 2, then the divisor of its clock register |
 //! | timer | 192 (processor clock / 96) |
 //!
 //! Official \[1] §5.13. On a CD-i player the oscillator pin carries the video
@@ -86,7 +87,7 @@
 
 /// Oscillator periods per processor clock.
 pub const OSC_PER_CPU_CLOCK: u32 = 2;
-/// Oscillator periods per UART and I²C clock.
+/// Oscillator periods per internal UART clock.
 pub const OSC_PER_SERIAL_CLOCK: u32 = 4;
 /// Oscillator periods per timer tick.
 pub const OSC_PER_TIMER_TICK: u32 = 192;

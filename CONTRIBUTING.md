@@ -1,11 +1,11 @@
 # Contributing to TopEmu
 
 Write issues, pull requests, code comments and documentation in English.
-Follow the [clean-room policy](docs/process/CLEAN-ROOM.md). Research may use
-existing emulators as evidence. Explain the hardware behaviour in your own
-words, cite sources and state confidence. Implement from the spec and tests
-without consulting reference source code. Keep research and implementation
-separate for the component. Never copy or transliterate reference code.
+Follow the [clean-room policy](docs/process/CLEAN-ROOM.md). Any source may be
+read to learn, existing emulators included, and whoever reads it may also
+implement the component. Explain the hardware behaviour in your own words, cite
+sources and state confidence, then implement from the spec and tests. Never
+copy or transliterate reference code.
 
 Keep ROMs, BIOS files, disc images, extracted assets, dumps and other game data
 out of commits, issues and pull requests. Identify external test media by hash.
@@ -56,6 +56,11 @@ plain state types that a chip embeds in its own saved state. A chip that uses
 one lists it: `deps = ["top-disc"]`. A chip never depends on another chip,
 even one it physically contains: the family composes the two, or the shared
 part moves into a library.
+
+Lint rows that are not a layer declaration (a `dyn` site, a debugger observer,
+an island cell, the edges of a crate outside these layers) go in
+`tools/arch_lint.d/<family>.toml` or `tools/arch_lint.d/<crate>.toml`, never in
+`tools/arch_lint.py`. The header of that script lists the tables.
 
 A family crate may also carry `contains = ["top-<family>"]`, which allows an
 edge to another family crate. It states physical containment: the console has

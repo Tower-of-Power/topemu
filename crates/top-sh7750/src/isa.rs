@@ -20,8 +20,8 @@
 //! 1. **DIV1.** Shift Rn left one inserting T. When Q equals M subtract Rm,
 //!    otherwise add it. With e the borrow or carry of that step, the new Q
 //!    is the old bit 31 of Rn xor e xor M, and T is set when the new Q
-//!    equals M. The divisor is read after the shift, which matters when
-//!    both fields name the same register.
+//!    equals M. The divisor is the value Rm had before the shift, which
+//!    matters when both fields name the same register.
 //! 2. **SHAD and SHLD.** A non-negative Rm shifts left by its low five
 //!    bits. A negative Rm shifts right by 32 minus the low five bits; when
 //!    those are zero the result is all sign bits (SHAD) or zero (SHLD).
@@ -39,7 +39,8 @@
 //! # Known unknowns
 //!
 //! - U-5202 for the precision-restricted forms above.
-//! - No arithmetic FPU form, no memory form and no branch is implemented.
+//! - No arithmetic FPU form is implemented. The memory forms are in
+//!   [`crate::mem`], the branches in [`crate::cpu`].
 //!
 //! # References
 //!
@@ -132,13 +133,12 @@ pub fn execute_register(regs: &mut Registers, op: Op, word: u16) -> bool {
             let old_q = regs.sr & sr::Q != 0;
             let divisor_sign = regs.sr & sr::M != 0;
             let top = lhs >> 31 != 0;
-            regs.r[n] = (lhs << 1) | carry;
-            // Read after the shift: the same register may be both operands.
-            let divisor = regs.r[m];
+            let shifted = (lhs << 1) | carry;
+            // `rhs` is Rm before the shift, also when Rm and Rn are the same.
             let (result, edge) = if old_q == divisor_sign {
-                regs.r[n].overflowing_sub(divisor)
+                shifted.overflowing_sub(rhs)
             } else {
-                regs.r[n].overflowing_add(divisor)
+                shifted.overflowing_add(rhs)
             };
             regs.r[n] = result;
             let q = top ^ edge ^ divisor_sign;

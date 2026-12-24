@@ -11,12 +11,16 @@ filed_from: "[Nintendo 64 board specification](../../crates/top-n64/src/lib.rs) 
 
 ## What is known
 
-The documentation records errata on the two scale registers and says a width below 8 can crash the interface.
+The *Video Interface* page of the N64brew wiki (revision 5791) records errata on the two scale registers and says a width below 8 can crash the interface. It also leaves open:
+
+- the reset value of the sync width in the burst register, which its text and its table give differently;
+- the exact effect of a leap line length below the usual one: a skipped or a stretched sync;
+- which field of the five the leap pattern starts with, and the bit order. The order used here, from bit 0 up, matches the alternation the page lists for the PAL pattern in both directions.
 
 ## Current code path
 
-`top-n64` holds the register file and no behaviour.
+`crates/top-n64/src/vi.rs` counts lines and fields for any value. It resets the burst register to zero and ignores leap lengths below the usual one. No pixel path exists yet.
 
 ## How to settle
 
-Ticket R-SPEC-VI re-reads the errata; behaviour the documentation calls a crash is modelled as the reference emulator does and marked.
+Ticket R-SPEC-VI re-reads the errata; behaviour the documentation calls a crash is modelled as the reference emulator does and marked. A logic analyser on the sync output settles the leap cases.

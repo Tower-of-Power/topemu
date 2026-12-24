@@ -6,15 +6,15 @@ and is not repeated.
 
 # Spec — jag/cd-boot: from the console ROM to the first instruction of a disc
 
-Behaviour spec written under the two-stage clean-room pipeline
+Behaviour spec written under the clean-room policy
 ([CLEAN-ROOM.md](../../process/CLEAN-ROOM.md)). It covers how the console ROM starts the CD
 expansion ROM, what a disc finds installed, and the machine state in which its boot track is entered.
 
 - System / chip: `jag` / CD expansion ROM, 68000 side
 - Status: draft
 - Provenance: the author read original vendor source \[2\] \[3\] \[4\], one emulator \[5\], and a short part
-  of the installed CD boot code as disassembly. **The author must not write the CD ROM, and whoever writes
-  it must not have read \[2\] to \[5\].** The implementer needs this file, the
+  of the installed CD boot code as disassembly. Whoever read them may also write
+  the CD ROM, and copies nothing from \[2\] to \[5\]. The implementer needs this file, the
   [cartridge hand-over spec](cartridge-handoff.md), the call list, and the
   [Butch specification](../../../crates/top-butch/src/lib.rs).
 

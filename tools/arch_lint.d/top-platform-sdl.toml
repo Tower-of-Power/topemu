@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
+[crates.top-platform-sdl]
+deps = ["top-gfx", "top-gfx-sdl", "top-runtime", "top-ui"]
+test_only_deps = ["top-host-api", "top-session", "top-sound-rig", "top-systems", "top-test-pattern"]

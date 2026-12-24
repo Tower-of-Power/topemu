@@ -12,17 +12,17 @@
 //! used `Blue` and `Red` silicon; production retail software targets `Green`
 //! and `Anvil` (official \[1]\[2]\[3], consensus \[4]\[5]).
 //!
-//! Provenance and clean-room separation: this specification was authored from
+//! Provenance and clean-room policy: this specification was authored from
 //! period 3DO hardware documentation \[1]\[2], the Panasonic FZ-1 Technical
 //! Guide \[3], and cross-checked against pinned Opera libretro \[4] and MAME
 //! \[5] sources. Every table and behavioural contract is written in `TopEmu`'s
 //! own words without copying code, comments or emulator-private identifiers.
-//! Per `docs/process/CLEAN-ROOM.md`, **the Stage 1 researchers who authored
+//! The Stage 1 researchers who authored
 //! and updated this specification (including the cold-boot POST `AUDIN`/
 //! `AUDOUT` and `WDOG` update, the `U-1078` XBUS `ExpCtl`/DIPIR update, and
 //! the `U-1039` raster/VCNT/serial-clock/`ROD` update) read pinned Opera,
-//! MAME, and Portfolio vendor sources and will NOT implement `top-clio`,
-//! `top-dspp`, or `top-core`**.
+//! MAME, and Portfolio vendor sources. Per `docs/process/CLEAN-ROOM.md` they
+//! may also implement `top-clio`, `top-dspp`, or `top-core`.
 //!
 //! # Overview
 //!

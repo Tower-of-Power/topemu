@@ -2,7 +2,7 @@
 
 An original replacement for the call table that the Jaguar CD unit installs at `$3000`. It is the first part of [#2338](https://github.com/Tower-of-Power/topemu/issues/2338). **Nothing in TopEmu uses it yet, and it cannot start a disc.**
 
-Its author worked from the [call list](../../crates/top-core/src/jag/cd_bios.rs), the [CD boot specification](../../docs/specs/jag/cd-boot.md) and the [Butch specification](../../crates/top-butch/src/lib.rs), and has not read Atari's CD BIOS, its disassembly or an emulator's CD code. Later parts need the same separation.
+Its author worked from the [call list](../../crates/top-core/src/jag/cd_bios.rs), the [CD boot specification](../../docs/specs/jag/cd-boot.md) and the [Butch specification](../../crates/top-butch/src/lib.rs), and has not read Atari's CD BIOS, its disassembly or an emulator's CD code. Authors of later parts may read those sources to learn, and copy nothing from them ([clean-room policy](../../docs/process/CLEAN-ROOM.md)).
 
 ## What works
 

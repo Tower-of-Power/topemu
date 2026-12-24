@@ -24,7 +24,9 @@ asked for none. The operating system would hang at boot or run without its displ
 Motorola, *MCD212 Video Decoder and System Controller*, MCD212/D rev 0, 1995, §3.8 and the
 `CSR1W`/`CSR2W` bit descriptions say the interrupt is asserted when the flag is set and the
 disable bit is clear (official, two places). The `CSR2R` bit description in §9 states the
-opposite sense (official, one place). Read as an erratum in the `CSR2R` text.
+opposite sense (official, one place). Read as an erratum in the `CSR2R` text. MAME at commit `6d6de13e5f38`,
+`src/mame/philips/mcd212.cpp:363`, raises the line for either flag and does not look at the disable
+bits, so it does not decide.
 
 ## Current behaviour
 

@@ -57,6 +57,78 @@ class StripTests(unittest.TestCase):
                 self.assertEqual(arch_lint.strip_noncode(source, keep_literal_tokens=True), masked)
 
 
+class DataTableTests(unittest.TestCase):
+    def load(self, files: dict[str, str]):
+        with tempfile.TemporaryDirectory() as directory:
+            for name, content in files.items():
+                write(Path(directory), name, content)
+            errors: list[str] = []
+            return arch_lint.load_data_tables(Path(directory), errors), errors
+
+    def test_checked_in_files_load(self) -> None:
+        self.assertEqual(arch_lint.DATA_ERRORS, [])
+        self.assertIn("top-core", arch_lint.ALLOWED_WORKSPACE_DEPS)
+
+    def test_rows_of_all_files_merge(self) -> None:
+        tables, errors = self.load({
+            "top-a.toml": '[crates.top-a]\nfoundation = true\ndeps = ["top-b"]\n'
+                          'test_only_deps = ["top-c"]\ntest_only_external_deps = ["tempfile"]\n',
+            "nes.toml": 'reserved_chips = ["top-n"]\n[dyn_allowlist]\nSink = "why"\n'
+                        '[dyn_sites."x.rs"]\nFn = "why"\n[inspect_observers]\nWatch = ["n.rs"]\n',
+            "sms.toml": '[crates.top-b]\n[inspect_observers]\nMux = ["s.rs"]\n'
+                        '[std_sites]\n"t.rs" = "why"\n[derived_power_on]\n"p.rs" = ["State"]\n'
+                        '[island_local_cells."c.rs"]\ncell = "Cell"\nreason = "why"\n',
+        })
+        self.assertEqual(errors, [])
+        self.assertEqual(tables, arch_lint.DataTables(
+            reserved_chips={"top-n"},
+            allowed_workspace_deps={"top-a": arch_lint.FOUNDATION | {"top-b"}, "top-b": set()},
+            test_only_workspace_deps={"top-a": {"top-c"}},
+            test_only_external_deps={"top-a": {"tempfile"}},
+            dyn_allowlist={"Sink": "why"}, dyn_sites={"x.rs": {"Fn": "why"}},
+            inspect_observers={"Watch": {"n.rs"}, "Mux": {"s.rs"}}, std_sites={"t.rs": "why"},
+            island_local_cells={"c.rs": ("Cell", "why")}, derived_power_on={"p.rs": {"State"}},
+        ))
+
+    def test_row_in_two_files_is_refused(self) -> None:
+        for row, expected in [
+            ('[dyn_sites."x.rs"]\nFn = "why"\n', "dyn_sites row 'x.rs'"),
+            ("[crates.top-a]\n", "crates row 'top-a'"),
+            ('reserved_chips = ["top-n"]\n', "reserved_chips row 'top-n'"),
+        ]:
+            with self.subTest(row=row):
+                _, errors = self.load({"nes.toml": row, "sms.toml": row})
+                self.assertEqual(errors, [f"tools/arch_lint.d/sms.toml: {expected} is already in "
+                                          "tools/arch_lint.d/nes.toml"])
+
+    def test_malformed_files_are_reported(self) -> None:
+        for content, expected in [
+            ("[typo]\n", "unknown table 'typo'"),
+            ("[crates.top-a]\ntypo = []\n", "crates row 'top-a' must be"),
+            ('[crates.top-a]\ndeps = "top-b"\n', "crates row 'top-a' must be"),
+            ('[crates.top-a]\nfoundation = "yes"\n', "crates row 'top-a' must be"),
+            ('reserved_chips = "top-n"\n', "reserved_chips must be a list"),
+            ('dyn_sites = ["x.rs"]\n', "dyn_sites must be a table"),
+            ('[dyn_sites."x.rs"]\nFn = ""\n', "dyn_sites row 'x.rs' must be"),
+            ("[dyn_allowlist]\nSink = 1\n", "dyn_allowlist row 'Sink' must be"),
+            ('[island_local_cells."c.rs"]\ncell = "Cell"\n', "island_local_cells row 'c.rs' must be"),
+            ('[inspect_observers]\nWatch = "n.rs"\n', "inspect_observers row 'Watch' must be"),
+            ("not toml", "nes.toml: "),
+        ]:
+            with self.subTest(content=content):
+                _, errors = self.load({"nes.toml": content})
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(expected, errors[0])
+        self.assertIn("no lint data files", self.load({})[1][0])
+
+    def test_data_errors_fail_the_lint(self) -> None:
+        with (tempfile.TemporaryDirectory() as directory,
+              mock.patch.object(arch_lint, "DATA_ERRORS", ["bad row"]),
+              contextlib.redirect_stdout(io.StringIO()) as output):
+            self.assertEqual(arch_lint.run_checks(Path(directory), None), 1)
+        self.assertIn("bad row", output.getvalue())
+
+
 class FixtureCase(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()

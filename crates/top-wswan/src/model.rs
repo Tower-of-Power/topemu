@@ -132,14 +132,14 @@ impl Model {
     }
 
     /// Value an unmapped port reads \[4]: `0x90` on ASWAN and on the colour
-    /// chips in monochrome mode. The value in colour mode is not documented,
-    /// so the caller gets `None` there.
+    /// chips in monochrome mode. In colour mode it is `0x00`,
+    /// `single-source (Mesen2)` (U-4376).
     #[must_use]
-    pub const fn open_bus_port_value(self, colour_mode: bool) -> Option<u8> {
+    pub const fn open_bus_port_value(self, colour_mode: bool) -> u8 {
         if self.is_colour() && colour_mode {
-            None
+            0x00
         } else {
-            Some(0x90)
+            0x90
         }
     }
 

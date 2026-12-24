@@ -129,23 +129,23 @@ impl Keyboard {
     /// two port latches. Lines it does not drive read 1.
     ///
     /// With the scanner enabled and a key of the selected row down, b4
-    /// is 0 and b5–b7 carry the column number. With several keys down
-    /// the lowest column is reported, and b5 is taken as the low bit of
-    /// the number (both provisional, U-4193).
+    /// is 0 and b5–b7 carry 7 minus the column number. With several keys
+    /// down the highest column is reported (note 2).
     #[must_use]
     pub fn port2_pins(&self, port1: u8, port2: u8) -> u8 {
         if !scan_enabled(port1) {
             return 0xff;
         }
         let row = usize::from(port2 & p2::ROW_MASK);
-        let Some(&keys) = self.rows.get(row) else {
+        let Some(&keys) = self.rows.as_slice().get(row) else {
             return 0xff;
         };
         if keys == 0 {
             return 0xff;
         }
-        let column = keys.trailing_zeros().to_le_bytes()[0];
-        !(p2::KEY_N | p2::COLUMN_MASK) | (column << p2::COLUMN_SHIFT)
+        // The leading zeros of the row byte are 7 minus its top column.
+        let code = keys.leading_zeros().to_le_bytes()[0];
+        !(p2::KEY_N | p2::COLUMN_MASK) | (code << p2::COLUMN_SHIFT)
     }
 }
 
@@ -181,9 +181,9 @@ impl Joysticks {
         Self { closed: [0; 2] }
     }
 
-    /// Sets the closed contacts of joystick 0 (first) or 1 (second).
+    /// Sets the closed contacts of joystick 0 (left) or 1 (right).
     pub fn set(&mut self, joystick: usize, closed: u8) {
-        if let Some(entry) = self.closed.get_mut(joystick) {
+        if let Some(entry) = self.closed.as_mut_slice().get_mut(joystick) {
             *entry = closed & stick::MASK;
         }
     }
@@ -192,8 +192,8 @@ impl Joysticks {
     /// or `None` when no buffer is enabled.
     ///
     /// The board calls this only when neither the video chip nor the RAM
-    /// is selected. Row select 1 enables the first joystick and 0 the
-    /// second (note 3, U-4193). Contacts read 0 when closed; the three
+    /// is selected. Row select 0 enables the left joystick and 1 the
+    /// right one (note 3). Contacts read 0 when closed; the three
     /// upper bits are not driven and read 1.
     #[must_use]
     pub const fn bus(&self, port1: u8, port2: u8) -> Option<u8> {
@@ -201,8 +201,8 @@ impl Joysticks {
             return None;
         }
         match port2 & p2::ROW_MASK {
-            0 => Some(!self.closed[1]),
-            1 => Some(!self.closed[0]),
+            0 => Some(!self.closed[0]),
+            1 => Some(!self.closed[1]),
             _ => None,
         }
     }
@@ -228,13 +228,13 @@ impl ExternalRam {
     /// drive (U-4192).
     #[must_use]
     pub fn read(&self, address: u8) -> Option<u8> {
-        self.bytes.get(usize::from(address)).copied()
+        self.bytes.as_slice().get(usize::from(address)).copied()
     }
 
     /// Writes a byte. Returns `false` for `$80–$FF`: the write belongs to
     /// an add-on or a cartridge latch.
     pub fn write(&mut self, address: u8, data: u8) -> bool {
-        match self.bytes.get_mut(usize::from(address)) {
+        match self.bytes.as_mut_slice().get_mut(usize::from(address)) {
             Some(byte) => {
                 *byte = data;
                 true

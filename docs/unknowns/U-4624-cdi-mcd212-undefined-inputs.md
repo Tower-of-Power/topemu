@@ -1,7 +1,7 @@
 ---
 system: cdi
 component: "MCD212 undefined inputs"
-question: "What does the MCD212 do with inputs the datasheet forbids or leaves out: run length 1, reserved register codes, a register loaded by the channel that does not own it, unused transparency and matte codes, mattes out of horizontal order, misaligned ICA jumps, STOP inside the DCA?"
+question: "What does the MCD212 do with inputs the datasheet forbids or leaves out: run length 1, reserved register codes, a register loaded by the channel that does not own it, unused transparency and matte codes, mattes out of horizontal order, misaligned ICA jumps, STOP inside the DCA, combinations of coding method, file type and resolution outside the published tables?"
 impact: low
 impact_note: "malformed pictures and control programs; no known title depends on them yet"
 filed_from: "[MCD212 control program](../../crates/top-mcd212/src/program.rs)"
@@ -13,7 +13,8 @@ filed_from: "[MCD212 control program](../../crates/top-mcd212/src/program.rs)"
 
 What does the MCD212 do with inputs the datasheet forbids or leaves out: run length 1, reserved
 register codes, a register loaded by the channel that does not own it, unused transparency and
-matte codes, mattes out of horizontal order, misaligned ICA jumps, STOP inside the DCA?
+matte codes, mattes out of horizontal order, misaligned ICA jumps, STOP inside the DCA,
+combinations of coding method, file type and resolution outside the published tables?
 
 ## Why it matters
 
@@ -31,9 +32,13 @@ wording for STOP. None of these says what happens otherwise (official text, no b
 ## Current behaviour
 
 Reserved codes and loads from the non-owning channel are ignored (`Mcd212::write_register`).
-`coding::RunLength::Forbidden`, `coding::Transparency::from_code` and
-`program::MatteOp::from_code` return an explicit marker or `None` so that the renderer must
-choose and cite this unknown. STOP in the DCA is read as a stop for the line.
+The line renderer (`crates/top-mcd212/src/render.rs`) shows a run of length 1 as one pixel, treats
+unused transparency codes as never transparent, lets an unused matte code take its turn without
+effect, and lets a matte whose position has passed wait for ever together with the ones after it.
+MAME at commit `6d6de13e5f38`, `src/mame/philips/mcd212.cpp:51` and `:513`, does the same. The
+resolution follows the coding method, not the `CM` bit. DYUV and RGB555 ignore the run-length file
+type and DYUV ignores the mosaic one. A pixel hold factor of 0 holds nothing. STOP in the DCA is
+read as a stop for the line.
 
 ## How to resolve
 

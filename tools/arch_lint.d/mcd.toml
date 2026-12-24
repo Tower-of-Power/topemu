@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: MPL-2.0
+reserved_chips = ["top-cdd", "top-lc8951", "top-mcd-asic", "top-rf5c164"]
+
+[dyn_sites."crates/top-core/src/mcd/mod.rs"]
+FnMut = "diagnostic drain, once per host poll"
+
+[inspect_observers]
+McdObserver = ["crates/top-session/src/mdcd/debug.rs"]

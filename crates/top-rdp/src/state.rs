@@ -14,7 +14,8 @@ pub const TILES: usize = 8;
 pub const TMEM_BYTES: usize = 0x1000;
 
 /// One tile descriptor: the `SetTile` word and the `SetTileSize` word.
-/// The load commands also rewrite the size word; that is ticket RDP-05.
+/// The three load commands also store their word as the size word, whose
+/// layout they share (`doc-verified` \[2]).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Tile {
     pub descriptor: u64,
@@ -115,8 +116,8 @@ pub struct Attributes {
 }
 
 impl Attributes {
-    /// Latches an attribute command. Returns `false` for commands that are
-    /// not attribute writes (drawing, loading and sync commands).
+    /// Latches an attribute command. Returns `false` when the command also
+    /// does something else (drawing, loading and sync commands).
     pub fn apply(&mut self, opcode: Opcode, word: u64) -> bool {
         match opcode {
             Opcode::SetOtherModes => self.other_modes = word,
@@ -136,6 +137,10 @@ impl Attributes {
             Opcode::SetEnvColor => self.env_color = word as u32,
             Opcode::SetTile => self.tiles[command::tile_index(word)].descriptor = word,
             Opcode::SetTileSize => self.tiles[command::tile_index(word)].size = word,
+            Opcode::LoadTlut | Opcode::LoadBlock | Opcode::LoadTile => {
+                self.tiles[command::tile_index(word)].size = word;
+                return false;
+            }
             _ => return false,
         }
         true
@@ -168,7 +173,7 @@ impl Attributes {
     /// Address of the depth buffer in main memory.
     #[must_use]
     pub const fn mask_image_address(&self) -> u32 {
-        bits(self.mask_image, 25, 0)
+        bits(self.mask_image, 23, 0)
     }
 }
 

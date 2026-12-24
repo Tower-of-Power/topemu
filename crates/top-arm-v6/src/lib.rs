@@ -12,10 +12,11 @@
 //! - [`sat`]: saturating arithmetic and the sticky Q flag.
 //! - [`simd`]: the parallel add and subtract family and the GE flags.
 //! - [`bits`]: byte reversal, extension, packing, selection, absolute differences.
+//! - [`mul`]: the 16 × 16, 32 × 16 and dual 16-bit multiplies.
 //!
 //! It is a staging crate. Plan decision D3 puts these levels inside `top-arm` behind an
 //! architecture-level parameter (ticket A-01, KERNEL-GAP 4); until the guardian schedules
-//! that, nothing here is wired to a CPU and the crate is not a workspace member.
+//! that, nothing here is wired to a CPU.
 //!
 //! # Numbered quirks
 //!
@@ -28,7 +29,11 @@
 //! 4. `QDADD` and `QDSUB` saturate twice (the doubling, then the sum); either sets Q.
 //! 5. An extend instruction with `Rn` = 15 is the form without accumulate, not a read of PC.
 //! 6. `PKHTB` and `SSAT`/`USAT` with an arithmetic shift amount of 0 mean a shift by 32.
-//! 7. The core in this machine has no VFP: every coprocessor 10 and 11 instruction takes the
+//! 7. GE of an unsigned subtraction means "no borrow". DDI 0100I agrees on its `USUB16` and
+//!    `USUB8` pages but prints the opposite on its `UADDSUBX` and `USUBADDX` pages
+//!    (A4.1.120, A4.1.142). DDI 0406C (A8.8.246, `UASX`) sets GE when the difference is not
+//!    negative, so the two pages are taken as misprints.
+//! 8. The core in this machine has no VFP: every coprocessor 10 and 11 instruction takes the
 //!    undefined trap (research note §2.1).
 //!
 //! # Known unknowns
@@ -37,16 +42,18 @@
 //!   undefined unless the profile enables them.
 //! - U-5400: whether an applet runs privileged. `CPS`, `SETEND`, `SRS` and `RFE` are listed
 //!   for decode but have no semantics here.
-//! - U-5403: no public vector set was found for these additions. The decode rows and the
-//!   functions were written from the author's recollection of the manual's encoding
-//!   diagrams and pseudo-code; ticket R-13 re-reads each row against the manual before a
-//!   decode table is generated from them.
+//! - U-5403: no public vector set was found for these additions. Every function was read
+//!   against the pseudo-code of its page in DDI 0100I, chapter A4 (the only departure is
+//!   quirk 7), and the unit tests take their values from there. How the encodings were
+//!   checked is in [`decode`]. Nothing was compared with a real core.
 //!
 //! # References
 //!
 //! - ARM Ltd, *ARM Architecture Reference Manual* (DDI 0100I): part A chapter A2
 //!   (programmer's model: Q, GE, E, A, J), chapter A3 (instruction-set encoding), chapter A4
 //!   (instruction descriptions and pseudo-code), chapter A7 (Thumb instructions).
+//! - ARM Ltd, *ARM Architecture Reference Manual, ARMv7-A and ARMv7-R edition* (DDI 0406C):
+//!   chapter A8, for quirk 7 and the `ARMv6K` encodings.
 //! - ARM Ltd, *ARM1136JF-S and ARM1136J-S Technical Reference Manual* (DDI 0211):
 //!   programmer's model.
 //! - `docs/research/zeebo/README.md` §6; `docs/research/zeebo/plan.md` D3, D4, phase A.
@@ -66,6 +73,10 @@
 
 pub mod bits;
 pub mod decode;
+pub mod mul;
 pub mod psr;
 pub mod sat;
 pub mod simd;
+
+#[cfg(test)]
+mod tests;

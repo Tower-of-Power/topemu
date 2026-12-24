@@ -456,7 +456,18 @@ impl Svp<'_> {
                 self.s.pipe.left -= self.skip_edges(before, most);
                 continue;
             }
-            if !matches!(self.s.pipe.phase, Phase::Boundary)
+            let boundary = match self.s.pipe.phase {
+                Phase::Boundary => true,
+                Phase::Reset
+                | Phase::Opcode
+                | Phase::Extension
+                | Phase::Speculate
+                | Phase::ProgramData
+                | Phase::Execute
+                | Phase::Write
+                | Phase::Delay => false,
+            };
+            if !boundary
                 || (self.s.st & IE != 0 && self.s.pending & 7 != 0)
                 || !self.instruction(before, overlay, &mut grant)
             {
@@ -911,8 +922,15 @@ impl Svp<'_> {
         at: Time,
         grant: &mut impl FnMut(Request) -> bool,
     ) -> Result<Event, Request> {
-        let Op::Load(source, destination) = op else {
-            return Ok(self.unresolved());
+        let (source, destination) = match op {
+            Op::Load(source, destination) => (source, destination),
+            Op::LoadProduct
+            | Op::Alu(_, _)
+            | Op::Mac(_)
+            | Op::Branch { .. }
+            | Op::Modify(_)
+            | Op::Flags { .. }
+            | Op::Unresolved => return Ok(self.unresolved()),
         };
         let result = self.store(source, destination, self.s.pipe.operand, at, grant);
         self.settle(op, result)

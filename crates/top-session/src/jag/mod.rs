@@ -24,7 +24,10 @@ use top_host_api::{
     StateToken, StopReason, Time, VideoOut,
 };
 
-use crate::{PauseHandle, WriteAck, md::NoMemory, profile::Callbacks, system::profiled_play};
+use crate::{
+    PauseHandle, WriteAck, debug::byte_console::ByteConsole, md::NoMemory, profile::Callbacks,
+    system::profiled_play,
+};
 
 mod blit_debug;
 mod bus_debug;
@@ -158,6 +161,8 @@ pub struct JagSession {
     run_ahead: Option<NonZeroU8>,
     prediction: Option<timeline::Prediction>,
     debug: stops::Debug,
+    /// Text from the program, while someone wants it.
+    console: Option<ByteConsole>,
     profiling: Option<Callbacks>,
 }
 
@@ -338,6 +343,7 @@ impl JagSession {
             rewind_enabled: false,
             run_ahead: None,
             prediction: None,
+            console: system.jag_sends_text().then(ByteConsole::default),
             system,
             recovery,
             events: VecDeque::new(),
@@ -680,6 +686,7 @@ impl JagSession {
                 };
                 (cut, Vec::new())
             };
+            self.collect_text(ctl.phase);
             self.locate_stops(&mut stops);
             let complete = self.system.jag_fields_completed() > field.count;
             if complete || end.edge >= field.cap {
@@ -706,6 +713,23 @@ impl JagSession {
                     field_finalized: complete,
                 });
             }
+        }
+    }
+
+    /// Keep the text of a run that stays, and drop that of a predicted one.
+    fn collect_text(&mut self, phase: ExecutionPhase) {
+        let text = self.video.text.drain(..);
+        let Some(console) = self
+            .console
+            .as_mut()
+            .filter(|_| phase == ExecutionPhase::Retained)
+        else {
+            return;
+        };
+        for (edge, byte) in text {
+            // The makers' console clears its screen on a form feed.
+            let byte = if byte == 0x0c { b'\n' } else { byte };
+            console.byte(Time::jag(edge), byte);
         }
     }
 

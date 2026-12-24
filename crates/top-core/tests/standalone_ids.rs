@@ -225,9 +225,12 @@ fn jaguar_core_state_identity() {
         (*b"JBUT", 0xcdf4_8465_1ace_ed44),
         (*b"JDRV", 0x454b_1395_c5ac_3be4),
         (*b"JNVM", 0x9559_3bb1_2db8_71f6),
+        (*b"JSKB", 0x896f_5f16_8fea_e019),
+        (*b"JGDV", 0xfc48_4fb3_deed_57ac),
     ] {
         assert_eq!(locked_layout(tag, 1), Some(digest));
     }
+    assert_eq!(locked_layout(*b"JSKB", 2), Some(0x6677_cef3_258e_7cc8));
     assert_eq!(locked_layout(*b"JAGB", 2), Some(0x0192_bd14_c09a_0a8b));
     assert_eq!(locked_layout(*b"JAGB", 3), Some(0xfcd6_b634_3db7_69e2));
     assert_eq!(locked_layout(*b"JTOM", 2), Some(0x1ac3_3e42_2461_8d75));

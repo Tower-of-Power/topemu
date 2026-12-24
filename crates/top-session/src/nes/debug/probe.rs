@@ -819,10 +819,12 @@ impl Probe for NesSession {
         (master == CPU).then_some((0..=0xffff, 1))
     }
 
+    /// A freeze counts because it changes the machine. A memory search does
+    /// not, because it only reads.
     fn armed(&self) -> bool {
         self.debugger
             .as_ref()
-            .is_some_and(|debug| debug.inspect.obs.has_active_tools())
+            .is_some_and(|debug| debug.inspect.obs.has_active_tools() || !debug.freeze.is_empty())
     }
 
     fn rules(&self) -> Vec<(RuleId, Rule)> {

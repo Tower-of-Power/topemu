@@ -145,7 +145,7 @@ each window is `official` from \[TDB 10–12].
 - `0486h` bits 1, 2, 3 = 1 write-protect the first, second and third 8 KiB of the backup RAM (`single-source (Geartowns)`).
 - Where the console shows the 20-dot font is U-4722.
 - \[M-MAP] mirrors the two-layer view over the single-layer view. \[GT] gives each its own 1 MiB block, as \[TDB] does for the computers; we follow that. The mirrors inside each block are U-4712.
-- The wave RAM window sits on the low byte lane: a word read returns the even byte only and a word or dword write stores even bytes only (`single-source (FMT)`).
+- The wave RAM window sits on the low byte lane: a word read returns the even byte only and a word or dword write at an even address stores even bytes only (`single-source (FMT)`). Byte cycles work at any address, so an operand at an odd address also reaches the odd bytes that it moves with byte cycles (`single-source (Geartowns)`).
 - `0020h` bit 7 protects the bytes `000008h`–`00000Bh`, the non-maskable interrupt vector, from processor and DMA writes (`single-source (FMT)`).
 
 ## 5. I/O map
@@ -158,7 +158,7 @@ what \[FMT] or \[GT] adds for the Marty.
 | `0000/0002`, `0010/0012` | two 8259-type interrupt controllers | section 6 |
 | `0020` | reset cause / control | read: bit 1 shutdown, bit 0 software reset, cleared by reading; write: bit 7 vector protect, bit 6 power off, bit 0 reset |
 | `0022` | power | write bit 6 power off |
-| `0024`, `0028` | console: capability bits; interrupt mask, reads `FEh` | `0028h` `single-source (FMT)` |
+| `0024`, `0025`, `0028`, `05ED` | console: capability bits; `0025h` reads `7Fh`; interrupt mask, reads `FEh` | `0028h` `single-source (FMT)`; `0025h` and `05EDh` `single-source (Geartowns)` |
 | `0026/0027` | console: free-running 16-bit counter, 1 µs per step | `single-source (FMT)` use as a time base |
 | `0030/0031` | machine identification | section 1 |
 | `0032` | serial identification ROM | bit 7 reset, bit 6 clock, bit 5 chip select (low), bit 0 data; 256 bits |
@@ -184,6 +184,7 @@ what \[FMT] or \[GT] adds for the Marty.
 | `0A00–0A0B` | serial port, 8251 type | |
 | `3000–3FFE` | settings RAM on even addresses | |
 | `FD90–FD96`, `FD98–FD9F`, `FDA0` | palettes; digital palette; layer enable and sync status | section 7 |
+| `FF80–FF99`, `FFA0` | FM-R video, kanji font and buzzer registers, the same as at `CFF80` in memory (`consensus` of \[GT] and \[M-MAP]) | section 4 |
 
 Not on the console: SCSI (`0C30h`), memory wait registers (`05E2h`).
 
@@ -195,7 +196,8 @@ at power-on (`single-source (Geartowns)`).
 
 **Second interval timer** (console, `single-source (FMT)`). `006Ah`/`006Bh` hold a
 period in microseconds. It requests interrupt 0. `0068h` bit 7 disables it,
-bit 6 is the request, bit 5 is set with it; reading clears the request.
+bit 6 is the request, bit 5 says that another interval ended while the request
+waited (`single-source (Geartowns)`); reading clears both.
 Counting starts at the enable, and a new period applies from the next
 interval. Disabling drops a pending request.
 
@@ -446,7 +448,7 @@ suites do not, so the processor can be finished first.
 |---|---|
 | Tsugaru (`captainys/TOWNSEMU`, BSD-3-Clause, `778cfd689891dbc055a0403b5ea31cc10bae3410`) | Independent; CD commands, system software behaviour; has a Marty model |
 | MAME `fmtmarty` (`938df4c2bfd607a4632619e2fa91a1e5145cda25`) | Maps, media hashes; marked not working |
-| `MiSTer-devel/Marty_MiSTer` (GPL-2.0, `06075787a98427c88db447717e09fb4b066de097`) | FPGA core; not read yet |
+| `MiSTer-devel/Marty_MiSTer` (GPL-2.0, `06075787a98427c88db447717e09fb4b066de097`) | FPGA core; read for U-4701, U-4702, U-4704, U-4705 and U-4710. Its memory map cites MAME and Tsugaru, and its wait states are calculated, not measured |
 
 ## Unknowns filed
 

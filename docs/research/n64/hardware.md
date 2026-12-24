@@ -388,7 +388,7 @@ Named from their public descriptions only; nobody in this thread opened their so
 | Angrylion RDP Plus \[21] | old MAME licence file | the pixel-exact software RDP and VI filters; the renderer other projects measure against | RDP and VI only |
 | parallel-rdp \[19] | MIT | a GPU (compute shader) RDP that aims at bit-exactness with the software reference; known gaps: chroma key and some texture-load edge cases (`doc-verified`) | the proof that an exact GPU renderer is possible, and the model for foundation D |
 | CEN64 \[22] | BSD-3-Clause | pipeline-level VR4300 and RSP timing ("cycle-accurate", `doc-verified` as a claim) | development stopped; comparison voice for processor timing |
-| gopher64 \[23] | GPL-3.0 | compatibility; uses parallel-rdp | written in Rust: research-only comparison because transliteration risk is high |
+| gopher64 \[23] | GPL-3.0 | compatibility; uses parallel-rdp | written in Rust: comparison reference; transliteration risk is high, so close it before writing |
 | MAME `n64` | GPL-2.0+ / BSD | a third voice on specific points | slow, not a pixel reference |
 
 Proposal: **ares** as the reference for the family, **Angrylion RDP Plus** as
@@ -418,14 +418,16 @@ exists; this list reserves the questions.
 | U-5102 | `Random` register sequence relative to instruction timing |
 | U-5103 | Bus and cache-refill timing of the SysAD interface in RCP cycles |
 | U-5120 | Generating rule of the RSP reciprocal and inverse-square-root tables, from documentation |
-| U-5121 | RSP behaviour of reserved vector opcodes and of out-of-range element fields |
+| U-5121 | What the reserved scalar opcodes of the RSP do |
 | U-5122 | RSP pipeline timing visible to the main processor (halt, single-step, DMA overlap) |
 | U-5135 | RDP command timing: when `DP_STATUS` busy bits clear relative to pixels written |
 | U-5136 | Texture-load edge cases that the GPU reference lists as gaps |
 | U-5137 | Chroma-key combiner behaviour |
 | U-5155 | VI behaviour for out-of-specification register values (width below 8, scale errata) |
-| U-5156 | AI DMA address carry defect: exact condition |
-| U-5165 | PI DMA with odd length or misaligned address: bytes actually transferred |
+| U-5156 | AI DMA address carry defect: exact condition (settled, `ai.rs`) |
+| U-5157 | AI length written with two buffers held, or zero |
+| U-5158 | SI 4-byte transfers and register readback |
+| U-5165 | PI DMA with odd length or misaligned address: settled towards memory (`pi.rs`), open towards the bus |
 | U-5166 | PIF timing: joybus frame duration and the five-second boot window in RCP cycles |
 | U-5167 | MPAL PIF ROM identity |
 | U-5180 | FlashRAM command timing and the manufacturer identifiers games accept |
@@ -456,4 +458,4 @@ exists; this list reserves the questions.
 20. ares, README, <https://github.com/ares-emulator/ares>. Read 2026-12-23.
 21. ata4, *angrylion-rdp-plus*, README, <https://github.com/ata4/angrylion-rdp-plus>. Read 2026-12-23.
 22. n64dev, *cen64*, README, <https://github.com/n64dev/cen64>. Read 2026-12-23.
-23. gopher64, README, <https://github.com/gopher64/gopher64>. Read 2026-12-23.
+23. gopher64, README, <https://github.com/gopher64/gopher64>. Read 2026-12-23. Similarity-scan pin: `922368c71c05f7df145b3168c6f6c071b99d8cd5`.

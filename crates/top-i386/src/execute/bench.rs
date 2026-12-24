@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Machine for the instruction tests: 128 KiB of memory and nothing else.
+
+extern crate std;
+
+use std::vec;
+use std::vec::Vec;
+
+use super::*;
+use crate::bus::Reply;
+
+/// Selectors of the machine, all apart from each other.
+pub const CODE: u16 = 0x0100;
+pub const DATA: u16 = 0x0800;
+pub const EXTRA: u16 = 0x0c00;
+/// Its segment base is `1_0000h`, so offsets up to `FFFFh` have memory.
+pub const STACK: u16 = 0x1000;
+
+/// Offset of the code.
+pub const START: u32 = 0x0200;
+
+pub struct Ram {
+    pub bytes: Vec<u8>,
+    /// Writes and data reads so far. Fetches do not count.
+    pub accesses: usize,
+    /// Changes of the hold state.
+    pub holds: usize,
+}
+
+impl Bus for Ram {
+    fn read(&mut self, address: u32, word: bool, purpose: Purpose, _: u32) -> Reply {
+        self.accesses += usize::from(purpose != Purpose::Fetch);
+        let at = address as usize;
+        let high = if word { self.bytes[at + 1] } else { 0xee };
+        Reply {
+            value: u16::from_le_bytes([self.bytes[at], high]),
+            wait: 0,
+        }
+    }
+
+    fn write(&mut self, address: u32, value: u16, word: bool, _: Purpose, _: u32) -> u32 {
+        self.accesses += 1;
+        let [low, high] = value.to_le_bytes();
+        self.bytes[address as usize] = low;
+        if word {
+            self.bytes[address as usize + 1] = high;
+        }
+        0
+    }
+
+    fn hold_allowed(&mut self, _: bool, _: u32) {
+        self.holds += 1;
+    }
+
+    fn port_in(&mut self, _: u16, _: bool, _: u32) -> Reply {
+        unreachable!()
+    }
+
+    fn port_out(&mut self, _: u16, _: u16, _: bool, _: u32) -> u32 {
+        unreachable!()
+    }
+
+    fn interrupt_acknowledge(&mut self, _: bool, _: u32) -> Reply {
+        unreachable!()
+    }
+}
+
+pub struct Bench {
+    pub r: Registers,
+    pub ram: Ram,
+}
+
+impl Bench {
+    /// Real mode, `SP` = 1000h, the code at `CODE:START`.
+    pub fn new(code: &[u8]) -> Self {
+        let mut r = Registers::reset();
+        r.load_real(Seg::Cs, CODE);
+        r.load_real(Seg::Ds, DATA);
+        r.load_real(Seg::Es, EXTRA);
+        r.load_real(Seg::Ss, STACK);
+        r.gpr = [0; 8];
+        r.gpr[gpr::ESP] = 0x1000;
+        r.eip = START;
+        let mut bench = Self {
+            r,
+            ram: Ram {
+                bytes: vec![0; 0x2_0000],
+                accesses: 0,
+                holds: 0,
+            },
+        };
+        bench.code(code);
+        bench
+    }
+
+    /// Put code at `CS:EIP`.
+    pub fn code(&mut self, code: &[u8]) {
+        let at = (self.r.seg[Seg::Cs as usize].base + self.r.eip) as usize;
+        self.ram.bytes[at..at + code.len()].copy_from_slice(code);
+    }
+
+    pub fn step(&mut self) -> Step {
+        step(&mut self.r, &mut Port::new(&mut self.ram))
+    }
+
+    /// Run one instruction that must complete.
+    pub fn done(&mut self) {
+        assert_eq!(self.step(), Step::Done);
+    }
+
+    /// Run one instruction that must fault, and check that no register changed.
+    pub fn faults(&mut self, exception: Exception) {
+        let before = self.r;
+        assert_eq!(self.step(), Step::Fault(Fault::new(exception)));
+        assert_eq!(self.r, before);
+    }
+
+    fn at(selector: u16, offset: u32) -> usize {
+        (usize::from(selector) << 4) + offset as usize
+    }
+
+    /// Little-endian value in memory.
+    pub fn peek(&self, selector: u16, offset: u32, width: Width) -> u32 {
+        let at = Self::at(selector, offset);
+        let bytes = &self.ram.bytes[at..at + width.bytes() as usize];
+        bytes.iter().rev().fold(0, |v, b| v << 8 | u32::from(*b))
+    }
+
+    pub fn poke(&mut self, selector: u16, offset: u32, value: u32, width: Width) {
+        let at = Self::at(selector, offset);
+        let count = width.bytes() as usize;
+        self.ram.bytes[at..at + count].copy_from_slice(&value.to_le_bytes()[..count]);
+    }
+}

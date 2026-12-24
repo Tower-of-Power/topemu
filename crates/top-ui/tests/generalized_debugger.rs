@@ -1,23 +1,27 @@
 // SPDX-License-Identifier: MPL-2.0
 //! End-to-end verification of the generalized debugger workspace against a synthetic
 //! 32-bit big-endian dual-CPU (`RISC32` + `DSPP`) `Probe` mock with custom physical spaces.
+//!
+//! `TOP_UI_DUMP=<dir>` writes the flame graph test's frame there as a PNG, for a
+//! person who wants to look at it.
 
 use egui::{
     Role,
     accesskit::{Action, ActionRequest, Node, NodeId, TreeId, TreeUpdate},
 };
+use top_gfx::{GfxBackend, PresentRequest, ReadTarget, SurfaceConfig, Vsync, reference::Reference};
 use top_host_api::{
     AddressSpace, AppliedWrite, CdlConfig, CdlFlags, CdlSummary, DebugCpu, DebugError, FreezeEntry,
     LastWriter, ListingLine, Location, MAX_TRACE_BYTES, MemorySearchPage, MemorySearchRefinement,
     MemorySearchRequest, MemorySearchRevision, MemorySearchSummary, MutationChange, MutationOrigin,
-    Probe, ProfileAddress, ProfileCost, ProfileCpu, ProfileFunction, ProfileLoss, ProfilePc,
-    ProfilerView, Register, RegisterPoke, Rule, RuleId, RuleSelector, SourceId, StepUnit, Time,
-    TraceConfig, TraceCpuMask, TraceEntry, TraceLogView, TranscriptEntry, TranscriptView,
-    WorkspaceCommand, WriterOrigin,
+    Probe, ProfileAddress, ProfileCallNode, ProfileCallTree, ProfileCost, ProfileCpu,
+    ProfileFunction, ProfileLoss, ProfilePc, ProfilerView, Register, RegisterPoke, Rule, RuleId,
+    RuleSelector, SourceId, StepUnit, Time, TraceConfig, TraceCpuMask, TraceEntry, TraceLogView,
+    TranscriptEntry, TranscriptView, WorkspaceCommand, WriterOrigin,
 };
 use top_session::{PhysicalCdl, PhysicalCdlSpace, PhysicalMemorySearch, PhysicalWriters};
 use top_ui::{
-    Key, Modifiers, UiBridge, UiEvent, UiInput,
+    Key, Modifiers, Painter, UiBridge, UiEvent, UiInput,
     debugger::{Command, Debugger},
 };
 
@@ -877,7 +881,7 @@ impl Probe for SyntheticRiscProbe {
             }],
             resets: 0,
             loss: ProfileLoss::default(),
-            ..ProfileCpu::default()
+            calls: call_tree(),
         };
         let dspp_cpu = ProfileCpu {
             total: ProfileCost {
@@ -993,11 +997,56 @@ impl Tree {
     }
 }
 
+/// `entry` calls `update` and `draw`; `draw` calls one function without a label.
+fn call_tree() -> ProfileCallTree {
+    let node = |parent, pc, symbol: Option<&str>, ticks| ProfileCallNode {
+        parent,
+        entry: ProfileAddress { pc, bank: None },
+        symbol: symbol.map(Into::into),
+        entries: 1,
+        self_cost: ProfileCost {
+            executions: 1,
+            ticks,
+        },
+    };
+    ProfileCallTree {
+        nodes: vec![
+            node(None, 0x8000_1000, Some("entry"), 16),
+            node(Some(0), 0x8000_2000, Some("update"), 24),
+            node(Some(0), 0x8000_3000, Some("draw"), 8),
+            node(Some(2), 0x8000_4000, None, 48),
+        ],
+        ..ProfileCallTree::default()
+    }
+}
+
+/// Paints the frames of one test and keeps the last one. Font textures come as
+/// changes, so every frame is painted.
+#[derive(Default)]
+struct Camera {
+    painter: Painter,
+    backend: Reference,
+    shots: u32,
+    pixels: Vec<u8>,
+}
+
+impl Camera {
+    fn write(&self, dir: &std::path::Path, name: &str) {
+        let file = std::fs::File::create(dir.join(name)).unwrap();
+        let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), SIZE[0], SIZE[1]);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&self.pixels).unwrap();
+    }
+}
+
 #[derive(Default)]
 struct Harness {
     bridge: UiBridge,
     workspace: Debugger,
     tick: u32,
+    camera: Option<Camera>,
 }
 
 impl Harness {
@@ -1024,6 +1073,36 @@ impl Harness {
                 }
             },
         );
+        if let Some(camera) = &mut self.camera {
+            if camera.shots == 0 {
+                camera
+                    .backend
+                    .configure_surface(&SurfaceConfig { size: SIZE })
+                    .unwrap();
+            }
+            camera.shots += 1;
+            let mut frame = camera.backend.begin_frame().unwrap();
+            camera
+                .painter
+                .paint(
+                    &mut camera.backend,
+                    &mut frame,
+                    out.pixels_per_point,
+                    std::mem::take(&mut out.textures),
+                    &out.meshes,
+                    |msg| panic!("{msg}"),
+                )
+                .unwrap();
+            camera
+                .backend
+                .end_frame(frame, PresentRequest { vsync: Vsync::Off })
+                .unwrap();
+            camera.pixels = vec![0; SIZE[0] as usize * SIZE[1] as usize * 4];
+            camera
+                .backend
+                .read_back(ReadTarget::Composed, &mut camera.pixels)
+                .unwrap();
+        }
         out.textures.clear();
         if let Some(cmd) = command {
             self.workspace.dispatch(probe, &cmd).unwrap();
@@ -1378,4 +1457,38 @@ fn trace_cdl_and_profiler_work_with_custom_spaces_and_cpus() {
     assert!(dspp_profile.contains_substring("DSPP profile"));
     assert!(dspp_profile.contains_substring("4 instructions · 32 bus ticks"));
     assert!(dspp_profile.contains_substring("$0200  mix_tick"));
+}
+
+#[test]
+fn the_call_tree_is_drawn_as_a_flame_graph_over_its_listing() {
+    let mut probe = SyntheticRiscProbe::new();
+    let dump = std::env::var_os("TOP_UI_DUMP");
+    let mut harness = Harness {
+        camera: dump.is_some().then(Camera::default),
+        ..Harness::default()
+    };
+    let initial = harness.frame(&mut probe, []);
+    let profile = harness.click(&mut probe, &initial, "Profiler");
+    let profile = harness.click(&mut probe, &profile, "Start capture");
+    let graph = "Flame graph of the call tree";
+    assert!(
+        !profile.contains_substring(graph),
+        "the section starts closed"
+    );
+    let mut open = harness.click(&mut probe, &profile, "Call tree");
+    // The section opens over a few frames.
+    for _ in 0..30 {
+        open = harness.frame(&mut probe, []);
+    }
+    let (_, image) = open.find_role(Role::Image, graph);
+    // Three rows of bars: entry, then draw and update, then draw's callee.
+    let bounds = image.bounds().unwrap();
+    assert!((bounds.height() - 48.).abs() < 0.5, "{bounds:?}");
+    assert!(bounds.width() > 400., "{bounds:?}");
+    assert!(open.contains_substring("4 call paths"));
+    assert!(open.contains_substring("update"));
+
+    if let (Some(dir), Some(camera)) = (dump, &harness.camera) {
+        camera.write(dir.as_ref(), "flame-graph.png");
+    }
 }

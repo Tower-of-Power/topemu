@@ -1,0 +1,900 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Unit tests. Expected values are those of the documentation cited in the
+//! crate header; the numbers in brackets are its references.
+
+// EEPROM command words are grouped as start bit, opcode and address.
+#![allow(clippy::unusual_byte_groupings)]
+
+extern crate std;
+
+use std::{boxed::Box, vec, vec::Vec};
+
+use crate::{
+    Model,
+    cart::{Banks, Footer, Mapper, RtcCommand, SaveType, checksum, karnak_timer_period},
+    dma::{General, Sound, SoundControl, SoundTarget},
+    eeprom::{self, Command, Part, decode},
+    irq::{Controller, Kind, Source},
+    keys::{self, Button, Held},
+    map::{PortOwner, Region, port_owner, region, soc_port_exists},
+    serial::{Baud, Control as SerialControl, Status},
+    sound::{
+        HyperVoiceControl, NOISE_SEQUENCE_LENGTHS, OutputControl, noise_step, speaker_sample,
+        sweep_step, wave_address, wave_period, wave_sample,
+    },
+    system::{NmiControl, SystemControl, SystemControl2, SystemControl3, SystemTest},
+    timer::Timer,
+    video::{
+        LINE_DOTS, Registers, ScreenCell, SpriteEntry, VideoMode, cell_address,
+        colour_palette_address, compose_line, is_transparent,
+        line::RAM_BYTES,
+        mono_palette_entry, mono_palette_write_mask, packed4_row, planar2_row, planar4_row,
+        select_line, shade,
+        tile::{TileFormat, flip_row},
+    },
+};
+
+const MODELS: [Model; 3] = [Model::Aswan, Model::Sphinx, Model::Sphinx2];
+
+// --- Memory and ports ----------------------------------------------------
+
+/// First and last address of every region of the memory map \[3].
+#[test]
+fn memory_map_boundaries() {
+    for model in MODELS {
+        for colour_mode in [false, true] {
+            let at = |address| region(model, colour_mode, true, address);
+            assert_eq!(at(0x0_0000), Region::InternalRam);
+            assert_eq!(at(0x0_3FFF), Region::InternalRam);
+            let upper = if model.is_colour() && colour_mode {
+                Region::InternalRam
+            } else {
+                Region::InternalOpen
+            };
+            assert_eq!(at(0x0_4000), upper);
+            assert_eq!(at(0x0_FFFF), upper);
+            for (first, last, expected) in [
+                (0x1_0000, 0x1_FFFF, Region::Save),
+                (0x2_0000, 0x2_FFFF, Region::Rom0),
+                (0x3_0000, 0x3_FFFF, Region::Rom1),
+                (0x4_0000, 0xF_FFFF, Region::RomLinear),
+            ] {
+                assert_eq!(at(first), expected);
+                assert_eq!(at(last), expected);
+            }
+            // Only 20 address bits exist.
+            assert_eq!(at(0x10_0000), Region::InternalRam);
+        }
+    }
+}
+
+/// The boot ROM covers the last 4 KiB on ASWAN and the last 8 KiB on the
+/// colour chips until it is locked out \[8].
+#[test]
+fn boot_rom_overlay() {
+    for (model, base) in [
+        (Model::Aswan, 0xF_F000),
+        (Model::Sphinx, 0xF_E000),
+        (Model::Sphinx2, 0xF_E000),
+    ] {
+        assert_eq!(region(model, false, false, base - 1), Region::RomLinear);
+        assert_eq!(region(model, false, false, base), Region::BootRom);
+        assert_eq!(region(model, false, false, 0xF_FFFF), Region::BootRom);
+        assert_eq!(region(model, false, true, base), Region::RomLinear);
+    }
+}
+
+/// Port ownership \[4].
+#[test]
+fn port_owners() {
+    assert_eq!(port_owner(0x0000), PortOwner::Soc);
+    assert_eq!(port_owner(0x00B7), PortOwner::Soc);
+    assert_eq!(port_owner(0x00B8), PortOwner::InternalEeprom);
+    assert_eq!(port_owner(0x00BF), PortOwner::InternalEeprom);
+    assert_eq!(port_owner(0x00C0), PortOwner::Cartridge);
+    assert_eq!(port_owner(0x00FF), PortOwner::Cartridge);
+    assert_eq!(port_owner(0x0100), PortOwner::Open);
+    // Bit 8 set never selects the chip; the bits above it are ignored.
+    assert_eq!(port_owner(0x01B7), PortOwner::Open);
+    assert_eq!(port_owner(0x0200), PortOwner::Soc);
+}
+
+/// Every 4 KiB page of the address space for each model, mode and state of
+/// the boot ROM lock, against the map written out as page numbers.
+#[test]
+fn every_page() {
+    for model in MODELS {
+        for colour_mode in [false, true] {
+            for locked in [false, true] {
+                let boot_pages = if model.is_colour() { 2 } else { 1 };
+                for page in 0..0x100u32 {
+                    let expected = match page {
+                        _ if !locked && page >= 0x100 - boot_pages => Region::BootRom,
+                        0x00..=0x03 => Region::InternalRam,
+                        0x04..=0x0F if model.is_colour() && colour_mode => Region::InternalRam,
+                        0x04..=0x0F => Region::InternalOpen,
+                        0x10..=0x1F => Region::Save,
+                        0x20..=0x2F => Region::Rom0,
+                        0x30..=0x3F => Region::Rom1,
+                        _ => Region::RomLinear,
+                    };
+                    for offset in [0, 0xFFF] {
+                        let address = page << 12 | offset;
+                        assert_eq!(region(model, colour_mode, locked, address), expected);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// All 65536 port numbers have the owner of the page's rule, and the system
+/// chip ports of each model are these.
+#[test]
+fn every_port() {
+    for number in 0..=0xFFFFu16 {
+        let low = number & 0xFF;
+        let expected = if number & 0x100 != 0 {
+            PortOwner::Open
+        } else if low < 0xB8 {
+            PortOwner::Soc
+        } else if number > 0xFF {
+            PortOwner::Open
+        } else if low < 0xC0 {
+            PortOwner::InternalEeprom
+        } else {
+            PortOwner::Cartridge
+        };
+        assert_eq!(port_owner(number), expected, "{number:#06x}");
+    }
+    let common = |index: u8| {
+        matches!(index, 0x00..=0x17 | 0x1A..=0x3F | 0x80..=0x9B | 0xA0)
+            || matches!(index, 0xA2..=0xAB | 0xB0..=0xB7)
+    };
+    let colour =
+        |index: u8| matches!(index, 0x40..=0x53 | 0x60 | 0x62 | 0x64..=0x67 | 0x69..=0x6B | 0x9E);
+    for index in 0..=0xFFu8 {
+        let mono = common(index);
+        assert_eq!(soc_port_exists(Model::Aswan, index), mono, "{index:#04x}");
+        let sphinx = mono || colour(index);
+        assert_eq!(
+            soc_port_exists(Model::Sphinx, index),
+            sphinx,
+            "{index:#04x}"
+        );
+        let sphinx2 = sphinx || matches!(index, 0x70..=0x77);
+        assert_eq!(
+            soc_port_exists(Model::Sphinx2, index),
+            sphinx2,
+            "{index:#04x}"
+        );
+    }
+}
+
+/// What each chip has.
+#[test]
+fn model_capabilities() {
+    for model in MODELS {
+        let colour = model != Model::Aswan;
+        assert_eq!(model.is_colour(), colour);
+        assert_eq!(model.has_dma(), colour);
+        assert_eq!(model.has_hyper_voice(), colour);
+        let sizes = (
+            model.ram_bytes(),
+            model.internal_eeprom_bytes(),
+            model.boot_rom_bytes(),
+        );
+        let expected = if colour {
+            (0x1_0000, 2048, 0x2000)
+        } else {
+            (0x4000, 128, 0x1000)
+        };
+        assert_eq!(sizes, expected);
+        assert_eq!(model.boot_rom_base() + model.boot_rom_bytes(), 0x10_0000);
+        assert_eq!(model.open_bus_port_value(false), 0x90);
+        let in_colour = if colour { 0x00 } else { 0x90 };
+        assert_eq!(model.open_bus_port_value(true), in_colour);
+    }
+}
+
+/// Each bit of the system registers alone.
+#[test]
+fn system_register_bits() {
+    for bit in 0..8 {
+        let value = 1u8 << bit;
+        let one = SystemControl(value);
+        let seen = [
+            one.boot_locked(),
+            one.colour_model(),
+            one.rom_bus_16(),
+            one.rom_wait(),
+            one.cartridge_ok(),
+        ];
+        assert_eq!(seen, [0, 1, 2, 3, 7].map(|n| n == bit));
+        let two = SystemControl2(value);
+        let seen = [
+            two.cartridge_clock_fast(),
+            two.save_wait(),
+            two.cartridge_io_wait(),
+            two.colour(),
+        ];
+        assert_eq!(seen, [0, 1, 3, 7].map(|n| n == bit));
+        assert_eq!(SystemControl2::written(value).0 == 0, bit == 4);
+        let test = SystemTest::written(value);
+        let seen = [
+            test.hblank_timer_test(),
+            test.vblank_timer_test(),
+            test.serial_test(),
+        ];
+        assert_eq!(seen, [0, 1, 3].map(|n| n == bit));
+        assert_eq!(NmiControl::written(value).low_battery(), bit == 4);
+        for model in MODELS {
+            let three = SystemControl3::written(model, value);
+            assert_eq!(three.power_off(), bit == 0);
+            assert_eq!(three.crystal(), model == Model::Sphinx2);
+        }
+    }
+}
+
+/// Port `0xA0`: the lock-out bit can only be set, and the two status bits
+/// (colour model, cartridge check) do not change with a write.
+#[test]
+fn system_control_write() {
+    let start = SystemControl(0x86);
+    let locked = start.written(0x05);
+    assert_eq!(locked.0, 0x87);
+    assert_eq!(locked.written(0x00).0, 0x83);
+    assert!(locked.written(0x00).boot_locked());
+    assert!(SystemControl(0x04).written(0x0E).rom_wait());
+    // A mono chip does not become a colour one.
+    assert!(!SystemControl(0x04).written(0xFF).colour_model());
+    assert!(!SystemControl(0x04).written(0xFF).cartridge_ok());
+}
+
+/// Port `0x60`: 4-bit tiles need the colour bit, packed tiles need both.
+#[test]
+fn video_mode_selection() {
+    let mode = |value| VideoMode::from_control(SystemControl2(value));
+    assert_eq!(mode(0x00), VideoMode::Mono);
+    assert_eq!(mode(0x60), VideoMode::Mono);
+    assert_eq!(mode(0x80), VideoMode::Colour2);
+    assert_eq!(mode(0xA0), VideoMode::Colour2);
+    assert_eq!(mode(0xC0), VideoMode::Colour4Planar);
+    assert_eq!(mode(0xE0), VideoMode::Colour4Packed);
+}
+
+// --- Interrupts and timers -----------------------------------------------
+
+/// A disabled source does not latch, a latched one survives being disabled,
+/// and the vector is the base plus the highest pending source \[5]\[17].
+#[test]
+fn interrupt_latch_and_vector() {
+    let mut irq = Controller::default();
+    irq.write_base(0x47);
+    irq.raise(Source::Vblank);
+    assert_eq!(irq.pending_vector(), None);
+    irq.write_enable(0xFF);
+    assert_eq!(irq.pending(), 0);
+    irq.raise(Source::Key);
+    irq.raise(Source::Vblank);
+    assert_eq!(irq.pending(), 0x42);
+    assert_eq!(irq.pending_vector(), Some(0x46));
+    irq.write_enable(0x00);
+    assert_eq!(irq.pending(), 0x42);
+    irq.acknowledge(0x40);
+    assert_eq!(irq.pending_vector(), Some(0x41));
+    irq.acknowledge(0x02);
+    assert_eq!(irq.pending_vector(), None);
+    assert_eq!(irq.read_vector(), 0x40);
+}
+
+/// Every source is one bit of the ports and one step of the vector.
+#[test]
+fn interrupt_source_numbers() {
+    let sources = [
+        Source::SerialSend,
+        Source::Key,
+        Source::Cartridge,
+        Source::SerialReceive,
+        Source::LineMatch,
+        Source::VblankTimer,
+        Source::Vblank,
+        Source::HblankTimer,
+    ];
+    for (number, source) in (0u8..).zip(sources) {
+        let mut irq = Controller::default();
+        irq.write_base(0x80);
+        irq.write_enable(source.mask());
+        irq.raise(source);
+        assert_eq!(irq.pending(), 1 << number);
+        assert_eq!(irq.pending_vector(), Some(0x80 + number));
+    }
+}
+
+/// The highest pending source gives the vector, for every set of pending
+/// sources, and acknowledging one bit leaves the others.
+#[test]
+fn interrupt_priority() {
+    let edges = [
+        Source::Key,
+        Source::LineMatch,
+        Source::VblankTimer,
+        Source::Vblank,
+        Source::HblankTimer,
+    ];
+    let levels = [Source::SerialSend, Source::Cartridge, Source::SerialReceive];
+    for set in 1..=0xFFu8 {
+        let mut irq = Controller::default();
+        irq.write_base(0xF8);
+        irq.write_enable(0xFF);
+        for source in edges {
+            assert_eq!(source.kind(), Kind::Edge);
+            if set & source.mask() != 0 {
+                irq.raise(source);
+            }
+        }
+        for source in levels {
+            assert_eq!(source.kind(), Kind::Level);
+            irq.set_level(source, set & source.mask() != 0);
+            irq.set_level(source, false);
+        }
+        let mut left = set;
+        while left != 0 {
+            let highest = (0..8u8).rev().find(|bit| left >> bit & 1 != 0).unwrap();
+            assert_eq!(irq.pending(), left);
+            assert_eq!(irq.pending_vector(), Some(0xF8 + highest));
+            irq.acknowledge(1 << highest);
+            left &= !(1 << highest);
+        }
+        assert_eq!(irq.pending_vector(), None);
+    }
+}
+
+/// A level source latches again after an acknowledge while its line holds,
+/// and when it is enabled with the line already up \[5].
+#[test]
+fn level_interrupts() {
+    let mut irq = Controller::default();
+    irq.set_level(Source::Cartridge, true);
+    assert_eq!(irq.pending(), 0);
+    irq.write_enable(0x04);
+    assert_eq!(irq.pending(), 0x04);
+    irq.acknowledge(0x04);
+    assert_eq!(irq.pending(), 0x04);
+    irq.set_level(Source::Cartridge, false);
+    assert_eq!(irq.pending(), 0x04);
+    irq.acknowledge(0x04);
+    assert_eq!(irq.pending(), 0);
+}
+
+fn timer(reload: u16) -> Timer {
+    let mut timer = Timer::default();
+    timer.write_reload(false, reload as u8);
+    timer.write_reload(true, (reload >> 8) as u8);
+    timer
+}
+
+/// Reload, one-shot and repeat \[6].
+#[test]
+fn timer_expiry() {
+    let mut once = timer(3);
+    assert_eq!(once.counter(), 3);
+    let ticks: Vec<bool> = (0..5).map(|_| once.tick(true, false)).collect();
+    assert_eq!(ticks, [false, false, true, false, false]);
+    assert_eq!(once.counter(), 0);
+    let mut repeat = timer(2);
+    let mut seen = Vec::new();
+    for _ in 0..6 {
+        let expired = repeat.tick(true, true);
+        seen.push((expired, repeat.counter()));
+    }
+    assert_eq!(
+        seen,
+        [
+            (false, 1),
+            (true, 2),
+            (false, 1),
+            (true, 2),
+            (false, 1),
+            (true, 2)
+        ]
+    );
+    // A reload value of zero never fires.
+    let mut zero = timer(0);
+    assert!((0..4).all(|_| !zero.tick(true, true)));
+    // A reload write restarts the count at once.
+    let mut restarted = timer(0x0102);
+    restarted.tick(true, false);
+    restarted.write_reload(false, 0x05);
+    assert_eq!(restarted.counter(), 0x0105);
+}
+
+/// A reload changed while the counter runs takes effect at once, and is the
+/// value of the next repeat. The one-shot stays at zero until it is written.
+#[test]
+fn timer_reload_while_counting() {
+    let mut running = timer(5);
+    running.tick(true, true);
+    running.write_reload(false, 2);
+    assert_eq!((running.reload(), running.counter()), (2, 2));
+    assert!(!running.tick(true, true));
+    assert!(running.tick(true, true));
+    assert_eq!(running.counter(), 2);
+    // A reload of zero while counting stops it.
+    running.write_reload(false, 0);
+    assert!((0..4).all(|_| !running.tick(true, true)));
+    let mut once = timer(1);
+    assert!(once.tick(true, false));
+    assert!((0..4).all(|_| !once.tick(true, false)));
+    once.write_reload(false, 1);
+    assert!(once.tick(true, false));
+    // A repeat of one fires on every tick.
+    let mut every = timer(1);
+    assert!((0..4).all(|_| every.tick(true, true)));
+    // The full range is counted.
+    let mut long = timer(0xFFFF);
+    assert_eq!(
+        (1..=0xFFFFu32).find(|_| long.tick(true, false)),
+        Some(0xFFFF)
+    );
+}
+
+/// The enable bit gates the write-back only: a stopped counter at one still
+/// raises its interrupt once \[17].
+#[test]
+fn stopped_timer() {
+    let mut stopped = timer(2);
+    assert!(!stopped.tick(false, false));
+    assert_eq!(stopped.counter(), 2);
+    let mut at_one = timer(1);
+    assert!(at_one.tick(false, false));
+    assert!(!at_one.tick(false, false));
+    assert_eq!(at_one.counter(), 1);
+}
+
+// --- Keys and serial -----------------------------------------------------
+
+/// Selected groups are combined and the select bits read back \[16].
+#[test]
+fn key_matrix() {
+    let mut held = Held::default();
+    held.set(Button::Y1, true);
+    held.set(Button::X4, true);
+    held.set(Button::A, true);
+    assert_eq!(keys::read(0x00, held), 0x00);
+    assert_eq!(keys::read(0x10, held), 0x11);
+    assert_eq!(keys::read(0x20, held), 0x28);
+    assert_eq!(keys::read(0x40, held), 0x44);
+    assert_eq!(keys::read(0x70, held), 0x7D);
+    held.set(Button::X4, false);
+    assert_eq!(keys::read(0x20, held), 0x20);
+}
+
+#[test]
+fn serial_port() {
+    let control = SerialControl(0xE0);
+    assert!(control.enable() && control.clear_overrun());
+    assert_eq!(control.baud(), Baud::B38400);
+    assert_eq!(SerialControl(0x80).baud(), Baud::B9600);
+    // Ten bits per byte: 3 072 000 / 9 600 * 10 and 3 072 000 / 38 400 * 10.
+    assert_eq!(Baud::B9600.byte_clocks(), 3200);
+    assert_eq!(Baud::B38400.byte_clocks(), 800);
+    assert_eq!(Status::new(control, true, false, true).0, 0xC5);
+    assert_eq!(Status::new(SerialControl(0x80), false, true, false).0, 0x82);
+}
+
+// --- Sound ---------------------------------------------------------------
+
+/// Each tap gives the documented sequence length \[13]\[17], starting from the
+/// reset value of the shift register.
+#[test]
+fn noise_sequence_lengths() {
+    for (mode, expected) in (0u8..).zip(NOISE_SEQUENCE_LENGTHS) {
+        // Skip any lead-in, then count until the value returns.
+        let start = (0..0x8000).fold(0, |register, _| noise_step(register, mode));
+        let mut register = noise_step(start, mode);
+        let mut length = 1u32;
+        while register != start {
+            register = noise_step(register, mode);
+            length += 1;
+        }
+        assert_eq!(length, u32::from(expected), "tap mode {mode}");
+    }
+}
+
+#[test]
+fn wave_channel_steps() {
+    assert_eq!(wave_period(0x0000), 2048);
+    assert_eq!(wave_period(0x07FF), 1);
+    assert_eq!(wave_address(0x00, 3), 0x0030);
+    assert_eq!(wave_address(0xFF, 1), 0x3FD0);
+    let mut wave = [0; 16];
+    wave[0] = 0x21;
+    wave[15] = 0xF0;
+    assert_eq!(wave_sample(wave, 0), 1);
+    assert_eq!(wave_sample(wave, 1), 2);
+    assert_eq!(wave_sample(wave, 31), 15);
+    // The sweep wraps at 11 bits in both directions.
+    assert_eq!(sweep_step(0x07FF, 1), 0x0000);
+    assert_eq!(sweep_step(0x0000, -1), 0x07FF);
+    // The speaker keeps the low eight bits of the shifted sum.
+    assert_eq!(speaker_sample(0x07FF, OutputControl(0x06)), 0xFF);
+    assert_eq!(speaker_sample(0x0123, OutputControl(0x00)), 0x23);
+}
+
+/// The four extensions of an 8-bit Hyper Voice sample \[14].
+#[test]
+fn hyper_voice_extension() {
+    let extend = |control: u16, sample| HyperVoiceControl(control).extend(sample);
+    assert_eq!(extend(0x0000, 0x40), 0x4000);
+    assert_eq!(extend(0x0001, 0x80), 0x4000);
+    assert_eq!(extend(0x0005, 0x80), -0x4000);
+    assert_eq!(extend(0x0009, 0x80), -0x4000);
+    assert_eq!(extend(0x0009, 0x40), 0x2000);
+    assert_eq!(extend(0x000F, 0x40), 0x4000);
+    assert_eq!(HyperVoiceControl(0x0070).divisor(), 12);
+}
+
+// --- DMA -----------------------------------------------------------------
+
+#[test]
+fn dma_registers() {
+    assert_eq!(General::cost(0), 0);
+    assert_eq!(General::cost(16), 37);
+    let mut sound = Sound::default();
+    for (byte, value) in (0u8..).zip([0x34, 0x12, 0xFF]) {
+        sound.write_source(byte, value);
+        sound.write_length(byte, value);
+    }
+    assert_eq!(sound.source, 0xF_1234);
+    assert_eq!(sound.source_shadow, 0xF_1234);
+    assert_eq!(sound.length_shadow, 0xF_1234);
+    let control = SoundControl(0x9B);
+    assert!(control.enable() && control.repeat() && !control.hold());
+    assert_eq!(control.target(), SoundTarget::HyperVoice);
+    assert_eq!(control.divisor(), 1);
+}
+
+// --- EEPROM --------------------------------------------------------------
+
+/// Command words of the smallest and largest part \[15].
+#[test]
+fn eeprom_commands() {
+    assert_eq!(decode(Part::C46, 0b1_10_000101), Some(Command::Read(5)));
+    assert_eq!(decode(Part::C46, 0b1_01_111111), Some(Command::Write(63)));
+    assert_eq!(decode(Part::C46, 0b1_11_000001), Some(Command::Erase(1)));
+    assert_eq!(decode(Part::C46, 0b1_00_110000), Some(Command::WriteEnable));
+    assert_eq!(
+        decode(Part::C46, 0b1_00_000000),
+        Some(Command::WriteDisable)
+    );
+    assert_eq!(decode(Part::C46, 0b1_00_010000), Some(Command::WriteAll));
+    assert_eq!(decode(Part::C46, 0b1_00_100000), Some(Command::EraseAll));
+    assert_eq!(
+        decode(Part::C86, 0x1000 | (2 << 10) | 0x3FF),
+        Some(Command::Read(0x3FF))
+    );
+    // Without the start bit in place nothing is decoded.
+    assert_eq!(decode(Part::C46, 0b0_10_000101), None);
+    assert_eq!(decode(Part::C86, 0b1_10_000101), None);
+}
+
+fn eeprom_send(port: &mut eeprom::Port, memory: &mut [u8], command: u16, control: u8) {
+    port.write_command(command);
+    port.write_control(control, true, Part::C46, memory);
+}
+
+/// Write enable, write, read back, and the protection that cannot be undone
+/// \[15].
+#[test]
+fn eeprom_write_and_protect() {
+    let mut memory = vec![0xFF; 128];
+    let mut port = eeprom::Port::new();
+    port.write_data(0x1234);
+    // Without write enable nothing is stored.
+    eeprom_send(&mut port, &mut memory, 0b1_01_000010, 0x20);
+    assert_eq!(memory[4..6], [0xFF, 0xFF]);
+    eeprom_send(&mut port, &mut memory, 0b1_00_110000, 0x40);
+    eeprom_send(&mut port, &mut memory, 0b1_01_000010, 0x20);
+    assert_eq!(memory[4..6], [0x34, 0x12]);
+    eeprom_send(&mut port, &mut memory, 0b1_10_000010, 0x10);
+    assert_eq!(port.read_data(), 0x1234);
+    assert_eq!(port.status(true), 0x03);
+    // Protection covers words from 0x30 up and stays on.
+    port.write_control(0x80, true, Part::C46, &mut memory);
+    port.write_control(0x00, true, Part::C46, &mut memory);
+    assert!(port.protected());
+    eeprom_send(&mut port, &mut memory, 0x140 | 0x30, 0x20);
+    assert_eq!(memory[0x60..0x62], [0xFF, 0xFF]);
+    eeprom_send(&mut port, &mut memory, 0x140 | 0x2F, 0x20);
+    assert_eq!(memory[0x5E..0x60], [0x34, 0x12]);
+    // Two operation bits at once start nothing.
+    port.write_data(0x5678);
+    eeprom_send(&mut port, &mut memory, 0b1_01_000010, 0x30);
+    assert_eq!(memory[4..6], [0x34, 0x12]);
+}
+
+// --- Cartridge -----------------------------------------------------------
+
+/// The footer fields \[18].
+#[test]
+fn footer_fields() {
+    let mut rom = vec![0u8; 0x100];
+    rom[0xF0..].copy_from_slice(&[
+        0xEA, 0x00, 0x01, 0x00, 0x20, 0x00, 0x07, 0x01, 0x12, 0x83, 0x02, 0x10, 0x05, 0x01, 0x34,
+        0x12,
+    ]);
+    let footer = Footer::from_rom(&rom).unwrap();
+    assert!(footer.has_entry_jump() && footer.passes_boot_check());
+    assert_eq!(footer.entry(), (0x2000, 0x0100));
+    assert_eq!((footer.publisher(), footer.game_number()), (0x07, 0x12));
+    assert_eq!(footer.version(), 3);
+    assert!(footer.leaves_eeprom_unprotected());
+    assert!(footer.colour() && footer.vertical() && footer.rom_bus_16());
+    assert!(!footer.rom_wait());
+    assert_eq!(footer.rom_bytes(), Some(0x8_0000));
+    assert_eq!(footer.save_type(), SaveType::Eeprom(Part::C46));
+    assert_eq!(footer.mapper(), Some(Mapper::Bandai2003));
+    assert_eq!(footer.checksum(), 0x1234);
+    let sum: u16 = rom[..0xFE].iter().map(|&byte| u16::from(byte)).sum();
+    assert_eq!(checksum(&rom), sum);
+    assert!(Footer::from_rom(&rom[..15]).is_none());
+    rom[0xF5] = 0x01;
+    assert!(!Footer::from_rom(&rom).unwrap().passes_boot_check());
+}
+
+/// Banks count from the end of the image, so the reset vector is in the last
+/// 16 bytes for any size.
+#[test]
+fn rom_banking() {
+    let mut banks = Banks::default();
+    for len in [0x2_0000, 0x10_0000, 0x80_0000] {
+        assert_eq!(banks.rom_offset(len, 0xF_FFF0), Some(len - 16));
+        assert_eq!(banks.rom_offset(len, 0x2_0000), Some(len - 0x1_0000));
+    }
+    // An image of 3 MiB sits at the end of a 4 MiB space.
+    assert_eq!(banks.rom_offset(0x30_0000, 0xF_FFFF), Some(0x2F_FFFF));
+    banks.write_low(0xC2, 0x00);
+    assert_eq!(banks.rom_offset(0x30_0000, 0x2_0000), None);
+    assert_eq!(banks.rom_offset(0x20_0000, 0x2_1234), Some(0x1234));
+    banks.write_low(0xC3, 0x05);
+    assert_eq!(banks.rom_offset(0x20_0000, 0x3_0001), Some(0x5_0001));
+    // The linear window: bank in bits 25..20, address bits 19..0 below it.
+    banks.write_low(0xC0, 0x01);
+    assert_eq!(banks.rom_offset(0x40_0000, 0x4_0000), Some(0x14_0000));
+    // Two more bits through the 16-bit registers of the 2003.
+    banks.write_high(0xD3, 0xFF);
+    assert_eq!(banks.rom0, 0x0300);
+    assert_eq!(banks.ram_offset(0x8000, 0x1_9000), Some(0x1000));
+    assert_eq!(banks.ram_offset(0, 0x1_0000), None);
+}
+
+#[test]
+fn clock_commands_and_karnak_timer() {
+    assert_eq!(RtcCommand::from_port(0x05), None);
+    assert_eq!(RtcCommand::from_port(0x15), Some(RtcCommand::ReadDateTime));
+    assert_eq!(RtcCommand::ReadDateTime.payload_bytes(), 7);
+    assert!(RtcCommand::ReadDateTime.is_read());
+    assert_eq!(RtcCommand::from_port(0x1C), None);
+    assert_eq!(karnak_timer_period(0x7F), None);
+    assert_eq!(karnak_timer_period(0x80), Some(2));
+    assert_eq!(karnak_timer_period(0xFF), Some(256));
+}
+
+// --- Video ---------------------------------------------------------------
+
+#[test]
+fn tile_decoding() {
+    assert_eq!(planar2_row([0x81, 0xC0]), [3, 2, 0, 0, 0, 0, 0, 1]);
+    assert_eq!(
+        planar4_row([0x80, 0x40, 0x20, 0x90]),
+        [9, 2, 4, 8, 0, 0, 0, 0]
+    );
+    assert_eq!(
+        packed4_row([0x12, 0x34, 0x56, 0x78]),
+        [1, 2, 3, 4, 5, 6, 7, 8]
+    );
+    assert_eq!(flip_row([1, 2, 3, 4, 5, 6, 7, 8]), [8, 7, 6, 5, 4, 3, 2, 1]);
+    assert_eq!(TileFormat::Planar2.tile_address(0), 0x2000);
+    assert_eq!(TileFormat::Planar2.tile_address(512), 0x4000);
+    assert_eq!(TileFormat::Packed4.tile_address(1), 0x4020);
+    assert_eq!(TileFormat::Planar2.row_address(1, 0, true), 0x201E);
+}
+
+#[test]
+fn cells_and_palettes() {
+    let cell = ScreenCell(0b1110_1010_0000_0011);
+    assert_eq!(cell.tile(false), 0x003);
+    assert_eq!(cell.tile(true), 0x203);
+    assert_eq!(cell.palette(), 5);
+    assert!(cell.horizontal_flip() && cell.vertical_flip());
+    assert_eq!(cell_address(0x1800, 31, 31), 0x1FFE);
+    assert_eq!(mono_palette_entry(0x7531, 2), 5);
+    assert_eq!(mono_palette_write_mask(3), 0x7777);
+    assert_eq!(mono_palette_write_mask(12), 0x7770);
+    assert_eq!(shade([0x10, 0x32, 0x54, 0x76], 5), 5);
+    assert_eq!(colour_palette_address(0, 0), 0xFE00);
+    assert_eq!(colour_palette_address(15, 15), 0xFFFE);
+    for palette in 0..16 {
+        let opaque = palette & 4 == 0;
+        assert_eq!(is_transparent(VideoMode::Colour2, palette, 0), !opaque);
+        assert!(is_transparent(VideoMode::Colour4Planar, palette, 0));
+        assert!(!is_transparent(VideoMode::Colour4Planar, palette, 1));
+    }
+}
+
+/// At most 32 sprites per line, the first ones of the table \[12].
+#[test]
+fn sprite_selection() {
+    let mut table = [0u8; 512];
+    for entry in table.chunks_exact_mut(4) {
+        entry[2] = 10;
+    }
+    let chosen = select_line(&table, 0, 128, 17);
+    assert_eq!(chosen.len, 32);
+    assert_eq!(chosen.indexes[31], 31);
+    assert_eq!(select_line(&table, 0, 128, 18).len, 0);
+    assert_eq!(select_line(&table, 100, 5, 10).len, 5);
+    assert_eq!(select_line(&table, 0, 0, 10).len, 0);
+    // Y wraps: a sprite at 252 shows its last four rows on lines 0..3.
+    let entry = SpriteEntry::from_bytes([0, 0, 252, 0]);
+    assert_eq!(entry.row_on(0), Some(4));
+    assert_eq!(entry.row_on(4), None);
+}
+
+struct Scene {
+    ram: Box<[u8; RAM_BYTES]>,
+    table: [u8; 512],
+    regs: Registers,
+    mode: VideoMode,
+}
+
+impl Scene {
+    /// Mono mode with an identity shade table. Tile 1 is solid colour 1,
+    /// tile 2 solid colour 2; every palette maps colour n to shade n. Screen
+    /// 1 has its map at 0x0800, screen 2 at 0x1000.
+    fn new() -> Self {
+        let mut ram: Box<[u8; RAM_BYTES]> = vec![0; RAM_BYTES].try_into().unwrap();
+        for row in 0..8 {
+            ram[0x2010 + row * 2] = 0xFF;
+            ram[0x2021 + row * 2] = 0xFF;
+        }
+        Self {
+            ram,
+            table: [0; 512],
+            regs: Registers {
+                screen_base: 0x21,
+                shade_table: [0x10, 0x32, 0x54, 0x76],
+                mono_palettes: [0x3210; 16],
+                back_colour: 7,
+                ..Registers::default()
+            },
+            mode: VideoMode::Mono,
+        }
+    }
+
+    fn cell(&mut self, map: u16, x: u8, y: u8, value: u16) {
+        let at = usize::from(cell_address(map, x, y));
+        self.ram[at..at + 2].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn line(&self, line: u8) -> [u16; LINE_DOTS] {
+        let mut out = [0; LINE_DOTS];
+        compose_line(
+            &self.regs,
+            self.mode,
+            &self.ram,
+            &self.table,
+            line,
+            &mut out,
+        );
+        out
+    }
+}
+
+/// Background, screen 1 and screen 2, back to front, with scroll \[7]\[12].
+#[test]
+fn screens_and_background() {
+    let mut scene = Scene::new();
+    // Everything off: the background shade.
+    assert_eq!(scene.line(0), [7; LINE_DOTS]);
+    // Transparent palettes (4) everywhere, one solid cell on each screen.
+    for y in 0..32 {
+        for x in 0..32 {
+            scene.cell(0x0800, x, y, 4 << 9);
+            scene.cell(0x1000, x, y, 4 << 9);
+        }
+    }
+    scene.cell(0x0800, 0, 0, (4 << 9) | 1);
+    scene.cell(0x0800, 1, 0, (4 << 9) | 1);
+    scene.cell(0x1000, 1, 0, (4 << 9) | 2);
+    scene.regs.control = 0x03;
+    let line = scene.line(0);
+    assert_eq!(line[..8], [1; 8]);
+    assert_eq!(line[8..16], [2; 8]);
+    assert_eq!(line[16..24], [7; 8]);
+    assert_eq!(scene.line(8), [7; LINE_DOTS]);
+    // Scroll moves the picture left and wraps at 256 dots.
+    scene.regs.scroll = [3, 0, 0, 0];
+    assert_eq!(
+        scene.line(0)[..14],
+        [1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2]
+    );
+    assert_eq!(scene.line(0)[16], 7);
+    // Colour 0 of an opaque palette hides the background.
+    scene.regs.control = 0x01;
+    scene.regs.scroll = [0; 4];
+    scene.cell(0x0800, 2, 0, 0);
+    assert_eq!(scene.line(0)[16], 0);
+}
+
+/// A sprite is behind screen 2 unless its priority bit is set, always in
+/// front of screen 1, and the earlier table entry is on top \[12].
+#[test]
+fn sprite_layers() {
+    let mut scene = Scene::new();
+    for y in 0..32 {
+        for x in 0..32 {
+            scene.cell(0x0800, x, y, 1);
+            scene.cell(0x1000, x, y, 4 << 9);
+        }
+    }
+    scene.cell(0x1000, 1, 0, 1);
+    scene.regs.control = 0x07;
+    scene.regs.sprite_count = 2;
+    // Entry 0: tile 2 at x = 4. Entry 1: tile 1 at x = 0, palette 8 changed.
+    scene.regs.mono_palettes[9] = 0x6540;
+    scene.table[..8].copy_from_slice(&[0x02, 0x00, 0, 4, 0x01, 0x02, 0, 0]);
+    let line = scene.line(0);
+    assert_eq!(line[..4], [4; 4]);
+    assert_eq!(line[4..8], [2; 4]);
+    assert_eq!(line[8..12], [1; 4]);
+    // With the priority bit the sprite covers screen 2.
+    scene.table[1] = 0x20;
+    assert_eq!(scene.line(0)[8..12], [2; 4]);
+    assert_eq!(scene.line(0)[12], 1);
+}
+
+/// The two windows: screen 2 inside or outside, sprites by their own bit
+/// \[19]. The edges are inclusive.
+#[test]
+fn windows() {
+    let mut scene = Scene::new();
+    for x in 0..32 {
+        scene.cell(0x1000, x, 0, 1);
+    }
+    scene.regs.screen2_window = [2, 0, 5, 7];
+    scene.regs.control = 0x02 | 0x20;
+    let inside = scene.line(0);
+    assert_eq!(inside[..8], [7, 7, 1, 1, 1, 1, 7, 7]);
+    scene.regs.control |= 0x10;
+    let outside = scene.line(0);
+    assert_eq!(outside[..8], [1, 1, 7, 7, 7, 7, 1, 1]);
+    scene.regs.control = 0x04 | 0x08;
+    scene.regs.sprite_window = [2, 0, 5, 7];
+    scene.regs.sprite_count = 1;
+    scene.table[..4].copy_from_slice(&[0x02, 0x00, 0, 0]);
+    assert_eq!(scene.line(0)[..8], [7, 7, 2, 2, 2, 2, 7, 7]);
+    scene.table[1] = 0x10;
+    assert_eq!(scene.line(0)[..8], [2, 2, 7, 7, 7, 7, 2, 2]);
+}
+
+/// Colour modes read 12-bit words from the palette RAM \[11].
+#[test]
+fn colour_line() {
+    let mut scene = Scene::new();
+    scene.mode = VideoMode::Colour4Packed;
+    scene.regs.back_colour = 0x21;
+    let mut set = |palette, index, colour: u16| {
+        let at = usize::from(colour_palette_address(palette, index));
+        scene.ram[at..at + 2].copy_from_slice(&colour.to_le_bytes());
+    };
+    set(2, 1, 0xF123);
+    set(3, 0xA, 0x0ABC);
+    // Tile 1, row 0: dots A and 0 alternate.
+    scene.ram[0x4020..0x4024].copy_from_slice(&[0xA0; 4]);
+    scene.cell(0x0800, 0, 0, (3 << 9) | 1);
+    scene.regs.control = 0x01;
+    let line = scene.line(0);
+    assert_eq!(line[..4], [0x0ABC, 0x0123, 0x0ABC, 0x0123]);
+}

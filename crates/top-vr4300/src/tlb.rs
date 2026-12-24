@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Translation look-aside buffer structures (`official-recalled` \[1] ch. 5).
+//! Translation look-aside buffer structures (`official` \[1] ch. 5).
 //!
 //! Each entry maps a pair of pages (even and odd) of one size. An entry
 //! matches an address when the region bits and the virtual page number agree

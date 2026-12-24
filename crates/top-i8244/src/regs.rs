@@ -4,7 +4,8 @@
 
 /// Control register `$A0`.
 pub mod control {
-    /// Interrupt at each horizontal blank.
+    /// Documented as an interrupt at each horizontal blank; without
+    /// effect on the 8244 (note 5).
     pub const LINE_INTERRUPT: u8 = 0x01;
     /// 1 = the beam registers follow the counters; 1→0 latches them.
     pub const BEAM_FOLLOW: u8 = 0x02;
@@ -24,7 +25,8 @@ pub mod control {
 
 /// Status register `$A1`.
 pub mod status {
-    /// 1 during active scan, 0 during horizontal blank.
+    /// 1 from X = `$71` to the line step while the picture is drawn
+    /// (note 4).
     pub const ACTIVE: u8 = 0x01;
     /// Mirrors control bit 1.
     pub const BEAM_FOLLOW: u8 = 0x02;
@@ -69,12 +71,16 @@ pub mod sound {
     pub const NOISE: u8 = 0x10;
     /// 0 = one shift per 16 lines, 1 = one shift per 4 lines.
     pub const FAST: u8 = 0x20;
+    /// Documented as recirculation enable; not stored, the register
+    /// always recirculates (note 7).
     pub const RECIRCULATE: u8 = 0x40;
     pub const ENABLE: u8 = 0x80;
     /// Lines per shift with [`FAST`] clear.
     pub const LINES_SLOW: u8 = 16;
     /// Lines per shift with [`FAST`] set.
     pub const LINES_FAST: u8 = 4;
+    /// Shifts between two service interrupts.
+    pub const SHIFTS_PER_SERVICE: u8 = 24;
     /// Bits of the shift register.
     pub const SHIFT_MASK: u32 = 0x00ff_ffff;
 }
@@ -142,10 +148,7 @@ impl Register {
     pub const fn locked_by_foreground(self) -> bool {
         matches!(
             self,
-            Self::Sprite { .. }
-                | Self::Character { .. }
-                | Self::Quad { .. }
-                | Self::SpriteShape { .. }
+            Self::Sprite { .. } | Self::Character { .. } | Self::Quad { .. }
         )
     }
 
@@ -159,9 +162,22 @@ impl Register {
     }
 }
 
+/// Removes the mirrors: `$B0–$BF` repeats `$A0–$AF`, and the Y and X
+/// registers of a quad are one pair seen through all four characters
+/// (note 10).
+#[must_use]
+pub const fn canonical(address: u8) -> u8 {
+    match address {
+        0x40..=0x7f if address & 2 == 0 => address & !0x0c,
+        0xb0..=0xbf => address & !0x10,
+        _ => address,
+    }
+}
+
 /// Decodes an address.
 #[must_use]
 pub const fn decode(address: u8) -> Register {
+    let address = canonical(address);
     let low = address & 0x0f;
     match address {
         0x00..=0x0f => Register::Sprite {

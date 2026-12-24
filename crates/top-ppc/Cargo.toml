@@ -8,6 +8,7 @@ rust-version.workspace = true
 description = "Shared 32-bit PowerPC CPU core (PowerPC 603 first) for TopEmu"
 
 [dependencies]
+top-softfloat = { path = "../top-softfloat" }
 top-state = { path = "../top-state" }
 
 [lints]
@@ -15,3 +16,4 @@ workspace = true
 
 [package.metadata.top-arch]
 layer = "chip"
+deps = ["top-softfloat"]

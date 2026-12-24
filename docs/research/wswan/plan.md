@@ -5,14 +5,16 @@ Research: [README.md](README.md). Scope: WonderSwan, WonderSwan Color and
 SwanCrystal consoles with their cartridges; the Pocket Challenge V2 as an
 optional last step.
 
-No GitHub issue exists yet for the tickets below; the architecture guardian
-creates the epic and the issues from this file.
+Epic: #2951. Issues exist for milestone 1 (processor and chip base: REF,
+SPEC-CPU, INT0, CPU1 to CPU6, CPU-DIS, CPU-T, SOC1, IRQ1, TMR1). The epic
+lists the later milestones; their tickets become issues when they open. INT0 is
+split into one issue per crate; its numbers come with the integration ADR.
 
 ## 1. Decisions
 
 | # | Decision | Alternative rejected |
 |---|---|---|
-| D1 | Reference emulator: Mesen2 (its successor MesenCE when a pinned revision is chosen); compare with ares and the MiSTer core. The guardian confirms the row in `CLEAN-ROOM.md` (ticket REF). | Mednafen `wswan`: its own documentation says it has no prefetch model and patches one title for it. |
+| D1 | Reference emulator: Mesen2 at the revision pinned in `CLEAN-ROOM.md` (the one the NES uses); compare with ares and the MiSTer core. Published counts of the WSdev wiki stay ahead of it. | Mednafen `wswan`: its own documentation says it has no prefetch model and patches one title for it. |
 | D2 | The V30MZ is its own chip crate, `top-v30mz`, with Intel mnemonics and register names. | A shared 8086 / 386 decoder with the FM Towns Marty work: the timing models, prefetch and protected mode have nothing in common, and neither core exists yet. What can be shared later is listed in the research (section 13). |
 | D3 | The processor is stepped per instruction and reports every bus access with its clock offset inside the instruction; the board advances video, sound, timers and DMA to that offset before the access takes effect. Clock counts come from the documented table plus the measured penalties. | A per-clock micro-operation model: no document describes the internal sequencing, so it would be invented. It can replace the engine later behind the same bus interface if a test program requires it. |
 | D4 | The system chip (video, sound, interrupt controller, timers, DMA, key matrix, serial port, EEPROM port) lives as modules of the family crate `top-wswan`. | One chip crate per block: the blocks are one piece of silicon, share one register file and are used by no other system. A block is split out the day a second system needs it. |

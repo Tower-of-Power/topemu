@@ -9,8 +9,8 @@ filed_from: "[CPU specification](../../crates/top-r3000/src/lib.rs)"
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-4504 — Data accesses with the cache isolated
 
-- **Question** — With `IsC` set: what a load returns (the cached word regardless of its tag, or a miss value), what a byte or halfword store does to the cached word and its valid bits, and what a store does in tag test mode beyond invalidating the line.
+- **Question** — With `IsC` set, what do byte and halfword loads and stores do to the cached words and to the tag, and what do the lock and invalidation mode bits of the cache control word change?
 - **Why it matters** — The firmware flushes the cache this way at start-up and after loading code. A wrong model leaves stale instructions in the cache.
-- **What the references say** — The community specification describes the flush sequence and the two cache control bits involved (`doc`); it does not give the full semantics.
+- **What the references say** — The community specification gives the word forms: without the tag bit the cached words are read and written, with it a store writes the address and the valid bits of the tag and a load returns the valid bits and a match bit (`doc`). It does not describe narrow accesses or the lock and invalidation modes.
 - **How it could be settled** — A test program that isolates the cache, writes patterns, and executes from the written lines.
-- **Current implementation choice** — A load returns the stored cache word for the address, shifted to the addressed byte. A store with tag test mode set clears the valid bits of the line; without it, it replaces the addressed bytes of the stored word and leaves the tag alone.
+- **Current implementation choice** — Word accesses follow the specification. A narrow load returns the addressed bytes of the word a word load would return. A narrow store without the tag bit replaces the addressed bytes; with it, the valid bits come from the low bits of the shifted data. The other mode bits have no effect.

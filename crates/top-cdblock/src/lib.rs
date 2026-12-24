@@ -96,7 +96,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
-use top_state::{StateError, Stateful, pod_struct};
+use top_state::{MemBlock, StateError, Stateful, pod_struct};
 
 /// Number of filters.
 pub const FILTERS: usize = 24;
@@ -453,7 +453,7 @@ pub enum Effect {
 
 /// Board identity of the fitted CD block. Nothing varies yet; the drive
 /// timing table joins it with the drive model (ticket CDB-02).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct Config;
 
 /// The CD block as the host sees it.
@@ -577,4 +577,11 @@ impl Stateful for CdBlock {
             Err(StateError::InvalidScalar)
         }
     }
+
+    fn blocks<F: FnMut(&MemBlock)>(&self, _f: F) {}
+
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, _f: F) {}
 }
+
+#[cfg(test)]
+mod tests;

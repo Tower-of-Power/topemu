@@ -43,9 +43,11 @@
 //! 2. **Frame length** is the constant 159 lines; the last-line register
 //!    (`0x16`) is stored and not applied (U-4364).
 //! 3. **Open bus.** An unmapped port reads `0x90` on the mono chip and on the
-//!    colour chips in mono mode. Unmapped ports in colour mode and holes in
-//!    the internal address space have no documented value and read
-//!    [`board::UNDOCUMENTED_OPEN_VALUE`] (U-4376).
+//!    colour chips in mono mode. In colour mode it reads `0x00`. The ports
+//!    without a register are those of `top_wswan::map::soc_port_exists`, and
+//!    the DMA registers read zero in mono mode. Memory
+//!    with nothing behind it reads [`board::OPEN_MEMORY_VALUE`].
+//!    `single-source (Mesen2)` (U-4376).
 //! 4. **Wait states.** One clock is added for a cartridge ROM access when
 //!    port `0xA0` bit 3 is set, and for a save RAM access on the mono chip or
 //!    when port `0x60` bit 1 is set. `inferred` from the access-time column
@@ -59,9 +61,9 @@
 //!    the first-sprite and count registers are read live, and whether the
 //!    chip latches them with the table is part of U-4363. The one-line delay
 //!    of the panel is not applied.
-//! 6. **General DMA** (colour chips). Setting bit 7 of port `0x48` copies
-//!    words from cartridge ROM or internal RAM into internal RAM, and the
-//!    processor pays `5 + 2 x words` clocks. A source on the save RAM window,
+//! 6. **General DMA** (colour chips, in colour mode only). Setting bit 7 of
+//!    port `0x48` copies words from cartridge ROM or internal RAM into
+//!    internal RAM, and the processor pays `5 + 2 x words` clocks. A source on the save RAM window,
 //!    or on cartridge ROM while the bus is 8-bit or has the wait state, stops
 //!    the transfer, also in the middle (research section 10). `inferred`,
 //!    not stated by the page as digested: the source, destination and length
@@ -95,6 +97,9 @@ extern crate alloc;
 
 pub mod board;
 mod machine;
+
+#[cfg(test)]
+mod tests;
 
 pub use board::Board;
 pub use machine::Machine;

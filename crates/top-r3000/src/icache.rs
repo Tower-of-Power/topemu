@@ -67,10 +67,13 @@ impl ICache {
         hit.then(|| self.data[word_index(address)])
     }
 
-    /// Starts a refill: the line takes the tag of `address` with no valid
-    /// word.
+    /// Starts a refill. A line that already holds the tag of `address` keeps
+    /// its valid words; any other line starts with none.
     pub(crate) fn claim(&mut self, address: u32) {
-        self.tags[line_index(address)] = address & TAG_ADDRESS;
+        let entry = &mut self.tags[line_index(address)];
+        if *entry & TAG_ADDRESS != address & TAG_ADDRESS {
+            *entry = address & TAG_ADDRESS;
+        }
     }
 
     /// Stores one refilled word and marks it valid.
@@ -79,9 +82,19 @@ impl ICache {
         self.tags[line_index(address)] |= valid_bit(address);
     }
 
-    /// Clears the valid bits of the line that `address` selects.
-    pub(crate) fn invalidate(&mut self, address: u32) {
-        self.tags[line_index(address)] &= !TAG_VALID;
+    /// Writes a tag entry: the address bits come from `address`, the four
+    /// valid bits from the low bits of `value` (note 11).
+    pub(crate) fn write_tag(&mut self, address: u32, value: u32) {
+        self.tags[line_index(address)] = (address & TAG_ADDRESS) | (value & TAG_VALID);
+    }
+
+    /// Reads a tag entry: valid bits in 3..0, bit 4 set when the tag matches
+    /// `address`, the stored word in the bits above (note 11).
+    #[must_use]
+    pub(crate) fn read_tag(&self, address: u32) -> u32 {
+        let entry = self.tags[line_index(address)];
+        let matches = entry & TAG_ADDRESS == address & TAG_ADDRESS;
+        (self.peek(address) & !0x1f) | (u32::from(matches) << 4) | (entry & TAG_VALID)
     }
 
     /// The stored word that `address` selects, whatever its tag says.

@@ -191,7 +191,7 @@ So the granularity a correct game can depend on is the millisecond and the event
 | Licence and signature checks as performed by the firmware | U-5412 | we do not re-create a rights check; the importer decides what is runnable |
 | The modem: online features | the service ended in 2011 | lost in both models |
 
-**Can both exist?** In the architecture, yes: the game's ARM code is the same in both, and the boundary is the interface table, so a "firmware-backed" provider of an interface and a re-implemented one could sit side by side, each honest about what it is in the integrity modes. In practice model 1 is not buildable from public documentation today: it is blocked on the DSPs, the graphics core's command stream and the modem, not on effort. The plan therefore builds model 2, keeps the boundary clean enough that a low-level machine could be added, and records model 1 as research that starts only if documentation or a legal firmware analysis by a separate research agent (who then does not implement) appears.
+**Can both exist?** In the architecture, yes: the game's ARM code is the same in both, and the boundary is the interface table, so a "firmware-backed" provider of an interface and a re-implemented one could sit side by side, each honest about what it is in the integrity modes. In practice model 1 is not buildable from public documentation today: it is blocked on the DSPs, the graphics core's command stream and the modem, not on effort. The plan therefore builds model 2, keeps the boundary clean enough that a low-level machine could be added, and records model 1 as research that starts only if documentation or a lawful firmware analysis appears.
 
 **What must be exact in model 2.** The ARMv6 instruction semantics (testable against public single-step vectors where they exist and against the architecture manual); the loader; the arithmetic of fixed-point OpenGL ES entry points (s15.16); the fixed-function pipeline as written in the specification; the decoders of specified audio formats. Everything else is a stated model with a version number in the savestate (foundation J in the plan).
 
@@ -235,7 +235,17 @@ No other attempt was found in this session; the emulation wiki page that tracks 
 No public test suite for BREW or for this console was found. Usable material:
 
 - Khronos publishes the OpenGL ES 1.x conformance tests to adopters, not to the public; the public specification and the public reference pages are the oracle for our own tests.
-- ARM instruction tests: public single-step vector sets cover ARMv4T; coverage of the ARMv6 additions by a public, licence-clean set is not established (`unknown`, U-5403).
+- ARM instruction tests: no public *single-step* set covers ARMv5TE or ARMv6. Two public test programs do cover most of the additions, with expected values in their source:
+
+  | Suite | Licence | Covers | Format |
+  | --- | --- | --- | --- |
+  | Arm, CMSIS 5 `CoreValidation` (`CV_CoreSimd.c`, `CV_CoreInstr.c`) | Apache-2.0 | the 36 parallel add and subtract forms, `SEL`, `QADD`, `QSUB`, `SSAT`, `USAT`, `SSAT16`, `USAT16`, the `XTB16` and `XTAB16` extensions, `USAD8`, `USADA8`, the dual multiplies, `PKHBT`, `PKHTB`, `SMMLA`, `CLZ`, the `REV` family, exclusive byte and halfword access | C, written for Cortex-M; one to a few values per instruction |
+  | rockwrestler | none stated | `CLZ`, `QADD`, `QSUB`, `QDADD`, `QDSUB`, `BLX`, the halfword multiplies, loads into the program counter that change state | assembly, a Nintendo DS program |
+  | armwrestler (ARM9 version) | none stated | part of ARMv5TE | assembly, a Nintendo DS program |
+  | SingleStepTests ARM7TDMI; jsmolka gba-tests | MIT | ARMv4T only | vectors; programs |
+  | GNU assembler test suite | GPL | the encodings of ARMv6, not the results | assembly and listings |
+
+  In none of them: `UMAAL`, `SMMLS`, and the rounding forms of the most-significant-word multiplies. `LDRD`, `STRD` and the Thumb encodings of the ARMv6 additions were not seen either (`unknown`, U-5403). QEMU's `tests/tcg/arm` has no test of the media instructions.
 - Our own test applets, built with a free ARM toolchain against our own headers written from the public API reference, are the practical route. Running them on a real console needs a development-enabled unit and is a volunteer task.
 
 ## 10. Firmware
@@ -266,4 +276,4 @@ Unknowns filed with this note are marked ●.
 | Q8 ● | U-5450, U-5451: the library inventory, hardware revisions and system software versions. |
 | Q9 ● | U-5460, U-5461: tick source of the millisecond clock; the watchdog limit. |
 | Q10 ● | U-5470: the motion controller's HID report. |
-| Q11 ● | U-5403: a licence-clean instruction test set for the ARMv5TE and ARMv6 additions. |
+| Q11 ● | U-5403: tests for the ARMv6 instructions that no public suite covers. |

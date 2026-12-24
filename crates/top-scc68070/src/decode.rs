@@ -36,9 +36,7 @@
 //!    them, although the stack frames follow the MC68010 style.
 //! 2. **Effective address legality is not checked here.** An operation word
 //!    whose addressing mode is not allowed for its instruction still decodes
-//!    to that instruction. The legality table belongs to the addressing
-//!    ticket (plan ticket C3) and must turn those words into
-//!    [`Op::Illegal`].
+//!    to that instruction. The processor that executes the word checks it.
 //! 3. **`MOVE` from SR** decodes as an ordinary instruction; its privilege is
 //!    [U-4602].
 //! 4. **Decoding is not timing.** Clock counts are in `timing`.

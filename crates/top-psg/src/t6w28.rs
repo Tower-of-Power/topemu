@@ -201,8 +201,8 @@
 //!
 //! Research provenance for S-NGP-SOUND (#323). The research author read
 //! the cited ares, Mednafen, MAME and RACE sound-chip and board-audio source.
-//! The T6W28 and NGP audio implementation belongs to a separate clean-room
-//! author working from this spec and its fixtures.
+//! The T6W28 and NGP audio implementation is written from this spec and its
+//! fixtures; no reference code is copied.
 //!
 //! [board]: ../../top-audio/src/ngp.rs
 //! [sega]: lib.rs

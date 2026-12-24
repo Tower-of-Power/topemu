@@ -11,9 +11,10 @@
 //! The processor in this machine is big-endian, so byte 0 of a word is its
 //! most significant byte. The merges below are written for that order only.
 //!
-//! What `LWR` leaves in the upper half of the register when it loads fewer
-//! than four bytes is unknown U-5106; this module sign-extends the merged
-//! word.
+//! `LWR` sign-extends the merged word even when it loads fewer than four
+//! bytes (`official` \[1], page `LWR`, 64-bit mode). The manual says the upper
+//! half is not affected in 32-bit mode; whether kernel mode with 32-bit
+//! addressing differs is U-5106.
 
 use crate::{Exception, Op, Registers, rs, signed_immediate};
 

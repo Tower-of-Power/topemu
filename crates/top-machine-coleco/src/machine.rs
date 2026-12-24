@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The console with its processor, and host access at a cut.
+
+extern crate alloc;
+
+use alloc::sync::Arc;
+
+use top_core::System;
+use top_state::{
+    Scratch, StateError,
+    file::{self, Directory, LoadReport, MediaPolicy},
+};
+use top_z80::{Registers, Z80};
+
+use crate::{
+    Cartridge, Coleco, Config, ControllerBay, ControllerPort, LaunchError,
+    board::{Board, CPU_CONFIG},
+    run::{Wires, owner::KEY},
+    state::Parameters,
+};
+
+/// Firmware image as the launch layer hands it over.
+pub type Firmware = Arc<[u8]>;
+
+/// The `ColecoVision` main logic board with everything plugged into it.
+pub struct Machine {
+    pub(crate) params: Parameters,
+    pub(crate) cpu: Z80,
+    pub(crate) board: Board,
+    pub(crate) wires: Wires,
+}
+
+impl Machine {
+    /// Assemble the console at tick zero. The launch layer resolves the
+    /// firmware and the cartridge board first.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a missing firmware image and one of the wrong size.
+    pub fn new(
+        config: Config,
+        firmware: Option<Firmware>,
+        cartridge: Cartridge,
+    ) -> Result<Self, LaunchError> {
+        let params = Parameters::new(config, firmware.as_deref(), &cartridge);
+        Ok(Self {
+            params,
+            cpu: Z80::new(CPU_CONFIG, Registers::power_on(), 0),
+            board: Board::new(config, firmware, cartridge)?,
+            wires: Wires::cold(),
+        })
+    }
+
+    /// Everything on the board except the processor.
+    #[must_use]
+    pub const fn board(&self) -> &Board {
+        &self.board
+    }
+
+    #[must_use]
+    pub const fn cpu_registers(&self) -> &Registers {
+        &self.cpu.state().regs
+    }
+}
+
+/// Host access to a `ColecoVision` system at its published cut.
+pub trait ColecoExt {
+    /// Replace the controllers, or the contacts held on them.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a provisional machine.
+    fn coleco_set_controllers(&mut self, bay: ControllerBay) -> Result<(), StateError>;
+
+    /// Turn the encoder on one connector by one quadrature step.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a provisional machine.
+    fn coleco_turn(&mut self, connector: ControllerPort, forward: bool) -> Result<(), StateError>;
+
+    /// Buffer length and directory entries of a state file.
+    ///
+    /// # Errors
+    ///
+    /// Returns the file codec's capacity or layout error.
+    fn coleco_file_requirements(
+        &self,
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(usize, usize), file::Error>;
+
+    /// Write a state file and return its length.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a short buffer or a provisional machine.
+    fn coleco_save_file(
+        &self,
+        output: &mut [u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<usize, file::Error>;
+
+    /// Replace the machine's state with a state file.
+    ///
+    /// # Errors
+    ///
+    /// Refuses an incompatible or invalid state and leaves the machine alone.
+    fn coleco_load_file(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<Machine>,
+        directory: &mut Directory,
+    ) -> Result<LoadReport, file::Error>;
+}
+
+impl ColecoExt for System<Coleco> {
+    fn coleco_set_controllers(&mut self, bay: ControllerBay) -> Result<(), StateError> {
+        self.access(&KEY).admit(|machine| {
+            *machine.board.controllers_mut() = bay;
+            Ok(())
+        })
+    }
+
+    fn coleco_turn(&mut self, connector: ControllerPort, forward: bool) -> Result<(), StateError> {
+        let at = self.cut().edge;
+        self.access(&KEY).admit(|machine| {
+            machine.board.turn(connector, forward, at);
+            machine.settle_host(at);
+            Ok(())
+        })
+    }
+
+    fn coleco_file_requirements(
+        &self,
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(usize, usize), file::Error> {
+        self.machine()
+            .params
+            .with_file_identity(|id| file::buffer_requirements(self.state(), id, scratch))
+    }
+
+    fn coleco_save_file(
+        &self,
+        output: &mut [u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<usize, file::Error> {
+        self.machine()
+            .params
+            .with_file_identity(|id| file::encode(self.state(), id, output, scratch))
+    }
+
+    fn coleco_load_file(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<Machine>,
+        directory: &mut Directory,
+    ) -> Result<LoadReport, file::Error> {
+        let params = self.machine().params.detached();
+        params.with_file_identity(|id| {
+            self.access(&KEY).replace_state(|state| {
+                file::decode(state, id, input, scratch, directory, MediaPolicy::Require)
+            })
+        })
+    }
+}

@@ -10,13 +10,14 @@
 //!
 //! # Status
 //!
-//! Skeleton. This crate is not in the workspace `members` list and has never
-//! been compiled. It holds the register model ([`regs`]), the exception model
-//! ([`exception`]), the instruction decode table ([`mod@decode`]), the
-//! register-only instruction effects ([`isa`]) and the on-chip register map
-//! ([`peripherals`]). There is no execution engine, no bus binding, no MMU,
-//! no cache and no FPU arithmetic yet; the next steps are listed at the end
-//! of this header.
+//! Exact interpreter core without FPU arithmetic, MMU, caches or on-chip
+//! modules. [`cpu::Cpu::step`] runs the integer, transfer, branch and system
+//! control instructions with delay slots, exceptions and interrupt
+//! acceptance, against the [`bus::Bus`] trait. The parts are the register
+//! model ([`regs`]), the exception model ([`exception`]), the decode table
+//! ([`mod@decode`]), the register-only effects ([`isa`]) and the memory
+//! effects ([`mem`]). [`peripherals`] is the on-chip register map, still
+//! data only. The next steps are listed at the end of this header.
 //!
 //! # Overview
 //!
@@ -157,6 +158,8 @@
 //!   with SR.FD.
 //! - U-5203 — the processor version register of the SH7091 and any
 //!   functional difference from the SH7750.
+//! - U-5206 — MACH after a saturated MAC.W or MAC.L.
+//! - U-5207 — whether SR.BL masks the interrupt that ends SLEEP.
 //! - Instruction issue rates and latencies are not transcribed yet
 //!   ([`decode::Entry::issue`] is zero everywhere).
 //!
@@ -164,14 +167,11 @@
 //!
 //! 1. Transcribe the execution-cycle table of \[1] into `decode::Entry::issue`
 //!    and add the latency and instruction-group columns.
-//! 2. Tests for the register-only semantics in `isa` against the SH-2
-//!    crate's architectural vectors where the encodings coincide, then the
-//!    memory forms, branches, MAC and TAS.
-//! 3. Bus binding on `top-bus` and the P0–P4 address decode with the on-chip
-//!    register window.
-//! 4. Exception sequencing in an exact interpreter, then the FPU (IEEE 754
-//!    single and double with FPSCR cause/enable/flag handling), then the MMU
-//!    and the store queues, then TMU, INTC, DMAC and SCIF.
+//! 2. The FPU (IEEE 754 single and double with FPSCR cause, enable and flag
+//!    handling), then the vector instructions.
+//! 3. The P0–P4 address decode with the on-chip register window, the store
+//!    queues and the MMU behind [`bus::Bus`].
+//! 4. TMU, INTC, DMAC and SCIF.
 //! 5. The cached interpreter and the recompilers are foundation work and stay
 //!    outside this crate's exact reference.
 //!
@@ -189,14 +189,26 @@
 //!    DMAC, CPG, RTC, TMU, SCI, SCIF and UBC chapters, and the register
 //!    address appendix.
 //! 3. Dreamcast research notes in this repository, `docs/research/dc/`.
+//! 4. "Renesas SH Instruction Set Summary",
+//!    <https://shared-ptr.com/sh_insns.html>: encodings, operations, exceptions
+//!    and issue rates of every SH family member. `tests/decode.rs` holds its
+//!    SH-4 encodings and checks the decode table word by word.
+
+#![no_std]
+#![forbid(unsafe_code)]
 #![allow(clippy::doc_markdown)]
 
+pub mod bus;
+pub mod cpu;
 pub mod decode;
 pub mod exception;
 pub mod isa;
+pub mod mem;
 pub mod peripherals;
 pub mod regs;
 
+pub use bus::{Bus, CacheOp, Fault};
+pub use cpu::{Cpu, Event};
 pub use decode::{Entry, Op, decode};
 pub use exception::{Exception, Interrupt, Vector};
 pub use regs::Registers;

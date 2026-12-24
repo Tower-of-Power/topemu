@@ -2,9 +2,11 @@
 # Mattel Intellivision: plan
 
 - **Date:** 2026-12-23
-- **Slug:** `intv`. Unknown range U-4300..U-4359 (U-4300..U-4309 used).
-- **Status:** plan r1, written by the system thread. Not yet an epic: the
-  architecture guardian creates the issues after reading it.
+- **Slug:** `intv`. Unknown range U-4300..U-4359 (U-4300..U-4313 used).
+- **Status:** plan r1, epic #2861. The first milestone (chips, board and
+  cartridge files) has one issue per ticket; later milestones are a
+  checklist in the epic and become issues when they open. Ticket E0 was
+  added for the machine skeleton's entry into the workspace.
 - **Input:** [hardware research](hardware.md). Marks and citations are there.
 
 ## Goal
@@ -24,10 +26,10 @@ the other console models.
 | D4 | **The processor is modelled at machine-cycle level with its bus phases.** Each cycle is one of the eight phases the chip signals; devices decode phases, as the real STIC and sound chip do. Bus grant and interrupt sampling happen only after interruptible instructions. The skeleton lands decode and semantics with phase-labelled accesses; the per-cycle sequencer is its own ticket. | Instruction-level stepping with only a cycle total: it cannot place the STIC's bus request inside the instruction stream and hides the address-latch behaviour behind the register aliases. |
 | D5 | **The STIC renders one card row at a time, at the moment of its bus copy.** Registers change only in the access window and the CPU cannot reach graphics memory during display, so a row is fully determined when its 20 words are copied. Collisions are computed during composition. | Per-pixel rendering: same picture, several times the cost. Per-frame rendering: loses skipped-row effects. |
 | D6 | **The AY-3-8914 is a new variant inside `top-ay`**: 6-bit level registers with the envelope select, zero period as 4096, port hooks. The board maps addresses to register numbers. | A separate sound crate: duplicates the generators. |
-| D7 | **A cartridge is a neutral map description**: ROM segments with width, RAM ranges with width, paged segments, feature flags (voice, ECS, JLP). `.cfg`, `.rom` and the built-in hash table all produce it. | One type per board: the original boards are plain address maps and the files already describe them that way. |
+| D7 | **A cartridge is a neutral map description**: ROM segments with width, RAM ranges with width, paged segments, feature flags (voice, ECS, JLP). `.cfg` and the built-in hash table produce it. A `.rom` file yields the Intellicart's windowed memory instead: a program may write through one window and read through another, which a map cannot express. | One type per board: the original boards are plain address maps and the files already describe them that way. |
 | D8 | **Homebrew boards:** Intellicart-style bank switching comes with `.rom`; JLP (RAM, multiply and divide, save area) is a later ticket; encrypted LTO Flash files are refused with a clear message. | Supporting device-bound encrypted files: not possible. |
 | D9 | **Firmware is required by SHA-1** (Executive and GROM for every launch; the model variants, the ECS ROM and the speech ROM when selected). No high-level emulation of the Executive. A free boot stub and a free GROM for Executive-independent homebrew is an optional late ticket. | High-level Executive: games call into it at fixed addresses and depend on its timing. |
-| D10 | **Intellivoice is emulated at chip level**: the filter model from the SP0256 data sheet, the serial microcode format from the published reverse-engineering write-up (prose only), plus the 64-entry FIFO chip. No `top-sp0256` skeleton exists yet because the microcode format was not re-read in the research session. | Playing recorded samples: cartridges stream their own speech data. |
+| D10 | **Intellivoice is emulated at chip level**: `top-sp0256` implements the filter, tables and instruction set of General Instrument's 1981 design specification, checked against the community write-up, plus the 64-entry FIFO chip. The crate names no console; the Intellivoice addresses belong to `top-intv`. | Playing recorded samples: cartridges stream their own speech data. |
 | D11 | **Controllers are faithful:** the port value is the OR of the contact patterns, conflicts included. The disc takes 16 directions from an analogue stick or 8 from keys; the keypad maps to the numeric pad and to an on-screen keypad that shows the user's overlay image. | "Fixing" disc and keypad conflicts: changes how games behave. |
 | D12 | **One execution profile, Exact.** The machine is small (0.9 MHz processor, 160 × 96 picture); Play is the same engine. A fast engine is added beside it only if measurement asks for it. | Writing a fast path now: no evidence of need. |
 | D13 | **State identity:** machine tag, chunk ids, schema lock and domain use are assigned by the guardian at integration; the skeleton carries provisional names and stays out of the workspace. | Self-assigned numbers: parallel plans already collided once. |
@@ -41,8 +43,8 @@ the other console models.
 | `top-stic` (new) | chip | AY-3-8900: registers and masks, access windows, frame sequencer, row buffer, background and MOB composition, collisions, palette | `top-state` |
 | `top-ay` (extend) | chip | AY-3-8914 variant | — |
 | `top-sp0256` (new) | chip | SP0256 speech processor and the SPB640 FIFO | `top-state` |
-| `top-intv` (new) | family | board: memory map and bus decode, RAMs, hand controllers, model profiles, cartridge map description, Intellivoice and ECS units | chips, `top-cart`, `top-state` |
-| `top-cart` (extend) | chip-side library | `.bin`+`.cfg`, `.rom`, `.int` readers, identification, the hash table of original-era maps | — |
+| `top-intv` (new) | family | board: memory map and bus decode, RAMs, hand controllers, model profiles, Intellivoice and ECS units | chips, `top-cart`, `top-state` |
+| `top-cart` (extend) | chip-side library | cartridge map description, re-exported by `top-intv`; `.bin`+`.cfg`, `.rom`, `.int` readers, identification, the hash table of original-era maps | — |
 | `top-machine-intv` (new) | machine | composition, run loop, power-on, state, video and audio output, input admission, session extension | `top-intv`, chips, `top-core`, `top-bus`, `top-audio`, `top-time`, `top-state` |
 | `top-host-api`, `top-session`, `top-ui`, `top-systems`, `locales` | integration | family debugger extension, system entry, bindings, strings | — |
 
@@ -75,11 +77,12 @@ B, C and H1 can run in parallel.
 | D1 | `top-intv`: memory map, bus decode by phase, RAMs, floating bus (skeleton) | M | A1, B2 |
 | D2 | `top-intv`: hand controller contacts and patterns (skeleton) | S | — |
 | D3 | `top-intv`: model profiles and firmware set; identities (U-4304) | S | D1 |
-| D4 | `top-intv`: cartridge map description, plain ROM, cartridge RAM | M | D1 |
+| D4 | `top-cart`: cartridge map description; `top-machine-intv`: plain ROM, cartridge RAM | M | D1 |
 | D5 | `top-cart`: `.cfg` reader | M | D4 |
 | D6 | `top-cart`: `.rom` container and its bank switching | M | D4 |
 | D7 | `top-cart`: hash table of original-era cartridge maps | M | D4 |
-| D8 | `top-intv`: page flipping | S | D4 |
+| D8 | `top-machine-intv`: page flipping | S | D4 |
+| E0 | `top-machine-intv`: skeleton enters the workspace, without the kernel interface | S | A1, B2, D1 |
 | E1 | `top-machine-intv`: composition, run loop, power-on, reset | L | A3, B3, C2, D1 |
 | E2 | `top-machine-intv`: state, savestate identity, schema lock | M | E1 |
 | E3 | `top-machine-intv`: video output and aperture, audio output | M | E1, B7 |
@@ -100,8 +103,8 @@ B, C and H1 can run in parallel.
 | I4 | Free boot stub and free GROM for Executive-independent homebrew (optional) | M | F1 |
 | I5 | Achievements memory map, cheats, compatibility notes, performance measurement | M | F2 |
 
-41 tickets. The first playable cut is A1–A3, B2–B7, C1–C2, D1–D5, E1–E4 and
-F1–F2: 23 tickets.
+42 tickets. The first playable cut is A1–A3, B2–B7, C1–C2, D1–D5, E0–E4 and
+F1–F2: 24 tickets.
 
 ## Foundations needed from the shared architecture
 
@@ -166,6 +169,5 @@ lock family, an audio rate entry, the firmware pool directory.
    owner supplies the images; I4 gives a firmware-free path for homebrew.
 4. Cartridge files without a map need a hash table we must compile
    ourselves (D7).
-5. The speech chip's microcode format has one community source and no
-   manufacturer document, and speech quality depends on filter details the
-   data sheet leaves open (U-4306).
+5. Speech quality depends on details the design specification leaves open:
+   the noise generator, adder overflow and output scaling (U-4306).

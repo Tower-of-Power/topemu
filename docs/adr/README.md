@@ -27,6 +27,7 @@ and workarounds in [the hack registry](../process/HACKS.md).
    the pull request merges. If another ADR merges with it first, rename your
    file and update its references. Never reuse a number. ADR-0001 predates
    this repository and is not published here, although other ADRs cite it.
+   A number in the [reserved table](#reserved-numbers) is taken: skip it.
 2. **Status.** The status line says one of:
    - `Proposed`: open for review. Nothing may rely on it yet.
    - `Accepted`: the decision binds. It does not mean the code exists.
@@ -45,3 +46,35 @@ and workarounds in [the hack registry](../process/HACKS.md).
 5. **Evidence.** Cite code by repository path, and hardware claims with a
    [confidence level](../process/CLEAN-ROOM.md). Mark what was not built, run
    or checked as **UNVERIFIED**.
+
+
+## Reserved numbers
+
+Several families are being planned at once. Each one's family ADR has its
+number here before it is written, so that two pull requests cannot pick the
+same one. A row leaves the table when its ADR merges. The slug is the one in
+`docs/research/<slug>/` and in the family's lock file `schemas/<slug>.lock`.
+
+| Number | Reserved for | Slug |
+| --- | --- | --- |
+| 0047 | Magnavox Odyssey family | `odyssey` |
+| 0049 | Fairchild Channel F family | `channelf` |
+| 0050 | Intellivision family | `intv` |
+| 0051 | WonderSwan family | `wswan` |
+| 0052 | Game.com family | `gamecom` |
+| 0053 | PlayStation family | `psx` |
+| 0054 | CD-i family | `cdi` |
+| 0055 | FM Towns Marty family | `marty` |
+| 0056 | Saturn family | `saturn` |
+| 0057 | Amiga CD32 family | `cd32` |
+| 0058 | Pippin family | `pippin` |
+| 0059 | Nintendo 64 family | `n64` |
+| 0060 | Dreamcast family | `dc` |
+| 0061 | N-Gage family | `ngage` |
+| 0062 | Zeebo family | `zeebo` |
+
+A family ADR fixes, for its family: the time domain (an existing
+`DomainId` when the master clock lies on a grid that already has one, a new
+one otherwise), the machine tag, the lock file, the crates and their layers,
+what the first milestone composes, and what is out of scope. The next free
+number for any other ADR is 0064.

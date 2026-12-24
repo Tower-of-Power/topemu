@@ -25,12 +25,52 @@
 //!    1024 × 1024, 10 mipmap levels, two matrices per vertex in the matrix palette: from the
 //!    platform's developer guide (research note §2.4, §2.5).
 //! 4. Fog is evaluated per vertex (same source). The specification allows either.
+//! 5. The guide lists user clip planes, point parameters and automatic mipmap generation as
+//!    absent on this console (§7.2). Their state is held at the initial values of the
+//!    specification, so that this crate stays a complete OpenGL ES 1.1 state; the console's
+//!    entry points must not reach it.
+//! 6. The guide's 10 mipmap levels are one short of a full chain for a 1024-texel edge,
+//!    which has 11. What the driver did with the last level is not documented.
+//!
+//! # Open rules (what the specification leaves to the implementation)
+//!
+//! Section numbers are those of the OpenGL ES 1.1.12 specification. No choice is made
+//! here: the ticket that implements a stage picks one, moves it to the numbered rules above
+//! and says why. What the console does for each is U-5431.
+//!
+//! - O1. Window coordinates: sub-pixel precision, at least 4 bits (table 6.20).
+//! - O2. Polygons: which of two triangles gets a fragment whose centre lies on their common
+//!   edge. Exactly one must (§3.5.1).
+//! - O3. Lines: any algorithm within one unit and one fragment of the diamond-exit rule, with
+//!   one fragment per major-axis step and no gap or double at a shared end (§3.4.1).
+//! - O4. Points and lines: the size and width ranges, and the gradations of the smooth ones
+//!   (§3.3, §3.4.2, table 6.21); how coverage of smooth primitives is computed (§3.2).
+//! - O5. Interpolation: whether attributes are divided by `w` (equations 3.4, 3.6) or
+//!   interpolated linearly in window space. The specification allows the second and warns
+//!   about the distortion.
+//! - O6. Depth: the smallest resolvable difference `r` used by the polygon offset (§3.5.2).
+//! - O7. Level of detail: the function that stands for the ideal scale factor, bounded by
+//!   the larger and the sum of the two axis maxima (§3.7.7, equation 3.15).
+//! - O8. Texture filtering: the precision of the interpolation weights (equation 3.18), and
+//!   the filter of generated mipmap levels, for which a 2 × 2 box is recommended (§3.7.7).
+//! - O9. Texture images: the internal resolution chosen for each format (§3.7.1). The
+//!   conversion to it is not open: it rounds to nearest.
+//! - O10. Fog: whether the distance is the true eye distance or `|z|` (§3.8). The other
+//!   choice of that section, per vertex or per fragment, is rule 4.
+//! - O11. Colour: the width of the components before the framebuffer, at least the
+//!   framebuffer's own (§2.12.8).
+//! - O12. Dithering: the choice between the two neighbouring values, which may depend only on
+//!   the incoming value and the pixel's x and y (§4.1.8). Without dithering the component is
+//!   truncated, which is not open.
+//! - O13. Results the specification calls undefined: an attenuated point size with minimum
+//!   above maximum (§3.3), linear fog with equal start and end (§3.8), a texture
+//!   coordinate `q` of zero or less in the interpolation (§3.4.1, §3.5.1), pixels read
+//!   from outside the framebuffer (§4.3.1), and the first contents of every buffer (chapter 4).
 //!
 //! # Known unknowns
 //!
-//! - U-5431: rasterisation rules below the specification (sub-pixel bits, dither matrix,
-//!   level-of-detail rounding, blend and truncation order). Nothing in this cut depends on
-//!   them; the rasteriser tickets must number each choice here.
+//! - U-5431: what the console's graphics core does for each open rule above. Nothing in this
+//!   cut depends on it.
 //! - The vendor compressed texture format is named in the guide but its bit layout was not
 //!   sourced in this session; no constant for it is defined (ticket R-17).
 //! - Which state queries the console answers ("some", per the guide) is not listed.
@@ -39,8 +79,9 @@
 //!
 //! - Khronos Group, *OpenGL ES Common/Common-Lite Profile Specification* 1.1.12, chapter 2
 //!   (operation), chapter 3 (rasterisation), chapter 4 (per-fragment operations), chapter 6
-//!   (state tables 6.3 to 6.26: initial values).
+//!   (state tables 6.3 to 6.24: initial values).
 //! - Khronos Group, `gl.h` for OpenGL ES 1.1 (public header: enumerant values).
+//! - Khronos Group, *Native Platform Graphics Interface* (EGL) 1.1.02: §3.1 (errors).
 //! - Khronos extension registry: `OES_draw_texture`, `OES_matrix_palette`,
 //!   `OES_point_sprite`, `OES_point_size_array`.
 //! - `docs/research/zeebo/README.md` §2.4, §2.5; `docs/research/zeebo/plan.md` D8, phase G.
@@ -62,3 +103,6 @@ pub mod consts;
 pub mod egl;
 pub mod limits;
 pub mod state;
+
+#[cfg(test)]
+mod tests;

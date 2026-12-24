@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: MPL-2.0
+[inspect_observers]
+NesSharedObserver = ["crates/top-session/src/debug/nes.rs", "crates/top-session/src/nes/debug.rs"]

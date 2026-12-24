@@ -3,7 +3,7 @@
 
 - **Date:** 2026-12-23
 - **Slug:** `cdi`. Unknown range: U-4600..U-4699.
-- **Status:** research note. No code. The plan is in [plan.md](plan.md); the processor is in [scc68070.md](scc68070.md).
+- **Status:** research note. No code. The plan is in [plan.md](plan.md); the processor is in [scc68070.md](scc68070.md), and the proposed engine profile in [m68000-68070-profile.md](m68000-68070-profile.md).
 - **First target:** the Mono-I board (CDI 210/00, CDI 220/20) with the 22ER9141 Digital Video Cartridge.
 
 **Provenance.** Written from documentation-class sources only: the Motorola and
@@ -335,7 +335,7 @@ file-system reader for the content layer.
 MAME, CDi_MiSTer and zcdi share one line of cartridge decoder work \[E2], so
 their agreement there counts as one witness. The MiSTer quirks list is the only
 published set of hardware-checked observations found; it is documentation, and
-a research agent may read it in full later. No reference emulator's source was
+it can be read in full later. No reference emulator's source was
 opened for this note.
 
 ## Needs a hardware owner

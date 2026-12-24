@@ -93,20 +93,23 @@
 //!    cleared otherwise. (Official \[1] p. 4-12.) The text leaves two
 //!    cases open (U-4200); this core keeps CY set when it was set on
 //!    entry and sets it when the first step carries out of the byte, the
-//!    reading under which multi-byte decimal addition works.
+//!    reading under which multi-byte decimal addition works and the
+//!    behaviour of the reference \[5].
 //! 3. **Program counter and memory banks.** Incrementing changes the low
 //!    11 bits only, so execution wraps inside a 2 KiB bank. `JMP` and
 //!    `CALL` copy DBF into bit 11; `SEL MB0`/`SEL MB1` change only DBF.
-//!    `RET` and `RETR` restore all 12 bits and leave DBF alone. While an
-//!    interrupt is in service, `JMP` and `CALL` force bit 11 to 0; DBF can
-//!    still be changed and the change survives `RETR`. (Official \[1]
-//!    §2.1, ch. 4.)
+//!    `RET` and `RETR` restore the saved address and leave DBF alone.
+//!    While an interrupt is in service, `JMP` and `CALL` force bit 11 to
+//!    0; DBF can still be changed and the change survives `RETR`.
+//!    (Official \[1] §2.1, ch. 4.) `RET` forces it to 0 there too, while
+//!    `RETR` ends the service first and restores all 12 bits (reference
+//!    \[5]).
 //! 4. **Page rules.** Conditional jumps and `DJNZ` replace PC bits 0–7.
 //!    The manual states that a `DJNZ` or `MOVP` at location 255 of a page
 //!    acts on the following page. This core takes the page from the
 //!    address of the operand byte for jumps, and from the incremented PC
-//!    for `MOVP A,@A` and `JMPP @A`. `MOVP3 A,@A` reads page 3 with the
-//!    current bit 11. The cases the manual does not state are U-4201.
+//!    for `MOVP A,@A` and `JMPP @A`. `MOVP3 A,@A` reads page 3 of
+//!    the lower bank from anywhere (reference \[5]). The cases the manual does not state are U-4201.
 //!    (Official \[1] pp. 4-14, 4-23 for the stated cases; inferred for
 //!    the rest.)
 //! 5. **Stack.** A call or an interrupt stores PC and PSW bits 7–4 at RAM
@@ -120,30 +123,37 @@
 //!    service nothing else is accepted until `RETR`. The external request
 //!    has priority; a timer request stays latched. Entry behaves as a
 //!    `CALL` to location 3 or 7. `JNI` reads the pin whatever the enable
-//!    state. (Official \[1] §2.1.9.) Entry length (two cycles here) and
-//!    the exact sample state are U-4203.
+//!    state. (Official \[1] §2.1.9.) Entry takes two cycles (reference
+//!    \[5]). A timer request is sampled like the pin, so one raised in the
+//!    last cycle of an instruction waits for the end of the next one;
+//!    this follows from a hardware test, see note 8. The sample state
+//!    inside the cycle is U-4203.
 //! 7. **Timer flag and timer request.** Every overflow from `$FF` to
 //!    `$00` sets the timer flag, which `JTF` tests and clears. An
 //!    overflow also latches an interrupt request, but only while timer
 //!    interrupts are enabled; the latch is cleared by the call to
 //!    location 7 and by `DIS TCNTI`. (Official \[1] §2.1.10.)
-//! 8. **Timer and counter.** `STRT T` clears the prescaler and counts one
-//!    step per 32 machine cycles. `STRT CNT` counts high-to-low
+//! 8. **Timer and counter.** `STRT T` clears the prescaler, which starts
+//!    one cycle later and counts one step per 32 machine cycles. With
+//!    the timer at `$FF`, a `MOV A,T` behind 31 `NOP`s still reads `$FF`
+//!    and behind 32 reads 0, and the interrupt is taken after 34
+//!    one-cycle instructions. (Measured on an 8048, reported in the notes
+//!    of \[5], whose own timer runs two cycles early.) `STRT CNT` counts high-to-low
 //!    transitions of T1, sampled once per machine cycle. `MOV T,A` does
-//!    not clear the prescaler. (Official \[1] §2.1.10.) Where in the cycle
-//!    T1 is sampled is U-4203; this core samples it at the start of the
-//!    cycle, before the instruction acts.
+//!    not clear the prescaler. (Official \[1] §2.1.10.) T1 is
+//!    sampled at the start of state 3 (single-source \[2], U-4203).
 //! 9. **Ports.** Port 1 and port 2 outputs are latched and inputs are
-//!    not: a read returns the latch ANDed with the level outside. `ANL`
-//!    and `ORL` on a port work on the latch in this core (U-4202).
+//!    not: a read returns the latch combined by AND with the
+//!    level outside. `ANL` and `ORL` on a port work on the latch
+//!    (reference \[5], U-4202).
 //!    `BUS` is latched by `OUTL BUS,A`, read with a strobe by
 //!    `INS A,BUS`, and its latch is lost by `MOVX`. During an external
 //!    program fetch the low nibble of port 2 carries address bits 8–11 and
 //!    the latched value returns afterwards. (Official \[1] §2.1.4.)
 //! 10. **Expander.** `MOVD`, `ANLD` and `ORLD` talk to an 8243 on the low
-//!     nibble of port 2 with `PROG`. The port 2 latch nibble is lost by
-//!     such an access (U-4202); this core leaves the latch unchanged and
-//!     reports the access to the board.
+//!     nibble of port 2 with `PROG`. The access goes through the port 2
+//!     latch, whose low nibble keeps the data written, or ones after a
+//!     read (reference \[5], U-4202).
 //! 11. **Reset.** PC, stack pointer, register bank and memory bank are
 //!     cleared; both ports are set to all ones; interrupts are disabled;
 //!     the timer is stopped and its flag cleared; F0 and F1 are cleared;
@@ -152,6 +162,29 @@
 //! 12. **Undefined opcodes.** Nothing is documented. This core treats the
 //!     26 codes as one-cycle instructions without effect and reports them
 //!     (U-4199).
+//! 13. **Positions inside a machine cycle.** A cycle has five states of
+//!     three oscillator periods. (Official \[1] §2.1.11 and the cycle
+//!     timing and instruction timing figures, pages 2-10 and 2-11 of the
+//!     1978 edition.)
+//!     - The opcode is read in state 1 and PC is incremented in state 2.
+//!     - A conditional jump samples its condition in state 3 of its first
+//!       cycle. The timer counts in state 4, so `JTF` does not see an
+//!       overflow of its own first cycle.
+//!     - `STRT` and `STOP` act in state 5, after the count.
+//!     - `OUTL` changes its latch in state 5 of the first cycle. `ANL` and
+//!       `ORL` on a port or `BUS` do so in state 4 of the second.
+//!     - `MOVX`: the address is on `BUS` from state 3 of the first cycle;
+//!       `RD` or `WR` falls in the middle of state 5 and rises at the end
+//!       of state 2 of the second. `INS` and `IN` read in that state 2,
+//!       and `PROG` rises at its end.
+//!     - `ALE` is high from the middle of state 3 to the middle of state
+//!       4, which is where `INT` is sampled. This core takes all pins at
+//!       the start of state 3.
+//!     - The end of a `MOVX` strobe and the sample fall on the same
+//!       boundary. The strobe comes first: the sample of that cycle sees
+//!       what the access changed. The figure shows this order for `INT`,
+//!       since `ALE` rises after `RD` and `WR`. For T0 and T1 it is a
+//!       choice (U-4203).
 //!
 //! ## Known unknowns
 //!
@@ -161,8 +194,8 @@
 //!   upper bank.
 //! - U-4202 — `ANL`/`ORL` port source, port 2 nibble after an expander
 //!   access.
-//! - U-4203 — strobe and sample positions inside the machine cycle, and
-//!   interrupt entry length.
+//! - U-4203 — sample point of T1 in counter mode, and interrupt entry
+//!   length.
 //!
 //! ## References
 //!
@@ -170,7 +203,8 @@
 //!    (<https://archive.org/details/Intel_MCS-48_Microcomputer_Users_Manual>)
 //!    and 1978 edition (<https://archive.org/details/manuallib-id-2619470>),
 //!    chapter 2 "The single component MCS-48 system" and chapter 4
-//!    "Instruction set". Official. Read as text; figures were not read.
+//!    "Instruction set". Official. Read as text, and the
+//!    figures of pages 2-10 and 2-11 as images.
 //! 2. *Grokking the MCS-48 System*, v3.5.2
 //!    (<https://devsaurus.github.io/mcs-48/mcs-48.pdf>). A compilation of
 //!    later Intel manual and data sheet material. Single-source; used
@@ -180,6 +214,11 @@
 //!    opcode map.
 //! 4. Tower of Power, `docs/research/odyssey2/README.md` §2.1 and
 //!    `docs/research/odyssey2/plan.md` (decisions D3 and D12).
+//! 5. MAME at commit `43299ee947b34307404b8c726a19cefd1357d1ad`,
+//!    `src/devices/cpu/mcs48/mcs48.cpp:11-46` (notes with hardware tests),
+//!    `:475-635` (stack, jumps, expander), `:710-725` (`DA A`), `:860-945`
+//!    and the interrupt and timer code after the opcode table. Read for
+//!    behaviour; no code was taken.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
@@ -190,6 +229,9 @@ mod cpu;
 mod exec;
 mod table;
 
+#[cfg(test)]
+mod tests;
+
 pub use bus::{Bus, ExpanderOp, Fetch, Inputs, Port, ProgramSource};
 pub use cpu::{Mcs48, Model, Phase, RAM_MAX, Registers, Step, TimerMode};
 pub use table::{Entry, Mnemonic, Operand, TABLE, decode};
@@ -199,6 +241,17 @@ pub use table::{Entry, Mnemonic, Operand, TABLE, decode};
 pub const OSCILLATOR_PERIODS_PER_CYCLE: u32 = 15;
 /// Machine cycles per timer count in timer mode. Official \[1] §2.1.10.
 pub const TIMER_PRESCALE: u8 = 32;
+/// States from the start of a cycle to the sample of the input pins
+/// (note 13).
+pub const SAMPLE_STATES: u8 = 2;
+/// States from the start of a cycle to the end of `RD`, `WR` and `PROG`,
+/// and to the port reads (note 13).
+pub const EXTERNAL_STATES: u8 = 2;
+/// States from the start of a cycle to the latch change of `OUTL`.
+const OUTL_STATES: u8 = 4;
+/// States from the start of a cycle to the latch change of `ANL` and `ORL`
+/// on a port or `BUS`.
+const LOGIC_STATES: u8 = 3;
 /// Program address of the reset entry.
 pub const VECTOR_RESET: u16 = 0x000;
 /// Program address called by an external interrupt.

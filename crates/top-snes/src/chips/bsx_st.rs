@@ -456,14 +456,14 @@
 //!     for the board and connector and
 //!     [U-1596](../../../../docs/unknowns/U-1596-snes-expansion-port-soundlink-and-irq-contract.md).
 //! 12. `TopEmu`, [clean-room policy](../../../../docs/process/CLEAN-ROOM.md),
-//!     SNES reference settings and Stage 1/Stage 2 separation.
+//!     SNES reference settings and the no-copied-code rule.
 //! 13. `LuigiBlood`, `ikari_01` and Martin Korth, [BS-X Satellaview Datapak discussion](https://forums.nesdev.org/viewtopic.php?t=14493)
 //!     and [Data Packs](https://wiki.superfamicom.org/data-packs), board and
 //!     mask-ROM versus flash observations.
 //!
 //! ## Clean-room provenance
 //!
-//! Stage 1 author gpt-6.2-sol may not implement #935 or #937. Reference
+//! Stage 1 author gpt-6.2-sol may also implement #935 or #937. Reference
 //! comparisons were static at the pins above. No emulator runs, vendor
 //! source, commercial media or hardware captures were used. Future oracle
 //! runs should pin NTSC-J, a stock BIOS identity where needed, two standard

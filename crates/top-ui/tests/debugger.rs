@@ -610,7 +610,7 @@ fn native_script() {
         native(),
         native(),
         "main",
-        "3ee20a0e281d3babbe9454d94b50b7395c6da0803aa25bd92fb96c6bb0a1f1db",
+        "6b9f240d02087732af11c73f2736e23cbe235380c880a36ac5ce427bc4081e1c",
     );
 }
 
@@ -682,7 +682,7 @@ fn changes_since_the_last_stop_are_marked() {
     }
     golden(
         &state,
-        "98f310a5ae51875e5881fe088efbc4325e44591a75f7d919dec55dfe3ec4d130",
+        "6bf2cb880af42e77c95eefb2b60cf5f61d80f8d3ff1583b18586ace6a06efb74",
     );
     // A row of the listing is a breakpoint toggle. After the BRA.S the
     // listing starts at main again, and its second row is the ADDQ.
@@ -759,7 +759,7 @@ fn a_cpu_that_did_not_stop_shows_the_instruction_its_next_step_retires() {
     check_panels(&state, &oracle, &sound, &Registers::new());
     golden(
         &state,
-        "0d8b1776029520d789205e3cf5c7c3a5aa0eb3521398036b872732acc90fdb7e",
+        "ad778c07e89c6b6022cf409336985d893357147b9f6a037298d9508f9d8ab0cd",
     );
     // One Z80 step from the keyboard, on the CPU the stop selected. What
     // the 68000 held when the machine left that stop is what its panel
@@ -1850,7 +1850,7 @@ fn symbol_browser_filters_for_the_selected_cpu_and_activates_actions_from_the_ke
     let state = script.frame(&mut session, []);
     golden(
         &state,
-        "f65bafd9bda44efcb11ccb6ad5407970dd8fa30f9cdc5593790e2f618d8b57a1",
+        "91fcee3a3bc4db28e748f5d3f8c5fc4d266d8c2c243fa2406b19b30e1219ed8e",
     );
     script.frame(
         &mut session,

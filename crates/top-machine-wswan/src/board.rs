@@ -12,16 +12,16 @@ use top_wswan::{
     keys::{self, Held},
     map::{self, PortOwner, Region, port},
     model::Model,
-    system::{SystemControl, SystemControl2},
+    system::{NmiControl, SystemControl, SystemControl2, SystemControl3, SystemTest},
     timer::{Control, Timer},
     timing,
     video::{Registers, VideoMode},
 };
 
-/// Value read where nothing documented drives the bus: unmapped ports in
-/// colour mode, holes of the internal address space, an empty cartridge
-/// window. A stand-in, not a measurement (U-4376).
-pub const UNDOCUMENTED_OPEN_VALUE: u8 = 0x90;
+/// Value of a memory read with nothing behind it: holes of the internal
+/// address space, an empty cartridge window. `single-source (Mesen2)`
+/// (U-4376).
+pub const OPEN_MEMORY_VALUE: u8 = 0x90;
 
 /// Bytes of the sprite table: 128 entries of four bytes.
 pub const SPRITE_TABLE_BYTES: usize = 0x200;
@@ -217,9 +217,7 @@ impl Board {
     }
 
     fn open_port(&self) -> u8 {
-        self.model
-            .open_bus_port_value(self.colour_mode())
-            .unwrap_or(UNDOCUMENTED_OPEN_VALUE)
+        self.model.open_bus_port_value(self.colour_mode())
     }
 
     /// Events at the start of a line (quirk 1 of the crate header).
@@ -254,9 +252,18 @@ impl Board {
     }
 
     fn soc_read(&self, index: u8) -> u8 {
+        if !map::soc_port_exists(self.model, index) || map::soc_port_write_only(index) {
+            return self.open_port();
+        }
         match index {
+            // The DMA registers are out of reach in mono mode.
+            0x40..=0x53 if !self.colour_mode() => 0,
+            port::SYSTEM_CONTROL_3 => {
+                SystemControl3::written(self.model, self.ports[usize::from(index)]).0
+            }
+            port::IRQ_ACKNOWLEDGE => 0,
             port::LINE_CURRENT => self.line,
-            port::SYSTEM_CONTROL_2 if self.model.is_colour() => self.system2.0,
+            port::SYSTEM_CONTROL_2 => self.system2.0,
             port::SYSTEM_CONTROL => self.system.0,
             port::TIMER_CONTROL => self.timer_control.0,
             0xA4 => self.hblank_timer.reload() as u8,
@@ -276,11 +283,19 @@ impl Board {
     }
 
     fn soc_write(&mut self, index: u8, value: u8) {
+        if !map::soc_port_exists(self.model, index) {
+            return;
+        }
         match index {
+            0x40..=0x53 if !self.colour_mode() => {}
             // Read-only: the current line and the two timer counters.
             port::LINE_CURRENT | 0xA8..=0xAB | port::IRQ_STATUS => {}
-            port::SYSTEM_CONTROL_2 if self.model.is_colour() => {
-                self.system2 = SystemControl2(value)
+            port::SYSTEM_CONTROL_2 => self.system2 = SystemControl2::written(value),
+            port::SYSTEM_TEST => {
+                self.ports[usize::from(index)] = SystemTest::written(value).0;
+            }
+            port::NMI_CONTROL => {
+                self.ports[usize::from(index)] = NmiControl::written(value).0;
             }
             port::SYSTEM_CONTROL => self.system = self.system.written(value),
             port::TIMER_CONTROL => self.timer_control = Control(value),
@@ -292,7 +307,7 @@ impl Board {
             port::IRQ_ENABLE => self.irq.write_enable(value),
             port::IRQ_ACKNOWLEDGE => self.irq.acknowledge(value),
             port::KEYS => self.key_select = value & 0x70,
-            port::GDMA_CONTROL if self.model.is_colour() => {
+            port::GDMA_CONTROL => {
                 self.ports[usize::from(index)] = value;
                 if GeneralControl(value).enable() {
                     self.general_dma();
@@ -352,25 +367,25 @@ impl Bus for Board {
     fn read(&mut self, address: u32, _clock: u32) -> u8 {
         match self.region(address) {
             Region::InternalRam => self.ram[(address & 0xFFFF) as usize],
-            Region::InternalOpen => UNDOCUMENTED_OPEN_VALUE,
+            Region::InternalOpen => OPEN_MEMORY_VALUE,
             Region::Save => {
                 self.wait += u32::from(!self.model.is_colour() || self.system2.save_wait());
                 self.banks
                     .ram_offset(self.save.len(), address)
-                    .map_or(UNDOCUMENTED_OPEN_VALUE, |offset| self.save[offset])
+                    .map_or(OPEN_MEMORY_VALUE, |offset| self.save[offset])
             }
             Region::Rom0 | Region::Rom1 | Region::RomLinear => {
                 self.wait += u32::from(self.system.rom_wait());
                 self.banks
                     .rom_offset(self.rom.len(), address)
-                    .map_or(UNDOCUMENTED_OPEN_VALUE, |offset| self.rom[offset])
+                    .map_or(OPEN_MEMORY_VALUE, |offset| self.rom[offset])
             }
             Region::BootRom => {
                 let offset = (address & map::ADDRESS_MASK) - self.model.boot_rom_base();
                 self.boot_rom
                     .as_deref()
                     .and_then(|image| image.get(offset as usize).copied())
-                    .unwrap_or(UNDOCUMENTED_OPEN_VALUE)
+                    .unwrap_or(OPEN_MEMORY_VALUE)
             }
         }
     }

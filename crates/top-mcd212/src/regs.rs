@@ -31,7 +31,8 @@
 //!    text). The `CSR2R` bit text states the opposite sense for `DI`; this
 //!    crate follows §3.8 and records the conflict in [U-4623].
 //! 5. **Status.** `DA` is high during the active lines of the field, not per
-//!    line. `PA` is 1 during the odd field. The exact edges are [U-4620].
+//!    line. `PA` is 1 during the odd field. Both follow the counters in
+//!    [`beam`](crate::beam); the exact edges are [U-4620].
 //! 6. **`CSR1W` system bits.** `ST` selects the standard (360-pixel class)
 //!    window. `TD` changes the DRAM bank decode. `DD` with `DD1`,`DD2` selects
 //!    a shorter ROM acknowledge delay. `BE` enables the bus-error timer.
@@ -162,7 +163,7 @@ impl Channel {
 }
 
 /// The write-only registers of one channel, as last written.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ChannelRegisters {
     pub csrw: u16,
     pub dcr: u16,
@@ -179,7 +180,22 @@ pod_struct!(ChannelRegisters {
     5 => dcp: u16,
 });
 
+impl Default for ChannelRegisters {
+    fn default() -> Self {
+        Self::CLEARED
+    }
+}
+
 impl ChannelRegisters {
+    /// Every register bit clear, the state the reset pin leaves.
+    pub const CLEARED: Self = Self {
+        csrw: 0,
+        dcr: 0,
+        vsr: 0,
+        ddr: 0,
+        dcp: 0,
+    };
+
     /// Stores a word written at `offset` (0, 2, 4, 8 or 10) of `channel`.
     /// Returns false for an offset with no register.
     pub const fn write_word(&mut self, channel: Channel, offset: u32, value: u16) -> bool {
