@@ -97,7 +97,7 @@ code is copied or transliterated.
 | 24 | BR: Brazilian model tag, product text, library view; U-4180 follow-up when a board is measured | S | 20, 21 |
 | 25 | CART2: data-readable, latched 12/16 KiB and homebrew boards (U-4194). All are in: the homebrew board is the A10-decoding one with 4 KiB banks | M | 15 |
 | 26 | VOICE1: The Voice on `top-sp0256`: strobe, reset, T0 and the map of the speech ROMs are in `top-odyssey2` | S | 1 |
-| 27 | VOICE2: the Voice as a part: bus decode, bank select, T0, cartridge speech ROM, mix (U-4196). The module in the slot, its sound and its state are in `top-machine-odyssey2`; to do: its ROMs and its option in the front end, and a cartridge's own speech ROM (issue #4195, after ADR-0066) | M | 17, 26 |
+| 27 | VOICE2: the Voice as a part: bus decode, bank select, T0, cartridge speech ROM, mix (U-4196). The module in the slot, its sound and its state are in `top-machine-odyssey2`, its ROMs and its option in the front end; to do: a cartridge's own speech ROM (issue #4195, after ADR-0066) | M | 17, 26 |
 | 28 | CHESS: chess module part with `top-z80` (U-4197, service manual first) | M | 17 |
 | 29 | PLUS1: `top-ef934x` from the data sheet | L | 1 |
 | 30 | PLUS2: G7400 and Jopac board variant: chip select, transparency mask, extra RAM, keyboard, firmware (U-4198) | M | 23, 29 |

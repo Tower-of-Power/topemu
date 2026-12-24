@@ -12,6 +12,8 @@
 //! cycle sequences are fixed per instruction, so a micro-op form can replace the step
 //! without changing this trait).
 
+use crate::coprocessor::CoprocessorCall;
+
 /// Cycle type (`armv4t` header, "Cycle timing").
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -64,6 +66,13 @@ pub trait Bus {
     /// `value = 0` and ignore the result.
     fn cycle(&mut self, cycle: Cycle, value: u32) -> u32;
 
+    /// A coprocessor instruction whose condition passed (ADR-0072 §3). `None`: nobody
+    /// answers, and the core takes the undefined trap. Only a level with a coprocessor port
+    /// asks; an ARM7TDMI never does.
+    fn coprocessor(&mut self, _call: CoprocessorCall) -> Option<[u32; 2]> {
+        None
+    }
+
     /// Perform one cycle and report whether the bus aborted the access
     /// (e.g. `CycleStatus::BusError` for Prefetch Abort or Data Abort).
     /// Default implementations forward to [`Self::cycle`] with no fault.
@@ -75,6 +84,10 @@ pub trait Bus {
 impl<B: Bus + ?Sized> Bus for &mut B {
     fn cycle(&mut self, cycle: Cycle, value: u32) -> u32 {
         (**self).cycle(cycle, value)
+    }
+
+    fn coprocessor(&mut self, call: CoprocessorCall) -> Option<[u32; 2]> {
+        (**self).coprocessor(call)
     }
 
     fn cycle_checked(&mut self, cycle: Cycle, value: u32) -> (u32, bool) {

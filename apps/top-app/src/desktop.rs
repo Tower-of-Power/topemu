@@ -61,6 +61,7 @@ mod playback;
 mod presentation;
 mod recent_saves;
 mod redraw;
+mod screen_overlay;
 mod screenshots;
 mod seat_window;
 mod session_flow;
@@ -568,6 +569,7 @@ fn event_loop(
         let mut choice_dirty = app.poll_choices();
         choice_dirty |= app.gb_pair.pump(window);
         choice_dirty |= app.pump_a5200(window);
+        choice_dirty |= app.pump_screen_overlay(window);
         choice_dirty |= app.lynx_link.pump(
             window,
             &batch.closed_windows,
@@ -1031,6 +1033,7 @@ struct Desktop<I = SdlInput> {
     )>,
     /// The Atari 5200 keypad and calibration screens.
     a5200: a5200::A5200Desk,
+    screen_overlay: screen_overlay::ScreenOverlayDesk,
     a5200_scheme_prompt: Option<(
         top_content::Source,
         launch::a5200::SchemeChoice,
@@ -1322,6 +1325,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             a8_type_prompt: None,
             a8: a8::A8Desk::default(),
             a5200: a5200::A5200Desk::default(),
+            screen_overlay: screen_overlay::ScreenOverlayDesk::default(),
             nes_board_prompt: None,
             pce_order_prompt: None,
             a7800_board_prompt: None,
@@ -2109,6 +2113,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             ShellCommand::SetIntegerScaling(enabled) => self.integer_scaling = enabled,
             ShellCommand::RetryShader => self.shader_off = None,
+            ShellCommand::ToggleScreenOverlay => self.toggle_screen_overlay(),
             ShellCommand::About => self.about(),
             ShellCommand::TogglePerformanceRecording => self.toggle_recording(window)?,
             ShellCommand::RevealScreenshot => self.reveal_screenshot()?,

@@ -106,7 +106,7 @@ impl Console {
     }
 
     fn write(&mut self) -> Vec<u8> {
-        let params = *self.synced.sys.params();
+        let params = self.synced.sys.params().clone();
         params.with_file_identity(|id| {
             let (size, _) = file::buffer_requirements(&self.synced, id, &mut self.scratch).unwrap();
             let mut image = vec![0; size];
@@ -117,7 +117,7 @@ impl Console {
     }
 
     fn read(&mut self, image: &[u8]) -> Result<(), Error> {
-        let params = *self.synced.sys.params();
+        let params = self.synced.sys.params().clone();
         let mut directory = Directory::new(64);
         params.with_file_identity(|id| {
             file::decode(
