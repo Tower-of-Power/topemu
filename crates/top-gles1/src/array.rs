@@ -19,7 +19,7 @@ pub struct Fault;
 /// Where array and index data comes from.
 pub trait Memory {
     /// Fill `out` from `address`: a guest address when `buffer` is 0, otherwise an offset into
-    /// that buffer object.
+    /// that buffer object ([`crate::buffer::WithBuffers`] serves both).
     ///
     /// # Errors
     ///

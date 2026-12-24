@@ -30,6 +30,9 @@ pub const DEPTH_BITS: u8 = 16;
 pub const STENCIL_BITS: u8 = 4;
 /// Stencil value mask for [`STENCIL_BITS`].
 pub const STENCIL_MASK: u32 = (1 << STENCIL_BITS) - 1;
+/// Bytes all buffer objects may hold together: the memory of the whole machine, 128 MB and
+/// 32 MB (developer guide). The driver's own limit was lower and is not documented.
+pub const BUFFER_BYTES: usize = 160 << 20;
 /// Default surface width in pixels (the display size; a scaled surface may differ).
 pub const SURFACE_WIDTH: u32 = 640;
 /// Default surface height in pixels.
