@@ -6,13 +6,13 @@ use alloc::boxed::Box;
 use top_v30mz::Bus;
 use top_wswan::{
     cart::Banks,
-    dma::{self, General, GeneralControl},
+    dma::{self, General, GeneralControl, Sound as SoundDma, SoundControl},
     eeprom::{self, Part},
     irq::{Controller, Source},
     keys::{self, Held},
     map::{self, PortOwner, Region, port},
     model::Model,
-    serial,
+    serial, sound,
     system::{NmiControl, SystemControl, SystemControl2, SystemControl3, SystemTest},
     timer::{Control, Timer},
     timing,
@@ -50,6 +50,14 @@ pub struct Board {
     /// Port `0xB5` as it read at the last key check.
     key_read: u8,
     pub serial: serial::Port,
+    pub sound: sound::Unit,
+    pub sound_dma: SoundDma,
+    /// Clocks the sound unit is behind the start of the current processor
+    /// step, and clocks it already ran into the step. One of them is zero.
+    sound_behind: u32,
+    sound_ahead: u32,
+    /// Frames the sound button still shows its icons for.
+    volume_icons: u8,
     /// Current line, port `0x02`.
     pub line: u8,
     /// Port side of the internal EEPROM, ports `0xBA-0xBE`.
@@ -114,6 +122,11 @@ impl Board {
             key_select: 0,
             key_read: 0,
             serial: serial::Port::default(),
+            sound: sound::Unit::new(model),
+            sound_dma: SoundDma::default(),
+            sound_behind: 0,
+            sound_ahead: 0,
+            volume_icons: 0,
             line: 0,
             eeprom: eeprom::Port::new(),
             // An erased part reads all ones; the factory content is not
@@ -252,6 +265,56 @@ impl Board {
         if self.serial.advance(clocks).is_some() {
             self.serial_lines();
         }
+        let due = self.sound_behind + clocks;
+        self.sound_behind = due.saturating_sub(self.sound_ahead);
+        self.sound_ahead = self.sound_ahead.saturating_sub(due);
+        // Only the sound DMA, which takes clocks from the processor, needs
+        // the unit to follow every step.
+        if self.sound_behind >= dma::SOUND_WINDOW || SoundControl(self.sound_dma.control).enable() {
+            self.run_sound(0);
+        }
+    }
+
+    /// Brings the sound unit up to clock `until` of the current processor
+    /// step, before something it reads changes or somebody reads it.
+    fn run_sound(&mut self, until: u32) {
+        let mut left = (self.sound_behind + until).saturating_sub(self.sound_ahead);
+        if left == 0 {
+            return;
+        }
+        self.sound_behind = 0;
+        self.sound_ahead = until;
+        while left != 0 {
+            let (ran, dma) = self.sound.run(left, &self.ram);
+            left -= ran;
+            if dma && let Some(address) = self.sound_dma.turn() {
+                // The read adds the wait state of a slow source.
+                let value = self.read(address, 0);
+                self.wait += SoundDma::cost(1);
+                let target = SoundControl(self.sound_dma.control).target();
+                let value = self.sound_dma.transfer(value);
+                self.sound.dma_write(target, value);
+            }
+        }
+    }
+
+    /// The sound button of the console.
+    pub fn volume_button(&mut self) {
+        self.run_sound(0);
+        self.sound.volume_button();
+        self.volume_icons = 128;
+    }
+
+    /// Port `0x1A`: the panel block as written, the volume segments, and for
+    /// 128 frames after the sound button the icon of the output in use.
+    /// `single-source (Mesen2)`: `ref: Mesen2@b9fa69dd:Core/WS/WsPpu.cpp:440-477`.
+    fn icon_status(&self) -> u8 {
+        let output = match (self.volume_icons, self.sound.headphones) {
+            (0, _) => 0,
+            (_, true) => 0x02,
+            (_, false) => 0x10,
+        };
+        self.ports[0x1A] | self.sound.volume_segments() << 2 | output
     }
 
     fn serial_lines(&mut self) {
@@ -293,8 +356,12 @@ impl Board {
             || (self.line == 0 && u32::from(before) < timing::VBLANK_LINE)
         {
             beam::finish(&regs, &mut self.picture);
+            self.volume_icons = self.volume_icons.saturating_sub(1);
         }
         self.beam.begin_line(&regs, self.video_mode());
+        if self.line == 0 {
+            self.run_sound(0);
+        }
         if self.line == self.ports[usize::from(port::LINE_COMPARE)] {
             self.irq.raise(Source::LineMatch);
         }
@@ -314,13 +381,22 @@ impl Board {
         }
     }
 
-    fn soc_read(&mut self, index: u8) -> u8 {
+    fn soc_read(&mut self, index: u8, clock: u32) -> u8 {
         if !map::soc_port_exists(self.model, index) || map::soc_port_write_only(index) {
             return self.open_port();
         }
         match index {
             // The DMA registers are out of reach in mono mode.
             0x40..=0x53 if !self.colour_mode() => 0,
+            0x4A..=0x53 => {
+                self.run_sound(clock);
+                self.sound_dma.read(index)
+            }
+            0x6A | 0x6B | 0x80..=0x9E => {
+                self.run_sound(clock);
+                self.sound.read(index)
+            }
+            0x1A => self.icon_status(),
             port::SYSTEM_CONTROL_3 => {
                 SystemControl3::written(self.model, self.ports[usize::from(index)]).0
             }
@@ -361,6 +437,14 @@ impl Board {
         }
         match index {
             0x40..=0x53 if !self.colour_mode() => {}
+            0x4A..=0x53 => {
+                self.run_sound(clock);
+                self.sound_dma.write(index, value);
+            }
+            0x64..=0x6B | 0x80..=0x9E => {
+                self.run_sound(clock);
+                self.sound.write(index, value);
+            }
             // Read-only: the current line and the two timer counters.
             port::LINE_CURRENT | 0xA8..=0xAB | port::IRQ_STATUS => {}
             0x00..=0x3F => {
@@ -400,7 +484,7 @@ impl Board {
                     self.general_dma(clock);
                 }
             }
-            0x40..=0x53 => self.ports[usize::from(index)] = dma::written(index, value),
+            0x40..=0x49 => self.ports[usize::from(index)] = dma::written(index, value),
             _ => self.ports[usize::from(index)] = value,
         }
     }
@@ -487,6 +571,9 @@ impl Bus for Board {
                 {
                     self.catch_up(self.step_clock + clock);
                 }
+                if (address & 0xFFFF) >> 6 == u32::from(self.sound.registers().wave_base) {
+                    self.run_sound(clock);
+                }
                 self.ram[(address & 0xFFFF) as usize] = value;
             }
             Region::Save => {
@@ -505,10 +592,10 @@ impl Bus for Board {
         }
     }
 
-    fn port_in(&mut self, number: u16, _clock: u32) -> u8 {
+    fn port_in(&mut self, number: u16, clock: u32) -> u8 {
         let index = number as u8;
         match map::port_owner(number) {
-            PortOwner::Soc => self.soc_read(index),
+            PortOwner::Soc => self.soc_read(index, clock),
             PortOwner::InternalEeprom => self.eeprom_read(index),
             PortOwner::Cartridge => match index {
                 port::CART_BANK_LINEAR | port::CART_BANK_LINEAR_MIRROR => self.banks.linear,

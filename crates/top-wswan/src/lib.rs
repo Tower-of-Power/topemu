@@ -108,6 +108,7 @@
 //! - U-4373: key matrix polarity and the bits of Start, A and B.
 //! - U-4375: EEPROM busy time and power-on write-enable state.
 //! - U-4378: serial buffer behaviour at the edges.
+//! - U-4379: bits of the sound test port.
 //!
 //! # References
 //!

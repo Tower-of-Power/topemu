@@ -700,3 +700,118 @@ fn display_port_masks() {
     write_ports(&mut board, &[(0x70, 0x12), (0xA0, 0x01), (0x70, 0x34)]);
     assert_eq!(board.port_in(0x70, 0), 0x12);
 }
+
+// --- Sound ---------------------------------------------------------------
+
+/// A frame gives its samples, and a program hears its own wave.
+#[test]
+fn samples_of_a_frame() {
+    let mut machine = Machine::new(Model::Aswan, cartridge(&[0xFA, 0xF4], &[]), 0, None);
+    for at in 0..16 {
+        machine.board.write(0x40 + at, 0xFF, 0);
+    }
+    write_ports(
+        &mut machine.board,
+        &[(0x8F, 1), (0x88, 0xFF), (0x90, 1), (0x91, 0x03)],
+    );
+    for _ in 0..2 {
+        machine.run_frame();
+        let samples = machine.board.sound.samples();
+        assert!(samples.len().abs_diff(318) <= 1, "{}", samples.len());
+        // Both sides at 225: 450 >> 1, times 128.
+        assert!(samples.iter().all(|&sample| sample == [225 * 128; 2]));
+    }
+}
+
+/// A byte every `divisor` windows to channel 2, 7 clocks each, until the
+/// length is used up.
+#[test]
+fn sound_dma_to_channel_2() {
+    for (bits, divisor) in [(0u8, 6u32), (1, 4), (2, 2), (3, 1)] {
+        let mut board = board(Model::Sphinx);
+        write_ports(&mut board, &[(0x60, 0x80), (0x4B, 0x10), (0x4E, 3)]);
+        for (at, value) in (0x1000..).zip([0x11, 0x22, 0x33]) {
+            board.write(at, value, 0);
+        }
+        board.port_out(0x52, 0x80 | bits, 0);
+        for (value, control) in [(0x11, 0x80), (0x22, 0x80), (0x33, 0x00)] {
+            board.advance(128);
+            assert_eq!(board.port_in(0x89, 0), value, "divisor {divisor}");
+            assert_eq!(board.port_in(0x52, 0), control | bits);
+            assert_eq!(board.take_wait(), 7);
+            board.advance(128 * (divisor - 1));
+            assert_eq!(board.port_in(0x89, 0), value);
+            assert_eq!(board.take_wait(), 0);
+        }
+        board.advance(128 * 12);
+        assert_eq!(board.take_wait(), 0);
+        assert_eq!(
+            (board.port_in(0x4A, 0), board.port_in(0x4B, 0)),
+            (0x03, 0x10)
+        );
+        // It does not start again with a length of zero.
+        board.port_out(0x52, 0x80, 0);
+        assert_eq!(board.port_in(0x52, 0), 0);
+    }
+}
+
+/// Repeat, direction, hold, a slow source and the Hyper Voice target.
+#[test]
+fn sound_dma_modes() {
+    let start = |control| {
+        let mut board = board(Model::Sphinx);
+        write_ports(
+            &mut board,
+            &[(0x60, 0x80), (0x4A, 0x01), (0x4B, 0x10), (0x4E, 2)],
+        );
+        for (at, value) in (0x1000..).zip([0x11, 0x22, 0x33]) {
+            board.write(at, value, 0);
+        }
+        board.port_out(0x52, control, 0);
+        board
+    };
+    let bytes = |board: &mut Board| {
+        [(); 4].map(|()| {
+            board.advance(128);
+            board.port_in(0x89, 0)
+        })
+    };
+    let mut up = start(0x8B);
+    assert_eq!(bytes(&mut up), [0x22, 0x33, 0x22, 0x33]);
+    let mut down = start(0xCB);
+    assert_eq!(bytes(&mut down), [0x22, 0x11, 0x22, 0x11]);
+    let mut hold = start(0x87);
+    hold.port_out(0x89, 0x55, 0);
+    assert_eq!(bytes(&mut hold), [0; 4]);
+    assert_eq!((hold.port_in(0x4A, 0), hold.port_in(0x4E, 0)), (0x01, 2));
+    // Cartridge ROM with the wait state costs one clock more.
+    let mut slow = start(0x00);
+    slow.port_out(0xA0, 0x08, 0);
+    slow.port_out(0x4C, 0x04, 0);
+    slow.port_out(0x52, 0x83, 0);
+    slow.advance(128);
+    assert_eq!(slow.take_wait(), 8);
+    // Hyper Voice, both sides, signed.
+    let mut voice = start(0x00);
+    write_ports(&mut voice, &[(0x6A, 0x88), (0x6B, 0x60), (0x52, 0x93)]);
+    voice.advance(256);
+    assert_eq!(voice.sound.registers().hyper_voice_left, 0x3300);
+    assert_eq!(voice.sound.registers().hyper_voice_right, 0x3300);
+    assert_eq!(voice.port_in(0x89, 0), 0);
+}
+
+/// Port `0x1A` shows the volume, and the output for 128 frames after the
+/// sound button.
+#[test]
+fn volume_icons() {
+    let mut board = board(Model::Sphinx);
+    assert_eq!(board.port_in(0x1A, 0), 0x0C);
+    board.volume_button();
+    assert_eq!(board.port_in(0x1A, 0), 0x14);
+    for _ in 0..127 {
+        end_frame(&mut board);
+    }
+    assert_eq!(board.port_in(0x1A, 0), 0x14);
+    end_frame(&mut board);
+    assert_eq!(board.port_in(0x1A, 0), 0x04);
+}
