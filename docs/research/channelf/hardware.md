@@ -106,7 +106,7 @@ The reset button drives the CPU reset pin, not a port (official [S1]).
 | Displayed | about 102×58 cells starting near (4,4); each row is repeated on 4 scanlines (NTSC) | wiki [VW-RES]; row height official [S2] |
 | Colours | Three foreground colours (red, green, blue) and one background per row | wiki [VW-VRAM][WP] |
 | Row background | Chosen per row by the cells in columns 125 and 126: black, light grey, light green or light blue. On the black background every foreground colour shows white | wiki [WP], official [PAT] |
-| Palette encoding and RGB values | Not documented in the sources read (Q4) | — |
+| Palette encoding and RGB values | Bit 1 of the two cells selects the background; the table and the RGB values are in `top-channelf`, module `video` | consensus of two emulators [EMU], not measured (Q4) |
 | Blanking | Dots 112 to 8 of each line are blanked, 104 dots open; sync at dots 112 to 122 | derived [S2] |
 | CPU visibility | No blank, sync or counter bit reaches a port or the interrupt line | derived [S1][S2] |
 
@@ -146,7 +146,7 @@ The connector has 22 contacts: the data bus, the five ROMC lines, Φ, WRITE, INT
 | Chess board (SABA cartridge 20) | 3853, 6 KiB ROM at `0800`–`1FFF`, 2 KiB RAM at `2800`–`2FFF`, a light toggled by a write in the `3800` block | secondary [RID][CHF], wiki [VW-SCH] |
 | Homebrew multi-cartridge | 256 KiB ROM, bank latch written at `3000`, the chess board's RAM | secondary [RID], wiki [VW-MC] |
 
-The bit assignment of the 2102 address, data and write lines on the two port pairs was not found in documentation-class sources (Q7). The only known description is inside a patch to a commercial game, which we did not open.
+The bit assignment of the 2102 address, data and write lines on the two port pairs is not in any document we read. Two emulators agree on it [EMU]; it is tabulated in `top-channelf`, module `ram_board` (U-4100).
 
 Image formats: a raw image that starts at `0800` (`.bin`, `.rom`; unverified that all tools agree), and the `.chf` container [CHF], which has a signature, a hardware type (standard, the two 1-bit RAM boards, ROM+RAM with 3853, chess board, flash cartridge) and typed chip packets (ROM, RAM, light, non-volatile RAM) with load addresses. The specification states no licence; we describe the layout in our own words.
 
@@ -236,19 +236,21 @@ Proposed: MAME as the reference, `ChannelFHawk` as the comparison, with the sche
 
 ## Open questions
 
+The references were read on 2026-12-24 [EMU]. What they add is noted in each row; the unknown files hold the details.
+
 | # | Question | Would be settled by |
 |---|---|---|
-| Q1 | PAL dots per line, lines per frame and frame rate, both generations | The two Luxor service manuals linked from the hardware wiki; a capture |
-| Q2 | First-generation PAL crystal and divider; System II NTSC crystal; which models carry which clock | Same manuals; board photos |
-| Q3 | 65 rows (patent) or 66 (schematic) per NTSC frame | A frame-rate measurement on hardware |
-| Q4 | Encoding of the row palette bits and the RGB value of each colour | Schematic sheet 3 colour circuit; a capture |
+| Q1 | PAL dots per line, lines per frame and frame rate, both generations. References: 312 lines of 64 µs with five lines per row, 2 MHz CPU clock (U-4080) | The two Luxor service manuals linked from the hardware wiki; a capture |
+| Q2 | First-generation PAL crystal and divider; System II NTSC crystal; which models carry which clock. References: System II as the first NTSC board; second PAL generation contested (U-4080) | Same manuals; board photos |
+| Q3 | 65 rows (patent) or 66 (schematic) per NTSC frame. References: 264 lines, that is 66 rows (U-4083) | A frame-rate measurement on hardware |
+| Q4 | Encoding of the row palette bits and the RGB value of each colour. Adopted from the references (U-4081) | Schematic sheet 3 colour circuit; a capture |
 | Q5 | Tone taps and waveforms on the second board's custom chip | System II schematic |
 | Q6 | Does any released cartridge use INT REQ or a timer | Black-box runs of the library |
-| Q7 | Bit assignment and timing of the two 1-bit RAM boards | A cartridge schematic or a board trace |
-| Q8 | Firmware of the PAL models | Dump database entries per model |
-| Q9 | F8 gaps: undefined opcodes, status after decimal add, the interrupt freeze cycle, DC0 divergence after `XDC`, power-on contents | Test programs on hardware (unknowns U-4060..U-4064, filed with `top-f8`) |
-| Q10 | What the CPU reads from an undriven data bus on this board | Hardware test |
-| Q11 | What happens when a cell write is requested before the previous one completed, and in which scanline phase the write lands | Schematic study of the write sequencer; hardware test |
+| Q7 | Bit assignment and timing of the two 1-bit RAM boards. Adopted from the references (U-4100) | A cartridge schematic or a board trace |
+| Q8 | Firmware of the PAL models. MAME lists the same three images for every model, with SL90025 first for the Luxor one | Dump database entries per model |
+| Q9 | F8 gaps: undefined opcodes and status after decimal add (adopted from the references), the interrupt freeze cycle, DC0 divergence after `XDC`, power-on contents | Test programs on hardware (unknowns U-4060..U-4064, filed with `top-f8`) |
+| Q10 | What the CPU reads from an undriven data bus on this board. Reference: `FF` for empty cartridge space (U-4084) | Hardware test |
+| Q11 | What happens when a cell write is requested before the previous one completed, and in which scanline phase the write lands. The references store the cell at once and cannot answer (U-4082) | Schematic study of the write sequencer; hardware test |
 
 ## Sources
 
@@ -263,6 +265,7 @@ Proposed: MAME as the reference, `ChannelFHawk` as the comparison, with the sche
 | VW-* | Hardware wiki at <https://channelf.se/veswiki/>, pages `Port`, `Pinouts`, `VRAM`, `Accessing_VRAM`, `RAM`, `Resolution`, `Outputting_Sound`, `Reading_Controllers`, `Schach_RAM`, `Homebrew:Multi-Cart_Menu`, `Schematics` |
 | WP | <https://en.wikipedia.org/wiki/Fairchild_Channel_F> and the German article |
 | NE | <https://nicole.express/2021/the-most-unfair-child.html> |
+| EMU | Emulators read for behaviour only, pinned in `docs/process/CLEAN-ROOM.md`: MAME, ChannelFHawk, FreeChaF |
 | RID | Sean Riddle, multi-cartridge notes. <http://seanriddle.com/chanfmulti.html> |
 | CHF | Videocart image format description. <https://github.com/ZX-80/Videocart-Image-Format> |
 | LRDB | libretro-database `System.dat`, "Fairchild Channel F" entries. <https://github.com/libretro/libretro-database> |
