@@ -4,7 +4,8 @@
 use crate::alu::{add_with_carry, multiply_cycles};
 use crate::arm::{Block, shift_imm, shift_reg};
 use crate::bus::{Bus, Kind, Size};
-use crate::cpu::{BIT_T, Cpu, FLAG_C, FLAG_V};
+use crate::cpu::{ArmCore, BIT_T, FLAG_C, FLAG_V};
+use crate::level::Level;
 
 /// Register-only Thumb ALU operation. Each operation writes N/Z.
 pub(crate) fn thumb_alu_result(opcode: u32, a: u32, b: u32, c: bool, v: bool) -> (u32, bool, bool) {
@@ -32,7 +33,7 @@ pub(crate) const fn thumb_alu_writes(opcode: u32) -> bool {
     !matches!(opcode, 8 | 10 | 11)
 }
 
-impl Cpu {
+impl<L: Level> ArmCore<L> {
     fn add_flags(&mut self, a: u32, b: u32, carry_in: bool) -> u32 {
         let (r, c, v) = add_with_carry(a, b, carry_in);
         self.set_nz(r);

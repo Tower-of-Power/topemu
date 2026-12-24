@@ -546,6 +546,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             || self.a8_type_prompt.is_some()
             || self.a8.keyboard.is_open()
             || self.a5200.is_open()
+            || self.screen_overlay.is_open()
             || self.console_panel.is_open()
             || self.libretro.picker.is_open()
             || self.nes_board_prompt.is_some()

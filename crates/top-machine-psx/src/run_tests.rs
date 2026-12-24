@@ -16,6 +16,7 @@ use top_time::Time;
 
 use crate::{
     Machine, Psx, PsxExt,
+    debug::tests as debug,
     run::owner,
     tests::{Program, card_of, data_disc},
 };
@@ -339,9 +340,24 @@ fn a_frame_that_cannot_be_read_stops_the_run() {
     system.load(&mut slot).unwrap();
     assert_eq!(
         system.run_until(&mut Play, end, &mut recovery),
-        RunOutcome::MediaFault { cut, fault }
+        RunOutcome::MediaFault {
+            cut,
+            fault: fault.clone()
+        }
     );
     assert_eq!(hash(&mut system), stopped);
+    // A debugger that waits for something else keeps the same interval.
+    system.load(&mut slot).unwrap();
+    let mut heard = debug::Log::default();
+    let outcome = debug::seek(
+        &mut system,
+        &mut debug::watch(debug::Want::Nothing),
+        end.edge,
+        &mut heard,
+    );
+    assert_eq!(outcome, RunOutcome::MediaFault { cut, fault });
+    assert_eq!(hash(&mut system), stopped);
+    assert_eq!(heard.heard(), log.frames.len());
 
     let mut scratch = system.state_scratch();
     let (bytes, entries) = system.psx_file_requirements(&mut scratch).unwrap();

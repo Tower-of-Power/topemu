@@ -2,7 +2,7 @@
 use alloc::{string::ToString, vec::Vec};
 
 use top_core::odyssey2::{
-    CHARACTER_ROM_LEN, CHARACTER_ROM_SHA1, CharacterRom, FIRMWARE_LEN, Key, Model,
+    CHARACTER_ROM_LEN, CHARACTER_ROM_SHA1, CharacterRom, FIRMWARE_LEN, Key, Model, VoiceModule,
 };
 use top_host_api::{AchievementMemory as _, ControlError};
 
@@ -45,6 +45,7 @@ fn boot(model: Model) -> Odyssey2Boot {
         model,
         firmware,
         characters: CharacterRom([0; CHARACTER_ROM_LEN]),
+        voice: None,
         cartridge: None,
     }
 }
@@ -392,6 +393,33 @@ fn the_achievement_map_is_the_internal_ram_and_then_the_external_one() {
         assert_eq!(session.read_achievement_byte(address), None);
     }
     assert_eq!(session.state_hash().unwrap(), before);
+}
+
+#[test]
+fn the_voice_is_part_of_the_launch() {
+    let refusal = |internal: Option<&[u8]>| {
+        boot(Model::Odyssey2)
+            .with_voice(internal, None)
+            .err()
+            .unwrap()
+    };
+    let error = refusal(None);
+    assert_eq!((error.rom, error.len), (Odyssey2Rom::VoiceInternal, 0x800));
+    assert!(error.to_string().starts_with("The Voice needs"));
+    assert_eq!(refusal(Some(&[0; 0x800])).found.unwrap().0, 0x800);
+
+    let mut fitted = boot(Model::Odyssey2);
+    fitted.voice = Some(VoiceModule {
+        internal: Box::new([0; 0x800]),
+        rom: Box::new([0; 0x4000]),
+    });
+    let fitted = Odyssey2Session::boot(fitted, NonZeroU64::MIN).unwrap();
+    assert!(fitted.system().machine().speech().is_some());
+    let state = fitted.save_bytes(StateContext::File).unwrap();
+    // A console without the module is another launch.
+    let mut bare = session(Model::Odyssey2);
+    assert!(bare.system().machine().speech().is_none());
+    assert!(bare.load_bytes(StateContext::File, &state).is_err());
 }
 
 #[test]

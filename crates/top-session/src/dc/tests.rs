@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The session with small programs of our own.
 
-use top_core::dc::{ConsoleProfile, ConsoleRegion, ControllerCondition};
+use top_core::{
+    CdMedia, CdTrack,
+    dc::{ConsoleProfile, ConsoleRegion, ControllerCondition, DiscSet},
+};
 use top_host_api::{DeviceInput, DevicePath};
 use top_state::file::{FillProfile, PowerOn};
 use top_time::civil::CivilTime;
@@ -110,6 +113,7 @@ fn setup(profile: ConsoleProfile, boot: Box<[u8]>) -> Setup {
         profile,
         boot,
         flash: None,
+        discs: DiscSet::default(),
         date: CivilTime::Y2000,
         power: PowerOn {
             seed: 0,
@@ -392,4 +396,31 @@ fn a_boot_rom_of_another_size_is_refused() {
     let boot = setup(ConsoleProfile::default(), vec![0; 16].into());
     let error = DcSession::boot(boot, NonZeroU64::MIN).err().unwrap();
     assert!(matches!(error, BootError::Machine(PowerOnError::Build(_))));
+}
+
+#[test]
+fn a_disc_changes_under_the_open_lid() {
+    let disc = |lead_out| {
+        let track = CdTrack {
+            start: 0,
+            index_one: 150,
+            data: true,
+        };
+        CdMedia::new(Box::new([track]), lead_out).unwrap()
+    };
+    let mut boot = setup(ConsoleProfile::default(), stripes(VGA));
+    boot.discs = DiscSet::new(Box::new([disc(190), disc(200)])).unwrap();
+    let mut session = DcSession::boot(boot, NonZeroU64::MIN).unwrap();
+    let media = session.media().unwrap();
+    assert_eq!((media.image_count(), media.image_index()), (2, 0));
+    assert_eq!(media.set_image_index(0), Ok(()));
+    assert_eq!(media.set_image_index(1), Err(ControlError::Refused));
+    event(&mut session, HostEventKind::DiscEjected(true)).unwrap();
+    let missing = event(&mut session, HostEventKind::DiscIndex(2));
+    assert_eq!(missing, Err(EventError::Unsupported));
+    event(&mut session, HostEventKind::DiscIndex(1)).unwrap();
+    assert!(session.ejected());
+    event(&mut session, HostEventKind::DiscEjected(false)).unwrap();
+    event(&mut session, HostEventKind::Reset(ResetKind::PowerOn)).unwrap();
+    assert_eq!((session.ejected(), session.image_index()), (false, 1));
 }
