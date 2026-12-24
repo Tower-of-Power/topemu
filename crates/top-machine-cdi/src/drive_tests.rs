@@ -611,14 +611,16 @@ fn a_read_goes_on_with_the_disc_that_is_put_in() {
 #[test]
 fn a_data_command_finds_the_sectors_in_the_pause_of_an_audio_track() {
     // Three frames as rippers leave them: plain, scrambled, and scrambled
-    // with the bytes of each word exchanged. Then one of samples.
-    let sectors: Box<[_]> = (0..8)
+    // with the bytes of each word exchanged. Then one of samples. Frame 4 is
+    // exchanged but not scrambled. From frame 8 on, the sectors have the
+    // address of another place, so they are not taken for data.
+    let sectors: Box<[_]> = (0..12)
         .map(|frame| {
-            let mut raw = data_sector(frame, 0x5a);
+            let mut raw = data_sector(if frame < 8 { frame } else { frame + 500 }, 0x5a);
             if frame % 4 != 0 {
                 mode2::scramble(&mut raw);
             }
-            if frame % 4 == 2 {
+            if frame % 4 == 2 || frame == 4 {
                 raw.chunks_exact_mut(2).for_each(<[u8]>::reverse);
             }
             if frame % 4 == 3 {
@@ -647,13 +649,15 @@ fn a_data_command_finds_the_sectors_in_the_pause_of_an_audio_track() {
         raw.chunks_exact_mut(2).for_each(<[u8]>::reverse);
         raw
     };
-    for frame in 0..8 {
+    for frame in 0..12 {
         assert!(read(ReadKind::Cdda, frame) == samples(frame));
-        let expected = if frame % 4 == 3 {
+        let expected = if frame % 4 == 3 || frame >= 8 {
             samples(frame)
         } else {
             data_sector(frame, 0x5a)
         };
-        assert!(read(ReadKind::Mode2, frame) == expected, "{frame}");
+        for kind in [ReadKind::Mode1, ReadKind::Mode2] {
+            assert!(read(kind, frame) == expected, "{frame}");
+        }
     }
 }
