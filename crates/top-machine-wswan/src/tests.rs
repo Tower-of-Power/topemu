@@ -68,9 +68,9 @@ fn program_sets_the_background() {
         // MOV AL, 0x54; OUT 0x1E, AL; MOV AL, 5; OUT 0x01, AL; CLI; HLT.
         let program = [0xB0, 0x54, 0xE6, 0x1E, 0xB0, 0x05, 0xE6, 0x01, 0xFA, 0xF4];
         let mut machine = Machine::new(model, slot(cartridge(&program, &[]), 0), None);
-        assert_eq!(machine.board.picture.len(), LINE_DOTS * 144);
+        assert_eq!(dots(&machine.board).len(), LINE_DOTS * 144);
         machine.run_frame();
-        assert!(machine.board.picture.iter().all(|&dot| dot == grey(5)));
+        assert!(dots(&machine.board).iter().all(|&dot| dot == grey(5)));
         assert!(machine.cpu.halted);
         assert_eq!(machine.board.line, 0);
     }
@@ -95,7 +95,7 @@ fn vertical_blank_interrupt() {
     let mut machine = Machine::new(Model::Aswan, slot(cartridge(&program, &handler), 0), None);
     for frames in 1..=3 {
         machine.run_frame();
-        assert_eq!(machine.board.ram[0x0200], frames);
+        assert_eq!(machine.board.ram.bytes()[0x0200], frames);
     }
     assert_eq!(machine.cpu.regs.gpr[4], 0x2000);
 }
@@ -127,7 +127,7 @@ fn runs_are_repeatable() {
         let mut machine = Machine::new(Model::Sphinx, slot(cartridge(&program, &[]), 0), None);
         machine.run_frame();
         machine.run_frame();
-        (machine.cpu, machine.line_clock, machine.board.ram)
+        (machine.scalars(), machine.board.ram.bytes().to_vec())
     };
     assert_eq!(run(), run());
 }
@@ -421,15 +421,32 @@ fn general_dma() {
     assert_eq!(board.port_in(0x46, 0), 0);
     write_ports(&mut board, &setup);
     write_ports(&mut board, &[(0x48, 0x80)]);
-    assert_eq!(board.ram[0x1000..0x1005], [0x02, 0x03, 0x00, 0x01, 0x00]);
-    assert_eq!(board.take_wait(), 9);
+    assert_eq!(transfer(&mut board), [5, 2, 2]);
+    assert_eq!(
+        board.ram.bytes()[0x1000..0x1005],
+        [0x02, 0x03, 0x00, 0x01, 0x00]
+    );
     assert_eq!(board.port_in(0x46, 0), 0);
     assert_eq!(board.port_in(0x48, 0), 0);
     // A source on save RAM is refused.
     write_ports(&mut board, &setup);
     write_ports(&mut board, &[(0x42, 0x01), (0x48, 0x80)]);
-    assert_eq!(board.take_wait(), 0);
+    assert_eq!(transfer(&mut board), []);
     assert_eq!(board.port_in(0x46, 0), 4);
+    // It stops in the middle when the source leaves the RAM.
+    write_ports(
+        &mut board,
+        &[(0x40, 0xFC), (0x41, 0xFF), (0x42, 0x00), (0x46, 0x08)],
+    );
+    board.port_out(0x48, 0x80, 0);
+    assert_eq!(transfer(&mut board), [5, 2, 2]);
+    assert_eq!(board.port_in(0x46, 0), 4);
+    assert_eq!(board.port_in(0x42, 0), 1);
+}
+
+/// The clocks of each step of the general DMA that is running.
+fn transfer(board: &mut Board) -> Vec<u32> {
+    core::iter::from_fn(|| board.transferring().then(|| board.transfer_step())).collect()
 }
 
 /// Sends an EEPROM command to the interface at port `base`.
@@ -461,7 +478,7 @@ fn internal_eeprom_through_ports() {
         eeprom_send(&mut board, 0xBA, read, 0x10);
         assert_eq!(eeprom_word(&mut board, 0xBA), [0x34, 0x12]);
         assert_eq!(board.port_in(0xBE, 0) & 0x03, 0x03);
-        assert_eq!(board.eeprom.memory[4..6], [0x34, 0x12]);
+        assert_eq!(board.eeprom.memory.bytes()[4..6], [0x34, 0x12]);
         assert_eq!(board.port_in(0xBF, 0), if mode == 0 { 0x90 } else { 0x00 });
     }
     // With a boot ROM it waits for the enable command.
@@ -469,10 +486,10 @@ fn internal_eeprom_through_ports() {
     let mut board = Board::new(Model::Aswan, slot(Box::default(), 0), boot);
     eeprom_send(&mut board, 0xBA, 0x0142, 0x20);
     board.port_out(0xBA, 0x34, 0);
-    assert_eq!(board.eeprom.memory[4..6], [0, 0]);
+    assert_eq!(board.eeprom.memory.bytes()[4..6], [0, 0]);
     eeprom_send(&mut board, 0xBA, 0x0130, 0x40);
     eeprom_send(&mut board, 0xBA, 0x0142, 0x20);
-    assert_eq!(board.eeprom.memory[4..6], [0x34, 0]);
+    assert_eq!(board.eeprom.memory.bytes()[4..6], [0x34, 0]);
 }
 
 // --- Cartridge -----------------------------------------------------------
@@ -544,7 +561,7 @@ fn cartridge_eeprom() {
         assert_eq!(eeprom_word(&mut board, 0xC4), [0xFF, 0xFF]);
         let (_, eeprom) = board.cartridge.eeprom.as_ref().unwrap();
         assert_eq!(eeprom.memory.len(), usize::from(words) * 2);
-        assert_eq!(eeprom.memory[usize::from(last) * 2..], [0xFF, 0xFF]);
+        assert_eq!(eeprom.memory.bytes()[usize::from(last) * 2..], [0xFF, 0xFF]);
     }
 }
 
@@ -677,13 +694,16 @@ fn start_without_a_boot_rom() {
         let board = &mut machine.board;
         assert_eq!(board.port_in(0xA0, 0), system);
         assert_eq!(board.port_in(0xBE, 0) & 0x80 != 0, protected);
-        assert_eq!(board.eeprom.memory[0x76..0x79], [0x12, 0x01, 0x34]);
+        assert_eq!(board.eeprom.memory.bytes()[0x76..0x79], [0x12, 0x01, 0x34]);
         assert_eq!(board.port_in(0x14, 0) & 0x01, 0x01);
         assert_eq!(board.port_in(0xB5, 0) & 0x70, 0x40);
         if colour {
-            assert_eq!(board.eeprom.memory[0x80..0x83], [0x12, 0x01, 0x34]);
+            assert_eq!(board.eeprom.memory.bytes()[0x80..0x83], [0x12, 0x01, 0x34]);
             assert_eq!(board.port_in(0x60, 0), 0x0A);
-            assert_eq!((board.ram[0xFDFF], board.ram[0xFE00]), (0x00, 0xFF));
+            assert_eq!(
+                (board.ram.bytes()[0xFDFF], board.ram.bytes()[0xFE00]),
+                (0x00, 0xFF)
+            );
         } else {
             assert_eq!(board.port_in(0x1C, 0), 0x20);
             assert_eq!(board.port_in(0x31, 0), 0x75);
@@ -695,7 +715,7 @@ fn start_without_a_boot_rom() {
     let mut machine = Machine::new(Model::Aswan, cartridge, boot);
     assert_eq!(machine.cpu.regs, top_v30mz::Registers::RESET);
     assert_eq!(machine.board.port_in(0xA0, 0), 0x04);
-    assert_eq!(machine.board.eeprom.memory[0x76..0x79], [0, 0, 0]);
+    assert_eq!(machine.board.eeprom.memory.bytes()[0x76..0x79], [0, 0, 0]);
 }
 
 // --- Serial port ---------------------------------------------------------
@@ -760,7 +780,7 @@ fn horizontal_timer_position() {
         &mut machine.board,
         &[(0xA4, 0xFF), (0xA5, 0x00), (0xA2, 0x01)],
     );
-    while machine.line_clock < timing::HBLANK_CLOCK {
+    while machine.board.line_clock < timing::HBLANK_CLOCK {
         assert_eq!(machine.board.port_in(0xA8, 0), 0xFF);
         machine.step();
     }
@@ -844,8 +864,16 @@ fn end_frame(board: &mut Board) {
     }
 }
 
-fn row(board: &Board, line: usize) -> &[u16] {
-    &board.picture[line * LINE_DOTS..][..LINE_DOTS]
+/// The colour words of the picture.
+fn dots(board: &Board) -> Vec<u16> {
+    let words = board.picture.bytes().chunks_exact(2);
+    words
+        .map(|word| u16::from_be_bytes([word[0], word[1]]))
+        .collect()
+}
+
+fn row(board: &Board, line: usize) -> Vec<u16> {
+    dots(board)[line * LINE_DOTS..][..LINE_DOTS].to_vec()
 }
 
 /// Shades 0 to 7 in the shade table, and palettes that map colour n to
@@ -963,9 +991,9 @@ fn video_mode_latch() {
     board.write(0xFE08, 0x23, 0);
     board.write(0xFE09, 0xF1, 0);
     end_frame(&mut board);
-    assert!(board.picture.iter().all(|&dot| dot == grey(4)));
+    assert!(dots(&board).iter().all(|&dot| dot == grey(4)));
     end_frame(&mut board);
-    assert!(board.picture.iter().all(|&dot| dot == 0x123));
+    assert!(dots(&board).iter().all(|&dot| dot == 0x123));
 }
 
 /// What a panel shows that is off, asleep, or has a short or endless frame.
@@ -976,7 +1004,7 @@ fn white_panel() {
         board.port_out(0x01, 7, 0);
         write_ports(&mut board, writes);
         end_frame(&mut board);
-        board.picture
+        dots(&board)
     };
     let dark = |picture: &[u16]| picture.iter().take_while(|&&dot| dot == grey(7)).count();
     let white = |picture: &[u16]| picture.iter().filter(|&&dot| dot == 0xFFF).count();
@@ -1063,6 +1091,7 @@ fn samples_of_a_frame() {
         &mut machine.board,
         &[(0x8F, 1), (0x88, 0xFF), (0x90, 1), (0x91, 0x03)],
     );
+    machine.board.set_headphones(false);
     for _ in 0..2 {
         machine.run_frame();
         let samples = machine.board.sound.samples();

@@ -85,7 +85,7 @@ impl Bench {
     fn send(&mut self, units: &[[u32; 8]]) {
         for unit in units {
             self.ta
-                .feed(unit, &mut self.regs, &mut self.memory, &mut self.irq);
+                .feed(unit, &mut self.regs, &mut self.memory[..], &mut self.irq);
         }
     }
 

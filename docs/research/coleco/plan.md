@@ -99,7 +99,7 @@ reach the machine through `top-systems`).
 | PAL1 | S | M1 | 50 Hz console profile and European firmware (U-4000). |
 | DESK1 | M | M4, gap 6 | Desktop: system entry, firmware prompt, keypad, overlays, controller and expansion pickers, strings in `locales/<lang>/coleco.ftl`. |
 | DBG1 | S | M1 | `debug/family/coleco.rs`: board latches, cartridge bank, Super Game Module state, controller lines. |
-| T1 | M | M1 | Project-authored test cartridges (decode, mirrors, latch, spinner pulse, bank latches, module detection) and their expectations. |
+| T1 | M | M1 | Project-authored test cartridges (decode, mirrors, latch, spinner pulse, bank latches, module detection) and their expectations. **Done in #3525**: `testroms/coleco`. |
 | CAT1 | S | CART3, SGM1 | Catalogue rows: board, EEPROM part, required controller and module per hash. |
 | EM1 (optional) | L | gap 4 | Expansion Module #1 as a hosted 2600 unit (U-4013). |
 | PERF1 (optional) | S | M3 | Census entry; Play paths only if the numbers ask. |

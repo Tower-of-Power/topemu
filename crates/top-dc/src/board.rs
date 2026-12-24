@@ -4,7 +4,8 @@
 //! ## Overview
 //!
 //! [`Board`] holds the state of all chips except the processor. The memories
-//! stay with the owner, who lends them as [`Memories`]. The board has no
+//! stay with the owner, who lends them as [`Memories`]: blocks that keep track
+//! of their changes for saved states. The board has no
 //! clock of its own; the owner calls:
 //!
 //! 1. the accesses of the processor (`access.rs`), by physical address;
@@ -51,7 +52,7 @@ use top_holly::spg::Spg;
 use top_holly::ta_bin::TileAccelerator;
 use top_holly::ta_dma::TaDma;
 use top_holly::yuv::YuvConverter;
-use top_state::Pod;
+use top_state::{MemBlock, Pod};
 
 use crate::flash::Flash;
 use crate::sound::Sound;
@@ -59,13 +60,12 @@ use crate::sound::Sound;
 /// The memories of the board. Their sizes are in [`crate::map`]. A shorter
 /// boot or flash ROM reads `FF` past its end, main and sound memory read 0.
 /// The texture memory must have its full size.
-#[derive(Debug)]
 pub struct Memories<'a> {
     pub boot: &'a [u8],
-    pub flash: &'a mut [u8],
-    pub main: &'a mut [u8],
-    pub texture: &'a mut [u8],
-    pub sound: &'a mut [u8],
+    pub flash: &'a mut MemBlock,
+    pub main: &'a mut MemBlock,
+    pub texture: &'a mut MemBlock,
+    pub sound: &'a mut MemBlock,
 }
 
 /// What a register write asks of the owner.
@@ -79,12 +79,29 @@ pub struct Requests {
 
 /// The unit that the drive channel puts together, because a sector need not
 /// be a multiple of it.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct DriveUnit {
     #[id(1)]
     pub(crate) bytes: [u8; bus_dma::UNIT as usize],
     #[id(2)]
+    #[range(0..32)]
     pub(crate) fill: u32,
+}
+
+impl DriveUnit {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            bytes: [0; bus_dma::UNIT as usize],
+            fill: 0,
+        }
+    }
+}
+
+impl Default for DriveUnit {
+    fn default() -> Self {
+        Self::blank()
+    }
 }
 
 /// The chips. The parts are open for viewers and for saved states. After a

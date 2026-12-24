@@ -145,7 +145,7 @@ pub struct Sci {
 }
 pod_struct!(Sci {
     1 => smr: u32,
-    2 => brr: u32,
+    2 => brr: u32 => 0..0x100,
     3 => scr: u32,
     4 => tdr: u32,
     5 => ssr: u32,
@@ -153,15 +153,21 @@ pod_struct!(Sci {
     7 => scmr: u32,
     8 => sptr: u32,
     9 => seen: u32,
-    10 => phase: u32,
+    10 => phase: u32 => 0..4,
     11 => shift: u32,
-    12 => left: u32,
+    12 => left: u32 => 0..0x1000,
     13 => clock: u32,
     14 => sck: u32,
     15 => rxd: u32,
 });
 
 impl Sci {
+    /// Whether the clocks fit the settings. A saved state is checked with it.
+    #[must_use]
+    pub const fn is_valid(&self) -> bool {
+        self.clock < self.divider() && (self.phase == IDLE || self.left != 0)
+    }
+
     /// State after a power-on reset, with idle lines.
     #[must_use]
     pub const fn new() -> Self {

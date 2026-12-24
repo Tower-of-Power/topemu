@@ -120,8 +120,8 @@ pub struct Amplitude {
 
 pod_struct!(Amplitude {
     1 => level: u32,
-    2 => wait: u32,
-    3 => stage: u8,
+    2 => wait: u32 => 0..(1 << AMPLITUDE_FRACTION),
+    3 => stage: u8 => 0..4,
 });
 
 impl Amplitude {
@@ -219,7 +219,7 @@ pub struct Filter {
 
 pod_struct!(Filter {
     1 => level: u32,
-    2 => stage: u8,
+    2 => stage: u8 => 0..4,
 });
 
 impl Filter {

@@ -46,6 +46,7 @@
 
 pub use top_pvr2_format::texture::SIZE;
 use top_pvr2_format::texture::view32_to_view64;
+use top_state::MemBlock;
 
 /// Bytes of the memory block.
 const BYTES: usize = SIZE as usize;
@@ -90,21 +91,53 @@ pub fn read<const N: usize>(memory: &[u8], path: Path, offset: u32) -> [u8; N] {
     out
 }
 
+/// The memory that the chip writes to: plain bytes, or a block that keeps
+/// track of its changes for saved states.
+pub trait TextureMemory {
+    fn bytes(&self) -> &[u8];
+    /// Stores `data` from byte `at` of the memory on.
+    ///
+    /// # Panics
+    ///
+    /// When the memory ends before the data.
+    fn store(&mut self, at: usize, data: &[u8]);
+}
+
+impl TextureMemory for [u8] {
+    fn bytes(&self) -> &[u8] {
+        self
+    }
+
+    fn store(&mut self, at: usize, data: &[u8]) {
+        self[at..at + data.len()].copy_from_slice(data);
+    }
+}
+
+impl TextureMemory for MemBlock {
+    fn bytes(&self) -> &[u8] {
+        self.bytes()
+    }
+
+    fn store(&mut self, at: usize, data: &[u8]) {
+        assert!(self.write(at, data), "the texture memory is too short");
+    }
+}
+
 /// Writes consecutive bytes from `offset` on, which is aligned to their
 /// number, a power of two. A single byte is dropped (quirk 2).
 ///
 /// # Panics
 ///
 /// When `memory` is shorter than [`SIZE`].
-pub fn write(memory: &mut [u8], path: Path, offset: u32, bytes: &[u8]) {
-    debug_assert!(memory.len() >= BYTES);
+pub fn write<M: TextureMemory + ?Sized>(memory: &mut M, path: Path, offset: u32, bytes: &[u8]) {
+    debug_assert!(memory.bytes().len() >= BYTES);
     if bytes.len() < 2 {
         return;
     }
     let mut at = offset;
     for piece in bytes.chunks(4) {
         let place = path.place(at);
-        memory[place..place + piece.len()].copy_from_slice(piece);
+        memory.store(place, piece);
         at = at.wrapping_add(4);
     }
 }

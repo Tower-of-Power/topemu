@@ -24,7 +24,7 @@ const PROFILE: BoardProfile = BoardProfile {
     voice: false,
     ecs: false,
 };
-const FRAME: u64 = 14_934;
+pub(crate) const FRAME: u64 = 14_934;
 
 /// The handler counts frames at `$0150` and turns the picture on. The main
 /// loop counts at `$0200` and in the cartridge RAM at `$9000`, and reads the
@@ -66,7 +66,7 @@ fn firmware() -> Firmware {
     }
 }
 
-fn ram_cartridge() -> Cartridge {
+pub(crate) fn ram_cartridge() -> Cartridge {
     let map = MapDescription {
         ram: vec![RamRange {
             start: 0x9000,
@@ -79,7 +79,7 @@ fn ram_cartridge() -> Cartridge {
 }
 
 /// A container with one page at `$9000` that also takes writes.
-fn intellicart() -> Cartridge {
+pub(crate) fn intellicart() -> Cartridge {
     let mut file = vec![0xa8, 1, !1];
     let mut sealed = |block: &[u8]| {
         file.extend_from_slice(block);
@@ -96,11 +96,11 @@ fn intellicart() -> Cartridge {
     Cartridge::from_intellicart(Intellicart::parse(&file).unwrap())
 }
 
-fn power_on(cartridge: Cartridge) -> System<Intellivision> {
+pub(crate) fn power_on(cartridge: Cartridge) -> System<Intellivision> {
     Intellivision::power_on(PROFILE, firmware(), Some(cartridge), NonZeroU64::MIN).unwrap()
 }
 
-fn run_to(system: &mut System<Intellivision>, cycle: u64) {
+pub(crate) fn run_to(system: &mut System<Intellivision>, cycle: u64) {
     let cut = Time::md(cycle * NTSC_TICKS_PER_CYCLE);
     let mut recovery = system.slot();
     assert!(matches!(
@@ -110,7 +110,7 @@ fn run_to(system: &mut System<Intellivision>, cycle: u64) {
     assert_eq!(system.cut(), cut);
 }
 
-fn hash(system: &mut System<Intellivision>) -> StateHash {
+pub(crate) fn hash(system: &mut System<Intellivision>) -> StateHash {
     let (mut scratch, mut cache) = system.hash_tools();
     system.state_hash(&mut scratch, &mut cache).unwrap()
 }

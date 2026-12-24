@@ -56,6 +56,8 @@
 //!    <https://ws.nesdev.org/wiki/WonderWitch/Flash>
 //! 3. `WSdev` wiki, "Bandai 2003", <https://ws.nesdev.org/wiki/Bandai_2003>
 
+use top_state::{MemBlock, Pod};
+
 /// Bytes of the part.
 pub const BYTES: usize = 0x8_0000;
 /// Sectors the development cartridge protects: the last 64 KiB \[2].
@@ -91,52 +93,91 @@ const fn sectors_of_bank(low: bool) -> u16 {
 }
 
 /// Where the command sequence stands.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[repr(u8)]
 enum Step {
     #[default]
-    Start,
-    Unlock,
-    Command,
+    Start = 0,
+    Unlock = 1,
+    Command = 2,
     /// The next write is the byte to program.
-    Byte,
-    EraseStart,
-    EraseUnlock,
-    EraseCommand,
-    LeaveFast,
+    Byte = 3,
+    EraseStart = 4,
+    EraseUnlock = 5,
+    EraseCommand = 6,
+    LeaveFast = 7,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
 struct Program {
+    #[id(1)]
     offset: u32,
+    #[id(2)]
     value: u8,
+    #[id(3)]
     until: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
 struct Erase {
+    #[id(1)]
     sectors: u16,
+    #[id(2)]
     chip: bool,
     /// More sectors are taken until then.
+    #[id(3)]
     window: u64,
+    #[id(4)]
     until: u64,
     /// Clocks left when the erase was suspended.
+    #[id(5)]
     suspended: Option<u64>,
 }
 
 /// State of the part. The content is the ROM image of the cartridge. Times
 /// are processor clocks since power-on and never go back.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Flash {
     /// One bit per sector that cannot change.
+    #[id(1)]
     pub protected: u16,
+    #[id(2)]
     step: Step,
     /// The bank that answers with codes: true for the low one.
+    #[id(3)]
     codes: Option<bool>,
+    #[id(4)]
     fast: bool,
+    #[id(5)]
     program: Option<Program>,
+    #[id(6)]
     erase: Option<Erase>,
     /// Status bits 6 and 2 as last read.
+    #[id(7)]
     toggles: u8,
+}
+
+impl Default for Flash {
+    fn default() -> Self {
+        Self::POWER_ON
+    }
+}
+
+impl Flash {
+    /// Idle, reading as memory, no sector protected.
+    pub const POWER_ON: Self = Self {
+        protected: 0,
+        step: Step::Start,
+        codes: None,
+        fast: false,
+        program: None,
+        erase: None,
+        toggles: 0,
+    };
+}
+
+fn read_byte(memory: &MemBlock, offset: u32) -> u8 {
+    memory.bytes()[offset as usize]
 }
 
 impl Flash {
@@ -148,6 +189,21 @@ impl Flash {
         }
     }
 
+    /// Whether the part can be in this state after [`Self::run`] at `time`.
+    #[must_use]
+    pub fn valid(&self, time: u64) -> bool {
+        // Longer than any operation, and far from an overflow.
+        let near = |until: u64| until > time && until - time <= 32 * ERASE_SECTOR;
+        self.toggles & !0x44 == 0
+            && self
+                .program
+                .is_none_or(|program| (program.offset as usize) < BYTES && near(program.until))
+            && self.erase.is_none_or(|erase| match erase.suspended {
+                Some(left) => left <= 32 * ERASE_SECTOR,
+                None => near(erase.until) && erase.window <= erase.until,
+            })
+    }
+
     /// Nothing but plain data can be read.
     #[must_use]
     pub const fn is_quiet(&self) -> bool {
@@ -155,12 +211,14 @@ impl Flash {
     }
 
     /// Completes what is over at `time`.
-    pub fn run(&mut self, time: u64, memory: &mut [u8]) {
+    pub fn run(&mut self, time: u64, memory: &mut MemBlock) {
         if let Some(program) = self.program
             && program.until <= time
         {
             if self.protected & 1 << sector(program.offset) == 0 {
-                memory[program.offset as usize] &= program.value;
+                let value = read_byte(memory, program.offset) & program.value;
+                let stored = memory.set(program.offset as usize, value);
+                debug_assert!(stored);
             }
             self.program = None;
         }
@@ -170,7 +228,9 @@ impl Flash {
         {
             for (number, range) in SECTOR_STARTS.windows(2).enumerate() {
                 if erase.sectors & !self.protected & 1 << number != 0 {
-                    memory[range[0] as usize..range[1] as usize].fill(0xFF);
+                    let bytes = (range[1] - range[0]) as usize;
+                    let stored = memory.fill(range[0] as usize, bytes, 0xFF);
+                    debug_assert!(stored);
                 }
             }
             self.erase = None;
@@ -217,7 +277,7 @@ impl Flash {
     }
 
     /// A write to the part.
-    pub fn write(&mut self, offset: u32, value: u8, time: u64, memory: &mut [u8]) {
+    pub fn write(&mut self, offset: u32, value: u8, time: u64, memory: &mut MemBlock) {
         self.run(time, memory);
         if self.program.is_some() {
             return;
@@ -289,7 +349,7 @@ impl Flash {
     }
 
     /// A read of the part.
-    pub fn read(&mut self, offset: u32, time: u64, memory: &mut [u8]) -> u8 {
+    pub fn read(&mut self, offset: u32, time: u64, memory: &mut MemBlock) -> u8 {
         self.run(time, memory);
         let low = low_bank(offset);
         let number = sector(offset);
@@ -322,6 +382,6 @@ impl Flash {
                 _ => 0,
             };
         }
-        memory[offset as usize]
+        read_byte(memory, offset)
     }
 }
