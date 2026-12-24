@@ -84,8 +84,8 @@ impl Program {
             (5, 0x03e5_2239),
             (6, 525),
             (7, 3093),
-            (8, 3093 << 16 | 3093),
-            (9, 108 << 16 | 748),
+            (8, 0x0c15_0c15),
+            (9, 0x006c_02ec),
             (10, 0x025 << 16 | 0x1ff),
             (12, 0x200),
             (13, 0),
@@ -366,7 +366,10 @@ fn media_go_in_and_come_out() {
     with_save.save = Some(vec![7; 512]);
     let mut session = N64Session::boot(with_save, NonZeroU64::MIN).unwrap();
     assert_eq!(session.cartridge_save(), [7; 512]);
-    let contents = Box::new([9; top_core::n64::CONTROLLER_PAK_BYTES]);
+    let contents = <Box<[u8; top_core::n64::CONTROLLER_PAK_BYTES]>>::try_from(
+        vec![9; top_core::n64::CONTROLLER_PAK_BYTES],
+    )
+    .unwrap();
     session.set_pak(0, Some(Pak::Memory(&contents))).unwrap();
     assert_eq!(session.controller_pak(0), Some(&contents[..]));
     // A pak without a motor declares nothing.
