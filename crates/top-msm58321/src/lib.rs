@@ -444,6 +444,12 @@ impl Msm58321 {
         }
     }
 
+    /// The levels of the control pins.
+    #[must_use]
+    pub const fn control(&self) -> Control {
+        self.control
+    }
+
     /// True when the fields are a state that running code can reach, for the
     /// owning machine to check when it loads one.
     #[must_use]

@@ -581,9 +581,9 @@
 //! 90. **Clock chip.** A write to port `0070h` puts bits 3-0 on the data
 //!     lines, and port `0080h` drives the pins: bit 7 both chip selects, bit 2
 //!     READ, bit 1 WRITE, bit 0 ADDRESS WRITE. Port `0070h` reads the data in
-//!     bits 3-0 and, in bit 7, the `BUSY` pin: 1 while the clock is ready, also
-//!     without the chip select. `consensus` \[2]\[3]\[4]\[5]; bits 6-4 read
-//!     zero, `consensus` \[3]\[4]\[5]. The data bits read zero while the chip
+//!     bits 3-0 and, in bit 7, the `BUSY` pin: 1 while the clock is ready.
+//!     `consensus` \[2]\[3]\[4]\[5]. Bits 6-4 read zero, `consensus`
+//!     \[3]\[4]\[5], and bit 7 needs no chip select, `consensus` \[3]\[4]. The data bits read zero while the chip
 //!     drives nothing, `single-source (Geartowns)` (U-4760). Port `0080h`
 //!     reads `FFh`, `consensus` \[3]\[4]. That STOP is tied low, and that a
 //!     board reset clears the two latches and not the time, is `inferred`.

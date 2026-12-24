@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-// The access sequences are those of the hardware tests (FMT), and so are the
-// widths: `READY` low for 427 us, the seconds pulse 244 us after it falls and
-// 122 us long.
+// The access sequences are those of the hardware tests (FMT). The widths are
+// those of the data sheet: `READY` low for 427 us, the seconds pulse 244 us
+// after it falls and 122 us long.
 use super::*;
 use crate::clock::{GRID_HZ, MICROSECOND};
 
@@ -100,7 +100,7 @@ fn any_split_of_the_time_gives_the_same_clock() {
 }
 
 #[test]
-fn ready_and_the_seconds_pulse_have_the_measured_widths() {
+fn ready_and_the_seconds_pulse_have_the_widths_of_the_data_sheet() {
     let mut rtc = running();
     rtc.write(0x80, 0x80);
     rtc.write(0x70, 0x0e);
@@ -132,11 +132,12 @@ fn data_bits_are_zero_while_the_chip_drives_nothing() {
     let mut rtc = running();
     write_digit(&mut rtc, 0, 9);
     for command in [0x00, 0x04, 0x80] {
+        // Straight from a read, so that a level kept from it would show.
+        rtc.write(0x80, 0x84);
+        assert_eq!(rtc.read(0x70), 0x89);
         rtc.write(0x80, command);
         assert_eq!(rtc.read(0x70), 0x80, "command {command:02x}");
     }
-    rtc.write(0x80, 0x84);
-    assert_eq!(rtc.read(0x70), 0x89);
 }
 
 #[test]
@@ -160,11 +161,12 @@ fn strobes_are_levels() {
     assert_eq!(rtc.time().minute, 7);
     // Bits 7-4 of the data port and 6-3 of the command port go nowhere.
     rtc.write(0x70, 0xf3);
-    rtc.write(0x80, 0xfa);
     assert_eq!(rtc.time().minute, 3);
     rtc.write(0x80, 0xf8);
     rtc.write(0x70, 8);
     assert_eq!(rtc.time().minute, 3);
+    rtc.write(0x80, 0xfa);
+    assert_eq!(rtc.time().minute, 8);
 }
 
 #[test]
@@ -186,6 +188,29 @@ fn the_command_port_reads_open() {
     let mut rtc = running();
     rtc.write(0x80, 0x84);
     assert_eq!(rtc.read(0x80), 0xff);
+}
+
+#[test]
+fn a_loaded_state_must_have_pins_that_the_board_can_drive() {
+    let selected = control(0x80);
+    let levels = [
+        Control {
+            stop: true,
+            ..selected
+        },
+        Control {
+            cs2: false,
+            ..selected
+        },
+    ];
+    for level in levels {
+        let mut rtc = Rtc::new();
+        rtc.chip.set_control(level);
+        assert!(rtc.validate(0).is_err(), "{level:?}");
+    }
+    let mut rtc = Rtc::new();
+    rtc.chip.set_test(true);
+    assert!(rtc.validate(0).is_err());
 }
 
 #[test]

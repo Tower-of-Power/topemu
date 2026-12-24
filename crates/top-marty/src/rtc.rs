@@ -93,7 +93,10 @@ impl Rtc {
     /// # Errors
     /// No sequence of accesses leads to the state.
     pub fn validate(&self, now: u64) -> Result<(), StateError> {
-        if self.now == now && self.chip.valid() {
+        // The board has one bit for both chip selects, and STOP and TEST low.
+        let pins = self.chip.control();
+        let wired = pins.cs1 == pins.cs2 && !pins.stop && !self.chip.test();
+        if self.now == now && wired && self.chip.valid() {
             Ok(())
         } else {
             Err(StateError::InvalidScalar)
