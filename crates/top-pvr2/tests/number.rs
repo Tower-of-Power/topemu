@@ -49,8 +49,13 @@ fn arithmetic_and_order() {
 fn whole_parts() {
     for value in VALUES {
         assert_eq!(real(value).whole(), value as u32, "{value}");
+        assert_eq!(real(value).truncated(), value as i32, "{value}");
     }
     assert_eq!(Real::from_whole(2047), real(2047.0));
+    for (exponent, value) in [(0, 1.0), (7, 128.0), (-126, f32::MIN_POSITIVE)] {
+        assert_eq!(Real::power_of_two(exponent), real(value));
+    }
+    assert_eq!(Real::power_of_two(-128), real(f32::MIN_POSITIVE / 4.0));
     assert_eq!(Real::HALF, real(0.5));
     assert_eq!(Real::ONE, real(1.0));
     assert_eq!(Real::INFINITY, real(f32::INFINITY));

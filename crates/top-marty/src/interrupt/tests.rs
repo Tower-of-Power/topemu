@@ -26,7 +26,6 @@ fn end_of_interrupt(lines: &mut Interrupts, vector: u8) {
 fn every_source_raises_its_line() {
     for (line, vector) in [
         (Line::Keyboard, 0x41),
-        (Line::Serial, 0x42),
         (Line::Floppy, 0x46),
         (Line::Cd, 0x49),
         (Line::Sound, 0x4d),

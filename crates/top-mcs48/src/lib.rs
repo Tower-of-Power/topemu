@@ -226,6 +226,7 @@
 mod alu;
 mod bus;
 mod cpu;
+mod disasm;
 mod exec;
 mod table;
 
@@ -234,6 +235,7 @@ mod tests;
 
 pub use bus::{Bus, ExpanderOp, Fetch, Inputs, Port, ProgramSource};
 pub use cpu::{Mcs48, Model, Phase, RAM_MAX, Registers, Step, TimerMode};
+pub use disasm::Instruction;
 pub use table::{Entry, Mnemonic, Operand, TABLE, decode};
 
 /// Oscillator periods per machine cycle (state clock = oscillator ÷ 3,

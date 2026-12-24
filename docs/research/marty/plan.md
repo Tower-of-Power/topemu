@@ -233,7 +233,7 @@ No kernel gap; opens when SOC2, PIC1 and DMA1 are closed.
 | 70 | PAD2: mouse | S | PAD1 |
 | 71 | KEY1: keyboard controller | M | SOC2, IRQ1 |
 | 72 | KEY2: keyboard key map and repeat | S | KEY1 |
-| 73 | SER1: serial port wiring | S | UART1, IRQ1 |
+| 73 | SER1: the console has no serial port: open ports, no interrupt 2 | S | IRQ1 |
 | 74 | BOOT1: firmware manifest per model: roles, byte order, part hashes, optional parts | M | SOC1 |
 | 75 | FW1: research: does the free system ROM start on the console map | S | BOOT1 |
 

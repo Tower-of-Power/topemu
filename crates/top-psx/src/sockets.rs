@@ -136,6 +136,12 @@ impl FrontSockets {
         self.cards[slot] = card;
     }
 
+    /// The cards.
+    #[must_use]
+    pub const fn cards(&self) -> [Option<MemoryCard>; 2] {
+        self.cards
+    }
+
     /// The shared lines.
     #[must_use]
     pub const fn lines(&self) -> FrontLines {
@@ -179,16 +185,14 @@ impl FrontSockets {
     }
 
     /// Exchanges one byte with the devices of the selected port. `memory`
-    /// holds the contents of the two cards; a card without contents does not
-    /// answer.
-    pub fn exchange(&mut self, sent: u8, memory: [Option<&mut CardMemory>; 2]) -> u8 {
+    /// holds the contents of the two cards.
+    pub fn exchange(&mut self, sent: u8, memory: &mut [CardMemory; 2]) -> u8 {
         let port = usize::from(self.lines.selected);
         let pad = match self.pads.get_mut(port) {
             Some(Some(pad)) => pad.exchange(sent),
             _ => Answer::NONE,
         };
-        let contents = memory.into_iter().nth(port).flatten();
-        let card = match (self.cards.get_mut(port), contents) {
+        let card = match (self.cards.get_mut(port), memory.get_mut(port)) {
             (Some(Some(card)), Some(contents)) => card.exchange(sent, contents),
             _ => Answer::NONE,
         };

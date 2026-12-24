@@ -1,0 +1,1024 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Host sampling of the devices that declare their controls (ADR-0065 §5).
+//!
+//! One latch serves every declared device, on any port or socket. It has no
+//! family branch: ranges, bits and slots come from the declaration, and only
+//! integers in the guest's units leave this module.
+//!
+//! # Rules
+//!
+//! 1. A device gets at most one event per field, and only when its sample
+//!    differs from the last one the session accepted or has motion. After a
+//!    load it always gets one.
+//! 2. An event that is not accepted changes nothing here, so the next field
+//!    sends the sample again, with its motion.
+//! 3. The position of a control that stays lives here with its fraction. After
+//!    a load, a rewind, a movie or a device change it is read again from the
+//!    machine.
+//! 4. Speeds are per guest field. Fast forward does not change them.
+//! 5. A session with a declared device takes all its input here. Its pointer
+//!    goes out in every field as a `Gun` event, for each port that declares
+//!    one and for port 0 of a session with a contact pointer. Light sources
+//!    are not sampled yet.
+//! 6. The declared keys of a device are read in [`keys`], beside its controls.
+//!
+//! # Default bindings
+//!
+//! They come from the hints. A stick axis and a knob also take the direction
+//! or shoulder buttons that the device leaves free, so that a player without
+//! sticks can use them. Buttons bring the keys of the `RetroPad` layout. A
+//! stick places a control that stays; it turns it only when the player asks
+//! (decision Q5). The console's own knobs have no default: the first player's
+//! sticks belong to the device in the port.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+use top_host_api::controls::{
+    AXES, Axis, ControlKind, DeviceControls, DeviceInput, Direction, Hint, Rest, Side,
+};
+use top_host_api::{DeviceKeys, DevicePath, EventError, HostEvent, HostEventKind, PortSet, Time};
+
+use super::{
+    A5200_DEAD_ZONE, Button, Control, HOST_BUTTONS, Input, Layout, Port, StickCalibration, Sticks,
+    Triggers, apply_change,
+};
+
+mod keys;
+
+/// Ports looked at for declared devices.
+const PORTS: u32 = 8;
+/// Sockets looked at on each unit.
+const SOCKETS: u8 = 8;
+/// Fields a control needs from one end to the other at full speed.
+const SWEEP_FIELDS: f64 = 60.0;
+/// Fields a relative control needs for one turn at full speed.
+const TURN_FIELDS: f64 = 30.0;
+/// Mouse counts from one end of an absolute control to the other.
+const MOUSE_SWEEP: f64 = 1024.0;
+/// Mouse counts of one turn of a relative control.
+const MOUSE_TURN: f64 = 200.0;
+/// What a position moved by the mouse keeps in each field without motion.
+const MOUSE_RETURN: f64 = 0.875;
+/// An action turns on at this part of the travel.
+const PRESS: f64 = 0.5;
+/// It turns off below this one.
+const RELEASE: f64 = 0.4;
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Side")]
+enum SideName {
+    Left,
+    Right,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Axis")]
+enum AxisName {
+    X,
+    Y,
+}
+
+/// The host movement that drives an axis.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub enum AxisSource {
+    #[default]
+    None,
+    Stick {
+        slot: u8,
+        #[serde(with = "SideName")]
+        stick: Side,
+        #[serde(with = "AxisName")]
+        axis: Axis,
+    },
+    Trigger {
+        slot: u8,
+        #[serde(with = "SideName")]
+        side: Side,
+    },
+    Mouse(#[serde(with = "AxisName")] Axis),
+    /// Two controls: towards `low` and towards `high`.
+    Controls {
+        low: Control,
+        high: Control,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AxisBinding {
+    pub source: AxisSource,
+    #[serde(default)]
+    pub invert: bool,
+    /// Percent of travel.
+    #[serde(default = "dead_zone")]
+    pub dead_zone: u8,
+    /// Percent; 100 is the declared scale.
+    #[serde(default = "sensitivity")]
+    pub sensitivity: u16,
+    /// A stick turns the control instead of placing it.
+    #[serde(default)]
+    pub turn: bool,
+}
+
+const fn dead_zone() -> u8 {
+    A5200_DEAD_ZONE
+}
+
+const fn sensitivity() -> u16 {
+    100
+}
+
+impl Default for AxisBinding {
+    fn default() -> Self {
+        Self {
+            source: AxisSource::None,
+            invert: false,
+            dead_zone: dead_zone(),
+            sensitivity: sensitivity(),
+            turn: false,
+        }
+    }
+}
+
+impl From<AxisSource> for AxisBinding {
+    fn from(source: AxisSource) -> Self {
+        Self {
+            source,
+            ..Self::default()
+        }
+    }
+}
+
+/// One thing on the host that drives a declared control. On an axis, a plain
+/// control pushes towards its high end.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum HostSource {
+    Control(Control),
+    Axis(AxisBinding),
+}
+
+/// The settings name of one declared control.
+#[must_use]
+pub fn option_key(path: DevicePath, device: &str, control: &str) -> String {
+    format!("input.{}", row_key(path, device, control))
+}
+
+fn row_key(path: DevicePath, device: &str, control: &str) -> String {
+    use std::fmt::Write as _;
+    let mut place = if path.port == DevicePath::CONSOLE.port {
+        "console".to_owned()
+    } else {
+        path.port.to_string()
+    };
+    for socket in path.sockets.into_iter().take_while(|&socket| socket != 0) {
+        let _ = write!(place, "-{socket}");
+    }
+    format!("{device}.{place}.{control}")
+}
+
+/// The stored bindings of the declared controls. A control without a row here
+/// has its default bindings.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DeclaredBindings(BTreeMap<String, Vec<HostSource>>);
+
+impl DeclaredBindings {
+    /// Take one setting. Its value is one source, a list of them, or `null`
+    /// for a control without any. Returns whether it is such a setting.
+    pub fn read(&mut self, key: &str, value: &str) -> bool {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Row {
+            Many(Vec<HostSource>),
+            One(Option<HostSource>),
+        }
+        let Some(name) = key.strip_prefix("input.") else {
+            return false;
+        };
+        let mut parts = name.split('.');
+        let (Some(_), Some(_), Some(control), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return false;
+        };
+        // An action of the older settings is a number, and no control has the
+        // name of the strength of the motors.
+        if control == "vibration" || !control.bytes().any(|byte| byte.is_ascii_lowercase()) {
+            return false;
+        }
+        let Ok(row) = serde_json::from_str(value) else {
+            return false;
+        };
+        let row = match row {
+            Row::Many(row) => row,
+            Row::One(row) => row.into_iter().collect(),
+        };
+        self.0.insert(name.to_owned(), row);
+        true
+    }
+}
+
+/// A device that declares controls, keys or both, at the cut of a field.
+#[derive(Clone, Debug)]
+pub(crate) struct Declared {
+    path: DevicePath,
+    controls: Option<&'static DeviceControls>,
+    keys: Option<&'static DeviceKeys>,
+    state: Option<DeviceInput>,
+}
+
+/// The declared devices of a session: the console first, then each port with
+/// the units plugged into it.
+pub(crate) fn declared_devices(ports: &dyn PortSet) -> Vec<Declared> {
+    fn visit(ports: &dyn PortSet, path: DevicePath, found: &mut Vec<Declared>) {
+        let (controls, keys) = (ports.controls(path), ports.keys(path));
+        if controls.is_some() || keys.is_some() {
+            found.push(Declared {
+                path,
+                controls,
+                keys,
+                state: ports.device_state(path),
+            });
+        }
+        let Some(depth) = path.sockets.iter().position(|&socket| socket == 0) else {
+            return;
+        };
+        for socket in 1..=SOCKETS {
+            let mut inner = path;
+            inner.sockets[depth] = socket;
+            if !ports.socket_devices(inner).is_empty() {
+                visit(ports, inner, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for port in [DevicePath::CONSOLE.port].into_iter().chain(0..PORTS) {
+        visit(ports, DevicePath::port(port), &mut found);
+    }
+    found
+}
+
+/// The unit that holds this one.
+fn parent(path: DevicePath) -> Option<DevicePath> {
+    let last = path.sockets.iter().rposition(|&socket| socket != 0)?;
+    let mut outer = path;
+    outer.sockets[last] = 0;
+    Some(outer)
+}
+
+/// The host player of each device. A port has the player of its number, or a
+/// later one when a multitap before it holds more. The console and a device
+/// with a pointer belong to the first player, who has the mouse. A unit in a
+/// declared device belongs to the player of that device.
+fn players(devices: &[Declared]) -> Vec<u8> {
+    let mut next = 0;
+    let mut players: Vec<u8> = Vec::with_capacity(devices.len());
+    for device in devices {
+        let controls = device.controls.map_or(&[][..], |device| device.controls);
+        let points = controls.iter().any(|control| {
+            matches!(control.kind, ControlKind::Pointer { .. }) || control.hint == Hint::Light
+        });
+        let held = parent(device.path)
+            .and_then(|outer| devices.iter().position(|other| other.path == outer))
+            .and_then(|outer| players.get(outer).copied());
+        let player = if let Some(player) = held {
+            player
+        } else if points
+            || device.path == DevicePath::CONSOLE
+            || controls.is_empty() && device.keys.is_none()
+        {
+            0
+        } else {
+            let player = next.max(u8::try_from(device.path.port).unwrap_or(u8::MAX));
+            next = player.saturating_add(1);
+            player
+        };
+        players.push(player);
+    }
+    players
+}
+
+/// What a player has to give to a device.
+struct Seat {
+    player: u8,
+    /// The player's keys, by pad button.
+    keys: Vec<super::Binding>,
+    /// Pad buttons that a control or a key of the device has.
+    taken: BTreeSet<Button>,
+}
+
+impl Seat {
+    fn new(controls: &DeviceControls, keys: Option<&DeviceKeys>, player: u8) -> Self {
+        let port = [Port::One, Port::Two].get(usize::from(player)).copied();
+        Self {
+            player,
+            keys: Layout::Libretro
+                .defaults()
+                .into_iter()
+                .filter(|row| Some(row.port) == port && row.control.is_key())
+                .collect(),
+            taken: controls
+                .controls
+                .iter()
+                .map(|control| control.hint)
+                .chain(
+                    keys.into_iter()
+                        .flat_map(|keys| keys.keys)
+                        .map(|key| key.hint),
+                )
+                .filter_map(|hint| match hint {
+                    Hint::Pad(id) => HOST_BUTTONS.get(usize::from(id)).copied(),
+                    _ => None,
+                })
+                .collect(),
+        }
+    }
+
+    fn pad(&self, button: Button) -> Control {
+        Control::Gamepad(self.player, button)
+    }
+
+    fn key(&self, button: Button) -> Option<Control> {
+        self.keys
+            .iter()
+            .find(|row| row.button == button)
+            .map(|row| row.control)
+    }
+
+    /// The pad button and its key.
+    fn button(&self, button: Button) -> Vec<HostSource> {
+        [Some(self.pad(button)), self.key(button)]
+            .into_iter()
+            .flatten()
+            .map(HostSource::Control)
+            .collect()
+    }
+
+    /// Two buttons the device leaves free, as an axis.
+    fn spare(&mut self, low: Button, high: Button) -> Vec<HostSource> {
+        if self.taken.contains(&low) || self.taken.contains(&high) {
+            return Vec::new();
+        }
+        self.taken.extend([low, high]);
+        [
+            Some((self.pad(low), self.pad(high))),
+            self.key(low).zip(self.key(high)),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|(low, high)| HostSource::Axis(AxisSource::Controls { low, high }.into()))
+        .collect()
+    }
+
+    fn stick(&self, stick: Side, axis: Axis) -> AxisBinding {
+        AxisSource::Stick {
+            slot: self.player,
+            stick,
+            axis,
+        }
+        .into()
+    }
+
+    /// The mouse, which only the first player has.
+    fn mouse(&self, axis: Axis) -> Option<HostSource> {
+        (self.player == 0).then(|| HostSource::Axis(AxisSource::Mouse(axis).into()))
+    }
+}
+
+const fn directions(axis: Axis) -> (Button, Button) {
+    match axis {
+        Axis::X => (Button::Left, Button::Right),
+        Axis::Y => (Button::Up, Button::Down),
+    }
+}
+
+/// The default sources of every control, in declaration order.
+fn defaults(
+    path: DevicePath,
+    controls: &DeviceControls,
+    keys: Option<&DeviceKeys>,
+    player: u8,
+) -> Vec<Vec<HostSource>> {
+    let mut seat = Seat::new(controls, keys, player);
+    let left_stick = controls
+        .controls
+        .iter()
+        .any(|control| matches!(control.hint, Hint::Stick { index: 0, .. }));
+    let mut knobs = [Axis::X, Axis::Y].into_iter();
+    controls
+        .controls
+        .iter()
+        .map(|control| {
+            let mut row = Vec::new();
+            match control.hint {
+                Hint::Pad(id) => {
+                    if let Some(&button) = HOST_BUTTONS.get(usize::from(id)) {
+                        row = seat.button(button);
+                    }
+                }
+                Hint::SecondPad(direction) => {
+                    let (axis, invert) = match direction {
+                        Direction::Up => (Axis::Y, true),
+                        Direction::Down => (Axis::Y, false),
+                        Direction::Left => (Axis::X, true),
+                        Direction::Right => (Axis::X, false),
+                    };
+                    row.push(HostSource::Axis(AxisBinding {
+                        invert,
+                        ..seat.stick(Side::Right, axis)
+                    }));
+                }
+                Hint::Stick { index, axis } => {
+                    if let Some(&side) = [Side::Left, Side::Right].get(usize::from(index)) {
+                        row.push(HostSource::Axis(seat.stick(side, axis)));
+                    }
+                    if matches!(control.kind, ControlKind::Relative { .. }) {
+                        row.extend(seat.mouse(axis));
+                    }
+                    let (low, high) = if index == 0 {
+                        directions(axis)
+                    } else {
+                        (Button::L, Button::R)
+                    };
+                    row.extend(seat.spare(low, high));
+                }
+                Hint::Trigger(side) => {
+                    row.push(HostSource::Axis(
+                        AxisSource::Trigger { slot: player, side }.into(),
+                    ));
+                    let button = match side {
+                        Side::Left => Button::L,
+                        Side::Right => Button::R,
+                    };
+                    if seat.taken.insert(button) {
+                        row.extend(seat.button(button));
+                    }
+                }
+                // The sticks and the mouse belong to the devices in the ports.
+                Hint::Knob | Hint::Spin if path != DevicePath::CONSOLE => {
+                    if let Some(axis) = knobs.next() {
+                        if !left_stick {
+                            row.push(HostSource::Axis(seat.stick(Side::Left, axis)));
+                        }
+                        row.extend(seat.mouse(axis));
+                        let (low, high) = directions(axis);
+                        row.extend(seat.spare(low, high));
+                    }
+                }
+                Hint::Knob | Hint::Spin | Hint::Light | Hint::None => {}
+            }
+            row
+        })
+        .collect()
+}
+
+/// The guest value of a host fraction from -1 to 1. Zero is the rest of a
+/// control that has one; the ends are `low` and `high`.
+fn quantise(value: f64, low: i32, high: i32, rest: Rest) -> i32 {
+    let value = value.clamp(-1.0, 1.0);
+    let (low, high) = (f64::from(low), f64::from(high));
+    let place = match rest {
+        Rest::Springs(rest) => {
+            let rest = f64::from(rest);
+            let end = if value < 0.0 { low } else { high };
+            rest + (end - rest) * value.abs()
+        }
+        Rest::Stays => low + (high - low) * f64::midpoint(value, 1.0),
+    };
+    whole(place.round())
+}
+
+/// The host fraction of a guest value on a control that stays.
+fn fraction(value: i32, low: i32, high: i32) -> f64 {
+    let (low, high) = (f64::from(low), f64::from(high));
+    (f64::from(value) - low) / (high - low) * 2.0 - 1.0
+}
+
+#[allow(clippy::cast_possible_truncation)] // Whole, and saturated at the ends.
+fn whole(value: f64) -> i32 {
+    value as i32
+}
+
+/// What one source says in this field.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Reading {
+    /// The place of a stick, -1 to 1.
+    Lean(f64),
+    /// The travel of a trigger, 0 to 1, or to -1 when inverted.
+    Pull(f64),
+    /// The end that the buttons hold: -1, 0 or 1. The sensitivity is for a
+    /// control that they turn.
+    Held { end: f64, sensitivity: f64 },
+    /// Mouse counts since the last field.
+    Motion(f64),
+}
+
+impl Reading {
+    /// The part of the whole travel, or of a turn, that a control moves in
+    /// one field: at full speed it takes `fields`, and `counts` of the mouse.
+    fn motion(self, fields: f64, counts: f64) -> f64 {
+        match self {
+            Self::Lean(speed) | Self::Pull(speed) => speed / fields,
+            Self::Held { end, sensitivity } => end * sensitivity / fields,
+            Self::Motion(moved) => moved / counts,
+        }
+    }
+}
+
+/// The host's controls in one field.
+struct Host<'a> {
+    pressed: &'a BTreeSet<Control>,
+    /// Controls that went down since the last field, released again or not.
+    edges: &'a BTreeSet<Control>,
+    sticks: Sticks,
+    triggers: Triggers,
+    mouse: [i16; 2],
+}
+
+impl Host<'_> {
+    fn on(&self, control: Control) -> bool {
+        self.pressed.contains(&control) || self.edges.contains(&control)
+    }
+
+    fn read(&self, source: HostSource) -> Reading {
+        let binding = match source {
+            HostSource::Control(control) => {
+                return Reading::Held {
+                    end: f64::from(u8::from(self.on(control))),
+                    sensitivity: 1.0,
+                };
+            }
+            HostSource::Axis(binding) => binding,
+        };
+        let sign = if binding.invert { -1.0 } else { 1.0 };
+        let sensitivity = f64::from(binding.sensitivity) / 100.0;
+        let scale = sensitivity * sign;
+        match binding.source {
+            AxisSource::None => Reading::Lean(0.0),
+            AxisSource::Stick { slot, stick, axis } => {
+                let [lx, ly, rx, ry] = self
+                    .sticks
+                    .get(usize::from(slot))
+                    .copied()
+                    .unwrap_or_default();
+                let raw = match stick {
+                    Side::Left => [lx, ly],
+                    Side::Right => [rx, ry],
+                };
+                let [x, y] = StickCalibration::default().shape(raw, binding.dead_zone);
+                let value = match axis {
+                    Axis::X => x,
+                    Axis::Y => y,
+                };
+                Reading::Lean((f64::from(value) * scale).clamp(-1.0, 1.0))
+            }
+            AxisSource::Trigger { slot, side } => {
+                let [left, right] = self
+                    .triggers
+                    .get(usize::from(slot))
+                    .copied()
+                    .unwrap_or_default();
+                let raw = match side {
+                    Side::Left => left,
+                    Side::Right => right,
+                };
+                let travel = (f64::from(raw) / f64::from(i16::MAX)).clamp(0.0, 1.0);
+                let dead = f64::from(binding.dead_zone.min(90)) / 100.0;
+                let travel = ((travel - dead) / (1.0 - dead)).max(0.0);
+                Reading::Pull((travel * scale).clamp(-1.0, 1.0))
+            }
+            AxisSource::Mouse(axis) => {
+                let [x, y] = self.mouse;
+                let counts = match axis {
+                    Axis::X => x,
+                    Axis::Y => y,
+                };
+                Reading::Motion(f64::from(counts) * scale)
+            }
+            AxisSource::Controls { low, high } => Reading::Held {
+                end: sign
+                    * (f64::from(u8::from(self.on(high))) - f64::from(u8::from(self.on(low)))),
+                sensitivity,
+            },
+        }
+    }
+}
+
+/// One source of one control, with what it needs from the last field.
+#[derive(Clone, Debug)]
+struct Line {
+    source: HostSource,
+    /// Where a source that places a control was. It moves the control only
+    /// when it moves itself, so that a loaded position stays.
+    last: Option<f64>,
+    /// Whether the source holds its action on.
+    on: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Device {
+    path: DevicePath,
+    controls: &'static DeviceControls,
+    keys: Option<&'static DeviceKeys>,
+    player: u8,
+    /// The sources of each control, in declaration order.
+    lines: Vec<Vec<Line>>,
+    /// The sample the session accepted last.
+    accepted: Option<DeviceInput>,
+    /// By slot: the fraction of an absolute control, or the counts of a
+    /// relative one that wait to be sent.
+    held: [f64; AXES],
+    latched: u32,
+    /// Take the positions from the machine before the next sample.
+    stale: bool,
+}
+
+impl Device {
+    fn new(seen: &Declared, controls: &'static DeviceControls, player: u8) -> Self {
+        Self {
+            path: seen.path,
+            controls,
+            keys: seen.keys,
+            player,
+            lines: Vec::new(),
+            accepted: None,
+            held: [0.0; AXES],
+            latched: 0,
+            stale: true,
+        }
+    }
+
+    fn is(&self, seen: &Declared, controls: &DeviceControls, player: u8) -> bool {
+        self.path == seen.path
+            && self.controls == controls
+            && self.keys == seen.keys
+            && self.player == player
+    }
+
+    fn bind(&mut self, bindings: &DeclaredBindings) {
+        let defaults = defaults(self.path, self.controls, self.keys, self.player);
+        self.lines = self
+            .controls
+            .controls
+            .iter()
+            .zip(defaults)
+            .map(|(control, defaults)| {
+                bindings
+                    .0
+                    .get(&row_key(self.path, self.controls.key, control.key))
+                    .cloned()
+                    .unwrap_or(defaults)
+                    .into_iter()
+                    .map(|source| Line {
+                        source,
+                        last: None,
+                        on: false,
+                    })
+                    .collect()
+            })
+            .collect();
+    }
+
+    /// Take the positions the machine holds.
+    fn recall(&mut self, state: Option<DeviceInput>) {
+        self.stale = false;
+        self.accepted = None;
+        for line in self.lines.iter_mut().flatten() {
+            line.last = None;
+        }
+        for control in self.controls.controls {
+            match control.kind {
+                ControlKind::Action {
+                    bit,
+                    latching: true,
+                } => {
+                    if let Some(state) = state {
+                        self.latched = (self.latched & !(1 << bit)) | (state.actions & (1 << bit));
+                    }
+                }
+                ControlKind::Absolute {
+                    slot,
+                    low,
+                    high,
+                    rest: Rest::Stays,
+                } => {
+                    if let Some(state) = state {
+                        let slot = usize::from(slot);
+                        self.held[slot] = fraction(state.axes[slot], low, high);
+                    }
+                }
+                ControlKind::Absolute { slot, .. } | ControlKind::Relative { slot, .. } => {
+                    self.held[usize::from(slot)] = 0.0;
+                }
+                ControlKind::Action { .. } | ControlKind::Pointer { .. } => {}
+            }
+        }
+    }
+
+    fn sample(&mut self, host: &Host<'_>) -> DeviceInput {
+        let mut input = DeviceInput::default();
+        for (control, lines) in self.controls.controls.iter().zip(&mut self.lines) {
+            match control.kind {
+                ControlKind::Action { bit, latching } => {
+                    let (level, pressed) = action(lines, host);
+                    if latching {
+                        self.latched ^= u32::from(pressed) << bit;
+                        input.actions |= self.latched & (1 << bit);
+                    } else {
+                        input.actions |= u32::from(level) << bit;
+                    }
+                }
+                ControlKind::Absolute {
+                    slot,
+                    low,
+                    high,
+                    rest,
+                } => {
+                    let slot = usize::from(slot);
+                    let held = &mut self.held[slot];
+                    let value = match rest {
+                        Rest::Springs(_) => spring(lines, host, held),
+                        Rest::Stays => {
+                            stay(lines, host, held);
+                            *held
+                        }
+                    };
+                    input.axes[slot] = quantise(value, low, high, rest);
+                }
+                ControlKind::Relative { slot, per_turn } => {
+                    let slot = usize::from(slot);
+                    self.held[slot] += turns(lines, host) * f64::from(per_turn);
+                    input.axes[slot] = whole(self.held[slot].trunc());
+                }
+                ControlKind::Pointer { .. } => {}
+            }
+        }
+        input
+    }
+
+    fn moves(&self, input: &DeviceInput) -> bool {
+        self.controls.controls.iter().any(|control| {
+            matches!(control.kind, ControlKind::Relative { slot, .. }
+                if input.axes[usize::from(slot)] != 0)
+        })
+    }
+
+    /// The session has the sample: its motion is spent, its levels are known.
+    fn accept(&mut self, mut input: DeviceInput) {
+        for control in self.controls.controls {
+            if let ControlKind::Relative { slot, .. } = control.kind {
+                let slot = usize::from(slot);
+                self.held[slot] -= f64::from(std::mem::take(&mut input.axes[slot]));
+            }
+        }
+        self.accepted = Some(input);
+    }
+}
+
+/// Whether an action is on, and whether it was pressed in this field.
+fn action(lines: &mut [Line], host: &Host<'_>) -> (bool, bool) {
+    let (mut level, mut pressed) = (false, false);
+    for line in lines {
+        let was = line.on;
+        let (travel, again) = match (line.source, host.read(line.source)) {
+            (HostSource::Control(control), Reading::Held { end, .. }) => {
+                (end, host.edges.contains(&control))
+            }
+            (_, Reading::Lean(value) | Reading::Pull(value) | Reading::Held { end: value, .. }) => {
+                (value, false)
+            }
+            (_, Reading::Motion(_)) => (0.0, false),
+        };
+        line.on = travel >= if was { RELEASE } else { PRESS };
+        level |= line.on;
+        pressed |= again || line.on && !was;
+    }
+    (level, pressed)
+}
+
+/// A control with a spring: the source that pushes it furthest wins.
+#[allow(clippy::float_cmp)] // No motion is exactly zero.
+fn spring(lines: &[Line], host: &Host<'_>, moved: &mut f64) -> f64 {
+    let mut furthest = 0.0_f64;
+    let mut motion = 0.0;
+    for line in lines {
+        match host.read(line.source) {
+            Reading::Lean(value) | Reading::Pull(value) | Reading::Held { end: value, .. } => {
+                if value.abs() > furthest.abs() {
+                    furthest = value;
+                }
+            }
+            Reading::Motion(counts) => motion += counts,
+        }
+    }
+    *moved = if motion == 0.0 {
+        // Under a thousandth no guest range shows it.
+        Some(*moved * MOUSE_RETURN)
+            .filter(|left| left.abs() > 0.001)
+            .unwrap_or(0.0)
+    } else {
+        (*moved + motion * 2.0 / MOUSE_SWEEP).clamp(-1.0, 1.0)
+    };
+    if moved.abs() > furthest.abs() {
+        *moved
+    } else {
+        furthest
+    }
+}
+
+/// A control that stays where the player leaves it.
+fn stay(lines: &mut [Line], host: &Host<'_>, place: &mut f64) {
+    for line in lines {
+        let (turn, invert) = match line.source {
+            HostSource::Axis(binding) => (binding.turn, binding.invert),
+            HostSource::Control(_) => (true, false),
+        };
+        let reading = host.read(line.source);
+        let to = match reading {
+            Reading::Lean(value) if !turn => value,
+            // Released is the low end, or the high one when inverted.
+            Reading::Pull(value) if !turn => value * 2.0 + if invert { 1.0 } else { -1.0 },
+            _ => {
+                *place =
+                    (*place + 2.0 * reading.motion(SWEEP_FIELDS, MOUSE_SWEEP)).clamp(-1.0, 1.0);
+                continue;
+            }
+        };
+        #[allow(clippy::float_cmp)] // The same host sample gives the same number.
+        if line.last.replace(to).is_some_and(|last| last != to) {
+            *place = to;
+        }
+    }
+}
+
+/// The turns of a relative control in this field.
+fn turns(lines: &[Line], host: &Host<'_>) -> f64 {
+    lines
+        .iter()
+        .map(|line| host.read(line.source).motion(TURN_FIELDS, MOUSE_TURN))
+        .sum()
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct State {
+    /// The devices with controls.
+    devices: Vec<Device>,
+    keys: keys::State,
+    bindings: DeclaredBindings,
+}
+
+impl State {
+    /// Whether no device has controls. The session then has an older layout,
+    /// also when a device has keys.
+    pub(super) fn is_empty(&self) -> bool {
+        self.devices.is_empty()
+    }
+
+    pub(super) fn bind(&mut self, bindings: &DeclaredBindings) {
+        if self.bindings != *bindings {
+            self.bindings.clone_from(bindings);
+            for device in &mut self.devices {
+                device.bind(&self.bindings);
+            }
+            self.keys.bind(&self.bindings);
+        }
+    }
+
+    /// Whether a device has keys.
+    pub(super) fn has_keys(&self) -> bool {
+        !self.keys.is_empty()
+    }
+
+    /// The machine moved without the player: read its positions again.
+    pub(super) fn loaded(&mut self) {
+        for device in &mut self.devices {
+            device.stale = true;
+        }
+        self.keys.loaded();
+    }
+
+    pub(super) fn observe(&mut self, seen: &[Declared]) {
+        let players = players(seen);
+        self.keys.observe(seen, &players, &self.bindings);
+        let seen: Vec<_> = seen
+            .iter()
+            .zip(players)
+            .filter_map(|(seen, player)| Some((seen, seen.controls?, player)))
+            .collect();
+        let same = self.devices.len() == seen.len()
+            && self
+                .devices
+                .iter()
+                .zip(&seen)
+                .all(|(device, &(seen, controls, player))| device.is(seen, controls, player));
+        if !same {
+            let mut old = std::mem::take(&mut self.devices);
+            for &(seen, controls, player) in &seen {
+                let known = old
+                    .iter()
+                    .position(|device| device.is(seen, controls, player))
+                    .map(|index| old.swap_remove(index));
+                self.devices.push(known.unwrap_or_else(|| {
+                    let mut device = Device::new(seen, controls, player);
+                    device.bind(&self.bindings);
+                    device
+                }));
+            }
+        }
+        for (device, (seen, ..)) in self.devices.iter_mut().zip(seen) {
+            if device.stale {
+                device.recall(seen.state);
+            }
+        }
+    }
+}
+
+impl Input {
+    /// The session's declared devices before the next sample.
+    pub(crate) fn observe_declared(&mut self, seen: &[Declared]) {
+        self.declared.observe(seen);
+    }
+
+    /// A field went by without a sample from the player: a movie plays.
+    pub(crate) fn skipped(&mut self) {
+        self.declared.loaded();
+    }
+
+    pub(super) fn latch_declared(
+        &mut self,
+        field: u64,
+        cut: Time,
+        mut push: impl FnMut(HostEvent) -> Result<(), EventError>,
+    ) -> Result<(), EventError> {
+        let mut edges = BTreeSet::new();
+        self.provider.poll(field, &mut |change| {
+            if change.pressed && !self.pressed.contains(&change.control) {
+                edges.insert(change.control);
+            }
+            apply_change(&mut self.pressed, change);
+        });
+        let host = Host {
+            pressed: &self.pressed,
+            edges: &edges,
+            sticks: self.provider.sticks(),
+            triggers: self.provider.triggers(),
+            mouse: self.provider.mouse().delta,
+        };
+        let mut result = Ok(());
+        for device in &mut self.declared.devices {
+            // A unit with nothing but a motor takes no samples.
+            if device.controls.controls.is_empty() {
+                continue;
+            }
+            let input = device.sample(&host);
+            if device.accepted == Some(input) && !device.moves(&input) {
+                continue;
+            }
+            let sent = push(HostEvent {
+                at: Some(cut),
+                kind: HostEventKind::Device {
+                    path: device.path,
+                    input,
+                },
+            });
+            if sent.is_ok() {
+                device.accept(input);
+            }
+            result = result.and(sent);
+        }
+        let points =
+            |device: &Device| {
+                device.path.sockets[0] == 0
+                    && device.controls.controls.iter().any(|control| {
+                        matches!(control.kind, ControlKind::Pointer { index: 0, .. })
+                    })
+            };
+        let mut ports: Vec<_> = self
+            .declared
+            .devices
+            .iter()
+            .filter(|device| points(device))
+            .map(|device| device.path.port)
+            .collect();
+        if ports.is_empty() && self.contact_pointer {
+            ports.push(0);
+        }
+        if !ports.is_empty() {
+            let input = self.provider.gun().unwrap_or_default();
+            for port in ports {
+                result = result.and(push(HostEvent {
+                    at: Some(cut),
+                    kind: HostEventKind::Gun {
+                        port,
+                        secondary: false,
+                        input,
+                    },
+                }));
+            }
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests;

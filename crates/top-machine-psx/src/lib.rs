@@ -77,17 +77,26 @@
 //!     `top_audio` to the 48 kHz grid of the host. Frame n belongs to tick n
 //!     of that grid, and one on a cut belongs to the next run.
 //!
+//! 16. **Reset button** (U-4588). The processor, the chips and the display go
+//!     back to their state at power on. The memories keep their contents, and
+//!     whatever is plugged in stays with its own state. Emulated time and the
+//!     sound output go on. The picture starts a new field at once, and the one
+//!     that was cut short does not count.
+//! 17. **Memory cards.** The machine holds the contents of each slot. A card
+//!     that goes in counts as just plugged in, even if it was there before.
+//!
 //! # What is not written yet
 //!
-//! - The reset button.
 //! - A disc: the drive is empty, with its lid closed or open.
-//! - Memory cards and everything for the parallel port. A digital pad fits in
-//!   either connector.
+//! - Everything for the parallel port. A digital pad fits in either connector
+//!   and a memory card in either slot.
+//! - Card files. The host gives and takes the plain contents of a card.
 //!
 //! # Known unknowns
 //!
 //! - U-4501: access times. U-4521: drawing time. U-4582: unused addresses.
 //! - U-4541: controller versions. U-4587: how far the processor runs during a transfer.
+//! - U-4588: what the reset button leaves alone.
 //!
 //! # References
 //!

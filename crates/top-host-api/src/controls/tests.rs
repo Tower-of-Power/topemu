@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
-use crate::{ControlError, DevicePath, PortDevice};
+use crate::{ControlError, PortDevice};
 
 const fn spec(key: &'static str, kind: ControlKind) -> ControlSpec {
     ControlSpec {
@@ -173,6 +173,9 @@ const FAULTS: &[(&[ControlSpec], DeclarationError)] = &[
         &[action("vibration", 0)],
         DeclarationError::Key("vibration"),
     ),
+    (&[action("layout", 0)], DeclarationError::Key("layout")),
+    (&[action("picker", 0)], DeclarationError::Key("picker")),
+    (&[action("typing", 0)], DeclarationError::Key("typing")),
     (
         &[action("a", 0), action("a", 1)],
         DeclarationError::DuplicateKey("a"),

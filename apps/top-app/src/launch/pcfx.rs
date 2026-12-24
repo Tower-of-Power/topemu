@@ -690,6 +690,26 @@ mod tests {
         }
     }
 
+    /// The hex is SHA-256 of the firmware, the card and the fingerprint, from a
+    /// separate program.
+    #[test]
+    fn state_files_keep_their_names() {
+        let staged = staged(
+            &Config::default(),
+            &Folders::legacy(PathBuf::new()),
+            &Source::file("disc.cue"),
+            "pcfx-disc-x".into(),
+            fixture([1, 0], true),
+            vec![[0x33; 32]],
+            &Trace::default(),
+        );
+        assert_eq!(staged.key, "pcfx-disc-x");
+        assert_eq!(
+            staged.files.slots[0].file_name().unwrap(),
+            "pcfx-2b9f3fb3efd8391884d7844d87d3c3cdd1cabebf52e063d35aea7ffb412ed521.slot1.state"
+        );
+    }
+
     #[test]
     fn a_bios_that_cannot_boot_is_named_before_the_launch() {
         let dir = tempfile::tempdir().unwrap();

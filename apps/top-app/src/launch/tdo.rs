@@ -101,6 +101,18 @@ pub(crate) fn disc_key(disc: &ResidentDisc) -> String {
     )
 }
 
+fn state_key(game: &str, machine: &TdoConfig, system: [u8; 32], kanji: Option<[u8; 32]>) -> String {
+    let mut hash = Sha256::new();
+    hash.update(game.as_bytes());
+    hash.update([machine.profile as u8, machine.multiplier as u8]);
+    hash.update(machine.seed.to_be_bytes());
+    hash.update(system);
+    if let Some(kanji) = kanji {
+        hash.update(kanji);
+    }
+    format!("tdo-{:x}", hash.finalize())
+}
+
 pub(crate) fn category() -> OptionCategory {
     OptionCategory {
         key: PAGE.into(),
@@ -577,15 +589,12 @@ pub(crate) fn stage(
     } else {
         None
     };
-    let mut hash = Sha256::new();
-    hash.update(key.as_bytes());
-    hash.update([machine.profile as u8, machine.multiplier as u8]);
-    hash.update(machine.seed.to_be_bytes());
-    hash.update(firmware.rom1_sha256());
-    if let Some(kanji) = firmware.rom2_sha256() {
-        hash.update(kanji);
-    }
-    let state_key = format!("tdo-{:x}", hash.finalize());
+    let state_key = state_key(
+        &key,
+        &machine,
+        firmware.rom1_sha256(),
+        firmware.rom2_sha256(),
+    );
     let state_dir = folders.path(DataFolder::States, config);
     let files = GameFiles {
         save: folders
@@ -636,6 +645,23 @@ pub(crate) fn stage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The hex is SHA-256 of the listed parts, from a separate program.
+    #[test]
+    fn state_files_keep_their_names() {
+        let mut machine = TdoConfig::stock(TdoProfile::Fz1Usa);
+        machine.seed = 7;
+        assert_eq!(
+            state_key("tdo-empty", &machine, [0x11; 32], None),
+            "tdo-7074cbdd2af4426fa99436bfb2af6f08dcfdbf84296ec4f06374eede09fbc429"
+        );
+        machine.profile = TdoProfile::Fz1Japan;
+        machine.multiplier = TdoClockMultiplier::X3_2;
+        assert_eq!(
+            state_key("tdo-disc-x", &machine, [0x11; 32], Some([0x22; 32])),
+            "tdo-3e227932d432033fc7ef1d9f2c202c0f2e97247abf62117fff236c8ec7a7acf2"
+        );
+    }
 
     #[test]
     fn japanese_profile_names_system_rom_and_unqualified_model_has_clear_refusal() {

@@ -19,7 +19,7 @@
 //!    default mapping only.
 //! 4. A family's tests call [`DeviceControls::validate`] on each declaration.
 
-use crate::{EventError, PortSet, RumbleMotor, Time};
+use crate::{DevicePath, EventError, PortSet, RumbleMotor, Time};
 
 pub const ACTIONS: u8 = 32;
 pub const AXES: usize = 8;
@@ -150,8 +150,8 @@ pub enum Side {
 /// A fault in a declaration, with the key of the control that has it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeclarationError {
-    /// `vibration`, without a letter, or with a character other than `a` to
-    /// `z`, `0` to `9` and `-`.
+    /// A reserved word, without a letter, or with a character other than `a`
+    /// to `z`, `0` to `9` and `-`.
     Key(&'static str),
     DuplicateKey(&'static str),
     /// A bit, slot or pointer index past its limit.
@@ -166,10 +166,13 @@ pub enum DeclarationError {
     DuplicateMotor(RumbleMotor),
 }
 
+/// The settings of a device that are not its controls or keys (ADR-0067 §7).
+const RESERVED: [&str; 4] = ["layout", "picker", "typing", "vibration"];
+
 /// A key is one part of a settings name that uses dots. An all-digit part is
 /// an action number of the older settings.
-fn is_key(key: &str) -> bool {
-    key != "vibration"
+pub(crate) fn is_key(key: &str) -> bool {
+    !RESERVED.contains(&key)
         && key.bytes().any(|byte| byte.is_ascii_lowercase())
         && key
             .bytes()
@@ -300,6 +303,24 @@ impl DeviceControls {
     }
 }
 
+/// The checks of an input event that do not need the declaration: `Past` for a
+/// time before the cut, and `Refused` for one after it or of another domain or
+/// for a path with a gap.
+pub(crate) fn admit_path(cut: Time, at: Option<Time>, path: DevicePath) -> Result<(), EventError> {
+    if let Some(at) = at.filter(|at| *at != cut) {
+        return Err(if at.domain == cut.domain && at.edge < cut.edge {
+            EventError::Past
+        } else {
+            EventError::Refused
+        });
+    }
+    if path.is_valid() {
+        Ok(())
+    } else {
+        Err(EventError::Refused)
+    }
+}
+
 /// The checks every session makes on a `Device` event before it changes
 /// anything. Input acts at the cut: this contract has no timed queue.
 ///
@@ -311,19 +332,10 @@ pub fn admit_device(
     ports: &(impl PortSet + ?Sized),
     cut: Time,
     at: Option<Time>,
-    path: crate::DevicePath,
+    path: DevicePath,
     input: &DeviceInput,
 ) -> Result<&'static DeviceControls, EventError> {
-    if let Some(at) = at.filter(|at| *at != cut) {
-        return Err(if at.domain == cut.domain && at.edge < cut.edge {
-            EventError::Past
-        } else {
-            EventError::Refused
-        });
-    }
-    if !path.is_valid() {
-        return Err(EventError::Refused);
-    }
+    admit_path(cut, at, path)?;
     let controls = ports.controls(path).ok_or(EventError::Unsupported)?;
     controls.check(input)?;
     Ok(controls)

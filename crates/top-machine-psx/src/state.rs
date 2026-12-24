@@ -7,7 +7,7 @@ use top_gte::Gte;
 use top_mdec::Mdec;
 use top_psx::{
     ConsoleProfile, ControllerPort, DigitalPad, Dma, Expansion2, FrontLines, InterruptController,
-    MemoryControl, SerialPort, Timers, dma,
+    MemoryCard, MemoryControl, SerialPort, Timers, dma,
 };
 use top_psx_cdc::{Cdc, Controller, ControllerState};
 use top_psx_gpu::Gpu;
@@ -32,7 +32,7 @@ use crate::{
 const BOARD_CHUNK: [u8; 4] = *b"PXBD";
 const BOARD_VERSION: u16 = 2;
 const POSITIONAL_REVISION: u16 = 1;
-const WIRING: &[u8] = b"PlayStation; 2 MiB RAM, 1 KiB scratchpad, 1 MiB video RAM, 512 KiB sound RAM, 512 KiB firmware, empty drive";
+const WIRING: &[u8] = b"PlayStation; 2 MiB RAM, 1 KiB scratchpad, 1 MiB video RAM, 512 KiB sound RAM, 512 KiB firmware, empty drive, two memory card slots";
 /// Memory starts at zero.
 const POWER: PowerOn = PowerOn {
     seed: 0,
@@ -89,6 +89,10 @@ impl Parameters {
             tables,
             fingerprint,
         }
+    }
+
+    pub(crate) const fn profile(&self) -> &ConsoleProfile {
+        &self.profile
     }
 
     pub(crate) const fn time(&self) -> PsxTimebase {
@@ -209,10 +213,14 @@ pub struct Scalars {
     #[id(9)]
     pad_one: Option<DigitalPad>,
     #[id(10)]
-    pad_two: Option<DigitalPad>,
+    card_one: Option<MemoryCard>,
     #[id(11)]
-    serial: SerialPort,
+    pad_two: Option<DigitalPad>,
     #[id(12)]
+    card_two: Option<MemoryCard>,
+    #[id(13)]
+    serial: SerialPort,
+    #[id(14)]
     sound: Sound,
 }
 
@@ -233,7 +241,9 @@ macro_rules! instances {
         $visit!(disc, DiscScalars, [4, 0, 0, 0], *b"PXCD", 1_u16);
         $visit!(front, FrontScalars, [5, 0, 0, 0], *b"PXFP", 1_u16);
         $visit!(pad_one, Option<DigitalPad>, [5, 1, 1, 0], *b"PXPD", 1_u16);
+        $visit!(card_one, Option<MemoryCard>, [5, 1, 2, 0], *b"PXMC", 1_u16);
         $visit!(pad_two, Option<DigitalPad>, [5, 2, 1, 0], *b"PXPD", 1_u16);
+        $visit!(card_two, Option<MemoryCard>, [5, 2, 2, 0], *b"PXMC", 1_u16);
         $visit!(serial, SerialPort, [6, 0, 0, 0], *b"PXSR", 1_u16);
         $visit!(sound, Sound, [8, 0, 0, 0], *b"PXAU", 1_u16);
     };
@@ -257,6 +267,7 @@ impl Machine {
     pub const fn scalars(&self) -> Scalars {
         let board = &self.board;
         let [pad_one, pad_two] = board.front.pads();
+        let [card_one, card_two] = board.front.cards();
         Scalars {
             board: BoardScalars {
                 model: model(&self.params.profile),
@@ -286,7 +297,9 @@ impl Machine {
                 lines: board.front.lines(),
             },
             pad_one,
+            card_one,
             pad_two,
+            card_two,
             serial: board.serial,
             sound: board.sound,
         }
@@ -368,6 +381,8 @@ impl Stateful for Machine {
         board.front.set_lines(s.front.lines);
         board.front.set_pad(0, s.pad_one);
         board.front.set_pad(1, s.pad_two);
+        board.front.set_card(0, s.card_one);
+        board.front.set_card(1, s.card_two);
         board.serial = s.serial;
         board.sound = s.sound;
     }
@@ -413,6 +428,9 @@ impl Stateful for Machine {
         f(&self.board.scratchpad);
         f(self.board.video_memory.block());
         f(self.board.sound_memory.block());
+        for card in &self.board.card_memory {
+            f(card.block());
+        }
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
@@ -420,6 +438,9 @@ impl Stateful for Machine {
         f(&mut self.board.scratchpad);
         f(self.board.video_memory.block_mut());
         f(self.board.sound_memory.block_mut());
+        for card in &mut self.board.card_memory {
+            f(card.block_mut());
+        }
     }
 
     fn describe_instances<W: Put>(w: &mut W) {

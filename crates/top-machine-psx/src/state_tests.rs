@@ -57,7 +57,9 @@ fn every_instance_is_registered_in_path_order() {
             ([4, 0, 0, 0], *b"PXCD"),
             ([5, 0, 0, 0], *b"PXFP"),
             ([5, 1, 1, 0], *b"PXPD"),
+            ([5, 1, 2, 0], *b"PXMC"),
             ([5, 2, 1, 0], *b"PXPD"),
+            ([5, 2, 2, 0], *b"PXMC"),
             ([6, 0, 0, 0], *b"PXSR"),
             ([8, 0, 0, 0], *b"PXAU"),
         ]

@@ -1,24 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
-use super::{
-    BAD_SECTOR, CHECK, CdDisc, CdDrive, END, FIFO, GOOD, HEADER, INVALID, MET, PW, RAW,
-    SECTOR_CLOCKS, ScsiPhase, Sense, Track,
+use top_scsi::{
+    bus::ScsiPhase,
+    cd::{self, Track},
+    command::{address, address6, allocation as long_allocation, count, count6},
+    position::{LEAD_IN_FRAMES, bcd_frames, field},
+    sense::{CHECK_CONDITION, CONDITION_MET, GOOD, Sense, fixed},
 };
+
+use super::{BAD_SECTOR, CdDisc, CdDrive, END, FIFO, HEADER, INVALID, PW, RAW, SECTOR_CLOCKS};
 
 const INQUIRY: &[u8; 36] = b"\x05\x80\x02\x00\x1f\0\0\0NEC     CD-ROM DRIVE:FX 1.0 ";
 const UNSUPPORTED: Sense = [5, 0x20, 0];
 const REJECTED: Sense = [5, 0x27, 0];
-
-pub(super) fn address(cdb: &[u8; 12]) -> u32 {
-    u32::from_be_bytes([cdb[2], cdb[3], cdb[4], cdb[5]])
-}
-
-pub(super) fn count(cdb: &[u8; 12]) -> u32 {
-    if matches!(cdb[0] >> 4, 10 | 11) {
-        u32::from_be_bytes([cdb[6], cdb[7], cdb[8], cdb[9]])
-    } else {
-        u32::from(u16::from_be_bytes([cdb[7], cdb[8]]))
-    }
-}
 
 pub(super) fn track_at(disc: &impl CdDisc, lba: u32) -> Option<Track> {
     (1..=disc.last_track())
@@ -39,13 +32,8 @@ impl CdDrive {
         match cdb[0] {
             0x01 | 0x0d => self.finish(GOOD),
             0x03 => {
-                let [key, asc, ascq] = core::mem::take(&mut self.state.sense);
-                self.reply(
-                    &[
-                        0x70, 0, key, 0, 0, 0, 0, 10, 0, 0, 0, 0, asc, ascq, 0, 0, 0, 0,
-                    ],
-                    18,
-                );
+                let sense = core::mem::take(&mut self.state.sense);
+                self.reply(&fixed(sense), 18);
             }
             0x12 => self.reply(INQUIRY, allocation),
             0x15 if allocation == 0 => {
@@ -100,19 +88,15 @@ impl CdDrive {
     fn medium_command(&mut self, disc: &impl CdDisc, cdb: &[u8; 12]) -> Result<(), Sense> {
         let op = cdb[0];
         let lba = if matches!(op, 8 | 0x0b) {
-            u32::from_be_bytes([0, cdb[1] & 31, cdb[2], cdb[3]])
+            address6(cdb)
         } else {
             address(cdb)
         };
-        let alloc = usize::from(u16::from_be_bytes([cdb[7], cdb[8]]));
+        let alloc = usize::from(long_allocation(cdb));
         match op {
             0x00 | 0x1b | 0xdb => self.finish(GOOD),
             0x08 | 0x28 | 0xa8 => {
-                let len = if op == 8 {
-                    if cdb[4] == 0 { 256 } else { u32::from(cdb[4]) }
-                } else {
-                    count(cdb)
-                };
+                let len = if op == 8 { count6(cdb) } else { count(cdb) };
                 self.start_read(disc, lba, len)?;
             }
             0x0b | 0x2b | 0x34 => {
@@ -120,7 +104,7 @@ impl CdDrive {
                     return Err(END);
                 }
                 if op == 0x34 {
-                    self.finish(MET);
+                    self.finish(CONDITION_MET);
                 } else {
                     self.stop_audio();
                     self.finish(GOOD);
@@ -161,9 +145,7 @@ impl CdDrive {
                 end = first_lba(disc);
             }
         }
-        let mut reply = [0; 8];
-        reply[..4].copy_from_slice(&end.wrapping_sub(1).to_be_bytes());
-        reply[4..].copy_from_slice(&u32::from(self.state.mode.block_len()).to_be_bytes());
+        let reply = cd::capacity(end.wrapping_sub(1), self.state.mode.block_len().into());
         self.stop_audio();
         self.reply(&reply, 8);
         Ok(())
@@ -240,9 +222,9 @@ impl CdDrive {
         self.state.read_left = 0;
         self.state.read_timer = 0;
         self.state.sense = sense;
-        self.state.status = CHECK;
+        self.state.status = CHECK_CONDITION;
         if self.phase() == ScsiPhase::Command {
-            self.finish(CHECK);
+            self.finish(CHECK_CONDITION);
         }
     }
 
@@ -264,16 +246,11 @@ impl CdDrive {
             emit(super::SectorRead::Header(lba));
         }
         self.state.header_pending = false;
-        let header_lba = super::toc::bcd_frames([raw[12], raw[13], raw[14]])
-            .and_then(|frame| frame.checked_sub(150));
+        let header_lba = bcd_frames([raw[12], raw[13], raw[14]])
+            .and_then(|frame| frame.checked_sub(LEAD_IN_FRAMES));
         if let Some(header_lba) = header_lba.filter(|_| data && valid_sector(&raw, 2048)) {
             self.stop_audio();
-            let mut reply = [0; 8];
-            reply[0] = raw[15];
-            reply[4..].copy_from_slice(&super::toc::position(
-                header_lba,
-                self.state.cdb[1] & 2 != 0,
-            ));
+            let reply = cd::header(raw[15], field(header_lba, self.state.cdb[1] & 2 != 0));
             self.reply(&reply, 8);
         } else {
             self.fail(HEADER);

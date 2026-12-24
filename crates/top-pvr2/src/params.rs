@@ -87,9 +87,19 @@ pub struct Material {
     pub texture: [TextureControl; 2],
 }
 
+/// Names a stored primitive, in the layout of `ISP_BACKGND_T`: bits 2:0 number
+/// of the triangle in its strip, 23:3 address of the block in words from
+/// `PARAM_BASE`, 26:24 skip, 27 shadow. The chip keeps such a tag for every
+/// pixel. (official \[1] §8.4.2, confidence high for the background)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tag(pub u32);
+
 /// A triangle or a quad.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Primitive {
+    /// Gives this triangle, or the first three corners of this quad, to
+    /// [`Snapshot::tagged`].
+    pub tag: Tag,
     pub material: Material,
     /// The fourth one belongs to a quad (quirk 6) and is zero in a triangle.
     pub vertices: [Vertex; 4],
@@ -103,6 +113,8 @@ pub struct Primitive {
 /// Where the block of an object is and how it is built.
 #[derive(Clone, Copy, Debug)]
 struct Block {
+    /// `PARAM_BASE`.
+    base: u32,
     address: u32,
     skip: u32,
     shadow: bool,
@@ -112,6 +124,11 @@ struct Block {
 impl Block {
     const fn header_words(self) -> u32 {
         if self.two_volumes { 5 } else { 3 }
+    }
+
+    const fn tag(self, index: u32) -> Tag {
+        let words = self.address.wrapping_sub(self.base) >> 2 & 0x001F_FFFF;
+        Tag((self.shadow as u32) << 27 | self.skip << 24 | words << 3 | index)
     }
 
     const fn vertex(self, index: u32) -> u32 {
@@ -158,7 +175,13 @@ impl<'a> Snapshot<'a> {
     /// `ISP_BACKGND_D`, not in the vertices.
     #[must_use]
     pub fn background(self) -> Primitive {
-        let tag = self.registers.background_tag;
+        self.tagged(Tag(self.registers.background_tag))
+    }
+
+    /// The triangle that `tag` names.
+    #[must_use]
+    pub fn tagged(self, tag: Tag) -> Primitive {
+        let tag = tag.0;
         let block = self.block(bits(tag, 3, 21), bits(tag, 24, 3), bit(tag, 27));
         self.triangle(block, bits(tag, 0, 3))
     }
@@ -166,6 +189,7 @@ impl<'a> Snapshot<'a> {
     const fn block(&self, offset: u32, skip: u32, shadow: bool) -> Block {
         let base = self.registers.param_base & 0x00F0_0000;
         Block {
+            base,
             address: base.wrapping_add(4 * offset),
             skip,
             shadow,
@@ -223,6 +247,7 @@ impl<'a> Snapshot<'a> {
         let material = self.material(block);
         let vertex = |n: u32| self.vertex(block, material.isp, index + n);
         Primitive {
+            tag: block.tag(index),
             material,
             vertices: [vertex(0), vertex(1), vertex(2), Vertex::default()],
             quad: false,

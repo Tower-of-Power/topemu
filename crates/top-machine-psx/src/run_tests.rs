@@ -10,7 +10,10 @@ use top_psx::{Board, ConsoleProfile, ConsoleRegion, DigitalPad, pad::button};
 use top_state::{Slot, StateHash, file::Directory};
 use top_time::Time;
 
-use crate::{Machine, Psx, PsxExt, Tray, tests::Program};
+use crate::{
+    Machine, Psx, PsxExt, Tray,
+    tests::{Program, card_of},
+};
 
 const PROFILE: ConsoleProfile = ConsoleProfile::new(Board::Pu18, ConsoleRegion::Europe);
 /// System clocks of a run.
@@ -216,6 +219,20 @@ fn the_host_changes_the_machine_at_a_cut() {
     let mut pressed = DigitalPad::new();
     pressed.set_buttons(button::CROSS);
     assert_eq!(pads, [Some(pressed), None]);
+
+    let first = card_of(1);
+    system.psx_set_card(0, Some(&first)).unwrap();
+    let mut slot = system.slot();
+    system.save(&mut slot).unwrap();
+    let with_card = hash(&mut system);
+    system.psx_set_card(0, Some(&card_of(2))).unwrap();
+    assert_ne!(hash(&mut system), with_card);
+    system.psx_set_card(0, None).unwrap();
+    assert_eq!(system.psx_card(0), None);
+    system.load(&mut slot).unwrap();
+    assert_eq!(system.psx_card(0), Some(&first[..]));
+    assert_eq!(hash(&mut system), with_card);
+
     system.psx_set_pad(0, false).unwrap();
     assert_eq!(system.machine().board().front.pads(), [None; 2]);
 }

@@ -12,7 +12,12 @@
 
 use top_state::{MemBlock, MemClass, MemId, StateError, file::Schema, pod_struct};
 
-use crate::bus::{ScsiBus, ScsiInitiator, ScsiPhase, ScsiTarget};
+use top_scsi::{
+    bus::{ScsiBus, ScsiInitiator, ScsiPhase, ScsiTarget},
+    cd::Track,
+    command::cdb_len,
+    sense::{CHECK_CONDITION, GOOD, Sense},
+};
 
 mod audio;
 mod commands;
@@ -45,34 +50,12 @@ const PLAYING: u8 = 1;
 const PAUSED: u8 = 2;
 const SCANNING: u8 = 3;
 
-const GOOD: u8 = 0;
-const CHECK: u8 = 2;
-const MET: u8 = 4;
-type Sense = [u8; 3];
 const INVALID: Sense = [5, 0x22, 0];
 const ADDRESS: Sense = [5, 0x21, 0];
 const END: Sense = [5, 0x25, 0];
 const HEADER: Sense = [3, 0x16, 0];
 const INACTIVE: Sense = [5, 0x2c, 0];
 const BAD_SECTOR: Sense = [3, 0x11, 5];
-
-/// One track's INDEX 01 and TOC flags, in target LBA coordinates.
-#[derive(Clone, Copy, Debug)]
-pub struct Track {
-    pub lba: u32,
-    pub adr: u8,
-    pub control: u8,
-}
-
-impl Track {
-    const fn data(self) -> bool {
-        self.control & 4 != 0
-    }
-
-    const fn adr_control(self) -> u8 {
-        (self.adr << 4) | self.control
-    }
-}
 
 /// Normalized immutable CD media. The board adapts its shared disc to this
 /// boundary by translating LBA zero to absolute frame 150.
@@ -512,7 +495,7 @@ impl CdDrive {
 
     const fn fail(&mut self, sense: Sense) {
         self.state.sense = sense;
-        self.finish(CHECK);
+        self.finish(CHECK_CONDITION);
     }
 
     fn push(&mut self, bytes: &[u8]) {
@@ -645,14 +628,6 @@ impl CdDrive {
             self.set_phase(ScsiPhase::MessageOut);
         }
         self.offer();
-    }
-}
-
-const fn cdb_len(op: u8) -> u8 {
-    match op >> 4 {
-        0 | 1 => 6,
-        10 | 11 => 12,
-        _ => 10,
     }
 }
 
