@@ -4404,6 +4404,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-psx-gpu"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-pvr2-format"
 version = "0.1.0"
 dependencies = [
