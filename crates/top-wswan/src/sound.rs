@@ -271,7 +271,7 @@ impl HyperVoiceControl {
 }
 
 /// Stored sound registers.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Registers {
     /// Ports `0x80-0x87`: 11-bit frequency values of channels 1..4.
     #[id(1)]
@@ -322,4 +322,31 @@ pub struct Registers {
     /// Port `0x66` (colour): right output sample.
     #[id(15)]
     pub hyper_voice_right: i16,
+}
+
+impl Default for Registers {
+    fn default() -> Self {
+        Self::POWER_ON
+    }
+}
+
+impl Registers {
+    /// Every port at zero.
+    pub const POWER_ON: Self = Self {
+        frequency: [0; 4],
+        volume: [0; 4],
+        sweep_step: 0,
+        sweep_time: 0,
+        noise_control: 0,
+        wave_base: 0,
+        channel_control: 0,
+        output_control: 0,
+        noise: 0,
+        voice_volume: 0,
+        test: 0,
+        speaker_volume: 0,
+        hyper_voice_control: 0,
+        hyper_voice_left: 0,
+        hyper_voice_right: 0,
+    };
 }

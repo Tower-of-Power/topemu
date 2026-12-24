@@ -1,0 +1,11 @@
+# Paths of the SCC68070 that run longer than the manual prints, because their
+# bus cycles alone take longer. The generator refuses a path that is missing
+# here and a row that no longer applies. See the header of
+# src/scc68070/mod.rs, docs/process/HACKS.md and U-4601.
+#
+# Philips, SCC68070 Product specification, April 1993, pages 31-38: Table 20
+# for JMP, Table 22 for RTS.
+#
+# form path printed taken
+JMP.L.ind normal 7 8
+RTS.- normal 15 16

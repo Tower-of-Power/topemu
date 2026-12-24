@@ -42,7 +42,9 @@
 //!    [`Event::Blocked`] with the cause.
 //! 9. **DMA** does not pass the caches or the TLB. A unit that reads or writes
 //!    a serial data register clears the request flag of the port.
-//! 10. **Time.** [`Cpu::clocks`] has the core clocks of a step.
+//! 10. **Time.** [`Cpu::clocks`] has the core clocks of a step. The machine may
+//!     let the modules lag behind the core until something happens in them; an
+//!     access to a register first fetches what is missing ([`External::owed`]).
 //! 11. **Stopped clocks.** STBCR stops a module: [`Sh7750::peripheral_clocks`]
 //!     does not advance it and [`Sh7750::dma_unit`] moves nothing.
 //!
@@ -112,6 +114,20 @@ pub trait External {
     fn scif_sent(&mut self, _byte: u8) {}
     /// The other serial port has sent a byte and its multiprocessor bit.
     fn sci_sent(&mut self, _byte: u8, _multiprocessor: bool) {}
+    /// The program is about to use a register. Returns the clocks that the
+    /// modules have not been given yet, which must end before the
+    /// [`Horizon`]. The caller counts them as given.
+    fn owed(&mut self) -> Owed {
+        Owed::default()
+    }
+}
+
+/// Clocks for the modules, in the units of [`Horizon`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Owed {
+    pub core: u32,
+    pub bus: u32,
+    pub peripheral: u32,
 }
 
 /// Clocks until something in the chip happens by itself, `None` for never. The
@@ -219,6 +235,20 @@ impl OnChip {
         self.port.drive(intc);
     }
 
+    /// Advances the timers and the serial ports that are not stopped.
+    fn peripheral_clocks<E: External + ?Sized>(&mut self, clocks: u32, external: &mut E) {
+        if self.cpg.clocked(Block::Tmu) {
+            self.tmu.advance(clocks);
+        }
+        if self.cpg.clocked(Block::Scif) {
+            self.scif.advance(clocks, |byte| external.scif_sent(byte));
+        }
+        if self.cpg.clocked(Block::Sci) {
+            self.sci
+                .advance(clocks, |byte, bit| external.sci_sent(byte, bit));
+        }
+    }
+
     /// Reads the register or array longword at a P4 address that is a multiple
     /// of four. Zero when nothing is there.
     fn read(&mut self, address: u32) -> u32 {
@@ -283,6 +313,13 @@ pod_struct!(Sh7750 {
 });
 
 impl Sh7750 {
+    /// Whether the parts of the serial ports fit together. A saved state is
+    /// checked with it.
+    #[must_use]
+    pub const fn is_valid(&self) -> bool {
+        self.on_chip.sci.is_valid() && self.on_chip.scif.is_valid()
+    }
+
     /// State after a power-on reset. `mode` holds the levels of the pins MD7 to
     /// MD0, one bit each; `version` is what PVR reads.
     #[must_use]
@@ -461,18 +498,8 @@ impl Sh7750 {
 
     /// Advances the timers and the serial ports by peripheral clocks.
     pub fn peripheral_clocks<E: External + ?Sized>(&mut self, clocks: u32, external: &mut E) {
-        let chip = &mut self.on_chip;
-        if chip.cpg.clocked(Block::Tmu) {
-            chip.tmu.advance(clocks);
-        }
-        if chip.cpg.clocked(Block::Scif) {
-            chip.scif.advance(clocks, |byte| external.scif_sent(byte));
-        }
-        if chip.cpg.clocked(Block::Sci) {
-            chip.sci
-                .advance(clocks, |byte, bit| external.sci_sent(byte, bit));
-        }
-        chip.update_lines();
+        self.on_chip.peripheral_clocks(clocks, external);
+        self.on_chip.update_lines();
     }
 
     /// Advances the real-time clock by clocks of its crystal, and the timer
@@ -670,8 +697,24 @@ impl<E: External + ?Sized> Inside<'_, E> {
         self.translate(address, access).map(Some)
     }
 
-    fn register(&mut self, address: u32) -> u32 {
+    /// Brings the modules up to date before the first use of a register.
+    fn touch(&mut self) {
+        if self.touched {
+            return;
+        }
         self.touched = true;
+        let owed = self.external.owed();
+        if owed != Owed::default() {
+            // Before the horizon nothing overflows.
+            let _ = self.on_chip.cpg.advance(owed.core);
+            self.on_chip.bsc.advance(owed.bus);
+            self.on_chip
+                .peripheral_clocks(owed.peripheral, self.external);
+        }
+    }
+
+    fn register(&mut self, address: u32) -> u32 {
+        self.touch();
         let place = address & !3;
         let value = match place {
             TEA => self.causes.tea,
@@ -688,7 +731,7 @@ impl<E: External + ?Sized> Inside<'_, E> {
 
     /// `logical` is the address that the program used.
     fn set_register(&mut self, address: u32, value: u32, logical: u32) -> Result<(), Fault> {
-        self.touched = true;
+        self.touch();
         let place = address & !3;
         let value = value << (8 * (address & 3));
         if matches!(place, TEA | TRA | EXPEVT | INTEVT) || self.ubc.read(place).is_some() {

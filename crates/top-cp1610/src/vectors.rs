@@ -8,7 +8,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use crate::{
-    Bus, Cpu, Event, FLAG_C, FLAG_O, FLAG_S, FLAG_Z, Lines, PC, Phase, SP,
+    Bus, Cpu, Event, FLAG_C, FLAG_O, FLAG_S, FLAG_Z, Flow, Lines, PC, Phase, SP,
     tests::{HANDLER, Memory, ORIGIN, QUIET, STACK, run_reset, set, start},
 };
 
@@ -627,6 +627,65 @@ fn bus_phases_follow_the_timing_diagrams() {
     assert_eq!(cpu.registers().r[PC], HANDLER);
     let entry = [Intak, Nact, Dw, Dws, Nact, Iab, Nact, Nact, Nact];
     assert_eq!(bus.phases, entry);
+}
+
+#[test]
+fn data_cycles_know_their_instruction() {
+    // Each program starts at ORIGIN with the instruction under test; the
+    // list has the phases in which its data moves.
+    let cases: [(&[u16], &[Phase]); 7] = [
+        (&[0x0280, 0x0050], &[Phase::Dtb]),            // MVI $0050, R0
+        (&[0x0240, 0x0050], &[Phase::Dw, Phase::Dws]), // MVO R0, $0050
+        (&[0x0288], &[Phase::Dtb]),                    // MVI@ R1, R0
+        (&[0x02b0], &[Phase::Dtb]),                    // PULR R0
+        (&[0x0278, 0x0000], &[Phase::Dw, Phase::Dws]), // MVOI R0, #0
+        (&[0x02b8, 0x0005], &[]),                      // MVII #5, R0
+        (&[0x0004, 0x0300, 0x0000], &[]),              // J $0000
+    ];
+    for (program, expected) in cases {
+        let (mut cpu, memory) = start(program);
+        let mut bus = Recorder {
+            memory,
+            phases: Vec::new(),
+        };
+        let mut seen = Vec::new();
+        loop {
+            let origin = cpu.data_origin();
+            let event = cpu.cycle(&mut bus, QUIET);
+            let phase = *bus.phases.last().unwrap();
+            let moves = matches!(phase, Phase::Dtb | Phase::Dw | Phase::Dws);
+            if moves && let Some(origin) = origin {
+                assert_eq!(origin, ORIGIN, "{program:x?}");
+                seen.push(phase);
+            }
+            if event.is_some() {
+                break;
+            }
+        }
+        assert_eq!(seen, expected, "{program:x?}");
+    }
+}
+
+#[test]
+fn calls_and_returns_are_known_in_their_last_cycle() {
+    let cases: [(&[u16], Option<Flow>); 8] = [
+        (&[0x0004, 0x0100, 0x0000], Some(Flow::Call)), // JSR R5, $0000
+        (&[0x0004, 0x0200, 0x0000], Some(Flow::Call)), // JSR R6, $0000
+        (&[0x0004, 0x0300, 0x0000], None),             // J $0000
+        (&[0x00af], Some(Flow::Return)),               // MOVR R5, R7
+        (&[0x02b7], Some(Flow::Return)),               // PULR R7
+        (&[0x00bf], None),                             // MOVR R7, R7
+        (&[0x02a7], None),                             // MVI@ R4, R7
+        (&[0x0200, 0x0010], None),                     // B
+    ];
+    for (program, expected) in cases {
+        let (mut cpu, mut memory) = start(program);
+        let mut last = None;
+        while cpu.cycle(&mut memory, QUIET).is_none() {
+            last = cpu.flow();
+        }
+        assert_eq!(last, expected, "{program:x?}");
+    }
 }
 
 #[test]

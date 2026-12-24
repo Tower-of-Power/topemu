@@ -356,3 +356,174 @@ fn a_cut_between_split_cycles_resumes_the_same_operand() {
     resumed.complete_waiting_transfer(0x2222_0000, crate::bus::Port::Word);
     assert_eq!(resumed.bus.pipe.holding, 0x1111_2222);
 }
+
+#[test]
+fn the_rmw_lock_holds_with_no_transfer_open() {
+    let mut cpu = Cpu::new(0x1000);
+    cpu.lock_rmw();
+    cpu.bus.open(crate::bus::BusUnit::read_request(
+        0x0400,
+        Size::Byte,
+        FC_SUPERVISOR_DATA,
+    ));
+    run_until_waiting(&mut cpu);
+    assert!(cpu.rmw_locked());
+    cpu.complete_waiting_transfer(0x8000_0000, crate::bus::Port::Long);
+    assert!(cpu.bus.transfer.is_none());
+    assert!(cpu.rmw_locked());
+    let run = cpu.run(8);
+    assert_eq!(run.clocks, 8);
+    assert!(cpu.bus.transfer.is_none());
+    assert!(cpu.rmw_locked());
+    cpu.bus.open(crate::bus::BusUnit::write_request(
+        0x0400,
+        Size::Byte,
+        FC_SUPERVISOR_DATA,
+        0x80,
+    ));
+    run_until_waiting(&mut cpu);
+    assert!(cpu.rmw_locked());
+    cpu.complete_waiting_transfer(0, crate::bus::Port::Long);
+    cpu.unlock_rmw();
+    assert!(!cpu.rmw_locked());
+}
+
+#[test]
+fn a_cut_while_the_rmw_lock_is_held_keeps_the_lock() {
+    let mut cpu = Cpu::new(0x1000);
+    cpu.lock_rmw();
+    let saved = save(&cpu);
+    let resumed = restore(&saved);
+    assert!(resumed.rmw_locked());
+    assert!(resumed.bus.transfer.is_none());
+}
+
+#[test]
+fn a_cut_keeps_the_default_pending_fields() {
+    let cpu = Cpu::new(0x1000);
+    let resumed = restore(&save(&cpu));
+    assert_eq!(resumed.pending, crate::pending::Pending::idle());
+}
+
+#[test]
+fn a_cut_keeps_the_pending_fields_later_steps_need() {
+    let mut cpu = Cpu::new(0x1000);
+    cpu.pending.ipl = 6;
+    cpu.pending.ipl_previous = 3;
+    cpu.pending.interrupt_pending = true;
+    cpu.pending.trace_pending = true;
+    cpu.pending.reset_step = crate::pending::RESET_SSP;
+    cpu.pending.exception_step = crate::pending::EXCEPTION_STACK;
+    cpu.pending.vector = 25;
+    cpu.pending.frame = 2;
+    cpu.pending.frame_left = 4;
+    cpu.pending.saved_sr = 0x2700;
+    cpu.pending.saved_pc = 0x2000;
+    cpu.pending.instruction_address = 0x2100;
+    cpu.pending.vector_data = 0x0000_1234;
+    cpu.pending.pending_clocks = 300;
+    cpu.pending.cas2_address = 0x3000;
+    cpu.pending.cas_compare = 0x1111_1111;
+    cpu.pending.cas2_compare = 0x2222_2222;
+    cpu.pending.cas_update = 0x3333_3333;
+    cpu.pending.cas2_update = 0x4444_4444;
+    cpu.sequencer.words[4] = 0xABCD;
+    cpu.sequencer.word_addresses[4] = 0x1008;
+    cpu.sequencer.word_count = 5;
+    let resumed = restore(&save(&cpu));
+    assert_eq!(resumed.pending, cpu.pending);
+    assert_eq!(resumed.sequencer.words[4], 0xABCD);
+    assert_eq!(resumed.sequencer.word_addresses[4], 0x1008);
+    assert_eq!(resumed.sequencer.word_count, 5);
+}
+
+#[test]
+fn prefetch_does_not_start_while_the_rmw_lock_is_held() {
+    let mut cpu = Cpu::new(0x1000);
+    cpu.lock_rmw();
+    let run = cpu.run(16);
+    assert_eq!(run.clocks, 16);
+    assert!(cpu.bus.transfer.is_none());
+    cpu.unlock_rmw();
+    let _ = cpu.run(1);
+    assert!(cpu.bus.transfer.is_some());
+}
+
+#[test]
+fn reset_reads_the_stack_pointer_and_the_program_counter() {
+    let mut cpu = Cpu::new(0x1000);
+    cpu.registers.d[0] = 0x1111_1111;
+    cpu.registers.a[0] = 0x2222_2222;
+    cpu.registers.sr |= 0x001F;
+    cpu.registers.vbr = 0x8000;
+    cpu.registers.cacr = 1;
+    cpu.registers.stopped = true;
+    cpu.lock_rmw();
+    cpu.begin_reset();
+    assert_eq!(cpu.registers.sr, 0x271F);
+    assert_eq!(cpu.registers.d[0], 0x1111_1111);
+    assert_eq!(cpu.registers.a[0], 0x2222_2222);
+    assert_eq!(cpu.registers.vbr, 0);
+    assert_eq!(cpu.registers.cacr, 0);
+    assert!(!cpu.registers.stopped);
+    assert!(!cpu.rmw_locked());
+    assert_eq!(cpu.pending.reset_step, crate::pending::RESET_SSP);
+    run_until_waiting(&mut cpu);
+    let first = cpu.waiting_transfer().unwrap();
+    assert_eq!(first.driven_address(), 0);
+    assert_eq!(first.function_code, FC_SUPERVISOR_PROGRAM);
+    assert!(!first.write);
+    cpu.complete_waiting_transfer(0x0000_2000, crate::bus::Port::Long);
+    assert_eq!(cpu.registers.a[7], 0x0000_2000);
+    assert_eq!(cpu.pending.reset_step, crate::pending::RESET_PC);
+    run_until_waiting(&mut cpu);
+    let second = cpu.waiting_transfer().unwrap();
+    assert_eq!(second.driven_address(), 4);
+    cpu.complete_waiting_transfer(0x0000_0400, crate::bus::Port::Long);
+    assert_eq!(cpu.registers.pc, 0x0000_0400);
+    assert_eq!(cpu.pending.reset_step, crate::pending::RESET_IDLE);
+    run_until_waiting(&mut cpu);
+    let fetch = cpu.waiting_transfer().unwrap();
+    assert_eq!(fetch.driven_address(), 0x0000_0400);
+    assert_eq!(fetch.purpose, crate::bus::PURPOSE_PREFETCH);
+}
+
+#[test]
+fn a_cut_between_the_reset_vector_reads_resumes_the_second_read() {
+    let mut cpu = Cpu::new(0x1000);
+    cpu.begin_reset();
+    run_until_waiting(&mut cpu);
+    cpu.complete_waiting_transfer(0x0000_2000, crate::bus::Port::Long);
+    let mut resumed = restore(&save(&cpu));
+    assert_eq!(resumed.pending.reset_step, crate::pending::RESET_PC);
+    assert_eq!(resumed.registers.a[7], 0x0000_2000);
+    run_until_waiting(&mut resumed);
+    assert_eq!(resumed.waiting_transfer().unwrap().driven_address(), 4);
+}
+
+#[test]
+fn reset_from_user_state_keeps_the_user_stack_pointer() {
+    let mut cpu = Cpu::new(0x1000);
+    cpu.registers.set_sr(0x0000);
+    cpu.registers.a[7] = 0x2000;
+    cpu.begin_reset();
+    assert_eq!(cpu.registers.usp, 0x2000);
+    run_until_waiting(&mut cpu);
+    cpu.complete_waiting_transfer(0x0000_3000, crate::bus::Port::Long);
+    assert_eq!(cpu.registers.a[7], 0x0000_3000);
+    assert_eq!(cpu.registers.usp, 0x2000);
+}
+
+#[test]
+fn reset_from_master_state_keeps_the_master_stack_pointer() {
+    let mut cpu = Cpu::new(0x1000);
+    cpu.registers
+        .set_sr(crate::state::SR_S | crate::state::SR_M | crate::state::SR_I);
+    cpu.registers.a[7] = 0x4000;
+    cpu.begin_reset();
+    assert_eq!(cpu.registers.msp, 0x4000);
+    run_until_waiting(&mut cpu);
+    cpu.complete_waiting_transfer(0x0000_3000, crate::bus::Port::Long);
+    assert_eq!(cpu.registers.a[7], 0x0000_3000);
+    assert_eq!(cpu.registers.msp, 0x4000);
+}

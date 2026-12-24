@@ -140,6 +140,22 @@
 //! 30. **Flash storage.** `flash.rs` has its wires (U-5080). It keeps its
 //!     power through the reset button and the power off command, so an erase
 //!     goes on and a mode stays (`choice`; the chip has no reset line).
+//! 31. **Serial controller.** Both layouts of its registers reach the one
+//!     chip, in accesses of one byte; the low address bits that a layout does
+//!     not use select nothing. The chip has its clocks, so what a program sends
+//!     leaves in the time of the line, to nobody. No modem line is active.
+//! 32. **Its interrupts.** The I/O controller has one input for each channel. It
+//!     is active while the chip asks for an interrupt and that channel has one
+//!     pending (`choice`: in the reference the one output of the chip drives
+//!     both; U-5032).
+//! 33. **Its DMA.** An output channel moves a byte when the request output of
+//!     the chip asks for it, on either of the two pins that can have the
+//!     transmit request; an input channel on the one that can have the receive
+//!     request (`choice`, U-5032).
+//! 34. **`LocalTalk` support.** The abort detector reports as soon as it is on,
+//!     whatever is sent, as in both references. The enhancement registers and
+//!     the recovery count keep their value and do nothing (`choice`; the
+//!     references differ on the width of the count; U-5032).
 //!
 //! # How a run refuses
 //!
@@ -155,12 +171,15 @@
 //!
 //! # Known unknowns
 //!
-//! - U-5001: revision of the processor; [`PROCESSOR_REVISION`] is assumed.
+//! - U-5001: revision of the processor; [`PROCESSOR_REVISION`] is that
+//!   of one console.
 //! - U-5015: clocks of a multiply. U-5020: clock tree.
 //! - U-5022: memory of the models other than the Atmark, which are refused.
-//! - U-5023: interrupt of the video controller; none is raised.
+//! - U-5023: which bit of the video controller is the vertical blank, and
+//!   how it is cleared.
 //! - U-5024: what the DMA part does beyond the reference.
 //! - U-5028, U-5031: details of the VIA and of the Cuda.
+//! - U-5030: details of the serial chip. U-5032: what the board has around it.
 //! - U-5040: pixel clocks and timing. U-5041: television output.
 //! - U-5050: details of the audio codec and what its outputs drive.
 //! - U-5055: which controller has the drive. U-5056: identity of the drive.
@@ -195,6 +214,7 @@ mod machine;
 mod output;
 mod reach;
 mod run;
+mod serial;
 mod sound;
 mod state;
 
@@ -211,6 +231,7 @@ pub use flash::Storage;
 pub use machine::{BuildError, Launch, Machine, Stop};
 pub use reach::{Master, Reach, Refusal, Refused, reach};
 pub use run::{Pippin, PippinExt, PowerOnError};
+pub use serial::Serial;
 pub use sound::Sound;
 pub use state::{Parameters, Scalars};
 pub use top_cuda::Kept;
@@ -220,4 +241,4 @@ pub const MACHINE_TAG: [u8; 4] = *b"PIPN";
 /// First behaviour profile of the console (ADR-0058 §3).
 pub const BEHAVIOUR_EPOCH: u16 = 1;
 /// Lower half of the processor version register (U-5001).
-pub const PROCESSOR_REVISION: u16 = 1;
+pub const PROCESSOR_REVISION: u16 = 0x0302;

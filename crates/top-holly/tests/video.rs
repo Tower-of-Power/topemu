@@ -191,7 +191,7 @@ fn texture_memory_paths() {
     }
 
     let mut memory = vec![0; SIZE as usize];
-    vram::write(&mut memory, Path::Wide, 8, &[1, 2, 3, 4, 5, 6, 7, 8]);
+    vram::write(&mut memory[..], Path::Wide, 8, &[1, 2, 3, 4, 5, 6, 7, 8]);
     assert_eq!(vram::read(&memory, Path::Narrow, 0x00_0004), [1, 2, 3, 4]);
     assert_eq!(vram::read(&memory, Path::Narrow, 0x40_0004), [5, 6, 7, 8]);
     assert_eq!(vram::read(&memory, Path::Narrow, 0x40_0006), [7, 8]);
@@ -199,7 +199,7 @@ fn texture_memory_paths() {
 
     // A burst on the 32-bit path stays inside its bank.
     let burst: Vec<u8> = (0..32).collect();
-    vram::write(&mut memory, Path::Narrow, 0x40_0100, &burst);
+    vram::write(&mut memory[..], Path::Narrow, 0x40_0100, &burst);
     assert_eq!(
         vram::read::<32>(&memory, Path::Narrow, 0x40_0100)[..],
         burst[..]
@@ -208,7 +208,7 @@ fn texture_memory_paths() {
     assert_eq!(vram::read(&memory, Path::Wide, 0x208), [0; 4]);
 
     // Halfwords change half a word; bytes change nothing (U-5230).
-    vram::write(&mut memory, Path::Wide, 10, &[9, 9]);
-    vram::write(&mut memory, Path::Wide, 8, &[7]);
+    vram::write(&mut memory[..], Path::Wide, 10, &[9, 9]);
+    vram::write(&mut memory[..], Path::Wide, 8, &[7]);
     assert_eq!(vram::read(&memory, Path::Wide, 8), [1, 2, 9, 9]);
 }

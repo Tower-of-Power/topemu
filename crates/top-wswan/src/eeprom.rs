@@ -238,6 +238,12 @@ impl Port {
         self.flags & FLAG_PROTECT != 0
     }
 
+    /// Whether the interface can be in this state.
+    #[must_use]
+    pub const fn valid(&self) -> bool {
+        self.flags & !(FLAG_DONE | FLAG_READY | FLAG_WRITE_ENABLED | FLAG_PROTECT) == 0
+    }
+
     /// Write of the control port. `memory` is the EEPROM content, two bytes
     /// per word, low byte first (`inferred`: the page says word `n` is bytes
     /// `2n` and `2n + 1` without naming the order).

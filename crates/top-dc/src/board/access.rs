@@ -38,6 +38,7 @@ use top_holly::sb::{SB_SFRES, SFRES_KEY, error};
 use top_holly::ta_bin::TileAccelerator;
 use top_holly::vram::{self, Path};
 use top_holly::yuv::YuvConverter;
+use top_state::MemBlock;
 
 use super::{Board, DriveUnit, Memories};
 use crate::map::{Target, decode};
@@ -71,7 +72,7 @@ impl Board {
     /// Reads 32 bytes.
     pub fn read_burst(&mut self, address: u32, memory: &mut Memories<'_>) -> [u8; BURST] {
         if let Target::MainRam(at) = decode(address) {
-            return load(memory.main, at, 0);
+            return load(memory.main.bytes(), at, 0);
         }
         let mut data = [0; BURST];
         for (at, word) in (address..).step_by(WORD).zip(data.chunks_exact_mut(WORD)) {
@@ -127,15 +128,15 @@ impl Board {
     fn read<const N: usize>(&mut self, address: u32, memory: &mut Memories<'_>) -> [u8; N] {
         let target = decode(address);
         match target {
-            Target::MainRam(at) => load(memory.main, at, 0),
-            Target::Texture64(at) => vram::read(memory.texture, Path::Wide, at),
-            Target::Texture32(at) => vram::read(memory.texture, Path::Narrow, at),
-            Target::SoundRam(at) => each(at, |at| self.sound.read_memory(at, memory.sound)),
+            Target::MainRam(at) => load(memory.main.bytes(), at, 0),
+            Target::Texture64(at) => vram::read(memory.texture.bytes(), Path::Wide, at),
+            Target::Texture32(at) => vram::read(memory.texture.bytes(), Path::Narrow, at),
+            Target::SoundRam(at) => each(at, |at| self.sound.read_memory(at, memory.sound.bytes())),
             Target::BootRom(_) | Target::Flash(_) if self.rom_shut() => [0; N],
             Target::BootRom(at) => load(memory.boot, at, 0xFF),
             Target::Flash(at) => {
-                self.flash.settle(self.now, memory.flash);
-                each(at, |at| self.flash.read(self.now, at, memory.flash))
+                self.settle_flash(memory.flash);
+                each(at, |at| self.flash.read(self.now, at, memory.flash.bytes()))
             }
             _ => {
                 let bytes = self.read_register(target).to_le_bytes();
@@ -162,9 +163,9 @@ impl Board {
                 if self.rom_shut() {
                     return;
                 }
-                self.flash.settle(self.now, memory.flash);
+                self.settle_flash(memory.flash);
                 for (at, byte) in (at..).zip(data) {
-                    self.flash.write(self.now, at, byte, memory.flash);
+                    self.flash.write(self.now, at, byte, memory.flash.bytes());
                 }
             }
             _ => {
@@ -174,6 +175,15 @@ impl Board {
                 }
                 self.write_register(target, u32::from_le_bytes(bytes), memory);
             }
+        }
+    }
+
+    /// Finishes the work of the flash ROM that is over.
+    fn settle_flash(&mut self, array: &mut MemBlock) {
+        if self.flash.deadline().is_some_and(|end| end <= self.now) {
+            let _ = array.update(0, array.len(), |bytes| {
+                self.flash.settle(self.now, bytes);
+            });
         }
     }
 
@@ -326,10 +336,9 @@ fn load<const N: usize>(memory: &[u8], at: u32, missing: u8) -> [u8; N] {
     data
 }
 
-fn store(memory: &mut [u8], at: u32, data: &[u8]) {
-    if let Some(place) = memory.get_mut(at as usize..at as usize + data.len()) {
-        place.copy_from_slice(data);
-    }
+/// Past the end the data is lost.
+fn store(memory: &mut MemBlock, at: u32, data: &[u8]) {
+    let _ = memory.write(at as usize, data);
 }
 
 /// The eight words of a burst.
