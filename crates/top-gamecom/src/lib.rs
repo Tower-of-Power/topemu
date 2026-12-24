@@ -14,7 +14,7 @@
 //! under a resistive touch panel, eleven keys, a serial connector, a
 //! speaker and a headphone jack \[8]\[9]. The processor core is
 //! `top-sm85` and its on-chip peripherals are `top-sm8521`. The machine
-//! assembly will be `top-machine-gamecom` (plan §2).
+//! assembly is `top-machine-gamecom`.
 //!
 //! Evidence tags: `official (family)` = the Sharp data book for the
 //! sibling parts \[1]; `single-source` = one community document;

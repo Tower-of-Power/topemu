@@ -3989,6 +3989,7 @@ name = "top-machine-coleco"
 version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
+ "top-audio",
  "top-ay",
  "top-bus",
  "top-coleco",
@@ -3998,6 +3999,15 @@ dependencies = [
  "top-time",
  "top-vdp",
  "top-z80",
+]
+
+[[package]]
+name = "top-machine-gamecom"
+version = "0.1.0"
+dependencies = [
+ "top-gamecom",
+ "top-sm8521",
+ "top-time",
 ]
 
 [[package]]
@@ -4468,6 +4478,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-psx-spu"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-pvr2-format"
 version = "0.1.0"
 dependencies = [
@@ -4646,6 +4663,7 @@ dependencies = [
 name = "top-sh7750"
 version = "0.1.0"
 dependencies = [
+ "top-softfloat",
  "top-state",
 ]
 

@@ -9,6 +9,7 @@ extern crate alloc;
 use alloc::sync::Arc;
 use core::num::NonZeroU32;
 
+use top_audio::{PsgMixer, sms::SmsAudioFrontEnd};
 use top_ay::{AyChip, AyOutput, AySnapshot, AyVariant};
 use top_coleco::{
     cart::{Access, Cartridge},
@@ -24,6 +25,8 @@ use top_state::{MemBlock, MemId, Stateful, file::PowerOn};
 use top_time::DomainId;
 use top_vdp::ti::{self, PortAccess, TiPart, TiVdp};
 use top_z80::{Silicon, Z80Config};
+
+use crate::output::BoardSink;
 
 /// Bus master index of the Z80A.
 pub const CPU: u8 = 0;
@@ -71,6 +74,13 @@ pub(crate) const SOUND_CONFIG: PsgConfig = PsgConfig {
     variant: Variant::Sn76489A,
 };
 
+/// The four channels of the sound chip reach both sides of the output.
+const SOUND_ROUTES: [u8; 2] = [0x0f; 2];
+
+fn dots(output: &mut impl BoardSink) -> impl FnMut(ti::Event) {
+    |ti::Event::Video(sample)| output.dot(sample)
+}
+
 /// Unit on the expansion connector.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Expansion {
@@ -98,6 +108,8 @@ pub struct Board {
     module: Option<SuperGameModule>,
     vdp: TiVdp,
     psg: Psg,
+    /// Sound since the last frame of the 48 kHz grid.
+    mixer: PsgMixer,
     ay: Option<AyChip>,
     /// Tick of the last firing edge on each connector. Both pulse lengths
     /// count from it.
@@ -111,6 +123,7 @@ pub(crate) struct Latches {
     pub(crate) fired: [Option<u64>; 2],
     pub(crate) video: ti::Scalars,
     pub(crate) sound: PsgState,
+    pub(crate) mixer: PsgMixer,
     pub(crate) bay: ControllerBay,
 }
 
@@ -143,6 +156,7 @@ impl Board {
             module,
             vdp,
             psg: Psg::power_on(SOUND_CONFIG),
+            mixer: PsgMixer::SILENT,
             ay,
             fired: [None; 2],
         })
@@ -220,6 +234,7 @@ impl Board {
             fired: self.fired,
             video: self.vdp.scalars(),
             sound: *self.psg.state(),
+            mixer: self.mixer,
             bay: self.bay,
         }
     }
@@ -230,6 +245,7 @@ impl Board {
         self.fired = saved.fired;
         self.vdp.load_scalars(&saved.video);
         self.psg.load_scalars(&saved.sound);
+        self.mixer = saved.mixer;
         self.bay = saved.bay;
     }
 
@@ -296,8 +312,8 @@ impl Board {
         }
     }
 
-    /// Port read cycle at a tick. `emit` receives the video chip's output
-    /// up to that tick when the port is a video port.
+    /// Port read cycle at a tick. `output` receives what the
+    /// addressed chip produced up to that tick.
     ///
     /// # Errors
     ///
@@ -307,9 +323,9 @@ impl Board {
         &mut self,
         tick: u64,
         port: u8,
-        emit: impl FnMut(ti::Event),
+        output: &mut impl BoardSink,
     ) -> Result<u8, ti::Error> {
-        self.drive_port(tick, port, emit)
+        self.drive_port(tick, port, output)
             .map(|driven| driven.unwrap_or(UNDRIVEN))
     }
 
@@ -318,20 +334,22 @@ impl Board {
         &mut self,
         tick: u64,
         port: u8,
-        emit: impl FnMut(ti::Event),
+        output: &mut impl BoardSink,
     ) -> Result<Option<u8>, ti::Error> {
         Ok(match io::decode_read(port) {
             PortRead::Expansion => {
                 if self.ay.is_some() && SuperGameModule::reads_sound_chip(port) {
-                    self.advance_sound(tick);
+                    self.advance_sound(tick, output);
                     self.ay.as_ref().and_then(AyChip::read_data)
                 } else {
                     None
                 }
             }
             PortRead::Unconnected => None,
-            PortRead::VideoData => self.vdp.access(tick, PortAccess::ReadData, emit)?,
-            PortRead::VideoStatus => self.vdp.access(tick, PortAccess::ReadStatus, emit)?,
+            PortRead::VideoData => self.vdp.access(tick, PortAccess::ReadData, dots(output))?,
+            PortRead::VideoStatus => self
+                .vdp
+                .access(tick, PortAccess::ReadStatus, dots(output))?,
             PortRead::Controller(connector) => {
                 let lines = self.bay.lines(connector, self.mode);
                 let pulse = self.fired[connector.index()]
@@ -341,8 +359,8 @@ impl Board {
         })
     }
 
-    /// Port write cycle at a tick. `emit` receives the video chip's output
-    /// up to that tick when the port is a video port.
+    /// Port write cycle at a tick. `output` receives what the
+    /// addressed chip produced up to that tick.
     ///
     /// # Errors
     ///
@@ -353,7 +371,7 @@ impl Board {
         tick: u64,
         port: u8,
         value: u8,
-        emit: impl FnMut(ti::Event),
+        output: &mut impl BoardSink,
     ) -> Result<(), ti::Error> {
         match io::decode_write(port) {
             PortWrite::Expansion => {
@@ -363,13 +381,13 @@ impl Board {
                     .and_then(|module| module.write_port(port, value));
                 match request {
                     Some(SgmWrite::AySelect(byte)) => {
-                        self.advance_sound(tick);
+                        self.advance_sound(tick, output);
                         if let Some(chip) = self.ay.as_mut() {
                             chip.write_select(byte);
                         }
                     }
                     Some(SgmWrite::AyData(byte)) => {
-                        self.advance_sound(tick);
+                        self.advance_sound(tick, output);
                         if let Some(chip) = self.ay.as_mut() {
                             chip.write_data(byte);
                         }
@@ -380,14 +398,15 @@ impl Board {
             PortWrite::KeypadStrobe => self.mode = ControllerMode::Keypad,
             PortWrite::JoystickStrobe => self.mode = ControllerMode::Joystick,
             PortWrite::VideoData => {
-                self.vdp.access(tick, PortAccess::WriteData(value), emit)?;
+                self.vdp
+                    .access(tick, PortAccess::WriteData(value), dots(output))?;
             }
             PortWrite::VideoControl => {
                 self.vdp
-                    .access(tick, PortAccess::WriteControl(value), emit)?;
+                    .access(tick, PortAccess::WriteControl(value), dots(output))?;
             }
             PortWrite::Sound => {
-                self.advance_sound(tick);
+                self.advance_sound(tick, output);
                 self.psg.write(value);
             }
         }
@@ -404,18 +423,29 @@ impl Board {
     pub fn advance_video(
         &mut self,
         tick: u64,
-        emit: impl FnMut(ti::Event),
+        output: &mut impl BoardSink,
     ) -> Result<(), ti::Error> {
-        self.vdp.advance_through(tick, emit)
+        self.vdp.advance_through(tick, dots(output))
     }
 
-    /// Run both sound chips up to a tick.
-    pub fn advance_sound(&mut self, tick: u64) {
+    /// Run both sound chips up to a tick and deliver the frames that end by
+    /// then. The module's chip runs but is not in the mix yet (U-4002).
+    pub fn advance_sound(&mut self, tick: u64, output: &mut impl BoardSink) {
         let reached = self.psg.state().reached();
         if tick <= reached {
             return;
         }
-        self.psg.advance_master_ticks(tick - reached);
+        SmsAudioFrontEnd {
+            psg: &mut self.psg,
+            fm: None,
+            fm_solo: None,
+            mixer: &mut self.mixer,
+            effects: None::<&mut ()>,
+            hz: timing::TICKS_PER_SECOND,
+        }
+        .advance_through(tick, SOUND_ROUTES, false, 0, |index, frame| {
+            output.frame(index, frame);
+        });
         if let Some(chip) = self.ay.as_mut() {
             // The clock is a grid from tick zero, so no remainder is kept.
             chip.tick_clock(tick / AY_TICKS - reached / AY_TICKS);

@@ -429,9 +429,12 @@ pub enum SourceId {
     A8Gtia = 23,
     /// Tiger Game.com LCD grey levels, 0 (lightest) to 4 (ADR-0052).
     GamecomLcd = 24,
+    /// `PlayStation` graphics chip, 15-bit or 24-bit display output as RGB888
+    /// (ADR-0053).
+    PsxGpu = 25,
 }
 
-const _: () = assert!(SourceId::GamecomLcd as u8 <= 0x7f);
+const _: () = assert!(SourceId::PsxGpu as u8 <= 0x7f);
 
 impl SourceId {
     /// Source bits for a tagged pixel. Bit 31 is reserved for RGB blanking.
@@ -446,7 +449,7 @@ impl SourceId {
 
     const fn uses_rgb888(self) -> bool {
         match self {
-            Self::TdoClio | Self::JagTom => true,
+            Self::TdoClio | Self::JagTom | Self::PsxGpu => true,
             Self::MegaDrive
             | Self::MasterSystem
             | Self::GameGear
@@ -1344,7 +1347,7 @@ mod tests {
 
     #[test]
     fn native_video_source_ids_are_stable_in_recordings() {
-        const SOURCES: [SourceId; 25] = [
+        const SOURCES: [SourceId; 26] = [
             SourceId::MegaDrive,
             SourceId::MasterSystem,
             SourceId::GameGear,
@@ -1370,6 +1373,7 @@ mod tests {
             SourceId::Maria,
             SourceId::A8Gtia,
             SourceId::GamecomLcd,
+            SourceId::PsxGpu,
         ];
         const {
             let mut i = 0;
@@ -1382,13 +1386,13 @@ mod tests {
             SOURCES.map(|source| source as u8),
             [
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
-                23, 24
+                23, 24, 25
             ]
         );
     }
 
     /// The encodings and `VID2` bytes of the sources that predate the
-    /// Jaguar tags, written out by hand (ADR-0005 §6).
+    /// Jaguar tags and of the `PlayStation`, written out by hand (ADR-0005 §6).
     #[test]
     fn existing_source_encodings_hash_unchanged() {
         let cases = [
@@ -1408,6 +1412,8 @@ mod tests {
             (SourceId::NesApu, 0x0d00_0000),
             (SourceId::TdoClio, 0x0e04_5678),
             (SourceId::TdoClio, 0x8e00_0000),
+            (SourceId::PsxGpu, 0x1912_3456),
+            (SourceId::PsxGpu, 0x9900_0000),
         ];
         for (source, word) in cases {
             let [tag, ..] = word.to_be_bytes();
