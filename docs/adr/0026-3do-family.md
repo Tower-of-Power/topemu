@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0026 — 3DO as a native family
 
-- Status: proposed
+- Status: Accepted as implemented, 2026-12-24, by the architecture guardian under the owner's delegation. See "Review at acceptance" below. The Play profile keeps its own status in its section.
 - Date: 2026-12-20
 - Decider: project owner or delegated orchestrator, after review
 - Amended in place on 2026-12-23 — "Open firmware": the project ROM loads media
@@ -864,6 +864,31 @@ and ADR-0025 as precedents. It supersedes the exploratory clock and
 integration choices in the M-3DO plan and board note 7 for the admitted
 profile/option set. The merged headers remain the hardware evidence, and
 the foundation ADRs continue to govern their shared boundaries.
+
+## Review at acceptance (2026-12-24)
+
+Accepted as implemented. The gate issue #451 and 30 of the 34 issues of
+the cuts table are closed; #902, #903, #905 and #907 stay open. The
+numbers and names this record reserves were compared with `main` at
+`c7d4a85c1`. The design was not read again line by line. The notes say
+where the text and the code differ today; in each of them the code and the
+lock file are the later word, and none changes the decision.
+
+1. The numbers are final: `DomainId::Tdo = 8`, `SourceId::TdoClio = 14`,
+   `GuestCpu::Arm60 = 10`. The earlier `TdoClio = 9` in the text is void.
+2. The Exact behaviour epoch is 18 and the tie revision is 11, where the text
+   says 1. The Play values are as written: epoch 1000, schedule 1, turn 64.
+   `schemas/tdo.lock` and the machine crate are the authority.
+3. The 48 kHz resampler is in `top-tdo`, a crate the record does not name,
+   and not in `top-audio`.
+4. The presentation of interlaced output follows ADR-0063 §4 (the shared
+   `interlace` option). That is not built yet.
+5. Acceptance does not mean everything is built. Steps P1 and P2 of the Play
+   profile are not implemented, and the hands-on demo (#902), the FMV
+   cartridge (#903), the project's own firmware (#905) and the presentation
+   enhancements (#907) are open.
+6. Three line anchors into `mcd/mod.rs` and `top-clio/src/lib.rs` point at
+   lines that have moved. The files exist.
 
 [A-3DO #451]: https://github.com/Tower-of-Power/topemu/issues/451
 [M-3DO plan]: https://plans.paulo.dev/p/m-3do-3do-interactive-multiplayer-cf4ba76b
