@@ -52,7 +52,7 @@ pub(super) fn show(ui: &mut Ui, view: Option<&Odyssey2VideoView>) {
     grid(ui, view);
 }
 
-fn state(on: bool) -> String {
+pub(super) fn state(on: bool) -> String {
     if on {
         t!("debug-odyssey2-on")
     } else {
@@ -61,7 +61,7 @@ fn state(on: bool) -> String {
 }
 
 /// Names of the objects in a collision register.
-fn objects(bits: u8) -> String {
+pub(super) fn objects(bits: u8) -> String {
     let names: Vec<_> = (0..8)
         .filter(|bit| bits & (1 << bit) != 0)
         .map(|bit| match bit {

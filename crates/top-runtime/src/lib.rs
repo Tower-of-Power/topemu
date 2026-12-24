@@ -49,6 +49,7 @@ pub mod pcfx;
 pub mod performance;
 pub mod pro;
 mod rewind_worker;
+pub mod save_media;
 pub mod save_names;
 mod session;
 pub use session::Inspected;
@@ -188,6 +189,13 @@ pub enum Command {
         path: top_host_api::DevicePath,
         down: top_host_api::KeySet,
     },
+    /// Put a declared control that stays at a value of the machine, or set a
+    /// latching switch, from the next field.
+    SetControl {
+        path: top_host_api::DevicePath,
+        control: &'static str,
+        value: i32,
+    },
     /// How the host drives the Atari 5200 jacks, from the next field.
     A5200Sticks([input::A5200Stick; input::A5200_JACKS]),
     /// Perform an MVS cabinet or memory-card action on a running Neo Geo cartridge session.
@@ -308,6 +316,8 @@ pub enum Event {
     Effect(Effect),
     Levels(Vec<Level>),
     SaveFailed(io::Error),
+    /// A declared save medium no longer goes to its file (ADR-0070 §2.5, §2.7).
+    SaveDetached(top_session::save_set::SaveNotice),
     /// The console powered itself off, or its close ran out of time. Its last
     /// confirmed images are durable and the host can end the game.
     ConsoleOff(ConsoleOff),
@@ -404,6 +414,60 @@ impl CdTrayStatus {
     }
 }
 
+/// What the ports hold at the published cut, and the levels of the devices that
+/// declare their controls. Units in a socket are not in it.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PortStatus {
+    pub devices: [Option<u32>; Self::PORTS],
+    pub levels: [Option<top_host_api::controls::DeviceInput>; Self::PORTS],
+    pub console: Option<top_host_api::controls::DeviceInput>,
+}
+
+impl PortStatus {
+    /// The most ports that a session is asked for.
+    const PORTS: usize = 8;
+
+    #[must_use]
+    pub fn read(ports: &dyn top_host_api::PortSet) -> Self {
+        use top_host_api::DevicePath;
+        let mut status = Self {
+            console: ports.device_state(DevicePath::CONSOLE),
+            ..Self::default()
+        };
+        for (port, (device, levels)) in (0..).zip(status.devices.iter_mut().zip(&mut status.levels))
+        {
+            *device = ports.device(port);
+            *levels = ports.device_state(DevicePath::port(port));
+        }
+        status
+    }
+
+    /// The device in a port of the console.
+    #[must_use]
+    pub fn device(&self, path: top_host_api::DevicePath) -> Option<u32> {
+        *self.devices.get(Self::port(path)?)?
+    }
+
+    /// The levels of the device in a port, or of the console itself.
+    #[must_use]
+    pub fn levels(
+        &self,
+        path: top_host_api::DevicePath,
+    ) -> Option<top_host_api::controls::DeviceInput> {
+        if path == top_host_api::DevicePath::CONSOLE {
+            self.console
+        } else {
+            *self.levels.get(Self::port(path)?)?
+        }
+    }
+
+    fn port(path: top_host_api::DevicePath) -> Option<usize> {
+        (path.sockets[0] == 0)
+            .then(|| usize::try_from(path.port).ok())
+            .flatten()
+    }
+}
+
 // Independent readings of one moment, not states of one machine.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -413,12 +477,17 @@ pub struct Status {
     pub video_accuracy_label: Option<&'static str>,
     pub port_one_device: Option<u32>,
     pub port_two_device: Option<u32>,
+    /// Every port, and where the declared controls are.
+    pub ports: PortStatus,
     /// Port 0 takes a contact pointer (a touch panel).
     pub contact_pointer: bool,
     /// The console switches of an Atari 2600 at the published cut.
     pub console: Option<top_session::ConsoleSwitches>,
     /// The console switches of an Atari 7800 at the published cut.
     pub a7800_console: Option<top_session::a7800::ConsoleState>,
+    /// Whether an Atari XEGS has its keyboard peripheral attached. `None`
+    /// for every other system.
+    pub a8_keyboard: Option<bool>,
     /// The cassette deck of an Atari 2600 Supercharger at the published cut.
     pub tape: Option<top_host_api::TapeStatus>,
     pub cut: Time,

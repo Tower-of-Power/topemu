@@ -5,8 +5,8 @@ use top_state::{Pod, Put};
 use top_time::civil::{Civil, CivilTime};
 
 use crate::{
-    BUS_RELEASED, CYCLES_PER_SECOND, Control, DIGITS, HOUR10_24H, HOUR10_PM, LeapSelect, Msm58321,
-    Register, Time,
+    BUS_RELEASED, CYCLES_PER_SECOND, Control, DIGITS, HOUR10_24H, HOUR10_PM, Kept, LeapSelect,
+    Msm58321, Register, Time,
 };
 
 const SECOND: u64 = CYCLES_PER_SECOND as u64;
@@ -814,6 +814,63 @@ fn kept_registers_come_back() {
     // A file can hold anything.
     other.set_registers([0xff; DIGITS]);
     assert!(other.valid());
+}
+
+/// What the battery keeps goes on as the same chip with its pins released,
+/// wherever in the second the power goes.
+#[test]
+fn a_kept_chip_goes_on_like_one_that_stayed_on() {
+    let released = |mut chip: Msm58321| {
+        chip.set_control(Control::LOW);
+        chip
+    };
+    let mut resetting = Msm58321::new();
+    resetting.set_time(time(26, 12, 31, 23, 59, 58));
+    write(&mut resetting, 0xd, 0);
+    let mut running = resetting;
+    running.clock(SECOND);
+    // A divider reset that the power cut ends.
+    select(&mut resetting, 0xd);
+    resetting.set_control(WRITE);
+    for (name, start) in [("running", running), ("resetting", resetting)] {
+        for at in [0, 3, 11, 12, 17, 18, 500, 29_491, 32_767] {
+            let mut on = start;
+            on.clock(at);
+            let kept = on.kept();
+            assert!(kept.valid(), "{name} {at}");
+            let mut next = Msm58321::new();
+            next.put_back(kept);
+            assert!(next.valid(), "{name} {at}");
+            let mut on = released(on);
+            for step in [0, 1, 6, 3277, SECOND, 3 * SECOND] {
+                on.clock(step);
+                next.clock(step);
+                let seen = |chip: &Msm58321| (chip.registers(), chip.busy(), chip.kept());
+                assert_eq!(seen(&next), seen(&on), "{name} {at} {step}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_chip_cannot_have_kept_missing_bits() {
+    let kept = Msm58321::new().kept();
+    assert!(kept.valid());
+    let mut digits = kept.digits;
+    digits[Register::Month10 as usize] = 2;
+    let late = CYCLES_PER_SECOND;
+    for bad in [
+        Kept { digits, ..kept },
+        Kept {
+            divider: late,
+            ..kept
+        },
+    ] {
+        assert!(!bad.valid());
+        let mut chip = Msm58321::new();
+        chip.put_back(bad);
+        assert!(chip.valid() && chip.kept().valid());
+    }
 }
 
 #[test]

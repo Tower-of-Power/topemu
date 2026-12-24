@@ -18,9 +18,17 @@ top-core = { path = "../top-core", default-features = false }
 top-i8244 = { path = "../top-i8244" }
 top-mcs48 = { path = "../top-mcs48" }
 top-odyssey2 = { path = "../top-odyssey2" }
+top-sp0256 = { path = "../top-sp0256" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
 
 [package.metadata.top-arch]
 layer = "machine"
-deps = ["top-audio", "top-core", "top-i8244", "top-mcs48", "top-odyssey2"]
+deps = [
+    "top-audio",
+    "top-core",
+    "top-i8244",
+    "top-mcs48",
+    "top-odyssey2",
+    "top-sp0256",
+]

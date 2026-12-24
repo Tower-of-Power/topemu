@@ -22,13 +22,14 @@ pub const PORT5_ROW: u8 = 0x3f;
 /// Port 5 output: the tone select, two bits.
 pub const PORT5_TONE: u8 = 0xc0;
 
-/// Front-panel button bits, set when pressed. The fifth button, reset,
-/// drives the CPU reset pin and is not a port bit.
+/// Front-panel button bits, set when pressed. The first four are bits of port
+/// 0. Reset drives the CPU reset pin and no port.
 pub mod button {
     pub const TIME: u8 = 0x01;
     pub const MODE: u8 = 0x02;
     pub const HOLD: u8 = 0x04;
     pub const START: u8 = 0x08;
+    pub const RESET: u8 = 0x10;
 }
 
 /// Hand controller switch bits, set when closed.

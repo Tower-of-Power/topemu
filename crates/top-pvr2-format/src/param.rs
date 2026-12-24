@@ -1040,7 +1040,7 @@ impl SpriteGlobal {
 
 /// A user tile clip parameter, or the rectangle of an object list set
 /// parameter: an inclusive rectangle in tile units.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct TileRect {
     #[id(1)]
     pub x_min: u32,
@@ -1050,6 +1050,25 @@ pub struct TileRect {
     pub x_max: u32,
     #[id(4)]
     pub y_max: u32,
+}
+
+impl TileRect {
+    /// Everything zero.
+    #[must_use]
+    pub const fn blank() -> Self {
+        Self {
+            x_min: 0,
+            y_min: 0,
+            x_max: 0,
+            y_max: 0,
+        }
+    }
+}
+
+impl Default for TileRect {
+    fn default() -> Self {
+        Self::blank()
+    }
 }
 
 impl TileRect {

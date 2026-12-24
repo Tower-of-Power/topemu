@@ -84,10 +84,17 @@ use top_time::{SaturnClock, SaturnTimebase, Time};
 const UNITS: u64 = top_time::SH2_TICKS as u64;
 
 /// An instant on the system clock: whole clocks since power on.
-#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd, Pod)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Pod)]
 pub struct LocalTime {
     #[id(1)]
     clocks: u64,
+}
+
+/// The value a saved `Option` is read into. Power on names its instants.
+impl Default for LocalTime {
+    fn default() -> Self {
+        Self::from_clocks(0)
+    }
 }
 
 impl LocalTime {
@@ -580,8 +587,8 @@ pub struct Waiting {
 
 /// The waiting access of a processor and of its DMA controller.
 #[must_use]
-pub fn waiting(cpu: &Sh7604) -> [Option<Waiting>; 2] {
-    cpu.state().pending_transfers().map(|pending| {
+pub fn waiting(cpu: &top_sh7604::Scalars) -> [Option<Waiting>; 2] {
+    cpu.pending_transfers().map(|pending| {
         pending.map(|pending| Waiting {
             address: pending.req.addr,
             clock: LocalTime::from_units(pending.req.request.edge),

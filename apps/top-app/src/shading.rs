@@ -255,15 +255,20 @@ pub(crate) struct DesktopOptions {
     a2600: VideoOptions,
     a7800: VideoOptions,
     a5200: VideoOptions,
+    a8: VideoOptions,
+    coleco: VideoOptions,
     jaguar: VideoOptions,
     jaguar_cd: VideoOptions,
     gb: VideoOptions,
     gba: VideoOptions,
     lynx: VideoOptions,
     gamecom: VideoOptions,
+    odyssey: VideoOptions,
     odyssey2: VideoOptions,
     intv: VideoOptions,
+    psx: VideoOptions,
     vb: VideoOptions,
+    channelf: VideoOptions,
     ngp: VideoOptions,
     neogeo: VideoOptions,
     snes: VideoOptions,
@@ -345,15 +350,25 @@ impl Default for DesktopOptions {
         let a2600 = a2600_options(&shader);
         let a7800 = a7800_options(&shader);
         let a5200 = a5200_options(&shader);
+        let a8 = a8_options(&shader);
+        let coleco = coleco_options(&shader, video_category.clone());
         let jaguar = jaguar_options(false, &shader, video_category.clone());
         let jaguar_cd = jaguar_options(true, &shader, video_category.clone());
         let gb = gb_options(&shader);
         let gba = gba_options(&shader);
         let lynx = lynx_options(&shader);
         let gamecom = gamecom_options(&shader, video_category.clone());
+        let odyssey = odyssey_options(&shader, video_category.clone());
         let odyssey2 = odyssey2_options(&shader, video_category.clone());
         let intv = intv_options(&shader, video_category.clone());
+        let psx = psx_options(&shader, video_category.clone());
         let vb = vb_options(&shader, video_category.clone());
+        // The console has no options of its own.
+        let channelf = VideoOptions {
+            rows: vec![shader.clone()],
+            categories: vec![video_category.clone()],
+            shader_context: None,
+        };
         let ngp = ngp_options(&shader);
         let neogeo = neogeo_options(&shader);
         let snes = snes_options(&shader, video_category.clone());
@@ -416,15 +431,20 @@ impl Default for DesktopOptions {
             a2600,
             a7800,
             a5200,
+            a8,
+            coleco,
             jaguar,
             jaguar_cd,
             gb,
             gba,
             lynx,
             gamecom,
+            odyssey,
             odyssey2,
             intv,
+            psx,
             vb,
+            channelf,
             ngp,
             neogeo,
             snes,
@@ -476,6 +496,27 @@ fn a5200_options(shader: &OptionDef) -> VideoOptions {
     VideoOptions {
         rows,
         categories,
+        shader_context: None,
+    }
+}
+
+/// The Atari XEGS rows: console, controller ports, keyboard and picture,
+/// with the desktop's shader beside the picture rows.
+fn a8_options(shader: &OptionDef) -> VideoOptions {
+    let (categories, mut rows) = crate::launch::a8::option_schema();
+    rows.push(shader.clone());
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: None,
+    }
+}
+
+/// The `ColecoVision` has the shader row alone.
+fn coleco_options(shader: &OptionDef, video: OptionCategory) -> VideoOptions {
+    VideoOptions {
+        rows: vec![shader.clone()],
+        categories: vec![video],
         shader_context: None,
     }
 }
@@ -557,9 +598,33 @@ fn odyssey2_options(shader: &OptionDef, video_category: OptionCategory) -> Video
     }
 }
 
+/// Odyssey settings: the circuit board, the vertical hold and the shader.
+fn odyssey_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
+    let (mut categories, mut rows) = crate::launch::odyssey::options();
+    categories.push(video_category);
+    rows.push(shader.clone());
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: None,
+    }
+}
+
 /// Intellivision settings: the console model and the shader.
 fn intv_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
     let (mut categories, mut rows) = crate::launch::intv::options();
+    categories.push(video_category);
+    rows.push(shader.clone());
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: None,
+    }
+}
+
+/// `PlayStation` settings: the console region and the shader.
+fn psx_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
+    let (mut categories, mut rows) = crate::launch::psx::options();
     categories.push(video_category);
     rows.push(shader.clone());
     VideoOptions {
@@ -829,6 +894,13 @@ impl DesktopOptions {
             System::Atari2600 => (&self.a2600, Layout::Atari2600, None, None, false),
             System::Atari7800 => (&self.a7800, Layout::Atari7800, None, None, false),
             System::Atari5200 => (&self.a5200, Layout::Atari5200, None, None, false),
+            System::Coleco => (
+                &self.coleco,
+                crate::launch::coleco::stand_in_layout(),
+                None,
+                None,
+                false,
+            ),
             System::Jaguar | System::JaguarCd => (
                 if system == System::JaguarCd {
                     &self.jaguar_cd
@@ -905,16 +977,19 @@ impl DesktopOptions {
             System::GameBoyAdvance => (&self.gba, Layout::GameBoyAdvance, None, None, false),
             System::Lynx => (&self.lynx, Layout::Lynx, None, None, false),
             System::Gamecom => (&self.gamecom, Layout::Gamecom, None, None, false),
+            System::Odyssey => (&self.odyssey, Layout::Gamecom, None, None, false),
             System::Odyssey2 => (&self.odyssey2, Layout::Odyssey2, None, None, false),
             System::Intellivision => (&self.intv, Layout::Gamecom, None, None, false),
+            System::Psx => (&self.psx, Layout::Gamecom, None, None, false),
             System::VirtualBoy => (&self.vb, Layout::Gamecom, None, None, false),
+            System::Channelf => (&self.channelf, Layout::Gamecom, None, None, false),
             System::PcEngine | System::SuperGrafx => {
                 (&self.pce, Layout::PcEngine, None, None, false)
             }
             System::PcEngineCd | System::PcEngineLd => {
                 (&self.pce_cd, Layout::PcEngine, None, None, false)
             }
-            System::Atari8Bit => (&EMPTY_VIDEO_OPTIONS, Layout::MegaDrive, None, None, false),
+            System::Atari8Bit => (&self.a8, Layout::Atari8Bit, None, None, false),
             System::All => (&self.md, Layout::MegaDrive, None, None, false),
         };
         (
@@ -938,12 +1013,6 @@ struct VideoOptions {
     /// label is not the shared "Shader" (UX-B3).
     shader_context: Option<&'static str>,
 }
-
-static EMPTY_VIDEO_OPTIONS: VideoOptions = VideoOptions {
-    rows: Vec::new(),
-    categories: Vec::new(),
-    shader_context: None,
-};
 
 /// The label context of the Pocket's `shader` row, "LCD presentation".
 pub(crate) const NGP_SHADER_CONTEXT: &str = "ngp";
@@ -992,6 +1061,9 @@ impl OptionSet for MdDesktopOptions {
     }
     fn dependent_edits(&self, key: &str, from: &str, to: &str) -> Vec<(&str, String)> {
         self.md.dependent_edits(key, from, to)
+    }
+    fn redraws_held_picture(&self, key: &str) -> bool {
+        self.md.redraws_held_picture(key)
     }
     fn label_context(&self, key: &str, value: Option<&str>) -> Option<&str> {
         self.md.label_context(key, value)
@@ -1116,6 +1188,16 @@ mod tests {
         settings::{ApplySetting, SettingsChange},
     };
 
+    /// A page that wraps the options of a session answers as the session does.
+    #[test]
+    fn the_mega_drive_pages_pass_on_what_redraws_the_held_picture() {
+        let desktop = DesktopOptions::default();
+        for page in [&desktop.md, &desktop.mars, &desktop.x32cd] {
+            assert!(page.redraws_held_picture(top_session::S32X_VIDEO_VIEW_KEY));
+            assert!(!page.redraws_held_picture(SHADER_KEY));
+        }
+    }
+
     /// Every schema of our own families, as the settings pages and the
     /// sessions publish it. The options of a hosted libretro core are not
     /// here: they are another program's, carry no class, and `rc_libretro`
@@ -1140,6 +1222,7 @@ mod tests {
             ("SNES", top_session::snes_option_schema().1),
             ("NES", top_session::nes_option_schema().1),
             ("Atari 5200", crate::launch::a5200::option_schema().1),
+            ("Atari XEGS", crate::launch::a8::option_schema().1),
             (
                 "Atari 7800",
                 top_runtime::launch::a7800::a7800_option_schema().1,
@@ -1155,7 +1238,9 @@ mod tests {
                 "Odyssey²",
                 top_runtime::launch::odyssey2::odyssey2_option_schema().1,
             ),
+            ("Magnavox Odyssey", crate::launch::odyssey::options().1),
             ("Intellivision", crate::launch::intv::options().1),
+            ("PlayStation", crate::launch::psx::options().1),
             ("Virtual Boy", crate::launch::vb::options()),
             ("PC Engine", crate::launch::pce::options().1),
             ("PC Engine CD", crate::launch::pce::disc_options().1),

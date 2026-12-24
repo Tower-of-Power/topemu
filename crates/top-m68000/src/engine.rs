@@ -888,7 +888,7 @@ impl<P: Profile> Cpu<P> {
         let (data, extra_clocks) = if t.kind == CycleKind::Pin {
             (s.out, Kind::Pin.clocks())
         } else {
-            (s.out & u32::from(t.data_mask), 0)
+            (s.out & u32::from(t.data_mask), P::extra_clocks(s.upc))
         };
         Some(CycleReq {
             master: self.cfg.master,
@@ -1116,7 +1116,14 @@ impl<P: Profile> Cpu<P> {
         }
     }
 
-    fn fault<B: Bus>(&mut self, bus: &mut B, entry: u16, req: CycleReq, uop: Uop<P::Act>) {
+    fn fault<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        entry: u16,
+        req: CycleReq,
+        uop: Uop<P::Act>,
+        data: u32,
+    ) {
         let s = &mut self.st;
         if entry == P::EXCEPTIONS.halt {
             self.halt(bus);
@@ -1129,7 +1136,7 @@ impl<P: Profile> Cpu<P> {
         } else {
             s.addr
         };
-        P::capture_fault(s, req, uop, entry == P::EXCEPTIONS.address_error);
+        P::capture_fault(s, req, uop, entry == P::EXCEPTIONS.address_error, data);
         self.enter(entry);
     }
 
@@ -1295,7 +1302,7 @@ impl<P: Profile> Cpu<P> {
             // A Pin has no decode and no /BERR (ADR-0007 §7.3 b). Halting on
             // one would leave the pulse mask set and the core unresettable.
             match P::node(self.st.upc).fault.bus_error(&P::EXCEPTIONS) {
-                Some(BusErrorTarget::Entry(entry)) => self.fault(bus, entry, req, uop),
+                Some(BusErrorTarget::Entry(entry)) => self.fault(bus, entry, req, uop, result.data),
                 Some(BusErrorTarget::SpuriousVector24) => {
                     self.st.vector = 24;
                     self.advance(bus, commit);
@@ -1464,7 +1471,11 @@ impl<P: Profile> Cpu<P> {
     fn start<B: Bus>(&mut self, bus: &mut B, limit: Limit, uop: Uop<P::Act>) -> Stop {
         let Some(req) = self.request() else {
             let commit = if B::OBSERVED { self.st.now } else { 0 };
-            self.charge(bus, P::clocks(uop));
+            let clocks = P::clocks(self.st.upc, uop);
+            // A bus makes at least one clock of any charge.
+            if !P::UNTIMED_IDLES || clocks != 0 {
+                self.charge(bus, clocks);
+            }
             self.commit(uop, 0);
             self.advance(bus, commit);
             return Stop::Bound;
@@ -1481,11 +1492,11 @@ impl<P: Profile> Cpu<P> {
             if B::ACCESS_PROBES {
                 bus.probe(&ProbeEvent::AddressError {
                     attempted: req,
-                    clocks: P::clocks(uop),
+                    clocks: P::clocks(self.st.upc, uop),
                 });
             }
-            self.charge(bus, P::clocks(uop));
-            self.fault(bus, entry, req, uop);
+            self.charge(bus, P::clocks(self.st.upc, uop));
+            self.fault(bus, entry, req, uop, 0);
             return Stop::Bound;
         }
         if !self.st.announced {

@@ -9,6 +9,8 @@ extern crate std;
 
 use std::{boxed::Box, string::String, vec, vec::Vec};
 
+use top_state::{MemBlock, MemId};
+
 use crate::{
     Model,
     cart::{Banks, Footer, Mapper, RtcCommand, SaveType, checksum, karnak_timer_period},
@@ -1481,15 +1483,20 @@ const UNLOCK: [(u32, u8); 2] = [(0xAAA, 0xAA), (0x555, 0x55)];
 
 struct FlashBench {
     flash: Flash,
-    memory: Vec<u8>,
+    memory: MemBlock,
     time: u64,
 }
 
 impl FlashBench {
     fn new(protected: u16) -> Self {
+        let id = MemId {
+            path: [0; 4],
+            key: 1,
+        };
+        let content = vec![0x5A; flash::BYTES].into_boxed_slice();
         Self {
             flash: Flash::new(protected),
-            memory: vec![0x5A; flash::BYTES],
+            memory: MemBlock::media_backed(id, content),
             time: 0,
         }
     }
@@ -1586,11 +1593,12 @@ fn flash_erase() {
     bench.time += 1;
     assert_eq!(bench.read(0x6_C000), 0xFF);
     assert!(
-        bench.memory[0x6_C000..0x7_0000]
+        bench.memory.bytes()[0x6_C000..0x7_0000]
             .iter()
             .all(|&byte| byte == 0xFF)
     );
-    assert_eq!([bench.memory[0x6_BFFF], bench.memory[0x7_0000]], [0x5A; 2]);
+    let edges = [0x6_BFFF, 0x7_0000].map(|at| bench.memory.bytes()[at]);
+    assert_eq!(edges, [0x5A; 2]);
     // Another command in the window drops the erase.
     bench.erase((0x0_0000, 0x30));
     bench.write(&[(0, 0xF0)]);

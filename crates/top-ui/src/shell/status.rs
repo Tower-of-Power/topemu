@@ -131,6 +131,8 @@ pub struct ShellStatus<'a> {
     pub board: Option<&'a BoardReading<'a>>,
     /// The running game's controller has a keypad, offered on screen.
     pub keypad: bool,
+    /// The running machine has switches or knobs that stay, offered on screen.
+    pub console_panel: bool,
     /// An Atari 5200 game is running: joystick calibration is offered.
     pub stick_calibration: bool,
     /// Why the chosen shader preset was turned off, if it was. View has
@@ -203,12 +205,15 @@ pub enum DiscKind {
     PcFx {
         fxbmp: bool,
     },
+    /// `PlayStation`.
+    Psx,
     Fds,
 }
 
 impl DiscKind {
-    /// Every disc system keeps a rewind history today. The list is explicit so
-    /// that a new kind has to decide.
+    /// Whether the system keeps a rewind history. The list is explicit so that a
+    /// new kind has to decide. A `PlayStation` state is megabytes: its history
+    /// waits for ADR-0071 step 4.
     #[must_use]
     pub const fn supports_rewind(self) -> bool {
         match self {
@@ -219,6 +224,7 @@ impl DiscKind {
             | Self::Tdo
             | Self::PcFx { .. }
             | Self::Fds => true,
+            Self::Psx => false,
         }
     }
 
@@ -228,7 +234,9 @@ impl DiscKind {
             Self::X32Cd { exact: true } => "shell-debugger-notice-32x-cd",
             Self::X32Cd { exact: false } => "shell-debugger-notice-32x-cd-exact",
             Self::MegaLd => "shell-debugger-notice-mega-ld",
-            Self::NeoGeoCd | Self::Tdo | Self::PcFx { .. } | Self::Fds => return None,
+            Self::NeoGeoCd | Self::Tdo | Self::PcFx { .. } | Self::Psx | Self::Fds => {
+                return None;
+            }
         };
         Some(t!(id))
     }

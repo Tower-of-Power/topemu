@@ -73,9 +73,12 @@ These clocks are not on the grid. Each keeps its exact rate:
 | VIA timers | 783,360 Hz | 1,684,375 / 136 |
 | Cuda | 2,097,152 Hz | 75,796,875 / 16,384 |
 | SCSI controller | 50 MHz | 4,851 / 25 |
+| Serial controller, line clock (RTxC) | 3,686,400 Hz | 336,875 / 128 |
+| Serial controller, system clock (PCLK) | 3,672,000 Hz | 134,750 / 51 |
 
-The VIA and the Cuda count their edges from tick zero, so they save the tick
-to which they have run and no remainder. The others save a remainder.
+The VIA, the Cuda and the serial controller count their edges from tick zero,
+so they save the tick to which they have run and no remainder. The others save
+a remainder.
 
 **Pixel clock.** The generator has a 20 MHz crystal. P is 1, 2, 4 or 8. N and
 D are register fields. For a line of H pixels the machine adds H times the
@@ -89,6 +92,14 @@ the system software writes for the three outputs are not known, are in U-5040.
 
 **Serial.** The serial controller is a quiet device in this decision, without a
 clock. A line rate comes from its own clock with a saved remainder.
+
+*Amended 2026-12-24 (#4161):* the controller has its two clocks, and its sockets
+stay empty. A program that sends a character and waits for the transmitter must
+see it leave, and without a clock it never does. Edge n of each clock is at a
+fixed function of the absolute tick, so nothing is saved for the clocks
+themselves. What the chip counts with them is its state and is saved: the
+counter of the rate generator, the character on the line and what is left of it.
+The two rates have no document (U-5032).
 
 **Clock of the bus.** The 603 steps its time base once in four bus clocks, and
 DingusPPC steps it at 16.5 MHz. That gives a bus of 66 MHz. A 33 MHz bus, which
@@ -207,7 +218,8 @@ socket by the test. It needs no ROM of the console.
   memory module
 - the processor with its MMU, time base and decrementer
 - the host bridge, with the expansion bus empty but for the I/O controller
-- interrupts and DMA channels
+- interrupts and DMA channels. *2026-12-24:* the video controller drives input
+  `0x1C`, as the firmware of two consoles says (U-5023)
 - the video controller with its clock generator, in progressive modes
 - one Exact profile
 - power on, reset, run, stop, save and restore
@@ -233,7 +245,7 @@ Nothing replaces the ROM or its system calls, and nothing patches it.
 
 Each of these is a later ticket of the plan:
 
-- reading a disc, disc audio and the check that the ROM makes on a disc
+- the check that the ROM makes on a disc
 - television output and its filter
 - the modem, the floppy drive of the dock, external SCSI and expansion cards
 - the Play profile, with its cached interpreter and recompiler

@@ -19,10 +19,11 @@
 //! \[3] and \[4] are the references of [`top_marty`].
 
 use top_i386::{Cpu, Event, Feature};
-use top_marty::{memory::Memory, pad::Unit};
+use top_marty::{memory::Memory, pad::Unit, rtc::Rtc};
 use top_state::MemId;
 
 use crate::board::{Board, Cycles, Launch, Sink};
+use crate::disk::Disk;
 use crate::state::Parameters;
 use crate::step::{Defect, Progress, Steps};
 
@@ -40,7 +41,17 @@ pub enum Fault {
     Defect(Defect),
 }
 
-/// An FM Towns Marty with empty drives, an empty card slot and no keyboard.
+/// The end of a run that a fault stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stopped {
+    /// Start of the step with the fault, or of the run if that is later. A
+    /// machine at the target before the run reaches this tick without the
+    /// fault.
+    pub at: u64,
+    pub fault: Fault,
+}
+
+/// An FM Towns Marty with an empty CD drive, an empty card slot and no keyboard.
 pub struct Machine {
     pub(crate) steps: Steps<Cpu>,
     pub(crate) board: Board,
@@ -62,18 +73,22 @@ impl Machine {
     }
 
     /// Run until just before a tick. Does nothing if an earlier run went as far.
+    /// Returns the steps that the processor completed.
     ///
     /// # Errors
     /// The machine cannot go on.
-    pub fn run(&mut self, target: u64, sink: &mut impl Sink) -> Result<(), Fault> {
+    pub fn run(&mut self, target: u64, sink: &mut impl Sink) -> Result<u64, Stopped> {
+        let mut completed = 0;
         if target <= self.reached {
-            return Ok(());
+            return Ok(completed);
         }
         while self
             .steps
             .boundary()
             .is_none_or(|boundary| boundary < target)
         {
+            let at = self.steps.boundary().unwrap_or(0).max(self.reached);
+            let stopped = |fault| Stopped { at, fault };
             let level = self
                 .steps
                 .boundary()
@@ -83,19 +98,27 @@ impl Machine {
                 sink,
             };
             let progress = self.steps.run(level, self.reached, target, &mut cycles);
-            match progress.map_err(Fault::Defect)? {
+            match progress.map_err(|defect| stopped(Fault::Defect(defect)))? {
                 Progress::Open => break,
                 Progress::Complete(Event::Instruction | Event::Interrupt(_)) => {}
                 Progress::Complete(Event::Halted) => {
                     self.steps.rest_until(self.board.wake().min(target));
                 }
                 Progress::Complete(Event::Shutdown) => self.board.shut_down(),
-                Progress::Complete(Event::Missing(feature)) => return Err(Fault::Missing(feature)),
+                Progress::Complete(Event::Missing(feature)) => {
+                    return Err(stopped(Fault::Missing(feature)));
+                }
             }
+            completed += 1;
         }
         self.board.finish(target - 1, sink);
         self.reached = target;
-        Ok(())
+        Ok(completed)
+    }
+
+    /// Start of the open step, or of the next one.
+    pub(crate) const fn step_start(&self) -> u64 {
+        self.steps.state().boundary()
     }
 
     /// Look at what waits for the processor. Returns the level of the interrupt
@@ -128,9 +151,27 @@ impl Machine {
         self.board.memory()
     }
 
+    /// The clock chip, at the last tick of the last run.
+    #[must_use]
+    pub const fn clock(&self) -> &Rtc {
+        self.board.rtc()
+    }
+
+    /// The floppy in the drive with its writes, at the last tick of the last run.
+    #[must_use]
+    pub const fn disk(&self) -> &Disk {
+        &self.board.disk
+    }
+
     /// The unit in pad port 0 or 1, to change what the player holds.
     pub const fn unit_mut(&mut self, port: usize) -> &mut Unit {
         &mut self.board.pads_mut().units[port & 1]
+    }
+
+    /// Whether the running field gave a line of a picture whose two fields show
+    /// different lines.
+    pub(crate) fn interlaced(&self) -> bool {
+        self.board.video.given.interlaced()
     }
 
     /// Whether software switched the console off. The machine still runs.

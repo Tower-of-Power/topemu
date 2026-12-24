@@ -124,8 +124,11 @@ fn digest_arms(source: &str, actions: &Map<Action>) -> Result<Map<String>> {
             }
             require(!ended, || "check 6: action marker after end".into())?;
             if let Some(prior) = name.take() {
+                // `OwnAct` holds the actions that only a second processor has.
                 let expected = format!("Act::{prior} =>");
-                require(arm.trim_start().starts_with(&expected), || {
+                let head = arm.trim_start();
+                let head = head.strip_prefix("Own").unwrap_or(head);
+                require(head.starts_with(&expected), || {
                     format!("check 6: marker {prior} has no matching Act arm")
                 })?;
                 let mut digest = Digest::new();
@@ -197,6 +200,39 @@ fn source_files(chip: &Path, dir: &Path, files: &mut Map<PathBuf>) -> Result<()>
 // Hash the generator-owned remainder first, then the sorted path/content pairs.
 pub fn behaviour_digest(chip: &Path, output: &Path, digest: Digest) -> Result<String> {
     behaviour_digest_in(chip, &chip.join("src"), output, digest)
+}
+
+/// Directories under a crate that the section of `cpu` leaves out: only
+/// another section's processor compiles them, and that section hashes the whole
+/// tree. `tools/arch_lint.py` reads the same file and refuses the same rows.
+pub fn left_out(cpu: &str) -> Result<Vec<&'static str>> {
+    left_out_in(include_str!("../left-out.txt"), cpu)
+}
+
+pub fn left_out_in<'a>(source: &'a str, cpu: &str) -> Result<Vec<&'a str>> {
+    let mut directories = Vec::new();
+    for (i, row) in source.lines().enumerate() {
+        if row.trim().is_empty() || row.starts_with('#') {
+            continue;
+        }
+        let line = i + 1;
+        let fields: Vec<_> = row.split_whitespace().collect();
+        let [section, _, directory] = fields[..] else {
+            return Err(format!(
+                "left-out.txt: line {line}: expected section, crate and directory"
+            ));
+        };
+        require(
+            directory
+                .strip_prefix("src/")
+                .is_some_and(|rest| !rest.is_empty()),
+            || format!("left-out.txt: line {line}: {directory} is not a directory under src/"),
+        )?;
+        if section == cpu {
+            directories.push(directory);
+        }
+    }
+    Ok(directories)
 }
 
 /// The digest of a crate that holds more than one processor. `excluded` holds

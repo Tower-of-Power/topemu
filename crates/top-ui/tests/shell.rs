@@ -23,10 +23,10 @@ use top_ui::{
     accesskit::{Action, ActionRequest, Node, NodeId, Role, TreeId, TreeUpdate},
     game_list::GameId,
     shell::{
-        Audience, AudioBand, AudioState, BoardReading, BoardSource, GameVideo, GuestCard, Hotkey,
-        KeyboardShortcut, Notice, ReservedShortcut, RunningGame, SAVE_NEEDS_PICTURE,
-        SAVE_NEEDS_PICTURE_IN_PICKER, SLOT_COUNT, SavedSlot, Shell, ShellCommand, ShellModel,
-        ShellOutput, SlotNumber, SlotThumbnail, SpeedBand, SpeedReading,
+        Audience, AudioBand, AudioState, BoardReading, BoardSource, ConsoleReading, ConsoleSwitch,
+        GameVideo, GuestCard, Hotkey, KeyboardShortcut, Notice, ReservedShortcut, RunningGame,
+        SAVE_NEEDS_PICTURE, SAVE_NEEDS_PICTURE_IN_PICKER, SLOT_COUNT, SavedSlot, Shell,
+        ShellCommand, ShellModel, ShellOutput, SlotNumber, SlotThumbnail, SpeedBand, SpeedReading,
     },
 };
 
@@ -2632,6 +2632,43 @@ fn tab_navigates_a_dialog_over_a_running_game() {
     assert!(after.output.commands.is_empty());
 }
 
+#[test]
+fn atari_xegs_console_bar_has_the_console_keys_and_the_keyboard() {
+    let mut script = UiScript {
+        surface: Some((SIZE, 1.)),
+        ..Default::default()
+    };
+    let board = BoardReading {
+        short: "8K",
+        full: "8 KB cartridge. From the cartridge header.",
+        source: BoardSource::Header,
+        console: Some(ConsoleReading::xegs(false)),
+        tape: None,
+        pocket: false,
+        neogeo: None,
+    };
+    let mut model = running(&EMPTY);
+    model.status.board = Some(&board);
+    script.frame(model, []);
+    let shown = script.frame(model, []);
+    // The XEGS has no difficulty or TV type switches.
+    assert!(shown.find(Role::Button, "Game Reset").is_none());
+    for (label, command) in [
+        ("Reset", ShellCommand::Reset),
+        ("Start", ShellCommand::Console(ConsoleSwitch::Start)),
+        ("Select", ShellCommand::Console(ConsoleSwitch::Select)),
+        ("Option", ShellCommand::Console(ConsoleSwitch::Option)),
+        ("On-screen keyboard", ShellCommand::ShowXegsKeyboard),
+    ] {
+        let shown = script.frame(model, []);
+        let clicked = script.frame(model, [shown.click(label)]);
+        assert_eq!(clicked.output.commands, [command], "{label}");
+    }
+    let shown = script.frame(model, []);
+    let clicked = script.frame(model, [shown.click("Keyboard")]);
+    assert_eq!(clicked.output.commands, [ShellCommand::XegsKeyboard(true)]);
+}
+
 #[path = "support/vdp.rs"]
 mod vdp_fixture;
 
@@ -3619,9 +3656,17 @@ fn a_title_of_the_build_has_no_file_commands() {
         for tab in ["Details", "Saves", "Cheats"] {
             page.node(Role::Tab, tab);
         }
-        assert_eq!(
-            page.find(Role::Button, "More game actions").is_none(),
-            built_in
+        script.frame(model, [page.click("More game actions")]);
+        let menu = script.frame(model, []);
+        for item in ["Find ROM hacks…", "Show in folder"] {
+            assert_eq!(menu.find(Role::Button, item).is_none(), built_in, "{item}");
+        }
+        let chosen = script.frame(model, [menu.click("Game settings")]);
+        assert!(
+            chosen
+                .output
+                .commands
+                .contains(&ShellCommand::OpenLibraryGameSettings(GameId(9)))
         );
     }
 }
@@ -4386,6 +4431,11 @@ fn game_menu_starts_a_console_without_a_game() {
         ("Mega LD (Japan)", ShellCommand::OpenMegaLd { japan: true }),
         ("Neo Geo CD", ShellCommand::OpenNeoGeoCd),
         ("3DO (no disc)", ShellCommand::OpenTdo),
+        (
+            "Atari XEGS (built-in game)",
+            ShellCommand::OpenXegs { basic: false },
+        ),
+        ("Atari XEGS (BASIC)", ShellCommand::OpenXegs { basic: true }),
     ] {
         let mut script = UiScript::default();
         let closed = script.frame(model, []);
@@ -5023,14 +5073,15 @@ fn quick_menu_lists_its_items_and_follows_keys_and_pads() {
             "Rewind",
             "Reset",
             "Keypad",
+            "Console controls",
             "Controls",
             "Settings",
             "Back to library"
         ]
     );
-    // Keypad is listed only for a console that has one.
+    // Keypad and Console are listed only for a machine that has them.
     for item in QuickMenuItem::ALL {
-        if item == QuickMenuItem::Keypad {
+        if item.optional() {
             assert!(shown.find(Role::MenuItem, &item.label()).is_none());
         } else {
             shown.node(Role::MenuItem, &item.label());
@@ -5363,6 +5414,7 @@ fn the_palette_lists_exactly_the_commands_of_the_view() {
         c(ShellCommand::EnterLivingRoom),
         A::HideInterface,
         c(ShellCommand::SetIntegerScaling(true)),
+        c(ShellCommand::ToggleScreenOverlay),
         c(ShellCommand::FindHacks(None)),
         c(ShellCommand::ApplyPatchFile(None)),
         c(ShellCommand::About),

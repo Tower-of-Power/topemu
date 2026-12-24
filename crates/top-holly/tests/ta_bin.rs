@@ -66,7 +66,7 @@ impl Bench {
 
     fn unit(&mut self, unit: [u32; 8]) {
         self.ta
-            .feed(&unit, &mut self.regs, &mut self.memory, &mut self.irq);
+            .feed(&unit, &mut self.regs, &mut self.memory[..], &mut self.irq);
     }
 
     fn global(&mut self, pcw: u32) {

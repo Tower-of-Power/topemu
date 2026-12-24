@@ -28,29 +28,28 @@
 //!    [`Horizon`] and has changed nothing. No step is longer than that: a
 //!    sleeping processor stops at each event of a device, and there are three
 //!    in a line.
-//! 7. **A state** is cut between two steps. [`Machine::load`] checks every part
-//!    before it changes anything.
-
-use alloc::boxed::Box;
-
-use alloc::vec::Vec;
+//! 7. **Now** ([`Machine::now`]) is the earliest instant at which an owner of the
+//!    bus or a device has something left to do. An access that waits counts at
+//!    the start that it can have, not at its request, so a long transfer moves
+//!    it on. All before it has happened, and what a step did after it does not
+//!    depend on where a run ends. A run can therefore be cut at any instant.
 
 use top_bus::{CycleKind, Size, Stop};
 use top_saturn::bus::{Access, Width};
 use top_saturn::map::{ADDRESS_MASK, BOOT_ROM_BYTES};
 use top_saturn::profile::Profile;
-use top_saturn::timing::Standard;
+use top_scu::Scu;
 use top_sh7604::isa::{IsaHypotheses, Registers};
 use top_sh7604::{Config, Sh7604};
-use top_state::{MemBlock, Pod, Put, StateError, Stateful};
-use top_time::{SaturnClock, SaturnStandard, SaturnTimebase, Time};
+use top_smpc::rtc::{Battery, Start};
+use top_time::{SaturnClock, Time};
 
 use crate::devices::{Action, Devices, behind_scu};
 use crate::processor::{
     Answer, Board, ClockOrigin, LocalTime, Pins, Request, drive_nmi, next_transfer, pulse_capture,
     reached, run, run_transfer, sleep, waiting, wakes_at,
 };
-use crate::state::BoardScalars;
+use crate::state::{BoardScalars, MASTER_PATH, Parameters, SLAVE_PATH};
 
 pub use crate::devices::TIE_REVISION;
 
@@ -125,6 +124,14 @@ const CONFIG: Config = Config {
     divide_partial: [0; 2],
 };
 
+/// The settings of the master, 0, or the slave, 1.
+pub(crate) const fn processor_config(index: usize) -> Config {
+    Config {
+        master: if index == MASTER { 0 } else { 1 },
+        ..CONFIG
+    }
+}
+
 fn processor(index: usize) -> Sh7604 {
     const ZERO: Registers = Registers {
         r: [0; 16],
@@ -136,8 +143,12 @@ fn processor(index: usize) -> Sh7604 {
         mach: 0,
         macl: 0,
     };
-    let (master, unit) = if index == MASTER { (0, 1) } else { (1, 2) };
-    Sh7604::new(Config { master, ..CONFIG }, [1, unit, 0, 0], ZERO)
+    let path = if index == MASTER {
+        MASTER_PATH
+    } else {
+        SLAVE_PATH
+    };
+    Sh7604::new(processor_config(index), path, ZERO)
 }
 
 /// The number of a DMA controller on the bus; that of its processor is
@@ -157,7 +168,7 @@ struct Arbiter<'a> {
 
 impl Board for Arbiter<'_> {
     fn access(&mut self, request: &Request) -> Option<Answer> {
-        let start = start_of(self.devices, request.address, request.clock);
+        let start = start_of(&self.devices.hw.board, request.address, request.clock);
         let locked = request.kind == CycleKind::RmwWrite;
         // The order is the one that picks the next owner. With another one, two
         // that wait for each other would never go on.
@@ -203,8 +214,7 @@ impl Board for Arbiter<'_> {
 }
 
 /// When an access that was asked for at `clock` has its bus.
-fn start_of(devices: &Devices, address: u32, clock: LocalTime) -> LocalTime {
-    let board = &devices.hw.board;
+fn start_of(board: &BoardScalars, address: u32, clock: LocalTime) -> LocalTime {
     if behind_scu(address) {
         clock.max(board.bus_free).max(board.scu_free)
     } else {
@@ -212,72 +222,104 @@ fn start_of(devices: &Devices, address: u32, clock: LocalTime) -> LocalTime {
     }
 }
 
-/// The scalars of the whole machine.
-#[derive(Clone, Copy, Pod)]
-pub(crate) struct MachineScalars {
-    #[id(1)]
-    pub board: BoardScalars,
-    #[id(2)]
-    pub processors: [top_sh7604::Scalars; 2],
-    #[id(3)]
-    pub scu: top_scu::ScuState,
-    #[id(4)]
-    pub smpc: top_smpc::SmpcState,
-    #[id(5)]
-    pub vdp1: top_vdp1::Vdp1State,
-    #[id(6)]
-    pub vdp2: top_vdp2::Vdp2State,
-    #[id(7)]
-    pub scsp: top_scsp::ScspState,
-    #[id(8)]
-    pub cd: top_cdblock::CdBlockState,
+/// When the next unit of an SCU transfer has its bus.
+pub(crate) fn dma_start(board: &BoardScalars, scu: &Scu) -> Option<LocalTime> {
+    let free = if scu.dma_on_cpu_bus() {
+        board.bus_free
+    } else {
+        board.scu_free
+    };
+    board.dma_at.map(|at| at.max(free))
 }
 
-struct Bytes(Vec<u8>);
+/// The start of an access that the DMA controller in a processor waits for.
+pub(crate) fn waiting_transfer(
+    board: &BoardScalars,
+    cpu: &top_sh7604::Scalars,
+) -> Option<LocalTime> {
+    waiting(cpu)[1].map(|wait| start_of(board, wait.address, wait.clock))
+}
 
-impl Put for Bytes {
-    fn put(&mut self, bytes: &[u8]) {
-        self.0.extend_from_slice(bytes);
+/// Where a processor goes on: what it has reached, or its release from reset
+/// if that is still ahead (rule 5).
+pub(crate) fn position(board: &BoardScalars, cpu: &top_sh7604::Scalars, index: usize) -> LocalTime {
+    let reached = LocalTime::from_units(cpu.now);
+    let released = board.resets[index].released;
+    released.map_or(reached, |at| reached.max(at))
+}
+
+/// Where the program of a processor goes on: the start of the access that it
+/// waits for, or its position.
+pub(crate) fn program_position(
+    board: &BoardScalars,
+    cpu: &top_sh7604::Scalars,
+    index: usize,
+) -> LocalTime {
+    match waiting(cpu)[0] {
+        Some(wait) => start_of(board, wait.address, wait.clock),
+        None => position(board, cpu, index),
     }
+}
+
+/// A processor that is out of reset and can go on.
+pub(crate) const fn runs(board: &BoardScalars, index: usize) -> bool {
+    !board.resets[index].is_held() && !board.halted[index]
+}
+
+/// The latest instant that any part has reached (rule 6).
+pub(crate) fn latest(board: &BoardScalars, processors: [&top_sh7604::Scalars; 2]) -> LocalTime {
+    [MASTER, SLAVE]
+        .into_iter()
+        .filter(|&index| runs(board, index))
+        .map(|index| position(board, processors[index], index))
+        .chain([board.now, board.bus_free, board.scu_free])
+        .fold(LocalTime::from_clocks(0), LocalTime::max)
 }
 
 /// A Saturn without a disc or a cartridge, with a digital pad in each port.
 pub struct Machine {
     pub(crate) processors: [Sh7604; 2],
     pub(crate) devices: Devices,
+    pub(crate) params: Parameters,
 }
 
 impl Machine {
-    /// Power on.
+    /// Power on, with zero in every memory. `start` has the date and what the
+    /// battery of the SMPC kept; the machine knows no other time (ADR-0069).
     ///
     /// # Errors
     /// Without a boot ROM of 512 KiB there is no launch.
-    pub fn new(profile: Profile, boot_rom: &[u8]) -> Result<Self, BootRomSize> {
+    pub(crate) fn new(
+        profile: Profile,
+        boot_rom: &[u8],
+        start: Start,
+    ) -> Result<Self, BootRomSize> {
         if boot_rom.len() != BOOT_ROM_BYTES as usize {
             return Err(BootRomSize);
         }
-        let time = SaturnTimebase::new(match profile.standard() {
-            Standard::Ntsc => SaturnStandard::Ntsc,
-            Standard::Pal => SaturnStandard::Pal,
-        });
+        let params = Parameters::new(profile, boot_rom);
+        let time = params.time();
         let mut machine = Self {
             processors: [processor(MASTER), processor(SLAVE)],
-            devices: Devices::new(time, profile, boot_rom.into()),
+            devices: Devices::new(time, profile, boot_rom.into(), start),
+            params,
         };
         machine.show_reset(SLAVE);
         Ok(machine)
     }
 
-    /// The tick up to which every part has run.
+    /// The tick up to which everything has happened (rule 7).
     #[must_use]
     pub fn now(&self) -> Time {
-        let board = self.board();
-        let behind = [MASTER, SLAVE]
-            .into_iter()
-            .filter(|&index| self.runs(index))
-            .map(|index| self.position(index))
-            .min();
-        board.clock.origin().time_of(behind.unwrap_or(board.now))
+        let mut next = self.devices.due();
+        next = next.min(self.devices.dma_start().unwrap_or(next));
+        for index in [MASTER, SLAVE] {
+            if self.runs(index) {
+                next = next.min(self.program_position(index));
+                next = next.min(self.transfer_position(index).unwrap_or(next));
+            }
+        }
+        self.board().clock.origin().time_of(next)
     }
 
     /// Set the closed switches of the pad in `port`, 0 or 1. See
@@ -342,18 +384,16 @@ impl Machine {
         *self.board().clock.origin()
     }
 
-    /// A processor that is out of reset and can go on.
     const fn runs(&self, index: usize) -> bool {
-        let board = self.board();
-        !board.resets[index].is_held() && !board.halted[index]
+        runs(self.board(), index)
     }
 
-    /// Where a processor goes on: what it has reached, or its release from
-    /// reset if that is still ahead (rule 5).
     fn position(&self, index: usize) -> LocalTime {
-        let released = self.board().resets[index].released;
-        let reached = reached(&self.processors[index]);
-        released.map_or(reached, |at| reached.max(at))
+        position(self.board(), self.processors[index].state(), index)
+    }
+
+    fn program_position(&self, index: usize) -> LocalTime {
+        program_position(self.board(), self.processors[index].state(), index)
     }
 
     pub(crate) fn pins(&self, index: usize) -> Pins {
@@ -370,13 +410,7 @@ impl Machine {
     }
 
     fn check_horizon(&self) -> Result<(), Horizon> {
-        let board = self.board();
-        let latest = [MASTER, SLAVE]
-            .into_iter()
-            .filter(|&index| self.runs(index))
-            .map(|index| self.position(index))
-            .chain([board.now, board.bus_free, board.scu_free])
-            .fold(LocalTime::from_clocks(0), LocalTime::max);
+        let latest = latest(self.board(), self.processors.each_ref().map(Sh7604::state));
         let time = self.devices.time;
         match time.checked_deadline(self.origin().time_of(latest), ROOM * time.line()) {
             Some(_) => Ok(()),
@@ -397,12 +431,9 @@ impl Machine {
         if !self.runs(index) {
             return None;
         }
-        match waiting(cpu)[1] {
-            Some(wait) => Some(start_of(&self.devices, wait.address, wait.clock)),
-            None => {
-                next_transfer(cpu, self.position(index)).map(|at| at.max(self.board().bus_free))
-            }
-        }
+        waiting_transfer(self.board(), cpu.state()).or_else(|| {
+            next_transfer(cpu, self.position(index)).map(|at| at.max(self.board().bus_free))
+        })
     }
 
     /// Everybody who wants to go on, the next one first (rule 2).
@@ -414,11 +445,8 @@ impl Machine {
             count += 1;
         };
         let program = |index: usize| {
-            let position = match waiting(&self.processors[index])[0] {
-                Some(wait) => start_of(&self.devices, wait.address, wait.clock),
-                None => self.position(index),
-            };
-            (position, Rank::Own(index, Part::Program))
+            let rank = Rank::Own(index, Part::Program);
+            (self.program_position(index), rank)
         };
         if let Some(index) = self.locked() {
             add(program(index));
@@ -632,175 +660,16 @@ impl Machine {
         );
     }
 
-    /// The memories in the order of the saved form.
-    fn memories(&self, mut visit: impl FnMut(&MemBlock)) {
-        let hw = &self.devices.hw;
-        for memory in [&hw.ram_low, &hw.ram_high, &hw.backup] {
-            visit(memory);
-        }
-        for cpu in &self.processors {
-            cpu.blocks(&mut visit);
-        }
-        hw.vdp1.blocks(&mut visit);
-        hw.vdp2.blocks(&mut visit);
-        hw.scsp.blocks(&mut visit);
-    }
-
-    /// The same memories to write.
-    fn memories_mut(&mut self, mut visit: impl FnMut(&mut MemBlock)) {
-        let hw = &mut self.devices.hw;
-        for memory in [&mut hw.ram_low, &mut hw.ram_high, &mut hw.backup] {
-            visit(memory);
-        }
-        for cpu in &mut self.processors {
-            cpu.blocks_mut(&mut visit);
-        }
-        hw.vdp1.blocks_mut(&mut visit);
-        hw.vdp2.blocks_mut(&mut visit);
-        hw.scsp.blocks_mut(&mut visit);
-    }
-
-    pub(crate) fn scalars(&self) -> Box<MachineScalars> {
-        let hw = &self.devices.hw;
-        let mut out = Box::new(MachineScalars {
-            board: hw.board,
-            processors: self.processors.each_ref().map(|cpu| *cpu.state()),
-            scu: *self.devices.scu.state(),
-            smpc: *hw.smpc.state(),
-            vdp1: *hw.vdp1.state(),
-            vdp2: *hw.vdp2.state(),
-            scsp: *hw.scsp.state(),
-            cd: *hw.cd.state(),
-        });
-        // The processors save through their own visitor, which adds the class
-        // of the continuation.
-        for (cpu, image) in self.processors.iter().zip(&mut out.processors) {
-            cpu.save_scalars(image);
-        }
-        out
-    }
-
-    /// The machine between two steps. This is not a file: the kernel adds the
-    /// identity, and the boot ROM is not part of it.
+    /// The clock and the settings that the battery of the SMPC keeps.
     #[must_use]
-    pub fn save(&self) -> Vec<u8> {
-        let mut out = Bytes(Vec::new());
-        self.scalars().put(&mut out);
-        self.memories(|memory| out.put(memory.bytes()));
-        out.0
+    pub const fn clock_battery(&self) -> Battery {
+        self.devices.hw.smpc.battery()
     }
 
-    /// Continue from a saved machine with the same profile and boot ROM.
-    ///
-    /// # Errors
-    /// A state that this machine cannot have reached is refused, and the
-    /// machine stays as it was.
-    pub fn load(&mut self, saved: &[u8]) -> Result<(), StateError> {
-        let mut rest = saved;
-        let mut scalars = self.scalars();
-        Pod::get(&mut *scalars, &mut rest)?;
-        self.validate(&scalars)?;
-        let mut length = 0;
-        self.memories(|memory| length += memory.len());
-        if rest.len() != length {
-            return Err(StateError::Layout);
-        }
-        self.memories_mut(|memory| {
-            let (bytes, later) = rest.split_at(memory.len());
-            let done = memory.write(0, bytes);
-            debug_assert!(done, "a block of its own length");
-            rest = later;
-        });
-        for (cpu, image) in self.processors.iter_mut().zip(&scalars.processors) {
-            cpu.load_scalars(image);
-        }
-        self.devices.scu.load_scalars(&scalars.scu);
-        let hw = &mut self.devices.hw;
-        hw.smpc.load_scalars(&scalars.smpc);
-        hw.vdp1.load_scalars(&scalars.vdp1);
-        hw.vdp2.load_scalars(&scalars.vdp2);
-        hw.scsp.load_scalars(&scalars.scsp);
-        hw.cd.load_scalars(&scalars.cd);
-        hw.board = scalars.board;
-        self.devices.restored();
-        Ok(())
-    }
-
-    /// Whether this machine can have reached these scalars.
-    pub(crate) fn validate(&self, saved: &MachineScalars) -> Result<(), StateError> {
-        let hw = &self.devices.hw;
-        for (cpu, image) in self.processors.iter().zip(&saved.processors) {
-            Sh7604::validate(image, cpu.config())?;
-            // The board never leaves a granted access open, and every instant
-            // is a whole clock.
-            let whole = |units: u64| units % u64::from(top_time::SH2_TICKS) == 0;
-            let fits = whole(image.now)
-                && image
-                    .pending_transfers()
-                    .iter()
-                    .flatten()
-                    .all(|wait| !wait.granted && whole(wait.req.request.edge));
-            if !fits {
-                return Err(StateError::InvalidScalar);
-            }
-        }
-        top_scu::Scu::validate(&saved.scu, self.devices.scu.config())?;
-        top_smpc::Smpc::validate(&saved.smpc, hw.smpc.config())?;
-        top_vdp1::Vdp1::validate(&saved.vdp1, hw.vdp1.config())?;
-        top_vdp2::Vdp2::validate(&saved.vdp2, hw.vdp2.config())?;
-        top_scsp::Scsp::validate(&saved.scsp, hw.scsp.config())?;
-        top_cdblock::CdBlock::validate(&saved.cd, hw.cd.config())?;
-        if self.board_fits(saved) {
-            Ok(())
-        } else {
-            Err(StateError::InvalidScalar)
-        }
-    }
-
-    fn board_fits(&self, saved: &MachineScalars) -> bool {
-        /// More clocks than any write keeps a device busy.
-        const BUSY: u32 = 64;
-        let time = self.devices.time;
-        let board = &saved.board;
-        if !board.clock.is_valid(time) || !board.nmi.is_valid(time, board.clock.origin()) {
-            return false;
-        }
-        let live = |at: LocalTime| board.clock.origin().time_of(at).edge < time.horizon();
-        let lines = board.resets.iter().all(|reset| {
-            reset.is_valid() && live(reset.line.since) && reset.released.is_none_or(live)
-        }) && board
-            .irl
-            .iter()
-            .all(|line| line.level <= 15 && live(line.since));
-        let processors = [MASTER, SLAVE].into_iter().all(|index| {
-            let units = saved.processors[index].now;
-            live(LocalTime::from_units(units))
-        });
-        // The master is never held, and a reset ends a halt.
-        let running = !board.resets[MASTER].is_held()
-            && (!board.resets[SLAVE].is_held() || !board.halted[SLAVE]);
-        let ahead = |at: Option<LocalTime>| at.is_none_or(|at| at > board.now && live(at));
-        let units = board.dma_at.is_some() == saved.scu.dma_active()
-            && board.draw_at.is_some() == saved.vdp1.drawing
-            && board.word_at.is_some() == saved.scu.dsp.transferring()
-            && ahead(board.draw_at)
-            && ahead(board.word_at)
-            && board.dma_at.is_none_or(live)
-            && board.blank_from.is_none_or(|at| at <= board.now);
-        lines
-            && processors
-            && running
-            && units
-            && [board.now, board.bus_free, board.scu_free]
-                .into_iter()
-                .all(live)
-            && board.b_bus_busy <= BUSY
-            && board.ram_busy <= BUSY
-            && board.pads.iter().all(|&pressed| {
-                let mut pad = top_saturn::controller::ControlPad::default();
-                pad.set_pressed(pressed);
-                pad.pressed() == pressed
-            })
+    /// How many times the program set the clock (ADR-0069 K3).
+    #[must_use]
+    pub const fn date_writes(&self) -> u64 {
+        self.devices.hw.smpc.date_writes()
     }
 
     /// The memory that the battery keeps, as its save file.
@@ -812,7 +681,7 @@ impl Machine {
     /// Put a save file in the backup memory. Returns `false`, with nothing
     /// changed, if it has another size.
     #[must_use = "a file of another size is refused"]
-    pub fn load_backup(&mut self, file: &[u8]) -> bool {
+    pub(crate) fn load_backup(&mut self, file: &[u8]) -> bool {
         file.len() == self.backup().len() && self.devices.hw.backup.write(0, file)
     }
 }

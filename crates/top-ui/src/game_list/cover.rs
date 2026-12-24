@@ -66,6 +66,7 @@ impl BoxAspect {
             | System::Atari5200
             | System::Atari8Bit
             | System::Gamecom
+            | System::Odyssey
             | System::Odyssey2
             | System::Intellivision
             | System::GameBoy
@@ -75,7 +76,9 @@ impl BoxAspect {
             | System::Fds
             | System::Snes
             | System::VirtualBoy
+            | System::Channelf
             | System::Lynx
+            | System::Coleco
             | System::PcEngine
             | System::PcEngineCd
             | System::PcEngineLd
@@ -86,6 +89,7 @@ impl BoxAspect {
             | System::JaguarCd
             | System::Tdo
             | System::PcFx
+            | System::Psx
             | System::NeoGeoCd
             | System::MegaLd => Self::Standard,
         }
@@ -114,6 +118,7 @@ fn system_of(system: &str) -> Option<System> {
         "Atari 5200" | "Atari - 5200" => System::Atari5200,
         "Atari XEGS" | "Atari 8-bit" | "Atari - 8-bit" => System::Atari8Bit,
         "Game.com" | "Tiger - Game.com" => System::Gamecom,
+        "Magnavox Odyssey" | "Magnavox - Odyssey" => System::Odyssey,
         "Odyssey² / Videopac" | "Magnavox / Philips - Odyssey² / Videopac" => System::Odyssey2,
         "Intellivision" | "Mattel - Intellivision" => System::Intellivision,
         "Game Boy" | "GB" => System::GameBoy,
@@ -122,7 +127,9 @@ fn system_of(system: &str) -> Option<System> {
         "NES / Famicom" | "Nintendo - NES / Famicom" | "NES" | "Famicom" => System::Nes,
         "Famicom Disk System" | "Nintendo - Famicom Disk System" | "FDS" => System::Fds,
         "Super Nintendo" | "Super Famicom" | "SNES" | "Nintendo - Super Nintendo" => System::Snes,
+        "ColecoVision" | "Coleco - ColecoVision" => System::Coleco,
         "Virtual Boy" | "Nintendo - Virtual Boy" => System::VirtualBoy,
+        "Channel F" | "Fairchild - Channel F" => System::Channelf,
         "Atari - Lynx" | "Atari Lynx" | "LYNX" => System::Lynx,
         "PC Engine" | "TurboGrafx-16" | "PCE" | "NEC - PC Engine / TurboGrafx-16" => {
             System::PcEngine
@@ -136,6 +143,7 @@ fn system_of(system: &str) -> Option<System> {
         "Jaguar" | "Atari - Jaguar" => System::Jaguar,
         "Jaguar CD" | "Atari - Jaguar CD" => System::JaguarCd,
         "PC-FX" => System::PcFx,
+        "PlayStation" | "Sony - PlayStation" => System::Psx,
         "Neo Geo CD" => System::NeoGeoCd,
         "Neo Geo Pocket" | "Pocket" => System::NeoGeoPocket,
         "Neo Geo Pocket Color" | "Pocket Color" => System::NeoGeoPocketColor,
@@ -502,6 +510,7 @@ mod tests {
             System::Atari2600,
             System::Atari7800,
             System::Atari5200,
+            System::Odyssey,
             System::Odyssey2,
             System::GameBoy,
             System::GameBoyColor,
@@ -510,7 +519,9 @@ mod tests {
             System::Fds,
             System::Snes,
             System::VirtualBoy,
+            System::Channelf,
             System::Lynx,
+            System::Coleco,
             System::PcEngine,
             System::PcEngineCd,
             System::SuperGrafx,

@@ -4,8 +4,11 @@ use core::{cmp::Ordering, num::NonZeroU32};
 
 use top_bus::{
     Apply, Class, CycleReq, CycleStatus, Event, Flow, Observer, ProbeEvent, Reservation,
+    work::{Serial, Workers},
 };
-use top_state::{Cursor, HashCache, Pending, Put, Scratch, Slot, StateError, Stateful, Synced};
+use top_state::{
+    Cursor, HashCache, Pending, Put, Scratch, Slot, StateError, Stateful, Synced, UndoRecord,
+};
 use top_time::{DomainId, DomainTimebase, Time, Timebase};
 
 use crate::{
@@ -309,6 +312,10 @@ pub trait Composition: 'static {
         master
     }
 
+    /// Whether a run of this machine can end in a device stop or a [`RunFault`].
+    /// [`System::run_until`] then saves a recovery state before the run. A run
+    /// that ends with a fault without this declaration cannot go back to a cut,
+    /// and is reported as [`UNDECLARED_FAULT`].
     #[doc(hidden)]
     #[must_use]
     fn device_can_stop(_machine: &Self::Machine) -> bool {
@@ -436,6 +443,11 @@ pub trait Exec {
     fn resume_set(&self) -> Option<&ResumeSet> {
         None
     }
+    /// Who runs the render jobs of this run (ADR-0068 §3.1). A board asks for
+    /// it through [`Execution::policy`] and never stores it.
+    fn workers(&self) -> &dyn Workers {
+        &Serial
+    }
 }
 
 /// Keep the caller's observation and recovery policy while the development
@@ -496,6 +508,9 @@ impl<'a, X: Exec> Exec for SingleStep<'a, X> {
     fn resume_set(&self) -> Option<&ResumeSet> {
         self.0.resume_set()
     }
+    fn workers(&self) -> &dyn Workers {
+        self.0.workers()
+    }
     #[cfg(test)]
     fn path_hit(&self, path: SchedulerPath) {
         self.0.path_hit(path);
@@ -519,6 +534,105 @@ impl<'a, X: Exec> Exec for SingleStep<'a, X> {
     #[cfg(feature = "serial-measurement")]
     fn cd_measurement(&mut self, at: Time, work: crate::measurement::CdWork) {
         self.0.cd_measurement(at, work);
+    }
+}
+
+/// A policy, and who runs the render jobs of its runs (ADR-0068 §3.1).
+///
+/// A family with render jobs ships `WithWorkers<Play>` in place of [`Play`], so
+/// that the number of shipped copies stays the same. That is UNVERIFIED until
+/// the first such family (W2). A family without them keeps [`Play`].
+///
+/// A policy with [`Exec::OBSERVED`] and a run off the fast table use
+/// [`Serial`], whatever this holds. The bytes are the same; only a debugger
+/// could see the difference.
+pub struct WithWorkers<'a, X> {
+    /// The policy that makes every other decision.
+    pub exec: X,
+    pub workers: &'a dyn Workers,
+}
+
+impl<'a, X: Exec> Exec for WithWorkers<'a, X> {
+    type Obs = X::Obs;
+    const OBSERVED: bool = X::OBSERVED;
+    const STEPPED: bool = X::STEPPED;
+    const COUNTED: bool = X::COUNTED;
+
+    fn steps(&self) -> NonZeroU32 {
+        self.exec.steps()
+    }
+    fn table_kind(&self) -> TableKind {
+        self.exec.table_kind()
+    }
+    fn calendar_policy_id(&self) -> Option<core::any::TypeId> {
+        self.exec.calendar_policy_id()
+    }
+    fn wants_pc_registers(&self, master: u8, pc: u32) -> bool {
+        self.exec.wants_pc_registers(master, pc)
+    }
+    fn hooks(&self) -> impl crate::profile::Hooks + use<'a, X> {
+        self.exec.hooks()
+    }
+    fn run_hooks(&self) -> impl crate::profile::Hooks + '_ {
+        self.exec.run_hooks()
+    }
+    fn md_device_hooks(&self) -> impl crate::profile::Hooks + '_ {
+        self.exec.md_device_hooks()
+    }
+    fn md_hooks(
+        &self,
+        cause: impl FnOnce() -> top_bus::observe::Cause,
+    ) -> impl crate::profile::Hooks + '_ {
+        self.exec.md_hooks(cause)
+    }
+    fn activity(&mut self, master: u8) -> Option<&mut MasterActivity> {
+        self.exec.activity(master)
+    }
+    fn counters(&mut self) -> Option<&mut Counters> {
+        self.exec.counters()
+    }
+    fn observer(&mut self) -> Option<&mut X::Obs> {
+        self.exec.observer()
+    }
+    fn stopping(&self) -> bool {
+        self.exec.stopping()
+    }
+    fn resumed(&self, event: &ProbeEvent) -> bool {
+        self.exec.resumed(event)
+    }
+    fn resume_set(&self) -> Option<&ResumeSet> {
+        self.exec.resume_set()
+    }
+    fn workers(&self) -> &dyn Workers {
+        if X::OBSERVED || self.exec.table_kind() != TableKind::Fast {
+            return &Serial;
+        }
+        self.workers
+    }
+    #[cfg(test)]
+    #[allow(private_interfaces)]
+    fn path_hit(&self, path: SchedulerPath) {
+        self.exec.path_hit(path);
+    }
+    #[cfg(feature = "x32-bench")]
+    const STRUCTURAL: bool = X::STRUCTURAL;
+    #[cfg(feature = "x32-bench")]
+    fn structural(&self, record: crate::structural::Record) {
+        self.exec.structural(record);
+    }
+    #[cfg(feature = "serial-measurement")]
+    const MEASURE: bool = X::MEASURE;
+    #[cfg(feature = "serial-measurement")]
+    fn measurement(&mut self, value: crate::measurement::Measurement) {
+        self.exec.measurement(value);
+    }
+    #[cfg(feature = "serial-measurement")]
+    fn measurement_frame(&mut self, value: crate::measurement::FrameBoundary) {
+        self.exec.measurement_frame(value);
+    }
+    #[cfg(feature = "serial-measurement")]
+    fn cd_measurement(&mut self, at: Time, work: crate::measurement::CdWork) {
+        self.exec.cd_measurement(at, work);
     }
 }
 
@@ -1250,6 +1364,13 @@ pub enum AuditDeclaration {
         floor: u64,
     },
 }
+
+/// Reason inside [`StateError::IncompatibleOption`] when a run ended with a
+/// [`RunFault`] and the composition does not declare
+/// [`Composition::device_can_stop`]. The machine stays inside the unfinished
+/// run: it refuses to run or save until a state is restored. The observer and
+/// the counters keep what the unfinished run recorded.
+pub const UNDECLARED_FAULT: &str = "Composition::device_can_stop is not declared";
 
 /// A fallible composition's reason for stopping before an exclusive edge.
 #[derive(Debug, Eq, PartialEq)]
@@ -3293,9 +3414,9 @@ impl<C: Composition> System<C> {
         if let Err((cut, fault)) =
             C::run_interval(&mut self.machine.sys, &mut run, reference_from, target)
         {
-            let mark = mark
-                .as_ref()
-                .expect("a fallible composition saves recovery");
+            let Some(mark) = &mark else {
+                return RunOutcome::StateError(StateError::IncompatibleOption(UNDECLARED_FAULT));
+            };
             return match self.retain_fault_prefix(
                 &mut run,
                 recovery,
@@ -3481,6 +3602,28 @@ impl<C: Composition> System<C> {
     pub fn save(&mut self, slot: &mut Slot<C::Machine>) -> Result<(), StateError> {
         self.check_state_support()?;
         top_state::save(&mut self.machine, slot)
+    }
+
+    /// [`Self::save`] into a slot that holds an older cut, with the way back to
+    /// that cut (ADR-0071 §3).
+    ///
+    /// # Errors
+    /// Refuses a provisional cut and an empty or incompatible slot.
+    pub fn save_with_undo(
+        &mut self,
+        slot: &mut Slot<C::Machine>,
+    ) -> Result<UndoRecord, StateError> {
+        self.check_state_support()?;
+        top_state::save_with_undo(&mut self.machine, slot)
+    }
+
+    /// Take a slot back by one record. The machine changes at the next
+    /// [`Self::load`].
+    ///
+    /// # Errors
+    /// Refuses a record that does not fit the slot, which is then unchanged.
+    pub fn undo(&self, slot: &mut Slot<C::Machine>, record: &UndoRecord) -> Result<(), StateError> {
+        top_state::undo(&self.machine, slot, record)
     }
 
     /// # Errors

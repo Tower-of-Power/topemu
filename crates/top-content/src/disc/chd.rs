@@ -89,6 +89,15 @@
 //! the owner (upstream contribution policy).
 //!
 //!
+//! ### GD-ROM track metadata
+//!
+//! `CHGD` and legacy `CHGT` add a `PAD` count. These units are included
+//! in `FRAMES` and advance disc addresses. They are outside the track's
+//! program and distinct from the alignment to four units in the file.
+//! Disk geometry follows the shared GD-ROM layout in `top-disc/src/chd.rs`.
+//! Legacy `CHGT` keeps CDDA in little-endian order. The tool implementation
+//! and Flycast agree on the byte order and padding. \[5]
+//!
 //! # Known unknowns
 //!
 //! - U-0571 — which of `RW` / `RW_RAW` has which subcode layout (uncited; synthesized P/Q otherwise).
@@ -99,6 +108,11 @@
 //! 2. **G** — Genesis Plus GX at `2499cd3e3d1d8b7d0130d8b2825adb4cc608b2c0`, `core/cd_hw/cdd.c` CHD reader (track stop, padding, pregap storage, byte order); `single-source` for G's interpretation, matched by the observed Redump layout.
 //! 3. **C** — `chd` crate 0.4.0 (SnowflakePowered/chd-rs), BSD-3-Clause, pinned `=0.4.0` with `std` + `want_subcode` + `want_raw_data_sector` + `verify_block_crc` (see the reader-choice note; licence rows in `NOTICE`, GPL-3.0 `rc-chd` excluded).
 //! 4. **O** — one corpus CHD observed by hash/metadata only (Lunar - Eternal Blue (Japan) (Demo): file SHA-256 `aedd5e9e…7ad1`, header raw SHA-1 `632e0ff15100112b11ee9d9be3c0ee82d0836f5d`, v5, `cdlz/cdzl/cdfl`, 19,584-byte hunks).
+//! 5. [Flycast `core/imgread/chd.cpp`](https://github.com/flyinghead/flycast/blob/b515623c6a88a10b76417891119cbe5c02faee23/core/imgread/chd.cpp)
+//!    (GD-ROM metadata and hunk unit offsets);
+//!    [MAME `src/tools/chdman.cpp`](https://github.com/mamedev/mame/blob/mame0289/src/tools/chdman.cpp)
+//!    (legacy GD-ROM audio swap during conversion);
+//!    `top-disc/src/chd.rs` holds the shared disc geometry.
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{Seek, SeekFrom};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -118,8 +132,10 @@ use super::super::{
     ensure_running, io_at, manifest,
 };
 use super::{CachedIdentity, StreamOptions, read_identity_cache, write_identity_cache};
+use crate::disc::gdi::{GDROM_SCHEMA, gdrom_built_disc};
 use crate::disc::model::{BuiltDisc, FileRecord, IndexPoint};
 use crate::disc::stream::{DataTrackHasher, DataTrackHashes, FRAME_CACHE_BYTES};
+use top_disc::{GD_LEAD_OUT_LIMIT, GdChdTrack, gdrom_chd_layout};
 
 const UNIT: u32 = 2448;
 const MAX_FRAMES: u32 = 450_000;
@@ -128,6 +144,8 @@ const MAX_HUNK: u32 = (1024 * 1024 / UNIT) * UNIT;
 const CHSE: u32 = u32::from_be_bytes(*b"CHSE");
 const CHT2: u32 = u32::from_be_bytes(*b"CHT2");
 const CHTR: u32 = u32::from_be_bytes(*b"CHTR");
+const CHGD: u32 = u32::from_be_bytes(*b"CHGD");
+const CHGT: u32 = u32::from_be_bytes(*b"CHGT");
 
 #[derive(Clone, Copy)]
 enum Main {
@@ -149,6 +167,7 @@ struct Track {
     sub: Sub,
     gap_main: Main,
     gap_sub: Sub,
+    swap_audio: bool,
 }
 
 // Validate allocation-driving fields before the dependency allocates a map or
@@ -178,7 +197,7 @@ fn header(file: &mut File, path: &Path) -> Result<Header, DiscError> {
         || !hunk.is_multiple_of(UNIT)
         || logical == 0
         || !logical.is_multiple_of(u64::from(UNIT))
-        || logical > u64::from(MAX_FRAMES + 99 * 3) * u64::from(UNIT)
+        || logical > u64::from(GD_LEAD_OUT_LIMIT + 99 * 3) * u64::from(UNIT)
     {
         return Err(invalid(
             path,
@@ -424,7 +443,7 @@ fn metadata(file: &mut File, path: &Path, h: &Header) -> Result<Metadata, DiscEr
         let tag = u32::from_be_bytes(raw[..4].try_into().expect("tag"));
         let length = u32::from_be_bytes([0, raw[5], raw[6], raw[7]]);
         at = u64::from_be_bytes(raw[8..].try_into().expect("metadata offset"));
-        if tag != CHT2 && tag != CHTR && tag != CHSE {
+        if !matches!(tag, CHT2 | CHTR | CHSE | CHGD | CHGT) {
             continue;
         }
         if length > 1024 {
@@ -432,7 +451,10 @@ fn metadata(file: &mut File, path: &Path, h: &Header) -> Result<Metadata, DiscEr
         }
         if tag != CHSE {
             if track_count >= 99 || format.is_some_and(|first| first != tag) {
-                return Err(invalid(path, "too many tracks or mixed CHTR/CHT2 metadata"));
+                return Err(invalid(
+                    path,
+                    "too many tracks or mixed track metadata formats",
+                ));
             }
             track_count += 1;
             format = Some(tag);
@@ -450,11 +472,15 @@ fn metadata(file: &mut File, path: &Path, h: &Header) -> Result<Metadata, DiscEr
 
 fn layout(file: &mut File, path: &Path, h: &Header) -> Result<(BuiltDisc, Vec<Track>), DiscError> {
     use crate::disc::session::{SessionDiagnostic, SessionMarkers};
+    let rows = metadata(file, path, h)?.0;
+    if let Some((tag, _)) = rows.iter().find(|(tag, _)| matches!(*tag, CHGD | CHGT)) {
+        return gdrom_layout(path, h, &rows, *tag == CHGT);
+    }
     let mut built = BuiltDisc::default();
     let mut tracks = Vec::new();
     let mut stored = 0;
     let mut markers = SessionMarkers::default();
-    for (tag, text) in metadata(file, path, h)?.0 {
+    for (tag, text) in rows {
         let fields = fields(path, &text)?;
         if tag == CHSE {
             if fields.len() != 1 {
@@ -580,16 +606,106 @@ fn parse_track(
         sub,
         gap_main,
         gap_sub,
+        swap_audio: true,
     };
     Ok((track, format))
 }
 
-fn validate_legacy_layout(path: &Path, built: &BuiltDisc) -> Result<(), DiscError> {
+fn gdrom_layout(
+    path: &Path,
+    h: &Header,
+    rows: &[(u32, String)],
+    legacy: bool,
+) -> Result<(BuiltDisc, Vec<Track>), DiscError> {
+    let mut geometry = Vec::new();
+    let mut formats = Vec::new();
+    let mut stored = 0;
+    for (tag, text) in rows {
+        let fields = fields(path, text)?;
+        if *tag == CHSE {
+            return Err(invalid(
+                path,
+                "GD-ROM density geometry already declares the sessions",
+            ));
+        }
+        let number = count(path, &fields, "TRACK")?;
+        if number != u32::try_from(geometry.len()).expect("bounded CHD tracks") + 1 {
+            return Err(invalid(
+                path,
+                "missing, duplicate or out-of-order GD-ROM track",
+            ));
+        }
+        let main = main_type(path, field(path, &fields, "TYPE")?)?;
+        let pgtype = field(path, &fields, "PGTYPE")?.strip_prefix('V');
+        let row = GdChdTrack {
+            frames: count(path, &fields, "FRAMES")?,
+            pad: count(path, &fields, "PAD")?,
+            pregap: count(path, &fields, "PREGAP")?,
+            stored_pregap: pgtype.is_some(),
+            postgap: count(path, &fields, "POSTGAP")?,
+            data: !matches!(main, Main::Audio),
+        };
+        if row.frames > GD_LEAD_OUT_LIMIT
+            || row.pregap > GD_LEAD_OUT_LIMIT
+            || row.postgap > GD_LEAD_OUT_LIMIT
+            || row.program().is_none()
+        {
+            return Err(invalid(
+                path,
+                "GD-ROM track has an empty program or oversized extent",
+            ));
+        }
+        geometry.push(row);
+        formats.push(Track {
+            main,
+            sub: sub_type(path, field(path, &fields, "SUBTYPE")?)?,
+            gap_main: pgtype.map_or(Ok(main), |kind| main_type(path, kind))?,
+            gap_sub: sub_type(path, field(path, &fields, "PGSUB")?)?,
+            swap_audio: !legacy,
+        });
+        stored = checked(stored, row.frames.div_ceil(4) * 4)?;
+    }
+    if u64::from(stored) * u64::from(UNIT) != h.logical_bytes() {
+        return Err(invalid(
+            path,
+            "logical size does not match padded GD-ROM track frames",
+        ));
+    }
+    let toc =
+        gdrom_chd_layout(&geometry).map_err(|error| invalid(path, format_args!("{error:?}")))?;
+    let mut built = gdrom_built_disc(&toc);
+    let mut offset = 0;
+    for (track, row) in built.tracks.iter_mut().zip(geometry) {
+        let stored_gap = if row.stored_pregap { row.pregap } else { 0 };
+        track.pregap = track.pregap.checked_sub(stored_gap).ok_or_else(|| {
+            invalid(
+                path,
+                "stored GD-ROM pregap extends outside the density area",
+            )
+        })?;
+        track.stored_gap = stored_gap;
+        track.stored_frame = offset;
+        track.postgap = row.postgap;
+        track.program -= row.postgap;
+        offset += row.frames.div_ceil(4) * 4;
+    }
+    for (track, format) in built.tracks.iter_mut().zip(&formats) {
+        track.mode2 = matches!(format.main, Main::Mode2Raw);
+    }
+    Ok((built, formats))
+}
+
+fn validate_legacy_layout(source: &Source, ready: bool) -> Result<(), DiscError> {
+    let path = &source.path;
+    let built = &source.built;
     if !built.sessions.is_empty() {
         return Ok(());
     }
     if built.lead_out >= MAX_FRAMES {
         return Err(invalid(path, "lead-out exceeds CD timeline bound"));
+    }
+    if ready {
+        return Ok(());
     }
     if built.tracks[0].index_one != 150 {
         return Err(invalid(
@@ -682,8 +798,54 @@ struct Source {
     digest: [u8; 32],
     evidence_digest: [u8; 32],
     data_track: DataTrackHashes,
+    sidecar: Option<Arc<top_disc::subchannel::Sidecar>>,
 }
 impl Source {
+    fn restore_sessions(&mut self, options: &ImportOptions<'_>) -> Result<(), DiscError> {
+        if self.built.density.is_none() {
+            let mut resolved = self.built.clone();
+            options
+                .session_catalogue()
+                .restore(&self.path, &mut resolved, false, |built| {
+                    hash_tracks(self, built, options)
+                })?;
+            self.built = resolved;
+        }
+        Ok(())
+    }
+
+    fn admit_cdi_ready(&mut self) -> Result<bool, DiscError> {
+        use crate::disc::family::boot;
+
+        let track = &self.built.tracks[0];
+        if track.data || track.pregap != 0 || !self.built.sessions.is_empty() {
+            return Ok(false);
+        }
+        let Some(prefix) = boot::ready_prefix(track.stored_gap, None, |frame| {
+            self.frame(frame)
+                .map(|frame| frame.raw)
+                .map_err(|error| crate::disc::family::read_error(&error))
+        })?
+        else {
+            return Ok(false);
+        };
+        if prefix != 0 {
+            self.built.tracks[0].pregap = prefix;
+            self.built.tracks[0].virtual_status = top_core::CdRawStatus::Unavailable;
+            for track in &mut self.built.tracks {
+                if track.number != 1 {
+                    track.start += prefix;
+                }
+                track.index_one += prefix;
+                for point in &mut track.indices {
+                    point.absolute += prefix;
+                }
+            }
+            self.built.lead_out += prefix;
+        }
+        Ok(true)
+    }
+
     fn fault(&self, frame: u32, reason: impl std::fmt::Display) -> MediaFault {
         MediaFault {
             frame,
@@ -858,19 +1020,23 @@ impl Source {
         };
         let mut sub_ev = SubcodeEvidence::Synthesized;
         let mut raw = [0; SECTOR];
-        let mut subcode =
-            coding::subcode(&self.built.tracks, frame).map_err(|e| self.fault(frame, e))?;
+        let gd = self.built.density.is_some();
+        let mut subcode = if gd {
+            coding::gdrom_subcode(&self.built.tracks, frame)
+        } else {
+            coding::subcode(&self.built.tracks, frame)
+        }
+        .map_err(|e| self.fault(frame, e))?;
         if stored {
             let unit = t.stored_frame + frame - t.start - t.pregap;
             let bytes = self.hunk(frame, unit)?;
             let at = (unit % (self.hunk_bytes / UNIT) * UNIT) as usize;
             match main {
                 Main::Raw | Main::Mode2Raw | Main::Audio => {
-                    raw = raw_bin(&bytes[at..at + SECTOR], main);
+                    raw = raw_bin(&bytes[at..at + SECTOR], main, format.swap_audio);
                 }
                 Main::Cooked => {
-                    raw = coding::cook_mode1(&bytes[at..at + 2048], frame)
-                        .map_err(|e| self.fault(frame, e))?;
+                    raw = self.cook_mode1(&bytes[at..at + 2048], frame)?;
                 }
             }
             if sub != Sub::None {
@@ -884,7 +1050,16 @@ impl Source {
                 subcode = merge_sub(&subcode, &packed);
             }
         } else if t.data {
-            raw = coding::virtual_data(frame, t.mode2).map_err(|e| self.fault(frame, e))?;
+            raw = if !gd {
+                coding::virtual_data(frame, t.mode2).map_err(|e| self.fault(frame, e))?
+            } else if t.mode2 {
+                coding::virtual_mode2(top_disc::gdrom_msf(frame))
+            } else {
+                self.cook_mode1(&[0; 2048], frame)?
+            };
+        }
+        if let Some(sidecar) = &self.sidecar {
+            sidecar.apply(frame, &mut subcode);
         }
         let evidence = SectorEvidence {
             main: main_ev,
@@ -904,11 +1079,20 @@ impl Source {
             evidence,
         ))
     }
+
+    fn cook_mode1(&self, bytes: &[u8], frame: u32) -> Result<[u8; SECTOR], MediaFault> {
+        if self.built.density.is_some() {
+            top_disc::cook_gdrom_mode1(bytes, frame)
+                .map_err(|error| self.fault(frame, format_args!("{error:?}")))
+        } else {
+            coding::cook_mode1(bytes, frame).map_err(|error| self.fault(frame, error))
+        }
+    }
 }
-fn raw_bin(bytes: &[u8], main: Main) -> [u8; SECTOR] {
+fn raw_bin(bytes: &[u8], main: Main, swap_audio: bool) -> [u8; SECTOR] {
     let mut raw = [0; SECTOR];
     raw.copy_from_slice(bytes);
-    if matches!(main, Main::Audio) {
+    if swap_audio && matches!(main, Main::Audio) {
         for pair in raw.as_chunks_mut::<2>().0 {
             pair.swap(0, 1);
         }
@@ -953,7 +1137,7 @@ fn hash_tracks(
             } else {
                 format.main
             };
-            hash.update(raw_bin(&bytes[at..at + SECTOR], main));
+            hash.update(raw_bin(&bytes[at..at + SECTOR], main, format.swap_audio));
         }
         hashes.push(hash.finalize().into());
     }
@@ -1106,6 +1290,15 @@ fn hash_source(
             ensure_running(options)?;
             options.report(absolute, source.built.lead_out);
         }
+        let gd = source.built.density.is_some();
+        if gd
+            && !toc
+                .layout()
+                .is_some_and(|layout| layout.has_sector(absolute))
+        {
+            evidence.push(crate::disc::stream::session_gap_evidence());
+            continue;
+        }
         let (frame, sector_evidence) = source.frame_with_evidence(absolute).map_err(|e| {
             DiscError::new(
                 ErrorKind::DecodeCorrupt,
@@ -1124,14 +1317,16 @@ fn hash_source(
         {
             hasher.push(&frame.raw, sector_evidence.main);
         }
-        if frame.kind == SectorKind::Mode1
-            && let Some(note) = coding::header_anomaly(
-                &frame.raw,
-                absolute,
-                source.built.track_at(absolute).is_some_and(|t| t.mode2),
-            )?
-        {
-            anomalies.push(note);
+        if frame.kind == SectorKind::Mode1 {
+            let mode2 = source.built.track_at(absolute).is_some_and(|t| t.mode2);
+            let note = if gd {
+                coding::check_header(&frame.raw, absolute, mode2, top_disc::gdrom_msf(absolute))
+            } else {
+                coding::header_anomaly(&frame.raw, absolute, mode2)?
+            };
+            if let Some(note) = note {
+                anomalies.push(note);
+            }
         }
     }
     options.report(source.built.lead_out, source.built.lead_out);
@@ -1165,6 +1360,9 @@ fn chd_manifest(
 ) -> crate::disc::DiscManifest {
     let path = &source.path;
     let mut manifest = manifest(&source.built, toc, &[], Vec::new(), anomalies);
+    if source.built.density.is_some() {
+        manifest.provenance.schema = GDROM_SCHEMA;
+    }
     manifest.provenance.decoder = "chd 0.4.0";
     manifest.provenance.math =
         "lossless integer CD decoding; PCM sample byte swap only; no resampling";
@@ -1253,15 +1451,24 @@ pub(super) fn probe(
     let h = header(&mut file, path)?;
     let size = file.metadata().map_err(|e| io_at(path, &e))?.len();
     let (built, tracks) = layout(&mut file, path, &h)?;
-    if built.markers.is_some() || options.session_catalogue().may_match(&built) {
+    if built.density.is_some()
+        || built.markers.is_some()
+        || options.session_catalogue().may_match(&built)
+    {
         let disc = import(path, options, streaming)?;
-        let fingerprint = (disc.manifest().provenance.schema == crate::disc::model::SESSION_SCHEMA)
-            .then(|| disc.fingerprint());
+        let fingerprint = matches!(
+            disc.manifest().provenance.schema,
+            crate::disc::model::SESSION_SCHEMA | GDROM_SCHEMA
+        )
+        .then(|| disc.fingerprint());
         let evidence = family::identify_disc(Some(&disc))?;
         return Ok((evidence, fingerprint, Some(disc)));
     }
-    validate_legacy_layout(path, &built)?;
-    if !built.tracks.iter().any(|track| track.data) {
+    if !built.tracks.iter().any(|track| track.data)
+        && built.tracks[0].stored_gap == 0
+        && built.tracks[0].index_one == 150
+        && built.lead_out < MAX_FRAMES
+    {
         let mut evidence = family::no_data(crate::DiscIdentification::AudioOnly);
         evidence.session_diagnostic = built.session_diagnostic;
         return Ok((evidence, None, None));
@@ -1269,7 +1476,7 @@ pub(super) fn probe(
     let (chd, entries) = decode_map(file, path, &h, size)?;
     // The probe owns this validated decoder. It has no launch identity and a
     // read failure aborts the probe before there can be another hunk request.
-    let source = Source {
+    let mut source = Source {
         path: path.to_owned(),
         size,
         header_sha1: h.sha1().expect("v5 SHA-1"),
@@ -1289,7 +1496,10 @@ pub(super) fn probe(
         digest: [0; 32],
         evidence_digest: [0; 32],
         data_track: DataTrackHashes::default(),
+        sidecar: None,
     };
+    let ready = source.admit_cdi_ready()?;
+    validate_legacy_layout(&source, ready)?;
     let data = source
         .built
         .tracks
@@ -1299,7 +1509,7 @@ pub(super) fn probe(
             number: track.number,
             blocks: track.program,
         });
-    let evidence = family::identify_tracks(data, |number, lba| {
+    let mut evidence = family::identify_tracks(data, |number, lba| {
         ensure_running(options)?;
         let at = source.built.tracks[usize::from(number) - 1].index_one + lba;
         let frame = source
@@ -1307,6 +1517,10 @@ pub(super) fn probe(
             .map_err(|error| family::read_error(&error))?;
         family::data_payload(at, &frame)
     })?;
+    if ready {
+        evidence.note_cdi_ready();
+    }
+    evidence.session_diagnostic = source.built.session_diagnostic;
     Ok((evidence, None, None))
 }
 
@@ -1337,21 +1551,18 @@ pub(super) fn import(
         digest: [0; 32],
         evidence_digest: [0; 32],
         data_track: DataTrackHashes::default(),
+        sidecar: None,
     };
-    let mut resolved = source.built.clone();
-    options
-        .session_catalogue()
-        .restore(path, &mut resolved, false, |built| {
-            hash_tracks(&source, built, options)
-        })?;
-    source.built = resolved;
-    validate_legacy_layout(path, &source.built)?;
+    source.restore_sessions(options)?;
+    let ready = source.admit_cdi_ready()?;
+    validate_legacy_layout(&source, ready)?;
     read_controls(&mut source)?;
+    source.sidecar = crate::disc::sidecar::load(path, None, &source.built)?;
     let toc = source.built.toc(|track| {
         let format = &source.tracks[usize::from(track.number) - 1];
         (
             !matches!(format.gap_main, Main::Cooked),
-            if matches!(format.main, Main::Cooked) {
+            if matches!(format.main, Main::Cooked) && source.built.density.is_none() {
                 0
             } else {
                 track.program
@@ -1361,7 +1572,8 @@ pub(super) fn import(
     let key = identity_key(&source);
     // A session layout requires verified source bytes for each open. The
     // legacy host cache retains its existing CHD identity rules.
-    let cacheable = header_sha1 != [0; 20] && source.built.sessions.is_empty();
+    let cacheable =
+        header_sha1 != [0; 20] && source.built.sessions.is_empty() && source.sidecar.is_none();
     let cached = cacheable
         .then(|| read_identity_cache(streaming, &key, 1))
         .flatten();
@@ -1394,7 +1606,11 @@ pub(super) fn import(
             },
         );
     }
-    let manifest = chd_manifest(&source, &toc, &hashes, &anomalies, &h);
+    let manifest = crate::disc::DiscManifest {
+        sidecar: source.sidecar.clone(),
+        ..chd_manifest(&source, &toc, &hashes, &anomalies, &h)
+    };
+    let fingerprint = crate::disc::sidecar::fingerprint(fingerprint, source.sidecar.as_deref());
     source.fingerprint = fingerprint;
     source.digest = digest;
     source.evidence_digest = evidence_digest;
@@ -1409,11 +1625,7 @@ pub(super) fn import(
         .with_frame_source(source.clone())
         .ok_or_else(|| invalid(path, "invalid frame source identity"))?
         .with_evidence(source);
-    Ok(ResidentDisc {
-        toc,
-        fingerprint,
-        manifest,
-    })
+    Ok(ResidentDisc::from_parts(toc, fingerprint, manifest))
 }
 
 fn confirm_source(source: &Source, metadata: &std::fs::Metadata) -> Result<(), DiscError> {
@@ -1452,6 +1664,9 @@ fn session_source_changed(before: &std::fs::Metadata, after: &std::fs::Metadata)
     false
 }
 
+#[cfg(test)]
+#[path = "chd_gdrom_tests.rs"]
+mod gdrom_tests;
 #[cfg(test)]
 #[path = "chd_tests.rs"]
 mod tests;

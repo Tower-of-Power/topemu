@@ -207,6 +207,42 @@ impl Machine {
         self.board.reset(self.params.profile());
     }
 
+    /// Moves the reset button. The console starts again as it goes down
+    /// (crate note 16). Returns whether it did.
+    pub fn set_reset_button(&mut self, down: bool) -> bool {
+        let pressed = down && !self.board.reset_held;
+        self.board.reset_held = down;
+        if pressed {
+            self.reset();
+        }
+        pressed
+    }
+
+    /// Whether the reset button is down.
+    #[must_use]
+    pub const fn reset_button(&self) -> bool {
+        self.board.reset_held
+    }
+
+    /// The pressed buttons of the pad in connector 0 or 1, as
+    /// [`top_psx::pad::button`] bits, if there is a pad.
+    #[must_use]
+    pub fn buttons(&self, connector: usize) -> Option<u16> {
+        let pads = self.board.front.pads();
+        pads.get(connector)?.as_ref().map(DigitalPad::buttons)
+    }
+
+    /// The same console switched off and on (crate note 20).
+    pub(crate) fn switched_on(&self) -> Self {
+        let params = self.params.detached();
+        Self {
+            cpu: Cpu::new(),
+            geometry: Geometry(Gte::new()),
+            board: self.board.switched_on(*params.profile()),
+            params,
+        }
+    }
+
     /// The stereo frames since the last call, 48,000 a second.
     pub fn take_audio(&mut self) -> Vec<[i16; 2]> {
         core::mem::take(&mut self.board.frames)
@@ -236,7 +272,7 @@ impl Machine {
 
     /// Whether the next part can run. The disc is read here, before anything
     /// happens in it.
-    fn ready(&mut self) -> Result<(), Halt> {
+    pub(crate) fn ready(&mut self) -> Result<(), Halt> {
         if self.board.edge() < self.board.timebase().horizon() {
             self.board.fetch().map_err(Halt::Media)
         } else {
@@ -263,10 +299,16 @@ impl Machine {
     fn instruction(&mut self) -> Step {
         self.cpu.set_irq(self.board.cpu_line());
         let step = self.cpu.step(&mut self.board, &mut self.geometry);
-        self.board.finish(step.cycles);
+        self.finish_instruction(step.cycles);
+        step
+    }
+
+    /// Brings the devices to the end of an instruction and begins the transfer
+    /// that comes after it.
+    pub(crate) fn finish_instruction(&mut self, cycles: u32) {
+        self.board.finish(cycles);
         self.board.finish_sound();
         self.board.serve_transfer();
-        step
     }
 
     /// Runs until at least `clocks` system clocks have passed.

@@ -4,7 +4,9 @@ use top_gfx::{
     Filter, FrameParams, FrameRef, GfxBackend, GfxError, PresentRequest, ReadTarget, Rect,
     Rotation, Sampler, SourceRef, SurfaceConfig, SurfaceEvent, TexDesc, Vsync, Wrap,
     reference::Reference,
-    scenes::{Loss, SURFACE_SCENE, SurfaceStep, source_scenes},
+    scenes::{
+        FILM_EXACT, FILM_ROUNDED, Loss, SURFACE_SCENE, SurfaceStep, film_scene, source_scenes,
+    },
 };
 use top_ui::scenes::painter_device_loss;
 
@@ -60,6 +62,19 @@ fn surfaceless_conformance() {
                     &format!("source {:?} {:?}", src.format, scene.rotation),
                 );
             }
+        }
+    }
+    // The two passes of a screen overlay (ADR-0074).
+    for (film, tolerance) in [(FILM_EXACT, 0), (FILM_ROUNDED, 2)] {
+        for room in [0, 89, 255] {
+            let expected = film_scene(&mut reference, film, room);
+            let actual = film_scene(&mut backend, film, room);
+            compare(
+                actual.as_flattened(),
+                expected.as_flattened(),
+                tolerance,
+                &format!("film, room {room}"),
+            );
         }
     }
     lifecycle(&mut backend);

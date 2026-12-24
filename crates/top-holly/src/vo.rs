@@ -66,11 +66,13 @@
 //!    <https://github.com/KallistiOS/KallistiOS>: register values of the
 //!    NTSC, PAL and VGA modes.
 
+use core::ops::Range;
+
 use crate::core_regs::{
-    CoreRegs, FB_R_CTRL, FB_R_SIZE, FB_R_SOF1, FB_R_SOF2, FbRCtrl, FbRSize, FbReadDepth, SpgPair,
-    VO_BORDER_COL, VO_CONTROL, VO_STARTX, VO_STARTY, VoControl,
+    CoreRegs, FB_R_CTRL, FB_R_SIZE, FB_R_SOF1, FB_R_SOF2, FbRCtrl, FbRSize, FbReadDepth,
+    SPG_HBLANK, SpgPair, VO_BORDER_COL, VO_CONTROL, VO_STARTX, VO_STARTY, VoControl,
 };
-use crate::spg::Spg;
+use crate::spg::{Spg, line_clocks};
 
 /// Bytes of a pixel in the frame buffer.
 #[must_use]
@@ -204,4 +206,58 @@ pub fn dot(regs: &CoreRegs, spg: &Spg) -> Dot {
     } else {
         Dot::Border
     }
+}
+
+/// Pixel clocks of a line in a row that show the same thing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Piece {
+    pub clocks: Range<u32>,
+    /// What the first clock shows. In the picture the following pixels are
+    /// behind that one in the frame buffer.
+    pub first: Dot,
+}
+
+/// The pieces of raster line `line` of a field, from its first clock to its
+/// last.
+pub fn pieces(regs: &CoreRegs, field2: bool, line: u32) -> impl Iterator<Item = Piece> {
+    let length = line_clocks(regs);
+    let picture = Picture::new(regs, field2);
+    let blank = SpgPair(regs.read(SPG_HBLANK));
+    // The picture covers the blanking. An edge there would cut a pixel that
+    // is wider than a clock.
+    let covered = picture.line_start(line).is_some();
+    let edge = |clock| {
+        if covered && (picture.first_clock..picture.end_clock()).contains(&clock) {
+            picture.first_clock
+        } else {
+            clock
+        }
+    };
+    let mut edges = [
+        0,
+        edge(blank.low()),
+        edge(blank.high()),
+        picture.first_clock,
+        picture.end_clock(),
+        length,
+    ]
+    .map(|clock| clock.min(length));
+    edges.sort_unstable();
+    let mut pieces = [const { None::<Piece> }; 5];
+    let mut count = 0;
+    for ends in edges.windows(2) {
+        let clocks = ends[0]..ends[1];
+        if clocks.is_empty() {
+            continue;
+        }
+        let first = dot(regs, &Spg::at(field2, line, clocks.start));
+        match pieces[..count].last_mut() {
+            Some(Some(last)) if last.first == first => last.clocks.end = clocks.end,
+            _ => {
+                pieces[count] = Some(Piece { clocks, first });
+                count += 1;
+            }
+        }
+    }
+    pieces.into_iter().flatten()
 }

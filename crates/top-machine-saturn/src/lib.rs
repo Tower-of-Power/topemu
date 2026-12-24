@@ -4,12 +4,14 @@
 //! # Overview
 //!
 //! This crate wires the two SH7604 processors to the board and the chips and
-//! steps them on one clock. [`processor`] is the only place where time of a
-//! processor and time of the board meet. `devices` has the chips, the memories
-//! and their order inside a tick. [`machine`] picks who runs next, arbitrates
-//! the bus, and saves and restores. [`state`] has the layout of the board's own
-//! scalars. The chips carry their own specifications, and `top-saturn` has the
-//! board's.
+//! steps them on one clock. [`sound`] does the same for the 68EC000, which the
+//! devices run as a part of the sound chip. [`processor`] is the only place
+//! where time of a processor and time of the board meet. `devices` has the
+//! chips, the memories and their order inside a tick. [`machine`] picks who
+//! runs next and arbitrates the bus. [`state`] has the identity, the saved form
+//! and the contents of the memories at power on. [`Saturn`] is the composition
+//! that the kernel runs, and [`SaturnExt`] is what a host does with it. The
+//! chips carry their own specifications, and `top-saturn` has the board's.
 //!
 //! # Register / port map
 //!
@@ -21,9 +23,7 @@
 //!
 //! # Not here yet
 //!
-//! - The 68EC000. `SNDON` and `SNDOFF` only move its reset line.
-//! - Picture and sound output, and the public kernel API with the file form of
-//!   the state. The tags and paths of the chips are provisional until then.
+//! - Picture and sound output, and the reset button of the console.
 //! - Answers to CD block commands, discs and cartridges.
 //! - The drawing time of a VDP1 command. A table takes the time to read it.
 //! - The board level that tells the master from the slave in a bus register of
@@ -36,6 +36,7 @@
 //! - U-4812: the drawing time of the VDP1.
 //! - U-4831: the time of SCU transfers.
 //! - U-4833: when the SCU drops an accepted request.
+//! - U-4844: the waits of the 68EC000 and what its bus does off the map.
 //! - U-4850: the time of the SMPC commands.
 //! - U-4851: what the processors see while the clock settles after a change.
 //! - U-4852: how long the SMPC holds the NMI line low.
@@ -50,12 +51,28 @@
 
 extern crate alloc;
 
+pub use top_saturn::MACHINE_TAG;
+pub use top_saturn::profile::Profile;
+pub use top_smpc::Area;
+pub use top_smpc::rtc::{Battery, Start};
+
+/// The first behaviour of the machine (ADR-0056 §3).
+pub const BEHAVIOUR_EPOCH: u16 = 1;
+
 mod devices;
 pub mod machine;
 pub mod processor;
+mod run;
+pub mod sound;
 pub mod state;
+
+pub use run::{Launch, PowerOnError, Saturn, SaturnExt};
 
 #[cfg(test)]
 mod machine_tests;
 #[cfg(test)]
 mod processor_tests;
+#[cfg(test)]
+mod run_tests;
+#[cfg(test)]
+mod sound_tests;
