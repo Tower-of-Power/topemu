@@ -98,8 +98,11 @@ pub struct StartFacts {
     pub modules: Vec<&'static str>,
     /// The firmware in use, with its file. Without a file a log names the
     /// image by its digest.
-    pub firmware: Vec<(Image, Option<PathBuf>)>,
+    pub firmware: Vec<ImageInUse>,
 }
+
+/// An image a console runs with, and the file it came from.
+pub type ImageInUse = (Image, Option<PathBuf>);
 
 /// Why a family does not start its content.
 #[derive(Debug)]

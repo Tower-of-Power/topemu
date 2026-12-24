@@ -21,8 +21,8 @@ use crate::{
     BoxClock, FrameReceiver, Runtime, RuntimeOptions,
     session::{RuntimeRewind, RuntimeSession, no_integrity_gate, runtime_rewind},
     start::{
-        FamilyStart, FirmwareError, FirmwareFault, Image, Medium, StartError, StartFacts,
-        StartRequest,
+        FamilyStart, FirmwareError, FirmwareFault, Image, ImageInUse, Medium, StartError,
+        StartFacts, StartRequest,
     },
 };
 
@@ -91,9 +91,7 @@ impl FamilyRuntime for Gamecom {
     }
 }
 
-fn firmware(
-    start: &StartRequest<'_>,
-) -> Result<(GamecomFirmware, Vec<(Image, Option<PathBuf>)>), FirmwareError> {
+fn firmware(start: &StartRequest<'_>) -> Result<(GamecomFirmware, Vec<ImageInUse>), FirmwareError> {
     let images = images();
     let files = start.read_firmware(Family::Gamecom, &images)?;
     let (bytes, paths): (Vec<_>, Vec<_>) = files.into_iter().unzip();
@@ -116,7 +114,7 @@ struct Start {
     palette: GamecomPalette,
     firmware: GamecomFirmware,
     /// The files of the internal ROM and the system ROM.
-    paths: Vec<(Image, Option<PathBuf>)>,
+    paths: Vec<ImageInUse>,
     cartridges: [Option<Arc<[u8]>>; 2],
 }
 

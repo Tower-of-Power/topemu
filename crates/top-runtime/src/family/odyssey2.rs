@@ -6,7 +6,11 @@
 //! its length and SHA-1 and never names a file, because the file is the
 //! player's own choice and the ROM is what they have to find.
 
-use std::{io, num::NonZeroU64, path::PathBuf};
+use std::{
+    io,
+    num::NonZeroU64,
+    path::{Path, PathBuf},
+};
 
 use top_content::{
     Family,
@@ -193,7 +197,7 @@ fn console(
 ) -> Result<Odyssey2Boot, FirmwareError> {
     let folder = Folder::scan(start.firmware).unwrap_or_default();
     let processor = firmware_slot(model);
-    let read = |slot| rom(slot, &folder, start.chosen_firmware(slot));
+    let read = |slot| rom(slot, &folder, start.chosen_firmware(slot).as_deref());
     let mut boot = Odyssey2Boot::original(
         model,
         read(processor)?.as_deref(),
@@ -215,9 +219,9 @@ fn console(
 fn rom(
     slot: Slot,
     folder: &Folder,
-    chosen: Option<PathBuf>,
+    chosen: Option<&Path>,
 ) -> Result<Option<Vec<u8>>, FirmwareError> {
-    let Some(path) = folder.resolve(slot, chosen.as_deref(), None) else {
+    let Some(path) = folder.resolve(slot, chosen, None) else {
         return Ok(None);
     };
     // Eight times the size is enough to identify a wrong image by content.
@@ -377,8 +381,6 @@ impl RuntimeSession for Odyssey2Session {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use top_content::Profile;
 
     use super::*;
