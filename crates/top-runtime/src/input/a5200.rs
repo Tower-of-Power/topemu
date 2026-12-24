@@ -31,6 +31,10 @@ pub const A5200_JACKS: usize = 4;
 /// positive to the right and down.
 pub type Sticks = [[i16; 4]; A5200_JACKS];
 
+/// Host triggers as `[left, right]` per controller slot, from 0 at rest to
+/// `i16::MAX`.
+pub type Triggers = [[i16; 2]; A5200_JACKS];
+
 /// The dead zone used until the player changes it, in percent of travel.
 pub const A5200_DEAD_ZONE: u8 = 15;
 

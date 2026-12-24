@@ -264,6 +264,13 @@ impl<P: InputProvider> InputProvider for Gated<P> {
             top_runtime::input::Sticks::default()
         }
     }
+    fn triggers(&mut self) -> top_runtime::input::Triggers {
+        if self.open() {
+            self.inner.triggers()
+        } else {
+            top_runtime::input::Triggers::default()
+        }
+    }
     fn trackball(&mut self) -> TrackballInput {
         if self.open() {
             self.inner.trackball()
