@@ -278,7 +278,16 @@ fn a_cut_during_extension_fetch_resumes_the_same_address() {
     let mut cpu = Cpu::new(0x1000);
     cpu.registers.a[5] = 0x2200;
     cpu.start_effective_address(Mode::Displacement(5), Size::Word);
-    assert!(cpu.run(4).waiting);
+    let opened = cpu.run(4);
+    assert!(!opened.waiting);
+    assert!(cpu.bus.transfer.is_some());
+    for _ in 0..8 {
+        if cpu.waiting_transfer().is_some() {
+            break;
+        }
+        let _ = cpu.run(1);
+    }
+    assert!(cpu.waiting_transfer().is_some());
     let mut resumed = cpu;
     grant(&mut resumed, &memory);
     for _ in 0..64 {
@@ -286,7 +295,7 @@ fn a_cut_during_extension_fetch_resumes_the_same_address() {
             break;
         }
         let run = resumed.run(8);
-        if run.waiting {
+        if run.waiting || resumed.waiting_transfer().is_some() {
             grant(&mut resumed, &memory);
         }
     }
