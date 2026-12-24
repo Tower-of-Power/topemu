@@ -32,6 +32,11 @@ impl Bench {
             .advance(self.now, |time, sample| samples.push((time, sample)));
     }
 
+    /// Wait for the end of the slot in progress.
+    fn wait_for_slot(&mut self) {
+        self.wait(SLOT - self.now % SLOT);
+    }
+
     /// Write a register of the first bank, with the waits a program needs.
     fn set(&mut self, register: u8, value: u8) {
         self.fm.write(0x04d8, register);
@@ -117,17 +122,20 @@ fn busy_follows_a_data_write_only() {
         assert_eq!(bench.fm.read(STATUS) & BUSY, 0);
     }
     for port in [0x04da, 0x04de] {
-        bench.fm.write(port, 0);
-        let start = bench.now;
-        // The flag needs two slots to show.
-        bench.wait(2 * SLOT);
-        assert_eq!(bench.fm.read(STATUS) & BUSY, BUSY);
-        while bench.fm.read(STATUS) & BUSY != 0 {
-            bench.wait(SOUND);
+        // The flag shows at the end of the slot after the one with the write.
+        for clocks in 0..SLOT_CLOCKS {
+            bench.wait_for_slot();
+            bench.wait(clocks * SOUND);
+            bench.fm.write(port, 0);
+            bench.wait(2 * SLOT - clocks * SOUND - 1);
+            assert_eq!(bench.fm.read(STATUS) & BUSY, 0, "{clocks}");
+            bench.wait(1);
+            assert_eq!(bench.fm.read(STATUS) & BUSY, BUSY, "{clocks}");
+            bench.wait(32 * SLOT - 1);
+            assert_eq!(bench.fm.read(STATUS) & BUSY, BUSY, "{clocks}");
+            bench.wait(1);
+            assert_eq!(bench.fm.read(STATUS) & BUSY, 0, "{clocks}");
         }
-        let time = (bench.now - start) / MICROSECOND;
-        assert!((20..=32).contains(&time), "{time}");
-        bench.wait(50 * MICROSECOND);
     }
 }
 
@@ -157,6 +165,22 @@ fn a_sample_is_the_sum_of_its_slots() {
     for (_, sample) in &bench.samples[1..] {
         assert_eq!(*sample, [3 * 0xfe, 0]);
     }
+}
+
+#[test]
+fn a_cut_of_the_time_loses_no_level() {
+    let mut whole = Bench::new();
+    let mut cut = Bench::new();
+    for bench in [&mut whole, &mut cut] {
+        bench.play_level(0xff);
+        bench.samples.clear();
+    }
+    for _ in 0..1_000 {
+        cut.wait(1_234_567);
+    }
+    whole.wait(cut.now - whole.now);
+    assert!(whole.samples.len() > 10);
+    assert_eq!(cut.samples, whole.samples);
 }
 
 #[test]
@@ -193,10 +217,15 @@ fn odd_ports_are_open() {
 fn a_reset_starts_a_new_sample() {
     let mut bench = Bench::new();
     bench.play_level(0xff);
+    // One tick before the end of a slot, with a part of a sample done.
     bench.wait(FM_SAMPLE / 2);
+    bench.wait_for_slot();
+    bench.wait(SLOT - 1);
+    assert_ne!(bench.fm.state().sum, [0, 0]);
     bench.samples.clear();
     bench.fm.reset();
     let start = bench.now / SOUND * SOUND;
+    assert_ne!(start % SLOT, 0);
     bench.wait(2 * FM_SAMPLE);
     let expected = [1, 2].map(|n| (start + n * FM_SAMPLE, [0, 0]));
     assert_eq!(bench.samples, expected);
@@ -246,4 +275,15 @@ fn an_impossible_state_is_refused() {
     let mut board = good_board;
     board.sum = [i16::MIN, 0];
     refuse(&good_chip, &board, now);
+    board.sum = [i16::from(good_chip.slot) * 255 + 1, 0];
+    refuse(&good_chip, &board, now);
+    // A counter that runs with no write.
+    chip = good_chip;
+    chip.host.busy_latch = false;
+    chip.host.busy_count = 31;
+    refuse(&chip, &good_board, now);
+    // A sample that began before power-on.
+    chip = *Fm::new().chip().state();
+    chip.slot = 1;
+    refuse(&chip, &FmState::default(), 0);
 }

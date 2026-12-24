@@ -61,7 +61,7 @@ impl Fm {
     }
 
     /// Reset input of the chip. The sample in progress is lost and the next one
-    /// starts now.
+    /// starts at the last chip clock.
     pub fn reset(&mut self) {
         self.chip.reset();
         self.board.sum = [0; 2];
@@ -144,11 +144,18 @@ impl Fm {
         now: u64,
     ) -> Result<(), StateError> {
         Opn2::validate(chip, &CONFIG)?;
+        // Clocks since the sample in progress began.
+        let sample = u64::from(chip.slot) * SLOT_CLOCKS + u64::from(chip.remainder) / CLOCK_TICKS;
         // A level has nine bits with the sign.
-        let limit = u16::from(chip.slot) * 256;
+        let slots = i16::from(chip.slot);
+        let sums = -256 * slots..=255 * slots;
+        // The counter of the busy flag stops at zero only.
+        let busy_ended = !chip.host.busy_latch && chip.host.busy_count != 0;
         if board.clocks != now / SOUND
+            || sample > board.clocks
             || u64::from(chip.remainder) % CLOCK_TICKS != 0
-            || board.sum.iter().any(|sum| sum.unsigned_abs() > limit)
+            || busy_ended
+            || board.sum.iter().any(|sum| !sums.contains(sum))
         {
             return Err(StateError::InvalidScalar);
         }

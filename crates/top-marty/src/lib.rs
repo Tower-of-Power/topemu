@@ -254,14 +254,15 @@
 //!     two turns of the disc. One that starts before frame 150 gets no more
 //!     answer, and one without a disc gets `21 09`. `single-source (Geartowns)`.
 //! 44. **FM ports.** `04D8h` gives the live status and latches it. The other
-//!     three ports give the latch, for about 30 s, and then zero. The chip is
-//!     busy for 24 µs after a data write and not after an address write.
+//!     three ports give the latch, for about 30 s, and then zero. A data write
+//!     makes the chip busy for 24 µs, quirk 45; an address write does not.
 //!     `single-source (FMT)`; the 30 s are `single-source (Geartowns)`.
 //! 45. **FM clock.** The chip runs at 8 MHz, so a sample lasts 144 clocks,
 //!     18 µs. It takes a write at the end of a slot of 0.75 µs: an address and
 //!     its data in the same slot would both see the data (`inferred`). Two port
-//!     writes of the processor are further apart. The busy flag shows after the
-//!     second slot, and a read right after a write can miss it, U-4739.
+//!     writes of the processor are further apart. The busy flag shows
+//!     0.75 to 1.5 µs after the write and lasts 32 slots, so a read right after
+//!     a write can miss it, U-4739.
 //!
 //! # Known unknowns
 //!
