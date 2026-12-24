@@ -2,6 +2,9 @@
 //! Saved states: the identity of a launch, the saved form of every unit on
 //! the paths of ADR-0060 §3, and the checks before a state is loaded.
 
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+
 use sha2::{Digest, Sha256};
 use top_aica::clock::Clock;
 use top_arm::armv3::Arm60State;
@@ -10,7 +13,8 @@ use top_dc::ConsoleProfile;
 use top_dc::board::{Board, DriveUnit};
 use top_dc::flash::Flash;
 use top_dc::sound::{Sound, SoundState};
-use top_gdrom::DriveState;
+use top_disc::{CdMedia, DiscSet, DiscType};
+use top_gdrom::{DriveState, GdRom, Identity as DriveIdentity};
 use top_holly::bus_dma::BusDma;
 use top_holly::control::Control;
 use top_holly::core_regs::CoreRegs;
@@ -29,7 +33,7 @@ use top_state::file::{
 use top_state::{MachineIdentity, MemBlock, Pod, Put, StateError, Stateful, xxh64};
 use top_time::{DcTimebase, Time};
 
-use crate::console::drive;
+use crate::disc::Disc;
 use crate::machine::Machine;
 use crate::output::{Beam, Sound as Output};
 use crate::schedule::{self, CORE, Schedule};
@@ -38,7 +42,7 @@ use crate::{BEHAVIOUR_EPOCH, MACHINE_TAG, TIE_REVISION};
 const BOARD_CHUNK: [u8; 4] = *b"DCBD";
 const BOARD_VERSION: u16 = 1;
 const POSITIONAL_REVISION: u16 = 1;
-const WIRING: &[u8] = b"Dreamcast; 16 MiB main RAM, 8 MiB texture RAM, 2 MiB sound RAM, 128 KiB flash ROM, 2 MiB boot ROM, no disc, controllers in four ports";
+const WIRING: &[u8] = b"Dreamcast; 16 MiB main RAM, 8 MiB texture RAM, 2 MiB sound RAM, 128 KiB flash ROM, 2 MiB boot ROM, GD-ROM drive, controllers in four ports";
 /// More core clocks than any step takes.
 const LONGEST_STEP: u64 = 0x1_0000;
 
@@ -48,19 +52,27 @@ pub(crate) static TABLE: ResourceTable =
     });
 
 /// Launch inputs that a state must agree with.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone)]
 pub struct Parameters {
     profile: ConsoleProfile,
     power: PowerOn,
-    boot: [u8; 32],
-    boot_len: u64,
+    /// The boot ROM, then the discs in the order of the set.
+    media: Arc<[Medium]>,
     fingerprint: [u8; 16],
 }
 
 impl Parameters {
-    pub(crate) fn new(profile: ConsoleProfile, boot: &[u8], power: PowerOn) -> Self {
-        let digest: [u8; 32] = Sha256::digest(boot).into();
-        let boot_len = boot.len() as u64;
+    pub(crate) fn new(
+        profile: ConsoleProfile,
+        boot: &[u8],
+        discs: &DiscSet,
+        power: PowerOn,
+    ) -> Self {
+        let mut media = Vec::from([Medium {
+            hash: Sha256::digest(boot).into(),
+            len: boot.len() as u64,
+        }]);
+        media.extend(discs.discs().iter().map(disc_medium));
         let mut hash = Sha256::new();
         hash.update(MACHINE_TAG);
         hash.update(WIRING);
@@ -72,21 +84,27 @@ impl Parameters {
         hash.update(power.seed.to_be_bytes());
         hash.update(BEHAVIOUR_EPOCH.to_be_bytes());
         hash.update(POSITIONAL_REVISION.to_be_bytes());
-        hash.update(digest);
-        hash.update(boot_len.to_be_bytes());
+        for medium in &media {
+            hash.update(medium.hash);
+            hash.update(medium.len.to_be_bytes());
+        }
         let mut fingerprint = [0; 16];
         fingerprint.copy_from_slice(&hash.finalize()[..16]);
         Self {
             profile,
             power,
-            boot: digest,
-            boot_len,
+            media: media.into(),
             fingerprint,
         }
     }
 
     pub(crate) const fn power(&self) -> PowerOn {
         self.power
+    }
+
+    /// Discs in the set of this launch.
+    fn discs(&self) -> usize {
+        self.media.len() - 1
     }
 
     /// Passes the identity of the launch to the state file codec.
@@ -115,11 +133,36 @@ impl Parameters {
                     bytes: &TABLE.fingerprint().to_be_bytes(),
                 },
             ],
-            manifest: &[Medium {
-                hash: self.boot,
-                len: self.boot_len,
-            }],
+            manifest: &self.media,
         })
+    }
+}
+
+/// What the machine sees of a disc: its sectors, what its lead-in says and
+/// where its tracks and areas are.
+fn disc_medium(disc: &CdMedia) -> Medium {
+    let mut hash = Sha256::new();
+    hash.update(b"Dreamcast disc");
+    hash.update(disc.media_digest());
+    let kind = disc.lead_in().disc_type.map(DiscType::to_byte);
+    hash.update([u8::from(kind.is_some()), kind.unwrap_or(0)]);
+    hash.update((disc.tracks().len() as u64).to_be_bytes());
+    for (index, track) in disc.tracks().iter().enumerate() {
+        hash.update(track.start.to_be_bytes());
+        hash.update(track.index_one.to_be_bytes());
+        let control = disc.control(index);
+        hash.update([
+            u8::from(track.data),
+            u8::from(control.is_some()),
+            control.unwrap_or(0),
+        ]);
+    }
+    if let Some(layout) = disc.layout() {
+        hash.update(layout.identity_bytes());
+    }
+    Medium {
+        hash: hash.finalize().into(),
+        len: u64::from(disc.lead_out()),
     }
 }
 
@@ -201,6 +244,8 @@ pub struct Scalars {
     beam: Beam,
     #[id(14)]
     output: Output,
+    #[id(15)]
+    disc: Disc,
 }
 
 macro_rules! instances {
@@ -220,6 +265,7 @@ macro_rules! instances {
         // The chunk of the processor crate, in `schemas/shared.lock`.
         $visit!(arm, Arm60State, [3, 1, 0, 0], *b"AR60", 1_u16);
         $visit!(drive, DriveState, [4, 0, 0, 0], *b"DCGD", 1_u16);
+        $visit!(disc, Disc, [4, 1, 0, 0], *b"DCDK", 1_u16);
         $visit!(port_1, Option<Controller>, [5, 1, 0, 0], *b"DCCT", 1_u16);
         $visit!(port_2, Option<Controller>, [5, 2, 0, 0], *b"DCCT", 1_u16);
         $visit!(port_3, Option<Controller>, [5, 3, 0, 0], *b"DCCT", 1_u16);
@@ -295,13 +341,14 @@ impl Machine {
             flash: board.flash,
             beam: console.beam,
             output: console.sound,
+            disc: console.disc,
         }
     }
 }
 
 /// The board of a state, when its chips can be in it.
 fn board_of(s: &Scalars) -> Result<Board, StateError> {
-    let mut drive = drive();
+    let mut drive = GdRom::new(DriveIdentity::BLANK, None);
     drive.restore(&s.drive)?;
     let mut sound = Sound::RESET;
     sound.restore(&s.sound.chip, &s.arm)?;
@@ -359,11 +406,13 @@ impl Stateful for Machine {
         let console = &mut self.console;
         console.board = board;
         console.schedule = s.board.schedule;
+        console.motion = console.board.drive.motion();
         console.ports = [s.port_1, s.port_2, s.port_3, s.port_4];
         console.now = s.board.next;
         console.touched = false;
         console.beam = s.beam;
         console.sound = s.output;
+        console.disc = s.disc;
         console.pending.clear();
         self.due = console.due(&self.chip);
     }
@@ -373,7 +422,12 @@ impl Stateful for Machine {
         let BoardScalars {
             model, next, step, ..
         } = s.board;
-        if model == params.profile.code() && next % CORE == 0 && step % CORE == 0 && step <= next {
+        if model == params.profile.code()
+            && next % CORE == 0
+            && step % CORE == 0
+            && step <= next
+            && s.disc.is_valid(params.discs())
+        {
             Ok(())
         } else {
             Err(StateError::InvalidScalar)

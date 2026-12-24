@@ -146,7 +146,7 @@ pub struct Edge {
 }
 
 /// The beam counters.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Counter {
     /// Colour clock within the line, `H8..H1`.
     pub clock: u8,
@@ -164,6 +164,22 @@ pod_struct!(Counter {
     3 => long_field: bool,
     4 => long_line: bool,
 });
+
+impl Counter {
+    /// The state after reset.
+    pub const RESET: Self = Self {
+        clock: 0,
+        line: 0,
+        long_field: false,
+        long_line: false,
+    };
+}
+
+impl Default for Counter {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
 
 impl Counter {
     /// Moves to the next colour clock. `lace` is the interlace bit of

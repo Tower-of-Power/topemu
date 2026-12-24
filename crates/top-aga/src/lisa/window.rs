@@ -96,7 +96,7 @@ pub struct View {
 }
 
 /// The window comparison and its state.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Window {
     /// The start, in super-high-resolution pixels.
     pub start: u16,
@@ -117,6 +117,23 @@ pod_struct!(Window {
     4 => planes: bool,
     5 => sprites: bool,
 });
+
+impl Window {
+    /// The state after reset.
+    pub const RESET: Self = Self {
+        start: 0,
+        stop: 0,
+        open: false,
+        planes: false,
+        sprites: false,
+    };
+}
+
+impl Default for Window {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
 
 impl Window {
     /// A write to `DIWSTRT` (quirk 3).

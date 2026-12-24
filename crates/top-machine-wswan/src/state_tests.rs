@@ -74,10 +74,11 @@ fn an_impossible_state_is_refused() {
         Machine::validate_cut(&scalars, &machine.params, Time::ngp(cut))
     };
     assert_eq!(check(0, |_| {}), Ok(()));
-    let refused: [fn(&mut Scalars); 16] = [
+    let refused: [fn(&mut Scalars); 17] = [
         |s| s.board.model = Model::Aswan,
         |s| s.board.line_clock = timing::CLOCKS_PER_LINE,
         |s| s.board.field_start = 1,
+        |s| s.board.field_before = 1,
         |s| s.board.wait = LONGEST_STEP,
         |s| s.board.moving = true,
         // A transfer without a word, then one in mono mode.

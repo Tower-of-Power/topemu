@@ -3,6 +3,7 @@
 use alloc::{vec, vec::Vec};
 
 use top_dc::{Cable, ConsoleRegion};
+use top_disc::DiscSet;
 use top_state::file::FillProfile;
 use top_time::civil::CivilTime;
 
@@ -17,6 +18,7 @@ fn machine(profile: ConsoleProfile, first: u8, seed: u64) -> Machine {
         profile,
         boot: boot.into(),
         flash: None,
+        discs: DiscSet::default(),
         date: CivilTime::new(0).unwrap(),
         power: PowerOn {
             seed,
@@ -100,7 +102,7 @@ fn an_impossible_state_is_refused() {
         Machine::validate_cut(&scalars, &machine.params, Time::dc(cut))
     };
     assert_eq!(check(0, |_| {}), Ok(()));
-    let refused: [fn(&mut Scalars); 12] = [
+    let refused: [fn(&mut Scalars); 13] = [
         |s| s.board.model[0] += 1,
         |s| s.board.next = 1,
         |s| s.board.next = LONGEST_STEP * CORE,
@@ -113,6 +115,7 @@ fn an_impossible_state_is_refused() {
         |s| s.board.schedule.crystal = 1,
         |s| s.board.schedule.maple = Some(1),
         |s| s.board.schedule.sort = Some(u64::MAX),
+        |s| s.disc.put_in(0),
     ];
     for (n, change) in refused.into_iter().enumerate() {
         assert!(check(0, change).is_err(), "change {n}");

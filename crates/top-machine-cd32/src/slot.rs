@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: MPL-2.0
+//! One colour clock of the machine, in the order of ADR-0057 §4 (crate note 1).
+
+use top_aga::alice::Decision;
+use top_aga::blit::ChipRam;
+use top_aga::regs::Reg;
+use top_aga::slot::Owner;
+use top_cd32::CHIP_RAM_BYTES;
+use top_cd32::ram;
+use top_m68020::bus::Port;
+use top_paula::{INT_BLIT, INT_VERTB};
+use top_state::MemBlock;
+
+use crate::machine::{CIA_A, CIA_B, COUNT_LINES, E_CLOCK, Machine};
+
+/// Processor clocks in a step.
+const CPU_CLOCKS: u8 = 4;
+
+/// Chip RAM as the Blitter uses it.
+pub(crate) struct Ram<'a>(pub &'a mut MemBlock);
+
+impl ChipRam for Ram<'_> {
+    fn read(&mut self, address: u32) -> u16 {
+        ram::read_word(self.0.bytes(), address)
+    }
+
+    fn write(&mut self, address: u32, value: u16) {
+        write_ram(self.0, address & !1, &value.to_be_bytes());
+    }
+}
+
+/// Writes bytes that do not cross a long word.
+pub(crate) fn write_ram(block: &mut MemBlock, address: u32, bytes: &[u8]) {
+    let at = address as usize & (CHIP_RAM_BYTES - 1);
+    let written = block.write(at, bytes);
+    debug_assert!(written, "the bytes are inside one long word");
+}
+
+/// Runs one colour clock and returns who had its slot.
+pub(crate) fn step(machine: &mut Machine) -> Owner {
+    // 1. Beam.
+    let edge = machine.alice.begin();
+    if edge.field {
+        machine.paula.request(INT_VERTB);
+    }
+
+    // 2. Timed devices.
+    devices(machine, edge.line);
+
+    // 3. Slot owner. The requests of Paula come with ticket A-17.
+    let decision = machine.alice.decide(0, 0);
+
+    // 4. Transfer. The Copper also takes its internal steps here.
+    let answer = transfer(machine, decision);
+    let memory = machine.ram.bytes();
+    let write = machine
+        .alice
+        .copper(decision.copper, |address| ram::read_word(memory, address));
+    if let Some((reg, value)) = write {
+        machine.write_register(reg, value);
+    }
+
+    // 5. Chips.
+    let finished = machine
+        .alice
+        .blitter
+        .clock(decision.blitter, &mut Ram(&mut machine.ram));
+    if finished {
+        machine.paula.request(INT_BLIT);
+    }
+    machine.paula.run(1);
+
+    // 6. Interrupts.
+    let [ports, exter] = [CIA_A, CIA_B].map(|index| machine.cias[index].interrupt());
+    machine.paula.sample_pins(ports, exter);
+
+    // 7. Processor.
+    processor(machine);
+    if machine.alice.access.ends(decision.owner) {
+        let (data, port) = answer;
+        machine.cpu.complete_waiting_transfer(data, port);
+        machine.follow(CPU_CLOCKS);
+    }
+
+    let board = &mut machine.board;
+    board.e_phase = (board.e_phase + 1) % E_CLOCK;
+    board.next += machine.params.time().colour_clock();
+    decision.owner
+}
+
+/// Item 2: adapters, save chip, and what a line ends.
+fn devices(machine: &mut Machine, line: bool) {
+    if machine.board.e_phase == 0 {
+        for cia in &mut machine.cias {
+            cia.clock();
+        }
+    }
+    if line {
+        machine.cias[CIA_B].tod_edge();
+    }
+    machine.adapter_step();
+
+    let save = &mut machine.save_chip;
+    if save.left > 0 {
+        save.left -= 1;
+        if save.left == 0 {
+            let done = machine.save.update(0, top_akiko::EEPROM_BYTES, |bytes| {
+                if let Some(memory) = bytes.first_chunk_mut() {
+                    save.chip.finish_write(memory);
+                }
+            });
+            debug_assert!(done, "the range is the whole block");
+        }
+    }
+    if line {
+        machine.akiko.count += 1;
+        if machine.akiko.count == COUNT_LINES {
+            machine.akiko.count = 0;
+            machine.cias[CIA_A].tod_edge();
+        }
+        for port in &mut machine.ports {
+            port.line();
+        }
+        machine.connect();
+        machine.paula.pot.line();
+    }
+}
+
+/// Item 4 for every owner but the Copper and the Blitter. Returns what the
+/// processor gets, when it is the owner.
+fn transfer(machine: &mut Machine, decision: Decision) -> (u32, Port) {
+    match decision.owner {
+        Owner::Plane(plane) => {
+            let (address, words) = machine.alice.plane(plane, decision.modulo);
+            let data = read_words(machine, address, words);
+            machine.lisa.plane_data(plane, data);
+        }
+        Owner::Sprite(sprite, second) => {
+            let (address, reg, words) = machine.alice.sprite(sprite, second);
+            let data = read_words(machine, address, words);
+            if reg.offset() & 4 == 0 {
+                // Position and control have one word.
+                let [high, low, ..] = data.to_be_bytes();
+                machine.write_register(reg, u16::from_be_bytes([high, low]));
+            } else {
+                machine.lisa.sprite_data(sprite, second, data);
+            }
+        }
+        Owner::Processor => return machine.slot_access(),
+        Owner::Free
+        | Owner::Refresh
+        | Owner::Disk
+        | Owner::Audio(_)
+        | Owner::Copper
+        | Owner::CopperLost
+        | Owner::Blitter => {}
+    }
+    (0, Port::Long)
+}
+
+/// The 1, 2 or 4 words of a wide access, from the highest bit on. The access
+/// is aligned to its own size.
+fn read_words(machine: &Machine, address: u32, words: u8) -> u64 {
+    let memory = machine.ram.bytes();
+    match words {
+        1 => u64::from(ram::read_word(memory, address)) << 48,
+        2 => u64::from(ram::read_long(memory, address)) << 32,
+        _ => {
+            let first = u64::from(ram::read_long(memory, address & !4));
+            (first << 32) | u64::from(ram::read_long(memory, address | 4))
+        }
+    }
+}
+
+/// Item 7: four clocks of the processor.
+fn processor(machine: &mut Machine) {
+    let mut clock = 0;
+    loop {
+        machine.follow(clock);
+        if clock == CPU_CLOCKS {
+            break;
+        }
+        // The processor does not stop where a transfer begins to wait.
+        let left = CPU_CLOCKS - clock;
+        let limit = match machine.cpu.bus.transfer {
+            Some(transfer) if !transfer.waiting => transfer.clocks_left.clamp(1, left),
+            _ => left,
+        };
+        let run = machine.cpu.run(limit.into());
+        let clocks = u8::try_from(run.clocks).unwrap_or(limit).min(limit);
+        // A processor that neither runs nor opens a transfer waits.
+        let idle = clocks == 0 && machine.cpu.bus.transfer.is_none();
+        clock += clocks + u8::from(idle);
+    }
+}
+
+impl Machine {
+    /// A register write by the Copper, the processor or DMA. All three chips
+    /// are on the bus.
+    pub(crate) fn write_register(&mut self, reg: Reg, value: u16) {
+        self.alice.write(reg, value);
+        self.lisa.write(reg, value);
+        self.write_paula(reg, value);
+    }
+}
+
+#[cfg(test)]
+#[path = "slot_tests.rs"]
+mod tests;

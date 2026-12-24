@@ -5768,6 +5768,68 @@ fn a_controller_presses_one_key_and_closes_the_keypad() {
     assert!(!keypad.is_open());
 }
 
+/// The window of the player's sheets: an empty slot asks for a file, one with
+/// a file can be hidden and removed, and Escape closes the window.
+#[test]
+fn the_screen_overlay_window_asks_for_a_file_and_changes_a_sheet() {
+    use top_ui::screen_overlay::{
+        Overlays, ScreenOverlay, ScreenOverlayAction, ScreenOverlayModel,
+    };
+
+    let mut gallery = gallery();
+    let mut window = ScreenOverlay::default();
+    let mut overlays = Overlays::default();
+    window.toggle(&overlays);
+    let mut act = |overlays: &Overlays, name: &str, event: Option<(Role, &str)>| {
+        let model = ScreenOverlayModel {
+            overlays,
+            unreadable: false,
+        };
+        let mut action = None;
+        gallery.page([], |ui| action = window.show(ui.ctx(), &model));
+        let shown = gallery
+            .see()
+            .page([], |ui| action = window.show(ui.ctx(), &model));
+        shown.dump(name);
+        assert_eq!(action, None, "{name}");
+        let events = match event {
+            Some((role, name)) => vec![shown.click(role, name)],
+            None => press(Key::Escape).to_vec(),
+        };
+        gallery.page(events, |ui| action = window.show(ui.ctx(), &model));
+        (action, window.is_open())
+    };
+    let empty = act(
+        &overlays,
+        "screen-overlay-empty",
+        Some((Role::Button, "Choose image…")),
+    );
+    assert_eq!(empty, (Some(ScreenOverlayAction::Choose(0)), true));
+
+    overlays.choose(1, "/sheets/Tennis.png".into());
+    let hidden = Overlays {
+        shown: None,
+        ..overlays.clone()
+    };
+    for (name, expected) in [("Show", hidden), ("Remove", Overlays::default())] {
+        let role = if name == "Show" {
+            Role::CheckBox
+        } else {
+            Role::Button
+        };
+        let (action, open) = act(&overlays, "screen-overlay-sheet", Some((role, name)));
+        assert_eq!(
+            action,
+            Some(ScreenOverlayAction::Change {
+                overlays: Box::new(expected),
+                settled: true
+            })
+        );
+        assert!(open);
+    }
+    assert_eq!(act(&overlays, "screen-overlay-sheet", None), (None, false));
+}
+
 #[test]
 fn joystick_calibration_saves_only_a_full_circle() {
     use top_ui::calibration::{Calibration, CalibrationAction, CalibrationModel, Travel};
@@ -5775,7 +5837,7 @@ fn joystick_calibration_saves_only_a_full_circle() {
     let mut gallery = gallery();
     let mut calibration = Calibration::default();
     let at = |position| CalibrationModel {
-        port: 0,
+        title: "Calibrate joystick, port 1",
         position,
         least_travel: 8_000,
     };
@@ -5805,6 +5867,133 @@ fn joystick_calibration_saves_only_a_full_circle() {
             max: [30_000, 30_000],
         }))
     );
+}
+
+/// The adjustments of a knob that a stick drives.
+#[test]
+fn the_adjust_dialog_shows_the_place_and_reports_a_choice() {
+    use top_ui::adjust::{Adjust, AdjustAction, AdjustModel};
+
+    let mut gallery = gallery();
+    let mut dialog = Adjust::default();
+    let model = AdjustModel {
+        name: "Speed on console",
+        place: Some(0.4),
+        one_way: false,
+        moving: false,
+        sensitivity: 100,
+        dead_zone: Some(15),
+        turn: Some(false),
+        center: true,
+        calibrate: true,
+    };
+    let mut actions = Vec::new();
+    gallery.page([], |ui| actions.extend(dialog.show(ui, &model)));
+    let shown = gallery
+        .see()
+        .page([], |ui| actions.extend(dialog.show(ui, &model)));
+    shown.dump("adjust-knob");
+    assert_eq!(actions, []);
+    for (role, name, action) in [
+        (
+            Role::RadioButton,
+            "Turn while held",
+            AdjustAction::Turn(true),
+        ),
+        (Role::Button, "Reverse", AdjustAction::Reverse),
+        (Role::Button, "Center", AdjustAction::Center),
+        (Role::Button, "Done", AdjustAction::Done),
+    ] {
+        let click = shown.click(role, name);
+        gallery.page([click], |ui| actions.extend(dialog.show(ui, &model)));
+        gallery.page([], |ui| actions.extend(dialog.show(ui, &model)));
+        assert_eq!(std::mem::take(&mut actions), [action], "{name}");
+    }
+}
+
+/// The switches and knobs of a console, for the mouse and for a controller.
+#[test]
+fn the_console_panel_moves_a_knob_and_a_switch() {
+    use top_host_api::DevicePath;
+    use top_ui::{
+        PadAction,
+        console_panel::{ConsoleAction, ConsoleLevel, ConsolePanel, ConsoleRow},
+    };
+
+    let row = |control, name: &str, level, value| ConsoleRow {
+        path: DevicePath::CONSOLE,
+        control,
+        name: name.into(),
+        level,
+        value,
+    };
+    let knob = ConsoleLevel::Knob { low: 0, high: 100 };
+    let rows = [
+        row("speed", "Speed", knob, 20),
+        row("expert", "Expert", ConsoleLevel::Switch, 0),
+    ];
+    let set = |control, value| ConsoleAction::Set {
+        path: DevicePath::CONSOLE,
+        control,
+        value,
+    };
+    let mut gallery = gallery();
+    let mut panel = ConsolePanel::default();
+    panel.open(true);
+    let mut actions = Vec::new();
+    gallery.page([], |ui| actions.extend(panel.show(ui.ctx(), &rows, false)));
+    let shown = gallery
+        .see()
+        .page([], |ui| actions.extend(panel.show(ui.ctx(), &rows, false)));
+    shown.dump("console-panel");
+    for press in [
+        PadAction::Right,
+        PadAction::Confirm,
+        PadAction::Down,
+        PadAction::Confirm,
+    ] {
+        gallery.page([pad_press(press)], |ui| {
+            actions.extend(panel.show(ui.ctx(), &rows, false));
+        });
+    }
+    assert_eq!(
+        std::mem::take(&mut actions),
+        [set("speed", 25), set("speed", 50), set("expert", 1)]
+    );
+    // A movie sets the controls.
+    gallery.page([pad_press(PadAction::Confirm)], |ui| {
+        actions.extend(panel.show(ui.ctx(), &rows, true));
+    });
+    assert_eq!(actions, []);
+    // The movie's line made the window wider and taller. It keeps the width,
+    // and its height takes a pass to come back, so the switch has moved.
+    gallery.page([], |ui| actions.extend(panel.show(ui.ctx(), &rows, false)));
+    let settled = gallery.page([], |ui| actions.extend(panel.show(ui.ctx(), &rows, false)));
+    // A real press: an accessibility click presses no pointer.
+    let at = settled.node(Role::CheckBox, "Expert").1.bounds().unwrap();
+    #[allow(clippy::cast_possible_truncation)]
+    let pos = [
+        f64::midpoint(at.x0, at.x1) as f32 * SCALE,
+        f64::midpoint(at.y0, at.y1) as f32 * SCALE,
+    ];
+    let button = |pressed| UiEvent::PointerButton {
+        pos,
+        button: top_ui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    gallery.page([UiEvent::PointerMoved(pos), button(true)], |ui| {
+        actions.extend(panel.show(ui.ctx(), &rows, false));
+    });
+    gallery.page([button(false)], |ui| {
+        actions.extend(panel.show(ui.ctx(), &rows, false));
+    });
+    gallery.page([], |ui| actions.extend(panel.show(ui.ctx(), &rows, false)));
+    assert_eq!(std::mem::take(&mut actions), [set("expert", 1)]);
+    assert!(!panel.takes_pad(), "the pointer gives the controllers back");
+    gallery.page([], |ui| actions.extend(panel.show(ui.ctx(), &[], false)));
+    assert_eq!(actions, [ConsoleAction::Close]);
+    assert!(!panel.is_open());
 }
 
 /// A shaded copy into the sample bitmap's rows.

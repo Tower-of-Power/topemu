@@ -2,8 +2,10 @@
 //! Mesh-only egui integration. The presenter owns one painter per backend.
 pub mod a8_keyboard;
 pub mod achievements;
+pub mod adjust;
 mod bridge;
 pub mod calibration;
+pub mod console_panel;
 pub mod debugger;
 pub mod design;
 pub mod events;
@@ -25,6 +27,7 @@ pub mod neogeo_manager;
 pub mod notice;
 pub mod pad;
 pub mod save_thumbnails;
+pub mod screen_overlay;
 pub mod settings;
 pub mod tdo_nvram;
 pub mod theme;

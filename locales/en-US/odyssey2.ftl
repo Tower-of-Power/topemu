@@ -14,6 +14,9 @@ option-odyssey2-model-g7000 = Philips Videopac G7000 (PAL)
 option-odyssey2-model-c52 = Philips C52 (PAL)
 # Context: Odyssey² console choice: the Brazilian console, sold as Philips Odyssey. Only the country is translated. Room: ~32 characters.
 option-odyssey2-model-brazil = Philips Odyssey (NTSC, Brazil)
+# Context: Odyssey² General tab, switch: whether the speech module is plugged in. "The Voice" is a product name, never translated. Room: ~24 characters.
+option-odyssey2-voice = The Voice
+    .help = The speech module between the console and the cartridge. A change needs a new power-on. The module needs its two ROMs from the BIOS page.
 # Context: Odyssey² Joystick group, switch. Room: ~24 characters.
 option-odyssey2-swap-joysticks = Swap joysticks
     .help = Exchange the left and the right joystick.
@@ -26,6 +29,10 @@ settings-bios-slot-odyssey2-firmware = Odyssey² / Videopac G7000 firmware
 settings-bios-slot-odyssey2-c52-firmware = Videopac C52 firmware
 # Context: BIOS page: name of the slot for the character shapes inside the Odyssey² video chip. Room: ~40 characters.
 settings-bios-slot-odyssey2-characters = Odyssey² / Videopac character ROM
+# Context: BIOS page: name of the slot for the ROM inside the speech processor of the Odyssey² module "The Voice", a product name. Room: ~40 characters.
+settings-bios-slot-odyssey2-voice-processor = The Voice speech processor ROM
+# Context: BIOS page: name of the slot for the speech data of the Odyssey² module "The Voice", a product name. Room: ~40 characters.
+settings-bios-slot-odyssey2-voice-speech = The Voice speech ROM
 
 ## Launch failures.
 

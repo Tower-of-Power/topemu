@@ -9,7 +9,11 @@
 
 use top_state::Pod;
 
+use core::marker::PhantomData;
+
 use crate::bus::{Bus, Cycle, Dir, Kind, Size};
+use crate::level::{Arch, Level, V4T};
+use crate::v6::psr;
 
 pub(crate) const FLAG_N: u32 = 1 << 31;
 pub(crate) const FLAG_Z: u32 = 1 << 30;
@@ -135,23 +139,36 @@ impl State {
     }
 }
 
-/// The ARM7TDMI core. `step` runs one instruction on a [`Bus`] and is monomorphized per bus.
+/// The core of `ARMv4T` and later. `step` runs one instruction on a [`Bus`]. It is compiled
+/// once for each bus and each architecture level (ADR-0072 §2).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Cpu {
+pub struct ArmCore<L: Level> {
     pub state: State,
+    level: PhantomData<L>,
 }
 
-impl Default for Cpu {
+/// The ARM7TDMI core.
+pub type Cpu = ArmCore<V4T>;
+
+impl<L: Level> Default for ArmCore<L> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl Cpu {
+impl<L: Level> ArmCore<L> {
     #[must_use]
     pub const fn new() -> Self {
+        Self::from_state(State::reset())
+    }
+
+    /// A core that goes on from `state`. `slot` must belong to the mode in `cpsr`.
+    #[must_use]
+    #[inline]
+    pub const fn from_state(state: State) -> Self {
         Self {
-            state: State::reset(),
+            state,
+            level: PhantomData,
         }
     }
 
@@ -436,6 +453,23 @@ impl Cpu {
         self.refill(bus, target);
     }
 
+    /// The address of the instruction that runs next.
+    ///
+    /// Between two instructions this is all a machine needs to leave the interpreter: it
+    /// compares the address with a range of its own (a gate, ADR-0072 §4) before it calls
+    /// [`Self::step`]. The branch has happened by then, with its two fetches from the range.
+    #[must_use]
+    pub const fn next_address(&self) -> u32 {
+        self.state.r[15].wrapping_sub(2 * self.width())
+    }
+
+    /// Go on at `target` as `BX` does: bit 0 set means Thumb state, and it is not part of
+    /// the address. With the link register as `target` it returns from a gate to its caller.
+    pub fn branch_exchange<B: Bus>(&mut self, bus: &mut B, target: u32) {
+        self.set_flag(BIT_T, target & 1 != 0);
+        self.refill(bus, target & !1);
+    }
+
     // --- exceptions ---
 
     /// Take an exception. `lr` is the value stored in the new mode's R14. Costs the wasted
@@ -447,6 +481,21 @@ impl Cpu {
             Exception::Irq => (Mode::Irq, 0x18, false),
             Exception::Fiq => (Mode::Fiq, 0x1C, true),
         };
+        self.enter_at(bus, mode, vector, fiq_mask, lr);
+        if L::ARCH >= Arch::V6 && matches!(exception, Exception::Irq | Exception::Fiq) {
+            self.state.cpsr |= psr::A;
+        }
+    }
+
+    /// The part of an exception entry that all of them share.
+    pub(crate) fn enter_at<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        mode: Mode,
+        vector: u32,
+        fiq_mask: bool,
+        lr: u32,
+    ) {
         let old = self.state.cpsr;
         // The wasted fetch of the sequential instruction after the faulting one.
         let next = self.fetch(bus, self.state.r[15], Kind::S);
@@ -461,6 +510,10 @@ impl Cpu {
         if fiq_mask {
             self.state.cpsr |= BIT_F;
         }
+        if L::ARCH >= Arch::V6 {
+            // Data is little-endian in a handler: the setting that says otherwise (EE) is 0.
+            self.state.cpsr &= !(psr::J | psr::E);
+        }
         self.refill(bus, vector);
     }
 
@@ -470,6 +523,9 @@ impl Cpu {
         // mode switch parks the live bank so a reset from any mode leaves banking consistent.
         self.switch_mode(Mode::Supervisor as u32);
         self.state.cpsr = BIT_I | BIT_F | Mode::Supervisor as u32;
+        if L::ARCH >= Arch::V6 {
+            self.state.cpsr |= psr::A;
+        }
         self.refill(bus, 0);
     }
 
