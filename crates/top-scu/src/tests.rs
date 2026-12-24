@@ -92,13 +92,14 @@ fn status_register_clears_on_zero_and_keeps_on_one() {
 
 #[test]
 fn power_on_values_follow_the_register_figures() {
-    let scu = scu();
+    let mut scu = scu();
+    assert_eq!(scu.read(reg::DSTA), Some(0));
     let state = scu.state();
     for level in state.dma {
         assert_eq!((level.add, level.enable, level.mode), (0x101, 0, 7));
     }
     assert_eq!(state.mask, 0xBFFF);
-    assert_eq!((state.status, state.dma_status), (0, 0));
+    assert_eq!(state.status, 0);
     assert_eq!(scu.request(), None);
 }
 
@@ -450,4 +451,46 @@ fn timer_1_can_be_limited_to_the_line_of_timer_0() {
         let raised = chip.state().status & Source::Timer1.bit() != 0;
         assert_eq!(raised, expected, "line {line}");
     }
+}
+
+#[test]
+fn an_a_bus_interrupt_waits_for_the_acknowledge_register() {
+    let mut scu = scu();
+    scu.write(reg::IMS, 0);
+    scu.raise_external(0);
+    assert_eq!(scu.request(), None, "AIACK is 0 at power-on");
+    for (source, level) in [(0, 7), (4, 4), (8, 1)] {
+        scu.raise_external(source);
+        scu.write(reg::AIACK, 1);
+        let request = scu.request();
+        assert_eq!(request.map(|request| request.level), Some(level));
+        if let Some(request) = request {
+            scu.accept(request);
+        }
+        assert_eq!(scu.read(reg::AIACK), Some(0));
+        // The next one stays pending; an internal source is not held back.
+        scu.raise_external(15);
+        assert_eq!(scu.request(), None);
+        scu.raise(Source::SpriteDrawEnd);
+        assert_eq!(scu.request().map(|request| request.vector), Some(0x4D));
+        scu.write(reg::IST, 0);
+    }
+}
+
+#[test]
+fn a_bus_settings_keep_their_bits_and_reset() {
+    let mut scu = scu();
+    for offset in [reg::ASR0, reg::ASR1, reg::AREF, reg::RSEL, reg::AIACK] {
+        scu.write(offset, 0xFFFF_FFFF);
+    }
+    let state = *scu.state();
+    assert_eq!(state.abus_set, [0xFFFD_FFFD, 0xF00D_FFFD]);
+    assert_eq!((state.abus_refresh, state.sdram_select), (0x1F, 1));
+    assert_eq!(state.abus_ack, 1);
+    scu.reset();
+    assert_eq!(*scu.state(), ScuState::power_on());
+    assert_eq!(
+        (scu.state().abus_refresh, scu.state().sdram_select),
+        (0x10, 0)
+    );
 }

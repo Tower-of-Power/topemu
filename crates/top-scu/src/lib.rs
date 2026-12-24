@@ -88,8 +88,8 @@
 //!    (35), one trigger is held while a level runs (22), and an indirect
 //!    table entry is three long words, count, write address and read address
 //!    with an end flag in bit 31, in a table aligned to its size (25). What a
-//!    setup that breaks a rule does is U-4830. This crate stores the
-//!    registers and starts nothing until ticket SCU-05.
+//!    setup that breaks a rule does is U-4830. The transfers are in the
+//!    [`dma`] module.
 //! 7. **Timer 0** is reset at V-blank-out and incremented at each
 //!    H-blank-in; it interrupts when it equals T0C. **Timer 1** reloads T1S
 //!    at H-blank-in and counts down at 7 MHz (the dot clock), interrupting at
@@ -107,10 +107,14 @@
 //!     DSTA are withdrawn (14, 13); software must not write IST (7); T0C = 0
 //!     matches with V-blank-out and T0C = 1 at the H-blank-in before line 1
 //!     (30); timer 1 loads only when stopped and T1S = 0 counts 512 (31).
+//! 11. **A-bus acknowledge.** An accepted A-bus interrupt sets AIACK to 0,
+//!     and no other one is delivered until software writes 1. Official \[1]
+//!     p. 61. That a request made meanwhile stays pending in IST is derived.
 //!
 //! ## Known unknowns
 //!
 //! - U-4830: legal SCU DMA setups and the result of illegal ones.
+//! - U-4831: the duration of a DMA; the board times each step.
 //! - U-4832: SCU DSP flag rules, errata and control-port writes while running.
 //! - U-4833: when an accepted interrupt leaves the status register.
 //!
@@ -128,6 +132,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+pub mod dma;
 pub mod dsp;
 pub mod exec;
 
@@ -182,6 +187,24 @@ pub mod reg {
     pub const RSEL: u32 = 0xC4;
     pub const VER: u32 = 0xC8;
 }
+
+/// DSTA bits, \[1] pp. 48 to 50. Arrays are indexed by level.
+pub mod dma_status {
+    pub const DSP_OPERATING: u32 = 1;
+    pub const OPERATING: [u32; 3] = [1 << 4, 1 << 8, 1 << 12];
+    pub const WAITING: [u32; 3] = [1 << 5, 1 << 9, 1 << 13];
+    /// Interrupted by a higher level. Nothing interrupts level 2.
+    pub const INTERRUPTED: [u32; 3] = [1 << 16, 1 << 17, 0];
+    pub const A_BUS: u32 = 1 << 20;
+    pub const B_BUS: u32 = 1 << 21;
+    pub const DSP_BUS: u32 = 1 << 22;
+}
+
+/// ASR0 bits that exist: waits, burst length, bus size, prefetch and
+/// precharge for CS0 and CS1. Official \[1] p. 162.
+pub const ASR0_MASK: u32 = 0xFFFD_FFFD;
+/// ASR1 bits that exist: CS2 has no wait numbers. Official \[1] p. 162.
+pub const ASR1_MASK: u32 = 0xF00D_FFFD;
 
 /// T1MD bit 0: both timers run.
 const T1MD_ENABLE: u32 = 1;
@@ -412,8 +435,6 @@ pub struct Config {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ScuState {
     pub dma: [DmaLevel; DMA_LEVELS],
-    /// DSTA as the bus reads it.
-    pub dma_status: u32,
     /// T0C, 10 bits.
     pub timer0_compare: u32,
     /// T1S, 9 bits.
@@ -434,11 +455,12 @@ pub struct ScuState {
     pub abus_refresh: u32,
     pub sdram_select: u32,
     pub dsp: dsp::DspState,
+    /// Progress of each DMA level.
+    pub runs: [dma::DmaRun; DMA_LEVELS],
 }
 
 pod_struct!(ScuState {
     1 => dma: [DmaLevel; DMA_LEVELS],
-    2 => dma_status: u32,
     3 => timer0_compare: u32,
     4 => timer1_set: u32,
     5 => timer1_mode: u32,
@@ -451,6 +473,7 @@ pod_struct!(ScuState {
     12 => abus_refresh: u32,
     13 => sdram_select: u32,
     14 => dsp: dsp::DspState,
+    15 => runs: [dma::DmaRun; DMA_LEVELS],
 });
 
 impl ScuState {
@@ -467,7 +490,6 @@ impl ScuState {
         };
         Self {
             dma: [level; DMA_LEVELS],
-            dma_status: 0,
             timer0_compare: 0,
             timer1_set: 0,
             timer1_mode: 0,
@@ -481,19 +503,19 @@ impl ScuState {
             abus_refresh: 0x10,
             sdram_select: 0,
             dsp: dsp::DspState::power_on(),
+            runs: [dma::DmaRun::IDLE; DMA_LEVELS],
         }
     }
 }
 
-/// What a register write asks the board to do next. The SCU itself moves no
-/// data in this skeleton (tickets SCU-05 and SCU-08).
+/// What a register write asks the board to do next.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Effect {
     None,
-    /// The start bit of this DMA level was written with enable set and
-    /// factor 7 selected.
+    /// This DMA level started: the board calls [`Scu::step_dma`] until the
+    /// level ends.
     DmaStart(usize),
-    /// DSTP bit 0 was written.
+    /// DSTP bit 0 was written and every DMA level stopped.
     DmaStop,
     /// The interrupt lines may have changed.
     Interrupts,
@@ -522,15 +544,30 @@ impl Scu {
         &self.state
     }
 
-    /// The request the master SH-2 sees now.
-    #[must_use]
-    pub fn request(&self) -> Option<Request> {
-        highest_request(self.state.status, self.state.mask)
+    /// Reset at power-on, by SYSRES or by a clock change: every register
+    /// takes its initial value and transfers and programs stop. \[1] gives
+    /// initial values only; that the three resets are equal is an assumption.
+    pub fn reset(&mut self) {
+        self.state = ScuState::power_on();
     }
 
-    /// Raise an internal source.
+    /// The request the master SH-2 sees now. A-bus sources wait while AIACK
+    /// is 0 (quirk 11).
+    #[must_use]
+    pub fn request(&self) -> Option<Request> {
+        let s = &self.state;
+        let status = if s.abus_ack == 0 {
+            s.status & 0xFFFF
+        } else {
+            s.status
+        };
+        highest_request(status, s.mask)
+    }
+
+    /// Raise an internal source and start the DMA levels that wait for it.
     pub fn raise(&mut self, source: Source) {
         self.state.status |= source.bit();
+        self.state.trigger(source);
     }
 
     /// Raise external (A-bus) source `source` (0..=15).
@@ -542,6 +579,9 @@ impl Scu {
     /// The instant is U-4833; the board calls this at the acknowledge cycle.
     pub fn accept(&mut self, request: Request) {
         self.state.status &= !request.status_bit;
+        if request.status_bit > 0xFFFF {
+            self.state.abus_ack = 0;
+        }
     }
 
     /// The raster reached V-blank-out: raises the interrupt and clears
@@ -624,7 +664,7 @@ impl Scu {
                     _ => None,
                 }
             }
-            reg::DSTA => Some(s.dma_status),
+            reg::DSTA => Some(s.dma_status()),
             reg::PPAF => Some(s.dsp.control_read()),
             reg::PDD => Some(s.dsp.data_port_read()),
             reg::IST => Some(s.status),
@@ -639,11 +679,18 @@ impl Scu {
     pub fn write(&mut self, offset: u32, value: u32) -> Effect {
         let s = &mut self.state;
         match offset {
-            0x00..=0x57 => write_dma(&mut s.dma, offset, value),
+            0x00..=0x57 => {
+                let effect = write_dma(&mut s.dma, offset, value);
+                if let Effect::DmaStart(level) = effect {
+                    s.start_level(level);
+                }
+                effect
+            }
             reg::DSTP => {
                 if value & 1 == 0 {
                     Effect::None
                 } else {
+                    s.stop_dma();
                     Effect::DmaStop
                 }
             }
@@ -689,11 +736,11 @@ impl Scu {
                 Effect::Interrupts
             }
             reg::ASR0 => {
-                s.abus_set[0] = value;
+                s.abus_set[0] = value & ASR0_MASK;
                 Effect::None
             }
             reg::ASR1 => {
-                s.abus_set[1] = value;
+                s.abus_set[1] = value & ASR1_MASK;
                 Effect::None
             }
             reg::AREF => {
@@ -755,6 +802,9 @@ impl Stateful for Scu {
             && st.timer0_compare <= 0x3FF
             && st.timer1_set <= 0x1FF
             && st.timer1_mode & !0x101 == 0
+            && st.abus_ack <= 1
+            && st.abus_set[0] & !ASR0_MASK == 0
+            && st.abus_set[1] & !ASR1_MASK == 0
             && st.timer0 <= 0x3FF
             && st.timer1 <= 512;
         let dma_fits = st.dma.iter().enumerate().all(|(level, d)| {
@@ -764,6 +814,7 @@ impl Stateful for Scu {
                 && d.add & !DMA_ADD_MASK == 0
                 && d.enable & !DMA_ENABLE_MASK == 0
                 && d.mode & !DMA_MODE_MASK == 0
+                && st.runs[level].fits(level)
         });
         if registers_fit && dma_fits && st.dsp.fits() {
             Ok(())
@@ -777,6 +828,8 @@ impl Stateful for Scu {
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, _f: F) {}
 }
 
+#[cfg(test)]
+mod dma_tests;
 #[cfg(test)]
 mod exec_tests;
 #[cfg(test)]
