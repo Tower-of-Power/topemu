@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 sha2 = { version = "0.10", default-features = false }
+top-audio = { path = "../top-audio" }
 top-bus = { path = "../top-bus" }
 top-cdi = { path = "../top-cdi" }
 top-cdic = { path = "../top-cdic" }
@@ -23,7 +24,8 @@ top-mcd212 = { path = "../top-mcd212" }
 top-scc68070 = { path = "../top-scc68070" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
+top-xa-adpcm = { path = "../top-xa-adpcm" }
 
 [package.metadata.top-arch]
 layer = "machine"
-deps = ["top-cdi", "top-cdic", "top-core", "top-disc", "top-m48t08", "top-m68000", "top-mcd212", "top-scc68070"]
+deps = ["top-audio", "top-cdi", "top-cdic", "top-core", "top-disc", "top-m48t08", "top-m68000", "top-mcd212", "top-scc68070", "top-xa-adpcm"]

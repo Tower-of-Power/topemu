@@ -22,11 +22,12 @@ use top_time::{CdiTimebase, DomainId, Time};
 use crate::{
     MACHINE_TAG,
     board::{
-        self, Attenuator, BOARD_PATH, Board, Config, POLL_PERIOD, Pointer, SLAVE_PERIOD, SlaveUnit,
-        Target, Wires,
+        self, BOARD_PATH, Board, Config, POLL_PERIOD, Pointer, SLAVE_PERIOD, SlaveUnit, Target,
+        Wires,
     },
     drive::Tray,
     machine::{Machine, POSITIONAL_REVISION, Parameters, Processor, REGISTERS, processor},
+    sound::{AUDIO_PATH, SoundState},
 };
 
 const CPU_PATH: [u8; 4] = [1, 0, 0, 0];
@@ -37,7 +38,6 @@ const DRIVE_PATH: [u8; 4] = [3, 1, 0, 0];
 const SLAVE_PATH: [u8; 4] = [4, 0, 0, 0];
 const POINTER_PATHS: [[u8; 4]; 2] = [[4, 1, 0, 0], [4, 2, 0, 0]];
 const BATTERY_PATH: [u8; 4] = [5, 0, 0, 0];
-const AUDIO_PATH: [u8; 4] = [7, 0, 0, 0];
 
 /// Every scalar of the board, one instance per unit.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
@@ -59,7 +59,7 @@ pub struct BoardScalars {
     #[id(8)]
     battery: top_m48t08::State,
     #[id(9)]
-    audio: Attenuator,
+    pub(crate) audio: SoundState,
     #[id(10)]
     pub(crate) drive: Tray,
 }
@@ -76,7 +76,7 @@ macro_rules! instances {
         $visit!(pointer_one, POINTER_PATHS[0], *b"CIPT", 1);
         $visit!(pointer_two, POINTER_PATHS[1], *b"CIPT", 1);
         $visit!(battery, BATTERY_PATH, M48t08::CHUNK, M48t08::VERSION);
-        $visit!(audio, AUDIO_PATH, *b"CIAU", 1);
+        $visit!(audio, AUDIO_PATH, *b"CIAU", 2);
     };
 }
 
@@ -179,7 +179,7 @@ impl Board {
             pointer_one,
             pointer_two,
             battery,
-            audio: self.attenuator,
+            audio: self.sound.state,
             drive: self.drive.tray,
         }
     }
@@ -193,7 +193,7 @@ impl Board {
         self.slave = s.slave;
         self.pointers = [s.pointer_one, s.pointer_two];
         self.battery.load_scalars(&s.battery);
-        self.attenuator = s.audio;
+        self.sound.state = s.audio;
         self.drive.tray = s.drive;
     }
 
@@ -233,6 +233,7 @@ impl Board {
         let mut video = Mcd212::new();
         video.load_scalars(&s.video);
         let valid = wires_valid(grid, &s.wires, cut.edge)
+            && s.audio.is_valid(cut.edge)
             && board::next_line(grid, &video, at.video) >= cut.edge
             && board::next_serial(grid, &s.on_chip, at.serial).is_none_or(|at| at >= cut.edge)
             && board::next_answer(&s.slave.messages, at.slave).is_none_or(|at| at >= cut.edge);
@@ -248,12 +249,14 @@ impl Board {
         self.dram.iter().for_each(&mut f);
         self.cdic.blocks(&mut f);
         self.battery.blocks(&mut f);
+        f(&self.sound.samples);
     }
 
     pub fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
         self.dram.iter_mut().for_each(&mut f);
         self.cdic.blocks_mut(&mut f);
         self.battery.blocks_mut(&mut f);
+        f(&mut self.sound.samples);
     }
 }
 
