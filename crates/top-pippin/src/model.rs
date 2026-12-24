@@ -32,6 +32,24 @@ impl Model {
             Self::AtWorld | Self::Kmp2000 => None,
         }
     }
+
+    /// All four banks in bytes with a module of `module_mib` mebibytes in
+    /// the expansion slot, 0 for none. `None` for a module that does not
+    /// exist, and where [`Self::onboard_banks`] does not know.
+    #[must_use]
+    pub const fn banks(self, module_mib: usize) -> Option<[u32; 4]> {
+        let Some([first, second]) = self.onboard_banks() else {
+            return None;
+        };
+        let mib = MIB as u32;
+        let (third, fourth) = match module_mib {
+            0 => (0, 0),
+            2 => (mib, mib),
+            4 | 8 | 16 => (module_mib as u32 * mib, 0),
+            _ => return None,
+        };
+        Some([first, second, third, fourth])
+    }
 }
 
 /// Television standard chosen by the switch on the console.
