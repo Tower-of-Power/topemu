@@ -5,8 +5,8 @@
 //! On the 68020 bit 8 of that word selects between the brief format of
 //! the 68000, extended with a scale factor, and the full format, which
 //! adds base and outer displacements, suppression of the base register
-//! and of the index, and memory indirection. (Official \[2] section 2.2;
-//! \[1] section 2.)
+//! and of the index, and memory indirection. (Official \[2] figure 2-2 and
+//! tables 2-1 and 2-2, against which each field was compared.)
 //!
 //! ```text
 //! brief  15 D/A | 14-12 register | 11 W/L | 10-9 scale | 8 = 0 | 7-0 d8

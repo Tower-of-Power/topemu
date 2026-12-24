@@ -79,8 +79,10 @@
 //!   (M68000PM/AD Rev. 1).
 //! - \[3] Wikipedia, "Amiga CD32".
 //!
-//! Research provenance: manufacturer manuals only; no emulator source
-//! was consulted for this crate.
+//! - \[4] Musashi, `m68k_in.c` with SHA-256
+//!   `7a5836fa60ac5c59f77adbcfe086a288d5356c3d373ab15d337986a4e51e0132`.
+//!   Used as a second witness for the pattern of every first word and for
+//!   the fields of the second words. No code taken.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]

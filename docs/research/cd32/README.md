@@ -44,7 +44,7 @@ Confidence levels follow [CLEAN-ROOM.md](../../process/CLEAN-ROOM.md): `official
 | Cache | 256-byte instruction cache: 64 long-word entries, direct mapped, controlled by `CACR` (enable, freeze, clear entry, clear) | official [R3 §4] |
 | MMU / FPU | No on-chip MMU. The coprocessor interface exists (F-line protocol); the console board carries no FPU | official [R3]; board: consensus [R7] |
 | New over the 68000 | Registers `VBR`, `SFC`, `DFC`, `CACR`, `CAAR`, `MSP`/`ISP` split, `T0` and `M` in `SR`; scaled index and memory-indirect addressing with full extension words; bit-field instructions; 32-bit `MULU/MULS/DIVU/DIVS` with 64-bit forms; `CAS`, `CAS2`, `CHK2`, `CMP2`, `PACK`, `UNPK`, `TRAPcc`, `RTD`, `EXTB`, `LINK.L`, `BKPT`, `MOVEC`, `MOVES`, `CALLM`/`RTM`, 32-bit branch displacements; format-word exception stack frames (formats `$0`, `$1`, `$2`, `$9`, `$A`, `$B`); three-word prefetch pipeline | official [R3][R4] |
-| Timing model | The manual gives best case / cache case / worst case clock counts per instruction and effective-address mode, not one fixed micro-cycle sequence | official [R3 §8] |
+| Timing model | The manual gives best case / cache case / worst case clock counts per instruction and effective-address mode, not one fixed micro-cycle sequence; [timing.md](timing.md) is the specification for this project | official [R3 §8] |
 
 The existing `top-m68000` crate is a generated micro-program table engine for the 16-bit-bus 68000. See decision D2 in the plan for why the 68EC020 gets its own crate.
 
