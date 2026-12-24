@@ -1,13 +1,13 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0063 — Video frame contract: views, interlace and unusual rasters
 
-- Status: Proposed
+- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: #3188, #3205, epic #3062; the gaps cd32 3, channelf 5, n64 G8,
   ngage 8, odyssey K4, odyssey2 5, pippin K10, psx KG5 and vb K1 to K3 in
-  `docs/research/<system>/plan.md`; ADR-0046 §4 (Virtual Boy, open pull
-  request #3539); [ADR-0040](0040-multi-machine-bench.md),
+  `docs/research/<system>/plan.md`; [ADR-0046](0046-virtual-boy-family.md) §4
+  (Virtual Boy); [ADR-0040](0040-multi-machine-bench.md),
   [ADR-0042](0042-movie-container.md), [ADR-0044](0044-draw-list-enhancement-contract.md)
 - Amends: [ADR-0005](0005-presentation-enhancement-integrity.md) §3.1, §5.3
   and §6; [ADR-0030](0030-pixelcode-and-source-id.md) (pixel layouts);
@@ -148,7 +148,7 @@ one frame.
 
 ### 3. Column scan: rows, no direction
 
-The Virtual Boy delivers **224 row spans per view**, as ADR-0046 §4.4 proposes.
+The Virtual Boy delivers **224 row spans per view**, as ADR-0046 §4.4 says.
 
 1. Every row of an eye has the same `origin`: the end of that eye's window.
 2. The row is one span of 384 codes with `start` 0 and `period` 1. The period is
@@ -210,6 +210,9 @@ history rules); renaming `md_interlace` (it would lose saved choices).
 3. **Host height** is the visible window. The window is a rectangle chosen by the
    family's session, documented there, from the standard and not from the
    guest's display registers. Lines or dots the guest did not drive are blank.
+   The window may differ by console model and by video standard, **never by a
+   guest register**. It only cuts the host picture: the full canonical field
+   stays available to evidence screenshots and to the debugger.
 4. **Rows of several scanlines** (Channel F, four) are emitted as that many
    lines. A write in the middle of a row is then shown where it happened. The
    native row count goes to `OwnedFrame::set_integer_lines`.
@@ -234,7 +237,7 @@ kilobytes); always the finest grid (2,560 dots per line for psx); a windowed
 | --- | --- | --- | --- |
 | `Native` (every source of today except the two below) | the source's own code and flags; colour in 0–14 | bit 18 or source flag | 12-bit (ngage) in 0–11; 15-bit in 0–14 |
 | `Rgb888` (`TdoClio`, `JagTom`) | R, G, B | bit 31 | 24-bit sources, and any source that can switch to 24 bits |
-| `Light` (new) | amount of light, 0 is dark | bit 31 | one-colour sources |
+| `Light` (new) | amount of light, 0 is dark | bit 31, only in a source that has blanking | one-colour sources |
 
 Bits 24–30 stay the source tag.
 
@@ -247,6 +250,13 @@ Bits 24–30 stay the source tag.
 3. **`Light` is a number in the source's unit.** The family ADR fixes the unit
    and the largest value. Turning it into brightness is a versioned profile in
    the session, either linear or a table, so a new measurement changes no digest.
+4. **Blank and dark are two facts in `Light`.** Blank (bit 31, with bits 0 to 23
+   zero) means that the source drove no picture level at all, such as sync. Dark
+   is the value 0 in a sample that the source did drive. Both are shown as the
+   darkest output of the profile. A source that is never blanked, such as the
+   Virtual Boy, always leaves bit 31 zero: ADR-0046 §4.1 says the same. For
+   that source a code with bit 31 set is a defect of the producer, and a frame
+   in which the display is off is made of dark samples.
 
 | Source | Unit | Values |
 | --- | --- | --- |

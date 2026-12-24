@@ -94,6 +94,11 @@ behaviour epoch goes up. The grid stays.
    are the source tag. The source is not RGB888. The red of the display and any
    other tint are presentation profiles.
 
+   *Note, 2026-12-24:* this is the `Light` layout of
+   [ADR-0063](0063-video-frame-contract-views-interlace-rasters.md) §6. There
+   bit 31 marks blanking. The VIP is never blanked, so it never sets that bit:
+   a dot without light is the value 0.
+
    | Registers | Meaning | Unit |
    | --- | --- | --- |
    | `BRTA`, `BRTB`, `BRTC`, `REST` | length of each part of the pulse train, 0 to 255 | 5 ns |
