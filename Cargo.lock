@@ -4538,6 +4538,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-xa-adpcm"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-ym2151"
 version = "0.1.0"
 dependencies = [

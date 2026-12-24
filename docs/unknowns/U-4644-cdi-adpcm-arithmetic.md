@@ -31,9 +31,15 @@ say which copy a decoder uses. Filter numbers above 3 and ranges above 8 (8-bit 
 (4-bit samples) are outside the specification. No datasheet of the disc interface chip is
 public.
 
+MAME (`src/mame/philips/cdicdic.cpp:271-329` at commit
+`6d6de13e5f388ada44a7a1aa39e3ea1d6876563a`, emulator, single source) adds one half before it
+drops the fraction, feeds back the clipped value, reads the second copy of each parameter
+(bytes 4–7 and 12–15), ignores the high bits of the filter number and limits the range to 12
+for both widths. A comment there says that some decoders treat ranges 13–15 as 9.
+
 ## Current behaviour
 
-`Predictor::step` sums both products in 1/64 units, floors the sum, adds the scaled sample,
+`Predictor::step` sums both products in 1/64 units, rounds the sum to nearest with halves upwards, adds the scaled sample,
 clips, and feeds back the clipped value. `decode_unit` reads the first copy of a parameter and
 returns `None` for an invalid one, leaving the choice to the caller.
 
