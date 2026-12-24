@@ -177,6 +177,20 @@ fn whole(size: [u16; 2]) -> GunGeometry {
     }
 }
 
+/// What the pointer moves over: the picture's own units, or those of a device
+/// that has the whole picture for its surface.
+fn surface(
+    picture: Option<GunGeometry>,
+    declared: Option<Surface>,
+    light: bool,
+) -> Option<GunGeometry> {
+    match declared {
+        Some(Surface::Own { width, height }) => Some(whole([width, height])),
+        None if light => Some(top_gfx::LIGHT_SURFACE),
+        _ => picture,
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct PointerState {
     owners: [bool; 3],
@@ -232,12 +246,7 @@ impl Presentation {
         let game = app.game.as_ref();
         let config = &app.config.settings;
         let light = app.light_probe();
-        let own = game
-            .and_then(|game| game.core.runtime.status().ports.pointer)
-            .and_then(|pointer| match pointer.surface {
-                Surface::Own { width, height } => Some([width, height]),
-                Surface::Picture => None,
-            });
+        let pointer = game.and_then(|game| game.core.runtime.status().ports.pointer);
         let crosshair = game
             .and_then(|game| config.game_options.get(&game.key))
             .and_then(|options| options.get(top_session::GUN_CROSSHAIR_KEY))
@@ -256,7 +265,7 @@ impl Presentation {
             sports_pad,
             device: game.and_then(|game| {
                 let status = game.core.runtime.status();
-                if let Some(pointer) = status.ports.pointer {
+                if let Some(pointer) = pointer {
                     Some(declared(pointer.role).into())
                 } else if light {
                     Some(LIGHT_PROBE.into())
@@ -307,15 +316,7 @@ impl Presentation {
                 }
             }),
             geometry: app.presenter.picture.as_ref().and_then(|picture| {
-                if let Some(size) = own {
-                    return Some(whole(size));
-                }
-                // A probe has the whole picture for its surface, not a beam.
-                if light {
-                    Some(top_gfx::LIGHT_SURFACE)
-                } else {
-                    picture.gun_geometry
-                }
+                surface(picture.gun_geometry, pointer.map(|p| p.surface), light)
             }),
             // A captured pointer reaches the Sports Pad as raw mouse motion,
             // and the picture no longer sees its button releases.
