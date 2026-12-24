@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 use crate::clock::GRID_HZ;
+use crate::video::layer::VRAM_SIZE;
 
 const HORIZONTAL_0: u8 = 0x10;
 const VERTICAL_0: u8 = 0x40;
@@ -17,9 +18,9 @@ const GAME_15: Mode = [0x74, 0x617, 6, 0x20c, 0xe7, 0x5e7, 0x2a, 0x20a, 1];
 
 fn set(crtc: &mut Crtc, register: usize, value: u16) {
     let [low, high] = value.to_le_bytes();
-    crtc.write(0x0440, register as u8);
-    crtc.write(0x0442, low);
-    crtc.write(0x0443, high);
+    crtc.write(0x0440, register as u8, 0);
+    crtc.write(0x0442, low, 0);
+    crtc.write(0x0443, high, 0);
 }
 
 fn program(crtc: &mut Crtc, mode: Mode) {
@@ -52,7 +53,7 @@ fn running(mode: Mode) -> Crtc {
 
 /// High byte of the status register.
 fn status(crtc: &mut Crtc, uptime: u64) -> u8 {
-    crtc.write(0x0440, FR as u8);
+    crtc.write(0x0440, FR as u8, 0);
     crtc.read(0x0443, uptime)
 }
 
@@ -78,7 +79,7 @@ fn registers_keep_sixteen_bits() {
     }
     for register in 0..32_u8 {
         // The three high bits of the index do not count.
-        crtc.write(0x0440, register | 0xe0);
+        crtc.write(0x0440, register | 0xe0, 0);
         assert_eq!(crtc.read(0x0440, 0), register);
         let [low, high] = (0xa5c3 ^ u16::from(register)).to_le_bytes();
         assert_eq!(crtc.read(0x0442, 0), low);
@@ -336,4 +337,93 @@ fn state_validation() {
         .is_err()
     );
     assert!(Crtc { index: 32, ..good }.validate().is_err());
+}
+
+const LAYER: (View, Format) = (View::Page(0), Format::Sixteen);
+
+/// The first pixel of a row, read from memory where each pixel of page 0 holds
+/// its number.
+fn first_pixel(crtc: &Crtc, layer: usize, half_line: u32, second_field: bool) -> u16 {
+    let mut vram = alloc::vec![0; VRAM_SIZE];
+    for (number, pixel) in (0..=u16::MAX).zip(vram.chunks_exact_mut(2)) {
+        pixel.copy_from_slice(&number.to_le_bytes());
+    }
+    let Some(row) = crtc.row(layer, LAYER, half_line, second_field) else {
+        panic!("no row");
+    };
+    let mut pixels = [0];
+    row.read(vram.as_slice().try_into().expect("the size"), &mut pixels);
+    pixels[0]
+}
+
+#[test]
+fn rows_follow_offsets_and_zoom() {
+    let mut crtc = running(GAME_15);
+    let top = u32::from(GAME_15[6]);
+    for layer in 0..2 {
+        for (register, value) in [(FA0, 0x100), (HAJ0, GAME_15[4]), (FO0, 7), (LO0, 0x80)] {
+            set(&mut crtc, register + 4 * layer, value << layer);
+        }
+    }
+    set(&mut crtc, CR0, START | 0x30);
+    // Two pixels in a unit.
+    for (down, line, offset) in [(0, 0, 0), (0, 5, 5), (1, 5, 2), (2, 5, 1), (15, 31, 1)] {
+        set(&mut crtc, ZOOM, down << 4 | down << 12);
+        for layer in 0..2 {
+            let start = (0x200 + 0x100 * offset) << layer;
+            let at = |second| first_pixel(&crtc, layer, top + 2 * line, second);
+            assert_eq!(at(false), start);
+            assert_eq!(at(true), start + (14 << layer));
+        }
+    }
+    // Each layer has its own horizontal factor.
+    for across in 0..16 {
+        set(&mut crtc, ZOOM, across | (15 - across) << 8);
+        let zoom = |layer| crtc.row(layer, LAYER, top, false).map(|row| row.zoom);
+        assert_eq!(zoom(0), Some(u32::from(across) + 1));
+        assert_eq!(zoom(1), Some(16 - u32::from(across)));
+    }
+    assert_eq!(crtc.row(0, LAYER, top - 1, false), None);
+    assert_eq!(crtc.row(0, LAYER, u32::from(GAME_15[7]), false), None);
+}
+
+#[test]
+fn the_carry_bit_of_each_layer() {
+    let mut crtc = running(GAME_15);
+    let top = u32::from(GAME_15[6]);
+    for layer in 0..2 {
+        // One unit passes before the window opens.
+        set(&mut crtc, FA0 + 4 * layer, 0x1ff);
+        set(&mut crtc, HAJ0 + 4 * layer, GAME_15[4] - 2);
+    }
+    for carry in 0..4 {
+        set(&mut crtc, CR0, START | carry << 4);
+        for layer in 0..2 {
+            let expected = if carry >> layer & 1 == 1 {
+                0x400
+            } else {
+                0x200
+            };
+            assert_eq!(first_pixel(&crtc, layer, top, false), expected);
+        }
+    }
+}
+
+#[test]
+fn a_fetch_start_waits_after_the_window_opens() {
+    let mut crtc = running(GAME_15);
+    let top = u32::from(GAME_15[6]);
+    let opening = u64::from(GAME_15[6] - GAME_15[2]) * LINE / 2;
+    let write = |crtc: &mut Crtc, value: u8, uptime| {
+        crtc.write(0x0440, FA0 as u8 + 4, uptime);
+        crtc.write(0x0442, value, uptime);
+    };
+    set(&mut crtc, HAJ0 + 4, GAME_15[4]);
+    write(&mut crtc, 5, opening - LINE);
+    assert_eq!(first_pixel(&crtc, 1, top, false), 10);
+    write(&mut crtc, 9, opening + LINE);
+    assert_eq!(crtc.read(0x0442, 0), 9);
+    assert_eq!(first_pixel(&crtc, 1, top, false), 10);
+    crtc.start_field();
+    assert_eq!(first_pixel(&crtc, 1, top, false), 18);
 }

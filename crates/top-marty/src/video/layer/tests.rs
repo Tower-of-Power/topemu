@@ -98,3 +98,69 @@ fn units_of_the_address_registers() {
     assert_eq!([4, 16].map(|bits| pixels(View::Page(0), bits)), [8, 2]);
     assert_eq!([8, 16].map(|bits| pixels(View::Whole, bits)), [8, 4]);
 }
+
+const WIDE: (View, Format) = (View::Whole, Format::Eight);
+const PAGE_4: (View, Format) = (View::Page(0), Format::Four);
+const PAGE_16: (View, Format) = (View::Page(0), Format::Sixteen);
+
+#[test]
+fn the_fetch_start_moves_a_row_in_its_window() {
+    let row = |origin, zoom| {
+        let row = Row::new(PAGE_16, (100, 110), origin, zoom, 0, true)?;
+        Some((row.left, row.phase, row.first, row.count()))
+    };
+    assert_eq!(row(100, 1), Some((100, 0, 0, 10)));
+    // Pixels pass before the window opens.
+    assert_eq!(row(93, 1), Some((100, 0, 7, 10)));
+    assert_eq!(row(93, 4), Some((100, 3, 1, 4)));
+    // The window opens before the first pixel.
+    assert_eq!(row(104, 3), Some((104, 0, 0, 2)));
+    assert_eq!(row(110, 1), None);
+}
+
+#[test]
+fn a_row_carries_or_wraps_in_256_units() {
+    // Each pixel of the 16-colour and the direct-colour layer, and each byte of
+    // the one-layer view, holds a value from its own address.
+    let mut vram = memory(&[]);
+    for address in 0..0x2000_u32 {
+        for view in [View::Page(0), View::Page(1)] {
+            vram[view.locate(address)] = (address >> 8) as u8 ^ address as u8;
+        }
+    }
+    for ((view, format), per_unit) in [(PAGE_4, 8), (PAGE_16, 2), (WIDE, 8)] {
+        // Two units before the end of the second block.
+        for (carry, after) in [(true, 512), (false, 256)] {
+            let Some(row) = Row::new((view, format), (0, 64), 0, 1, 510, carry) else {
+                panic!("no row");
+            };
+            let mut pixels = [0; 64];
+            row.read(&vram, &mut pixels);
+            let mut expected = [0; 64];
+            let (before, rest) = expected.split_at_mut(2 * per_unit);
+            fetch(&vram, view, format, 510 * view.unit(), 0, before);
+            fetch(&vram, view, format, after * view.unit(), 0, rest);
+            assert_eq!(pixels, expected, "{format:?} {carry}");
+        }
+    }
+}
+
+#[test]
+fn a_wrapped_row_repeats_its_block() {
+    let mut vram = memory(&[]);
+    for (address, byte) in vram[..0x400].iter_mut().enumerate() {
+        *byte = (address / 2) as u8;
+    }
+    let Some(row) = Row::new(PAGE_16, (0, 1200), 0, 1, 255, false) else {
+        panic!("no row");
+    };
+    let mut pixels = [0; 1200];
+    row.read(&vram, &mut pixels);
+    for (index, &pixel) in pixels.iter().enumerate() {
+        assert_eq!(pixel, ((index + 510) % 512 % 256 * 0x101) as u16, "{index}");
+    }
+    // A short buffer takes the pixels on the left.
+    let mut short = [0; 3];
+    row.read(&vram, &mut short);
+    assert_eq!(short, pixels[..3]);
+}

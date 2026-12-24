@@ -183,6 +183,15 @@
 //! 31. **One-layer view.** The layer reads four bytes of page 0, then four of
 //!     page 1, `consensus` \[3]\[4]. A unit of the address registers is eight
 //!     bytes there and four in a two-layer mode, `official`.
+//! 32. **Fetch start.** A layer takes its start address and its fetch start
+//!     when its window opens: a later write waits for the next field. The line
+//!     offset, the zoom and the field offset act at once.
+//!     `single-source (Geartowns)`.
+//! 33. **Rows.** The first pixel of a row is at the fetch start. One before the
+//!     window hides the pixels that pass before it opens, and one inside the
+//!     window leaves the clocks before it without the layer. The second field
+//!     of a picture adds the field offset. Without the carry bit, a row wraps
+//!     in its block of 256 units. `consensus` \[3]\[4].
 //!
 //! # Known unknowns
 //!
