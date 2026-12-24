@@ -213,20 +213,22 @@ pub struct Banks {
 }
 
 impl Default for Banks {
-    /// Every register starts at `0xFF`: the pages give it for the ROM banks,
-    /// the others are `single-source (Mesen2)`:
-    /// `ref: Mesen2@b9fa69dd:Core/WS/Carts/WsCart.cpp:17-23`.
     fn default() -> Self {
-        Self {
-            linear: 0xFF,
-            ram: 0xFF,
-            rom0: 0xFF,
-            rom1: 0xFF,
-        }
+        Self::POWER_ON
     }
 }
 
 impl Banks {
+    /// Every register starts at `0xFF`: the pages give it for the ROM banks,
+    /// the others are `single-source (Mesen2)`:
+    /// `ref: Mesen2@b9fa69dd:Core/WS/Carts/WsCart.cpp:17-23`.
+    pub const POWER_ON: Self = Self {
+        linear: 0xFF,
+        ram: 0xFF,
+        rom0: 0xFF,
+        rom1: 0xFF,
+    };
+
     /// Offset into the ROM image for a physical address in `0x20000` to
     /// `0xFFFFF`, or `None` below that range or in the padding in front of
     /// an image whose size is not a power of two.

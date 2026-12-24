@@ -475,7 +475,8 @@ impl<'a> Saves<'a> {
                 family @ (Family::Gamecom
                 | Family::Odyssey2
                 | Family::Intellivision
-                | Family::Channelf),
+                | Family::Channelf
+                | Family::Coleco),
             ) => self
                 .states
                 .contains(&(family.key().to_owned(), key.to_owned())),

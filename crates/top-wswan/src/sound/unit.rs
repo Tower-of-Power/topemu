@@ -29,6 +29,8 @@
 //! `ref: Mesen2@b9fa69dd:Core/WS/APU/WsApuCh3.h:20-52`,
 //! `ref: Mesen2@b9fa69dd:Core/WS/APU/WsHyperVoice.h:17-139`.
 
+use top_state::Pod;
+
 use super::{
     ChannelControl, HyperVoiceControl, HyperVoiceLayout, NoiseControl, OutputControl, Registers,
     VoiceLevel, noise_output, noise_step, speaker_sample, sweep_step, voice_levels, wave_address,
@@ -72,6 +74,49 @@ pub struct Unit {
     count: usize,
 }
 
+/// A [`Unit`] in a state. The waiting samples are output, not state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+pub struct State {
+    #[id(1)]
+    regs: Registers,
+    #[id(2)]
+    headphones: bool,
+    #[id(3)]
+    main_volume: u8,
+    #[id(4)]
+    timers: [u16; 4],
+    #[id(5)]
+    steps: [u8; 4],
+    #[id(6)]
+    sweep_clock: u16,
+    #[id(7)]
+    sweep_timer: u8,
+    #[id(8)]
+    outputs: [[u16; 2]; 4],
+    #[id(9)]
+    voice_samples: [u8; 2],
+    #[id(10)]
+    voice_side: u8,
+    #[id(11)]
+    voice_timer: u8,
+    #[id(12)]
+    clock: u32,
+}
+
+impl State {
+    /// Whether a unit can be in this state.
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        self.regs.frequency.iter().all(|&value| value < 0x800)
+            && self.main_volume < 4
+            && self.steps.iter().all(|&step| step < 32)
+            && self.sweep_clock < SWEEP_CLOCKS
+            && self.outputs.iter().flatten().all(|&output| output < 0x100)
+            && self.voice_side < 2
+            && self.clock < SOUND_WINDOW
+    }
+}
+
 impl Unit {
     /// The unit at power-on: silent, with the main volume at its loudest.
     #[must_use]
@@ -96,6 +141,42 @@ impl Unit {
         unit.main_volume = unit.loudest();
         unit.regs.speaker_volume = unit.main_volume;
         unit
+    }
+
+    #[must_use]
+    pub const fn state(&self) -> State {
+        State {
+            regs: self.regs,
+            headphones: self.headphones,
+            main_volume: self.main_volume,
+            timers: self.timers,
+            steps: self.steps,
+            sweep_clock: self.sweep_clock,
+            sweep_timer: self.sweep_timer,
+            outputs: self.outputs,
+            voice_samples: self.voice_samples,
+            voice_side: self.voice_side as u8,
+            voice_timer: self.voice_timer,
+            clock: self.clock,
+        }
+    }
+
+    /// Continues from a [valid](State::valid) state of the same model, with
+    /// no samples waiting.
+    pub fn restore(&mut self, state: &State) {
+        self.regs = state.regs;
+        self.headphones = state.headphones;
+        self.main_volume = state.main_volume;
+        self.timers = state.timers;
+        self.steps = state.steps;
+        self.sweep_clock = state.sweep_clock;
+        self.sweep_timer = state.sweep_timer;
+        self.outputs = state.outputs;
+        self.voice_samples = state.voice_samples;
+        self.voice_side = state.voice_side.into();
+        self.voice_timer = state.voice_timer;
+        self.clock = state.clock;
+        self.count = 0;
     }
 
     const fn loudest(&self) -> u8 {

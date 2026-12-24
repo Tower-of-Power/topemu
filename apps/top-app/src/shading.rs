@@ -856,6 +856,13 @@ impl DesktopOptions {
             System::Atari2600 => (&self.a2600, Layout::Atari2600, None, None, false),
             System::Atari7800 => (&self.a7800, Layout::Atari7800, None, None, false),
             System::Atari5200 => (&self.a5200, Layout::Atari5200, None, None, false),
+            System::Coleco => (
+                &self.plain,
+                crate::launch::coleco::stand_in_layout(),
+                None,
+                None,
+                false,
+            ),
             System::Jaguar | System::JaguarCd => (
                 if system == System::JaguarCd {
                     &self.jaguar_cd
