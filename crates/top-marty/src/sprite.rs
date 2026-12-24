@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Sprite engine \[1, section 7.4] (quirks 56-58, 64, 65): ports `0450h` and `0452h`,
+//! Sprite engine \[1, section 7.4] (quirks 56-58, 64-66): ports `0450h` and `0452h`,
 //! and bits 0 and 1 of port `044Ch`.
 //!
 //! The engine draws into one half of the second page of video memory while layer
@@ -11,6 +11,7 @@
 use top_state::{MemBlock, Pod, StateError};
 
 use crate::clock::{CPU, FIELD};
+use crate::map::Region;
 use crate::video::field::next_field;
 
 mod entry;
@@ -28,6 +29,11 @@ const ENTRY: u64 = 2193 * CPU / 2;
 /// Part of the time of an entry before its first pixel. The rest is spread over
 /// the pixels. `single-source (Geartowns)`, U-4747.
 const LEAD: u64 = 214 * CPU / 2;
+/// How long a bus cycle of the processor holds the engine back: 75/256 of a
+/// clock for a read and 169/256 for a write, to the nearest tick. The numbers
+/// are fitted to measured loads, `single-source (Geartowns)`.
+const READ_DELAY: u64 = (75 * CPU + 128) / 256;
+const WRITE_DELAY: u64 = (169 * CPU + 128) / 256;
 
 /// The second page of video memory, which holds the two halves.
 const HALVES: usize = 0x4_0000;
@@ -78,6 +84,9 @@ pub struct Sprites {
     /// The entry whose time runs.
     #[id(11)]
     entry: Option<Entry>,
+    /// Time that the transfer in progress still loses to the processor.
+    #[id(12)]
+    held: u64,
 }
 
 impl Sprites {
@@ -94,6 +103,7 @@ impl Sprites {
         start: 0,
         elapsed: 0,
         entry: None,
+        held: 0,
     };
 
     /// Reset input at the time of the last [`Self::advance`].
@@ -174,6 +184,20 @@ impl Sprites {
         }
     }
 
+    /// A bus cycle of the processor at the time of the last [`Self::advance`],
+    /// which holds back a transfer in progress. The cycles in the low windows of
+    /// the first megabyte have no such effect, U-4749.
+    pub fn processor_cycle(&mut self, region: Region, write: bool) {
+        let shared = matches!(
+            region,
+            Region::VramTwoLayers | Region::VramOneLayer | Region::SpriteRam
+        );
+        if self.busy && shared {
+            let delay = if write { WRITE_DELAY } else { READ_DELAY };
+            self.held = self.held.saturating_add(delay);
+        }
+    }
+
     /// Run the engine until `now`, with sprite memory `ram`
     /// ([`crate::memory::Memory::sprite_ram`]) and video memory `vram`.
     pub fn advance(&mut self, now: u64, ram: &[u8], vram: &mut MemBlock) {
@@ -196,8 +220,10 @@ impl Sprites {
 
     /// Give `time` to the transfer in progress.
     fn run(&mut self, time: u64, ram: &[u8], vram: &mut MemBlock) {
+        let held = self.held.min(time);
+        self.held -= held;
         let before = self.elapsed;
-        self.elapsed += time;
+        self.elapsed += time - held;
         if before < CLEAR {
             self.clear(copies(before), copies(self.elapsed), vram);
         }
@@ -252,14 +278,14 @@ impl Sprites {
     /// No sequence of accesses leads to the state.
     pub fn validate(&self, now: u64) -> Result<(), StateError> {
         let transfer = if self.busy {
-            // It began at the start of a field.
+            // It began at the start of a field, and may have lost time since.
             self.elapsed < duration(self.start)
                 && self
                     .now
                     .checked_sub(self.elapsed)
-                    .is_some_and(|start| start >= FIELD && start % FIELD == 0)
+                    .is_some_and(|start| start >= FIELD)
         } else {
-            self.elapsed == 0
+            self.elapsed == 0 && self.held == 0
         };
         if self.now == now
             && self.index < 8

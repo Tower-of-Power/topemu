@@ -6,6 +6,7 @@ use top_state::{MemClass, MemId};
 use super::*;
 use crate::clock::{GRID_HZ, MICROSECOND};
 use crate::map::SPRITE_RAM_SIZE;
+use crate::video::access;
 use crate::video::layer::VRAM_SIZE;
 
 const BUSY: u8 = 2;
@@ -343,8 +344,11 @@ fn states_outside_a_run_are_not_valid() {
             busy: false,
             ..good
         },
+        // Lost time without a transfer.
         Sprites {
-            elapsed: CLEAR - 1,
+            busy: false,
+            elapsed: 0,
+            held: 1,
             ..good
         },
         // A transfer that began at power-on.
@@ -506,14 +510,24 @@ fn a_cut_of_the_time_draws_the_same() {
         let mut sprites = engine(40);
         set(&mut sprites, 2, 0x25);
         let mut time = 0;
-        // Offsets change in the time of an entry.
-        for (end, offset) in [(start_of(7) + ENTRY / 3, 0x33), (start_of(50), 0)] {
+        // Offsets change in the time of an entry. Then the processor holds the
+        // engine for almost two entries, and changes them again meanwhile.
+        for (end, offset, cycles) in [
+            (start_of(7) + ENTRY / 3, 0x33, 3000),
+            (start_of(8) + ENTRY / 3, 0x47, 10),
+            (start_of(12), 0x21, 0),
+            (start_of(50), 0, 0),
+        ] {
             while time < end {
                 time = time.saturating_add(step).min(end);
                 sprites.advance(time, &ram, &mut vram);
                 assert_eq!(sprites.validate(time), Ok(()));
             }
+            assert_eq!(sprites.held > 0, end == start_of(8) + ENTRY / 3);
             set(&mut sprites, 4, offset);
+            for _ in 0..cycles {
+                sprites.processor_cycle(Region::VramOneLayer, true);
+            }
         }
         (sprites, vram.bytes().to_vec())
     };
@@ -545,4 +559,112 @@ fn a_state_has_an_entry_only_in_its_time() {
         };
         assert!(Sprites { entry, ..sprites }.validate(time).is_err());
     }
+}
+
+/// Time that a transfer of 384 entries loses to a loop of string instructions
+/// on `region`, in microseconds: 32 double words, then a look at the busy flag.
+fn lost_to_a_loop(region: Region, write: bool, waits: [u64; 2], look: u64) -> u64 {
+    // Five clocks for each element, the count that the bus tests of \[2] use for
+    // these instructions in memory without waits, and two for the second cycle
+    // that a double word takes on a bus of 16 bits.
+    const ELEMENT: u64 = (5 + 2) * CPU;
+    let mut vram = memory();
+    let mut sprites = engine(384);
+    let mut time = FIELD;
+    sprites.advance(time, &HIDDEN, &mut vram);
+    while sprites.status() & BUSY != 0 {
+        for _ in 0..32 {
+            time += ELEMENT;
+            for wait in waits {
+                sprites.advance(time, &HIDDEN, &mut vram);
+                sprites.processor_cycle(region, write);
+                time += wait;
+            }
+        }
+        time += look * CPU;
+        sprites.advance(time, &HIDDEN, &mut vram);
+        assert_eq!(sprites.validate(time), Ok(()));
+    }
+    (time - FIELD - duration(ENTRIES - 384)) / MICROSECOND
+}
+
+#[test]
+fn a_measured_load_costs_the_measured_time() {
+    let video = (
+        [access::READ_WAIT, access::NEXT_READ_WAIT],
+        [access::WRITE_WAIT; 2],
+    );
+    // The waits of sprite memory in 1/256 clocks, `single-source (Geartowns)`.
+    let sprite = (
+        [1296, 1296 - 455].map(|wait| wait * CPU / 256),
+        [840 * CPU / 256; 2],
+    );
+    // A console loses this much, `single-source (FMT)`. The loop looks at the
+    // flag about every 30 microseconds. Nobody measured the clocks of that look,
+    // about seven instructions with a port read: any likely number has to do.
+    for look in [20, 40, 80] {
+        for (region, (read, write)) in [
+            (Region::VramOneLayer, video),
+            (Region::VramTwoLayers, video),
+            (Region::SpriteRam, sprite),
+        ] {
+            let lost = lost_to_a_loop(region, false, read, look);
+            assert!((600..=1100).contains(&lost), "{region:?} {look} {lost}");
+            let lost = lost_to_a_loop(region, true, write, look);
+            assert!((2300..=3000).contains(&lost), "{region:?} {look} {lost}");
+        }
+        let lost = lost_to_a_loop(Region::MainRam, true, video.1, look);
+        assert!(lost <= 40, "{lost}");
+    }
+}
+
+#[test]
+fn a_cycle_holds_the_engine_back() {
+    let ram = index(&[[100, 50, 128, 0]]);
+    let middle = start_of(0) + LEAD.midpoint(ENTRY);
+    for (region, read, write) in [
+        (Region::VramOneLayer, READ_DELAY, WRITE_DELAY),
+        (Region::VramTwoLayers, READ_DELAY, WRITE_DELAY),
+        (Region::SpriteRam, READ_DELAY, WRITE_DELAY),
+        (Region::VramPlanes, 0, 0),
+        (Region::MainRam, 0, 0),
+    ] {
+        let mut vram = cleared();
+        let mut sprites = engine(1);
+        // An engine at rest loses nothing.
+        sprites.advance(FIELD - 1, &ram, &mut vram);
+        sprites.processor_cycle(region, true);
+        assert_eq!(sprites.held, 0);
+        sprites.advance(middle, &ram, &mut vram);
+        for _ in 0..1000 {
+            sprites.processor_cycle(region, false);
+            sprites.processor_cycle(region, true);
+        }
+        let lost = 1000 * (read + write);
+        // Nothing is drawn while the engine waits.
+        sprites.advance(middle + lost, &ram, &mut vram);
+        assert_eq!(pixel(&vram, 115, 57), 127);
+        assert_eq!(pixel(&vram, 100, 58), 0xeeee);
+        sprites.advance(start_of(1) + lost - 1, &ram, &mut vram);
+        assert_eq!(sprites.status() & BUSY, BUSY);
+        assert_eq!(sprites.validate(start_of(1) + lost - 1), Ok(()));
+        sprites.advance(start_of(1) + lost, &ram, &mut vram);
+        assert_eq!(sprites.status() & BUSY, 0);
+        assert_eq!(pixel(&vram, 115, 65), 255);
+    }
+}
+
+#[test]
+fn a_held_transfer_can_miss_the_next_field() {
+    let mut vram = memory();
+    let mut sprites = engine(242);
+    sprites.advance(FIELD, &HIDDEN, &mut vram);
+    let work = sprites.status() & 1;
+    while sprites.held < ENTRY {
+        sprites.processor_cycle(Region::SpriteRam, true);
+    }
+    sprites.advance(2 * FIELD, &HIDDEN, &mut vram);
+    assert_eq!(sprites.status(), work | BUSY);
+    sprites.advance(3 * FIELD, &HIDDEN, &mut vram);
+    assert_eq!(sprites.status(), work ^ 1 | BUSY);
 }
