@@ -10,8 +10,8 @@
 //! window of the video output (`vo.rs`) and the two paths into texture memory
 //! (`vram.rs`).
 //! The parameter, region, object-list and texture formats are in
-//! `top-pvr2-format`, which the renderer shares. The tile accelerator does
-//! not bin anything yet.
+//! `top-pvr2-format`, which the renderer shares. The tile accelerator reads
+//! its input (`ta.rs`) but does not bin anything yet.
 //!
 //! ## Overview
 //!
@@ -83,6 +83,7 @@
 //! - U-5220: reset values and field layouts this skeleton does not assert.
 //! - U-5221: floating colour with two volumes.
 //! - U-5222: mip-map level offsets for VQ and palette textures.
+//! - U-5232: what opens and closes a tile accelerator list.
 //! - U-5223: internal depth and colour precision of the ISP and the TSP.
 //!
 //! ## References
