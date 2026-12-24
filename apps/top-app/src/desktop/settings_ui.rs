@@ -151,6 +151,23 @@ fn a5200_scheme(
     (page.in_use, page.problem) = launch::a5200::cartridge_status(config, key, bytes);
 }
 
+/// The Atari XEGS cartridge type: Auto, or one of the types of the file's
+/// size.
+fn a8_type(
+    page: &mut CartridgePage,
+    config: &top_runtime::config::Config,
+    key: &str,
+    bytes: &[u8],
+) {
+    page.a5200_cartridge = true;
+    page.choices = std::iter::once((AUTO_BOARD.to_owned(), "Auto".to_owned()))
+        .chain(launch::a8::type_choices(bytes))
+        .collect();
+    page.selected = launch::a8::chosen_type(config, key)
+        .map_or_else(|| AUTO_BOARD.to_owned(), |id| id.to_string());
+    (page.in_use, page.problem) = launch::a8::cartridge_status(config, key, bytes);
+}
+
 /// The interface language a config value asks for, resolved against the
 /// system locale when it is Auto (ADR-0023).
 pub(super) fn interface_locale(language: &str) -> top_i18n::LocaleSnapshot {
@@ -591,6 +608,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if launch::ngcd::game_key(&key)
             || launch::tdo::game_key(&key)
             || launch::pcfx::game_key(&key)
+            || launch::a8::console_key(&key)
             || launch::mld::is_game_key(&key)
             || launch::jag::cd_game_key(&key)
             || self
@@ -730,6 +748,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         a2600_scheme(&mut page, config, &key, &bytes, &source);
                     } else if resolution.family == Family::Atari5200 {
                         a5200_scheme(&mut page, config, &key, &bytes);
+                    } else if resolution.family == Family::Atari8Bit {
+                        a8_type(&mut page, config, &key, &bytes);
                     } else if resolution.family.is_game_boy() {
                         (page.in_use, page.problem) =
                             launch::gb::cartridge_status(config, &key, &bytes, &source);
@@ -997,6 +1017,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let nes_key = change.key.starts_with("nes.");
         let pce_key = change.key.starts_with("pce.");
         let a5200_key = change.key.starts_with("a5200.");
+        let a8_key = change.key.starts_with("a8.");
         let md_port = top_session::PAD_KEYS.contains(&change.key.as_str());
         let sms_port = top_session::SMS_PORT_KEYS.contains(&change.key.as_str());
         let sms_3d = matches!(
@@ -1145,6 +1166,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             return Ok(());
         }
+        // What is plugged into the XEGS changes while it runs.
+        if launch::a8::PORT_KEYS.contains(&changed_key.as_str())
+            || changed_key == launch::a8::KEYBOARD_KEY
+        {
+            return self.apply_a8_devices(scope.as_deref(), &changed_key);
+        }
         if let Some(port) = launch::pcfx::PORTS
             .iter()
             .position(|&key| key == changed_key)
@@ -1176,6 +1203,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             && (a2600_key == (game.hardware_family == Family::Atari2600))
             && (a7800_key == (game.hardware_family == Family::Atari7800))
             && (a5200_key == (game.family == Family::Atari5200))
+            && (a8_key == (game.family == Family::Atari8Bit))
             && (gb_key == game.family.is_game_boy())
             && (lynx_key == (game.family == Family::Lynx))
             && (odyssey2_key == (game.family == Family::Odyssey2))

@@ -3308,6 +3308,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-awacs"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-ay"
 version = "0.1.0"
 dependencies = [
@@ -3371,6 +3378,7 @@ name = "top-cd32"
 version = "0.1.0"
 dependencies = [
  "top-aga",
+ "top-paula",
  "top-state",
 ]
 
@@ -3579,6 +3587,8 @@ dependencies = [
 name = "top-dc"
 version = "0.1.0"
 dependencies = [
+ "top-aica",
+ "top-arm",
  "top-holly",
  "top-pvr2",
  "top-state",
@@ -4162,8 +4172,10 @@ dependencies = [
  "top-bus",
  "top-core",
  "top-cuda",
+ "top-mesh",
  "top-pippin",
  "top-ppc",
+ "top-scsi-cdrom",
  "top-state",
  "top-time",
  "top-via6522",
@@ -4195,6 +4207,7 @@ version = "0.1.0"
 dependencies = [
  "top-bus",
  "top-cdblock",
+ "top-m68000",
  "top-saturn",
  "top-scsp",
  "top-scu",
@@ -4362,6 +4375,14 @@ dependencies = [
 name = "top-mdec"
 version = "0.1.0"
 dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-mesh"
+version = "0.1.0"
+dependencies = [
+ "top-scsi",
  "top-state",
 ]
 
@@ -4665,6 +4686,7 @@ version = "0.1.0"
 dependencies = [
  "top-disc",
  "top-state",
+ "top-xa-adpcm",
 ]
 
 [[package]]
@@ -4932,6 +4954,7 @@ name = "top-smpc"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-time",
 ]
 
 [[package]]

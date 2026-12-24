@@ -17,6 +17,7 @@ use top_state::{
 use top_time::{DomainId, PippinTimebase, Time};
 
 use crate::{
+    applejack::{Input, Unit},
     machine::{BuildError, Launch, Machine, Stop},
     output,
     reach::Refused,
@@ -207,6 +208,22 @@ pub trait PippinExt {
     /// Times that the program set the clock (ADR-0069 K3).
     fn pippin_date_writes(&self) -> u64;
 
+    /// Plugs a unit into a controller port, by index from 0, or takes it out
+    /// (crate note 20). A unit of the same kind stays as it is. Returns
+    /// `false` for a port that does not exist.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine.
+    fn pippin_plug(&mut self, port: usize, unit: Unit) -> Result<bool, StateError>;
+
+    /// Gives the unit in a port the switches that are held from now on, and
+    /// the motion since the last call. Returns `false` for a port without a
+    /// unit.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine.
+    fn pippin_input(&mut self, port: usize, input: Input) -> Result<bool, StateError>;
+
     /// The unit, the address and the program behind a run that ended with
     /// `UnknownHardware` at this cut.
     fn pippin_refused(&self) -> Option<Refused>;
@@ -328,6 +345,16 @@ impl PippinExt for System<Pippin> {
 
     fn pippin_date_writes(&self) -> u64 {
         self.machine().board.desktop.cuda().date_writes()
+    }
+
+    fn pippin_plug(&mut self, port: usize, unit: Unit) -> Result<bool, StateError> {
+        self.access(&owner::KEY)
+            .admit(|machine| Ok(machine.board.desktop.ports.plug(port, unit)))
+    }
+
+    fn pippin_input(&mut self, port: usize, input: Input) -> Result<bool, StateError> {
+        self.access(&owner::KEY)
+            .admit(|machine| Ok(machine.board.desktop.ports.input(port, input)))
     }
 
     fn pippin_refused(&self) -> Option<Refused> {

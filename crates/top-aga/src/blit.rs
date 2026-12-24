@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The Blitter engine, word by word, without slot timing.
+//! The Blitter data path and colour-clock sequencer.
 //!
-//! [`Blitter`] holds the registers of a blit and [`Blitter::step`] does
-//! the work of one word, or of one pixel in line mode. Which colour
-//! clocks the accesses take is the subject of plan ticket A-15; the order
-//! of the accesses is already the documented one (quirk 3).
+//! [`Blitter::request`] supplies the next slot request to
+//! [`crate::slot::Allocator::grant_with_blitter`]. Then [`Blitter::clock`]
+//! advances at most one colour clock. [`Blitter::step`] runs the same data
+//! path by whole words or pixels when there is no competing bus user.
 //!
 //! # Behaviour and quirks
 //!
@@ -33,15 +33,75 @@
 //!    minor axis up or left. (Register setup and octant codes official \[1]
 //!    "Line Mode"; the split into steps follows from them.)
 //! 8. With `SING` set only the first pixel in each row of the picture is
-//!    drawn. (Official \[1].)
+//!    drawn. (Official \[1].) The remaining pixels leave their write slot
+//!    open (single source \[9], `blitter.cpp:1227-1241`).
+//!
+//! # Colour-clock sequences
+//!
+//! Area mode begins with two internal clocks. Each subsequent group
+//! reads one word of each enabled source. D writes the previous result,
+//! so its place in the first group is idle. After the last group with D
+//! enabled, one colour clock elapses before the last D write can request
+//! the bus. The manual's table starts at the first access, leaving out
+//! leading internal clocks. Table 6-2 and the speed section agree with
+//! the steady area patterns of \[9]. `WinUAE` and vAmiga agree on the two
+//! startup cycles and the masks that gain a fill clock. The drain's
+//! countdown runs through occupied slots in `WinUAE` (single source \[9]).
+//!
+//! ```text
+//!   USE in BLTCON0    area      area fill
+//!   0                 ..        ..
+//!   1                 .D        .D.
+//!   2                 .C        .C
+//!   3                 .CD       .CD
+//!   4                 .B.       .B.
+//!   5                 .BD       .BD.
+//!   6                 .BC       .BC
+//!   7                 .BCD      .BCD
+//!   8                 A.        A.
+//!   9                 AD        AD.
+//!   A                 AC        AC
+//!   B                 ACD       ACD
+//!   C                 AB.       AB.
+//!   D                 ABD       ABD.
+//!   E                 ABC       ABC
+//!   F                 ABCD      ABCD
+//! ```
+//!
+//! A dot leaves the bus open to the processor even with `BLTPRI` set,
+//! but the internal cycle waits behind another DMA user or a processor
+//! grant forced by the wait limit. A denied transfer retries on the next
+//! clock. See [`crate::slot`] for arbitration. (Official \[1] for `BLTPRI`;
+//! single source \[9], `blitter.cpp:145-152, 1752-1786` for internal slots.)
+//! The documented line setup (width 2, B disabled) uses `.C.D`, four
+//! clocks per pixel (official \[1] for the count, consensus \[9]\[10] for
+//! the slots). C enables both transfers and the D-enable bit has no
+//! effect in this mode (consensus \[9]\[10]).
 //!
 //! # Known unknowns
 //!
 //! - `U-4962`: bits that enter `BLTBDAT` from the left when the processor
 //!   writes it, the direction in which the line texture is read, both fill
 //!   bits set together, and `DOFF`.
+//! - `U-4901`: the final area write's priority on CD32, handled in
+//!   [`crate::slot`].
 //!
-//! References are numbered in the crate header.
+//! # References
+//!
+//! - \[1] Commodore-Amiga, *Amiga Hardware Reference Manual*, 3rd ed.,
+//!   chapter 6, [Table 6-2](https://www.amigadev.elowar.com/read/ADCD_2.1/Hardware_Manual_guide/node0127.html),
+//!   "Blitter Speed" and "Blitter Operations and System DMA".
+//! - \[9] Toni Wilen, `WinUAE`, hardware-derived DMA study and implementation
+//!   at `07491870b61a20a4b6febf977dacbc2bec25437e`,
+//!   [`blitter.cpp`](https://github.com/tonioni/WinUAE/blob/07491870b61a20a4b6febf977dacbc2bec25437e/blitter.cpp),
+//!   lines 139-236, 411-421, 1156-1165, 1191-1296 and 1752-1786.
+//! - \[10] vAmiga at `6691bdd8687f3762bad7cab25feca662964dfb01`,
+//!   [`BlitterEvents.cpp`](https://github.com/dirkwhoffmann/vAmiga/blob/6691bdd8687f3762bad7cab25feca662964dfb01/Core/Components/Agnus/Blitter/BlitterEvents.cpp#L27-L58),
+//!   lines 27-58, and
+//!   [`SlowBlitter.cpp`](https://github.com/dirkwhoffmann/vAmiga/blob/6691bdd8687f3762bad7cab25feca662964dfb01/Core/Components/Agnus/Blitter/SlowBlitter.cpp),
+//!   lines 105-115, 517-536 and 837-888.
+
+mod timing;
 
 use crate::blitter::{
     AUL, DESC, DOFF, EFE, FCI, IFE, LINE, SIGN, SING, SUD, SUL, USEA, USEB, USEC, USED, fill,
@@ -116,6 +176,10 @@ pub struct Blitter {
     pub dot: bool,
     /// The result not yet written.
     pub pending: Pending,
+    /// Next clock of startup, the repeating group or the drain.
+    pub slot_phase: u8,
+    /// Channel mask and mode used to sequence the current blit.
+    pub slot_control: u8,
 }
 
 pod_struct!(Blitter {
@@ -137,6 +201,8 @@ pod_struct!(Blitter {
     16 => zero: bool,
     17 => dot: bool,
     18 => pending: Pending,
+    19 => slot_phase: u8 => 0..8,
+    20 => slot_control: u8 => 0..64,
 });
 
 /// Index of source A in the pointer and modulo arrays.
@@ -213,17 +279,15 @@ impl Blitter {
         }
         self.carry = self.control1 & FCI != 0;
         self.pending.valid = false;
+        self.start_slots();
     }
 
     /// Does the work of one word or, in line mode, of one pixel. Returns
     /// whether the blit is still busy.
     pub fn step(&mut self, ram: &mut impl ChipRam) -> bool {
-        if self.rows == 0 {
-            self.flush(ram);
-        } else if self.control1 & LINE == 0 {
-            self.step_area(ram);
-        } else {
-            self.step_line(ram);
+        let position = (self.rows, self.words);
+        while self.busy() && (self.rows, self.words) == position {
+            self.clock(true, ram);
         }
         self.busy()
     }
@@ -261,19 +325,8 @@ impl Blitter {
         word
     }
 
-    fn step_area(&mut self, ram: &mut impl ChipRam) {
+    fn finish_area_word(&mut self, destination: bool) {
         let descending = self.control1 & DESC != 0;
-        if self.control0 & USEA != 0 {
-            self.data_a = self.fetch(A, ram);
-        }
-        if self.control0 & USEB != 0 {
-            let word = self.fetch(B, ram);
-            self.write_data_b(word);
-        }
-        if self.control0 & USEC != 0 {
-            self.data_c = self.fetch(C, ram);
-        }
-        self.flush(ram);
 
         let mut a = self.data_a;
         if self.words == self.width {
@@ -295,7 +348,7 @@ impl Blitter {
             (result, self.carry) = fill(result, self.carry, self.control1 & EFE != 0);
         }
         self.zero &= result == 0;
-        if self.control0 & USED != 0 {
+        if destination {
             self.pending = Pending {
                 address: self.pointer[D] & ADDRESS_MASK,
                 data: result,
@@ -312,12 +365,9 @@ impl Blitter {
         }
     }
 
-    fn step_line(&mut self, ram: &mut impl ChipRam) {
+    fn finish_line_pixel(&mut self, write: bool, ram: &mut impl ChipRam) {
         let position = shift(self.control0);
         let texture = shift(self.control1);
-        if self.control0 & USEC != 0 {
-            self.data_c = ram.read(self.pointer[C] & ADDRESS_MASK);
-        }
         let hidden = self.control1 & SING != 0 && self.dot;
         let a = if hidden {
             0
@@ -332,7 +382,7 @@ impl Blitter {
         let result = logic(function(self.control0), a, b, self.data_c);
         self.zero &= result == 0;
         self.dot = true;
-        if self.control0 & USED != 0 {
+        if write {
             ram.write(self.pointer[D] & ADDRESS_MASK, result);
         }
 
@@ -401,3 +451,6 @@ impl Blitter {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod timing_tests;

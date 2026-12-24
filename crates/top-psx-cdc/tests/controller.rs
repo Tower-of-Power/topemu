@@ -199,12 +199,18 @@ fn the_test_command_names_the_controller() {
     assert_eq!(bench.ask(0x19, &[0x22]), (3, b"for Europe".to_vec()));
     assert_eq!(bench.ask(0x19, &[0x21]), (3, vec![1]));
     assert_eq!(bench.ask(0x19, &[0x7f]), (5, vec![0x01, 0x10]));
+    assert_eq!(bench.ask(0x19, &[0x23]), (3, b"CXD2545Q".to_vec()));
+    assert_eq!(bench.ask(0x19, &[0x25]), (3, b"CXD1815Q".to_vec()));
+    assert_eq!(bench.ask(0x19, &[0x11]), (3, vec![0]));
+    assert_eq!(bench.ask(0x19, &[0x50]), (5, vec![0x01, 0x20]));
+    assert_eq!(bench.ask(0x19, &[0x50, 0x20]), (3, vec![0]));
     let first = Identity {
         version: [0x94, 0x09, 0x19, 0xc0],
         area: Area::Unnamed,
     };
     bench.controller = Controller::new(first, false);
     assert_eq!(bench.ask(0x19, &[0x22]), (5, vec![0x01, 0x10]));
+    assert_eq!(bench.ask(0x19, &[0x24]), (5, vec![0x01, 0x10]));
 }
 
 #[test]

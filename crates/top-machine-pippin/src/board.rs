@@ -3,7 +3,7 @@
 
 use top_pippin::{
     clock::ClockGenerator,
-    dma::Channel,
+    dma::{Channel, Progress},
     interrupt::InterruptController,
     map::{DmaChannel, Interrupt, Region, Unit},
     memory::Memory,
@@ -14,6 +14,7 @@ use top_ppc::{Access, Bus, BusFault, Size};
 use crate::{
     beam::Beam,
     desktop::Desktop,
+    disc::Disc,
     output::Picture,
     reach::{Master, Reach, Refusal, reach},
 };
@@ -34,6 +35,8 @@ const SOURCES: [Interrupt; 11] = [
 ];
 /// Number of DMA channels.
 pub(crate) const CHANNELS: usize = SOURCES.len();
+/// The channel of the SCSI controller with the drive.
+const DISC_CHANNEL: usize = DmaChannel::ScsiFast as usize;
 
 /// Everything on the board but the processor.
 pub struct Board {
@@ -45,6 +48,7 @@ pub struct Board {
     pub(crate) beam: Beam,
     pub(crate) picture: Picture,
     pub(crate) desktop: Desktop,
+    pub(crate) disc: Disc,
     /// Tick up to which the raster has run: the start of the present part.
     pub(crate) now: u64,
     /// The access that stops the run, until the machine takes it.
@@ -112,7 +116,7 @@ fn channel_register(offset: u32) -> Option<(usize, u32)> {
 
 impl Board {
     pub(crate) fn new(memory: Memory) -> Self {
-        Self {
+        let mut board = Self {
             memory,
             interrupts: InterruptController::new(),
             channels: [const { Channel::new() }; CHANNELS],
@@ -121,10 +125,13 @@ impl Board {
             beam: Beam::new(),
             picture: Picture::default(),
             desktop: Desktop::new(),
+            disc: Disc::new(),
             now: 0,
             refusal: None,
             stored: [None; 2],
-        }
+        };
+        board.drive_disc_lines();
+        board
     }
 
     /// The memories and the host bridge.
@@ -162,10 +169,23 @@ impl Board {
         &self.desktop
     }
 
-    /// Runs the devices to tick `now` and the edges on it. The VIA and the
-    /// Cuda stop at their last change; [`Self::settle`] brings them to the
+    /// The SCSI controller and the CD-ROM drive.
+    #[must_use]
+    pub const fn disc(&self) -> &Disc {
+        &self.disc
+    }
+
+    /// Runs the devices to tick `now` and the edges on it. All but the
+    /// raster stop at their last change; [`Self::settle`] brings them to the
     /// tick.
+    ///
+    /// The disc has no line to the others but through the interrupt
+    /// controller and its channel, which come after all of them, so its
+    /// changes need no order with theirs.
     pub(crate) fn run_devices(&mut self, now: u64) {
+        while let Some(due) = self.disc.due(now) {
+            self.run_disc(due);
+        }
         while let Some(due) = self.desktop.due(now) {
             self.run_raster(due);
             self.run_desktop(due);
@@ -176,7 +196,43 @@ impl Board {
     /// Runs every device to tick `now`, with nothing left behind it.
     pub(crate) fn settle(&mut self, now: u64) {
         self.run_devices(now);
+        self.run_disc(now);
         self.run_desktop(now);
+    }
+
+    /// Runs the SCSI controller and the drive to a tick with no change of
+    /// theirs before it.
+    fn run_disc(&mut self, now: u64) {
+        self.disc.run(now);
+        self.drive_disc_lines();
+    }
+
+    fn drive_disc_lines(&mut self) {
+        self.interrupts
+            .drive(Interrupt::ScsiFast, self.disc.controller().interrupt());
+        self.disc.drive_status(&mut self.channels[DISC_CHANNEL]);
+    }
+
+    /// An access of the processor to the SCSI controller, at the start of the
+    /// present part. The chip has eight data lines.
+    fn disc_read(&mut self, offset: u32, size: Size) -> Option<u8> {
+        if size != Size::Byte {
+            return None;
+        }
+        self.run_disc(self.now);
+        let value = self.disc.read(offset);
+        self.drive_disc_lines();
+        value
+    }
+
+    fn disc_write(&mut self, offset: u32, size: Size, value: u8) -> bool {
+        if size != Size::Byte {
+            return false;
+        }
+        self.run_disc(self.now);
+        let done = self.disc.write(offset, value);
+        self.drive_disc_lines();
+        done
     }
 
     /// Runs the VIA and the Cuda to a tick with no change of theirs before
@@ -251,11 +307,14 @@ impl Board {
         for channel in &mut self.channels {
             channel.reset();
         }
+        self.disc.reset();
+        self.drive_disc_lines();
     }
 
     /// Lets every channel do one step, in the order of their numbers.
     /// `stored` hears of each store.
     pub(crate) fn serve_channels(&mut self, mut stored: impl FnMut(u32, u32)) {
+        let mut moved = false;
         for (number, channel) in self.channels.iter_mut().enumerate() {
             let mut bus = ChannelBus {
                 memory: &mut self.memory,
@@ -263,10 +322,18 @@ impl Board {
                 channel: number as u8,
                 stored: &mut stored,
             };
-            let progress = channel.step(&mut bus);
-            if progress == (top_pippin::dma::Progress::Ran { interrupt: true }) {
-                self.interrupts.drive(SOURCES[number], true);
+            match channel.step(&mut bus) {
+                Progress::Ran { interrupt: true } => {
+                    self.interrupts.drive(SOURCES[number], true);
+                }
+                Progress::Transfer(direction) if number == DISC_CHANNEL => {
+                    moved = self.disc.transfer(self.now, direction, channel, &mut bus);
+                }
+                _ => {}
             }
+        }
+        if moved {
+            self.drive_disc_lines();
         }
     }
 
@@ -336,6 +403,7 @@ impl Bus for Board {
             }
             Reach::ColourTable => self.video.read_colour(offset, size).map(u64::from),
             Reach::Via => self.via_read(offset, size).map(u64::from),
+            Reach::Disc => self.disc_read(offset, size).map(u64::from),
             Reach::Refused(_) => None,
         };
         Ok(value.unwrap_or_else(|| {
@@ -357,6 +425,7 @@ impl Bus for Board {
             }
             Reach::ColourTable => self.video.write_colour(offset, size, value as u32),
             Reach::Via => self.via_write(offset, size, value as u8),
+            Reach::Disc => self.disc_write(offset, size, value as u8),
             Reach::Refused(_) => false,
         };
         if !done {

@@ -8,7 +8,7 @@ refreshes it periodically, so it can lag behind them. To file an unknown, add on
 see [README.md](README.md), which also explains the impact scale. Number ranges are reserved in
 [RANGES.md](RANGES.md).
 
-**2040 unknowns.**
+**2170 unknowns.**
 
 ## U-0001..U-0699: Mega Drive, 32X, Mega CD and Master System family
 
@@ -1888,7 +1888,7 @@ see [README.md](README.md), which also explains the impact scale. Number ranges 
 | [U-3490](U-3490-nes-mapper-114-115-decoding-and-pads.md) | nes | `MMC3` clones, mappers `114` and `115` | What do the solder pads of mapper `115` select, and which addresses reach the `$6000` registers of mapper `114`? | low — the pads choose between variants of one cartridge; the mask matters only to unusual addresses |
 | [U-3491](U-3491-nes-ga23c-reset-state-and-menu-read.md) | nes | `GA23C` multicarts, mapper `45` | What do the outer registers of the `GA23C` hold after power-on and reset, and what do its cartridges return at `$5000-$5FFF`? | medium — with the wrong value, CHR-ROM shows one 1 KiB bank until the menu program sets the registers |
 | [U-3492](U-3492-nes-mapper-215-reset-and-scrambling.md) | nes | Sugar Softec `UNL-8237`, mapper `215` | Does a reset change `$5000` and `$5007` of mapper `215`, and are its scrambling tables correct? | medium — a wrong table sends bank and interrupt writes to the wrong `MMC3` register, and a game hangs |
-| [U-3493](U-3493-nes-mapper-112-outer-chr-and-fixed-window.md) | nes | Mapper `112` | Does mapper `112` have a CHR bank extension register at `$C000`, and which PRG-ROM does it show at `$C000-$FFFF`? | medium — without the register, a game with more than 256 KiB CHR-ROM is refused or shows wrong tiles |
+| [U-3493](U-3493-nes-mapper-112-outer-chr-and-fixed-window.md) | nes | Mapper `112` | Does mapper `112` have a CHR bank extension register at `$C000`, and which PRG-ROM does it show at `$C000-$FFFF`? | medium — without the register, a game with more than 256 KiB CHR-ROM shows wrong tiles |
 | [U-3494](U-3494-nes-aa6023-chr-line-enables.md) | nes | `AA6023`, mappers `268` and `224` | Do bits 6 to 4 of register `+2` keep or clear CHR `A16-A14` in NROM mode when they are 1? | medium — the wrong polarity shows the wrong 8 KiB CHR bank in every NROM mode game with more than 16 KiB CHR |
 | [U-3495](U-3495-nes-aa6023-register-5.md) | nes | `AA6023`, mappers `268` and `224` | What do the bits of register `+5` of the `AA6023` do? | low — no cartridge that needs the register is known here; a board that uses it as `UNROM` would show the wrong PRG-ROM bank |
 
@@ -2046,21 +2046,28 @@ see [README.md](README.md), which also explains the impact scale. Number ranges 
 - U-4008: filed from [top-coleco](../../crates/top-coleco/src/io.rs) (issue #2818)
 - U-4009..U-4010: filed from [top-coleco](../../crates/top-coleco/src/controller.rs) (issue #2818)
 - U-4011: filed from [top-coleco](../../crates/top-coleco/src/controller.rs) (ColecoVision skeleton)
+- U-4014: filed from [top-machine-coleco](../../crates/top-machine-coleco/src/reset.rs) (issue #3651)
+- U-4015: filed from [top-session](../../crates/top-session/src/coleco/devices.rs) (issue #3713)
 - U-4060..U-4064: filed from [F8 processor specification](../../crates/top-f8/src/lib.rs)
 - U-4065: filed from [3851 specification](../../crates/top-f8/src/psu.rs)
 - U-4080..U-4084: filed from [Channel F board specification](../../crates/top-channelf/src/lib.rs)
 - U-4100: filed from [RAM board](../../crates/top-channelf/src/ram_board.rs)
 - U-4101: filed from [3853 board](../../crates/top-channelf/src/smi_board.rs)
-- U-4120..U-4133: filed from [Virtual Boy research note](../research/vb/README.md)
+- U-4102: filed from [tone circuit](../../crates/top-channelf/src/tone.rs)
+- U-4103: filed from [ADR-0049](../adr/0049-channelf-family.md)
+- U-4120..U-4135: filed from [Virtual Boy research note](../research/vb/README.md)
 - U-4180..U-4181, U-4192..U-4194: filed from [board specification](../../crates/top-odyssey2/src/lib.rs)
 - U-4182, U-4184, U-4186, U-4188, U-4190, U-4195: filed from [8244/8245 specification](../../crates/top-i8244/src/lib.rs)
 - U-4183, U-4185, U-4187, U-4189, U-4191, U-4196..U-4198: filed from [Odyssey² research note](../research/odyssey2/README.md)
 - U-4199..U-4203: filed from [MCS-48 specification](../../crates/top-mcs48/src/lib.rs)
+- U-4204: filed from [Odyssey² machine specification](../../crates/top-machine-odyssey2/src/lib.rs)
+- U-4205: filed from [Achievement memory maps](../../crates/top-session/src/achievements.rs)
 - U-4240..U-4250: filed from [Odyssey hardware inventory](../research/odyssey/README.md)
 - U-4300..U-4309, U-4313: filed from [hardware research](../research/intv/hardware.md)
 - U-4310: filed from [CP1610 processor](../../crates/top-cp1610/src/lib.rs)
 - U-4311..U-4312: filed from [STIC](../../crates/top-stic/src/lib.rs)
-- U-4360..U-4361, U-4372, U-4374: filed from [V30MZ core](../../crates/top-v30mz/src/lib.rs)
+- U-4314: filed from [machine crate](../../crates/top-machine-intv/src/lib.rs)
+- U-4360..U-4361, U-4372, U-4374, U-4377: filed from [V30MZ core](../../crates/top-v30mz/src/lib.rs)
 - U-4362: filed from [top-wswan](../../crates/top-wswan/src/timer.rs)
 - U-4363: filed from [top-wswan](../../crates/top-wswan/src/video/sprite.rs)
 - U-4364: filed from [top-wswan](../../crates/top-wswan/src/video/regs.rs)
@@ -2070,6 +2077,12 @@ see [README.md](README.md), which also explains the impact scale. Number ranges 
 - U-4373: filed from [top-wswan](../../crates/top-wswan/src/keys.rs)
 - U-4375: filed from [top-wswan](../../crates/top-wswan/src/eeprom.rs)
 - U-4376: filed from [Board decode](../../crates/top-machine-wswan/src/board.rs)
+- U-4378: filed from [system chip crate](../../crates/top-wswan/src/serial.rs)
+- U-4379: filed from [top-wswan](../../crates/top-wswan/src/sound/unit.rs)
+- U-4380: filed from [top-machine-wswan](../../crates/top-machine-wswan/src/cartridge.rs)
+- U-4381: filed from [top-wswan](../../crates/top-wswan/src/rtc.rs)
+- U-4382: filed from [top-wswan](../../crates/top-wswan/src/flash.rs)
+- U-4383: filed from [top-machine-wswan](../../crates/top-machine-wswan/src/boot.rs)
 - U-4420, U-4428..U-4429, U-4433: filed from [SM8521 peripherals](../../crates/top-sm8521/src/lib.rs)
 - U-4421..U-4423, U-4425..U-4427: filed from [SM85CPU core](../../crates/top-sm85/src/lib.rs)
 - U-4430..U-4431, U-4445..U-4446, U-4450..U-4451, U-4460, U-4465: filed from [Game.com board](../../crates/top-gamecom/src/lib.rs)
@@ -2080,17 +2093,21 @@ see [README.md](README.md), which also explains the impact scale. Number ranges 
 - U-4520: filed from [Clock specification](../../crates/top-psx/src/clock.rs)
 - U-4521..U-4522: filed from [PlayStation research note](../research/psx/README.md)
 - U-4523..U-4525: filed from [graphics specification](../../crates/top-psx-gpu/src/lib.rs)
+- U-4526: filed from [Graphics chip](../../crates/top-psx-gpu/src/lib.rs)
 - U-4530..U-4531: filed from [sound specification](../../crates/top-psx-spu/src/lib.rs)
 - U-4540..U-4542: filed from [CD controller specification](../../crates/top-psx-cdc/src/lib.rs)
 - U-4543..U-4544: filed from [CD-ROM controller interface specification](../../crates/top-psx-cdc/src/lib.rs)
+- U-4545..U-4549: filed from [CD-ROM controller specification](../../crates/top-psx-cdc/src/lib.rs)
 - U-4550: filed from [Controller port specification](../../crates/top-psx/src/sio0.rs)
 - U-4551: filed from [controller port specification](../../crates/top-psx/src/sio0.rs)
 - U-4552: filed from [serial port specification](../../crates/top-psx/src/sio1.rs)
+- U-4553: filed from [Memory card specification](../../crates/top-psx/src/card.rs)
 - U-4560..U-4563: filed from [MDEC specification](../../crates/top-mdec/src/lib.rs)
 - U-4570: filed from [Clock tree specification](../../crates/top-psx/src/clock.rs)
 - U-4580, U-4584..U-4585, U-4587: filed from [DMA specification](../../crates/top-psx/src/dma.rs)
 - U-4582: filed from [Memory map specification](../../crates/top-psx/src/map.rs)
 - U-4586: filed from [Timer specification](../../crates/top-psx/src/timers.rs)
+- U-4588: filed from [PlayStation machine](../../crates/top-machine-psx/src/lib.rs)
 - U-4600: filed from [SCC68070 frames](../../crates/top-scc68070/src/frame.rs)
 - U-4601, U-4603: filed from [SCC68070 timing](../../crates/top-scc68070/src/timing.rs)
 - U-4602: filed from [SCC68070 overview](../../crates/top-scc68070/src/lib.rs)
@@ -2116,23 +2133,50 @@ see [README.md](README.md), which also explains the impact scale. Number ranges 
 - U-4670: filed from [CD-i timing](../../crates/top-cdi/src/timing.rs)
 - U-4671: filed from [CD-i board](../../crates/top-cdi/src/board.rs)
 - U-4674: filed from [M48T08 timekeeper RAM](../../crates/top-m48t08/src/lib.rs)
+- U-4675..U-4676: filed from [CD-i machine](../../crates/top-machine-cdi/src/lib.rs)
+- U-4677: filed from [CD-i machine assembly](../../crates/top-machine-cdi/src/lib.rs)
 - U-4695..U-4696: filed from [CD-i sector format](../../crates/top-cdi/src/sector.rs)
-- U-4700..U-4718, U-4722: filed from [research note](../research/marty/README.md)
+- U-4700..U-4718, U-4722, U-4738..U-4741: filed from [research note](../research/marty/README.md)
 - U-4719..U-4721, U-4723..U-4727: filed from [top-i386](../../crates/top-i386/src/lib.rs)
 - U-4728: filed from [top-i386](../../crates/top-i386/src/execute/strings.rs)
 - U-4729: filed from [top-i386](../../crates/top-i386/src/execute/system.rs)
 - U-4730: filed from [top-i386](../../crates/top-i386/src/execute/coprocessor.rs)
 - U-4731: filed from [top-i386](../../crates/top-i386/src/execute/far.rs)
+- U-4732: filed from [top-i386](../../crates/top-i386/src/cpu.rs)
+- U-4733: filed from [top-i386](../../crates/top-i386/src/translate.rs)
+- U-4734: filed from [top-i386](../../crates/top-i386/src/execute/gate.rs)
+- U-4735: filed from [top-i386](../../crates/top-i386/src/execute/task.rs)
+- U-4736: filed from [top-i386](../../crates/top-i386/src/debug.rs)
+- U-4737: filed from [top-i386](../../crates/top-i386/src/prefetch.rs)
+- U-4742: filed from [#3776](https://github.com/Tower-of-Power/topemu/issues/3776)
+- U-4743..U-4744: filed from [#3771](https://github.com/Tower-of-Power/topemu/issues/3771)
+- U-4745..U-4746: filed from [#3773](https://github.com/Tower-of-Power/topemu/issues/3773)
+- U-4747..U-4748: filed from [#3777](https://github.com/Tower-of-Power/topemu/issues/3777)
+- U-4749: filed from [#3779](https://github.com/Tower-of-Power/topemu/issues/3779)
+- U-4750: filed from [#3793](https://github.com/Tower-of-Power/topemu/issues/3793)
+- U-4751: filed from [#3896](https://github.com/Tower-of-Power/topemu/issues/3896)
+- U-4752: filed from [#3903](https://github.com/Tower-of-Power/topemu/issues/3903)
+- U-4753: filed from [#3803](https://github.com/Tower-of-Power/topemu/issues/3803)
+- U-4754: filed from [#3804](https://github.com/Tower-of-Power/topemu/issues/3804)
+- U-4755: filed from [#3805](https://github.com/Tower-of-Power/topemu/issues/3805)
+- U-4756..U-4757: filed from [#3806](https://github.com/Tower-of-Power/topemu/issues/3806)
+- U-4758: filed from [#3808](https://github.com/Tower-of-Power/topemu/issues/3808)
+- U-4759: filed from [#3809](https://github.com/Tower-of-Power/topemu/issues/3809)
+- U-4760: filed from [#3996](https://github.com/Tower-of-Power/topemu/issues/3996)
+- U-4761..U-4762: filed from [#4018](https://github.com/Tower-of-Power/topemu/issues/4018)
 - U-4800, U-4802: filed from [board timing](../../crates/top-saturn/src/timing.rs)
 - U-4801: filed from [address decode](../../crates/top-saturn/src/map.rs)
 - U-4803..U-4806: filed from [board](../../crates/top-saturn/src/lib.rs)
 - U-4810..U-4812: filed from [VDP1](../../crates/top-vdp1/src/lib.rs)
 - U-4813..U-4814: filed from [VDP1 drawing](../../crates/top-vdp1/src/draw.rs)
-- U-4820..U-4821: filed from [VDP2](../../crates/top-vdp2/src/lib.rs)
+- U-4820..U-4822: filed from [VDP2](../../crates/top-vdp2/src/lib.rs)
 - U-4830..U-4831, U-4833: filed from [SCU](../../crates/top-scu/src/lib.rs)
 - U-4832: filed from [SCU DSP](../../crates/top-scu/src/dsp.rs)
 - U-4840..U-4843: filed from [SCSP](../../crates/top-scsp/src/lib.rs)
+- U-4844: filed from [sound](../../crates/top-machine-saturn/src/sound.rs)
 - U-4850..U-4851: filed from [SMPC](../../crates/top-smpc/src/lib.rs)
+- U-4852: filed from [machine](../../crates/top-machine-saturn/src/processor.rs)
+- U-4853: filed from [SMPC](../../crates/top-smpc/src/rtc.rs)
 - U-4860..U-4863: filed from [CD block](../../crates/top-cdblock/src/lib.rs)
 - U-4901: filed from [AGA chipset specification](../../crates/top-aga/src/lib.rs)
 - U-4902: filed from [Lisa specification](../../crates/top-aga/src/lisa.rs)
@@ -2146,31 +2190,78 @@ see [README.md](README.md), which also explains the impact scale. Number ranges 
 - U-4960: filed from [68EC020 extension words](../../crates/top-m68020/src/ext.rs)
 - U-4961: filed from [8520 CIA](../../crates/top-cia8520/src/lib.rs)
 - U-4962: filed from [Blitter engine](../../crates/top-aga/src/blit.rs)
+- U-4963: filed from [ADR-0057](../adr/0057-amiga-cd32-family.md)
+- U-4964: filed from [8520 bus access](../../crates/top-cia8520/src/access.rs)
+- U-4965: filed from [68EC020 second words](../../crates/top-m68020/src/second.rs)
+- U-4966: filed from [Paula pot pins](../../crates/top-paula/src/pot.rs)
+- U-4967: filed from [Bit-plane DMA](../../crates/top-aga/src/planes.rs)
+- U-4968: filed from [Late register writes](../../crates/top-aga/src/late.rs)
+- U-4969: filed from [CD32 controller ports](../../crates/top-cd32/src/port.rs)
 - U-5001..U-5010: filed from [PowerPC 603 specification](../../crates/top-ppc/src/lib.rs)
-- U-5011..U-5013: filed from [PowerPC 603 floating-point unit](../../crates/top-ppc/src/fpu.rs)
+- U-5011..U-5014: filed from [PowerPC 603 floating-point unit](../../crates/top-ppc/src/fpu.rs)
+- U-5015: filed from [PowerPC 603 instruction cost](../../crates/top-ppc/src/timing.rs)
 - U-5020: filed from [Pippin research note](../research/pippin/README.md)
-- U-5021..U-5022, U-5025, U-5040..U-5043: filed from [Pippin board specification](../../crates/top-pippin/src/lib.rs)
+- U-5021..U-5026, U-5040..U-5043, U-5055, U-5080: filed from [Pippin board specification](../../crates/top-pippin/src/lib.rs)
+- U-5027: filed from [Pippin host bridge](../../crates/top-pippin/src/bridge.rs)
+- U-5028: filed from [6522 VIA](../../crates/top-via6522/src/lib.rs)
+- U-5029: filed from [Apple Desktop Bus](../../crates/top-adb/src/lib.rs)
+- U-5030: filed from [8530 serial controller](../../crates/top-scc8530/src/lib.rs)
+- U-5031: filed from [Cuda microcontroller](../../crates/top-cuda/src/lib.rs)
+- U-5057: filed from [SCSI CD drive specification](../../crates/top-scsi-cdrom/src/lib.rs)
+- U-5058: filed from [Apple Pippin machine](../../crates/top-machine-pippin/src/lib.rs)
+- U-5059: filed from [MESH specification](../../crates/top-mesh/src/lib.rs)
+- U-5066: filed from [AppleJack](../../crates/top-machine-pippin/src/applejack.rs)
 - U-5100..U-5102, U-5104: filed from [VR4300 specification](../../crates/top-vr4300/src/lib.rs) (family plan, ticket S0-CPU)
 - U-5103, U-5180, U-5190: filed from [Nintendo 64 hardware research](../research/n64/hardware.md) (section 8)
 - U-5105: filed from [VR4300 integer instructions](../../crates/top-vr4300/src/alu.rs) (family plan, tickets CPU-01 to CPU-03)
 - U-5106: filed from [VR4300 load and store addressing](../../crates/top-vr4300/src/memory.rs) (family plan, tickets CPU-04 and CPU-05)
+- U-5107: filed from [VR4300 specification](../../crates/top-vr4300/src/lib.rs) (family plan, ticket CPU-16)
 - U-5120..U-5122: filed from [RSP specification](../../crates/top-rsp/src/lib.rs) (family plan, ticket S0-RSP)
+- U-5123: filed from [RSP specification](../../crates/top-rsp/src/lib.rs) (ticket R-SPEC-RSP)
 - U-5135..U-5139: filed from [RDP specification](../../crates/top-rdp/src/lib.rs) (family plan, ticket S0-RDP)
+- U-5140..U-5141: filed from [RDP specification](../../crates/top-rdp/src/lib.rs) (R-SPEC-RDP-PIPE)
+- U-5142: filed from [RDP specification](../../crates/top-rdp/src/dp.rs) (ticket R-SPEC-RDP-CMD)
+- U-5143: filed from [RDP load commands](../../crates/top-rdp/src/load.rs) (ticket R-SPEC-RDP-PIPE)
 - U-5155..U-5156, U-5165, U-5167: filed from [Nintendo 64 board specification](../../crates/top-n64/src/lib.rs) (family plan, ticket S0-FAM)
-- U-5157..U-5158: filed from [Nintendo 64 board specification](../../crates/top-n64/src/lib.rs)
+- U-5157..U-5158, U-5161..U-5164, U-5169..U-5171: filed from [Nintendo 64 board specification](../../crates/top-n64/src/lib.rs)
+- U-5159..U-5160: filed from [RDRAM module](../../crates/top-n64/src/rdram.rs) (ticket R-SPEC-IO)
 - U-5166, U-5168, U-5181: filed from [Joybus specification](../../crates/top-joybus/src/lib.rs) (family plan, ticket S0-JOY)
 - U-5200: filed from [SH-4 exception model](../../crates/top-sh7750/src/exception.rs)
 - U-5201..U-5202: filed from [SH-4 decode table](../../crates/top-sh7750/src/decode.rs)
 - U-5203: filed from [SH-4 core](../../crates/top-sh7750/src/lib.rs)
-- U-5204..U-5205, U-5227..U-5228, U-5250..U-5252, U-5260..U-5262, U-5270..U-5272, U-5280..U-5283: filed from [hardware research](../research/dc/README.md)
+- U-5204..U-5205, U-5227..U-5228, U-5241..U-5243, U-5250..U-5252, U-5260..U-5262, U-5270..U-5272, U-5280..U-5283, U-5285: filed from [hardware research](../research/dc/README.md)
 - U-5206: filed from [SH-4 memory instructions](../../crates/top-sh7750/src/mem.rs)
 - U-5207: filed from [SH-4 instruction step](../../crates/top-sh7750/src/cpu.rs)
 - U-5208: filed from [SH-4 FPU](../../crates/top-sh7750/src/fpu.rs)
+- U-5209: filed from [SH-4 interrupt controller](../../crates/top-sh7750/src/intc.rs)
 - U-5220..U-5226: filed from [Holly specification](../../crates/top-holly/src/lib.rs)
 - U-5229: filed from [Holly sync generator](../../crates/top-holly/src/spg.rs)
+- U-5230: filed from [Texture memory](../../crates/top-holly/src/vram.rs)
+- U-5231: filed from [Video output](../../crates/top-holly/src/vo.rs)
+- U-5232: filed from [Tile accelerator input](../../crates/top-holly/src/ta.rs)
+- U-5233..U-5234: filed from [Tile accelerator output](../../crates/top-holly/src/ta_bin.rs)
+- U-5235: filed from [DMA into the tile accelerator](../../crates/top-holly/src/ta_dma.rs)
+- U-5236: filed from [YUV converter](../../crates/top-holly/src/yuv.rs)
+- U-5237: filed from [renderer input](../../crates/top-pvr2/src/scene.rs)
+- U-5238: filed from [triangle setup](../../crates/top-pvr2/src/setup.rs)
+- U-5239: filed from [texture reads](../../crates/top-pvr2/src/texture.rs)
+- U-5240: filed from [punch-through, translucent and volume lists](../../crates/top-pvr2/src/passes.rs)
+- U-5253: filed from [AICA common registers](../../crates/top-aica/src/common.rs)
+- U-5254: filed from [sample playback](../../crates/top-aica/src/play.rs)
+- U-5255: filed from [common registers](../../crates/top-aica/src/common.rs)
+- U-5256: filed from [mixer](../../crates/top-aica/src/mixer.rs)
+- U-5257: filed from [low-frequency oscillator](../../crates/top-aica/src/lfo.rs)
+- U-5273: filed from [Maple host](../../crates/top-holly/src/maple.rs)
+- U-5274: filed from [Maple controller](../../crates/top-maple/src/controller.rs)
+- U-5284: filed from [flash ROM](../../crates/top-dc/src/flash.rs)
 - U-5300, U-5303, U-5320, U-5340, U-5380, U-5390: filed from [N-Gage research](../research/ngage/README.md)
 - U-5310: filed from [ARM920T additions](../../crates/top-arm920t/src/lib.rs)
 - U-5400..U-5403, U-5410..U-5412, U-5420, U-5430..U-5431, U-5440, U-5450..U-5451, U-5460..U-5461, U-5470: filed from [hardware research](../research/zeebo/README.md)
+- U-5432: filed from [ADR-0068](../adr/0068-rendering-numbers-threads-and-gpu.md) O9
+- U-5433: filed from [ADR-0062](../adr/0062-zeebo-family.md) §10
+- U-5434..U-5435: filed from [ADR-0063](../adr/0063-video-frame-contract-views-interlace-rasters.md) §12.6
+- U-5441: filed from [layer III decoder](../../crates/top-mpeg1-audio/src/layer3.rs) (issue #3179)
+- U-5462: filed from [ADR-0062](../adr/0062-zeebo-family.md) §5.3
 
 | id | system | component | one-line question | impact |
 |---|---|---|---|---|
@@ -2188,6 +2279,8 @@ see [README.md](README.md), which also explains the impact scale. Number ranges 
 | [U-4011](U-4011-coleco-roller-controller.md) | coleco | Roller Controller | Which ball axis goes to which connector, and what does the JOYSTICK switch position do to ball motion? | medium — the titles that use the trackball |
 | [U-4012](U-4012-coleco-opcode-and-sram-boards.md) | coleco | cartridge boards | How do the Opcode Super Game Cartridge and the board with battery SRAM decode their banks and save memory? | medium — titles on those two boards |
 | [U-4013](U-4013-coleco-expansion-module-1-host-state.md) | coleco | Expansion Module #1 | While the 2600 adapter runs, is the console processor held, and where does the adapter take its clock from? | low — only the optional adapter ticket |
+| [U-4014](U-4014-coleco-reset-release-delay.md) | coleco | Reset circuit | How long does the processor stay in reset after the reset button is released? | low — phase of the picture when the program restarts |
+| [U-4015](U-4015-coleco-encoder-steps.md) | coleco | controller encoder | How many quadrature steps does one turn of the steering wheel, the speed roller and the ball give? | low — how far the host's motion turns a control by default |
 | [U-4060](U-4060-f8-undefined-opcodes.md) | channelf | F8 3850 CPU | What do the undefined 3850 opcodes and INS/OUTS to ports 2 and 3 do? | low — no released program is known to depend on them |
 | [U-4061](U-4061-f8-decimal-add-status.md) | channelf | F8 3850 CPU | Which status bits do ASD and AMD leave, and what is the result for non-decimal operands? | low — decimal score arithmetic normally tests carry and zero only |
 | [U-4062](U-4062-f8-interrupt-freeze-cycle.md) | channelf | F8 3850 CPU | How long is the ROMC 10 cycle of an interrupt acknowledge, and when is INT REQ sampled? | medium — matters only to cartridges that use the interrupt line; the console itself has none |
@@ -2201,6 +2294,8 @@ see [README.md](README.md), which also explains the impact scale. Number ranges 
 | [U-4084](U-4084-channelf-data-bus-contention-and-float.md) | channelf | Channel F data bus | What does the CPU read when no device drives the data bus, or when two devices drive it? | medium — register read-backs that point at empty space, and cartridges with a 3853 after XDC |
 | [U-4100](U-4100-channelf-one-bit-ram-wiring.md) | channelf | Channel F cartridges with a 2102 RAM | How are the address, data and read/write lines of the 2102 RAM wired to the two cartridge ports? | medium — two cartridge boards depend on it |
 | [U-4101](U-4101-channelf-cartridge-light-addresses.md) | channelf | Channel F cartridge with a 3853, RAM and a light | Which writes switch the light of the 3853 cartridge board on and off? | low — an indicator light only |
+| [U-4102](U-4102-channelf-tone-decay.md) | channelf | Channel F tone output | How fast does a tone decay after it is selected, and what starts it again? | medium — loudness of every sound; nothing a program can read |
+| [U-4103](U-4103-channelf-power-on-memory.md) | channelf | Channel F memory | What do the frame buffer and the cartridge RAM hold at power-on? | low — the picture before the firmware clears it; programs that read RAM before writing it |
 | [U-4120](U-4120-vb-frame-period.md) | vb | Display timing | What is the exact display frame period, and does it vary by unit? | high — every frame-paced event |
 | [U-4121](U-4121-vb-v810-bus-cycles.md) | vb | V810 on the Virtual Boy bus | How many clocks do loads, stores, bit strings and floating-point cases take on this board? | medium — timing loops and the drawing race |
 | [U-4122](U-4122-vb-system-registers-29-31.md) | vb | V810 system registers | What are system registers 29, 30 and 31 for, and does any software use them? | low — diagnostic only |
@@ -2215,6 +2310,8 @@ see [README.md](README.md), which also explains the impact scale. Number ranges 
 | [U-4131](U-4131-vb-vsu-dividers.md) | vb | VSU | Which edge rules does the sound chip follow where the documentation is silent? | low — phase of a restarted or reprogrammed channel |
 | [U-4132](U-4132-vb-vsu-output-stage.md) | vb | VSU | What gain and speaker response does the analogue output stage apply? | low — tone colour |
 | [U-4133](U-4133-vb-column-table-start.md) | vb | VIP display | Which column table entries does the mirror servo select, and how does the start move? | low — brightness across the picture when software changes the repeat counts |
+| [U-4134](U-4134-vb-reset-reach.md) | vb | Reset | Does the reset line of the processor also reset the VIP and the VSU? | low — only a reset without a power cycle |
+| [U-4135](U-4135-vb-dot-shape.md) | vb | Display geometry | What is the shape of a dot as the eye sees it? | low — the proportions of every picture |
 | [U-4180](U-4180-odyssey2-brazilian-board.md) | odyssey2 | Console board | Which crystal, video chip, colour encoder and firmware does the Brazilian Philips Odyssey (1983) use? | medium — the Brazilian model's clock rate, frame rate and firmware identity |
 | [U-4181](U-4181-odyssey2-ntsc-cpu-clock.md) | odyssey2 | Console board | How does the NTSC board produce the 8048's 5.369 MHz input from the 7.159 MHz crystal, and are its edges evenly spaced? | medium — phase between processor cycles and video dots on NTSC |
 | [U-4182](U-4182-i8244-lines-per-frame.md) | odyssey2 | Intel 8244 / 8245 | How many lines per frame do the 8244 and the 8245 draw exactly, is the count the same every frame, and why does the beam Y register reach `$F7` when 240 lines are active? | high — frame length, every per-frame cycle count and mid-screen effects keyed to the Y register |
@@ -2239,6 +2336,8 @@ see [README.md](README.md), which also explains the impact scale. Number ranges 
 | [U-4201](U-4201-mcs48-page-boundary-rules.md) | odyssey2 | Intel 8048 (MCS-48) | Which page do a conditional jump with its operand in the last byte of a page, `JMPP @A` at location 255, and `MOVP3 A,@A` executed from the upper memory bank use? | medium — jump tables and table reads at page ends |
 | [U-4202](U-4202-mcs48-port-logic-source.md) | odyssey2 | Intel 8048 (MCS-48) | Do `ANL` and `ORL` on port 1 and port 2 combine the mask with the output latch or with the pin levels, and what is on port 2 bits 0–3 after an expander access? | low — boards where a port line is pulled low from outside while the program masks other bits |
 | [U-4203](U-4203-mcs48-cycle-strobe-positions.md) | odyssey2 | Intel 8048 (MCS-48) | In which state of the machine cycle is T1 sampled on the NMOS part, and how many cycles does interrupt entry take? | low — line counting through T1 and interrupt latency, by one cycle at most |
+| [U-4204](U-4204-odyssey2-sound-output-level.md) | odyssey2 | Sound output | What level and what coupling does the console's sound output have after the 8244 or 8245, and is a step of the chip's volume the same at every volume? | low — loudness against The Voice and the offset of the waveform |
+| [U-4205](U-4205-odyssey2-achievement-external-ram.md) | odyssey2 | Achievement memory map | What do published RetroAchievements sets expect at $C0 to $13F, the upper half of an external RAM region that is twice as long as the console's RAM? | low — an achievement that reads the upper half would not trigger |
 | [U-4240](U-4240-odyssey-card-connector-net-list.md) | odyssey | game card connector | Which signal does each of the 44 card connector pins carry, and which pins has nobody traced with confidence? | high — every card effect is derived from it |
 | [U-4241](U-4241-odyssey-sync-pulse-shape.md) | odyssey | sync generators and summer | How wide are the horizontal and vertical sync pulses of the production console, and does the composite signal really have no blanking, equalising or serration pulses? | medium — where the picture sits on a display, and whether a capture device locks |
 | [U-4242](U-4242-odyssey-spot-delay-curve-and-size.md) | odyssey | spot generator | What is the delay of a spot generator as a function of its control voltage, and what are the nominal width and height of each spot after factory adjustment? | high — every position on screen |
@@ -2264,8 +2363,9 @@ see [README.md](README.md), which also explains the impact scale. Number ranges 
 | [U-4311](U-4311-intv-stic-foreground-background-colour-bits.md) | intv | STIC background | In Foreground/Background mode, which bits of a background word form which bits of the background colour? | resolved — background colours of every title that uses the mode |
 | [U-4312](U-4312-intv-stic-collision-edges.md) | intv | STIC collisions | At the edges of the displayed area, which pixels of an object count for each kind of collision? | medium — programs that detect screen exits by the border bit |
 | [U-4313](U-4313-intv-ntsc-palette.md) | intv | NTSC colour output | What are the hue, saturation and level of the sixteen colours an NTSC console puts out? | low — colours close to a real console, not exact |
-| [U-4360](U-4360-v30mz-unlisted-clock-counts.md) | wswan | Clock counts | What does the V30MZ charge for interrupt entry and for the instructions the published table leaves out, and at which clock of an instruction does each bus access happen? | medium — answered by the reference emulator; the access positions wait for a prefetch model |
-| [U-4361](U-4361-v30mz-undefined-opcodes.md) | wswan | Undefined opcodes | How long are the undefined V30MZ opcodes (0x0F, 0x63-0x67, 0xF1), what does 0xF1 do, and what happens for the undefined encodings of the opcode groups? | resolved — answered by the reference emulator; only programs that execute undefined opcodes |
+| [U-4314](U-4314-intv-border-size-and-raster-position.md) | intv | STIC picture | How many border pixels and lines does a console show around the displayed area, and where on the scan line does the displayed area begin? | low — size of the border; no program can see it |
+| [U-4360](U-4360-v30mz-unlisted-clock-counts.md) | wswan | Clock counts | What does the V30MZ charge for interrupt entry and for the instructions the published table leaves out, and at which clock of an instruction does each bus access happen? | medium — totals answered by a hardware-measured program; the access positions wait for a prefetch model |
+| [U-4361](U-4361-v30mz-undefined-opcodes.md) | wswan | Undefined opcodes | How long are the undefined V30MZ opcodes (0x0F, 0x63-0x67, 0xF1), what does 0xF1 do, and what happens for the undefined encodings of the opcode groups? | resolved — answered by hardware-measured programs and the reference emulator |
 | [U-4362](U-4362-wswan-timer-test-mode.md) | wswan | Timers | What do the timer test bits of port 0xA3 do, and does a stopped timer standing at one raise its interrupt once or on every tick? | low — test-only register; the stopped-timer case affects a rare interrupt pattern |
 | [U-4363](U-4363-wswan-sprite-register-sampling.md) | wswan | Video | When are the sprite table base, first sprite and sprite count registers sampled, what does a count of zero do, and does first + count wrap past entry 127? | resolved — answered by the reference emulator; sprites drawn from the wrong slice for one frame after a change |
 | [U-4364](U-4364-wswan-line-counter-and-frame-length.md) | wswan | Video | What happens to timing and interrupts after a write to the line counter port 0x18 or with non-default values in ports 0x16 and 0x17, and what do those ports hold at power-on? | low — answered by the reference emulator except the line counter write; only programs that reprogram the frame length |
@@ -2276,11 +2376,18 @@ see [README.md](README.md), which also explains the impact scale. Number ranges 
 | [U-4369](U-4369-wswan-hyper-voice-mix-scaling.md) | wswan | Sound | How is the 16-bit Hyper Voice sample scaled and added to the four channels in the headphone output, and what is the shift stage in the mixer drawing? | resolved — answered by the reference emulator; balance between sampled voice and the wave channels |
 | [U-4370](U-4370-wswan-boot-rom-hashes-and-checksum.md) | wswan | Firmware | What are the SHA-1 hashes of the three boot ROMs in a citable catalogue, and does any boot ROM verify the footer checksum? | medium — identification of user-supplied firmware; refusal of a cartridge with a bad checksum |
 | [U-4371](U-4371-wswan-cartridge-clock-speed-bit.md) | wswan | System control | What does bit 0 of port 0x60 select for the cartridge clock? | low — rate of the clock chip and of the KARNAK timer if a program sets it |
-| [U-4372](U-4372-v30mz-undefined-flags-per-chip.md) | wswan | Undefined flags | Which values do the flags that the manuals leave undefined take on ASWAN, SPHINX and SPHINX2, and which signed quotients does IDIV accept? | resolved — answered by the reference emulator; WSCpuTest results |
+| [U-4372](U-4372-v30mz-undefined-flags-per-chip.md) | wswan | Undefined flags | Which values do the flags that the manuals leave undefined take on ASWAN, SPHINX and SPHINX2, and which signed quotients does IDIV accept? | resolved — answered by the WSCpuTest program |
 | [U-4373](U-4373-wswan-key-matrix-polarity.md) | wswan | Key matrix | Does a held button read as one or zero at port 0xB5, and on which bits of the third group do Start, A and B sit? | resolved — answered by the reference emulator; every input |
-| [U-4374](U-4374-v30mz-prefix-and-repeat-cost.md) | wswan | Prefixes | How many clocks do the segment, LOCK and repeat prefixes cost, and what does a repeated string instruction cost per element and for a zero count? | resolved — answered by the reference emulator; speed of block copies and fills |
+| [U-4374](U-4374-v30mz-prefix-and-repeat-cost.md) | wswan | Prefixes | How many clocks do the segment, LOCK and repeat prefixes cost, and what does a repeated string instruction cost per element and for a zero count? | resolved — answered by a hardware-measured program; speed of block copies and fills |
 | [U-4375](U-4375-wswan-eeprom-busy-and-write-enable.md) | wswan | Serial EEPROM | How long do the EEPROM operations keep the ready bit low, is the chip write-enabled at power-on, and what happens when the command word does not fit the control bit? | low — programs that poll the ready bit or write without a write-enable command |
 | [U-4376](U-4376-wswan-open-bus-values.md) | wswan | Bus decode | What does the processor read from unmapped ports in colour mode, from the holes of the internal address space and from an empty cartridge window? | resolved — answered by the reference emulator; only programs that read unmapped locations |
+| [U-4377](U-4377-v30mz-push-sp-long-encoding.md) | wswan | PUSH SP, long encoding | Does PUSH SP through 0xFF /6 (FF F4) store the stack pointer before or after the decrement? | low — assemblers use the one-byte encoding |
+| [U-4378](U-4378-wswan-serial-buffer-edges.md) | wswan | Serial port | Is the send buffer separate from the shift register, and what happens to a byte written or received while a buffer is full, or while the port is off? | low — programs wait for the status bits; matters for link play |
+| [U-4379](U-4379-wswan-sound-test-port.md) | wswan | Sound | What do bits 0, 2, 3 and 4 of the sound test port 0x95 do? | low — only test programs are known to write the port |
+| [U-4380](U-4380-wswan-cartridge-pin-input.md) | wswan | Bandai 2003 | What do ports 0xCC and 0xCD hold at power-on, and does port 0xCD read the pin or the register when a part drives a pin that is set as an input? | low — only cartridges with a part on the four pins, which are accessories and development boards |
+| [U-4381](U-4381-wswan-clock-divider-and-interrupt.md) | wswan | S-3511A clock | Which divider bits drive the frequency interrupt of the S-3511A, what restarts its divider, and what does its output do when the interrupt mode changes? | low — only programs that use the cartridge clock interrupt, or measure less than a second |
+| [U-4382](U-4382-wswan-cartridge-flash-details.md) | wswan | MBM29DL400TC flash | What does the development cartridge's flash do when a one is programmed over a zero, what does it read at odd addresses in the code mode, and how long does a suspend take? | low — only the development cartridge, and only programs that misuse or identify the part |
+| [U-4383](U-4383-wswan-state-after-the-boot-rom.md) | wswan | Boot ROM | What are DX, the panel timing ports of the SwanCrystal, the lock-out stub in RAM, the current line and the EEPROM counters when the boot ROM starts a cartridge? | low — only programs that read registers, RAM or the line counter before setting them |
 | [U-4420](U-4420-gamecom-main-crystal.md) | gamecom | Clock | What is the frequency of the Game.com main crystal, which system-clock divider does the firmware select, and when does a written selection take effect? | high — every rate in the machine: CPU speed, LCD refresh, sound pitch, UART |
 | [U-4421](U-4421-gamecom-sm85-cycle-counts.md) | gamecom | SM85CPU timing | How many system-clock cycles does each SM85CPU instruction and addressing mode take? | high — sound pitch and every timer-paced loop |
 | [U-4422](U-4422-gamecom-sm85-open-opcode-forms.md) | gamecom | SM85CPU decode | What are the operand layouts of the SM85CPU opcode forms that the community notes leave unfinished? | high — bit instructions and indirect jumps are used by the firmware |
@@ -2299,7 +2406,7 @@ see [README.md](README.md), which also explains the impact scale. Number ranges 
 | [U-4442](U-4442-gamecom-dac-level-and-mixer.md) | gamecom | SM8521 sound generator | What are the relative levels of the DAC and the tone channels at the output, and which filter follows them? | low — balance between samples and music |
 | [U-4445](U-4445-gamecom-touch-grid.md) | gamecom | Touch panel | How does the Game.com read its touch panel: zone count, zone geometry, scan lines and the result with two zones pressed? | high — the launcher and several built-in applications are touch-driven |
 | [U-4446](U-4446-gamecom-key-matrix.md) | gamecom | Keys | Which port and bit does each Game.com key drive, and which of Power, Reset, Sound, Volume and Contrast reach the microcomputer? | high — all input |
-| [U-4450](U-4450-gamecom-cartridge-header-and-slots.md) | gamecom | Cartridge slots | How does the Game.com select a cartridge slot and a bank, and what does the firmware check in a cartridge header? | high — no cartridge starts without it |
+| [U-4450](U-4450-gamecom-cartridge-header-and-slots.md) | gamecom | Cartridge slots | What does the Game.com firmware check in a cartridge before it starts it? | high — no cartridge starts without it |
 | [U-4451](U-4451-gamecom-battery-ram.md) | gamecom | Console save memory | How large is the battery-backed RAM of the Game.com, where is it mapped, and does the Pocket Pro have it? | medium — scores and built-in application data |
 | [U-4452](U-4452-gamecom-serial-kit-cartridges.md) | gamecom | Cartridge | Do the two cartridges that came with the serial kits hold anything besides ROM? | low — only the two serial-kit cartridges |
 | [U-4455](U-4455-gamecom-serial-link.md) | gamecom | SM8521 UART | Which UART settings do titles use, and how does the link cable connect two consoles? | medium — two-console play is not possible |
@@ -2319,6 +2426,7 @@ see [README.md](README.md), which also explains the impact scale. Number ranges 
 | [U-4523](U-4523-psx-gpu-overlapping-copy.md) | psx | graphics | In which order does a copy inside video memory read and write its pixels, and what is the result when the two areas overlap? | low — titles that scroll a picture with an overlapping copy |
 | [U-4524](U-4524-psx-gpu-texture-cache.md) | psx | graphics | Which texels and palette entries does the graphics chip still hold after video memory under them changed? | low — effects that draw into the texture they read, and programs that forget the cache flush |
 | [U-4525](U-4525-psx-gpu-odd-rectangle-texel.md) | psx | graphics | Which texels does a textured rectangle read when its first u coordinate is odd and it is not flipped? | low — one-pixel shifts in two-dimensional pictures |
+| [U-4526](U-4526-psx-15-bit-colour-output.md) | psx | graphics chip | How does the graphics chip widen a 15-bit colour to its 24-bit digital output? | low — brightness of the shown picture; no effect on what software can read |
 | [U-4530](U-4530-psx-spu-noise-phase.md) | psx | sound | At which samples of its period does the noise generator of the sound chip shift, and when does its timer restart? | low — the exact waveform of noise effects; the pitch does not change |
 | [U-4531](U-4531-psx-spu-reserved-block-shift.md) | psx | sound | What does the sound chip decode from a sample block with a shift value of 13 to 15? | low — only data that no encoder writes, such as a voice that runs into other memory contents |
 | [U-4540](U-4540-psx-cdrom-seek-time.md) | psx | CD-ROM drive | How long does a seek take as a function of distance, speed and drive generation? | medium — loading times and streamed video that seeks |
@@ -2326,9 +2434,15 @@ see [README.md](README.md), which also explains the impact scale. Number ranges 
 | [U-4542](U-4542-psx-cdrom-spin-up-time.md) | psx | CD-ROM drive | How long do the motor start and a change of speed take before data arrives? | medium — start-up and speed changes during streaming |
 | [U-4543](U-4543-psx-cdc-result-queue-edges.md) | psx | CD-ROM controller result queue | What does the result queue return after an interrupt acknowledge drained it, and what happens to a further parameter write when the parameter queue is full? | medium — programs that acknowledge before reading the response |
 | [U-4544](U-4544-psx-cdc-command-while-busy.md) | psx | CD-ROM controller command intake | What happens when a command is written while the busy bit is still set? | medium — programs that send commands back to back without waiting |
+| [U-4545](U-4545-psx-cdc-response-time-spread.md) | psx | CD-ROM controller responses | When inside its measured range does a response arrive, and what decides it? | low — programs that depend on a lucky order of interrupts |
+| [U-4546](U-4546-psx-cdc-commands-without-a-disc.md) | psx | CD-ROM controller commands | Which commands fail with error 0x80 when there is no disc? | low — firmware menus and programs that set up the drive before a disc is in |
+| [U-4547](U-4547-psx-cdc-failed-session-and-entry.md) | psx | CD-ROM controller commands | What does the controller do after a session or a table of contents entry is not found? | low — copy protection checks and disc players that ask for further sessions |
+| [U-4548](U-4548-psx-xa-emphasis-and-half-rate.md) | psx | CD-ROM controller, compressed audio | How does the decoder apply emphasis, and which filter does it use at 18.9 kHz? | low — the sound of streamed speech at the half rate |
+| [U-4549](U-4549-psx-cdc-unlock-sequence-edges.md) | psx | CD-ROM controller commands | Which controllers obey the unlock sequence, and what does its first command do in the middle of a sequence? | low — programs that unlock the drive to read a disc without the licence of the console |
 | [U-4550](U-4550-psx-controller-acknowledge-timing.md) | psx | Controllers and memory cards | How long after each byte does every device pull the acknowledge line, and for how long? | medium — controller drivers that wait with a short timeout |
 | [U-4551](U-4551-psx-sio0-reset-and-queue-edges.md) | psx | Controller and memory card port | Which registers does the reset bit of the control register clear, and how does the timer field of the status register count? | low — hardware test programs; the firmware driver does not depend on these cases |
 | [U-4552](U-4552-psx-sio1-empty-connector.md) | psx | Serial port | What do the transmit flags, the timer field and the internal register of the serial port read with nothing attached, and what does its reset bit clear? | low — titles with a two-console mode that probe for the cable; hardware test programs |
+| [U-4553](U-4553-psx-memory-card-errors.md) | psx | Controllers and memory cards | When does a memory card report a write error, and what does it send after an unknown command? | low — card test programs; games use the documented commands |
 | [U-4560](U-4560-psx-mdec-decode-time.md) | psx | MDEC timing | How long does the decoder take for one block, from the last input word to the first output word? | medium — video streaming code that polls the status instead of using DMA |
 | [U-4561](U-4561-psx-mdec-rounding.md) | psx | MDEC arithmetic | What are the exact rounding rules of the dequantisation and of the inverse transform? | medium — decoded pixels differ by one or two levels |
 | [U-4562](U-4562-psx-mdec-colour-fixed-point.md) | psx | MDEC colour conversion | What fixed-point width and rounding does the colour conversion use? | medium — colours differ by one level |
@@ -2342,6 +2456,7 @@ see [README.md](README.md), which also explains the impact scale. Number ranges 
 | [U-4585](U-4585-psx-dma-undefined-encodings.md) | psx | DMA | What does a DMA channel do in sync mode 3, and what does bit 8 do in linked-list mode? | low — encodings no known program uses |
 | [U-4586](U-4586-psx-timer-edge-cases.md) | psx | timers | Does the counter also keep its value for a second tick when it does not count the system clock, does a mode write clear the reached bits, how long is the interrupt pulse, and does sync mode 3 change the mode register? | medium — software that polls timers closely |
 | [U-4587](U-4587-psx-cpu-during-dma.md) | psx | DMA and processor | How far does the processor run while a DMA channel holds the bus? | medium — programs that keep working from the cache and scratchpad during a long transfer |
+| [U-4588](U-4588-psx-reset-button-scope.md) | psx | Console | Which parts of the console does the reset button leave alone? | low — software that looks for its own data after a reset; the first field after a reset |
 | [U-4600](U-4600-cdi-scc68070-long-frame-internals.md) | cdi | SCC68070 exception frame | What do the three internal words of the 17-word bus error frame hold, and what is the polarity of the read/write bit of the special status word? | medium — handlers that inspect or rebuild a bus error frame |
 | [U-4601](U-4601-cdi-scc68070-bus-cycle-placement.md) | cdi | SCC68070 timing | At which clock inside an instruction's total time does each bus cycle occur? | medium — races between the processor and the video chip or the CD interface |
 | [U-4602](U-4602-cdi-scc68070-move-from-sr.md) | cdi | SCC68070 instruction set | Is `MOVE` from SR privileged on the SCC68070, as on the MC68010, or unprivileged, as on the MC68000? | low — user-mode code that reads SR |
@@ -2374,12 +2489,15 @@ see [README.md](README.md), which also explains the impact scale. Number ranges 
 | [U-4672](U-4672-cdi-system-rom-size.md) | cdi | CD-i system ROM | How is the system ROM mirrored in the select range, and on which board generation does each known image run? | medium — firmware identification and reads beyond the populated ROM |
 | [U-4673](U-4673-cdi-field-rate-compatibility.md) | cdi | MCD212 standard window | At 28 MHz with `ST` = 1, which 360 of the 384 coded pixels are shown, and which compatibility mode does a player start with? | low — horizontal position on 525-line monitor players only, and titles that never set the mode |
 | [U-4674](U-4674-cdi-m48t08-clock-details.md) | cdi | M48T08 timekeeper RAM | What are the timekeeper's calendar rules, and what does it do with flag bits across updates, out-of-range values and the frequency test bit? | low — date rollover at month and year ends; behaviour of software that writes the clock cells in an unusual order |
+| [U-4675](U-4675-cdi-memory-wait-clocks.md) | cdi | CD-i Mono-I board | How many processor clocks does an access to DRAM and to ROM take, from the acknowledge times of the MCD212? | medium — speed of every program |
+| [U-4676](U-4676-cdi-reset-line.md) | cdi | CD-i Mono-I board | Which devices does the board's reset line reach, for how long does the SLAVE hold it, and does the RESET instruction drive the same line? | low — state of the devices after a software reset |
+| [U-4677](U-4677-cdi-system-software-years.md) | cdi | System software and the M48T08 clock | Which years does the player's system software accept from the clock, and what century does it give them? | low — the date a player shows, and software that refuses or resets a clock it finds out of range |
 | [U-4680](U-4680-cdi-dvc-address-map.md) | cdi | Digital Video Cartridge | Which addresses do the cartridge's RAM, registers, ROM and decoder memory answer at, and when does the decoder memory appear? | high — every title that needs the cartridge, and the memory size the system finds at boot |
 | [U-4681](U-4681-cdi-dvc-video-decoder.md) | cdi | MCD251 video decoder | What are the registers, commands, status and interrupts of the MCD251 as the cartridge's driver uses them? | high — all full-motion video |
 | [U-4682](U-4682-cdi-dvc-audio-decoder.md) | cdi | GSC38GG307 audio decoder | What are the registers, commands, status and interrupts of the cartridge's audio decoder? | high — sound of all full-motion video |
 | [U-4683](U-4683-cdi-dvc-buffering.md) | cdi | Digital Video Cartridge | How fast do the decoders take data, how much do they hold, and when do picture and sound start and stop? | medium — sound against picture, and streams that run dry or overflow |
 | [U-4684](U-4684-cdi-dvc-ram-use.md) | cdi | Digital Video Cartridge | Is the cartridge's 1 MB of system RAM always present and as fast as the RAM of the player, and does the system use it for programs? | low — titles that use the extra memory without playing video |
-| [U-4695](U-4695-cdi-disc-label-and-ranges.md) | cdi | disc format | How are bridge discs and CD-i Ready discs laid out, and how does a player recognise each? | medium — ordinary CD-i discs are covered; bridge and ready discs cannot be identified |
+| [U-4695](U-4695-cdi-disc-label-and-ranges.md) | cdi | disc format | How is a bridge disc laid out, and how does a player recognise it? | medium — ordinary and ready discs are covered; a bridge disc cannot be identified |
 | [U-4696](U-4696-cdi-subheader-copies.md) | cdi | disc interface | Which copy of the double-written subheader does the player use when the two copies differ? | low — only damaged or deliberately non-conforming sectors |
 | [U-4700](U-4700-marty-386-features-used.md) | marty | CPU | Which 80386 features do the Marty's system software and library use: paging, virtual 8086 mode, hardware task switching, debug registers? Does protected-mode code reach video memory through segment bases or page tables? | high — orders the processor work and decides how fast address translation must be |
 | [U-4701](U-4701-marty-sprite-order.md) | marty | Sprite | When two sprites overlap, does the entry with the higher or the lower index stay visible? | high — overlapping sprites drawn in the wrong order |
@@ -2398,7 +2516,7 @@ see [README.md](README.md), which also explains the impact scale. Number ranges 
 | [U-4714](U-4714-marty-car-marty-hardware.md) | marty | System | Which devices does the Car Marty have beyond the console (navigation, remote control, display), and which are missing? | low — the Car Marty cannot be offered as a model |
 | [U-4715](U-4715-marty-zoom-button.md) | marty | Input | Which input bit carries the Zoom button, under which output states, and what does the system software do with it? | low — the button does nothing |
 | [U-4716](U-4716-marty-mask-rom-hashes.md) | marty | Firmware | Why do two catalogues give different SHA-1 values for the two 2 MiB mask ROMs? | low — a valid firmware dump is rejected |
-| [U-4717](U-4717-marty-free-firmware.md) | marty | Firmware | Can the replacement ROMs of the Free FM Towns Project boot software on the console's memory map? | medium — without them the console needs the original firmware |
+| [U-4717](U-4717-marty-free-firmware.md) | marty | Firmware | Does the system ROM of the Free FM Towns Project load a disc's first sector on the console's memory map? | medium — decides whether a console build of the free firmware is worth making |
 | [U-4718](U-4718-marty-test-run-logs.md) | marty | Test programs | Is there a run log of the fmtowns-tests discs on a real console that shows the values the discs expect? | medium — raises the console timing from single-source to hw-measured |
 | [U-4719](U-4719-i386-cr0-reset-bits.md) | marty | CPU | What do the undefined bits of CR0 read after a reset of the 80386SX? | low — visible only to software that prints or tests the raw register |
 | [U-4720](U-4720-i386-blank-encodings.md) | marty | CPU | Does the 80386SX agree with the 386EX on the encodings that the manual leaves blank? | medium — a wrong choice changes an exception into an operation, or the reverse |
@@ -2406,13 +2524,44 @@ see [README.md](README.md), which also explains the impact scale. Number ranges 
 | [U-4722](U-4722-marty-font-20-window.md) | marty | Memory | At which addresses does the console show the 20-dot font ROM? | low — software that draws with that font shows wrong characters |
 | [U-4723](U-4723-i386sx-transfer-fault-codes.md) | marty | CPU | Which exception and error code does the 80386SX raise in the protected transfers for which the manual contradicts itself, and what is the smallest limit it accepts for a 386 task state segment? | low — visible only to software that inspects the fault of a broken descriptor or task |
 | [U-4724](U-4724-i386sx-mode-edge-cases.md) | marty | CPU | Does the 80386SX keep the interrupt flag when a trap gate leaves virtual 8086 mode, and does it keep address bit 20 when a real-mode address passes 1 MiB? | medium — the interrupt flag decides whether a monitor can be interrupted; bit 20 decides what real-mode code reads above 1 MiB |
-| [U-4725](U-4725-i386sx-multiply-clocks.md) | marty | CPU | How many clocks does an 80386SX multiply take when the multiplier is zero, one or an exact power of two, and do the printed clock ranges of a doubleword memory operand already include the second bus cycle? | low — a few clocks for each multiply |
+| [U-4725](U-4725-i386sx-multiply-clocks.md) | marty | CPU | How many clocks does an 80386SX multiply take when the multiplier is an exact power of two, and do the printed clock ranges of a doubleword memory operand already include the second bus cycle? | low — a few clocks for each multiply |
 | [U-4726](U-4726-i386sx-exception-entry-clocks.md) | marty | CPU | How many clocks does the 80386SX take to enter an exception or a hardware interrupt through each kind of gate, with the error code and the acknowledge cycles? | medium — every hardware interrupt pays it |
-| [U-4727](U-4727-i386sx-missing-clock-counts.md) | marty | CPU | How many clocks do real-mode near and far returns and a loop instruction that falls through take on the 80386SX, and when does its prefetch queue refill? | medium — returns and loops are common, and the queue decides how code timing depends on wait states |
+| [U-4727](U-4727-i386sx-missing-clock-counts.md) | marty | CPU | How many clocks do real-mode near and far returns and a loop instruction that falls through take on the 80386SX? | medium — returns and loops are common instructions |
 | [U-4728](U-4728-i386sx-repeated-compare-fault-flags.md) | marty | CPU | Which flags does the 80386SX leave when a repeated CMPS or SCAS faults after at least one element, and does it read a repeated instruction again between elements? | low — only a fault or self-modifying code inside a repeated string instruction can show it |
 | [U-4729](U-4729-i386sx-system-register-edges.md) | marty | CPU | What do SGDT, SIDT, SLDT, STR, SMSW and LAR leave in the bits that the manuals leave open, and can the 80386SX change the ET bit of CR0? Do VERR, VERW, LAR and LSL set the accessed bit? | low — visible only to software that prints or tests the raw values, such as a processor detection routine |
 | [U-4730](U-4730-i386sx-escapes-without-coprocessor.md) | marty | CPU | What does an untrapped coprocessor escape do on an 80386SX without a coprocessor: does it check its memory operand, and what does FNSTSW AX return? | low — only software that looks for a coprocessor runs such an escape |
 | [U-4731](U-4731-i386sx-stack-of-an-inner-level.md) | marty | CPU | When a far transfer on the 80386SX changes the level, what happens to the upper half of ESP if the new stack segment is a 16-bit one, which exception does a task state segment raise that is too short to hold the new stack, and may a frame wrap at 64 KiB? | low — visible only to a 16-bit stack whose program reads ESP, and to the fault handler of a broken task |
+| [U-4732](U-4732-i386sx-faults-during-delivery.md) | marty | CPU | On the 80386SX, does a fault set the external bit of its error code when it happens during the delivery of an earlier exception, to which instruction does exception 8 return, does the opcode F1h check the level of its gate, does an IRET that faults end the block of non-maskable interrupts, and which levels of conforming code can IRET return to? | low — visible to a handler that inspects a broken interrupt table, and to code that relies on F1h, on nested non-maskable interrupts or on conforming code |
+| [U-4733](U-4733-i386sx-page-translation-details.md) | marty | CPU | Which way does the translation cache of the 80386SX replace, when exactly does the processor update the accessed and dirty bits, and which address does CR2 get for an operand in two pages? | low — visible to an operating system that changes page tables without a flush or counts page use, and in bus timing |
+| [U-4734](U-4734-i386sx-virtual-8086-edges.md) | marty | CPU | What does an 80386SX push when a 16-bit interrupt gate leaves virtual 8086 mode, and does it allow a port whose permission bit is in the last byte of the task state segment? | low — visible only to a system program that ignores two warnings of the data sheet |
+| [U-4735](U-4735-i386sx-task-switch-edges.md) | marty | CPU | On the 80386SX, what does a task switch do when the old task state segment is not usable, when a page of either segment is absent, when the new segment has the 16-bit format, and when the new task faults before its first instruction? | low — visible to an operating system that switches tasks in hardware with broken or paged-out task state segments, or that mixes the two formats |
+| [U-4736](U-4736-i386sx-breakpoint-and-test-register-edges.md) | marty | CPU | On the 80386SX, which accesses count for a data breakpoint, what clears general detect, and what do the undefined settings of the debug and test registers do? | low — visible to a debugger or a cache test that runs on the console, not to a program that leaves the debug registers alone |
+| [U-4737](U-4737-i386sx-prefetch-queue-clocks.md) | marty | CPU | At which clocks does the 80386SX fetch and decode code, and does an instruction wait for the end of its own write to memory? | medium — decides how the speed of code depends on the wait states of its memory |
+| [U-4738](U-4738-marty-half-brightness.md) | marty | Video | Does the console dim a layer when output control register 1 asks for half brightness, and by how much? | low — software that uses the setting would show one layer too bright |
+| [U-4739](U-4739-marty-fm-busy-after-write.md) | marty | Sound | Does a read of port 04D8h right after a data write to the FM chip already show the busy flag? | low — software that polls the flag once, straight after a write, could lose the register write |
+| [U-4740](U-4740-marty-volume-control-write.md) | marty | Sound | Do the switches of the MB87078 act with the control write, and which wins when both the 0 dB and the −32 dB switch are set? | low — wrong CD audio level in software that writes only the control register or sets both switches |
+| [U-4741](U-4741-marty-converter-queue-limits.md) | marty | Sound | What do ports 04E7h and 04E8h give when the converter's queue is full, and when it is empty? | low — software that records sound could get old samples first, or read a value that is not a sample |
+| [U-4742](U-4742-marty-sprite-register-6-bit-3.md) | marty | Sprite | Does register 6 of the sprite engine hold bit 3, and what does it do? | low — a program that reads the register back; no known effect on the picture |
+| [U-4743](U-4743-marty-fmr-register-reads.md) | marty | Video | What do the FM-R registers CFF80h, CFF82h, CFF83h, CFF86h, CFF94h and CFF99h read on a console? | low — a program that waits for horizontal sync at CFF86h, or that changes one bit of a register it reads first |
+| [U-4744](U-4744-marty-fmr-display-page-wrap.md) | marty | Video | With the FM-R display page set, what does layer 0 show where it would read the second half of page 0? | low — wrong picture where a row of layer 0 runs past 128 KiB with the page bit of CFF82h set |
+| [U-4745](U-4745-marty-text-flag-bits.md) | marty | Video | What do bits 6-0 of port 05C8h read, and does a write to CB000h set the flag in bit 7? | low — a program that compares the whole byte, not bit 7 |
+| [U-4746](U-4746-marty-font-port-edges.md) | marty | Video | Which character does the font port show for codes 7060h to 737Eh and for a code outside the font, and does a write to CFF97h step the row? | low — the line-drawing characters of row 28h and 124 rare kanji may show as other characters |
+| [U-4747](U-4747-marty-sprite-entry-time.md) | marty | Sprite | When in the time of an entry does the sprite engine read it, take the offsets and draw its pixels? | low — a sprite cut in two, or late by an entry, when a program changes it while it is drawn |
+| [U-4748](U-4748-marty-sprite-direct-pattern-number.md) | marty | Sprite | What do the low two bits of the pattern number do in a direct colour sprite? | low — wrong pixels in a direct colour sprite whose pattern number is not a multiple of four |
+| [U-4749](U-4749-marty-sprite-other-slow-down.md) | marty | Sprite | Do the low memory windows, DMA and the fetch of the layers hold the sprite engine back, and by how much? | low — the end of a long sprite transfer is up to a few percent early or late |
+| [U-4750](U-4750-marty-cd-subcode.md) | marty | CD | When do ports 04CCh and 04CDh give subcode, do they give the two sync symbols, and what clears their flags? | low — a program that reads the subcode itself instead of asking the drive for the position |
+| [U-4751](U-4751-marty-register-readback.md) | marty | Video | Does the console have the register readback of port FDA4h, and what do the registers behind it read? | low — a program that switches the readback on to save and restore the display registers |
+| [U-4752](U-4752-marty-cd-de-emphasis.md) | marty | CD | Does the console take the pre-emphasis out of CD audio, and with which curve? | low — a disc with a track that has the pre-emphasis bit |
+| [U-4753](U-4753-marty-card-registers.md) | marty | IC card | What do the high bits of port 0491h, the battery and ready bits of port 048Ah and the attribute memory of a card read? | low — a program that asks the slot for the kind of the card or for its battery |
+| [U-4754](U-4754-marty-six-button-pad.md) | marty | Input | With a six-button pad, does bit 7 of the pad port read as one, and do low trigger outputs hide buttons A and B? | low — a program that recognises the pad by bit 7 could take it for a two-button pad |
+| [U-4755](U-4755-marty-mouse-timing.md) | marty | Input | Which pauses restart the report of the mouse, how soon does a part reach the data lines, and what happens to a movement larger than a report? | low — the pointer jumps or loses movement in a program that reads the mouse slowly or very fast |
+| [U-4756](U-4756-marty-keyboard-line.md) | marty | Input | How are the bytes of the keyboard paced on the line and in the controller, and what does the interrupt port read while the interrupt is off? | low — a program that reads the second byte of a key without a look at the status could miss it |
+| [U-4757](U-4757-marty-keyboard-commands.md) | marty | Input | What does the keyboard controller answer to a reset without a keyboard, and when is the answer to command A1h short? | low — the firmware could wait longer at start, or take a missing keyboard for a present one |
+| [U-4758](U-4758-marty-keyboard-keys.md) | marty | Input | What does the keyboard do with a full queue, which keys repeat, and what does it send after a reset for the keys that are held? | low — a key held at power-on may not reach the firmware, or a modifier may repeat |
+| [U-4759](U-4759-marty-serial-ports.md) | marty | System | What do ports 0A00h to 0A0Bh read on a console? | low — a program that looks for a serial port could find one or miss one |
+| [U-4760](U-4760-marty-clock-idle-data.md) | marty | Clock chip | What do bits 3 to 0 of port 0070h read while the clock chip drives nothing? | low — a program that reads the port without the read strobe gets another value |
+| [U-4761](U-4761-marty-bus-waits.md) | marty | Bus | How many clocks does each bus cycle of the processor wait in main memory, video memory, ROM and at the ports? | medium — decides the speed of all code |
+| [U-4762](U-4762-marty-dma-bus-share.md) | marty | DMA | How long is the processor off the bus during a DMA unit, and what does it get between two units? | low — moves cycles of the processor by a few clocks while a sector or a track is sent |
 | [U-4800](U-4800-saturn-system-clock-rationals.md) | saturn | Clock generator | What are the exact frequencies of the four Saturn system clocks, and how does the clock generator derive them? | medium — frame rate, audio and video drift over long sessions |
 | [U-4801](U-4801-saturn-unmapped-and-mirrors.md) | saturn | Address decode | What do reads of unmapped and write-only addresses return on the Saturn buses, and how far does each device mirror? | medium — software that reads write-only registers; stray pointers |
 | [U-4802](U-4802-saturn-blanking-and-interrupt-dots.md) | saturn | Raster timing | At which dot and line does each Saturn blanking flag change and each SCU raster interrupt occur? | high — raster effects and interrupt-driven frame loops |
@@ -2427,6 +2576,7 @@ see [README.md](README.md), which also explains the impact scale. Number ranges 
 | [U-4814](U-4814-saturn-vdp1-nested-calls.md) | saturn | VDP1 command list | What does VDP1 do with a call inside a subroutine and with a return without a call? | low — malformed command lists |
 | [U-4820](U-4820-saturn-vdp2-illegal-cycle-patterns.md) | saturn | VDP2 VRAM access | What does VDP2 display for a plane whose VRAM cycle pattern is missing, late, duplicated or placed in a forbidden bank? | high — planes shown shifted or blank; homebrew and several commercial titles |
 | [U-4821](U-4821-saturn-vdp2-register-latching.md) | saturn | VDP2 registers | Which VDP2 registers take effect at once, at the next line or at the next field? | high — raster effects, mid-frame mode changes |
+| [U-4822](U-4822-saturn-vdp2-vcnt-format.md) | saturn | VDP2 counters | At which bit does VCNT hold the line in the modes without double-density interlace? | medium — software that polls VCNT to wait for a line |
 | [U-4830](U-4830-saturn-scu-dma-legal-setups.md) | saturn | SCU DMA | Which SCU DMA source, destination, add value and mode combinations are legal on each bus, and what does an illegal setup do? | high — transfers to the video and sound chips at boot and every frame |
 | [U-4831](U-4831-saturn-scu-dma-duration.md) | saturn | SCU DMA | How long does an SCU DMA transfer take on each bus pair, and when are the SH-2 processors stopped by it? | high — frame rate of programs that move data every frame |
 | [U-4832](U-4832-saturn-scu-dsp-flags-and-control.md) | saturn | SCU DSP | What are the flag results of each SCU DSP ALU operation, what do undefined instruction words do, and what does a control-port write do while a program runs? | medium — titles that use the DSP for geometry or decompression |
@@ -2435,76 +2585,117 @@ see [README.md](README.md), which also explains the impact scale. Number ranges 
 | [U-4841](U-4841-saturn-scsp-lfo-steps.md) | saturn | SCSP LFO | What are the exact SCSP oscillator periods in samples, and where do its waveforms start? | medium — vibrato and tremolo |
 | [U-4842](U-4842-saturn-scsp-fm-rounding.md) | saturn | SCSP FM | How does the SCSP round and clip the modulation that one slot adds to the address of another? | medium — sounds made with frequency modulation |
 | [U-4843](U-4843-saturn-scsp-dsp-format.md) | saturn | SCSP DSP | What are the SCSP DSP's step encoding, number formats and saturation points, and how are its work memories laid out on the bus? | medium — reverb and effects in most sound drivers |
+| [U-4844](U-4844-saturn-sound-processor-bus.md) | saturn | 68EC000 bus of the SCSP | How long does an access of the Saturn's sound processor take, and what does its bus do where nothing is mapped? | medium — speed of sound drivers |
 | [U-4850](U-4850-saturn-smpc-command-durations.md) | saturn | SMPC commands | How long does each SMPC command take, when inside the frame may it run, and how are INTBACK peripheral passes timed? | high — boot sequence, pad reading every frame |
 | [U-4851](U-4851-saturn-clock-change-settling.md) | saturn | SMPC clock change | How long does a Saturn clock change take, and in which order are the chips reset and released? | medium — programs that switch the horizontal resolution |
+| [U-4852](U-4852-saturn-nmi-pulse-length.md) | saturn | SMPC NMI output | How long does the Saturn's SMPC hold the NMI line of the master processor low? | low — the level that a program reads in ICR.NMIL inside its NMI handler |
+| [U-4853](U-4853-saturn-smpc-clock-limits.md) | saturn | SMPC real-time clock | What does the Saturn's clock do with a date that does not exist, and after the year 2099? | low — software that sets a wrong date |
 | [U-4860](U-4860-saturn-cd-block-timing.md) | saturn | CD block drive model | How long do seeks, the first sector after a play command and each CD block command take? | high — streaming video and audio, loading loops with timeouts |
 | [U-4861](U-4861-saturn-cd-block-periodic-report.md) | saturn | CD block status report | At what period does the CD block write its periodic status report in each drive state, and when does it yield to a command response? | medium — software that polls the response registers without a command |
 | [U-4862](U-4862-saturn-cd-block-buffer-timing.md) | saturn | CD block buffer | When does a sector read from the disc become visible in the CD block buffer and its interrupt flags? | high — streaming of video and sound |
 | [U-4863](U-4863-saturn-cd-block-authentication-result.md) | saturn | CD block authentication | Which results does the CD block return for each disc type when it is asked to authenticate a disc? | medium — boot of discs and of audio CDs |
 | [U-4901](U-4901-cd32-fmode-fetch-slots.md) | cd32 | Alice bit-plane and sprite DMA | Which colour clocks does Alice use for bit-plane and sprite fetches in each FMODE value and resolution? | high — every AGA title that sets FMODE; picture position and the slots left to the Copper, Blitter and processor |
 | [U-4902](U-4902-cd32-lisa-pipeline-delays.md) | cd32 | Lisa display pipeline | How many pixels after a register write does Lisa show its effect, for colour, control, scroll and sprite position registers in each resolution? | high — horizontal position of every mid-line colour and mode change |
-| [U-4903](U-4903-cd32-akiko-interrupt-line.md) | cd32 | Akiko interrupt | Which Paula interrupt request bit and processor level does the Akiko CD interrupt use? | high — every CD command completion and sector delivery |
-| [U-4904](U-4904-cd32-cia-board-wiring.md) | cd32 | CIA ports on the console board | Which CIA port bits are wired on the CD32 board, and are both interface adapters discrete 8520 parts or partly inside Akiko? | medium — controller fire lines, overlay, audio filter line, keyboard serial path |
+| [U-4903](U-4903-cd32-akiko-interrupt-line.md) | cd32 | Akiko interrupt | Which Paula interrupt request bit and processor level does the Akiko CD interrupt use? | resolved — every CD command completion and sector delivery |
+| [U-4904](U-4904-cd32-cia-board-wiring.md) | cd32 | CIA ports on the console board | Which level of CIA-A port A bit 0 mutes CD audio on the CD32, and what do the unused port bits read? | medium — CD music silent or never muted |
 | [U-4905](U-4905-cd32-cd-clock-source.md) | cd32 | CD drive clock | Which oscillator clocks the CD drive and its audio output, and what is its ratio to the master crystal? | low — long-term drift between CD audio and video |
 | [U-4906](U-4906-cd32-audio-output-path.md) | cd32 | Audio output stage | What is the level of CD audio relative to Paula, and is the switchable low-pass filter of the computers fitted? | low — loudness balance and brightness of the sound |
 | [U-4907](U-4907-cd32-unmapped-reads.md) | cd32 | processor bus decode | What does a read of an unmapped address, a write-only custom register or a mirror of the custom and Akiko blocks return on the CD32? | medium — software that probes for expansion hardware or reads write-only registers |
 | [U-4908](U-4908-cd32-ec020-timing-on-chip-bus.md) | cd32 | 68EC020 timing | How long does each 68EC020 instruction take on the CD32, given the manual's case tables, the instruction cache and a Chip RAM bus that grants or denies each colour clock? | high — raster effects timed by instruction counts; the speed of every title |
-| [U-4909](U-4909-cd32-copper-comparator-offset.md) | cd32 | Alice Copper | What beam position does the Copper comparator see relative to VHPOSR, how many slots does a satisfied WAIT take to wake, and in which slots at the end of a line can the Copper not fetch? | high — position of every mid-line register change |
-| [U-4910](U-4910-cd32-akiko-register-map.md) | cd32 | Akiko registers and CD protocol | What are the offsets, widths, reset values and mirrors of the Akiko registers, the layout of the CD buffers in Chip RAM, and the drive command and response formats? | high — the whole CD path; no disc boots without it |
-| [U-4911](U-4911-cd32-akiko-converter-edges.md) | cd32 | Akiko chunky-to-planar converter | What does the converter do outside its documented use: partial or extra writes, reads before a full write, byte and word accesses, and what is the exact pixel-to-bit order? | low — the few titles that call the converter directly |
-| [U-4912](U-4912-cd32-drive-command-set.md) | cd32 | CD drive commands | Which commands does the drive accept, how are they and the replies framed and checked, and when does each reply arrive? | high — no disc can be read without it |
+| [U-4909](U-4909-cd32-copper-comparator-offset.md) | cd32 | Alice Copper | Do the slots the Copper uses to wait, skip, jump and restart, and the slot it loses at the end of a line, match the hardware? | high — position of every mid-line register change |
+| [U-4910](U-4910-cd32-akiko-register-map.md) | cd32 | Akiko registers and CD protocol | Which details of the Akiko registers and buffers, taken from emulators, differ on hardware? | medium — the CD path; the main contract is common to three emulators |
+| [U-4911](U-4911-cd32-akiko-converter-edges.md) | cd32 | Akiko chunky-to-planar converter | What do byte and word accesses to the converter do? | low — the few titles that call the converter directly |
+| [U-4912](U-4912-cd32-drive-command-set.md) | cd32 | CD drive commands | What are the times of the drive, the meaning of command codes 8 to 10, and the exact use of the position command? | medium — loading times, and titles that depend on them |
 | [U-4920](U-4920-cd32-boot-trademark-check.md) | cd32 | Boot from disc | Exactly which bytes of the trademark file does the extended ROM compare, and what does it do when they differ? | medium — whether project test discs boot on original firmware |
 | [U-4921](U-4921-cd32-toc-copy-deterrents.md) | cd32 | Disc copy deterrents | Which table-of-contents features do titles read to detect a copy, and what must the drive report for them? | low — a few titles may refuse to start |
-| [U-4930](U-4930-cd32-pad-identification-bits.md) | cd32 | CD32 pad | What does the pad shift out after the seven buttons, on which clock edge does it shift, and how fast may the clock be? | medium — controller type detection by the firmware and by titles |
-| [U-4950](U-4950-cd32-free-firmware.md) | cd32 | Free replacement firmware | Can the AROS m68k ROM boot CD32 discs? | low — whether the console can start without the original firmware |
+| [U-4930](U-4930-cd32-pad-identification-bits.md) | cd32 | CD32 pad | On which edge does the pad shift, and what does it read from the third bit after the buttons on? | medium — controller type detection by the firmware and by titles |
+| [U-4950](U-4950-cd32-free-firmware.md) | cd32 | Free replacement firmware | Does the AROS ROM boot CD32 discs, and how many titles work with it? | low — whether the console can start without the original firmware |
 | [U-4960](U-4960-cd32-ec020-reserved-extension-words.md) | cd32 | 68EC020 effective addresses | What does the processor do with a full extension word whose fields hold reserved values? | low — only software errors or protection code would use them |
 | [U-4961](U-4961-cd32-cia-clock-details.md) | cd32 | 8520 CIA | What does the 8520 do in the single clocks around a register access: start and load delay, a flag that arrives while ICR is read, and an alarm that is written equal to the counter? | medium — short timer delays and polling loops can be one or two clocks off |
 | [U-4962](U-4962-cd32-blitter-corner-cases.md) | cd32 | Blitter | Which bits enter BLTBDAT from the left when the processor writes it, in which direction is the line texture read, and what do DOFF and both fill bits together do? | low — textured lines and blits with a preloaded, shifted B register |
+| [U-4963](U-4963-cd32-akiko-chip-ram-dma.md) | cd32 | Akiko DMA | How does Akiko get its accesses to Chip RAM: does it take the place of the processor, and does it ever win against the Blitter? | medium — processor and Blitter speed while a disc is read |
+| [U-4964](U-4964-cd32-cia-access-phase.md) | cd32 | 8520 CIA bus access | At which phases of the E clock does the CD32 accept a processor access to a CIA, and when does the bus cycle end? | medium — delay loops made of CIA reads run at the wrong speed |
+| [U-4965](U-4965-cd32-ec020-reserved-second-word-bits.md) | cd32 | 68EC020 decoder | What does the processor do when a reserved bit of a second instruction word is set? | low — only software errors or protection code would use them |
+| [U-4966](U-4966-cd32-pot-pin-charge-times.md) | cd32 | Paula pot pins | How fast do the pot pins of the CD32 change level, and what does the counter of a pin that is an output do? | low — a pad read that switches pin 5 and reads at once could differ |
+| [U-4967](U-4967-cd32-fetch-restart-in-a-line.md) | cd32 | Alice bit-plane DMA | What does Alice fetch when bit-plane DMA or the vertical window goes off and on again within one line? | low — programs that switch bit-plane DMA in the middle of a line |
+| [U-4968](U-4968-cd32-dma-writes-and-blank-lines.md) | cd32 | Alice DMA registers and vertical blank | Does a register write one slot before the DMA access that uses it work, and which lines have which vertical blank strobe? | low — programs that write a DMA pointer while its channel runs, and sprites in the first visible line of NTSC |
+| [U-4969](U-4969-cd32-button-pull-ups.md) | cd32 | controller ports | Which mice and joysticks pull their second and third button pins up? | low — a program that does not drive the pot pins first could read a button as held |
 | [U-5001](U-5001-ppc603-pvr-revision.md) | pippin | PowerPC 603 core | Which PowerPC 603 revision is fitted to the Pippin consoles, and what does the processor version register read? | low — the ROM may branch on the revision |
 | [U-5002](U-5002-ppc603-instruction-test-vectors.md) | pippin | PowerPC 603 core | Is there a public per-instruction test vector set for the 32-bit PowerPC user and supervisor instruction sets? | medium — test plan of the core |
-| [U-5003](U-5003-ppc603-tlb-replacement-rule.md) | pippin | PowerPC 603 MMU | Which rule maintains the per-set replacement choice that the 603 reports in SRR1[WAY] on a TLB miss? | medium — which entry a miss handler overwrites; visible only through timing and miss counts |
-| [U-5004](U-5004-ppc603-tlbia.md) | pippin | PowerPC 603 core | Does the PowerPC 603 implement tlbia, or is it an illegal instruction? | low — only if system software uses it |
-| [U-5005](U-5005-ppc603-reservation.md) | pippin | PowerPC 603 core | What is the granularity of the lwarx reservation address on the 603, and which events clear the reservation? | low — multiprocessing idioms in system software |
+| [U-5003](U-5003-ppc603-tlb-replacement-rule.md) | pippin | PowerPC 603 MMU | Does loading a TLB entry with tlbld or tlbli count as a use of its way on the 603? | low — which entry a miss handler overwrites; visible only through timing and miss counts |
+| [U-5004](U-5004-ppc603-tlbia.md) | pippin | PowerPC 603 core | Does the PowerPC 603 implement tlbia, or is it an illegal instruction? | resolved — only if system software uses it |
+| [U-5005](U-5005-ppc603-reservation.md) | pippin | PowerPC 603 core | What is the granularity of the lwarx reservation address on the 603, and which events clear the reservation? | resolved — multiprocessing idioms in system software |
 | [U-5006](U-5006-ppc603-reserved-bits.md) | pippin | PowerPC 603 decode | Which instructions with a non-zero reserved field does the 603 execute, and which does it reject as illegal? | low — malformed encodings only |
-| [U-5007](U-5007-ppc603-rfi-msr-bits.md) | pippin | PowerPC 603 exceptions | Which machine state register bits does rfi restore from SRR1 on the 603, and does it clear TGPR and POW? | medium — return from the TLB miss handlers |
-| [U-5008](U-5008-ppc603-direct-store-segment.md) | pippin | PowerPC 603 MMU | What does the 603 raise for an access to a segment whose T bit is set? | low — not expected on this machine |
+| [U-5007](U-5007-ppc603-rfi-msr-bits.md) | pippin | PowerPC 603 exceptions | Which machine state register bits does rfi restore from SRR1 on the 603, and does it clear TGPR and POW? | resolved — return from the TLB miss handlers |
+| [U-5008](U-5008-ppc603-direct-store-segment.md) | pippin | PowerPC 603 MMU | Which bus transfers does the 603 make for a data access to a segment whose T bit is set? | low — not expected on this machine |
 | [U-5009](U-5009-ppc603-divide-undefined-result.md) | pippin | PowerPC 603 core | What value does the 603 leave in rD after a divide by zero or 0x80000000 / -1? | low — software that reads the undefined quotient |
 | [U-5010](U-5010-ppc603-page-crossing-store.md) | pippin | PowerPC 603 core | Can a misaligned store that crosses a page boundary write the first page before a miss or fault on the second page is taken? | low — restart of faulting unaligned stores |
 | [U-5011](U-5011-ppc603-undefined-fpr-halves.md) | pippin | PowerPC 603 core | What does the 603 leave in the upper half of frD after mffs, fctiw and fctiwz, and in FPRF after the last two? | low — software that stores the whole register and reads the upper word |
-| [U-5012](U-5012-ppc603-non-ieee-mode.md) | pippin | PowerPC 603 core | Which results change on the 603 when FPSCR[NI] is set? | low — software that sets NI for speed and depends on denormals being flushed |
+| [U-5012](U-5012-ppc603-non-ieee-mode.md) | pippin | PowerPC 603 core | Does the 603 with FPSCR[NI] set treat denormal operands as zero, and which status bits does a flushed result set? | low — software that sets NI for speed and depends on denormals being flushed |
 | [U-5013](U-5013-ppc603-estimate-tables.md) | pippin | PowerPC 603 core | Which bits do fres and frsqrte return on the 603? | medium — software that uses the estimates without refining them, or that compares results bit by bit |
+| [U-5014](U-5014-ppc603-wide-single-operands.md) | pippin | PowerPC 603 core | What does the 603 return for a single-precision multiplication whose operands do not fit binary32? | low — software that feeds double-precision values to single-precision instructions |
+| [U-5015](U-5015-ppc603-multiply-clocks.md) | pippin | PowerPC 603 core | Which operands make a multiply take each of its possible clock counts? | low — timing of code dominated by multiplies |
 | [U-5020](U-5020-pippin-clock-tree.md) | pippin | Pippin board clocks | What are the crystal frequencies of the Pippin board and the processor-to-bus clock ratio? | high — rate of the time base and decrementer, and every device clock |
-| [U-5021](U-5021-pippin-memory-map.md) | pippin | Pippin board memory map | What is the physical memory map of the Pippin: the I/O base, the offset of each device, and the mirrors of RAM and ROM? | high — bus decode; nothing past the first ROM instructions runs without it |
-| [U-5022](U-5022-pippin-ram-per-model.md) | pippin | Pippin models | How much RAM is on the board of the @WORLD and the KMP 2000, and how does the ROM size memory? | medium — machine models and the memory option |
+| [U-5021](U-5021-pippin-memory-map.md) | pippin | Pippin board memory map | Is the memory map of the reference emulator that of the Pippin hardware? | low — registers or mirrors that the reference does not decode |
+| [U-5022](U-5022-pippin-ram-per-model.md) | pippin | Pippin models | How much RAM is on the board of the @WORLD and the KMP 2000, and how does a RAM bank repeat inside its 16 MB window? | medium — machine models and the memory option |
+| [U-5023](U-5023-pippin-video-interrupt.md) | pippin | Pippin interrupts | Which input of the I/O controller does the video controller drive? | medium — vertical-blank interrupt |
+| [U-5024](U-5024-pippin-dma-descriptor.md) | pippin | Pippin DMA | Which parts of the descriptor-based DMA engine does the I/O controller of the console implement? | medium — SCSI and audio transfers |
 | [U-5025](U-5025-pippin-unmapped-access.md) | pippin | Pippin board bus | What does the board do for an access no device answers, and for a write to ROM? | medium — the ROM probes for devices by touching their addresses |
+| [U-5026](U-5026-pippin-interrupt-event-latch.md) | pippin | Pippin interrupts | Does an event of the interrupt controller stay latched in native mode when its source falls before software clears it? | medium — short interrupt pulses |
+| [U-5027](U-5027-pippin-host-bridge-registers.md) | pippin | Pippin host bridge | What do the configuration header of the I/O controller, the address register and the pins of the memory controller read as? | low — probes at boot |
+| [U-5028](U-5028-via6522-source-differences.md) | pippin | 6522 VIA | Where the 6522 data sheets and the reference emulator differ, and what does the chip do in the single clocks around an access? | low — timer 1 read back after a one-shot, pulse counting, and the shift register while it is disabled |
+| [U-5029](U-5029-adb-collision-details.md) | pippin | Apple Desktop Bus | What does the host receive when two devices at one address answer with a different number of bytes, and do Apple's own devices send a random number in register 3? | low — only matters while two devices share an address |
+| [U-5030](U-5030-scc8530-clock-details.md) | pippin | 8530 serial controller | How many clocks pass between an access to the 8530 and its effect, and what happens to a pending interrupt when its enable bit is cleared and set again? | low — a driver that polls right after a write can see a bit change too early |
+| [U-5031](U-5031-cuda-handshake-details.md) | pippin | Cuda microcontroller | How long does the Cuda wait between the handshake lines and its shift clock, what are its settings after a reset, and what do the commands without a described effect do? | medium — a driver with a short time limit could give up, or read a setting it did not write |
 | [U-5040](U-5040-pippin-video-timing.md) | pippin | Pippin video | What are the dot clocks, line and frame totals and active windows of the VGA, NTSC and PAL outputs? | high — frame rate, blanking interrupt time, time base of the whole machine |
 | [U-5041](U-5041-pippin-convolution-filter.md) | pippin | Pippin video | What are the weights of the convolution filter on interlaced output, which depths use it, and how is it switched? | medium — the television picture |
 | [U-5042](U-5042-pippin-colour-table.md) | pippin | Pippin video | How wide are the colour table entries, and is the table also used as a gamma table in 16-bit mode? | low — exact colours |
-| [U-5043](U-5043-pippin-framebuffer-registers.md) | pippin | Pippin video | Which registers hold the frame-buffer address, the row length and the pixel depth? | high — the first picture |
-| [U-5100](U-5100-n64-vr4300-fpu-unimplemented-operation.md) | n64 | VR4300 FPU | Which operand classes raise the unimplemented-operation exception on the VR4300, per floating-point instruction? | high — arithmetic on denormals and NaNs must trap exactly as hardware does, or software handlers never run |
+| [U-5043](U-5043-pippin-framebuffer-registers.md) | pippin | Pippin video | How is the frame-buffer address scaled in its register, and what do the undecoded control bits do? | medium — the picture when the buffer does not start at the beginning of the memory |
+| [U-5055](U-5055-pippin-disc-scsi-controller.md) | pippin | Pippin SCSI | Which SCSI controller of the I/O controller has the CD-ROM drive, and is the other one fitted? | medium — boot from disc |
+| [U-5057](U-5057-scsi-cd-drive-times.md) | pippin | SCSI CD drive | What are the seek, start-up and command times of the drives, and what does MODE SELECT do with fixed bits? | medium — loading times |
+| [U-5058](U-5058-pippin-dma-bus-time.md) | pippin | I/O controller, DMA channels | How long does a DMA channel hold the memory bus for a descriptor and for data, and which channel goes first? | low — a program that polls the end of a DMA command sees it a few clocks early, and the processor is not slowed down |
+| [U-5059](U-5059-mesh-details.md) | pippin | MESH SCSI controller | Which commands of the MESH report that they are done, how long do its steps take, and what does its ID register read? | medium — a driver that waits for a report that never comes, or meets one it does not expect, stops at the first SCSI command |
+| [U-5066](U-5066-pippin-applejack.md) | pippin | Controller ports | Which address, handler IDs, report lengths and trackball resolution does a real AppleJack have? | medium — the driver in the ROM reads these; a wrong length or handler ID leaves the controller a plain mouse |
+| [U-5080](U-5080-pippin-flash-storage.md) | pippin | Pippin flash | How is the 128 KB flash wired, and how does the system software use it? | medium — saved data |
+| [U-5100](U-5100-n64-vr4300-fpu-unimplemented-operation.md) | n64 | VR4300 FPU | Which operand classes raise the unimplemented-operation exception on the VR4300, per floating-point instruction? (answered) | resolved — only a run of the test suite on the finished system remains |
 | [U-5101](U-5101-n64-vr4300-cp0-write-latency.md) | n64 | VR4300 CP0 | How many instructions after a move to CP0 does each register's new value take effect, as software observes it? | medium — interrupt enable and address-space changes one instruction early or late; optional test-ROM sets probe it |
 | [U-5102](U-5102-n64-vr4300-random-sequence.md) | n64 | VR4300 CP0 | Does an instruction that stalls the pipeline step the `Random` register once, or once per clock? | low — software that uses `Random` as a noise source; random translation-buffer replacement |
 | [U-5103](U-5103-n64-vr4300-bus-timing.md) | n64 | VR4300 bus | How many RCP clocks do a single read, a single write and a cache-line refill take on the processor bus of the console? | medium — the cost of uncached code and of cache misses sets the speed of every game in the Exact profile |
-| [U-5104](U-5104-n64-vr4300-reserved-encodings.md) | n64 | VR4300 | What do the coprocessor 2 load and store forms do when `Status.CU2` is set? | low — test ROMs probe these; no retail title is known to depend on them |
+| [U-5104](U-5104-n64-vr4300-reserved-encodings.md) | n64 | VR4300 | What do the coprocessor 2 load and store forms do when `Status.CU2` is set, and what do the `CACHE` codes without a documented operation do? | low — test ROMs probe these; no retail title is known to depend on them |
 | [U-5105](U-5105-n64-vr4300-undefined-integer-results.md) | n64 | VR4300 integer unit | What do 32-bit operations other than `SRA` give on the VR4300 for operands that are not sign-extended? | low — software that does this by accident depends on what the silicon does; no title is known to |
 | [U-5106](U-5106-n64-lwr-upper-half.md) | n64 | VR4300 integer unit | Does a partial LWR leave bits 63..32 of the register unchanged when the processor uses 32-bit addressing? | low — only 64-bit code that reads the upper half after a partial LWR can tell; the usual LWL and LWR pair always ends sign-extended |
+| [U-5107](U-5107-n64-vr4300-cfc1-other-registers.md) | n64 | VR4300 FPU | What does `CFC1` return for a control register other than 0 and 31? | low — only registers 0 and 31 exist; no released software is known to read another |
 | [U-5120](U-5120-n64-rsp-reciprocal-tables.md) | n64 | RSP vector unit | What rule generates the two 512-entry tables of the RSP's reciprocal and inverse-square-root instructions? (answered) | resolved — only a run of the test suite on the finished system remains |
 | [U-5121](U-5121-n64-rsp-reserved-opcodes.md) | n64 | RSP | What do the reserved scalar opcodes do on the RSP? | low — no known microcode uses them; test ROMs may |
 | [U-5122](U-5122-n64-rsp-pipeline-timing.md) | n64 | RSP | Which RSP pipeline effects can the main processor observe: the delay of halt and single step, reads of the program counter while running, and DMA started while the core runs? | medium — synchronisation between the two processors in the Exact profile |
+| [U-5123](U-5123-n64-rsp-reset-state.md) | n64 | RSP | Is the signal processor halted after power-up and after a reset, and what does SP_STATUS read then? | low — the boot code writes the status before it uses the core |
 | [U-5135](U-5135-n64-rdp-command-timing.md) | n64 | RDP | When do the busy bits of `DP_STATUS` clear relative to the pixels a command writes, and how long does each drawing and loading command take? | medium — games poll the status bits; frame-buffer reads by the processor race with drawing |
 | [U-5136](U-5136-n64-rdp-texture-load-edge-cases.md) | n64 | RDP texture memory | How do the load commands behave at their edges: wrap-around of texture memory, odd widths, and loads whose format differs from the tile's? | medium — textures of a few titles; the GPU reference renderer lists these as gaps |
 | [U-5137](U-5137-n64-rdp-chroma-key.md) | n64 | RDP colour combiner | What exactly does the chroma-key path of the colour combiner compute? | low — few titles enable it; the GPU reference renderer lists it as a gap |
 | [U-5138](U-5138-n64-rdp-reserved-opcodes.md) | n64 | RDP commands | Do all RDP command opcodes without a name act as one-word no-operations? | low — a wrong length would desynchronise the rest of a command list; no retail microcode is known to emit them |
 | [U-5139](U-5139-n64-rdp-flush-pending-transfer.md) | n64 | RDP interface | Does the flush flag of `DP_STATUS` also drop a command transfer that waits for the running one? | low — software uses the flag to reset a stuck transfer; it normally writes new addresses afterwards |
+| [U-5140](U-5140-n64-rdp-noise.md) | n64 | RDP noise source | Which bits of the noise registers do the dither and the alpha comparison use, which step does each pixel see outside one-cycle mode, and do the registers always run on the RCP clock? | low — the noise pattern on screen differs; nothing else depends on it |
+| [U-5141](U-5141-n64-rdp-rectangle-shade.md) | n64 | RDP rectangles | Which shade and depth do the pixels of a rectangle have when the mode uses them? | low — only a rectangle whose mode takes shade or pixel depth shows it |
+| [U-5142](U-5142-n64-rdp-status-pairs.md) | n64 | RDP | What does a write to DP_STATUS with both the clear and the set bit of one flag do? | low — a program has no reason to write both |
+| [U-5143](U-5143-n64-rdp-loads-that-stop.md) | n64 | RDP texture memory | Which load commands stop the RDP on the console: loads from a 4-bit image, and palette loads of more than one row? | low — a program that did this on a console that stops would not run; a console that does not stop would show a picture where we show none |
 | [U-5155](U-5155-n64-vi-out-of-specification-values.md) | n64 | Video interface | What does the video interface output for register values outside the documented range: a width below 8, and the scale values the documentation lists as errata? | low — homebrew and test ROMs; retail titles use the documented values |
 | [U-5156](U-5156-n64-ai-dma-address-carry.md) | n64 | Audio interface | Under which exact condition does the audio DMA address carry defect occur, and what address is used afterwards? | medium — audio corruption that some software works around; without the defect the workaround itself could misbehave |
 | [U-5157](U-5157-n64-ai-length-writes.md) | n64 | Audio interface | What does a write to the audio length register do when two buffers are already held, and what does a length of zero do? | low — software waits for the full bit before it writes; a wrong rule shows only in software that does not |
 | [U-5158](U-5158-n64-si-word-transfers.md) | n64 | Serial interface | What do the 4-byte transfer registers of the serial interface do, and what do the memory address and the transfer registers read after a transfer? | low — no known software uses the 4-byte transfers or reads these registers |
+| [U-5159](U-5159-n64-rdram-current-and-ghost-words.md) | n64 | RDRAM | From which output current on can a memory module be read, and which words does a read without a module return? | low — the boot code searches the current itself; programs that read missing memory only look for its size |
+| [U-5160](U-5160-n64-ninth-bits-after-writes.md) | n64 | RDRAM | Which ninth bits do writes by the processor and by the transfers leave, and what do writes in the EBus mode store? | medium — coverage and depth of pixels that a program wrote without the RDP, so edges in the picture |
+| [U-5161](U-5161-n64-writes-above-the-map.md) | n64 | Memory map | Does a processor write to a physical address from 0x8000_0000 on stop the processor, as a read does? | low — only software with a wild pointer writes there |
+| [U-5162](U-5162-n64-vi-field-lines.md) | n64 | Video interface | In an interlaced picture, which line of each field is the first active one for an even and an odd start value, and which field lies higher on the screen? | medium — a wrong answer swaps or shifts the two fields of 480-line pictures by one row |
+| [U-5163](U-5163-n64-unknown-boot-codes.md) | n64 | PIF | Which seed and checksum do the lockout chips have that are not among the six known pairs, such as those of the disk drive and of arcade boards? | low — no retail cartridge is affected; the disk drive's own ROM and unsigned homebrew are |
+| [U-5164](U-5164-n64-registers-after-the-boot-rom.md) | n64 | PIF | Which values do the processor registers have at the end of the PIF boot ROM, other than the documented ones, and which of these does software read? | low — direct boot only; the boot ROM itself sets them |
 | [U-5165](U-5165-n64-pi-dma-odd-lengths.md) | n64 | Peripheral interface | How many bytes does a peripheral-interface DMA really transfer when the length is odd or the main-memory address is misaligned, and what do the registers read afterwards? | medium — some titles start transfers with odd lengths; a wrong count corrupts the bytes after the buffer |
 | [U-5166](U-5166-n64-pif-timing.md) | n64 | PIF | How long do a joybus frame, each transfer and the boot-phase window of the PIF take, in RCP clocks? | medium — input latency and the serial interrupt time; the boot window decides when a console without the terminate command halts |
 | [U-5167](U-5167-n64-pif-mpal-rom.md) | n64 | PIF firmware | Do MPAL consoles carry a third PIF boot ROM, and what is its SHA-1? | low — MPAL support only |
-| [U-5168](U-5168-n64-joybus-frame-overrun.md) | n64 | PIF joybus frame | Does a joybus frame end at byte 63 or byte 64 of PIF RAM, and what does the PIF do with a length byte that holds only a flag? | low — only malformed frames; test ROMs may probe it |
-| [U-5180](U-5180-n64-flashram-commands.md) | n64 | Cartridge FlashRAM | What are the command timings of the cartridge FlashRAM, and which manufacturer identifiers do games accept? | medium — saves of the titles that use FlashRAM; some check the identifier |
+| [U-5168](U-5168-n64-joybus-frame-overrun.md) | n64 | PIF joybus frame | Does a joybus frame end at byte 63 or byte 64 of PIF RAM, and what does the PIF do with a length byte that holds only a flag? | resolved — answered by the PIF firmware; a console check remains |
+| [U-5169](U-5169-n64-companion-chip-odd-accesses.md) | n64 | Memory map | Which addresses after 0x0408_0000 reach the program counter of the signal processor, and what does an uncached store of five to seven bytes write to a device other than main memory? | low — no known software does either |
+| [U-5170](U-5170-n64-vi-noise.md) | n64 | Video interface | Which generator gives the noise of the gamma dither in the video interface, and when does it advance? | low — the lowest bits of a dithered picture differ; nothing else depends on it |
+| [U-5171](U-5171-n64-short-challenge.md) | n64 | PIF | What does the lockout chip answer when a program asks for a challenge with fewer than 15 bytes in one of the two counts? | low — only software that sets the counts wrongly; no known program does |
+| [U-5180](U-5180-n64-flashram-commands.md) | n64 | Cartridge FlashRAM | How do the less documented FlashRAM chips differ, and which identifiers do games accept? | medium — saves of the titles that use FlashRAM; some check the identifier |
 | [U-5181](U-5181-n64-voice-unit-commands.md) | n64 | Joybus voice unit | What do joybus commands `0x09` to `0x0D` of the voice unit do? | low — two titles |
 | [U-5190](U-5190-n64-dd-seek-timing.md) | n64 | 64DD | What are the seek and transfer times of the 64DD by zone? | low — loading times and software that polls the drive |
 | [U-5200](U-5200-dc-sh4-exception-while-blocked.md) | dc | SH-4 exception model | What do EXPEVT, SSR, SPC, SGR and the on-chip modules hold after a general exception is raised while SR.BL is set? | medium — crash paths of programs that fault inside a handler; debugger reports |
@@ -2514,11 +2705,12 @@ see [README.md](README.md), which also explains the impact scale. Number ranges 
 | [U-5204](U-5204-dc-sh4-observable-timing.md) | dc | SH-4 timing | Which SH-4 timing detail can a program observe: cache misses, store-queue write-back, and the bus cost of each area as the boot ROM configures it? | medium — the Exact profile counts cycles per instruction without a cache or pipeline model |
 | [U-5205](U-5205-dc-sh4-fipr-ftrv-denormals.md) | dc | SH-4 FPU | What are the exact result bits of FIPR and FTRV, and how are denormalised operands and results handled with FPSCR.DN clear and set? | medium — geometry code of every 3D title uses the vector instructions |
 | [U-5206](U-5206-dc-sh4-mac-saturation-mach.md) | dc | SH-4 multiply-accumulate | What does MACH hold after a saturated MAC.W, and after a MAC.L with SR.S set? | low — programs that read MACH after a saturated accumulate |
-| [U-5207](U-5207-dc-sh4-sleep-wake-with-bl.md) | dc | SH-4 power-down | Does an interrupt end SLEEP while SR.BL is set, and is it then accepted? | medium — programs that sleep with interrupts blocked would never wake |
+| [U-5207](U-5207-dc-sh4-sleep-wake-with-bl.md) | dc | SH-4 power-down | Does an interrupt end SLEEP while SR.BL is set, and is it then accepted? | resolved — answered by an official manual; a console check remains |
 | [U-5208](U-5208-dc-sh4-fpu-early-traps.md) | dc | SH-4 FPU exceptions | For which operands does an enabled overflow, underflow or inexact exception trap before the result is known? | low — programs that enable FPU traps; the usual setting has them off |
-| [U-5220](U-5220-dc-holly-core-reset-and-reserved-bits.md) | dc | Holly CORE registers | Which reset values, reserved-bit read-backs and burst or SDRAM field layouts do the CORE registers have beyond the rows the skeleton asserts? | medium — boot ROM video set-up and register read-back tests |
-| [U-5221](U-5221-dc-ta-floating-colour-two-volumes.md) | dc | Tile accelerator | What does the tile accelerator do with a polygon whose control word asks for floating colour and the two-volume layout? | low — no documented vertex type; not expected in released software |
-| [U-5222](U-5222-dc-texture-mipmap-offsets-and-reserved-format.md) | dc | Holly textures | At which byte offset does each mip-map level start for 16-bit, palette and VQ textures, and how is texel format code 7 decoded? | medium — every mip-mapped texture |
+| [U-5209](U-5209-dc-sh4-equal-interrupt-levels.md) | dc | SH-4 interrupt controller | Where do GPIO, DMAC and REF stand in the order that resolves equal interrupt levels? | resolved — answered by the hardware manual |
+| [U-5220](U-5220-dc-holly-core-reset-and-reserved-bits.md) | dc | Holly CORE registers | What do the reserved bits and the trigger registers of the CORE return, and which reset values does the manual not print? | medium — boot ROM video set-up and register read-back tests |
+| [U-5221](U-5221-dc-ta-floating-colour-two-volumes.md) | dc | Tile accelerator | What does the tile accelerator do with a polygon whose control word asks for floating colour and the two-volume layout? | resolved — no documented vertex type; not expected in released software |
+| [U-5222](U-5222-dc-texture-mipmap-offsets-and-reserved-format.md) | dc | Holly textures | At which byte offset does each mip-map level start for 16-bit, palette and VQ textures, and how is texel format code 7 decoded? | resolved — answered by the system architecture document |
 | [U-5223](U-5223-dc-isp-tsp-internal-precision.md) | dc | Holly ISP and TSP | What are the internal precision and rounding of the depth compare, the colour interpolation, the texture filter and the blend? | high — the exact software renderer and the GPU renderer that must equal it |
 | [U-5224](U-5224-dc-ta-illegal-parameter-and-overflow.md) | dc | Tile accelerator | What does the tile accelerator do after an illegal parameter, and when the object list or the parameter area reaches its limit? | medium — error interrupts and display lists that exceed their buffers |
 | [U-5225](U-5225-dc-object-list-entry-code-110.md) | dc | Holly region array | How does the CORE read an object-list entry whose top three bits are 110? | low — hand-built object lists only |
@@ -2526,19 +2718,42 @@ see [README.md](README.md), which also explains the impact scale. Number ranges 
 | [U-5227](U-5227-dc-pvr2-sort-fog-dither-scaler.md) | dc | PowerVR2 renderer | What is the order of the per-pixel translucent sort for equal depths, how is the fog table interpolated, what is the dither pattern, and what filter does the scaler apply? | high — the exact software renderer is the picture reference |
 | [U-5228](U-5228-dc-pvr2-render-duration.md) | dc | PowerVR2 renderer | How long does a render take from the start-render write to each end-of-render interrupt? | medium — frame pacing of programs that wait for the end-of-render interrupt |
 | [U-5229](U-5229-dc-spg-event-positions.md) | dc | Holly sync generator | At which clock of the line do the VBlank interrupts fire, how long is each interlaced field, and when do SPG register writes act? | medium — raster effects, light-gun code, video mode changes |
+| [U-5230](U-5230-dc-vram-byte-writes.md) | dc | Holly texture memory | What does a byte write from the processor do to texture memory? | low — programs avoid byte writes because the documents forbid them |
+| [U-5231](U-5231-dc-picture-over-blanking.md) | dc | Holly video output | Is the picture cut where blanking starts, or does it cover the blanking? | medium — some homebrew video modes lose lines or columns at the edge |
+| [U-5232](U-5232-dc-ta-list-open-and-close.md) | dc | Tile accelerator | Which parameters open a list, and what does an end of list do when none is open? | medium — a program that waits for the end of an empty list could hang |
+| [U-5233](U-5233-dc-ta-block-sizes.md) | dc | Tile accelerator | How are object pointer blocks taken from the overflow area when the lists use different block sizes? | low — frames that overflow a tile list whose block size differs from the opaque list |
+| [U-5234](U-5234-dc-ta-mixed-clip-modes.md) | dc | Tile accelerator | Why do tile lists miss entries when one list mixes user clip modes? | low — lists that change the user clip mode between polygons |
+| [U-5235](U-5235-dc-sort-dma-malformed-blocks.md) | dc | Holly system bus | What does sort DMA do with a malformed block, and what does SB_SDSTAW show on the way? | low — programs with a broken link table, or that read the table address back |
+| [U-5236](U-5236-dc-yuv-converter-details.md) | dc | Tile accelerator | How does the YUV converter fill in chroma lines, and what does its macroblock count show at the end? | low — small colour differences in video, and programs that poll the count |
+| [U-5237](U-5237-dc-pvr2-lists-without-end.md) | dc | PowerVR2 renderer | What does the renderer do with a region array or an object list that never ends? | low — broken display lists only |
+| [U-5238](U-5238-dc-pvr2-edge-coverage.md) | dc | PowerVR2 renderer | Which pixels on an edge belong to a triangle, and what does the comparison with FPU_PERP_VAL do? | high — seams and double blending along shared edges; the GPU renderer must cover the same pixels |
+| [U-5239](U-5239-dc-pvr2-mip-level-and-bump-equations.md) | dc | PowerVR2 renderer | By which equations does the chip choose the mip-map level and compute the brightness of a bump map? | medium — mip-mapped, trilinear and bump-mapped polygons |
+| [U-5240](U-5240-dc-pvr2-exclusion-volumes-and-translucent-depth.md) | dc | PowerVR2 renderer | What does an exclusion volume do to the area flag, and does the sorted translucent pass change the depth buffer? | low — scenes with exclusion volumes, and tiles that are drawn in more than one pass |
+| [U-5241](U-5241-dc-texture-memory-written-during-a-render.md) | dc | PowerVR2 renderer | Which tiles of a running render see a write to texture memory, palette or fog table, or the render's own output? | low — programs that change texture memory while a render runs, and strip buffers |
+| [U-5242](U-5242-dc-frame-buffer-concat-bits-for-green.md) | dc | PowerVR2 video output | Which two bits of fb_concat extend the six bits of green in the 565 frame buffer format? | low — at most three steps of 255 in the green of a 565 picture, only with a non-zero fb_concat |
+| [U-5243](U-5243-dc-accumulation-buffers-at-tile-start.md) | dc | PowerVR2 renderer | What do the accumulation buffers hold when the renderer starts a new tile? | low — programs that read the secondary buffer, or blend the background, before they write the buffer in that tile |
 | [U-5250](U-5250-dc-aica-arm-clock.md) | dc | AICA sound processor | At what rate does the AICA clock its ARM7DI, and what instruction and memory timing does a sound driver observe? | medium — sound driver pacing and the interleave with the main processor |
 | [U-5251](U-5251-dc-aica-arm-aborts.md) | dc | AICA sound processor | What does the ARM7DI inside the AICA do on an access outside its memory and registers, and does anything on the board raise a data abort? | low — defensive behaviour only |
 | [U-5252](U-5252-dc-aica-envelope-filter-adpcm.md) | dc | AICA slots | What is the exact arithmetic of the amplitude envelope, the filter envelope, the low-pass filter and the ADPCM decoder? | high — every sound a title plays |
+| [U-5253](U-5253-dc-aica-register-access-details.md) | dc | AICA registers | What do write-only fields of the AICA read as, how do byte accesses of the ARM work, and does a higher interrupt replace the one that the ARM is handling? | low — sound drivers that read back registers or nest interrupts |
+| [U-5254](U-5254-dc-aica-loop-ends-and-interpolation.md) | dc | AICA slots | Which samples does a slot read at the ends of a loop, and what does it put out between two samples? | medium — clicks at the seam of looped sounds, the treble of every resampled sound |
+| [U-5255](U-5255-dc-aica-timer-prescaler-phase.md) | dc | AICA timers | Does a write to a timer register restart its prescaler, and when does the written count take effect? | low — up to one timer step of jitter in the tempo of a sound driver |
+| [U-5256](U-5256-dc-aica-mixer-precision.md) | dc | AICA mixer | How does the mixer combine the volumes of a slot, where does it round, and where does it limit the sum? | low — the last bits of every sound, and the shape of an overdriven output |
+| [U-5257](U-5257-dc-aica-noise-and-oscillator-phase.md) | dc | AICA slots | What generates the noise of a slot and of the oscillator, and when does the low-frequency oscillator restart? | low — wind, hits and vibrato in titles that use the chip's own noise or oscillator |
 | [U-5260](U-5260-dc-gdrom-disc-check-packets.md) | dc | GD-ROM drive | What do the two packets the boot ROM sends for its disc check ask for, and what does the drive answer for a GD-ROM, a MIL-CD and an ordinary CD? | high — no disc boots until the check is answered |
 | [U-5261](U-5261-dc-gdrom-drive-timing.md) | dc | GD-ROM drive | How long do spin-up, seeks and sector reads take, and which status phases can a program observe between a command and its completion interrupt? | medium — loading times, streaming audio and video, programs that poll the status |
 | [U-5262](U-5262-dc-gdrom-status-mode-replies.md) | dc | GD-ROM drive | What are the complete replies of the request status, request mode and request error packets, including defaults and reserved bytes? | medium — the boot ROM and system calls read these blocks |
 | [U-5270](U-5270-dc-maple-memory-unit-docked-replies.md) | dc | Maple memory unit | Do the docked memory unit's Maple replies come from its own firmware, so that a protocol-level model can differ from a real unit in timing or in corner cases? | medium — every save goes through this device |
 | [U-5271](U-5271-dc-maple-frame-timing.md) | dc | Maple transport | How long does a Maple frame take on the wire, what is the reply latency, and what happens when a transfer started at vertical blank runs past the next one or meets an undefined table pattern? | medium — input latency and the DMA-end interrupt instant |
 | [U-5272](U-5272-dc-maple-special-controllers.md) | dc | Maple special controllers | What are the device status blocks and condition formats of the fishing controller, the maracas controller and the twin stick? | low — three peripherals, a handful of titles |
-| [U-5280](U-5280-dc-board-oscillators.md) | dc | Board clocks | Which oscillators does the board carry, what are their exact frequencies, and are the processor, video and audio clocks derived from a common source? | medium — the rationals between the three time domains |
+| [U-5273](U-5273-dc-maple-reply-storage.md) | dc | Maple transport | What does the Maple host store after a reply that does not fill 32 bytes, and what when the reply address is outside the permitted range? | low — programs with a wrong reply address, or that read past a reply |
+| [U-5274](U-5274-dc-maple-controller-status-details.md) | dc | Maple controller | Which byte order do the two current fields have, how is the free status padded, and what does a controller answer to a malformed request? | low — programs that show the device status or send wrong requests |
+| [U-5280](U-5280-dc-board-oscillators.md) | dc | Board clocks | Which ratio does the clock generator apply to the 13.5 MHz crystal for the processor clock? | medium — the tick grid of ADR-0060 |
 | [U-5281](U-5281-dc-boot-rom-revisions.md) | dc | Boot ROM | Which boot ROM revisions does the first version accept, and what are their SHA-1 values? | high — no milestone can be checked without a pinned boot ROM |
 | [U-5282](U-5282-dc-flash-factory-partition.md) | dc | Flash ROM | What are the fields of the flash factory partition beyond region, language and broadcast standard, and which of them does the boot ROM validate? | medium — the generated flash image must be accepted by the boot ROM |
-| [U-5283](U-5283-dc-area-images-and-open-bus.md) | dc | Board address decode | What is the exact extent of the area images, and what does a read of an unmapped address return? | low — defensive behaviour of programs that probe hardware |
+| [U-5283](U-5283-dc-area-images-and-open-bus.md) | dc | Board address decode | What does a read of an unmapped address return, and does the sound memory repeat in its window? | low — defensive behaviour of programs that probe hardware |
+| [U-5284](U-5284-dc-flash-chip-details.md) | dc | Flash ROM | Which device code does the flash ROM of each board revision report, and what are the undefined status bits? | low — only programs that identify the chip |
+| [U-5285](U-5285-dc-general-port-pins.md) | dc | Board | What is connected to the general port pins of the processor other than the cable and broadcast standard pins? | medium — a program that reads these pins, perhaps the boot ROM, can take the wrong path |
 | [U-5300](U-5300-ngage-panel-refresh.md) | ngage | LCD panel | What is the refresh rate of the 176x208 panel, and does a frame-buffer update tear? | medium — presentation cadence; no game can read it |
 | [U-5303](U-5303-ngage-cycle-budget.md) | ngage | ARM920T time model | What are the cache-miss penalty and the execute-in-place speed of flash on this phone, so that the cycle budget per 64 Hz tick matches the hardware? | high — the speed of every title that does not pace itself by the tick |
 | [U-5310](U-5310-ngage-arm920t-manual-values.md) | ngage | ARM920T | Do the recalled ARM920T values (ID code, cache type, control bits that read as one, register reset values and write masks, cache geometry, ARM9TDMI cycle counts) match the manuals, and what does the macrocell do for the reserved permission encoding, the reserved domain value and the random cache replacement? | medium — the firmware-booting research machine and the time model; the product path does not execute CP15 accesses |
@@ -2556,9 +2771,15 @@ see [README.md](README.md), which also explains the impact scale. Number ranges 
 | [U-5420](U-5420-zeebo-interface-method-order.md) | zeebo | BREW interfaces | What is the exact method order and class identifier of each BREW interface a game can call (shell, file manager, file, display, bitmap, media, sound, HID, EGL, GL, thread, signal, sockets and the rest of the supported list)? | high — a wrong slot calls the wrong function; every interface table depends on it |
 | [U-5430](U-5430-zeebo-frame-post-and-pacing.md) | zeebo | Video | When is a posted frame taken by the display processor relative to the 60000/1001 Hz field, can a swap block, and what does a viewer see above 35 frames per second? | high — frame pacing of every game; the meaning of one frame in movies and run-ahead |
 | [U-5431](U-5431-zeebo-adreno-rasterisation-rules.md) | zeebo | Graphics core | Which rules does the Adreno 130 follow below the OpenGL ES specification: sub-pixel precision, fill rule details, the dither matrix, level-of-detail rounding, blend and 5:6:5 truncation order, texture decompression rounding, per-vertex fog precision? | high — pixel identity with the console; the definition of the exact software renderer |
+| [U-5432](U-5432-zeebo-pointer-to-surface-pixels.md) | zeebo | Graphics core | What does a pointer to the OpenGL ES colour buffer show and change: its pitch and row order, how long it stays valid across a post, when drawing must be finished, and is the buffer the same memory as the device bitmap? | medium — the points where queued drawing must be settled; games that mix 2D drawing with 3D |
+| [U-5433](U-5433-zeebo-graphics-memory-use.md) | zeebo | Graphics driver | How does the console's graphics driver divide its memory among textures, buffer objects and the surfaces, and at which request does it run out? | low — a title that fills the graphics memory and reacts to the error |
+| [U-5434](U-5434-zeebo-scaled-post-filter.md) | zeebo | Video | With which filter does the display processor scale a posted surface, and what does the display show around a destination smaller than itself? | medium — every pixel of a game that draws a smaller surface and lets the console scale it |
+| [U-5435](U-5435-zeebo-scaled-post-origin.md) | zeebo | Video | From which corner are the two rectangles of a scaled post measured? | medium — a picture in the wrong half of the display, or the wrong part of a surface |
 | [U-5440](U-5440-zeebo-audio-synthesis-and-mixing.md) | zeebo | Audio | What are the sample-level rules of the audio path: the MIDI wavetable and envelopes, the CMX and PMD players, sample-rate conversion, mixing, the 3D audio effects? | high — every game with sequenced music; integrity modes |
+| [U-5441](U-5441-mpeg2-layer3-intensity-stereo.md) | zeebo | MP3 decoder | Which intensity positions of MPEG-2 layer III are illegal, and which bands does intensity stereo cover in a mixed block? | low — MP3 files at 16, 22.05 and 24 kHz with intensity stereo, which common encoders do not write |
 | [U-5450](U-5450-zeebo-library-inventory.md) | zeebo | Preservation | Which titles were released in each region, in which versions, and which of them survive as verifiable copies (file list and hashes, provenance)? | high — scope of the compatibility work; what the importer must recognise |
 | [U-5451](U-5451-zeebo-system-software-identities.md) | zeebo | Firmware | Which system software versions shipped, with which hashes, and which hardware revisions exist? | low — only a low-level machine needs firmware; the replacement shell does not |
 | [U-5460](U-5460-zeebo-millisecond-clock-source.md) | zeebo | Timing | What drives the millisecond clocks an applet reads: tick period, granularity, and the documented difference in cost between the uptime call and the time-of-day call? | medium — pacing code in games reads it every frame |
 | [U-5461](U-5461-zeebo-watchdog-limit.md) | zeebo | Timing | How long may an event handler hold the processor before the platform declares the application crashed and resets? | medium — a game that sits near the limit must not be killed by us, and one that the console would kill should be reported |
+| [U-5462](U-5462-zeebo-event-loop-order.md) | zeebo | Timing | In which order does the event loop deliver an input event, a due timer, a resume callback and a media callback that are waiting at the same time? | medium — game logic that depends on input arriving before or after its frame timer |
 | [U-5470](U-5470-zeebo-motion-controller-report.md) | zeebo | Controllers | What is the HID report of the motion controller (axes, ranges, buttons, rate)? | low — the few titles that need it |

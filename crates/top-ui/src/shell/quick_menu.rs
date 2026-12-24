@@ -134,6 +134,8 @@ pub struct QuickMenuChoice {
 pub struct QuickMenu {
     selected: usize,
     open: bool,
+    /// The keypad item opens the on-screen keyboard instead.
+    screen_keyboard: bool,
 }
 
 /// One pass's navigation, from the keyboard and the controller.
@@ -146,6 +148,11 @@ struct Navigation {
 }
 
 impl QuickMenu {
+    /// Name the keypad item for a console that has a keyboard there.
+    pub fn set_screen_keyboard(&mut self, screen_keyboard: bool) {
+        self.screen_keyboard = screen_keyboard;
+    }
+
     /// The menu was put away: the next opening starts on Resume.
     pub fn close(&mut self) {
         self.open = false;
@@ -226,7 +233,12 @@ impl QuickMenu {
                     continue;
                 }
                 let selected = index == self.selected;
-                let button = egui::Button::selectable(selected, item.label())
+                let label = if item == QuickMenuItem::Keypad && self.screen_keyboard {
+                    t!("a8-console-screen-keyboard")
+                } else {
+                    item.label()
+                };
+                let button = egui::Button::selectable(selected, label)
                     .min_size(vec2(ui.available_width(), size::CONTROL))
                     .sense(Sense::CLICK);
                 let response = ui.add_enabled(enabled[index], button);

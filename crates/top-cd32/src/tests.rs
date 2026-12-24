@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Unit tests for the address decode and the pad.
+//! Unit tests for the address decode, Chip RAM and the pad.
 
-use crate::map::{Region, cia_register, custom_register, decode};
+extern crate std;
+
+use crate::CHIP_RAM_BYTES;
+use crate::map::{Region, UNANSWERED, cia_register, custom_register, decode};
 use crate::pad::{Buttons, Pad};
+use crate::ram::{ALL_LANES, read_long, read_word, write_long, write_word};
 use top_aga::regs::Reg;
 
 #[test]
@@ -87,4 +91,40 @@ fn pad_ignores_buttons_pressed_while_shifting() {
     pad.update(Buttons(0), false, false);
     let lines = pad.update(Buttons(Buttons::BLUE), false, false);
     assert!(lines.data);
+}
+
+#[test]
+fn chip_ram_answers_to_its_ends() {
+    let mut ram = std::vec![0; CHIP_RAM_BYTES];
+    write_long(&mut ram, 0, 0x0123_4567, ALL_LANES);
+    write_long(&mut ram, 0x1F_FFFC, 0x89AB_CDEF, ALL_LANES);
+    assert_eq!(read_long(&ram, 0), 0x0123_4567);
+    assert_eq!(read_word(&ram, 2), 0x4567);
+    assert_eq!(read_word(&ram, 0x1F_FFFE), 0xCDEF);
+    assert_eq!(ram[0x1F_FFFC], 0x89);
+    // One byte lane for each byte, the lowest address first.
+    write_long(&mut ram, 0, 0xAABB_CCDD, 0b1001);
+    assert_eq!(read_long(&ram, 0), 0xAA23_45DD);
+    write_word(&mut ram, 0x1F_FFFC, 0x1122);
+    assert_eq!(read_long(&ram, 0x1F_FFFF), 0x1122_CDEF);
+    // The chips have 21 address lines.
+    assert_eq!(read_word(&ram, 0x20_0000), 0xAA23);
+}
+
+#[test]
+fn nothing_answers_in_the_ranges_without_a_unit() {
+    assert!(decode(0x1F_FFFF, false).answers());
+    for (first, last) in [
+        (0x20_0000, 0xA7_FFFF),
+        (0xB8_8000, 0xB8_FFFF),
+        (0xBA_0000, 0xBD_FFFF),
+        (0xD0_0000, 0xDC_FFFF),
+        (0xE8_0000, 0xF7_FFFF),
+    ] {
+        assert!(!decode(first, false).answers(), "{first:#x}");
+        assert!(!decode(last, false).answers(), "{last:#x}");
+        assert!(decode(first - 1, false).answers(), "before {first:#x}");
+        assert!(decode(last + 1, false).answers(), "after {last:#x}");
+    }
+    assert_eq!(UNANSWERED, 0);
 }

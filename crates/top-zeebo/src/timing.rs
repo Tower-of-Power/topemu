@@ -65,10 +65,10 @@ pub const fn subcarrier(region: Region) -> Hz {
 /// Cost units in one field: `CPU_HZ * 1001 / 60000` = 8 808 800 exactly.
 pub const CPU_UNITS_PER_FIELD: u64 = CPU_HZ * FIELD_RATE.den / FIELD_RATE.num;
 
-/// The field boundary at or after `units` cost units since session start: where a frame
-/// posted at `units` becomes visible in the pacing model (plan D9; the real behaviour is
-/// U-5430).
+/// The field edge that shows a frame posted at `units` cost units since session start: the
+/// first one after it. A post on the tick of an edge comes after that edge (ADR-0062 §5.3), so
+/// it is shown one field later. When the console takes a frame is U-5430.
 #[must_use]
-pub const fn next_field_boundary(units: u64) -> u64 {
-    units.div_ceil(CPU_UNITS_PER_FIELD) * CPU_UNITS_PER_FIELD
+pub const fn field_edge_after(units: u64) -> u64 {
+    (units / CPU_UNITS_PER_FIELD + 1) * CPU_UNITS_PER_FIELD
 }
