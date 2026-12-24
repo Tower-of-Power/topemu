@@ -7,15 +7,16 @@
 //! extensions (`docs/research/zeebo/README.md` §2.5). Plan decision D8 makes that pipeline a
 //! component of its own: the state machine as the specification writes it, an exact
 //! software rasteriser that is the truth, and draw-list emission for a GPU renderer later.
-//! This cut holds the state only: [`consts`] (the enumerant values used by the state),
-//! [`limits`] (what this machine's implementation offered) and [`state`] (every table of
-//! the specification's state chapter as a savestate structure with its initial value).
-//! [`atitc`] decodes the vendor's compressed texture blocks.
-//! [`client`] holds the vertex array state and [`egl`] the surface and context state.
-//! [`set`] holds the setters that only check and store, and the error flag; [`matrix`] the
-//! matrix stacks and commands; [`parameter`] converts the argument types of the two forms of a
-//! command; [`array`] holds the vertex array commands and reads vertices. The other entry
-//! points, the transform and the rasteriser do not exist yet (phase G of the plan).
+//! The rasteriser does not exist yet (phase G of the plan). What there is:
+//!
+//! - State: [`state`] (every table of the specification's state chapter as a savestate
+//!   structure with its initial value), [`client`] (vertex arrays and buffer bindings), [`egl`]
+//!   (surface and context), [`consts`] (enumerant values) and [`limits`] (what this machine's
+//!   implementation offered).
+//! - Commands: [`set`] (those that only check and store, and the error flag), [`matrix`],
+//!   [`array`] (vertex arrays and draw checks) and [`buffer`]. [`parameter`] converts the
+//!   argument types of the fixed-point and float forms.
+//! - [`atitc`], the vendor's compressed texture blocks.
 //!
 //! # Numbered rules (choices the specification leaves to the implementation)
 //!
@@ -50,6 +51,10 @@
 //! 12. A draw with a negative first element is `INVALID_VALUE`, as §2.8 recommends.
 //! 13. Array data needs no alignment. The specification puts that duty on the program and does
 //!     not say what follows when it fails.
+//! 14. A buffer object created without data holds zeros; the specification leaves its
+//!     contents undefined. All buffers together are limited to the machine's memory
+//!     ([`limits::BUFFER_BYTES`]), so that the result does not depend on the host.
+//! 15. New buffer names are the lowest unused ones. The specification asks only for unused.
 //!
 //! # Open rules (what the specification leaves to the implementation)
 //!
@@ -118,8 +123,11 @@
     reason = "surface dimensions are small positive constants stored in the signed fields of the specification"
 )]
 
+extern crate alloc;
+
 pub mod array;
 pub mod atitc;
+pub mod buffer;
 pub mod client;
 pub mod consts;
 pub mod egl;
