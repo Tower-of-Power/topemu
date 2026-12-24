@@ -730,4 +730,17 @@ fn next_channel_names_the_channel_of_the_next_step() {
         }
         assert_eq!(served, 4);
     }
+    // Bus hold: channel 0 takes a demand transfer over between two units.
+    let mut dma = DmaState::new();
+    let mut bus = Bus::default();
+    program(&mut dma, 0, 4, 0x1234, 1);
+    program(&mut dma, 3, 4, 0x5678, 1);
+    dma.write(9, 1);
+    dma.write(15, 0);
+    dma.set_request(3, true);
+    assert_eq!(transfer(&mut dma, &mut bus).channel, 3);
+    assert_eq!(dma.next_channel(), Some(3));
+    dma.set_request(0, true);
+    assert_eq!(dma.next_channel(), Some(0));
+    assert_eq!(transfer(&mut dma, &mut bus).channel, 0);
 }

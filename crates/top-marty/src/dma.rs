@@ -13,9 +13,17 @@ use crate::memory::{Memory, Windows};
 
 /// Register offset of the board's high address byte.
 const HIGH_ADDRESS: u8 = 7;
+/// Register offset of the low byte of the controller's device control.
+const CONTROL: u8 = 8;
+/// Register offset of the status: requests in bits 7-4.
+const STATUS: u8 = 11;
+/// Device control bit: the request inputs are active low.
+const REQUEST_LOW: u8 = 0x40;
 
 /// Devices with a request line. The SCSI controller of channel 1 is absent,
-/// and nothing on the console requests channel 2, the printer.
+/// and nothing on the console requests channel 2, the printer: their inputs
+/// are inactive under either polarity (`choice`), so only software requests
+/// start those channels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     /// Floppy controller, channel 0.
@@ -57,27 +65,28 @@ pub trait Devices {
 ///
 /// The high bytes that the computers use for devices go to the console's
 /// windows. Any other value is ignored: the bus has 24 address lines.
-/// `single-source (Geartowns)`, U-4710.
+/// The list is `consensus`; the windows of 512 KiB repeat, so that an offset
+/// never leaves its window, `single-source (Marty_MiSTer)`, U-4710.
 #[must_use]
 pub const fn translate(high: u8, address: u32) -> u32 {
     let address = address & 0x00ff_ffff;
-    let base = match (high, address >> 20) {
+    let (base, size) = match (high, address >> 20) {
         // Video memory, two layers and one layer.
-        (0x80, 0) => 0xa0_0000,
-        (0x80, 1) => 0xb0_0000,
+        (0x80, 0) => (0xa0_0000, 0x10_0000),
+        (0x80, 1) => (0xb0_0000, 0x10_0000),
         // Sprite memory.
-        (0x81, 0) => 0xc0_0000,
+        (0x81, 0) => (0xc0_0000, 0x8_0000),
         // Expansion.
-        (0x40, 0) => 0xc8_0000,
+        (0x40, 0) => (0xc8_0000, 0x8_0000),
         // IC card, 16 MiB on the computers.
-        (0xc0, _) => 0xd0_0000,
+        (0xc0, _) => (0xd0_0000, 0x10_0000),
         // Operating system and dictionary ROM, fonts and settings, wave memory.
-        (0xc2, 0) => 0xe0_0000,
-        (0xc2, 1) => 0xf0_0000,
-        (0xc2, 2) => 0xf8_0000,
+        (0xc2, 0) => (0xe0_0000, 0x10_0000),
+        (0xc2, 1) => (0xf0_0000, 0x10_0000),
+        (0xc2, 2) => (0xf8_0000, 0x8_0000),
         _ => return address,
     };
-    (base + (address & 0x0f_ffff)) & 0x00ff_ffff
+    base | address & (size - 1)
 }
 
 /// The controller and the high address bytes.
@@ -124,6 +133,11 @@ impl Dma {
             HIGH_ADDRESS => self.high[self.selected()] = value,
             register => self.chip.write(register, value),
         }
+        // The polarity bit inverts all four inputs. The two without a device
+        // follow it, so that they never request.
+        let idle = self.chip.peek(CONTROL) & REQUEST_LOW != 0;
+        self.chip.set_request(1, idle);
+        self.chip.set_request(2, idle);
     }
 
     /// Channel that the register window shows. The chip reads it back one-hot.
@@ -167,7 +181,8 @@ impl Dma {
     /// Check a loaded state.
     #[must_use]
     pub fn valid(&self) -> bool {
-        self.chip.valid()
+        // The inputs of channels 1 and 2 are inactive.
+        self.chip.valid() && self.chip.peek(STATUS) & 0x60 == 0
     }
 }
 
