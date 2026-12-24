@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Tests computed by hand from the equations in the crate header.
+//! Tests computed by hand from the equations in the crate header, and vectors
+//! from an independent script.
 
 use crate::{
     AUDIO_BYTES, Coding, DATA_BYTES, FILTERS, GROUP_BYTES, PADDING_BYTES, PARAMETER_BYTES,
     Parameter, Predictor, ReservedRange, SAMPLES_PER_UNIT, Width, coded_sample, decode_unit,
-    parameter_index,
+    parameter_index, vectors,
 };
 
 const NO_FILTER: Parameter = Parameter {
@@ -215,4 +216,27 @@ fn a_unit_decodes_with_its_own_parameter() {
     group[12] = 0x0e;
     assert_eq!(decode(&group, ReservedRange::Nine), [24; SAMPLES_PER_UNIT]);
     assert_eq!(decode(&group, ReservedRange::Twelve), [3; SAMPLES_PER_UNIT]);
+}
+
+/// Decodes the cases of one table, on one channel, and compares them.
+fn check_vectors(width: Width, expected: &[[i16; SAMPLES_PER_UNIT]]) {
+    assert_eq!(expected.len(), 4 * (usize::from(width.max_range()) + 1));
+    let mut predictor = Predictor::RESET;
+    let parameters =
+        (0..=width.max_range()).flat_map(|range| (0..4).map(move |f| (f << 4) | range));
+    for (case, (parameter, expected)) in parameters.zip(expected).enumerate() {
+        let unit = case % width.units();
+        let mut group = [0; GROUP_BYTES];
+        group[parameter_index(width, unit)] = parameter;
+        group[PARAMETER_BYTES..].copy_from_slice(&vectors::DATA);
+        let output = decode_unit(&group, width, unit, ReservedRange::Nine, &mut predictor);
+        assert_eq!(&output, expected, "{width:?}, parameter {parameter:02X}");
+    }
+}
+
+/// Every filter with every valid range, for levels B and C and for level A.
+#[test]
+fn every_filter_and_range_matches_the_independent_script() {
+    check_vectors(Width::Four, &vectors::FOUR_BIT);
+    check_vectors(Width::Eight, &vectors::EIGHT_BIT);
 }
