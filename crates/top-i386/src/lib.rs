@@ -126,6 +126,7 @@ pub mod exception;
 pub mod paging;
 pub mod regs;
 pub mod table;
+mod x86;
 
 pub use bus::{Bus, Cycle, Purpose, Reply, cycles};
 pub use decode::{Instruction, Source, Stop, decode};

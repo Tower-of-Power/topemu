@@ -5,6 +5,7 @@
 
 use crate::regs::{Seg, gpr};
 use crate::table::{Form, Map, field_defined, form, lockable, memory_only};
+use crate::x86::{Base16, Disp16, Ea16, Index16, ea16};
 
 /// Longest instruction, prefixes included. A longer one raises a general
 /// protection fault \[1, section 9.8.13].
@@ -172,36 +173,27 @@ impl<S: Source> Reader<'_, S> {
         }
     }
 
-    /// 16-bit address forms \[1, table 17-2]. To be replaced by the shared
-    /// 8086-family library (`docs/research/marty/plan.md`, INT0-A).
-    fn address16(&mut self, mode: u8, rm: u8) -> Result<Address, Stop<S::Fault>> {
-        const BX: Option<u8> = Some(gpr::EBX as u8);
-        const BP: Option<u8> = Some(gpr::EBP as u8);
-        const SI: Option<u8> = Some(gpr::ESI as u8);
-        const DI: Option<u8> = Some(gpr::EDI as u8);
-        let (base, index) = match rm {
-            0 => (BX, SI),
-            1 => (BX, DI),
-            2 => (BP, SI),
-            3 => (BP, DI),
-            4 => (None, SI),
-            5 => (None, DI),
-            6 if mode == 0 => (None, None),
-            6 => (BP, None),
-            _ => (BX, None),
-        };
-        let displacement = match mode {
-            0 if rm == 6 => u32::from(self.word()?),
-            0 => 0,
-            1 => self.signed()?,
-            _ => u32::from(self.word()?),
+    /// 16-bit address forms, from the shared library.
+    fn address16(&mut self, form: Ea16) -> Result<Address, Stop<S::Fault>> {
+        let displacement = match form.disp {
+            Disp16::None => 0,
+            Disp16::Byte => self.signed()?,
+            Disp16::Word => u32::from(self.word()?),
         };
         Ok(Address {
-            base,
-            index,
+            base: match form.base {
+                Base16::None => None,
+                Base16::Bx => Some(gpr::EBX as u8),
+                Base16::Bp => Some(gpr::EBP as u8),
+            },
+            index: match form.index {
+                Index16::None => None,
+                Index16::Si => Some(gpr::ESI as u8),
+                Index16::Di => Some(gpr::EDI as u8),
+            },
             scale: 0,
             displacement,
-            segment: if base == BP { Seg::Ss } else { Seg::Ds },
+            segment: if form.stack { Seg::Ss } else { Seg::Ds },
             wide: false,
         })
     }
@@ -242,16 +234,6 @@ impl<S: Source> Reader<'_, S> {
             },
             wide: true,
         })
-    }
-
-    /// Address bytes of a `ModRM` byte that names memory.
-    fn memory(&mut self, byte: u8, wide: bool) -> Result<Address, Stop<S::Fault>> {
-        let (mode, rm) = (byte >> 6, byte & 7);
-        if wide {
-            self.address32(mode, rm)
-        } else {
-            self.address16(mode, rm)
-        }
     }
 }
 
@@ -328,7 +310,10 @@ pub fn decode<S: Source>(source: &mut S, big: bool) -> Result<Instruction, Stop<
     }
     let modrm = match modrm_byte {
         Some(byte) if in_memory => {
-            let mut address = reader.memory(byte, address32)?;
+            let mut address = match ea16(byte) {
+                Some(form) if !address32 => reader.address16(form)?,
+                _ => reader.address32(byte >> 6, byte & 7)?,
+            };
             if let Some(segment) = prefixes.segment {
                 address.segment = segment;
             }
