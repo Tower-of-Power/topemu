@@ -440,7 +440,6 @@ fn special_registers_and_privilege() {
         spr::SDR1,
         spr::SRR0,
         spr::SRR1,
-        spr::EAR,
         spr::DMISS,
         spr::DCMP,
         spr::HASH1,

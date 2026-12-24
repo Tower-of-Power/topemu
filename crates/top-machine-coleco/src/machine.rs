@@ -5,17 +5,24 @@ extern crate alloc;
 
 use alloc::sync::Arc;
 
-use top_core::System;
+use top_bus::{
+    Observer,
+    av::{Field, FieldWriter, FrameSink},
+};
+use top_core::{Exec, Rewind, RunOutcome, System};
 use top_state::{
-    Scratch, StateError,
+    Scratch, Slot,
     file::{self, Directory, LoadReport, MediaPolicy},
 };
+use top_time::{DomainId, Time};
 use top_z80::{Registers, Z80};
 
 use crate::{
-    Cartridge, Coleco, Config, ControllerBay, ControllerPort, LaunchError,
+    Cartridge, Coleco, Config, ControllerPort, FieldTarget, LaunchError,
     board::{Board, CPU_CONFIG},
-    run::{Wires, owner::KEY},
+    input::{ControllerInput, ControllerKind, InputError, Inputs},
+    output,
+    run::{self, MAX_CUT, Wires, owner::KEY},
     state::Parameters,
 };
 
@@ -28,6 +35,7 @@ pub struct Machine {
     pub(crate) cpu: Z80,
     pub(crate) board: Board,
     pub(crate) wires: Wires,
+    pub(crate) inputs: Inputs,
 }
 
 impl Machine {
@@ -48,6 +56,7 @@ impl Machine {
             cpu: Z80::new(CPU_CONFIG, Registers::power_on(), 0),
             board: Board::new(config, firmware, cartridge)?,
             wires: Wires::cold(),
+            inputs: Inputs::COLD,
         })
     }
 
@@ -65,19 +74,45 @@ impl Machine {
 
 /// Host access to a `ColecoVision` system at its published cut.
 pub trait ColecoExt {
-    /// Replace the controllers, or the contacts held on them.
+    /// Queue controller changes, all of them or none. Each reaches its
+    /// connector at its own tick; one at the cut is the first thing the next
+    /// run does. Changes of equal ticks keep the order given.
     ///
     /// # Errors
     ///
-    /// Refuses a provisional machine.
-    fn coleco_set_controllers(&mut self, bay: ControllerBay) -> Result<(), StateError>;
+    /// Refuses a tick before the cut or out of range, a batch that does not
+    /// fit the queue and a provisional machine.
+    fn coleco_push_inputs(&mut self, inputs: &[(Time, ControllerInput)]) -> Result<(), InputError>;
 
-    /// Turn the encoder on one connector by one quadrature step.
-    ///
-    /// # Errors
-    ///
-    /// Refuses a provisional machine.
-    fn coleco_turn(&mut self, connector: ControllerPort, forward: bool) -> Result<(), StateError>;
+    /// The unit on a connector once every queued change has been made.
+    fn coleco_controller(&self, connector: ControllerPort) -> ControllerKind;
+
+    /// Run to an exclusive target, delivering the picture and the 48 kHz
+    /// sound of the interval.
+    fn run_coleco_with_output<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind;
+
+    /// The next field boundary after the published cut, unless it lies
+    /// beyond the last tick this board can represent.
+    fn coleco_field_target(&self) -> Option<FieldTarget>;
+
+    /// Index of the next frame of the 48 kHz grid.
+    fn coleco_audio_position(&self) -> u64;
+
+    /// Close the raster of a field that has been run to its target. A field
+    /// entered part way, a gap or a short arena marks it incomplete.
+    fn coleco_finish_field<'a>(
+        &self,
+        field: FieldTarget,
+        writer: FieldWriter<'a>,
+    ) -> Option<Field<'a>>;
 
     /// Buffer length and directory entries of a state file.
     ///
@@ -114,20 +149,57 @@ pub trait ColecoExt {
 }
 
 impl ColecoExt for System<Coleco> {
-    fn coleco_set_controllers(&mut self, bay: ControllerBay) -> Result<(), StateError> {
-        self.access(&KEY).admit(|machine| {
-            *machine.board.controllers_mut() = bay;
-            Ok(())
-        })
+    fn coleco_push_inputs(&mut self, inputs: &[(Time, ControllerInput)]) -> Result<(), InputError> {
+        let cut = self.cut();
+        let mut queued = self.machine().inputs;
+        for &(at, input) in inputs {
+            if at.domain != DomainId::Md || !(cut.edge..=MAX_CUT).contains(&at.edge) {
+                return Err(InputError::Time);
+            }
+            queued.insert(at.edge, input)?;
+        }
+        self.access(&KEY)
+            .admit(|machine| {
+                machine.inputs = queued;
+                Ok(())
+            })
+            .map_err(InputError::State)
     }
 
-    fn coleco_turn(&mut self, connector: ControllerPort, forward: bool) -> Result<(), StateError> {
-        let at = self.cut().edge;
-        self.access(&KEY).admit(|machine| {
-            machine.board.turn(connector, forward, at);
-            machine.settle_host(at);
-            Ok(())
-        })
+    fn coleco_controller(&self, connector: ControllerPort) -> ControllerKind {
+        let machine = self.machine();
+        machine
+            .inputs
+            .kind_after(&machine.board.controllers(), connector)
+    }
+
+    fn run_coleco_with_output<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind,
+    {
+        run::run_with_output(self, exec, target, recovery, output)
+    }
+
+    fn coleco_field_target(&self) -> Option<FieldTarget> {
+        output::field_target(self)
+    }
+
+    fn coleco_audio_position(&self) -> u64 {
+        self.machine().board.latches().mixer.index()
+    }
+
+    fn coleco_finish_field<'a>(
+        &self,
+        field: FieldTarget,
+        writer: FieldWriter<'a>,
+    ) -> Option<Field<'a>> {
+        output::finish_field(self, field, writer)
     }
 
     fn coleco_file_requirements(

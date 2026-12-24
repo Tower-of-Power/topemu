@@ -22,6 +22,14 @@ const FIELD: u64 = GbTimebase::FIELD;
 const LINE: u64 = GbTimebase::LINE;
 const M_CYCLE: u64 = 16;
 
+#[test]
+fn output_wrappers_forward_views() {
+    top_bus::av::assert_forwards_views(|sink, produce| produce(&mut StandaloneOutput(sink)));
+    top_bus::av::assert_forwards_views(|sink, produce| {
+        produce(&mut PixelBatcher::new(&mut StandaloneOutput(sink)));
+    });
+}
+
 /// Minimal project-authored 256-byte boot stub matching `testroms/gb/boot_stub.asm`.
 /// Contains zero vendor or Nintendo logo bytes.
 fn make_boot_stub(boot_a: u8) -> Box<[u8]> {

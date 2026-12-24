@@ -107,6 +107,10 @@ mod beam_tests;
 #[cfg(test)]
 mod memory_tests;
 #[cfg(test)]
+mod program_tests;
+#[cfg(test)]
+mod programs;
+#[cfg(test)]
 mod render_tests;
 #[cfg(test)]
 mod tests;

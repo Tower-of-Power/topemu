@@ -30,4 +30,4 @@ On the board, select an axis once, then read `$A000` repeatedly while the pen mo
 
 ## Current implementation choice
 
-The register follows the pen after the conversion, and keeps the previous value during it (`crates/top-cart/src/sms/tablet.rs:235-244`).
+The register follows the pen after the conversion, and keeps the previous value during it (`crates/top-cart/src/sms/tablet.rs:238-247`).

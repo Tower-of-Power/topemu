@@ -6,9 +6,12 @@
 //! of scope. (official \[1])
 //!
 //! **Status:** skeleton. This crate holds the register map and the bit
-//! fields. The parameter, region, object-list and texture formats are in
-//! `top-pvr2-format`, which the renderer shares. Nothing here bins or raises
-//! an interrupt yet.
+//! fields, the interrupt block (`sb.rs`), the sync generator (`spg.rs`), the
+//! window of the video output (`vo.rs`) and the two paths into texture memory
+//! (`vram.rs`).
+//! The parameter, region, object-list and texture formats are in
+//! `top-pvr2-format`, which the renderer shares. The tile accelerator reads
+//! its input (`ta.rs`) but does not bin anything yet.
 //!
 //! ## Overview
 //!
@@ -49,8 +52,8 @@
 //! | `005F7400–005F74FF` | G1 bus: GD-ROM DMA and bus timing | not in this skeleton |
 //! | `005F7800–005F7CFF` | G2 bus: DMA channels and bus timing | not in this skeleton |
 //! | `005F8000–005F9FFF` | `PowerVR2` CORE registers | `core_regs.rs` |
-//! | `04000000–047FFFFF` | Texture memory, 64-bit access path, 8 MiB | `top-pvr2-format` |
-//! | `05000000–057FFFFF` | Texture memory, 32-bit access path, 8 MiB | `top-pvr2-format` |
+//! | `04000000–047FFFFF` | Texture memory, 64-bit access path, 8 MiB | `vram.rs` |
+//! | `05000000–057FFFFF` | Texture memory, 32-bit access path, 8 MiB | `vram.rs` |
 //! | `10000000–107FFFFF` | TA FIFO: polygon path | `ta.rs` |
 //! | `10800000–10FFFFFF` | TA FIFO: YUV converter path | `ta.rs` |
 //! | `11000000–11FFFFFF` | TA FIFO: direct texture path | `ta.rs` |
@@ -80,6 +83,7 @@
 //! - U-5220: reset values and field layouts this skeleton does not assert.
 //! - U-5221: floating colour with two volumes.
 //! - U-5222: mip-map level offsets for VQ and palette textures.
+//! - U-5232: what opens and closes a tile accelerator list.
 //! - U-5223: internal depth and colour precision of the ISP and the TSP.
 //!
 //! ## References
@@ -100,4 +104,7 @@
 
 pub mod core_regs;
 pub mod sb;
+pub mod spg;
 pub mod ta;
+pub mod vo;
+pub mod vram;

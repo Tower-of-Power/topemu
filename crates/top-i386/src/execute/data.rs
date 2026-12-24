@@ -9,7 +9,7 @@
 //!    signed byte. CMP computes subtraction flags with a read-only operand
 //!    \[1, `ADC`, `SBB`, `CMP`].
 //! 2. TEST discards the AND result. OR, AND, XOR and TEST clear CF and OF.
-//!    The shared ALU also clears undefined AF (inferred)
+//!    They also clear AF, which the manual leaves undefined \[2]
 //!    \[1, `OR`, `AND`, `XOR`, `TEST`].
 //! 3. INC and DEC preserve CF. NOT preserves all flags. NEG subtracts
 //!    the operand from zero so that CF indicates a nonzero operand
@@ -18,18 +18,21 @@
 //!    LOCK. The accumulator exchange at 90h leaves the state alone
 //!    apart from advancing EIP \[1, `XCHG`].
 //! 5. MOV with a direct offset uses the address size for the offset and
-//!    defaults to DS. Segment MOV transfers a word. When 8Ch names a
-//!    general register, its high half stays unchanged (inferred) \[1, `MOV`].
+//!    defaults to DS. Segment MOV transfers a word in memory. When 8Ch
+//!    names a general register, a 32-bit operand size clears its high half
+//!    \[2] \[1, `MOV`].
 //! 6. LEA computes the offset at the address size, then truncates or
 //!    zero-extends to the operand size. It never checks a segment limit.
 //!    XLAT adds unsigned AL to BX or EBX, wraps at the address size, and
 //!    reads one byte through DS or its override \[1, `LEA`, `XLAT`].
 //! 7. CBW/CWDE extend AL/AX into AX/EAX. CWD/CDQ fill DX/EDX with the
 //!    accumulator's sign. SAHF copies five flags. LAHF supplies the
-//!    reserved bits of AH as 0, 0, 1 at bits 5, 3, 1 (inferred)
+//!    reserved bits of AH as 0, 0, 1 at bits 5, 3, 1 \[2]
 //!    \[1, `CBW`, `CWD`, `SAHF`, `LAHF`, 2.3.4].
 //! 8. Far loads take an operand-sized offset followed by a word selector.
-//!    Both registers commit after the selector load succeeds \[1, `LGS`].
+//!    The offset is read before the selector is checked, and a 16-bit
+//!    address wraps between them \[2]. Both registers commit after the
+//!    selector load succeeds \[1, `LGS`].
 //! 9. `SETcc` writes a byte independent of the operand size. MOVZX and MOVSX
 //!    extend a byte or word to the operand size \[1, `SETcc`, `MOVZX`, `MOVSX`].
 //! 10. CMC, CLC and STC touch only CF. CLD and STD touch only DF
@@ -43,10 +46,12 @@
 //!
 //! \[1] Intel, *80386 Programmer's Reference Manual* (1986), section 17.2.2
 //! and the sections cited above. See the crate references for the edition.
+//!
+//! \[2] `single-source (SingleStepTests)`: every vector of a 386EX agrees.
 
 use top_x86::{AF, CF, PF, SF, Width, ZF, binary, logic, step, sub};
 
-use super::{Checked, Effect, Execution, Exit, Target};
+use super::{Checked, Effect, Execution, Target, UNKNOWN};
 use crate::access::Intent;
 use crate::bus::Bus;
 use crate::decode::Place;
@@ -112,7 +117,7 @@ impl<B: Bus> Execution<'_, '_, B> {
             (Map::Two, 0xb4) => self.load_far(Seg::Fs)?,
             (Map::Two, 0xb5) => self.load_far(Seg::Gs)?,
             (Map::Two, 0xb6 | 0xb7 | 0xbe | 0xbf) => self.move_extend(opcode, reg)?,
-            _ => return Err(Exit::Missing),
+            _ => return Err(UNKNOWN),
         }
         self.advance();
         Ok(())
@@ -198,7 +203,7 @@ impl<B: Bus> Execution<'_, '_, B> {
                     self.registers.eflags = result.flags;
                 }
             }
-            _ => return Err(Exit::Missing),
+            _ => return Err(UNKNOWN),
         }
         Ok(())
     }
@@ -247,7 +252,7 @@ impl<B: Bus> Execution<'_, '_, B> {
     }
 
     fn move_segment(&mut self, load: bool) -> Checked<()> {
-        let seg = Seg::from_field(self.field()).ok_or(Exit::Missing)?;
+        let seg = Seg::from_field(self.field()).ok_or(UNKNOWN)?;
         let width = Width::Word;
         if load {
             let src = self.place(width, Intent::Read)?;
@@ -260,6 +265,10 @@ impl<B: Bus> Execution<'_, '_, B> {
         } else {
             let dst = self.place(width, Intent::Write)?;
             let selector = self.registers.seg[seg as usize].selector;
+            let width = match dst {
+                Target::Register(_) => self.operand(),
+                Target::Memory { .. } => width,
+            };
             self.store(dst, u32::from(selector), width);
         }
         Ok(())
@@ -267,7 +276,7 @@ impl<B: Bus> Execution<'_, '_, B> {
 
     fn lea(&mut self, dst: Target) -> Checked<()> {
         let Some(Place::Memory(address)) = self.instruction.modrm.map(|m| m.place) else {
-            return Err(Exit::Missing);
+            return Err(UNKNOWN);
         };
         let offset = address.offset(&self.registers.gpr);
         self.store(dst, offset, self.operand());

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use top_x86::{AF, PF, SF};
+use top_x86::{AF, PF, SF, ZF};
 
 use super::super::bench::{Bench, DATA, START};
 use super::*;
@@ -77,13 +77,24 @@ fn shift_reference(width: Width, op: u8, value: u32, count: u8, flags: u32) -> (
             _ => bits[len - 1] != old_sign,
         };
     }
+    // A byte shifted out twice or three times over gives CF as at first.
+    if width == Width::Byte && matches!(count, 16 | 24) {
+        match op {
+            4 | 6 => {
+                carry = value & 1 != 0;
+                overflow = carry;
+            }
+            5 => carry = value & 0x80 != 0,
+            _ => {}
+        }
+    }
     let result = bits[..len]
         .iter()
         .rev()
         .fold(0, |value, &bit| (value << 1) | u32::from(bit));
     let mut out_flags = (flags & !(CF | OF)) | flag(carry, CF) | flag(overflow, OF);
     if op >= 4 {
-        out_flags = (out_flags & !(SF | ZF | PF)) | result_flags(result, width);
+        out_flags = (out_flags & !(SF | ZF | PF)) | AF | result_flags(result, width);
     }
     (result, out_flags)
 }
@@ -96,7 +107,7 @@ fn shift_and_rotate_counts() {
         let code_start = START + u32::from(width == Width::Dword);
         for op in 0..8 {
             for count in 0..32 {
-                for flags in [INITIAL, INITIAL | CF] {
+                for flags in [INITIAL, INITIAL & !AF | CF] {
                     for value in [0, u32::MAX, 0x8123_8245, 0x5d00_1ffe] {
                         let (result, expected_flags) =
                             shift_reference(width, op, value, count, flags);
@@ -153,7 +164,7 @@ fn shift_and_rotate_memory_count_forms() {
 
 fn double_reference(width: Width, right: bool, count: u32, dst: u32, src: u32) -> (u32, u32) {
     if count == 0 {
-        return (dst, INITIAL);
+        return (dst, INITIAL & !AF);
     }
     let bits = width.bits();
     let (dst, src) = (u64::from(dst), u64::from(src));
@@ -197,7 +208,7 @@ fn double_shifts_at_every_defined_count() {
                         b.r.gpr[gpr::EAX] = dst;
                         b.r.gpr[gpr::EDX] = src;
                         b.r.gpr[gpr::ECX] = raw;
-                        b.r.eflags = INITIAL | flag(carry, CF);
+                        b.r.eflags = INITIAL & !AF | flag(carry, CF);
                         let (result, flags) = double_reference(
                             width,
                             right,
@@ -222,11 +233,11 @@ fn double_shifts_at_every_defined_count() {
 fn word_double_shift_counts_at_and_above_width() {
     for (opcode, count, value, carry, overflow) in [
         (0xa4, 16, 0x4002, true, true),
-        (0xa4, 17, 0x8005, false, true),
-        (0xa4, 31, 0x4000, true, true),
+        (0xa4, 17, 0x8004, false, true),
+        (0xa4, 31, 0x2001, true, true),
         (0xac, 16, 0x4002, true, true),
-        (0xac, 17, 0xa001, false, true),
-        (0xac, 31, 0x0002, true, false),
+        (0xac, 17, 0x2001, false, false),
+        (0xac, 31, 0x8004, true, true),
     ] {
         for old in [0, CF] {
             let mut b = Bench::new(&[0x0f, opcode, 0xd0, count]);
@@ -312,12 +323,39 @@ fn bit_tests_on_registers_and_immediate_indexed_memory() {
                             b.r.gpr[gpr::EAX]
                         };
                         assert_eq!(result, initial & !mask | flag(new, mask));
-                        assert_eq!(b.r.eflags, INITIAL | flag(old, CF));
+                        // The two bits below the tested one are equal: no OF.
+                        assert_eq!(b.r.eflags, INITIAL & !OF | flag(old, CF));
                         if operation == 0 && memory {
                             assert_eq!(b.ram.accesses, width.bytes() as usize / 2);
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn bit_tests_set_overflow_from_the_two_bits_below() {
+    for (width, value, bit, overflow) in [
+        (Width::Word, 0x0010, 5, true),
+        (Width::Word, 0x0010, 6, true),
+        (Width::Word, 0x0018, 5, false),
+        (Width::Word, 0x0010, 4, false),
+        (Width::Word, 0x8000, 0, true),
+        (Width::Word, 0x8000, 1, true),
+        (Width::Word, 0xc000, 0, false),
+        (Width::Dword, 0x8000, 0, false),
+        (Width::Dword, 0x8000_0000, 1, true),
+        (Width::Dword, 0x4000_0000, 0, true),
+    ] {
+        for operation in 4..8 {
+            for old in [0, OF] {
+                let mut b = machine(width, &[0x0f, 0xba, 0xc0 | (operation << 3), bit]);
+                b.r.gpr[gpr::EAX] = value;
+                b.r.eflags = INITIAL & !OF | old;
+                b.done();
+                assert_eq!(b.r.flag(OF), overflow, "{width:?} {value:x} {bit}");
             }
         }
     }
@@ -363,7 +401,7 @@ fn signed_bit_string_offsets() {
                     flag(matches!(operation, 1 | 3), mask)
                 );
                 assert_eq!(b.peek(DATA, 0x300, width), 0x5aa5_5aa5 & width.mask());
-                assert_eq!(b.r.eflags, INITIAL | flag(old, CF));
+                assert_eq!(b.r.eflags, INITIAL & !OF | flag(old, CF));
                 assert_eq!(b.peek(DATA, start - 1, Width::Byte), left);
                 assert_eq!(b.peek(DATA, start + bytes, Width::Byte), right);
             }
@@ -397,11 +435,19 @@ fn bit_scans_select_an_index_or_keep_destination() {
     for width in [Width::Word, Width::Dword] {
         for opcode in [0xbc, 0xbd] {
             for memory in [false, true] {
+                let top = width.bits() - 1;
+                let high = flag(width == Width::Dword, SF);
+                // The value, then index and flags of BSF and of BSR.
                 for (value, forward, reverse) in [
-                    (0, 0, 0),
-                    (1, 0, 0),
-                    (0x8080, 7, 15),
-                    (width.sign() | 4, 2, width.bits() - 1),
+                    (0, (0, ZF | PF), (0, ZF | PF)),
+                    (1, (0, SF | AF | PF), (0, SF | AF | PF | OF)),
+                    (3, (0, SF | AF | CF), (1, SF | AF | CF | OF)),
+                    (6, (1, 0), (2, SF | AF | PF | CF | OF)),
+                    (7, (0, SF | AF | PF | CF), (2, SF | AF | PF | CF)),
+                    (8, (3, PF), (3, SF | AF)),
+                    (0x8080, (7, 0), (15, high)),
+                    (width.sign() | 1, (0, AF | PF | OF), (top, AF | PF)),
+                    (width.sign() | 4, (2, 0), (top, AF | PF)),
                 ] {
                     let mut b = machine(width, &[0x0f, opcode, if memory { 7 } else { 0xc2 }]);
                     let old = 0xdead_beef;
@@ -411,7 +457,7 @@ fn bit_scans_select_an_index_or_keep_destination() {
                     b.r.eflags = (INITIAL & !ZF) | flag(value != 0, ZF) | CF;
                     b.poke(DATA, 0x300, value, width);
                     b.done();
-                    let index = if opcode == 0xbc { forward } else { reverse };
+                    let (index, flags) = if opcode == 0xbc { forward } else { reverse };
                     assert_eq!(
                         b.r.gpr[gpr::EAX],
                         if value == 0 {
@@ -420,7 +466,7 @@ fn bit_scans_select_an_index_or_keep_destination() {
                             old & !width.mask() | index
                         }
                     );
-                    assert_eq!(b.r.eflags, (INITIAL & !ZF) | flag(value == 0, ZF) | CF);
+                    assert_eq!(b.r.eflags, DF | 2 | flags, "{opcode:x} {value:x}");
                 }
             }
         }
@@ -466,18 +512,19 @@ fn shift_rotate_and_double_shift_fault_before_data_access() {
 }
 
 #[test]
-fn masked_zero_shift_skips_data_access_but_requires_write_permission() {
+fn masked_zero_shift_writes_the_value_back_and_keeps_the_flags() {
     for code in [&[0xc1, 0x27, 32][..], &[0x0f, 0xac, 0x17, 32][..]] {
         let mut b = Bench::new(code);
         b.r.gpr[gpr::EBX] = 0x300;
         b.r.eflags = INITIAL | CF;
         b.poke(DATA, 0x300, 0xcafe, Width::Word);
         b.done();
-        assert_eq!(b.ram.accesses, 0);
+        assert_eq!(b.ram.accesses, 2);
         assert_eq!(b.r.eflags, INITIAL | CF);
         assert_eq!(b.peek(DATA, 0x300, Width::Word), 0xcafe);
 
-        b.r.eip = START;
+        let mut b = Bench::new(code);
+        b.r.gpr[gpr::EBX] = 0x300;
         b.r.seg[Seg::Ds as usize].access &= !2;
         operand_fault(&mut b, Exception::GeneralProtection);
     }

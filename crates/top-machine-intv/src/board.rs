@@ -210,18 +210,6 @@ impl Board {
         }
     }
 
-    /// The processor released the bus: time passes until the STIC ends its
-    /// request. Returns the machine cycles that took.
-    pub fn grant_bus(&mut self) -> u8 {
-        self.frame.grant_bus(&self.timing);
-        let mut cycles = 0;
-        while self.frame.bus_request() {
-            self.advance();
-            cycles += 1;
-        }
-        cycles
-    }
-
     fn window(&self) -> Window {
         self.frame.window(&self.timing)
     }
@@ -345,7 +333,14 @@ impl Board {
 }
 
 impl Bus for Board {
+    fn bus_granted(&mut self) {
+        self.frame.grant_bus(&self.timing);
+    }
+
     fn cycle(&mut self, phase: Phase, driven: u16) -> u16 {
+        if phase == Phase::Intak {
+            self.frame.acknowledge_interrupt();
+        }
         let value = match self.latch.begin(phase, driven) {
             Access::None => self.latch.data,
             Access::Read(address) => {
@@ -363,9 +358,7 @@ impl Bus for Board {
                 } else {
                     INTERRUPT_ADDRESS
                 };
-                if !core::mem::take(&mut self.reset_vector) {
-                    self.frame.acknowledge_interrupt();
-                }
+                self.reset_vector = false;
                 self.latch.finish(value);
                 value
             }

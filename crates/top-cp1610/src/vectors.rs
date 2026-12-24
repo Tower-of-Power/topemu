@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 
 use crate::{
     Bus, Cpu, Event, FLAG_C, FLAG_O, FLAG_S, FLAG_Z, Lines, PC, Phase, SP,
-    tests::{HANDLER, Memory, ORIGIN, QUIET, STACK, set, start},
+    tests::{HANDLER, Memory, ORIGIN, QUIET, STACK, run_reset, set, start},
 };
 
 const S: u8 = FLAG_S;
@@ -609,7 +609,7 @@ fn bus_phases_follow_the_timing_diagrams() {
         phases: Vec::new(),
     };
     let mut cpu = Cpu::cold();
-    assert_eq!(cpu.reset(&mut bus), 5);
+    assert_eq!(run_reset(&mut cpu, &mut bus), 5);
     assert_eq!(bus.phases, [Nact, Iab, Nact, Nact, Nact]);
     // The memory now answers with the handler address.
     set(&mut cpu, |registers| {

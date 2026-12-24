@@ -45,9 +45,10 @@
 //!    reads in `$A000–$BFFF` give the data ([`Register::decode`]). Reads of
 //!    the select block and writes to the other two do nothing here
 //!    (single-source for the three addresses, project policy for the ranges).
-//! 2. **Axis select.** Only bit 0 is documented \[1]. Which level selects
-//!    which axis is not: project policy takes 0 as horizontal and 1 as
-//!    vertical ([`Axis::from_select`]).
+//! 2. **Axis select.** Only bit 0 is documented \[1], not its polarity. 1 is
+//!    horizontal and 0 is vertical, as in two emulators, although their
+//!    comments say the opposite \[2]\[3] (consensus, `U-0556`;
+//!    [`Axis::from_select`]).
 //! 3. **Pen away.** The data register reads zero while the pen is not on the
 //!    board \[1]. A pen on the board therefore never reads zero here: the
 //!    host mapping keeps positions in 1–255 ([`Pen::at_fraction`]).
@@ -80,6 +81,8 @@
 //! 1. SMS Power!, "Terebi Oekaki" article, sections on the hardware and
 //!    "Technical facts", <https://www.smspower.org/Articles/TerebiOekaki>
 //!    (read 2026-12-23).
+//! 2. `ref: mame@01736f8a33935e622a89fa073b455311a28a3340:src/devices/bus/sega8/rom.cpp:613-627`.
+//! 3. `ref: meka@4c00b68ed08f2745d5ad3eeb05f5e1f258b198be:meka/srcs/tvoekaki.cpp:67-98`.
 
 /// The register a cartridge access reaches (quirk 1).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -114,13 +117,13 @@ pub enum Axis {
 }
 
 impl Axis {
-    /// Bit 0 of a select write (project policy for the level, quirk 2).
+    /// Bit 0 of a select write: 1 is horizontal (quirk 2).
     #[must_use]
     pub const fn from_select(value: u8) -> Self {
         if value & 1 == 0 {
-            Self::Horizontal
-        } else {
             Self::Vertical
+        } else {
+            Self::Horizontal
         }
     }
 }
@@ -281,7 +284,7 @@ mod tests {
         assert_eq!(tablet.data(10), 0x40);
         assert_eq!(tablet.status(10), 0);
 
-        tablet.select_axis(1, 10, CONVERSION);
+        tablet.select_axis(0, 10, CONVERSION);
         assert_eq!(tablet.axis(), Axis::Vertical);
         // The horizontal reading stays until the conversion ends.
         assert_eq!(tablet.status(10), STATUS_BUSY);
@@ -291,10 +294,18 @@ mod tests {
         assert_eq!(tablet.data(110), 0xc0);
 
         // Only bit 0 of the write selects.
-        tablet.select_axis(0xfe, 200, CONVERSION);
+        tablet.select_axis(0xff, 200, CONVERSION);
         assert_eq!(tablet.axis(), Axis::Horizontal);
         assert_eq!(tablet.data(299), 0xc0);
         assert_eq!(tablet.data(300), 0x40);
+    }
+
+    #[test]
+    fn a_set_select_bit_chooses_the_horizontal_axis() {
+        assert_eq!(Axis::from_select(1), Axis::Horizontal);
+        assert_eq!(Axis::from_select(0), Axis::Vertical);
+        // The other bits do not count.
+        assert_eq!(Axis::from_select(0xfe), Axis::Vertical);
     }
 
     #[test]

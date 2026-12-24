@@ -89,9 +89,9 @@ pub struct Registers {
 #[repr(u8)]
 pub enum Standby {
     Running = 0,
-    /// After HALT. What wakes it is U-4427.
+    /// After HALT. An enabled request ends it, at the board.
     Halted = 1,
-    /// After STOP. What wakes it is U-4427.
+    /// After STOP. As for HALT, with a warm-up.
     Stopped = 2,
 }
 
@@ -268,9 +268,9 @@ impl Sm85 {
 
     /// PUSH: decrement SP, then store \[1] p. 135.
     pub(crate) fn push<B: Bus>(&mut self, bus: &mut B, value: u8) {
-        let address = self.stack_pointer().wrapping_sub(1);
-        self.set_stack_pointer(address);
-        self.store(bus, address, value, Access::Stack);
+        self.set_stack_pointer(self.stack_pointer().wrapping_sub(1));
+        // Read back: an 8-bit pointer wraps from 00h to 00FFh.
+        self.store(bus, self.stack_pointer(), value, Access::Stack);
     }
 
     /// POP: load, then increment SP \[1] p. 135.

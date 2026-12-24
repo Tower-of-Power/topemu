@@ -305,9 +305,13 @@ fn frame_wake_fires_on_runtime_post_and_pacing_wait_delegates_timeout() {
     let rom = write(&scratch.0, "Wake.bin", &counter(b'W'));
     app.open(&rom).unwrap();
     wait_for("first frame wake", || wakes.load(Ordering::Relaxed) >= 1);
-    let after_first = wakes.load(Ordering::Relaxed);
-    let (changed, _) = app.refresh_game();
-    assert!(changed);
+    // The helper that builds the session wakes the loop too, so the first
+    // wake can come before the first picture.
+    let mut after_first = 0;
+    wait_for("first picture", || {
+        after_first = wakes.load(Ordering::Relaxed);
+        app.refresh_game().0 && app.presenter.picture.is_some()
+    });
     wait_for("next frame wake after take", || {
         wakes.load(Ordering::Relaxed) > after_first
     });

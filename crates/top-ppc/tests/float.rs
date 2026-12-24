@@ -11,7 +11,7 @@
 use top_ppc::exception::program;
 use top_ppc::fpu::{narrow_bits, widen_bits};
 use top_ppc::reg::{fpscr as f, msr};
-use top_ppc::{Access, Bus, BusFault, Cpu, Exception, Op, ProgramCause, Size, Step};
+use top_ppc::{Access, Bus, BusFault, Cpu, Exception, ProgramCause, Size, Step};
 
 const ONE: u64 = 0x3FF0_0000_0000_0000;
 const TWO: u64 = 0x4000_0000_0000_0000;
@@ -251,7 +251,8 @@ fn conversions_to_integer_saturate() {
         for (extended, expected) in [(14, nearest), (15, truncated)] {
             let mut m = Machine::new(0).operands(0, operand, 0);
             m.run(status(3, 0, 5, extended));
-            assert_eq!(m.cpu.reg.fpr[3] as u32, expected, "{operand:016x}");
+            let value = 0xFFF8_0000_0000_0000 | expected;
+            assert_eq!(m.cpu.reg.fpr[3], value, "{operand:016x}");
         }
     }
     let mut m = Machine::new(f::VE).operands(0, SNAN, 0);
@@ -319,7 +320,8 @@ fn status_register_moves() {
     assert_ne!(m.cpu.reg.fpscr & f::FEX, 0);
     // mffs. copies the register and puts its first field in CR1.
     m.run(status(3, 0, 0, 583) | 1);
-    assert_eq!(m.cpu.reg.fpr[3] as u32, m.cpu.reg.fpscr);
+    let copy = 0xFFF8_0000_0000_0000 | u64::from(m.cpu.reg.fpscr);
+    assert_eq!(m.cpu.reg.fpr[3], copy);
     assert_eq!(m.cpu.reg.cr, 0b1100 << 24);
     // mcrfs cr0,1 copies UX ZX XX VXSNAN and clears them; FX stays.
     m.run(status(0, 1 << 2, 0, 64));
@@ -373,12 +375,71 @@ fn loads_and_stores() {
     assert_eq!(m.ram.0[0xA8..0xAC], 0x1234_u32.to_be_bytes());
 }
 
+/// The special operands of the architecture, and its error bounds. The bits
+/// of an ordinary result are not those of a 603 (U-5013).
 #[test]
-fn estimates_are_not_guessed() {
-    for (word, op) in [
-        (arithmetic(59, 24), Op::Fres),
-        (arithmetic(63, 26), Op::Frsqrte),
-    ] {
-        assert_eq!(Machine::new(0).step(word), Step::Unimplemented(op));
+fn estimates() {
+    const NAN: u32 = 0b10001 << 12;
+    const ZERO: u32 = 0b00010 << 12;
+    let zero_divide = f::FX | f::ZX;
+    let infinity = 0b00101 << 12;
+    let minus_infinity = 0b01001 << 12;
+    let signalling = f::FX | f::VX | f::VXSNAN;
+    let quiet = SNAN | 1 << 51;
+    let both = [
+        (0, INF, zero_divide | infinity),
+        (SIGN, INF | SIGN, zero_divide | minus_infinity),
+        (INF, 0, ZERO),
+        (SNAN, quiet, signalling | NAN),
+        (quiet, quiet, NAN),
+        (ONE, ONE, NORMAL),
+    ];
+    for (operand, value, status) in both {
+        for (opcode, extended) in [(59, 24), (63, 26)] {
+            let got = result(opcode, extended, 0, [0, operand, 0]);
+            assert_eq!(got, (value, status), "{opcode} {operand:x}");
+        }
     }
+    let minus_zero = 0b10010 << 12;
+    let got = result(59, 24, 0, [0, INF | SIGN, 0]);
+    assert_eq!(got, (SIGN, minus_zero));
+    for negative in [INF | SIGN, ONE | SIGN] {
+        let (value, status) = result(63, 26, 0, [0, negative, 0]);
+        let expected = f::FX | f::VX | f::VXSQRT | NAN;
+        assert_eq!((value & INF, status), (INF, expected));
+    }
+    // An enabled condition leaves the target alone.
+    assert_eq!(result(59, 24, f::ZE, [0; 3]).0, OLD);
+    assert_eq!(result(63, 26, f::VE, [0, ONE | SIGN, 0]).0, OLD);
+    // Neither instruction reports an inexact result.
+    for operand in [0.3_f64, 3.0, 1.9e-30, 7.7e30] {
+        let operands = [0, operand.to_bits(), 0];
+        let (value, status) = result(59, 24, 0, operands);
+        assert!((f64::from_bits(value) * operand - 1.0).abs() <= 1.0 / 256.0);
+        assert_eq!(status, NORMAL);
+        let (value, status) = result(63, 26, 0, operands);
+        assert!((f64::from_bits(value) * operand.sqrt() - 1.0).abs() <= 1.0 / 32.0);
+        assert_eq!(status, NORMAL);
+    }
+}
+
+/// `FPSCR[NI]`: a denormal result becomes a zero of the same sign.
+#[test]
+fn the_non_ieee_mode_has_no_denormal_results() {
+    let power = |n: i64| ((n + 1023) as u64) << 52;
+    let zero = 0b00010 << 12;
+    let minus_zero = 0b10010 << 12;
+    for (sign, class) in [(0, zero), (SIGN, minus_zero)] {
+        // Double: 2^-1000 * 2^-40. Single: 2^-100 * 2^-30.
+        for (opcode, a, c) in [(63, -1000, -40), (59, -100, -30)] {
+            let operands = [power(a) | sign, 0, power(c)];
+            let (value, fpscr) = result(opcode, 25, f::NI, operands);
+            assert_eq!(value, sign);
+            assert_eq!(fpscr & f::FPRF, class);
+            let (value, _) = result(opcode, 25, 0, operands);
+            assert_ne!(value, sign);
+        }
+    }
+    // Normal results are not touched.
+    assert_eq!(result(63, 21, f::NI, [ONE, ONE, 0]).0, TWO);
 }

@@ -1,3 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 [inspect_observers]
 A8Observer = ["crates/top-session/src/a8/debug.rs", "crates/top-session/src/a8/mod.rs"]
+
+[single_view_sinks."crates/top-session/src/a8/observe.rs"]
+Output = "one television picture"

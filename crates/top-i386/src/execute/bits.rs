@@ -4,22 +4,25 @@
 //! 1. C0h–C1h take an immediate count, D0h–D1h shift once, and D2h–D3h
 //!    take CL. Even opcodes select a byte. Counts are masked to five bits.
 //!    RCL and RCR rotate through CF. Field 6 aliases SHL (inferred).
-//!    The shared ALU keeps AF, uses the last step for multi-bit OF, and
-//!    continues single shifts past the operand width for CF (inferred)
+//!    OF follows the last step at any count. SHL, SHR and SAR set AF. CF
+//!    takes the last bit shifted out, which is 0 past the operand width,
+//!    but SHL or SHR of a byte by 16 or 24 gives the same CF as by 8 \[2].
 //!    \[1, `SAL`, `RCL`].
 //! 2. A4h/A5h select SHLD and ACh/ADh select SHRD in the 0Fh map. The
 //!    even opcodes take an immediate and the odd opcodes take CL. Both
 //!    mask the count to five bits. CF takes the last bit shifted out and
-//!    SF, ZF and PF describe the result. AF stays and OF records the sign
-//!    change on the last single step (inferred). Word counts 16–31 keep
-//!    shifting in bits from the source register, then from the original
-//!    destination, with the same flag rules (inferred) \[1, `SHLD`, `SHRD`].
+//!    SF, ZF and PF describe the result. AF is set and OF records the sign
+//!    change on the last single step. Word counts above 16 shift in the
+//!    source register a second time, with the same flag rules \[2]
+//!    \[1, `SHLD`, `SHRD`].
 //! 3. A zero masked count still checks the destination for writing but
-//!    skips the data read and write, preserving all flags (inferred)
+//!    writes the value back as it was, preserving all flags \[2]
 //!    \[1, `SAL`, `RCL`, `SHLD`, `SHRD`].
 //! 4. 0Fh A3h/ABh/B3h/BBh take a register offset and `0Fh BAh /4–/7`
 //!    take an immediate for BT/BTS/BTR/BTC, respectively. All set CF
-//!    from the old bit and keep the other flags (inferred). BT only reads.
+//!    from the old bit. OF is the exclusive or of the two top bits of the
+//!    operand rotated right by the bit number, and the other flags stay
+//!    \[2]. BT only reads.
 //!    For a register offset into memory, the signed quotient rounded
 //!    toward negative infinity selects an operand-sized unit. The adjusted
 //!    address wraps at the address size (inferred) before the segment check.
@@ -29,22 +32,54 @@
 //!    modulo 32; for a word operand the modulus here is 16 (inferred).
 //! 5. 0Fh BCh/BDh scan for the lowest/highest set bit. The operation
 //!    listings give the correct ZF polarity, which the prose reverses.
-//!    A zero source sets ZF and leaves the destination alone (inferred).
-//!    A nonzero source clears ZF and writes the index. Other flags stay
-//!    (inferred) \[1, `BSF`, `BSR`].
+//!    A zero source leaves the destination alone and sets the flags as for
+//!    a zero result, with CF, OF and AF clear \[2]. A nonzero source clears
+//!    ZF and writes the index \[1, `BSF`, `BSR`]. The other flags \[2]: BSF
+//!    with an index above 0 has SF and PF of the index, and clears CF, OF and
+//!    AF. In the other cases SF, AF and PF are those of zero minus the source.
+//!    BSF then takes CF from bit 1 of the source and OF from its sign. BSR
+//!    takes CF from the bit below the found one, and OF from the exclusive or
+//!    of the two bits below it; for a source of 1, OF is set.
 //!
 //! See the crate's undefined-results table for behavior unconfirmed on the SX.
 //!
 //! \[1] Intel, *80386 Programmer's Reference Manual* (1986), section 17.2.2.
+//! \[2] `single-source (SingleStepTests)`: every vector of a 386EX agrees.
 
-use top_x86::{CF, OF, Width, ZF, shift, szp};
+use top_x86::{AF, CF, OF, Width, logic, shift, sub, szp};
 
-use super::{Checked, Execution, Exit, Target};
+use super::{Checked, Execution, Target, UNKNOWN};
 use crate::access::Intent;
 use crate::bus::Bus;
 use crate::decode::Place;
 use crate::regs::gpr;
 use crate::table::Map;
+
+/// Flags of a bit scan that found the bit `index` of `value`, by rule 5.
+fn scan_flags(flags: u32, value: u32, index: u32, reverse: bool, width: Width) -> u32 {
+    if !reverse && index != 0 {
+        return logic(flags, index, width).flags;
+    }
+    let (carry, overflow) = if reverse {
+        // Both bits below the found one, in the places 1 and 0.
+        let below = u64::from(value) << 2 >> index & 3;
+        (
+            below >> 1,
+            if value == 1 {
+                1
+            } else {
+                below >> 1 ^ below & 1
+            },
+        )
+    } else {
+        (
+            u64::from(value >> 1 & 1),
+            u64::from(value >> (width.bits() - 1)),
+        )
+    };
+    let negated = sub(flags, 0, value, false, width).flags & !(CF | OF);
+    negated | (CF * carry as u32) | (OF * overflow as u32)
+}
 
 impl<B: Bus> Execution<'_, '_, B> {
     pub(super) fn bits(&mut self) -> Checked<()> {
@@ -54,7 +89,7 @@ impl<B: Bus> Execution<'_, '_, B> {
             (Map::Two, 0xa4 | 0xa5 | 0xac | 0xad) => self.double_shift(opcode)?,
             (Map::Two, 0xa3 | 0xab | 0xb3 | 0xbb | 0xba) => self.bit_test(opcode)?,
             (Map::Two, 0xbc | 0xbd) => self.bit_scan(opcode == 0xbd)?,
-            _ => return Err(Exit::Missing),
+            _ => return Err(UNKNOWN),
         }
         self.advance();
         Ok(())
@@ -72,8 +107,10 @@ impl<B: Bus> Execution<'_, '_, B> {
             0xd0 | 0xd1 => 1,
             _ => self.cl(),
         } & 31;
-        if count != 0 {
-            let value = self.load(dst, width);
+        let value = self.load(dst, width);
+        if count == 0 {
+            self.store(dst, value, width);
+        } else {
             let result = shift(
                 self.registers.eflags,
                 self.field(),
@@ -83,6 +120,19 @@ impl<B: Bus> Execution<'_, '_, B> {
             );
             self.store(dst, result.value, width);
             self.registers.eflags = result.flags;
+            if self.field() >= 4 {
+                self.registers.eflags |= AF;
+                // The bit that left first comes round again. The result is
+                // 0, so OF is CF for SHL and 0 for SHR.
+                let again = match self.field() {
+                    5 if value & width.sign() != 0 => CF,
+                    4 | 6 if value & 1 != 0 => CF | OF,
+                    _ => 0,
+                };
+                if width == Width::Byte && matches!(count, 16 | 24) {
+                    self.registers.eflags |= again;
+                }
+            }
         }
         Ok(())
     }
@@ -95,17 +145,22 @@ impl<B: Bus> Execution<'_, '_, B> {
         } else {
             self.cl()
         } & 31;
+        let value = self.load(dst, width);
         if count == 0 {
+            self.store(dst, value, width);
             return Ok(());
         }
         let source = self.load(Target::Register(self.field()), width);
-        let value = self.load(dst, width);
 
-        // A copy of the original destination at the opposite end supplies
-        // the bits shifted in after all source bits have been consumed.
+        // A second copy of the source supplies the bits after the first.
         let bits = width.bits();
+        let [high, low] = if opcode & 8 == 0 {
+            [value, source]
+        } else {
+            [source, value]
+        };
         let stream =
-            (u128::from(value) << (2 * bits)) | (u128::from(source) << bits) | u128::from(value);
+            (u128::from(high) << (2 * bits)) | (u128::from(source) << bits) | u128::from(low);
         let window = |steps| -> u32 {
             if opcode & 8 == 0 {
                 (stream >> (2 * bits - steps)) as u32 & width.mask()
@@ -120,7 +175,7 @@ impl<B: Bus> Execution<'_, '_, B> {
             | (u32::from(before & out != 0) * CF)
             | (u32::from((before ^ result) & width.sign() != 0) * OF);
         self.store(dst, result, width);
-        self.registers.eflags = szp(flags, result, width);
+        self.registers.eflags = szp(flags | AF, result, width);
         Ok(())
     }
 
@@ -128,7 +183,7 @@ impl<B: Bus> Execution<'_, '_, B> {
         let field = self.field();
         let operation = match opcode {
             0xba if field >= 4 => field - 4,
-            0xba => return Err(Exit::Missing),
+            0xba => return Err(UNKNOWN),
             _ => (opcode >> 3) & 3,
         };
         let intent = if operation == 0 {
@@ -143,7 +198,8 @@ impl<B: Bus> Execution<'_, '_, B> {
             let offset = self.registers.general(field, width);
             (self.bit_string_place(width, offset, intent)?, offset)
         };
-        let bit = 1 << (offset % width.bits());
+        let number = offset % width.bits();
+        let bit = 1 << number;
         let value = self.load(dst, width);
         let result = match operation {
             1 => value | bit,
@@ -154,11 +210,15 @@ impl<B: Bus> Execution<'_, '_, B> {
         if operation != 0 {
             self.store(dst, result, width);
         }
-        self.registers.eflags = (self.registers.eflags & !CF) | (u32::from(value & bit != 0) * CF);
+        // The two top bits of the rotated operand are the two below `bit`.
+        let below = |steps| value >> ((number + width.bits() - steps) % width.bits()) & 1;
+        self.registers.eflags = (self.registers.eflags & !(CF | OF))
+            | (u32::from(value & bit != 0) * CF)
+            | ((below(1) ^ below(2)) * OF);
         Ok(())
     }
 
-    fn bit_string_place(&self, width: Width, offset: u32, intent: Intent) -> Checked<Target> {
+    fn bit_string_place(&mut self, width: Width, offset: u32, intent: Intent) -> Checked<Target> {
         let Some(Place::Memory(address)) = self.instruction.modrm.map(|modrm| modrm.place) else {
             return self.place(width, intent);
         };
@@ -180,7 +240,7 @@ impl<B: Bus> Execution<'_, '_, B> {
         let src = self.place(width, Intent::Read)?;
         let value = self.load(src, width);
         if value == 0 {
-            self.registers.eflags |= ZF;
+            self.registers.eflags = logic(self.registers.eflags, 0, width).flags;
         } else {
             let index = if reverse {
                 value.ilog2()
@@ -188,7 +248,7 @@ impl<B: Bus> Execution<'_, '_, B> {
                 value.trailing_zeros()
             };
             self.store(Target::Register(self.field()), index, width);
-            self.registers.eflags &= !ZF;
+            self.registers.eflags = scan_flags(self.registers.eflags, value, index, reverse, width);
         }
         Ok(())
     }

@@ -2,9 +2,11 @@
 //! Operand capture, integer operations, and word transfer sequencing.
 
 use crate::{
-    Bus, Class, Cpu, Event, Halt, Instruction, Op, Path, Phase, Space, Width, WordBus,
+    Bus, Class, Core, Event, Halt, Instruction, Op, Path, Phase, Profile, Space, Width, WordBus,
     bus::{Transfer, Use},
-    condition, float, psw,
+    condition, float,
+    profile::Own,
+    psw,
 };
 
 pub(crate) fn width(op: Op) -> Width {
@@ -47,7 +49,7 @@ fn shift(op: Op, a: u32, count: u32) -> (u32, u32) {
     )
 }
 
-impl Cpu {
+impl<P: Profile> Core<P> {
     pub(crate) fn prepare(&mut self, bus: &impl Bus) {
         let i = self.instruction();
         self.s.frame.a = self.s.gpr[usize::from(i.y())];
@@ -259,6 +261,9 @@ impl Cpu {
                     return self.fault(code, 0xffff_ff60, self.s.pc, true);
                 }
             }
+            Op::Cli | Op::Sei | Op::Xb | Op::Xh | Op::Rev | Op::Mpyhw if P::NINTENDO => {
+                self.nintendo(i, a, b);
+            }
             _ => self.alu(i, a, b),
         }
         self.finish(self.s.frame.next_pc);
@@ -317,6 +322,20 @@ impl Cpu {
         self.flags(mask, flags);
     }
 
+    /// The six instructions of the NVC profile (spec "Profiles"). None of
+    /// them changes an arithmetic flag.
+    fn nintendo(&mut self, i: Instruction, a: u32, b: u32) {
+        let value = match i.op {
+            Op::Cli => return self.flags(psw::ID, 0),
+            Op::Sei => return self.flags(psw::ID, psw::ID),
+            Op::Xb => (a & 0xffff_0000) | u32::from((a as u16).swap_bytes()),
+            Op::Xh => a.rotate_left(16),
+            Op::Rev => b.reverse_bits(),
+            _ => a.wrapping_mul((((b << 15) as i32) >> 15) as u32),
+        };
+        self.write(i.y(), value);
+    }
+
     fn multiply(&mut self, i: Instruction, a: u32, b: u32) {
         let (product, overflow) = if i.op == Op::Mul {
             let value = i64::from(a as i32) * i64::from(b as i32);
@@ -369,7 +388,7 @@ impl Cpu {
                 }
             }
             25 => self.s.adtre = value & !1,
-            _ => {}
+            _ => self.own.load(id, value),
         }
         false
     }

@@ -91,6 +91,11 @@ pub trait Bus {
     /// otherwise.
     fn cycle(&mut self, phase: Phase, driven: u16) -> u16;
 
+    /// The processor releases the bus: BUSAK asserts at the start of the
+    /// cycle that follows. The processor takes the bus back after the request
+    /// ends.
+    fn bus_granted(&mut self) {}
+
     /// Level of the external branch condition `code` (0..=15), tested by the
     /// `BEXT` form of a branch. Boards without the condition multiplexer keep
     /// the default.
@@ -99,7 +104,7 @@ pub trait Bus {
     }
 }
 
-/// Request inputs, sampled by the processor between instructions.
+/// Request inputs, at the start of a machine cycle.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Pod)]
 pub struct Lines {
     /// Maskable interrupt request (`INTRM`) asserted.

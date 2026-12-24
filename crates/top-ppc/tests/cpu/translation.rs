@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Exceptions, block translation, and the software-loaded TLBs.
 
-use top_ppc::exception::{ProgramCause, TlbMiss, program, tlb_miss};
+use top_ppc::exception::{ProgramCause, TlbMiss, machine_check, program, tlb_miss};
 use top_ppc::mmu::{
     PTE_C, PTE_R, Permission, bat_lookup, compare_word, page_permission, primary_hash, pteg_address,
 };
 use top_ppc::reg::{Registers, msr, spr};
-use top_ppc::{Exception, Step};
+use top_ppc::{Exception, Op, Step};
 
 use super::{CODE, Machine, d, x};
 
@@ -16,26 +16,44 @@ fn every_exception_enters_its_vector() {
         Exception::TlbMiss(TlbMiss {
             instruction,
             store,
-            key: true,
             way: true,
         })
     };
-    let marks = tlb_miss::KEY | tlb_miss::WAY | 0x5000_0000;
+    let marks = tlb_miss::WAY | 0x5000_0000;
     let program_cause = Exception::Program(ProgramCause::Illegal);
     let isi = Exception::Isi { srr1: 0x0800_0000 };
     let dsi = Exception::Dsi {
         dar: 0x1234,
         dsisr: 0x0A00_0000,
     };
+    let alignment = Exception::Alignment {
+        dar: 0x1234,
+        dsisr: 0x0A00_0000,
+    };
+    let program = Exception::Program;
     let old = msr::ME | msr::IP | msr::EE | msr::PR | msr::FP | msr::IR | msr::DR | msr::RI;
     let next = msr::ME | msr::IP;
     for (exception, vector, cause, state) in [
         (Exception::SystemReset, 0x100, 0, next),
-        (Exception::MachineCheck, 0x200, 0, msr::IP),
+        (Exception::MachineCheck, 0x200, machine_check::TEA, msr::IP),
         (dsi, 0x300, 0, next),
         (isi, 0x400, 0x0800_0000, next),
         (Exception::External, 0x500, 0, next),
+        (alignment, 0x600, 0, next),
         (program_cause, 0x700, program::ILLEGAL, next),
+        (program(ProgramCause::Trap), 0x700, program::TRAP, next),
+        (
+            program(ProgramCause::Privileged),
+            0x700,
+            program::PRIVILEGED,
+            next,
+        ),
+        (
+            program(ProgramCause::FloatingPoint),
+            0x700,
+            program::FLOATING_POINT,
+            next,
+        ),
         (Exception::FpUnavailable, 0x800, 0, next),
         (Exception::Decrementer, 0x900, 0, next),
         (Exception::SystemCall, 0xC00, 0, next),
@@ -64,7 +82,7 @@ fn every_exception_enters_its_vector() {
         assert_eq!(reg.srr0, 0x4444);
         assert_eq!(reg.srr1, old | cause, "{exception:?}");
         assert_eq!(reg.msr, state, "{exception:?}");
-        let data = if exception == dsi {
+        let data = if exception == dsi || exception == alignment {
             (0x1234, 0x0A00_0000)
         } else {
             (0, 0)
@@ -170,26 +188,24 @@ fn paged() -> Machine {
 
 #[test]
 fn a_miss_reports_what_the_handler_needs() {
-    let miss = |store, key| {
+    let miss = |store| {
         Step::Exception(Exception::TlbMiss(TlbMiss {
             instruction: false,
             store,
-            key,
             way: false,
         }))
     };
     let mut m = paged();
-    assert_eq!(m.step(d(32, 3, 4, 0)), miss(false, false));
+    assert_eq!(m.step(d(32, 3, 4, 0)), miss(false));
     assert_eq!((m.cpu.reg.pc, m.cpu.reg.srr0), (0x1100, CODE));
     assert_eq!(m.cpu.reg.dmiss, EA);
     assert_eq!(m.cpu.reg.dcmp, compare_word(VSID, EA));
     let hash = primary_hash(VSID, EA);
     assert_eq!(m.cpu.reg.hash1, pteg_address(TABLE, hash));
     assert_eq!(m.cpu.reg.hash2, pteg_address(TABLE, !hash & 0x7_FFFF));
-    // Kp applies in user state.
     let mut m = paged();
     m.cpu.reg.set_msr(msr::ME | msr::DR | msr::PR);
-    assert_eq!(m.step(d(36, 3, 4, 0)), miss(true, true));
+    assert_eq!(m.step(d(36, 3, 4, 0)), miss(true));
     assert_eq!(m.cpu.reg.pc, 0x1200);
     // An instruction fetch has its own registers.
     let mut m = paged();
@@ -297,4 +313,72 @@ fn protected_pages_raise_the_data_access_exception() {
     assert_eq!(m.step(d(36, 3, 4, 0)), Step::Exception(dsi));
     assert_eq!((m.cpu.reg.dar, m.cpu.reg.dsisr), (EA, dsisr));
     assert_eq!(m.cpu.reg.pc, 0x300);
+    // Kp applies in user state, Ks in supervisor state.
+    let mut m = paged();
+    m.cpu
+        .dtlb
+        .load(EA, false, compare_word(VSID, EA), 0x3000 | PTE_R);
+    m.run(d(32, 3, 4, 0));
+    m.cpu.reg.set_msr(msr::ME | msr::DR | msr::PR);
+    let dsisr = 0x0800_0000;
+    let dsi = Exception::Dsi { dar: EA, dsisr };
+    assert_eq!(m.step(d(32, 3, 4, 0)), Step::Exception(dsi));
+}
+
+/// Every key and protection value, for loads, stores and fetches, in both
+/// states \[2] table 7-18.
+#[test]
+fn page_protection_applies_to_each_access() {
+    // (key, PP, load allowed, store allowed)
+    let table = [
+        (false, 0, true, true),
+        (false, 1, true, true),
+        (false, 2, true, true),
+        (false, 3, true, false),
+        (true, 0, false, false),
+        (true, 1, true, false),
+        (true, 2, true, true),
+        (true, 3, true, false),
+    ];
+    for (key, pp, load, store) in table {
+        for user in [false, true] {
+            // Only the key of the current state is set, or only the other.
+            let bit = if key == user {
+                0x2000_0000
+            } else {
+                0x4000_0000
+            };
+            let privilege = if user { msr::PR } else { 0 };
+            let entry = 0x1000 | PTE_R | PTE_C | pp;
+            let machine = |translate| {
+                let mut m = Machine::with(&[(3, 0xCAFE), (4, EA)]);
+                m.cpu.reg.sr[2] = bit | VSID;
+                m.cpu.reg.set_msr(msr::ME | translate | privilege);
+                m.cpu.dtlb.load(EA, false, compare_word(VSID, EA), entry);
+                m.cpu.itlb.load(EA, false, compare_word(VSID, EA), entry);
+                m
+            };
+            for (opcode, allowed, dsisr) in [(32, load, 0x0800_0000), (36, store, 0x0A00_0000)] {
+                let mut m = machine(msr::DR);
+                let step = m.step(d(opcode, 3, 4, 0));
+                let expected = if allowed {
+                    Step::Executed(if opcode == 32 { Op::Lwz } else { Op::Stw })
+                } else {
+                    Step::Exception(Exception::Dsi { dar: EA, dsisr })
+                };
+                assert_eq!(step, expected, "{key} {pp} {user} {opcode}");
+                let kept = opcode == 32 || !allowed;
+                assert_eq!(m.word(0x1010), if kept { 0 } else { 0xCAFE });
+            }
+            let mut m = machine(msr::IR);
+            m.ram.0[0x1010..0x1014].copy_from_slice(&0x6000_0000_u32.to_be_bytes());
+            m.cpu.reg.pc = EA;
+            let expected = if load {
+                Step::Executed(Op::Ori)
+            } else {
+                Step::Exception(Exception::Isi { srr1: 0x0800_0000 })
+            };
+            assert_eq!(m.cpu.step(&mut m.ram), expected, "{key} {pp} {user}");
+        }
+    }
 }

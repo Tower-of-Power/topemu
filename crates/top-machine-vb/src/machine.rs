@@ -6,7 +6,7 @@
 //! crate header.
 
 use top_cart::vb::Pak;
-use top_v810::{Bus, Cpu, Event, Grant, InterruptLines, Space, WordBus};
+use top_v810::{Bus, Event, Grant, InterruptLines, NvcCpu, Space, WordBus};
 use top_vb::map::{Interrupt, Requests};
 use top_vip::Column;
 use top_vsu::CPU_CLOCKS_PER_CLOCK;
@@ -41,7 +41,7 @@ impl Output for () {
 /// One console with a game pak inserted.
 #[derive(Clone, Debug)]
 pub struct Machine {
-    cpu: Cpu,
+    cpu: NvcCpu,
     parts: Parts,
     /// Processor clocks since power-on.
     clock: u64,
@@ -60,7 +60,7 @@ impl Machine {
     pub fn new(pak: Pak) -> Self {
         let parts = Parts::new(pak);
         Self {
-            cpu: Cpu::new(),
+            cpu: NvcCpu::new(),
             parts,
             clock: 0,
             token: 0,
@@ -71,7 +71,7 @@ impl Machine {
 
     /// The processor.
     #[must_use]
-    pub const fn cpu(&self) -> &Cpu {
+    pub const fn cpu(&self) -> &NvcCpu {
         &self.cpu
     }
 
@@ -115,7 +115,8 @@ impl Machine {
 
     /// Run one processor phase and return what it was. A clock phase, or
     /// a phase spent halted, advances every part by one processor clock;
-    /// a bus request is granted and applied at once (behaviour 2).
+    /// a bus request waits as long as [`Parts::wait_clocks`] says, then is
+    /// granted and applied (behaviour 2).
     ///
     /// # Panics
     ///
@@ -131,14 +132,18 @@ impl Machine {
             // A halted processor waits for an interrupt while time passes.
             Event::Clock | Event::Halted(_) => self.tick(output),
             Event::Request(beat) => {
+                for _ in 0..self.parts.wait_clocks(beat.address) {
+                    self.tick(output);
+                }
                 let grant = Grant {
                     beat,
                     token: self.token,
                 };
                 self.token += 1;
+                let register = self.cpu.store_register();
                 let granted = self.cpu.grant(grant);
                 debug_assert!(granted.is_ok());
-                let result = self.parts.apply(beat);
+                let result = self.parts.apply(beat, register);
                 let delivered = self.cpu.complete_bus(grant, result);
                 debug_assert!(delivered.is_ok());
             }

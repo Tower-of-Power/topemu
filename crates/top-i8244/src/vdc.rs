@@ -181,6 +181,16 @@ pub struct Registers {
 const LATCHED: u8 = status::SOUND | status::VBLANK | status::CHARACTER_OVERLAP;
 
 impl Registers {
+    /// The level the sound output drives, 0 to 15 (note 7).
+    #[must_use]
+    pub const fn sound_level(&self) -> u8 {
+        if self.sound_control & sound::ENABLE != 0 && self.sound_output {
+            self.sound_control & sound::VOLUME_MASK
+        } else {
+            0
+        }
+    }
+
     /// State at power-on. The documents do not describe one; everything
     /// starts at zero so that a run is reproducible.
     #[must_use]
@@ -307,17 +317,12 @@ impl I8244 {
         let s = &self.state;
         let hblank = s.half_dot >= HBLANK_START && s.half_dot < self.model.hblank_end();
         let vblank = self.model.in_vblank(s.line, s.half_dot);
-        let sound = if s.sound_control & sound::ENABLE != 0 && s.sound_output {
-            s.sound_control & sound::VOLUME_MASK
-        } else {
-            0
-        };
         Signals {
             int_low: s.interrupt,
             t1: hblank || vblank,
             hblank,
             vblank,
-            sound,
+            sound: s.sound_level(),
         }
     }
 

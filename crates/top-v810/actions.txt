@@ -1,7 +1,7 @@
-behaviour_rev 1 8dd739fcd7954a96 Only the provenance comment in lib.rs changed (913fec8f3), to state the clean-room rule. No code changed. Before that: The power-on state is written out field by field. Every value is the same.
-Decode 1 Short,Long,Illegal
-Execute 1 Clock,Commit,Exception,Abort,Bus,String,Maintenance ca2b4b6d185a00df load_system only became visible to the debugger register edit.
-Transfer 1 Clock,Request,Grant,Complete,NextBeat dbda594002bebe69 The power-on state is written out field by field. Every value is the same.
-String 1 Clock,Read,Write,Progress,Commit,Abort 64b758e5a9384bc6 The power-on state is written out field by field. Every value is the same.
+behaviour_rev 1 1946d3d15d569103 System registers of one profile live in an associated type, which is empty for the PC-FX. The PC-FX profile keeps every value, phase and clock. Before that: The core is generic over the processor profile. The PC-FX profile keeps every value, phase and clock. Before that: Only the provenance comment in lib.rs changed (913fec8f3), to state the clean-room rule.
+Decode 1 Short,Long,Illegal 599f6d98e8feecdb The core is generic over the processor profile. The PC-FX profile keeps every value, phase and clock.
+Execute 1 Clock,Commit,Exception,Abort,Bus,String,Maintenance 091aa41afa789179 System registers of one profile live in an associated type, which is empty for the PC-FX. The PC-FX profile keeps every value, phase and clock.
+Transfer 1 Clock,Request,Grant,Complete,NextBeat 2fdf5cc94772954d System registers of one profile live in an associated type, which is empty for the PC-FX. The PC-FX profile keeps every value, phase and clock.
+String 1 Clock,Read,Write,Progress,Commit,Abort c1ea663a3dba885c The core is generic over the processor profile. The PC-FX profile keeps every value, phase and clock.
 Cache 1 Hit,Refill,Bypass,Clear,Dump,Restore 169e74ca4408f46a The power-on state is written out field by field. Every value is the same.
-Exception 1 Regular,Duplex,Fatal,Interrupt,Nmi,Reset 10a5ae2aba301eab The power-on state is written out field by field. Every value is the same.
+Exception 1 Regular,Duplex,Fatal,Interrupt,Nmi,Reset 5525403b6411c5ed System registers of one profile live in an associated type, which is empty for the PC-FX. The PC-FX profile keeps every value, phase and clock.

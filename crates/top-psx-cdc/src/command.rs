@@ -131,7 +131,7 @@ impl Command {
 
     /// The smallest and largest number of parameter bytes the command
     /// takes, as its documented parameter list reads. The test and
-    /// unlock commands take a variable list.
+    /// unlock commands take a variable list, and the reset any number.
     #[must_use]
     pub const fn parameter_counts(self) -> (u8, u8) {
         match self {
@@ -141,7 +141,7 @@ impl Command {
             Self::Setmode | Self::SetSession | Self::GetTd => (1, 1),
             Self::Test => (1, 16),
             Self::VideoCd => (6, 6),
-            Self::Secret(_) => (0, 16),
+            Self::Secret(_) | Self::Reset => (0, 16),
             _ => (0, 0),
         }
     }

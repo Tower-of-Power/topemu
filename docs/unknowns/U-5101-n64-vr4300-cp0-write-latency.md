@@ -11,12 +11,24 @@ filed_from: "[VR4300 specification](../../crates/top-vr4300/src/lib.rs) (family 
 
 ## What is known
 
-The pipeline writes CP0 registers in a late stage, and the manual (recalled) lists hazards between a CP0 write and instructions that depend on it. Plan decision D2 models the processor per instruction, so each hazard has to become an explicit rule.
+NEC's manual (chapter 19, read) says that CP0 registers and the translation
+buffer are not interlocked. Table 19-1 gives the pipeline stages in which each
+operation reads and writes them, and from that the number of instructions a
+program must put between two operations: two between `MTC0` and `MFC0`. The
+table is a rule for programs. It does not say what a program that breaks the
+rule reads, and several entries are ranges.
+
+One case is measured. In n64-systemtest (commit
+`196f5421173220eb2f63a7a99c64795dc0ea0698`, test `Random (read early)`) a write
+to `Wired` sets `Random` to 31 one instruction late: the instruction after the
+write still reads the old sequence.
 
 ## Current code path
 
-`Cp0::write` takes effect at once.
+`Cp0::write` takes effect at once, except that `Random` returns to 31 one
+instruction after a write to `Wired`.
 
 ## How to settle
 
-Ticket R-SPEC-CPU re-reads the manual's hazard table. The optional CP0-hazard tests of the system test suite decide.
+A test ROM that reads or uses each register zero, one and two instructions after
+the write, on a console.

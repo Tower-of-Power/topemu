@@ -10,8 +10,8 @@
 source, no vendor source and no firmware disassembly. In this session the
 Pippin developer documents on the usual archive mirrors and the community wiki
 refused automated fetches (HTTP 402, 403, 404), so only the encyclopedia
-article \[R1] was re-read. Claims about the PowerPC 603 are recalled from the
-manufacturer manuals \[R2]\[R3]. Claims about the board are recalled from the
+article \[R1] was re-read. Claims about the PowerPC 603 were later checked
+against the manufacturer manuals \[R2]\[R3]. Claims about the board are recalled from the
 Apple developer notes and community hardware write-ups \[R4]\[R5]\[R6] and
 are marked `recalled`. **A first-hand re-read of \[R4] and \[R5] is the first
 research ticket of the plan (R-DOCS)**, and every `recalled` row is an input
@@ -60,7 +60,7 @@ boot are.
 | MMU | Block translation (BAT), segmented pages with a hashed page table in memory, 64-entry two-way instruction and data TLBs. The 603 does **not** walk the page table in hardware: a TLB miss raises one of three exceptions and system software loads the TLB with `tlbld` / `tlbli`. `MSR[TGPR]` swaps GPR0–3 for four temporaries during the handler | `manual` \[R2] ch. 5 |
 | Caches | 8 KiB instruction and 8 KiB data, two-way, 32-byte lines | `manual` \[R2] ch. 3 |
 | FPU | IEEE 754 single and double, with `fmadd`-class fused operations and the optional `fres`, `frsqrte`, `fsel`, `stfiwx`. No `fsqrt` | `manual` \[R2] ch. 2 |
-| Timers | 64-bit time base and 32-bit decrementer, both stepped once per four bus clocks | `manual` \[R2] ch. 2; divider recalled |
+| Timers | 64-bit time base and 32-bit decrementer, both stepped once per four bus clocks | `manual` \[R2] p. 2-6 |
 | Exceptions | Vectors at `0x00100`..`0x01400` with prefix `0xFFF` when `MSR[IP]` is set: reset, machine check, DSI, ISI, external, alignment, program, FP unavailable, decrementer, system call, trace, and the 603 additions (ITLB miss `0x1000`, DTLB load miss `0x1100`, DTLB store miss `0x1200`, instruction address breakpoint `0x1300`, system management `0x1400`) | `manual` \[R2] ch. 4 |
 | Version | `PVR` upper half `0x0003` for the 603. The revision half of the fitted part is not known: U-5001 | `manual` \[R2]; revision `unknown` |
 
@@ -71,8 +71,8 @@ PowerPC.
 
 | Item | Value | Confidence |
 |---|---|---|
-| RAM | 6 MB on the Atmark, shared by system and video. The article gives 8 MB for the @WORLD in one place; the KMP 2000 has more on board, figure not given: U-5022 | `secondary` \[R1] |
-| Video memory | 1 MB of the on-board RAM | `secondary` (search extract of the community wiki) |
+| RAM | 6 MB on the Atmark: banks of 4 MB and 1 MB, and the 1 MB frame buffer \[R7]. The article gives 8 MB for the @WORLD in one place; the KMP 2000 has more on board, figure not given: U-5022 | `secondary` \[R1]; split `reference` |
+| Video memory | 1 MB with its own address range | `reference` \[R7]; "1 MB of the on-board RAM" `secondary` |
 | Expansion | Memory modules of 2, 4, 8 and 16 MB. The chipset limits the total to 32 MB; the system software addresses up to 37 MB | `secondary` \[R1] |
 | ROM | 4 MB, on a 120-pin plug-in board. Early boards use flash, later ones mask ROM | `secondary` (search extract of the community wiki) |
 | Non-volatile storage | 128 KB of flash for settings and saved data. The part, its command set and its address are not known: U-5080 | `secondary` \[R1]; details `unknown` |
@@ -82,17 +82,17 @@ PowerPC.
 
 | Block | What is believed | Confidence |
 |---|---|---|
-| Host bridge and memory controller | An Apple ASIC that decodes RAM and ROM and gives configuration-space access to the I/O controller. Community write-ups name it "Aspen" | `recalled` \[R6] |
-| I/O controller | A "Grand Central"-class ASIC: interrupt controller, descriptor-based DMA channels, and chip selects for SCSI, SCC, VIA/Cuda, audio and floppy | `recalled` \[R5]\[R6] |
-| Video | "Taos": frame buffer in main memory, RGB and encoded television output, convolution filter | `recalled` \[R6] |
-| ROM address | Top of the address space, `0xFFC00000`..`0xFFFFFFFF` for 4 MB, so that the reset vector `0xFFF00100` falls inside it | `manual` for the vector \[R3]; placement `recalled` |
-| RAM address | From `0x00000000` | `recalled` |
-| I/O base, register offsets, interrupt numbers | Not known in this session. U-5021 (map), U-5023 (interrupt sources and numbers), U-5024 (DMA channel assignment) | `unknown` |
+| Host bridge and memory controller | "Aspen": four RAM banks, ROM, the expansion bus with its configuration space, eight general-purpose pins | `reference` \[R7] |
+| I/O controller | "Grand Central", device 16 of the expansion bus: interrupt controller, eleven descriptor-based DMA channels, SCSI (53C94), serial, VIA/Cuda, audio, floppy, and six chip selects | `reference` \[R7] |
+| Video | "Taos": frame buffer of 1 MB, RGB and encoded television output, convolution filter. An "Athens" clock generator with a 20 MHz crystal (I2C address `0x29`) and a Bt856 television encoder (`0x44`) | `reference` \[R7] |
+| ROM address | `0xFFC00000`..`0xFFFFFFFF`, so that the reset vector `0xFFF00100` falls inside it | `reference` \[R7]; `manual` for the vector \[R3] |
+| RAM address | Bank `n` at `n` × 16 MB | `reference` \[R7] |
+| I/O base, register offsets, interrupt numbers, DMA channels | In the header of `crates/top-pippin` and in its `map` module | `reference` \[R7] |
 
-The memory map is the largest hole of this note. The plan does not let the
-board crate guess it: the decode is written as a table whose rows are filled
-by R-DOCS, and each missing row is an explicit unmapped access that the
-machine reports.
+No Apple document with the map was found. The rows come from reading the
+sources of the proposed reference emulator \[R7]. They are not independent
+evidence of the hardware: U-5021 stays open for that, and no longer blocks the
+bus decode.
 
 ### 2.4 Video
 
@@ -106,7 +106,9 @@ machine reports.
 | Timing, NTSC | 525 lines per frame, two fields, field rate 60000/1001 Hz, colour subcarrier 315/88 MHz | standard |
 | Timing, PAL | 625 lines per frame, two fields, field rate 50 Hz, colour subcarrier 4.43361875 MHz | standard |
 | Dot clocks for television output, active window and overscan | Not known: U-5040 | `unknown` |
-| Vertical-blank interrupt | Delivered through the I/O controller; the source number is part of U-5023 | `recalled` |
+| Vertical-blank interrupt | Bit 29 of the video controller's interrupt registers; its general-purpose pins take the bits below. How the controller reaches the I/O controller is U-5023 | `reference` \[R7] |
+| Registers | Word registers from `0xF0800000`, fields at the most significant end. `0x00` frame-buffer address, `0x04` row length in bytes, `0x08` depth (bit 31: 16-bit), `0x0C` mode (2 bits: progressive; interlaced; interlaced with convolution; the same with scaling), `0x10`..`0x1C` field starts, active start, convolution end, `0x20` control (bit 24: output on), `0x2C`..`0x64` horizontal and vertical timing, `0x68`..`0x74` pins, `0x78`..`0x80` and `0x90` interrupt levels, enables, clear and set, `0x8C` version (`0xA5`) | `reference` \[R7]; scale of the address U-5043 |
+| Output switch | Pins 0 to 2, active low: PAL, NTSC, VGA. Pin 4 is the closed disc tray, pin 6 the vertical sync | `reference` \[R7] |
 
 There is no sprite or tile hardware and no 3D chip. Every pixel is written by
 guest code. The video device is a frame-buffer scan-out plus a colour table,
@@ -149,8 +151,8 @@ One external interrupt line into the processor, driven by the I/O
 controller's interrupt controller (mask, pending and level registers).
 Sources expected: SCSI, the DMA channels, the SCC channels, the VIA (Cuda),
 audio, video blanking, and the expansion connector. The decrementer is
-internal to the processor. Numbers and polarities: U-5023 (`recalled` for the
-shape, `unknown` for the numbers).
+internal to the processor. The numbers are in `crates/top-pippin/src/map.rs`
+(`reference` \[R7]). U-5023 is the input of the video controller.
 
 ### 2.9 Firmware
 
@@ -252,10 +254,10 @@ the phase-3 skeleton has not read any of them.
 | U-5001 | Which PowerPC 603 revision is fitted, and what does `PVR` read? | Nothing; the ROM may branch on it |
 | U-5002 | Is there a public per-instruction test vector set for the PowerPC 603? | Test plan of the core |
 | U-5020 | Exact crystal frequencies and the processor-to-bus clock ratio | Time base and decrementer rate |
-| U-5021 | The physical memory map: I/O base, device offsets, ROM and RAM mirrors | Bus decode |
-| U-5022 | On-board RAM per model and how the ROM sizes memory | Machine models |
-| U-5023 | Interrupt sources, numbers and polarities at the I/O controller | Interrupts |
-| U-5024 | DMA channel assignment and the command descriptor format details | SCSI, audio |
+| U-5021 | Is the memory map of the reference emulator that of the hardware? | Nothing; the decode follows the reference |
+| U-5022 | On-board RAM per model, and how a bank repeats inside its window | Machine models, memory sizing by the ROM |
+| U-5023 | Which input of the I/O controller the video controller drives | Vertical-blank interrupt |
+| U-5024 | Details of the DMA command descriptor (the channel assignment is known) | SCSI, audio |
 | U-5040 | Video timing per output (VGA, NTSC, PAL): dot clocks, totals, active window | Video |
 | U-5041 | Convolution filter: weights, which depths, how it is switched | Video |
 | U-5050 | Audio codec: clock source, rates, control and status words | Audio |
@@ -268,8 +270,9 @@ the phase-3 skeleton has not read any of them.
 ## References
 
 - \[R1] "Apple Pippin", Wikipedia, <https://en.wikipedia.org/wiki/Apple_Pippin>, read 2026-12-23 (partially: the first part verbatim, the rest through a summary).
-- \[R2] Motorola / IBM, *PowerPC 603 RISC Microprocessor User's Manual* (MPC603UM/AD), and its successor *MPC603e & EC603e RISC Microprocessors User's Manual*: ch. 2 (registers, instruction set), ch. 3 (caches), ch. 4 (exceptions), ch. 5 (memory management). Recalled.
-- \[R3] Motorola / IBM, *PowerPC Microprocessor Family: The Programming Environments for 32-Bit Microprocessors* (MPCFPE32B/AD): ch. 2 (register set), ch. 3 (operand conventions), ch. 6 (exceptions), ch. 7 (memory management), ch. 8 (instruction set), appendix A (opcode tables). Recalled.
+- \[R2] Motorola / IBM, *PowerPC 603 RISC Microprocessor User's Manual* (MPC603UM/AD), and its successor *MPC603e & EC603e RISC Microprocessors User's Manual*: ch. 2 (registers, instruction set), ch. 3 (caches), ch. 4 (exceptions), ch. 5 (memory management). Read: the 603e manuals of 1995 and 1997, whose appendix C lists the differences of the 603. The manual of the plain 603 was not found.
+- \[R3] Motorola / IBM, *PowerPC Microprocessor Family: The Programming Environments for 32-Bit Microprocessors* (MPCFPE32B/AD): ch. 2 (register set), ch. 3 (operand conventions), ch. 6 (exceptions), ch. 7 (memory management), ch. 8 (instruction set), appendix A (opcode tables). Read: revisions 1 (1997) and 2 (2001).
 - \[R4] Apple Computer, Pippin developer documentation ("Pippin Technical Notes", the Pippin SDK documents, "The 66 Most Asked Questions Regarding Pippin", March 1995). Not fetched in this session.
 - \[R5] Apple Computer, *Developer Note* series for the PCI Power Macintosh boards and *Macintosh Technology in the Common Hardware Reference Platform* (I/O controller, DMA, Cuda, SCC, SCSI, audio). Not fetched in this session.
 - \[R6] Pippin community wiki (<https://pippin.fandom.com/>): ROM revisions, memory modules, logic board. Search extracts only; the pages refused automated fetches.
+- \[R7] DingusPPC, commit `82aa59be4a51fd1c891925433d8afe2f6477fb49` (GPL-3.0), read as evidence of behaviour: the files and lines are in the header of `crates/top-pippin/src/lib.rs`.

@@ -14,13 +14,14 @@
 //! [`Board`] owns every unit except the processor and answers its bus
 //! cycles. [`Machine`] adds the processor, the outstanding cycle and the two
 //! interrupt lines, and [`Coleco`] runs it on the kernel. One Exact profile,
-//! with saved states. **Not written yet:** the raster and 48 kHz sound
-//! outputs, timestamped host input and debugger stops (plan tickets M2, M4
-//! and DBG1). No firmware image has been run on it.
+//! with saved states, a native raster, 48 kHz sound and timed host input.
+//! **Not written yet:** debugger stops and the module's sound in the mix
+//! (plan tickets DBG1 and SGM2). No firmware image has been run on it.
 //!
 //! ## Behaviour and quirks
 //!
-//! 1. **Order at one tick.** Video chip, then the effect of the bus cycle,
+//! 1. **Order at one tick.** Video chip, then controller changes and encoder
+//!    steps, then the effect of the bus cycle,
 //!    then the interrupt lines, then the processor. A processor sample sees
 //!    the lines as they were before any change of its own tick. The sound
 //!    chips are taken to a tick only when a write or a cut needs them.
@@ -47,6 +48,19 @@
 //!    registered in `schemas/coleco.lock`. A cut is exclusive: every event
 //!    at its tick is still due.
 //!
+//! 8. **Picture.** The 192 active lines with their horizontal borders, as
+//!    palette indices tagged `SourceId::DiscreteTiVdp`, the source of the
+//!    SG-1000. Fields start at whole multiples of the field length from
+//!    power on, because nothing resets the video chip while it runs.
+//! 9. **Sound.** The SN76489AN on both sides, averaged over each interval of
+//!    the 48 kHz grid by the same front end and levels as the SG-1000. The
+//!    module's AY-3-8910 runs but is not heard: its level is U-4002.
+//!
+//! 10. **Controller input.** Each change is queued with its tick and is part
+//!     of the state until it is made. A set speed turns an encoder one
+//!     quadrature step at a time, at ticks that do not depend on where the
+//!     run is cut. Which rotation is forward on hardware is U-4009.
+//!
 //! ## Known unknowns
 //!
 //! - U-4001 — exact length of the sound chip stall.
@@ -65,7 +79,11 @@
 extern crate alloc;
 
 pub mod board;
+mod input;
 mod machine;
+mod output;
+#[cfg(test)]
+mod output_tests;
 mod run;
 #[cfg(test)]
 mod run_tests;
@@ -74,13 +92,20 @@ mod state;
 mod tests;
 
 pub use board::{Board, Config, Expansion};
+pub use input::{
+    ControllerChange, ControllerInput, ControllerKind, ControllerLevels, INPUT_CAPACITY, InputError,
+};
 pub use machine::{ColecoExt, Firmware, Machine};
+pub use output::{BoardSink, FieldTarget};
 pub use run::{Coleco, FETCH_CLOCKS, PowerOnError, SOUND_HOLD_CLOCKS};
 pub use state::{Parameters, Scalars};
 pub use top_coleco::{
     MACHINE_TAG,
     cart::{BoardKind, Cartridge, CartridgeError, EepromPart},
-    controller::{ControllerBay, Direction, Key, PortDevice},
+    controller::{
+        ControllerBay, Direction, DrivingModule, HandController, Key, PortDevice, Roller,
+        RollerSwitch, SuperAction,
+    },
     io::{ControllerMode, ControllerPort},
     profile::{BoardProfile, LaunchError, Model, VideoStandard},
 };

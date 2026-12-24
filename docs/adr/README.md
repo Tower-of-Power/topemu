@@ -57,18 +57,11 @@ same one. A row leaves the table when its ADR merges. The slug is the one in
 
 | Number | Reserved for | Slug |
 | --- | --- | --- |
-| 0047 | Magnavox Odyssey family | `odyssey` |
 | 0049 | Fairchild Channel F family | `channelf` |
-| 0050 | Intellivision family | `intv` |
 | 0051 | WonderSwan family | `wswan` |
-| 0053 | PlayStation family | `psx` |
-| 0054 | CD-i family | `cdi` |
 | 0055 | FM Towns Marty family | `marty` |
-| 0056 | Saturn family | `saturn` |
-| 0057 | Amiga CD32 family | `cd32` |
 | 0058 | Pippin family | `pippin` |
 | 0059 | Nintendo 64 family | `n64` |
-| 0060 | Dreamcast family | `dc` |
 | 0061 | N-Gage family | `ngage` |
 | 0062 | Zeebo family | `zeebo` |
 

@@ -2,11 +2,13 @@
 //! Canonical, board-independent continuation state.
 
 use crate::{
-    BEHAVIOUR_REV, BusState, Class, Cpu, ExceptionKind, Halt, InterruptLines, Op, Path,
+    BEHAVIOUR_REV, BusState, Class, Core, ExceptionKind, Halt, InterruptLines, Op, Path, Profile,
     RESET_VECTOR, Space, Width,
     bus::{Transfer, Use},
     cache::{Cache, IMAGE_WORDS},
-    decode, psw,
+    decode_as,
+    profile::Own,
+    psw,
     string::StringWork,
 };
 use top_state::{StateError, pod_enum, pod_struct};
@@ -170,7 +172,9 @@ impl Snapshot {
         self.transfer.and_then(|t| t.state(self.pc))
     }
 
-    fn valid(&self, board_receipt: Option<BusState>) -> bool {
+    /// Whether a core of profile `P` can continue from this state. A step in
+    /// the middle of an instruction that `P` does not have is refused here.
+    fn valid<P: Profile>(&self, board_receipt: Option<BusState>) -> bool {
         if self.revision != BEHAVIOUR_REV
             || self.gpr[0] != 0
             || (self.pc | self.eipc | self.fepc | self.adtre | self.fault_pc | self.frame.next_pc)
@@ -185,7 +189,7 @@ impl Snapshot {
         {
             return false;
         }
-        let i = decode(self.frame.first, self.frame.tail);
+        let i = decode_as::<P>(self.frame.first, self.frame.tail);
         let phase = self.phase;
         let transfer = self.transfer;
         if matches!(phase, Phase::Boundary | Phase::First | Phase::Tail)
@@ -264,8 +268,8 @@ impl Snapshot {
                     )
                     && self.clocks < max
             }
-            Phase::Data => transfer.is_some() && self.valid_data(form.path, transfer),
-            Phase::DataCommit => transfer.is_none() && self.valid_data(form.path, None),
+            Phase::Data => transfer.is_some() && self.valid_data(i, transfer),
+            Phase::DataCommit => transfer.is_none() && self.valid_data(i, None),
             Phase::StringStart => {
                 transfer.is_none()
                     && self.clocks == 0
@@ -304,8 +308,8 @@ impl Snapshot {
         }
     }
 
-    fn valid_data(&self, path: Path, transfer: Option<Transfer>) -> bool {
-        let i = decode(self.frame.first, self.frame.tail);
+    fn valid_data(&self, i: crate::Instruction, transfer: Option<Transfer>) -> bool {
+        let path = i.op.form().path;
         let (use_, space) = match path {
             Path::Load => (Use::Load, Space::Memory),
             Path::Store => (Use::Store, Space::Memory),
@@ -391,14 +395,15 @@ impl Default for Snapshot {
     }
 }
 
-impl Cpu {
+impl<P: Profile> Core<P> {
     #[must_use]
     pub const fn snapshot(&self) -> Snapshot {
         self.s
     }
 
     /// Restore a decoded snapshot after checking the matching board receipt
-    /// and the phase/operand keys. On error the live CPU is untouched.
+    /// and the phase/operand keys against this core's profile. On error the live CPU is untouched.
+    /// Registers the snapshot does not hold ([`crate::NvcRegisters`]) are cleared.
     ///
     /// # Errors
     /// Returns `InvalidScalar` if the revision, continuation or matching
@@ -408,10 +413,11 @@ impl Cpu {
         snapshot: Snapshot,
         board_receipt: Option<BusState>,
     ) -> Result<(), StateError> {
-        if !snapshot.valid(board_receipt) {
+        if !snapshot.valid::<P>(board_receipt) {
             return Err(StateError::InvalidScalar);
         }
         self.s = snapshot;
+        self.own = P::Own::RESET;
         Ok(())
     }
 

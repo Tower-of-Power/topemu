@@ -19,14 +19,15 @@ use crate::{
 pub const NMI_VECTOR: u8 = 2;
 
 /// Clocks of an interrupt entry: external, non-maskable, single step or
-/// exception. \[4] leaves the figure open. `single-source (Mesen2)` \[9]:
-/// thirty internal clocks, five bus accesses and the refill of the prefetch
-/// queue (U-4360).
+/// exception. \[4] leaves the figure open. In \[9] it is thirty internal
+/// clocks, five bus accesses and the refill of the prefetch queue.
+/// `test-measured` \[7] for the exceptions, the single step and the software
+/// interrupts (U-4360).
 pub const INTERRUPT_ENTRY_CLOCKS: u32 = 36;
 
 /// What the same entry adds to the counts \[4] lists for `INT`, `INTO` and
-/// `BOUND`, which leave the interrupt processing out. From the totals of
-/// \[9] (U-4360).
+/// `BOUND`, which leave the interrupt processing out. `test-measured` \[7]
+/// (U-4360).
 pub const INTERRUPT_SEQUENCE_CLOCKS: u32 = 32;
 
 /// Clocks charged for a segment, `LOCK` or repeat prefix. \[4] says "0 or 1"
@@ -35,15 +36,15 @@ pub const INTERRUPT_SEQUENCE_CLOCKS: u32 = 32;
 pub const PREFIX_CLOCKS: u32 = 0;
 
 /// Clocks charged for the undefined opcodes and the coprocessor escapes.
-/// `single-source (Mesen2)` \[9].
+/// `test-measured` \[6].
 pub const UNLISTED_CLOCKS: u32 = 1;
 
-/// Clocks of `SALC`, which \[4] does not count. `single-source (Mesen2)` \[9].
+/// Clocks of `SALC`, which \[4] does not count. `test-measured` \[6].
 pub const SALC_CLOCKS: u32 = 8;
 
 /// Clocks a repeat prefix adds before the first element, also when the count
 /// is zero, and again when an interrupted instruction resumes.
-/// `single-source (Mesen2)` \[9].
+/// `test-measured` \[7], the resumption `single-source (Mesen2)` \[9].
 pub const REPEAT_SETUP_CLOCKS: u32 = 5;
 
 /// Shift counts are taken modulo 32, the 80186 rule. `inferred` from the
@@ -361,6 +362,12 @@ impl<B: Bus> Run<'_, B> {
     /// Decode a `ModRM` byte and its displacement. An address formed from two
     /// registers costs two more clocks \[7].
     fn modrm(&mut self) -> ModRm {
+        self.modrm_pair(2)
+    }
+
+    /// [`Self::modrm`] with the clocks an address of two registers adds:
+    /// `LEA`, `LES`, `LDS` and `POP` pay one instead of two \[7].
+    fn modrm_pair(&mut self, pair_clocks: u32) -> ModRm {
         let byte = self.fetch8();
         let reg = (byte >> 3) & 7;
         let Some(ea) = ea16(byte) else {
@@ -378,7 +385,7 @@ impl<B: Bus> Run<'_, B> {
         let offset = ea.offset(r[gpr::BX], r[gpr::BP], r[gpr::SI], r[gpr::DI], disp);
         let seg = if ea.stack { Seg::Ss } else { Seg::Ds };
         if ea.two_registers() {
-            self.clocks += 2;
+            self.clocks += pair_clocks;
         }
         ModRm {
             reg,
@@ -442,9 +449,10 @@ impl<B: Bus> Run<'_, B> {
     }
 
     /// Address operand of the instructions that need one: `LEA`, `LDS`,
-    /// `LES` and the far forms of `0xFF`. The manuals do not define their
+    /// `LES`, `BOUND` and the far forms of `0xFF`. The manuals do not define their
     /// register encodings; the chip still forms an address, from another set
-    /// of register pairs. `single-source (Mesen2)` \[9] (U-4361).
+    /// of register pairs. `test-measured` for `LEA`, `LDS` and `LES` \[6]\[9]
+    /// (U-4361).
     fn pointer(&self, place: Place) -> (Seg, u16) {
         let index = match place {
             Place::Mem(seg, offset) => return (seg, offset),
@@ -613,24 +621,22 @@ impl<B: Bus> Run<'_, B> {
                         self.cpu.regs.set_reg16(index, value);
                     }
                 }
-                self.clocks += 8;
+                self.clocks += 9;
             }
             // BOUND: exception 5 when the register is outside the signed pair.
             0x62 => {
                 let m = self.modrm();
-                let low = self.get(m.place, true) as i16;
-                let high = match m.place {
-                    Place::Mem(seg, offset) => self.read16(seg, offset.wrapping_add(2)) as i16,
-                    // Undefined: the register is both limits \[9] (U-4361).
-                    Place::Reg(_) => low,
-                };
+                // The undefined register encoding forms an address too: \[7]
+                // times `BOUND DX, DI` inside the pair at `BX + DI` (U-4361).
+                let (high, low) = self.read_far(m.place);
+                let (low, high) = (low as i16, high as i16);
                 let value = self.cpu.regs.reg16(m.reg) as i16;
                 if !(low..=high).contains(&value) {
-                    self.clocks += 20 + INTERRUPT_SEQUENCE_CLOCKS;
+                    self.clocks += 21 + INTERRUPT_SEQUENCE_CLOCKS;
                     self.enter(5);
                     return Some(5);
                 }
-                self.clocks += 13;
+                self.clocks += 14;
             }
             0x68 => {
                 let value = self.fetch16();
@@ -729,7 +735,7 @@ impl<B: Bus> Run<'_, B> {
             }
             // LEA.
             0x8d => {
-                let m = self.modrm();
+                let m = self.modrm_pair(1);
                 let (_, offset) = self.pointer(m.place);
                 self.cpu.regs.set_reg16(m.reg, offset);
                 self.clocks += 1;
@@ -746,7 +752,7 @@ impl<B: Bus> Run<'_, B> {
                 };
             }
             0x8f => {
-                let m = self.modrm();
+                let m = self.modrm_pair(1);
                 let value = self.pop();
                 self.set(m.place, value, true);
                 self.clocks += match m.place {
@@ -866,7 +872,7 @@ impl<B: Bus> Run<'_, B> {
             }
             // LES / LDS.
             0xc4 | 0xc5 => {
-                let m = self.modrm();
+                let m = self.modrm_pair(1);
                 let (segment, value) = self.read_far(m.place);
                 self.cpu.regs.set_reg16(m.reg, value);
                 let target = if opcode == 0xc4 { Seg::Es } else { Seg::Ds };
@@ -910,7 +916,7 @@ impl<B: Bus> Run<'_, B> {
                 self.cpu.regs.gpr[gpr::SP] = bp;
                 let value = self.pop();
                 self.cpu.regs.gpr[gpr::BP] = value;
-                self.clocks += 2;
+                self.clocks += 3;
             }
             0xca | 0xcb => {
                 let extra = if opcode == 0xca { self.fetch16() } else { 0 };
@@ -1063,7 +1069,7 @@ impl<B: Bus> Run<'_, B> {
             }
             0xf4 => {
                 self.cpu.halted = true;
-                self.clocks += 9;
+                self.clocks += 12;
             }
             0xf5 => {
                 let carry = self.cpu.regs.flag(CF);
@@ -1375,7 +1381,7 @@ impl<B: Bus> Run<'_, B> {
             4 => {
                 let target = self.get(m.place, true);
                 self.jump(target);
-                self.clocks += if memory { 5 } else { 4 };
+                self.clocks += if memory { 6 } else { 4 };
             }
             5 => {
                 let (segment, ip) = self.read_far(m.place);
@@ -1396,7 +1402,7 @@ impl<B: Bus> Run<'_, B> {
     /// `CX` is checked first and `IP` is put back to `start` while elements
     /// remain, so interrupts are taken between elements. The counts of a
     /// single element are those of \[4], the ones under a repeat prefix are
-    /// `single-source (Mesen2)` \[9] (U-4374).
+    /// `test-measured` \[7] (U-4374).
     fn string(&mut self, opcode: u8, start: u16) {
         let wide = opcode & 1 != 0;
         let repeated = self.rep != Rep::None;

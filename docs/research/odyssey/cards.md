@@ -45,7 +45,7 @@ On the cards where the English flip-flop drives the ball (1, 3, 5, 7, 10):
 | 2.1 | Lit: player 1 and player 2 | sheet | yes |
 | 2.2 | The two spots pass through each other with no effect | sheet | yes |
 | 3.1 | Lit: player 1, player 2, ball; no wall. A secondary source says there is a centred line (U-4240) | sheet | yes |
-| 3.2 | The ball's height follows ENGLISH about twice as fast as on card 1 (link 42-44: 3.7 kΩ instead of 8.2 kΩ on BLAK) | value | yes |
+| 3.2 | The ball's height follows ENGLISH a little faster than on card 1 (link 42-44: 3.7 kΩ instead of 8.2 kΩ on BLAK, behind up to 30 kΩ of the control itself) | value | yes |
 | 4.1 | Lit: player 1 and player 2 | sheet | yes |
 | 4.2 | When the two touch, player 2 goes dark | sheet | yes |
 | 5.1 | Lit: player 1, player 2, ball; no wall | sheet | yes |
@@ -69,8 +69,9 @@ On the cards where the English flip-flop drives the ball (1, 3, 5, 7, 10):
 | 9.2 | A rifle shot at enough light makes player 2 dark; the pump or a RESET brings it back | sheet | yes; the pump acts at once |
 | 10.1 | Lit: player 1, player 2, ball; no wall | sheet | yes |
 | 10.2 | A rifle shot at enough light makes the ball dark | sheet | yes |
+| 10.3 | On BK12 the ball is larger than on the other cards, about 1.3 times as wide and 1.9 times as tall | value | yes |
 | 11.1 | Everything of card 8 | sheet | as card 8 |
-| 11.2 | On BLAK, holding either RESET pulls the ball down (link 38-40). On BK12 it does nothing more | sheet | yes, for BLAK |
+| 11.2 | On BLAK, holding either RESET pulls the ball down (link 38-40). On BK12 it does nothing more | sheet | yes |
 | 12.1 | Lit: player 1 and player 2 | sheet | yes |
 | 12.2 | Player 2 glides as in 6.2, but no RESET discharges it | sheet | yes |
 | 12.3 | When the two touch, player 2 goes dark | sheet | yes |

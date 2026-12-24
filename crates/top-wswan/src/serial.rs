@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Serial port registers: port `0xB1` data, port `0xB3` control and status
 //! (crate header \[16], `single-source (WSdev)`). 8 data bits, no parity, one
-//! byte of buffer each way.
+//! byte of buffer each way. The other end of the cable is not modelled here.
 
-use crate::timing::{SERIAL_DIVIDER_9600, SERIAL_DIVIDER_38400};
+use top_state::Pod;
+
+use crate::timing::{SERIAL_DIVIDER_9600, SERIAL_DIVIDER_38400, SERIAL_DIVIDER_TEST};
 
 /// Line speed, control bit 6.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,5 +95,110 @@ impl Status {
     #[must_use]
     pub const fn receive_ready(self) -> bool {
         self.0 & 0x01 != 0
+    }
+}
+
+/// The port with its two buffers.
+///
+/// A byte written to the data port leaves the send buffer when its last bit
+/// is on the line, and the buffer counts as full until then. A second write
+/// before that replaces the byte and starts over. Both are the behaviour of
+/// the reference emulator, `single-source (Mesen2)` (U-4378).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+pub struct Port {
+    /// Bits 7 and 6 of the last write to port `0xB3`.
+    #[id(1)]
+    control: u8,
+    #[id(2)]
+    send_buffer: u8,
+    /// Processor clocks until the byte in the send buffer is out; zero when
+    /// the buffer is empty.
+    #[id(3)]
+    send_clocks: u16,
+    #[id(4)]
+    receive_buffer: u8,
+    /// Bit 0: a received byte waits. Bit 1: overrun. As in port `0xB3`.
+    #[id(5)]
+    receive_status: u8,
+}
+
+const RECEIVED: u8 = 0x01;
+const OVERRUN: u8 = 0x02;
+
+impl Port {
+    /// Write to port `0xB3`.
+    pub fn write_control(&mut self, value: u8) {
+        self.control = value & 0xC0;
+        if Control(value).clear_overrun() {
+            self.receive_status &= !OVERRUN;
+        }
+    }
+
+    /// Read of port `0xB3`. A port that is off does not report room in the
+    /// send buffer, `single-source (Mesen2)` (U-4378).
+    #[must_use]
+    pub const fn status(&self) -> Status {
+        Status::new(
+            Control(self.control),
+            self.send_line(),
+            self.receive_status & OVERRUN != 0,
+            self.receive_status & RECEIVED != 0,
+        )
+    }
+
+    /// Write to port `0xB1`. `test_speed` is bit 3 of port `0xA3`. The byte
+    /// keeps the speed it starts with (`inferred`).
+    pub fn write_data(&mut self, value: u8, test_speed: bool) {
+        self.send_buffer = value;
+        let clocks = if test_speed {
+            SERIAL_DIVIDER_TEST * 10
+        } else {
+            Control(self.control).baud().byte_clocks()
+        };
+        self.send_clocks = clocks as u16;
+    }
+
+    /// Read of port `0xB1`: the received byte, which empties the buffer
+    /// (`inferred` from the receive interrupt, which holds while the buffer
+    /// is full and has no other way to end).
+    pub fn read_data(&mut self) -> u8 {
+        self.receive_status &= !RECEIVED;
+        self.receive_buffer
+    }
+
+    /// Lets the line run. Returns the byte that finished in this time.
+    pub fn advance(&mut self, clocks: u32) -> Option<u8> {
+        if self.send_clocks == 0 {
+            return None;
+        }
+        self.send_clocks = u32::from(self.send_clocks).saturating_sub(clocks) as u16;
+        (self.send_clocks == 0).then_some(self.send_buffer)
+    }
+
+    /// A byte arrives from the other end. A port that is off does not listen,
+    /// and a byte that finds the buffer full is lost and sets the overrun
+    /// flag (`inferred`, U-4378).
+    pub fn receive(&mut self, value: u8) {
+        if !Control(self.control).enable() {
+            return;
+        }
+        if self.receive_status & RECEIVED != 0 {
+            self.receive_status |= OVERRUN;
+        } else {
+            self.receive_status |= RECEIVED;
+            self.receive_buffer = value;
+        }
+    }
+
+    /// Level of the send interrupt: on, with room in the send buffer.
+    #[must_use]
+    pub const fn send_line(&self) -> bool {
+        Control(self.control).enable() && self.send_clocks == 0
+    }
+
+    /// Level of the receive interrupt: on, with a byte waiting.
+    #[must_use]
+    pub const fn receive_line(&self) -> bool {
+        Control(self.control).enable() && self.receive_status & RECEIVED != 0
     }
 }

@@ -32,7 +32,9 @@
 //!    next field. This is a choice of the model. What a running
 //!    one-shot does when its delay stage is triggered again is part of
 //!    U-4242.
-//! 6. Module pin 8 is a disable input: the crowbar pulls it low and the
+//! 6. BK12 has other delay parts and no C5 in the height network, so it has
+//!    its own curves and sizes ([`Curves::BK12`]).
+//! 7. Module pin 8 is a disable input: the crowbar pulls it low and the
 //!    spot vanishes.
 
 use crate::{
@@ -97,6 +99,31 @@ impl DelayCurve {
     }
 }
 
+/// The two delay curves of the spot modules on one board.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Curves {
+    pub horizontal: DelayCurve,
+    pub vertical: DelayCurve,
+}
+
+impl Curves {
+    /// Module 703493-2, on both runs of BLAK.
+    pub const BLAK: Self = Self {
+        horizontal: DelayCurve::HORIZONTAL,
+        vertical: DelayCurve::VERTICAL,
+    };
+
+    /// Module 703493-3, on BK12.
+    pub const BK12: Self = Self {
+        horizontal: DelayCurve {
+            table: &derived::bk12::HORIZONTAL_DELAY,
+        },
+        vertical: DelayCurve {
+            table: &derived::bk12::VERTICAL_DELAY,
+        },
+    };
+}
+
 /// State of one spot generator module.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, top_state::Pod)]
 pub struct SpotGenerator {
@@ -117,8 +144,8 @@ pub struct SpotGenerator {
 impl SpotGenerator {
     /// The horizontal pulse of the line that starts at `line_start`.
     #[must_use]
-    pub fn h_window(&self, line_start: u64, timing: &SyncTiming) -> Window {
-        let Some(delay) = DelayCurve::HORIZONTAL.delay(self.h_control_mv) else {
+    pub fn h_window(&self, line_start: u64, timing: &SyncTiming, curves: &Curves) -> Window {
+        let Some(delay) = curves.horizontal.delay(self.h_control_mv) else {
             return Window::EMPTY;
         };
         let start = line_start + timing.h_sync_width + delay;
@@ -130,11 +157,11 @@ impl SpotGenerator {
     /// height pulse at least a field long is started again before it ends,
     /// so it covers the whole field.
     #[must_use]
-    pub fn v_window(&self, field_start: u64, timing: &SyncTiming) -> Window {
+    pub fn v_window(&self, field_start: u64, timing: &SyncTiming, curves: &Curves) -> Window {
         if self.height_ticks >= timing.field_ticks {
             return Window::new(field_start, field_start + timing.field_ticks);
         }
-        let Some(delay) = DelayCurve::VERTICAL.delay(self.v_control_mv) else {
+        let Some(delay) = curves.vertical.delay(self.v_control_mv) else {
             return Window::EMPTY;
         };
         let start = field_start + timing.v_sync_width + delay;
@@ -146,15 +173,21 @@ impl SpotGenerator {
     /// pulse. The vertical pulse is in continuous time, so it can open or
     /// close in the middle of a line.
     #[must_use]
-    pub fn segment(&self, line_start: u64, field_start: u64, timing: &SyncTiming) -> Window {
-        self.h_window(line_start, timing)
-            .intersect(self.v_window(field_start, timing))
+    pub fn segment(
+        &self,
+        line_start: u64,
+        field_start: u64,
+        timing: &SyncTiming,
+        curves: &Curves,
+    ) -> Window {
+        self.h_window(line_start, timing, curves)
+            .intersect(self.v_window(field_start, timing, curves))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{DelayCurve, SpotGenerator, SpotId};
+    use super::{Curves, DelayCurve, SpotGenerator, SpotId};
     use crate::{
         derived,
         timing::{
@@ -162,6 +195,7 @@ mod tests {
         },
     };
 
+    const BLAK: &Curves = &Curves::BLAK;
     const BOTH: [VerticalLock; 2] = [VerticalLock::Locked, VerticalLock::Free];
 
     /// Every line of the first field with the segment `spot` lights on it.
@@ -170,7 +204,7 @@ mod tests {
         core::iter::from_fn(move || {
             (beam.field_start == 0).then(|| {
                 let line = beam.line(&timing);
-                let segment = spot.segment(beam.line_start, beam.field_start, &timing);
+                let segment = spot.segment(beam.line_start, beam.field_start, &timing, BLAK);
                 beam.advance(&timing);
                 (line, segment)
             })
@@ -185,7 +219,7 @@ mod tests {
             width_ticks: LINE_TICKS,
             ..SpotGenerator::default()
         };
-        let window = spot.h_window(5 * LINE_TICKS, &timing);
+        let window = spot.h_window(5 * LINE_TICKS, &timing, BLAK);
         assert_eq!(
             window,
             Window::new(5 * LINE_TICKS + derived::H_SYNC + 8_154, 6 * LINE_TICKS)
@@ -202,12 +236,12 @@ mod tests {
                 width_ticks: LINE_TICKS,
                 height_ticks: 10 * LINE_TICKS + 7,
             };
-            let vertical = spot.v_window(0, &timing);
+            let vertical = spot.v_window(0, &timing, BLAK);
             assert_ne!(vertical.start % LINE_TICKS, 0);
             let mut total = 0;
             for (line, segment) in lit(spot, timing) {
                 // Each line lights exactly what both pulses cover.
-                let expected = spot.h_window(line.start, &timing).intersect(vertical);
+                let expected = spot.h_window(line.start, &timing, BLAK).intersect(vertical);
                 assert_eq!(segment, expected);
                 if line.contains(vertical.start) {
                     assert_eq!(segment.start, vertical.start);
@@ -230,7 +264,7 @@ mod tests {
                 height_ticks: FREE_FIELD_TICKS / 4,
                 ..SpotGenerator::default()
             };
-            let window = spot.v_window(0, &timing);
+            let window = spot.v_window(0, &timing, BLAK);
             assert_eq!(window.start, derived::V_SYNC + 2_288_889);
             assert_eq!(window.end, timing.field_ticks);
         }
@@ -260,9 +294,12 @@ mod tests {
         assert_eq!(curve.delay(1_800), Some(8_154));
         assert_eq!(curve.delay(1_850), Some(7_973));
         assert_eq!(curve.delay(3_600), Some(746));
-        for curve in [DelayCurve::HORIZONTAL, DelayCurve::VERTICAL] {
+        for curve in [Curves::BLAK, Curves::BK12]
+            .into_iter()
+            .flat_map(|board| [board.horizontal, board.vertical])
+        {
             let mut previous = u64::MAX;
-            for delay in (0..=4_200).map_while(|mv| curve.delay(mv)) {
+            for delay in (0..=4_900).map_while(|mv| curve.delay(mv)) {
                 assert!(delay <= previous);
                 previous = delay;
             }
@@ -284,6 +321,31 @@ mod tests {
     }
 
     #[test]
+    fn the_knob_range_of_bk12_spans_the_same_places() {
+        use derived::bk12;
+        // One step of the rounded voltage moves the edge by less than this.
+        for (blak, new, ends, slack) in [
+            (
+                Curves::BLAK.horizontal,
+                Curves::BK12.horizontal,
+                [(3_600, bk12::LEFT_MV), (1_800, bk12::RIGHT_MV)],
+                nanoseconds(300),
+            ),
+            (
+                Curves::BLAK.vertical,
+                Curves::BK12.vertical,
+                [(4_000, bk12::TOP_MV), (2_000, bk12::BOTTOM_MV)],
+                nanoseconds(80_000),
+            ),
+        ] {
+            for (before, now) in ends {
+                let (before, now) = (blak.delay(before).unwrap(), new.delay(now).unwrap());
+                assert!(before.abs_diff(now) < slack, "{before} {now}");
+            }
+        }
+    }
+
+    #[test]
     fn a_control_outside_the_range_puts_the_spot_off_the_picture() {
         let timing = SyncTiming::nominal(VerticalLock::Locked);
         let spot = |h_control_mv, v_control_mv| SpotGenerator {
@@ -301,8 +363,8 @@ mod tests {
             (2_700, 4_100, false),
         ] {
             let spot = spot(h, v);
-            let lit =
-                !spot.h_window(0, &timing).is_empty() && !spot.v_window(0, &timing).is_empty();
+            let lit = !spot.h_window(0, &timing, BLAK).is_empty()
+                && !spot.v_window(0, &timing, BLAK).is_empty();
             assert_eq!(lit, seen, "{h} {v}");
         }
     }

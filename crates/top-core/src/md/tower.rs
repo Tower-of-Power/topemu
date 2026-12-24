@@ -18,14 +18,21 @@
 //! from its two sides is in its [`Shape`]: the resource tables, the admitted
 //! profiles and the entry of its driver.
 
-use core::marker::PhantomData;
+use core::{cmp::Ordering, marker::PhantomData};
 
 use top_state::Stateful;
 use top_time::{DomainId, DomainTimebase, Time};
 
 use super::{ConsoleSlot, MdMachine, NoExpansion};
 use crate::exec::{Composition, Exec, Execution, RunFault, TableKind};
-use crate::{ResourceTable, application_rank};
+use crate::{MachineOwner, ResourceTable, application_rank};
+
+mod owner {
+    /// Capability of the Mega Drive family to edit, run and recover its machines.
+    pub struct Key(());
+    pub(crate) const KEY: Key = Key(());
+}
+pub(crate) use owner::KEY;
 
 /// A console, the unit on its cartridge edge and the unit on its expansion
 /// edge. `C` is the power-on configuration of the whole assembly.
@@ -66,6 +73,7 @@ pub struct TowerOf<S, E>(PhantomData<fn() -> (S, E)>);
 pub trait Shape: 'static {
     type Machine: Stateful;
     const SINGLE_STEP: bool = false;
+    const SECOND_DOMAIN: Option<DomainId> = None;
 
     fn console(machine: &Self::Machine) -> &MdMachine;
     fn table(kind: TableKind) -> &'static ResourceTable;
@@ -86,6 +94,9 @@ pub trait Shape: 'static {
     fn reference_bounds(_machine: &Self::Machine, from: Time, target: Time) -> Option<(u64, u64)> {
         (from.domain == DomainId::Md && target.domain == DomainId::Md && from.edge <= target.edge)
             .then_some((from.edge, target.edge))
+    }
+    fn joint_order(_machine: &Self::Machine, _a: Time, _b: Time) -> Option<Ordering> {
+        None
     }
     fn cd_observation_clock(_machine: &Self::Machine) -> Option<(DomainTimebase, bool)> {
         None
@@ -111,6 +122,7 @@ where
     type Machine = <(S, E) as Shape>::Machine;
     const REFERENCE_DOMAIN: DomainId = DomainId::Md;
     const SINGLE_STEP: bool = <(S, E) as Shape>::SINGLE_STEP;
+    const SECOND_DOMAIN: Option<DomainId> = <(S, E) as Shape>::SECOND_DOMAIN;
 
     fn table(kind: TableKind) -> &'static ResourceTable {
         <(S, E) as Shape>::table(kind)
@@ -140,6 +152,10 @@ where
         <(S, E) as Shape>::reference_bounds(machine, from, target)
     }
 
+    fn joint_order(machine: &Self::Machine, a: Time, b: Time) -> Option<Ordering> {
+        <(S, E) as Shape>::joint_order(machine, a, b)
+    }
+
     fn cd_observation_clock(machine: &Self::Machine) -> Option<(DomainTimebase, bool)> {
         <(S, E) as Shape>::cd_observation_clock(machine)
     }
@@ -166,4 +182,11 @@ where
         <(S, E) as Shape>::enter(machine, exec, from, target)
             .expect("use the domain-qualified entry of a tower with a Mega CD");
     }
+}
+
+impl<S: SlotSide, E: ExpansionSide> MachineOwner for TowerOf<S, E>
+where
+    (S, E): Shape,
+{
+    type Key = owner::Key;
 }

@@ -104,7 +104,9 @@ Timing parts of the oscillators (BLAK, [SM] 6500-9 and 6500-10,
 `official`): horizontal C1 470 pF with R2 150 kΩ, C2 680 pF, R5 300 kΩ;
 vertical C1 0.1 µF with R2 180 kΩ, C2 0.1 µF, R5 300 kΩ. Run 1 boards
 have other values (R2 130 kΩ, R4 1.5 kΩ, R5 150 kΩ in the horizontal
-module), listed in the run table on 6500-8.
+module; the parts beside the two frequency trimmers), listed in the run
+table on 6500-8. After the trimmers are set, only the length of the
+horizontal pulse differs: about 2.9 µs by an estimate (`inferred`, U-4249).
 
 **NTSC and PAL.** The console is a 525-line, 60 Hz monochrome source. The
 units sold in the United Kingdom were United States units with "the video
@@ -125,9 +127,9 @@ horizontal window and a vertical window.
 | Function | Parts, BLAK | Parts, BK12 |
 |---|---|---|
 | Horizontal delay | R1 10 kΩ, C1 1500 pF, R2 100 kΩ | R1 4.7 kΩ |
-| Width | C2 120 pF, 50 kΩ trimmer in series with 27 kΩ | series resistor differs per spot |
+| Width | C2 120 pF, 50 kΩ trimmer in series with 27 kΩ | in series: 15 kΩ (player 1, wall), 22 kΩ (player 2, with 220 kΩ beside), 12 kΩ (ball) |
 | Vertical delay | C3 0.15 µF, R6 270 kΩ, R8 10 kΩ | R6 300 kΩ, R8 4.7 kΩ |
-| Height | C4 0.1 µF, 10 kΩ, 15 kΩ trimmer | |
+| Height | C4 0.1 µF, C5 0.01 µF, 10 kΩ, 15 kΩ trimmer | no C5; 4.7 kΩ for the ball |
 
 (`official` for the values.) Control voltages printed on the schematic:
 horizontal about 3.6 V at the left edge and 1.8 V at the right; vertical
@@ -300,13 +302,25 @@ crowbar are wired as on BLAK, so the table above holds for the pins the
 cards use. What differs:
 
 - supply 6.2 V; gate matrix pull-ups 2.7 kΩ instead of 4.7 kΩ;
-- pin 44 goes to a divider between supply and ground (R56 12 kΩ, R55
-  15 kΩ) and no longer to R14;
-- pin 24, the rifle supply, also turns on a transistor (Q3, through R59)
-  that adds 47 µF to the ball's vertical node: with a rifle card the ball
-  drifts more slowly;
+- a divider between supply and ground (R56 12 kΩ, R55 15 kΩ) stands on
+  pin 44, where R14 still ends. It loads the ball's vertical node with
+  every card and limits ENGLISH to about the height of the picture;
+- pin 24, the rifle supply, also turns on a transistor (Q3, through R59).
+  It pulls down the joint of R57 (18 kΩ) and R58 (2.2 kΩ), which feed the
+  ball's width and height networks, so with a rifle card the ball is about
+  1.3 times as wide and 1.9 times as tall. C21 (47 µF) smooths that joint.
+  An earlier reading here put C21 on the ball's vertical node; the two
+  lines cross there without a dot;
 - the ball charges through 1 kΩ, the ENGLISH wiper through 10 kΩ;
-- wall width resistors 15 kΩ and 270 kΩ, position resistor 39 kΩ;
+- wall width resistors 15 kΩ and 270 kΩ, position resistor 39 kΩ, vertical
+  resistor 150 kΩ (130 kΩ on BLAK);
+- hand control resistors: VERTICAL 15 kΩ (18 kΩ), HORIZONTAL 12 kΩ
+  (15 kΩ), low end of ENGLISH 4.7 kΩ (10 kΩ). The sheet repeats the 4 V
+  and 2 V of BLAK beside VERTICAL. With the delay parts of BK12 those
+  voltages would put the picture about 5 ms too low, so they look like
+  text left from the older drawing;
+- vertical sync module 703492-5 with other parts: a pulse of about 0.25 ms
+  by an estimate (U-4241);
 - the network between the sync generators (R60, D9, D10, C22; U-4243);
 - the printed card 4 has the link 21-23.
 

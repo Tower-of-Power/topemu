@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: MPL-2.0
+//! # Holly sync pulse generator: raster position and blanking interrupts
+//!
+//! ## Overview
+//!
+//! The generator counts pixel clocks along a line and lines along a field,
+//! from the `SPG` registers of the CORE block. It raises the `VBlank`-in,
+//! `VBlank`-out and `HBlank` interrupts and supplies `SPG_STATUS`. (official
+//! \[1] §8.4.2, confidence high for the registers)
+//!
+//! [`Spg::advance`] moves the counters by a number of pixel clocks. The
+//! owner derives that clock: 27 MHz with `FB_R_CTRL` bit 23 set (VGA), half
+//! of it otherwise. [`Spg::clocks_to_event`] says how far the owner can go
+//! before the next interrupt can be due.
+//!
+//! ## Register map
+//!
+//! No register of its own. It reads `SPG_LOAD`, `SPG_CONTROL`,
+//! `SPG_HBLANK`, `SPG_VBLANK`, `SPG_WIDTH`, `SPG_HBLANK_INT` and
+//! `SPG_VBLANK_INT`, and gives the value of `SPG_STATUS` (see
+//! `core_regs.rs`).
+//!
+//! ## Behaviour and quirks
+//!
+//! 1. A line has `SPG_LOAD` low field plus one clocks. (official \[1],
+//!    confidence high)
+//! 2. Without interlace a field has `SPG_LOAD` high field plus one lines.
+//!    With `SPG_CONTROL` bit 4 set that number is the lines of a frame of
+//!    two fields: 525 for NTSC, 625 for PAL. (single-source \[2], confidence
+//!    medium)
+//! 3. In an interlaced mode the `SPG_VBLANK` positions count frame lines
+//!    (516 and 36 of 525), while `SPG_VBLANK_INT` counts the lines of a
+//!    field (260 and 21). (inferred from the mode table of \[2], confidence
+//!    medium)
+//! 4. A field of an odd frame length has a half line on hardware. This model
+//!    gives field 1 the extra whole line (263 and 262), so the frame length
+//!    is exact and each field is off by half a line. (U-5229)
+//! 5. The `VBlank` interrupts are raised at the first clock of their line,
+//!    the `HBlank` interrupt at the clock in `SPG_HBLANK_INT` bits 25:16.
+//!    A position beyond the line or the field never matches. (the clock
+//!    of the `VBlank` interrupts is U-5229)
+//! 6. `HBlank` mode 1 with compare value 0 has no documented meaning. This
+//!    model raises nothing then, and nothing in the reserved mode 3.
+//!    (U-5229)
+//! 7. Register writes act at once. A counter that is already past a new,
+//!    shorter end wraps at the next clock. (provisional, U-5229)
+//! 8. Bits 12 and 13 of `SPG_STATUS` are the sync states. They are given as
+//!    active high, whatever polarity the pins have; horizontal sync starts
+//!    at clock 0, vertical sync at line 0. (provisional, U-5229)
+//!
+//! ## Known unknowns
+//!
+//! U-5229, for the points marked above. External sync lock (`SPG_CONTROL`
+//! bit 3) is not implemented: the console does not wire it.
+//!
+//! ## References
+//!
+//! 1. Sega Enterprises, *Dreamcast / `Dev.Box` System Architecture*,
+//!    developer documentation, §8.4.2 "CORE registers".
+//! 2. `KallistiOS`, `kernel/arch/dreamcast/hardware/video.c`,
+//!    <https://github.com/KallistiOS/KallistiOS>: register values of the
+//!    NTSC, PAL and VGA modes.
+
+use top_state::Pod;
+
+use crate::core_regs::{
+    CoreRegs, HblankIntMode, SPG_CONTROL, SPG_HBLANK, SPG_HBLANK_INT, SPG_LOAD, SPG_VBLANK,
+    SPG_VBLANK_INT, SPG_WIDTH, SpgControl, SpgHblankInt, SpgPair, SpgWidth,
+};
+use crate::sb::{Interrupts, normal};
+
+/// Raster position. Both counters start at the first clock of line 0 of
+/// field 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+pub struct Spg {
+    /// Pixel clock within the line.
+    #[id(1)]
+    clock: u32,
+    /// Line within the field.
+    #[id(2)]
+    line: u32,
+    /// The current field is field 2.
+    #[id(3)]
+    field2: bool,
+}
+
+/// Lines of the current field (quirks 2 and 4).
+fn field_lines(regs: &CoreRegs, field2: bool) -> u32 {
+    let lines = SpgPair(regs.read(SPG_LOAD)).high() + 1;
+    if !SpgControl(regs.read(SPG_CONTROL)).interlace() {
+        lines
+    } else if field2 {
+        (lines / 2).max(1)
+    } else {
+        lines.div_ceil(2)
+    }
+}
+
+fn line_clocks(regs: &CoreRegs) -> u32 {
+    SpgPair(regs.read(SPG_LOAD)).low() + 1
+}
+
+/// True when `position` is in the window that starts at `start` and ends
+/// before `end`, and may wrap.
+const fn in_window(position: u32, start: u32, end: u32) -> bool {
+    if start <= end {
+        start <= position && position < end
+    } else {
+        position >= start || position < end
+    }
+}
+
+impl Spg {
+    /// Pixel clock within the line.
+    #[must_use]
+    pub const fn clock(&self) -> u32 {
+        self.clock
+    }
+
+    /// Line within the field.
+    #[must_use]
+    pub const fn line(&self) -> u32 {
+        self.line
+    }
+
+    /// True while field 2 of an interlaced frame is output.
+    #[must_use]
+    pub const fn field2(&self) -> bool {
+        self.field2
+    }
+
+    /// Moves the raster by `clocks` pixel clocks and raises the interrupts
+    /// it passes.
+    pub fn advance(&mut self, regs: &CoreRegs, irq: &mut Interrupts, mut clocks: u32) {
+        let length = line_clocks(regs);
+        let position = SpgHblankInt(regs.read(SPG_HBLANK_INT)).position();
+        while clocks > 0 {
+            // At least one clock, also when the line became shorter.
+            let to_end = length.saturating_sub(self.clock).max(1);
+            if clocks < to_end {
+                let from = self.clock;
+                self.clock += clocks;
+                if from < position && position <= self.clock {
+                    self.hblank(regs, irq);
+                }
+                return;
+            }
+            clocks -= to_end;
+            if self.clock < position && position < length {
+                self.hblank(regs, irq);
+            }
+            self.next_line(regs, irq);
+            if position == 0 {
+                self.hblank(regs, irq);
+            }
+        }
+    }
+
+    fn next_line(&mut self, regs: &CoreRegs, irq: &mut Interrupts) {
+        self.clock = 0;
+        self.line += 1;
+        if self.line >= field_lines(regs, self.field2) {
+            self.line = 0;
+            let interlace = SpgControl(regs.read(SPG_CONTROL)).interlace();
+            self.field2 = interlace && !self.field2;
+        }
+        let compare = SpgPair(regs.read(SPG_VBLANK_INT));
+        if self.line == compare.low() {
+            irq.raise_normal(normal::VBLANK_IN);
+        }
+        if self.line == compare.high() {
+            irq.raise_normal(normal::VBLANK_OUT);
+        }
+    }
+
+    fn hblank(&self, regs: &CoreRegs, irq: &mut Interrupts) {
+        let control = SpgHblankInt(regs.read(SPG_HBLANK_INT));
+        let compare = control.line_compare();
+        let due = match control.mode() {
+            HblankIntMode::AtLine => self.line == compare,
+            HblankIntMode::EveryNthLine => compare != 0 && self.line % compare == 0,
+            HblankIntMode::EveryLine => true,
+            HblankIntMode::Reserved => false,
+        };
+        if due {
+            irq.raise_normal(normal::HBLANK_IN);
+        }
+    }
+
+    /// Clocks until the next point where an interrupt can be raised: the
+    /// `HBlank` position of this line or the start of the next line. Never
+    /// zero.
+    #[must_use]
+    pub fn clocks_to_event(&self, regs: &CoreRegs) -> u32 {
+        let length = line_clocks(regs);
+        let position = SpgHblankInt(regs.read(SPG_HBLANK_INT)).position();
+        let end = length.saturating_sub(self.clock).max(1);
+        if self.clock < position && position < length {
+            position - self.clock
+        } else {
+            end
+        }
+    }
+
+    /// True during horizontal or vertical blanking (quirk 3).
+    #[must_use]
+    pub fn blank(&self, regs: &CoreRegs) -> bool {
+        let horizontal = SpgPair(regs.read(SPG_HBLANK));
+        let vertical = SpgPair(regs.read(SPG_VBLANK));
+        let frame_line = if SpgControl(regs.read(SPG_CONTROL)).interlace() {
+            2 * self.line + u32::from(self.field2)
+        } else {
+            self.line
+        };
+        in_window(self.clock, horizontal.low(), horizontal.high())
+            || in_window(frame_line, vertical.low(), vertical.high())
+    }
+
+    /// The value of `SPG_STATUS`.
+    #[must_use]
+    pub fn status(&self, regs: &CoreRegs) -> u32 {
+        let control = SpgControl(regs.read(SPG_CONTROL));
+        let width = SpgWidth(regs.read(SPG_WIDTH));
+        let field2 = self.field2 || control.force_field2();
+        let hsync = self.clock <= width.hsync();
+        let vsync = self.line < width.vsync();
+        (self.line & 0x3FF)
+            | (u32::from(field2) << 10)
+            | (u32::from(self.blank(regs)) << 11)
+            | (u32::from(hsync) << 12)
+            | (u32::from(vsync) << 13)
+    }
+}

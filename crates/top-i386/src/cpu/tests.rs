@@ -4,7 +4,7 @@ use top_x86::OF;
 use super::*;
 use crate::bus::Reply;
 use crate::execute::bench::{Bench, CODE, DATA, Ram, STACK, START};
-use crate::regs::{CR0_PE, RF, gpr};
+use crate::regs::{RF, gpr};
 
 /// Segment of the handlers. The one of vector `v` is at offset `16 * v`.
 const HANDLERS: u16 = 0x0400;
@@ -162,10 +162,10 @@ fn acknowledge_is_locked_with_four_clocks_between_the_cycles() {
         fn write(&mut self, _: u32, _: u16, _: bool, _: Purpose, _: u32) -> u32 {
             unreachable!()
         }
-        fn port_in(&mut self, _: u16, _: bool, _: u32) -> Reply {
+        fn port_in(&mut self, _: u32, _: bool, _: u32) -> Reply {
             unreachable!()
         }
-        fn port_out(&mut self, _: u16, _: u16, _: bool, _: u32) -> u32 {
+        fn port_out(&mut self, _: u32, _: u16, _: bool, _: u32) -> u32 {
             unreachable!()
         }
         fn hold_allowed(&mut self, allowed: bool, clock: u32) {
@@ -544,24 +544,6 @@ fn shutdown_without_room_on_the_stack() {
 }
 
 #[test]
-fn protected_mode_delivery_is_missing_and_changes_nothing() {
-    let missing = |code: &[u8], flags: u32, prepare: fn(&mut Machine)| {
-        let mut m = Machine::with_flags(code, flags);
-        m.cpu.registers.cr0 |= CR0_PE;
-        prepare(&mut m);
-        let before = m.cpu;
-        m.runs(&[Event::Missing, Event::Missing]);
-        assert_eq!((m.cpu, m.ram.accesses), (before, 0));
-        assert_eq!(m.ram.acknowledges, 0);
-    };
-    missing(&[0xcd, 0x21], 0, |_| {});
-    missing(&[0x0f, 0xff], 0, |_| {});
-    missing(NOPS, IF, |m| m.line = true);
-    missing(NOPS, 0, |m| m.cpu.nmi());
-    missing(NOPS, 0, |m| m.cpu.trap = true);
-}
-
-#[test]
 fn state_round_trip() {
     extern crate std;
     use std::vec::Vec;
@@ -574,7 +556,7 @@ fn state_round_trip() {
     let mut cpu = Cpu::reset();
     cpu.activity = Activity::Halted;
     cpu.hold = Hold::All;
-    cpu.trap = true;
+    cpu.trap = DR6_BS;
     cpu.nmi = true;
     cpu.in_nmi = true;
     cpu.registers.eip = 0x1234;
@@ -583,4 +565,196 @@ fn state_round_trip() {
     let mut loaded = Cpu::reset();
     loaded.get_file(&mut file.0.as_slice()).unwrap();
     assert_eq!(loaded, cpu);
+}
+
+/// Linear address of offset 20h in `DS`.
+const WATCHED: u32 = ((DATA as u32) << 4) + 0x20;
+const FIRST: u32 = ((CODE as u32) << 4) + START;
+
+impl Machine {
+    /// Watch an address with breakpoint 0 and the use field `usage`.
+    fn watch(&mut self, address: u32, usage: u32) {
+        self.cpu.registers.breakpoint[0] = address;
+        self.cpu.registers.dr7 |= 1 | usage << 16;
+    }
+
+    fn status(&self) -> u32 {
+        self.cpu.registers.dr6
+    }
+}
+
+#[test]
+fn breakpoints_come_in_the_documented_order() {
+    // MOV [20h], AL. Everything waits at the boundary behind it.
+    let mut m = Machine::with_flags(&[0xa2, 0x20, 0, 0x90, 0x90], TF | IF);
+    m.watch(WATCHED, 1);
+    m.cpu.registers.breakpoint[1] = FIRST + 3;
+    m.cpu.registers.dr7 |= 4;
+    m.runs(&[I]);
+    m.cpu.nmi();
+    m.line = true;
+    m.runs(&[DEBUG]);
+    assert_eq!((m.stacked(0), m.status()), (START + 3, DR6_BS | 1));
+    m.runs(&[NMI, I, I, REQUEST]);
+    assert_eq!(m.stacked(0), START + 3);
+    m.line = false;
+    m.runs(&[I, DEBUG]);
+    // The status only grows.
+    assert_eq!((m.stacked(0), m.status()), (START + 3, DR6_BS | 3));
+}
+
+#[test]
+fn an_instruction_breakpoint_comes_before_the_faults_of_the_instruction() {
+    let mut m = Machine::new(&[0x3e, 0x0f, 0xff]);
+    // Not at its first byte.
+    m.watch(FIRST + 1, 0);
+    m.runs(&[Event::Interrupt(6), I]);
+    m.watch(FIRST, 0);
+    m.runs(&[DEBUG, I, DEBUG, I]);
+    // RF leaves it masked until the instruction completes.
+    m.cpu.registers.eflags |= RF;
+    m.runs(&[Event::Interrupt(6)]);
+    assert!(m.cpu.registers.flag(RF));
+}
+
+#[test]
+fn data_breakpoints_tell_reads_from_writes() {
+    let read: &[u8] = &[0xa0, 0x20, 0, 0x90];
+    let write: &[u8] = &[0xa2, 0x20, 0, 0x90];
+    // ADD [20h], AL reads and writes. LEA does neither.
+    let both: &[u8] = &[0x00, 0x06, 0x20, 0, 0x90];
+    let neither: &[u8] = &[0x8d, 0x06, 0x20, 0, 0x90];
+    for (code, uses) in [
+        (read, [false, false, false, true]),
+        (write, [false, true, false, true]),
+        (both, [false, true, false, true]),
+        (neither, [false; 4]),
+    ] {
+        for (usage, hit) in (0..).zip(uses) {
+            let mut m = Machine::new(code);
+            m.watch(WATCHED, usage);
+            m.runs(&[I, if hit { DEBUG } else { I }]);
+            assert_eq!(m.status(), u32::from(hit), "{code:x?} use {usage}");
+        }
+    }
+}
+
+#[test]
+fn a_repeated_instruction_stops_behind_the_element() {
+    // REP STOSB
+    let mut m = Machine::new(&[0xf3, 0xaa, 0x90]);
+    m.cpu.registers.gpr[gpr::ECX] = 3;
+    let extra = m.cpu.registers.seg[Seg::Es as usize].base;
+    m.watch(extra + 1, 1);
+    m.runs(&[I, I, DEBUG]);
+    assert_eq!((m.stacked(0), m.status()), (START, 1));
+    assert_eq!(m.cpu.registers.gpr[gpr::ECX], 1);
+    m.runs(&[I, I, I]);
+    assert_eq!(m.cpu.registers.eip, START + 3);
+
+    // RF lasts until the last element.
+    let mut m = Machine::with_flags(&[0xf3, 0xaa, 0x90], RF);
+    m.cpu.registers.gpr[gpr::ECX] = 3;
+    m.watch(FIRST, 0);
+    m.runs(&[I, I]);
+    assert!(m.cpu.registers.flag(RF));
+    m.runs(&[I]);
+    assert!(!m.cpu.registers.flag(RF));
+}
+
+#[test]
+fn a_stack_segment_load_holds_breakpoints() {
+    // MOV SS, [20h]
+    let mut m = Machine::new(&[0x8e, 0x16, 0x20, 0, 0x90, 0x90]);
+    let at = WATCHED as usize;
+    m.ram.bytes[at..at + 2].copy_from_slice(&STACK.to_le_bytes());
+    m.watch(WATCHED, 3);
+    m.cpu.registers.breakpoint[1] = FIRST + 4;
+    m.cpu.registers.dr7 |= 4;
+    m.cpu.nmi();
+    m.cpu.in_nmi = true;
+    m.runs(&[I]);
+    m.cpu.in_nmi = false;
+    m.runs(&[I, DEBUG]);
+    assert_eq!((m.stacked(0), m.status()), (START + 5, 1));
+    m.runs(&[NMI]);
+
+    // The instruction behind the load faults: the trap comes in its handler.
+    let faulty = || {
+        let mut m = Machine::new(&[0x8e, 0x16, 0x20, 0, 0x0f, 0xff]);
+        m.ram.bytes[at..at + 2].copy_from_slice(&STACK.to_le_bytes());
+        m.watch(WATCHED, 3);
+        m.runs(&[I]);
+        m
+    };
+    let mut m = faulty();
+    m.runs(&[Event::Interrupt(6), DEBUG]);
+    assert_eq!((m.stacked(0), m.status()), (0x60, 1));
+    m.runs(&[I, I]);
+    // A shutdown loses it.
+    let mut m = faulty();
+    let limit = m.cpu.registers.idtr.limit;
+    m.cpu.registers.idtr.limit = 0;
+    m.runs(&[Event::Shutdown]);
+    m.cpu.registers.idtr.limit = limit;
+    m.cpu.nmi();
+    m.runs(&[NMI, I]);
+    assert_eq!(m.status(), 0);
+}
+
+#[test]
+fn an_instruction_that_faults_reports_no_access() {
+    // BOUND AX, [20h] with both bounds 0.
+    let mut m = Machine::new(&[0x62, 0x06, 0x20, 0]);
+    m.cpu.registers.gpr[gpr::EAX] = 1;
+    m.watch(WATCHED, 3);
+    m.runs(&[Event::Interrupt(5), I]);
+    assert_eq!(m.status(), 0);
+    m.cpu.registers.gpr[gpr::EAX] = 0;
+    m.runs(&[I, DEBUG]);
+}
+
+#[test]
+fn only_the_frame_of_a_software_interrupt_counts() {
+    let flags = (u32::from(STACK) << 4) + 0x0ffe;
+    let mut m = Machine::new(&[0xcd, 0x21]);
+    m.watch(flags, 1);
+    m.runs(&[Event::Interrupt(0x21), DEBUG]);
+    assert_eq!((m.stacked(0), m.status()), (0x210, 1));
+    // The frame of an external one, and of the debug trap itself.
+    let mut m = Machine::with_flags(NOPS, IF);
+    m.watch(flags, 1);
+    m.line = true;
+    m.runs(&[REQUEST, I]);
+    m.line = false;
+    m.cpu.registers.eflags |= TF;
+    m.runs(&[I, DEBUG, I]);
+    assert_eq!(m.status(), DR6_BS);
+}
+
+#[test]
+fn general_detect_guards_the_debug_registers() {
+    // MOV EAX, DR0 and MOV DR0, EAX
+    for opcode in [0x21, 0x23] {
+        let mut m = Machine::new(&[0x0f, opcode, 0xc0, 0x90]);
+        m.cpu.registers.dr7 = DR7_GD | 0x0400_0300;
+        m.runs(&[DEBUG]);
+        assert_eq!((m.stacked(0), m.status()), (START, DR6_BD));
+        assert_eq!(m.cpu.registers.dr7, 0x0400_0300);
+        // The handler has cleared GD, so the instruction runs.
+        m.runs(&[I, I]);
+        assert_eq!(m.cpu.registers.eip, START + 3);
+    }
+    // RF masks it.
+    let mut m = Machine::with_flags(&[0x0f, 0x21, 0xc0], RF);
+    m.cpu.registers.dr7 = DR7_GD;
+    m.runs(&[I]);
+    assert_eq!((m.status(), m.cpu.registers.dr7), (0, DR7_GD));
+    // Any debug exception clears it, INT 1 does not.
+    let mut m = Machine::with_flags(&[0xcd, 1, 0x90], TF);
+    m.cpu.registers.dr7 = DR7_GD;
+    m.runs(&[DEBUG]);
+    assert_eq!(m.cpu.registers.dr7, DR7_GD);
+    m.runs(&[I, I, DEBUG]);
+    assert_eq!(m.cpu.registers.dr7, 0);
 }

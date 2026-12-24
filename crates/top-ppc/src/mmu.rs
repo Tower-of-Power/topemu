@@ -21,6 +21,12 @@
 //! PTE word 1  RPN bits 0-19 | R bit 23 | C bit 24 | WIMG bits 25-28 | PP bits 30-31
 //! SDR1        HTABORG bits 0-15 | HTABMASK bits 23-31
 //! ```
+//!
+//! The `WIMG` bits matter to this core in two places: an instruction fetch
+//! from guarded memory raises ISI \[1] p. 5-15, and `dcbz` to write-through
+//! or uncached memory raises an alignment exception \[1] p. 5-16. Data
+//! accesses to a segment with `T` set use another bus protocol, which the
+//! 603 has and this core does not \[3] p. C-16 to C-19.
 
 use top_state::Pod;
 
@@ -41,6 +47,14 @@ pub const PTE_RPN: u32 = 0xFFFF_F000;
 pub const PTE_R: u32 = 0x0000_0100;
 /// Page table entry word 1: changed.
 pub const PTE_C: u32 = 0x0000_0080;
+/// Page table entry word 1 and BAT lower: write-through.
+pub const PTE_W: u32 = 0x0000_0040;
+/// Page table entry word 1 and BAT lower: caching inhibited.
+pub const PTE_I: u32 = 0x0000_0020;
+/// Page table entry word 1 and BAT lower: guarded.
+pub const PTE_G: u32 = 0x0000_0008;
+/// The four storage attributes.
+pub const PTE_WIMG: u32 = 0x0000_0078;
 /// Page table entry word 1: page protection.
 pub const PTE_PP: u32 = 0x0000_0003;
 /// Page table entry word 0: valid.
@@ -79,6 +93,8 @@ impl Permission {
 pub struct BatHit {
     pub physical: u32,
     pub permission: Permission,
+    /// `WIMG`, at the places of `PTE_W` to `PTE_G`.
+    pub attributes: u32,
 }
 
 /// Search four BAT pairs (`[upper, lower]`) for `ea` \[2] ch. 7.
@@ -106,6 +122,7 @@ pub fn bat_lookup(bats: &[[u32; 2]; 4], ea: u32, supervisor: bool) -> Option<Bat
         return Some(BatHit {
             physical,
             permission,
+            attributes: lower & PTE_WIMG,
         });
     }
     None
@@ -144,7 +161,7 @@ pub const fn compare_word(vsid: u32, ea: u32) -> u32 {
 }
 
 /// One TLB entry.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct TlbEntry {
     #[id(1)]
     pub valid: bool,
@@ -164,8 +181,8 @@ pub struct TlbEntry {
 pub struct Tlb {
     #[id(1)]
     pub entry: [[TlbEntry; 2]; TLB_SETS],
-    /// Per set, the way the next miss replaces. The rule that maintains it
-    /// is U-5003; this model replaces the way that was not used last.
+    /// Per set, the way the next miss replaces: the least recently used
+    /// one \[1] p. 5-28. A load of an entry counts as a use (U-5003).
     #[id(2)]
     pub victim: [bool; TLB_SETS],
 }

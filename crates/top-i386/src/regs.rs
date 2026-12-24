@@ -48,8 +48,24 @@ pub const CR0_ET: u32 = 1 << 4;
 /// Paging enable.
 pub const CR0_PG: u32 = 1 << 31;
 
+/// `MOV` with a debug register while `DR7_GD` is set, in `DR6`.
+pub const DR6_BD: u32 = 1 << 13;
 /// Single step, in `DR6`.
 pub const DR6_BS: u32 = 1 << 14;
+/// Arrival in a task whose T bit is set, in `DR6`.
+pub const DR6_BT: u32 = 1 << 15;
+
+/// Enables in `DR7` that a task switch clears: `L0` to `L3` and `LE`.
+pub const DR7_LOCAL: u32 = 0x0155;
+/// Enables `L0`, `G0` to `L3`, `G3`, in `DR7`.
+pub const DR7_ENABLES: u32 = 0x00ff;
+/// General detect, in `DR7`: `MOV` with a debug register faults.
+pub const DR7_GD: u32 = 1 << 13;
+
+/// Bits of `DR6` that hold a value. The others stay zero (`inferred`, U-4736).
+pub const DR6_DEFINED: u32 = 0x000f | DR6_BD | DR6_BS | DR6_BT;
+/// Bits of `DR7` that hold a value, likewise.
+pub const DR7_DEFINED: u32 = 0xffff_03ff | DR7_GD;
 
 /// Mask of a physical address on the SX: 24 bits \[2].
 pub const ADDRESS_MASK: u32 = 0x00ff_ffff;
@@ -148,6 +164,13 @@ impl Segment {
             big: false,
         }
     }
+
+    /// Load a null selector. Nothing can use the segment then; the rest of the
+    /// hidden part stays.
+    pub const fn clear(&mut self) {
+        self.selector = 0;
+        self.access = 0;
+    }
 }
 
 /// `GDTR` or `IDTR`.
@@ -224,6 +247,10 @@ pub struct Registers {
 /// 0, writable data, accessed. `inferred`.
 pub const REAL_ACCESS: u8 = 0x93;
 
+/// Access byte the hidden parts get in virtual 8086 mode: the same at level 3.
+/// `inferred`; no program can read it.
+pub const VIRTUAL_ACCESS: u8 = 0xf3;
+
 impl Registers {
     /// State after the reset input \[1, section 10.1]\[2, table 2.8]. The code segment base
     /// is not the selector times 16 until the first far transfer, so the first
@@ -277,6 +304,8 @@ impl Registers {
         self.eflags & !FLAGS_DEFINED == FLAGS_ONES
             && self.cr0 & !CR0_DEFINED == 0
             && (self.cr0 & CR0_PG == 0 || self.cr0 & CR0_PE != 0)
+            && self.dr6 & !DR6_DEFINED == 0
+            && self.dr7 & !DR7_DEFINED == 0
             && self.level <= 3
     }
 

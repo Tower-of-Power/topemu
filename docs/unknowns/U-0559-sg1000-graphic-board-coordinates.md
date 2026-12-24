@@ -31,4 +31,4 @@ On the board, record both values at a grid of measured positions, on more than o
 
 ## Current implementation choice
 
-Both axes use 1 to 255 over the whole window, with the origin at the top left (`crates/top-cart/src/sms/tablet.rs:150-163`). The vertical offset of the two emulators is not applied.
+Both axes use 1 to 255 over the whole window, with the origin at the top left (`crates/top-cart/src/sms/tablet.rs:153-166`). The vertical offset of the two emulators is not applied.

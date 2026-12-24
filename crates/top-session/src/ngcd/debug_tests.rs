@@ -2039,6 +2039,21 @@ fn ym2610_panel_mute_and_solo_leave_canonical_pcm_and_digests_unchanged() {
 }
 
 #[test]
+fn a_held_68000_arms_the_probe_until_it_is_released() {
+    let mut session = session();
+    let mut pcm = Audio::default();
+    assert!(!session.probe().unwrap().armed());
+    let probe = session.probe().unwrap();
+    probe.ym2610_set_hold_68000(true).unwrap();
+    assert!(probe.armed());
+    debug_field(&mut session, &mut pcm);
+    let probe = session.probe().unwrap();
+    assert!(probe.armed());
+    probe.ym2610_set_hold_68000(false).unwrap();
+    assert!(!probe.armed());
+}
+
+#[test]
 fn ym2610_sound_command_player_runs_z80_without_68000_and_respects_session_gate() {
     let mut s = session_with(firmware(), &ym2610_test_z80());
     let mut pcm = Audio::default();

@@ -5,7 +5,7 @@ use super::super::{Port, Step, step};
 use super::*;
 use crate::bus::{Purpose, Reply};
 use crate::exception::Exception;
-use crate::regs::{CR0_PE, Registers};
+use crate::regs::Registers;
 use top_x86::CF;
 
 #[test]
@@ -246,13 +246,13 @@ fn control_transfer_faults_leave_registers_and_unwritten_slots_alone() {
             &[0xff, 0x2e, 0xfd, 0xff][..],
             0x1000,
             Exception::GeneralProtection,
-            0,
+            2, // The offset, at an odd address.
         ),
         (
             &[0xff, 0x1e, 0xfd, 0xff][..],
             0x1000,
             Exception::GeneralProtection,
-            0,
+            2, // The offset, at an odd address.
         ),
         (&[0xff, 0x16, 0, 0][..], 1, Exception::Stack, 1),
         (&[0xe8, 0, 0][..], 1, Exception::Stack, 0),
@@ -271,8 +271,8 @@ fn control_transfer_faults_leave_registers_and_unwritten_slots_alone() {
         ),
         (&[0xc3][..], 0xffff, Exception::Stack, 0),
         (&[0xc2, 1, 0][..], 0xffff, Exception::Stack, 0),
-        (&[0xcb][..], 0xfffd, Exception::Stack, 0),
-        (&[0xca, 1, 0][..], 0xfffd, Exception::Stack, 0),
+        (&[0xcb][..], 0xfffd, Exception::Stack, 2),
+        (&[0xca, 1, 0][..], 0xfffd, Exception::Stack, 2),
     ] {
         let mut b = Bench::new(code);
         b.r.gpr[gpr::ESP] = pointer;
@@ -283,22 +283,6 @@ fn control_transfer_faults_leave_registers_and_unwritten_slots_alone() {
         let mut b = Bench::new(&[0x66, opcode]);
         b.poke(STACK, 0x1000, 0x1_0000, Width::Dword);
         b.faults(Exception::GeneralProtection);
-    }
-}
-
-#[test]
-fn protected_far_transfers_report_missing_before_any_write() {
-    for code in [
-        &[0x9a, 0, 3, 0, 4][..],
-        &[0xea, 0, 3, 0, 4][..],
-        &[0xcb][..],
-    ] {
-        let mut b = Bench::new(code);
-        b.r.cr0 |= CR0_PE;
-        let before = b.r;
-        assert_eq!(b.step(), Step::Missing);
-        assert_eq!(b.r, before);
-        assert_eq!(b.peek(STACK, 0xffc, Width::Dword), 0);
     }
 }
 
@@ -323,11 +307,11 @@ impl Bus for ResetBus {
         unreachable!()
     }
 
-    fn port_in(&mut self, _: u16, _: bool, _: u32) -> Reply {
+    fn port_in(&mut self, _: u32, _: bool, _: u32) -> Reply {
         unreachable!()
     }
 
-    fn port_out(&mut self, _: u16, _: u16, _: bool, _: u32) -> u32 {
+    fn port_out(&mut self, _: u32, _: u16, _: bool, _: u32) -> u32 {
         unreachable!()
     }
 
@@ -344,7 +328,12 @@ impl Bus for ResetBus {
 fn far_jump_from_reset_replaces_the_reset_base() {
     let mut registers = Registers::reset();
     assert_eq!(
-        step(&mut registers, &mut Port::new(&mut ResetBus)).0,
+        step(
+            &mut registers,
+            &mut crate::translate::Tlb::new(),
+            &mut Port::new(&mut ResetBus)
+        )
+        .0,
         Step::Done
     );
     assert_eq!(registers.seg[Seg::Cs as usize].selector, 0xf000);

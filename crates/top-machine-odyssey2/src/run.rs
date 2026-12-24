@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The console on the kernel: composition, power-on and host access at a
+//! cut (note 6 of the crate header).
+
+use alloc::boxed::Box;
+use core::num::NonZeroU64;
+
+use top_bus::{
+    Observer,
+    av::{Field, FieldWriter, FrameSink},
+};
+use top_core::{
+    Composition, Exec, Execution, MachineOwner, Resource, ResourceTable, Rewind, RunOutcome,
+    System, TableKind,
+};
+use top_state::{
+    Scratch, Slot, StateError, Synced,
+    file::{self, Directory, LoadReport, MediaPolicy},
+    xxh64,
+};
+use top_time::{DomainId, Time};
+
+use crate::{
+    Cartridge, CharacterRom, FieldTarget, Firmware, Key, Machine, Model, Sink,
+    machine::timebase,
+    output::{self, Batches},
+    state::Scalars,
+};
+
+/// Last cut. The sound path counts up to 44 parts per tick (note 8), and
+/// room is kept for a machine cycle.
+const MAX_CUT: u64 = u64::MAX / 44 - 0x40_0000;
+
+const CPU: u8 = 0;
+
+static TABLE: ResourceTable =
+    ResourceTable::exact::<1, { Resource::Global as usize + 1 }>(|seed| {
+        xxh64(seed, b"ODY2 8048/8244, strobe before sample, revision 1")
+    });
+
+/// Whether a cut leaves room for a machine cycle.
+pub(crate) const fn valid_cut(cut: Time) -> bool {
+    matches!(cut.domain, DomainId::Odyssey2) && cut.edge <= MAX_CUT
+}
+
+/// Drops the picture and the sound.
+struct Discard;
+
+impl Sink for Discard {
+    fn half_dot(&mut self, _: u64, _: u16, _: u16, _: Option<u8>) {}
+}
+
+impl Machine {
+    /// The one static table of this board.
+    #[must_use]
+    pub const fn resource_table() -> &'static ResourceTable {
+        &TABLE
+    }
+
+    /// Runs whole machine cycles to the target of the pass.
+    fn advance<X: Exec>(&mut self, exec: &mut Execution<'_, X>, sink: &mut impl Sink) {
+        while self.now() < exec.target() {
+            exec.count(|counters| {
+                counters.masters[usize::from(CPU)].steps += 1;
+                counters.masters[usize::from(CPU)].cycles += 1;
+            });
+            self.cycle(sink);
+        }
+        self.finish_sound(sink);
+    }
+}
+
+/// The static Odyssey² composition.
+pub struct Odyssey2;
+
+impl Odyssey2 {
+    /// Power a console on at tick zero.
+    ///
+    /// # Errors
+    /// Returns the kernel's error for a state layout it cannot represent.
+    pub fn power_on(
+        model: Model,
+        firmware: Box<Firmware>,
+        characters: CharacterRom,
+        cartridge: Option<Cartridge>,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, StateError> {
+        let machine = Machine::new(model, firmware, characters, cartridge);
+        let identity = machine.identity();
+        let mut synced = Synced::new(machine, instance, &identity)?;
+        synced.set_cut(Time::odyssey2(0));
+        Ok(System::from_synced(synced))
+    }
+}
+
+impl Composition for Odyssey2 {
+    type Machine = Machine;
+    const REFERENCE_DOMAIN: DomainId = DomainId::Odyssey2;
+
+    fn table(_: TableKind) -> &'static ResourceTable {
+        &TABLE
+    }
+
+    fn scalar_seed(machine: &Machine) -> Scalars {
+        machine.scalars()
+    }
+
+    /// The processor runs whole machine cycles, so a cut is the first cycle
+    /// start at or after the tick the host asks for.
+    fn normalize_target(machine: &Machine, target: Time) -> Option<Time> {
+        if !valid_cut(target) {
+            return None;
+        }
+        let cycle = timebase(machine.model()).machine_cycle();
+        let cut = Time::odyssey2(target.edge.next_multiple_of(cycle));
+        valid_cut(cut).then_some(cut)
+    }
+
+    fn run<X: Exec>(machine: &mut Machine, exec: &mut Execution<'_, X>, _: u64) {
+        machine.advance(exec, &mut Discard);
+    }
+}
+
+/// Run to a target and deliver the output of the interval.
+fn run_with_output<X: Exec>(
+    system: &mut System<Odyssey2>,
+    exec: &mut X,
+    target: Time,
+    recovery: &mut Slot<Machine>,
+    output: &mut impl FrameSink,
+) -> RunOutcome<<X::Obs as Observer>::Reason>
+where
+    X::Obs: Rewind,
+{
+    let from = system.cut();
+    let target = match Odyssey2::normalize_target(system.machine(), target) {
+        Some(target) if target.edge >= from.edge => target,
+        _ => return RunOutcome::InvalidTarget,
+    };
+    if exec.stopping() {
+        return RunOutcome::InvalidPolicy;
+    }
+    if let Err(error) = system
+        .state()
+        .canonical()
+        .and_then(|()| recovery.check(system.state()))
+    {
+        return RunOutcome::StateError(error);
+    }
+    if from == target {
+        return RunOutcome::Reached(from);
+    }
+    let mut access = system.access(&owner::KEY);
+    let mut pass = access.begin_pass();
+    let mut run = Execution::new_reference(exec, target, &TABLE);
+    let mut batches = Batches::new(output, pass.machine_mut().model());
+    pass.machine_mut().advance(&mut run, &mut batches);
+    batches.finish();
+    let cut = Time::odyssey2(run.stop_at());
+    pass.commit(cut);
+    RunOutcome::Reached(cut)
+}
+
+mod owner {
+    pub struct Key(());
+    pub(super) const KEY: Key = Key(());
+}
+
+impl MachineOwner for Odyssey2 {
+    type Key = owner::Key;
+}
+
+/// Host access to an Odyssey² system at its published cut.
+pub trait Odyssey2Ext {
+    /// Presses or releases a key.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine.
+    fn odyssey2_set_key(&mut self, key: Key, pressed: bool) -> Result<(), StateError>;
+
+    /// Sets the closed contacts of joystick 0 (left) or 1 (right), bits as
+    /// in [`crate::stick`].
+    ///
+    /// # Errors
+    /// Refuses a provisional machine.
+    fn odyssey2_set_joystick(&mut self, joystick: usize, closed: u8) -> Result<(), StateError>;
+
+    /// The RESET key (note 4 of the crate header).
+    ///
+    /// # Errors
+    /// Refuses a provisional machine.
+    fn odyssey2_reset(&mut self) -> Result<(), StateError>;
+
+    /// Runs to the first cut at or after `target` and delivers the picture
+    /// and the sound of the interval (notes 7 and 8). Stops of a debugger are
+    /// not supported yet.
+    fn run_odyssey2_with_output<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind;
+
+    /// The interval from the cut to the next field boundary, or `None` at
+    /// the end of the time grid.
+    fn odyssey2_field_target(&self) -> Option<FieldTarget>;
+
+    /// Closes the field that [`Self::odyssey2_field_target`] opened, or
+    /// `None` if the machine is not at its target.
+    fn odyssey2_finish_field<'a>(
+        &self,
+        field: FieldTarget,
+        writer: FieldWriter<'a>,
+    ) -> Option<Field<'a>>;
+
+    /// Buffer length and directory entries of a state file.
+    ///
+    /// # Errors
+    /// Returns the file codec's capacity or layout error.
+    fn odyssey2_file_requirements(
+        &self,
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(usize, usize), file::Error>;
+
+    /// Write a state file and return its length.
+    ///
+    /// # Errors
+    /// Refuses a short buffer or a provisional machine.
+    fn odyssey2_save_file(
+        &self,
+        output: &mut [u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<usize, file::Error>;
+
+    /// Replace the machine's state with a state file.
+    ///
+    /// # Errors
+    /// Refuses an incompatible or invalid state and leaves the machine alone.
+    fn odyssey2_load_file(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<Machine>,
+        directory: &mut Directory,
+    ) -> Result<LoadReport, file::Error>;
+}
+
+impl Odyssey2Ext for System<Odyssey2> {
+    fn odyssey2_set_key(&mut self, key: Key, pressed: bool) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            machine.set_key(key, pressed);
+            Ok(())
+        })
+    }
+
+    fn odyssey2_set_joystick(&mut self, joystick: usize, closed: u8) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            machine.set_joystick(joystick, closed);
+            Ok(())
+        })
+    }
+
+    fn odyssey2_reset(&mut self) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            machine.reset();
+            Ok(())
+        })
+    }
+
+    fn run_odyssey2_with_output<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind,
+    {
+        run_with_output(self, exec, target, recovery, output)
+    }
+
+    fn odyssey2_field_target(&self) -> Option<FieldTarget> {
+        output::field_target(self)
+    }
+
+    fn odyssey2_finish_field<'a>(
+        &self,
+        field: FieldTarget,
+        writer: FieldWriter<'a>,
+    ) -> Option<Field<'a>> {
+        output::finish_field(self, field, writer)
+    }
+
+    fn odyssey2_file_requirements(
+        &self,
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(usize, usize), file::Error> {
+        self.machine()
+            .params
+            .with_file_identity(|id| file::buffer_requirements(self.state(), id, scratch))
+    }
+
+    fn odyssey2_save_file(
+        &self,
+        output: &mut [u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<usize, file::Error> {
+        self.machine()
+            .params
+            .with_file_identity(|id| file::encode(self.state(), id, output, scratch))
+    }
+
+    fn odyssey2_load_file(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<Machine>,
+        directory: &mut Directory,
+    ) -> Result<LoadReport, file::Error> {
+        let params = self.machine().params.clone();
+        params.with_file_identity(|id| {
+            self.access(&owner::KEY).replace_state(|state| {
+                file::decode(state, id, input, scratch, directory, MediaPolicy::Require)
+            })
+        })
+    }
+}

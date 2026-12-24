@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-machine-psx"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "PlayStation machine assembly for TopEmu"
+
+[lints]
+workspace = true
+
+[dependencies]
+top-gte = { path = "../top-gte" }
+top-mdec = { path = "../top-mdec" }
+top-psx = { path = "../top-psx" }
+top-psx-cdc = { path = "../top-psx-cdc" }
+top-psx-gpu = { path = "../top-psx-gpu" }
+top-psx-spu = { path = "../top-psx-spu" }
+top-r3000 = { path = "../top-r3000" }
+top-time = { path = "../top-time" }
+
+[package.metadata.top-arch]
+layer = "machine"
+deps = ["top-gte", "top-mdec", "top-psx", "top-psx-cdc", "top-psx-gpu", "top-psx-spu", "top-r3000", "top-time"]

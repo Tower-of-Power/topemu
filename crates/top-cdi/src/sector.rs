@@ -7,9 +7,17 @@
 //! header, an 8-byte subheader, and a data field whose shape depends on the
 //! form bit of the subheader. Official \[1] II.4.1, II.4.4, II.4.5.
 //!
-//! This module names the layout and decodes the subheader. Reading sectors
-//! from an image, descrambling, and checking or correcting them belong to
-//! the disc reader (KERNEL-GAP 1 in the plan).
+//! This module decodes the subheader by the rules of CD-i. The layout, the
+//! detection and correction codes and the scrambler are shared, in
+//! `top_disc::mode2`.
+//!
+//! A CD-i Ready disc hides such sectors in the pause of its first audio
+//! track, from absolute time 00:00:00. The pause is index 0 of track 1, its
+//! Q control says audio, and at least 30 seconds of message sectors and 120
+//! seconds of silence follow the data. A player takes a first track that
+//! starts before 00:30:00 as plain audio; otherwise it reads the sector with
+//! header address 00:02:16 and checks the disc label. The table of contents
+//! says disc type 0. High confidence, \[2]; the note is marked tentative.
 //!
 //! ## Format map
 //!
@@ -51,7 +59,8 @@
 //!    with generator (x¹⁶ + x¹⁵ + x² + 1)(x¹⁶ + x² + x + 1), which expands
 //!    to [`EDC_POLYNOMIAL`]. In Form 2 the last four bytes are reserved:
 //!    they hold the same code or zero. Official \[1] II.4.7.2, II.4.8.2.
-//!    The bytes the Form 2 code covers are not stated in the text read.
+//!    The bytes the Form 2 code covers are not stated in the text read;
+//!    `top_disc::mode2` gives them from another source.
 //! 5. **File numbers.** All sectors of a file carry its number. File 0 is
 //!    only read consecutively; files 1–255 may be interleaved. Official \[1]
 //!    III.4.4.2.
@@ -65,7 +74,7 @@
 //!
 //! ## Known unknowns
 //!
-//! - [U-4695]: bridge and ready-disc layouts.
+//! - [U-4695]: the bridge disc layout.
 //! - [U-4696]: which subheader copy is used when the two differ.
 //!
 //! ## References
@@ -74,28 +83,17 @@
 //!   §4, appendix II.1, and the sections named above.
 //!   <https://icdia.co.uk/docs/GRNBK/BY_NUMBER/chap2>,
 //!   <https://icdia.co.uk/docs/GRNBK/BY_NUMBER/app2>
+//! - \[2] *CD-i Ready* application note, Philips and Sony, October 1991.
+//!   <https://icdia.co.uk/docs/>
 //!
 //! [U-4695]: ../../../docs/unknowns/U-4695-cdi-disc-label-and-ranges.md
 //! [U-4696]: ../../../docs/unknowns/U-4696-cdi-subheader-copies.md
 
-/// Bytes of one sector and of its parts.
-pub const SECTOR_BYTES: usize = 2352;
-pub const SYNC_BYTES: usize = 12;
-pub const FORM1_DATA_BYTES: usize = 2048;
-pub const FORM2_DATA_BYTES: usize = 2324;
-pub const ECC_BYTES: usize = 276;
-
-/// Offsets inside a sector.
-pub const HEADER_OFFSET: usize = 12;
-pub const SUBHEADER_OFFSET: usize = 16;
-pub const SUBHEADER_COPY_OFFSET: usize = 20;
-pub const DATA_OFFSET: usize = 24;
-pub const FORM1_EDC_OFFSET: usize = 2072;
-pub const FORM1_ECC_OFFSET: usize = 2076;
-pub const FORM2_RESERVED_OFFSET: usize = 2348;
-
-/// The mode byte of every CD-i sector.
-pub const MODE: u8 = 2;
+pub use top_disc::mode2::{
+    DATA_OFFSET, ECC_BYTES, FORM1_DATA_BYTES, FORM1_ECC_OFFSET, FORM1_EDC_OFFSET, FORM2_DATA_BYTES,
+    FORM2_EDC_OFFSET, HEADER_OFFSET, Header, MODE, SECTOR_BYTES, SUBHEADER_COPY_OFFSET,
+    SUBHEADER_OFFSET, SYNC_BYTES,
+};
 
 /// Generator of the error detection code without its x³² term:
 /// x³¹ + x¹⁶ + x¹⁵ + x⁴ + x³ + x + 1 (quirk 4).
@@ -285,27 +283,5 @@ impl Subheader {
             Self::from_bytes([sector[16], sector[17], sector[18], sector[19]]),
             Self::from_bytes([sector[20], sector[21], sector[22], sector[23]]),
         ]
-    }
-}
-
-/// The header of a sector: its address in BCD and the mode byte.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Header {
-    pub minutes: u8,
-    pub seconds: u8,
-    pub sectors: u8,
-    pub mode: u8,
-}
-
-impl Header {
-    /// Reads the header of a descrambled sector.
-    #[must_use]
-    pub const fn of(sector: &[u8; SECTOR_BYTES]) -> Self {
-        Self {
-            minutes: sector[12],
-            seconds: sector[13],
-            sectors: sector[14],
-            mode: sector[15],
-        }
     }
 }

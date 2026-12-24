@@ -1460,6 +1460,16 @@ impl<S: FrameSink> FrameSink for StandaloneOutput<'_, S> {
         self.0.span(span, codes);
     }
 
+    fn view_span(
+        &mut self,
+        view: top_bus::av::ViewId,
+        origin: u64,
+        span: top_bus::av::Span,
+        codes: &[top_bus::av::PixelCode],
+    ) {
+        self.0.view_span(view, origin, span, codes);
+    }
+
     fn pcm(&mut self, batch: PcmBatch<'_>) {
         self.0.pcm(batch);
     }
@@ -1543,6 +1553,17 @@ impl<O: GbOutput> FrameSink for PixelBatcher<'_, O> {
         self.buf[self.len] = c[0];
         self.len += 1;
         self.next_at = s.start.saturating_add(4);
+    }
+
+    fn view_span(
+        &mut self,
+        view: top_bus::av::ViewId,
+        origin: u64,
+        span: top_bus::av::Span,
+        codes: &[top_bus::av::PixelCode],
+    ) {
+        self.flush();
+        self.inner.view_span(view, origin, span, codes);
     }
 
     #[inline]

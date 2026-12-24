@@ -630,9 +630,10 @@ impl Stamped {
             false,
         );
         if measured {
-            rig.runtime
-                .set_diagnostic_sink(Some(Box::new(|_, _| {})))
-                .unwrap();
+            // Not a diagnostic sink: a parked driver wakes for its health
+            // report, and the virtual clock would jump to that deadline.
+            let sink = crate::performance::recording::Sink::discarding();
+            rig.command(Command::RecordPerformance(Some(sink)));
         }
         rig
     }

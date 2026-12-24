@@ -4,16 +4,20 @@
 //!
 //! 1. PUSH uses the original stack pointer for both a register source and a
 //!    memory effective address. The byte immediate is sign-extended. A
-//!    segment selector fills a 32-bit slot with zero padding (inferred)
-//!    \[1, `PUSH`].
-//! 2. POP reads the full slot. A segment load uses its low word. An ESP-based
+//!    segment selector moves the pointer by a full slot but writes only its
+//!    low word \[2] \[1, `PUSH`].
+//! 2. POP reads the full slot, but into a segment register only the low word,
+//!    which alone has to be inside the limit \[2]. An ESP-based
 //!    memory destination uses the incremented pointer (inferred from the
 //!    instruction ordering contract). POP into SP or ESP installs the popped
 //!    value in the operand-width portion of the register \[1, `POP`].
-//! 3. PUSHA saves the original SP or ESP in the fifth slot. POPA reads
-//!    that slot and drops the value. If a later push faults, earlier writes
-//!    stay (inferred). Stack limit failures use #SS, including real-mode PUSHA
-//!    at odd SP 7–15, where the manual names #GP (inferred) \[1, `PUSHA`, `POPA`].
+//! 3. PUSHA saves the original SP or ESP in the fifth slot. It writes the
+//!    slots from the final stack pointer up, EDI first, wrapping with SP, and
+//!    a limit fault leaves those before it written \[2]. POPA drops the value
+//!    of the fifth slot, except that POPAD on a 16-bit stack loads the upper
+//!    half of ESP from it \[2]. A limit fault leaves the registers before it loaded \[2]. Stack limit
+//!    failures use #SS, including real-mode PUSHA at odd SP 7–15, where the
+//!    manual names #GP \[2] \[1, `PUSHA`, `POPA`].
 //! 4. PUSHFD clears VM and RF in the image (inferred). POPF preserves those
 //!    bits and observes privilege restrictions on IF and IOPL. In virtual
 //!    8086 mode both instructions require IOPL 3 \[1, `PUSHF`, `POPF`, 15.4].
@@ -24,17 +28,29 @@
 //!    name a byte within SS (inferred). LEAVE takes its initial pointer from
 //!    BP or EBP by stack width, and restores the frame register by operand
 //!    width \[1, `ENTER`, `LEAVE`].
+//! 6. ENTER, PUSHA and POPA check the pages of all their slots before the
+//!    first transfer, because the instruction starts again after a page fault
+//!    (inferred, U-4733). A limit fault still comes at its slot. ENTER also
+//!    faults where a write at the final stack pointer would cause a page
+//!    fault \[3]. Here that write is one byte, as in the limit check (inferred,
+//!    U-4733).
 //!
 //! Segment loads use the spine's real-mode path.
+//!
+//! \[1] Intel, *80386 Programmer's Reference Manual* (1986), chapter 17.
+//! \[2] `single-source (SingleStepTests)`: every vector of a 386EX agrees.
+//! \[3] Intel, *64 and IA-32 Architectures Software Developer's Manual*,
+//! volume 2, `ENTER`; stage 1Ah of `barotto/test386.asm` at revision
+//! `cfd052d` expects the same.
 
 use top_x86::Width;
 
-use super::{Checked, Effect, Execution, Exit, Target};
-use crate::access::{Fault, Intent};
+use super::{Checked, Effect, Execution, Exit, Target, UNKNOWN};
+use crate::access::Intent;
 use crate::bus::Bus;
 use crate::decode::Place;
 use crate::exception::Exception;
-use crate::regs::{Mode, RF, Seg, VM, gpr, merge_flags, popf_writable};
+use crate::regs::{CR0_PG, RF, Seg, VM, gpr, merge_flags, popf_writable};
 use crate::table::Map;
 
 impl<B: Bus> Execution<'_, '_, B> {
@@ -42,10 +58,10 @@ impl<B: Bus> Execution<'_, '_, B> {
         let i = self.instruction;
         match (i.map, i.opcode) {
             (Map::One, 0x06 | 0x0e | 0x16 | 0x1e) => {
-                self.push_selector(Seg::from_field(i.opcode >> 3).ok_or(Exit::Missing)?)?;
+                self.push_selector(Seg::from_field(i.opcode >> 3).ok_or(UNKNOWN)?)?;
             }
             (Map::One, 0x07 | 0x17 | 0x1f) => {
-                self.pop_selector(Seg::from_field(i.opcode >> 3).ok_or(Exit::Missing)?)?;
+                self.pop_selector(Seg::from_field(i.opcode >> 3).ok_or(UNKNOWN)?)?;
             }
             (Map::Two, 0xa0) => self.push_selector(Seg::Fs)?,
             (Map::Two, 0xa1) => self.pop_selector(Seg::Fs)?,
@@ -69,7 +85,7 @@ impl<B: Bus> Execution<'_, '_, B> {
                 let source = self.place(self.operand(), Intent::Read)?;
                 self.push_from(source)?;
             }
-            _ => return Err(Exit::Missing),
+            _ => return Err(UNKNOWN),
         }
         self.advance();
         Ok(())
@@ -85,21 +101,27 @@ impl<B: Bus> Execution<'_, '_, B> {
 
     fn push_from(&mut self, source: Target) -> Checked<()> {
         let width = self.operand();
-        let (slot, after) = self.push_slot(self.stack_pointer(), width)?;
         let value = self.load(source, width);
+        let (slot, after) = self.push_slot(self.stack_pointer(), width)?;
         self.store(slot, value, width);
         self.set_stack_pointer(after);
         Ok(())
     }
 
     fn push_selector(&mut self, seg: Seg) -> Checked<()> {
-        self.push_value(u32::from(self.registers.seg[seg as usize].selector))
+        let after = self.stack_pointer().wrapping_sub(self.operand().bytes()) & self.stack_mask();
+        let slot = self.locate(Seg::Ss, after, Width::Word, Intent::Write)?;
+        let selector = self.registers.seg[seg as usize].selector;
+        self.store(slot, u32::from(selector), Width::Word);
+        self.set_stack_pointer(after);
+        Ok(())
     }
 
     fn pop_selector(&mut self, seg: Seg) -> Checked<()> {
-        let width = self.operand();
-        let (slot, after) = self.pop_slot(self.stack_pointer(), width)?;
-        let selector = self.load(slot, width) as u16;
+        let pointer = self.stack_pointer();
+        let slot = self.locate(Seg::Ss, pointer, Width::Word, Intent::Read)?;
+        let after = pointer.wrapping_add(self.operand().bytes()) & self.stack_mask();
+        let selector = self.load(slot, Width::Word) as u16;
         let segment = self.segment(seg, selector)?;
         self.set_stack_pointer(after);
         self.registers.seg[seg as usize] = segment;
@@ -112,6 +134,7 @@ impl<B: Bus> Execution<'_, '_, B> {
     fn pop_into(&mut self, explicit: Option<u8>) -> Checked<()> {
         let width = self.operand();
         let (slot, after) = self.pop_slot(self.stack_pointer(), width)?;
+        let value = self.load(slot, width);
         let destination = match (explicit, self.instruction.modrm.map(|m| m.place)) {
             (Some(field), _) => Target::Register(field),
             (None, Some(Place::Register(field))) => Target::Register(field),
@@ -120,11 +143,10 @@ impl<B: Bus> Execution<'_, '_, B> {
                 gpr[gpr::ESP] = self.joined_stack_pointer(after);
                 self.locate(address.segment, address.offset(&gpr), width, Intent::Write)?
             }
-            (None, None) => return Err(Exit::Missing),
+            (None, None) => return Err(UNKNOWN),
         };
-        let value = self.load(slot, width);
         match destination {
-            Target::Memory(_) => {
+            Target::Memory { .. } => {
                 self.store(destination, value, width);
                 self.set_stack_pointer(after);
             }
@@ -140,40 +162,71 @@ impl<B: Bus> Execution<'_, '_, B> {
         (self.registers.gpr[gpr::ESP] & !self.stack_mask()) | pointer
     }
 
-    fn push_all(&mut self) -> Checked<()> {
-        let width = self.operand();
-        let mut pointer = self.stack_pointer();
-        for field in 0..8 {
-            let (slot, after) = self.push_slot(pointer, width)?;
-            self.store(slot, self.registers.general(field, width), width);
-            pointer = after;
+    /// Check the pages of the stack slots that an instruction is about to
+    /// use, in their order. A slot outside the limit ends the check: that
+    /// fault comes when the instruction gets there.
+    fn check_pages(
+        &mut self,
+        slots: impl IntoIterator<Item = (u32, Intent)>,
+        width: Width,
+    ) -> Checked<()> {
+        if self.registers.cr0 & CR0_PG == 0 {
+            return Ok(());
         }
-        self.set_stack_pointer(pointer);
+        let mask = self.stack_mask();
+        for (pointer, intent) in slots {
+            match self.locate(Seg::Ss, pointer & mask, width, intent) {
+                Ok(_) => {}
+                Err(Exit::Fault(fault)) if fault.exception != Exception::PageFault => break,
+                Err(exit) => return Err(exit),
+            }
+        }
+        Ok(())
+    }
+
+    /// The same for the eight slots from `pointer` up.
+    fn check_all_pages(&mut self, pointer: u32, width: Width, intent: Intent) -> Checked<()> {
+        let slots = (0..8).map(|n| (pointer.wrapping_add(n * width.bytes()), intent));
+        self.check_pages(slots, width)
+    }
+
+    fn push_all(&mut self) -> Checked<()> {
+        let (width, mask) = (self.operand(), self.stack_mask());
+        let after = self.stack_pointer().wrapping_sub(8 * width.bytes()) & mask;
+        self.check_all_pages(after, width, Intent::Write)?;
+        let mut pointer = after;
+        for field in (0..8).rev() {
+            let slot = self.locate(Seg::Ss, pointer, width, Intent::Write)?;
+            self.store(slot, self.registers.general(field, width), width);
+            pointer = pointer.wrapping_add(width.bytes()) & mask;
+        }
+        self.set_stack_pointer(after);
         Ok(())
     }
 
     fn pop_all(&mut self) -> Checked<()> {
         let width = self.operand();
         let mut pointer = self.stack_pointer();
-        let mut values = self.registers.gpr;
-        for (index, value) in values.iter_mut().enumerate().rev() {
+        self.check_all_pages(pointer, width, Intent::Read)?;
+        let mut dropped = 0;
+        for field in (0..8).rev() {
             let (slot, after) = self.pop_slot(pointer, width)?;
             let popped = self.load(slot, width);
-            if index != gpr::ESP {
-                *value = (*value & !width.mask()) | popped;
+            if usize::from(field) == gpr::ESP {
+                dropped = popped;
+            } else {
+                self.registers.set_general(field, width, popped);
             }
             pointer = after;
         }
-        self.registers.gpr = values;
+        // The new pointer replaces the part that the stack width covers.
+        self.registers.set_general(gpr::ESP as u8, width, dropped);
         self.set_stack_pointer(pointer);
         Ok(())
     }
 
     fn check_flags_stack(&self) -> Checked<()> {
-        if self.registers.mode() == Mode::Virtual8086 && self.registers.iopl() < 3 {
-            return Err(Fault::new(Exception::GeneralProtection).into());
-        }
-        Ok(())
+        self.check_virtual()
     }
 
     fn pop_flags(&mut self) -> Checked<()> {
@@ -193,16 +246,28 @@ impl<B: Bus> Execution<'_, '_, B> {
         let width = self.operand();
         let mask = self.stack_mask();
         let old_frame = self.registers.gpr[gpr::EBP];
-        let (slot, frame) = self.push_slot(self.stack_pointer(), width)?;
+        let level = u32::from(self.instruction.second % 32);
+        let top = self.stack_pointer();
+        let push = move |n| (top.wrapping_sub(n * width.bytes()), Intent::Write);
+        let copies = (1..level).flat_map(|n| {
+            let source = old_frame.wrapping_sub(n * width.bytes());
+            [(source, Intent::Read), push(n + 1)]
+        });
+        let last = (level != 0).then(|| push(level + 1));
+        let pushed = push(if level == 0 { 1 } else { level + 1 }).0;
+        let end = pushed.wrapping_sub(self.instruction.immediate);
+        let slots = [push(1)].into_iter().chain(copies).chain(last);
+        self.check_pages(slots, width)?;
+        self.check_pages([(end, Intent::Write)], Width::Byte)?;
+        let (slot, frame) = self.push_slot(top, width)?;
         self.store(slot, old_frame, width);
         let mut pointer = frame;
         let mut source = old_frame & mask;
-        let level = self.instruction.second % 32;
         for _ in 1..level {
             source = source.wrapping_sub(width.bytes()) & mask;
             let old = self.locate(Seg::Ss, source, width, Intent::Read)?;
-            let (slot, after) = self.push_slot(pointer, width)?;
             let value = self.load(old, width);
+            let (slot, after) = self.push_slot(pointer, width)?;
             self.store(slot, value, width);
             pointer = after;
         }
@@ -212,7 +277,7 @@ impl<B: Bus> Execution<'_, '_, B> {
             pointer = after;
         }
         let after = pointer.wrapping_sub(self.instruction.immediate) & mask;
-        self.locate(Seg::Ss, after, Width::Byte, Intent::Write)?;
+        self.registers.linear(Seg::Ss, after, 1, Intent::Write)?;
         let new_frame = self.joined_stack_pointer(frame);
         self.registers.set_general(gpr::EBP as u8, width, new_frame);
         self.set_stack_pointer(after);

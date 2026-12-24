@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0025 — Game Boy family
 
-- Status — Proposed for acceptance with #771, before CORE1 #782.
+- Status — Accepted as implemented, 2026-12-24, by the architecture guardian under the owner's delegation. See "Review at acceptance" below.
 - Scope — M-GB [#742], architecture and implementation gates.
 - Basis — [M-GB plan] D1–D19, [ADR-0002], [ADR-0003], [ADR-0004],
   [ADR-0005], [ADR-0006] and [ADR-0013]. [ADR-0020] supplies the bounded
@@ -810,6 +810,32 @@ headers supply detailed evidence, including the unresolved profile
 or write-phase cases, with their unknown IDs tracked in the
 [unknowns index]. Any added compatibility hack follows the
 [registered hacks policy].
+
+## Review at acceptance (2026-12-24)
+
+Accepted as implemented. The gate issue #771 and all 16 implementation
+issues are closed; the epic #742 stays open. The numbers and names this
+record reserves were compared with `main` at `c7d4a85c1`. The design was
+not read again line by line. The notes say where the text and the code
+differ today; in each of them the code and the lock file are the later
+word, and none changes the decision.
+
+1. The numbers are final: `DomainId::Gb = 7`, `SourceId::GbPpu = 7` and
+   `GbApu = 8`, `GuestCpu::Sm83 = 4`. Where §2 asks for a recheck at merge,
+   that is history; the Lynx, the SNES and the GBA have since taken 9, 10, 11
+   and 14.
+2. The mappers moved to `crates/top-cart/src/gb/`. Board, boot ROM, joypad,
+   serial port, timer, printer and link moved to `top-gb`. The composition,
+   the state, the pair and the Super Game Boy code are still in
+   `top-core/src/gb`.
+3. The behaviour epoch is 3 and several chunks are past version 1.
+   `schemas/gb.lock` is the authority. `GBIR` and `GBPT` have no row of their
+   own: they are saved inside the pair layout.
+4. The clock bridge that §2 names `gb_to_gba` and `gba_to_gb` does not exist
+   on `main` under those names.
+5. Still open, and not settled by this acceptance: the subcycle policy that
+   step 4 calls provisional, U-2073 and U-2074, the qualification of the
+   project's own boot ROM, and the libretro core (#275).
 
 [#742]: https://github.com/Tower-of-Power/topemu/issues/742
 [#462]: https://github.com/Tower-of-Power/topemu/issues/462

@@ -52,6 +52,7 @@
 //! | 13, 15 | ball-and-wall and ball-and-player coincidence outputs; 15 is also a RESET contact of player 2 | read from the schematic \[1], U-4240 |
 //! | 11, 17 | ball flip-flop inputs: to the right, to the left | read from the schematic \[1], U-4240 |
 //! | 1, 7, 43 | not connected on BLAK | manual, labelled \[1] |
+//! | 29, 32, 40, 41 | not connected on BK12 | manual, labelled \[1] |
 //!
 //! ## Behaviour and quirks
 //!
@@ -74,7 +75,8 @@
 //!    detects the screen edge (U-4244).
 //! 5. **English.** The English flip-flop selects one player's ENGLISH
 //!    control, which sets the ball's height through 8.2 kΩ and 47 µF \[1].
-//!    The player who hit the ball last owns it.
+//!    The player who hit the ball last owns it. BK12 adds a divider that
+//!    keeps the ball near the picture ([`ball`]).
 //! 6. **Coincidence.** The gate matrix detects ball with player 1, ball
 //!    with player 2 and ball with wall on the live video \[1]. The card
 //!    routes the results to flip-flop inputs or to the crowbar.

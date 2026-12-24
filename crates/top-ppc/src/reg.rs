@@ -117,6 +117,24 @@ pub mod spr {
     pub const IABR: u32 = 1010;
 }
 
+/// Implemented bits of the external access register: enable (bit 0) and
+/// four of the six device bits \[1] p. 2-6.
+pub const EAR_IMPLEMENTED: u32 = 0x8000_000F;
+
+/// Bits of `HID0` that this core reads.
+pub mod hid0 {
+    /// Data cache lock \[1] table 2-2.
+    pub const DLOCK: u32 = 0x0000_1000;
+}
+
+/// Fields of the instruction address breakpoint register \[1] p. 2-11.
+pub mod iabr {
+    /// Word address the breakpoint matches.
+    pub const ADDRESS: u32 = 0xFFFF_FFFC;
+    /// The breakpoint is on. The bit below it is ignored \[1] p. 4-35.
+    pub const ENABLE: u32 = 0x0000_0002;
+}
+
 /// `FPSCR` bits (`fpu` header).
 pub mod fpscr {
     /// Some exception bit changed from 0 to 1.
@@ -165,15 +183,14 @@ pub mod fpscr {
     pub const IMPLEMENTED: u32 = FX | EXCEPTIONS | FR | FI | FPRF | ENABLES | NI | RN;
 }
 
-/// Upper half of the processor version register for the 603 \[1] ch. 2.
+/// Upper half of the processor version register for the 603 \[1] p. 4-19.
 pub const PVR_603_VERSION: u32 = 0x0003_0000;
 
 /// Address of the first instruction after a hard reset: the system reset
 /// vector under the `0xFFF` prefix.
 pub const RESET_PC: u32 = 0xFFF0_0100;
 
-/// Bus clocks per step of the time base and the decrementer \[1] ch. 2
-/// (manual, recalled).
+/// Bus clocks per step of the time base and the decrementer \[1] p. 2-6.
 pub const BUS_CLOCKS_PER_TIMEBASE_TICK: u32 = 4;
 
 /// Architectural registers. Everything a savestate needs for the
@@ -252,7 +269,7 @@ pub struct Registers {
     /// while it is clear, GPR0-3 while it is set.
     #[id(31)]
     pub shadow: [u32; 4],
-    /// Reservation address of `lwarx` (U-5005 for its granularity).
+    /// Physical address of the 32-byte block that `lwarx` reserved.
     #[id(32)]
     pub reserve_address: u32,
     #[id(33)]

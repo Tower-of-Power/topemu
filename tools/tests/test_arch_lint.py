@@ -77,7 +77,8 @@ class DataTableTests(unittest.TestCase):
                         '[dyn_sites."x.rs"]\nFn = "why"\n[inspect_observers]\nWatch = ["n.rs"]\n',
             "sms.toml": '[crates.top-b]\n[inspect_observers]\nMux = ["s.rs"]\n'
                         '[std_sites]\n"t.rs" = "why"\n[derived_power_on]\n"p.rs" = ["State"]\n'
-                        '[island_local_cells."c.rs"]\ncell = "Cell"\nreason = "why"\n',
+                        '[island_local_cells."c.rs"]\ncell = "Cell"\nreason = "why"\n'
+                        '[single_view_sinks."v.rs"]\nTap = "why"\n',
         })
         self.assertEqual(errors, [])
         self.assertEqual(tables, arch_lint.DataTables(
@@ -88,6 +89,7 @@ class DataTableTests(unittest.TestCase):
             dyn_allowlist={"Sink": "why"}, dyn_sites={"x.rs": {"Fn": "why"}},
             inspect_observers={"Watch": {"n.rs"}, "Mux": {"s.rs"}}, std_sites={"t.rs": "why"},
             island_local_cells={"c.rs": ("Cell", "why")}, derived_power_on={"p.rs": {"State"}},
+            single_view_sinks={"v.rs": {"Tap": "why"}},
         ))
 
     def test_row_in_two_files_is_refused(self) -> None:
@@ -1198,6 +1200,34 @@ class CoreSourceRuleTests(FixtureCase):
         self.assertEqual(self.errors_of(arch_lint.check_core_source_rules), [])
         write(self.root, "crates/top-state/src/mem.rs", "pub fn f() { let _ = v.as_mut_ptr(); }\n")
         self.assertTrue(self.errors_of(arch_lint.check_core_source_rules))
+
+
+class FrameSinkViewTests(FixtureCase):
+    PATH = "crates/top-core/src/a.rs"
+
+    def check(self, code: str, rows: dict | None = None) -> list[str]:
+        self.add_crate("top-core", files={"a.rs": code})
+        with mock.patch.object(arch_lint, "SINGLE_VIEW_SINKS", rows or {}):
+            return self.errors_of(arch_lint.check_frame_sink_views)
+
+    def test_sink_forwards_views_or_is_listed(self) -> None:
+        drops = "impl<S: av::FrameSink> av::FrameSink for Tap<'_, S> { fn span(&mut self) { {} } }\n"
+        errors = self.check(drops)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn(f"{self.PATH}:1: FrameSink 'Tap'", errors[0])
+        self.assertEqual(self.check(drops, {self.PATH: {"Tap": "one picture"}}), [])
+        # A definition in another impl does not count.
+        self.assertTrue(self.check(drops + "impl Other { fn view_span(&mut self) {} }\n"))
+        forwards = "impl FrameSink for Tap { fn span(&mut self) {} fn view_span(&mut self) {} }\n"
+        self.assertEqual(self.check(forwards), [])
+        self.assertIn("remove the row", self.check(forwards, {self.PATH: {"Tap": "why"}})[0])
+
+    def test_unit_sink_test_code_and_unused_row(self) -> None:
+        unit = "impl FrameSink for () { fn span(&mut self) {} }\n"
+        self.assertIn("FrameSink '()'", self.check(unit)[0])
+        self.assertEqual(self.check(unit, {self.PATH: {"()": "discards"}}), [])
+        self.assertEqual(self.check("#[cfg(test)]\nmod t { impl FrameSink for T { } }\n"), [])
+        self.assertIn("unused", self.check("", {self.PATH: {"Tap": "why"}})[0])
 
 
 class HookGuardTests(FixtureCase):

@@ -48,13 +48,19 @@ impl Machine {
         }
     }
 
+    /// Run one processor step and let its clocks pass for the board.
+    pub fn step(&mut self) {
+        let irq = self.board.interrupt_line();
+        let step = self.cpu.step(&mut self.board, irq);
+        self.line_clock += step.clocks;
+        self.board.advance(step.clocks);
+    }
+
     /// Run the processor to the end of the current line, draw the line, then
     /// apply the events of the next line's start.
     pub fn run_line(&mut self) {
         while self.line_clock < timing::CLOCKS_PER_LINE {
-            let irq = self.board.interrupt_line();
-            let step = self.cpu.step(&mut self.board, irq);
-            self.line_clock += step.clocks;
+            self.step();
         }
         self.line_clock -= timing::CLOCKS_PER_LINE;
         self.draw_line();

@@ -83,6 +83,7 @@ pub struct CdMedia {
     source: Option<Arc<dyn FrameSource>>,
     layout: Option<Arc<crate::CdLayout>>,
     evidence: Option<Arc<dyn crate::SectorEvidenceSource>>,
+    lead_in: crate::LeadIn,
 }
 /// Compatibility name for resident CUE/BIN callers.
 pub type CdToc = CdMedia;
@@ -230,6 +231,21 @@ impl CdMedia {
     #[must_use]
     pub fn evidence(&self) -> Option<&Arc<dyn crate::SectorEvidenceSource>> {
         self.evidence.as_ref()
+    }
+
+    /// Attach what the importer knows of the lead-in. It is outside the
+    /// identity and the digest, so it must follow from the disc's contents;
+    /// nothing here checks that.
+    #[must_use]
+    pub const fn with_lead_in(mut self, lead_in: crate::LeadIn) -> Self {
+        self.lead_in = lead_in;
+        self
+    }
+
+    /// Properties of the lead-in; empty when the importer supplied none.
+    #[must_use]
+    pub const fn lead_in(&self) -> crate::LeadIn {
+        self.lead_in
     }
 
     /// Whether the timeline covers this frame and a provider backs it.

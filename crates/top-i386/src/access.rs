@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Memory access through the segment registers.
 //!
-//! An operand passes three steps: the segment check, the linear address, and
-//! the bus cycles at the physical address. Paging sits between the last two
-//! and is not here yet, so [`Port`] takes physical addresses.
+//! An operand passes three steps: the segment check, which gives the linear
+//! address, the translation of [`crate::translate`], and the bus cycles.
+//! [`Port`] takes physical addresses.
 //!
 //! # Rules
 //!
@@ -32,12 +32,11 @@
 //!    inside a locked sequence. [`Port`] tells the board through
 //!    [`Bus::hold_allowed`].
 //! 7. **Ports**: an I/O operand is cut into cycles as a memory operand is. One
-//!    that runs past port `FFFFh` continues at port 0 (`inferred`).
+//!    that runs past port `FFFFh` does not wrap: the 386EX puts `10000h` and
+//!    up on its address pins (`single-source (SingleStepTests)`).
 //!
-//! [`Port::read`] and [`Port::write`] need an operand that is contiguous in
-//! physical memory. With paging on, an operand that crosses a page has two
-//! frames: the paging ticket translates and checks both before the first
-//! cycle, and adds the transfer for them here.
+//! With paging on, an operand that crosses a page has two frames. [`Span`]
+//! holds both, and the cycles are cut as if they were neighbours.
 
 use top_x86::Width;
 
@@ -192,6 +191,44 @@ impl Registers {
     }
 }
 
+/// Physical place of an operand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Span {
+    /// Address of the first byte.
+    first: u32,
+    /// Address of the page that follows the one of the first byte.
+    next: u32,
+}
+
+impl Span {
+    /// Bits of the offset in a page.
+    const OFFSET: u32 = 0xfff;
+
+    /// An operand that starts at `first` and goes on, after the end of that
+    /// page, at `next`.
+    #[must_use]
+    pub const fn new(first: u32, next: u32) -> Self {
+        Self { first, next }
+    }
+
+    /// Address of the byte that would be at `address` if the pages followed
+    /// each other in memory.
+    const fn place(self, address: u32) -> u32 {
+        if (address ^ self.first) & !Self::OFFSET == 0 {
+            address
+        } else {
+            self.next | address & Self::OFFSET
+        }
+    }
+}
+
+/// An operand that is contiguous in physical memory.
+impl From<u32> for Span {
+    fn from(first: u32) -> Self {
+        Self::new(first, (first | Self::OFFSET).wrapping_add(1))
+    }
+}
+
 /// The bus during one instruction.
 #[derive(Debug)]
 pub struct Port<'a, B: Bus> {
@@ -199,6 +236,8 @@ pub struct Port<'a, B: Bus> {
     clock: u32,
     waits: u32,
     locked: bool,
+    #[cfg(feature = "census")]
+    census: Option<&'a mut crate::census::Census>,
 }
 
 impl<'a, B: Bus> Port<'a, B> {
@@ -209,6 +248,24 @@ impl<'a, B: Bus> Port<'a, B> {
             clock: 0,
             waits: 0,
             locked: false,
+            #[cfg(feature = "census")]
+            census: None,
+        }
+    }
+
+    /// Start an instruction and record its activity in the supplied census.
+    #[cfg(feature = "census")]
+    pub const fn counted(bus: &'a mut B, census: &'a mut crate::census::Census) -> Self {
+        Self {
+            census: Some(census),
+            ..Self::new(bus)
+        }
+    }
+
+    #[cfg(feature = "census")]
+    pub(crate) fn note<'n>(&mut self, note: impl FnOnce() -> crate::census::Note<'n>) {
+        if let Some(census) = self.census.as_deref_mut() {
+            census.record(note());
         }
     }
 
@@ -236,6 +293,18 @@ impl<'a, B: Bus> Port<'a, B> {
         self.bus.hold_allowed(!on, self.clock);
     }
 
+    /// Keep the bus for a sequence inside an instruction, which may have it
+    /// already.
+    pub(crate) fn locked<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
+        if self.locked {
+            return work(self);
+        }
+        self.lock(true);
+        let result = work(self);
+        self.lock(false);
+        result
+    }
+
     /// Keep the bus for an operand of several cycles.
     fn keep(&mut self, address: u32, width: Width, on: bool) {
         if !self.locked && cycles(address, width.bytes()).nth(1).is_some() {
@@ -248,20 +317,22 @@ impl<'a, B: Bus> Port<'a, B> {
         self.waits += wait;
     }
 
-    /// Read an aligned word of code at a physical address. It takes no clocks:
+    /// Read the aligned word of code around a physical address. It takes no clocks:
     /// the counts of the manual assume that the instruction is already in the
     /// queue. The prefetch ticket adds the stalls.
-    pub(crate) fn fetch(&mut self, address: u32) -> u32 {
-        let at = address & ADDRESS_MASK;
+    pub(crate) fn fetch(&mut self, span: Span) -> u32 {
+        let at = span.first & !1 & ADDRESS_MASK;
         u32::from(self.bus.read(at, true, Purpose::Fetch, self.clock).value)
     }
 
     /// Read an operand at a physical address.
-    pub fn read(&mut self, address: u32, width: Width, purpose: Purpose) -> u32 {
+    pub fn read(&mut self, span: impl Into<Span>, width: Width, purpose: Purpose) -> u32 {
+        let span = span.into();
+        let address = span.first;
         let mut value = 0;
         self.keep(address, width, true);
         for cycle in cycles(address, width.bytes()) {
-            let at = cycle.address & ADDRESS_MASK;
+            let at = span.place(cycle.address) & ADDRESS_MASK;
             let reply = self.bus.read(at, cycle.word, purpose, self.clock);
             self.finish(reply.wait);
             let part = if cycle.word { 0xffff } else { 0xff } & u32::from(reply.value);
@@ -272,10 +343,12 @@ impl<'a, B: Bus> Port<'a, B> {
     }
 
     /// Write an operand at a physical address.
-    pub fn write(&mut self, address: u32, value: u32, width: Width, purpose: Purpose) {
+    pub fn write(&mut self, span: impl Into<Span>, value: u32, width: Width, purpose: Purpose) {
+        let span = span.into();
+        let address = span.first;
         self.keep(address, width, true);
         for cycle in cycles(address, width.bytes()) {
-            let at = cycle.address & ADDRESS_MASK;
+            let at = span.place(cycle.address) & ADDRESS_MASK;
             let part = value >> (8 * cycle.address.wrapping_sub(address));
             let part = part as u16 & if cycle.word { 0xffff } else { 0xff };
             let wait = self.bus.write(at, part, cycle.word, purpose, self.clock);
@@ -298,14 +371,11 @@ impl<'a, B: Bus> Port<'a, B> {
     }
 
     /// Read an operand from the I/O space, cut into cycles as in memory.
-    pub fn input(&mut self, first: u16, width: Width) -> u32 {
-        let address = u32::from(first);
+    pub fn input(&mut self, address: u32, width: Width) -> u32 {
         let mut value = 0;
         self.keep(address, width, true);
         for cycle in cycles(address, width.bytes()) {
-            let reply = self
-                .bus
-                .port_in(cycle.address as u16, cycle.word, self.clock);
+            let reply = self.bus.port_in(cycle.address, cycle.word, self.clock);
             self.finish(reply.wait);
             let part = if cycle.word { 0xffff } else { 0xff } & u32::from(reply.value);
             value |= part << (8 * cycle.address.wrapping_sub(address));
@@ -315,14 +385,14 @@ impl<'a, B: Bus> Port<'a, B> {
     }
 
     /// Write an operand to the I/O space.
-    pub fn output(&mut self, first: u16, value: u32, width: Width) {
-        let address = u32::from(first);
+    pub fn output(&mut self, address: u32, value: u32, width: Width) {
         self.keep(address, width, true);
         for cycle in cycles(address, width.bytes()) {
             let part = value >> (8 * cycle.address.wrapping_sub(address));
             let part = part as u16 & if cycle.word { 0xffff } else { 0xff };
-            let at = cycle.address as u16;
-            let wait = self.bus.port_out(at, part, cycle.word, self.clock);
+            let wait = self
+                .bus
+                .port_out(cycle.address, part, cycle.word, self.clock);
             self.finish(wait);
         }
         self.keep(address, width, false);

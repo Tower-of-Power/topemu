@@ -74,7 +74,8 @@
 //!    board never sees those accesses. The addresses are a [`Layout`].
 //! 3. **Stack.** PUSH decrements the stack pointer and then stores; POP
 //!    loads and then increments \[1] p. 135. SYS bit 6 selects an 8-bit
-//!    or a 16-bit pointer \[1] p. 79.
+//!    or a 16-bit pointer \[1] p. 79. The 8-bit pointer stays in
+//!    `0000h..00FFh`, so a push from `00h` stores at `00FFh`.
 //! 4. **Interrupt entry and return.** The core pushes PC and then PS1,
 //!    and IRET pops PS1 and then PC \[1] pp. 79, 135. PS0 is not saved.
 //! 5. **Opcode map.** The first byte selects the form. The byte values
@@ -132,8 +133,9 @@
 //!    "SM8502/SM8503/SM8504/SM8505/SM8506", printed pp. 64..137.
 //! 2. Blitpost, *Game.com assembly hexcode documentation V1*, in the
 //!    `GameComHDK` repository, <https://github.com/Tpot-SSL/GameComHDK>.
-//! 3. Sharp, *SM8521 8-Bit Single-Chip Microcomputer* datasheet. Not
-//!    obtained; seen as a search snippet only.
+//! 3. Sharp, *SM8521 8-Bit Single-Chip Microcomputer* data sheet,
+//!    <https://jp.sharp/ic/datasheet/micon/pdf/sm8521.pdf>. It lists the
+//!    instructions and modes, without encodings or cycle counts.
 //! 4. Project research note, `docs/research/gamecom/README.md`.
 //! 5. MAME, `src/devices/cpu/sm8500/sm8500.cpp` and `sm85ops.h` at commit
 //!    `43299ee947b34307404b8c726a19cefd1357d1ad`,
@@ -150,6 +152,8 @@ mod exec;
 pub mod state;
 pub mod table;
 
+#[cfg(test)]
+mod generated_tests;
 #[cfg(test)]
 mod tests;
 

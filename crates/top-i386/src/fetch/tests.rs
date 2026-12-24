@@ -44,11 +44,11 @@ impl Bus for Code {
         unreachable!()
     }
 
-    fn port_in(&mut self, _: u16, _: bool, _: u32) -> Reply {
+    fn port_in(&mut self, _: u32, _: bool, _: u32) -> Reply {
         unreachable!()
     }
 
-    fn port_out(&mut self, _: u16, _: u16, _: bool, _: u32) -> u32 {
+    fn port_out(&mut self, _: u32, _: u16, _: bool, _: u32) -> u32 {
         unreachable!()
     }
 
@@ -69,7 +69,7 @@ fn at(selector: u16, eip: u32) -> Registers {
 }
 
 fn run(r: &Registers, bus: &mut Code) -> Result<Instruction, Fault> {
-    fetch(r, &mut Port::new(bus))
+    fetch(&mut r.clone(), &mut Tlb::new(), &mut Port::new(bus))
 }
 
 #[test]
@@ -86,7 +86,7 @@ fn an_odd_start_reads_the_word_around_it() {
     let mut bus = Code::new(0x1_0001, &[0xb8, 0x34, 0x12]);
     let r = at(0x1000, 1);
     let mut port = Port::new(&mut bus);
-    let i = fetch(&r, &mut port).unwrap();
+    let i = fetch(&mut r.clone(), &mut Tlb::new(), &mut port).unwrap();
     assert_eq!((i.immediate, i.length), (0x1234, 3));
     assert_eq!((port.clock(), port.waits()), (0, 0));
     assert_eq!(bus.reads[..bus.count], [0x1_0000, 0x1_0002]);

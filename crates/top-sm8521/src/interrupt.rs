@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Interrupt control (crate header, quirks 3 and 4).
 //!
-//! The scheme is `official (family)` \[1]. The sources, their bits and
-//! their vectors on the SM8521 are `single-source (MAME)` \[4].
+//! `official` \[2] pp. 23 to 26.
 
 use top_state::Pod;
 
@@ -71,12 +70,11 @@ impl Source {
     }
 }
 
-/// How many priority levels the PS0 interrupt mask lets through.
+/// How many vectors, from the first, the PS0 interrupt mask lets through.
 ///
-/// The data book's table gives codes `001` to `101` as 14, 12, 10, 8 and
-/// 6 levels. It prints the last two rows with the same code; `110` = 4
-/// and `111` = 2 agree with the reference. The row for `000` is blank in
-/// the copy read; the reference lets every level through \[4].
+/// The data sheet \[2] p. 24 counts the eight sources; the family data
+/// book \[1] counts fourteen vector positions. Both give the same sources
+/// for every code.
 #[must_use]
 pub const fn recognised_levels(mask: u8) -> u8 {
     match mask & 7 {
@@ -86,14 +84,21 @@ pub const fn recognised_levels(mask: u8) -> u8 {
 }
 
 /// The enable registers IE0 and IE1 and the request registers IF0 and
-/// IF1. All are zero here after reset; two undefined bits of IF1 read as
-/// ones on the family parts.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Pod)]
+/// IF1. All are zero after reset.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Pod)]
 pub struct InterruptControl {
     #[id(1)]
     pub enable: [u8; 2],
     #[id(2)]
     pub request: [u8; 2],
+}
+
+impl InterruptControl {
+    /// The state after a hardware reset.
+    pub const RESET: Self = Self {
+        enable: [0; 2],
+        request: [0; 2],
+    };
 }
 
 impl InterruptControl {

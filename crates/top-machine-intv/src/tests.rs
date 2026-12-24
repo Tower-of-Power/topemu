@@ -44,6 +44,7 @@ fn program_reaches_ram_ports_and_cartridge() {
     let image: Box<[u16]> = vec![0x0155, 0x02aa].into_boxed_slice();
     let cartridge = Cartridge::new(MapDescription::standard(2), image).unwrap();
     let mut machine = Machine::power_on(PROFILE, firmware(&program), Some(cartridge)).unwrap();
+    assert_eq!(machine.step(), Event::Reset);
     assert_eq!(machine.cpu().registers().r[7], 0x1000);
     machine.board_mut().controllers[LEFT].set_key(Key::One, true);
 
@@ -97,11 +98,11 @@ fn a_frame_with_a_picture_copies_the_background_and_stops_the_processor() {
         0x0220, 0x0001, // B: branch to itself
     ];
     let mut machine = Machine::power_on(PROFILE, firmware(&program), None).unwrap();
-    let mut granted = 0u32;
+    let mut granted = 0;
     while machine.board().frame().cycle < 14_920 {
-        let step = machine.step();
-        if step.event == Event::BusGranted {
-            granted += u32::from(step.cycles);
+        let start = machine.board().cycles();
+        if machine.step() == Event::BusReturned {
+            granted += machine.board().cycles() - start;
         }
     }
     let frame = machine.board().frame();
@@ -109,8 +110,9 @@ fn a_frame_with_a_picture_copies_the_background_and_stops_the_processor() {
     assert_eq!(frame.row_buffer[19], 0x0234);
     assert_eq!(frame.row_buffer[0], 0);
     // Each of the fourteen requests waits for the end of a nine-cycle
-    // instruction before it is granted.
-    assert!((1402 - 14 * 9..=1402).contains(&granted), "{granted}");
+    // instruction before it is granted, and costs two idle cycles after it.
+    let least = 1402 - 14 * 9 + 14 * 2;
+    assert!((least..=1402 + 14 * 2).contains(&granted), "{granted}");
 }
 
 fn run(image_offset: u32, start: u16, width: Width, page: Option<u8>) -> RomSegment {

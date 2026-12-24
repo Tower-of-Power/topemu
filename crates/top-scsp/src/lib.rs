@@ -48,7 +48,8 @@
 //! 400  bit 9 MEM4MB, bit 8 DAC18B, bits 7..4 VER, bits 3..0 MVOL
 //! 402  bits 8..7 RBL, bits 6..0 RBP (DSP ring buffer length and position)
 //! 404  MIDI input buffer and flags      406  MIDI output buffer
-//! 408  bits 15..11 MSLC (monitored slot), bits 10..7 CA (its address), read
+//! 408  bits 15..11 MSLC (monitored slot), bits 10..7 CA (its address), read,
+//!      bits 6..5 envelope stage, bits 4..0 envelope level (from \[3])
 //! 412  DMEAL   414  DMEAH, DRGA   416  DGATE, DDIR, DEXE, DTLG (DMA)
 //! 418  bits 10..8 TACTL, bits 7..0 TIMA   41A  timer B   41C  timer C
 //! 41E  SCIEB  420  SCIPD  422  SCIRE (sound processor interrupts)
@@ -72,14 +73,20 @@
 //! ## Behaviour and quirks
 //!
 //! 1. **Key on is latched.** Writing KYONB only stores the request; a write
-//!    with KYONEX set applies the stored requests of all 32 slots at once.
-//!    Official \[1].
+//!    with KYONEX set applies the stored requests of all 32 slots, at the
+//!    next sample period. A slot in release starts again when its request is
+//!    set, any other slot goes to release when its request is clear, and the
+//!    rest keep playing. Official \[1] p. 35; KYONEX is not stored.
 //! 2. **Pitch.** The phase step of a slot is `(1024 + FNS)` shifted by OCT,
 //!    a signed octave from -8 to +7, relative to 44.1 kHz at OCT 0 and FNS 0.
-//!    Official \[1].
+//!    Official \[1]. The fraction has 14 bits, of which the upper 6 mix the
+//!    two neighbouring samples. Reading of \[3].
 //! 3. **Envelope.** Attack, first decay, second decay and release, with a
-//!    10-bit attenuation, a decay level DL and key rate scaling KRS. The
-//!    rate-to-step tables are not printed in full in \[1]: U-4840.
+//!    10-bit attenuation, a decay level DL and key rate scaling KRS. A rate
+//!    of 0 never moves. KRS = Fh turns scaling off; otherwise KRS + OCT,
+//!    limited to 0..Fh, is added to the rate. The attack falls by a share of
+//!    the level, the other stages rise by a fixed step. Fields official \[1];
+//!    the step times are a reading of \[3], U-4840.
 //! 4. **Low-frequency oscillator.** Four waveforms for pitch and amplitude
 //!    with separate depths. The frequency table is U-4841.
 //! 5. **FM.** MDXSL and MDYSL pick two entries of the sound stack, MDL scales
@@ -92,13 +99,31 @@
 //!    memory words use a 16-bit floating format. Official \[1] for the
 //!    structure; the step encoding as decoded here is a reading to be
 //!    confirmed, and the number format and saturation points are U-4843.
-//! 7. **Timers.** Three 8-bit up-counters, each with a 3-bit prescaler of
-//!    the sample clock; an overflow sets bits 6, 7 and 8 of the interrupt
-//!    pending registers. Official \[1].
+//! 7. **Timers.** Three 8-bit up-counters, each clocked every 1, 2, 4 .. 128
+//!    samples. A write of the count takes effect at the next clock of the
+//!    timer. Bits 6, 7 and 8 of the pending registers are set when a counter
+//!    becomes `FFh`. Official \[1] pp. 92-94 for the clocks and bits; the
+//!    moment of the load and of the request is a reading of \[3].
 //! 8. **Interrupts.** SCIPD / SCIEB / SCIRE serve the sound processor, with
-//!    the level of each source built from one bit of each SCILV register.
-//!    MCIPD / MCIEB / MCIRE serve the main side through the SCU. Official
-//!    \[1].
+//!    the level of each source built from one bit of each SCILV register;
+//!    sources 7 to 10 share a level. MCIPD / MCIEB / MCIRE serve the main
+//!    side through the SCU. A source is recorded on both sides whether it is
+//!    enabled or not. Software can set only bit 5 of the pending registers.
+//!    Official \[1] pp. 96-100.
+//! 9. **Loops.** A slot plays from SA to LSA once and then between LSA and
+//!    LEA. The reverse loop turns at LSA and continues downwards from LEA.
+//!    The alternating loop changes its direction at both points. Without a
+//!    loop the slot goes silent at LEA. Official \[1]; the overshoot at a
+//!    loop point is carried over, a reading of \[3].
+//! 10. **Attenuation.** The envelope and four times TL are added, up to 3FFh.
+//!     40h is 6 dB; the steps between are linear. SDIR skips both. Reading of
+//!     \[3].
+//! 11. **Sample period.** The timers run first, then all envelopes, key
+//!     requests and loop points, then the sample of each slot in turn. The
+//!     noise source is a 17-bit shift register that moves once per slot.
+//!     Reading of \[3]. The hardware spreads the slots over the period.
+//! 12. **Write-only registers** of the common block read as 0. Official
+//!     \[1] for which can be read; the 0 is a reading of \[3].
 //!
 //! ## Known unknowns
 //!
@@ -107,14 +132,13 @@
 //! - U-4842: FM modulation scaling and rounding.
 //! - U-4843: DSP number format, step encoding details and saturation.
 //!
-//! (The four files are filed with the tickets that implement each part;
-//! only U-4843 is filed with this skeleton, which decodes the DSP memories.)
-//!
 //! ## References
 //!
 //! 1. Sega, *SCSP User's Manual*, document ST-077-R2-052594: register map,
 //!    slot, DSP, timer and interrupt chapters.
 //! 2. Tower of Power, `docs/research/saturn/README.md` §6.
+//! 3. Mednafen, Saturn module, `src/ss/scsp.inc` and `src/ss/scsp.h`: read for
+//!    behaviour that \[1] leaves open.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
@@ -122,6 +146,11 @@
 extern crate alloc;
 
 use alloc::boxed::Box;
+
+mod slot;
+mod timer;
+
+pub use slot::{LEVEL_MAX, SlotState, stage};
 
 use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, ordered_blocks, pod_struct};
 
@@ -323,9 +352,8 @@ impl SlotRegisters {
     }
 }
 
-/// Registers and DSP memories. Playback state of the slots (phase, envelope
-/// stage and level, LFO phase, the sound stack) joins with the tickets that
-/// implement it (SCSP-02 onwards).
+/// Registers, DSP memories and the playback state of the slots. The LFO phase
+/// and the sound stack join with the tickets that implement them.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ScspState {
     pub slots: [SlotRegisters; SLOTS],
@@ -341,8 +369,17 @@ pub struct ScspState {
     pub exts: [i16; 2],
     /// Timer counters A, B and C.
     pub timers: [u8; 3],
-    /// Sample clocks since each timer's prescaler last overflowed.
-    pub prescalers: [u8; 3],
+    /// A written count that waits for the next clock of its timer: bit 8 set
+    /// and the count in bits 7..0, or 0.
+    pub reload: [u16; 3],
+    pub playback: [SlotState; SLOTS],
+    /// Shift register of the noise source, 17 bits.
+    pub noise: u32,
+    /// Sample periods since power on; its low bits time the envelopes and the
+    /// timers.
+    pub time: u32,
+    /// KYONEX was written since the last sample period.
+    pub key_execute: bool,
 }
 
 pod_struct!(ScspState {
@@ -357,7 +394,11 @@ pod_struct!(ScspState {
     9 => efreg: [i16; 16],
     10 => exts: [i16; 2],
     11 => timers: [u8; 3],
-    12 => prescalers: [u8; 3],
+    12 => reload: [u16; 3],
+    13 => playback: [SlotState; SLOTS],
+    14 => noise: u32,
+    15 => time: u32,
+    16 => key_execute: bool,
 });
 
 impl ScspState {
@@ -379,7 +420,11 @@ impl ScspState {
             efreg: [0; 16],
             exts: [0; 2],
             timers: [0; 3],
-            prescalers: [0; 3],
+            reload: [0; 3],
+            playback: [SlotState::SILENT; SLOTS],
+            noise: 1,
+            time: 0,
+            key_execute: false,
         }
     }
 
@@ -430,6 +475,9 @@ pub enum Target {
     /// No register (U-4801 for the bus value).
     None,
 }
+
+/// Slot word 0: apply the key requests of all slots.
+const KYONEX: u16 = 0x1000;
 
 /// Decode a register offset (0 to `EE3h`).
 #[must_use]
@@ -507,21 +555,36 @@ impl Scsp {
             .write((address as usize) & (SOUND_RAM_BYTES - 1), bytes)
     }
 
-    /// Word write of a slot or common register, or of a DSP coefficient,
-    /// address or program word. Writes to the sound stack and to the DSP work
-    /// memories (TEMP, MEMS,
-    /// MIXS, EFREG, EXTS) and the side effects of the common registers
-    /// (key-on execute, timers, interrupt reset, DMA start) are not modelled
-    /// yet (tickets SCSP-02, SCSP-07, SCSP-08, SCSP-09): the value is stored
-    /// where a plain register exists and otherwise dropped.
+    /// One output sample period, [`CLOCKS_PER_SAMPLE`] clocks.
+    pub fn run_sample(&mut self) {
+        self.state.run_timers();
+        self.run_slots();
+        self.state.time = self.state.time.wrapping_add(1);
+    }
+
+    /// Word write, see [`Scsp::write_lanes`].
     pub fn write(&mut self, offset: u32, value: u16) {
+        self.write_lanes(offset, value, 0xFFFF);
+    }
+
+    /// Write the bits `lanes` of a register: `FFFFh` for a word, `FF00h` for
+    /// the byte at the even address and `00FFh` for the one at the odd
+    /// address. Writes to the sound stack and to the DSP work memories (TEMP,
+    /// MEMS, MIXS, EFREG, EXTS) and the start of a DMA are not modelled yet
+    /// (tickets SCSP-05, SCSP-07 and SCSP-09).
+    pub fn write_lanes(&mut self, offset: u32, value: u16, lanes: u16) {
         let s = &mut *self.state;
+        let merge = |old: u16| old & !lanes | value & lanes;
         match target(offset) {
-            Target::Slot(slot, word) => s.slots[slot].words[word] = value,
-            Target::Common(word) => s.common[word] = value,
-            Target::Coef(index) => s.coef[index] = value,
-            Target::Madrs(index) => s.madrs[index] = value,
-            Target::Mpro(step, word) => s.mpro[step][word] = value,
+            Target::Slot(slot, word) => {
+                let new = merge(s.slots[slot].words[word]);
+                s.slots[slot].words[word] = if word == 0 { new & !KYONEX } else { new };
+                s.key_execute |= word == 0 && value & lanes & KYONEX != 0;
+            }
+            Target::Common(_) => s.write_common(offset & !1, value, lanes),
+            Target::Coef(index) => s.coef[index] = merge(s.coef[index]),
+            Target::Madrs(index) => s.madrs[index] = merge(s.madrs[index]),
+            Target::Mpro(step, word) => s.mpro[step][word] = merge(s.mpro[step][word]),
             Target::Efreg(_)
             | Target::Exts(_)
             | Target::Stack(_)
@@ -532,14 +595,14 @@ impl Scsp {
         }
     }
 
-    /// Word read of a plain register. The sound stack, the DSP work memories
+    /// Word read. The sound stack, the DSP work memories
     /// and offsets with no register return `None` (U-4801, U-4843).
     #[must_use]
     pub fn read(&self, offset: u32) -> Option<u16> {
         let s = &*self.state;
         match target(offset) {
             Target::Slot(slot, word) => Some(s.slots[slot].words[word]),
-            Target::Common(word) => Some(s.common[word]),
+            Target::Common(_) => Some(s.read_common(offset & !1)),
             Target::Coef(index) => Some(s.coef[index]),
             Target::Madrs(index) => Some(s.madrs[index]),
             Target::Mpro(step, word) => Some(s.mpro[step][word]),
@@ -573,14 +636,21 @@ impl Stateful for Scsp {
         *self.state = *source;
     }
 
-    fn validate(_: &Self::Scalars, _: &Self::Config) -> Result<(), StateError> {
-        // Every register word is a plain latch here; the playback state that
-        // needs range checks joins with ticket SCSP-02.
-        Ok(())
+    fn validate(scalars: &Self::Scalars, _: &Self::Config) -> Result<(), StateError> {
+        let ok = scalars.playback.iter().all(SlotState::valid)
+            && scalars.noise >> 17 == 0
+            && scalars.reload.iter().all(|reload| reload >> 9 == 0);
+        if ok {
+            Ok(())
+        } else {
+            Err(StateError::InvalidScalar)
+        }
     }
 
     ordered_blocks!(sound_ram => SOUND_RAM_ID);
 }
 
+#[cfg(test)]
+mod playback_tests;
 #[cfg(test)]
 mod tests;

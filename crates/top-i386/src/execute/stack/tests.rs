@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
+use super::super::Step;
 use super::super::bench::{Bench, STACK};
 use super::*;
+use crate::access::Fault;
 use crate::regs::{CF, CR0_PE, FLAGS_ONES, IF, IOPL};
 
 fn bench(code: &[u8], width: Width, big_stack: bool) -> Bench {
@@ -99,7 +101,8 @@ fn pushes_and_pops_all_segment_opcode_forms() {
             let at = 0x1000 - width.bytes();
             b.poke(STACK, at, u32::MAX, width);
             b.done();
-            assert_eq!(b.peek(STACK, at, width), 0x3456);
+            // Only a word is written, whatever the slot.
+            assert_eq!(b.peek(STACK, at, width), 0xffff_3456 & width.mask());
 
             if !pop.is_empty() {
                 let mut b = bench(pop, width, false);
@@ -132,34 +135,36 @@ fn push_wraps_with_a_small_stack_and_uses_full_big_stack_offsets() {
 
 #[test]
 fn single_push_and_pop_faults_leave_all_registers_untouched() {
-    for (code, pointer, exception) in [
-        (&[0x54][..], 1, Exception::Stack),
-        (&[0x68, 0x12, 0x34][..], 1, Exception::Stack),
-        (&[0x6a, 0xff][..], 1, Exception::Stack),
-        (&[0xff, 0x36, 0, 0][..], 1, Exception::Stack),
-        (&[0x06][..], 1, Exception::Stack),
-        (&[0x58][..], 0xffff, Exception::Stack),
-        (&[0x07][..], 0xffff, Exception::Stack),
+    for (code, pointer, exception, accesses) in [
+        (&[0x54][..], 1, Exception::Stack, 0),
+        (&[0x68, 0x12, 0x34][..], 1, Exception::Stack, 0),
+        (&[0x6a, 0xff][..], 1, Exception::Stack, 0),
+        (&[0xff, 0x36, 0, 0][..], 1, Exception::Stack, 1),
+        (&[0x06][..], 1, Exception::Stack, 0),
+        (&[0x58][..], 0xffff, Exception::Stack, 0),
+        (&[0x07][..], 0xffff, Exception::Stack, 0),
         (
             &[0x8f, 0x06, 0xff, 0xff][..],
             0x1000,
             Exception::GeneralProtection,
+            1,
         ),
         (
             &[0xff, 0x36, 0xff, 0xff][..],
             1,
             Exception::GeneralProtection,
+            0,
         ),
-        (&[0x8f, 0x06, 0xff, 0xff][..], 0xffff, Exception::Stack),
-        (&[0x9c][..], 1, Exception::Stack),
-        (&[0x9d][..], 0xffff, Exception::Stack),
+        (&[0x8f, 0x06, 0xff, 0xff][..], 0xffff, Exception::Stack, 0),
+        (&[0x9c][..], 1, Exception::Stack, 0),
+        (&[0x9d][..], 0xffff, Exception::Stack, 0),
     ] {
         for big in [false, true] {
             let mut b = Bench::new(code);
             b.r.seg[Seg::Ss as usize].big = big;
             b.r.gpr[gpr::ESP] = pointer;
             b.faults(exception);
-            assert_eq!(b.ram.accesses, 0);
+            assert_eq!(b.ram.accesses, accesses);
         }
     }
 }
@@ -202,7 +207,12 @@ fn push_all_pushes_original_pointer_and_pop_all_skips_its_slot() {
         b.done();
         let mut expected =
             saved.map(|value| (value & width.mask()) | (0x6789_0000 & !width.mask()));
-        expected[gpr::ESP] = saved[gpr::ESP];
+        // POPAD takes the upper half from the slot, even on a 16-bit stack.
+        expected[gpr::ESP] = if width == Width::Word {
+            saved[gpr::ESP]
+        } else {
+            0xdead_1000
+        };
         assert_eq!(b.r.gpr, expected);
     }
 }
@@ -210,16 +220,20 @@ fn push_all_pushes_original_pointer_and_pop_all_skips_its_slot() {
 #[test]
 fn multiple_stack_slots_can_fault_after_prior_accesses() {
     let mut b = Bench::new(&[0x60]);
-    b.r.gpr[gpr::ESP] = 15;
+    b.r.gpr[gpr::ESP] = 7;
     b.r.gpr[gpr::EDI] = 0x7777;
     b.r.gpr[gpr::ESI] = 0x6666;
     b.faults(Exception::Stack);
-    assert_eq!(b.peek(STACK, 1, Width::Word), 0x6666);
+    assert_eq!(b.peek(STACK, 0xfff7, Width::Dword), 0x6666_7777);
+    assert_eq!(b.ram.accesses, 8); // DI, SI, BP and SP; BX faults.
 
     let mut b = Bench::new(&[0x61]);
     b.r.gpr[gpr::ESP] = 0xfff1;
     b.poke(STACK, 0xfff1, 0x1111, Width::Word);
-    b.faults(Exception::Stack);
+    let mut after = b.r;
+    after.gpr[gpr::EDI] = 0x1111;
+    assert_eq!(b.step(), Step::Fault(Fault::new(Exception::Stack)));
+    assert_eq!(b.r, after);
     assert_eq!(b.ram.accesses, 14);
 }
 
@@ -317,4 +331,36 @@ fn enter_faults_on_old_frame_or_final_allocation_and_leave_checks_frame() {
     let mut b = Bench::new(&[0xc9]);
     b.r.gpr[gpr::EBP] = 0xabcd_ffff;
     b.faults(Exception::Stack);
+}
+
+#[test]
+fn all_registers_on_a_big_stack_above_64_kib() {
+    let big = |opcode: u8, pointer: u32, limit: u32| {
+        let mut b = bench(&[opcode], Width::Word, true);
+        let stack = &mut b.r.seg[Seg::Ss as usize];
+        (stack.base, stack.limit) = (0, limit);
+        b.r.gpr = [1, 2, 3, 4, pointer, 6, 7, 8];
+        b
+    };
+    let mut b = big(0x60, 0x1_0010, 0x1_ffff);
+    b.done();
+    assert_eq!(b.r.gpr[gpr::ESP], 0x1_0000);
+    let slots = [8, 7, 6, 0x10, 4, 3, 2, 1];
+    for (at, value) in (0x1_0000..).step_by(2).zip(slots) {
+        assert_eq!(b.peek(0, at, Width::Word), value);
+    }
+    b.r.gpr = [0, 0, 0, 0, 0x1_0000, 0, 0, 0];
+    b.code(&[0x61]);
+    b.done();
+    assert_eq!(b.r.gpr, [1, 2, 3, 4, 0x1_0010, 6, 7, 8]);
+
+    // The limit cuts off the fifth slot.
+    let mut b = big(0x60, 0x1_0010, 0x1_0007);
+    b.faults(Exception::Stack);
+    assert_eq!(b.peek(0, 0x1_0000, Width::Dword), 0x0007_0008);
+    assert_eq!(b.ram.accesses, 4);
+    let mut b = big(0x61, 0x1_0000, 0x1_0007);
+    assert_eq!(b.step(), Step::Fault(Fault::new(Exception::Stack)));
+    assert_eq!(b.r.gpr, [1, 2, 3, 4, 0x1_0000, 0, 0, 0]);
+    assert_eq!(b.ram.accesses, 4);
 }

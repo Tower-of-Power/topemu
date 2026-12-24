@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Transfer registers against reference 3 of the crate header.
 
-use top_rdp::Dp;
-use top_rdp::dp::{command, status};
+use top_rdp::dp::{CommandBuffer, CommandSource, command, status};
+use top_rdp::{Dp, Opcode};
 
 fn fetch_all(dp: &mut Dp) -> Vec<u32> {
     let mut seen = Vec::new();
@@ -86,4 +86,78 @@ fn status_writes() {
     dp.write_status(command::CLEAR_PIPE_BUSY | command::CLEAR_XBUS);
     dp.write_status(command::CLEAR_TMEM_BUSY);
     assert_eq!((dp.status, dp.pipe_busy, dp.tmem_busy), (0, 0, 0));
+}
+
+/// Main memory with one word per address, and data memory of zeroes.
+struct Lists(Vec<u64>);
+
+impl CommandSource for Lists {
+    fn word(&mut self, data: bool, address: u32) -> u64 {
+        if data {
+            0x2900_0000_0000_0000 | u64::from(address & 0xff8)
+        } else {
+            self.0[address as usize / 8]
+        }
+    }
+}
+
+#[test]
+fn commands_are_put_together_across_transfers() {
+    let rectangle = 0x24 << 56;
+    let triangle = 0x0f << 56;
+    let mut list = vec![0x27 << 56, rectangle, 1, triangle];
+    list.extend(2..23);
+    let bytes = 8 * u32::try_from(list.len()).unwrap();
+    let (mut dp, mut buffer, mut source) = (Dp::default(), CommandBuffer::default(), Lists(list));
+    dp.write(0, 0);
+    // The first transfer ends inside the rectangle.
+    dp.write(1, 16);
+    let first = buffer.next(&mut dp, &mut source);
+    assert_eq!(first, Some((Opcode::SyncPipe, &[0x27 << 56][..])));
+    assert_eq!(buffer.next(&mut dp, &mut source), None);
+    dp.write(1, bytes);
+    let second = buffer.next(&mut dp, &mut source);
+    assert_eq!(
+        second,
+        Some((Opcode::TextureRectangle, &[rectangle, 1][..]))
+    );
+    let (opcode, words) = buffer.next(&mut dp, &mut source).unwrap();
+    assert_eq!(
+        (opcode, words.len(), words[21]),
+        (Opcode::TriangleShadeTextureZ, 22, 22)
+    );
+    assert_eq!(buffer.next(&mut dp, &mut source), None);
+    assert_eq!(dp.read(2), bytes);
+}
+
+#[test]
+fn commands_from_data_memory() {
+    let mut dp = Dp::default();
+    dp.write(3, command::SET_XBUS);
+    dp.write(0, 0x1ff8);
+    dp.write(1, 0x2008);
+    let (mut buffer, mut source) = (CommandBuffer::default(), Lists(vec![]));
+    let mut seen = Vec::new();
+    while let Some((opcode, words)) = buffer.next(&mut dp, &mut source) {
+        assert_eq!(opcode, Opcode::SyncFull);
+        seen.push(words[0] & 0xfff);
+    }
+    assert_eq!(seen, [0xff8, 0]);
+}
+
+#[test]
+fn register_reads() {
+    let mut dp = Dp {
+        clock: 0x0100_0001,
+        command_busy: 2,
+        pipe_busy: 3,
+        tmem_busy: 4,
+        ..Dp::default()
+    };
+    dp.write(2, 0x100);
+    dp.write(12, 1);
+    assert_eq!(
+        [2, 4, 5, 6, 7, 12].map(|index| dp.read(index)),
+        [0, 1, 2, 3, 4, 1]
+    );
 }

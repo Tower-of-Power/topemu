@@ -12,7 +12,7 @@
 //! A-bus and buffer RAM for 200 sectors. The main processors never see the
 //! drive: they write commands into four 16-bit registers, read the answer
 //! from the same registers and move sector data through a transfer
-//! register. Official \[1].
+//! register. Official \[1] pp. 22 and 23.
 //!
 //! This crate models that host interface and, in later tickets, the
 //! behaviour behind it (plan decision D7). It contains no firmware and does
@@ -22,7 +22,9 @@
 //! ## Register / port map
 //!
 //! Offsets from `0589_0000h` (inside A-bus CS2); 16-bit registers. Official
-//! \[1].
+//! \[1] pp. 27 to 29 for the registers and bits and pp. 59 and 60 for the
+//! response; it does not print the addresses or name the command registers,
+//! which are a reading of \[6].
 //!
 //! ```text
 //! 00 DATATRNS  data transfer
@@ -53,20 +55,24 @@
 //!
 //! 1. **Command handshake.** Software waits for CMOK, clears it, writes CR1
 //!    to CR4 and waits for CMOK again; the answer is then in CR1 to CR4. The
-//!    command starts when the last register is written. Official \[1] for
-//!    the handshake; that the write of CR4 is the trigger is community
-//!    level \[3].
+//!    command starts when the last register is written. Official \[1]
+//!    pp. 28 and 29 for the handshake; that the write of CR4 is the trigger is community
+//!    level \[3], and that it must be a word write a reading of \[6].
 //! 2. **Periodic report.** Without a command the block writes its standard
-//!    status into the registers at intervals, with the "periodic" flag set.
-//!    Official \[1]; the period in each drive state is U-4861.
+//!    status into the registers at intervals, with the "periodic" flag set,
+//!    and raises SCDQ. The interval is 13.3 ms while a disc plays at standard
+//!    speed, 6.7 ms at double speed and at most 16.7 ms otherwise. Nothing is
+//!    written from the moment a command is given until its answer has been
+//!    read. Official \[5]. A read of CR4 counts as the read of the answer.
+//!    Reading of \[6].
 //! 3. **Frame address.** Positions are frame addresses: the logical block
-//!    number plus 150. Official \[1].
+//!    number plus 150. Official \[1] p. 24.
 //! 4. **Selector.** 24 filters and 24 buffer partitions. The drive output is
 //!    connected to one filter; each filter tests a sector (frame address
 //!    range, and for form sectors the file number, channel, submode and
 //!    coding information) and passes it to its partition or to the filter
 //!    connected to its false output. The pool holds 200 sectors in total.
-//!    Official \[1].
+//!    Official \[1] pp. 23 and 42 to 44.
 //! 5. **Reset contents.** After reset CR1 to CR4 hold the characters of
 //!    "CDBLOCK", one zero byte first. Community level \[3].
 //! 6. **Timing.** Seek time, the delay before the first sector and the
@@ -77,24 +83,36 @@
 //!    that an image does not carry; the command model answers from the
 //!    disc's system area instead. Community level \[2]; plan ticket CDB-11.
 //!
+//! 8. **Interrupt factors.** Every answer raises CMOK, also a refusal. No
+//!    command clears a factor; only the host does, by writing 0. The mask
+//!    changes the line to the SCU and not the factors. Official \[1] p. 28
+//!    for the registers; the rest is a reading of \[6].
+//!
 //! ## Known unknowns
 //!
 //! - U-4860: seek and command timing.
-//! - U-4861: period and content of the periodic report per drive state.
+//! - U-4861: the exact period of the report outside play, and at which point
+//!   of a sector it comes during play.
 //!
 //! ## References
 //!
-//! 1. Sega, *CD Communication Interface User's Manual*: registers, status,
-//!    command reference. Page numbers are owed (research ticket R-01 in
-//!    `docs/research/saturn/plan.md`).
+//! 1. Sega, *System Library User's Guide*, document ST-162-062094, part 3,
+//!    *CD Communication Interface User's Manual*: registers, status, selector
+//!    and functions.
 //! 2. J. Laird-Wah, public talk and write-ups on the Saturn CD block and
 //!    its disc authentication.
 //! 3. Community hardware notes on the CD block registers (the "CDBLOCK"
 //!    reset text, the trigger register); to be pinned to a URL in R-01.
 //! 4. Tower of Power, `docs/research/saturn/README.md` §8.
+//! 5. Sega, *Saturn Technical Bulletins*, CD Communication Interface Update of
+//!    June 2, 1995, correction to page 31, "Periodic response".
+//! 6. Mednafen, Saturn module, `src/ss/cdb.cpp`: read for behaviour that the
+//!    documents leave open.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+
+pub mod report;
 
 use top_state::{MemBlock, StateError, Stateful, pod_struct};
 
@@ -144,7 +162,7 @@ pub mod hirq {
 }
 
 /// Drive status codes, the high byte of CR1 in a standard response.
-/// Official \[1].
+/// Official \[1] p. 59.
 pub mod status {
     pub const BUSY: u8 = 0x00;
     pub const PAUSE: u8 = 0x01;
@@ -167,7 +185,9 @@ pub mod status {
     pub const REJECT: u8 = 0xFF;
 }
 
-/// Command codes, the high byte of CR1. Official \[1].
+/// Command codes, the high byte of CR1. The functions are official, \[1]
+/// pp. 74 and 75, except the two for authentication; the codes are a reading
+/// of \[6].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub enum Command {
@@ -279,7 +299,7 @@ impl Command {
     }
 }
 
-/// One selector filter. Official \[1] for the fields.
+/// One selector filter. Official \[1] p. 43 for the fields.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Filter {
     /// First frame address accepted.
@@ -316,7 +336,7 @@ pod_struct!(Filter {
 
 impl Filter {
     /// Filter `number` after a selector reset: no test, connected to the
-    /// partition of the same number. Reading of \[1].
+    /// partition of the same number. Official \[1] p. 43.
     #[must_use]
     pub const fn reset(number: u8) -> Self {
         Self {
@@ -336,6 +356,7 @@ impl Filter {
 }
 
 /// Host-visible registers and the selector and drive position.
+#[allow(clippy::struct_excessive_bools, reason = "independent flags")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CdBlockState {
     pub hirq: u16,
@@ -364,6 +385,14 @@ pub struct CdBlockState {
     pub block_fad: [u32; BLOCKS],
     /// The disc passed authentication.
     pub authenticated: bool,
+    /// The host has written a command that has no answer yet.
+    pub command_waits: bool,
+    /// The host has read the last answer.
+    pub response_read: bool,
+    /// The drive plays at double speed.
+    pub double_speed: bool,
+    /// Clocks to the next periodic report, see [`report`].
+    pub report_clock: u32,
 }
 
 pod_struct!(CdBlockState {
@@ -382,6 +411,10 @@ pod_struct!(CdBlockState {
     13 => block_partition: [u8; BLOCKS],
     14 => block_fad: [u32; BLOCKS],
     15 => authenticated: bool,
+    16 => command_waits: bool,
+    17 => response_read: bool,
+    18 => double_speed: bool,
+    19 => report_clock: u32,
 });
 
 /// CR1 to CR4 after reset: a zero byte, then "CDBLOCK" (quirk 5).
@@ -413,6 +446,10 @@ impl CdBlockState {
             block_partition: [DISCONNECTED; BLOCKS],
             block_fad: [0; BLOCKS],
             authenticated: false,
+            command_waits: false,
+            response_read: false,
+            double_speed: true,
+            report_clock: report::PERIOD_IDLE,
         }
     }
 
@@ -485,9 +522,16 @@ impl CdBlock {
 
     /// Word read of the register at `offset`. The data transfer register
     /// and offsets with no register return `None` until the transfer model
-    /// exists (ticket CDB-09); the board decides the bus value (U-4801).
+    /// exists (ticket CDB-09); the board decides the bus value (U-4801). A
+    /// read of CR4 lets the periodic report go on.
+    pub fn read(&mut self, offset: u32) -> Option<u16> {
+        self.state.response_read |= offset == reg::CR4;
+        self.peek(offset)
+    }
+
+    /// What [`CdBlock::read`] gives, without its effect.
     #[must_use]
-    pub const fn read(&self, offset: u32) -> Option<u16> {
+    pub const fn peek(&self, offset: u32) -> Option<u16> {
         let s = &self.state;
         match offset {
             reg::HIRQ => Some(s.hirq),
@@ -502,35 +546,37 @@ impl CdBlock {
 
     /// Word write of the register at `offset`.
     pub fn write(&mut self, offset: u32, value: u16) -> Effect {
+        self.write_lanes(offset, value, 0xFFFF)
+    }
+
+    /// Write the bits `lanes` of the register at `offset`: `FFFFh` for a
+    /// word, `FF00h` or `00FFh` for the byte at the even or the odd address.
+    /// Only a word written to CR4 runs a command.
+    pub fn write_lanes(&mut self, offset: u32, value: u16, lanes: u16) -> Effect {
         let s = &mut self.state;
-        match offset {
+        let merge = |old: u16| old & !lanes | value & lanes;
+        let word = match offset {
             reg::HIRQ => {
                 // Writing 0 clears a factor; writing 1 keeps it.
-                s.hirq &= value;
-                Effect::Interrupt
+                s.hirq &= value | !lanes;
+                return Effect::Interrupt;
             }
             reg::HIRQMASK => {
-                s.hirq_mask = value & hirq::ALL;
-                Effect::Interrupt
+                s.hirq_mask = merge(s.hirq_mask) & hirq::ALL;
+                return Effect::Interrupt;
             }
-            reg::CR1 => {
-                s.command[0] = value;
-                Effect::None
-            }
-            reg::CR2 => {
-                s.command[1] = value;
-                Effect::None
-            }
-            reg::CR3 => {
-                s.command[2] = value;
-                Effect::None
-            }
-            reg::CR4 => {
-                s.command[3] = value;
-                Effect::Command(Command::from_code(s.command[0].to_be_bytes()[0]))
-            }
-            _ => Effect::None,
+            reg::CR1 => 0,
+            reg::CR2 => 1,
+            reg::CR3 => 2,
+            reg::CR4 => 3,
+            _ => return Effect::None,
+        };
+        s.command[word] = merge(s.command[word]);
+        if word != 3 || lanes != 0xFFFF {
+            return Effect::None;
         }
+        s.command_waits = true;
+        Effect::Command(Command::from_code(s.command[0].to_be_bytes()[0]))
     }
 }
 
@@ -571,6 +617,7 @@ impl Stateful for CdBlock {
             && st.hirq & !hirq::ALL == 0
             && st.hirq_mask & !hirq::ALL == 0
             && st.fad <= 0x00FF_FFFF
+            && (1..=report::PERIOD_IDLE).contains(&st.report_clock)
         {
             Ok(())
         } else {

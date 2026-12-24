@@ -25,6 +25,7 @@ struct Cycles(Vec<Seen>);
 struct Seen {
     kind: CycleKind,
     addr: u32,
+    data: u32,
     grant: u64,
     effect: u64,
     end: u64,
@@ -38,6 +39,7 @@ impl Observer for Cycles {
         if let Event::Cycle {
             kind,
             addr,
+            data,
             grant,
             effect,
             end,
@@ -47,6 +49,7 @@ impl Observer for Cycles {
             self.0.push(Seen {
                 kind,
                 addr,
+                data,
                 grant,
                 effect,
                 end,
@@ -106,6 +109,17 @@ fn run_to(system: &mut System<Coleco>, tick: u64) -> Vec<Seen> {
 fn hash(system: &mut System<Coleco>) -> StateHash {
     let (mut scratch, mut cache) = system.hash_tools();
     system.state_hash(&mut scratch, &mut cache).unwrap()
+}
+
+fn push(
+    system: &mut System<Coleco>,
+    tick: u64,
+    connector: ControllerPort,
+    change: ControllerChange,
+) {
+    system
+        .coleco_push_inputs(&[(Time::md(tick), ControllerInput { connector, change })])
+        .unwrap();
 }
 
 fn ram(system: &System<Coleco>, offset: u16) -> u8 {
@@ -248,8 +262,12 @@ fn a_turning_roller_interrupts_the_processor() {
     };
     let mut system = power_on(config, &counting_firmware());
     for step in 1..=16u64 {
-        run_to(&mut system, step * 100_003);
-        system.coleco_turn(ControllerPort::Two, true).unwrap();
+        push(
+            &mut system,
+            step * 100_003,
+            ControllerPort::Two,
+            ControllerChange::Step { forward: true },
+        );
     }
     run_to(&mut system, 17 * 100_003);
     // Four steps to a pulse.
@@ -384,7 +402,12 @@ fn an_interrupt_pulse_survives_a_restore() {
     let fire = |system: &mut System<Coleco>| {
         run_to(system, start);
         for _ in 0..4 {
-            system.coleco_turn(ControllerPort::One, true).unwrap();
+            push(
+                system,
+                start,
+                ControllerPort::One,
+                ControllerChange::Step { forward: true },
+            );
         }
     };
     let mut whole = power_on(config, &counting_firmware());
@@ -420,4 +443,181 @@ fn observation_does_not_change_the_machine() {
         RunOutcome::Reached(reached) if reached == at
     ));
     assert_eq!(hash(&mut played), hash(&mut traced));
+}
+
+/// Reads the joystick half of connector one for ever.
+fn polling_firmware() -> Firmware {
+    image(&[(
+        0,
+        &[
+            0xd3, 0xc0, // $00: OUT ($C0),A
+            0xdb, 0xfc, // $02: IN A,($FC)
+            0x18, 0xfc, // $04: JR $02
+        ],
+    )])
+}
+
+#[test]
+fn a_change_reaches_the_port_at_its_tick() {
+    let mut pressed = HandController::RELEASED;
+    pressed.set_direction(Direction::Up, true);
+    let levels = |hand| {
+        ControllerChange::Levels(ControllerLevels {
+            hand,
+            ..ControllerLevels::default()
+        })
+    };
+    let mut plain = power_on(Config::default(), &polling_firmware());
+    let reads: Vec<Seen> = run_to(&mut plain, 400 * CLOCK)
+        .into_iter()
+        .filter(|cycle| cycle.kind == CycleKind::IoRead)
+        .collect();
+    assert!(reads.len() > 8);
+    // One tick after a sample, exactly at one, and one tick before one.
+    for (press, first) in [
+        (reads[3].effect + 1, 4),
+        (reads[3].effect, 3),
+        (reads[3].effect - 1, 3),
+    ] {
+        let mut system = power_on(Config::default(), &polling_firmware());
+        push(
+            &mut system,
+            reads[6].effect,
+            ControllerPort::One,
+            levels(HandController::RELEASED),
+        );
+        push(&mut system, press, ControllerPort::One, levels(pressed));
+        let seen = run_to(&mut system, 400 * CLOCK)
+            .into_iter()
+            .filter(|cycle| cycle.kind == CycleKind::IoRead);
+        for (index, cycle) in seen.enumerate() {
+            let expected = if (first..6).contains(&index) {
+                0x7e
+            } else {
+                0x7f
+            };
+            assert_eq!(
+                cycle.data & 0xff,
+                expected,
+                "read {index}, press at {press}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_set_speed_does_not_depend_on_the_cuts() {
+    let config = Config {
+        controllers: ControllerBay::Separate([
+            PortDevice::SuperAction(SuperAction::RELEASED),
+            PortDevice::Empty,
+        ]),
+        ..Config::default()
+    };
+    let turn = |system: &mut System<Coleco>| {
+        push(
+            system,
+            0,
+            ControllerPort::One,
+            ControllerChange::Speed(4_000),
+        );
+        push(
+            system,
+            900_000,
+            ControllerPort::One,
+            ControllerChange::Speed(-1_700),
+        );
+        push(
+            system,
+            1_500_000,
+            ControllerPort::One,
+            ControllerChange::Speed(0),
+        );
+    };
+    let firmware = counting_firmware();
+    // 40 steps in just under 1,611,000 ticks fall ten times.
+    let mut steady = power_on(config, &firmware);
+    push(
+        &mut steady,
+        0,
+        ControllerPort::One,
+        ControllerChange::Speed(4_000),
+    );
+    run_to(&mut steady, 1_650_000);
+    assert_eq!(ram(&steady, 1), 10);
+
+    let end = 1_800_000;
+    let mut whole = power_on(config, &firmware);
+    turn(&mut whole);
+    run_to(&mut whole, end);
+    let expected = hash(&mut whole);
+    let mut cut = power_on(config, &firmware);
+    turn(&mut cut);
+    for part in 1..=23 {
+        run_to(&mut cut, part * 77_777);
+    }
+    run_to(&mut cut, end);
+    assert_eq!(hash(&mut cut), expected);
+    for at in [450_000, 899_999, 900_000, 900_001, 1_400_000] {
+        let mut system = power_on(config, &firmware);
+        turn(&mut system);
+        run_to(&mut system, at);
+        let mut slot = system.slot();
+        system.save(&mut slot).unwrap();
+        run_to(&mut system, end);
+        system.load(&mut slot).unwrap();
+        run_to(&mut system, end);
+        assert_eq!(hash(&mut system), expected, "restored at {at}");
+    }
+}
+
+#[test]
+fn every_unit_can_be_plugged_in() {
+    use ControllerKind::{Driving, Empty, Hand, Roller, SuperAction};
+    let ports = [ControllerPort::One, ControllerPort::Two];
+    let mut system = power_on(Config::default(), &polling_firmware());
+    let steps = [
+        (0, Driving, [Driving, Hand]),
+        (1, SuperAction, [Driving, SuperAction]),
+        (1, Roller, [Roller, Roller]),
+        (0, Hand, [Hand, Empty]),
+        (0, Empty, [Empty, Empty]),
+    ];
+    for (tick, (connector, kind, after)) in (0..).step_by(1_000).zip(steps) {
+        push(
+            &mut system,
+            tick,
+            ports[connector],
+            ControllerChange::Attach(kind),
+        );
+        assert_eq!(ports.map(|port| system.coleco_controller(port)), after);
+        run_to(&mut system, tick + 1);
+        assert_eq!(ports.map(|port| system.coleco_controller(port)), after);
+    }
+}
+
+#[test]
+fn a_refused_batch_changes_nothing() {
+    let mut system = power_on(Config::default(), &polling_firmware());
+    run_to(&mut system, 1_000);
+    let before = hash(&mut system);
+    let input = ControllerInput {
+        connector: ControllerPort::One,
+        change: ControllerChange::Attach(ControllerKind::Empty),
+    };
+    let good = (Time::md(1_000), input);
+    assert_eq!(
+        system.coleco_push_inputs(&[good, (Time::md(999), input)]),
+        Err(InputError::Time)
+    );
+    assert_eq!(
+        system.coleco_push_inputs(&[good, (Time::md(u64::MAX), input)]),
+        Err(InputError::Time)
+    );
+    assert_eq!(
+        system.coleco_push_inputs(&[good; INPUT_CAPACITY + 1]),
+        Err(InputError::QueueFull)
+    );
+    assert_eq!(hash(&mut system), before);
+    assert_eq!(system.coleco_push_inputs(&[good; INPUT_CAPACITY]), Ok(()));
 }

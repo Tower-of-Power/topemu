@@ -298,6 +298,11 @@ impl Cdc {
         self.s.busy = self.s.command_waiting;
     }
 
+    /// Ends the busy state of a command that gets no response.
+    pub const fn release(&mut self) {
+        self.s.busy = self.s.command_waiting;
+    }
+
     /// True until the program clears the response type.
     #[must_use]
     pub const fn pending(&self) -> bool {

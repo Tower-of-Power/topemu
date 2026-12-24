@@ -3,7 +3,7 @@
 
 - **Date:** 2026-12-23
 - **Slug:** `cdi`. Unknown range: U-4600..U-4699.
-- **Status:** research note. No code. The plan is in [plan.md](plan.md); the processor is in [scc68070.md](scc68070.md).
+- **Status:** research note. No code. The plan is in [plan.md](plan.md); the processor is in [scc68070.md](scc68070.md) and the video cartridge in [dvc.md](dvc.md).
 - **First target:** the Mono-I board (CDI 210/00, CDI 220/20) with the 22ER9141 Digital Video Cartridge.
 
 **Provenance.** Written from documentation-class sources only: the Motorola and
@@ -241,11 +241,10 @@ Audio formats (Green Book chapter IV, **official** \[G2]):
 Sources \[D1] \[P1], **write-up**. The cartridge adds an MPEG-1 video decoder, an
 MPEG-1 audio decoder (a gate array with a DSP56001), 1 MB of system RAM and
 512 KB of decoder RAM. At least one title uses the extra RAM without playing
-video \[D1]. Only technical summaries are public for the decoder chips; no
-register-level document was found. The reference emulator has a working model
-of the board and of both decoders; its address map is in U-4680 and the open
-points are U-4681 to U-4684. This is the part most dependent on reference
-behaviour.
+video \[D1]. Only technical summaries are public for the decoder chips, but
+they give the addresses and names of nearly all registers. The address map, the
+registers and the evidence for each are in [dvc.md](dvc.md); the bits depend on
+reference behaviour. The open points are U-4680 to U-4684.
 
 ## Disc formats
 
@@ -300,16 +299,16 @@ is a project of its own and is not proposed.
 | 68000 instruction set, flags, addressing | `top-m68000` | micro-program for the MC68000 bus sequence; frames and timing differ (see [scc68070.md](scc68070.md)) |
 | Scheduler, clocks as rationals, bus protocol | `top-time`, `top-bus` | reused as is |
 | Save states | `top-state`, `top-state-derive` | reused as is |
-| CD image reading, layout, Mode 1 correction, ISO 9660 | `top-disc` | sector kinds are Mode 1 and Audio only; Mode 2 kinds are missing |
-| MPEG-1 video and system stream | `top-mpeg1` | reused for the cartridge; MPEG-1 audio is missing |
+| CD image reading, layout, Mode 1 correction, ISO 9660 | `top-disc` | reused; its `mode2` module reads Mode 2 sectors from the raw bytes |
+| MPEG-1 video and system stream | `top-mpeg1` | reused for the cartridge; `top-mpeg1-audio` decodes its sound |
 | Audio output and resampling | `top-audio` | reused |
 | Disc import and classification | `top-content` | needs a CD-i label probe |
 | CD sector decoder knowledge (Mode 2 forms, subheaders) | `top-mcd` (LC8951 header) | reference for wording only; the chip differs |
 
 New: the SCC68070 processor and its peripherals, the MCD212, the CDIC, the
 CD-ROM XA ADPCM decoder, the SLAVE (low-level 68HC05 or high-level), the
-timekeeper NVRAM, MPEG-1 audio layers I and II, the cartridge board, the CD-i
-file-system reader for the content layer.
+timekeeper NVRAM, the cartridge board, the CD-i file-system reader for the
+content layer.
 
 ## Test software
 
@@ -350,7 +349,7 @@ opened for this note.
 3. MCD212 fetch positions, interrupt timing and the weight question
    (U-4620..U-4624).
 4. SLAVE message set (U-4660) and the 9600-baud devices.
-5. Cartridge decoder registers and buffer behaviour (U-4680..U-4684).
+5. Cartridge decoder bits and buffer behaviour (U-4680..U-4684).
 
 The owner has no CD-i hardware on record. None of these blocks the plan: the
 reference emulator's behaviour is the contract where the hardware answer is

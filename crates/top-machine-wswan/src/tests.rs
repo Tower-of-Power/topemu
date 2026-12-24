@@ -337,3 +337,26 @@ fn internal_eeprom_through_ports() {
         assert_eq!(board.eeprom_memory[4..6], [0x34, 0x12]);
     }
 }
+
+// --- Serial port ---------------------------------------------------------
+
+/// The send interrupt follows the buffer, and nothing arrives by itself.
+#[test]
+fn serial_interrupt() {
+    let mut board = board(Model::Aswan);
+    write_ports(&mut board, &[(0xB2, 0x09), (0xB3, 0xC0)]);
+    assert_eq!(board.port_in(0xB4, 0), 0x01);
+    assert_eq!(board.port_in(0xB3, 0), 0xC4);
+    // A full buffer lets the acknowledge stand.
+    write_ports(&mut board, &[(0xB1, 0x55), (0xB6, 0xFF)]);
+    assert_eq!(board.port_in(0xB4, 0), 0);
+    assert_eq!(board.port_in(0xB3, 0), 0xC0);
+    board.advance(799);
+    assert_eq!(board.port_in(0xB4, 0), 0);
+    board.advance(1);
+    assert_eq!(board.port_in(0xB4, 0), 0x01);
+    // Turned off, it drops the line.
+    write_ports(&mut board, &[(0xB3, 0x00), (0xB6, 0xFF)]);
+    assert_eq!(board.port_in(0xB4, 0), 0);
+    assert_eq!(board.port_in(0xB1, 0), 0);
+}

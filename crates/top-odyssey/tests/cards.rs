@@ -35,6 +35,11 @@ const WALL_CARDS: [Card; 2] = [Card::Card8, Card::Card11];
 /// Column between the right edge and the wall of card 1, in ticks.
 const MIDDLE: u64 = 7_500;
 
+/// ENGLISH setting that puts the ball at half height on BLAK, and one that
+/// puts it well above.
+const HALF_HEIGHT: u16 = 25_180;
+const HIGH: u16 = 41_400;
+
 /// Fields after which a glide has settled.
 const LONG: u64 = 420;
 
@@ -55,13 +60,19 @@ impl Scene {
     /// Player 1 in the left half, player 2 in the right half, both at half
     /// height; the ball sent to the right, where it waits off the picture.
     fn new(card: Card) -> Self {
-        let mut board = Board::new(BoardRun::BlakRun2, VerticalLock::Locked).unwrap();
+        Self::on(BoardRun::BlakRun2, HALF_HEIGHT, card)
+    }
+
+    /// The same on another board run. `english` is the setting that puts
+    /// the ball at half height there.
+    fn on(run: BoardRun, english: u16, card: Card) -> Self {
+        let mut board = Board::new(run, VerticalLock::Locked).unwrap();
         board.insert(card.links(), PowerOn::default());
         board.panel.speed = 0;
         for (unit, horizontal) in board.players.iter_mut().zip([14_564, 50_972]) {
             unit.horizontal = horizontal;
             unit.vertical = u16::MAX / 2;
-            unit.english = 34_492;
+            unit.english = english;
         }
         let mut scene = Self { board };
         let sends_right = usize::from(WALL_CARDS.contains(&card));
@@ -97,6 +108,7 @@ impl Scene {
     /// a spot may start late: its vertical pulse opens inside the line.
     fn look(&mut self) -> [Option<Seen>; 4] {
         while !self.board.step_line().new_field {}
+        let curves = self.board.run.params().unwrap().curves;
         let mut seen = [None; 4];
         for row in 0..LOCKED_LINES {
             let line = self.board.step_line();
@@ -105,8 +117,9 @@ impl Scene {
                     continue;
                 }
                 // An exact start wins: a dark spot may stand in the way.
-                let column =
-                    |spot: &SpotId| self.board.spots[spot.index()].h_window(0, &self.board.timing);
+                let column = |spot: &SpotId| {
+                    self.board.spots[spot.index()].h_window(0, &self.board.timing, &curves)
+                };
                 let spot = SpotId::ALL
                     .into_iter()
                     .find(|spot| column(spot).start == edge.offset)
@@ -192,14 +205,17 @@ fn no_card_gives_no_signal() {
 #[test]
 fn every_card_lights_the_spots_on_the_sheet() {
     // A.2 and the first line of each card
-    for card in Card::ALL {
-        let mut scene = Scene::new(card);
+    for (run, english, card) in [(BoardRun::BlakRun2, HALF_HEIGHT), (BoardRun::Bk12, 45_900)]
+        .into_iter()
+        .flat_map(|(run, english)| Card::ALL.map(|card| (run, english, card)))
+    {
+        let mut scene = Scene::on(run, english, card);
         scene.clear_the_way();
         let mut lit = scene.still();
         let server = scene.server();
         scene.reset(server);
         lit[BALL] = !scene.flight(60).is_empty();
-        assert_eq!(lit, sheet_lit(card), "{card:?}");
+        assert_eq!(lit, sheet_lit(card), "{run:?} {card:?}");
     }
 }
 
@@ -270,8 +286,8 @@ fn english_belongs_to_the_last_player_on_the_ball() {
         scene.board.panel.speed = u16::MAX;
         scene.clear_the_way();
         // Player 1 steers higher than player 2, both above the short wall.
-        scene.board.players[P1].english = 41_400;
-        scene.board.players[P2].english = 34_492;
+        scene.board.players[P1].english = HIGH;
+        scene.board.players[P2].english = HALF_HEIGHT;
         let server = scene.server();
         let outbound = scene.serve_to_the_middle();
         scene.reset(1 - server);
@@ -305,24 +321,26 @@ fn card_1_wall_is_full_and_follows_center() {
 }
 
 #[test]
-fn cards_3_and_7_follow_english_twice_as_fast() {
+fn cards_3_and_7_follow_english_a_little_faster() {
     // 3.2, 7.4
     let climbed = |card| {
         let mut scene = Scene::new(card);
+        // The wall at the far left, so that the ball does not hide behind it.
+        scene.board.panel.center = 0;
         scene.board.panel.speed = u16::MAX;
         scene.clear_the_way();
         let before = scene.serve_to_the_middle().top;
         for unit in &mut scene.board.players {
-            unit.english = 41_400;
+            unit.english = HIGH;
         }
-        scene.run(4);
+        scene.run(20);
         before - scene.see(BALL).top
     };
     let slow = climbed(Card::Card1);
     assert!(slow > 0);
     for card in [Card::Card3, Card::Card7] {
         let fast = climbed(card);
-        assert!(fast * 2 > slow * 3 && fast < slow * 3, "{fast} {slow}");
+        assert!(fast >= slow && fast * 2 < slow * 3, "{fast} {slow}");
     }
 }
 
@@ -396,7 +414,7 @@ fn card_7_short_wall_swallows_a_low_ball() {
     let wall = scene.see(WALL);
     assert!(wall.top > LOCKED_LINES / 2, "{wall:?}");
 
-    for (english, dark) in [(34_492, false), (22_420, true)] {
+    for (english, dark) in [(HALF_HEIGHT, false), (12_500, true)] {
         let mut scene = Scene::new(Card::Card7);
         scene.clear_the_way();
         for unit in &mut scene.board.players {

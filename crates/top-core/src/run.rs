@@ -15,8 +15,16 @@
 //!
 //! Never use both for the same machine: each would miss what the other accepted.
 //!
+//! A composition with a [`Composition::SECOND_DOMAIN`] announces boundaries on
+//! two grids. Its loop does the same steps with [`System::joint_receipts`],
+//! [`Execution::with_joint_matches`], [`JointReceipts::accept`] and
+//! [`MachineAccess::accept_joint_receipts`](crate::MachineAccess::accept_joint_receipts).
+//! [`run_stoppable`] serves a single reference domain, so such a composition
+//! brings its own loop.
+//!
 //! [`System::run_until`]: crate::System::run_until
 //! [`System::receipts`]: crate::System::receipts
+//! [`System::joint_receipts`]: crate::System::joint_receipts
 
 use alloc::vec::Vec;
 
@@ -26,8 +34,9 @@ use top_state::{Slot, Stateful};
 use crate::{Composition, Execution, Inspect, Rewind, RuleMatch, RunFault, StopRequest, Time};
 
 pub use crate::exec::{
-    DeviceStop, Hit, MAX_MASTERS, Pass, PassReport, Reason, Receipt, ReceiptUpdate, Receipts,
-    RunMark, flatten, run_stoppable, site_order, take_ties, take_ties_by,
+    DeviceStop, Hit, JointReceipts, JointReport, MAX_MASTERS, MAX_SECOND_MASTERS, Pass, PassReport,
+    Reason, Receipt, ReceiptUpdate, Receipts, RunMark, SecondReceiptUpdate, flatten, run_stoppable,
+    site_order, take_ties, take_ties_by,
 };
 
 /// Recovery storage for a stoppable run. Both slots must belong to the machine.

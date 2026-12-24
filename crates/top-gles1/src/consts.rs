@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Enumerant values used by the state tables. Values are those of the public Khronos `gl.h`
 //! for OpenGL ES 1.1; names drop the `GL_` prefix. Only what [`crate::state`]
-//! and [`crate::set`] need is listed; the rest arrives with the entry points (ticket G-03).
+//! and the implemented commands need is listed.
 
 /// Error codes (`glGetError`).
 pub mod error {
@@ -159,6 +159,40 @@ pub mod primitive {
     pub const TRIANGLES: u32 = 4;
     pub const TRIANGLE_STRIP: u32 = 5;
     pub const TRIANGLE_FAN: u32 = 6;
+}
+
+/// Names of `glEnableClientState`.
+pub mod client_state {
+    pub const VERTEX_ARRAY: u32 = 0x8074;
+    pub const NORMAL_ARRAY: u32 = 0x8075;
+    pub const COLOR_ARRAY: u32 = 0x8076;
+    pub const TEXTURE_COORD_ARRAY: u32 = 0x8078;
+    pub const POINT_SIZE_ARRAY_OES: u32 = 0x8B9C;
+}
+
+/// Parameter names of `glFog`.
+pub mod fog_name {
+    pub const DENSITY: u32 = 0x0B62;
+    pub const START: u32 = 0x0B63;
+    pub const END: u32 = 0x0B64;
+    pub const MODE: u32 = 0x0B65;
+    pub const COLOR: u32 = 0x0B66;
+}
+
+/// Parameter names of `glPointParameter`.
+pub mod point_name {
+    pub const SIZE_MIN: u32 = 0x8126;
+    pub const SIZE_MAX: u32 = 0x8127;
+    pub const FADE_THRESHOLD_SIZE: u32 = 0x8128;
+    pub const DISTANCE_ATTENUATION: u32 = 0x8129;
+}
+
+/// Targets and usages of buffer objects.
+pub mod buffer {
+    pub const ARRAY_BUFFER: u32 = 0x8892;
+    pub const ELEMENT_ARRAY_BUFFER: u32 = 0x8893;
+    pub const STATIC_DRAW: u32 = 0x88E4;
+    pub const DYNAMIC_DRAW: u32 = 0x88E8;
 }
 
 /// Component data types.

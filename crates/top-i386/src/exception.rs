@@ -85,6 +85,21 @@ impl Exception {
         )
     }
 
+    /// Whether it is a fault: the handler can return to the instruction, and
+    /// the image of the flags has `RF` set \[1, 9.1 and 12.3]. A debug trap is
+    /// not raised as an exception of an instruction, so [`Self::Debug`] is one.
+    #[must_use]
+    pub const fn restarts(self) -> bool {
+        !matches!(
+            self,
+            Self::Nmi
+                | Self::Breakpoint
+                | Self::Overflow
+                | Self::DoubleFault
+                | Self::CoprocessorOverrun
+        )
+    }
+
     /// Group for the double-fault rule.
     #[must_use]
     pub const fn severity(self) -> Severity {

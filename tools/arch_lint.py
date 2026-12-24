@@ -35,6 +35,7 @@ the same file. Where a new row goes:
     [std_sites]                     -> STD_SITES          "<path>" = "reason"
     [island_local_cells."<path>"]   -> ISLAND_LOCAL_CELLS cell, reason
     [derived_power_on]              -> DERIVED_POWER_ON   "<path>" = ["Type"]
+    [single_view_sinks."<path>"]    -> SINGLE_VIEW_SINKS  Type = "reason"
 Create the file if it does not exist: the lint reads every *.toml there and
 refuses unknown keys and a row that two files declare. Rules stay here.
 
@@ -103,6 +104,13 @@ source, not an AST analysis; each names the ADR rule it approximates:
     assignment to `upc` outside the engine.
   * `Inspect` instantiated outside test crates only with `Mux` or a
     family's single observer (INSPECT_OBSERVERS).
+
+Views (ADR-0063 section 2):
+  * A shipped `FrameSink` either defines `view_span` or is listed in
+    SINGLE_VIEW_SINKS with the reason why one view is enough. The default
+    method keeps the first view, so a sink that forwards to another one and
+    forgets `view_span` drops an eye. A sink that forwards also has a test
+    that calls `top_bus::av::assert_forwards_views`.
 
 State and selector rules (ADR-0007 sections 9 and 12.2):
   * Resolve scalar types through workspace declarations and reject a
@@ -283,6 +291,8 @@ class DataTables:
     # #1919). Only shrink this list: state each power-on value and delete the
     # entry.
     derived_power_on: dict[str, set[str]] = field(default_factory=dict)
+    # Shipped `FrameSink` types that keep one view only (ADR-0063 section 2).
+    single_view_sinks: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 def load_data_tables(directory: Path, errors: list[str]) -> DataTables:
@@ -330,6 +340,8 @@ def load_data_tables(directory: Path, errors: list[str]) -> DataTables:
                                    {name: (row["cell"], row["reason"])})),
         "derived_power_on": (is_names, "a list of type names",
                              lambda name, row: tables.derived_power_on.update({name: set(row)})),
+        "single_view_sinks": (is_reasons, "a table of type = reason",
+                              tables.single_view_sinks.__setitem__),
     }
     paths = sorted(directory.glob("*.toml"))
     if not paths:
@@ -415,6 +427,7 @@ INSPECT_OBSERVERS = _DATA.inspect_observers
 STD_SITES = _DATA.std_sites
 ISLAND_LOCAL_CELLS = _DATA.island_local_cells
 DERIVED_POWER_ON = _DATA.derived_power_on
+SINGLE_VIEW_SINKS = _DATA.single_view_sinks
 
 
 def without_dev_dependencies(manifest: dict) -> dict:
@@ -1673,6 +1686,54 @@ def test_module_files(crate_dir: Path) -> set[Path]:
     return inner_test | (test_reached - shipped)
 
 
+FRAME_SINK_FOR = re.compile(r"\bFrameSink\s+for\b")
+FRAME_SINK_IMPL = re.compile(r"\bFrameSink\s+for\s+(\(\s*\)|[\w:]+)[^{;]*\{")
+
+
+def check_frame_sink_views(root: Path, errors: list[str]) -> None:
+    """A shipped FrameSink forwards views or is listed as single-view.
+
+    This finds the method. The sink's `assert_forwards_views` test checks what
+    it does.
+    """
+    seen: dict[str, set[str]] = {}
+    for crate_dir in crate_dirs(root).values():
+        # Few files name the trait, and stripping one is slow.
+        if not any(FRAME_SINK_FOR.search(path.read_text(encoding="utf-8")) for path in rs_files(crate_dir)):
+            continue
+        for path in production_rs_files(crate_dir):
+            rel = path.relative_to(root).as_posix()
+            if not FRAME_SINK_FOR.search(path.read_text(encoding="utf-8")):
+                continue
+            code = production_code(path)
+            for match in FRAME_SINK_IMPL.finditer(code):
+                name = re.sub(r"\s", "", match.group(1)).split("::")[-1]
+                depth, end = 1, match.end()
+                while depth and end < len(code):
+                    depth += {"{": 1, "}": -1}.get(code[end], 0)
+                    end += 1
+                listed = name in SINGLE_VIEW_SINKS.get(rel, {})
+                if listed:
+                    seen.setdefault(rel, set()).add(name)
+                if re.search(r"\bfn\s+view_span\b", code[match.end():end]):
+                    if listed:
+                        errors.append(f"{rel}: single_view_sinks entry '{name}' defines view_span; "
+                                      "remove the row")
+                elif not listed:
+                    line = code.count("\n", 0, match.start()) + 1
+                    errors.append(
+                        f"{rel}:{line}: FrameSink '{name}' drops every view but the first: "
+                        "forward view_span, or list it in single_view_sinks in "
+                        "tools/arch_lint.d with the reason (ADR-0063 section 2)")
+    for rel, rows in SINGLE_VIEW_SINKS.items():
+        # A fixture tree does not hold the listed files.
+        if (root / rel).is_file():
+            for name in sorted(rows.keys() - seen.get(rel, set())):
+                errors.append(f"{rel}: single_view_sinks entry '{name}' is unused; remove it")
+        elif (root / "Cargo.toml").is_file() and (root / "tools/arch_lint.d").is_dir():
+            errors.append(f"{rel}: single_view_sinks names a file that does not exist")
+
+
 def production_rs_files(crate_dir: Path) -> list[Path]:
     """Shipped files of a crate, computed once per crate while main() runs."""
     files = _PRODUCTION_FILES.get(crate_dir) if _PRODUCTION_FILES is not None else None
@@ -2602,6 +2663,7 @@ def run_checks(root: Path, target_dir: Path | None) -> int:
     check_features(root, errors)
     check_locks(root, errors, rules=rules)
     check_core_source_rules(root, errors, rules=rules)
+    check_frame_sink_views(root, errors)
     check_island_ownership(root, errors, target_dir, rules=rules)
     check_hook_guards(root, errors, rules=rules)
     files = rust_files(root, rules.core_layer)

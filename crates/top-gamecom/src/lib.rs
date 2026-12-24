@@ -14,7 +14,7 @@
 //! under a resistive touch panel, eleven keys, a serial connector, a
 //! speaker and a headphone jack \[8]\[9]. The processor core is
 //! `top-sm85` and its on-chip peripherals are `top-sm8521`. The machine
-//! assembly will be `top-machine-gamecom` (plan §2).
+//! assembly is `top-machine-gamecom`.
 //!
 //! Evidence tags: `official (family)` = the Sharp data book for the
 //! sibling parts \[1]; `single-source` = one community document;
@@ -51,33 +51,57 @@
 //!    32 KiB to 2 MiB; a smaller ROM repeats across the space \[7]\[9].
 //!    A 1.75 MiB ROM fills the top of the space \[11]. Pages below 256 KiB
 //!    of the external bus are the system ROM, never the cartridge \[11].
-//!    The firmware reads a header and validates the cartridge before it
-//!    starts it \[7]\[10]; the header and the check are not documented
-//!    (U-4450).
+//!    The firmware reads a header (quirk 12) and validates the cartridge
+//!    before it starts it \[7]\[10]; the check is not documented (U-4450).
 //! 3. **Keys.** Pad, A, B, C, D, Menu, Sound, Pause and power \[8]\[11],
 //!    in a matrix with the touch panel ([`input::sense`]).
 //! 4. **Touch panel.** Squares of 16 x 16 pixels in 13 columns, the last
-//!    half as wide, and 10 rows \[11]; other sources count 12 columns
+//!    half as wide, and 10 rows \[11]\[12]; other sources count 12 columns
 //!    \[8]\[9] (U-4445). The host side is a pointer over the picture, in
 //!    the shape the project's light guns already use.
 //! 5. **Screen.** 200 x 160, four grey levels at a time \[8]\[9]. The
-//!    frame layout is in `top-sm8521`. The refresh rate is U-4430.
+//!    frame layout and the timing are in `top-sm8521` (U-4430).
 //! 6. **Firmware.** The internal ROM of the microcomputer and the system
 //!    ROM are both required and are matched by SHA-1 \[6].
 //! 7. **Save memory.** Scores and the built-in applications' data stay
 //!    in the console, kept by a lithium cell \[8]. The reference has 8 KiB
 //!    of extended RAM at `E000h` for it \[11] (U-4451).
-//! 8. **Reads of video RAM.** The core reads zero there; only the LCD
-//!    controller and the DMA unit read the content \[11].
+//! 8. **Reads of video RAM.** The core can only write there \[3] p. 20 and
+//!    reads zero \[11]; the LCD controller and the DMA unit read it.
 //! 9. **Standby.** Any enabled request ends HALT and STOP, accepted or
-//!    not, and a block copy runs only in HALT \[11]. In STOP only the sub
-//!    oscillator runs (`inferred`, U-4427).
+//!    not, and a block copy runs only in HALT. In STOP only the sub
+//!    oscillator runs, and a warm-up follows it \[3] pp. 25, 28, 37.
+//! 10. **Port directions.** A select line works only while its port
+//!     control bits make it an output, and P3 selects a slot the same way
+//!     \[3] p. 29. The reference ignores the directions \[11].
+//! 11. **Watchdog.** An overflow resets the board as the reset button
+//!     does, or takes the watchdog vector \[3] pp. 23, 32.
+//! 12. **Cartridge header.** 32 bytes at cartridge address `40000h`, so
+//!     at the start of a 1.75 MiB image and of any image of 256 KiB or
+//!     less, which repeats. The fields are `single-source` \[12]; the
+//!     address is \[7] and \[12]. Words are high byte first (`inferred`:
+//!     the kit's reader and its template agree only that way).
+//!
+//!     ```text
+//!     00h  08h 20h       fixed
+//!     02h  word          entry point; the kit's is in window 1 (4000h)
+//!     04h  03h           fixed
+//!     05h  9 bytes       the text "TigerDMGC"
+//!     0Eh  3 bytes       icon: 16 KiB bank, x, y; 64 x 64 pixels
+//!     11h  9 bytes       title in ASCII
+//!     1Ah  word          program number
+//!     1Ch  97h 00h 00h 00h  as in the kit; meaning not stated
+//!     ```
+//!
+//!     The firmware calls the entry point with the reason in R2: 0 at a
+//!     cold start, 1 from the menu, 2 when the program closes and 3 at a
+//!     reset. The program answers in R0 (`single-source` \[12]).
 //!
 //! # Known unknowns
 //!
 //! - U-4445: the touch reading with two zones pressed.
 //! - U-4446: the reading with several select lines low.
-//! - U-4450: cartridge header and validation.
+//! - U-4450: what the firmware checks in a cartridge.
 //! - U-4451: whether other RAM is kept by the cell.
 //!
 //! # References
@@ -85,8 +109,8 @@
 //! 1. Sharp, *1996 Microcomputer Data Book*, chapter
 //!    "SM8502/SM8503/SM8504/SM8505/SM8506".
 //! 2. Project research note, `docs/research/gamecom/README.md`.
-//! 3. Sharp, *SM8521 8-Bit Single-Chip Microcomputer* datasheet. Not
-//!    obtained.
+//! 3. Sharp, *SM8521 8-Bit Single-Chip Microcomputer* data sheet,
+//!    <https://jp.sharp/ic/datasheet/micon/pdf/sm8521.pdf>.
 //! 4. The same datasheet, as quoted in a search snippet (ROM size).
 //! 5. Retro Reversing, "Game.com", <https://www.retroreversing.com/gamecom>.
 //! 6. Retrobios firmware listing,
@@ -99,11 +123,17 @@
 //! 11. MAME, `src/mame/tiger/gamecom_m.cpp` at commit
 //!     `43299ee947b34307404b8c726a19cefd1357d1ad`,
 //!     <https://github.com/mamedev/mame>. Behaviour read; no code taken.
+//! 12. `GameComHDK`, the template program, its input codes and its ROM
+//!     reader, at commit `35daac567849b7569224e23ca427d843d3ba8b83`,
+//!     <https://github.com/Tpot-SSL/GameComHDK>. Facts only.
 
 #![no_std]
 #![forbid(unsafe_code)]
 
 extern crate alloc;
+
+/// Machine tag in saved states (ADR-0052 §3).
+pub const MACHINE_TAG: [u8; 4] = *b"GCOM";
 
 pub mod board;
 pub mod cartridge;
