@@ -244,7 +244,7 @@ impl SlotPicker {
             });
             design::divider(ui, space::MD);
             if self.confirm == Some(*selected) {
-                self.confirm_overwrite(ui, *selected, commands);
+                self.confirm_overwrite(ui, *selected, !model.status.rejoining, commands);
                 return;
             }
             let saved = slots[selected.index()].is_some();
@@ -320,12 +320,13 @@ impl SlotPicker {
         &mut self,
         ui: &mut Ui,
         slot: SlotNumber,
+        ready: bool,
         commands: &mut Vec<ShellCommand>,
     ) {
         ui.label(t!("shell-slots-replace-question", slot = slot.get()));
         ui.horizontal(|ui| {
             if ui
-                .add(design::Button::danger(&t!("shell-slots-replace")))
+                .add_enabled(ready, design::Button::danger(&t!("shell-slots-replace")))
                 .clicked()
             {
                 commands.push(ShellCommand::SaveSlot(slot));

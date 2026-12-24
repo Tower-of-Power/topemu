@@ -428,7 +428,6 @@ impl<'a> Stage<'a> {
         self.machines.bench = Some(bench);
         self.mixer = Some(Mixer::new(self.audio.rate(), &families, self.balance));
         self.anchor(None);
-        self.restart_history();
         self.rejoin = rejoin;
         if !self.rejoining() {
             self.end_rejoin();
@@ -444,7 +443,8 @@ impl<'a> Stage<'a> {
         !self.rejoin.seats.is_empty()
     }
 
-    /// The first load of this seat was answered, or it has left.
+    /// The first load of this seat was answered, or it has left. The caller
+    /// publishes.
     fn rejoined(&mut self, seat: SeatIndex) {
         if !self.rejoining() {
             return;
@@ -456,9 +456,9 @@ impl<'a> Stage<'a> {
     }
 
     fn end_rejoin(&mut self) {
-        if std::mem::take(&mut self.rejoin).resume
-            && let Err(BenchCommandError::Bench(error)) = self.resume()
-        {
+        let resume = std::mem::take(&mut self.rejoin).resume;
+        self.restart_history();
+        if resume && let Err(BenchCommandError::Bench(error)) = self.resume() {
             self.notify(BenchNotice::Refused(error));
         }
     }
@@ -756,7 +756,12 @@ impl<'a> Stage<'a> {
 
     // --- Rewind ---
 
+    /// Forget the history and begin at the present cut. There is none before
+    /// the machines are where they were: it would lead back to the power-on.
     fn restart_history(&mut self) {
+        if self.rejoining() {
+            return;
+        }
         if std::mem::take(&mut self.rewinding) {
             self.controls.set_suspended(self.paused);
             self.deadline = None;
@@ -1048,12 +1053,13 @@ impl<'a> Stage<'a> {
             | BenchCommand::Hold(_)
             | BenchCommand::Release(_)
             | BenchCommand::Reset { .. }
+            // The ports that lose their player are let go of.
+            | BenchCommand::Route { .. }
             | BenchCommand::RewindHold(true)
             | BenchCommand::StepBack
             | BenchCommand::Save
             | BenchCommand::Load(_) => true,
             BenchCommand::Pause
-            | BenchCommand::Route { .. }
             | BenchCommand::FastForward(_)
             | BenchCommand::RewindHold(false)
             | BenchCommand::SetRewindSeconds(_)
@@ -1225,9 +1231,20 @@ impl<'a> Stage<'a> {
     fn message(&mut self, seat: SeatIndex, message: Message) {
         match message {
             Message::Command(tag, command) => {
+                let awaited =
+                    matches!(command, Command::Load(_)) && self.rejoin.seats.contains(&seat);
                 let result = self.seat_command(seat, command);
+                if awaited && result.is_err() {
+                    // This machine is not where it was. The player decides.
+                    self.rejoin.resume = false;
+                }
                 self.publish();
                 self.emit(seat, Event::Command { tag, result });
+                if awaited {
+                    // The answer comes before what follows from it.
+                    self.rejoined(seat);
+                    self.publish();
+                }
             }
             Message::Inspect(read) => {
                 if let Some(machine) = self.machines.get(seat) {
@@ -1240,7 +1257,7 @@ impl<'a> Stage<'a> {
             }
             Message::Mld(operation) => operation(None),
             Message::Debug(operation) => {
-                if self.paused && !self.rewinding {
+                if self.paused && !self.rewinding && !self.rejoining() {
                     operation(self.probe(seat));
                     self.publish();
                 } else {
@@ -1318,15 +1335,35 @@ impl<'a> Stage<'a> {
             .ok_or_else(unsupported)
     }
 
+    /// Refuse what would change a machine, or run the bench, while some seat
+    /// still waits for its state. The load that is waited for is let through,
+    /// and so is what only concerns the host. A machine that has its state may
+    /// be saved.
+    fn check_rejoin(&self, seat: SeatIndex, command: &Command) -> Result<(), CommandError> {
+        if !self.rejoining() {
+            return Ok(());
+        }
+        let waits = self.rejoin.seats.contains(&seat);
+        match command {
+            Command::Load(_) if !waits => {
+                Err(CommandError::Load(GuardError::Load(StateError::Refused)))
+            }
+            Command::Save { .. } if waits => Err(CommandError::State(StateError::Refused)),
+            Command::RunField => Err(CommandError::State(StateError::Refused)),
+            Command::Resume | Command::Input(_) => Err(CommandError::Input(EventError::Refused)),
+            Command::Step(_) | Command::Workspace(_) => {
+                Err(CommandError::Debug(DebugError::Refused))
+            }
+            _ => Ok(()),
+        }
+    }
+
     #[expect(clippy::too_many_lines, reason = "one arm per command")]
     fn seat_command(&mut self, seat: SeatIndex, command: Command) -> Result<Reply, CommandError> {
         let index = usize::from(seat.0);
         let debug = CommandError::Debug;
         let rule = |result: Result<RuleId, _>| result.map(Reply::Rule).map_err(debug);
-        // A handle answers in order, so its load comes before the rest.
-        if self.rejoin.seats.contains(&seat) && matches!(command, Command::Save { .. }) {
-            return Err(CommandError::State(StateError::Refused));
-        }
+        self.check_rejoin(seat, &command)?;
         match command {
             Command::Pause => return self.seat_pause(seat, false),
             Command::UserPause => return self.seat_pause(seat, true),
@@ -1345,11 +1382,7 @@ impl<'a> Stage<'a> {
                 let saved = machine.session.save_user(&label);
                 return saved.map(Reply::State).map_err(CommandError::State);
             }
-            Command::Load(bytes) => {
-                let result = self.seat_load(seat, bytes);
-                self.rejoined(seat);
-                result?;
-            }
+            Command::Load(bytes) => self.seat_load(seat, bytes)?,
             Command::SetBindings(bindings) => {
                 self.controls
                     .update(index, |input| input.set_bindings(bindings));
@@ -1486,9 +1519,6 @@ impl<'a> Stage<'a> {
     fn seat_input(&mut self, seat: SeatIndex, event: HostEvent) -> Result<(), CommandError> {
         let refused = || CommandError::Input(EventError::Refused);
         if let HostEventKind::Reset(kind) = event.kind {
-            if self.rejoin.seats.contains(&seat) {
-                return Err(refused());
-            }
             // At the present cut, whatever time the event names: a reset is a
             // change of the bench.
             return self

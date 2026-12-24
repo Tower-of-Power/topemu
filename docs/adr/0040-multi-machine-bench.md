@@ -582,11 +582,15 @@ the bench is *rejoining*, a published state of the host side:
 - The caller names the seats that wait and says whether the bench runs
   afterwards, in the same request as the power-on. No turn, and no resume of
   the caller, can come between them.
-- A command that moves, saves, loads, resets, holds or releases a machine is
-  refused with a typed answer. It is not queued: a load may fail, and a queued
-  command would then act on the machine as it was powered on.
-- A pause is taken, and the bench then stays paused. A load that fails and a
-  seat that closes both end the wait for that seat.
+- A command that moves, saves, loads, resets, holds, releases or routes to a
+  machine is refused with a typed answer, and the handles of the seats refuse
+  to run, input events and debugger edits. Nothing is queued: a load may fail,
+  and a queued command would then act on the machine as it was powered on.
+- The rewind history begins when the bench has rejoined, so it never leads
+  back to the power-on.
+- A pause is taken, and the bench then stays paused. It also stays paused when
+  a load fails. That load, and a seat that closes, end the wait for that seat.
+- The last load is answered before the bench goes on.
 - The interface dims its controls from this state and keeps none of its own.
 
 It is not state of the timeline: it is in no bench file, log or identity.

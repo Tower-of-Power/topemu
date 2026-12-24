@@ -108,7 +108,7 @@ impl Default for BenchOptions {
 pub struct Rejoin {
     /// Each of them is sent one [`Command::Load`](crate::Command::Load).
     pub seats: Vec<SeatIndex>,
-    /// Run once every load is answered.
+    /// Run once every load has succeeded.
     pub resume: bool,
 }
 
@@ -410,12 +410,16 @@ impl BenchRuntime {
     /// [`Command::Load`](crate::Command::Load) as the first command of its
     /// handle.
     ///
-    /// Until every one of these loads is answered, well or badly, the bench is
+    /// Until every one of these loads is answered, the bench is
     /// [`rejoining`](BenchState::rejoining). It answers
     /// [`BenchCommandError::Rejoining`] to every command that moves, saves,
-    /// loads, resets, holds or releases a machine, and the handles of the
-    /// seats refuse to run. A pause is taken and cancels
-    /// [`Rejoin::resume`]. A seat that closes is no longer waited for.
+    /// loads, resets, holds, releases or routes to a machine. The handles of
+    /// the seats refuse to run, input events, debugger edits and any other
+    /// load. There is no rewind history yet.
+    ///
+    /// A pause is taken and cancels [`Rejoin::resume`], and so does a load that
+    /// fails. A seat that closes is no longer waited for. The answer to the
+    /// last load comes before the bench goes on.
     ///
     /// # Errors
     /// Those of [`Self::power_on`], and a seat that is not on the bench.

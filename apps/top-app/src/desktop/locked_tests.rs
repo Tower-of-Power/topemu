@@ -158,12 +158,52 @@ fn the_first_commands_after_the_lock_do_not_reach_the_power_on() {
     let kept = cuts(&mut app);
     let (first, later) = (SlotNumber::new(2).unwrap(), SlotNumber::new(3).unwrap());
 
+    // Keep the bench busy with screen 2, so that neither load is answered.
+    let (go, stay) = std::sync::mpsc::channel::<()>();
+    app.before_rejoin_loads = Some(Box::new(move |runtime| {
+        let (stopped, busy) = std::sync::mpsc::channel();
+        drop(runtime.inspect(move |_, _| {
+            stopped.send(()).unwrap();
+            let _ = stay.recv();
+        }));
+        busy.recv().unwrap();
+    }));
     locked_command(&mut app, C::LockTime(true));
+    wait_for("the bench", || {
+        pump_compare(&mut app);
+        app.bench().is_some()
+    });
+    let held = super::playback::Holds {
+        rewind: true,
+        fast_forward: false,
+    };
     app.bench_command(C::SaveBoth, first).unwrap();
+    app.compare_holds(held, None).unwrap();
+    app.compare.as_mut().unwrap().active = Screen::Two;
+    app.apply_compare_focus();
+    pump_compare(&mut app);
+    let bench = app.bench().unwrap();
+    assert!(bench.state().rejoining && bench.route_waits);
+    assert!(!bench.playback.shell.rewind);
+    go.send(()).unwrap();
     wait_for("the loads", || {
         pump_compare(&mut app);
         !app.compare_model().unwrap().locked.unwrap().rejoining && cuts(&mut app) == kept
     });
+    pump_compare(&mut app);
+    assert!(!app.bench().unwrap().route_waits);
+    // The key is still down.
+    app.compare_holds(held, None).unwrap();
+    wait_for("the held Rewind", || {
+        pump_compare(&mut app);
+        app.bench().unwrap().state().rewinding
+    });
+    app.compare_holds(super::playback::Holds::default(), None).unwrap();
+    wait_for("the end of Rewind", || {
+        pump_compare(&mut app);
+        !app.bench().unwrap().state().rewinding
+    });
+    assert_eq!(cuts(&mut app), kept);
     app.bench_command(C::SaveBoth, later).unwrap();
     wait_for("the later save", || {
         pump_compare(&mut app);
@@ -179,22 +219,16 @@ fn the_first_commands_after_the_lock_do_not_reach_the_power_on() {
         assert_eq!(cuts(app).1, two);
         assert_eq!(cuts(app).0.edge - one.edge, FIELD_TICKS);
     };
-    // The bench answers in order, so the first save was made by now or never.
-    for slot in [first, later] {
-        if app.bench().unwrap().slots()[slot.index()].is_none() {
-            continue;
-        }
-        field(&mut app);
-        app.bench_command(C::LoadBoth, slot).unwrap();
-        let mut now = cuts(&mut app);
-        let moved = now;
-        wait_for("the slot", || {
-            pump_compare(&mut app);
-            now = cuts(&mut app);
-            now != moved
-        });
-        assert_eq!(now, kept, "slot {}", slot.get());
-    }
+    // The bench answers in order, so the first save would be there by now.
+    assert!(app.bench().unwrap().slots()[first.index()].is_none());
+    field(&mut app);
+    let moved = cuts(&mut app);
+    app.bench_command(C::LoadBoth, later).unwrap();
+    wait_for("the slot", || {
+        pump_compare(&mut app);
+        cuts(&mut app) != moved
+    });
+    assert_eq!(cuts(&mut app), kept);
     app.leave_compare().unwrap();
     app.close().unwrap();
 }

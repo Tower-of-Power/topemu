@@ -860,6 +860,7 @@ impl Hotkey {
                     | Self::LoadSlot
                     | Self::SaveSlot
                     | Self::Reset
+                    | Self::PocketPower
             )
         {
             return false;
@@ -1237,7 +1238,7 @@ impl Shell {
             slot: self.slot,
             slots: game.slots,
             enabled,
-            load_states: !model.status.integrity,
+            load_states: !model.status.integrity && !model.status.rejoining,
         };
         let mut living_output = self.living_room.show_quick_menu(
             ui,

@@ -126,6 +126,9 @@ impl Forming {
     }
 }
 
+#[cfg(test)]
+pub(super) type BeforeRejoinLoads = Box<dyn FnOnce(&top_runtime::Runtime)>;
+
 #[derive(Clone, Copy)]
 enum Asked {
     Pause,
@@ -142,6 +145,8 @@ pub(super) struct Bench {
     pause_intent: Option<(u64, bool)>,
     pub(super) playback: playback::Buttons,
     routed: Option<InputRouter>,
+    /// The controllers changed hands while the bench would refuse it.
+    pub(super) route_waits: bool,
     files: BenchSlots,
     slots: [Option<slots::Slot>; SLOT_COUNT],
 }
@@ -173,7 +178,12 @@ impl Bench {
     /// Give the controllers to the screens as `controllers` says.
     pub(super) fn route(&mut self, active: Screen, controllers: Controllers) -> io::Result<()> {
         let router = InputRouter::new(routes(active, controllers));
+        self.route_waits = false;
         if self.routed.as_ref() == Some(&router) {
+            return Ok(());
+        }
+        if self.state().rejoining {
+            self.route_waits = true;
             return Ok(());
         }
         // Let go of every port first: a port may not have two players, not
@@ -666,6 +676,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             };
             self.notify(notice, 4.);
         }
+        #[cfg(test)]
+        if let Some(before) = self.before_rejoin_loads.take()
+            && let Some(running) = self.on_screen(Screen::Two)
+        {
+            before(&running.core.runtime);
+        }
         if self.bench().is_some() {
             for (screen, image) in [(Screen::One, Some(first)), (Screen::Two, second)] {
                 if let (Some(running), Some(image)) = (self.on_screen(screen), image)
@@ -778,6 +794,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             pause_intent: None,
             playback: playback::Buttons::default(),
             routed: Some(router),
+            route_waits: false,
             files,
             slots: std::array::from_fn(|_| None),
         };
@@ -950,9 +967,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         &mut self,
         change: impl FnOnce(&mut playback::Buttons),
     ) -> io::Result<()> {
+        // A Rewind held since before the games are back starts once they are.
+        let rejoining = self.bench_rejoining();
         let config = &self.config.settings;
         let bench = self.compare.as_mut().and_then(|c| c.bench.as_deref_mut());
-        bench.map_or(Ok(()), |bench| bench.hold(config, change))
+        bench.map_or(Ok(()), |bench| {
+            bench.hold(config, |buttons| {
+                change(buttons);
+                if rejoining {
+                    buttons.shell.rewind = false;
+                    buttons.pad_rewind = false;
+                }
+            })
+        })
     }
 
     /// The playback settings changed.
@@ -974,7 +1001,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let Some(bench) = self.bench() else {
             return false;
         };
+        let route = bench.route_waits && !bench.state().rejoining;
         let notices: Vec<_> = bench.runtime.notices().try_iter().collect();
+        if route {
+            self.apply_compare_focus();
+        }
         let changed = !notices.is_empty();
         for notice in notices {
             match notice {

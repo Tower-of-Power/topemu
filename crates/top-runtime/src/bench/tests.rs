@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The thread around the law: what the host's timing may not change, and what
 //! the commands of the two handles do.
-use top_host_api::{HostEvent, HostEventKind, Rule, RuleSelector, Time};
+use top_host_api::{
+    DebugError, EventError, HostEvent, HostEventKind, Rule, RuleSelector, StateError, StepUnit,
+    Time, WorkspaceCommand,
+};
 use top_session::{DebugSession, GuardError};
 use top_test_pattern::{SOURCE, TestPatternSession};
 
 use super::*;
 use crate::{
-    Command, CommandError, Event, FrameReceiver, Reply, Runtime, RuntimeOptions,
+    Command, CommandError, Discontinuity, Event, FrameReceiver, Reply, Runtime, RuntimeOptions,
     input::{Button, Control, ControlChange, Input, ScriptedInput, default_bindings},
     tests::{FIELD, Scratch, ScriptedPattern, VirtualClock},
 };
@@ -446,6 +449,10 @@ fn nothing_acts_on_the_power_on_machines_before_both_loads() {
         BenchCommand::RewindHold(true),
         BenchCommand::StepBack,
         BenchCommand::Load(elsewhere),
+        BenchCommand::Route {
+            player: 0,
+            route: Route::DISCONNECTED,
+        },
     ];
     let count = asked.len();
     for command in asked {
@@ -454,6 +461,11 @@ fn nothing_acts_on_the_power_on_machines_before_both_loads() {
     // The other handle may not run the bench either.
     rig.players[1].runtime.send(8, Command::RunField).unwrap();
     rig.players[1].runtime.send(9, Command::Resume).unwrap();
+    assert_eq!(
+        rig.bench.state().rewind,
+        None,
+        "no way back to the power-on"
+    );
     go.send(()).unwrap();
     for _ in 0..count {
         let notice = rig.bench.notices().recv().unwrap();
@@ -499,6 +511,103 @@ fn nothing_acts_on_the_power_on_machines_before_both_loads() {
     rig.run(BenchCommand::Load(kept.clone()));
     assert_eq!(rig.fields(), [9, 20]);
     assert_eq!(rig.save(), kept);
+}
+
+/// The handle of a seat changes no machine either, whether that seat still
+/// waits for its state or already has it.
+#[test]
+fn no_handle_changes_a_machine_before_both_loads() {
+    let rig = Rig::rejoining(rejoin(false));
+    let power = |kind| Command::Input(HostEvent { at: None, kind });
+    let refused = |player: &Player| {
+        let option = HostEventKind::Option {
+            key: "power".into(),
+            value: "press".into(),
+        };
+        let pad = HostEventKind::Pad {
+            port: 0,
+            buttons: 1,
+        };
+        let changes = [
+            power(option),
+            power(pad),
+            power(HostEventKind::Reset(ResetKind::Soft)),
+            Command::Workspace(WorkspaceCommand::Undo),
+            Command::Workspace(WorkspaceCommand::Ym2610ResetSound),
+            Command::Step(StepUnit::Field),
+            Command::RunField,
+            Command::Resume,
+        ];
+        for command in changes {
+            let asked = format!("{command:?}");
+            let answer = player.command(command);
+            assert!(
+                matches!(
+                    answer,
+                    Err(CommandError::Input(EventError::Refused)
+                        | CommandError::Debug(DebugError::Refused)
+                        | CommandError::State(StateError::Refused))
+                ),
+                "{asked}: {answer:?}"
+            );
+        }
+        assert!(player.port_one().is_empty());
+    };
+    rig.run(BenchCommand::SetRewindSeconds(10));
+    assert_eq!(rig.bench.state().rewind, None);
+    rig.players.iter().for_each(refused);
+    rig.players[0].command(state_at(9)).unwrap();
+    rig.players.iter().for_each(refused);
+    // A second load would be the player's.
+    rig.players[0].command(state_at(30)).unwrap_err();
+    assert_eq!(rig.fields(), [9, 0]);
+    rig.players[1].command(state_at(20)).unwrap();
+    rig.save();
+    assert_eq!(rig.fields(), [9, 20]);
+    assert_eq!(rig.bench.state().rewind, Some(0));
+    rig.players[0].command(Command::RunField).unwrap();
+}
+
+/// A machine that could not take up its state stands at its power-on. Nothing
+/// may set it going but the player.
+#[test]
+fn a_failed_load_leaves_the_bench_paused() {
+    for bad in [0, 1] {
+        let rig = Rig::rejoining(rejoin(true));
+        for (seat, player) in rig.players.iter().enumerate() {
+            let load = if seat == bad {
+                Command::Load(vec![0; 3])
+            } else {
+                state_at(9)
+            };
+            assert_eq!(player.command(load).is_err(), seat == bad);
+        }
+        rig.save();
+        let state = rig.bench.state();
+        assert!(state.paused && !state.rejoining);
+        let mut stands = [9, 9];
+        stands[bad] = 0;
+        assert_eq!(rig.fields(), stands);
+    }
+}
+
+#[test]
+fn the_last_load_is_answered_before_the_bench_goes_on() {
+    let rig = Rig::rejoining(rejoin(true));
+    rig.players[0].command(state_at(9)).unwrap();
+    rig.players[1].runtime.send(7, state_at(20)).unwrap();
+    let mut answered = false;
+    loop {
+        match rig.players[1].runtime.events().recv().unwrap() {
+            Event::Command { tag: 7, result } => {
+                result.unwrap();
+                answered = true;
+            }
+            Event::Discontinuity(Discontinuity::Resume) => break,
+            _ => {}
+        }
+    }
+    assert!(answered);
 }
 
 #[test]
