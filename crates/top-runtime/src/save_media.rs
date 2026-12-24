@@ -263,7 +263,7 @@ impl SaveStore {
         size: FileSize,
     ) -> io::Result<Attached> {
         let mut medium = self.medium(id, files)?;
-        let mut read = |kept: &mut Option<Kept>| {
+        let read = |kept: &mut Option<Kept>| {
             let Some(kept) = kept else {
                 return Ok(None);
             };
