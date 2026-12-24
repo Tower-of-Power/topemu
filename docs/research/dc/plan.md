@@ -191,6 +191,7 @@ at the end are not counted.
 | SH4-24 | Disassembler | M | SH4-02 |
 | SH4-25 | Vectors: single-step suite runner; our FPU and decode vectors | L | SH4-11, R-08 |
 | SH4-26 | Share the integer subset with `top-sh7604` if neutral for it (D2) | M | SH4-25 |
+| SH4-27 | Resumable step: one part per call, with a saved continuation (ADR-0060 §4) | L | SH4-12, SH4-17 |
 
 ### HOL: `top-holly` (registers, sync, system bus, tile accelerator)
 

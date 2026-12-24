@@ -41,9 +41,9 @@
 //! WDT, RTC, TMU (three timers), BSC, DMAC (four channels), SCI, SCIF, INTC,
 //! UBC and H-UDI (**Official · \[2] §1 overview; high**).
 //!
-//! In the Dreamcast the core clock is 200 MHz, the bus clock 100 MHz and the
-//! peripheral clock 50 MHz (**\[3]; medium**: the exact rational from the
-//! console master oscillator belongs to the board crate, not here). The
+//! In the Dreamcast the core clock is 199.5 MHz, the bus clock half and the
+//! peripheral clock a quarter of it (**measured; medium**, U-5280: documents
+//! print 200, 100 and 50 MHz. The value belongs to the board crate, not here). The
 //! console runs the processor little-endian (**\[3]; high**); the endian is a
 //! pin-strapped property (**Official · \[2] §1; high**) and the core must take
 //! it as configuration.

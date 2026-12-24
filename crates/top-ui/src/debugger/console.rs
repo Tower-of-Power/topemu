@@ -264,6 +264,7 @@ fn line_text(line: &ConsoleLine) -> String {
         DomainId::Gamecom => "Game.com ticks",
         DomainId::Psx => "PlayStation ticks",
         DomainId::Saturn => "Saturn ticks",
+        DomainId::Dc => "Dreamcast ticks",
         _ => "MD ticks",
     };
     format!("[{} {unit}] {}", line.at.edge, line.text)

@@ -13,6 +13,9 @@ workspace = true
 [dependencies]
 top-state = { path = "../top-state" }
 
+[dev-dependencies]
+top-time = { path = "../top-time" }
+
 [package.metadata.top-arch]
 layer = "family"
 deps = []

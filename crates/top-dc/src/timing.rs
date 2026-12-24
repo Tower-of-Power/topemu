@@ -5,14 +5,15 @@
 //!
 //! | Clock | Rate | Evidence |
 //! |---|---|---|
-//! | Processor core | 200 MHz nominal | Official \[5], consensus \[3]; the crystal is U-5280 |
+//! | Processor core | 199.5 MHz | Inferred from two measurements on consoles; documents print 200 MHz (U-5280) |
 //! | Processor bus | core / 2 | Official \[5] (frequency mode), recalled |
 //! | Processor module clock | core / 4 | Official \[5], recalled |
-//! | Video | 27 MHz; pixel clock 13.5 MHz for 15 kHz modes | Official \[1], recalled |
-//! | Audio | 33.8688 MHz = 768 x 44 100 Hz | Consensus \[3] |
+//! | Video | 27 MHz; pixel clock 13.5 MHz for 15 kHz modes | Service manual, clock sheets (U-5280) |
+//! | Audio | 33.8688 MHz = 768 x 44 100 Hz | Service manual, clock sheets (U-5280) |
 //!
-//! The three sources are treated as independent (plan decision D5) until
-//! U-5280 says otherwise.
+//! The processor and the picture share one 13.5 MHz crystal. The audio clock
+//! comes from the disc drive. All of them are whole numbers of ticks of one
+//! time domain (ADR-0060 §2), which `tests/board.rs` checks.
 //!
 //! ## Video modes
 //!
@@ -27,8 +28,8 @@
 //! | PAL interlaced | 13.5 MHz | 864 | 625 |
 //! | VGA | 27 MHz | 858 | 525 |
 
-/// Nominal processor core clock in hertz (U-5280).
-pub const CPU_CORE_HZ: u64 = 200_000_000;
+/// Processor core clock in hertz (U-5280).
+pub const CPU_CORE_HZ: u64 = 199_500_000;
 /// Processor bus clock in hertz.
 pub const CPU_BUS_HZ: u64 = CPU_CORE_HZ / 2;
 /// Processor module clock in hertz (timers, serial).

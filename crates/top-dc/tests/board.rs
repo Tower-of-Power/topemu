@@ -2,7 +2,11 @@
 //! Address decode, clock ratios, video totals and console profiles.
 use top_dc::map::{Target, decode};
 use top_dc::profile::{Broadcast, Cable, ConsoleProfile, ConsoleRegion};
-use top_dc::timing::{AUDIO_CLOCKS_PER_SAMPLE, VIDEO_HZ, VideoMode};
+use top_dc::timing::{
+    AUDIO_CLOCKS_PER_SAMPLE, AUDIO_HZ, CPU_BUS_HZ, CPU_CORE_HZ, CPU_MODULE_HZ, SAMPLE_HZ, VIDEO_HZ,
+    VideoMode,
+};
+use top_time::DcTimebase;
 
 /// Base address, length and target of one block.
 type Block = (u32, u32, fn(u32) -> Target);
@@ -59,6 +63,26 @@ fn expansion_internal_and_empty_ranges() {
     for address in [0x0022_0000, 0x0480_0000, 0x0800_0000, 0x1800_0000] {
         assert_eq!(decode(address), Target::Unmapped(address));
     }
+}
+
+/// The table of ADR-0060 §2, from the constants of the board.
+#[test]
+fn clocks_are_whole_ticks_of_the_grid() {
+    for (hertz, ticks) in [
+        (CPU_CORE_HZ, 2_016),
+        (CPU_BUS_HZ, 4_032),
+        (CPU_MODULE_HZ, 8_064),
+        (VIDEO_HZ, 14_896),
+        (AUDIO_HZ, 11_875),
+        (SAMPLE_HZ, 9_120_000),
+    ] {
+        assert_eq!(hertz * ticks, DcTimebase::TICKS_PER_SECOND, "{hertz} Hz");
+    }
+    let video = |clocks| clocks * DcTimebase::VIDEO_CLOCK;
+    assert_eq!(video(VideoMode::VGA.clocks_per_line()), 12_780_768);
+    assert_eq!(video(VideoMode::VGA.clocks_per_frame()), 6_709_903_200);
+    assert_eq!(video(VideoMode::NTSC.clocks_per_frame()), 13_419_806_400);
+    assert_eq!(video(VideoMode::PAL.clocks_per_frame()), 16_087_680_000);
 }
 
 #[test]
