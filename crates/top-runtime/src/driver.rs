@@ -1550,9 +1550,8 @@ impl Driver<'_> {
             }
             _ => {}
         }
-        let video_view = matches!(&event.kind, HostEventKind::Option { key, .. }
-            if key == top_session::S32X_VIDEO_VIEW_KEY
-                || top_session::vb::OPTION_KEYS.contains(&key.as_str()));
+        let redraw = matches!(&event.kind, HostEventKind::Option { key, .. }
+            if self.session.core().options().redraws_held_picture(key));
         let port_change = matches!(&event.kind, HostEventKind::Option { key,.. }
             if top_session::PAD_KEYS.contains(&key.as_str())
                 || top_session::SMS_PORT_KEYS.contains(&key.as_str())
@@ -1577,7 +1576,7 @@ impl Driver<'_> {
             // movie before it would be taken for those after it.
             self.movie.forget();
         }
-        if video_view && let Some(frame) = self.session.video_view_picture() {
+        if redraw && let Some(frame) = self.session.video_view_picture() {
             let frame = self.io.video.copy(frame);
             // A reprojected picture can replace a pending paced field. Its
             // acknowledgement still releases the same field's pacing wait.
