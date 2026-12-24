@@ -60,11 +60,9 @@ same one. A row leaves the table when its ADR merges. The slug is the one in
 | 0049 | Fairchild Channel F family | `channelf` |
 | 0051 | WonderSwan family | `wswan` |
 | 0061 | N-Gage family | `ngage` |
-| 0065 | Controls beyond the pad, pointers and vibration (all families) | - |
-| 0066 | Content: an identity and a list of media | - |
 
 A family ADR fixes, for its family: the time domain (an existing
 `DomainId` when the master clock lies on a grid that already has one, a new
 one otherwise), the machine tag, the lock file, the crates and their layers,
 what the first milestone composes, and what is out of scope. The next free
-number for any other ADR is 0067; 0064 and 0065 are reserved.
+number for any other ADR is 0067.
