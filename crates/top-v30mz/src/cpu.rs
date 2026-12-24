@@ -84,6 +84,10 @@ pub struct Step {
 /// survives an instruction boundary, so a snapshot can be taken between any
 /// two steps.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is an independent latch of the processor and a savestate field"
+)]
 pub struct Cpu {
     #[id(1)]
     pub regs: Registers,

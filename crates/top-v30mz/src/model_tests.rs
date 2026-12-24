@@ -2,8 +2,7 @@
 //! The executor against models written another way: additions one bit at a
 //! time, shifts one step at a time, divisions checked by multiplying back.
 
-use std::{vec, vec::Vec};
-
+use super::std::{format, vec, vec::Vec};
 use super::{
     ARITHMETIC, CODE_BASE, CODE_OFFSET, CODE_SEGMENT, DATA_SEGMENT, EXTRA_SEGMENT, STACK_SEGMENT,
     STACK_TOP, TestBus, arithmetic, data, extra, machine, run_with, stack,
@@ -80,7 +79,7 @@ fn ripple(a: u16, b: u16, carry: bool, subtract: bool, bits: u32) -> (u16, u16) 
             into_top = chain;
         }
         result |= when(x ^ y ^ chain, 1 << bit);
-        chain = (x && y) || (x && chain) || (y && chain);
+        chain = [x, y, chain].iter().filter(|&&one| one).count() >= 2;
     }
     let flags = describe(result, bits)
         | when(chain != subtract, CF)
@@ -330,7 +329,7 @@ fn check_division(rig: &mut Rig, dividend: u32, divisor: u16, bits: u32, signed:
     let d = number(u32::from(divisor), bits);
     let limit = if signed { 1 << (bits - 1) } else { 1 << bits };
     let fits = n.abs() < limit * d.abs();
-    let context = std::format!("{dividend:#x} / {divisor:#x} bits {bits} signed {signed}");
+    let context = format!("{dividend:#x} / {divisor:#x} bits {bits} signed {signed}");
     if fits {
         assert_eq!(event, Event::Executed, "{context}");
         let q = number(u32::from(quotient), bits);
@@ -657,7 +656,7 @@ fn strings() {
                         let delta = if used { size } else { 0 };
                         if down { start - delta } else { start + delta }
                     };
-                    let context = std::format!("{op:#x} wide {wide} down {down}");
+                    let context = format!("{op:#x} wide {wide} down {down}");
                     let (si, di) = (cpu.regs.gpr[gpr::SI], cpu.regs.gpr[gpr::DI]);
                     assert_eq!(si, moved(SOURCE, reads_source(op)), "{context}");
                     assert_eq!(di, moved(TARGET, uses_target(op)), "{context}");
