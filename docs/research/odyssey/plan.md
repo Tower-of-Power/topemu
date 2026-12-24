@@ -186,7 +186,7 @@ Sizes: S up to half a day of a thread, M one day, L two to three days.
 | T13 | Rifle: light-level input, window, cards 9 and 10; front-end light probe | M | T8, K6 |
 | T14 | Library entries without files: twelve cards and their games. Done as built-in entries (ADR-0066 step 5) | M | K1 |
 | T15 | Screen overlay slot in the desktop: user image, geometry, opacity | M | K7 |
-| T16 | Desktop page: knobs, SPEED and CENTER, card picker, game notes (what the box contained) | M | T10, T14 |
+| T16 | Desktop page: knobs, SPEED and CENTER, card picker, game notes (what the box contained). The Controls page is done (ADR-0065 step 4a) | M | T10, T14 |
 | T17 | Debugger: signal view (per-line windows, control voltages, flip-flop and crowbar state, coincidences), trimmer panel | M | T8 |
 | T18 | States, rewind and movies: state round trip, movie input rows for knobs. Done through the shared history and the container of ADR-0042 (ADR-0047 §9) | S | T10 |
 | T19 | Board runs: BK12 and run 1 tables, 50 Hz profile | M | R2, T11 |

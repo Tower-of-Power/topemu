@@ -90,8 +90,8 @@ serve it again.
 
 ## Not yet covered
 
-- A page to change the controls. SPEED and CENTER have no key or button until
-  then.
+- SPEED and CENTER on the screen. They have no key or button until you give
+  them one on the Controls page.
 - The rifle.
 - A place for your own screen sheet over the picture.
 

@@ -22,7 +22,7 @@
 
 Code was read at `efc2d0daf`. Nothing here was compiled or run. Numbers marked
 *computed* follow from sizes, or from a model of the present codec over
-synthetic bytes. Every time is an **estimate** until step 0 (§9) replaces it.
+synthetic bytes. Every time is an **estimate** unless it says *measured* (§10.1).
 
 ## 0. Decision in brief
 
@@ -124,8 +124,9 @@ keyframes**. A better keyframe alone would not solve it.
   does nothing and leaves the stamp. So an allocator may clear a range that was
   never used.
 - **O5. An image in a slot** has one bit for each page: "origin". A full copy
-  between two origin pages does nothing. A full copy of an origin page over
-  another page writes the origin and sets the bit.
+  between two origin pages does nothing. A full copy of an origin page into a slot
+  only sets the bit, and the bytes of that page in the slot then mean nothing. A
+  full copy of one into the machine writes the origin, with a stamp.
 - **O6. File.** The encoder writes the bit 0, or no cells, for an origin page
   without reading it. The decoder leaves an origin page alone when the file says
   origin. **The bytes are those of today**, for every machine.
@@ -165,8 +166,9 @@ For the Zeebo, and any other block that is an allocator's memory:
 An arena of 160 MiB with 4 MiB in use then costs 4 MiB and its tables, in the
 file, in the mirror and in time: 320 KiB of stamps, 5 KiB of bitmap, 320 KiB of
 digests if a hash is kept (*computed*). The scan of 40,960 stamps for each
-consumer and cut is the one cost that follows the capacity. Step 0 measures it.
-If it is above 0.1 ms, a summary of one stamp for each 64 pages is added.
+consumer and cut is the one cost that follows the capacity. It takes 0.06 ms
+(*measured*, B4), below the limit of 0.1 ms, so there is no summary of the stamps.
+That time was taken under load, and the run on a quiet machine must confirm it.
 
 ### 2.2 Power-on content of real memory
 
@@ -221,11 +223,12 @@ The CD-i is not in the list: its banks are 512 KiB each. Save memory, which is
   exclusive-or, and the others are kept. The result goes from the newer end to
   the older end in one step.
 - **H8. Packing** runs on the worker as today, and a late or lost result changes
-  only the size. The first codec is the present one (`rewind::pack`). It needs
-  no dependency, and it suits a difference: 16 changed words in a page take about
-  160 bytes, 256 take 1.6 KiB (*computed*). When every
-  word of a page changed at random, neither it nor deflate saves anything
-  (*computed*), and the page is stored raw. Real pictures are B7 of §10.
+  only the size. The codec is `lz4_flex` (MIT, Rust), page by page. The present one
+  (`rewind::pack`) finds runs of one byte, and the difference of a picture with
+  16-bit pixels has few of them: on synthetic pictures `lz4_flex` leaves a fifth to
+  a twelfth of its size for a fifth to a ninth of its instructions (*measured*, B7).
+  When every word of a page changed at random, no codec saves anything, and the
+  page is stored raw. Real pictures can pack worse than B7: §5.5.
 - **H9. Trust.** Records never leave the process and are not validated like a
   file. A record that does not unpack ends the history. The mirror is dropped
   with it, and the running machine is untouched, because the load comes last.
@@ -525,7 +528,7 @@ percentile on both hosts.
 | Codec | Why not |
 | --- | --- |
 | `zstd` | the crate in our lock file builds C code; the Rust port in it is a pre-release |
-| `lz4_flex` (MIT, Rust) | larger files. It is the candidate for H8 if step 0 shows that it saves a quarter over the present codec on changed pictures |
+| `lz4_flex` (MIT, Rust) | larger files. It packs the history instead (H8) |
 | Our own codec | a run-length code does nothing for code and textures |
 | None | a Dreamcast slot would be up to 26 MiB, ten slots 260 MiB for each game |
 
@@ -571,6 +574,66 @@ load" is measured again on a quiet machine.
 Not measurable before a family runs a game: how many pages a real field stamps.
 That is §5.5. No number of this ADR that depends on it is more than a bound.
 
+### 10.1 First results, 2026-12-24
+
+Taken with `large_state` (an example in `top-state`) on the code before step 1:
+`x86-64`, Linux, release build, one thread. Instructions are user-space ones.
+Clock times are the smallest of five runs **under load** (load average 45 on 12
+threads) and will be taken again on a quiet machine. macOS is still missing.
+
+| Case | 8 MiB | 16 MiB | 32 MiB | 160 MiB |
+| --- | ---: | ---: | ---: | ---: |
+| B1 save into a new slot, whose memory the host commits here, ms | 1.6 | 4.4 | 21.6 | 123 |
+| B1 positional image, into memory in use, ms | 1.0 | 2.4 | 4.2 | 50 |
+| B4 save with no page stamped, ms | 0.02 | 0.02 | 0.02 | 0.06 |
+| B2 save, 150 pages, ms | 0.04 | 0.04 | 0.05 | 0.09 |
+| B2 capture as in H3, 150 pages, ms | 0.06 | 0.07 | 0.08 | 0.11 |
+| B2 save, 1,000 pages, ms | 1.1 | 1.1 | 1.0 | 1.9 |
+| B2 capture as in H3, 1,000 pages, ms | 1.8 | 1.5 | 1.6 | 3.5 |
+| B2 capture as in H3, 3,000 pages, ms | | 4.3 | 5.4 | 7.4 |
+| B3 capture, 1,000 equal pages, ms | 0.7 | 0.7 | 0.7 | 1.2 |
+| B5 file save, full, ms | 2.9 | 5.7 | 14 | 125 |
+| B5 file load, full, into memory in use, ms | 2.8 | 5.7 | 13 | 112 |
+| B5 first hash, ms | 1.0 | 2.3 | 4.7 | 32 |
+| B5 next hash, 150 pages, ms | 0.09 | 0.14 | 0.13 | 0.54 |
+
+| Instructions for one more stamped page | Save | Capture as in H3 | Capture, equal |
+| --- | ---: | ---: | ---: |
+| 16 MiB, from 150 to 1,000 pages | 420 | 2,033 | 601 |
+
+| 160 MiB with 4 MiB used | Instructions | ms |
+| --- | ---: | ---: |
+| File save | 1,804,892,357 | 173 |
+| File load | 15,671,314 | 39 |
+
+B6, Linux: a block, a slot and a file buffer of 160 MiB take no resident memory
+when they are built, and writing the file takes none. The first save into the slot
+takes 160 MiB, and so does the file load.
+
+B7, 153,600 bytes of the difference of two synthetic pictures of 320 × 240 × 16,
+packed page by page:
+
+| Difference | Present codec, bytes | `lz4_flex`, bytes | Present codec, instructions | `lz4_flex`, instructions |
+| --- | ---: | ---: | ---: | ---: |
+| Scroll by 1 pixel | 60,389 | 12,285 | 2,733,502 | 517,240 |
+| Scroll by 16 pixels | 103,954 | 12,158 | 3,648,814 | 516,421 |
+| Fade by one step | 128,639 | 10,648 | 4,473,806 | 583,273 |
+| Noise | 154,800 | 154,275 | 5,050,395 | 550,064 |
+
+The pictures repeat inside a page, which favours `lz4_flex`.
+
+What follows:
+
+- The estimate of 1 to 3 ms for 1,000 changed pages holds up to 32 MiB; at 160 MiB
+  it is 3.5 ms. A picture of 150 pages costs 0.1 ms, which is no problem. A
+  scattered heap of 1,000 pages costs a tenth to a fifth of a field and would not
+  pass §5.5. The plain copy alone is more than half of that, so moving the
+  comparison to the worker would save the smaller part. H3 stays on the core
+  thread until a family's row says otherwise.
+- The file save of an almost empty block is the worst case of today: it reads 160
+  MiB of zeros twice, byte by byte. Step 1 removes that.
+- The scan needs no summary.
+
 ## 11. What changes for families on main
 
 | Family | Saved bytes | Behaviour |
@@ -591,8 +654,7 @@ other kept cuts to go back to; what it plays is the same.
 - One history is a single chain. A defect in a record damages all older cuts. H9,
   the hash at anchors and the tests of step 3 are the answer to that.
 - H3 reads the live page and the mirror and writes twice. For 1,000 changed pages
-  that is roughly 1 to 3 ms (**estimate**). If B2 is that bad, the comparison
-  moves to the worker, and the core thread only copies.
+  that is 1.5 to 3.5 ms (*measured*, under load).
 - **Savestate identity:** none. **Determinism:** no input of the machine depends
   on the budget, the clock or a page's origin.
 
@@ -637,8 +699,8 @@ other kept cuts to go back to; what it plays is the same.
 
 | # | Question | Who settles it |
 | --- | --- | --- |
-| L1 | Is H3 cheap enough on the core thread? | B2, step 0 |
-| L2 | Does zeroed memory stay uncommitted on both desktop hosts, through `Box<[u8]>`? | B6 |
+| L1 | Is H3 cheap enough on the core thread? | for a picture yes; for a scattered heap the row of the family says it (§10.1) |
+| L2 | Does zeroed memory stay uncommitted on both desktop hosts, through `Box<[u8]>`? | Linux: yes. macOS: B6 there |
 | L3 | How many pages does a real field change on each large machine? | §5.5, each family |
 | L4 | Is joining worth its work, or is a shorter history enough? | step 9, with the first family row |
 | L5 | The capacity of the Zeebo's OpenGL ES arena | the Zeebo family |

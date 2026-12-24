@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Buffer objects (§2.9): names, contents, and reading arrays and indices from them.
 //!
-//! The bindings are client state ([`Client`]); the objects are here. Saving them is part of the
-//! machine's savestate, which does not exist yet.
+//! The bindings are client state ([`Client`]); the objects are here. Their contents are in the
+//! memory of the driver ([`crate::heap`]).
 
-use alloc::vec::Vec;
+use alloc::collections::btree_map::Entry as Place;
+
+use top_state::StateError;
 
 use crate::array::{Fault, Memory};
 use crate::client::Client;
 use crate::consts::{buffer, error};
-use crate::limits::BUFFER_BYTES;
-use crate::names::{self, Names};
+use crate::heap::{Full, Heap, Kind, Record, Table};
+use crate::names::{self, Entry, Names};
+use crate::objects::Objects;
 use crate::state::Context;
 
 /// One buffer object.
@@ -18,7 +21,6 @@ use crate::state::Context;
 pub struct Buffer {
     /// `GL_BUFFER_USAGE`. A hint: nothing depends on it.
     pub usage: u32,
-    pub data: Vec<u8>,
 }
 
 /// All buffer objects of a context.
@@ -31,12 +33,7 @@ impl Buffers {
     /// The object called `name`.
     #[must_use]
     pub fn get(&self, name: u32) -> Option<&Buffer> {
-        self.names.get(&name)?.as_ref()
-    }
-
-    /// `glGenBuffers`: fill `names` with unused names and mark them as used.
-    pub fn generate(&mut self, names: &mut [u32]) {
-        names::generate(&mut self.names, names);
+        self.names.get(&name)?.object.as_ref()
     }
 
     /// `glIsBuffer`.
@@ -45,13 +42,87 @@ impl Buffers {
         self.get(name).is_some()
     }
 
+    /// Where the object called `name` is in the memory of the driver.
+    pub(crate) fn slot(&self, name: u32) -> Option<usize> {
+        let entry = self.names.get(&name)?;
+        entry.object.as_ref().map(|_| entry.slot)
+    }
+
+    /// The objects that a table describes.
+    pub(crate) fn load(table: Table) -> Result<Self, StateError> {
+        let mut names = Names::new();
+        for (slot, record) in table.records() {
+            let object = match record.kind {
+                Kind::BufferName => None,
+                Kind::Buffer => Some(Buffer {
+                    usage: record.info[0],
+                }),
+                _ => continue,
+            };
+            let good = match &object {
+                Some(buffer) => {
+                    is_usage(buffer.usage)
+                        && record == buffer_record(record.name, record.at, record.len, buffer.usage)
+                }
+                None => record == name_record(record.name),
+            };
+            if !good
+                || record.name == 0
+                || names.insert(record.name, Entry { slot, object }).is_some()
+            {
+                return Err(StateError::InvalidScalar);
+            }
+        }
+        Ok(Self { names })
+    }
+}
+
+fn is_usage(usage: u32) -> bool {
+    usage == buffer::STATIC_DRAW || usage == buffer::DYNAMIC_DRAW
+}
+
+fn name_record(name: u32) -> Record {
+    Record {
+        kind: Kind::BufferName,
+        name,
+        ..Record::default()
+    }
+}
+
+fn buffer_record(name: u32, at: u32, len: u32, usage: u32) -> Record {
+    Record {
+        kind: Kind::Buffer,
+        level: 0,
+        name,
+        at,
+        len,
+        info: [usage, 0, 0, 0, 0, 0, 0, 0],
+    }
+}
+
+/// The commands that change buffer objects ([`Objects::edit_buffers`]).
+pub struct Commands<'a> {
+    pub(crate) heap: &'a mut Heap,
+    pub(crate) buffers: &'a mut Buffers,
+}
+
+impl Commands<'_> {
+    /// `glGenBuffers`: fill `names` with unused names and mark them as used.
+    pub fn generate(&mut self, context: &mut Context, names: &mut [u32]) {
+        let known = &mut self.buffers.names;
+        if names::generate(self.heap, known, Kind::BufferName, names) == Err(Full) {
+            context.record_error(error::OUT_OF_MEMORY);
+        }
+    }
+
     /// `glDeleteBuffers`. Unknown names and zero are ignored. Every binding of a deleted object
     /// goes back to zero, those of the arrays included.
     pub fn delete(&mut self, client: &mut Client, names: &[u32]) {
         for name in names {
-            if self.names.remove(name).is_none() {
+            let Some(entry) = self.buffers.names.remove(name) else {
                 continue;
-            }
+            };
+            self.heap.free(entry.slot);
             let arrays = [
                 &mut client.vertex,
                 &mut client.normal,
@@ -76,13 +147,28 @@ impl Buffers {
         let Some(binding) = binding(client, target) else {
             return context.record_error(error::INVALID_ENUM);
         };
-        *binding = name;
-        if name != 0 {
-            self.names.entry(name).or_default().get_or_insert(Buffer {
-                usage: buffer::STATIC_DRAW,
-                data: Vec::new(),
-            });
+        if name != 0 && self.create(name) == Err(Full) {
+            return context.record_error(error::OUT_OF_MEMORY);
         }
+        *binding = name;
+    }
+
+    /// Make sure that `name` has an object.
+    fn create(&mut self, name: u32) -> Result<(), Full> {
+        let usage = buffer::STATIC_DRAW;
+        let entry = match self.buffers.names.entry(name) {
+            Place::Occupied(place) => place.into_mut(),
+            Place::Vacant(place) => place.insert(Entry {
+                slot: self.heap.insert(name_record(name))?,
+                object: None,
+            }),
+        };
+        if entry.object.is_none() {
+            let record = buffer_record(name, 0, 0, usage);
+            self.heap.edit(entry.slot, |held| *held = record);
+            entry.object = Some(Buffer { usage });
+        }
+        Ok(())
     }
 
     /// `glBufferData`. `data` gives the contents, `None` for a null pointer.
@@ -108,21 +194,22 @@ impl Buffers {
         data: Option<&[u8]>,
         usage: u32,
     ) -> Result<(), u32> {
-        if usage != buffer::STATIC_DRAW && usage != buffer::DYNAMIC_DRAW {
+        if !is_usage(usage) {
             return Err(error::INVALID_ENUM);
         }
-        let size = usize::try_from(size).map_err(|_| error::INVALID_VALUE)?;
-        let held: usize = self.names.values().flatten().map(|b| b.data.len()).sum();
-        let bound = self.bound(client, target)?;
-        if held - bound.data.len() + size > BUFFER_BYTES {
-            return Err(error::OUT_OF_MEMORY);
-        }
-        bound.usage = usage;
-        bound.data.clear();
-        if let Some(data) = data {
-            bound.data.extend(data.iter().take(size));
-        }
-        bound.data.resize(size, 0);
+        let size = u32::try_from(size).map_err(|_| error::INVALID_VALUE)?;
+        let (name, slot) = self.bound(client, target)?;
+        let record = buffer_record(name, 0, size, usage);
+        let slots = self
+            .heap
+            .replace(&[slot], &[record])
+            .map_err(|Full| error::OUT_OF_MEMORY)?;
+        let slot = slots.first().copied().unwrap_or(slot);
+        let data = data.unwrap_or(&[]);
+        self.heap
+            .store(slot, 0, &data[..data.len().min(size as usize)]);
+        let object = Some(Buffer { usage });
+        self.buffers.names.insert(name, Entry { slot, object });
         Ok(())
     }
 
@@ -136,13 +223,13 @@ impl Buffers {
         offset: i32,
         data: &[u8],
     ) {
-        let outcome = self.bound(client, target).and_then(|bound| {
+        let outcome = self.bound(client, target).and_then(|(_, slot)| {
             let start = usize::try_from(offset).map_err(|_| error::INVALID_VALUE)?;
-            let range = bound
-                .data
-                .get_mut(start..)
-                .and_then(|d| d.get_mut(..data.len()));
-            range.ok_or(error::INVALID_VALUE)?.copy_from_slice(data);
+            let len = self.heap.record(slot).len as usize;
+            if len.checked_sub(start).is_none_or(|room| data.len() > room) {
+                return Err(error::INVALID_VALUE);
+            }
+            self.heap.store(slot, start, data);
             Ok(())
         });
         if let Err(code) = outcome {
@@ -150,11 +237,12 @@ impl Buffers {
         }
     }
 
-    /// The object bound to `target`. Without one the command is not legal (§2.9).
-    fn bound(&mut self, client: &mut Client, target: u32) -> Result<&mut Buffer, u32> {
+    /// Name and slot of the object bound to `target`. Without one the command is not legal
+    /// (§2.9).
+    fn bound(&self, client: &mut Client, target: u32) -> Result<(u32, usize), u32> {
         let name = *binding(client, target).ok_or(error::INVALID_ENUM)?;
-        let object = self.names.get_mut(&name).and_then(Option::as_mut);
-        object.ok_or(error::INVALID_OPERATION)
+        let slot = self.buffers.slot(name).ok_or(error::INVALID_OPERATION)?;
+        Ok((name, slot))
     }
 }
 
@@ -168,7 +256,7 @@ fn binding(client: &mut Client, target: u32) -> Option<&mut u32> {
 
 /// Guest memory together with the buffer objects, as the arrays read them.
 pub struct WithBuffers<'a, M> {
-    pub buffers: &'a Buffers,
+    pub objects: &'a Objects,
     /// Called with buffer 0 only.
     pub guest: &'a mut M,
 }
@@ -178,7 +266,7 @@ impl<M: Memory> Memory for WithBuffers<'_, M> {
         if buffer == 0 {
             return self.guest.read(0, address, out);
         }
-        let data = &self.buffers.get(buffer).ok_or(Fault)?.data;
+        let data = self.objects.buffer_data(buffer).ok_or(Fault)?;
         let rest = data.get(address as usize..).ok_or(Fault)?;
         out.copy_from_slice(rest.get(..out.len()).ok_or(Fault)?);
         Ok(())

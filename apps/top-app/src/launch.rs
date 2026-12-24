@@ -40,6 +40,7 @@ pub(crate) mod a5200;
 pub(crate) mod a7800;
 pub(crate) mod a7800_symbols;
 pub(crate) mod a8;
+pub(crate) mod clock;
 pub(crate) mod gamecom;
 pub(crate) mod gb;
 pub(crate) mod gba;

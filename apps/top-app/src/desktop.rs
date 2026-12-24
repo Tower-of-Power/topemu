@@ -814,11 +814,6 @@ impl Running {
         }
     }
 
-    /// A hosted core has the controls of its own layout.
-    fn has_layout(&self) -> bool {
-        self.hosted.is_some() || controls::has_layout(self.hardware_family)
-    }
-
     fn is_pbc(&self) -> bool {
         self.board.source == top_ui::shell::BoardSource::Converter
     }

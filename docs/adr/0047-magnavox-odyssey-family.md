@@ -171,9 +171,11 @@ A board run without a characterised table is refused.
 
 ### 8. Out of scope
 
-- the knob page, the mapping of SPEED and CENTER and the rifle on the desktop.
-  The twelve cards start from the library as built-in entries (ADR-0066 §3.1),
-  with the default controls the session declares
+- SPEED and CENTER on the screen (ADR-0065 step 4b) and the rifle on the
+  desktop. The twelve cards start from the library as built-in entries
+  (ADR-0066 §3.1), and the Controls page shows the ports that
+  `family/odyssey.rs` declares. SPEED and CENTER have no source there until the
+  player gives them one
 - input mapping for the knobs (#3334), the light probe of the rifle (#3321) and
   the screen overlay slot (#3316)
 - the 50 Hz export board, until a schematic of it is found (U-4249)
