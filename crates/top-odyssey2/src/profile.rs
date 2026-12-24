@@ -17,6 +17,15 @@ pub enum Model {
 }
 
 impl Model {
+    /// The clock grid of the model.
+    #[must_use]
+    pub const fn clock(self) -> Clock {
+        match self {
+            Self::PhilipsC52 => Clock::C52,
+            _ => self.video_standard().clock(),
+        }
+    }
+
     /// The scanning standard of the model's board.
     #[must_use]
     pub const fn video_standard(self) -> VideoStandard {
@@ -39,11 +48,8 @@ impl Model {
     }
 }
 
-/// Firmware dumps of milestone M1, each 1,024 bytes.
-///
-/// Their SHA-1 identities are pinned by plan ticket FW from dumps; no
-/// hash is written here before that, because the only values on record
-/// are unverified.
+/// Firmware dumps of milestone M1, each 1,024 bytes. Their identities are
+/// those of the reference's machine definitions (crate reference 4).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Firmware {
     /// Odyssey² and Videopac G7000.
@@ -52,13 +58,27 @@ pub enum Firmware {
     C52,
 }
 
+impl Firmware {
+    /// SHA-1 of the dump.
+    #[must_use]
+    pub const fn sha1(self) -> &'static str {
+        match self {
+            Self::Standard => "b2e1955d957a475de2411770452eff4ea19f4cee",
+            Self::C52 => "a6120aed50831c9c0d95dbdf707820f601d9452e",
+        }
+    }
+}
+
+/// SHA-1 of the 512-byte character ROM inside the video chip.
+pub const CHARACTER_ROM_SHA1: &str = "415382715455b47b69401b3d60bd8f0036dd7fef";
+
 /// Scanning and colour standard.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum VideoStandard {
-    /// 262 lines, 8244.
+    /// 263 lines, 8244.
     #[default]
     Ntsc,
-    /// 312 lines, 8245.
+    /// 313 lines, 8245.
     Pal,
     /// NTSC scanning with PAL colour encoding (Brazil). Timing as
     /// [`VideoStandard::Ntsc`] until U-4180 is settled.
@@ -88,9 +108,9 @@ pub struct Clock {
     pub oscillator: u32,
     /// One machine cycle: 15 oscillator periods.
     pub machine_cycle: u32,
-    /// One video chip clock.
-    pub video_clock: u32,
-    /// One scan line: 228 video chip clocks.
+    /// Half a video chip clock, the video chip's unit of time.
+    pub half_dot: u32,
+    /// One scan line: 455 (8244) or 456 (8245) half dots.
     pub line: u32,
     /// Lines per frame.
     pub lines: u32,
@@ -104,20 +124,26 @@ impl Clock {
         ticks_per_second_denominator: 44,
         oscillator: 4,
         machine_cycle: 60,
-        video_clock: 6,
-        line: 1_368,
-        lines: 262,
+        half_dot: 3,
+        line: 1_365,
+        lines: 263,
     };
 
-    /// PAL: 1 tick per period of the 17.734475 MHz crystal.
+    /// PAL: 2 ticks per period of the 17.734475 MHz crystal.
     pub const PAL: Self = Self {
-        ticks_per_second_numerator: 17_734_475,
+        ticks_per_second_numerator: 35_468_950,
         ticks_per_second_denominator: 1,
-        oscillator: 3,
-        machine_cycle: 45,
-        video_clock: 5,
-        line: 1_140,
-        lines: 312,
+        oscillator: 6,
+        machine_cycle: 90,
+        half_dot: 5,
+        line: 2_280,
+        lines: 313,
+    };
+
+    /// The C52: PAL with a 17.812 MHz crystal.
+    pub const C52: Self = Self {
+        ticks_per_second_numerator: 35_624_000,
+        ..Self::PAL
     };
 
     /// Ticks per frame.
@@ -126,18 +152,18 @@ impl Clock {
         self.line * self.lines
     }
 
-    /// Video chip clocks per machine cycle: 10 on NTSC, 9 on PAL.
+    /// Half dots per machine cycle: 20 on NTSC, 18 on PAL.
     #[must_use]
-    pub const fn video_clocks_per_cycle(self) -> u32 {
-        self.machine_cycle / self.video_clock
+    pub const fn half_dots_per_cycle(self) -> u32 {
+        self.machine_cycle / self.half_dot
     }
 }
 
 const _: () = {
     assert!(Clock::NTSC.machine_cycle == 15 * Clock::NTSC.oscillator);
     assert!(Clock::PAL.machine_cycle == 15 * Clock::PAL.oscillator);
-    assert!(Clock::NTSC.line == 228 * Clock::NTSC.video_clock);
-    assert!(Clock::PAL.line == 228 * Clock::PAL.video_clock);
-    assert!(Clock::NTSC.video_clocks_per_cycle() == 10);
-    assert!(Clock::PAL.video_clocks_per_cycle() == 9);
+    assert!(Clock::NTSC.line == 455 * Clock::NTSC.half_dot);
+    assert!(Clock::PAL.line == 456 * Clock::PAL.half_dot);
+    assert!(Clock::NTSC.half_dots_per_cycle() * Clock::NTSC.half_dot == 60);
+    assert!(Clock::PAL.half_dots_per_cycle() * Clock::PAL.half_dot == 90);
 };
