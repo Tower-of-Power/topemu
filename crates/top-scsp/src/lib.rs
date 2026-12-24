@@ -513,10 +513,7 @@ pub struct Config;
 
 /// The instance path in the machine (ADR-0056 §3).
 pub const PATH: [u8; 4] = [6, 0, 0, 0];
-const SOUND_RAM_ID: MemId = MemId {
-    path: PATH,
-    key: 1,
-};
+const SOUND_RAM_ID: MemId = MemId { path: PATH, key: 1 };
 
 /// The SCSP.
 pub struct Scsp {

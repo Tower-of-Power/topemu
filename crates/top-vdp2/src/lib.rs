@@ -716,14 +716,8 @@ pub struct Config {
 
 /// The instance path in the machine (ADR-0056 §3).
 pub const PATH: [u8; 4] = [5, 0, 0, 0];
-const VRAM_ID: MemId = MemId {
-    path: PATH,
-    key: 1,
-};
-const COLOUR_RAM_ID: MemId = MemId {
-    path: PATH,
-    key: 2,
-};
+const VRAM_ID: MemId = MemId { path: PATH, key: 1 };
+const COLOUR_RAM_ID: MemId = MemId { path: PATH, key: 2 };
 
 /// The VDP2.
 pub struct Vdp2 {

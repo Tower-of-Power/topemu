@@ -90,6 +90,13 @@ pub struct LocalTime {
     clocks: u64,
 }
 
+/// The value a saved `Option` is read into. Power on names its instants.
+impl Default for LocalTime {
+    fn default() -> Self {
+        Self::from_clocks(0)
+    }
+}
+
 impl LocalTime {
     #[must_use]
     pub const fn from_clocks(clocks: u64) -> Self {
