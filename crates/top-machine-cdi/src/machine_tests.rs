@@ -443,7 +443,7 @@ fn a_power_cycle_keeps_the_battery_and_the_sockets() {
     run_to(&mut player, SECOND / 100);
     assert_ne!(hash(&mut player), start);
     let again = player.machine().power_cycled().unwrap();
-    assert!(again.board().battery().image() == battery);
+    assert!(again.board().battery().image() == battery, "battery RAM");
     assert!(again.board().pointer(PointerPort::One).connected);
     assert!(!again.board().pointer(PointerPort::Two).connected);
     let mut again = Cdi::power_on(again, NonZeroU64::MIN).unwrap();
