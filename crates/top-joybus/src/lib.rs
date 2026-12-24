@@ -60,8 +60,10 @@
 //!    receive length are error flags the PIF writes: `0x80` for no device,
 //!    `0x40` for a timeout (`doc-verified` \[2]). See [`marker`].
 //! 4. A transfer that does not fit in the RAM is dropped, and parsing ends
-//!    there (`doc-verified` \[2]). Where exactly the space ends, and a length
-//!    byte with only a flag in it, are U-5168.
+//!    there (`doc-verified` \[2]). The command byte at the end is no room for
+//!    a transfer, and a transmit length with only a flag in it is no marker:
+//!    it skips or resets the channel as quirk 3 says (`doc-verified` \[4],
+//!    `joybusCommandParse`).
 //! 5. Commands `0x09` to `0x0D` belong to the voice unit and are not
 //!    documented (U-5181).
 //! 6. The PIF parses a frame when the command byte asks for it, and runs it
@@ -83,7 +85,6 @@
 //! # Known unknowns
 //!
 //! - U-5166: duration of a frame and of each transfer.
-//! - U-5168: edge cases of frame parsing.
 //! - U-5181: voice unit commands.
 //!
 //! # References
@@ -97,6 +98,10 @@
 //!    `e356bf3f56f7afbf7e5246329562f145965cfdfc`:
 //!    `src/joybus/joybus_accessory.c:38-57` (pak check),
 //!    `include/joypad.h:160-230` (button bits).
+//! 4. A disassembly of the PIF firmware with a C model,
+//!    <https://github.com/GenericHeroGuy/pif-sm5-rom>, commit
+//!    `69dfe40baeb806271e55a3bb69733ce08b1390c3`: `cmodel.c`, linked by
+//!    \[2]. Read for behaviour; no code was taken.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -118,8 +123,8 @@ pub use command::{Command, EEPROM_BUSY, clock_status, controller_status, identif
 pub use controller::{Controller, Pak, button};
 pub use eeprom::Eeprom;
 pub use frame::{
-    Answer, CHANNELS, FRAME_BYTES, Frame, PIF_RAM_BYTES, Reply, Request, Transfer, marker, parse,
-    run,
+    Answer, CHANNELS, FRAME_BYTES, Frame, NO_TRANSFER, PIF_RAM_BYTES, Reply, Request, marker,
+    parse, run,
 };
 pub use mouse::Mouse;
 
