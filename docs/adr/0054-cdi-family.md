@@ -141,7 +141,9 @@ The processor and the DMA channels drive the board, one bus cycle per step.
    A cause therefore comes before the request it raises, and a request before
    the processor that samples it. This order is *tie revision 1* in the machine
    identity; a change is a new revision with a new behaviour epoch, never an
-   edit of this list.
+   edit of this list. The two bus cycles in it are those that start on the tick.
+   The effect of a cycle that ends on the tick is a cause, and comes before the
+   DMA requests and the interrupt controller.
 5. A state is cut between steps. An instruction or a DMA operation may be open
    at the cut; its registers are part of the state.
 

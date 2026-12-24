@@ -11,7 +11,7 @@
 //! for the Digital Video Cartridge. Consensus of \[3]\[4]; chip facts from
 //! \[1]\[2].
 //!
-//! Not wired into a machine yet.
+//! Wired by `top-machine-cdi`.
 //!
 //! ## Memory map
 //!
