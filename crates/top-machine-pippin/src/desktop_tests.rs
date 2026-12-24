@@ -239,6 +239,8 @@ fn the_power_switch() {
     assert!(machine.board().desktop().is_off() && machine.is_halted());
     let (at, tb) = (machine.board.desktop.at, machine.cpu().reg.tb);
     machine.run(100_000).unwrap();
+    let now = machine.now().edge;
+    machine.board.settle(now);
     // The Cuda and its clock go on.
     assert!(machine.board.desktop.at > at + 50_000 * CORE);
     assert_eq!((machine.cpu().reg.tb, machine.cpu().reg.pc), (tb, RESET));

@@ -250,7 +250,7 @@ pub(crate) struct CudaScalars {
     wires: Wires,
     /// Tick up to which the Cuda and the VIA have run.
     #[id(3)]
-    at: u64,
+    pub(crate) at: u64,
     /// The Cuda has switched the machine off.
     #[id(4)]
     off: bool,

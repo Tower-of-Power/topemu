@@ -153,8 +153,11 @@ fn an_impossible_state_is_refused() {
     }
     // The machine is never behind its cut, and a cut is a core clock.
     assert!(check(CORE, |_| {}).is_err());
-    assert_eq!(check(CORE, |s| s.board.clock = 1), Ok(()));
-    assert!(check(1, |s| s.board.clock = 1).is_err());
+    let ahead = |s: &mut Scalars| (s.board.clock, s.cuda.at) = (1, CORE);
+    assert_eq!(check(CORE, ahead), Ok(()));
+    // The VIA and the Cuda have run to the cut.
+    assert!(check(CORE, |s| s.board.clock = 1).is_err());
+    assert!(check(1, ahead).is_err());
     assert!(Machine::validate_cut(&machine.scalars(), &machine.params, Time::md(0)).is_err());
 }
 
