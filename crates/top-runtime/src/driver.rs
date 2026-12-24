@@ -27,6 +27,7 @@ use crate::{
     performance::latency::{FieldInput, InputTrace},
     performance::recording::{Field as FieldRow, Row},
     rewind_worker::RewindWorker,
+    save_media::{self, SaveMedia},
     video::FrameSender,
 };
 
@@ -356,10 +357,15 @@ pub(crate) fn load_pce_file(
 pub(crate) fn commit_saves(
     session: &mut dyn RuntimeSession,
     saves: &mut [SaveRam],
+    media: Option<&mut SaveMedia>,
+    now: Duration,
 ) -> io::Result<()> {
     let mut result = session.commit_durable();
     for save in saves {
         result = result.and(save.commit(session));
+    }
+    if let Some(media) = media {
+        result = result.and(media.commit(now, session));
     }
     result
 }
@@ -368,6 +374,7 @@ pub(crate) fn commit_saves(
 pub(crate) fn close_saves(
     session: &mut dyn RuntimeSession,
     saves: &mut Vec<SaveRam>,
+    media: Option<SaveMedia>,
     commit: bool,
 ) -> io::Result<()> {
     // A console with its own profile is brought down first, so its last
@@ -385,6 +392,12 @@ pub(crate) fn close_saves(
             pending.and(save.worker.close())
         };
         result = result.and(closed);
+    }
+    if let Some(mut media) = media {
+        if commit {
+            result = result.and(media.commit(Duration::ZERO, session));
+        }
+        result = result.and(media.close(session));
     }
     result
 }
@@ -477,6 +490,13 @@ fn setup<S: RuntimeSession + 'static>(
             return Err(error);
         }
     }
+    let media = match SaveMedia::take(&mut session) {
+        Ok(media) => media,
+        Err(error) => {
+            abandon(saves);
+            return Err(error);
+        }
+    };
     let pause = session.pause_handle();
     let cut = session.cut();
     let av_info = session.core().av_info();
@@ -512,6 +532,7 @@ fn setup<S: RuntimeSession + 'static>(
         fixed: session.fixed_vsync_field(),
         session: Box::new(session),
         saves,
+        media,
         pce_save_dir: None,
         cheats: None,
         rewind,
@@ -618,6 +639,8 @@ struct Driver<'a> {
     io: Endpoints,
     session: Box<dyn RuntimeSession>,
     saves: Vec<SaveRam>,
+    /// The declared save media. A family has these or `saves`.
+    media: Option<SaveMedia>,
     pce_save_dir: Option<PathBuf>,
     cheats: Option<Cheats>,
     rewind: Option<RewindWorker>,
@@ -776,9 +799,14 @@ impl Driver<'_> {
         for save in &mut self.saves {
             save.poll(now, &mut *self.session, &self.io.outbox)?;
         }
+        if let Some(media) = &mut self.media {
+            media.poll(now, &mut *self.session, &self.io.outbox)?;
+        }
         self.publish_save_notice();
         self.publish_save_failures();
-        Ok(self.saves.iter().filter_map(SaveRam::deadline).min())
+        let media = self.media.as_ref().and_then(SaveMedia::deadline);
+        let saves = self.saves.iter().filter_map(SaveRam::deadline);
+        Ok(saves.chain(media).min())
     }
 
     fn open_pce_saves(&mut self, dir: &Path) -> io::Result<()> {
@@ -802,6 +830,7 @@ impl Driver<'_> {
             .saves
             .iter()
             .map(|save| save.failures)
+            .chain(self.media.as_ref().map(SaveMedia::failures))
             .max()
             .unwrap_or_default();
         if self.status.save_failures != failures {
@@ -814,6 +843,7 @@ impl Driver<'_> {
         while let Some(effect) = self.session.take_save_notice() {
             self.io.outbox.send(Event::Effect(effect));
         }
+        save_media::publish_notices(&mut *self.session, &self.io.outbox);
     }
 
     fn settle_save(&mut self) {
@@ -821,12 +851,20 @@ impl Driver<'_> {
             let result = save.wait_pending(&mut *self.session);
             save.report(result, self.clock.now(), &self.io.outbox);
         }
+        if let Some(media) = &mut self.media {
+            media.settle(self.clock.now(), &mut *self.session, &self.io.outbox);
+        }
         self.publish_save_notice();
         self.publish_save_failures();
     }
 
     fn commit_saves(&mut self) -> io::Result<()> {
-        let result = commit_saves(&mut *self.session, &mut self.saves);
+        let result = commit_saves(
+            &mut *self.session,
+            &mut self.saves,
+            self.media.as_mut(),
+            self.clock.now(),
+        );
         self.publish_save_notice();
         result
     }
@@ -846,7 +884,12 @@ impl Driver<'_> {
     }
 
     fn close_saves(&mut self, commit: bool) -> io::Result<()> {
-        let result = close_saves(&mut *self.session, &mut self.saves, commit);
+        let result = close_saves(
+            &mut *self.session,
+            &mut self.saves,
+            self.media.take(),
+            commit,
+        );
         self.publish_save_notice();
         result
     }
@@ -927,7 +970,9 @@ impl Driver<'_> {
                     self.publish_status();
                 }
                 Ok(Message::CommitSave(reply)) => {
-                    let result = if self.status.rewinding && !self.saves.is_empty() {
+                    let result = if self.status.rewinding
+                        && (!self.saves.is_empty() || self.media.is_some())
+                    {
                         Err(io::Error::new(
                             io::ErrorKind::WouldBlock,
                             "rewind is active",
