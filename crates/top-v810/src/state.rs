@@ -6,7 +6,9 @@ use crate::{
     RESET_VECTOR, Space, Width,
     bus::{Transfer, Use},
     cache::{Cache, IMAGE_WORDS},
-    decode_as, psw,
+    decode_as,
+    profile::Own,
+    psw,
     string::StringWork,
 };
 use top_state::{StateError, pod_enum, pod_struct};
@@ -401,6 +403,7 @@ impl<P: Profile> Core<P> {
 
     /// Restore a decoded snapshot after checking the matching board receipt
     /// and the phase/operand keys against this core's profile. On error the live CPU is untouched.
+    /// Registers the snapshot does not hold ([`crate::NvcRegisters`]) are cleared.
     ///
     /// # Errors
     /// Returns `InvalidScalar` if the revision, continuation or matching
@@ -414,6 +417,7 @@ impl<P: Profile> Core<P> {
             return Err(StateError::InvalidScalar);
         }
         self.s = snapshot;
+        self.own = P::Own::RESET;
         Ok(())
     }
 
