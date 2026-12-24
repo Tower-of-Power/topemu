@@ -495,14 +495,14 @@ percentile on both hosts.
   writes plain `TOPS` otherwise. So the Neo Geo CD gets small slots too. One
   function in `top-runtime` opens both, by the first four bytes, and every reader
   goes through it: the load command, the slot list of the desktop, a seat of a
-  bench file. Name and extension of a slot do not change. Golden files are File
+  bench file, `top-run`. Name and extension of a slot do not change. Golden files are File
   images and do not move. A test that compares a slot compares the opened image.
   An older build cannot open a sealed slot.
 
-  Two programs do not depend on `top-runtime`: the libretro core, where a state
-  comes from the frontend and is always a plain image in both directions, and
-  the command-line runners under `tools/`. They take File images only. A runner
-  that has to read a slot of the desktop gets the dependency then.
+  `tools/top-run` reads slots too and depends on `top-runtime` already, so it
+  uses the same function. The one exception is the libretro core: it does not
+  depend on `top-runtime`, its states come from the frontend, and they are plain
+  images in both directions.
 - **Z7. Limits.** `file_len` may not be above the `size_bound` of the machine, and
   a frame that unpacks to another length is refused, before the machine is
   touched.
