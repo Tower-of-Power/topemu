@@ -12,30 +12,35 @@
 //!
 //! | Register | Bits |
 //! |---|---|
-//! | CCR | 7 C-Int-Inh, 4 C-Clk-Sel (1 = external clock), 2 C-Start (write), 1 C-Stat (read) |
-//! | CCSR | 7 CC-Int-Inh, 4 CC-Int-Lev, 3 CC-Sig, 2 CC-Smp (read), 1 CC-Wr, 0 CC-Rd (read) |
+//! | CCR | 7 C-Int-Inh, 4 C-Clk-Sel (1 = external clock), 2 C-Start (write), 1 C-Stat (read); bits 6, 5, 3, 2 and 0 read as set |
+//! | CCSR | 7 CC-Int-Inh, 4 CC-Int-Lev, 3 CC-Sig, 2 CC-Smp (read), 1 CC-Wr, 0 CC-Rd (read); bits 6 and 5 read as set |
 //! | CDTR | byte to send |
 //! | CDRR | byte received (read) |
 //!
 //! # Behaviour and quirks
 //!
-//! All `doc-recalled` \[1]; ticket VB-LINK re-reads the section.
+//! From \[1]:
 //!
-//! 1. Writing C-Start begins an exchange and C-Stat reads set until it
-//!    ends. With the internal clock it ends after 3,200 processor clocks.
-//!    With the external clock it waits for the other console; alone, it
-//!    never ends.
-//! 2. With nothing connected the data input idles high, so a finished
-//!    exchange receives `0xFF`, and the COMCNT input reads high.
+//! 1. Writing C-Start begins an exchange, and C-Stat reads set until it
+//!    ends. A start while one runs has no effect, and nothing cancels it.
+//!    With the internal clock it ends after 3,200 processor clocks. With the
+//!    external clock it waits for the other console; alone, it never ends.
+//!    Changing the clock selection does not abort it.
+//! 2. The byte received with no console connected is undefined. The project
+//!    choice is `0xFF`, an idle line that is high.
 //! 3. The end of an exchange requests interrupt level 3 unless C-Int-Inh
-//!    is set; writing C-Int-Inh set releases the request.
-//! 4. The COMCNT interrupt needs a level change on the input, which never
-//!    happens alone.
+//!    is set; setting C-Int-Inh releases that request.
+//! 4. The auxiliary signal behaves as if the other console had the same
+//!    settings: CC-Rd reads CC-Wr, and the end of an exchange sets CC-Smp to
+//!    CC-Sig and CC-Rd.
+//! 5. If CC-Smp then equals CC-Int-Lev and CC-Int-Inh is clear, that is a
+//!    second request on level 3, released by setting CC-Int-Inh.
+//! 6. After reset the fields of CCR are zero and those of CCSR are set.
 //!
 //! # References
 //!
 //! 1. Guy Perfect, *Virtual Boy Sacred Tech Scroll*, section
-//!    "Communication".
+//!    "Communication Port".
 
 use top_state::pod_struct;
 
@@ -52,16 +57,30 @@ pub const EXTERNAL_CLOCK: u8 = 1 << 4;
 pub const INTERRUPT_INHIBIT: u8 = 1 << 7;
 
 const CCR_STORED: u8 = EXTERNAL_CLOCK | INTERRUPT_INHIBIT;
-const CCSR_STORED: u8 = 0x9a;
-/// CCSR bits 2 and 0: the COMCNT input, high with nothing connected.
-const CCSR_INPUT_HIGH: u8 = 0x05;
+/// Bits of CCR that always read as set.
+const CCR_READ_SET: u8 = 0x69 | START;
+
+/// CCSR bit 0, read: the signal now.
+pub const SIGNAL_READ: u8 = 1 << 0;
+/// CCSR bit 1: the signal this console sets.
+pub const SIGNAL_WRITE: u8 = 1 << 1;
+/// CCSR bit 2, read: the signal sampled at the end of an exchange.
+pub const SIGNAL_SAMPLE: u8 = 1 << 2;
+/// CCSR bit 3: the signal to use at the end of an exchange.
+pub const SIGNAL_AT_END: u8 = 1 << 3;
+/// CCSR bit 4: the sample that requests an interrupt.
+pub const SIGNAL_LEVEL: u8 = 1 << 4;
+
+const CCSR_STORED: u8 = INTERRUPT_INHIBIT | SIGNAL_LEVEL | SIGNAL_AT_END | SIGNAL_WRITE;
+/// Bits of CCSR that always read as set.
+const CCSR_READ_SET: u8 = 0x60;
 
 /// The port.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Link {
     /// The stored bits of CCR.
     control: u8,
-    /// The stored bits of CCSR.
+    /// The stored bits of CCSR and CC-Smp.
     auxiliary: u8,
     /// CDTR.
     transmit: u8,
@@ -73,6 +92,8 @@ pub struct Link {
     left: u16,
     /// The exchange interrupt request.
     request: bool,
+    /// The signal interrupt request.
+    signal_request: bool,
 }
 
 pod_struct!(Link {
@@ -83,6 +104,7 @@ pod_struct!(Link {
     5 => busy: bool,
     6 => left: u16 => 0..3_201,
     7 => request: bool,
+    8 => signal_request: bool,
 });
 
 impl Default for Link {
@@ -92,27 +114,37 @@ impl Default for Link {
 }
 
 impl Link {
-    /// Reset state: idle, interrupts not inhibited.
+    /// Reset state (behaviour 6).
     pub const RESET: Self = Self {
         control: 0,
-        auxiliary: 0,
+        auxiliary: CCSR_STORED | SIGNAL_SAMPLE,
         transmit: 0,
         receive: 0,
         busy: false,
         left: 0,
         request: false,
+        signal_request: false,
     };
 
     /// CCR.
     #[must_use]
     pub const fn read_control(self) -> u8 {
-        self.control | if self.busy { BUSY } else { 0 }
+        self.control | CCR_READ_SET | if self.busy { BUSY } else { 0 }
     }
 
-    /// CCSR (behaviour 2).
+    /// CCSR (behaviour 4).
     #[must_use]
     pub const fn read_auxiliary(self) -> u8 {
-        self.auxiliary | CCSR_INPUT_HIGH
+        self.auxiliary | CCSR_READ_SET | self.signal()
+    }
+
+    /// CC-Rd: the signal this console sets, as if echoed (behaviour 4).
+    const fn signal(self) -> u8 {
+        if self.auxiliary & SIGNAL_WRITE != 0 {
+            SIGNAL_READ
+        } else {
+            0
+        }
     }
 
     /// CDTR.
@@ -141,7 +173,10 @@ impl Link {
 
     /// A write to CCSR.
     pub fn write_auxiliary(&mut self, value: u8) {
-        self.auxiliary = value & CCSR_STORED;
+        self.auxiliary = (self.auxiliary & SIGNAL_SAMPLE) | (value & CCSR_STORED);
+        if value & INTERRUPT_INHIBIT != 0 {
+            self.signal_request = false;
+        }
     }
 
     /// A write to CDTR.
@@ -149,10 +184,10 @@ impl Link {
         self.transmit = value;
     }
 
-    /// The level of the interrupt request line (behaviour 3).
+    /// The level of the interrupt request line (behaviours 3 and 5).
     #[must_use]
     pub const fn interrupt(self) -> bool {
-        self.request
+        self.request || self.signal_request
     }
 
     /// Advance by processor clocks.
@@ -164,10 +199,27 @@ impl Link {
             self.left = 0;
             self.busy = false;
             self.receive = 0xff;
-            self.request = self.control & INTERRUPT_INHIBIT == 0;
+            if self.control & INTERRUPT_INHIBIT == 0 {
+                self.request = true;
+            }
+            self.sample_signal();
         } else {
             // `clocks` is below `left` here, so it fits.
             self.left -= u16::try_from(clocks).unwrap_or(0);
+        }
+    }
+
+    /// The end of an exchange samples the signal (behaviours 4 and 5).
+    const fn sample_signal(&mut self) {
+        let high = self.auxiliary & SIGNAL_AT_END != 0 && self.signal() != 0;
+        if high {
+            self.auxiliary |= SIGNAL_SAMPLE;
+        } else {
+            self.auxiliary &= !SIGNAL_SAMPLE;
+        }
+        let matches = high == (self.auxiliary & SIGNAL_LEVEL != 0);
+        if matches && self.auxiliary & INTERRUPT_INHIBIT == 0 {
+            self.signal_request = true;
         }
     }
 }

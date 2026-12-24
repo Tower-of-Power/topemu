@@ -4801,6 +4801,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-vb"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-vdp"
 version = "0.1.0"
 dependencies = [

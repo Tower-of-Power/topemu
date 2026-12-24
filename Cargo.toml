@@ -118,6 +118,7 @@ members = [
     "crates/top-v810",
     "crates/top-vsu",
     "crates/top-vip",
+    "crates/top-vb",
     "crates/top-r3000",
     "crates/top-psx",
     "crates/top-mdec",
