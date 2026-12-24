@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Lisa: display control fields and the colour table.
 //!
+//! [`shift`] has the bit-plane shifters and the scroll, and [`color`] turns the
+//! bits of the planes into a colour.
+//!
 //! ```text
 //! BPLCON0  15 HIRES  14-12 BPU2-0  11 HAM  10 DPF  9 COLOR  8 GAUD
 //!          7 UHRES   6 SHRES  5 BYPASS  4 BPU3  3 LPEN  2 LACE  1 ERSY
@@ -43,6 +46,12 @@
 //!    `BPLCON3` of the colour clock before it, so a bank or `LOCT` change
 //!    in the preceding slot already counts. (Single source \[9]
 //!    `drawing.cpp:3812-3846, 4027-4045, 5468-5489`.)
+//! 9. While `RDRAM` is set the colour addresses read the table: `BANK` and
+//!    `LOCT` select the entry and the half as for a write, and the high half
+//!    has the transparency bit in bit 15. (Official \[2] for `RDRAM`; consensus
+//!    \[9] `custom.cpp:4208-4229` and \[10] for the layout.) Writes are ignored
+//!    in that time. (Official \[2]; consensus \[9]\[11].) With `RDRAM` clear a
+//!    read gives what any write-only register gives, `U-4907`.
 //!
 //! # Delay from a register write to the picture
 //!
@@ -90,6 +99,11 @@
 //!
 //! References are numbered in the crate header.
 
+pub mod color;
+pub mod shift;
+#[cfg(test)]
+mod tests;
+
 use top_state::pod_struct;
 
 /// `BPLCON0`: high resolution.
@@ -111,6 +125,10 @@ pub const ECSENA: u16 = 0x0001;
 
 /// `BPLCON2`: disables extra-half-brite.
 pub const KILLEHB: u16 = 0x0200;
+/// `BPLCON2`: the colour addresses read the table (quirk 9).
+pub const RDRAM: u16 = 0x0100;
+/// `BPLCON2`: playfield 2 is in front of playfield 1.
+pub const PF2PRI: u16 = 0x0040;
 
 /// `BPLCON3`: colour writes go to the low four bits of each component.
 pub const LOCT: u16 = 0x0200;
@@ -197,9 +215,12 @@ impl Palette {
     }
 
     /// A write of `value` to `COLORxx` number `index` (0 to 31) with the
-    /// current `BPLCON3` (quirk 3).
-    pub fn write(&mut self, bplcon3: u16, index: u8, value: u16) {
-        let slot = usize::from(bank(bplcon3)) * 32 + usize::from(index & 31);
+    /// current `BPLCON2` and `BPLCON3` (quirks 3 and 9).
+    pub fn write(&mut self, bplcon2: u16, bplcon3: u16, index: u8, value: u16) {
+        if bplcon2 & RDRAM != 0 {
+            return;
+        }
+        let slot = Self::slot(bplcon3, index);
         let nibbles = spread(value);
         self.entry[slot] = if bplcon3 & LOCT == 0 {
             let transparent = if value & 0x8000 == 0 { 0 } else { TRANSPARENT };
@@ -207,6 +228,29 @@ impl Palette {
         } else {
             (self.entry[slot] & !0x000F_0F0F) | (nibbles >> 4)
         };
+    }
+
+    /// A read of `COLORxx` number `index`, or `None` when the chip does not
+    /// answer (quirk 9).
+    #[must_use]
+    pub fn read(&self, bplcon2: u16, bplcon3: u16, index: u8) -> Option<u16> {
+        if bplcon2 & RDRAM == 0 {
+            return None;
+        }
+        let entry = self.entry[Self::slot(bplcon3, index)];
+        let (half, transparent) = if bplcon3 & LOCT == 0 {
+            (entry >> 4, entry & TRANSPARENT != 0)
+        } else {
+            (entry, false)
+        };
+        let [_, red, green, blue] = half.to_be_bytes();
+        let low = u16::from_be_bytes([red & 0x0F, ((green & 0x0F) << 4) | (blue & 0x0F)]);
+        Some(low | if transparent { 0x8000 } else { 0 })
+    }
+
+    /// The entry that `BANK` and a register number select (quirk 2).
+    fn slot(bplcon3: u16, index: u8) -> usize {
+        usize::from(bank(bplcon3)) * 32 + usize::from(index & 31)
     }
 
     /// The 24-bit colour of table entry `index`, without the

@@ -25,11 +25,27 @@ use crate::controller::Pak;
 const UNLOCK: u8 = 0x80;
 
 /// A pak with a motor.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RumblePak {
     pub unlocked: bool,
     /// The motor runs.
     pub motor: bool,
+}
+
+impl Default for RumblePak {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl RumblePak {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            unlocked: false,
+            motor: false,
+        }
+    }
 }
 
 pod_struct!(RumblePak { 1 => unlocked: bool, 2 => motor: bool });

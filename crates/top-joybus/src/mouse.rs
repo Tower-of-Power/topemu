@@ -8,12 +8,28 @@ use crate::controller::button;
 use crate::frame::Reply;
 
 /// A mouse. The two counters collect movement until the console reads them.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Mouse {
     /// The two buttons, on the bits of [`button::A`] and [`button::B`].
     pub buttons: u16,
     /// Movement since the last answer, right and up positive.
     pub moved: [i32; 2],
+}
+
+impl Default for Mouse {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Mouse {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            buttons: 0,
+            moved: [0; 2],
+        }
+    }
 }
 
 impl Mouse {
