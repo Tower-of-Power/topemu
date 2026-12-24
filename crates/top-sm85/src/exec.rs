@@ -324,7 +324,7 @@ impl Sm85 {
                 let mode = Mode::from_operand(operand);
                 // R0 cannot index [1] p. 77. What the encoding does then
                 // is not documented (U-4422).
-                if mode == Mode::Indexed && operand & 7 == 0 {
+                if mode == Mode::Indexed && operand.trailing_zeros() >= 3 {
                     return false;
                 }
                 let base = self.load(bus, pointer, Access::Register);
