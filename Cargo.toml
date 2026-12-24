@@ -122,6 +122,7 @@ members = [
     "crates/top-psx-cdc",
     "crates/top-huc6272",
     "crates/top-huc6273",
+    "crates/top-holly",
     "crates/top-cortexm",
     "crates/top-i386",
     "crates/top-v30mz",
