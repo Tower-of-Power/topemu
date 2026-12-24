@@ -3,9 +3,9 @@ use super::{LISTING_ROWS, memory, memory_bounds, parse_address};
 use std::collections::HashMap;
 use top_host_api::{
     AddressSpace, DebugCpu, DebugError, FieldInfo, GuestFaultsView, LastWriter, ListingLine,
-    Location, MdProbeExt, NgpBiosLogView, NgpHardwareView, NgpProbeExt, NgpProfilerView, Probe,
-    Register, RegisterFlag, Rule, RuleId, RuleSelector, SourceId, SourceView, StepUnit, Time,
-    TraceCpuMask, WriterOrigin,
+    Location, MdProbeExt, NgpBiosLogView, NgpHardwareView, NgpProbeExt, NgpProfilerView,
+    OdysseyProbeExt, OdysseySignalView, Probe, Register, RegisterFlag, Rule, RuleId, RuleSelector,
+    SourceId, SourceView, StepUnit, Time, TraceCpuMask, WriterOrigin,
 };
 
 /// An owned request for the debugger's visible data. Capture it on the core
@@ -263,6 +263,10 @@ impl ViewRequest {
                 .or_else(|| probe.field_info()),
             md_raster_line: probe.md_ext().and_then(MdProbeExt::md_raster_line),
             iterations: probe.ngp_ext().and_then(NgpProbeExt::ngp_iterations),
+            odyssey: self
+                .cpus
+                .then(|| probe.odyssey_ext()?.odyssey_signals().ok())
+                .flatten(),
             steps_fields: probe.steps_fields(),
             trace_cpus: probe.trace_cpus(),
             trace_cpu_choices: probe.trace_cpu_choices(),
@@ -402,6 +406,7 @@ pub struct View {
     md_raster_line: Option<u16>,
     /// `Some` when the session can report each element of a block repeat, and whether that is on.
     iterations: Option<bool>,
+    odyssey: Option<OdysseySignalView>,
     /// Whether Step field is a real command. Captured with the view the desktop paints.
     steps_fields: bool,
     /// CPUs the trace and coverage panels may record. The desktop paints this snapshot.
@@ -487,6 +492,10 @@ impl Probe for View {
 
     fn ngp_ext(&self) -> Option<&dyn NgpProbeExt> {
         self.iterations.map(|_| self as &dyn NgpProbeExt)
+    }
+
+    fn odyssey_ext(&self) -> Option<&dyn OdysseyProbeExt> {
+        self.odyssey.as_ref().map(|_| self as &dyn OdysseyProbeExt)
     }
 
     fn a5200_video_tracking(&self) -> Option<bool> {
@@ -670,6 +679,12 @@ impl MdProbeExt for View {
 
     fn md_read_watch_note(&self, source: SourceId) -> Option<&'static str> {
         self.cpu(source).ok()?.read_watch_note
+    }
+}
+
+impl OdysseyProbeExt for View {
+    fn odyssey_signals(&self) -> Result<OdysseySignalView, DebugError> {
+        self.odyssey.clone().ok_or(DebugError::Unavailable)
     }
 }
 

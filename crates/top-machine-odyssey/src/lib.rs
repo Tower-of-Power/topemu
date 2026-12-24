@@ -93,8 +93,10 @@ pub use state::{Parameters, Scalars};
 pub use top_odyssey::{
     MACHINE_TAG,
     card::{Card, LinkSet},
+    logic::coincidence,
     profile::BoardRun,
-    timing::VerticalLock,
+    spot::SpotId,
+    timing::{Beam, TICKS_PER_SECOND, VerticalLock},
     video::{Edge, Level, LineVideo},
 };
 
