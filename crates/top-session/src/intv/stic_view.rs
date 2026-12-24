@@ -157,7 +157,8 @@ fn view(board: &Board) -> IntvSticView {
         .collect();
     let mut background = Vec::with_capacity(BACKGROUND_WORDS * CARD_SIZE * CARD_SIZE);
     let mut stack_index = 0;
-    for row in words.as_chunks::<COLUMNS>().0 {
+    let rows = words.chunks_exact(COLUMNS);
+    for row in rows.filter_map(|row| <&[u16; COLUMNS]>::try_from(row).ok()) {
         let lines = card_row(row, registers, &mut stack_index, graphics).colours;
         background.extend_from_slice(lines.as_flattened());
     }

@@ -184,7 +184,8 @@ fn image(width: usize, height: usize, pixels: Vec<Color32>) -> Option<ColorImage
 
 /// The cards side by side, set pixels in white.
 fn card_image(cards: &[[u8; CARD]]) -> Option<ColorImage> {
-    let (rows, _) = cards.as_chunks::<CARDS_PER_ROW>();
+    let rows = cards.chunks_exact(CARDS_PER_ROW);
+    let height = rows.len() * CARD;
     let mut pixels = Vec::with_capacity(cards.len() * CARD * CARD);
     for row in rows {
         for line in 0..CARD {
@@ -199,7 +200,7 @@ fn card_image(cards: &[[u8; CARD]]) -> Option<ColorImage> {
             }
         }
     }
-    image(CARDS_PER_ROW * CARD, rows.len() * CARD, pixels)
+    image(CARDS_PER_ROW * CARD, height, pixels)
 }
 
 /// The card under the pointer in a picture of cards.
@@ -341,7 +342,8 @@ fn shape(ui: &mut Ui, view: &IntvSticView, object: &IntvObjectView) {
     }
 }
 
-/// Rows the picture has moved down because the bus came too late.
+/// Rows the picture has moved down because the bus came too late. A late first
+/// row counts from the end of its request.
 fn late_rows(frame: &IntvFrameView) -> u8 {
     if frame.picture && frame.cycle >= frame.rows[0] + u32::from(frame.row_request) {
         (frame.row + 1).saturating_sub(frame.table_row)
@@ -408,8 +410,9 @@ fn frame(ui: &mut Ui, frame: &IntvFrameView) {
         ui.monospace(
             words
                 .iter()
-                .map(|word| format!("{word:04X} "))
-                .collect::<String>(),
+                .map(|word| format!("{word:04X}"))
+                .collect::<Vec<_>>()
+                .join(" "),
         );
     }
 }
