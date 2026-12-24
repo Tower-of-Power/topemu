@@ -735,6 +735,7 @@ pub(crate) fn shell_status<'a>(
         mars_view: None,
         sms_vdp: false,
         keypad: false,
+        console_panel: false,
         stick_calibration: false,
         loose_cartridge: false,
         no_disc: false,

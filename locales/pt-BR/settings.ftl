@@ -727,6 +727,10 @@ controls-row-tab = Tab move entre os controles, então não pode ser atribuído.
 controls-row-unbound = { $row } está sem atribuição.
 # Context: Controls tab, note after a row got its control. $control is the key, button or stick, $row the row's name. Room: one line.
 controls-row-bound = { $control } agora está em { $row }.
+# Context: Controls tab, button on the row of a stick, trigger or knob: opens its sensitivity, dead zone and direction. Room: ~10 characters.
+controls-adjust = Ajustar
+# Context: Controls tab, accessible name of "Adjust". $row is the row's name. Read by screen readers only.
+controls-adjust-for = Ajustar { $row }
 # Context: Controls tab, button that restores a port's default bindings. Room: ~20 characters.
 controls-reset = Restaurar padrões
 # Context: Controls tab, accessible name of "Reset to defaults". $port is the port's name. Read by screen readers only.
