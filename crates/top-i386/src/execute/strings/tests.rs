@@ -248,10 +248,11 @@ fn segment_override_leaves_string_destinations_in_es() {
 }
 
 #[test]
-fn final_memory_operand_faults_before_any_data_cycle() {
+fn movs_and_cmps_read_before_their_other_operand_faults() {
     for (opcode, source_fault) in [
         (0xa5, false),
         (0xa7, false),
+        (0xa7, true),
         (0xab, false),
         (0xad, true),
         (0xaf, false),
@@ -263,17 +264,19 @@ fn final_memory_operand_faults_before_any_data_cycle() {
         let index = if source_fault { gpr::ESI } else { gpr::EDI };
         b.r.gpr[index] = 0xffff;
         b.faults(Exception::GeneralProtection);
-        assert_eq!(b.ram.accesses, 0);
+        let reads = opcode == 0xa5 || (opcode == 0xa7 && source_fault);
+        assert_eq!(b.ram.accesses, usize::from(reads));
     }
 }
 
 #[test]
-fn movs_and_cmps_check_source_before_destination() {
-    for opcode in [0xa5, 0xa7] {
+fn movs_checks_its_source_first_and_cmps_its_destination() {
+    let general = Exception::GeneralProtection;
+    for (opcode, exception) in [(0xa5, Exception::Stack), (0xa7, general)] {
         let mut b = Bench::new(&[0x36, opcode]);
         b.r.gpr[gpr::ESI] = 0xffff;
         b.r.gpr[gpr::EDI] = 0xffff;
-        b.faults(Exception::Stack);
+        b.faults(exception);
         assert_eq!(b.ram.accesses, 0);
     }
 }
@@ -284,7 +287,7 @@ fn destination_writes_require_writable_es() {
         let mut b = Bench::new(&[opcode]);
         b.r.seg[Seg::Es as usize].access &= !2;
         b.faults(Exception::GeneralProtection);
-        assert_eq!(b.ram.accesses, 0);
+        assert_eq!(b.ram.accesses, usize::from(opcode == 0xa4));
     }
 }
 
@@ -301,7 +304,7 @@ fn reads_need_no_writable_segment() {
 }
 
 #[test]
-fn cmps_reads_its_source_first() {
+fn cmps_reads_its_destination_first() {
     /// Addresses of the data reads, in order.
     struct Order([u32; 2], usize);
     impl Bus for Order {
@@ -319,10 +322,10 @@ fn cmps_reads_its_source_first() {
         fn write(&mut self, _: u32, _: u16, _: bool, _: Purpose, _: u32) -> u32 {
             unreachable!()
         }
-        fn port_in(&mut self, _: u16, _: bool, _: u32) -> Reply {
+        fn port_in(&mut self, _: u32, _: bool, _: u32) -> Reply {
             unreachable!()
         }
-        fn port_out(&mut self, _: u16, _: u16, _: bool, _: u32) -> u32 {
+        fn port_out(&mut self, _: u32, _: u16, _: bool, _: u32) -> u32 {
             unreachable!()
         }
         fn hold_allowed(&mut self, _: bool, _: u32) {}
@@ -336,7 +339,7 @@ fn cmps_reads_its_source_first() {
     let mut order = Order([0; 2], 0);
     assert_eq!(step(&mut r, &mut Port::new(&mut order)).0, Step::Done);
     let address = |segment: u16, offset| (u32::from(segment) << 4) + offset;
-    assert_eq!(order.0, [address(DATA, 0x10), address(EXTRA, 0x20)]);
+    assert_eq!(order.0, [address(EXTRA, 0x20), address(DATA, 0x10)]);
 }
 
 #[test]
@@ -466,7 +469,7 @@ fn repeat_movs_restarts_at_the_faulting_element() {
     }
     let accesses = b.ram.accesses;
     b.faults(Exception::GeneralProtection);
-    assert_eq!(b.ram.accesses, accesses);
+    assert_eq!(b.ram.accesses, accesses + 1); // The source.
     assert_eq!(b.peek(EXTRA, 0xfffb, Width::Dword), 0x5678_1234);
 
     b.r.gpr[gpr::EDI] = 0x5678_0020;

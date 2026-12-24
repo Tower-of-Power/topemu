@@ -44,11 +44,11 @@ impl Bus for Code {
         unreachable!()
     }
 
-    fn port_in(&mut self, _: u16, _: bool, _: u32) -> Reply {
+    fn port_in(&mut self, _: u32, _: bool, _: u32) -> Reply {
         unreachable!()
     }
 
-    fn port_out(&mut self, _: u16, _: u16, _: bool, _: u32) -> u32 {
+    fn port_out(&mut self, _: u32, _: u16, _: bool, _: u32) -> u32 {
         unreachable!()
     }
 

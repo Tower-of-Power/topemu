@@ -29,15 +29,26 @@ pub struct Ram {
     pub accesses: usize,
     /// Changes of the hold state.
     pub holds: usize,
+    /// Whether the processor refuses a bus hold now.
+    pub kept: bool,
+    /// The part of `accesses` that ran while it refused one.
+    pub kept_accesses: usize,
     /// Vector that the interrupt controller gives.
     pub vector: u16,
     /// Interrupt acknowledge cycles so far.
     pub acknowledges: usize,
 }
 
+impl Ram {
+    fn count(&mut self, data: bool) {
+        self.accesses += usize::from(data);
+        self.kept_accesses += usize::from(data && self.kept);
+    }
+}
+
 impl Bus for Ram {
     fn read(&mut self, address: u32, word: bool, purpose: Purpose, _: u32) -> Reply {
-        self.accesses += usize::from(purpose != Purpose::Fetch);
+        self.count(purpose != Purpose::Fetch);
         let at = address as usize;
         let high = if word { self.bytes[at + 1] } else { 0xee };
         Reply {
@@ -47,7 +58,7 @@ impl Bus for Ram {
     }
 
     fn write(&mut self, address: u32, value: u16, word: bool, _: Purpose, _: u32) -> u32 {
-        self.accesses += 1;
+        self.count(true);
         let [low, high] = value.to_le_bytes();
         self.bytes[address as usize] = low;
         if word {
@@ -56,13 +67,14 @@ impl Bus for Ram {
         0
     }
 
-    fn hold_allowed(&mut self, _: bool, _: u32) {
+    fn hold_allowed(&mut self, allowed: bool, _: u32) {
+        self.kept = !allowed;
         self.holds += 1;
     }
 
-    fn port_in(&mut self, port: u16, word: bool, _: u32) -> Reply {
-        self.accesses += 1;
-        let at = usize::from(port);
+    fn port_in(&mut self, port: u32, word: bool, _: u32) -> Reply {
+        self.count(true);
+        let at = port as usize;
         let high = if word { self.ports[at + 1] } else { 0xee };
         Reply {
             value: u16::from_le_bytes([self.ports[at], high]),
@@ -70,12 +82,12 @@ impl Bus for Ram {
         }
     }
 
-    fn port_out(&mut self, port: u16, value: u16, word: bool, _: u32) -> u32 {
-        self.accesses += 1;
+    fn port_out(&mut self, port: u32, value: u16, word: bool, _: u32) -> u32 {
+        self.count(true);
         let [low, high] = value.to_le_bytes();
-        self.ports[usize::from(port)] = low;
+        self.ports[port as usize] = low;
         if word {
-            self.ports[usize::from(port) + 1] = high;
+            self.ports[port as usize + 1] = high;
         }
         0
     }
@@ -112,6 +124,8 @@ impl Bench {
                 ports: vec![0; 0x1_0000],
                 accesses: 0,
                 holds: 0,
+                kept: false,
+                kept_accesses: 0,
                 vector: 0,
                 acknowledges: 0,
             },

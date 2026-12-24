@@ -28,11 +28,14 @@ pub trait Bus {
     /// Write a byte or a word. Returns the wait clocks.
     fn write(&mut self, address: u32, value: u16, word: bool, purpose: Purpose, clock: u32) -> u32;
 
-    /// Read a byte or a word from the 64 KiB I/O space.
-    fn port_in(&mut self, port: u16, word: bool, clock: u32) -> Reply;
+    /// Read a byte or a word from the 64 KiB I/O space. An operand that runs
+    /// past port `FFFFh` gives `10000h` to `10002h`: address line 16 is high,
+    /// and what answers is up to the board.
+    fn port_in(&mut self, port: u32, word: bool, clock: u32) -> Reply;
 
-    /// Write a byte or a word to the I/O space. Returns the wait clocks.
-    fn port_out(&mut self, port: u16, value: u16, word: bool, clock: u32) -> u32;
+    /// Write a byte or a word to the I/O space, with the addresses of
+    /// [`Self::port_in`]. Returns the wait clocks.
+    fn port_out(&mut self, port: u32, value: u16, word: bool, clock: u32) -> u32;
 
     /// Whether the processor answers a bus hold from now on. It refuses one
     /// between the cycles of an operand and inside a locked sequence. A board
@@ -65,13 +68,23 @@ pub struct Cycle {
     pub word: bool,
 }
 
-/// Cut an operand of 1, 2 or 4 bytes into bus cycles, lowest address first.
-/// A byte or an aligned word takes one cycle and a doubleword at an even
-/// address two; an odd address adds one to a word or doubleword. The order for an odd address is U-4721.
+/// Cut an operand of 1, 2 or 4 bytes into bus cycles. A byte or an aligned
+/// word takes one cycle and a doubleword at an even address two; an odd
+/// address adds one to a word or doubleword.
+///
+/// An operand that crosses a doubleword boundary starts with the part above
+/// it. Each part runs from its lowest address up. This is the order of the
+/// 386EX (`single-source (SingleStepTests)`, U-4721).
 ///
 /// The addresses are not masked: with paging on, the caller translates each
 /// page of an operand that crosses a page boundary.
 pub fn cycles(address: u32, bytes: u32) -> impl Iterator<Item = Cycle> {
+    let low = bytes.min(4 - address % 4);
+    run(address.wrapping_add(low), bytes - low).chain(run(address, low))
+}
+
+/// Cycles of the bytes on one side of a doubleword boundary.
+fn run(address: u32, bytes: u32) -> impl Iterator<Item = Cycle> {
     let mut done = 0;
     core::iter::from_fn(move || {
         if done >= bytes {
@@ -101,10 +114,21 @@ mod tests {
 
     #[test]
     fn order_and_width() {
-        let mut c = cycles(3, 4).map(|c| (c.address, c.word));
-        assert_eq!(c.next(), Some((3, false)));
-        assert_eq!(c.next(), Some((4, true)));
-        assert_eq!(c.next(), Some((6, false)));
-        assert_eq!(c.next(), None);
+        let order = |address, bytes| {
+            let mut all = [None; 4];
+            for (slot, c) in all.iter_mut().zip(cycles(address, bytes)) {
+                *slot = Some((c.address, c.word));
+            }
+            all
+        };
+        let (byte, word) = (|at| Some((at, false)), |at| Some((at, true)));
+        assert_eq!(order(4, 4), [word(4), word(6), None, None]);
+        assert_eq!(order(5, 2), [byte(5), byte(6), None, None]);
+        assert_eq!(order(1, 4), [byte(4), byte(1), word(2), None]);
+        assert_eq!(order(2, 4), [word(4), word(2), None, None]);
+        assert_eq!(order(3, 4), [word(4), byte(6), byte(3), None]);
+        assert_eq!(order(3, 2), [byte(4), byte(3), None, None]);
+        let wrapped = [word(0), byte(2), byte(u32::MAX), None];
+        assert_eq!(order(u32::MAX, 4), wrapped);
     }
 }

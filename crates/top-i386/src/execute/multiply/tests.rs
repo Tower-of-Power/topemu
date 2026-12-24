@@ -379,12 +379,19 @@ fn check_adjust(opcode: u8, subtract: bool, ascii: bool) {
                 bench.r.gpr[gpr::EAX] = UPPER | (u32::from(high) << 8) | u32::from(al);
                 bench.r.eflags = base_flags | (u32::from(cf) * CF) | (u32::from(af) * AF);
                 bench.done();
+                // The correction of AL, before AAA and AAS clear its high nibble.
+                let change = match (ascii, subtract) {
+                    (true, _) => 6 * u8::from(carry),
+                    (false, true) => al.wrapping_sub(low),
+                    (false, false) => low.wrapping_sub(al),
+                };
+                let sign = if subtract { -1 } else { 1 };
+                let whole = i16::from(al) + sign * i16::from(change);
+                let signed = i16::from(al.cast_signed()) + sign * i16::from(change.cast_signed());
+                // What leaves AL reaches AH too.
                 let high = if ascii && carry {
-                    if subtract {
-                        high.wrapping_sub(1)
-                    } else {
-                        high.wrapping_add(1)
-                    }
+                    let units = sign + whole.div_euclid(256);
+                    high.wrapping_add(units as u8)
                 } else {
                     high
                 };
@@ -392,11 +399,10 @@ fn check_adjust(opcode: u8, subtract: bool, ascii: bool) {
                     bench.r.gpr[gpr::EAX],
                     UPPER | (u32::from(high) << 8) | u32::from(low)
                 );
-                let flags = if ascii {
-                    base_flags
-                } else {
-                    (base_flags & !(SF | ZF | PF)) | result_flags(low)
-                };
+                let overflow = i8::try_from(signed).is_err();
+                let flags = (base_flags & !(OF | SF | ZF | PF))
+                    | (u32::from(overflow) * OF)
+                    | result_flags(whole as u8);
                 assert_eq!(
                     bench.r.eflags,
                     flags | (u32::from(carry) * CF) | (u32::from(auxiliary) * AF)
@@ -442,6 +448,23 @@ fn packed_decimal_manual_differences_exhaustive() {
 }
 
 #[test]
+fn signed_divide_misses_an_overflow_that_ends_in_the_signed_minimum() {
+    // 741Eh / -68h is -11Eh.
+    let mut b = Bench::new(&[0xf6, 0xf9]); // IDIV CL
+    b.r.gpr[gpr::EAX] = UPPER | 0x741e;
+    b.r.gpr[gpr::ECX] = 0x98;
+    b.done();
+    assert_eq!(b.r.gpr[gpr::EAX], UPPER | 0x1e80);
+
+    let mut b = Bench::new(&[0xf6, 0xf9]);
+    b.r.gpr[gpr::EAX] = UPPER | 0x8000;
+    b.r.gpr[gpr::ECX] = 1;
+    b.faults(Exception::Divide);
+}
+
+const ARITHMETIC: u32 = OF | SF | ZF | AF | PF | CF;
+
+#[test]
 fn aam_and_aad_across_radices() {
     for base in [0, 10, 16] {
         let mut aam = Bench::new(&[0xd4, base]);
@@ -457,7 +480,7 @@ fn aam_and_aad_across_radices() {
                     aam.r.gpr[gpr::EAX],
                     UPPER | (u32::from(high) << 8) | u32::from(low)
                 );
-                assert_eq!(aam.r.eflags, (FLAGS & !(SF | ZF | PF)) | result_flags(low));
+                assert_eq!(aam.r.eflags, (FLAGS & !ARITHMETIC) | result_flags(low));
                 assert_eq!(aam.r.eip, START + 2);
             } else {
                 aam.faults(Exception::Divide);
@@ -466,12 +489,19 @@ fn aam_and_aad_across_radices() {
                 aad.r.eip = START;
                 aad.r.gpr[gpr::EAX] = UPPER | (u32::from(ah) << 8) | u32::from(al);
                 aad.r.eflags = FLAGS;
-                let result = (u16::from(ah) * u16::from(base) + u16::from(al)) as u8;
+                let product = ah.wrapping_mul(base);
+                let (result, carry) = al.overflowing_add(product);
+                let (_, overflow) = al.cast_signed().overflowing_add(product.cast_signed());
+                let auxiliary = al % 16 + product % 16 > 15;
                 aad.done();
                 assert_eq!(aad.r.gpr[gpr::EAX], UPPER | u32::from(result));
                 assert_eq!(
                     aad.r.eflags,
-                    (FLAGS & !(SF | ZF | PF)) | result_flags(result)
+                    (FLAGS & !ARITHMETIC)
+                        | result_flags(result)
+                        | (u32::from(carry) * CF)
+                        | (u32::from(overflow) * OF)
+                        | (u32::from(auxiliary) * AF)
                 );
                 assert_eq!(aad.r.eip, START + 2);
             }
