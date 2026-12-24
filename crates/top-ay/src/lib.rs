@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! AY-3-8910, YM2149F and Sunsoft 5B programmable sound generators.
+//! AY-3-8910, AY-3-8914, YM2149F and Sunsoft 5B programmable sound generators.
 //!
 //! # Used in
 //!
@@ -124,9 +124,21 @@
 //!    before mutation. A compatibility change to state or output uses the
 //!    append-only schema/version or behaviour-epoch rules. Use caller-fed
 //!    clocks and integer output throughout.
+//! 7. **AY-3-8914** (single-source and consensus marks in
+//!    `docs/research/intv/hardware.md` §4). The part used by the Mattel
+//!    Intellivision has the AY-3-8910 generators behind another address
+//!    order; the board maps addresses to the register numbers used here.
+//!    Its level registers have six bits: bits 5:4 = 0 select the fixed
+//!    level, 3 the envelope, 2 and 1 the envelope code shifted right by one
+//!    and two places (provisional, U-4303). A tone period of zero counts
+//!    4096. Bytes read back as written.
+//! 8. **Port reads** (official \[1]). R7 bits 6 and 7 make port A and port
+//!    B outputs when set. An input port reads its pins, which the board
+//!    passes to the read call; the chip keeps no pin state.
 //!
 //! # Known unknowns
 //!
+//! - [U-4303](../../../docs/unknowns/U-4303-intv-ay-3-8914-level-envelope-and-dac.md) — AY-3-8914 level settings, read-back and DAC curve.
 //! - [U-1150](../../../docs/unknowns/U-1150-nes-ay-low-level-dac-and-phase.md) — loaded DAC curves, reset phase and zero-period cases.
 //! - [U-1151](../../../docs/unknowns/U-1151-nes-5b-decode-and-reset.md) — 5B reset and legacy board detection.
 //!
@@ -158,7 +170,7 @@ mod tests;
 
 pub use chip::{AyChip, AyOutput};
 pub use state::{
-    AyScalars, AySnapshot, AyVariant, VARIANT_AY38910, VARIANT_SUNSOFT_5B,
+    AyScalars, AySnapshot, AyVariant, VARIANT_AY38910, VARIANT_AY38914, VARIANT_SUNSOFT_5B,
     VARIANT_YM2149F_SEL_HIGH, VARIANT_YM2149F_SEL_LOW,
 };
 pub use tables::{AY_DAC_TABLE, YM_DAC_TABLE, channel_dac, reg_mask};

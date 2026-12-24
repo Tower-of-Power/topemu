@@ -13,10 +13,14 @@ pub const VARIANT_YM2149F_SEL_HIGH: u8 = 1;
 pub const VARIANT_YM2149F_SEL_LOW: u8 = 2;
 /// Snapshot wire tag for [`AyVariant::Sunsoft5b`] (fixed M2 divide-by-2, no GPIO).
 pub const VARIANT_SUNSOFT_5B: u8 = 3;
+/// Snapshot wire tag for [`AyVariant::Ay38914`].
+pub const VARIANT_AY38914: u8 = 4;
 
 pub(crate) const LFSR_SEED: u32 = 1;
 pub(crate) const LFSR_MASK: u32 = 0x1_ffff;
 pub(crate) const TONE_PERIOD_MAX: u16 = 0x0fff;
+/// Period an AY-3-8914 tone counter runs when its register holds zero.
+pub(crate) const TONE_PERIOD_ZERO_AY38914: u16 = 0x1000;
 pub(crate) const NOISE_PERIOD_MAX: u8 = 0x1f;
 pub(crate) const ENV_PERIOD_MAX_STANDALONE: u32 = 131_070;
 pub(crate) const ENV_PERIOD_MAX_5B: u32 = 65_535;
@@ -35,10 +39,13 @@ pub enum AyVariant {
     },
     /// Sunsoft 5B integrated PSG (fixed M2 divide-by-2, 32-step envelope/DAC, no GPIO).
     Sunsoft5b,
+    /// General Instrument AY-3-8914 (as the AY-3-8910, with 6-bit level registers and
+    /// tone period zero counting 4096). Registers keep the AY-3-8910 numbers.
+    Ay38914,
 }
 
 impl AyVariant {
-    /// Encodes this variant into its canonical snapshot tag (`0..=3`).
+    /// Encodes this variant into its canonical snapshot tag (`0..=4`).
     #[must_use]
     pub const fn to_tag(self) -> u8 {
         match self {
@@ -46,19 +53,21 @@ impl AyVariant {
             Self::Ym2149f { sel_low: false } => VARIANT_YM2149F_SEL_HIGH,
             Self::Ym2149f { sel_low: true } => VARIANT_YM2149F_SEL_LOW,
             Self::Sunsoft5b => VARIANT_SUNSOFT_5B,
+            Self::Ay38914 => VARIANT_AY38914,
         }
     }
 
-    /// Decodes a canonical snapshot variant tag (`0..=3`).
+    /// Decodes a canonical snapshot variant tag (`0..=4`).
     ///
     /// # Errors
-    /// Returns [`StateError::InvalidScalar`] when `tag` is outside `0..=3`.
+    /// Returns [`StateError::InvalidScalar`] when `tag` is outside `0..=4`.
     pub const fn from_tag(tag: u8) -> Result<Self, StateError> {
         match tag {
             VARIANT_AY38910 => Ok(Self::Ay38910),
             VARIANT_YM2149F_SEL_HIGH => Ok(Self::Ym2149f { sel_low: false }),
             VARIANT_YM2149F_SEL_LOW => Ok(Self::Ym2149f { sel_low: true }),
             VARIANT_SUNSOFT_5B => Ok(Self::Sunsoft5b),
+            VARIANT_AY38914 => Ok(Self::Ay38914),
             _ => Err(StateError::InvalidScalar),
         }
     }
@@ -69,11 +78,11 @@ impl AyVariant {
         matches!(self, Self::Ym2149f { sel_low: true } | Self::Sunsoft5b)
     }
 
-    /// Returns the maximum envelope code (`15` for `Ay38910`, `31` for `Ym2149f`/`Sunsoft5b`).
+    /// Returns the maximum envelope code (`15` for `Ay38910`/`Ay38914`, `31` for `Ym2149f`/`Sunsoft5b`).
     #[must_use]
     pub const fn env_max(self) -> u8 {
         match self {
-            Self::Ay38910 => 15,
+            Self::Ay38910 | Self::Ay38914 => 15,
             Self::Ym2149f { sel_low: _ } | Self::Sunsoft5b => 31,
         }
     }
@@ -82,8 +91,19 @@ impl AyVariant {
     #[must_use]
     pub(crate) const fn max_env_target(self) -> u32 {
         match self {
-            Self::Ay38910 | Self::Ym2149f { sel_low: _ } => ENV_PERIOD_MAX_STANDALONE,
+            Self::Ay38910 | Self::Ay38914 | Self::Ym2149f { sel_low: _ } => {
+                ENV_PERIOD_MAX_STANDALONE
+            }
             Self::Sunsoft5b => ENV_PERIOD_MAX_5B,
+        }
+    }
+
+    /// Returns the longest tone period in prescaled ticks.
+    #[must_use]
+    pub(crate) const fn max_tone_period(self) -> u16 {
+        match self {
+            Self::Ay38914 => TONE_PERIOD_ZERO_AY38914,
+            Self::Ay38910 | Self::Ym2149f { sel_low: _ } | Self::Sunsoft5b => TONE_PERIOD_MAX,
         }
     }
 
@@ -106,7 +126,7 @@ impl AyVariant {
 /// [`AySnapshot::cold`] or capture live state with [`crate::AyChip::snapshot`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct AySnapshot {
-    /// Encoded chip/clock variant tag (`0..=3`).
+    /// Encoded chip/clock variant tag (`0..=4`).
     #[id(1)]
     pub variant: u8,
     /// Full 8-bit latched register selector (retains upper nibble including invalid values).
@@ -121,7 +141,7 @@ pub struct AySnapshot {
     /// Internal `F`-clock prescaler residue (`0..=15`).
     #[id(5)]
     pub prescaler: u8,
-    /// Elapsed `÷8` tone prescaled ticks for channels A, B, and C (`0..=4094`).
+    /// Elapsed `÷8` tone prescaled ticks for channels A, B, and C (`0..=4094`, `0..=4095` on `Ay38914`).
     #[id(6)]
     pub tone_elapsed: [u16; 3],
     /// Tone square-wave output bits (`bit 0 = A`, `bit 1 = B`, `bit 2 = C`; `0..=7`).
@@ -199,7 +219,7 @@ impl AySnapshot {
         if self
             .tone_elapsed
             .iter()
-            .any(|&elapsed| elapsed >= TONE_PERIOD_MAX)
+            .any(|&elapsed| elapsed >= variant.max_tone_period())
             || self.tone_bits > TONE_BITS_MASK
             || self.noise_elapsed >= NOISE_PERIOD_MAX
             || self.lfsr == 0
