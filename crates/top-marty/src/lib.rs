@@ -305,9 +305,24 @@
 //! 55. **Buzzer.** Timer channel 2 sounds while the sound bit of port `0060h` is
 //!     set or the switch at `CFF98h` is on: a read there turns it on, a write
 //!     turns it off. `consensus` \[3]\[4].
+//! 56. **Sprite halves.** The engine draws into one half of page 1 and layer 1
+//!     shows the other, or the one of register 6 while the engine is off,
+//!     `consensus` \[3]\[4]. With the engine on, the halves change places at the
+//!     start of vertical sync, where bit 1 of port `044Ch` rises; bit 0 is the
+//!     half that the engine draws. An engine that is still busy there starts
+//!     nothing, and the shown half stays. `single-source (FMT)`.
+//! 57. **Sprite time.** A transfer clears the half in 59 µs and then takes
+//!     68.53 µs for each entry from the first to number 1023, whatever they
+//!     hold. The console was measured at 55 to 65 and 68.4 to 68.9 µs,
+//!     `single-source (FMT)`. So 242 entries fit in a field.
+//! 58. **Sprite registers.** Register 6 takes its bit in bit 7 and gives it in
+//!     bit 4, `single-source (FMT)`; its bit 3 is U-4742. The first entry and the enable count from
+//!     the next transfer on, `consensus` \[3]\[4]. The first two lines of the
+//!     half are the pattern that clears the rest, U-4702.
 //!
 //! # Known unknowns
 //!
+//! - U-4702: the first two lines of the sprite half.
 //! - U-4704: 24 and 31 kHz modes in the television field.
 //! - U-4705: exact dot clocks.
 //! - U-4706: the PCM chip marked RU6101MF.
@@ -325,6 +340,7 @@
 //! - U-4739: a status read of the FM chip right after a data write.
 //! - U-4740: control register of the electronic volume.
 //! - U-4741: the converter's queue when it is full or empty.
+//! - U-4742: bit 3 of sprite register 6.
 //!
 //! # References
 //!
@@ -337,18 +353,20 @@
 //!    `disc1-cpu-board/t14_timer2.c`, `disc5-pass-fail/c14_timer2.c`,
 //!    `disc5-pass-fail/c23_irq.c`, `disc5-pass-fail/c44_drive.c`,
 //!    `disc5-pass-fail/c310_errors.c`, `disc3-sound-cd/t33_ym.c`,
-//!    `disc3-sound-cd/t313_irq.c`.
+//!    `disc3-sound-cd/t313_irq.c`, `disc2-video/t29_sprite.c`,
+//!    `disc2-video/t210_regs.c`, `disc5-pass-fail/c29_sprite.c`,
+//!    `disc5-pass-fail/c210_regs.c`.
 //! 3. Geartowns, commit `c2fcd462`: `system/memory.cpp`,
 //!    `system/machine_profiles.h`, `system/system_control.cpp`,
 //!    `system/io.cpp`, `system/pit.cpp`, `system/pic.cpp`,
-//!    `system/upd71071.cpp`, `cdrom/cdrom.cpp`, `video/video.cpp`,
+//!    `system/upd71071.cpp`, `cdrom/cdrom.cpp`, `video/video.cpp`, `video/sprite.cpp`,
 //!    `audio/ym3438.cpp`, `audio/rf5c68.cpp`, `audio/audio.cpp`,
 //!    `audio/audio_inline.h`.
 //! 4. `Marty_MiSTer`, commit `06075787`: `rtl/mainboard/towns_memmap.sv`,
 //!    `rtl/mainboard/marty_mainboard.sv`, `rtl/cdrom/towns_cdc.sv`,
 //!    `rtl/cdrom/cd_sub_mpu.sv`, `rtl/gatearray/towns_crtc.sv`,
 //!    `rtl/gatearray/towns_audio_mixer.sv`, `rtl/chips/rf5c68/rf5c68.sv`,
-//!    `rtl/mainboard/towns_intctrl.sv`.
+//!    `rtl/mainboard/towns_intctrl.sv`, `rtl/gatearray/towns_sprite.sv`.
 //! 5. MAME, commit `938df4c2`: `fujitsu/fmtowns.cpp`, console memory map and
 //!    firmware digests.
 //!
@@ -379,6 +397,7 @@ pub mod mixer;
 pub mod pcm;
 pub mod port;
 pub mod sound;
+pub mod sprite;
 pub mod system;
 pub mod timers;
 pub mod video;
