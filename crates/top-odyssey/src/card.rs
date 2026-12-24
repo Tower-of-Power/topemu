@@ -397,13 +397,14 @@ pub mod flag {
     /// Pin 12 is on the supply net: 39 kΩ more into the wall's position
     /// divider, which moves it to the left.
     pub const WALL_POSITION_BIAS: u16 = 1 << 3;
-    /// Pin 16 is on the supply net: 820 kΩ beside about 50 to 77 kΩ in the
-    /// wall's width network, a slightly thinner wall. Not modelled.
+    /// Pin 16 is on the supply net: 820 kΩ (BK12: 270 kΩ) beside the wall's
+    /// width network, a slightly thinner wall.
     pub const WALL_WIDTH_BIAS: u16 = 1 << 4;
     /// A custom card joins the crowbar node to something that is not one
     /// coincidence. No trigger is derived from it.
     pub const CROWBAR_NODE_UNRESOLVED: u16 = 1 << 5;
-    /// Link 42-44: the ball's height follows ENGLISH about twice as fast.
+    /// Link 42-44: a second resistor beside R9, and the ball's height follows
+    /// ENGLISH a little faster.
     pub const ENGLISH_SECOND: u16 = 1 << 6;
     /// Link 26-28: player 2 glides along the line.
     pub const GLIDE_HORIZONTAL: u16 = 1 << 7;

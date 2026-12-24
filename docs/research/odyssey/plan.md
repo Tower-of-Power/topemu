@@ -106,8 +106,8 @@ double-ended card, an experiment) is then free.
 
 **D8. Board profiles are named, and only one is implemented first.**
 `Blak1972Run1`, `BlakRun2` (default), `Bk12`, and `Export50Hz`. Only
-`BlakRun2` gets parameters in the first pass; the others refuse to start
-until their tables exist (U-4249). Rejected: one "generic" Odyssey that
+`BlakRun2` got parameters in the first pass. T19 added `Blak1972Run1` and
+`Bk12`; `Export50Hz` refuses to start until a schematic exists (U-4249). Rejected: one "generic" Odyssey that
 mixes values of several runs.
 
 **D9. Knobs are absolute positions with a stored value.** A real knob

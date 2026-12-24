@@ -12,11 +12,10 @@
 //!    times the series resistance in parallel with the shunt, and its
 //!    target is the source voltage divided by the same two resistors. This
 //!    is our reading of the printed parts, not a measured curve: it
-//!    ignores the output resistance of the flip-flop and of the 100 kΩ
-//!    ENGLISH control (U-4244).
+//!    ignores the output resistance of the flip-flop (U-4244).
 //! 2. The generator input is a load. Once per sync it gives back the
 //!    charge of its timing capacitor, which on average is a resistor to
-//!    4.25 V: about 34 kΩ on HORIZ IN and 86 kΩ on VERT IN
+//!    4.25 V: about 34 kΩ on HORIZ IN and 90 kΩ on VERT IN on BLAK
 //!    ([`crate::derived`]). With it the horizontal node settles between
 //!    0.6 and 4.9 V at the fast end of SPEED and between 1.1 and 4.0 V at
 //!    the slow end; the manual prints 1.5 to 4.5 V (U-4244).
@@ -34,6 +33,14 @@
 //!    items 1 and 2 and share their uncertainty (U-4244).
 //! 6. SPEED moves both the time constant and the target. Turning it in
 //!    flight bends the path from that line on; the voltage never jumps.
+//! 7. The ENGLISH wiper is not a stiff source: up to 30 kΩ of its own
+//!    control stand before R9, so the ball's height follows ENGLISH with
+//!    about 1.2 s on BLAK. The second resistor of cards 3 and 7 (R14
+//!    beside R9) takes a tenth off that.
+//! 8. On BK12 a divider (R56 12 kΩ to the supply, R55 15 kΩ to ground)
+//!    stands on card pin 44, where R14 ends. It always loads the vertical
+//!    node. The ball's height then ranges over the picture and hardly past
+//!    it, and it answers in about 0.3 to 0.4 s. Pin 40 is not connected.
 
 use crate::{derived, timing::rc_ticks};
 
@@ -92,7 +99,11 @@ pub struct BallNetwork {
     pub english_ohms: u32,
     /// R14, a second resistor beside R9 when the card links pins 42 and 44.
     pub english_second_ohms: u32,
-    /// R8, from the vertical capacitor to card pin 40.
+    /// Divider on card pin 44: its open voltage and source resistance.
+    /// Zero ohms: there is none.
+    pub bias_mv: u16,
+    pub bias_ohms: u32,
+    /// R8, from the vertical capacitor to card pin 40. Zero: not connected.
     pub english_pull_ohms: u32,
     /// C4, the vertical capacitor, in microfarads.
     pub vertical_uf: u32,
@@ -116,6 +127,8 @@ impl BallNetwork {
         horizontal_uf: 220,
         english_ohms: 8_200,
         english_second_ohms: 6_800,
+        bias_mv: 0,
+        bias_ohms: 0,
         english_pull_ohms: 4_700,
         vertical_uf: 47,
         horizontal_load_ohms: derived::HORIZONTAL_LOAD_OHMS,
@@ -123,6 +136,21 @@ impl BallNetwork {
         load_mv: derived::LOAD_MV,
         drive_low_mv: 400,
         drive_high_mv: 5_400,
+    };
+
+    /// BK12 master board (service manual 6500-11, 6500-12).
+    pub const BK12: Self = Self {
+        series_ohms: 1_000,
+        english_ohms: 10_000,
+        // 6.2 V through 12 kΩ, 15 kΩ to ground.
+        bias_mv: 3_444,
+        bias_ohms: 6_667,
+        english_pull_ohms: 0,
+        horizontal_load_ohms: derived::bk12::HORIZONTAL_LOAD_OHMS,
+        vertical_load_ohms: derived::bk12::VERTICAL_LOAD_OHMS,
+        load_mv: derived::bk12::LOAD_MV,
+        drive_high_mv: 6_000,
+        ..Self::BLAK
     };
 
     /// Series resistance for a SPEED position, 0 (fastest) to 65,535.
@@ -151,36 +179,50 @@ impl BallNetwork {
     }
 
     fn horizontal_node(&self, source_mv: u16, speed: u16) -> (u16, u64) {
-        self.node(
-            source_mv,
-            siemens(self.series_for(speed)),
-            siemens(u64::from(self.shunt_ohms)),
-            siemens(u64::from(self.horizontal_load_ohms)),
-        )
+        node(&[
+            (source_mv, self.series_for(speed)),
+            (0, u64::from(self.shunt_ohms)),
+            (self.load_mv, u64::from(self.horizontal_load_ohms)),
+        ])
     }
 
-    /// Voltage and source resistance of a capacitor's node between a source,
-    /// a path to ground and the load, given as conductances.
-    fn node(&self, source_mv: u16, series: u64, ground: u64, load: u64) -> (u16, u64) {
-        let total = (series + ground + load).max(1);
-        let current = u64::from(source_mv) * series + u64::from(self.load_mv) * load;
-        (
-            u16::try_from(current / total).unwrap_or(u16::MAX),
-            PICO / total,
-        )
-    }
-
-    /// Target and time constant of the vertical node for an ENGLISH wiper
-    /// voltage. `second` puts R14 beside R9; `pulled` grounds R8.
+    /// Target and time constant of the vertical node for an open ENGLISH
+    /// wiper of `wiper_mv` behind `wiper_ohms`. `second` is the card link
+    /// 42-44, which puts R14 beside R9; `pulled` grounds R8.
     #[must_use]
-    pub fn vertical(&self, wiper_mv: u16, second: bool, pulled: bool) -> (u16, u64) {
-        let when = |on, ohms| if on { siemens(u64::from(ohms)) } else { 0 };
-        let (target, ohms) = self.node(
-            wiper_mv,
-            when(true, self.english_ohms) + when(second, self.english_second_ohms),
-            when(pulled, self.english_pull_ohms),
-            when(true, self.vertical_load_ohms),
-        );
+    pub fn vertical(
+        &self,
+        wiper_mv: u16,
+        wiper_ohms: u64,
+        second: bool,
+        pulled: bool,
+    ) -> (u16, u64) {
+        let first = u64::from(self.english_ohms);
+        let other = u64::from(self.english_second_ohms);
+        let bias = u64::from(self.bias_ohms);
+        let (english, biased) = if second {
+            // The wiper and the divider of pin 44 meet at the card.
+            let (mv, ohms) = node(&[(wiper_mv, wiper_ohms), (self.bias_mv, bias)]);
+            ((mv, ohms + first * other / (first + other).max(1)), OPEN)
+        } else {
+            let biased = if bias == 0 {
+                OPEN
+            } else {
+                (self.bias_mv, bias + other)
+            };
+            ((wiper_mv, wiper_ohms + first), biased)
+        };
+        let pull = if pulled {
+            u64::from(self.english_pull_ohms)
+        } else {
+            0
+        };
+        let (target, ohms) = node(&[
+            english,
+            biased,
+            (0, pull),
+            (self.load_mv, u64::from(self.vertical_load_ohms)),
+        ]);
         (target, rc_ticks(ohms, u64::from(self.vertical_uf)))
     }
 }
@@ -188,8 +230,24 @@ impl BallNetwork {
 /// Conductances are in picosiemens, so that they stay integers.
 const PICO: u64 = 1_000_000_000_000;
 
-fn siemens(ohms: u64) -> u64 {
-    PICO / ohms.max(1)
+/// A branch that is not there. Zero ohms stands for an open branch.
+const OPEN: (u16, u64) = (0, 0);
+
+/// Voltage and source resistance of a node fed by several branches, each a
+/// voltage in millivolts behind a resistance in ohms.
+fn node(branches: &[(u16, u64)]) -> (u16, u64) {
+    let (current, total) = branches
+        .iter()
+        .filter(|(_, ohms)| *ohms != 0)
+        .map(|(mv, ohms)| (u64::from(*mv), PICO / ohms))
+        .fold((0, 0), |(current, total), (mv, siemens)| {
+            (current + mv * siemens, total + siemens)
+        });
+    let total = total.max(1);
+    (
+        u16::try_from(current / total).unwrap_or(u16::MAX),
+        PICO / total,
+    )
 }
 
 /// The two capacitor voltages of the ball.
@@ -212,7 +270,10 @@ impl BallDrive {
 #[cfg(test)]
 mod tests {
     use super::{BallNetwork, Lag, NANOVOLTS_PER_MILLIVOLT};
-    use crate::timing::{LINE_TICKS, TICKS_PER_SECOND, rc_ticks};
+    use crate::{
+        controls::{ControlCircuit, PlayerUnit},
+        timing::{LINE_TICKS, TICKS_PER_SECOND, rc_ticks},
+    };
 
     /// The picture's horizontal range on the control voltage, right to left.
     const RIGHT_MV: u16 = 1_800;
@@ -333,17 +394,47 @@ mod tests {
     }
 
     #[test]
-    fn the_second_english_resistor_halves_the_lag_and_the_pull_lowers_the_ball() {
+    fn the_second_english_resistor_shortens_the_lag_and_the_pull_lowers_the_ball() {
         let network = BallNetwork::BLAK;
-        let (plain, slow) = network.vertical(3_000, false, false);
-        let (second, fast) = network.vertical(3_000, true, false);
-        // The load of the generator lifts both a little.
-        assert_eq!((plain, second), (3_109, 3_051));
-        assert!(fast * 2 < slow && fast * 9 > slow * 4);
-        // 4.7 kΩ against 8.2 kΩ, and the load.
-        let (pulled, quick) = network.vertical(3_000, false, true);
-        assert_eq!(pulled, 1_199);
-        assert!(quick < slow);
+        let (plain, slow) = network.vertical(3_000, 30_000, false, false);
+        let (second, fast) = network.vertical(3_000, 30_000, true, false);
+        // 38.2 kΩ, or 33.7 kΩ, against the 90.3 kΩ of the generator.
+        assert_eq!((plain, second), (3_371, 3_339));
+        assert!(fast < slow && fast * 10 > slow * 9);
+        // 4.7 kΩ to ground beside them.
+        let (pulled, quick) = network.vertical(3_000, 30_000, false, true);
+        assert_eq!(pulled, 502);
+        assert!(quick * 5 < slow);
+    }
+
+    #[test]
+    fn bk12_keeps_the_ball_near_the_picture_and_ignores_pin_40() {
+        let network = BallNetwork::BK12;
+        let circuit = ControlCircuit::BK12;
+        let (top, bottom) = circuit.vertical_mv;
+        for second in [false, true] {
+            let height = |english| {
+                let unit = PlayerUnit {
+                    english,
+                    ..PlayerUnit::CENTRED
+                };
+                let (mv, ohms) = (unit.english_mv(&circuit), unit.english_ohms(&circuit));
+                let settled = network.vertical(mv, ohms, second, false);
+                assert_eq!(settled, network.vertical(mv, ohms, second, true));
+                assert!(settled.1 < TICKS_PER_SECOND / 2);
+                settled.0
+            };
+            let (low, high) = (height(0), height(u16::MAX));
+            assert!(high < top && high > top - 500, "{high}");
+            assert!(low < bottom && low > bottom - 700, "{low}");
+        }
+        // The flip-flop still throws the ball past both sides.
+        let (left, right) = circuit.horizontal_mv;
+        for speed in [0, u16::MAX] {
+            assert!(network.horizontal_target(true, speed) > left);
+            assert!(network.horizontal_target(false, speed) < right);
+        }
+        assert!(network.horizontal_tau(0) * 2 < BallNetwork::BLAK.horizontal_tau(0));
     }
 
     #[test]
