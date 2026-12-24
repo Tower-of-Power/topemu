@@ -14,6 +14,9 @@
 //! |---|---|
 //! | [`step`] | steps of a processor that can stop at any tick |
 //! | [`processor`] | the 386SX as such a processor |
+//! | [`board`] | the devices, their time, their interrupt lines, the cycles of the processor |
+//! | `video` | the video devices and the picture that they make |
+//! | [`machine`] | the console: boundaries, reset, halt, a run to a target |
 //!
 //! # Behaviour
 //!
@@ -22,11 +25,20 @@
 //!    target, and the next run makes the same step again, with those calls
 //!    answered from a record. A device sees each access once, at its own tick.
 //!    The rules are in [`step`].
+//! 2. **Schedule.** A device runs when a cycle can observe or change it, and
+//!    when an interrupt line can change. The rules are in [`board`] and
+//!    [`machine`].
+//! 3. **Picture and sound.** A run gives strips of picture lines and sample
+//!    pairs to a [`board::Sink`]. The rules are in `video` and in
+//!    [`top_marty::mixer`].
 //!
 //! # Not here yet
 //!
-//! The assembly of the board and its scheduler, the bus owners beside the
-//! processor, the state file and the session.
+//! - The bus owners beside the processor: the DMA cycles, the time that sprites
+//!   and video memory take from it.
+//! - A disc, a disk, an IC card and a keyboard.
+//! - A reset of the whole board. Only the processor can be reset.
+//! - The state file and the session.
 //!
 //! # References
 //!
@@ -41,8 +53,14 @@
 
 extern crate alloc;
 
+pub mod board;
+pub mod machine;
 pub mod processor;
 pub mod step;
+mod video;
+
+#[cfg(test)]
+mod testing;
 
 #[cfg(test)]
 mod tests {
