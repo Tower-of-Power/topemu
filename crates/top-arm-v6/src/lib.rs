@@ -9,6 +9,7 @@
 //!
 //! - [`psr`]: the status-register fields that did not exist in `ARMv4T`.
 //! - [`decode`]: one row per added instruction (mask, value, first architecture level).
+//! - [`disasm`]: the text of the added instructions, for debuggers.
 //! - [`sat`]: saturating arithmetic and the sticky Q flag.
 //! - [`simd`]: the parallel add and subtract family and the GE flags.
 //! - [`bits`]: byte reversal, extension, packing, selection, absolute differences.
@@ -73,6 +74,7 @@
 
 pub mod bits;
 pub mod decode;
+pub mod disasm;
 pub mod mul;
 pub mod psr;
 pub mod sat;
