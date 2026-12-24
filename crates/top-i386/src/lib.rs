@@ -13,7 +13,8 @@
 //! behind a 16-bit data bus and a 24-bit address bus \[2]: software sees no
 //! other difference than the component number at reset. The crate knows no
 //! console: the board supplies memory, ports, interrupts and wait states
-//! through [`Bus`].
+//! through [`Bus`]. The 16-bit address forms and the flag arithmetic come from
+//! `top-x86`, which every 8086-family processor of the project shares.
 //!
 //! # Modules
 //!
@@ -125,7 +126,6 @@ pub mod exception;
 pub mod paging;
 pub mod regs;
 pub mod table;
-mod x86;
 
 pub use bus::{Bus, Cycle, Purpose, Reply, cycles};
 pub use decode::{Instruction, Source, Stop, decode};
