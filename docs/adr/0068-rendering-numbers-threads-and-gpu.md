@@ -199,7 +199,9 @@ be found, not tolerated.
     `Diagnostic::FloatMode`. After it the runtime takes no rewind capture.
   - *A movie that is being recorded* keeps everything up to the last cut before
     that run, and is closed there as a valid, shorter movie. Input of the failed
-    run is not in it.
+    run is not in it. If the player stops it before going back, it has no state
+    hash at its last cut, because the machine may be damaged. Its playback then
+    ends as unchecked (ADR-0042), not as reproduced.
 - **F4. Who may restore the mode.** A crate that calls foreign code on a thread
   of the core puts the mode back before it returns to Rust: `top-libretro-host`,
   the video backends and `top-platform-sdl`. `top-libretro`, whose thread belongs

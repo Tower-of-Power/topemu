@@ -704,5 +704,9 @@ fn a_movie_stopped_after_a_wrong_float_mode_is_a_shorter_valid_one() {
     rig.run(1);
     let movie = rig.stop();
     assert_eq!(movie.end, 5);
-    assert_eq!(replay(&movie, false), REPRODUCED);
+    let input = |record: &&Record| matches!(record, Record::Input { .. });
+    assert_eq!(movie.log.records().iter().filter(input).count(), 1);
+    // The machine cannot be trusted to give the hash of the last cut, so the
+    // movie has no anchor there and its playback claims nothing.
+    assert_eq!(replay(&movie, false), MovieEvent::Ended(Outcome::Unchecked));
 }
