@@ -93,6 +93,8 @@ pub use gba::{GbaSession, link::GbaLinkSession};
 mod gg_pair;
 pub use gg_pair::{GG_AUDIO_FOCUS_KEY, GgPairSession, GgSeatDigests};
 mod cd_rewind;
+pub mod coleco;
+pub use coleco::ColecoSession;
 mod hd;
 mod hosted_rewind;
 pub use hosted_rewind::{HostedRewindPicture, HostedRewindRing};
