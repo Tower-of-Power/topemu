@@ -4,7 +4,7 @@
 - **Date:** 2026-12-23
 - **Slug:** `zeebo`. Unknown range: U-5400..U-5499.
 - **Input:** [the research note](README.md). Section numbers below (§) refer to it.
-- **Status:** the epic is #2817. Issues exist for milestone 1 only (§4, last table): the parts that serve other systems too or wait for no answer. The skeleton crates are `top-gles1`, `top-brew` and `top-zeebo`; `top-arm-v6` is now the module `v6` of `top-arm`. All 35 are done. Q-B is answered (§1). Q-A and Q-C are with the owner, and Q-A gates checkpoint C0.
+- **Status:** the epic is #2817. Issues exist for milestone 1 only (§4, last table): the parts that serve other systems too or wait for no answer. The skeleton crates are `top-gles1`, `top-brew` and `top-zeebo`; `top-arm-v6` is now the module `v6` of `top-arm`. All 35 are done. Q-B is answered (§1). Q-A and Q-C are with the owner, and Q-A gates checkpoint C0. **Paused on 2026-12-24:** ADR-0072 has its steps 1 to 4, and step 5 (the ARMv6 instructions) is the next one. ADR-0073 (#3417) is not started. No machine crate exists, and no Zeebo program has run.
 
 **Read this first.** This is the hardest system on the list, and most of it is not hardware emulation. The console is a phone chipset running a closed operating environment; its games are native ARM programs that call that environment and OpenGL ES through tables of function pointers (§3). Nothing below the application interface is publicly documented (§5), no open reference emulator exists (§8), no test suite exists (§9), and the library has no public, verifiable inventory (§11). The plan is therefore ordered as research gates with go / no-go checkpoints, and for a long time the deliverables are specifications, tables and test applets, not a playable machine.
 
