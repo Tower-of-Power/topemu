@@ -733,6 +733,19 @@ came with step 3.
   does; 5, which changes `Level::Rumble` in `top-bus` under the Game Boy
   families; and 8, the bench. Step 1 needs none.
 
+Note of 2026-12-24, on what is next. Steps 1 to 4 and 7 are done (#3884, #3923,
+#3939, #4043, #4128 and #4251). The other steps have not started, and nothing
+here depends on their order except where the list above says so.
+
+- **Step 6 is next** when this work goes on. Until then a pointer still arrives
+  as `Gun` (§5).
+- **Step 5** gives a declared motor a host. The PlayStation and the Nintendo
+  64 declare motors that need it.
+- **Step 8** lets a light probe see a picture on a bench. Until then it is dark
+  there.
+- **Step 9** also brings a unit in a socket into `Status::ports`, which holds
+  the ports and the console only.
+
 ## Consequences
 
 - A new system writes a table of its controls and one function from
