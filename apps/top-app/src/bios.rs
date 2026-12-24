@@ -988,11 +988,13 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         ]
         .into_iter()
         .any(|slot| key == slot.key()),
+        System::Coleco => key == Slot::ColecoBios.key(),
         System::Lynx => key == Slot::LynxBoot.key(),
         System::Gamecom => key == Slot::GamecomInternal.key() || key == Slot::GamecomSystem.key(),
         System::Odyssey2 => key.starts_with("odyssey2-"),
         System::Channelf => slot(key).is_some_and(|slot| channelf::SLOTS.contains(&slot)),
         System::Intellivision => slot(key).is_some_and(|slot| intv::image(slot).is_some()),
+        System::Psx => slot(key).is_some_and(Slot::is_psx),
         System::Jaguar => jag::Slot::from_key(key).is_some_and(jag::Slot::cartridge),
         System::JaguarCd => jag::Slot::from_key(key).is_some_and(jag::Slot::disc),
         System::PcEngineLd => key == pceld::BIOS,
@@ -1009,6 +1011,8 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
     }
 }
 
+/// The rows of one system, without a player's settings.
+#[cfg(test)]
 pub(crate) fn scoped_page(full: &BiosPage, system: top_ui::game_list::System) -> BiosPage {
     filtered(full, |key| bios_row_belongs_to(system, key))
 }
@@ -1021,7 +1025,7 @@ pub(crate) fn shown_page(
     config: &Config,
 ) -> BiosPage {
     let voice = crate::launch::odyssey2::voice_in_use(config);
-    let voice_slot = |key| {
+    let voice_slot = |key: &str| {
         top_content::firmware::odyssey2::VOICE_SLOTS
             .iter()
             .any(|slot| slot.key() == key)
@@ -1060,6 +1064,7 @@ fn filtered(full: &BiosPage, keep: impl Fn(&str) -> bool) -> BiosPage {
     }
 }
 
+#[allow(clippy::too_many_lines)] // One row for each slot.
 pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
     match slot {
         Slot::Tmss => (
@@ -1091,6 +1096,7 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
             "Atari XEGS combined firmware",
             "Verified 32 KiB ROM containing the game, BASIC and OS.",
         ),
+        Slot::ColecoBios => ("ColecoVision BIOS", "Needed to run ColecoVision games."),
         Slot::LynxBoot => (
             "Atari Lynx boot ROM",
             "Required for stock Atari Lynx cartridges.",
@@ -1132,6 +1138,18 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
         Slot::IntvGrom => (
             "Intellivision graphics ROM",
             "Needed to run games on every Intellivision model.",
+        ),
+        Slot::PsxJapan => (
+            "PlayStation BIOS · Japan",
+            "Needed to run Japanese PlayStation discs.",
+        ),
+        Slot::PsxAmerica => (
+            "PlayStation BIOS · North America",
+            "Needed to run North American PlayStation discs.",
+        ),
+        Slot::PsxEurope => (
+            "PlayStation BIOS · Europe",
+            "Needed to run European PlayStation discs.",
         ),
         Slot::ChannelfFirst => (
             "Channel F first firmware ROM",

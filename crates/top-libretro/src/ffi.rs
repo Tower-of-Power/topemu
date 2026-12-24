@@ -307,6 +307,7 @@ impl Core {
                 | Family::Atari8Bit
                 | Family::Gamecom
                 | Family::Intellivision
+                | Family::Psx
                 | Family::VirtualBoy
                 | Family::NeoGeoPocket
                 | Family::NeoGeoPocketColor
@@ -319,6 +320,7 @@ impl Core {
                 | Family::Fds
                 | Family::GameBoyAdvance
                 | Family::Atari7800
+                | Family::Coleco
                 | Family::PcEngine
                 | Family::SuperGrafx
                 | Family::Jaguar

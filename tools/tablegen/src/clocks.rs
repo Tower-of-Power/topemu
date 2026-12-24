@@ -438,9 +438,13 @@ fn row_of(form: &Form, path: &str) -> Result<(String, String, i32)> {
         "TRAPV" if path == "V=0" => return plain(name, "no-trap"),
         "TRAPV" | "@trapV" => return plain("TRAPV", "trap"),
         "RTE" if path == "formatShort" => return plain(name, "short"),
-        // Not printed: the read of the format word, then the time of an illegal
-        // instruction.
-        "RTE" => ("exception".into(), "illegal".into(), BUS),
+        "RTE" if path == "longReturn" => return plain(name, "long,no-rerun"),
+        // Not printed: the reads of the refused frame, then the time of an
+        // illegal instruction.
+        "RTE" => {
+            let reads = if path == "longRerun" { 2 } else { 1 };
+            ("exception".into(), "illegal".into(), reads * BUS)
+        }
         // Lines A and F are not printed either.
         "ILLEGAL" | "lineA" | "lineF" | "@illegal" | "@lineA" | "@lineF" => {
             return exception("illegal");

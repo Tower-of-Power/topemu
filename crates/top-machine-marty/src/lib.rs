@@ -18,6 +18,8 @@
 //! | `video` | the video devices and the picture that they make |
 //! | [`machine`] | the console: boundaries, reset, halt, a run to a target |
 //! | [`state`] | what a state holds, its checks, and the identity of a launch |
+//! | [`run`] | the console on the kernel |
+//! | [`output`] | picture and sound for the host |
 //!
 //! # Behaviour
 //!
@@ -31,20 +33,24 @@
 //!    [`machine`].
 //! 3. **Picture and sound.** A run gives strips of picture lines and sample
 //!    pairs to a [`board::Sink`]. The rules are in `video` and in
-//!    [`top_marty::mixer`].
+//!    [`top_marty::mixer`]. [`output`] turns them into the fields of ADR-0063.
 //! 4. **State.** A state can be taken between any two runs, also inside an
 //!    instruction. Its blocks are 2.7 MiB, so by ADR-0071 section 5 rewind is on
 //!    by default. The rules are in [`state`].
+//! 5. **Battery.** [`Launch`] takes what the battery kept of the settings memory,
+//!    the backup memory and the clock. At a cut [`machine::Machine::memory`] and
+//!    [`machine::Machine::clock`] give it back. None of it is part of the
+//!    identity: a state brings its own.
 //!
 //! # Not here yet
 //!
 //! - A disc, a disk, an IC card and a keyboard.
 //! - A reset of the whole board. Only the processor can be reset.
-//! - The console on the kernel, and the session.
+//! - The session.
 //!
 //! # References
 //!
-//! 1. `docs/adr/0055-fm-towns-marty-family.md`, sections 2 to 5.
+//! 1. `docs/adr/0055-fm-towns-marty-family.md`, sections 2 to 6.
 //! 2. The headers of the crates named above, with their citations.
 #![no_std]
 #![forbid(unsafe_code)]
@@ -61,10 +67,25 @@ pub const BEHAVIOUR_EPOCH: u16 = 1;
 
 pub mod board;
 pub mod machine;
+pub mod output;
 pub mod processor;
+pub mod run;
 pub mod state;
 pub mod step;
 mod video;
+
+pub use board::Launch;
+pub use machine::Machine;
+pub use output::{FIELD_CODES, FIELD_ROWS, FieldTarget};
+pub use run::{Marty, MartyExt, PowerOnError};
+pub use top_marty::{
+    MACHINE_TAG,
+    firmware::Part,
+    memory::{Battery, Roms},
+    pad::{Buttons, Unit},
+    rtc::{Kept, KeptClock, Start},
+    system::blank_serial_rom,
+};
 
 #[cfg(test)]
 mod testing;

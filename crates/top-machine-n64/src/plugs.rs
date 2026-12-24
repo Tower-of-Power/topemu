@@ -70,8 +70,12 @@ impl PakState {
         self.kind <= kind::RUMBLE
     }
 
-    pub(crate) const fn motor(self) -> bool {
-        self.kind == kind::RUMBLE && self.rumble.motor
+    pub(crate) const fn motor(self) -> Option<bool> {
+        if self.kind == kind::RUMBLE {
+            Some(self.rumble.motor)
+        } else {
+            None
+        }
     }
 }
 
@@ -157,6 +161,31 @@ impl Plugs {
             None => bytes.fill(0),
         });
         Ok(())
+    }
+
+    /// Plugs in what another console has in its controller ports. The
+    /// controllers and the Rumble Paks lose their power.
+    pub(crate) fn keep(&mut self, before: &Self) {
+        for (port, controller) in before.controllers.iter().enumerate() {
+            self.controllers[port] = controller.map(|before| {
+                let mut controller = Controller {
+                    buttons: before.buttons,
+                    stick_x: before.stick_x,
+                    stick_y: before.stick_y,
+                    ..Controller::default()
+                };
+                controller.set_pak(before.pak_present);
+                controller
+            });
+            self.paks[port] = PakState {
+                kind: before.paks[port].kind,
+                rumble: RumblePak::default(),
+            };
+            let contents = before.pak_memory[port].bytes();
+            let _ = with_block(&mut self.pak_memory[port], |bytes| {
+                bytes.copy_from_slice(contents);
+            });
+        }
     }
 
     /// The bytes of the Controller Pak in a port, if there is one.

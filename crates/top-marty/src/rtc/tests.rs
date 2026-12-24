@@ -84,8 +84,8 @@ fn a_date_goes_in_and_comes_back() {
 fn the_clock_starts_at_a_date_or_goes_on() {
     let date = CivilTime::new(CivilTime::Y2000.seconds() + 26 * 366 * 86_400 + 12_345).unwrap();
     let mut rtc = Rtc::new(Start::Date(date));
-    let registers = rtc.registers();
-    for start in [Start::Date(date), Start::Kept { registers, away: 0 }] {
+    let chip = rtc.kept();
+    for start in [Start::Date(date), Start::Kept { chip, away: 0 }] {
         let mut rtc = Rtc::new(start);
         rtc.advance(SECOND - 1);
         assert_eq!(rtc.time(), date.civil().into());
@@ -94,13 +94,19 @@ fn the_clock_starts_at_a_date_or_goes_on() {
         assert_eq!(rtc.time(), next.civil().into());
     }
     rtc.advance(SECOND * 7 / 2);
-    let registers = rtc.registers();
+    let chip = rtc.kept();
     let away = 40 * 86_400 + 3;
-    let kept = Rtc::new(Start::Kept { registers, away });
+    let mut kept = Rtc::new(Start::Kept { chip, away });
     let expected = CivilTime::new(date.seconds() + 3 + away).unwrap();
     assert_eq!(kept.time(), expected.civil().into());
     assert_eq!(kept.validate(0), Ok(()));
     assert_eq!((rtc.date_writes(), kept.date_writes()), (0, 0));
+    // The second that was running when the power went is not lost.
+    kept.advance(SECOND * 2 / 5);
+    assert_eq!(kept.time(), expected.civil().into());
+    kept.advance(SECOND * 3 / 5);
+    let next = CivilTime::new(expected.seconds() + 1).unwrap();
+    assert_eq!(kept.time(), next.civil().into());
 }
 
 #[test]
@@ -246,4 +252,49 @@ fn a_loaded_state_must_have_the_time_of_the_machine() {
     assert!(rtc.validate(SECOND / 2 + 1).is_err());
     rtc.write(0x80, 0x81);
     assert_eq!(rtc.validate(SECOND / 2), Ok(()));
+}
+
+#[test]
+fn the_kept_part_goes_there_and_back() {
+    // 24 December 2026, 23:59:58, a Thursday.
+    let digits = [8, 5, 9, 5, 3, 0b1010, 4, 4, 2, 2, 1, 6, 2];
+    let mut kept = KeptClock {
+        chip: Kept {
+            digits,
+            divider: 0x1234,
+            armed: true,
+        },
+        stamp: 0x0102_0304_0506_0708,
+    };
+    let mut expected = [
+        1, 8, 5, 9, 5, 3, 10, 4, 4, 2, 2, 1, 6, 2, 0x12, 0x34, 1, 2, 3, 4, 5, 6, 7, 8,
+    ];
+    assert_eq!(kept.encode(), expected);
+    assert_eq!(KeptClock::decode(&expected), Some(kept));
+    let start = Rtc::new(Start::Kept {
+        chip: kept.chip,
+        away: 0,
+    });
+    assert_eq!((start.registers(), start.kept()), (digits, kept.chip));
+
+    let changed = |at: usize, value| {
+        let mut bytes = expected;
+        bytes[at] = value;
+        KeptClock::decode(&bytes)
+    };
+    assert_eq!(changed(0, 2), None, "another version");
+    assert_eq!(changed(1, 16), None, "not a digit");
+    assert_eq!(
+        changed(11, 2),
+        None,
+        "a bit that the register does not have"
+    );
+    assert_eq!(KeptClock::decode(&[]), None);
+    assert_eq!(KeptClock::decode(&expected[..23]), None);
+    assert_eq!(KeptClock::decode(&[&expected[..], &[0]].concat()), None);
+
+    kept.chip.armed = false;
+    expected[14] = 0x92;
+    assert_eq!(kept.encode(), expected);
+    assert_eq!(KeptClock::decode(&expected), Some(kept));
 }
