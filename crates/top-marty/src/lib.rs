@@ -197,8 +197,8 @@
 //!     read back. Register 0 selects the layers: with bit 4 set, `1` is 16
 //!     colours and `3` direct colour in the two bits of each layer; with bit 4
 //!     clear, `Ah` is 256 colours and `Fh` direct colour. Other values turn the
-//!     layer off. `single-source (Geartowns)`. Port `FDA0h` has two bits for
-//!     each layer, and one of them shows it, `consensus` \[3]\[4].
+//!     layer off. `single-source (Geartowns)`. Port `FDA0h` has bits 3 and 2 for
+//!     layer 0, 1 and 0 for layer 1; one of the two shows it, `consensus` \[3]\[4].
 //! 35. **Palette ports.** Bits 5 and 4 of output control register 1 select the
 //!     palette: `0` and `2` the 16 colours of layers 0 and 1, `1` and `3` the
 //!     256 colours. The low half of a component of the 16-colour palettes reads

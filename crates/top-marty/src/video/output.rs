@@ -198,7 +198,7 @@ impl Output {
             row.read(vram, pixels);
             let mut clock = row.left;
             for &pixel in &*pixels {
-                let next = row.right.min(clock + row.zoom - row.phase_at(clock));
+                let next = clock + (row.zoom - row.phase_at(clock)).min(row.right - clock);
                 if opaque || !row.format.is_transparent(pixel) {
                     let colour = self.colour(layer, row.format, pixel);
                     colours[(clock - from) as usize..(next - from) as usize].fill(colour);

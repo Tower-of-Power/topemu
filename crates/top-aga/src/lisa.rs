@@ -12,7 +12,8 @@
 //! FMODE    15 SSCAN2  14 BSCAN2  3 SPAGEM  2 SPR32  1 BPAGEM  0 BPL32
 //! ```
 //!
-//! (Official \[2].)
+//! (Official \[2]; every bit position was compared with it.) `BPLCON2` also
+//! has 14-12 ZDBPSEL, 11 ZDBPEN, 10 ZDCTEN and 7 SOGEN, for the genlock.
 //!
 //! # Behaviour and quirks
 //!
@@ -27,11 +28,16 @@
 //!    expects; with `LOCT` set it replaces only the low four bits.
 //!    (Official \[2].)
 //! 4. Bit 15 of a colour write made with `LOCT` clear is the entry's
-//!    genlock transparency bit. (Official \[2].)
+//!    genlock transparency bit. The low half has no such bit. (Official
+//!    \[2].)
 //! 5. `BPLAM` is exclusive-ored with the eight-bit pixel value before
 //!    the table lookup. `ESPRM` and `OSPRM` give the high four bits of
 //!    the table index for even and odd sprites. (Official \[2].)
-//! 6. The delay from a write to the first pixel that shows it is
+//! 6. While `ECSENA` is clear, `BRDRBLNK`, `BRDNTRAN`, `ZDCLKEN`, `BRDSPRT`
+//!    and `EXTBLKEN` have no effect, but a write still stores them
+//!    ([`effective_bplcon3`]). (Official \[2].)
+//! 7. Reset sets `PF2OF` to 3 and both sprite banks to 1. (Official \[2].)
+//! 8. The delay from a write to the first pixel that shows it is
 //!    `U-4902`.
 //!
 //! References are numbered in the crate header.
@@ -63,6 +69,13 @@ pub const BRDRBLNK: u16 = 0x0020;
 /// `BPLCON3`: sprites are shown in the border.
 pub const BRDSPRT: u16 = 0x0002;
 
+/// `BPLCON3`: the bits that need `ECSENA` (quirk 6).
+const NEEDS_ECSENA: u16 = 0x0037;
+/// `BPLCON3` after reset (quirk 7).
+pub const BPLCON3_RESET: u16 = 0x0C00;
+/// `BPLCON4` after reset (quirk 7).
+pub const BPLCON4_RESET: u16 = 0x0011;
+
 /// `FMODE`: 32-bit bit-plane fetches.
 pub const BPL32: u16 = 0x0001;
 /// `FMODE`: double the bit-plane fetch width again.
@@ -87,6 +100,16 @@ pub fn plane_count(bplcon0: u16) -> u8 {
         8
     } else {
         low_bits
+    }
+}
+
+/// `BPLCON3` as the display logic sees it (quirk 6).
+#[must_use]
+pub const fn effective_bplcon3(bplcon0: u16, bplcon3: u16) -> u16 {
+    if bplcon0 & ECSENA == 0 {
+        bplcon3 & !NEEDS_ECSENA
+    } else {
+        bplcon3
     }
 }
 

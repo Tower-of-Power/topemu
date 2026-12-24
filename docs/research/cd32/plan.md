@@ -245,7 +245,7 @@ Sizes: S (under a day of agent work), M, L. Each group is in dependency order; g
 | # | KERNEL-GAP | Why |
 | --- | --- | --- |
 | 1 | Closed: `DomainId::Cd32 = 24` with one rate for both video standards | D4; ADR-0057 §2 |
-| 2 | A CPU bus contract for a 32-bit data bus with dynamic bus sizing, and a way for a DMA arbiter to stretch a CPU bus cycle slot by slot | The 68000 contract is 16-bit; Alice grants or denies each colour clock to the CPU. To be confirmed against `top-bus` when C-20 and A-19 start |
+| 2 | Closed by a ruling: no kernel type. The processor runs for at most n clocks and keeps its open transfer as saved data; the machine crate arbitrates | C-20, A-19; ADR-0057 §5 |
 | 3 | Picture contract: lines of different horizontal resolution in one frame (140, 70 and 35 ns pixels), interlace fields, a line count the guest can program | D13 |
 | 4 | A generic expansion-slot part with autoconfiguration, outside the Mega Drive specific ADR-0041 wiring | FMV module (D10) |
 | 5 | A firmware class with two required images and one optional image per part, and an optional free alternative class | D7 |
