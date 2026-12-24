@@ -55,7 +55,7 @@ pub(crate) const BUILT_IN_GAME: &str = "Atari XEGS (built-in game)";
 pub(crate) const BASIC: &str = "Atari XEGS (BASIC)";
 /// Their settings keys.
 pub(crate) const BUILT_IN_GAME_KEY: &str = "a8-empty";
-pub(crate) const BASIC_KEY: &str = "a8-basic-empty";
+pub(crate) const BASIC_KEY: &str = "a8-basic";
 
 /// Whether `path` names a start with no cartridge, and if so whether it is
 /// BASIC.

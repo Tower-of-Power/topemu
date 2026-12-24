@@ -105,6 +105,7 @@ starts:
 | Jaguar CD; command-line Jaguar starts | `jag-disc-<fingerprint>`; `jag-direct-…` |
 | PC Engine CD; PC Engine LD-ROM² | `pcecd-<SHA-1>`; `pceld-<manifest SHA-256>` |
 | PC-FX | `pcfx-disc-<…>`, `pcfx-exe-<SHA-256>`, `pcfx-empty` |
+| XEGS with no cartridge | `a8-empty` (built-in game), `a8-basic` (BASIC) |
 | Mega LD | `mega-ld-<package digest>`; `mega-ld-player-<…>` |
 | Mega CD | `mega-cd-<machine fingerprint>` (`launch.rs:341`), and beside it `mega-cd-disc-<…>` over the ordered discs (`:147`); `mega-cd-<region>` with an empty tray |
 | 32X CD | `32x-cd-<…>` over the ordered discs (`launch.rs:1331`) |
@@ -265,7 +266,9 @@ The key is the string that settings and file stems use. It is derived from the
   digits, like the others. Settings files, save names and the hash index
   already handle that form.
 - K5. An entry with no medium that a family starts today keeps its word
-  (`tdo-empty`). A new one is `<slug>-empty`.
+  (`tdo-empty`). A new one is `<slug>-empty`. A family with a second start that
+  has no medium names it by the title's own word, `<slug>-<word>` (XEGS:
+  `a8-basic`).
 
 ### 2.5 Why every existing identity stays
 

@@ -322,7 +322,7 @@ fn an_xegs_console_start_keeps_its_state_files() {
     let player = Player::new();
     for (key, slot) in [
         (a8::BUILT_IN_GAME_KEY, "a8-empty.slot1.state"),
-        (a8::BASIC_KEY, "a8-basic-empty.slot1.state"),
+        (a8::BASIC_KEY, "a8-basic.slot1.state"),
     ] {
         let files = a8::save_files(&player.folders, &player.config, key);
         assert_eq!(player.slot(&files), slot);
