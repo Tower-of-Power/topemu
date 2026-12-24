@@ -241,11 +241,17 @@ impl Machine {
         (storage != Storage::PakRom).then_some((storage, offset % len))
     }
 
-    /// Makes the writes that the processor owes at this clock. No time passes.
+    /// Makes the writes that the processor owes at this clock, and settles it
+    /// then: a state cannot hold a beat that is served and not yet taken. No
+    /// time passes.
     pub(crate) fn finish_writes(&mut self) {
+        if self.settled().writes.is_empty() {
+            return;
+        }
         while !self.settled().writes.is_empty() {
             self.step(&mut ());
         }
+        self.cpu = self.settled_cpu();
     }
 
     /// Bytes of a memory, or `None` for a pak without RAM.
