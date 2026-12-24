@@ -416,6 +416,30 @@ impl Machine {
         }
     }
 
+    /// The cartridge's board and what it reads, ROM patches included.
+    #[must_use]
+    pub fn cartridge(&self) -> Option<(Board, &[u8])> {
+        let cartridge = self.console.cartridge.as_ref()?;
+        Some((cartridge.board, &cartridge.dump))
+    }
+
+    /// The bank of the cartridge that the program sees. Zero without one.
+    #[must_use]
+    pub fn cartridge_bank(&self) -> u8 {
+        let console = &self.console;
+        self.cartridge().map_or(0, |(board, dump)| {
+            let bank = board.bank(dump.len(), console.port1, console.bank_latch);
+            bank.to_le_bytes()[0]
+        })
+    }
+
+    /// The levels on the port 2 pins, where the keyboard answers.
+    #[must_use]
+    pub fn port2_pins(&self) -> u8 {
+        let console = &self.console;
+        console.port2 & console.keyboard.port2_pins(console.port1, console.port2)
+    }
+
     /// Reads both RAMs as one block: the RAM inside the processor, then the
     /// one outside it. `None` past the end.
     #[must_use]

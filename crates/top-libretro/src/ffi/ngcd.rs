@@ -565,6 +565,8 @@ impl Core {
             }
             DiscIdentification::Ambiguous { candidates }
                 if explicit
+                    && (!candidates.iter().any(DiscFamily::is_import_only)
+                        || candidates.contains(DiscFamily::NeoGeoCd))
                     && (!candidates.contains(DiscFamily::PceCd)
                         || candidates.contains(DiscFamily::NeoGeoCd)) =>
             {

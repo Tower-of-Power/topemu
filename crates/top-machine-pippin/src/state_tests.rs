@@ -57,8 +57,12 @@ fn every_instance_is_registered_in_path_order() {
             ([2, 0, 0, 0], *b"PNVD"),
             ([2, 1, 0, 0], *b"PNCK"),
             ([3, 0, 0, 0], *b"PNIO"),
+            ([4, 2, 0, 0], *b"PNMS"),
+            ([4, 2, 1, 3], *b"PNCD"),
             ([5, 0, 0, 0], *b"PNVI"),
             ([5, 1, 0, 0], *b"PNCU"),
+            ([6, 1, 0, 0], *b"PNPT"),
+            ([6, 2, 0, 0], *b"PNPT"),
         ]
     );
     let row = |&(tag, version, digest): &([u8; 4], u16, u64)| {
@@ -153,10 +157,12 @@ fn an_impossible_state_is_refused() {
     }
     // The machine is never behind its cut, and a cut is a core clock.
     assert!(check(CORE, |_| {}).is_err());
-    let ahead = |s: &mut Scalars| (s.board.clock, s.cuda.at) = (1, CORE);
+    let ahead = |s: &mut Scalars| (s.board.clock, s.cuda.at, s.scsi.at) = (1, CORE, CORE);
     assert_eq!(check(CORE, ahead), Ok(()));
-    // The VIA and the Cuda have run to the cut.
-    assert!(check(CORE, |s| s.board.clock = 1).is_err());
+    // The VIA with the Cuda, and the disc, have run to the cut.
+    assert!(check(CORE, |s| (s.board.clock, s.cuda.at) = (1, CORE)).is_err());
+    assert!(check(CORE, |s| (s.board.clock, s.scsi.at) = (1, CORE)).is_err());
+    assert!(check(0, |s| s.scsi.at = 1).is_err());
     assert!(check(1, ahead).is_err());
     assert!(Machine::validate_cut(&machine.scalars(), &machine.params, Time::md(0)).is_err());
 }

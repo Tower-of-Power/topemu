@@ -15,7 +15,7 @@ pub(crate) const PIPE: usize = 0;
 pub(crate) const PIPE_LEN: usize = 2;
 /// The two slots the host reads from in turn.
 const DATA: usize = 2;
-/// The disc audio that is playing.
+/// The two slots of the disc audio that is playing.
 const AUDIO: usize = 4;
 
 /// The sector memory.
@@ -62,17 +62,21 @@ impl SectorMemory {
         self.0.bytes()[(DATA + usize::from(slot & 1)) * SLOT + usize::from(at) % SLOT]
     }
 
-    pub(crate) fn put_audio(&mut self, raw: &[u8; SECTOR_BYTES]) {
-        self.put(AUDIO, raw);
+    /// Stores part of the sound that plays next.
+    pub(crate) fn put_sound(&mut self, at: usize, bytes: &[u8]) {
+        assert!(at + bytes.len() <= 2 * SLOT, "two slots hold any sector");
+        let fits = self.0.write(AUDIO * SLOT + at, bytes);
+        debug_assert!(fits);
+    }
+
+    /// One sample of the playing sector.
+    pub(crate) fn sample(&self, index: usize) -> i16 {
+        let at = AUDIO * SLOT + index * 2;
+        i16::from_le_bytes([self.0.bytes()[at], self.0.bytes()[at + 1]])
     }
 
     /// One stereo pair of the playing sector.
     pub(crate) fn pair(&self, index: usize) -> [i16; 2] {
-        let at = AUDIO * SLOT + index * 4;
-        let bytes = &self.0.bytes()[at..at + 4];
-        [
-            i16::from_le_bytes([bytes[0], bytes[1]]),
-            i16::from_le_bytes([bytes[2], bytes[3]]),
-        ]
+        [self.sample(index * 2), self.sample(index * 2 + 1)]
     }
 }

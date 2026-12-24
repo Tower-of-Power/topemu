@@ -85,6 +85,7 @@ pub use disc::{
     overlay_disc, overlay_disc_with_report, probe_disc, probe_disc_file, read_disc_playlist,
     stream_disc,
 };
+pub use disc::{CdiEvidence, dreamcast_boot_sector};
 pub use identify::{
     AtariChoice, AtariResolution, AtariResolveError, CartridgeLaunch, DeclaredSystem, Family,
     FamilyCandidates, FamilyChoice, FamilyError, FamilyProvenance, FamilyResolution, Foreign, HEAD,
@@ -93,7 +94,7 @@ pub use identify::{
 };
 pub use locator::{BuiltInId, Locator};
 pub use region::{cartridge_region, preferred_region};
-pub use top_cart::{jaguar, lynx::has_bll_signature};
+pub use top_cart::{a8, jaguar, lynx::has_bll_signature};
 /// Nintendo Sound Format (`NSF` / `NSF2` / `NSFe`) parser re-export for host callers.
 pub use top_music::nsf;
 

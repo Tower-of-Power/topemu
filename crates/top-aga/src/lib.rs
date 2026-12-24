@@ -122,6 +122,7 @@ pub mod blit;
 pub mod blitter;
 pub mod copper;
 pub mod counter;
+pub mod joy;
 pub mod late;
 pub mod lisa;
 pub mod planes;

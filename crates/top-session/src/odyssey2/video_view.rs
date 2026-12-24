@@ -3,11 +3,16 @@
 
 use top_core::odyssey2::video::{Registers, colour, control, sound, sprite};
 use top_host_api::{
-    DebugError, Odyssey2CharacterView, Odyssey2ProbeExt, Odyssey2SoundView, Odyssey2SpriteView,
-    Odyssey2VideoSwitches, Odyssey2VideoView,
+    AccessKind, AccessPhase, AccessSpace, DebugError, Odyssey2BankView, Odyssey2CharacterView,
+    Odyssey2ProbeExt, Odyssey2ProcessorView, Odyssey2SoundView, Odyssey2SpriteView,
+    Odyssey2VideoSwitches, Odyssey2VideoView, Rule, RuleAction, RuleSelector,
 };
 
-use super::Odyssey2Session;
+use super::{
+    Odyssey2Session,
+    debug::{CARTRIDGE, CPU},
+    processor_view,
+};
 use crate::video::ODYSSEY2_RGBI;
 
 const BRIGHT: u8 = 8;
@@ -103,6 +108,44 @@ impl Odyssey2ProbeExt for Odyssey2Session {
     fn odyssey2_video(&self) -> Result<Odyssey2VideoView, DebugError> {
         let chip = self.system.machine().video();
         Ok(view(chip.registers(), chip.peek(STATUS)))
+    }
+
+    fn odyssey2_processor(&self) -> Result<Odyssey2ProcessorView, DebugError> {
+        let machine = self.system.machine();
+        let registers = machine.cpu().registers();
+        Ok(Odyssey2ProcessorView {
+            external_request: machine.video().registers().interrupt,
+            port2_pins: machine.port2_pins(),
+            cartridge: machine.cartridge().map(|(board, image)| Odyssey2BankView {
+                bank: machine.cartridge_bank(),
+                banks: (image.len() / board.bank_len()).to_le_bytes()[0],
+                next: machine
+                    .cartridge_offset(registers.pc)
+                    .and_then(|offset| u32::try_from(offset).ok()),
+            }),
+            ..processor_view::view(registers)
+        })
+    }
+
+    fn odyssey2_bank_rule(&self) -> Result<Rule, DebugError> {
+        let machine = self.system.machine();
+        let offset = machine
+            .cartridge_offset(machine.cpu().registers().pc)
+            .and_then(|offset| u64::try_from(offset).ok())
+            .ok_or(DebugError::Unavailable)?;
+        Ok(Rule {
+            source: CPU,
+            selector: RuleSelector::Access {
+                space: AccessSpace::Architectural(CARTRIDGE),
+                addresses: offset..=offset,
+                kind: AccessKind::Execute,
+                lanes: 0,
+                phase: AccessPhase::Post,
+                value: None,
+                status: None,
+                action: RuleAction::Stop,
+            },
+        })
     }
 }
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atomic guest input admission and state I/O for the native session.
 
-use top_a8::controller::ControllerDevice;
+use top_a8::{console::ConsoleKey, controller::ControllerDevice};
 use top_cart::a8::Slot as CartSlot;
 use top_core::System;
 use top_state::{
@@ -20,6 +20,14 @@ pub enum GuestInput {
     Console(ConsoleInput),
     Keyboard(KeyboardInput),
     Controller(ControllerInput),
+}
+
+/// One console key as the machine has it at a cut.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ConsoleContact {
+    pub pressed: bool,
+    /// Its release is already queued: a power-on holds a key until then.
+    pub releasing: bool,
 }
 
 pub trait A8SessionExt {
@@ -48,6 +56,12 @@ pub trait A8SessionExt {
     ) -> Result<(), StateError>;
 
     fn a8_port(&self, port: usize) -> Option<ControllerKind>;
+
+    /// Whether the keyboard peripheral is attached.
+    fn a8_keyboard_connected(&self) -> bool;
+
+    /// Start, Select and Option at the present cut.
+    fn a8_console_contacts(&self) -> [ConsoleContact; 3];
 
     /// # Errors
     /// Returns the canonical File codec's capacity or layout error.
@@ -152,6 +166,19 @@ impl A8SessionExt for System<A8> {
             }
         });
         Ok(())
+    }
+
+    fn a8_keyboard_connected(&self) -> bool {
+        self.machine().keyboard.connected()
+    }
+
+    fn a8_console_contacts(&self) -> [ConsoleContact; 3] {
+        let machine = self.machine();
+        let open = machine.console.consol_levels();
+        [ConsoleKey::Start, ConsoleKey::Select, ConsoleKey::Option].map(|key| ConsoleContact {
+            pressed: open & (1 << (key as u8)) == 0,
+            releasing: machine.inputs.releases(key),
+        })
     }
 
     fn a8_port(&self, port: usize) -> Option<ControllerKind> {

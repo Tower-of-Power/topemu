@@ -52,7 +52,7 @@ pub(super) fn show(ui: &mut Ui, view: Option<&Odyssey2VideoView>) {
     grid(ui, view);
 }
 
-fn state(on: bool) -> String {
+pub(super) fn state(on: bool) -> String {
     if on {
         t!("debug-odyssey2-on")
     } else {

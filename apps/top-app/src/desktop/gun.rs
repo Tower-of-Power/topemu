@@ -252,6 +252,10 @@ impl Presentation {
                     } else {
                         None
                     }
+                } else if game.family == top_content::Family::Atari8Bit {
+                    [status.port_one_device, status.port_two_device]
+                        .contains(&Some(top_runtime::input::A8_LIGHT_GUN))
+                        .then(|| "xg-1".into())
                 } else if game.hardware_family == top_content::Family::Atari7800 {
                     [status.port_one_device, status.port_two_device]
                         .contains(&Some(top_runtime::input::A7800_LIGHT_GUN))

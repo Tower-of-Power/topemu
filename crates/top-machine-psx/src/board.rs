@@ -520,7 +520,7 @@ impl Board {
         }
 
         if self.clock % u64::from(SAMPLE_DIVIDER) == 0 {
-            let disc = self.drive.sample(&self.cdc, &self.sectors);
+            let disc = self.drive.sample(&mut self.cdc, &self.sectors);
             let sample = self.spu.step(&mut self.sound_memory, disc, [0; 2]);
             self.finish_sound();
             self.sound.push(sample);
