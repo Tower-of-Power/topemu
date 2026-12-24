@@ -124,8 +124,9 @@ keyframes**. A better keyframe alone would not solve it.
   does nothing and leaves the stamp. So an allocator may clear a range that was
   never used.
 - **O5. An image in a slot** has one bit for each page: "origin". A full copy
-  between two origin pages does nothing. A full copy of an origin page over
-  another page writes the origin and sets the bit.
+  between two origin pages does nothing. A full copy of an origin page into a slot
+  only sets the bit, and the bytes of that page in the slot then mean nothing. A
+  full copy of one into the machine writes the origin, with a stamp.
 - **O6. File.** The encoder writes the bit 0, or no cells, for an origin page
   without reading it. The decoder leaves an origin page alone when the file says
   origin. **The bytes are those of today**, for every machine.
