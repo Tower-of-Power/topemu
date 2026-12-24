@@ -19,7 +19,8 @@
 //! memory map and its decode, the clock tree
 //! as exact rationals, the interrupt controller, the audio, peripheral and
 //! serial interfaces with their transfers, the line counter of the video
-//! interface and its pixel path ([`scan`]), the PIF command bits and the CIC seeds. The transfers run when
+//! interface and its pixel path ([`scan`]), and the PIF with the lockout chips
+//! ([`pif`], [`cic`], [`boot`]). The transfers run when
 //! the machine calls them and report their cost in RCP cycles; the rest of
 //! the behaviour is plan group IO (`docs/research/n64/plan.md`).
 //!
@@ -101,6 +102,7 @@
 //! - U-5167: MPAL PIF ROM identity.
 //! - U-5169: words after the program counter, and writes of 5 to 7 bytes.
 //! - U-5170: noise of the video interface.
+//! - U-5171: challenges of fewer than 15 bytes.
 //!
 //! # References
 //!
@@ -127,7 +129,7 @@
 //!    clocks), `include/n64sys.h:47-52` (RCP and processor clocks).
 //! 10. ares, commit `99a40a48677075c4b6b120ef69c656fe48fbed98`:
 //!     `ares/n64/pi/io.cpp:89-91`, `ares/n64/pi/bus.hpp:19-24`,
-//!     `ares/n64/rdram/` and `ares/n64/ri/`. Read for behaviour; no code was
+//!     `ares/n64/rdram/`, `ares/n64/ri/` and `ares/n64/pif/io.cpp`. Read for behaviour; no code was
 //!     taken.
 //! 11. N64brew wiki, *RDRAM Interface*,
 //!     <https://n64brew.dev/wiki/RDRAM_Interface>.
@@ -153,8 +155,8 @@
 //!     <https://n64brew.dev/wiki/Initial_Program_Load>. Read 2026-12-24.
 //! 19. A disassembly of the PIF firmware with a C model,
 //!     <https://github.com/GenericHeroGuy/pif-sm5-rom>, commit
-//!     `69dfe40baeb806271e55a3bb69733ce08b1390c3`: `cmodel.c`, linked by
-//!     \[6]. Read for behaviour; no code was taken.
+//!     `69dfe40baeb806271e55a3bb69733ce08b1390c3`: `cmodel.c` and, for the
+//!     challenge, `pif.sm5.asm`, linked by \[6]. Read for behaviour; no code was taken.
 //! 20. mupen64plus-core, commit `eb403312affbf1e17ad3338367e9a998b2dc90a0`:
 //!     `src/device/pif/bootrom_hle.c`. Read for behaviour; no code was taken.
 
