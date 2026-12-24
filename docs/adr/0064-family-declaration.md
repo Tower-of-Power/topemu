@@ -746,6 +746,27 @@ these points:
 - `Medium` has `Bytes` alone, and `built_in`, `canonical` and `medium_line` are
   left out, until a family needs them.
 
+Note of 2026-12-25 on the second pull request of step 7. The Odyssey² moved, and
+two build scripts collect `top-runtime/src/family/` and `top-app/src/family/`.
+The code differs from §2.5, and from the note above, in these points:
+
+- A family file exports a reference, `pub static RUNTIME: &dyn FamilyRuntime`, so
+  that its type stays private. `DESKTOP` is the same.
+- `FamilyDesktop::medium_line` is there now. `unused_firmware` and `achievements`
+  joined it: the BIOS page leaves out the ROMs of The Voice until a game has it,
+  and the family has achievement sets.
+- `StartFacts` has the model, the modules and the firmware in use. An image that
+  was taken by its content has no file there, and a log gives its digest.
+- `FamilyRuntime::starts` tells a family with a start here from one that only
+  lists its ports.
+- `top_runtime::tool` is what the three tools share: the family by its key, the
+  start of a cartridge with the default settings, and a frame with the digests of
+  its picture and its sound. `top-run` and `top-bench` have `--family` for it. The
+  sweep recognises the family of a file by itself.
+- The Intellivision waits for step 8 of ADR-0066, because its board can be in a
+  `.cfg` file beside the image. ColecoVision, Channel F and Virtual Boy follow in
+  pull requests of their own.
+
 Note of 2026-12-24 on step 5: its `ports` part comes with step 4a of ADR-0065.
 That is the trait `FamilyRuntime` with its first method, in
 `crates/top-runtime/src/family.rs`, and `PortDecl`: a path, a label and its

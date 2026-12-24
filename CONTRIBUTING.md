@@ -118,6 +118,35 @@ consumer enables needs a forwarding line in `crates/top-systems/Cargo.toml`.
 top-core = { package = "top-systems", path = "../top-systems" }
 ```
 
+## Adding a console to the desktop
+
+A console that the desktop starts is a set of files with one name, `<slug>.rs`.
+Build scripts collect them, so there is no list to edit
+([ADR-0064](docs/adr/0064-family-declaration.md) §7):
+
+- `crates/top-families/src/family/<slug>.rs`: its names and other data.
+- `crates/top-runtime/src/family/<slug>.rs`: `pub static RUNTIME: &dyn
+  FamilyRuntime`, with its ports, saves, options, firmware search and start. The
+  `RuntimeSession` of its session is in the same file.
+- `apps/top-app/src/family/<slug>.rs`: `pub(crate) static DESKTOP: &dyn
+  FamilyDesktop`, only if the console has settings pages, a line about its medium,
+  slots or failure texts of its own.
+
+A new console starts through `FamilyRuntime::prepare`, and answers `true` in
+`FamilyRuntime::starts`. The desktop holds it as `Launch::Family`. Do not add a
+variant to `Launch`, a file to `apps/top-app/src/launch/`, or an arm to
+`headless.rs`, `load_error.rs` or `shading.rs` for it. If the traits lack
+something it needs, add a method with a default to the trait. A failure goes up
+as a `StartError`, and a missing image as `FirmwareFault::Missing` with its slot:
+no text of `top-runtime` has a path of the player's.
+
+`top-run`, `compat-sweep` and `top-bench` then run it with `--family <key>` and
+`--bios-dir <folder>`. Its start is tested in `crates/top-runtime` and not in the
+desktop.
+
+`cargo fmt` does not see the collected files. Format them with
+`rustfmt --edition 2024 <file>`; `tools/arch_lint.py` checks them.
+
 ## Family debugger extensions
 
 Debugger methods and commands that belong to one system family, or to one chip
