@@ -4983,6 +4983,8 @@ dependencies = [
 name = "top-state"
 version = "0.1.0"
 dependencies = [
+ "lz4_flex",
+ "perf-event",
  "top-state-derive",
  "top-time",
 ]
