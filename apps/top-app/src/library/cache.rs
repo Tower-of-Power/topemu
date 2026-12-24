@@ -354,3 +354,56 @@ mod badge {
             .transpose()
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// ADR-0066 step 3: rows have locators and the version 4 snapshot is what
+    /// it was. The text is written out so that a change of layout fails here.
+    #[test]
+    fn a_version_4_snapshot_reads_and_writes_back_byte_for_byte() {
+        // "/r", "/r/a" as the native strings a snapshot holds.
+        const ROOT: &str = r#"{"Unix":[47,114]}"#;
+        const FILE: &str = r#"{"Unix":[47,114,47,97]}"#;
+        let revision = ["7"; 32].join(",");
+        let details = concat!(
+            r#"{"xband":false,"sgb_enhanced":false,"recent_only":false,"missing":false,"#,
+            r#""disc":null,"console_badge":null,"header_name":null,"archive":"a","file":null,"#,
+            r#""code":null,"publisher":null,"year":null,"neogeo":null}"#,
+        );
+        let row = |member: &str| {
+            format!(
+                concat!(
+                    r#"{{"source":{{"path":{},"member":{}}},"size":5,"family":"md","pbc":false,"#,
+                    r#""disc":null,"candidate":null,"disc_members":[],"xband_compatible":false,"#,
+                    r#""snes_xband_fingerprint":null,"snes_xband_incompatible_board":null,"#,
+                    r#""details":{},"region":null}}"#,
+                ),
+                FILE, member, details
+            )
+        };
+        let stored = format!(
+            concat!(
+                r#"{{"version":4,"build":"{}","folders":[{}],"files":[[{},"#,
+                r#"{{"stamp":{{"size":5,"modified":[false,1,2]}},"revision":[{}],"build":"b","#,
+                r#""dependencies":[],"automatic_companion":false,"games":[{},{}]}}]]}}"#,
+            ),
+            CLASSIFIER,
+            ROOT,
+            FILE,
+            revision,
+            row("null"),
+            row(r#"[1,"x/b.md",true]"#),
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.json");
+        fs::write(&path, &stored).unwrap();
+        let root = PathBuf::from("/r");
+        let (files, folders) = read(&path, std::slice::from_ref(&root)).expect("a valid snapshot");
+        assert_eq!(files[Path::new("/r/a")].games.len(), 2);
+        write(&path, &files, &folders).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), stored);
+    }
+}

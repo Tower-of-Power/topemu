@@ -781,7 +781,8 @@ The guardian answered on 2026-12-24.
 
 ## 9. Unverified
 
-- Steps 3 to 10 are not built. Step 1 is, and its vectors corrected three rows of
+- Steps 1, 2, 3 and 10a are built (10a in `crates/top-content/src/floppy.rs`).
+  Steps 4 to 9 and 10b are not. The vectors of step 1 corrected three rows of
   the first version of this document: the XEGS (it has a key and does not
   start), a cartridge with a disc in the Mega CD, and MD+ (both have a folder of
   their own for states, not the stem of the cartridge).

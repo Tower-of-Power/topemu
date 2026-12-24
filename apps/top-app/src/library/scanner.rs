@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use top_content::Source;
+use top_content::{Locator, Source};
 use top_ui::game_list::{GameId, System};
 
 use super::{
@@ -436,6 +436,12 @@ impl Scanner {
             .collect()
     }
 
+    /// Where to get the game of a listed row.
+    pub(crate) fn locator_of(&self, id: GameId) -> Option<Locator> {
+        self.source_of(id).cloned().map(Locator::File)
+    }
+
+    /// The file of a listed row, for a command that needs one.
     pub(crate) fn source_of(&self, id: GameId) -> Option<&Source> {
         self.game_of(id).map(|game| &game.source)
     }
