@@ -10,8 +10,9 @@
 //! DMA channel 9   input, 4 bytes for each sample
 //! ```
 //!
-//! All of it is `reference` (MAME `43299ee9`, `apple/heathrow.cpp` 60-87,
-//! 170-176 and 1160-1179).
+//! These wires are `reference` (MAME `43299ee9`, `apple/heathrow.cpp` 60-87,
+//! 170-176 and 1160-1179). What the crate notes say about samples and buffers is a `choice`
+//! where they mark it.
 
 use alloc::vec::Vec;
 

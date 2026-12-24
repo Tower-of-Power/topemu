@@ -3227,6 +3227,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-am29f010"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-antic"
 version = "0.1.0"
 dependencies = [
@@ -4171,6 +4178,7 @@ version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
  "top-adb",
+ "top-am29f010",
  "top-audio",
  "top-awacs",
  "top-bus",
