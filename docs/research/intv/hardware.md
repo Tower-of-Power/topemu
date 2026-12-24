@@ -438,17 +438,17 @@ first two are computer or network products, the third is another console.
 
 | Image | Size | Required for | Mark |
 | --- | --- | --- | --- |
-| Executive ROM | 4096 decles (8192 bytes as big-endian words). Published SHA-1 `5a65b922b562cb1f57dab51b73151283f0e20c7a` \[13] | every original-era game: games call its routines and use its frame scheduler | consensus \[4]\[8]; hash single |
-| GROM | 2048 bytes. Published SHA-1 `f9608bb4ad1cfe3640d02844c7ad8e0bcd974917` \[13] | every game that draws text or the built-in shapes | consensus; hash single |
+| Executive ROM | 4096 decles (8192 bytes as big-endian words). Published SHA-1 `5a65b922b562cb1f57dab51b73151283f0e20c7a` \[13]\[16] | every original-era game: games call its routines and use its frame scheduler | consensus \[4]\[8]; hash consensus |
+| GROM | 2048 bytes. Published SHA-1 `f9608bb4ad1cfe3640d02844c7ad8e0bcd974917` \[13]\[16] | every game that draws text or the built-in shapes | consensus; hash consensus |
 | Intellivision II Executive | 4096 + 256 decles | the Intellivision II model only | consensus \[4] |
 | Sears Executive | 4096 decles | the Sears model only (differs in the title screen) | consensus \[4] |
 | ECS ROM | 12 288 decles | ECS titles | consensus \[4] |
 | Intellivoice resident ROM | 2048 bytes | speech titles (resident phrases and the SP0256 start-up) | consensus \[4] |
 
-Images are identified by SHA-1 only and are never committed. The two
-published values above come from one emulator's user documentation and must
-be checked against the project's private firmware pool when the images are
-added to it; the other four identities were not found. All six: U-4304.
+Images are identified by SHA-1 only and are never committed. The
+values of the other four, which only \[16] publishes, are in
+`crates/top-intv/src/profile.rs`. All must be checked against the project's
+private firmware pool when the images are added to it (U-4304).
 
 **Free replacement.** A minimal Executive and a minimal GROM written by the
 SDK-1600 author exist and are described as original work that boots
@@ -582,5 +582,6 @@ emulator's documented behaviour is the contract.
 15. jzIntv 1.0 beta 3, `src/stic/stic.c`, `src/stic/stic.h` and
     `src/cp1600/cp1600.c`, read for behaviour and constants,
     <http://spatula-city.org/~im14u2c/intv/>.
-16. MAME, `src/mame/mattel/stic.{h,cpp}` and `src/mame/mattel/intv_m.cpp`, read
-    for behaviour and constants.
+16. MAME, `src/mame/mattel/stic.{h,cpp}`, `src/mame/mattel/intv.cpp`,
+    `src/mame/mattel/intv_m.cpp` and `src/devices/bus/intv/`, read for
+    behaviour, constants and firmware hashes.

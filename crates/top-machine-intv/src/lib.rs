@@ -33,6 +33,12 @@
 //! 5. **Vectors.** The board answers IAB with the reset address after a
 //!    reset and with the interrupt address otherwise (`top-intv` note 1).
 //!
+//! 6. **Cartridges.** A mapped cartridge answers from RAM first and then
+//!    from its ROM runs, the later entry first. A write of `$xA5p` to `$xFFF`
+//!    selects page `p` of segment `x`; a segment without that page does not
+//!    answer. An Intellicart image answers through its own windows
+//!    (`top-cart`, module `intv::rom`). A console reset changes neither.
+//!
 //! ## Not yet wired (explicit, not silent)
 //!
 //! - Video output (plan ticket E3). [`Board::picture`] holds the displayed
@@ -41,7 +47,6 @@
 //! - Sound: the sixteen sound chip registers are stored and read back, and
 //!   the ports read the controllers, but nothing is generated until the
 //!   AY-3-8914 variant exists in `top-ay` (plan tickets C1, C2).
-//! - Page-switched cartridge segments are ignored (plan ticket D8).
 //! - The kernel interface (`Composition`, `MachineOwner`, state identity,
 //!   reference domain, session extension): plan tickets E1, E2 and E4,
 //!   with numbers the guardian assigns at integration (plan D13).
@@ -64,7 +69,7 @@ mod machine;
 #[cfg(test)]
 mod tests;
 
-pub use board::{Board, Firmware, LEFT, RIGHT};
+pub use board::{Board, Firmware, FirmwareImage, LEFT, RIGHT};
 pub use cartridge::Cartridge;
 pub use machine::Machine;
 pub use top_intv::{

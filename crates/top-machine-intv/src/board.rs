@@ -11,7 +11,7 @@ use top_intv::{
         self, DECLE_MASK, EXECUTIVE_SIZE, EXTENSION_SIZE, FLOATING_BUS, INTERRUPT_ADDRESS,
         RESET_ADDRESS, Ram, Region,
     },
-    profile::{BoardProfile, FirmwareRole, LaunchError, VideoStandard},
+    profile::{BoardProfile, FirmwareRole, LaunchError, VideoStandard, identities},
     psg,
 };
 use top_stic::{
@@ -35,6 +35,51 @@ pub struct Firmware {
     pub grom: Box<[u8]>,
     /// 256 words, on boards that carry the extension ROM.
     pub extension: Option<Box<[u16]>>,
+}
+
+/// An image file offered to a launch.
+#[derive(Clone, Copy, Debug)]
+pub struct FirmwareImage<'a> {
+    /// SHA-1 of `bytes`, lower-case hexadecimal. The caller computes it.
+    pub sha1: &'a str,
+    pub bytes: &'a [u8],
+}
+
+impl Firmware {
+    /// Picks the images the profile's model needs out of `images`, by their
+    /// SHA-1.
+    ///
+    /// # Errors
+    /// Returns [`LaunchError::MissingFirmware`] with the role no offered
+    /// image fills.
+    pub fn from_images(
+        profile: BoardProfile,
+        images: &[FirmwareImage<'_>],
+    ) -> Result<Self, LaunchError> {
+        let find = |role| {
+            identities(profile.model, role)
+                .find_map(|known| {
+                    images
+                        .iter()
+                        .find(|image| image.sha1 == known.sha1 && image.bytes.len() == known.bytes)
+                        .map(|image| (known, image.bytes))
+                })
+                .ok_or(LaunchError::MissingFirmware(role))
+        };
+        let (known, bytes) = find(FirmwareRole::Executive)?;
+        let words: Box<[u16]> = bytes
+            .chunks_exact(2)
+            .map(|pair| known.order.word([pair[0], pair[1]]))
+            .collect();
+        // The Intellivision II image starts with the extension.
+        let (extension, executive) = words.split_at(words.len() - EXECUTIVE_SIZE);
+        let (_, grom) = find(FirmwareRole::Grom)?;
+        Ok(Self {
+            executive: executive.into(),
+            grom: grom.into(),
+            extension: (!extension.is_empty()).then(|| extension.into()),
+        })
+    }
 }
 
 const COLUMNS_PER_ROW: u16 = 20;

@@ -5,11 +5,11 @@
 use alloc::{boxed::Box, vec};
 
 use top_cp1610::Event;
-use top_intv::cartridge::MapDescription;
+use top_intv::cartridge::{Features, MapDescription, RamRange, RomSegment, Width};
 
 use crate::{
-    BoardProfile, Cartridge, Firmware, FirmwareRole, Key, LEFT, LaunchError, Machine, Model,
-    VideoStandard,
+    BoardProfile, Cartridge, Firmware, FirmwareImage, FirmwareRole, Key, LEFT, LaunchError,
+    Machine, Model, VideoStandard,
 };
 
 const PROFILE: BoardProfile = BoardProfile {
@@ -111,4 +111,128 @@ fn a_frame_with_a_picture_copies_the_background_and_stops_the_processor() {
     // Each of the fourteen requests waits for the end of a nine-cycle
     // instruction before it is granted.
     assert!((1402 - 14 * 9..=1402).contains(&granted), "{granted}");
+}
+
+fn run(image_offset: u32, start: u16, width: Width, page: Option<u8>) -> RomSegment {
+    RomSegment {
+        image_offset,
+        start,
+        end: start + 0x0fff,
+        width,
+        page,
+    }
+}
+
+#[test]
+fn cartridge_widths_and_overlap() {
+    let mut image = vec![0xffffu16; 0x3000];
+    image[0x2000] = 0x8123;
+    let ram = |start, end, width| RamRange { start, end, width };
+    let map = MapDescription {
+        rom: vec![
+            run(0, 0x5000, Width::Ten, None),
+            run(0x1000, 0x6000, Width::Eight, None),
+            // Later entry over part of both runs.
+            RomSegment {
+                end: 0x6000,
+                ..run(0x2000, 0x5fff, Width::Sixteen, None)
+            },
+        ],
+        ram: vec![
+            ram(0x5100, 0x51ff, Width::Sixteen),
+            ram(0x5180, 0x527f, Width::Eight),
+            ram(0x9000, 0x9000, Width::Ten),
+        ],
+        features: Features::default(),
+    };
+    assert!(Cartridge::new(map.clone(), vec![0; 0x2001].into_boxed_slice()).is_err());
+    let mut cartridge = Cartridge::new(map, image.into_boxed_slice()).unwrap();
+    assert_eq!(cartridge.read(0x5000), Some(0x03ff));
+    assert_eq!(cartridge.read(0x5fff), Some(0x8123));
+    assert_eq!(cartridge.read(0x6000), Some(0xffff));
+    assert_eq!(cartridge.read(0x6001), Some(0x00ff));
+    assert_eq!(cartridge.read(0x7000), None);
+    for (address, stored) in [(0x5100, 0xfedc), (0x5180, 0x00dc), (0x9000, 0x02dc)] {
+        cartridge.write(address, 0xfedc);
+        assert_eq!(cartridge.read(address), Some(stored));
+    }
+    // ROM ignores writes.
+    cartridge.write(0x5000, 0);
+    assert_eq!(cartridge.read(0x5000), Some(0x03ff));
+}
+
+#[test]
+fn page_selects_are_per_segment() {
+    let image: Box<[u16]> = (0..4u16)
+        .flat_map(|page| core::iter::repeat_n(page + 1, 0x1000))
+        .collect();
+    let map = MapDescription {
+        rom: vec![
+            run(0, 0x5000, Width::Ten, Some(0)),
+            run(0x1000, 0x5000, Width::Ten, Some(3)),
+            run(0x2000, 0xf000, Width::Ten, Some(0)),
+            run(0x3000, 0xf000, Width::Ten, Some(1)),
+        ],
+        ..MapDescription::default()
+    };
+    let mut cartridge = Cartridge::new(map, image).unwrap();
+    let both = |cartridge: &Cartridge| (cartridge.read(0x5000), cartridge.read(0xffff));
+    assert_eq!(both(&cartridge), (Some(1), Some(3)));
+    cartridge.write(0x5fff, 0x5a53);
+    assert_eq!(both(&cartridge), (Some(2), Some(3)));
+    cartridge.write(0xffff, 0xfa51);
+    assert_eq!(both(&cartridge), (Some(2), Some(4)));
+    // The pattern of another segment, another address, another key.
+    cartridge.write(0x5fff, 0xfa50);
+    cartridge.write(0x5ffe, 0x5a50);
+    cartridge.write(0x5fff, 0x5b50);
+    assert_eq!(both(&cartridge), (Some(2), Some(4)));
+    // A page the segment does not have.
+    cartridge.write(0x5fff, 0x5a52);
+    assert_eq!(both(&cartridge), (None, Some(4)));
+}
+
+#[test]
+fn firmware_is_picked_by_identity() {
+    // The table's hashes over images of ours: hashing is the caller's work.
+    let plain = [0x01, 0x02].repeat(0x1000);
+    let combined = [[0x03, 0x00].repeat(0x100), [0x04, 0x01].repeat(0x1000)].concat();
+    let grom = vec![0x55; 0x800];
+    let image = |sha1, bytes| FirmwareImage { sha1, bytes };
+    let executive = image("5a65b922b562cb1f57dab51b73151283f0e20c7a", &plain);
+    let second = image("fb821a643b7714ed4c812553cd3f668766fd44ab", &combined);
+    let grom = image("f9608bb4ad1cfe3640d02844c7ad8e0bcd974917", &grom);
+    let on = |model| BoardProfile { model, ..PROFILE };
+
+    let master = Firmware::from_images(PROFILE, &[grom, second, executive]).unwrap();
+    assert_eq!(master.executive[0], 0x0102);
+    assert_eq!(master.extension, None);
+    let profile = on(Model::IntellivisionII);
+    let later = Firmware::from_images(profile, &[grom, second, executive]).unwrap();
+    assert_eq!(later.executive[0], 0x0104);
+    assert_eq!(later.executive.len(), 0x1000);
+    assert_eq!(later.extension.as_deref(), Some(&[0x0003; 0x100][..]));
+    assert!(Machine::power_on(profile, later, None).is_ok());
+
+    let missing = |role| Some(LaunchError::MissingFirmware(role));
+    let refused =
+        |model, images: &[FirmwareImage<'_>]| Firmware::from_images(on(model), images).err();
+    assert_eq!(
+        refused(Model::Sears, &[grom, second, executive]),
+        missing(FirmwareRole::Executive)
+    );
+    assert_eq!(
+        refused(Model::MasterComponent, &[executive]),
+        missing(FirmwareRole::Grom)
+    );
+    let wrong = image("0000000000000000000000000000000000000000", &plain);
+    assert_eq!(
+        refused(Model::MasterComponent, &[grom, wrong]),
+        missing(FirmwareRole::Executive)
+    );
+    let cut = image(executive.sha1, &plain[..0x100]);
+    assert_eq!(
+        refused(Model::MasterComponent, &[grom, cut]),
+        missing(FirmwareRole::Executive)
+    );
 }
