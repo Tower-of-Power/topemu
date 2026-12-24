@@ -61,9 +61,9 @@
 //!    processor's /WAIT, so a sound write stalls the processor while the
 //!    chip takes the byte. \[1] (`official`.) A community schematic redraw
 //!    also shows a flip-flop that adds one wait state to every opcode fetch,
-//!    and two emulators charge the same. \[2] (`consensus`.) Neither is
-//!    modelled in this crate: the lengths belong to the machine assembly
-//!    and their evidence is in U-4001.
+//!    and two emulators charge the same. \[2] (`consensus`.) The machine
+//!    assembly charges both through the length of the bus cycle
+//!    (ADR-0045 §4); their evidence is in U-4001.
 //! 5. **Field rate.** Both versions are modelled on the same tick grid with
 //!    262 or 313 lines per field. The source of the processor clock on the
 //!    50 Hz console is U-4000. See [`timing`].
@@ -120,6 +120,5 @@ pub mod profile;
 pub mod sgm;
 pub mod timing;
 
-/// Provisional family machine tag for chunked state files. The architecture
-/// guardian assigns the final value at integration (plan ticket K1).
+/// Family machine tag for chunked state files (ADR-0045 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"CLCO";

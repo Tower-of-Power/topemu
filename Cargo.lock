@@ -3844,8 +3844,11 @@ dependencies = [
 name = "top-machine-coleco"
 version = "0.1.0"
 dependencies = [
+ "sha2 0.10.9",
  "top-ay",
+ "top-bus",
  "top-coleco",
+ "top-core",
  "top-psg",
  "top-state",
  "top-time",
@@ -4521,6 +4524,7 @@ version = "0.1.0"
 dependencies = [
  "top-core",
  "top-machine-a8",
+ "top-machine-coleco",
  "top-machine-tdo",
  "top-state",
 ]
