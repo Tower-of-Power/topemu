@@ -167,6 +167,7 @@ file, in the mirror and in time: 320 KiB of stamps, 5 KiB of bitmap, 320 KiB of
 digests if a hash is kept (*computed*). The scan of 40,960 stamps for each
 consumer and cut is the one cost that follows the capacity. It takes 0.06 ms
 (*measured*, B4), below the limit of 0.1 ms, so there is no summary of the stamps.
+That time was taken under load, and the run on a quiet machine must confirm it.
 
 ### 2.2 Power-on content of real memory
 
@@ -581,8 +582,8 @@ threads) and will be taken again on a quiet machine. macOS is still missing.
 
 | Case | 8 MiB | 16 MiB | 32 MiB | 160 MiB |
 | --- | ---: | ---: | ---: | ---: |
-| B1 first save into a slot, ms | 1.6 | 4.4 | 21.6 | 123 |
-| B1 positional image, ms | 1.0 | 2.4 | 4.2 | 50 |
+| B1 save into a new slot, whose memory the host commits here, ms | 1.6 | 4.4 | 21.6 | 123 |
+| B1 positional image, into memory in use, ms | 1.0 | 2.4 | 4.2 | 50 |
 | B4 save with no page stamped, ms | 0.02 | 0.02 | 0.02 | 0.06 |
 | B2 save, 150 pages, ms | 0.04 | 0.04 | 0.05 | 0.09 |
 | B2 capture as in H3, 150 pages, ms | 0.06 | 0.07 | 0.08 | 0.11 |
@@ -591,13 +592,13 @@ threads) and will be taken again on a quiet machine. macOS is still missing.
 | B2 capture as in H3, 3,000 pages, ms | | 4.3 | 5.4 | 7.4 |
 | B3 capture, 1,000 equal pages, ms | 0.7 | 0.7 | 0.7 | 1.2 |
 | B5 file save, full, ms | 2.9 | 5.7 | 14 | 125 |
-| B5 file load, full, ms | 2.8 | 5.7 | 13 | 112 |
+| B5 file load, full, into memory in use, ms | 2.8 | 5.7 | 13 | 112 |
 | B5 first hash, ms | 1.0 | 2.3 | 4.7 | 32 |
 | B5 next hash, 150 pages, ms | 0.09 | 0.14 | 0.13 | 0.54 |
 
-| Instructions for one stamped page | Save | Capture as in H3 | Capture, equal |
+| Instructions for one more stamped page | Save | Capture as in H3 | Capture, equal |
 | --- | ---: | ---: | ---: |
-| 1,000 pages of 16 MiB, without the scan | 416 | 2,037 | 605 |
+| 16 MiB, from 150 to 1,000 pages | 420 | 2,033 | 601 |
 
 | 160 MiB with 4 MiB used | Instructions | ms |
 | --- | ---: | ---: |
@@ -611,22 +612,23 @@ takes 160 MiB, and so does the file load.
 B7, 153,600 bytes of the difference of two synthetic pictures of 320 × 240 × 16,
 packed page by page:
 
-| Difference | Present codec | `lz4_flex` |
-| --- | ---: | ---: |
-| Scroll by 1 pixel | 60,389 | 12,285 |
-| Scroll by 16 pixels | 103,954 | 12,158 |
-| Fade by one step | 128,639 | 10,648 |
-| Noise | 154,800 | 154,275 |
+| Difference | Present codec, bytes | `lz4_flex`, bytes | Present codec, instructions | `lz4_flex`, instructions |
+| --- | ---: | ---: | ---: | ---: |
+| Scroll by 1 pixel | 60,389 | 12,285 | 2,733,502 | 517,240 |
+| Scroll by 16 pixels | 103,954 | 12,158 | 3,648,814 | 516,421 |
+| Fade by one step | 128,639 | 10,648 | 4,473,806 | 583,273 |
+| Noise | 154,800 | 154,275 | 5,050,395 | 550,064 |
 
 The pictures repeat inside a page, which favours `lz4_flex`.
 
 What follows:
 
-- The estimate of 1 to 3 ms for 1,000 changed pages holds. A picture of 150 pages
-  costs 0.1 ms, which is no problem. A scattered heap of 1,000 pages costs about a
-  tenth of a field and would not pass §5.5. The plain copy alone is two thirds of
-  that, so moving the comparison to the worker would save the smaller part. H3
-  stays on the core thread until a family's row says otherwise.
+- The estimate of 1 to 3 ms for 1,000 changed pages holds up to 32 MiB; at 160 MiB
+  it is 3.5 ms. A picture of 150 pages costs 0.1 ms, which is no problem. A
+  scattered heap of 1,000 pages costs a tenth to a fifth of a field and would not
+  pass §5.5. The plain copy alone is more than half of that, so moving the
+  comparison to the worker would save the smaller part. H3 stays on the core
+  thread until a family's row says otherwise.
 - The file save of an almost empty block is the worst case of today: it reads 160
   MiB of zeros twice, byte by byte. Step 1 removes that.
 - The scan needs no summary.
