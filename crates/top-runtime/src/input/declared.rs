@@ -51,6 +51,7 @@ use super::{
     A5200_DEAD_ZONE, Button, Control, HOST_BUTTONS, Input, Layout, Port, StickCalibration, Sticks,
     Triggers, apply_change,
 };
+use crate::HostPointer;
 
 pub mod edit;
 mod keys;
@@ -1174,39 +1175,27 @@ impl Input {
             }
             result = result.and(sent);
         }
-        let points =
-            |device: &Device| {
-                device.path.sockets[0] == 0
-                    && device.controls.controls.iter().any(|control| {
-                        matches!(control.kind, ControlKind::Pointer { index: 0, .. })
-                    })
-            };
-        let mut ports: Vec<_> = self
+        // There is one host pointer, and the first device that takes one has it.
+        let pointer = self
             .declared
             .devices
             .iter()
-            .filter(|device| points(device))
-            .map(|device| device.path.port)
-            .collect();
-        if ports.is_empty() && self.contact_pointer {
-            ports.push(0);
-        }
-        if !ports.is_empty() {
+            .filter(|device| device.path != DevicePath::CONSOLE && device.path.sockets[0] == 0)
+            .find_map(|device| HostPointer::of(device.path.port, device.controls));
+        if let Some(HostPointer { port, .. }) = pointer {
             // The host counts its samples, so it gives one per field.
             let input = probe.map_or_else(
                 || self.provider.gun().unwrap_or_default(),
                 |probe| probe.aim,
             );
-            for port in ports {
-                result = result.and(push(HostEvent {
-                    at: Some(cut),
-                    kind: HostEventKind::Gun {
-                        port,
-                        secondary: false,
-                        input,
-                    },
-                }));
-            }
+            result = result.and(push(HostEvent {
+                at: Some(cut),
+                kind: HostEventKind::Gun {
+                    port,
+                    secondary: false,
+                    input,
+                },
+            }));
         }
         result
     }

@@ -259,19 +259,22 @@ pub enum EventError {
     Refused,
 }
 
-/// One complete light-gun sample; offscreen samples cannot stimulate the beam.
+/// The older name of [`PointerInput`].
+pub type GunInput = PointerInput;
+
+/// One complete sample of a pointer. An offscreen gun cannot stimulate the beam.
 ///
 /// A contact pointer (a touch panel and its stylus) uses the same sample, with
 /// the coordinates in the panel's own pixels. Button bit 0 is the contact, and
 /// a lifted pointer is offscreen with no button.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct GunInput {
+pub struct PointerInput {
     pub x: u16,
     pub y: u16,
     pub offscreen: bool,
     pub buttons: u8,
 }
-impl Default for GunInput {
+impl Default for PointerInput {
     fn default() -> Self {
         Self {
             x: 0,
@@ -386,7 +389,7 @@ pub enum HostEventKind {
     /// wire order (Menacer Start/C/A/B, Justifier Start/trigger).
     ///
     /// Also carries a contact pointer (a touch panel), in the device's own
-    /// pixels: see [`GunInput`].
+    /// pixels: see [`PointerInput`].
     Gun {
         port: u32,
         secondary: bool,

@@ -514,14 +514,14 @@ fn a_pointer_still_arrives_as_a_gun_beside_the_device() {
     };
     let second = DevicePath::port(1);
     let every: &[(DevicePath, &'static DeviceControls)] = &[(PORT, &PLAIN), (second, &EVERY)];
-    let plain = &every[..1];
-    for (devices, contact, port) in [
-        (every, false, Some(1)),
-        (plain, true, Some(0)),
-        (plain, false, None),
+    let two: &[(DevicePath, &'static DeviceControls)] = &[(second, &EVERY), (PORT, &EVERY)];
+    for (devices, port) in [
+        (every, Some(1)),
+        // One host pointer: the first port that takes one has it.
+        (two, Some(0)),
+        (&every[..1], None),
     ] {
         let mut rig = Rig::new(devices);
-        rig.input.observe_contact_pointer(contact);
         rig.desk.0.lock().unwrap().gun = Some(aim);
         assert_eq!(rig.field().len(), devices.len());
         rig.desk.0.lock().unwrap().gun = None;

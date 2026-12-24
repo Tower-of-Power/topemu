@@ -27,6 +27,7 @@ use crate::save_names;
 
 mod channelf;
 mod coleco;
+mod gamecom;
 mod intv;
 mod odyssey;
 mod psx;
@@ -38,6 +39,7 @@ pub(crate) use psx::{CARD as PSX_CARD, SAVES as PSX_SAVES};
 pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[
     (Family::Channelf, &channelf::Channelf),
     (Family::Coleco, &coleco::ColecoVision),
+    (Family::Gamecom, &gamecom::Gamecom),
     (Family::Intellivision, &intv::Intellivision),
     (Family::Odyssey, &odyssey::Odyssey),
     (Family::Psx, &psx::PlayStation),

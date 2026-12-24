@@ -1983,7 +1983,6 @@ impl Driver<'_> {
             input.observe_console(self.session.console_switches());
             input.observe_a7800(self.session.a7800_observed());
             input.observe_a8(self.session.a8_observed());
-            input.observe_contact_pointer(self.session.contact_pointer());
             input.observe_declared(&declared_devices(self.session.core().ports()));
             input.observe_light(|| self.session.restored_picture());
             let mut recorder = self.movie.recorder();
@@ -2736,7 +2735,6 @@ pub(crate) fn live_status(session: &mut dyn RuntimeSession, status: &Status) -> 
         port_one_device: session.port_one_device(),
         port_two_device: session.port_two_device(),
         ports: crate::PortStatus::read(session.core().ports()),
-        contact_pointer: session.contact_pointer(),
         console: session.console_switches(),
         a7800_console: session.a7800_observed().map(|seen| seen.console),
         a8_keyboard: session.a8_observed().map(|seen| seen.keyboard),

@@ -295,6 +295,20 @@ pub enum Surface {
 - P6. `Gun` has no nested path. No system on the list needs a pointer behind a
   multitap. The first that does takes a new tag with a `DevicePath`.
 
+Note of 2026-12-24, from step 6:
+
+- The runtime sends the host pointer to the first port whose device declares a
+  pointer with index 0. The desktop reads the same choice from
+  `Status::ports.pointer`, with its role and surface.
+- `RuntimeSession::contact_pointer` is gone. The Game.com was its only user; it
+  now declares its keys and its stylus on port 0. Its `Pad` event stays for
+  older callers, and a movie gets the same record from either event.
+- The families that do not declare their guns keep the older path and its device
+  names in `gun.rs`. Each moves when it declares its devices.
+- Not here yet: the player's own choice of port, a second pointer moved by a
+  stick, and a row for the pointer on the Controls page. No declared device has
+  a use for them now.
+
 **4.2 A light probe is an axis, not a pointer.** The Odyssey rifle has no
 connection to the raster: it measures light. Its device declares an `Absolute`
 axis with `Hint::Light`, from 0 (dark) to 65535 (the brightest source). The
@@ -383,8 +397,7 @@ Note of 2026-12-24, from step 3:
   Intellivision declare their sticks, disc and buttons, and keep their twelve keys
   off the desktop until ADR-0067 step 2; the Odyssey is fully declared; Game.com
   and Odyssey² declare nothing and stay on the older path whole.
-- Until step 6 a pointer still arrives as `Gun` in every field: for each port
-  that declares a pointer, and for port 0 of a session with a contact pointer.
+- A pointer still arrives as `Gun` in every field.
 
 ### 6. Determinism, movies and rewind
 
@@ -733,14 +746,12 @@ came with step 3.
   does; 5, which changes `Level::Rumble` in `top-bus` under the Game Boy
   families; and 8, the bench. Step 1 needs none.
 
-Note of 2026-12-24, on what is next. Steps 1 to 4 and 7 are done (#3884, #3923,
-#3939, #4043, #4128 and #4251). The other steps have not started, and nothing
-here depends on their order except where the list above says so.
+Note of 2026-12-24, on what is next. Steps 1 to 4, 6 and 7 are done; step 7 went
+before step 6. The other steps have not started, and nothing here depends on
+their order except where the list above says so.
 
-- **Step 6 is next** when this work goes on. Until then a pointer still arrives
-  as `Gun` (§5).
-- **Step 5** gives a declared motor a host. The PlayStation and the Nintendo
-  64 declare motors that need it.
+- **Step 5 is next.** It gives a declared motor a host. The PlayStation and the
+  Nintendo 64 declare motors that need it.
 - **Step 8** lets a light probe see a picture on a bench. Until then it is dark
   there.
 - **Step 9** also brings a unit in a socket into `Status::ports`, which holds

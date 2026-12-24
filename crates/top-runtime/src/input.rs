@@ -1337,7 +1337,6 @@ pub struct Input {
     linked_game_gears: bool,
     seat_bindings: Option<(u8, Vec<SeatBinding>)>,
     keyboard_capacity: usize,
-    contact_pointer: bool,
     adapter_keys: BTreeMap<(usize, u16), u8>,
     atari: atari::State,
     a7800: a7800::State,
@@ -1386,7 +1385,6 @@ impl Input {
             linked_game_gears: false,
             seat_bindings: None,
             keyboard_capacity: 16,
-            contact_pointer: false,
             adapter_keys: BTreeMap::new(),
             atari: atari::State::default(),
             a7800: a7800::State::default(),
@@ -1500,11 +1498,6 @@ impl Input {
         self.odyssey2.release();
         self.declared.loaded();
         self.last_field = None;
-    }
-
-    /// Port 0 of the session takes a contact pointer.
-    pub(crate) fn observe_contact_pointer(&mut self, contact: bool) {
-        self.contact_pointer = contact;
     }
 
     pub(crate) fn observe_devices(&mut self, devices: [Option<u32>; 2]) {
@@ -1885,16 +1878,6 @@ impl Input {
             })?;
             // Until a second pointer exists the chained Justifier is offscreen.
             // The one-gun session refuses secondary samples; do not send one.
-        }
-        if self.contact_pointer {
-            push(HostEvent {
-                at: Some(cut),
-                kind: HostEventKind::Gun {
-                    port: 0,
-                    secondary: false,
-                    input: self.provider.gun().unwrap_or_default(),
-                },
-            })?;
         }
         if self.layout == Layout::PcFx && profiles.contains(&Some(Profile::PcfxMouse)) {
             let mouse = self.provider.mouse();
@@ -2900,39 +2883,6 @@ mod gun_tests {
             .unwrap();
         assert_eq!(events.len(), 6);
         assert_eq!(events[5].at, Some(Time::md(100)));
-    }
-
-    #[test]
-    fn a_contact_pointer_reaches_port_zero_when_the_session_has_one() {
-        let touch = top_host_api::GunInput {
-            x: 199,
-            y: 159,
-            offscreen: false,
-            buttons: 1,
-        };
-        let mut input = Input::for_layout(Pointer(touch), Vec::new(), Layout::Gamecom);
-        let mut guns = |field, contact| {
-            input.observe_contact_pointer(contact);
-            let mut guns = Vec::new();
-            input
-                .latch(field, Time::md(900), [None; 2], |event| {
-                    if let HostEventKind::Gun { .. } = event.kind {
-                        guns.push(event.kind);
-                    }
-                    Ok(())
-                })
-                .unwrap();
-            guns
-        };
-        assert_eq!(guns(0, false), []);
-        assert_eq!(
-            guns(1, true),
-            [HostEventKind::Gun {
-                port: 0,
-                secondary: false,
-                input: touch,
-            }]
-        );
     }
 
     #[test]

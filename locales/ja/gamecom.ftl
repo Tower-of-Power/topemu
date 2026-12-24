@@ -32,3 +32,15 @@ option-gamecom-palette = 画面の色
 option-gamecom-palette-lcd = 実機の画面に近い色
 # Context: Game.com screen colors: plain grays without a tint. Room: ~28 characters.
 option-gamecom-palette-grey = グレー
+control-gamecom-up = 上
+control-gamecom-down = 下
+control-gamecom-left = 左
+control-gamecom-right = 右
+control-gamecom-a = A
+control-gamecom-b = B
+control-gamecom-c = C
+control-gamecom-d = D
+control-gamecom-menu = メニュー
+control-gamecom-pause = ポーズ
+control-gamecom-sound = サウンド
+control-gamecom-power = 電源

@@ -32,3 +32,15 @@ option-gamecom-palette = Colores de la pantalla
 option-gamecom-palette-lcd = Como la pantalla real
 # Context: Game.com screen colors: plain grays without a tint. Room: ~28 characters.
 option-gamecom-palette-grey = Gris
+control-gamecom-up = Arriba
+control-gamecom-down = Abajo
+control-gamecom-left = Izquierda
+control-gamecom-right = Derecha
+control-gamecom-a = A
+control-gamecom-b = B
+control-gamecom-c = C
+control-gamecom-d = D
+control-gamecom-menu = Menú
+control-gamecom-pause = Pausa
+control-gamecom-sound = Sonido
+control-gamecom-power = Encendido
