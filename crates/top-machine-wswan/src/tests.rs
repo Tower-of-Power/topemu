@@ -42,6 +42,11 @@ fn write_ports(board: &mut Board, writes: &[(u16, u8)]) {
     }
 }
 
+/// Colour word of a panel shade.
+const fn grey(shade: u16) -> u16 {
+    (15 - shade) * 0x111
+}
+
 // --- Whole machine -------------------------------------------------------
 
 /// The program sets the shade table and the background and halts; the
@@ -52,9 +57,9 @@ fn program_sets_the_background() {
         // MOV AL, 0x54; OUT 0x1E, AL; MOV AL, 5; OUT 0x01, AL; CLI; HLT.
         let program = [0xB0, 0x54, 0xE6, 0x1E, 0xB0, 0x05, 0xE6, 0x01, 0xFA, 0xF4];
         let mut machine = Machine::new(model, cartridge(&program, &[]), 0, None);
-        assert_eq!(machine.frame.len(), LINE_DOTS * 144);
+        assert_eq!(machine.board.picture.len(), LINE_DOTS * 144);
         machine.run_frame();
-        assert!(machine.frame.iter().all(|&dot| dot == 5));
+        assert!(machine.board.picture.iter().all(|&dot| dot == grey(5)));
         assert!(machine.cpu.halted);
         assert_eq!(machine.board.line, 0);
     }
@@ -265,22 +270,32 @@ fn timers_through_ports() {
     assert_eq!(board.port_in(0xB4, 0), 0x20);
 }
 
-/// The sprite table is copied at line 144; later writes wait for the next
-/// frame.
+/// The sprite table is copied during line 144, one word per clock: a write
+/// reaches the copy only where the copy has not been yet.
 #[test]
-fn sprite_table_latch() {
+fn sprite_table_copy() {
     let mut board = board(Model::Aswan);
-    board.port_out(0x04, 0x08, 0);
-    board.write(0x0_1000, 0x11, 0);
-    for _ in 0..143 {
+    // The table at 0x1000, from sprite 1 on.
+    write_ports(&mut board, &[(0x04, 0x08), (0x05, 0x01)]);
+    board.write(0x0_1004, 0x11, 0);
+    for _ in 0..144 {
         board.begin_line();
     }
-    assert_eq!(board.sprite_table[0], 0x00);
+    assert_eq!(board.beam.sprites()[0], 0x00);
+    // Word 0 and word 150 of the copy, at clock 100.
+    board.write(0x0_1004, 0x22, 100);
+    board.write(0x0_1004 + 300, 0x33, 100);
+    // The last word of the copy is the second of entry 0; from clock 200 on
+    // it comes from entry 1, because the first sprite is read all the time.
+    board.write(0x0_1002, 0x44, 150);
+    board.write(0x0_1006, 0x55, 150);
+    board.port_out(0x05, 0x02, 200);
     board.begin_line();
-    assert_eq!(board.sprite_table[0], 0x11);
-    board.write(0x0_1000, 0x22, 0);
+    let copy = board.beam.sprites();
+    assert_eq!((copy[0], copy[300], copy[510]), (0x11, 0x33, 0x55));
+    board.write(0x0_1004, 0x66, 0);
     board.begin_line();
-    assert_eq!(board.sprite_table[0], 0x11);
+    assert_eq!(board.beam.sprites()[0], 0x11);
 }
 
 /// General DMA copies words from ROM and charges `5 + 2 * words` clocks.
@@ -464,4 +479,224 @@ fn dma_port_masks() {
         board.port_out(index, value, 0);
         assert_eq!(board.port_in(index, 0), expected, "port {index:#04x}");
     }
+}
+
+// --- Picture -------------------------------------------------------------
+
+/// The rest of a line, from its horizontal blank to the next start.
+fn end_line(board: &mut Board) {
+    board.horizontal_blank();
+    board.begin_line();
+}
+
+fn end_frame(board: &mut Board) {
+    end_line(board);
+    while board.line != 0 {
+        end_line(board);
+    }
+}
+
+fn row(board: &Board, line: usize) -> &[u16] {
+    &board.picture[line * LINE_DOTS..][..LINE_DOTS]
+}
+
+/// Shades 0 to 7 in the shade table, and palettes that map colour n to
+/// shade n. Tile 1 is solid colour 1. Screen 1 has its map at 0x0800.
+fn picture_board(model: Model) -> Board {
+    let mut board = board(model);
+    write_ports(
+        &mut board,
+        &[
+            (0x1C, 0x10),
+            (0x1D, 0x32),
+            (0x1E, 0x54),
+            (0x1F, 0x76),
+            (0x07, 0x01),
+        ],
+    );
+    for palette in 0..16 {
+        write_ports(
+            &mut board,
+            &[(0x20 + 2 * palette, 0x10), (0x21 + 2 * palette, 0x32)],
+        );
+    }
+    for at in 0..8 {
+        board.write(0x2010 + 2 * at, 0xFF, 0);
+    }
+    board
+}
+
+/// A line is shown during the next one, and the back colour counts as it
+/// stands at each dot.
+#[test]
+fn colours_change_inside_a_line() {
+    let mut board = picture_board(Model::Aswan);
+    board.port_out(0x01, 2, 0);
+    end_line(&mut board);
+    // Line 1 shows line 0.
+    board.port_out(0x01, 3, 100);
+    end_line(&mut board);
+    assert_eq!(row(&board, 0)[..100], [grey(2); 100]);
+    assert_eq!(row(&board, 0)[100..], [grey(3); 124]);
+    // The palette RAM does the same in colour mode.
+    let mut board = picture_board(Model::Sphinx);
+    board.port_out(0x60, 0x80, 0);
+    end_frame(&mut board);
+    end_line(&mut board);
+    board.write(0xFE00, 0x5A, 50);
+    end_line(&mut board);
+    assert_eq!(row(&board, 0)[..50], [0x000; 50]);
+    assert_eq!(row(&board, 0)[50..], [0x05A; 174]);
+}
+
+/// Scroll and windows are latched when a line starts; the tiles are read at
+/// clock 224.
+#[test]
+fn line_latch() {
+    let mut board = picture_board(Model::Aswan);
+    // Screen 1 shows tile 1 in the first cell of the first row only.
+    board.write(0x0800, 0x01, 0);
+    write_ports(&mut board, &[(0x00, 0x01), (0x01, 0x07)]);
+    end_line(&mut board);
+    // Line 1: the scroll waits for line 2.
+    board.port_out(0x10, 4, 10);
+    end_line(&mut board);
+    end_line(&mut board);
+    end_line(&mut board);
+    // Line 0 started before the screen was on.
+    assert_eq!(row(&board, 0)[0], grey(7));
+    assert_eq!(row(&board, 1)[..8], [grey(1); 8]);
+    assert_eq!(row(&board, 2)[..4], [grey(1); 4]);
+    assert_eq!(row(&board, 2)[4..8], [grey(0); 4]);
+    // Line 4: a map write before clock 224 shows in the same line.
+    end_line(&mut board);
+    assert_eq!(board.line, 5);
+    board.write(0x0800, 0x00, 20);
+    end_line(&mut board);
+    end_line(&mut board);
+    assert_eq!(row(&board, 4)[..4], [grey(1); 4]);
+    assert_eq!(row(&board, 5)[..4], [grey(0); 4]);
+}
+
+/// The number of sprites is the one of the start of line 144.
+#[test]
+fn sprite_count_latch() {
+    let mut board = picture_board(Model::Aswan);
+    // Sprite 0 at the top left corner, tile 1.
+    write_ports(&mut board, &[(0x04, 0x08), (0x00, 0x04), (0x01, 0x07)]);
+    board.write(0x1000, 0x01, 0);
+    for _ in 0..144 {
+        end_line(&mut board);
+    }
+    board.port_out(0x06, 1, 1);
+    end_frame(&mut board);
+    end_line(&mut board);
+    end_line(&mut board);
+    assert_eq!(row(&board, 0)[0], grey(7));
+    end_frame(&mut board);
+    end_line(&mut board);
+    end_line(&mut board);
+    assert_eq!(
+        row(&board, 0)[..9],
+        [&[grey(1); 8][..], &[grey(7)]].concat()
+    );
+}
+
+/// A mode change waits for the next frame.
+#[test]
+fn video_mode_latch() {
+    let mut board = picture_board(Model::Sphinx);
+    board.port_out(0x01, 4, 0);
+    for _ in 0..10 {
+        end_line(&mut board);
+    }
+    board.port_out(0x60, 0x80, 0);
+    board.write(0xFE08, 0x23, 0);
+    board.write(0xFE09, 0xF1, 0);
+    end_frame(&mut board);
+    assert!(board.picture.iter().all(|&dot| dot == grey(4)));
+    end_frame(&mut board);
+    assert!(board.picture.iter().all(|&dot| dot == 0x123));
+}
+
+/// What a panel shows that is off, asleep, or has a short or endless frame.
+#[test]
+fn white_panel() {
+    let picture = |writes: &[(u16, u8)]| {
+        let mut board = picture_board(Model::Aswan);
+        board.port_out(0x01, 7, 0);
+        write_ports(&mut board, writes);
+        end_frame(&mut board);
+        board.picture
+    };
+    let dark = |picture: &[u16]| picture.iter().take_while(|&&dot| dot == grey(7)).count();
+    let white = |picture: &[u16]| picture.iter().filter(|&&dot| dot == 0xFFF).count();
+    for (writes, lines) in [
+        (&[][..], 144),
+        (&[(0x14, 0x00)], 0),
+        (&[(0x1A, 0x01)], 0),
+        (&[(0x16, 0xFF)], 0),
+        (&[(0x16, 100)], 100),
+        (&[(0x16, 143)], 143),
+        (&[(0x16, 144)], 144),
+    ] {
+        let picture = picture(writes);
+        assert_eq!(dark(&picture), lines * LINE_DOTS, "{writes:?}");
+        assert_eq!(white(&picture), (144 - lines) * LINE_DOTS, "{writes:?}");
+    }
+    // A boot ROM turns the panel on itself.
+    let mut board = Board::new(
+        Model::Aswan,
+        Box::default(),
+        0,
+        Some(vec![0; 0x1000].into()),
+    );
+    assert_eq!(board.port_in(0x14, 0), 0);
+}
+
+/// What the display ports keep of a write of all ones.
+#[test]
+fn display_port_masks() {
+    let read = |model, writes: &[(u16, u8)], index| {
+        let mut board = board(model);
+        write_ports(&mut board, writes);
+        board.port_out(index, 0xFF, 0);
+        board.port_in(index, 0)
+    };
+    for (index, aswan, sphinx, sphinx2) in [
+        (0x00, 0x3F, 0x3F, 0x3F),
+        (0x01, 0x07, 0xFF, 0xFF),
+        (0x04, 0x1F, 0x3F, 0x3F),
+        (0x05, 0x7F, 0x7F, 0x7F),
+        (0x07, 0x77, 0xFF, 0xFF),
+        (0x14, 0xF1, 0xF3, 0x01),
+        (0x15, 0x3F, 0x3F, 0x3F),
+        (0x17, 0xFF, 0xFF, 0x00),
+        (0x1B, 0x00, 0x00, 0x00),
+        (0x26, 0x77, 0x77, 0x77),
+        (0x28, 0x70, 0x70, 0x70),
+        (0x29, 0x77, 0x77, 0x77),
+        (0x38, 0x70, 0x70, 0x70),
+    ] {
+        let colour = &[(0x60, 0x80)];
+        assert_eq!(read(Model::Aswan, &[], index), aswan, "port {index:#04x}");
+        assert_eq!(
+            read(Model::Sphinx, colour, index),
+            sphinx,
+            "port {index:#04x}"
+        );
+        assert_eq!(
+            read(Model::Sphinx2, colour, index),
+            sphinx2,
+            "port {index:#04x}"
+        );
+        // In mono mode a colour chip reads back what the mono chip does.
+        if matches!(index, 0x01 | 0x04 | 0x07) {
+            assert_eq!(read(Model::Sphinx, &[], index), aswan, "port {index:#04x}");
+        }
+    }
+    // The panel timing can be written until the boot ROM is locked out.
+    let mut board = board(Model::Sphinx2);
+    write_ports(&mut board, &[(0x70, 0x12), (0xA0, 0x01), (0x70, 0x34)]);
+    assert_eq!(board.port_in(0x70, 0), 0x12);
 }

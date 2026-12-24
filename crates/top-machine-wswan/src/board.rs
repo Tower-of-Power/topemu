@@ -16,16 +16,13 @@ use top_wswan::{
     system::{NmiControl, SystemControl, SystemControl2, SystemControl3, SystemTest},
     timer::{Control, Timer},
     timing,
-    video::{Registers, VideoMode},
+    video::{Beam, LINE_DOTS, PALETTE_RAM, Registers, VideoMode, beam, line::RAM_BYTES, regs},
 };
 
 /// Value of a memory read with nothing behind it: holes of the internal
 /// address space, an empty cartridge window. `single-source (Mesen2)`
 /// (U-4376).
 pub const OPEN_MEMORY_VALUE: u8 = 0x90;
-
-/// Bytes of the sprite table: 128 entries of four bytes.
-pub const SPRITE_TABLE_BYTES: usize = 0x200;
 
 /// Number of system chip ports, `0x00-0xB7`.
 pub const SOC_PORTS: usize = 0xB8;
@@ -35,7 +32,7 @@ pub struct Board {
     pub model: Model,
     /// Internal RAM. 64 KiB are always allocated; the decode limits what the
     /// model and mode can reach.
-    pub ram: Box<[u8]>,
+    pub ram: Box<[u8; RAM_BYTES]>,
     pub rom: Box<[u8]>,
     pub save: Box<[u8]>,
     pub boot_rom: Option<Box<[u8]>>,
@@ -61,11 +58,25 @@ pub struct Board {
     pub eeprom_memory: Box<[u8]>,
     /// Data word as last written through ports `0xBA-0xBB`.
     eeprom_data: u16,
-    /// Copy of the sprite table taken at line 144, which the next frame
-    /// draws from (quirk 5 of the crate header).
-    pub sprite_table: [u8; SPRITE_TABLE_BYTES],
+    /// Between the display registers and the panel (quirk 5 of the crate
+    /// header).
+    pub beam: Beam,
+    /// The picture: 144 lines of 224 dots, top line first, as 12-bit `0x0RGB`
+    /// words; mono shades are greys. Turning them into light is the
+    /// presentation's work (plan decision D10).
+    pub picture: Box<[u16]>,
+    /// Clock of the line at which the current processor step started; the
+    /// `clock` argument of the bus counts from it.
+    pub step_clock: u32,
     /// Wait-state clocks collected since the processor last asked.
     wait: u32,
+}
+
+fn cleared_ram() -> Box<[u8; RAM_BYTES]> {
+    alloc::vec![0; RAM_BYTES]
+        .into_boxed_slice()
+        .try_into()
+        .expect("the length of the array")
 }
 
 impl Board {
@@ -80,9 +91,14 @@ impl Board {
         let mut ports = [0; SOC_PORTS];
         // 158, the default of every model (U-4364).
         ports[usize::from(port::LAST_LINE)] = timing::LINES_PER_FRAME as u8 - 1;
+        if model != Model::Sphinx2 {
+            ports[0x17] = 155;
+        }
+        // The boot ROM turns the panel on; without one it starts on.
+        ports[0x14] = u8::from(boot_rom.is_none());
         Self {
             model,
-            ram: alloc::vec![0; 0x1_0000].into_boxed_slice(),
+            ram: cleared_ram(),
             rom,
             save: alloc::vec![0; save_bytes].into_boxed_slice(),
             boot_rom,
@@ -105,7 +121,9 @@ impl Board {
             eeprom_memory: alloc::vec![0xFF; model.internal_eeprom_bytes() as usize]
                 .into_boxed_slice(),
             eeprom_data: 0,
-            sprite_table: [0; SPRITE_TABLE_BYTES],
+            beam: Beam::default(),
+            picture: alloc::vec![beam::WHITE; beam::PICTURE_DOTS].into_boxed_slice(),
+            step_clock: 0,
             wait: 0,
         }
     }
@@ -177,9 +195,7 @@ impl Board {
         }
     }
 
-    /// The display register file, read out of the raw port values. No write
-    /// mask is applied on the way; the decode helpers of `top-wswan` take the
-    /// bits they need.
+    /// The display register file, read out of the port values.
     #[must_use]
     pub fn video_registers(&self) -> Registers {
         let ports = &self.ports;
@@ -244,8 +260,20 @@ impl Board {
         self.irq.set_level(Source::SerialReceive, receive);
     }
 
+    /// Brings the picture and the sprite table copy up to clock `until` of the
+    /// line, before something they read changes.
+    fn catch_up(&mut self, until: u32) {
+        let regs = self.video_registers();
+        let colour_mode = self.colour_mode();
+        self.beam.show(&regs, &self.ram, until, &mut self.picture);
+        self.beam.copy_sprites(&regs, colour_mode, &self.ram, until);
+    }
+
     /// Event at clock 224 of a line (quirk 1 of the crate header).
     pub fn horizontal_blank(&mut self) {
+        self.catch_up(LINE_DOTS as u32);
+        let regs = self.video_registers();
+        self.beam.compose(&regs, &self.ram);
         if self.hblank_timer.tick(
             self.timer_control.hblank_enable(),
             self.timer_control.hblank_repeat(),
@@ -256,15 +284,21 @@ impl Board {
 
     /// Events at the start of a line (quirk 1 of the crate header).
     pub fn begin_line(&mut self) {
+        self.catch_up(timing::CLOCKS_PER_LINE);
         let last = self.ports[usize::from(port::LAST_LINE)];
-        self.line = if self.line >= last { 0 } else { self.line + 1 };
+        let before = self.line;
+        self.line = if before >= last { 0 } else { before + 1 };
+        let regs = self.video_registers();
+        if u32::from(before) == timing::VBLANK_LINE
+            || (self.line == 0 && u32::from(before) < timing::VBLANK_LINE)
+        {
+            beam::finish(&regs, &mut self.picture);
+        }
+        self.beam.begin_line(&regs, self.video_mode());
         if self.line == self.ports[usize::from(port::LINE_COMPARE)] {
             self.irq.raise(Source::LineMatch);
         }
         if u32::from(self.line) == timing::VBLANK_LINE {
-            let base = usize::from(self.video_registers().sprite_table(self.colour_mode()));
-            self.sprite_table
-                .copy_from_slice(&self.ram[base..base + SPRITE_TABLE_BYTES]);
             let keys = keys::read(self.key_select, self.held);
             if keys::pressed(self.key_read, keys) {
                 self.irq.raise(Source::Key);
@@ -292,6 +326,7 @@ impl Board {
             }
             port::IRQ_ACKNOWLEDGE => 0,
             port::LINE_CURRENT => self.line,
+            0x00..=0x3F => regs::read(self.colour_mode(), index, self.ports[usize::from(index)]),
             port::SYSTEM_CONTROL_2 => self.system2.0,
             port::SYSTEM_CONTROL => self.system.0,
             port::TIMER_CONTROL => self.timer_control.0,
@@ -317,14 +352,22 @@ impl Board {
         }
     }
 
-    fn soc_write(&mut self, index: u8, value: u8) {
+    fn soc_write(&mut self, index: u8, value: u8, clock: u32) {
         if !map::soc_port_exists(self.model, index) {
             return;
+        }
+        if matches!(index, 0x00..=0x3F | port::SYSTEM_CONTROL_2) {
+            self.catch_up(self.step_clock + clock);
         }
         match index {
             0x40..=0x53 if !self.colour_mode() => {}
             // Read-only: the current line and the two timer counters.
             port::LINE_CURRENT | 0xA8..=0xAB | port::IRQ_STATUS => {}
+            0x00..=0x3F => {
+                self.ports[usize::from(index)] = regs::written(self.model, index, value);
+            }
+            // The panel timing is locked with the boot ROM.
+            0x70..=0x77 if self.system.boot_locked() => {}
             port::SYSTEM_CONTROL_2 => self.system2 = SystemControl2::written(value),
             port::SYSTEM_TEST => {
                 self.ports[usize::from(index)] = SystemTest::written(value).0;
@@ -354,7 +397,7 @@ impl Board {
             port::GDMA_CONTROL => {
                 self.ports[usize::from(index)] = dma::written(index, value);
                 if GeneralControl(value).enable() {
-                    self.general_dma();
+                    self.general_dma(clock);
                 }
             }
             0x40..=0x53 => self.ports[usize::from(index)] = dma::written(index, value),
@@ -365,7 +408,7 @@ impl Board {
     /// General DMA (quirk 6 of the crate header): the whole transfer runs at
     /// the write that sets the start bit, and its clocks are charged to the
     /// processor as wait states.
-    fn general_dma(&mut self) {
+    fn general_dma(&mut self, clock: u32) {
         let mut source =
             u32::from_le_bytes([self.ports[0x40], self.ports[0x41], self.ports[0x42], 0])
                 & 0xF_FFFE;
@@ -387,7 +430,7 @@ impl Board {
             for half in 0..2 {
                 let value = self.read(source + half, 0);
                 let to = destination.wrapping_add(half as u16);
-                self.write(u32::from(to), value, 0);
+                self.write(u32::from(to), value, clock + General::cost(copied + 1));
             }
             if down {
                 source = source.wrapping_sub(2) & 0xF_FFFF;
@@ -435,9 +478,17 @@ impl Bus for Board {
         }
     }
 
-    fn write(&mut self, address: u32, value: u8, _clock: u32) {
+    fn write(&mut self, address: u32, value: u8, clock: u32) {
         match self.region(address) {
-            Region::InternalRam => self.ram[(address & 0xFFFF) as usize] = value,
+            Region::InternalRam => {
+                // The palette RAM, and the sprite table while it is copied.
+                if address & 0xFFFF >= u32::from(PALETTE_RAM)
+                    || u32::from(self.line) == timing::VBLANK_LINE
+                {
+                    self.catch_up(self.step_clock + clock);
+                }
+                self.ram[(address & 0xFFFF) as usize] = value;
+            }
             Region::Save => {
                 self.wait += u32::from(!self.model.is_colour() || self.system2.save_wait());
                 if let Some(offset) = self.banks.ram_offset(self.save.len(), address) {
@@ -475,10 +526,10 @@ impl Bus for Board {
         }
     }
 
-    fn port_out(&mut self, number: u16, value: u8, _clock: u32) {
+    fn port_out(&mut self, number: u16, value: u8, clock: u32) {
         let index = number as u8;
         match map::port_owner(number) {
-            PortOwner::Soc => self.soc_write(index, value),
+            PortOwner::Soc => self.soc_write(index, value, clock),
             PortOwner::Cartridge => match index {
                 0xC0..=0xC3 | 0xCF => self.banks.write_low(index, value),
                 // The 16-bit registers of the 2003: low bytes alias 0xC1-0xC3.
