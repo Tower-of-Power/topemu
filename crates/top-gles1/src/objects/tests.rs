@@ -131,7 +131,7 @@ impl Gl {
             }
             3 => {
                 // Blocks of 8 bytes, 4 × 4 texels each.
-                let blocks = pixels.width.div_ceil(4) * pixels.height.div_ceil(4);
+                let blocks = (pixels.width + 3) / 4 * ((pixels.height + 3) / 4);
                 let image = Compressed {
                     level: pixels.level,
                     width: pixels.width,
