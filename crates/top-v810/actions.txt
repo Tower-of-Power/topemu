@@ -1,4 +1,4 @@
-behaviour_rev 1 34f64a4890318cdb The power-on state is written out field by field. Every value is the same.
+behaviour_rev 1 8dd739fcd7954a96 Only the provenance comment in lib.rs changed (913fec8f3), to state the clean-room rule. No code changed. Before that: The power-on state is written out field by field. Every value is the same.
 Decode 1 Short,Long,Illegal
 Execute 1 Clock,Commit,Exception,Abort,Bus,String,Maintenance ca2b4b6d185a00df load_system only became visible to the debugger register edit.
 Transfer 1 Clock,Request,Grant,Complete,NextBeat dbda594002bebe69 The power-on state is written out field by field. Every value is the same.
