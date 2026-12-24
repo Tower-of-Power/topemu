@@ -227,85 +227,90 @@ impl Rewind for Eager {
     fn rewind(&mut self, (): &()) {}
 }
 
+fn with_live_audio_inputs(instance: u64, standard: VideoStandard, change: u64) -> System<A8> {
+    let mut machine = boot(
+        instance,
+        standard,
+        program(&[
+            (0xd20f, 3),    // Enable keyboard scanning.
+            (0xd20e, 0x40), // Enable keyboard IRQ.
+            (0xd208, 0x40), // Fast channel 1.
+            (0xd200, 127),
+            (0xd201, 0xaf),
+            (0xd209, 0),
+            (0xd20b, 0), // Start a slow POT scan.
+        ]),
+    );
+    for (tick, input) in [
+        (700, KeyboardInput::Connected(true)),
+        (
+            701,
+            KeyboardInput::Key {
+                key: MatrixKey::A,
+                pressed: true,
+            },
+        ),
+        (
+            change,
+            KeyboardInput::Key {
+                key: MatrixKey::A,
+                pressed: false,
+            },
+        ),
+        (
+            change + 2,
+            KeyboardInput::Key {
+                key: MatrixKey::C,
+                pressed: true,
+            },
+        ),
+        (change + 333, KeyboardInput::Connected(false)),
+        (change + 2_179, KeyboardInput::Connected(true)),
+    ] {
+        machine.a8_keyboard(Time::md(tick), input).unwrap();
+    }
+    for (tick, device) in [
+        (0, ControllerChange::attach(ControllerKind::Paddles)),
+        (
+            1,
+            ControllerChange::paddles(
+                [Paddle {
+                    position: 228,
+                    pressed: false,
+                }; 2],
+            ),
+        ),
+        (
+            change,
+            ControllerChange::paddles(
+                [Paddle {
+                    position: 107,
+                    pressed: false,
+                }; 2],
+            ),
+        ),
+    ] {
+        machine
+            .a8_controller(
+                Time::md(tick),
+                ControllerInput {
+                    port: 0,
+                    change: device,
+                },
+            )
+            .unwrap();
+    }
+    console_events(&mut machine);
+    machine
+}
+
 #[test]
 fn batched_audio_matches_odd_cuts_and_observation_with_live_inputs() {
     for standard in [VideoStandard::Ntsc, VideoStandard::Pal] {
         let change = standard.field_ticks() / 2 + 1;
         let end = change + 490_001;
         let rig = |instance| {
-            let mut machine = boot(
-                instance,
-                standard,
-                program(&[
-                    (0xd20f, 3),    // Enable keyboard scanning.
-                    (0xd20e, 0x40), // Enable keyboard IRQ.
-                    (0xd208, 0x40), // Fast channel 1.
-                    (0xd200, 127),
-                    (0xd201, 0xaf),
-                    (0xd209, 0),
-                    (0xd20b, 0), // Start a slow POT scan.
-                ]),
-            );
-            for (tick, input) in [
-                (700, KeyboardInput::Connected(true)),
-                (
-                    701,
-                    KeyboardInput::Key {
-                        key: MatrixKey::A,
-                        pressed: true,
-                    },
-                ),
-                (
-                    change,
-                    KeyboardInput::Key {
-                        key: MatrixKey::A,
-                        pressed: false,
-                    },
-                ),
-                (
-                    change + 2,
-                    KeyboardInput::Key {
-                        key: MatrixKey::C,
-                        pressed: true,
-                    },
-                ),
-                (change + 333, KeyboardInput::Connected(false)),
-                (change + 2_179, KeyboardInput::Connected(true)),
-            ] {
-                machine.a8_keyboard(Time::md(tick), input).unwrap();
-            }
-            for (tick, device) in [
-                (0, ControllerChange::attach(ControllerKind::Paddles)),
-                (
-                    1,
-                    ControllerChange::paddles(
-                        [Paddle {
-                            position: 228,
-                            pressed: false,
-                        }; 2],
-                    ),
-                ),
-                (
-                    change,
-                    ControllerChange::paddles(
-                        [Paddle {
-                            position: 107,
-                            pressed: false,
-                        }; 2],
-                    ),
-                ),
-            ] {
-                machine
-                    .a8_controller(
-                        Time::md(tick),
-                        ControllerInput {
-                            port: 0,
-                            change: device,
-                        },
-                    )
-                    .unwrap();
-            }
-            console_events(&mut machine);
+            let machine = with_live_audio_inputs(instance, standard, change);
             (machine.slot(), machine, Capture::default())
         };
         let (mut recovery, mut play, mut expected) = rig(1);
