@@ -521,6 +521,20 @@ fn a_freeze_arms_the_probe_and_a_search_does_not() {
 }
 
 #[test]
+fn a_held_68000_arms_the_probe_until_it_is_released() {
+    let mut session = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    assert!(!session.probe().unwrap().armed());
+    let probe = session.probe().unwrap();
+    probe.ym2610_set_hold_68000(true).unwrap();
+    assert!(probe.armed());
+    run_one_field(&mut session);
+    let probe = session.probe().unwrap();
+    assert!(probe.armed());
+    probe.ym2610_set_hold_68000(false).unwrap();
+    assert!(!probe.armed());
+}
+
+#[test]
 fn probe_wires_dbg3_dbg5_and_dbg6_panels() {
     let mut mvs = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
     assert_eq!(run_one_field(&mut mvs).0, RunOutcome::FrameDone);
