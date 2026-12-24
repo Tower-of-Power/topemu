@@ -533,6 +533,7 @@ pub struct DiscManifest {
     /// Exact Redump pressing identity when a session layout matched.
     pub jaguar_cd_sha1: Option<[u8; 20]>,
     /// Applied Q-channel corrections and their absolute frame addresses.
+    /// The separate sector evidence still describes the original container.
     pub sidecar: Option<Arc<top_disc::subchannel::Sidecar>>,
     /// Import record outside the canonical hash.
     pub provenance: Provenance,

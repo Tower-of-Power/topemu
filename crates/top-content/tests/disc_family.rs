@@ -1374,7 +1374,6 @@ fn sidecar_changes_only_listed_q_and_binds_import_identity() {
     let repaired = reopen().unwrap();
     let resident = import_cue(&cue, &options).unwrap();
     let probe = probe_disc_file(&cue, &options).unwrap();
-    assert!(probe.members.contains(&lsd));
     assert_eq!(probe.fingerprint, None);
     assert_eq!(resident.fingerprint(), repaired.fingerprint());
     assert_eq!(resident.toc().media_digest(), repaired.toc().media_digest());
@@ -1427,9 +1426,12 @@ fn sidecar_changes_only_listed_q_and_binds_import_identity() {
         [0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     )
     .unwrap();
-    let fallback = probe_disc_file(&cue, &options).unwrap();
-    assert!(fallback.members.contains(&cue.with_file_name("data.lsd")));
-    assert_ne!(reopen().unwrap().fingerprint(), base.fingerprint());
+    let fallback = reopen().unwrap();
+    assert_eq!(
+        fallback.manifest().sidecar.as_ref().unwrap().kind(),
+        SidecarKind::Lsd
+    );
+    assert_ne!(fallback.fingerprint(), base.fingerprint());
 
     std::fs::write(
         cue.with_file_name("data.lsd"),

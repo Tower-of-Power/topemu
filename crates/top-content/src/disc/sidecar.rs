@@ -21,7 +21,7 @@ use super::error::{DiscError, ErrorKind};
 use super::import::io_at;
 use super::model::BuiltDisc;
 
-pub(super) fn find(image: &Path) -> Result<Option<(PathBuf, SidecarKind)>, DiscError> {
+fn find(image: &Path) -> Result<Option<(PathBuf, SidecarKind)>, DiscError> {
     let parent = image
         .parent()
         .filter(|path| !path.as_os_str().is_empty())

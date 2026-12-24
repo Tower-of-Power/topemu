@@ -98,10 +98,8 @@ pub fn probe_disc(
     streaming: &StreamOptions,
 ) -> Result<DiscFileProbe, DiscError> {
     use super::super::family;
-    use super::super::sidecar;
 
     ensure_running(options)?;
-    let sidecar = sidecar::find(path)?.map(|(path, _)| path);
     if path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("chd"))
@@ -111,28 +109,18 @@ pub fn probe_disc(
             evidence,
             fingerprint,
             disc,
-            members: sidecar.into_iter().collect(),
+            members: Vec::new(),
         });
     }
 
     let (sheet, _) = stream_sheet(path)?;
-    let sidecar = match (sidecar, sheet.files.as_slice()) {
-        (None, [member]) if member.kind == FileKind::Binary => {
-            let member = cue::resolve_member(path, &member.path)?;
-            sidecar::find(&member)?.map(|(path, _)| path)
-        }
-        (sidecar, _) => sidecar,
-    };
     if sheet.sessions.is_some() {
         let disc = stream_disc(path, options, streaming)?;
         let members = sheet
             .files
             .iter()
             .map(|file| cue::resolve_member(path, &file.path))
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .chain(sidecar)
-            .collect();
+            .collect::<Result<_, _>>()?;
         return Ok(DiscFileProbe {
             evidence: family::identify_disc(Some(&disc))?,
             members,
@@ -140,9 +128,7 @@ pub fn probe_disc(
             disc: Some(disc),
         });
     }
-    let mut probe = probe_cue_members(path, options, &sheet)?;
-    probe.members.extend(sidecar);
-    Ok(probe)
+    probe_cue_members(path, options, &sheet)
 }
 
 fn probe_cue_members(
