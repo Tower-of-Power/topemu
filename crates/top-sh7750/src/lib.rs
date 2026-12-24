@@ -18,8 +18,9 @@
 //! exception model ([`exception`]), the decode table ([`mod@decode`]), the
 //! register-only effects ([`isa`]), the memory effects ([`mem`]) and the FPU
 //! arithmetic ([`fpu`]). [`peripherals`] is the on-chip register map; of the
-//! modules in it, the interrupt controller ([`intc`]), the timers ([`tmu`])
-//! and the DMA controller ([`dmac`]) work. [`disasm`] prints instructions. The next steps are listed at the end of this header.
+//! modules in it, the interrupt controller ([`intc`]), the timers ([`tmu`]),
+//! the DMA controller ([`dmac`]) and the serial port with FIFOs ([`scif`])
+//! work. [`disasm`] prints instructions. The next steps are listed at the end of this header.
 //!
 //! # Overview
 //!
@@ -173,7 +174,7 @@
 //! 2. FIPR, FTRV, FSCA and FSRRA.
 //! 3. The P0–P4 address decode with the on-chip register window, the store
 //!    queues and the MMU behind [`bus::Bus`].
-//! 4. SCIF and the remaining on-chip modules.
+//! 4. The remaining on-chip modules.
 //! 5. The cached interpreter and the recompilers are foundation work and stay
 //!    outside this crate's exact reference.
 //!
@@ -189,8 +190,9 @@
 //!    MMUCR), the cache chapter (CCR, QACR, store queues), exception and
 //!    interrupt controller chapters (INTEVT codes, ICR, IPRA–IPRC), BSC,
 //!    DMAC, CPG, RTC, TMU, SCI, SCIF and UBC chapters, and the register
-//!    address appendix. The DMAC and the interrupt order were read in the
-//!    Renesas edition R01UH0456EJ0702 (2013), chapter 14 and table 19.5.
+//!    address appendix. The DMAC, the SCIF and the interrupt order were read in
+//!    the Renesas edition R01UH0456EJ0702 (2013), chapters 14 and 16 and
+//!    table 19.5.
 //! 3. Dreamcast research notes in this repository, `docs/research/dc/`.
 //! 4. "Renesas SH Instruction Set Summary",
 //!    <https://shared-ptr.com/sh_insns.html>: encodings, operations, exceptions
@@ -218,6 +220,7 @@ pub mod isa;
 pub mod mem;
 pub mod peripherals;
 pub mod regs;
+pub mod scif;
 pub mod tmu;
 
 pub use bus::{Bus, CacheOp, Fault};
@@ -228,4 +231,5 @@ pub use dmac::Dmac;
 pub use exception::{Exception, Interrupt, Vector};
 pub use intc::Intc;
 pub use regs::Registers;
+pub use scif::Scif;
 pub use tmu::Tmu;
