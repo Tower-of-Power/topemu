@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-// Expected values: `single-source (FMT)`, which checks them on the console.
+// Expected values are `single-source (FMT)`, which checks them on the console.
+// `single-source (Geartowns)`: status `40h` after one end and `60h` from the
+// second, the length of period zero, the second enable, the power-on values.
 use super::*;
 
 const US: u64 = MICROSECOND;
@@ -78,6 +80,25 @@ fn new_period_waits_for_the_next_interval() {
 }
 
 #[test]
+fn new_period_applies_inside_one_long_advance() {
+    let mut timer = started(2, 0);
+    set_period(&mut timer, 4, US);
+    // Ends at 2, 6 and 10 µs.
+    timer.advance(10 * US);
+    assert_eq!(timer.read(0x0068), 0x60);
+    assert_eq!(timer.next_event(), Some(14 * US));
+}
+
+#[test]
+fn second_end_sets_the_overrun_bit() {
+    let mut timer = started(5, 0);
+    timer.advance(5 * US);
+    assert_eq!(timer.peek(0x0068), 0x40);
+    timer.advance(10 * US);
+    assert_eq!(timer.peek(0x0068), 0x60);
+}
+
+#[test]
 fn disabling_drops_a_pending_request() {
     let mut timer = started(1000, 0);
     timer.advance(1000 * US);
@@ -148,12 +169,28 @@ fn state_validation() {
         },
         5000 * US
     ));
-    let far = 5000 * US + MAX_INTERVAL + 1;
+    // Longer ago than the interval in progress lasts.
+    assert!(!ok(timer, 6000 * US));
+    // Started after the time of the machine.
+    assert!(!ok(timer, 5000 * US - 1));
+    // No interval can have ended at power-on.
     assert!(!ok(
         IntervalTimer {
-            deadline: far,
+            started: 0,
             ..timer
         },
-        5000 * US
+        0
     ));
+}
+
+#[test]
+fn an_overdue_timer_is_advanced_before_it_is_saved() {
+    let mut timer = started(2, 0);
+    timer.advance(2 * US);
+    // The request waits, so no event is due, but intervals go on ending.
+    assert_eq!(timer.next_event(), None);
+    assert!(timer.validate(7 * US).is_err());
+    timer.advance(7 * US);
+    assert!(timer.validate(7 * US).is_ok());
+    assert_eq!(timer.peek(0x0068), 0x60);
 }

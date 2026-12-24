@@ -129,8 +129,8 @@
 //!    `disc1-cpu-board/t14_timer2.c`, `disc5-pass-fail/c14_timer2.c`.
 //! 3. Geartowns, commit `c2fcd462`: `system/memory.cpp`,
 //!    `system/machine_profiles.h`, `system/system_control.cpp`,
-//!    `system/io.cpp`, `system/pit.cpp`, the text window of `video.cpp`, the wave window of
-//!    `audio.cpp`.
+//!    `system/io.cpp`, `system/pit.cpp`, the text window of `video.cpp`, the
+//!    wave window of `audio.cpp`.
 //! 4. `Marty_MiSTer`, commit `06075787`: `rtl/mainboard/towns_memmap.sv`.
 //! 5. MAME, commit `938df4c2`: `fujitsu/fmtowns.cpp`, console memory map and
 //!    firmware digests.

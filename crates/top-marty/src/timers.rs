@@ -29,8 +29,10 @@ const OVERRUN: u8 = 0x20;
 /// Second interval timer, ports `0068h`, `006Ah` and `006Bh`. Its request goes
 /// to interrupt line 0.
 ///
-/// Times are grid ticks since power-on. The owner calls [`Self::advance`]
-/// before every access and at [`Self::next_event`].
+/// The interval in progress keeps the length it started with; the period
+/// registers give the length of the one after it. Times are grid ticks since
+/// power-on. The owner calls [`Self::advance`] before every access, at
+/// [`Self::next_event`] and before it saves the state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct IntervalTimer {
     #[id(1)]
@@ -41,12 +43,16 @@ pub struct IntervalTimer {
     /// Another interval ended while the request was waiting.
     #[id(3)]
     overrun: bool,
-    /// Microseconds; zero stands for 65 536.
+    /// Period registers. Microseconds; zero stands for 65 536.
     #[id(4)]
     period: u16,
-    /// End of the current interval. Zero while disabled.
+    /// Length of the interval in progress, in the same form. Zero while
+    /// disabled.
     #[id(5)]
-    deadline: u64,
+    length: u16,
+    /// Start of the interval in progress. Zero while disabled.
+    #[id(6)]
+    started: u64,
 }
 
 impl IntervalTimer {
@@ -56,18 +62,30 @@ impl IntervalTimer {
         request: false,
         overrun: false,
         period: 0,
-        deadline: 0,
+        length: 0,
+        started: 0,
     };
 
     /// Let time pass until `now`.
     pub const fn advance(&mut self, now: u64) {
-        if !self.enabled || now < self.deadline {
+        if !self.enabled || now - self.started < ticks(self.length) {
             return;
         }
-        let ended = (now - self.deadline) / self.interval() + 1;
-        self.overrun |= self.request || ended > 1;
+        self.end_interval();
+        // Every later interval has the length of the registers.
+        let missed = (now - self.started) / ticks(self.length);
+        if missed != 0 {
+            self.end_interval();
+            self.started += (missed - 1) * ticks(self.length);
+        }
+    }
+
+    /// The interval in progress ends and the next one starts.
+    const fn end_interval(&mut self) {
+        self.started += ticks(self.length);
+        self.length = self.period;
+        self.overrun = self.request;
         self.request = true;
-        self.deadline += ended * self.interval();
     }
 
     /// When the request next changes by itself. None while the timer is
@@ -75,7 +93,7 @@ impl IntervalTimer {
     #[must_use]
     pub const fn next_event(&self) -> Option<u64> {
         if self.enabled && !self.request {
-            Some(self.deadline)
+            Some(self.started + ticks(self.length))
         } else {
             None
         }
@@ -135,7 +153,8 @@ impl IntervalTimer {
             }
             0x0068 if !self.enabled => {
                 self.enabled = true;
-                self.deadline = now + self.interval();
+                self.started = now;
+                self.length = self.period;
             }
             0x006a => self.period = u16::from_le_bytes([value, high]),
             0x006b => self.period = u16::from_le_bytes([low, value]),
@@ -143,18 +162,21 @@ impl IntervalTimer {
         }
     }
 
-    /// Check a loaded state against the time of the machine that owns it.
+    /// Check a loaded state against the time of the machine that owns it, which
+    /// advanced the timer to that time before it saved.
     ///
     /// # Errors
     /// No sequence of accesses leads to the state.
     pub const fn validate(&self, now: u64) -> Result<(), StateError> {
         let sound = if self.enabled {
-            // The interval in progress may still have the longest period.
-            self.deadline > now
-                && self.deadline - now <= MAX_INTERVAL
+            // Each flag needs an interval that ended, of 1 µs at least.
+            let ended = self.request as u64 + self.overrun as u64;
+            self.started <= now
+                && now - self.started < ticks(self.length)
+                && self.started >= ended * MICROSECOND
                 && (self.request || !self.overrun)
         } else {
-            !self.request && !self.overrun && self.deadline == 0
+            !self.request && !self.overrun && self.length == 0 && self.started == 0
         };
         if sound {
             Ok(())
@@ -162,17 +184,13 @@ impl IntervalTimer {
             Err(StateError::InvalidScalar)
         }
     }
-
-    const fn interval(&self) -> u64 {
-        if self.period == 0 {
-            MAX_INTERVAL
-        } else {
-            self.period as u64 * MICROSECOND
-        }
-    }
 }
 
-const MAX_INTERVAL: u64 = 0x1_0000 * MICROSECOND;
+/// Grid ticks of a length in the form of the period registers.
+const fn ticks(length: u16) -> u64 {
+    // Zero wraps to the longest.
+    (length.wrapping_sub(1) as u64 + 1) * MICROSECOND
+}
 
 #[cfg(test)]
 mod tests;
