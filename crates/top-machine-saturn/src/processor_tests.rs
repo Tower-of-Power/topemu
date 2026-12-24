@@ -306,7 +306,7 @@ impl Pair {
         assert_eq!(self.reached(), other.reached());
         assert_eq!(self.origin, other.origin);
         assert_eq!(self.ram.seen, other.ram.seen);
-        assert!(self.ram.bytes == other.ram.bytes);
+        assert_eq!(self.ram.bytes, other.ram.bytes);
         for (cpu, peer) in self.cpus.iter().zip(&other.cpus) {
             assert_eq!(cpu.state().regs, peer.state().regs);
             assert_eq!(timer(cpu), timer(peer));
@@ -341,7 +341,7 @@ fn a_clock_change_adds_and_loses_no_clock() {
         let changed = run_with_changes(time, &[(1_001, FAST), (3_333, SLOW), (4_000, FAST)]);
         // In clocks nothing differs: accesses, waits, timers and results.
         assert_eq!(plain.reached(), changed.reached());
-        assert!(plain.ram.bytes == changed.ram.bytes);
+        assert_eq!(plain.ram.bytes, changed.ram.bytes);
         assert_eq!(plain.ram.seen.len(), changed.ram.seen.len());
         for (a, b) in plain.ram.seen.iter().zip(&changed.ram.seen) {
             assert_eq!((a.grant, a.data, a.address), (b.grant, b.data, b.address));
