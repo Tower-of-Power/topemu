@@ -11,6 +11,6 @@ filed_from: "[Pippin research note](../research/pippin/README.md)"
 
 - **Question** — What are the crystal frequencies of the Pippin board and the processor-to-bus clock ratio?
 - **Why it matters** — Rate of the time base and decrementer, and every device clock.
-- **What the references say** — Secondary sources give 66 MHz for the processor and no bus clock. The time base steps once per four bus clocks.
+- **What the references say** — Secondary sources give 66 MHz for the processor and no bus clock. DingusPPC `82aa59be` steps the time base at 16.5 MHz (`machines/machinepippin.cpp:77`), so its bus runs at 66 MHz too, and gives the video clock generator a 20 MHz crystal (`devices/video/taos.cpp:41`). The time base steps once per four bus clocks.
 - **How it could be settled** — Research ticket R-CLK: the developer notes, or board photographs with crystal markings.
 - **Current implementation choice** — No clock is chosen. `Cpu::advance_timebase` takes time base ticks from the board.
