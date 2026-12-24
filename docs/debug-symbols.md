@@ -526,4 +526,39 @@ capture with `GbaSession::set_guest_console`.
 
 See [Names and source](debug-atari-5200.md#names-and-source) for supported sidecars, banked breakpoints and the symbol browser, and [assembler export](debug-atari-5200.md#export-what-ran-as-assembler-source) for using the loaded labels in a CDL listing.
 
+## Atari XEGS
+
+Put assembler sidecars beside a loose cartridge image, using the same stem.
+The desktop and headless launchers look for `game.lab`, `game.sym`, `game.lst`
+and `game.dbg`. The loader identifies files by content and limits each file
+to 8 MiB, and 32 MiB for all of them. A malformed record refuses its whole
+file and leaves the other sidecars available. Native hosts can
+pass bytes to `A8Symbols::import` and install the result with
+`A8Session::set_symbols`.
+
+| Assembler | Supported output |
+| --- | --- |
+| MADS | `-t` label table and `-l` listing |
+| ca65 | v2 debug info from `ld65 --dbgfile` |
+| xasm | `-t` label table, either by itself or at the end of a listing |
+| ATasm | `-l` symbol export and `-g` MADS-compatible listing |
+| DASM | `-s` symbol file with an optional matching `-l` listing |
+
+The CPU listing names instruction starts and branch destinations. It also
+annotates operands with names for GTIA, POKEY, PIA, ANTIC and documented OS
+variables in RAM. A name from a sidecar takes precedence at the same address.
+**Break at** accepts an unambiguous imported code name.
+
+For banked ROM, link or assemble a single flat cartridge payload before
+wrapping it in a CART header. ld65's output offsets and those paired from DASM's listing
+refer to bytes of that payload. DASM's assembly origins place bytes in the
+flat output, and relocated origins give their CPU addresses. The debugger checks both the address and the mapped payload byte.
+Labels without physical placement, MADS labels among them, are visible in
+fixed ROM and at ordinary CPU locations where they cannot be mistaken for a
+different cartridge bank. A MADS virtual bank other than 0 also has to be the
+only one with a label at that address. The Atrax boards with rewired address
+and data lines (`AtraxRaw` and the Atrax SDX boards) store the payload in
+another byte order, so names placed by an output offset do not match there.
+These symbols live in the host session and are independent of savestates and movies.
+
 The [Atari XEGS debugger guide](debug-atari-xegs.md) covers bank-qualified addresses and CDL export on XEGS.

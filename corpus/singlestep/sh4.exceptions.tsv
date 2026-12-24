@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MPL-2.0
+# selector<TAB>reason
+0000000000011011_sz0_pr0.json.bin	SLEEP: the source keeps PC on the instruction; the processor sleeps with PC on the next one
+11000011iiiiiiii_sz0_pr0.json.bin	TRAPA: the source runs on past it and enters no handler
+10001111dddddddd_sz0_pr0.json.bin#211	BF/S to itself: the fourth instruction is the branch again, which runs together with its slot
+10001111dddddddd_sz0_pr0.json.bin#406	BF/S to itself: the fourth instruction is the branch again, which runs together with its slot
+1111mmm010111101_sz0_pr0.json.bin	FCNVDS with FPSCR.PR clear is undefined (U-5202); the source does nothing
+1111nnn010101101_sz0_pr0.json.bin	FCNVSD with FPSCR.PR clear is undefined (U-5202); the source does nothing
+1111nn0111111101_sz0_pr0.json.bin#142	FTRV: two products of opposite sign overflow; the exact sum has the sign of the larger one, the source keeps the first
+1111nn0111111101_sz0_pr0.json.bin#335	FTRV: two products of opposite sign overflow; the exact sum has the sign of the larger one, the source keeps the first
+1111nn0111111101_sz0_pr0.json.bin#336	FTRV: two products of opposite sign overflow; the exact sum has the sign of the larger one, the source keeps the first
+1111nn0111111101_sz0_pr0.json.bin#496	FTRV: two products of opposite sign overflow; the exact sum has the sign of the larger one, the source keeps the first

@@ -24,7 +24,9 @@ use top_probe::{
     },
 };
 
-use super::{A8Operation, A8Refusal, A8Session, A8Staging, debug::SALLY, memory::Writers};
+use super::{
+    A8Operation, A8Refusal, A8Session, A8Staging, debug::SALLY, faults::Faults, memory::Writers,
+};
 use crate::{
     Pcm,
     a5200::rules::{self, ArmedRule, Condition, Goal, PendingStep, Sample},
@@ -56,6 +58,7 @@ pub(super) struct A8Observer {
     pub render: Option<Render>,
     pub video: Option<dma::Capture>,
     pub monitor: Option<Monitor>,
+    pub faults: Option<Faults>,
     /// The source of the NMI edge SALLY has not taken yet, and of the one it took.
     nmi: [Option<Interrupt>; 2],
 }
@@ -81,6 +84,7 @@ impl A8Observer {
             || self.render.is_some()
             || self.video.is_some()
             || self.monitor.is_some()
+            || self.faults.is_some()
             || self.stopping()
             || self.rules.keys().any(|id| self.live(*id))
             || self.collector.is_some()
@@ -96,6 +100,7 @@ impl A8Observer {
             && self.render.is_none()
             && self.video.is_none()
             && self.monitor.is_none()
+            && self.faults.is_none()
             && self.stop_pc.is_none()
             && self.step.is_none()
             && self.rules.is_empty()
@@ -121,6 +126,9 @@ impl A8Observer {
         }
         if let Some(monitor) = &mut self.monitor {
             monitor.clear_history();
+        }
+        if let Some(faults) = &mut self.faults {
+            *faults = Faults::default();
         }
     }
 
@@ -189,7 +197,12 @@ impl Observer for A8Observer {
                     pc,
                 };
             }
-            Detail::Reset => self.nmi = [None; 2],
+            Detail::Reset => {
+                self.nmi = [None; 2];
+                if let Some(faults) = &mut self.faults {
+                    faults.forget_instruction();
+                }
+            }
             _ => {}
         }
         if let Some(video) = &mut self.video {
@@ -231,6 +244,9 @@ impl Observer for A8Observer {
         let Some(sample) = Sample::new(event, ctx.interrupt, None) else {
             return Flow::Continue;
         };
+        if let Some(faults) = &mut self.faults {
+            faults.probe(event, ctx, &sample);
+        }
         let mut stops = Vec::new();
         if let Some(pc) = sample.pc
             && self.stop_pc == Some(pc)
@@ -272,6 +288,7 @@ pub(super) struct Mark {
     render: usize,
     video: Option<dma::Mark>,
     monitor: Option<MonitorMark>,
+    faults: Option<Faults>,
     nmi: [Option<Interrupt>; 2],
     statuses: BTreeMap<RuleId, RuleStatus>,
     hits: VecDeque<RuleHit>,
@@ -288,6 +305,7 @@ impl Rewind for A8Observer {
             render: self.render.as_ref().map_or(0, Render::mark),
             video: self.video.as_ref().map(dma::Capture::mark),
             monitor: self.monitor.as_ref().map(Monitor::mark),
+            faults: self.faults,
             nmi: self.nmi,
             statuses: self.statuses.clone(),
             hits: self.hits.clone(),
@@ -311,6 +329,7 @@ impl Rewind for A8Observer {
         if let (Some(monitor), Some(mark)) = (&mut self.monitor, mark.monitor) {
             monitor.rewind(mark);
         }
+        self.faults = mark.faults;
         self.nmi = mark.nmi;
         self.statuses.clone_from(&mark.statuses);
         self.hits.clone_from(&mark.hits);

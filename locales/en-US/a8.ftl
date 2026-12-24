@@ -301,3 +301,45 @@ settings-bios-detail-a8-xegs-game = The 8 KB game ROM, needed to start the built
 
 # Context: BIOS settings, detail text of an Atari XEGS firmware row. Room: one or two lines.
 settings-bios-detail-a8-xegs-combined = One 32 KB ROM with the operating system, BASIC and the built-in game.
+
+# Context: Guest faults button to start tracking. Room: ~24 characters.
+debug-a8-fault-start = Start detectors
+
+# Context: Guest faults button to stop tracking. Room: ~24 characters.
+debug-a8-fault-stop = Stop detectors
+
+# Context: Guest faults button to clear findings. Room: ~24 characters.
+debug-a8-fault-clear = Clear findings
+
+# Context: Guest faults hint displayed while tracking is off. Room: two lines.
+debug-a8-fault-hint = Run or step after starting the detectors to find hardware faults.
+
+# Context: Guest faults status displayed while tracking is on. Room: two lines.
+debug-a8-fault-coverage = Each rule keeps one finding and counts repeats. Stopping forgets the findings.
+
+# Context: Instruction address in hexadecimal. SALLY is the CPU name. Room: ~32 characters.
+debug-a8-fault-pc = SALLY instruction { $pc }
+
+# Context: Number of times the rule fired. Room: ~32 characters.
+debug-a8-fault-count = Occurrences: { $count }
+
+# Context: Question at the end of the copied prompt. Room: a paragraph.
+debug-a8-fault-prompt = Help me trace the cause of this Atari XEGS finding and suggest a change if needed.
+
+# Context: Title for a write ignored by firmware ROM. Room: ~48 characters.
+debug-a8-fault-rom = Write ignored by firmware ROM
+
+# Context: Description of an ignored ROM write. $value and $address are hexadecimal.
+debug-a8-fault-rom-text = SALLY wrote { $value } to { $address } while firmware ROM covered the RAM there. The write left the RAM unchanged.
+
+# Context: Title for a write to cartridge control while the slot is empty. Room: ~48 characters.
+debug-a8-fault-empty-cart = Write to an empty cartridge slot
+
+# Context: Description of a write to an empty cartridge slot. $value and $address are hexadecimal.
+debug-a8-fault-empty-cart-text = SALLY wrote { $value } to cartridge control address { $address } with no cartridge fitted.
+
+# Context: Title for a CPU halted on JAM. Room: ~48 characters.
+debug-a8-fault-jam = The CPU halted on a JAM opcode
+
+# Context: Description of SALLY halting. $value and $address are hexadecimal.
+debug-a8-fault-jam-text = SALLY fetched opcode { $value } at { $address } and halted until reset.

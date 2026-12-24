@@ -31,7 +31,8 @@ use top_runtime::{
     config::Config,
     input::{A8_EMPTY, A8_JOYSTICK, A8_LIGHT_GUN, A8_PADDLES},
     launch::a8::{
-        FrameDigest, Images, LaunchError, Options, Setup, Start, ToolLaunchError, boot_desktop,
+        FrameDigest, Images, LaunchError, Options, Setup, Sidecars, Start, ToolLaunchError,
+        boot_desktop,
     },
 };
 use top_session::{A8_ASPECT_KEY, A8_CROP_KEY, A8_RUN_AHEAD_KEY, A8Session};
@@ -272,6 +273,7 @@ fn roms(config: &Config, bios_dir: &Path, start: Start) -> Result<Roms, Problem>
 pub(crate) struct A8Start {
     setup: Setup,
     roms: Roms,
+    pub(super) sidecars: Sidecars,
     /// The live picture options, applied before the first field.
     options: Vec<(&'static str, String)>,
 }
@@ -285,6 +287,7 @@ impl A8Start {
         Self {
             setup,
             roms,
+            sidecars: Sidecars::default(),
             options,
         }
     }
@@ -345,7 +348,9 @@ impl A8Start {
     ) -> io::Result<(Runtime, top_runtime::FrameReceiver)> {
         let start = self.clone();
         Runtime::spawn_with(clock, None, options, move |_| {
-            start.boot(&bytes).map_err(io::Error::other)
+            let mut session = start.boot(&bytes).map_err(io::Error::other)?;
+            start.sidecars.install(&mut session);
+            Ok(session)
         })
     }
 }
@@ -434,13 +439,16 @@ fn ready(
     let refuse = |problem| Refusal::new(source, Some(key.to_owned()), problem);
     let roms =
         roms(config, &folders.path(DataFolder::Bios, config), setup.start).map_err(&refuse)?;
-    let start = A8Start::new(config, key, setup, roms);
+    let mut start = A8Start::new(config, key, setup, roms);
     start.boot(&bytes).map_err(|error| {
         refuse(load_error::from_start(
             &io::Error::other(error),
             &source.path,
         ))
     })?;
+    if matches!(setup.start, Start::Cartridge { .. }) && source.member.is_none() {
+        start.sidecars = Sidecars::discover(&source.path);
+    }
     let files = save_files(folders, config, key);
     let board = BoardStatus {
         short: label.clone(),

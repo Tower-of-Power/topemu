@@ -541,7 +541,7 @@ fn commands_wait_for_the_run_and_the_mailbox_never_needs_a_consumer() {
     let Reply::State(bytes) = rig.reply(2) else {
         panic!("missing user state")
     };
-    assert_eq!(bytes, 1_u64.to_be_bytes());
+    assert_eq!(top_session::slot_file(&bytes).unwrap(), 1_u64.to_be_bytes());
 
     for field in 1..40 {
         rig.run(field, Duration::ZERO);

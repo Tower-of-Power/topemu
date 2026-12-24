@@ -1,0 +1,8 @@
+family channelf fairchild.channelf layout=Gamecom recording=channelf disc=channelf
+files channelf data/Saves/channelf-<key>.sav data/States/channelf-<key>.slot1.state
+system fairchild.channelf "Fairchild - Channel F" "Channel F" CHF 96b060 catalog
+page fairchild.channelf shader.fairchild.channelf layout=Gamecom console=- controls=- enhanced-psg=false
+options fairchild.channelf shader=off
+bios fairchild.channelf channelf-1 channelf-2
+bios-row channelf-1 "Channel F first firmware ROM"
+bios-row channelf-2 "Channel F second firmware ROM"

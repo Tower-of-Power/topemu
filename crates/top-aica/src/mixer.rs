@@ -4,13 +4,13 @@
 //! ## Overview
 //!
 //! A [`Voice`] is what a slot remembers while it plays: its place in the
-//! sample data and its two envelopes. [`mix`] runs all slots for one output
-//! sample and adds them to the direct stereo output and to the 16 inputs of
-//! the DSP. [`master`] turns the sum into the output of the chip.
+//! sample data, its two envelopes and its oscillator. [`mix`] runs all slots
+//! for one output sample and adds them to the direct stereo output and to the
+//! 16 inputs of the DSP. [`master`] turns the sum into the output of the chip.
 //!
-//! Not modelled yet: the low-pass filter, the low-frequency oscillator, the
-//! noise source, the DSP, and the inputs that come back from it and from the
-//! disc drive.
+//! [`add_returns`] adds what comes back from the DSP and from the disc drive.
+//!
+//! Not modelled yet: the low-pass filter and the noise source.
 //!
 //! ## Volumes
 //!
@@ -21,6 +21,7 @@
 //! | Envelope | 6/64 dB for each step |
 //! | Total level | 24/64 dB for each step, 96 dB in all |
 //! | Send, DSP input and master level | 0 is silence, 1 is -42 dB, then 3 dB less for each step up to 15 |
+//! | Oscillator | see [`crate::lfo`] |
 //! | Pan, bits 3 to 0 | 3 dB for each step, 15 is silence |
 //!
 //! Bit 4 of the pan chooses the side that gets softer: 0 the left, 1 the
@@ -52,6 +53,7 @@
 use top_state::pod_struct;
 
 use crate::envelope::{Amplitude, Filter, RELEASE};
+use crate::lfo::Lfo;
 use crate::play::Playback;
 use crate::slot::{SLOTS, SlotRegs};
 
@@ -117,12 +119,14 @@ pub struct Voice {
     pub play: Playback,
     pub amplitude: Amplitude,
     pub filter: Filter,
+    pub lfo: Lfo,
 }
 
 pod_struct!(Voice {
     1 => play: Playback,
     2 => amplitude: Amplitude,
     3 => filter: Filter,
+    4 => lfo: Lfo,
 });
 
 impl Voice {
@@ -131,6 +135,7 @@ impl Voice {
         play: Playback::SILENT,
         amplitude: Amplitude::SILENT,
         filter: Filter::RESET,
+        lfo: Lfo::START,
     };
 
     /// Applies the key-on bit (quirk 1).
@@ -140,6 +145,7 @@ impl Voice {
             self.play = Playback::start(regs, memory);
             self.amplitude.key_on();
             self.filter.key_on(regs);
+            self.lfo = Lfo::START;
         } else if !regs.key_on() && !released {
             self.amplitude.key_off();
             self.filter.key_off();
@@ -149,8 +155,11 @@ impl Voice {
     /// The sample of the slot and its attenuation, before the envelopes move
     /// on.
     fn step(&mut self, regs: &SlotRegs, memory: &[u8]) -> (i32, u32) {
-        let attenuation = u32::from(self.amplitude.level()) + u32::from(regs.total_level()) * 4;
-        let sample = i32::from(self.play.step(regs, memory));
+        let attenuation = u32::from(self.amplitude.level())
+            + u32::from(regs.total_level()) * 4
+            + self.lfo.attenuation(regs);
+        let sample = i32::from(self.play.step_bent(regs, memory, self.lfo.bend(regs)));
+        self.lfo.step(regs);
         let at_loop_start = self.play.position() >= u32::from(regs.loop_start());
         self.amplitude.step(regs, at_loop_start);
         self.filter.step(regs);
@@ -205,6 +214,28 @@ pub fn mix(
         mix.inputs[usize::from(regs.dsp_input())] += input >> (15 - INPUT_FRACTION);
     }
     mix
+}
+
+/// Sources that come back to the direct output: the 16 outputs of the DSP and
+/// the two sides of the disc drive.
+pub const RETURNS: usize = 18;
+
+/// Adds the outputs of the DSP and the disc drive to the direct output. `regs`
+/// are the registers `2000..=2047`: the send level in bits 11 to 8, the pan in
+/// bits 4 to 0. (official \[5] §8.4.5, confidence high)
+pub fn add_returns(
+    direct: &mut [i32; 2],
+    outputs: &[i16; 16],
+    external: [i16; 2],
+    regs: &[u16; RETURNS],
+    mono: bool,
+) {
+    for (&sample, &reg) in outputs.iter().chain(&external).zip(regs) {
+        let sides = if mono { [0, 0] } else { pan(reg) };
+        for (sum, side) in direct.iter_mut().zip(sides) {
+            *sum += (i32::from(sample) * gain(level((reg >> 8) & 0xF) + side)) >> 15;
+        }
+    }
 }
 
 /// The output of the chip from the sum of one side. `master` is the master

@@ -25,6 +25,14 @@ Use `cpu.PC`, `cpu.A`, `cpu.X`, `cpu.Y`, `cpu.S` and `cpu.P` for registers.
 See the [Atari XEGS expression reference](debug-expressions.md#atari-xegs)
 for storage predicates, chip addresses and multi-byte peeks.
 
+## Names
+
+Assembler symbols beside the cartridge image load with it. They name lines and
+operands in the listing, and **Break at** accepts them. The listing also names
+the hardware registers and the documented OS variables.
+See [Atari XEGS symbols](debug-symbols.md#atari-xegs) for the formats and how
+names follow the banks.
+
 ## Find and hold a value
 
 **CPU bus** follows the current mapping. **DRAM** and each fitted ROM show physical
@@ -45,12 +53,13 @@ ROM views are read-only.
 | ANTIC DMA | Recorded slot owners, register writes, interrupt timing and cycle budgets. The field has 262 lines in NTSC or 312 in PAL. |
 | GTIA | Live registers, collisions and debug rendering. |
 | POKEY | Sound channels, timers, interrupts, potentiometer state and I/O. Mute and solo affect host playback. |
+| Guest faults | Choose **Start detectors** before reproducing a problem. The findings are writes to firmware ROM, writes to the cartridge control page with no cartridge fitted, and CPU jams. |
 | Trace | A bounded instruction log with bytes, PC and cartridge bank. |
 | Code / data | Opcode, operand, read and write flags by physical byte in DRAM and fitted ROMs. |
 
 The trace and code/data log start off. Start the collector before the run you
-want to inspect. Guest-fault detectors, assembler symbol import, source-level
-debugging and the instruction profiler are unavailable on XEGS.
+want to inspect. Source-level debugging and the instruction profiler are
+unavailable on XEGS.
 
 ## Export what ran as assembler source
 

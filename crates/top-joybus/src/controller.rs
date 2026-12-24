@@ -37,7 +37,7 @@ const RECENTRE: u16 = button::L | button::R | button::START;
 
 /// State of a standard controller. The stick axes are two's-complement
 /// bytes; a real stick reaches roughly two thirds of the 8-bit range.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Controller {
     pub buttons: u16,
     pub stick_x: u8,
@@ -50,6 +50,27 @@ pub struct Controller {
     pub pak_new: bool,
     /// The last pak command had a wrong address check.
     pub check_error: bool,
+}
+
+impl Default for Controller {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Controller {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            buttons: 0,
+            stick_x: 0,
+            stick_y: 0,
+            origin: [0; 2],
+            pak_present: false,
+            pak_new: false,
+            check_error: false,
+        }
+    }
 }
 
 impl Controller {

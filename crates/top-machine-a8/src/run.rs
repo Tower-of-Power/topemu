@@ -390,7 +390,11 @@ impl Board for Machine {
                 kind: cycle_kind(request),
                 at,
             };
-            self.probe_request(run, &event, (at, beam), request, backing);
+            let ignored_write = match request.direction {
+                Direction::Read => None,
+                Direction::Write(_) => self.ignored_write(selected),
+            };
+            self.probe_request(run, &event, (at, beam), request, backing, ignored_write);
             if let Direction::Write(value) = request.direction {
                 let address = request.pin_address;
                 let detail = Detail::Write {
@@ -657,6 +661,7 @@ impl Board for Machine {
             (at, beam),
             request,
             self.request_backing(request),
+            None,
         );
     }
 
@@ -682,6 +687,7 @@ impl Board for Machine {
             (at, beam),
             request,
             self.request_backing(request),
+            None,
         );
     }
 }
