@@ -50,7 +50,7 @@ use crate::BEHAVIOUR_EPOCH;
 use crate::board::Launch;
 use crate::machine::Machine;
 use crate::step::State as Steps;
-use crate::video::LINES;
+use crate::video::{Given, LINES};
 
 const BOARD_CHUNK: [u8; 4] = *b"MTBD";
 const POSITIONAL_REVISION: u16 = 1;
@@ -107,6 +107,17 @@ impl Parameters {
             power,
             tables,
             fingerprint,
+        }
+    }
+
+    /// A copy that outlives a mutable borrow of the machine.
+    pub(crate) fn detached(&self) -> Self {
+        Self {
+            images: self.images.each_ref().map(|image| Medium {
+                hash: image.hash,
+                len: image.len,
+            }),
+            ..*self
         }
     }
 
@@ -171,6 +182,8 @@ struct VideoScalars {
     line: u32,
     #[id(6)]
     clock: u32,
+    #[id(7)]
+    given: Given,
 }
 
 #[derive(Clone, Copy, Pod)]
@@ -245,7 +258,7 @@ macro_rules! instances {
         $visit!(interrupts, Interrupts, [2, 0, 0, 0], *b"MTIC", 1_u16);
         $visit!(timers, TimerScalars, [3, 0, 0, 0], *b"MTTM", 1_u16);
         $visit!(dma, Dma, [4, 0, 0, 0], *b"MTDM", 1_u16);
-        $visit!(video, VideoScalars, [5, 0, 0, 0], *b"MTVD", 1_u16);
+        $visit!(video, VideoScalars, [5, 0, 0, 0], *b"MTVD", 2_u16);
         $visit!(sprites, Sprites, [5, 1, 0, 0], *b"MTSP", 1_u16);
         $visit!(sound, SoundScalars, [6, 0, 0, 0], *b"MTSN", 1_u16);
         $visit!(opn2, Opn2State, [6, 1, 0, 0], Opn2::CHUNK, Opn2::VERSION);
@@ -349,6 +362,7 @@ impl Machine {
                 mask: video.mask,
                 line: video.drawn.line,
                 clock: video.drawn.clock,
+                given: video.given,
             },
             sprites: video.sprites,
             sound: SoundScalars {
@@ -425,6 +439,7 @@ impl Stateful for Machine {
             line: s.video.line,
             clock: s.video.clock,
         };
+        board.video.given = s.video.given;
         board.cd = s.cd;
         board.floppy = s.floppy;
         board.pads.restore(s.pads.output);

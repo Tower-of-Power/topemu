@@ -4086,6 +4086,7 @@ name = "top-machine-marty"
 version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
+ "top-bus",
  "top-core",
  "top-disc",
  "top-floppy",
@@ -5026,6 +5027,7 @@ dependencies = [
  "top-machine-coleco",
  "top-machine-gamecom",
  "top-machine-intv",
+ "top-machine-marty",
  "top-machine-odyssey",
  "top-machine-odyssey2",
  "top-machine-pippin",

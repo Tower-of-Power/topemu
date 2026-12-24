@@ -122,10 +122,10 @@ cross the horizon.
 5. The behaviour epoch starts at 1. The identity also carries timebase revision 1
    (§2) and tie revision 1 (§4). There is one console model, so no field names
    it. A second model adds one.
-6. Append one video source, `SourceId::MartyVideo`, with the next free value at
-   merge. Its samples are RGB888, because the 256-colour palette has eight bits
-   for each component. §6 has the rule for the narrower formats. Sound needs no
-   source id, as in the PlayStation family.
+6. Append one video source, `SourceId::MartyVideo`, value 36. Its samples are
+   RGB888, because the 256-colour palette has eight bits for each component. §6
+   has the rule for the narrower formats. Sound needs no source id, as in the
+   PlayStation family.
 7. Instance paths use the numbered form of ADR-0045.
 
 | Path | Unit |
@@ -287,6 +287,16 @@ open.
    Tsugaru do so. What the console's converter does with the lower bits is not
    known, so this is a `choice`.
 5. The option `interlace` is offered, with `bob` as the default.
+6. A field holds the clocks between the edges of the layers. The rest of the
+   raster is blank and is not given. A dot takes whole ticks, rounded down, so the
+   last dots of a line stand up to two dots too far left.
+7. The field that starts with a whole television line has the parity `Even`, and
+   the other one `Odd`. Both are `Progressive` in a 15 kHz mode without a field
+   offset.
+8. A field is complete one tick before its end, where no bus cycle can be, so a
+   run to the end of a field gives all of it.
+
+*Items 6 to 8 were added 2026-12-24 with the output of the machine (#4055).*
 
 ### 7. What the first machine composes
 
@@ -398,9 +408,8 @@ Each of these is a later ticket of the plan, or no part of it:
 
 ## Unverified and open questions
 
-- **UNVERIFIED**: the machine is not written, so nothing in §§3 to 7 has been
-  built or run, but for the repeated step of §5 on a test board. This includes
-  the scheduler.
+- **UNVERIFIED**: the machine has run synthetic programs only. The session, the
+  media and the debugger of §§5 to 7 are not written.
 - **UNVERIFIED**: no firmware has run on this board.
 - Hardware questions: [U-4700](../unknowns/U-4700-marty-386-features-used.md),
   [U-4704](../unknowns/U-4704-marty-high-rate-modes-in-ntsc-field.md),

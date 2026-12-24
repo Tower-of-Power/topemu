@@ -270,6 +270,12 @@ pub struct State {
 }
 
 impl State {
+    /// Tick of the boundary before the open step, or before the next one.
+    #[must_use]
+    pub const fn boundary(&self) -> u64 {
+        self.boundary
+    }
+
     /// At a tick, with no step open.
     #[must_use]
     pub const fn at(tick: u64) -> Self {

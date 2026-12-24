@@ -517,9 +517,12 @@ pub enum SourceId {
     /// Apple Pippin video controller, after its colour table, as RGB888
     /// (ADR-0058 §3).
     PippinVideo = 34,
+    /// FM Towns Marty output control, after its palettes, as RGB888
+    /// (ADR-0055 §6).
+    MartyVideo = 36,
 }
 
-const _: () = assert!(SourceId::PippinVideo as u8 <= 0x7f);
+const _: () = assert!(SourceId::MartyVideo as u8 <= 0x7f);
 
 impl SourceId {
     /// Source bits for a tagged pixel. Bit 31 is reserved for blanking.
@@ -536,9 +539,12 @@ impl SourceId {
     #[must_use]
     pub const fn layout(self) -> PixelLayout {
         match self {
-            Self::TdoClio | Self::JagTom | Self::PsxGpu | Self::CdiMcd212 | Self::PippinVideo => {
-                PixelLayout::Rgb888
-            }
+            Self::TdoClio
+            | Self::JagTom
+            | Self::PsxGpu
+            | Self::CdiMcd212
+            | Self::PippinVideo
+            | Self::MartyVideo => PixelLayout::Rgb888,
             Self::VbVip | Self::OdysseySummer => PixelLayout::Light,
             Self::MegaDrive
             | Self::MasterSystem
@@ -1634,6 +1640,7 @@ mod tests {
             SourceId::OdysseySummer,
             SourceId::CdiMcd212,
             SourceId::PippinVideo,
+            SourceId::MartyVideo,
         ];
         const {
             let mut i = 0;
@@ -1646,14 +1653,14 @@ mod tests {
             SOURCES.map(|source| source as u8),
             [
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
-                23, 24, 25, 26, 27, 28, 29, 30, 34
+                23, 24, 25, 26, 27, 28, 29, 30, 34, 36
             ]
         );
     }
 
     /// The encodings and `VID2` bytes of the sources that predate the
-    /// Jaguar tags, of the `PlayStation`, of the CD-i and of the Pippin, written out by
-    /// hand (ADR-0005 §6).
+    /// Jaguar tags, of the `PlayStation`, of the CD-i, of the Pippin and of the
+    /// Marty, written out by hand (ADR-0005 §6).
     #[test]
     fn existing_source_encodings_hash_unchanged() {
         let cases = [
@@ -1679,6 +1686,8 @@ mod tests {
             (SourceId::CdiMcd212, 0x9e00_0000),
             (SourceId::PippinVideo, 0x2212_3456),
             (SourceId::PippinVideo, 0xa200_0000),
+            (SourceId::MartyVideo, 0x2412_3456),
+            (SourceId::MartyVideo, 0xa400_0000),
         ];
         for (source, word) in cases {
             let [tag, ..] = word.to_be_bytes();

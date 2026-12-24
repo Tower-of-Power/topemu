@@ -11,22 +11,29 @@
 //!    colour shows below the beam (U-4704), the lines between are made at the
 //!    write, from the memory and the registers of that time, `single-source
 //!    (Geartowns)`. A later write in the field does not change them.
-//! 3. **Rest.** The lines that the beam does not reach are made at the end of the
-//!    field. A picture starts where the beam is when the display controller
-//!    starts, a `choice`.
+//! 3. **Rest.** The lines that the beam does not reach are made at the last tick
+//!    of the field, so a run to the end of a field has all of its picture. No
+//!    cycle is at that tick. A picture starts where the beam is when the display
+//!    controller starts, a `choice`.
 //! 4. **Target.** The target of a run makes no part of the picture, so it does
 //!    not change how the picture is cut into strips.
+//! 5. **Place.** A line that does not start inside the field is not shown
+//!    ([`Crtc::raster`]). A write that moves the counters moves the first line
+//!    that is not made by as much, so the lines keep their order.
+//! 6. **Order.** The television gets each of its lines once, from the top. A part
+//!    of the picture is not shown if a write moved it to a line that has been
+//!    given, or moved the start of a line that has been given in part. `choice`.
 
 use alloc::vec::Vec;
 
 use top_marty::video::access::WriteMask;
-use top_marty::video::crtc::{Crtc, Scan};
+use top_marty::video::crtc::{Crtc, Raster, Scan};
 use top_marty::video::field::Beam;
 use top_marty::video::layer::{Row, VRAM_SIZE};
 use top_marty::video::output::{Colour, Output};
 use top_marty::video::planes::Planes;
 use top_marty::{clock::FIELD, memory::power_on_fill, sprite::Sprites};
-use top_state::{MemBlock, MemClass, MemId, file::PowerOn};
+use top_state::{MemBlock, MemClass, MemId, Pod, file::PowerOn};
 
 use crate::board::Sink;
 
@@ -40,6 +47,39 @@ const VRAM: MemId = MemId {
 pub const LINES: u32 = 1024;
 
 const TOP: Scan = Scan { line: 0, clock: 0 };
+const BOTTOM: Scan = Scan {
+    line: LINES,
+    clock: 0,
+};
+
+/// The last television line that a field gave.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+pub struct Given {
+    /// Lines from the top of the field to this one, with it.
+    #[id(1)]
+    rows: u16,
+    /// Tick at which it starts.
+    #[id(2)]
+    start: u64,
+}
+
+impl Given {
+    const NONE: Self = Self { rows: 0, start: 0 };
+
+    /// Go on with the same line, or go down to another one. Otherwise there is
+    /// no place for the line, and nothing changes.
+    fn advance(&mut self, raster: &Raster) -> bool {
+        let next = Self {
+            rows: raster.line.saturating_add(1),
+            start: raster.start,
+        };
+        let shown = next == *self || next.rows > self.rows;
+        if shown {
+            *self = next;
+        }
+        shown
+    }
+}
 
 /// Video memory, the devices around it, and how far the picture is made.
 pub struct Video {
@@ -51,6 +91,8 @@ pub struct Video {
     pub sprites: Sprites,
     /// The first place of the running field that is not made.
     pub drawn: Scan,
+    /// The last television line that the running field gave.
+    pub given: Given,
     /// The next end of a line. It follows from the display controller.
     line_end: Option<u64>,
     /// Space for a strip.
@@ -69,6 +111,7 @@ impl Video {
             mask: WriteMask::default(),
             sprites: Sprites::POWER_ON,
             drawn: TOP,
+            given: Given::NONE,
             line_end: None,
             colours: Vec::new(),
         }
@@ -84,21 +127,31 @@ impl Video {
             self.find_line_end(end);
         }
         self.run_sprites(now, ram);
+        if (now + 1) % FIELD == 0 && self.drawn != BOTTOM {
+            self.draw(now, BOTTOM, sink);
+            self.drawn = BOTTOM;
+            sink.field(now + 1);
+        }
     }
 
-    /// A field ends and the next one starts at `now`.
+    /// The last tick of the field, if `now` is before it.
+    pub const fn next_end(now: u64) -> Option<u64> {
+        let left = FIELD - 1 - now % FIELD;
+        if left == 0 {
+            None
+        } else {
+            now.checked_add(left)
+        }
+    }
+
+    /// A field starts at `now`. The one before is complete.
     pub fn start_field(&mut self, now: u64, ram: &[u8], sink: &mut impl Sink) {
         debug_assert_eq!(now % FIELD, 0);
         self.run(now - 1, ram, sink);
-        let end = Scan {
-            line: LINES,
-            clock: 0,
-        };
-        self.draw(now - 1, end, sink);
-        sink.field(now);
         self.run_sprites(now, ram);
         self.crtc.start_field();
         self.drawn = TOP;
+        self.given = Given::NONE;
         self.find_line_end(now);
     }
 
@@ -139,9 +192,7 @@ impl Video {
                 let before = self.crtc.scan(now);
                 self.draw_to_beam(now, sink);
                 self.crtc.write(port, value, now);
-                if let (None, Some(beam)) = (before, self.crtc.scan(now)) {
-                    self.drawn = beam;
-                }
+                self.move_beam(before, self.crtc.scan(now));
                 self.find_line_end(now);
             }
             0x044a | 0xfda0 => {
@@ -170,6 +221,20 @@ impl Video {
         self.planes.write_register(offset, value);
     }
 
+    /// The counters jumped, or started, between two places.
+    fn move_beam(&mut self, from: Option<Scan>, to: Option<Scan>) {
+        let Some(to) = to.filter(|_| from != to) else {
+            return;
+        };
+        self.drawn = match from {
+            Some(from) if self.drawn.line > from.line => Scan {
+                line: (self.drawn.line - from.line + to.line).min(LINES),
+                ..self.drawn
+            },
+            _ => to,
+        };
+    }
+
     fn draw_to_beam(&mut self, now: u64, sink: &mut impl Sink) {
         if let Some(beam) = self.crtc.scan(now) {
             self.draw(now, beam, sink);
@@ -183,6 +248,7 @@ impl Video {
             return;
         }
         self.drawn = end;
+        let wanted = sink.wants_picture();
         let mid_line_field = Beam::at(now).starts_in_mid_line();
         let lines = self.crtc.lines();
         for line in lines.start.max(start.line)..lines.end.min(end.line + 1).min(LINES) {
@@ -192,14 +258,20 @@ impl Video {
             } else {
                 u32::MAX
             };
-            self.draw_line(line, (from, to), mid_line_field, sink);
+            let raster = self.crtc.raster(line, now);
+            let Some(raster) = raster.filter(|raster| self.given.advance(raster)) else {
+                continue;
+            };
+            if wanted {
+                self.draw_line((line, raster), (from, to), mid_line_field, sink);
+            }
         }
     }
 
     /// Make a line between two clocks.
     fn draw_line(
         &mut self,
-        line: u32,
+        (line, raster): (u32, Raster),
         (from, to): (u32, u32),
         mid_line_field: bool,
         sink: &mut impl Sink,
@@ -228,6 +300,6 @@ impl Video {
         };
         self.colours.resize((right - left) as usize, 0);
         self.output.compose(vram, &rows, left, &mut self.colours);
-        sink.strip(line, left, &self.colours);
+        sink.strip(raster, left, &self.colours);
     }
 }
