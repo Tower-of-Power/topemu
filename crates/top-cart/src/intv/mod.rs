@@ -33,8 +33,9 @@
 //! 1. **Later entries win.** Where ranges of a description overlap, the later
 //!    one answers, and RAM answers before ROM (project policy, after the way
 //!    the description files are applied).
-//! 2. **Default map.** An image without a description is one run at `$5000`,
-//!    at most 8K words (consensus \[1]\[3]).
+//! 2. **Default map.** An image without a description takes the map of the
+//!    known cartridge with the same content (module `maps`), else one run at
+//!    `$5000`, at most 8K words (consensus \[1]\[3]).
 //!
 //! # Known unknowns
 //!
@@ -60,6 +61,8 @@
 use alloc::{boxed::Box, vec::Vec};
 
 pub mod cfg;
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+pub mod maps;
 pub mod rom;
 #[cfg(test)]
 mod tests;
