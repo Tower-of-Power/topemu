@@ -22,11 +22,11 @@ pub enum Region {
 }
 
 impl Region {
-    /// PAL and SECAM consoles share the PAL BIOS.
+    /// PAL and SECAM consoles share the PAL BIOS. The core refuses PAL-M.
     #[must_use]
     pub const fn of(standard: VideoStandard) -> Self {
         match standard {
-            VideoStandard::Ntsc => Self::Ntsc,
+            VideoStandard::Ntsc | VideoStandard::PalM => Self::Ntsc,
             VideoStandard::Pal | VideoStandard::Secam => Self::Pal,
         }
     }

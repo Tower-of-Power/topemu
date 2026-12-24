@@ -322,9 +322,9 @@ impl A7800Session {
         match standard {
             top_core::av::VideoStandard::Ntsc => Ok(Region::Ntsc),
             top_core::av::VideoStandard::Pal => Ok(Region::Pal),
-            top_core::av::VideoStandard::Secam => Err(LaunchError::Compatibility(
-                "Hardware 7800 needs an NTSC or PAL console profile.",
-            )),
+            top_core::av::VideoStandard::Secam | top_core::av::VideoStandard::PalM => Err(
+                LaunchError::Compatibility("Hardware 7800 needs an NTSC or PAL console profile."),
+            ),
         }
     }
 

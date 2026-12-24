@@ -127,7 +127,9 @@ pub struct FieldInfo {
     pub aperture: Aperture,
 }
 
-pub use top_bus::av::{Aperture, FieldCut, Parity, PixelCode, SourceSpan as Span, VideoStandard};
+pub use top_bus::av::{
+    Aperture, FieldCut, FieldRate, Parity, PixelCode, SourceSpan as Span, VideoStandard,
+};
 
 pub trait AudioSink {
     fn push(&mut self, batch: PcmBatch<'_>);

@@ -251,7 +251,8 @@ impl Config {
     #[must_use]
     pub const fn ticks_per_second(self) -> u64 {
         match self.standard {
-            VideoStandard::Ntsc => 161_079_525,
+            // PAL-M is refused at power-on: its console clock is not modelled.
+            VideoStandard::Ntsc | VideoStandard::PalM => 161_079_525,
             VideoStandard::Pal => 159_610_272,
             VideoStandard::Secam => 160_312_500,
         }
@@ -522,6 +523,8 @@ pub enum PowerOnError {
     Mapper(MapperError),
     State(StateError),
     PortConfiguration,
+    /// No console profile exists for the television standard.
+    Standard(VideoStandard),
     /// The cassette could not be built.
     Tape(TapeError),
 }
@@ -531,6 +534,7 @@ impl core::fmt::Display for PowerOnError {
         match self {
             Self::Mapper(error) => error.fmt(f),
             Self::PortConfiguration => f.write_str("EEPROM requires the right controller jack"),
+            Self::Standard(standard) => write!(f, "no Atari 2600 profile for {standard:?}"),
             Self::Tape(error) => error.fmt(f),
             Self::State(error) => write!(f, "invalid Atari 2600 state layout: {error:?}"),
         }
@@ -886,7 +890,7 @@ impl A2600 {
         image: Option<Box<[u8]>>,
         instance: NonZeroU64,
     ) -> Result<System<Self>, PowerOnError> {
-        Self::check_ports(config, image.as_deref())?;
+        Self::check_config(config, image.as_deref())?;
         let medium = top_state::file::Medium {
             hash: Sha256::digest(&rom).into(),
             len: rom.len() as u64,
@@ -927,7 +931,7 @@ impl A2600 {
         bios: Box<[u8]>,
         instance: NonZeroU64,
     ) -> Result<System<Self>, PowerOnError> {
-        Self::check_ports(config, None)?;
+        Self::check_config(config, None)?;
         if config.scheme != Scheme::Ar {
             return Err(PowerOnError::Mapper(MapperError::InvalidImage {
                 scheme: config.scheme,
@@ -953,7 +957,10 @@ impl A2600 {
         Self::assemble(config, cart, medium, None, instance)
     }
 
-    fn check_ports(config: Config, image: Option<&[u8]>) -> Result<(), PowerOnError> {
+    fn check_config(config: Config, image: Option<&[u8]>) -> Result<(), PowerOnError> {
+        if config.standard == VideoStandard::PalM {
+            return Err(PowerOnError::Standard(config.standard));
+        }
         let [left, right] = config.controllers;
         if left.has_eeprom()
             || (image.is_some() && !config.has_eeprom_slot())
