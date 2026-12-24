@@ -91,8 +91,8 @@ pub struct SnesPresentationInfo {
 }
 
 /// Integer-only 512-wide RGB8 presentation buffer supporting mixed 256/512
-/// scanlines, progressive row doubling, and interlaced parity-preserving weave
-/// (spec §7, ADR-0028 §5).
+/// scanlines. A progressive line fills two rows. An interlaced field keeps one
+/// row per line, and the host joins it with the other field (ADR-0063 §4).
 pub struct SnesPresentBuffer {
     rows: Box<[[[u8; 3]; SNES_PRESENT_WIDTH]]>,
 }
@@ -126,13 +126,27 @@ impl SnesPresentBuffer {
         self.rows.get(y)
     }
 
+    /// Store visible scanline `raster` (from 1): once in a field, twice in a
+    /// progressive picture.
+    fn put_line(&mut self, raster: u16, interlaced: bool, row: &[[u8; 3]; SNES_PRESENT_WIDTH]) {
+        let line = usize::from(raster - 1);
+        let rows = if interlaced {
+            line..line + 1
+        } else {
+            2 * line..2 * line + 2
+        };
+        if let Some(rows) = self.rows.get_mut(rows) {
+            rows.fill(*row);
+        }
+    }
+
     /// Expand a published VID2 [`Field`] into the `512`-wide buffer using
     /// integer-only LUT conversion and span expansion.
     ///
     /// Progressive fields double each visible scanline `V` (`1..=224` or
-    /// `1..=239`) into rows `2*(V-1)` and `2*(V-1)+1`. Interlaced fields write
-    /// only their own parity rows (`Even` -> `2*(V-1)`, `Odd` -> `2*(V-1)+1`),
-    /// preserving the opposite field's rows intact.
+    /// `1..=239`) into rows `2*(V-1)` and `2*(V-1)+1`. An interlaced field of
+    /// either parity writes line `V` into row `V-1`; a line that the field does
+    /// not have is black.
     ///
     /// # Panics
     /// Never panics by construction; all line, span, and code slices are
@@ -140,7 +154,11 @@ impl SnesPresentBuffer {
     #[must_use]
     pub fn present_field(&mut self, field: &Field<'_>, overscan: bool) -> SnesPresentationInfo {
         let visible_lines: u16 = if overscan { 239 } else { 224 };
+        let interlaced = field.info.parity != Parity::Progressive;
         let mut scratch = [0u32; SNES_PRESENT_WIDTH];
+        if interlaced {
+            self.clear();
+        }
 
         for (line_idx, line) in field.lines.iter().enumerate() {
             if line.raster == 0 || line.raster > visible_lines {
@@ -185,33 +203,16 @@ impl SnesPresentBuffer {
                     &scratch[..copy_len],
                 );
             }
-            let base_y = usize::from(line.raster - 1) * 2;
-            match field.info.parity {
-                Parity::Progressive => {
-                    if let Some(dst) = self.rows.get_mut(base_y) {
-                        *dst = row;
-                    }
-                    if let Some(dst) = self.rows.get_mut(base_y + 1) {
-                        *dst = row;
-                    }
-                }
-                Parity::Even => {
-                    if let Some(dst) = self.rows.get_mut(base_y) {
-                        *dst = row;
-                    }
-                }
-                Parity::Odd => {
-                    if let Some(dst) = self.rows.get_mut(base_y + 1) {
-                        *dst = row;
-                    }
-                }
-            }
+            self.put_line(line.raster, interlaced, &row);
         }
 
-        let interlaced = field.info.parity != Parity::Progressive;
         SnesPresentationInfo {
             width: 512,
-            height: visible_lines * 2,
+            height: if interlaced {
+                visible_lines
+            } else {
+                visible_lines * 2
+            },
             visible_lines,
             parity: field.info.parity,
             interlaced,
@@ -243,35 +244,19 @@ impl SnesPresentBuffer {
             return self.present_field(field, overscan);
         }
         let visible_lines: u16 = if overscan { 239 } else { 224 };
+        let interlaced = field.info.parity != Parity::Progressive;
         let mut row = [[0u8; 3]; SNES_PRESENT_WIDTH];
         for line_y in 1..=visible_lines {
             sys.snes_render_masked_line(line_y, mask, &mut row);
-            let base_y = usize::from(line_y - 1) * 2;
-            match field.info.parity {
-                Parity::Progressive => {
-                    if let Some(dst) = self.rows.get_mut(base_y) {
-                        *dst = row;
-                    }
-                    if let Some(dst) = self.rows.get_mut(base_y + 1) {
-                        *dst = row;
-                    }
-                }
-                Parity::Even => {
-                    if let Some(dst) = self.rows.get_mut(base_y) {
-                        *dst = row;
-                    }
-                }
-                Parity::Odd => {
-                    if let Some(dst) = self.rows.get_mut(base_y + 1) {
-                        *dst = row;
-                    }
-                }
-            }
+            self.put_line(line_y, interlaced, &row);
         }
-        let interlaced = field.info.parity != Parity::Progressive;
         SnesPresentationInfo {
             width: 512,
-            height: visible_lines * 2,
+            height: if interlaced {
+                visible_lines
+            } else {
+                visible_lines * 2
+            },
             visible_lines,
             parity: field.info.parity,
             interlaced,

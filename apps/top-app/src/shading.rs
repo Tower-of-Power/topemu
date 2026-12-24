@@ -44,6 +44,8 @@ pub(crate) const DITHER_32X: &str = "32x_dither_blending";
 pub(crate) const DITHER_GG: &str = "gg_dither_blending";
 /// The 3DO's session has no option for it: the desktop owns this row.
 pub(crate) const INTERLACE_TDO: &str = "tdo.interlace";
+/// The SNES session hands out native fields; the desktop owns this row too.
+pub(crate) const INTERLACE_SNES: &str = "snes.interlace";
 
 /// The game's override, and the global entry saved before #1223.
 pub(crate) const SHADER_KEY: &str = "shader";
@@ -681,13 +683,17 @@ fn neogeo_options(shader: &OptionDef) -> VideoOptions {
 }
 
 /// Super Nintendo / Super Famicom settings: region, console board row,
-/// S-SMP IPL firmware, Port-2 device, run-ahead, and shader preset.
+/// S-SMP IPL firmware, Port-2 device, run-ahead, shader preset, and interlace.
 fn snes_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
     let (mut categories, mut rows) = top_session::snes_option_schema();
     if !categories.iter().any(|category| category.key == "video") {
         categories.push(video_category);
     }
     rows.push(shader.clone());
+    rows.push(top_gfx::deinterlace::option(
+        INTERLACE_SNES,
+        Interlace::Weave,
+    ));
     VideoOptions {
         rows,
         categories,
@@ -1107,6 +1113,7 @@ pub(crate) fn interlace_chosen(
             System::MegaDrive | System::MegaCd | System::S32x | System::X32Cd | System::MegaLd,
         ) => (top_session::INTERLACE_KEY, Interlace::Bob),
         Some(System::Tdo) => (INTERLACE_TDO, Interlace::Single),
+        Some(System::Snes) => (INTERLACE_SNES, Interlace::Weave),
         _ => return Interlace::Single,
     };
     game.and_then(|game| config.game_options.get(game))
