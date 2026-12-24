@@ -72,6 +72,14 @@
 //! 11. **Line length after a reset.** The MCD212 counts 1,792 crystal
 //!     periods to a line until software sets DCR1's CF bit, which this
 //!     board's crystal needs for its 1,920. `official` \[3] §5.2.
+//! 12. **Fields.** A field runs from the first line of its vertical retrace
+//!     to the next one, and its rows are the active lines from 0. The odd
+//!     field of an interlaced frame is the upper one, `Parity::Even` in
+//!     ADR-0063 §4. Colours are the levels the chip outputs: black is 16. Its
+//!     end is known ahead only while the program leaves the format alone: a
+//!     field that a change of format makes longer or shorter is delivered
+//!     as incomplete. The number of the field is machine state, since
+//!     fields differ in length.
 //!
 //! ## Known unknowns
 //!
@@ -100,12 +108,16 @@
 #![forbid(unsafe_code)]
 
 pub mod board;
+mod output;
+#[cfg(test)]
+mod output_tests;
 mod run;
 mod state;
 #[cfg(test)]
 mod tests;
 
 pub use board::{Board, Config, LaunchError, PointerPort, ScanLine, Sink};
+pub use output::{FIELD_CODES, FIELD_ROWS, FieldTarget, Output};
 pub use run::{CPU, advance, resource_table};
 pub use state::BoardScalars;
 
