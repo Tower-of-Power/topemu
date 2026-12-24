@@ -141,7 +141,12 @@ fn decode_lines_5_to_f() {
 fn second_words() {
     let register = |address, number| GeneralRegister { address, number };
     // MULS.L D1,D3:D2 and DIVUL.L D1,D3:D2.
-    let words = [(0x2C03, true, true), (0x2003, false, false)];
+    let words = [
+        (0x2C03, true, true),
+        (0x2803, true, false),
+        (0x2403, false, true),
+        (0x2003, false, false),
+    ];
     for (word, signed, wide) in words {
         let expected = LongArithmetic {
             low: 2,
@@ -196,6 +201,11 @@ fn bit_field_words() {
     assert_eq!(
         BitField::from_word(0x7926),
         field(7, by_register(4), by_register(6))
+    );
+    // Only three bits of a register number count.
+    assert_eq!(
+        BitField::from_word(0x0FBF),
+        field(0, by_register(6), by_register(7))
     );
 }
 
