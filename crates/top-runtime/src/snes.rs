@@ -565,4 +565,228 @@ mod tests {
         assert_eq!(saved_game[0], 0x77);
         assert_eq!(saved_game[1], 0xCD);
     }
+
+    /// A cartridge that writes `$2133` from a table at each vertical blank and
+    /// steps the brightness all the time, so that the lines of a field differ.
+    fn interlace_switching_lorom(table: &[u8]) -> Vec<u8> {
+        let mut rom = synthetic_lorom_with_sram();
+        let code = [
+            0x78, // SEI
+            0x64, 0x00, 0x64, 0x01, // STZ $00, STZ $01
+            0x9c, 0x21, 0x21, // STZ $2121
+            0xa9, 0xff, 0x8d, 0x22, 0x21, // backdrop = white
+            0xa9, 0x7f, 0x8d, 0x22, 0x21, //
+            0xad, 0x12, 0x42, // loop: LDA $4212
+            0x29, 0x80, // AND #$80
+            0xc5, 0x01, // CMP $01
+            0xf0, 0x10, // BEQ bright
+            0x85, 0x01, // STA $01
+            0xc9, 0x00, // CMP #$00
+            0xf0, 0x0a, // BEQ bright
+            0xe6, 0x00, // INC $00
+            0xa6, 0x00, // LDX $00
+            0xbd, 0x00, 0x81, // LDA $8100,X
+            0x8d, 0x33, 0x21, // STA $2133
+            0xe6, 0x02, // bright: INC $02
+            0xa5, 0x02, // LDA $02
+            0x29, 0x0f, // AND #$0F
+            0x8d, 0x00, 0x21, // STA $2100
+            0x80, 0xdc, // BRA loop
+        ];
+        rom[..code.len()].copy_from_slice(&code);
+        rom[0x100..0x100 + table.len()].copy_from_slice(table);
+        rom
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)] // One trace compares the old and the new rule field by field.
+    fn the_shared_deinterlacer_weaves_the_picture_the_session_used_to_weave() {
+        use crate::video::{Picture, frames};
+        use top_gfx::{
+            FramePacket,
+            deinterlace::{Deinterlacer, Interlace},
+        };
+        use top_host_api::{
+            AudioSink, CoreSession, EffectSink, ExecutionPhase, FrameOutputs, Parity, PcmBatch,
+            RunControl, VideoOut,
+        };
+        struct Sink;
+        impl AudioSink for Sink {
+            fn push(&mut self, _: PcmBatch<'_>) {}
+        }
+        impl EffectSink for Sink {
+            fn stage(&mut self, _: top_host_api::Effect) {}
+        }
+
+        // 240p, 480i, 240p, then the same with 239 lines, then 224 again.
+        let table = [
+            0, 0, 0, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 4, 4, 5, 5, 5, 5, 5, 4, 5, 5, 5, 1, 1, 1, 1, 0,
+        ];
+        let rom = interlace_switching_lorom(&table);
+        let opts = SnesLoadOptions::default();
+        let (mut session, _) =
+            build_snes_session_from_bytes(&rom, &opts, &SnesLaunch::default()).unwrap();
+        let (mut sender, mut receiver) = frames();
+        let mut bob = Deinterlacer::default();
+        // What the session did before: one buffer that keeps the rows of the
+        // other parity.
+        let mut kept = vec![0u8; 512 * 4 * 478];
+        let mut previous = (Parity::Progressive, 0);
+        let (mut woven, mut repeated) = ([0; 2], 0);
+        for _ in 0..table.len() + 2 {
+            let mut audio = Sink;
+            let mut effects = Sink;
+            let mut out = FrameOutputs {
+                video: VideoOut::Duplicate,
+                audio: &mut audio,
+                effects: &mut effects,
+            };
+            let run = RunControl {
+                video: true,
+                audio: true,
+                audio_never_needed: false,
+                phase: ExecutionPhase::Retained,
+            };
+            let _ = session.run_frame(run, &mut out);
+            let VideoOut::Software(native) = out.video else {
+                panic!("the session has no picture");
+            };
+            let info = *native.field.unwrap();
+            let rows = |step: usize| -> Vec<u8> {
+                native
+                    .pixels
+                    .chunks_exact(512 * 4)
+                    .flat_map(|row| std::iter::repeat_n(row, step).flatten())
+                    .copied()
+                    .collect()
+            };
+            let interlaced = info.parity != Parity::Progressive;
+            let height = if interlaced {
+                2 * native.height
+            } else {
+                native.height
+            };
+            assert!([448, 478].contains(&height), "{height} rows");
+            if interlaced {
+                let first = usize::from(info.parity == Parity::Odd);
+                for (row, line) in native.pixels.chunks_exact(512 * 4).enumerate() {
+                    let at = (2 * row + first) * 512 * 4;
+                    kept[at..at + 512 * 4].copy_from_slice(line);
+                }
+            } else {
+                kept[..native.pixels.len()].copy_from_slice(native.pixels);
+            }
+            let step = if interlaced { 2 } else { 1 };
+            assert_eq!(
+                bob.deinterlace(native, Interlace::Bob).pixels,
+                rows(step),
+                "bob repeats the rows of the field"
+            );
+
+            let pair = previous.0 != Parity::Progressive
+                && previous.0 != info.parity
+                && previous.1 == height;
+            let expected = if !interlaced || pair {
+                kept[..height as usize * 512 * 4].to_vec()
+            } else {
+                repeated += 1;
+                rows(2)
+            };
+            if interlaced && pair {
+                woven[usize::from(height == 478)] += 1;
+            }
+            previous = (info.parity, height);
+
+            receiver.interlace = Interlace::Weave;
+            let copy = sender.copy(native);
+            sender.post(
+                Picture::Frame(FramePacket::Software(copy)),
+                session.active_lines(),
+                None,
+            );
+            let Some(FramePacket::Software(shown)) = receiver.take() else {
+                panic!("the receiver has no picture");
+            };
+            assert_eq!(shown.as_frame().height, height);
+            assert_eq!(shown.integer_lines(), height);
+            assert_eq!(shown.row_step(), if interlaced { 2 } else { 1 });
+            assert!(shown.as_frame().pixels == expected, "field {}", info.index);
+            receiver.recycle(shown);
+        }
+        assert!(
+            woven[0] >= 6 && woven[1] >= 5 && repeated >= 3,
+            "{woven:?} {repeated}"
+        );
+    }
+
+    /// The SNES keeps no picture with a rewind cut. This session keeps the
+    /// last one, as other families do.
+    struct KeepsPicture(SnesSession, Option<top_gfx::OwnedFrame>);
+
+    impl RuntimeSession for KeepsPicture {
+        fn core(&mut self) -> &mut dyn top_host_api::CoreSession {
+            &mut self.0
+        }
+        fn cut(&self) -> top_host_api::Time {
+            self.0.cut()
+        }
+        fn ticks_per_second(&self) -> NonZeroU64 {
+            self.0.ticks_per_second()
+        }
+        fn active_lines(&self) -> Option<u32> {
+            self.0.active_lines()
+        }
+        fn rewind_session(&mut self) -> Option<&mut dyn crate::session::RuntimeRewind> {
+            Some(&mut self.0)
+        }
+        fn finish_field(&mut self) {
+            self.1 = self.0.retained_picture().map(Into::into);
+        }
+        fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+            self.1.as_ref().map(top_gfx::OwnedFrame::as_frame)
+        }
+    }
+
+    #[test]
+    fn a_rewound_interlaced_picture_scales_like_a_live_one() {
+        use crate::{Command, Event, Runtime, tests::VirtualClock};
+        use top_gfx::{FramePacket, deinterlace::Interlace};
+        use top_host_api::Parity;
+
+        let rom = interlace_switching_lorom(&[1; 32]);
+        let (rt, mut frames) = Runtime::spawn(VirtualClock::default(), None, move |_| {
+            let opts = SnesLoadOptions::default();
+            let built = build_snes_session_from_bytes(&rom, &opts, &SnesLaunch::default());
+            Ok(KeepsPicture(built.unwrap().0, None))
+        })
+        .unwrap();
+        frames.interlace = Interlace::Weave;
+        let send = |command| {
+            rt.send(1, command).unwrap();
+            loop {
+                if let Event::Command { result, .. } = rt.events().recv().unwrap() {
+                    result.unwrap();
+                    break;
+                }
+            }
+        };
+        let mut shown = |after: &str| {
+            let frame = match frames.take() {
+                Some(FramePacket::Software(frame)) => frame,
+                other => panic!("no picture after the {after}: {other:?}"),
+            };
+            let picture = frame.as_frame();
+            assert_ne!(picture.field.unwrap().parity, Parity::Progressive);
+            let shown = (picture.height, frame.integer_lines());
+            frames.recycle(frame);
+            shown
+        };
+        for _ in 0..8 {
+            send(Command::RunField);
+        }
+        assert_eq!(shown("run"), (448, 448));
+        send(Command::Rewind { fields: 1 });
+        assert_eq!(shown("rewind"), (448, 448));
+        rt.shutdown().unwrap();
+    }
 }
