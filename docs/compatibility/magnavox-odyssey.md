@@ -17,6 +17,8 @@ describes the console as the model has it.
 - **In the box.** The details of a card list its games and what each one had in
   its box: screen sheets, boards, dice and playing cards.
 - **Saved states** work, one set for each card.
+- **SPEED and CENTER** are in the **Console controls** window, over the running
+  game. The Controls page can give them a key, a button or a stick as well.
 - **Settings.** The circuit board and the vertical hold, for all cards or for
   one card. Both are read when the card starts.
 - **Cards 9 and 10** start with the rifle plugged in. Aim and fire with the
@@ -92,8 +94,6 @@ serve it again.
 
 ## Not yet covered
 
-- SPEED and CENTER on the screen. They have no key or button until you give
-  them one on the Controls page.
 - A place for your own screen sheet over the picture.
 
 Owner-verified results: none recorded yet.

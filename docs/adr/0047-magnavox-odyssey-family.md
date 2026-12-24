@@ -171,10 +171,6 @@ A board run without a characterised table is refused.
 
 ### 8. Out of scope
 
-- SPEED and CENTER on the screen (ADR-0065 step 4b). The twelve cards start from the library as built-in entries
-  (ADR-0066 §3.1), and the Controls page shows the ports that
-  `family/odyssey.rs` declares. SPEED and CENTER have no source there until the
-  player gives them one
 - the screen overlay slot (#3316)
 - the 50 Hz export board, until a schematic of it is found (U-4249)
 - detuning the two trimmers, which changes the field period
@@ -215,6 +211,9 @@ accepts only the power switch.
   first. A trigger that is held over the power switch is not another shot.
   A shot counts from level 32,767 (U-4248), so the grey of the picture is not
   enough and a third of white in it is.
+- **On the desktop** the twelve cards start from the library as built-in entries
+  (ADR-0066 §3.1), cards 9 and 10 with the rifle. SPEED and CENTER are in the
+  Console controls window (ADR-0065 §11).
 - **State of the rifle.** `ODRF` version 2 adds the trigger, the pump and the
   light. A file with version 1 loads with nobody at the rifle. The epoch stays
   1, because no other machine runs differently.
