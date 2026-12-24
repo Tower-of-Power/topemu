@@ -878,7 +878,7 @@ impl<P: Profile> Cpu<P> {
 
     fn request(&self) -> Option<CycleReq> {
         let s = &self.st;
-        let t = P::request(s.upc)?;
+        let t = (*P::request(s.upc)?)?;
         let addr = match t.addr {
             AddrSource::Au => s.au & P::ADDRESS_MASK,
             AddrSource::Target => s.target & P::ADDRESS_MASK,
@@ -1588,7 +1588,7 @@ impl<P: Profile> Cpu<P> {
                         && self.st.finish_at.is_none()
                         && self.st.completed.is_none())
                 {
-                    let uop = P::uop(self.st.upc);
+                    let uop = *P::uop(self.st.upc);
                     if let Some(req) = self.request() {
                         self.access(bus, req, uop);
                         if awaiting_grant || self.st.finish_at.is_some() {
@@ -1672,7 +1672,7 @@ impl<P: Profile> Cpu<P> {
                 }
                 continue;
             }
-            let uop = P::uop(self.st.upc);
+            let uop = *P::uop(self.st.upc);
             match self.st.pos {
                 Position::Boundary => {}
                 Position::Pre | Position::Start => {

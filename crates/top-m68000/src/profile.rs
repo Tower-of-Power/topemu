@@ -37,6 +37,8 @@ impl<P: Tables> Profile for P {}
 
 /// The sealed half of [`Profile`]. The indexed reads take positions of the
 /// profile's own tables, which only its engine and a validated savestate make.
+/// They return references: a row returned by value is packed and unpacked in
+/// every bus cycle, for the one field that is read.
 pub trait Tables: Sized + 'static {
     type Act: Copy + 'static;
     type Cond: Condition;
@@ -51,11 +53,11 @@ pub trait Tables: Sized + 'static {
     fn decode(opcode: u16) -> u16;
     fn entry(index: u16) -> &'static Entry<Self::Act>;
     fn find_entry(index: u16) -> Option<&'static Entry<Self::Act>>;
-    fn uop(pc: u16) -> Uop<Self::Act>;
+    fn uop(pc: u16) -> &'static Uop<Self::Act>;
     fn find_uop(pc: u16) -> Option<&'static Uop<Self::Act>>;
-    fn node(pc: u16) -> NodeEdges;
+    fn node(pc: u16) -> &'static NodeEdges;
     fn edges() -> &'static [Edge<Self::Cond>];
-    fn request(pc: u16) -> Option<RequestTemplate>;
+    fn request(pc: u16) -> Option<&'static Option<RequestTemplate>>;
     /// Nominal clocks of a phase without a bus transaction, and of an access
     /// refused for its odd address.
     fn clocks(uop: Uop<Self::Act>) -> u16;
@@ -95,24 +97,24 @@ impl Tables for Mc68000 {
         ENTRIES.get(usize::from(index))
     }
     #[inline]
-    fn uop(pc: u16) -> Uop {
-        MICRO_OPS[usize::from(pc)]
+    fn uop(pc: u16) -> &'static Uop {
+        &MICRO_OPS[usize::from(pc)]
     }
     #[inline]
     fn find_uop(pc: u16) -> Option<&'static Uop> {
         MICRO_OPS.get(usize::from(pc))
     }
     #[inline]
-    fn node(pc: u16) -> NodeEdges {
-        NODE_EDGES[usize::from(pc)]
+    fn node(pc: u16) -> &'static NodeEdges {
+        &NODE_EDGES[usize::from(pc)]
     }
     #[inline]
     fn edges() -> &'static [Edge] {
         &EDGE_LIST
     }
     #[inline]
-    fn request(pc: u16) -> Option<RequestTemplate> {
-        *REQUESTS.get(usize::from(pc))?
+    fn request(pc: u16) -> Option<&'static Option<RequestTemplate>> {
+        REQUESTS.get(usize::from(pc))
     }
     #[inline]
     fn clocks(uop: Uop) -> u16 {
