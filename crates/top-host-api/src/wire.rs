@@ -59,7 +59,7 @@ use alloc::{boxed::Box, string::String, vec::Vec};
 
 use crate::{
     DeviceInput, DevicePath, DomainId, EnhancementClass, GunInput, HostEvent, HostEventKind,
-    ResetKind, TapeKey, Time, TrackballInput, a8, a5200,
+    KeySet, ResetKind, TapeKey, Time, TrackballInput, a8, a5200,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -236,6 +236,16 @@ impl<T: Wire + Copy + Default, const N: usize> Wire for [T; N] {
             *item = T::get(from)?;
         }
         Ok(items)
+    }
+}
+
+impl Wire for KeySet {
+    fn put(&self, out: &mut Vec<u8>) {
+        self.0.put(out);
+    }
+
+    fn get(from: &mut &[u8]) -> Result<Self, WireError> {
+        Wire::get(from).map(Self)
     }
 }
 
@@ -452,6 +462,7 @@ tagged!(HostEventKind {
     40 PortDevice { port, device };
     41 Cheats { codes };
     42 Device { path, input };
+    44 Keys { path, down };
 });
 
 tagged!(TapeKey {
