@@ -133,6 +133,7 @@ members = [
     "crates/top-svp",
     "crates/top-scu",
     "crates/top-sh7604",
+    "crates/top-sh7750",
     "crates/top-sh2-reference",
     "crates/top-sh2-lockstep",
     "crates/top-mcp",
