@@ -4,7 +4,7 @@
 - **Date:** 2026-12-23
 - **Slug:** `zeebo`. Unknown range: U-5400..U-5499.
 - **Input:** [the research note](README.md). Section numbers below (§) refer to it.
-- **Status:** the epic is #2817. Issues exist for milestone 1 only (§4, last table): the parts that serve other systems too or wait for no answer. The skeleton crates are `top-arm-v6`, `top-gles1`, `top-brew` and `top-zeebo`. All 35 are done. Q-B is answered (§1). Q-A and Q-C are with the owner, and Q-A gates checkpoint C0.
+- **Status:** the epic is #2817. Issues exist for milestone 1 only (§4, last table): the parts that serve other systems too or wait for no answer. The skeleton crates are `top-gles1`, `top-brew` and `top-zeebo`; `top-arm-v6` is now the module `v6` of `top-arm`. All 35 are done. Q-B is answered (§1). Q-A and Q-C are with the owner, and Q-A gates checkpoint C0.
 
 **Read this first.** This is the hardest system on the list, and most of it is not hardware emulation. The console is a phone chipset running a closed operating environment; its games are native ARM programs that call that environment and OpenGL ES through tables of function pointers (§3). Nothing below the application interface is publicly documented (§5), no open reference emulator exists (§8), no test suite exists (§9), and the library has no public, verifiable inventory (§11). The plan is therefore ordered as research gates with go / no-go checkpoints, and for a long time the deliverables are specifications, tables and test applets, not a playable machine.
 
@@ -190,7 +190,7 @@ Two tickets are new, both size S: **W-01** brings `top-arm-v6` into the workspac
 | Graphics | G-01 #2961, G-02 #2976, G-03 #2990, G-04 #3003, G-05 #3011, G-06 #3022, G-07 #3031, G-08 #3041, G-09 #3050, G-10 #3061, G-11 #3077, G-14 #3087, G-17 #3098, G-22 #3108, G-19 #3118, G-20 #3128, G-23 #3139, G-25 #3148, G-27 #3156, G-33 #3164 |
 | Audio | S-01 #3172, S-02 #3179, S-10 #3183 |
 
-The additions of D3 were written first as the separate crate `top-arm-v6`, which holds only what ARMv5TE and ARMv6 add (decode rows and pure functions), so that `top-arm` stays untouched until ticket A-01 connects the two.
+The additions of D3 were written first as the separate crate `top-arm-v6`, which holds only what ARMv5TE and ARMv6 add (decode rows and pure functions), so that `top-arm` stayed untouched until ticket A-01. ADR-0072 step 4 moved it into `top-arm` as the module `v6` and connected the two.
 
 ## 5. Execution profiles
 

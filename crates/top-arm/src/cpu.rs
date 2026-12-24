@@ -12,7 +12,8 @@ use top_state::Pod;
 use core::marker::PhantomData;
 
 use crate::bus::{Bus, Cycle, Dir, Kind, Size};
-use crate::level::{Level, V4T};
+use crate::level::{Arch, Level, V4T};
+use crate::v6::psr;
 
 pub(crate) const FLAG_N: u32 = 1 << 31;
 pub(crate) const FLAG_Z: u32 = 1 << 30;
@@ -480,6 +481,21 @@ impl<L: Level> ArmCore<L> {
             Exception::Irq => (Mode::Irq, 0x18, false),
             Exception::Fiq => (Mode::Fiq, 0x1C, true),
         };
+        self.enter_at(bus, mode, vector, fiq_mask, lr);
+        if L::ARCH >= Arch::V6 && matches!(exception, Exception::Irq | Exception::Fiq) {
+            self.state.cpsr |= psr::A;
+        }
+    }
+
+    /// The part of an exception entry that all of them share.
+    pub(crate) fn enter_at<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        mode: Mode,
+        vector: u32,
+        fiq_mask: bool,
+        lr: u32,
+    ) {
         let old = self.state.cpsr;
         // The wasted fetch of the sequential instruction after the faulting one.
         let next = self.fetch(bus, self.state.r[15], Kind::S);
@@ -494,6 +510,10 @@ impl<L: Level> ArmCore<L> {
         if fiq_mask {
             self.state.cpsr |= BIT_F;
         }
+        if L::ARCH >= Arch::V6 {
+            // Data is little-endian in a handler: the setting that says otherwise (EE) is 0.
+            self.state.cpsr &= !(psr::J | psr::E);
+        }
         self.refill(bus, vector);
     }
 
@@ -503,6 +523,9 @@ impl<L: Level> ArmCore<L> {
         // mode switch parks the live bank so a reset from any mode leaves banking consistent.
         self.switch_mode(Mode::Supervisor as u32);
         self.state.cpsr = BIT_I | BIT_F | Mode::Supervisor as u32;
+        if L::ARCH >= Arch::V6 {
+            self.state.cpsr |= psr::A;
+        }
         self.refill(bus, 0);
     }
 
