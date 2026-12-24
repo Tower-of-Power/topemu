@@ -193,17 +193,14 @@ impl Smpc {
         let s = &mut self.state;
         s.clock_phase = 0;
         s.memory = kept.map_or([0; 4], |kept| kept.memory);
-        match (kept, away) {
-            (Some(kept), Some(away)) => {
-                s.clock_set = kept.clock_set;
-                s.clock = existing(kept.clock);
-                s.count_seconds(away);
-            }
+        if let (Some(kept), Some(away)) = (kept, away) {
+            s.clock_set = kept.clock_set;
+            s.clock = existing(kept.clock);
+            s.count_seconds(away);
+        } else {
             // The date is a good one, so nobody has to be asked for it.
-            _ => {
-                s.clock_set = true;
-                s.clock = date(now);
-            }
+            s.clock_set = true;
+            s.clock = date(now);
         }
     }
 
