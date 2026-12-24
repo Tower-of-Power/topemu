@@ -24,8 +24,6 @@
 //! [`Step::Missing`] marks the instructions and modes that later tickets add.
 //! The clocks count bus cycles only; instruction clocks have their own ticket.
 
-#![allow(dead_code, clippy::unused_self)]
-
 mod data;
 mod flow;
 mod stack;
