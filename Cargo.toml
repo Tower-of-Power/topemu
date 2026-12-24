@@ -99,6 +99,7 @@ members = [
     "crates/top-cortexm",
     "crates/top-sm83",
     "crates/top-sm85",
+    "crates/top-cp1610",
     "crates/top-agb-ppu",
     "crates/top-gb",
     "crates/top-gb-ppu",

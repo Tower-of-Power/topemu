@@ -115,8 +115,7 @@
 //! # Provenance
 //!
 //! Written from the documents above. No emulator source, vendor source or
-//! firmware disassembly was consulted. Never compiled at the time of
-//! writing: the crate is outside the workspace until integration.
+//! firmware disassembly was consulted.
 
 #![no_std]
 #![forbid(unsafe_code)]
