@@ -2835,14 +2835,6 @@ impl RuntimeSession for top_session::OdysseySession {
         top_session::OdysseySession::ticks_per_second()
     }
 
-    fn slot_ready(&self) -> bool {
-        top_session::OdysseySession::slot_ready(self)
-    }
-
-    fn save_user(&mut self, label: &str) -> Result<Vec<u8>, StateError> {
-        self.save_slot(label)
-    }
-
     fn state_hash(&mut self) -> Result<u64, StateError> {
         top_session::OdysseySession::state_hash(self)
     }

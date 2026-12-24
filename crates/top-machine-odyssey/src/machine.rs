@@ -16,7 +16,7 @@ use top_odyssey::{
 };
 use top_state::{
     Form, Scratch, Slot, StateError,
-    file::{self, Directory, LoadReport, MediaPolicy, PowerOn, SessionChunk},
+    file::{self, Directory, LoadReport, MediaPolicy, PowerOn},
 };
 use top_time::Time;
 
@@ -241,7 +241,7 @@ pub trait OdysseyExt {
         scratch: &mut Scratch<Machine>,
     ) -> Result<(usize, usize), file::Error>;
 
-    /// Write a state file, with the session's own chunks, and return its length.
+    /// Write a state file and return its length.
     ///
     /// # Errors
     ///
@@ -250,7 +250,6 @@ pub trait OdysseyExt {
         &self,
         output: &mut [u8],
         scratch: &mut Scratch<Machine>,
-        chunks: &[SessionChunk<'_>],
     ) -> Result<usize, file::Error>;
 
     /// Replace the machine's state with a state file.
@@ -359,11 +358,10 @@ impl OdysseyExt for System<Odyssey> {
         &self,
         output: &mut [u8],
         scratch: &mut Scratch<Machine>,
-        chunks: &[SessionChunk<'_>],
     ) -> Result<usize, file::Error> {
-        self.machine().params.with_file_identity(|id| {
-            file::encode_with_session(self.state(), id, output, scratch, chunks)
-        })
+        self.machine()
+            .params
+            .with_file_identity(|id| file::encode(self.state(), id, output, scratch))
     }
 
     fn odyssey_load_file(

@@ -169,9 +169,7 @@ fn stops_leave_no_trace_and_every_cut_restores() {
             let mut scratch = system.state_scratch();
             let (length, entries) = system.odyssey_file_requirements(&mut scratch).unwrap();
             let mut file = vec![0; length];
-            let written = system
-                .odyssey_save_file(&mut file, &mut scratch, &[])
-                .unwrap();
+            let written = system.odyssey_save_file(&mut file, &mut scratch).unwrap();
             run_to(&mut system, end);
             assert_eq!(hash(&mut system), expected);
             system.load(&mut slot).unwrap();

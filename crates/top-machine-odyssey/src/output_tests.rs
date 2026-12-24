@@ -206,9 +206,7 @@ fn stops_and_restores_do_not_change_the_picture() {
         let mut scratch = saved.state_scratch();
         let (length, entries) = saved.odyssey_file_requirements(&mut scratch).unwrap();
         let mut file = vec![0; length];
-        let written = saved
-            .odyssey_save_file(&mut file, &mut scratch, &[])
-            .unwrap();
+        let written = saved.odyssey_save_file(&mut file, &mut scratch).unwrap();
         let mut loaded = power_on(Card::Card1.links(), lock);
         let mut scratch = loaded.state_scratch();
         let mut directory = Directory::new(entries);
