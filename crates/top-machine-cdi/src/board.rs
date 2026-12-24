@@ -331,6 +331,11 @@ pub trait Sink {
     /// reported.
     fn mmu_fault(&mut self, _tick: u64, _address: u32) {}
 
+    /// The processor raised a format error for the `RTE` at `pc`, because
+    /// the long frame's special status word asks for the refused cycle to run
+    /// again (note 20 of the crate header).
+    fn refused_rerun(&mut self, _tick: u64, _pc: u32, _special: u16) {}
+
     /// Samples of the 48 kHz grid, from this one of the grid on.
     fn sound(&mut self, _first: u64, _frames: &[[i16; 2]]) {}
 }
@@ -877,6 +882,24 @@ impl Board {
             );
         }
         (Target::of_external(address), address)
+    }
+
+    /// The word that the supervisor would read from DRAM at this logical
+    /// address, without a cycle and without any effect.
+    pub(crate) fn peek_dram(&self, address: u32) -> Option<u16> {
+        if map::is_on_chip(address, true) {
+            return None;
+        }
+        // A refusal changes the status register, so a copy is asked.
+        let mut mmu = self.chip.mmu;
+        let logical = address & board::ADDRESS_MASK;
+        let physical = mmu.translate(logical, mmu::Access::Read, true).ok()?;
+        let board::Device::Dram { channel, offset } = board::decode(physical) else {
+            return None;
+        };
+        let offset = offset as usize;
+        let bytes = self.dram(channel).get(offset..offset + 2)?;
+        Some(u16::from_be_bytes([bytes[0], bytes[1]]))
     }
 
     /// Who answers DMA at a physical address, and that address.

@@ -15,13 +15,11 @@
 //! [`Board`] owns every unit except the processor, and [`advance`] runs it
 //! with any bus master that has the pins of the 68000. [`Machine`] is the
 //! board with its own processor, `Cpu<Scc68070>`, and [`Cdi`] runs it on the
-//! kernel. That profile puts 32-bit addresses on the bus and stacks frames of
-//! its own, but it still has the times of a plain 68000 and that one's frame for
-//! a bus error; both come with the next steps of #3384. **Not written yet:** a
+//! kernel. That profile has the SCC68070's addresses, frames and printed
+//! times. **Not written yet:** the rerun of a refused cycle (note 20), a
 //! change of disc while the player is on, CD-i Ready discs, and everything that
 //! needs a cartridge. No system ROM has been run on it. State files work, but
-//! none is meant to last: the processor's behaviour, and with it what its chunk
-//! means, still changes until #3384 is done.
+//! none is meant to last while the machine is incomplete.
 //!
 //! ## Behaviour and quirks
 //!
@@ -128,6 +126,16 @@
 //!     stops an audio map, the sector that plays is heard to its end, as in
 //!     the reference. The filters are ideal ones and their place is a
 //!     `choice` (U-4644, U-4679).
+//! 20. **Rerun of a refused cycle.** `RTE` from a long frame whose special
+//!     status word asks for a rerun raises a format error in the profile and
+//!     leaves the frame on the stack (`choice`; U-4600). [`Sink::refused_rerun`]
+//!     reports it with the address of the `RTE`, if the frame is in DRAM, and
+//!     [`Sink::mmu_fault`] reports what the MMU refuses. Neither changes the
+//!     run. The first program that needs the rerun decides its place in the
+//!     work (ADR-0054 §5).
+//! 21. **`BERR` with `HALT`** reruns a cycle without an exception. The board
+//!     never asks for that: no known line of it drives both inputs together,
+//!     but no schematic was read (`inferred`, by absence).
 //!
 //! ## Known unknowns
 //!
@@ -182,7 +190,7 @@ mod tests;
 pub use board::{Board, Config, LaunchError, PointerPort, ScanLine, Sink};
 pub use drive::Tray;
 pub use machine::{Cdi, CdiExt, Launch, Machine, Parameters, Processor};
-pub use output::{FIELD_CODES, FIELD_ROWS, FieldTarget, Output};
+pub use output::{FIELD_CODES, FIELD_ROWS, FieldTarget, Output, Report};
 pub use run::{CPU, advance, resource_table};
 pub use state::{BoardScalars, Scalars};
 /// What [`Launch`] takes its discs as.

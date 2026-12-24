@@ -539,3 +539,101 @@ fn field_readers() {
         [1, 2, 4]
     );
 }
+
+/// Every constant of `timing` that is a row of the transcribed tables.
+#[test]
+fn times_are_those_of_the_transcribed_tables() {
+    let table = include_str!("../../../docs/specs/cdi/scc68070-clocks.tsv");
+    // Clocks, and clocks for each shift step.
+    let row = |instr: &str, size: &str, form: &str| -> (u32, u32) {
+        let mut rows = table
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(|line| line.split('\t').collect::<Vec<_>>())
+            .filter(|cols| cols[1..4] == [instr, size, form]);
+        let cols = rows
+            .next()
+            .unwrap_or_else(|| panic!("no row {instr} {size} {form}"));
+        assert!(rows.next().is_none(), "two rows {instr} {size} {form}");
+        (cols[4].parse().unwrap(), cols[5].parse().unwrap())
+    };
+    for (mode, form) in [
+        (EaMode::Indirect, "(An)"),
+        (EaMode::PostIncrement, "(An)+"),
+        (EaMode::PreDecrement, "-(An)"),
+        (EaMode::Displacement, "d(An)"),
+        (EaMode::Displacement, "d(PC)"),
+        (EaMode::Indexed, "d(An,Xi)"),
+        (EaMode::Indexed, "d(PC,Xi)"),
+        (EaMode::AbsoluteShort, "xxx.S"),
+        (EaMode::AbsoluteLong, "xxx.L"),
+        (EaMode::Immediate, "#xxx"),
+    ] {
+        assert_eq!(mode.clocks(false), row("<ea>", "BW", form).0, "{form}");
+        assert_eq!(mode.clocks(true), row("<ea>", "L", form).0, "{form}");
+    }
+    for (clocks, instr, size, form) in [
+        (timing::SIMPLE_REGISTER, "NOP", "-", "-"),
+        (timing::SIMPLE_REGISTER, "MOVE", "BW", "Rn,Rn"),
+        (timing::SIMPLE_REGISTER, "ADD", "BW", "<ea>,Dn"),
+        (timing::ADD_TO_MEMORY_WORD, "ADD", "BW", "Dn,M"),
+        (timing::ADD_TO_MEMORY_LONG, "ADD", "L", "Dn,M"),
+        (timing::MOVE_FROM_SR_REGISTER, "MOVE", "W", "SR,Rn"),
+        (timing::MOVE_FROM_SR_MEMORY, "MOVE", "W", "SR,M"),
+        (timing::MULTIPLY, "MULU", "W", "<ea>,Dn"),
+        (timing::MULTIPLY, "MULS", "W", "<ea>,Dn"),
+        (timing::DIVU, "DIVU", "W", "<ea>,Dn"),
+        (timing::DIVS_MAX, "DIVS", "W", "<ea>,Dn"),
+        (timing::BCC_BYTE, "Bcc", "B", "taken"),
+        (timing::BCC_BYTE, "Bcc", "B", "not-taken"),
+        (timing::BCC_WORD, "Bcc", "W", "taken"),
+        (timing::BCC_WORD, "Bcc", "W", "not-taken"),
+        (timing::DBCC_CONDITION_TRUE, "DBcc", "W", "cc-true"),
+        (timing::DBCC_LOOP, "DBcc", "W", "cc-false,taken"),
+        (timing::DBCC_EXPIRED, "DBcc", "W", "cc-false,not-taken"),
+        (timing::RTS, "RTS", "-", "-"),
+        (timing::RTE_SHORT, "RTE", "-", "short"),
+        (timing::RTE_LONG, "RTE", "-", "long,no-rerun"),
+        (timing::RTE_LONG_RERUN, "RTE", "-", "long,rerun"),
+        (timing::RTE_LONG_RERUN_TAS, "RTE", "-", "long,TAS"),
+        (timing::RESET_INSTRUCTION, "RESET", "-", "-"),
+        (timing::EXCEPTION_INTERRUPT, "exception", "-", "interrupt"),
+        (timing::EXCEPTION_TRAP, "exception", "-", "trap"),
+        (
+            timing::EXCEPTION_ILLEGAL_PRIVILEGE_TRACE,
+            "exception",
+            "-",
+            "illegal",
+        ),
+        (
+            timing::EXCEPTION_ILLEGAL_PRIVILEGE_TRACE,
+            "exception",
+            "-",
+            "privilege",
+        ),
+        (
+            timing::EXCEPTION_ILLEGAL_PRIVILEGE_TRACE,
+            "exception",
+            "-",
+            "trace",
+        ),
+        (
+            timing::EXCEPTION_ADDRESS_ERROR,
+            "exception",
+            "-",
+            "address-error",
+        ),
+        (
+            timing::EXCEPTION_ZERO_DIVIDE,
+            "exception",
+            "-",
+            "divide-by-zero",
+        ),
+        (timing::EXCEPTION_RESET_MAX, "exception", "-", "reset"),
+    ] {
+        assert_eq!(clocks, row(instr, size, form).0, "{instr} {size} {form}");
+    }
+    let (base, step) = row("ASR,ASL", "BW", "Dn");
+    assert_eq!(timing::register_shift(0), base);
+    assert_eq!(timing::register_shift(5), base + 5 * step);
+}

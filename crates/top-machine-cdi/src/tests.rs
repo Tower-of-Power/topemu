@@ -15,6 +15,7 @@ use top_cdi::{firmware::SYSTEM_ROM_BYTES, timing::Standard};
 use top_core::{Execution, Play};
 use top_m68000::{Inputs, M68000};
 use top_mcd212::{beam::Line, regs::Channel};
+use top_scc68070::frame::{self, LongFrame};
 use top_state::{MemBlock, Stateful};
 use top_time::{CdiStandard, CdiTimebase, Time};
 
@@ -52,6 +53,7 @@ const NOWHERE: u32 = 0x0060_0000;
 pub(crate) struct Seen {
     pub(crate) lines: Vec<(u64, Line, Vec<u32>)>,
     faults: Vec<(u64, u32)>,
+    reruns: Vec<(u32, u16)>,
     pub(crate) sound: Vec<[i16; 2]>,
 }
 
@@ -62,6 +64,10 @@ impl Sink for Seen {
 
     fn mmu_fault(&mut self, tick: u64, address: u32) {
         self.faults.push((tick, address));
+    }
+
+    fn refused_rerun(&mut self, _: u64, pc: u32, special: u16) {
+        self.reruns.push((pc, special));
     }
 
     fn sound(&mut self, first: u64, frames: &[[i16; 2]]) {
@@ -588,6 +594,83 @@ fn a_bus_error_reaches_the_handler() {
     let mut cpu = processor(HZ50);
     run(&mut board, &mut cpu, 0, 4 * LINE, &mut ());
     assert_eq!(word(&board, 0x2000), 0xbeef);
+}
+
+/// Where the MMU has no segment and the bus no device.
+const REFUSED: u32 = 0x00a0_0000;
+
+/// Turns the MMU on. Segments 0 and 2 stay where they are, and segment 3 shows
+/// the first DRAM bank again.
+fn translated(mut program: Asm) -> Asm {
+    for (descriptor, (segment, base)) in (0..).zip([(0, 0), (2, 0x1000), (3, 0)]) {
+        let at = 0x8000_8040 + 8 * descriptor;
+        program = program
+            .move_long(0x3800_07ff, at)
+            .move_long((0x80 | segment << 4) << 16 | base, at + 4);
+    }
+    program.move_byte(0x80, 0x8000_8001)
+}
+
+/// Reads [`REFUSED`] with a handler that sets these bits of the special
+/// status word and returns.
+fn return_from_a_refused_read(mmu: bool, bits: u16) {
+    let program = Asm::default().words(&[0x6010]);
+    // The handler of the bus error, then the one of the format error.
+    let handler = program.here();
+    let program = program.words(&[0x006f, bits, 8, 0x4e73]);
+    let format_error = program.here();
+    let program = program.words(&[0x31fc, 0xbad0, 0x2002, 0x60fe]);
+    let program = program
+        .move_long(handler, 8)
+        .move_long(format_error, 0x38)
+        .move_word(1, CSR1);
+    let program = if mmu {
+        // The stack is in the segment that is somewhere else.
+        translated(program).words(&[0x2e7c]).long(0x0060_8000)
+    } else {
+        program
+    };
+    // MOVE.W REFUSED,D0
+    let program = program.words(&[0x3039]).long(REFUSED);
+    let next = program.here();
+    let program = program.words(&[0x4e71; 3]).move_word(0x600d, 0x2000).spin();
+
+    let mut board = board(HZ50, program.rom());
+    let mut cpu = machine::Processor::power_on(machine::processor(HZ50), machine::REGISTERS, 0);
+    let mut seen = Seen::default();
+    run(&mut board, &mut cpu, 0, 6 * LINE, &mut seen);
+
+    let special = frame::SSW_DF | frame::SSW_RW | 5 | if mmu { frame::SSW_BM } else { 0 } | bits;
+    let expected = LongFrame {
+        sr: 0x2700,
+        pc: next,
+        vector: frame::VECTOR_BUS_ERROR,
+        ssw: special,
+        fault_address: REFUSED,
+        ir: 0x3039,
+        irc: 0x4e71,
+        ..LongFrame::default()
+    };
+    let bottom = 0x8000 - frame::LONG_FRAME_BYTES as usize;
+    let stacked: [u16; 17] = core::array::from_fn(|index| word(&board, bottom + 2 * index));
+    assert_eq!(stacked, expected.words());
+    assert_eq!(seen.faults.len(), usize::from(mmu));
+    let results = [word(&board, 0x2000), word(&board, 0x2002)];
+    if expected.reruns() {
+        assert_eq!(results, [0, 0xbad0]);
+        assert_eq!(seen.reruns, [(handler + 6, special)]);
+    } else {
+        assert_eq!(results, [0x600d, 0]);
+        assert_eq!(seen.reruns, []);
+    }
+}
+
+#[test]
+fn only_a_return_that_asks_for_a_rerun_is_reported() {
+    for mmu in [false, true] {
+        return_from_a_refused_read(mmu, frame::SSW_RR);
+        return_from_a_refused_read(mmu, 0);
+    }
 }
 
 #[test]
