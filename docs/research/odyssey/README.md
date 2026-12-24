@@ -176,8 +176,12 @@ diodes, which player's ENGLISH control is live. The selected wiper feeds
 the ball's vertical control voltage through 8.2 kΩ (10 kΩ on BK12) and a
 47 µF capacitor ([SM] 6500-8, 6500-10; `inferred`). English is therefore
 the ball's vertical position, smoothed, and it changes hands when the
-ball changes direction. Which player holds it after a hit was not
-confirmed (U-4245).
+ball changes direction. The diodes put player 2's control across the
+flip-flop while its output is high and player 1's while it is low, and
+the output is high after player 2 touches the ball ([SM] 6500-9, 6500-10,
+gate matrix pin 1 to flip-flop pin 3; `inferred` from the drawing). High
+is the direction to the left. So the player who hit the ball last steers
+it.
 
 **Coincidence.** The gate matrix is a diode AND network on the live video
 signals. It detects ball with player 1, ball with player 2 and ball with
@@ -191,9 +195,29 @@ generators the card connected to it, and those spots vanish: "causes ball
 and/or player to disappear at coincidence" ([SM] 6500-7; `official`). The
 anode reads 4.8 V unlatched and 0.82 V latched ([SM] 6500-9; `official`).
 RESET on a player unit turns on a transistor that shorts the thyristor so
-that it unlatches; the spot returns (`inferred`). RESET also reaches the
-ball flip-flop ([SM] Figure 1; `official`), which is how a point is
-served (U-4246).
+that it unlatches. The transistor pulls down the same line, so the spot
+returns when the button is let go (`inferred`).
+
+**RESET and the serve.** Each hand control has a three-pole RESET switch
+([SM] 6500-9, 6500-10). At rest two poles ground the line that feeds the
+crowbar transistor; pressing frees it. The other contacts are open at rest
+and ground a line while the button is held (`inferred`, followed across
+the three sheets):
+
+| Contact | Player 1 | Player 2 |
+|---|---|---|
+| pin 9 | crowbar reset, through D2 | crowbar reset, through D3 |
+| pin 2 | gate matrix pin 1, English flip-flop pin 3 | card pin 15 (gate matrix pins 2 and 10) |
+| pin 3 | card pin 9 | gate matrix pin 9, English flip-flop pin 5 |
+| pin 4 | card pin 38 | card pin 38 |
+
+Grounding a flip-flop input turns that lower transistor off and the other
+side takes over. Player 1's button therefore drives the English flip-flop
+low (ball to the right) and player 2's drives it high (ball to the left):
+each serves from their own side. On cards 8 and 11 the ball flip-flop
+drives the ball; there player 1's button (9-11) sends it to the wall and
+player 2's (15-17) sends it to the right. On cards 6 and 12 the buttons
+discharge the capacitors that make player 2 glide.
 
 ## 5. Game cards
 
@@ -233,32 +257,53 @@ freezes it (U-4240):
 | 2, 4 | Battery; regulator input | `official` |
 | 6 | Regulated supply (+5.6 V BLAK, +6.2 V BK12) | `official` |
 | 8 | Supply of the player 1 generator (player 2's is wired to the supply and is live with every card) | `inferred` |
-| 10 | Wall height bias, through 120 kΩ | `inferred` |
+| 10 | Wall height resistor, 120 kΩ (R21). Without it the height pulse has no end within a field and the wall is full height; with it the wall is short | `inferred` |
 | 12 | Wall horizontal position bias, through 39 kΩ | `inferred` |
 | 14 | Supply of the wall generator | `inferred` |
-| 16 | Wall vertical bias, through 820 kΩ | `inferred` |
+| 16 | Second wall width resistor, 820 kΩ (R20), beside the width trimmer | `inferred` |
 | 20 | Supply of the ball generator | `inferred` |
 | 22 | Supply of the gate matrix | `inferred` |
 | 24 | Supply of the rifle (accessory socket) | `inferred` |
 | 19, 21, 25 | Disable input (module pin 8) of the player 1, player 2 and ball generators | `official` for 21 and 25, `inferred` for 19 |
 | 23 | Crowbar thyristor anode: the "extinguish" line | `inferred` |
-| 33 | Crowbar coincidence node, to the thyristor gate | `inferred` |
-| 27 | Second crowbar gate input | `inferred` |
-| 18 | Pull-up into the crowbar coincidence node | `inferred` |
+| 33 | Crowbar coincidence node, to the thyristor gate through D4 and 2.2 kΩ | `inferred` |
+| 27 | Second crowbar gate input, through 10 kΩ (R16) | `inferred` |
+| 18 | Pull-up into the crowbar coincidence node, 4.7 kΩ (R47) | `inferred` |
 | 37, 39 | Player 1 and player 2 spot signals at the summer | `inferred` |
 | 35, 31 | Gate matrix pins 7 and 3 (player 1 and player 2 inputs) | `official` |
 | 13 | Gate matrix pin 8: ball-and-wall coincidence | `inferred` |
-| 15 | Gate matrix pins 2 and 10: ball-and-player coincidence | `inferred`, low |
+| 15 | Gate matrix pins 2 and 10: ball with either player. Also a RESET contact of player 2 | `inferred` |
 | 30 | English flip-flop output | `official` |
 | 36 | Ball flip-flop output | `official` |
 | 34 | Ball horizontal drive input, through the SPEED network | `official` |
-| 11, 17 | Ball flip-flop inputs or outputs; roles not settled | `inferred`, low |
-| 42, 44 | English wiper line and a second resistor into the ball's vertical control | `inferred` |
+| 11 | Ball flip-flop pin 5: a pulse drives the output low (ball to the right) | `inferred` |
+| 17 | Ball flip-flop pin 3: a pulse drives the output high (ball to the left) | `inferred` |
+| 42, 44 | English wiper line, and a second resistor (6.8 kΩ, R14) into the ball's vertical control | `inferred` |
 | 3, 26 | 47 µF and 100 µF capacitors to ground | `inferred` |
 | 5, 28 | Player 2 vertical and horizontal position lines | `inferred` |
-| 9, 38 | Reset contacts of the hand controls | `inferred`, low |
-| 40 | Foot of the ball's vertical divider on BLAK; not connected on BK12 | `inferred` |
-| 7 | not traced | U-4240 |
+| 9 | RESET contact of player 1, to ground while held | `inferred` |
+| 38 | RESET contact of both players, to ground while held | `inferred` |
+| 40 | Foot of the ball's vertical divider (4.7 kΩ, R8) on BLAK; not connected on BK12 | `inferred` |
+| 1, 7, 43 | Not connected on BLAK (printed NC) | `official` |
+| 41 | Rifle supply wire W3 on BLAK; not connected on BK12 | `official` |
+| 29 | Vertical sync, at the ball generator's VERT IN side; no card uses it. Not connected on BK12 | `inferred` |
+| 32 | 1.2 kΩ (R1) into the ball's horizontal capacitor, past the SPEED control; no card uses it. Not connected on BK12 | `inferred` |
+
+**BK12** ([SM] 6500-11 to 6500-13, `inferred` from the drawing). The gate
+matrix, both flip-flops, the ENGLISH diodes, the RESET contacts and the
+crowbar are wired as on BLAK, so the table above holds for the pins the
+cards use. What differs:
+
+- supply 6.2 V; gate matrix pull-ups 2.7 kΩ instead of 4.7 kΩ;
+- pin 44 goes to a divider between supply and ground (R56 12 kΩ, R55
+  15 kΩ) and no longer to R14;
+- pin 24, the rifle supply, also turns on a transistor (Q3, through R59)
+  that adds 47 µF to the ball's vertical node: with a rifle card the ball
+  drifts more slowly;
+- the ball charges through 1 kΩ, the ENGLISH wiper through 10 kΩ;
+- wall width resistors 15 kΩ and 270 kΩ, position resistor 39 kΩ;
+- the network between the sync generators (R60, D9, D10, C22; U-4243);
+- the printed card 4 has the link 21-23.
 
 What these pins say about each card. The first three columns rest on
 labelled pins; the last two rest on `inferred` pins and are a working
@@ -270,7 +315,7 @@ reading, not a specification (U-4240, U-4247):
 | 2 | no ball | nothing | player 1, player 2 | none |
 | 3 | English flip-flop | nothing | player 1, player 2, ball | none on this reading; [ODY] says a centred line (conflict) |
 | 4 | no ball | player 2, when the players touch | player 1, player 2 | none |
-| 5 | English flip-flop | ball and player 2, when they touch | player 1, player 2, ball | none |
+| 5 | English flip-flop | ball and player 2, when they touch (pin 33 joins the ball-and-player-2 gate) | player 1, player 2, ball | none |
 | 6 | no ball | nothing | player 2 only, with capacitors on its position lines (it glides) | none |
 | 7 | English flip-flop | ball, when it touches the wall | player 1, player 2, ball | shortened, middle |
 | 8 | ball flip-flop | nothing | player 1, player 2, ball | full height, left; the ball bounces off it |

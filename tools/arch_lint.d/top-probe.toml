@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: MPL-2.0
+# V810 listings share the CPU decoder before the PC-FX board exists. CDL and
+# symbol exports share the host API's no_std address types.
+[crates.top-probe]
+foundation = true
+deps = ["top-host-api", "top-systems", "top-v810"]

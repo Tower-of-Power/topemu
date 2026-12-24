@@ -89,7 +89,7 @@ impl Source {
 }
 
 /// Registers and pending latches.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Interrupts {
     lir: u8,
     picr1: u8,
@@ -125,7 +125,21 @@ impl PriorityRegister {
     }
 }
 
+impl Default for Interrupts {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
+
 impl Interrupts {
+    /// Every source off and nothing pending.
+    pub const RESET: Self = Self {
+        lir: 0,
+        picr1: 0,
+        picr2: 0,
+        pending: 0,
+    };
+
     /// Reads a priority register: the reset bits read 0.
     #[must_use]
     pub const fn read(&self, register: PriorityRegister) -> u8 {

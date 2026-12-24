@@ -233,6 +233,9 @@ mod tests {
         for (detail, factor) in [("2x", 2), ("4x", 4)] {
             for (field, (expected, shown)) in native.iter().zip(run(detail, None)).enumerate() {
                 assert_eq!(expected.0, shown.0, "{detail}, field {field}");
+                // The fine grid of a whole raster already holds four or five
+                // columns per dot, so only its rows are repeated.
+                let factor = if expected.1 > 320 { 1 } else { factor };
                 assert_eq!(expected.1 * factor, shown.1, "{detail}, field {field}");
             }
         }

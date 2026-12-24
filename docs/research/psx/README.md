@@ -406,12 +406,9 @@ documentation says:
 - it was "rewritten based off the reverse engineering of a dump" of a retail
   image and reproduces retail defects on purpose.
 
-The last point matters twice. For the clean room, OpenBIOS is a run-time
-artefact only: nobody on this project reads its source to learn kernel
-behaviour, exactly as for a retail image. And whether an MIT-licensed work
-with that origin can ship inside TopEmu is an owner decision; until then it
-is something the user may supply, by hash, like any other image. The other
-known replacement, the built-in kernel of a closed-source emulator, cannot be
+Whether an MIT-licensed work with that origin can ship inside TopEmu is an
+owner decision. Until then it is something the user may supply, by hash,
+like any other image. The other known replacement, the built-in kernel of a closed-source emulator, cannot be
 used at all.
 
 ### 1.13 Console models and regions

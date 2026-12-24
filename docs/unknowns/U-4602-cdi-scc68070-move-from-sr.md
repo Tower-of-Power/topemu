@@ -28,7 +28,8 @@ the instruction is privileged, which is why the question is open.
 
 ## Current behaviour
 
-Not implemented. The engine ticket follows the datasheet: unprivileged.
+Not modelled here. The machine's processor is `top-m68000`, where the instruction is
+unprivileged, as the datasheet implies.
 
 ## How to resolve
 

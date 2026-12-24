@@ -66,7 +66,7 @@
 //!
 //! ## Known unknowns
 //!
-//! - U-4246 — Flip-flop triggers, the serve and the power-on state.
+//! - U-4246 — The flip-flops at power-on and with both buttons held.
 //! - U-4248 — The rifle's light window.
 //! - U-4249 — The 50 Hz export model and the differences between runs.
 //!

@@ -60,9 +60,10 @@
 //! 4. **Wait states.** The sound chip's READY output is tied to the
 //!    processor's /WAIT, so a sound write stalls the processor while the
 //!    chip takes the byte. \[1] (`official`.) A community schematic redraw
-//!    also shows a flip-flop that adds one wait state to every opcode fetch.
-//!    \[2] (`single-source`.) Neither is modelled in this crate: the stall
-//!    lengths are U-4001 and belong to the machine assembly.
+//!    also shows a flip-flop that adds one wait state to every opcode fetch,
+//!    and two emulators charge the same. \[2] (`consensus`.) Neither is
+//!    modelled in this crate: the lengths belong to the machine assembly
+//!    and their evidence is in U-4001.
 //! 5. **Field rate.** Both versions are modelled on the same tick grid with
 //!    262 or 313 lines per field. The source of the processor clock on the
 //!    50 Hz console is U-4000. See [`timing`].
@@ -78,17 +79,19 @@
 //! # Known unknowns
 //!
 //! - U-4000 — processor clock source on the 50 Hz console.
-//! - U-4001 — opcode-fetch wait state and the length of the READY stall.
+//! - U-4001 — exact length of the READY stall.
 //! - U-4002 — Super Game Module sound chip clock and mix level.
 //! - U-4003 — reads of a standard cartridge above the end of its ROM.
-//! - U-4004 — `MegaCart` hot range, write triggers and select order.
+//! - U-4004 — whether a write selects a `MegaCart` bank.
 //! - U-4005 — Super Game Module latch details.
 //! - U-4006 — Activision board details.
-//! - U-4008 — undriven reads, mode latch at power-on, strobes during
-//!   interrupt acknowledge.
-//! - U-4009 — encoder interrupt pulse, direction sign and read-back bits.
-//! - U-4010 — direction bit order against a hardware read.
+//! - U-4007 — cartridge header pointers from a second source.
+//! - U-4008 — strobes during interrupt acknowledge; a hardware check of
+//!   undriven reads and of the mode latch at power-on.
+//! - U-4009 — encoder interrupt pulse lengths and direction sign.
 //! - U-4011 — Roller Controller axis per connector and JOYSTICK position.
+//! - U-4012 — Opcode board and battery SRAM board, not modelled.
+//! - U-4013 — console state while Expansion Module #1 runs.
 //!
 //! # References
 //!

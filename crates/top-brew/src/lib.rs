@@ -67,3 +67,6 @@ pub mod limits;
 pub mod module;
 pub mod object;
 pub mod state;
+
+#[cfg(test)]
+mod tests;

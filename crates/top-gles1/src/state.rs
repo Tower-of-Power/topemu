@@ -12,8 +12,8 @@ use top_state::Pod;
 use crate::consts::{TEXTURE0, stencil_op, tex_env, tex_param};
 use crate::consts::{blend, error, face, fog, func, hint, logic_op, matrix_mode, shade};
 use crate::limits::{
-    LIGHTS, MODELVIEW_STACK_DEPTH, PROJECTION_STACK_DEPTH, SURFACE_HEIGHT, SURFACE_WIDTH,
-    TEXTURE_STACK_DEPTH, TEXTURE_UNITS,
+    CLIP_PLANES, LIGHTS, MODELVIEW_STACK_DEPTH, PROJECTION_STACK_DEPTH, SURFACE_HEIGHT,
+    SURFACE_WIDTH, TEXTURE_STACK_DEPTH, TEXTURE_UNITS,
 };
 
 /// A state scalar: the bit pattern of an IEEE 754 single.
@@ -32,6 +32,10 @@ pub const F_0_8: F = 0x3F4C_CCCD;
 /// `180.0`.
 pub const F_180: F = 0x4334_0000;
 
+/// Largest point size: the specification minimum of table 6.21, because the console's own
+/// range is not documented (crate header, rule 2).
+pub const MAX_POINT_SIZE: F = F_ONE;
+
 /// A 4 × 4 matrix in the column-major order of the specification.
 pub type Matrix = [F; 16];
 
@@ -41,7 +45,8 @@ pub const IDENTITY: Matrix = [
     F_ZERO, F_ZERO, F_ZERO, F_ONE,
 ];
 
-/// Matrix stacks and the matrix mode (specification table 6.7).
+/// Matrix stacks and the matrix mode, and the user clip plane (specification table 6.7;
+/// the specification's minimum of one plane, table 6.20).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Matrices {
     #[id(1)]
@@ -59,6 +64,11 @@ pub struct Matrices {
     pub texture: [[Matrix; TEXTURE_STACK_DEPTH]; TEXTURE_UNITS],
     #[id(7)]
     pub texture_top: [u8; TEXTURE_UNITS],
+    #[id(8)]
+    pub clip_enabled: [bool; CLIP_PLANES],
+    /// Plane coefficients in eye coordinates, as transformed when they were set.
+    #[id(9)]
+    pub clip_planes: [[F; 4]; CLIP_PLANES],
 }
 
 impl Matrices {
@@ -73,6 +83,8 @@ impl Matrices {
             projection_top: 0,
             texture: [[IDENTITY; TEXTURE_STACK_DEPTH]; TEXTURE_UNITS],
             texture_top: [0; TEXTURE_UNITS],
+            clip_enabled: [false; CLIP_PLANES],
+            clip_planes: [[F_ZERO; 4]; CLIP_PLANES],
         }
     }
 }
@@ -121,7 +133,8 @@ impl Light {
     }
 }
 
-/// Lighting, material and colour state (tables 6.8 and 6.9). OpenGL ES has one material
+/// Lighting, material and colour state (tables 6.8 to 6.10; `normalize` and
+/// `rescale_normal` are in table 6.7). OpenGL ES has one material
 /// for both faces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Lighting {
@@ -184,7 +197,7 @@ impl Lighting {
     }
 }
 
-/// Current vertex attributes (table 6.5).
+/// Current vertex attributes (table 6.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Current {
     #[id(1)]
@@ -239,7 +252,7 @@ impl Fog {
     }
 }
 
-/// Texture environment and binding of one unit (tables 6.13 and 6.14).
+/// Texture environment and binding of one unit (tables 6.13 and 6.15).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct TextureUnit {
     #[id(1)]
@@ -294,7 +307,7 @@ impl TextureUnit {
     }
 }
 
-/// Sampling parameters of one texture object (table 6.12).
+/// Sampling parameters of one texture object (table 6.14).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct TextureParams {
     #[id(1)]
@@ -354,6 +367,16 @@ pub struct Raster {
     pub polygon_offset_factor: F,
     #[id(13)]
     pub polygon_offset_units: F,
+    /// Bounds of the point size after distance attenuation.
+    #[id(14)]
+    pub point_size_min: F,
+    #[id(15)]
+    pub point_size_max: F,
+    #[id(16)]
+    pub point_fade_threshold: F,
+    /// Distance attenuation coefficients a, b, c.
+    #[id(17)]
+    pub point_attenuation: [F; 3],
 }
 
 impl Raster {
@@ -374,11 +397,48 @@ impl Raster {
             polygon_offset_fill: false,
             polygon_offset_factor: F_ZERO,
             polygon_offset_units: F_ZERO,
+            point_size_min: F_ZERO,
+            point_size_max: MAX_POINT_SIZE,
+            point_fade_threshold: F_ONE,
+            point_attenuation: [F_ONE, F_ZERO, F_ZERO],
         }
     }
 }
 
-/// Per-fragment operations and framebuffer control (tables 6.15 to 6.17).
+/// Multisample state (table 6.12). The surface has no sample buffers, so none of it changes
+/// a pixel; it exists because it can be set and read back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+pub struct Multisample {
+    #[id(1)]
+    pub enabled: bool,
+    #[id(2)]
+    pub alpha_to_coverage: bool,
+    #[id(3)]
+    pub alpha_to_one: bool,
+    #[id(4)]
+    pub coverage: bool,
+    #[id(5)]
+    pub coverage_value: F,
+    #[id(6)]
+    pub coverage_invert: bool,
+}
+
+impl Multisample {
+    /// Initial state: the general enable is the one that starts set.
+    #[must_use]
+    pub const fn initial() -> Self {
+        Self {
+            enabled: true,
+            alpha_to_coverage: false,
+            alpha_to_one: false,
+            coverage: false,
+            coverage_value: F_ONE,
+            coverage_invert: false,
+        }
+    }
+}
+
+/// Per-fragment operations and framebuffer control (tables 6.16 and 6.17).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Fragment {
     #[id(1)]
@@ -469,7 +529,7 @@ impl Fragment {
     }
 }
 
-/// Selectors, pixel storage, hints and the error flag (tables 6.6, 6.18, 6.19, 6.23).
+/// Selectors, pixel storage, hints and the error flag (tables 6.4, 6.15, 6.18, 6.19, 6.24).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Misc {
     /// Server-side active unit (`glActiveTexture`).
@@ -524,6 +584,8 @@ pub struct Context {
     pub fragment: Fragment,
     #[id(8)]
     pub misc: Misc,
+    #[id(9)]
+    pub multisample: Multisample,
 }
 
 impl Context {
@@ -539,6 +601,7 @@ impl Context {
             raster: Raster::initial(),
             fragment: Fragment::initial(),
             misc: Misc::initial(),
+            multisample: Multisample::initial(),
         }
     }
 }

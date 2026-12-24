@@ -8,6 +8,8 @@ use top_state::{StateError, pod_struct};
 /// Flag bits a program can see and clear: the response type and the two
 /// buffer flags.
 const FLAG_BITS: u8 = 0x1f;
+/// The response type.
+const TYPE_BITS: u8 = 0x07;
 /// The upper bits of the flag register, which read as ones.
 const FLAG_ONES: u8 = 0xe0;
 /// The bits of the request register that exist.
@@ -26,7 +28,10 @@ pub struct Snapshot {
     pub(crate) parameter_count: u8,
     pub(crate) result: [u8; RESULT_SIZE],
     pub(crate) result_count: u8,
+    /// The next byte a read returns.
     pub(crate) result_read: u8,
+    /// Response bytes are left.
+    pub(crate) result_ready: bool,
     pub(crate) flags: u8,
     pub(crate) mask: u8,
     pub(crate) request: u8,
@@ -53,6 +58,7 @@ impl Snapshot {
         result: [0; RESULT_SIZE],
         result_count: 0,
         result_read: 0,
+        result_ready: false,
         flags: 0,
         mask: 0,
         request: 0,
@@ -85,7 +91,7 @@ pod_struct!(Snapshot {
     7 => result_read: u8, 8 => flags: u8, 9 => mask: u8, 10 => request: u8,
     11 => volume_written: [u8; 4], 12 => volume: [u8; 4], 13 => adpcm_mute: bool,
     14 => adpcm_busy: bool, 15 => data_request: bool, 16 => busy: bool, 17 => command: u8,
-    18 => command_waiting: bool,
+    18 => command_waiting: bool, 19 => result_ready: bool,
 });
 
 /// A command taken from the interface with its parameter bytes.
@@ -142,7 +148,7 @@ impl Cdc {
             || s.bank > 3
             || usize::from(s.parameter_count) > PARAMETER_SIZE
             || usize::from(s.result_count) > RESULT_SIZE
-            || s.result_read > s.result_count
+            || usize::from(s.result_read) >= RESULT_SIZE
             || s.flags & !FLAG_BITS != 0
             || s.mask & !FLAG_BITS != 0
             || s.request & !REQUEST_BITS != 0
@@ -161,7 +167,7 @@ impl Cdc {
             | (u8::from(s.adpcm_busy) << 2)
             | (u8::from(s.parameter_count == 0) << 3)
             | (u8::from(usize::from(s.parameter_count) < PARAMETER_SIZE) << 4)
-            | (u8::from(s.result_read < s.result_count) << 5)
+            | (u8::from(s.result_ready) << 5)
             | (u8::from(s.data_request) << 6)
             | (u8::from(s.busy) << 7)
     }
@@ -204,8 +210,7 @@ impl Cdc {
 
     /// A read of one of the four addresses. `port` is the address offset.
     ///
-    /// The sector data register returns zero until the buffer exists. A
-    /// read of an empty result queue returns zero (U-4543).
+    /// The sector data register returns zero until the buffer exists.
     pub fn read(&mut self, port: u8) -> u8 {
         match port & 3 {
             0 => self.status(),
@@ -237,7 +242,12 @@ impl Cdc {
             (3, 0) => self.s.request = value & REQUEST_BITS,
             (2, 1) => self.s.mask = value & FLAG_BITS,
             (3, 1) => {
+                let pending = self.s.flags & TYPE_BITS != 0;
                 self.s.flags &= !(value & FLAG_BITS);
+                if pending && self.s.flags & TYPE_BITS == 0 {
+                    // Note 3: the acknowledge drains the queue.
+                    self.s.result_ready = false;
+                }
                 if value & (1 << 6) != 0 {
                     self.s.parameter_count = 0;
                 }
@@ -257,9 +267,10 @@ impl Cdc {
     }
 
     /// Takes the written command and its parameters, and empties the
-    /// parameter queue. The interface stays busy until [`Cdc::respond`].
+    /// parameter queue. Returns `None` while a response is pending (note 5).
+    /// The interface stays busy until [`Cdc::respond`].
     pub fn take_command(&mut self) -> Option<Request> {
-        if !self.s.command_waiting {
+        if !self.s.command_waiting || self.s.flags & TYPE_BITS != 0 {
             return None;
         }
         self.s.command_waiting = false;
@@ -274,15 +285,23 @@ impl Cdc {
 
     /// Delivers a response: replaces the result queue with `bytes`, sets
     /// the response type in the flags and ends the busy state. Bytes past
-    /// the queue size are dropped.
+    /// the queue size are dropped. The caller delivers one response at a
+    /// time and waits for [`Cdc::pending`] to clear (note 2).
     pub fn respond(&mut self, interrupt: Interrupt, bytes: &[u8]) {
         let count = bytes.len().min(RESULT_SIZE);
         self.s.result = [0; RESULT_SIZE];
         self.s.result[..count].copy_from_slice(&bytes[..count]);
         self.s.result_count = count as u8;
         self.s.result_read = 0;
-        self.s.flags = (self.s.flags & !7) | interrupt as u8;
-        self.s.busy = false;
+        self.s.result_ready = count != 0;
+        self.s.flags = (self.s.flags & !TYPE_BITS) | interrupt as u8;
+        self.s.busy = self.s.command_waiting;
+    }
+
+    /// True until the program clears the response type.
+    #[must_use]
+    pub const fn pending(&self) -> bool {
+        self.s.flags & TYPE_BITS != 0
     }
 
     fn push_parameter(&mut self, value: u8) {
@@ -296,17 +315,15 @@ impl Cdc {
         }
     }
 
+    /// Note 3. The queue position runs through all sixteen bytes; the
+    /// available flag follows the response length.
     fn pop_result(&mut self) -> u8 {
+        let index = usize::from(self.s.result_read) % RESULT_SIZE;
+        let value = self.s.result.as_slice()[index];
+        self.s.result_read = ((index + 1) % RESULT_SIZE) as u8;
         if self.s.result_read >= self.s.result_count {
-            return 0;
+            self.s.result_ready = false;
         }
-        let value = self
-            .s
-            .result
-            .get(usize::from(self.s.result_read))
-            .copied()
-            .unwrap_or(0);
-        self.s.result_read += 1;
         value
     }
 }

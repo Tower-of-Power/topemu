@@ -12,6 +12,14 @@
 //! read of a write-only address does not return the written value. What
 //! such a read returns on this board is `U-4907`.
 //!
+//! Offsets, names, directions and owners of the original and enhanced
+//! registers were compared with \[1] appendix B row by row. Two points
+//! differ from it on purpose. The manual lists `DIWSTRT` and `DIWSTOP`
+//! for Alice alone; they are marked for Lisa too, because Lisa applies the
+//! horizontal limits and the manual gives `DIWHIGH`, their extension, to
+//! both chips. The manual lists `$1D0..=$1DA` and `$1E6..=$1EE` as
+//! reserved; their names come from \[2].
+//!
 //! The owner, direction and first chipset revision of each register are
 //! data in [`Reg::info`]. Bit fields of individual registers live with the
 //! unit that implements them.
@@ -802,7 +810,7 @@ static MAP: [Info; 256] = [
     Info::new("BLTBDAT", Access::Write, Owners::ALICE, Revision::Ocs),
     Info::new("BLTADAT", Access::Write, Owners::ALICE, Revision::Ocs),
     Info::RESERVED,
-    Info::new("SPRHDAT", Access::Write, Owners::NONE, Revision::Ecs),
+    Info::new("SPRHDAT", Access::Write, Owners::ALICE, Revision::Ecs),
     Info::new("BPLHDAT", Access::Write, Owners::NONE, Revision::Aga),
     Info::new("LISAID", Access::Read, Owners::LISA, Revision::Ecs),
     Info::new("DSKSYNC", Access::Write, Owners::PAULA, Revision::Ocs),

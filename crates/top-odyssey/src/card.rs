@@ -14,10 +14,21 @@
 //! 3. Card 11 was never sold. It is card 8 with one more link (38-40).
 //! 4. What a card does is derived here from the links and from what each
 //!    pin carries (plan decision D7). Only some pins carry a printed label;
-//!    the rest were read from the schematic scan and are marked below. A
-//!    pin with no established function contributes nothing to [`Wiring`]
-//!    (U-4240).
-//! 5. A custom link set is allowed: [`LinkSet::from_nets`].
+//!    the rest were followed line by line across the BLAK sheets (6500-8 to
+//!    6500-10) and wait for a continuity test on a real board (U-4240).
+//!    Pins 1, 7 and 43 are printed as not connected on BLAK.
+//! 5. A gate matrix input and the crowbar node are the free ends of diode
+//!    AND gates: joining two of them ANDs their conditions. That is how
+//!    cards 4 and 12 detect the two players touching (33-37-39), and how
+//!    card 5 fires the crowbar on ball with player 2 (31-33-39).
+//! 6. RESET has contacts that are open at rest and ground a line while the
+//!    button is held. Two of them set the English flip-flop on the board.
+//!    The others end at pins 9 (player 1), 15 (player 2) and 38 (both), and
+//!    do what the card links them to.
+//! 7. A custom link set is allowed: [`LinkSet::from_nets`]. What it asks
+//!    for and [`Wiring`] cannot say is reported in [`flag`], not guessed. A
+//!    powered matrix input left open is one such case: with no diode to
+//!    pull it down it would read as always lit. No printed card has one.
 
 use crate::{logic::coincidence, spot::SpotId};
 
@@ -31,7 +42,7 @@ pub const MAX_NETS: usize = 8;
 /// Connector pins with an established function.
 ///
 /// "Labelled" pins carry a printed label on the schematic. The others were
-/// read from the scan and wait for the net list of plan ticket R1.
+/// followed on the BLAK sheets.
 pub mod pin {
     /// Battery positive (labelled).
     pub const BATTERY: u8 = 2;
@@ -41,14 +52,18 @@ pub mod pin {
     pub const SUPPLY: u8 = 6;
     /// Supply of the player 1 generator (read from the scan).
     pub const PLAYER1_SUPPLY: u8 = 8;
-    /// Wall height bias (read from the scan).
+    /// RESET contact of player 1, to ground while held (read from the scan).
+    pub const RESET_PLAYER1: u8 = 9;
+    /// Wall height resistor, 120 kΩ: supply here makes the wall short
+    /// (read from the scan).
     pub const WALL_HEIGHT_BIAS: u8 = 10;
     /// Wall horizontal position bias (read from the scan).
     pub const WALL_POSITION_BIAS: u8 = 12;
     /// Supply of the wall generator (read from the scan).
     pub const WALL_SUPPLY: u8 = 14;
-    /// Wall vertical bias (read from the scan).
-    pub const WALL_VERTICAL_BIAS: u8 = 16;
+    /// Second wall width resistor, 820 kΩ, beside the factory trimmer
+    /// (read from the scan).
+    pub const WALL_WIDTH_BIAS: u8 = 16;
     /// Pull-up into the crowbar coincidence node (read from the scan).
     pub const CROWBAR_PULL_UP: u8 = 18;
     /// Supply of the ball generator (read from the scan).
@@ -57,18 +72,18 @@ pub mod pin {
     pub const MATRIX_SUPPLY: u8 = 22;
     /// Supply of the rifle at the accessory socket (read from the scan).
     pub const RIFLE_SUPPLY: u8 = 24;
-    /// Ball flip-flop input reached by the wall coincidence on the cards
-    /// that bounce the ball (read from the scan, low confidence; U-4246).
-    pub const BALL_FLIP_FLOP_IN_A: u8 = 11;
+    /// Ball flip-flop module pin 5: a pulse drives the output low and the
+    /// ball to the right (read from the scan).
+    pub const BALL_FLIP_FLOP_LOW: u8 = 11;
     /// Ball-and-wall coincidence output of the gate matrix (read from the
     /// scan).
     pub const BALL_WALL_OUT: u8 = 13;
-    /// Ball-and-player coincidence output of the gate matrix (read from
-    /// the scan, low confidence).
+    /// Ball-and-either-player coincidence output of the gate matrix, and
+    /// the RESET contact of player 2 to ground (read from the scan).
     pub const BALL_PLAYER_OUT: u8 = 15;
-    /// The other ball flip-flop input (read from the scan, low confidence;
-    /// U-4246).
-    pub const BALL_FLIP_FLOP_IN_B: u8 = 17;
+    /// Ball flip-flop module pin 3: a pulse drives the output high and the
+    /// ball to the left (read from the scan).
+    pub const BALL_FLIP_FLOP_HIGH: u8 = 17;
     /// Disable input of the player 1 generator (read from the scan).
     pub const PLAYER1_DISABLE: u8 = 19;
     /// Disable input of the player 2 generator (labelled).
@@ -91,6 +106,9 @@ pub mod pin {
     pub const MATRIX_PLAYER1_IN: u8 = 35;
     /// Ball flip-flop output (labelled).
     pub const BALL_FLIP_FLOP_OUT: u8 = 36;
+    /// RESET contact of both players, to ground while held (read from the
+    /// scan).
+    pub const RESET_EITHER: u8 = 38;
     /// Player 1 video at the summer (read from the scan).
     pub const PLAYER1_VIDEO: u8 = 37;
     /// Player 2 video at the summer (read from the scan).
@@ -211,7 +229,7 @@ impl LinkSet {
             (pin::RIFLE_SUPPLY, flag::RIFLE_POWERED),
             (pin::WALL_HEIGHT_BIAS, flag::WALL_HEIGHT_BIAS),
             (pin::WALL_POSITION_BIAS, flag::WALL_POSITION_BIAS),
-            (pin::WALL_VERTICAL_BIAS, flag::WALL_VERTICAL_BIAS),
+            (pin::WALL_WIDTH_BIAS, flag::WALL_WIDTH_BIAS),
         ] {
             if self.linked(pin::SUPPLY, supply) {
                 wiring.flags |= mask;
@@ -246,27 +264,67 @@ impl LinkSet {
             }
         }
 
-        if self.linked(pin::CROWBAR_GATE, pin::BALL_WALL_OUT) {
-            wiring.crowbar_triggers |= coincidence::BALL_WALL;
-        }
-        let node = self.net_of(pin::CROWBAR_NODE);
-        let players = bit(pin::PLAYER1_VIDEO) | bit(pin::PLAYER2_VIDEO);
-        if node & players == players {
-            // Both player video signals on the pulled-up node: a diode AND.
-            wiring.crowbar_triggers |= coincidence::PLAYERS;
-        } else if node != bit(pin::CROWBAR_NODE) {
-            // Card 5 joins the node to player 2's video and to the gate
-            // matrix input. What fires the crowbar there is not settled.
-            wiring.flags |= flag::CROWBAR_NODE_UNRESOLVED;
-        }
+        wiring.crowbar_triggers = self.pulses_on(pin::CROWBAR_GATE, wiring.matrix_inputs)
+            | self.crowbar_node(&mut wiring);
 
-        if self.linked(pin::BALL_FLIP_FLOP_IN_A, pin::BALL_WALL_OUT) {
-            wiring.ball_flip_flop_a = coincidence::BALL_WALL;
-        }
-        if self.linked(pin::BALL_FLIP_FLOP_IN_B, pin::BALL_PLAYER_OUT) {
-            wiring.ball_flip_flop_b = coincidence::BALL_PLAYER;
-        }
+        wiring.ball_pulse_low = self.pulses_on(pin::BALL_FLIP_FLOP_LOW, wiring.matrix_inputs);
+        wiring.ball_pulse_high = self.pulses_on(pin::BALL_FLIP_FLOP_HIGH, wiring.matrix_inputs);
+        // Grounding one input lets the other side of the module take over.
+        wiring.ball_reset_high = self.resets_on(pin::BALL_FLIP_FLOP_LOW);
+        wiring.ball_reset_low = self.resets_on(pin::BALL_FLIP_FLOP_HIGH);
         wiring
+    }
+
+    /// Coincidences whose gate matrix output the card joins to `input`.
+    fn pulses_on(&self, input: u8, available: u8) -> u8 {
+        let mut mask = 0;
+        if self.linked(input, pin::BALL_WALL_OUT) {
+            mask |= coincidence::BALL_WALL;
+        }
+        if self.linked(input, pin::BALL_PLAYER_OUT) {
+            mask |= coincidence::BALL_PLAYER;
+        }
+        mask & available
+    }
+
+    /// Spot mask of the players whose RESET grounds `input`.
+    fn resets_on(&self, input: u8) -> u8 {
+        let player1 = SpotId::Player1.mask();
+        let player2 = SpotId::Player2.mask();
+        [
+            (pin::RESET_PLAYER1, player1),
+            (pin::BALL_PLAYER_OUT, player2),
+            (pin::RESET_EITHER, player1 | player2),
+        ]
+        .into_iter()
+        .filter(|&(contact, _)| self.linked(input, contact))
+        .fold(0, |players, (_, mask)| players | mask)
+    }
+
+    /// The coincidence that raises the crowbar node. The node is high while
+    /// every signal joined to it is high.
+    fn crowbar_node(&self, wiring: &mut Wiring) -> u8 {
+        let node = self.net_of(pin::CROWBAR_NODE);
+        let joins = |pins: &[u8]| pins.iter().all(|&pin| node & bit(pin) != 0);
+        // Pull-ups: the card can bring the supply through pin 18, and a
+        // gate matrix input brings the one of its own gate, with the ball.
+        let pulled_up = self.linked(pin::SUPPLY, pin::CROWBAR_PULL_UP);
+        let matrix = wiring.flags & flag::MATRIX_POWERED != 0;
+        let gate1 = matrix && joins(&[pin::MATRIX_PLAYER1_IN]);
+        let gate2 = matrix && joins(&[pin::MATRIX_PLAYER2_IN]);
+        let players = [pin::PLAYER1_VIDEO, pin::PLAYER2_VIDEO].map(|video| joins(&[video]));
+
+        match (gate1, gate2, players) {
+            (false, false, [true, true]) if pulled_up => coincidence::PLAYERS,
+            (true, false, [true, false]) => coincidence::BALL_PLAYER1,
+            (false, true, [false, true]) => coincidence::BALL_PLAYER2,
+            // Nothing can raise the node.
+            (false, false, _) if !pulled_up => 0,
+            _ => {
+                wiring.flags |= flag::CROWBAR_NODE_UNRESOLVED;
+                0
+            }
+        }
     }
 }
 
@@ -294,14 +352,17 @@ pub mod flag {
     pub const MATRIX_POWERED: u8 = 1 << 0;
     /// The rifle has supply.
     pub const RIFLE_POWERED: u8 = 1 << 1;
-    /// Pin 10 is on the supply net (wall height; meaning U-4240).
+    /// Pin 10 is on the supply net: the wall is short.
     pub const WALL_HEIGHT_BIAS: u8 = 1 << 2;
-    /// Pin 12 is on the supply net (wall position; meaning U-4240).
+    /// Pin 12 is on the supply net: 39 kΩ more into the wall's position
+    /// divider, which moves it to the left. By how much waits for the
+    /// derived values (U-4242); the board does not move it yet.
     pub const WALL_POSITION_BIAS: u8 = 1 << 3;
-    /// Pin 16 is on the supply net (wall vertical bias; meaning U-4240).
-    pub const WALL_VERTICAL_BIAS: u8 = 1 << 4;
-    /// The crowbar node is linked in a way whose effect is not established
-    /// (U-4247). No trigger is derived from it.
+    /// Pin 16 is on the supply net: 820 kΩ beside about 50 to 77 kΩ in the
+    /// wall's width network, a slightly thinner wall. Not modelled.
+    pub const WALL_WIDTH_BIAS: u8 = 1 << 4;
+    /// A custom card joins the crowbar node to something that is not one
+    /// coincidence. No trigger is derived from it.
     pub const CROWBAR_NODE_UNRESOLVED: u8 = 1 << 5;
 }
 
@@ -320,10 +381,14 @@ pub struct Wiring {
     pub crowbar_triggers: u8,
     /// Spot mask the latched crowbar extinguishes.
     pub crowbar_victims: u8,
-    /// Coincidence mask on ball flip-flop input A.
-    pub ball_flip_flop_a: u8,
-    /// Coincidence mask on ball flip-flop input B.
-    pub ball_flip_flop_b: u8,
+    /// Coincidence mask that drives the ball flip-flop high (ball left).
+    pub ball_pulse_high: u8,
+    /// Coincidence mask that drives the ball flip-flop low (ball right).
+    pub ball_pulse_low: u8,
+    /// Spot mask of the players whose RESET holds the ball flip-flop high.
+    pub ball_reset_high: u8,
+    /// Spot mask of the players whose RESET holds the ball flip-flop low.
+    pub ball_reset_low: u8,
     /// Bits of [`flag`].
     pub flags: u8,
 }
@@ -337,8 +402,10 @@ impl Wiring {
         matrix_inputs: 0,
         crowbar_triggers: 0,
         crowbar_victims: 0,
-        ball_flip_flop_a: 0,
-        ball_flip_flop_b: 0,
+        ball_pulse_high: 0,
+        ball_pulse_low: 0,
+        ball_reset_high: 0,
+        ball_reset_low: 0,
         flags: 0,
     };
 }
@@ -502,6 +569,60 @@ mod tests {
     }
 
     #[test]
+    fn the_wall_card_bounces_the_ball_and_reset_serves_it() {
+        let player1 = SpotId::Player1.mask();
+        let player2 = SpotId::Player2.mask();
+        for card in Card::ALL {
+            let wiring = card.links().wiring();
+            let ball = [
+                wiring.ball_pulse_high,
+                wiring.ball_pulse_low,
+                wiring.ball_reset_high,
+                wiring.ball_reset_low,
+            ];
+            let expected = if matches!(card, Card::Card8 | Card::Card11) {
+                [
+                    coincidence::BALL_PLAYER,
+                    coincidence::BALL_WALL,
+                    player1,
+                    player2,
+                ]
+            } else {
+                [0; 4]
+            };
+            assert_eq!(ball, expected);
+        }
+    }
+
+    #[test]
+    fn a_custom_card_says_what_it_cannot_express() {
+        let nets = |sets: &[&[u8]]| {
+            let mut nets = [0; super::MAX_NETS];
+            for (net, pins) in nets.iter_mut().zip(sets) {
+                *net = super::net(pins);
+            }
+            LinkSet::from_nets(nets).unwrap().wiring()
+        };
+        // One player alone on the pulled-up node: high whenever it is lit.
+        let lone = nets(&[&[2, 4], &[6, 18], &[33, 37]]);
+        assert_ne!(lone.flags & flag::CROWBAR_NODE_UNRESOLVED, 0);
+        assert_eq!(lone.crowbar_triggers, 0);
+        // Without the pull-up the node never rises.
+        let dead = nets(&[&[2, 4], &[33, 37, 39]]);
+        assert_eq!(dead.flags & flag::CROWBAR_NODE_UNRESOLVED, 0);
+        assert_eq!(dead.crowbar_triggers, 0);
+        // The mirror image of card 5.
+        let mirror = nets(&[&[2, 4], &[6, 8, 20, 22], &[33, 35, 37]]);
+        assert_eq!(mirror.crowbar_triggers, coincidence::BALL_PLAYER1);
+        // RESET of either player on the high input holds the ball low.
+        let serve = nets(&[&[2, 4], &[17, 38]]);
+        assert_eq!(
+            serve.ball_reset_low,
+            SpotId::Player1.mask() | SpotId::Player2.mask()
+        );
+    }
+
+    #[test]
     fn labelled_pins_give_the_ball_source_of_each_card() {
         for card in Card::ALL {
             let expected = match card.number() {
@@ -525,8 +646,15 @@ mod tests {
         assert_eq!(net_card.crowbar_triggers, coincidence::BALL_WALL);
         let chase = Card::Card4.links().wiring();
         assert_eq!(chase.crowbar_triggers, coincidence::PLAYERS);
-        let unresolved = Card::Card5.links().wiring();
-        assert_ne!(unresolved.flags & flag::CROWBAR_NODE_UNRESOLVED, 0);
+        let hunted = Card::Card5.links().wiring();
+        assert_eq!(hunted.crowbar_triggers, coincidence::BALL_PLAYER2);
+        for card in Card::ALL {
+            let wiring = card.links().wiring();
+            assert_eq!(wiring.flags & flag::CROWBAR_NODE_UNRESOLVED, 0);
+            let short_wall = wiring.spots_powered & SpotId::Wall.mask() != 0
+                && wiring.flags & flag::WALL_HEIGHT_BIAS != 0;
+            assert_eq!(short_wall, card == Card::Card7);
+        }
         assert_ne!(Card::Card9.links().wiring().flags & flag::RIFLE_POWERED, 0);
     }
 }

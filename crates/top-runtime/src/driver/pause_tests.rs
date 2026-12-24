@@ -288,10 +288,18 @@ fn user_pause_at_each_third_keeps_device_samples_contiguous_across_resume() {
                     paused.driver.run(false);
                 }
                 assert!(paused.driver.audio.status().primed);
+                // The pacing estimate restarts after a pause, so the resampler
+                // rate, and with it the number of samples, may differ.
+                let (resumed, through) = (paused.drain(), reference.drain());
                 assert_eq!(
-                    paused.drain(),
-                    reference.drain(),
-                    "resampler resumes without a gap or duplicate"
+                    [resumed.first(), resumed.last()],
+                    [through.first(), through.last()]
+                );
+                assert!(
+                    resumed
+                        .windows(2)
+                        .all(|pair| (0..=1).contains(&(pair[1][0] - pair[0][0]))),
+                    "resampler resumes without a gap or a step back"
                 );
             }
         }

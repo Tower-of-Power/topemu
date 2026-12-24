@@ -5,7 +5,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "CD-i and CD-ROM XA ADPCM audio decoder (levels A, B, C) for TopEmu"
+description = "CD-ROM XA ADPCM audio decoder (levels A, B, C) for TopEmu"
 
 [lints]
 workspace = true
@@ -14,4 +14,4 @@ workspace = true
 top-state = { path = "../top-state" }
 
 [package.metadata.top-arch]
-layer = "chip"
+layer = "library"

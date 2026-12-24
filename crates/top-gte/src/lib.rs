@@ -102,11 +102,10 @@
 //!    the sum also stored in MAC0. Last,
 //!    `MAC0 = factor * DQA + DQB` and `IR0 = MAC0 >> 12`. The IR3 flag is a
 //!    special case: it is set only when the third sum shifted right by 12
-//!    leaves the signed 16-bit range, even with `sf` clear, although IR3
-//!    itself saturates from MAC3 \[1]. How that rule combines with `lm`, and
-//!    whether RTPT runs the depth-cue step for each vector or for the last
-//!    only, is `open` (U-4511); this model flags against the signed range
-//!    and runs the step once.
+//!    leaves the signed 16-bit range, whatever `sf` and `lm` say, although
+//!    IR3 itself saturates from MAC3 with `lm` \[1]. Whether RTPT runs the
+//!    depth-cue step for each vector or for the last only is `open`
+//!    (U-4511); this model runs it once.
 //! 5. **Division.** The factor `((H * 0x20000 / SZ3) + 1) / 2` is not an
 //!    exact division. If `H >= SZ3 * 2` the result is `0x1ffff` and the
 //!    divide overflow flag is set. Otherwise both operands are shifted left
@@ -171,8 +170,7 @@
 //!   register access issued while a command is still running. This model
 //!   leaves every register untouched for an unassigned opcode and has no
 //!   notion of a running command; the board owns the wait.
-//! - U-4511: RTPS and RTPT flag details: the IR3 flag when `lm` is set, and
-//!   whether the depth-cue step runs per vector.
+//! - U-4511: whether RTPT runs the depth-cue step for every vector.
 //! - U-4512: where exactly the 44-bit test and the wrap apply inside a
 //!   command, and which later steps see the wrapped value.
 //! - Power-on register contents are not documented. This model starts with

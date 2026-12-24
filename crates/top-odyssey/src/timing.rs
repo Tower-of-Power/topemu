@@ -192,6 +192,18 @@ impl Beam {
         Window::new(self.line_start, self.line_start + timing.line_ticks)
     }
 
+    /// The vertical sync pulses that can touch the current line: the one that
+    /// opened this field and the one that opens the next. With a free
+    /// vertical oscillator the next one starts inside the last line.
+    #[must_use]
+    pub const fn vertical_sync(self, timing: &SyncTiming) -> [Window; 2] {
+        let next = self.field_start + timing.field_ticks;
+        [
+            Window::new(self.field_start, self.field_start + timing.v_sync_width),
+            Window::new(next, next + timing.v_sync_width),
+        ]
+    }
+
     /// Move to the next line. Returns true when a vertical sync edge fell
     /// at or before the new line's start, which opens a new field.
     pub fn advance(&mut self, timing: &SyncTiming) -> bool {
@@ -209,7 +221,10 @@ impl Beam {
 
 #[cfg(test)]
 mod tests {
-    use super::{Beam, LOCKED_FIELD_TICKS, SyncTiming, VerticalLock, Window, nanoseconds};
+    use super::{
+        Beam, FREE_FIELD_TICKS, LINE_TICKS, LOCKED_FIELD_TICKS, SyncTiming, VerticalLock, Window,
+        nanoseconds,
+    };
 
     #[test]
     fn locked_field_is_262_lines() {
@@ -223,6 +238,29 @@ mod tests {
         }
         assert_eq!(lines, 261);
         assert_eq!(beam.line_in_field, 0);
+    }
+
+    #[test]
+    fn free_fields_keep_their_period_without_drift() {
+        let timing = SyncTiming::nominal(VerticalLock::Free);
+        assert!(timing.is_valid());
+        let mut beam = Beam::COLD;
+        let mut fields = 0;
+        let mut short_and_long = [0_u32; 2];
+        for line in 1..=26_300_u64 {
+            let lines_before = beam.line_in_field + 1;
+            if beam.advance(&timing) {
+                fields += 1;
+                short_and_long[usize::from(lines_before == 263)] += 1;
+                assert!(lines_before == 262 || lines_before == 263);
+            }
+            assert_eq!(beam.line_start, line * LINE_TICKS);
+            assert_eq!(fields, beam.line_start / FREE_FIELD_TICKS);
+            assert_eq!(beam.field_start, fields * FREE_FIELD_TICKS);
+        }
+        // 262.2 lines on average: about one field in four is a line longer.
+        assert!(short_and_long[0] > 3 * short_and_long[1]);
+        assert!(short_and_long[1] > 0);
     }
 
     #[test]

@@ -1,8 +1,9 @@
 # Sega Saturn: plan
 
-Status: phase 2 of the new-system run of 2026-12-23. It follows
-[the research page](README.md). No GitHub issue or epic is created from this
-page by its author: the architecture guardian does that after reading it.
+Status: first milestone open. The epic is
+[#2847](https://github.com/Tower-of-Power/topemu/issues/2847); the tickets of
+milestone 1 that wait for no kernel gap have issues under it. The plan follows
+[the research page](README.md).
 
 ## Goal and scope
 
@@ -20,7 +21,7 @@ arcade board built from the same chips (the chip crates do not prevent it).
 
 | # | Decision | Alternative rejected, and why |
 |---|---|---|
-| D1 | The contract reference is Mednafen's Saturn module; the second reference and divergence arbiter is Ymir; the FPGA core is timing evidence. Read only by research agents in later sessions. | Kronos / Yabause as the reference: oriented to speed and hardware rendering. MAME: incomplete for this machine. |
+| D1 | The contract reference is Mednafen's Saturn module; the second reference and divergence arbiter is Ymir; the FPGA core is timing evidence. Any source may be read and whoever reads may implement; no code is ever copied. | Kronos / Yabause as the reference: oriented to speed and hardware rendering. MAME: incomplete for this machine. |
 | D2 | Both main processors are `top-sh7604`, unchanged in behaviour. The clock period becomes a parameter with today's constant as its default. | A Saturn copy of the SH-2: two cores to keep exact, and the speed work of today would be lost. |
 | D3 | Time: one system-clock domain in which an SH-2 clock is a fixed number of ticks and whose rate changes at a clock change; the audio (22.5792 MHz) and CD domains are separate and related by exact rationals. | One tick fine enough for every clock: the common rate of the video clocks and the audio crystal does not fit comfortably in 64 bits per session. |
 | D4 | One CPU bus with three possible owners (master SH-2, slave SH-2, SCU DMA) and explicit grant. Exact accounts every hand-over. | Two independent processor buses with a fixed interleave quantum: that is the Play engine, not the reference. |
@@ -94,7 +95,10 @@ Sizes: S up to half a day, M up to two days, L up to a week, XL more (must be
 split when it starts). "Dep" names the tickets that must be merged first.
 175 tickets (the guardian's estimate was 120 to 150; the difference is the research, test and desktop groups).
 
-### R: research (documentation and reference reading; separate agents)
+### R: research (documentation and reference reading)
+
+Whoever reads a reference may also implement from it; code is never copied or
+transliterated ([knowledge policy](../../process/CLEAN-ROOM.md)).
 
 | Id | Ticket | Size | Dep |
 |---|---|---|---|
@@ -143,7 +147,7 @@ split when it starts). "Dep" names the tickets that must be merged first.
 | Id | Ticket | Size | Dep |
 |---|---|---|---|
 | SCU-01 | Skeleton: registers, state, DSP instruction table | M | |
-| SCU-02 | Interrupt controller: sources, mask, status, priority, external vector supply | M | SCU-01, SH-04 |
+| SCU-02 | Interrupt controller: sources, mask, status, priority, external vector supply | M | SCU-01 |
 | SCU-03 | A-bus interrupts and acknowledge | S | SCU-02 |
 | SCU-04 | Timer 0 and timer 1 | M | SCU-02 |
 | SCU-05 | DMA direct mode, three levels, start factors | L | SCU-01 |
@@ -348,6 +352,21 @@ the software one.
 5. The rest of VDP1, VDP2 and SCSP in parallel; cartridges and controllers.
 6. Savestates, debugger, desktop.
 7. Play.
+
+## Milestones
+
+Issues exist only for the open milestone. The others stay in the epic's
+checklist until their milestone opens. Kernel gaps are filed by the
+architecture side for all systems at once, so no ticket that waits for one is
+in the first milestone's issue list.
+
+| Milestone | Reached when | Tickets |
+|---|---|---|
+| 1. Shell | The boot ROM reaches its shell without a disc (MCH-05) | Now, no kernel gap: R-01..R-12; SCU-01..SCU-06, SCU-08..SCU-13; SMPC-01..SMPC-04, SMPC-07..SMPC-10; V1-01..V1-04, V1-11; V2-01..V2-08, V2-15, V2-16, V2-22; SCSP-01, SCSP-02, SCSP-08; CDB-01, CDB-04; PAD-01; BRD-01, BRD-03, BRD-05..BRD-08. After the gaps: K, SH, SCU-07, SMPC-05, SMPC-06, BRD-02, BRD-04, MCH-01..MCH-05 |
+| 2. First disc | A disc boots (MCH-06) | CDB-02, CDB-03, CDB-05..CDB-15; the VDP1 and VDP2 tickets the first discs need; MCH-06, MCH-07 |
+| 3. Complete hardware | Every chip ticket is closed | Rest of V1, V2, SCSP; CART; PAD; TST |
+| 4. Product | Savestates, debugger, desktop | MCH-08..MCH-10, DBG, DESK |
+| 5. Play | Full speed with results equal to Exact | PERF, V1-15, V2-20 |
 
 ## Debugger and desktop needs
 

@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MPL-2.0
+# Host-side table generator (ADR-0004 section 5.2): in the workspace under
+# tools/tablegen, outside CORE_LAYER, no top-* dependencies.
+[crates.tablegen]
+deps = []

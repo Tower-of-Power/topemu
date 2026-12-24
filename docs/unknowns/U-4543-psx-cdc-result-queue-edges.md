@@ -1,16 +1,16 @@
 ---
 system: psx
 component: "CD-ROM controller result queue"
-question: "What does a read of the result queue return when it is empty or read past its contents, and what does an interrupt acknowledge do to the queue and to a command that is waiting?"
+question: "What does the result queue return after an interrupt acknowledge drained it, and what happens to a further parameter write when the parameter queue is full?"
 impact: medium
-impact_note: "programs that read a fixed number of response bytes, or acknowledge before reading"
+impact_note: "programs that acknowledge before reading the response"
 filed_from: "[CD-ROM controller interface specification](../../crates/top-psx-cdc/src/lib.rs)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-4543 — CD-ROM result queue edge cases
 
-- **Question** — What does a read of the result queue return when it is empty or read past its contents, and what does an interrupt acknowledge do to the queue and to a command that is waiting?
+- **Question** — What does the result queue return after an interrupt acknowledge drained it, and what happens to a further parameter write when the parameter queue is full?
 - **Why it matters** — Some programs read more bytes than a response holds, and some acknowledge the interrupt before they read the response. A wrong rule gives them stale or missing bytes.
-- **What the references say** — The community hardware specification describes the queue and its flag in the status byte. Its statements on reads past the end and on the effect of an acknowledge were not read line by line for this crate (`doc (psx-spx)`).
-- **How it could be settled** — Read the remaining sections of the specification in full, then confirm with the published controller test programs.
-- **Current implementation choice** — A read of an empty queue returns zero. An acknowledge clears flags only and leaves the queue as it is.
+- **What the references say** — The community hardware specification describes reads past the response: zero bytes up to the sixteenth, then the same bytes again. It says that an acknowledge drains the queue, without saying whether the stored bytes and the read position change (`doc (psx-spx)`).
+- **How it could be settled** — A hardware test that acknowledges with response bytes left and then reads sixteen bytes; and one that writes seventeen parameter bytes.
+- **Current implementation choice** — An acknowledge clears the available flag and keeps the stored bytes and the read position. A write to a full parameter queue is dropped.

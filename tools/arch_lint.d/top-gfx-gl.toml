@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MPL-2.0
+[crates.top-gfx-gl]
+deps = ["top-gfx", "top-shader"]
+# The conformance test draws the painter's page through the real painter.
+test_only_deps = ["top-ui"]

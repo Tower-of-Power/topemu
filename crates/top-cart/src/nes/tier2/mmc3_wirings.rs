@@ -67,7 +67,7 @@
 //! CHR-RAM of the table. An iNES 1.0 image of `191` with 256 KiB of CHR-ROM is
 //! submapper 1, as \[3] recommends.
 //!
-//! # Known unknowns
+//! # Known unknowns (`U-3485`)
 //!
 //! - `12`: the value of the language bit. TopEmu returns 0. Submapper 1 is a
 //!   copier and stays refused.

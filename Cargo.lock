@@ -3189,6 +3189,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-aga"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-agb-ppu"
 version = "0.1.0"
 dependencies = [
@@ -3296,6 +3303,13 @@ dependencies = [
  "top-runtime",
  "top-session",
  "top-systems",
+]
+
+[[package]]
+name = "top-brew"
+version = "0.1.0"
+dependencies = [
+ "top-state",
 ]
 
 [[package]]
@@ -3467,6 +3481,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-cp1610"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-disc"
 version = "0.1.0"
 dependencies = [
@@ -3563,7 +3584,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-gles1"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-gsu"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-gte"
 version = "0.1.0"
 dependencies = [
  "top-state",
@@ -3750,6 +3785,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-m68020"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-m92"
 version = "0.1.0"
 
@@ -3771,6 +3813,26 @@ dependencies = [
  "top-pokey",
  "top-state",
  "top-time",
+]
+
+[[package]]
+name = "top-machine-coleco"
+version = "0.1.0"
+dependencies = [
+ "top-ay",
+ "top-coleco",
+ "top-psg",
+ "top-state",
+ "top-time",
+ "top-vdp",
+ "top-z80",
+]
+
+[[package]]
+name = "top-machine-odyssey"
+version = "0.1.0"
+dependencies = [
+ "top-odyssey",
 ]
 
 [[package]]
@@ -3820,6 +3882,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-mcd212"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-mcp"
 version = "0.1.0"
 dependencies = [
@@ -3829,6 +3898,13 @@ dependencies = [
  "sha2 0.10.9",
  "top-host-api",
  "top-probe",
+]
+
+[[package]]
+name = "top-mcs48"
+version = "0.1.0"
+dependencies = [
+ "top-state",
 ]
 
 [[package]]
@@ -3844,6 +3920,13 @@ dependencies = [
  "top-state",
  "top-time",
  "top-vdp",
+]
+
+[[package]]
+name = "top-mdec"
+version = "0.1.0"
+dependencies = [
+ "top-state",
 ]
 
 [[package]]
@@ -4078,10 +4161,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-psx"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-psx-cdc"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-rcheevos"
 version = "0.1.0"
 dependencies = [
  "cc",
+]
+
+[[package]]
+name = "top-rdp"
+version = "0.1.0"
+dependencies = [
+ "top-state",
 ]
 
 [[package]]
@@ -4151,6 +4255,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-scc68070"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-scu"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-sdsp"
 version = "0.1.0"
 dependencies = [
@@ -4197,6 +4315,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-sh7750"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-shader"
 version = "0.1.0"
 dependencies = [
@@ -4206,6 +4331,20 @@ dependencies = [
 
 [[package]]
 name = "top-sm83"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-sm85"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-smpc"
 version = "0.1.0"
 dependencies = [
  "top-state",
@@ -4413,6 +4552,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-vdp2"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-vectors"
 version = "0.1.0"
 dependencies = [
@@ -4433,6 +4579,13 @@ dependencies = [
  "top-tlcs900",
  "top-ym2413",
  "top-z80",
+]
+
+[[package]]
+name = "top-vr4300"
+version = "0.1.0"
+dependencies = [
+ "top-state",
 ]
 
 [[package]]
@@ -4458,6 +4611,13 @@ dependencies = [
  "top-m92",
  "top-state",
  "top-time",
+]
+
+[[package]]
+name = "top-xa-adpcm"
+version = "0.1.0"
+dependencies = [
+ "top-state",
 ]
 
 [[package]]
