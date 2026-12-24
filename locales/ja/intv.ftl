@@ -37,3 +37,86 @@ option-intv-model-intellivision = Intellivision
 option-intv-model-sears = Sears Super Video Arcade
 # Context: Intellivision console choice: the smaller, later model. Its name. Room: ~28 characters.
 option-intv-model-intellivision-2 = Intellivision II
+
+## The debugger.
+
+# Context: Intellivision debugger, video chip pages, shown when there is no data yet. Room: a line.
+debug-intv-none = この時点ではビデオチップを表示できません。
+# Context: Intellivision debugger, tab with the picture made of cards behind the objects; also the name of that picture in a list of what an object touched. Room: ~16 characters.
+debug-intv-background = 背景
+# Context: Intellivision debugger, tab with every card. A card is a picture of 8 by 8 pixels, the console's word for a tile. Room: ~16 characters.
+debug-intv-cards = カード
+# Context: Intellivision debugger, tab with the eight moving objects (sprites). Room: ~16 characters.
+debug-intv-objects = オブジェクト
+# Context: Intellivision debugger, tab that shows how far the video chip is in the present frame. Room: ~16 characters.
+debug-intv-frame = フレームの進行
+# Context: Intellivision debugger, video chip pages, value of a state. Room: ~8 characters.
+debug-intv-yes = はい
+# Context: Intellivision debugger, video chip pages, value of a state. Room: ~8 characters.
+debug-intv-no = いいえ
+# Context: Intellivision debugger, background page: the mode in which the background colours come from a stack of four colours. Room: a line.
+debug-intv-colour-stack = カラースタックモード
+# Context: Intellivision debugger, background page: the mode in which each card has its own foreground and background colour. Room: a line.
+debug-intv-two-colours = 前景・背景モード
+# Context: Intellivision debugger, background page, name before the four colours of the stack. Room: ~16 characters.
+debug-intv-stack = カラースタック
+# Context: Intellivision debugger, name before the border's colour; also the border in a list of what an object touched. Room: ~16 characters.
+debug-intv-border = ボーダー
+# Context: Intellivision debugger, background page: how many pixels the picture moves, and whether the border hides the first column and row of cards. $column and $row are Yes or No. Room: a line.
+debug-intv-scroll = 右への移動: { $right } · 下への移動: { $down } · 最初の列を隠す: { $column } · 最初の行を隠す: { $row }
+# Context: Intellivision debugger, background and card pages: hint under the picture. Room: a line.
+debug-intv-point = カードにポインターを合わせると詳細が表示されます。
+# Context: Intellivision debugger, background page, the place under the pointer: its column and row, the address of its word and the word, both hexadecimal. Room: a line.
+debug-intv-cell = 列 { $column }、行 { $row } · アドレス { $address } · ワード { $word }
+# Context: Intellivision debugger, background page, the card under the pointer with the numbers of its two colours. Room: a line.
+debug-intv-cell-card = カード { $card } · 前景色 { $foreground } · 背景色 { $background }
+# Context: Intellivision debugger, background page, note on the card under the pointer: from here on the next colour of the stack is the background colour. Room: a line.
+debug-intv-cell-advances = ここでカラースタックが次の色に進みます。
+# Context: Intellivision debugger, background page, a place with four coloured squares instead of a card; $colours are four colour numbers. Room: a line.
+debug-intv-cell-squares = 四角の色 { $colours } · 背景色 { $background }
+# Context: Intellivision debugger, card page, heading over the cards of the graphics ROM. Room: ~24 characters.
+debug-intv-graphics-rom = グラフィックROM
+# Context: Intellivision debugger, card page, heading over the cards of the graphics RAM. Room: ~24 characters.
+debug-intv-graphics-ram = グラフィックRAM
+# Context: Intellivision debugger, card page, the card under the pointer and its hexadecimal address. Room: a line.
+debug-intv-card = カード { $card } · アドレス { $address }
+# Context: Intellivision debugger, object page, one of the eight objects in a list of what an object touched. Room: ~12 characters.
+debug-intv-object = オブジェクト { $number }
+# Context: Intellivision debugger, object page, number of the object's card and of its colour. Room: ~24 characters.
+debug-intv-object-card = カード { $card } · 色 { $colour }
+# Context: Intellivision debugger, object page, what the object has touched since the program cleared the list. Room: a line.
+debug-intv-touched = 接触: { $objects }
+# Context: Intellivision debugger, object page, note on an object that is switched off. Room: ~24 characters.
+debug-intv-object-off = オフ
+# Context: Intellivision debugger, object page, note on an object that is on but not drawn. Room: ~24 characters.
+debug-intv-object-hidden = 描画なし
+# Context: Intellivision debugger, object page, note on an object that takes no part in collisions. Room: ~24 characters.
+debug-intv-object-passes = 衝突判定なし
+# Context: Intellivision debugger, object page, note on an object that the background covers. Room: ~24 characters.
+debug-intv-object-behind = 背景の後ろ
+# Context: Intellivision debugger, object page, note on an object drawn with left and right swapped. Room: ~24 characters.
+debug-intv-mirror-x = 左右反転
+# Context: Intellivision debugger, object page, note on an object drawn upside down. Room: ~24 characters.
+debug-intv-mirror-y = 上下反転
+# Context: Intellivision debugger, frame page: machine cycles and scan lines since the video chip asked for its interrupt. Room: a line.
+debug-intv-position = サイクル { $cycle } / { $cycles } · 割り込み要求から { $line } ライン目
+# Context: Intellivision debugger, frame page: what the processor can use now; $parts is a dash or a list of debug-intv-registers and debug-intv-graphics. Room: a line.
+debug-intv-reach = プロセッサーがアクセスできるもの: { $parts }
+# Context: Intellivision debugger, frame page: the registers of the video chip, in a list and in the legend of the frame bar. Room: ~24 characters.
+debug-intv-registers = レジスター
+# Context: Intellivision debugger, frame page: the graphics ROM and RAM, in a list and in the legend of the frame bar. Room: ~24 characters.
+debug-intv-graphics = グラフィックメモリー
+# Context: Intellivision debugger, frame page, legend of the frame bar: the times when the video chip stops the processor to read a row of cards. Room: ~32 characters.
+debug-intv-row-requests = 行ごとのバス要求
+# Context: Intellivision debugger, frame page: whether the program asked for a picture, whether the frame has one, and whether the interrupt request is on. Each value is Yes or No. Room: a line.
+debug-intv-picture = 画面の要求: { $requested } · 画面の表示: { $picture } · 割り込み要求: { $interrupt }
+# Context: Intellivision debugger, frame page: the video chip is not asking for the bus now. Room: a line.
+debug-intv-bus-none = バス要求なし
+# Context: Intellivision debugger, frame page: the video chip asks the processor for the bus; $cycles is what is left of the request and $granted is Yes or No. Room: a line.
+debug-intv-bus = バス要求の残りサイクル: { $cycles } · 時間内の許可: { $granted }
+# Context: Intellivision debugger, frame page: the row of cards drawn last, the row of the background table that is read next and the present entry of the colour stack, all counted from 0. Room: a line.
+debug-intv-rows = 最後に描画した行: { $row } · テーブルの次の行: { $table } · カラースタックの位置: { $entry }
+# Context: Intellivision debugger, frame page: how many rows of cards the picture moved down in this frame because the processor gave the bus too late. Room: a line.
+debug-intv-late = バスの許可が遅れて画面が下がった行数: { $rows }
+# Context: Intellivision debugger, frame page, heading over the background words of the row of cards drawn last. Room: ~32 characters.
+debug-intv-words = 最後の行のワード

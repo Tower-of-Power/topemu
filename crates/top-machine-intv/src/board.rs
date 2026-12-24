@@ -211,6 +211,21 @@ impl Board {
         &self.frame
     }
 
+    /// The constants of the frame sequence.
+    #[must_use]
+    pub const fn timing(&self) -> &Timing {
+        &self.timing
+    }
+
+    /// The character memories.
+    #[must_use]
+    pub fn graphics(&self) -> Graphics<'_> {
+        Graphics {
+            grom: &self.firmware.grom,
+            gram: &self.gram,
+        }
+    }
+
     /// The displayed area in colour numbers. Rows are drawn as the frame
     /// advances; the picture is complete when [`Self::frame`] restarts.
     #[must_use]

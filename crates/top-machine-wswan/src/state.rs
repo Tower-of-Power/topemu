@@ -44,7 +44,7 @@ const MAPPER_PATH: [u8; 4] = [8, 0, 0, 0];
 const CLOCK_PATH: [u8; 4] = [8, 2, 0, 0];
 
 const BOARD_CHUNK: [u8; 4] = *b"WSBD";
-const BOARD_VERSION: u16 = 1;
+const BOARD_VERSION: u16 = 2;
 const POSITIONAL_REVISION: u16 = 1;
 const WIRING: &[u8] = b"WonderSwan system chip with V30MZ; cartridge and boot ROM on the bus";
 
@@ -190,6 +190,9 @@ struct BoardScalars {
     /// Wait states owed to the next step.
     #[id(12)]
     wait: u32,
+    /// Clock at which the field before that one ended.
+    #[id(13)]
+    field_before: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
@@ -294,6 +297,7 @@ impl Scalars {
                 sound_behind: board.sound_behind,
                 sound_ahead: board.sound_ahead,
                 wait: board.wait,
+                field_before: board.field_before,
             },
             cpu: *cpu,
             video: board.beam.state(),
@@ -334,6 +338,7 @@ impl Scalars {
         board.line = s.line;
         board.line_clock = s.line_clock;
         board.field_start = s.field_start;
+        board.field_before = s.field_before;
         board.system = SystemControl(s.system[0]);
         board.system2 = SystemControl2(s.system[1]);
         board.ports = s.ports;
@@ -384,6 +389,7 @@ impl BoardScalars {
         self.model == params.model
             && self.line_clock < timing::CLOCKS_PER_LINE
             && self.field_start <= self.clock
+            && self.field_before <= self.field_start
             && transfer
             && (!running || colour && bytes != 0)
             && (!self.moving || running)
@@ -430,6 +436,8 @@ impl Stateful for Machine {
 
     fn load_scalars(&mut self, s: &Scalars) {
         s.restore(&mut self.cpu, &mut self.board);
+        // They belong to the time that is left.
+        self.board.sound.clear_samples();
     }
 
     fn validate(s: &Scalars, params: &Parameters) -> Result<(), StateError> {
