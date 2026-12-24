@@ -166,6 +166,7 @@ pub mod gba;
 #[cfg(feature = "identify")]
 pub mod identify;
 mod image;
+pub mod intv;
 pub mod jaguar;
 mod lock_on;
 pub mod lynx;

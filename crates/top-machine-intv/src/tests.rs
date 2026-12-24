@@ -5,7 +5,7 @@
 use alloc::{boxed::Box, vec};
 
 use top_cp1610::Event;
-use top_intv::cartridge::MapDescription;
+use top_intv::cartridge::{Features, MapDescription, RamRange, RomSegment, Width};
 
 use crate::{
     BoardProfile, Cartridge, Firmware, FirmwareRole, Key, LEFT, LaunchError, Machine, Model,
@@ -111,4 +111,83 @@ fn a_frame_with_a_picture_copies_the_background_and_stops_the_processor() {
     // Each of the fourteen requests waits for the end of a nine-cycle
     // instruction before it is granted.
     assert!((1402 - 14 * 9..=1402).contains(&granted), "{granted}");
+}
+
+fn run(image_offset: u32, start: u16, width: Width, page: Option<u8>) -> RomSegment {
+    RomSegment {
+        image_offset,
+        start,
+        end: start + 0x0fff,
+        width,
+        page,
+    }
+}
+
+#[test]
+fn cartridge_widths_and_overlap() {
+    let mut image = vec![0xffffu16; 0x3000];
+    image[0x2000] = 0x8123;
+    let ram = |start, end, width| RamRange { start, end, width };
+    let map = MapDescription {
+        rom: vec![
+            run(0, 0x5000, Width::Ten, None),
+            run(0x1000, 0x6000, Width::Eight, None),
+            // Later entry over part of both runs.
+            RomSegment {
+                end: 0x6000,
+                ..run(0x2000, 0x5fff, Width::Sixteen, None)
+            },
+        ],
+        ram: vec![
+            ram(0x5100, 0x51ff, Width::Sixteen),
+            ram(0x5180, 0x527f, Width::Eight),
+            ram(0x9000, 0x9000, Width::Ten),
+        ],
+        features: Features::default(),
+    };
+    assert!(Cartridge::new(map.clone(), vec![0; 0x2001].into_boxed_slice()).is_err());
+    let mut cartridge = Cartridge::new(map, image.into_boxed_slice()).unwrap();
+    assert_eq!(cartridge.read(0x5000), Some(0x03ff));
+    assert_eq!(cartridge.read(0x5fff), Some(0x8123));
+    assert_eq!(cartridge.read(0x6000), Some(0xffff));
+    assert_eq!(cartridge.read(0x6001), Some(0x00ff));
+    assert_eq!(cartridge.read(0x7000), None);
+    for (address, stored) in [(0x5100, 0xfedc), (0x5180, 0x00dc), (0x9000, 0x02dc)] {
+        cartridge.write(address, 0xfedc);
+        assert_eq!(cartridge.read(address), Some(stored));
+    }
+    // ROM ignores writes.
+    cartridge.write(0x5000, 0);
+    assert_eq!(cartridge.read(0x5000), Some(0x03ff));
+}
+
+#[test]
+fn page_selects_are_per_segment() {
+    let image: Box<[u16]> = (0..4u16)
+        .flat_map(|page| core::iter::repeat_n(page + 1, 0x1000))
+        .collect();
+    let map = MapDescription {
+        rom: vec![
+            run(0, 0x5000, Width::Ten, Some(0)),
+            run(0x1000, 0x5000, Width::Ten, Some(3)),
+            run(0x2000, 0xf000, Width::Ten, Some(0)),
+            run(0x3000, 0xf000, Width::Ten, Some(1)),
+        ],
+        ..MapDescription::default()
+    };
+    let mut cartridge = Cartridge::new(map, image).unwrap();
+    let both = |cartridge: &Cartridge| (cartridge.read(0x5000), cartridge.read(0xffff));
+    assert_eq!(both(&cartridge), (Some(1), Some(3)));
+    cartridge.write(0x5fff, 0x5a53);
+    assert_eq!(both(&cartridge), (Some(2), Some(3)));
+    cartridge.write(0xffff, 0xfa51);
+    assert_eq!(both(&cartridge), (Some(2), Some(4)));
+    // The pattern of another segment, another address, another key.
+    cartridge.write(0x5fff, 0xfa50);
+    cartridge.write(0x5ffe, 0x5a50);
+    cartridge.write(0x5fff, 0x5b50);
+    assert_eq!(both(&cartridge), (Some(2), Some(4)));
+    // A page the segment does not have.
+    cartridge.write(0x5fff, 0x5a52);
+    assert_eq!(both(&cartridge), (None, Some(4)));
 }
