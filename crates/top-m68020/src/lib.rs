@@ -27,9 +27,9 @@
 //! [`exception`], address calculation in [`ea`], the bus unit in [`bus`]
 //! and the saved continuation in [`cpu`]. The machine calls
 //! [`cpu::Cpu::run`] and [`cpu::Cpu::complete_waiting_transfer`]; it
-//! never receives a read or write callback. Instruction families, the
-//! read-modify-write lock and the published timing tables are later
-//! tickets. There is no shared bus trait (ADR-0057 section 5).
+//! never receives a read or write callback. Instruction families and the
+//! published timing tables are later tickets. There is no shared bus
+//! trait (ADR-0057 section 5).
 //!
 //! # Register model
 //!

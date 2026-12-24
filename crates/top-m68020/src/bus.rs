@@ -12,8 +12,13 @@
 //! The device answers a waiting cycle with an 8-, 16- or 32-bit port.
 //! A cycle moves only the bytes that fit from the current address to the
 //! end of that port; remaining bytes continue on the next cycle.
-//! (Official \[1] sections 5.2.1 and 5.2.2.) The read-modify-write lock
-//! belongs to the rest of C-20.
+//! (Official \[1] sections 5.2.1 and 5.2.2.)
+//!
+//! A read-modify-write sequence holds [`BusUnit::rmw_lock`] from the first
+//! cycle of the read until the last cycle of the write. The lock stays
+//! set when no transfer is open, between the read and the write. The
+//! processor does not open a prefetch while the lock is held.
+//! (Official \[1] sections 5.1.1 and 5.3.3; ADR-0057 section 5.)
 
 use top_state::pod_struct;
 
@@ -305,8 +310,7 @@ pub struct BusUnit {
     /// The single open transfer, if any.
     pub transfer: Option<Transfer>,
     /// Read-modify-write lock. Held with no transfer open between the
-    /// read and the write of `TAS`, `CAS` and `CAS2`. Unused until the
-    /// rest of C-20.
+    /// read and the write of `TAS`, `CAS` and `CAS2`.
     pub rmw_lock: bool,
 }
 
@@ -331,6 +335,17 @@ impl BusUnit {
     #[must_use]
     pub fn waiting(self) -> Option<Transfer> {
         self.transfer.filter(|transfer| transfer.waiting)
+    }
+
+    /// Takes the read-modify-write lock. The lock stays set until
+    /// [`Self::unlock_rmw`].
+    pub fn lock_rmw(&mut self) {
+        self.rmw_lock = true;
+    }
+
+    /// Releases the read-modify-write lock.
+    pub fn unlock_rmw(&mut self) {
+        self.rmw_lock = false;
     }
 
     /// Opens the only transfer. The caller guarantees none is open.
