@@ -50,6 +50,14 @@ fn codes_and_scrambler_match_the_vectors() {
     assert_eq!(sha256(&one), vectors::SCRAMBLED_SHA256);
     mode2::scramble(&mut one);
     assert_eq!(one, form1());
+    // The start of the sequence as published by psx-spx.
+    let mut zero = [0; SECTOR_BYTES];
+    mode2::scramble(&mut zero);
+    assert_eq!(zero[..12], [0; 12]);
+    assert_eq!(
+        zero[12..20],
+        [0x01, 0x80, 0x00, 0x60, 0x00, 0x28, 0x00, 0x1e]
+    );
 
     let mut two = sector([0x12, 0x34, 0x56, 2], [1, 5, 0x64, 1]);
     mode2::seal_form2(&mut two);
@@ -97,6 +105,16 @@ fn form_two_code_is_optional() {
     let mut one = form1();
     one[2072..2076].fill(0);
     assert_eq!(mode2::check_edc(&one, Form::One), EdcCheck::Mismatch);
+}
+
+/// Damage in the parity alone does not touch the data.
+#[test]
+fn damaged_parity_is_not_repaired() {
+    let mut raw = form1();
+    raw[2300] ^= 1;
+    let damaged = raw;
+    assert_eq!(mode2::correct_form1(&mut raw), Repair::Intact);
+    assert_eq!(raw, damaged);
 }
 
 /// A burst crosses many code words and leaves one error in each.
@@ -306,6 +324,9 @@ fn density_areas_are_ordered() {
     assert_eq!((map.area_at(100), map.area_at(199)), (None, None));
     assert_eq!(map.area_at(200), Some(outer));
     assert_eq!(map.area_at(900), None);
+    let next = area(100, 200, Density::High);
+    let touching = DensityMap::new(Box::new([inner, next])).expect("no overlap");
+    assert_eq!(touching.area_at(100), Some(next));
     for bad in [
         vec![],
         vec![outer, inner],

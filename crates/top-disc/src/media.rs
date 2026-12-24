@@ -234,7 +234,8 @@ impl CdMedia {
     }
 
     /// Attach what the importer knows of the lead-in. It is outside the
-    /// identity and the digest, so it must follow from the disc's contents.
+    /// identity and the digest, so it must follow from the disc's contents;
+    /// nothing here checks that.
     #[must_use]
     pub const fn with_lead_in(mut self, lead_in: crate::LeadIn) -> Self {
         self.lead_in = lead_in;

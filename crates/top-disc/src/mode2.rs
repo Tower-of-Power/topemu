@@ -227,7 +227,8 @@ pub fn formless_data(raw: &[u8; SECTOR_BYTES]) -> &[u8] {
 pub enum EdcCheck {
     Match,
     Mismatch,
-    /// A Form 2 sector that carries zero in place of the code.
+    /// A Form 2 sector that carries zero in place of the code. When the code
+    /// of its bytes is itself zero, as for an empty sector, it is a match.
     NotRecorded,
 }
 
