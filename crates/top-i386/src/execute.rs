@@ -3,15 +3,17 @@
 //!
 //! # Rules
 //!
-//! 1. **Commit point.** An instruction first finds all its operands. That is
-//!    where the segment checks and faults are, so a read or a write after it
-//!    cannot fail. Registers and flags change last. A fault therefore leaves
-//!    the registers, the flags and `EIP` as they were before the instruction
-//!    \[1, 9.8]. Memory that an instruction with several writes has already
-//!    written stays written (`inferred`).
+//! 1. **Commit point.** The segment check of an operand comes before its
+//!    first bus cycle, so a read or a write itself cannot fail. An
+//!    instruction with several operands checks some of them only after it has
+//!    read or written others: the modules give the order. Registers and flags
+//!    change last. A fault therefore leaves the registers, the flags and
+//!    `EIP` as they were before the instruction \[1, 9.8], except in `POPA`.
+//!    Memory already written stays written. The order and the exception come
+//!    from a 386EX (`single-source (SingleStepTests)`).
 //! 2. **Stack width** \[1, 5.1 and `PUSH`]: the B bit of `SS` selects `ESP` or
 //!    `SP`. With `SP` the offsets wrap at 64 KiB and the high half of `ESP`
-//!    stays.
+//!    stays, except in `POPAD`, which loads it.
 //! 3. **Instruction pointer**: a jump, call or return with 16-bit operands
 //!    clears the high half of `EIP` \[1, `JMP`]. A target outside the limit of
 //!    `CS` faults in the jump, with the old `EIP` \[1, `JMP`]. Running straight
@@ -47,7 +49,8 @@ use crate::table::Map;
 pub(crate) enum Step {
     /// The instruction is complete.
     Done,
-    /// It raised an exception. The registers are those before it.
+    /// It raised an exception. The registers are those before it, except that
+    /// `POPA` keeps what it has loaded.
     Fault(Fault),
     /// It calls an interrupt procedure, which returns to `next`. The registers
     /// are those before it; the caller delivers the interrupt.
@@ -271,20 +274,31 @@ impl<B: Bus> Execution<'_, '_, B> {
         }
     }
 
-    /// Read the far pointer that the `ModRM` byte names: offset, selector. The
-    /// whole pointer is checked before the first cycle.
-    fn far_pointer(&mut self) -> Checked<(u32, u16)> {
+    /// Read a memory operand of two parts, the first of the operand size and
+    /// the second of `width`. A 16-bit address wraps between them; neither
+    /// part may cross the limit, and the second is checked after the first is
+    /// read (`single-source (SingleStepTests)`). That a 32-bit address wraps
+    /// at 4 GiB in the same way is `inferred`.
+    fn load_pair(&mut self, width: Width) -> Checked<(u32, u32)> {
         let Some(Place::Memory(address)) = self.instruction.modrm.map(|modrm| modrm.place) else {
             return Err(Exit::Missing);
         };
-        let (seg, width) = (address.segment, self.operand());
+        let (seg, operand) = (address.segment, self.operand());
         let start = address.offset(&self.registers.gpr);
-        self.registers
-            .linear(seg, start, width.bytes() + 2, Intent::Read)?;
-        let offset = self.locate(seg, start, width, Intent::Read)?;
-        let selector = self.locate(seg, start + width.bytes(), Width::Word, Intent::Read)?;
-        let offset = self.load(offset, width);
-        Ok((offset, self.load(selector, Width::Word) as u16))
+        let mut next = start.wrapping_add(operand.bytes());
+        if !address.wide {
+            next &= 0xffff;
+        }
+        let first = self.locate(seg, start, operand, Intent::Read)?;
+        let first = self.load(first, operand);
+        let second = self.locate(seg, next, width, Intent::Read)?;
+        Ok((first, self.load(second, width)))
+    }
+
+    /// Read the far pointer that the `ModRM` byte names: offset, selector.
+    fn far_pointer(&mut self) -> Checked<(u32, u16)> {
+        let (offset, selector) = self.load_pair(Width::Word)?;
+        Ok((offset, selector as u16))
     }
 
     /// The hidden part that a load of `selector` gives. The caller installs it

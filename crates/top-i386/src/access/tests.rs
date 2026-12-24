@@ -46,12 +46,12 @@ impl Bus for Board {
         self.changes += 1;
     }
 
-    fn port_in(&mut self, port: u16, word: bool, clock: u32) -> Reply {
-        self.read(port.into(), word, Purpose::Data, clock)
+    fn port_in(&mut self, port: u32, word: bool, clock: u32) -> Reply {
+        self.read(port, word, Purpose::Data, clock)
     }
 
-    fn port_out(&mut self, port: u16, value: u16, word: bool, clock: u32) -> u32 {
-        self.write(port.into(), value, word, Purpose::Data, clock)
+    fn port_out(&mut self, port: u32, value: u16, word: bool, clock: u32) -> u32 {
+        self.write(port, value, word, Purpose::Data, clock)
     }
 
     fn interrupt_acknowledge(&mut self, _: bool, _: u32) -> Reply {
@@ -189,9 +189,9 @@ fn operands_split_into_cycles_with_clock_offsets() {
     assert_eq!(
         board.log[..3],
         [
-            (0x1001, 0xee01, false, false, 4),
-            (0x1002, 0x0302, true, false, 9),
-            (0x1004, 0xee04, false, false, 14),
+            (0x1004, 0xee04, false, false, 4),
+            (0x1001, 0xee01, false, false, 9),
+            (0x1002, 0x0302, true, false, 14),
         ]
     );
 }
@@ -226,9 +226,9 @@ fn writes_put_a_byte_in_the_low_half() {
     assert_eq!(
         board.log[..3],
         [
-            (0x2001, 0x11, false, true, 0),
-            (0x2002, 0x3322, true, true, 2),
-            (0x2004, 0x44, false, true, 4),
+            (0x2004, 0x44, false, true, 0),
+            (0x2001, 0x11, false, true, 2),
+            (0x2002, 0x3322, true, true, 4),
         ]
     );
 }
@@ -238,7 +238,7 @@ fn physical_addresses_have_24_bits() {
     let mut board = Board::default();
     let mut port = Port::new(&mut board);
     let _ = port.read(0x81ff_ffff, Width::Word, Purpose::Data);
-    assert_eq!((board.log[0].0, board.log[1].0), (0x00ff_ffff, 0));
+    assert_eq!((board.log[0].0, board.log[1].0), (0, 0x00ff_ffff));
 }
 
 #[test]
@@ -280,12 +280,17 @@ fn port_operands_are_cut_into_cycles() {
 }
 
 #[test]
-fn a_port_operand_wraps_past_the_last_port() {
+fn a_port_operand_runs_past_the_last_port() {
     let mut board = Board::default();
     let mut port = Port::new(&mut board);
     assert_eq!(port.input(0xffff, Width::Word), 0x00ff);
     port.output(0xfffe, 0x4433_2211, Width::Dword);
     let ports = board.log.map(|entry| (entry.0, entry.2));
-    let expected = [(0xffff, false), (0, false), (0xfffe, true), (0, true)];
+    let expected = [
+        (0x1_0000, false),
+        (0xffff, false),
+        (0x1_0000, true),
+        (0xfffe, true),
+    ];
     assert_eq!(ports, expected);
 }

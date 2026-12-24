@@ -32,7 +32,8 @@
 //!    inside a locked sequence. [`Port`] tells the board through
 //!    [`Bus::hold_allowed`].
 //! 7. **Ports**: an I/O operand is cut into cycles as a memory operand is. One
-//!    that runs past port `FFFFh` continues at port 0 (`inferred`).
+//!    that runs past port `FFFFh` does not wrap: the 386EX puts `10000h` and
+//!    up on its address pins (`single-source (SingleStepTests)`).
 //!
 //! [`Port::read`] and [`Port::write`] need an operand that is contiguous in
 //! physical memory. With paging on, an operand that crosses a page has two
@@ -303,9 +304,7 @@ impl<'a, B: Bus> Port<'a, B> {
         let mut value = 0;
         self.keep(address, width, true);
         for cycle in cycles(address, width.bytes()) {
-            let reply = self
-                .bus
-                .port_in(cycle.address as u16, cycle.word, self.clock);
+            let reply = self.bus.port_in(cycle.address, cycle.word, self.clock);
             self.finish(reply.wait);
             let part = if cycle.word { 0xffff } else { 0xff } & u32::from(reply.value);
             value |= part << (8 * cycle.address.wrapping_sub(address));
@@ -321,8 +320,9 @@ impl<'a, B: Bus> Port<'a, B> {
         for cycle in cycles(address, width.bytes()) {
             let part = value >> (8 * cycle.address.wrapping_sub(address));
             let part = part as u16 & if cycle.word { 0xffff } else { 0xff };
-            let at = cycle.address as u16;
-            let wait = self.bus.port_out(at, part, cycle.word, self.clock);
+            let wait = self
+                .bus
+                .port_out(cycle.address, part, cycle.word, self.clock);
             self.finish(wait);
         }
         self.keep(address, width, false);

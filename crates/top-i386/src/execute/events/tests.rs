@@ -66,12 +66,26 @@ fn bound_compares_signed_and_includes_both_ends() {
 }
 
 #[test]
-fn bound_checks_both_bounds_before_it_reads() {
+fn bound_reads_the_lower_bound_before_it_checks_the_upper() {
     let mut b = Bench::new(&[0x62, 0x06, 0xfd, 0xff]);
     b.faults(Exception::GeneralProtection);
-    assert_eq!(b.ram.accesses, 0);
+    assert_eq!(b.ram.accesses, 2);
     let mut b = Bench::new(&[0x36, 0x62, 0x06, 0xfd, 0xff]);
     b.faults(Exception::Stack);
+    // A 16-bit address wraps between the bounds.
+    let mut b = Bench::new(&[0x62, 0x06, 0xfe, 0xff]);
+    b.poke(DATA, 0xfffe, 3, Width::Word);
+    b.poke(DATA, 0, 5, Width::Word);
+    b.r.gpr[gpr::EAX] = 4;
+    b.done();
+    // So does a 32-bit address, past the last byte of a 4 GiB segment.
+    let mut b = Bench::new(&[0x67, 0x62, 0x05, 0xfe, 0xff, 0xff, 0xff]);
+    b.r.seg[Seg::Ds as usize].limit = u32::MAX;
+    let before = (u32::from(DATA) << 4) - 2;
+    b.poke(0, before, 3, Width::Word);
+    b.poke(DATA, 0, 5, Width::Word);
+    b.r.gpr[gpr::EAX] = 4;
+    b.done();
 }
 
 #[test]

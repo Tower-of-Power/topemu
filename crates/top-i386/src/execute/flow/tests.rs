@@ -246,13 +246,13 @@ fn control_transfer_faults_leave_registers_and_unwritten_slots_alone() {
             &[0xff, 0x2e, 0xfd, 0xff][..],
             0x1000,
             Exception::GeneralProtection,
-            0,
+            2, // The offset, at an odd address.
         ),
         (
             &[0xff, 0x1e, 0xfd, 0xff][..],
             0x1000,
             Exception::GeneralProtection,
-            0,
+            2, // The offset, at an odd address.
         ),
         (&[0xff, 0x16, 0, 0][..], 1, Exception::Stack, 1),
         (&[0xe8, 0, 0][..], 1, Exception::Stack, 0),
@@ -271,8 +271,8 @@ fn control_transfer_faults_leave_registers_and_unwritten_slots_alone() {
         ),
         (&[0xc3][..], 0xffff, Exception::Stack, 0),
         (&[0xc2, 1, 0][..], 0xffff, Exception::Stack, 0),
-        (&[0xcb][..], 0xfffd, Exception::Stack, 0),
-        (&[0xca, 1, 0][..], 0xfffd, Exception::Stack, 0),
+        (&[0xcb][..], 0xfffd, Exception::Stack, 2),
+        (&[0xca, 1, 0][..], 0xfffd, Exception::Stack, 2),
     ] {
         let mut b = Bench::new(code);
         b.r.gpr[gpr::ESP] = pointer;
@@ -323,11 +323,11 @@ impl Bus for ResetBus {
         unreachable!()
     }
 
-    fn port_in(&mut self, _: u16, _: bool, _: u32) -> Reply {
+    fn port_in(&mut self, _: u32, _: bool, _: u32) -> Reply {
         unreachable!()
     }
 
-    fn port_out(&mut self, _: u16, _: u16, _: bool, _: u32) -> u32 {
+    fn port_out(&mut self, _: u32, _: u16, _: bool, _: u32) -> u32 {
         unreachable!()
     }
 
