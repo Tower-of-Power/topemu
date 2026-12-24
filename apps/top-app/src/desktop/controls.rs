@@ -287,16 +287,6 @@ pub(super) fn input_layout_or_default(family: Option<top_content::Family>) -> La
     family.map_or(Layout::MegaDrive, input_layout)
 }
 
-/// Whether a family has button rows here. One born after ADR-0064 has none:
-/// its session declares its devices, and the runtime binds them (ADR-0065).
-/// Until the pages of declared controls come, nothing here shows or edits them.
-pub(super) const fn has_layout(family: top_content::Family) -> bool {
-    !matches!(
-        family,
-        top_content::Family::Intellivision | top_content::Family::VirtualBoy
-    )
-}
-
 const fn input_layout(family: top_content::Family) -> Layout {
     match family {
         top_content::Family::S32x
@@ -305,7 +295,8 @@ const fn input_layout(family: top_content::Family) -> Layout {
         top_content::Family::Lynx => Layout::Lynx,
         top_content::Family::Odyssey2 => Layout::Odyssey2,
         top_content::Family::Jaguar => Layout::Jaguar,
-        // Borrowed: the last two have no layout of their own ([`has_layout`]).
+        // Borrowed: the last two declare their ports, so their pages and bindings
+        // do not come from a layout.
         top_content::Family::Gamecom
         | top_content::Family::Intellivision
         | top_content::Family::VirtualBoy => Layout::Gamecom,
@@ -813,7 +804,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// room's quick menu edits: the game's own when it keeps bindings of
     /// its own in that layout, else every game's.
     fn running_bindings(&self) -> Option<(Layout, Option<String>)> {
-        let game = self.game.as_ref().filter(|game| game.has_layout())?;
+        let game = self.game.as_ref()?;
         let key = &game.key;
         let layout = if game.hosted.is_some() {
             Layout::Libretro
@@ -1266,14 +1257,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 layout,
             ),
         };
-        if matches!(
-            selected_system,
-            Some(System::Intellivision | System::VirtualBoy)
-        ) && layout != Layout::Libretro
-        {
-            page.ports.clear();
-            return page;
-        }
         if tdo {
             let devices =
                 crate::launch::tdo::ports(&self.config.settings, game.unwrap_or_default());
@@ -1575,7 +1558,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     fn base_bindings(&self) -> Vec<input::Binding> {
-        if self.game.as_ref().is_some_and(|game| !game.has_layout()) {
+        // The runtime binds the declared controls itself.
+        if self.declared_game() {
             return Vec::new();
         }
         let game = self.game.as_ref().map(|game| game.key.as_str());
