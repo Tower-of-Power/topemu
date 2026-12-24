@@ -206,6 +206,7 @@ pub mod exec;
 pub mod fpu;
 pub mod mmu;
 pub mod reg;
+pub mod state;
 
 pub use bus::{Access, Bus, BusFault, Size};
 pub use decode::{Insn, Op, decode};
@@ -214,6 +215,7 @@ pub use exception::{Exception, Fault, ProgramCause, TlbMiss};
 pub use exec::{Cpu, Lines, Step};
 pub use mmu::{Tlb, TlbEntry};
 pub use reg::Registers;
+pub use state::CpuState;
 
 #[cfg(test)]
 mod tests;

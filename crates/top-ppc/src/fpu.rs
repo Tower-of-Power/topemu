@@ -89,6 +89,19 @@ const fn enabled(raised: u32, fpscr: u32) -> u32 {
 /// Upper half that `mffs` and the conversions to integer leave (note 4).
 const UPPER_HALF: u64 = 0xFFF8_0000 << 32;
 
+/// `FPSCR` with `VX` and `FEX` computed from the other bits and the
+/// reserved bit clear.
+pub(crate) const fn summarised(fpscr: u32) -> u32 {
+    let fpscr = fpscr & bit::IMPLEMENTED;
+    let vx = if fpscr & bit::ANY_VX != 0 { bit::VX } else { 0 };
+    let fex = if enabled(fpscr & bit::EXCEPTIONS, fpscr) != 0 {
+        bit::FEX
+    } else {
+        0
+    };
+    fpscr | vx | fex
+}
+
 /// `FPRF` code of a result.
 fn result_class<F: Float>(x: F) -> u32 {
     let code = match (x.classify(), x.is_negative()) {
@@ -407,16 +420,8 @@ impl Cpu {
         self.summarise();
     }
 
-    /// Recompute `VX` and `FEX`.
     fn summarise(&mut self) {
-        let fpscr = self.reg.fpscr & !(bit::VX | bit::FEX);
-        let vx = if fpscr & bit::ANY_VX != 0 { bit::VX } else { 0 };
-        let fex = if enabled(fpscr & bit::EXCEPTIONS, fpscr) != 0 {
-            bit::FEX
-        } else {
-            0
-        };
-        self.reg.fpscr = fpscr | vx | fex;
+        self.reg.fpscr = summarised(self.reg.fpscr);
     }
 
     /// Record form, then the exception.

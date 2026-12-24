@@ -57,10 +57,10 @@ use crate::mmu::{self, Tlb};
 use crate::reg::{EAR_IMPLEMENTED, PVR_603_VERSION, Registers, cr, hid0, msr, spr, xer};
 
 /// Bytes a reservation covers \[1] p. 2-37.
-const RESERVATION: u32 = 32;
+pub(crate) const RESERVATION: u32 = 32;
 
 /// Latched interrupt requests, sampled at instruction boundaries.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Lines {
     /// Level of the external interrupt input.
     #[id(1)]
