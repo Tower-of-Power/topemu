@@ -50,10 +50,10 @@ use top_host_api::{
     AudioSink, CoreSession, Effect, EffectKind, EffectSink, ExecutionPhase, FrameOutputs, Message,
     MessageLevel, MessageTarget, MessageType, PcmBatch, RunControl, SourceId, StateError, Time,
     VideoOut,
+    clock::{CivilTime, ClockChoice},
 };
 use top_session::{
-    GuardError, IntegrityClaim, NgpBoot, NgpBootError, NgpEnd, NgpOpenError, NgpRtcChoice,
-    NgpSession,
+    GuardError, IntegrityClaim, NgpBoot, NgpBootError, NgpEnd, NgpOpenError, NgpSession,
 };
 
 /// How a Pocket game ended on its own.
@@ -73,14 +73,14 @@ pub struct NgpLaunch {
     /// optional HLE BIOS enhancement.
     pub bios: Option<Box<[u8]>>,
     pub cartridge: Option<Cartridge>,
-    pub rtc: NgpRtcChoice,
+    pub clock: ClockChoice,
     /// Boot a virgin console profile and keep the cartridge's save.
     pub factory: bool,
 }
 
-/// The calendar the BIOS starts a virgin console on, in `$91–97` layout:
+/// The start of a fixed clock, which is where the BIOS starts a virgin console:
 /// Saturday, 2000-01-01.
-pub const FIXED_CALENDAR: [u8; 7] = top_core::ngp::Inputs::FIXED.seed;
+pub const FIXED_CLOCK: ClockChoice = ClockChoice::Fixed(CivilTime::Y2000);
 
 /// A cartridge image as the Pocket starts it: geometry from the retail
 /// defaults and the hardware-measured flash timing (U-1354).
@@ -173,7 +173,7 @@ impl NgpDesktop {
             model,
             bios,
             cartridge,
-            rtc,
+            clock,
             factory,
         } = launch;
         let mut store = NgpStore::open(dir).map_err(|error| {
@@ -190,7 +190,7 @@ impl NgpDesktop {
             model,
             bios,
             cartridge,
-            rtc,
+            clock,
             loaded: Some(&loaded),
             factory,
             instance: NonZeroU64::MIN,

@@ -7,16 +7,28 @@ use top_core::{
     Play, RunOutcome, System, Time,
     cartridge::ngp::{Evidence, Timing},
     ngp::{
-        BIOS_LEN, Cartridge, Model, Ngp, NgpExt,
-        persist::{Lineage, MemFiles, Notice, Phase, Pumped, Skipped, Store, Terminal},
+        BIOS_LEN, Backup, Cartridge, Model, Ngp, NgpExt, NgpViewExt,
+        persist::{
+            Lineage, MemFiles, Notice, Phase, ProfileBody, Pumped, Skipped, Store, Terminal,
+        },
     },
 };
-use top_session::{
-    NgpConfirmed, NgpOpenError, NgpRtcChoice, NgpSaves, ngp_cartridge_key, ngp_open_saves,
-};
+use top_host_api::clock::{CivilTime, ClockChoice, HostInstant};
+use top_session::{NgpConfirmed, NgpOpenError, NgpSaves, ngp_cartridge_key, ngp_open_saves};
 
-const CALENDAR: [u8; 7] = [0x24, 0x06, 0x15, 0x10, 0x29, 0x59, 3];
+/// Saturday, 2024-06-15 10:29:59.
+const WALL: CivilTime = CivilTime::new(1_718_447_399).unwrap();
 const NOW: u64 = 1_800_000_000;
+const SECOND: u64 = 12_288_000;
+
+/// The host at `utc` in a zone where the player's wall shows [`WALL`].
+fn host(utc: u64) -> ClockChoice {
+    let ahead = i128::from(WALL.seconds()) - i128::from(utc);
+    ClockChoice::Host(HostInstant {
+        utc,
+        offset_seconds: ahead.try_into().unwrap(),
+    })
+}
 
 /// The paired reset stub of the synthetic fixtures, and optionally a BIOS-space
 /// shutdown routine the cartridge jumps to.
@@ -53,9 +65,12 @@ fn cart(title: &[u8; 12], program: &[u8]) -> Vec<u8> {
     cart
 }
 
-/// `LD (4000+n),value` and a loop.
+/// Stop the watchdog, which is on at reset and would fire after 2^17 ticks,
+/// then `LD (4000+n),value` and a loop.
 fn writes(n: u8, value: u8) -> Vec<u8> {
-    vec![0xf1, n, 0x40, 0, value, 0x68, 0xfe]
+    let mut code = vec![0xf1, 0x6e, 0, 0, 0, 0xf1, 0x6f, 0, 0, 0xb1];
+    code.extend([0xf1, n, 0x40, 0, value, 0x68, 0xfe]);
+    code
 }
 
 fn game_a() -> Cartridge {
@@ -95,18 +110,19 @@ fn open(
     shutdown: bool,
     now: u64,
 ) -> Session {
+    open_at(store, model, game, shutdown, host(now))
+}
+
+fn open_at(
+    store: &mut Store<MemFiles>,
+    model: Model,
+    game: &Cartridge,
+    shutdown: bool,
+    clock: ClockChoice,
+) -> Session {
     let key = ngp_cartridge_key(Some(game)).unwrap();
     let loaded = store.load(model as u8, key).unwrap();
-    let opened = ngp_open_saves(
-        model,
-        Some(game),
-        &loaded,
-        NgpRtcChoice::Host {
-            now,
-            calendar: CALENDAR,
-        },
-    )
-    .unwrap();
+    let opened = ngp_open_saves(model, Some(game), &loaded, clock).unwrap();
     let cartridge = Cartridge {
         image: game.image.clone(),
         evidence: game.evidence,
@@ -257,9 +273,10 @@ fn a_bios_shutdown_is_the_terminal_cut_and_ends_the_writer() {
         s.saves.confirm(&s.system, NOW + 10),
         NgpConfirmed::Terminal(Terminal::Skipped(Skipped::Ended))
     );
-    // Reopen: the profile left by the shutdown is retained.
+    // Reopen: the profile left by the shutdown is retained. The console ran for
+    // less than a second, so all of the time since the start is made up for.
     let again = open(&mut store, Model::Ngpc, &game, true, NOW + 100);
-    assert_eq!(again.system.ngp_boot_record()[8..16], 91u64.to_be_bytes());
+    assert_eq!(again.system.ngp_boot_record()[8..16], 100u64.to_be_bytes());
 }
 
 #[test]
@@ -271,7 +288,7 @@ fn a_member_of_another_model_or_cartridge_is_refused_by_the_open() {
     // A flash member offered to a session with no cartridge.
     let key = ngp_cartridge_key(Some(&game_a())).unwrap();
     let loaded = store.load(Model::Ngpc as u8, key).unwrap();
-    let wrong = ngp_open_saves(Model::Ngpc, None, &loaded, NgpRtcChoice::Fixed(CALENDAR));
+    let wrong = ngp_open_saves(Model::Ngpc, None, &loaded, ClockChoice::Fixed(WALL));
     assert_eq!(wrong.err(), Some(NgpOpenError::NoCartridge));
     // The Pocket profile offered to the Color model.
     let mut mono = open(&mut store, Model::Ngp, &game_a(), false, NOW);
@@ -282,7 +299,117 @@ fn a_member_of_another_model_or_cartridge_is_refused_by_the_open() {
         Model::Ngpc,
         Some(&game_a()),
         &loaded,
-        NgpRtcChoice::Fixed(CALENDAR),
+        ClockChoice::Fixed(WALL),
     );
     assert_eq!(wrong.err(), Some(NgpOpenError::Model));
+}
+
+/// The clock part of the durable profile: its anchor and the chip.
+fn saved_clock(store: &mut Store<MemFiles>, game: &Cartridge) -> (u64, Backup) {
+    let key = ngp_cartridge_key(Some(game)).unwrap();
+    let loaded = store.load(Model::Ngpc as u8, key).unwrap();
+    let (body, _) = ProfileBody::open(&loaded.profile.unwrap()).unwrap();
+    (body.anchor, body.rtc)
+}
+
+fn calendar(s: &Session) -> [u8; 7] {
+    s.system.ngp_rtc_view().calendar
+}
+
+#[test]
+fn a_pause_is_made_up_for_and_fast_forward_leaves_no_anchor_in_the_future() {
+    let mut store = Store::new(MemFiles::default());
+    let mut a = open(&mut store, Model::Ngpc, &game_a(), false, NOW);
+    run(&mut a.system, 3 * SECOND);
+    // Three seconds of play in two hours of the host.
+    assert_eq!(
+        save(&mut store, &mut a, NOW + 7200),
+        Some(Pumped::Committed)
+    );
+    assert_eq!(saved_clock(&mut store, &game_a()).0, NOW + 3);
+    let again = open(&mut store, Model::Ngpc, &game_a(), false, NOW + 7200);
+    assert_eq!(calendar(&again)[..6], [0x24, 0x06, 0x15, 0x12, 0x29, 0x59]);
+
+    // Three seconds of play in one of the host.
+    let mut store = Store::new(MemFiles::default());
+    let mut a = open(&mut store, Model::Ngpc, &game_a(), false, NOW);
+    run(&mut a.system, 3 * SECOND);
+    assert_eq!(save(&mut store, &mut a, NOW + 1), Some(Pumped::Committed));
+    assert_eq!(saved_clock(&mut store, &game_a()).0, NOW + 1);
+}
+
+#[test]
+fn a_guest_that_sets_its_date_is_not_corrected_at_the_next_start() {
+    let mut store = Store::new(MemFiles::default());
+    // The hour becomes 20, and then a byte of work RAM makes the profile dirty.
+    let mut program = vec![0xf1, 0x94, 0, 0, 0x20];
+    program.extend(writes(0, 0xa5));
+    let game = cartridge(cart(b"TOPEMU CLOCK", &program));
+    let mut a = open(&mut store, Model::Ngpc, &game, false, NOW);
+    run(&mut a.system, 16_384);
+    assert_eq!(a.system.ngp_rtc_view().date_writes, 1);
+    // Two hours of pause came before the guest set its date.
+    assert_eq!(
+        save(&mut store, &mut a, NOW + 7200),
+        Some(Pumped::Committed)
+    );
+    assert_eq!(saved_clock(&mut store, &game).0, NOW + 7200);
+    let again = open(&mut store, Model::Ngpc, &game, false, NOW + 7200);
+    assert_eq!(calendar(&again)[3], 0x20);
+}
+
+#[test]
+fn a_fixed_date_leaves_the_saved_clock_as_it_was() {
+    let fixed = ClockChoice::Fixed(CivilTime::Y2000);
+    let mut store = Store::new(MemFiles::default());
+    let mut a = open(&mut store, Model::Ngpc, &game_a(), false, NOW);
+    run(&mut a.system, 16_384);
+    save(&mut store, &mut a, NOW);
+    let before = saved_clock(&mut store, &game_a());
+
+    let mut b = open_at(&mut store, Model::Ngpc, &game_b(), false, fixed);
+    assert_eq!(calendar(&b), [0, 1, 1, 0, 0, 0, 6]);
+    run(&mut b.system, 2 * SECOND);
+    assert_eq!(
+        save(&mut store, &mut b, NOW + 900),
+        Some(Pumped::Committed),
+        "the work RAM is saved"
+    );
+    assert_eq!(saved_clock(&mut store, &game_a()), before);
+    // The player's own clock goes on.
+    let again = open(&mut store, Model::Ngpc, &game_a(), false, NOW + 3600);
+    assert_eq!(again.system.ngp_peek(0x4001), 0xb5);
+    assert_eq!(calendar(&again)[..6], [0x24, 0x06, 0x15, 0x11, 0x29, 0x59]);
+}
+
+#[test]
+fn a_profile_first_written_under_a_fixed_date_has_no_clock_to_go_on_from() {
+    let fixed = ClockChoice::Fixed(CivilTime::Y2000);
+    let mut store = Store::new(MemFiles::default());
+    let mut a = open_at(&mut store, Model::Ngpc, &game_b(), false, fixed);
+    run(&mut a.system, 2 * SECOND);
+    assert_eq!(save(&mut store, &mut a, NOW), Some(Pumped::Committed));
+    assert_eq!(saved_clock(&mut store, &game_b()).0, 0);
+    let mut b = open(&mut store, Model::Ngpc, &game_a(), false, NOW + 60);
+    assert_eq!(b.system.ngp_peek(0x4001), 0xb5, "the work RAM is there");
+    assert_eq!(calendar(&b)[..6], [0x24, 0x06, 0x15, 0x10, 0x29, 0x59]);
+    run(&mut b.system, 16_384);
+    save(&mut store, &mut b, NOW + 60);
+    assert_eq!(saved_clock(&mut store, &game_a()).0, NOW + 60);
+}
+
+#[test]
+fn an_entered_date_replaces_the_saved_one_and_is_saved() {
+    let mut store = Store::new(MemFiles::default());
+    let mut a = open(&mut store, Model::Ngpc, &game_b(), false, NOW);
+    run(&mut a.system, 16_384);
+    save(&mut store, &mut a, NOW);
+    let entered = ClockChoice::Entered(CivilTime::Y2000);
+    let mut b = open_at(&mut store, Model::Ngpc, &game_a(), false, entered);
+    assert_eq!(calendar(&b), [0, 1, 1, 0, 0, 0, 6]);
+    run(&mut b.system, 16_384);
+    save(&mut store, &mut b, NOW + 500);
+    assert_eq!(saved_clock(&mut store, &game_a()).0, NOW + 500);
+    let again = open(&mut store, Model::Ngpc, &game_a(), false, NOW + 560);
+    assert_eq!(calendar(&again)[..6], [0, 1, 1, 0, 1, 0]);
 }

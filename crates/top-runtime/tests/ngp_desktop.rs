@@ -12,9 +12,8 @@ use top_host_api::{
 };
 use top_runtime::{
     ConsoleOff, NgpDesktop, NgpLaunch, RuntimeSession,
-    ngp_desktop::{FIXED_CALENDAR, cartridge},
+    ngp_desktop::{FIXED_CLOCK, cartridge},
 };
-use top_session::NgpRtcChoice;
 
 const BIOS_LEN: usize = 0x1_0000;
 
@@ -51,7 +50,7 @@ fn launch(image: Vec<u8>) -> NgpLaunch {
         model: top_content::firmware::ngp::Role::Ngpc,
         bios: Some(bios().into()),
         cartridge: Some(cartridge(image)),
-        rtc: NgpRtcChoice::Fixed(FIXED_CALENDAR),
+        clock: FIXED_CLOCK,
         factory: false,
     }
 }
@@ -211,7 +210,7 @@ fn stock_launch(model: top_content::firmware::ngp::Role, sha1: &str) {
         model,
         bios: Some(bios.clone().into()),
         cartridge: Some(cartridge(cooperative_cart())),
-        rtc: NgpRtcChoice::Fixed(FIXED_CALENDAR),
+        clock: FIXED_CLOCK,
         factory: false,
     };
     let dir = tempfile::tempdir().unwrap();

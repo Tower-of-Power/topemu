@@ -15,8 +15,32 @@
 //! Each running minute carry compares the selected fields with the live
 //! calendar after rollover. A match while armed raises [`Rtc::line`] until the
 //! next disarm. `top-core::ngp` routes that line to INT0.
+//!
+//! Each guest write to `$91–97` counts in [`Rtc::date_writes`], whatever its
+//! value. The session compares the count to see that the guest set its date
+//! (ADR-0069 K3). The guest cannot read it.
 use crate::TICKS_PER_SECOND;
 use top_state::{MemBlock, Pod, StateError, Stateful};
+use top_time::civil::CivilTime;
+
+/// The calendar of `date` in `$91–97` layout: BCD year, month, day, hour,
+/// minute and second, then the leap counter over the weekday. The console keeps
+/// two digits of the year. A date before 2000 gives [`FIXED`].
+#[must_use]
+pub fn calendar(date: CivilTime) -> [u8; 7] {
+    let date = date.max(CivilTime::Y2000).civil();
+    // Below 100.
+    let year = u8::try_from(date.year % 100).unwrap_or(0);
+    [
+        to_bcd(year),
+        to_bcd(date.month),
+        to_bcd(date.day),
+        to_bcd(date.hour),
+        to_bcd(date.minute),
+        to_bcd(date.second),
+        ((year % 4) << 4) | date.weekday,
+    ]
+}
 
 /// The BOOTIO1 fixed seed is Saturday, 2000-01-01. No host clock in the board.
 pub const FIXED: [u8; 7] = [0, 1, 1, 0, 0, 0, 6];
@@ -40,6 +64,53 @@ pub struct Rtc {
     /// The INT0 level held by a latched match (U-1322).
     #[id(6)]
     line: bool,
+    /// Guest writes to the calendar bytes since power-on.
+    #[id(7)]
+    date_writes: u64,
+}
+
+/// `NRTC` v2, before the count of date writes. Files only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+pub struct RtcV2 {
+    #[id(1)]
+    control: u8,
+    #[id(2)]
+    fields: [u8; 7],
+    #[id(3)]
+    next: u64,
+    #[id(4)]
+    alarm: [u8; 4],
+    #[id(5)]
+    selected: u8,
+    #[id(6)]
+    line: bool,
+}
+
+impl From<Rtc> for RtcV2 {
+    fn from(rtc: Rtc) -> Self {
+        Self {
+            control: rtc.control,
+            fields: rtc.fields,
+            next: rtc.next,
+            alarm: rtc.alarm,
+            selected: rtc.selected,
+            line: rtc.line,
+        }
+    }
+}
+
+impl From<RtcV2> for Rtc {
+    fn from(old: RtcV2) -> Self {
+        Self {
+            control: old.control,
+            fields: old.fields,
+            next: old.next,
+            alarm: old.alarm,
+            selected: old.selected,
+            line: old.line,
+            date_writes: 0,
+        }
+    }
 }
 
 impl Rtc {
@@ -52,6 +123,7 @@ impl Rtc {
             alarm: [0; 4],
             selected: 0,
             line: false,
+            date_writes: 0,
         }
     }
     /// Rebuild the device from battery contents. The deadline counts from cut zero.
@@ -66,6 +138,7 @@ impl Rtc {
             alarm: backup.alarm,
             selected: backup.selected,
             line: backup.line,
+            date_writes: 0,
         }
     }
     /// The battery contents at the exclusive cut: everything the profile
@@ -111,6 +184,11 @@ impl Rtc {
     pub const fn calendar(&self) -> [u8; 7] {
         self.fields
     }
+    /// How many times the guest wrote a calendar byte since power-on.
+    #[must_use]
+    pub const fn date_writes(&self) -> u64 {
+        self.date_writes
+    }
     #[must_use]
     pub fn read(self, addr: u8) -> u8 {
         match addr {
@@ -130,7 +208,10 @@ impl Rtc {
                     self.line = false;
                 }
             }
-            0x91..=0x97 => self.fields[usize::from(addr - 0x91)] = value,
+            0x91..=0x97 => {
+                self.fields[usize::from(addr - 0x91)] = value;
+                self.date_writes = self.date_writes.wrapping_add(1);
+            }
             0x98..=0x9b => {
                 let field = usize::from(addr - 0x98);
                 self.alarm[field] = value;
@@ -426,7 +507,7 @@ impl Stateful for Rtc {
     type Scalars = Self;
     type Config = ();
     const CHUNK: [u8; 4] = *b"NRTC";
-    const VERSION: u16 = 2;
+    const VERSION: u16 = 3;
     fn config(&self) -> &() {
         &()
     }
@@ -449,6 +530,45 @@ impl Stateful for Rtc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_calendar_is_bcd_with_the_leap_counter_over_the_weekday() {
+        let at = |seconds| calendar(CivilTime::new(seconds).unwrap());
+        // Saturday 2026-12-19 08:05:09: 26 % 4 = 2, weekday 6.
+        assert_eq!(
+            at(1_797_667_509),
+            [0x26, 0x12, 0x19, 0x08, 0x05, 0x09, 0x26]
+        );
+        // Thursday 2024-02-29 23:59:59: a leap year has counter zero.
+        assert_eq!(
+            at(1_709_251_199),
+            [0x24, 0x02, 0x29, 0x23, 0x59, 0x59, 0x04]
+        );
+        assert_eq!(calendar(CivilTime::Y2000), FIXED);
+        // The console cannot say a year before 2000, and says 2100 as 00.
+        assert_eq!(calendar(CivilTime::MIN), FIXED);
+        assert_eq!(at(4_102_444_800)[..6], FIXED[..6]);
+        for date in [CivilTime::MIN, CivilTime::MAX] {
+            assert!(valid_seed(calendar(date)));
+        }
+    }
+
+    #[test]
+    fn only_a_guest_write_of_the_calendar_counts() {
+        let mut rtc = Rtc::new(FIXED);
+        for addr in [0x90, 0x98, 0x9b] {
+            rtc.write(addr, 3);
+        }
+        rtc.second();
+        rtc.elapse(100_000);
+        assert_eq!(rtc.date_writes(), 0);
+        // The same value again is a write too.
+        let year = rtc.read(0x91);
+        rtc.write(0x91, year);
+        rtc.write(0x97, 0);
+        assert_eq!(rtc.date_writes(), 2);
+        assert_eq!(Rtc::restore(&rtc.backup(0)).date_writes(), 0);
+    }
 
     #[test]
     fn seed_validation_checks_each_field() {

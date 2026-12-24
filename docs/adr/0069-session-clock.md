@@ -207,6 +207,10 @@ pub fn resolve(
 - S9. `Fixed` **saves nothing of the clock.** The clock part of the save stays as
   it was before the session, with its stamp. The GBA does this today. So a player
   can try a fixed date and get their own clock back.
+  *Note, 2026-12-24 (with step 4):* a format that keeps the clock in one file with
+  other data has to write something on the first save. The Neo Geo Pocket writes
+  the stamp 0 there, which means "no clock was saved": the next start with `Host`
+  takes `now` and keeps the rest of the file.
 
 *Rejected: one counter in the kernel that all chips read.* Chips stop, divide,
 halt their registers and get set by the guest, each in its own way. A shared
