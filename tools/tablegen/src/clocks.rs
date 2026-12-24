@@ -347,6 +347,7 @@ fn rounds(
 }
 
 /// Instruction and operands as printed, and the clocks to add to the row.
+#[allow(clippy::too_many_lines)] // One table: a row for each instruction.
 fn row_of(form: &Form, path: &str) -> Result<(String, String, i32)> {
     let name = form
         .name

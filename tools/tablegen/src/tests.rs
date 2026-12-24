@@ -419,9 +419,12 @@ fn the_scc68070_section_hashes_the_whole_tree_and_the_m68000_skips_its_directory
     let fixture = LockFixture::new("m68000");
     let chip = fixture.0.join("crates/top-m68000");
     let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/top-m68000");
-    for input in ["scc68070.json", "scc68070.actions.txt"] {
+    for input in ["scc68070.json", "scc68070.actions.txt", "scc68070.long.txt"] {
         std::fs::copy(repo.join(input), chip.join(input)).unwrap();
     }
+    let clocks = "docs/specs/cdi/scc68070-clocks.tsv";
+    std::fs::create_dir_all(fixture.0.join("docs/specs/cdi")).unwrap();
+    std::fs::copy(repo.join("../..").join(clocks), fixture.0.join(clocks)).unwrap();
     let own = chip
         .join(crate::scc68070::directory().unwrap())
         .join("mod.rs");
