@@ -13,7 +13,8 @@
 //!    the return address and the error code. The format of the gate gives the
 //!    width of each slot, that of the error code too \[1, figure 9-5]. The room
 //!    for all of it is checked before anything is written, slot by slot: with a
-//!    16-bit stack the frame wraps between slots (`inferred`, U-4731).
+//!    16-bit stack the frame wraps between slots (`inferred`, U-4731). Its pages
+//!    are checked after the limit of the new code segment (`inferred`).
 //! 4. **Flags**: `TF` and `NT` become 0, and `IF` too behind an interrupt gate.
 //!    The image on the stack has `RF` set for a fault \[1, 12.3], which only a
 //!    32-bit frame can hold.
@@ -31,11 +32,12 @@ use top_x86::Width;
 use super::far::{Stack, check, enter, width};
 use super::{Checked, Effect, Execution, Exit, Step};
 use crate::access::{Fault, Port};
-use crate::bus::{Bus, Purpose};
+use crate::bus::Bus;
 use crate::decode::Instruction;
 use crate::descriptor::{Descriptor, Kind};
 use crate::exception::{Exception, gate_error};
 use crate::regs::{IF, Mode, NT, RF, Registers, Seg, TF, gpr};
+use crate::translate::Tlb;
 
 /// An event that calls an interrupt procedure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,10 +54,17 @@ pub(crate) struct Call {
 }
 
 /// Deliver an event through the interrupt table of protected mode. Any result
-/// but [`Step::Done`] changes no register.
-pub(crate) fn call<B: Bus>(registers: &mut Registers, port: &mut Port<'_, B>, call: &Call) -> Step {
+/// but [`Step::Done`] changes no
+/// register but `CR2`, by a page fault.
+pub(crate) fn call<B: Bus>(
+    registers: &mut Registers,
+    tlb: &mut Tlb,
+    port: &mut Port<'_, B>,
+    call: &Call,
+) -> Step {
     let mut execution = Execution {
         registers,
+        tlb,
         port,
         instruction: Instruction::NONE,
         effect: Effect::None,
@@ -83,10 +92,13 @@ impl<B: Bus> Execution<'_, '_, B> {
         let gate = descriptor.gate();
 
         let external = |exit| match exit {
-            Exit::Fault(Fault { exception, code }) => Exit::Fault(Fault {
-                exception,
-                code: code | u16::from(call.external),
-            }),
+            // The code of a page fault has other bits.
+            Exit::Fault(Fault { exception, code }) if exception != Exception::PageFault => {
+                Exit::Fault(Fault {
+                    exception,
+                    code: code | u16::from(call.external),
+                })
+            }
             other => other,
         };
         let refuse = |passed, exception| check(passed, exception, gate.selector).map_err(external);
@@ -128,19 +140,16 @@ impl<B: Bus> Execution<'_, '_, B> {
         ];
         let first = if inner { 0 } else { 2 };
         let last = if error.is_some() { 6 } else { 5 };
-        let mut frame = [None; 6];
-        for slot in &mut frame[first..last] {
-            *slot = Some(stack.push_slot(size)?);
+        let mut slots = [0; 6];
+        for slot in &mut slots[first..last] {
+            *slot = stack.push_slot(size)?;
         }
         enter(&code, gate.offset)?;
+        let frame = self.frame(&slots[first..last], size, !inner && level == 3)?;
 
-        let segment = entry.map(|entry| self.accept(entry, level));
-        let code = self.accept(code, level);
-        for (slot, value) in frame.into_iter().zip(values) {
-            if let Some(slot) = slot {
-                self.store(slot, value, size);
-            }
-        }
+        let segment = entry.map(|entry| self.accept(entry, level)).transpose()?;
+        let code = self.accept(code, level)?;
+        self.fill(&frame, &values[first..last], size);
         let segment = segment.unwrap_or(stack.segment);
         self.switch_level(level, code, segment, stack.pointer);
         self.registers.eip = gate.offset;
@@ -161,9 +170,9 @@ impl<B: Bus> Execution<'_, '_, B> {
         let offset = 8 * u16::from(call.vector);
         refuse(offset + 7 <= table.limit, Exception::GeneralProtection)?;
         let at = table.base.wrapping_add(offset.into());
-        let low = self.port.read(at, Width::Dword, Purpose::System);
+        let low = self.read_system(at, Width::Dword)?;
         let at = at.wrapping_add(4);
-        let high = self.port.read(at, Width::Dword, Purpose::System);
+        let high = self.read_system(at, Width::Dword)?;
         let descriptor = Descriptor { low, high };
         let gate = matches!(
             descriptor.kind(),

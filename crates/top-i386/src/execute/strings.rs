@@ -122,14 +122,14 @@ impl<B: Bus> Execution<'_, '_, B> {
         Ok(())
     }
 
-    fn string_source(&self, width: Width, address_width: Width) -> Checked<Target> {
+    fn string_source(&mut self, width: Width, address_width: Width) -> Checked<Target> {
         let segment = self.instruction.prefixes.segment.unwrap_or(Seg::Ds);
         let offset = self.registers.general(gpr::ESI as u8, address_width);
         self.locate(segment, offset, width, Intent::Read)
     }
 
     fn string_destination(
-        &self,
+        &mut self,
         width: Width,
         address_width: Width,
         intent: Intent,

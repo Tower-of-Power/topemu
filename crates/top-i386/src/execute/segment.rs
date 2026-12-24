@@ -8,7 +8,8 @@
 //!    while it accesses a descriptor. That one locked sequence covers the
 //!    reads and the write of the accessed or busy bit, that both halves are
 //!    always read, the lower first, and that the write is one byte wide and
-//!    left out when the bit is already set, are `inferred`.
+//!    left out when the bit is already set, are `inferred`. A page fault in the
+//!    table can end it at any access.
 //! 3. **Data segments** \[1, `MOV`]: a null selector loads and makes the
 //!    register unusable. The other checks, in order: table limit; a data
 //!    segment or readable code; the larger of `CPL` and `RPL` not above the
@@ -32,7 +33,7 @@ use top_x86::Width;
 
 use super::{Checked, Execution, Exit};
 use crate::access::Fault;
-use crate::bus::{Bus, Purpose};
+use crate::bus::Bus;
 use crate::descriptor::{Descriptor, Kind, Selector};
 use crate::exception::Exception;
 use crate::regs::{Mode, Seg, Segment};
@@ -63,24 +64,24 @@ impl<B: Bus> Execution<'_, '_, B> {
     /// Linear address and content of the table entry that a selector names,
     /// if it is inside its table. Entry 0 of the global table counts too: the
     /// caller refuses the null selector.
-    pub(super) fn descriptor(&mut self, selector: Selector) -> Option<(u32, Descriptor)> {
+    pub(super) fn descriptor(&mut self, selector: Selector) -> Checked<Option<(u32, Descriptor)>> {
         let r = &self.registers;
         let (base, limit) = if selector.local() {
             if r.ldtr.kind() != Kind::Ldt {
-                return None;
+                return Ok(None);
             }
             (r.ldtr.base, r.ldtr.limit)
         } else {
             (r.gdtr.base, r.gdtr.limit.into())
         };
         if !selector.within(limit) {
-            return None;
+            return Ok(None);
         }
         let entry = base.wrapping_add(selector.offset().into());
-        let low = self.port.read(entry, Width::Dword, Purpose::System);
+        let low = self.read_system(entry, Width::Dword)?;
         let high = entry.wrapping_add(4);
-        let high = self.port.read(high, Width::Dword, Purpose::System);
-        Some((entry, Descriptor { low, high }))
+        let high = self.read_system(high, Width::Dword)?;
+        Ok(Some((entry, Descriptor { low, high })))
     }
 
     /// Set bits in the access byte of a table entry. Returns the segment that
@@ -90,15 +91,15 @@ impl<B: Bus> Execution<'_, '_, B> {
         (entry, descriptor): (u32, Descriptor),
         selector: Selector,
         bits: u8,
-    ) -> Segment {
+    ) -> Checked<Segment> {
         let mut segment = descriptor.segment(selector);
         if segment.access & bits != bits {
             segment.access |= bits;
             let at = entry.wrapping_add(ACCESS_BYTE);
             let access = segment.access.into();
-            self.port.write(at, access, Width::Byte, Purpose::System);
+            self.write_system(at, access, Width::Byte)?;
         }
-        segment
+        Ok(segment)
     }
 
     /// Whether the running code may use a descriptor through a selector.
@@ -137,7 +138,7 @@ impl<B: Bus> Execution<'_, '_, B> {
             segment.access = 0;
             return Ok(segment);
         }
-        let Some((entry, descriptor)) = self.descriptor(selector) else {
+        let Some((entry, descriptor)) = self.descriptor(selector)? else {
             return Err(invalid);
         };
         let level = self.registers.cpl();
@@ -161,7 +162,7 @@ impl<B: Bus> Execution<'_, '_, B> {
         if !descriptor.present() {
             return Err(names(absent, selector));
         }
-        Ok(self.mark((entry, descriptor), selector, ACCESSED))
+        self.mark((entry, descriptor), selector, ACCESSED)
     }
 }
 

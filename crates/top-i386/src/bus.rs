@@ -76,8 +76,8 @@ pub struct Cycle {
 /// it. Each part runs from its lowest address up. This is the order of the
 /// 386EX (`single-source (SingleStepTests)`, U-4721).
 ///
-/// The addresses are not masked: with paging on, the caller translates each
-/// page of an operand that crosses a page boundary.
+/// The addresses are not masked, and they go on behind a page boundary: the
+/// caller replaces those of the second page.
 pub fn cycles(address: u32, bytes: u32) -> impl Iterator<Item = Cycle> {
     let low = bytes.min(4 - address % 4);
     run(address.wrapping_add(low), bytes - low).chain(run(address, low))
