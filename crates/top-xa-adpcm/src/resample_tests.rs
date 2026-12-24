@@ -5,7 +5,7 @@ extern crate std;
 
 use std::vec::Vec;
 
-use crate::resample::{OUTPUT_HZ, Resampler};
+use crate::resample::{OUTPUT_HZ, Resampler, rows};
 use crate::{RATE_HIGH_HZ, RATE_LOW_HZ};
 
 const RATES: [(bool, u32); 2] = [(false, RATE_HIGH_HZ), (true, RATE_LOW_HZ)];
@@ -61,5 +61,34 @@ fn a_tone_keeps_its_shape() {
                 assert!((left + right).abs() <= 1);
             }
         }
+    }
+}
+
+/// The position is kept when the rate changes, and so is the history.
+#[test]
+fn a_change_of_rate_keeps_the_position() {
+    let mut resampler = Resampler::SILENT;
+    let mut count = |low: bool| resampler.push([1000; 2], low).as_slice().len();
+    // Outputs at 0 and 6 sevenths; the next is 5 sevenths into the next pair.
+    assert_eq!(count(false), 2);
+    // At 5; at 1 and 4; at 0, 3 and 6; then at 2, before the next at 8.
+    assert_eq!([count(true), count(true), count(true)], [1, 2, 3]);
+    assert_eq!(count(false), 1);
+    for _ in 0..64 {
+        resampler.push([1000; 2], true);
+    }
+    for output in resampler.push([1000; 2], false).as_slice() {
+        assert_eq!(*output, [1000; 2]);
+    }
+}
+
+/// Each row sums to one, and full-scale samples with its signs fit the sum.
+#[test]
+fn the_rows_cannot_overflow() {
+    for row in &rows::ROWS {
+        let row = row.map(i32::from);
+        assert_eq!(row.iter().sum::<i32>(), 1 << 14);
+        let largest = row.iter().map(|c| i64::from(c.abs())).sum::<i64>() << 15;
+        assert!(largest + (1 << 13) <= i64::from(i32::MAX));
     }
 }

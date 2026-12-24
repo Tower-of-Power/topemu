@@ -17,10 +17,11 @@
 //! 2. **Filter.** An output is the sum over 64 source pairs of a row of
 //!    `ROWS[phase]` in Q14, rounded to nearest with halves upwards. The rows
 //!    sample a sinc with its first zero at one source pair, under a Kaiser
-//!    window (`tools/xa_resampler_coefficients.py`). Tones up to 17 kHz, the
-//!    bandwidth of levels A and B in \[1] IV.1, stay within 0.001 dB and
-//!    their images are more than 73 dB down; at the low rate the same holds
-//!    for 8.5 kHz. Each row sums to one, so a constant is unchanged.
+//!    window (`tools/xa_resampler_coefficients.py`). By the response of the
+//!    rows, tones up to 17 kHz, the bandwidth of levels A and B in \[1]
+//!    IV.1, stay within 0.001 dB and their images are more than 73 dB down;
+//!    at the low rate the same holds for 8.5 kHz. Each row sums to one, so
+//!    a constant is unchanged.
 //! 3. **Result width.** The result is not clamped, since a full-scale step
 //!    overshoots 16 bits. The mixer that adds the sources clamps once.
 //! 4. **Delay.** The output lags the source by 32 source pairs.
@@ -43,7 +44,7 @@
 use top_state::pod_struct;
 
 #[path = "resample_rows.rs"]
-mod rows;
+pub(crate) mod rows;
 
 /// The rate this module converts to, in hertz.
 pub const OUTPUT_HZ: u32 = 44_100;
@@ -77,7 +78,7 @@ impl Outputs {
 pub struct Resampler {
     /// The window, oldest pair first.
     history: [[i16; 2]; TAPS],
-    /// Position of the next output, below [`PHASES`] times a small number.
+    /// Position of the next output; below [`PHASES`] between calls.
     phase: u32,
 }
 
@@ -111,7 +112,7 @@ impl Resampler {
             outputs.count += 1;
             self.phase += step;
         }
-        self.phase = self.phase.saturating_sub(PHASES);
+        self.phase %= PHASES;
         outputs
     }
 

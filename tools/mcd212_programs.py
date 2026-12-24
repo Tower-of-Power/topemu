@@ -194,6 +194,25 @@ def programs():
         .line_lists(0, [[0x78000000], [0x78000003], [0x7800000B], [0x60000000, 0x30000000 | DCA]])
         .picture(a, noise, 15)
     )
+    # Lines with blank edges: the cursor counts from the first shown position.
+    tests = [(0, 3), (2, 4), (4, 5), (6, 6), (12, 13), (14, 14), (5, 0), (1, 11)]
+    mattes = [0x900020, 0x910040, 0x800060, 0x810080, 0x9000A0, 0x9100C0, 0x8000E0, 0x810100]
+    rows = [[reload_video(a), 0xC1000000 | two << 8 | one] for one, two in tests]
+    rows[1].append(0xCD0142C8)
+    rows[5].append(0xCD014064)
+    yield (
+        Program("blank_edges_and_every_test", csr=0x2, ddr=(0x200, 0))
+        .field_lists(
+            table(range(4), 16)
+            + [0xCF000000 | row << 16 | 0xA5C3 >> row % 3 for row in range(16)]
+            + [(0xD0 + i) << 24 | value for i, value in enumerate(mattes)]
+            + [0xC0000303, 0xC4808080, 0xC77C7C7C, 0xDB00003F, 0xCD014064, 0xCE80800D],
+            [0xC6404040, 0xC97C7C7C, 0xDC000028],
+        )
+        .line_lists(0, rows)
+        .words(a, [0x05860107, 0x88400922, 0x95107790, 0x00000000])
+        .picture(b, noise, 17)
+    )
 
 
 # --- Second model ---------------------------------------------------------
@@ -325,7 +344,7 @@ class Chip:
                 if runs:
                     pair = [entry & 7 for entry in pair]
             else:
-                pair = [byte if code == 1 else byte & 127] * 2
+                pair = [byte if code == 1 and not runs else byte & 127] * 2
             pixels = []
             for entry in pair:
                 stored = self.table[base + entry]
