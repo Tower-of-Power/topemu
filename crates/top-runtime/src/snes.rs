@@ -717,4 +717,46 @@ mod tests {
             "{woven:?} {repeated}"
         );
     }
+
+    #[test]
+    fn a_rewound_interlaced_picture_scales_like_a_live_one() {
+        use crate::{Command, Event, Runtime, tests::VirtualClock};
+        use top_gfx::{FramePacket, deinterlace::Interlace};
+        use top_host_api::Parity;
+
+        let rom = interlace_switching_lorom(&[1; 32]);
+        let (rt, mut frames) = Runtime::spawn(VirtualClock::default(), None, move |_| {
+            let opts = SnesLoadOptions::default();
+            let built = build_snes_session_from_bytes(&rom, &opts, &SnesLaunch::default());
+            Ok(built.unwrap().0)
+        })
+        .unwrap();
+        frames.interlace = Interlace::Weave;
+        let send = |command| {
+            rt.send(1, command).unwrap();
+            loop {
+                if let Event::Command { result, .. } = rt.events().recv().unwrap() {
+                    result.unwrap();
+                    break;
+                }
+            }
+        };
+        let mut shown = || {
+            let Some(FramePacket::Software(frame)) = frames.take() else {
+                panic!("the runtime has no picture");
+            };
+            let picture = frame.as_frame();
+            assert_ne!(picture.field.unwrap().parity, Parity::Progressive);
+            let shown = (picture.height, frame.integer_lines());
+            frames.recycle(frame);
+            shown
+        };
+        for _ in 0..8 {
+            send(Command::RunField);
+        }
+        assert_eq!(shown(), (448, 448));
+        send(Command::Rewind { fields: 1 });
+        assert_eq!(shown(), (448, 448));
+        rt.shutdown().unwrap();
+    }
 }

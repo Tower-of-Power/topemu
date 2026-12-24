@@ -732,12 +732,6 @@ impl RuntimeSession for top_session::SnesSession {
         self.gun_geometry()
     }
 
-    /// The runtime doubles the lines of a field, so an interlaced picture
-    /// scales by the same line count as a progressive one.
-    fn active_lines(&self) -> Option<u32> {
-        Some(self.av_info().height)
-    }
-
     fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
         Some(self.cheats())
     }
@@ -806,6 +800,8 @@ impl RuntimeSession for top_session::SnesSession {
         top_host_api::PortSet::device(self, 1)
     }
 
+    /// The runtime doubles the lines of a field, so an interlaced picture
+    /// scales by the same line count as a progressive one.
     fn active_lines(&self) -> Option<u32> {
         Some(self.av_info().height)
     }
