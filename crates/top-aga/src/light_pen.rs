@@ -79,8 +79,7 @@ impl LightPen {
         self.pin_high = pin_high;
     }
 
-    const fn read_position(&self, beam: &Counter, bplcon0: u16, beamcon0: u16) -> Counter {
-        let mut position = *beam;
+    const fn read_position(self, mut position: Counter, bplcon0: u16, beamcon0: u16) -> Counter {
         if self.latched && bplcon0 & LPEN != 0 && beamcon0 & LPENDIS == 0 {
             position.line = self.line;
             position.clock = self.clock;
@@ -97,13 +96,13 @@ impl LightPen {
         bplcon0: u16,
         beamcon0: u16,
     ) -> u16 {
-        self.read_position(beam, bplcon0, beamcon0).vposr(standard)
+        self.read_position(*beam, bplcon0, beamcon0).vposr(standard)
     }
 
     /// `VHPOSR` at the caller's beam read edge.
     #[must_use]
     pub const fn vhposr(&self, beam: &Counter, bplcon0: u16, beamcon0: u16) -> u16 {
-        self.read_position(beam, bplcon0, beamcon0).vhposr()
+        self.read_position(*beam, bplcon0, beamcon0).vhposr()
     }
 }
 
