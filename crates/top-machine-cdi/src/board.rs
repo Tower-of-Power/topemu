@@ -145,10 +145,11 @@ pub struct Attenuator {
 }
 
 impl Attenuator {
-    /// Open, with no attenuation.
+    /// Each side goes to its own output with no attenuation, and not to the
+    /// other one (`choice`, U-4679).
     pub const RESET: Self = Self {
         muted: false,
-        steps: [0; 4],
+        steps: [0, slave::ATTENUATION_SILENT, 0, slave::ATTENUATION_SILENT],
     };
 }
 
