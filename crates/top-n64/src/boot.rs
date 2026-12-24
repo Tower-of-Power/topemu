@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Direct boot: the console as the PIF boot ROM leaves it, for a start
-//! without that ROM.
+//! The two ways to start the console: through the PIF boot ROM ([`full`]), or
+//! as that ROM leaves the console ([`direct`]), for a start without it.
 //!
 //! The boot ROM sets up the processor and a few devices, copies the
 //! cartridge's own boot code to signal processor memory, lets the PIF check
@@ -57,15 +57,14 @@ pub const DEVICES: [(u32, u32); 7] = [
     (0x0450_0004, 0),
 ];
 
-/// Offset in PIF RAM of the word that tells the boot ROM about the cartridge.
-/// Its two lower bytes are the two seeds that the chip sends. All known chips
-/// send the same one twice (`doc-verified` \[6]).
-const CARTRIDGE_WORD: usize = 0x24;
-/// Bit of that word for the version of the PIF, which its firmware always
-/// sets (`doc-verified` \[19], `start`).
-const PIF_VERSION: u32 = 1 << 18;
+/// Bytes of the boot ROM (`doc-verified` \[6], "Internal ROMs and RAM").
+pub const BOOT_ROM_BYTES: usize = 1984;
 
-/// Why a cartridge does not start without the boot ROM.
+/// Bytes at the start of a cartridge that the console reads before its
+/// program: the header and the boot code.
+pub const START_BYTES: usize = BOOT_CODE_OFFSET + BOOT_CODE_BYTES;
+
+/// Why a cartridge does not start.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Refusal {
     /// See [`needs_boot_rom`]. The full boot path starts this cartridge.
@@ -84,6 +83,29 @@ pub const fn needs_boot_rom(cic: Cic) -> bool {
     matches!(cic, Cic::Nus6105)
 }
 
+/// The chip that a cartridge has, and its boot code.
+fn chip(cartridge: &[u8; START_BYTES]) -> Result<(Cic, &[u8; BOOT_CODE_BYTES]), Refusal> {
+    cartridge
+        .last_chunk::<BOOT_CODE_BYTES>()
+        .and_then(|code| Some((Cic::recognise(code)?, code)))
+        .ok_or(Refusal::UnknownBootCode)
+}
+
+/// Switches the console on with a cartridge whose first 4 KiB are given. The
+/// processor of [`Cpu::new`] then starts in the boot ROM, which the machine
+/// puts into [`crate::board::ProcessorBus::boot_rom`]. Returns the chip that
+/// the cartridge has.
+///
+/// # Errors
+///
+/// Returns [`Refusal::UnknownBootCode`] when no known chip belongs to the
+/// cartridge. Nothing has changed then.
+pub fn full(board: &mut Board, cartridge: &[u8; START_BYTES]) -> Result<Cic, Refusal> {
+    let (cic, _) = chip(cartridge)?;
+    board.pif.power_on(Some(cic));
+    Ok(cic)
+}
+
 /// Puts a console that was just switched on into the state in which the boot
 /// code of the cartridge starts. `cartridge` is its first 4 KiB. Returns the
 /// chip that the cartridge has.
@@ -96,20 +118,14 @@ pub fn direct(
     cpu: &mut Cpu,
     board: &mut Board,
     standard: Standard,
-    cartridge: &[u8; BOOT_CODE_OFFSET + BOOT_CODE_BYTES],
+    cartridge: &[u8; START_BYTES],
 ) -> Result<Cic, Refusal> {
-    let (header, boot_code) = cartridge
-        .split_first_chunk::<BOOT_CODE_OFFSET>()
-        .ok_or(Refusal::UnknownBootCode)?;
-    let boot_code = boot_code
-        .first_chunk::<BOOT_CODE_BYTES>()
-        .ok_or(Refusal::UnknownBootCode)?;
-    let cic = Cic::recognise(boot_code).ok_or(Refusal::UnknownBootCode)?;
+    let (cic, boot_code) = chip(cartridge)?;
     if needs_boot_rom(cic) {
         return Err(Refusal::NeedsBootRom);
     }
 
-    let header = [header[0], header[1], header[2], header[3]];
+    let header = [cartridge[0], cartridge[1], cartridge[2], cartridge[3]];
     enter(cpu, board, standard, cic, header, boot_code);
     Ok(cic)
 }
@@ -161,8 +177,7 @@ pub fn enter(
     }
 
     board.signal.data[BOOT_CODE_OFFSET..].copy_from_slice(boot_code);
-    // The rest of PIF RAM stays zero: the firmware clears most of it at the
-    // start (`doc-verified` [19], `boot`). Its last byte is part of U-5164.
-    let word = PIF_VERSION | u32::from(seed) << 8 | u32::from(seed);
-    board.pif_ram[CARTRIDGE_WORD..CARTRIDGE_WORD + 4].copy_from_slice(&word.to_be_bytes());
+    // PIF RAM is zero again by now (rule 2 of [`crate::pif`]), with the command
+    // byte that the last command of the boot ROM cleared.
+    board.pif.power_on_checked(cic);
 }
