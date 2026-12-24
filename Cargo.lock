@@ -4215,6 +4215,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-pippin"
+version = "0.1.0"
+dependencies = [
+ "top-ppc",
+ "top-state",
+]
+
+[[package]]
 name = "top-platform-sdl"
 version = "0.1.0"
 dependencies = [

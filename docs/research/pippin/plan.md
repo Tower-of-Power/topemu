@@ -4,22 +4,24 @@
 - **Date:** 2026-12-23
 - **Slug:** `pippin`. Unknown range: U-5000..U-5099.
 - **Input:** the [research note](README.md). Read its provenance paragraph first: most board facts are still `recalled`.
-- **Status:** proposal. No GitHub issue exists; the ticket list below is the input for the epic.
+- **Status:** milestone 1 (phases R, F, C) is open. Epic #2815 holds its 43 issues; the other tickets become issues when their milestone opens.
 
-## Status after the first run (2026-12-23)
+## Status (2026-12-24)
 
-Merged, all outside the workspace `members` list and **never compiled or
-tested** (only `rustfmt --edition 2024 --check` was run):
+All three crates are workspace members and pass clippy and their tests.
 
-| Crate | What exists | Tickets touched | What is owed |
-|---|---|---|---|
-| `crates/top-ppc` | Register model with the state derive, decode tables for 188 mnemonics, exception entry, BAT and TLB structures, a bus trait with a fault result, an instruction-stepped executor for the integer, branch, load and store, string and system instructions, a base-mnemonic disassembler | C-1, C-2, first cut of C-3..C-20, C-25 | Join the workspace and build; check every opcode number and mask against the manual's appendix (C-26); floating point (needs K1); timing table; trace and breakpoint exceptions; `Stateful` implementation and schema rows |
-| `crates/top-pippin` | Models, RAM and ROM placement, RAM and ROM behind the `top-ppc` bus, pixel formats and line scan-out | B-1, the established part of B-2 and B-19 | Everything behind the I/O controller, which waits for R-MAP; machine tag and memory block identity |
+| Crate | What exists | What is owed |
+|---|---|---|
+| `crates/top-softfloat` | F-1 to F-4, F-6 and the square root of F-5 | The PowerPC estimate instructions (rest of F-5, in `top-ppc`) |
+| `crates/top-ppc` | C-2 done: every opcode is checked against an independent assembler. `MSR` bits and special-purpose register numbers are checked against public headers (part of C-1). First cut of C-3..C-20 and C-25: exception entry, BAT and TLB structures, a bus trait with a fault result, an instruction-stepped executor without floating point, a disassembler with base mnemonics | Tests for each instruction ticket; floating point (C-21, C-22); timing table; trace and breakpoint exceptions; `Stateful` implementation and schema rows |
+| `crates/top-pippin` | Models, RAM and ROM placement, RAM and ROM behind the `top-ppc` bus, pixel formats and line scan-out (B-1, the established part of B-2 and B-19) | Everything behind the I/O controller, which waits for R-MAP; machine tag and memory block identity |
+
+Two tickets were added to the list below: C-0 and B-0, the workspace entry
+of `top-ppc` and `top-pippin`.
 
 Unknown files written: U-5001..U-5010, U-5020..U-5022, U-5025,
-U-5040..U-5043. Nothing else of the ticket list was started. No
-`top-machine-pippin` crate exists: it needs the kernel interface, and
-writing that without a compiler was judged unsafe.
+U-5040..U-5043. No `top-machine-pippin` crate exists: it needs the kernel
+interface.
 
 ## Summary
 
