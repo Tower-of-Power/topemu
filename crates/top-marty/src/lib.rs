@@ -433,6 +433,12 @@
 //!     apart after a gap of two; the time of each, that silent data in a play
 //!     gives them too, and that a pause holds them while a stop or a reset keeps
 //!     the last one, is a `choice`, U-4750.
+//! 74. **Register readback.** Bit 0 of port `FDA4h` lets registers that only
+//!     take writes be read: `FDA2h` gives bits 3-0 of `FDA0h`, `CFF88h` gives
+//!     `CFF82h` with bit 6 set, `CFF99h` its bit 0, `CFF9Ch` and `CFF9Dh` the
+//!     JIS code, and `CFF9Eh` the row, which a write there also sets. With the
+//!     switch off they read `FFh`. `FDA4h` itself always reads its bit. All of
+//!     it is `single-source (Geartowns)`, U-4751.
 //!
 //! # Known unknowns
 //!
@@ -464,6 +470,7 @@
 //! - U-4748: the low two bits of the number of a direct colour pattern.
 //! - U-4749: which other accesses hold the sprite engine back.
 //! - U-4750: when the CD drive gives subcode, and how its flags clear.
+//! - U-4751: the readback of video registers through port `FDA4h`.
 //!
 //! # References
 //!
@@ -473,6 +480,7 @@
 //!    `disc5-pass-fail/c313_irq.c`,
 //!    `disc2-video/t21_sync.c`, `disc2-video/t24_crtc.c`,
 //!    `disc5-pass-fail/c24_crtc.c`, `disc5-pass-fail/c21_sync.c`, `disc1-cpu-board/t13_bus.c`,
+//!    `disc1-cpu-board/t11_census.c`,
 //!    `disc1-cpu-board/t14_timer2.c`, `disc5-pass-fail/c14_timer2.c`,
 //!    `disc5-pass-fail/c23_irq.c`, `disc5-pass-fail/c44_drive.c`,
 //!    `disc5-pass-fail/c310_errors.c`, `disc5-pass-fail/c312_play.c`,

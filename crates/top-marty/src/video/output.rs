@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Output control and palettes \[1, section 7.2] (quirks 34-36): ports `0448h`
-//! and `044Ah`, `FD90h`-`FD9Fh`, writes of `FDA0h`, and bit 7 of `044Ch`.
+//! and `044Ah`, `FD90h`-`FD9Fh`, writes of `FDA0h`, and bit 7 of `044Ch`. Also
+//! the readback of registers, ports `FDA2h` and `FDA4h` (quirk 74).
 //!
 //! Output control selects the format of the two layers and which one is in
 //! front, and turns the pixels of a line into colours.
@@ -51,6 +52,9 @@ pub struct Output {
     /// The digital palette was written since the last read of `044Ch`.
     #[id(8)]
     digital_written: bool,
+    /// Port `FDA4h` bit 0.
+    #[id(9)]
+    readback: bool,
 }
 
 impl Default for Output {
@@ -64,6 +68,7 @@ impl Default for Output {
             whole: [[0; 3]; 256],
             digital: [0; 8],
             digital_written: false,
+            readback: false,
         }
     }
 }
@@ -85,6 +90,8 @@ impl Output {
                 components[component(port)]
             }
             0xfd98..=0xfd9f => self.digital[usize::from(port & 7)],
+            0xfda2 if self.readback => self.enable & 0x0f,
+            0xfda4 => u8::from(self.readback),
             _ => 0xff,
         }
     }
@@ -110,8 +117,17 @@ impl Output {
                 self.digital_written = true;
             }
             0xfda0 => self.enable = value,
+            0xfda4 => self.readback = value & 1 != 0,
             _ => {}
         }
+    }
+
+    /// Whether registers that only take writes can be read. The FM-R registers
+    /// of [`Planes`](super::planes::Planes) and
+    /// [`Memory`](crate::memory::Memory) need it. U-4751.
+    #[must_use]
+    pub const fn readback(&self) -> bool {
+        self.readback
     }
 
     /// Bit 7 of port `044Ch`: whether the digital palette was written since the
