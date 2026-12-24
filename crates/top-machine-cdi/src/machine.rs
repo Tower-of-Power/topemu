@@ -29,6 +29,7 @@ use top_time::{CdiStandard, CdiTimebase, ClockDef, DomainId, Ratio, Time, civil:
 use crate::{
     BEHAVIOUR_EPOCH, MACHINE_TAG,
     board::{Board, Config, LaunchError, PointerPort, Sink},
+    drive::Tray,
     run::{CPU, advance, resource_table},
     state::Scalars,
 };
@@ -372,6 +373,15 @@ pub trait CdiExt {
         buttons: [bool; 2],
     ) -> Result<(), StateError>;
 
+    /// Moves the tray or changes the disc in it (note 18 of the crate
+    /// header). Takes any tray that a cut can have. That another disc needs an
+    /// open tray is for the caller to see to.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a disc that is not in the set, and a provisional machine.
+    fn cdi_set_tray(&mut self, tray: Tray) -> Result<(), StateError>;
+
     /// Index of the next sample of the 48 kHz grid.
     fn cdi_audio_position(&self) -> u64;
 
@@ -470,6 +480,16 @@ impl CdiExt for System<Cdi> {
     ) -> Result<(), StateError> {
         self.access(&owner::KEY).admit(|machine| {
             machine.board.move_pointer(port, dx, dy, buttons);
+            Ok(())
+        })
+    }
+
+    fn cdi_set_tray(&mut self, tray: Tray) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            if !tray.is_valid(machine.params.discs) {
+                return Err(StateError::InvalidScalar);
+            }
+            machine.board.drive.tray = tray;
             Ok(())
         })
     }

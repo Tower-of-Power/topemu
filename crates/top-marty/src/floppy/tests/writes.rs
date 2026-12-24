@@ -35,14 +35,14 @@ fn a_written_sector_reads_back() {
     ] {
         let bytes = dump(size);
         let mut disk = open(&bytes);
-        let image = disk.image().clone();
+        let image = disk.image().cloned();
         let mut floppy = insert(&mut disk, control);
         seek_with(&mut floppy, &mut disk, 5);
         assert!(!disk.changed());
         // At any phase of the controller's clock against the track.
         for (number, late) in [(3, 0), (sectors, 7), (1, 19), (3, 31)] {
             let time = floppy.now + late * US + late;
-            floppy.advance(time, Some(&mut disk));
+            floppy.advance(time, &mut disk);
             floppy.write(0x0204, number);
             let new = vec![number + late as u8; length];
             assert_eq!(write(&mut floppy, &mut disk, 0xa0, &new, 0), 0);
@@ -57,7 +57,7 @@ fn a_written_sector_reads_back() {
             };
             assert_eq!(read_sector(&mut floppy, &mut disk, number), (0, expected));
         }
-        assert_eq!(*disk.image(), image);
+        assert_eq!(disk.image(), image.as_ref());
     }
 }
 
@@ -95,7 +95,7 @@ fn a_protected_disk_does_not_change() {
     let mut disk = open(&bytes);
     let mut floppy = insert(&mut disk, FORMAT_2HD);
     floppy.change_disk(Medium::HighDensity, true);
-    floppy.advance(floppy.now + 1000 * MS, Some(&mut disk));
+    floppy.advance(floppy.now + 1000 * MS, &mut disk);
     floppy.write(0x0204, 1);
     for command in [0xa0, 0xb0, 0xf0] {
         assert_eq!(write(&mut floppy, &mut disk, command, &[], 0), PROTECTED);
@@ -104,7 +104,7 @@ fn a_protected_disk_does_not_change() {
 
     // A protected disk comes in the middle of a write.
     floppy.change_disk(Medium::HighDensity, false);
-    floppy.advance(floppy.now + 1000 * MS, Some(&mut disk));
+    floppy.advance(floppy.now + 1000 * MS, &mut disk);
     let mut count = 0;
     run(&mut floppy, &mut disk, 0xa0, |floppy| {
         count += 1;
@@ -131,13 +131,13 @@ fn the_image_or_the_player_protects_a_disk() {
         bytes[0x1a] = flag;
         let mut disk = open(&bytes);
         let mut floppy = drive(Medium::None, FORMAT_2HD);
-        floppy.insert(Some(&disk), player);
-        floppy.advance(1000 * MS, Some(&mut disk));
+        floppy.insert(&disk, player);
+        floppy.advance(1000 * MS, &mut disk);
         floppy.write(0x0204, 1);
         let status = write(&mut floppy, &mut disk, 0xa0, &[], 0x11);
         assert_eq!(status, if protected { PROTECTED } else { 0 });
         assert_eq!(disk.changed(), !protected);
-        floppy.insert(None, true);
+        floppy.insert(&no_disk(), true);
         assert_eq!((floppy.medium, floppy.protected), (Medium::None, false));
     }
 }
@@ -151,17 +151,17 @@ fn a_disk_that_leaves_takes_no_more() {
     let mut count = 0;
     while count < 100 {
         let time = floppy.next_event().expect("an event");
-        floppy.advance(time, Some(&mut disk));
+        floppy.advance(time, &mut disk);
         if floppy.dma_request() {
             floppy.dma_write(0x99);
             count += 1;
         }
     }
-    let before = disk.clone();
-    assert!(before.changed());
+    let before = disk.export();
+    assert!(disk.changed());
     floppy.change_disk(Medium::None, false);
-    floppy.advance(floppy.now + 100 * MS, Some(&mut disk));
-    assert_eq!(disk, before);
+    floppy.advance(floppy.now + 100 * MS, &mut disk);
+    assert_eq!(disk.export(), before);
 }
 
 /// The bytes that a program sends to format a track at double density.
@@ -275,19 +275,21 @@ fn the_length_of_a_step_changes_no_write() {
         floppy.write(0x0200, 0xa0);
         // Only the first byte comes in time.
         while !floppy.dma_request() {
-            floppy.advance(floppy.now + 32 * US, Some(&mut disk));
+            floppy.advance(floppy.now + 32 * US, &mut disk);
         }
         floppy.dma_write(0x77);
         let end = 2000 * MS;
         while floppy.now < end {
-            floppy.advance((floppy.now + slice).min(end), Some(&mut disk));
+            floppy.advance((floppy.now + slice).min(end), &mut disk);
         }
         assert_eq!(floppy.read(0x0200) & LOST_DATA, LOST_DATA);
-        (floppy, disk)
+        (floppy, disk.export(), disk)
     };
-    let (mut floppy, mut disk) = run(2000 * MS);
-    assert_eq!((floppy, disk.clone()), run(77 * US + 13));
-    assert_eq!((floppy, disk.clone()), run(9 * MS + 1));
+    let (mut floppy, writes, mut disk) = run(2000 * MS);
+    for slice in [77 * US + 13, 9 * MS + 1] {
+        let other = run(slice);
+        assert_eq!((other.0, &other.1), (floppy, &writes));
+    }
     let (status, data) = read_sector(&mut floppy, &mut disk, 3);
     assert_eq!((status, data[0], &data[1..]), (0, 0x77, &[0; 511][..]));
 }

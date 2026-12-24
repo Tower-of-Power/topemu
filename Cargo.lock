@@ -3641,6 +3641,9 @@ version = "0.1.0"
 [[package]]
 name = "top-floppy"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-gamecom"
@@ -4591,6 +4594,7 @@ version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
  "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -4938,6 +4942,7 @@ dependencies = [
 name = "top-session"
 version = "0.1.0"
 dependencies = [
+ "lz4_flex",
  "sha1",
  "sha2 0.10.9",
  "top-cheats",

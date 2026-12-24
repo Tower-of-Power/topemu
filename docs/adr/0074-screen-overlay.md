@@ -101,8 +101,10 @@ default place per family.
 - `film_scene` in `top-gfx`: over black the sheet shows at the room light, over
   white it shows at full colour, and an area with no film changes nothing.
 - SDL and GL give the bytes of the reference where the arithmetic has no
-  fraction (`FILM_EXACT`). In between (`FILM_ROUNDED`) they may differ by one
-  level in each pass, because graphics drivers round a blend themselves.
+  fraction (`FILM_EXACT`). In between (`FILM_ROUNDED`) they may differ by 1
+  level of 255 in each pass, because graphics drivers round a blend themselves.
+  A sheet is two passes, so the tolerance of a test is 2 levels per channel.
+  The reference renderer is exact: a test on it has a tolerance of 0.
 - The sheet covers the right pixels with fitted and integer scaling, with a
   rotated picture, and on both sides of a split screen.
 - A white square under a red area comes out red, and a native screenshot is

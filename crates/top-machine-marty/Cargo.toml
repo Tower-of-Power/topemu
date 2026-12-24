@@ -14,6 +14,7 @@ workspace = true
 sha2 = { version = "0.10", default-features = false }
 top-bus = { path = "../top-bus" }
 top-core = { path = "../top-core", default-features = false }
+top-floppy = { path = "../top-floppy" }
 top-i386 = { path = "../top-i386" }
 top-marty = { path = "../top-marty" }
 top-mb87078 = { path = "../top-mb87078" }
@@ -24,7 +25,6 @@ top-upd71071 = { path = "../top-upd71071" }
 
 [dev-dependencies]
 top-disc = { path = "../top-disc" }
-top-floppy = { path = "../top-floppy" }
 
 [package.metadata.top-arch]
 layer = "machine"
