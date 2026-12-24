@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! PCM chip of the board \[1, section 8]: its clock, its registers at the ports
-//! `04F0h` to `04F8h`, and its wave memory. The chip itself is
-//! `top_audio::rf5c68`.
+//! `04F0h` to `04F8h`, its wave memory, and the interrupt flags that the board
+//! adds at `04EAh` and `04EBh`. The chip itself is `top_audio::rf5c68`.
 
 use top_audio::rf5c68::{FRAME_CLOCKS, Rf5c68, WAVE_BYTES, WAVE_FILL};
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
@@ -15,7 +15,12 @@ const WAVE: MemId = MemId {
     key: 1,
 };
 
-/// The chip and its clock, without wave memory.
+/// Port of the interrupt mask.
+const MASK: u16 = 0x04ea;
+/// Port of the interrupt flags.
+const FLAGS: u16 = 0x04eb;
+
+/// The chip, its clock and its interrupts, without wave memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct PcmState {
     #[id(1)]
@@ -23,6 +28,25 @@ pub struct PcmState {
     /// End of the sample in progress, in grid ticks since power-on.
     #[id(2)]
     sample_end: u64,
+    /// Interrupt mask, one bit for each 8 KiB of wave memory. A zero keeps the
+    /// flag from rising.
+    #[id(3)]
+    mask: u8,
+    /// Interrupt flags, in the order of the mask.
+    #[id(4)]
+    flags: u8,
+}
+
+impl PcmState {
+    /// The state after a reset, with the end of the first sample.
+    const fn reset(sample_end: u64) -> Self {
+        Self {
+            chip: Rf5c68::RESET,
+            sample_end,
+            mask: 0,
+            flags: 0,
+        }
+    }
 }
 
 /// PCM chip with its clock, ports and wave memory.
@@ -50,10 +74,7 @@ impl Pcm {
         let mut wave = MemBlock::new(WAVE, MemClass::Volatile, WAVE_BYTES);
         assert!(wave.fill(0, WAVE_BYTES, WAVE_FILL));
         Self {
-            state: PcmState {
-                chip: Rf5c68::RESET,
-                sample_end: PCM_SAMPLE,
-            },
+            state: PcmState::reset(PCM_SAMPLE),
             wave,
         }
     }
@@ -61,29 +82,58 @@ impl Pcm {
     /// Reset input of the chip at the time `now`. Wave memory stays. The next
     /// sample starts at the last chip clock.
     pub fn reset(&mut self, now: u64) {
-        self.state = PcmState {
-            chip: Rf5c68::RESET,
-            sample_end: now / SOUND * SOUND + PCM_SAMPLE,
-        };
+        self.state = PcmState::reset(now / SOUND * SOUND + PCM_SAMPLE);
     }
 
     /// Let time pass until `now`. `output` gets each sample that ends, left and
     /// right, with the time of its end.
     pub fn advance(&mut self, now: u64, mut output: impl FnMut(u64, [i16; 2])) {
         while self.state.sample_end <= now {
-            let sample = self.state.chip.frame(self.wave.bytes());
+            let (mask, flags) = (self.state.mask, &mut self.state.flags);
+            let sample = self.state.chip.frame(self.wave.bytes(), |block| {
+                *flags |= mask & 1 << (block >> 1);
+            });
             output(self.state.sample_end, sample);
             self.state.sample_end += PCM_SAMPLE;
         }
     }
 
-    /// Write a register, ports `04F0h` to `04F8h`. The registers cannot be
-    /// read.
+    /// Whether an interrupt flag is set.
+    #[must_use]
+    pub const fn interrupt(&self) -> bool {
+        self.state.flags != 0
+    }
+
+    /// Read a port. A read of the interrupt flags clears them. The registers of
+    /// the chip cannot be read.
+    pub fn read(&mut self, port: u16) -> u8 {
+        let value = self.peek(port);
+        if port == FLAGS {
+            self.state.flags = 0;
+        }
+        value
+    }
+
+    /// Value of a port without the effect of the read.
+    #[must_use]
+    pub const fn peek(&self, port: u16) -> u8 {
+        match port {
+            MASK => self.state.mask,
+            FLAGS => self.state.flags,
+            _ => 0xff,
+        }
+    }
+
+    /// Write the interrupt mask, or a register of the chip at `04F0h` to
+    /// `04F8h`. A flag that is set stays, whatever the mask.
     pub fn write(&mut self, port: u16, value: u8) {
-        if let 0x04f0..=0x04f8 = port {
-            self.state
+        match port {
+            MASK => self.state.mask = value,
+            0x04f0..=0x04f8 => self
+                .state
                 .chip
-                .write_register(port.to_le_bytes()[0] & 0xf, value);
+                .write_register(port.to_le_bytes()[0] & 0xf, value),
+            _ => {}
         }
     }
 

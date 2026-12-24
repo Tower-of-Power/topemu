@@ -129,19 +129,23 @@ impl Pcm {
     /// Panics if the wave block does not cover the current address.
     pub fn frame_selected(&mut self, wave: &MemBlock, mask: u8) -> u8 {
         let mut sum = [0i32; 2];
-        let fetches = self.voices().frame::<Self>(wave.bytes(), |n, c, sample| {
-            if mask & (1 << n) == 0 {
-                return;
-            }
-            let magnitude = i32::from(sample & 127);
-            let value = if sample & 128 != 0 {
-                magnitude
-            } else {
-                -magnitude
-            };
-            sum[0] += (value * i32::from(c.env) * i32::from(c.pan & 15)) >> 5;
-            sum[1] += (value * i32::from(c.env) * i32::from(c.pan >> 4)) >> 5;
-        });
+        let fetches = self.voices().frame::<Self>(
+            wave.bytes(),
+            |n, c, sample| {
+                if mask & (1 << n) == 0 {
+                    return;
+                }
+                let magnitude = i32::from(sample & 127);
+                let value = if sample & 128 != 0 {
+                    magnitude
+                } else {
+                    -magnitude
+                };
+                sum[0] += (value * i32::from(c.env) * i32::from(c.pan & 15)) >> 5;
+                sum[1] += (value * i32::from(c.env) * i32::from(c.pan >> 4)) >> 5;
+            },
+            |_| {},
+        );
         self.held =
             sum.map(|v| i16::try_from(v.clamp(i32::from(i16::MIN), i32::from(i16::MAX))).unwrap());
         self.next += FRAME_EDGES;

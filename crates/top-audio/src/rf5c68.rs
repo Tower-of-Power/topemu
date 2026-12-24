@@ -41,6 +41,11 @@
 //!    silent. `consensus` \[2]\[3]. A reset leaves wave RAM alone, `consensus`
 //!    \[2]\[3], and clears the registers of the channels, `single-source` \[2].
 //!
+//! 8. **Blocks.** Wave RAM has sixteen blocks of 4 KiB. A channel leaves one
+//!    when a step ends in another, the wrap of the address included, or when it
+//!    reads a marker on the last byte of the block. A jump from any other byte
+//!    does not count. `consensus` \[2]\[3]. What follows is up to the board.
+//!
 //! **Known unknowns.** U-4706 covers the identity of the console's part and
 //! U-0022 the differences between the two chips.
 //!
@@ -144,17 +149,22 @@ impl Rf5c68 {
         (self.bank as usize) << 12 | (offset & 0xfff) as usize
     }
 
-    /// Run one frame and give its output, left and right.
+    /// Run one frame and give its output, left and right. `left` gets the
+    /// number of each 4 KiB block of wave RAM that a channel leaves.
     ///
     /// # Panics
     /// `wave` is shorter than [`WAVE_BYTES`].
-    pub fn frame(&mut self, wave: &[u8]) -> [i16; 2] {
+    pub fn frame(&mut self, wave: &[u8], left: impl FnMut(u32)) -> [i16; 2] {
         let mut sides = [Side::default(); 2];
-        self.voices().frame::<Self>(wave, |_, c, sample| {
-            for (side, pan) in sides.iter_mut().zip([c.pan & 15, c.pan >> 4]) {
-                side.add(sample, c.env, pan);
-            }
-        });
+        self.voices().frame::<Self>(
+            wave,
+            |_, c, sample| {
+                for (side, pan) in sides.iter_mut().zip([c.pan & 15, c.pan >> 4]) {
+                    side.add(sample, c.env, pan);
+                }
+            },
+            left,
+        );
         sides.map(Side::output)
     }
 
@@ -216,6 +226,8 @@ mod tests {
     struct Bench {
         chip: Rf5c68,
         wave: Vec<u8>,
+        /// Blocks that channels left.
+        left: Vec<u32>,
     }
 
     impl Bench {
@@ -226,6 +238,7 @@ mod tests {
             Self {
                 chip,
                 wave: vec![WAVE_FILL; WAVE_BYTES],
+                left: Vec::new(),
             }
         }
 
@@ -240,7 +253,7 @@ mod tests {
         }
 
         fn frame(&mut self) -> [i16; 2] {
-            let output = self.chip.frame(&self.wave);
+            let output = self.chip.frame(&self.wave, |block| self.left.push(block));
             assert!(self.chip.valid());
             output
         }
@@ -367,6 +380,75 @@ mod tests {
             expected = (expected + 0xffff) & ADDRESS_MASK;
             assert_eq!(bench.address(0), expected);
         }
+    }
+
+    #[test]
+    fn a_step_into_another_block_leaves_the_first() {
+        let mut bench = Bench::new();
+        bench.wave.fill(0x80);
+        let mut frames = 0;
+        // Almost 32 bytes a frame, from the end of block 14 on.
+        bench.channel(0, 0, 0, 0xffff, 0, 0xef);
+        bench.chip.write_register(SILENCE, 0xfe);
+        // The ends of the two blocks are 256 and 4352 bytes away.
+        for (frame, blocks) in [(8, &[][..]), (9, &[14]), (136, &[14]), (137, &[14, 15])] {
+            while frames < frame {
+                bench.frame();
+                frames += 1;
+            }
+            assert_eq!(bench.left, blocks, "{frame}");
+        }
+        assert!(bench.address(0) < 0x20 << 11);
+        // Every channel reports for itself.
+        bench.left.clear();
+        for n in 0..8 {
+            bench.channel(n, 0, 0, 0x800, 0, 0);
+            bench.chip.write_register(CONTROL, 0x40);
+        }
+        bench.chip.write_register(CONTROL, 0x80);
+        bench.chip.write_register(SILENCE, 0);
+        for _ in 0..0xfff {
+            bench.frame();
+        }
+        assert!(bench.left.is_empty());
+        bench.frame();
+        assert_eq!(bench.left, [0; 8]);
+    }
+
+    #[test]
+    fn a_marker_leaves_a_block_from_its_last_byte_only() {
+        // Place of the marker, loop address, blocks left in the jump.
+        for (marker, ls, blocks) in [
+            (0x1fff_u16, 0x0000, &[1][..]),
+            (0x1fff, 0x1800, &[1]),
+            (0x1ffe, 0x0000, &[]),
+            (0x1000, 0x5000, &[]),
+            // The step after the jump counts too.
+            (0x1fff, 0x4fff, &[1, 4]),
+            (0x1ffe, 0x4fff, &[4]),
+            (0xffff, 0xffff, &[15]),
+        ] {
+            let mut bench = Bench::new();
+            bench.wave.fill(0x80);
+            bench.wave[usize::from(marker)] = 0xff;
+            let [page, offset] = marker.to_be_bytes();
+            bench.channel(0, 0, 0, 0x800, ls, page);
+            bench.chip.write_register(SILENCE, 0xfe);
+            for _ in 0..offset {
+                bench.frame();
+            }
+            assert!(bench.left.is_empty());
+            bench.frame();
+            assert_eq!(bench.left, blocks, "{marker:04x} {ls:04x}");
+        }
+        // A channel that waits on such a marker leaves the block in each frame.
+        let mut bench = Bench::new();
+        bench.channel(0, 0, 0, 0x800, 0x2fff, 0x20);
+        bench.chip.write_register(SILENCE, 0xfe);
+        for _ in 0..4 {
+            bench.frame();
+        }
+        assert_eq!(bench.left, [2; 3]);
     }
 
     #[test]
