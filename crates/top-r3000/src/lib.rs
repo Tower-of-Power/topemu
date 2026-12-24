@@ -55,8 +55,10 @@
 //!
 //! `CAUSE` bits: 6..2 exception code, 9..8 software interrupt requests,
 //! 15..10 hardware interrupt lines (only bit 10 is wired on this console),
-//! 29..28 coprocessor number of a coprocessor-unusable exception, 30 branch
-//! taken, 31 exception in a branch delay slot.
+//! 29..28 coprocessor number, 30 branch taken, 31 exception in a branch delay
+//! slot. The number is bits 27..26 of the instruction for every exception, not
+//! only for coprocessor unusable (`consensus` \[4]\[5]\[6]); a failed fetch
+//! leaves zero (`single-source` \[4]).
 //!
 //! Cache control, a word at `0xFFFE_0130` inside the core (`doc` \[1]):
 //! bit 2 `TAG` (tag test mode), bits 3 and 7 enable the scratchpad, bits 9..8
@@ -76,6 +78,9 @@
 //!    always executes. If it raises an exception, `EPC` is the address of the
 //!    branch, `CAUSE` bit 31 is set, bit 30 tells whether the branch was
 //!    taken, and after a taken branch `TAR` holds its destination (`doc`).
+//!    Targets and return addresses count from the address fetched next. In
+//!    the delay slot of a taken branch that is the first destination, not the
+//!    following word (`consensus` \[4]\[5]\[6]).
 //! 3. **Load delay** (`official`). A value loaded from memory or moved from a
 //!    coprocessor reaches its register one instruction late: the next
 //!    instruction still reads the old value. If that next instruction writes
@@ -155,8 +160,13 @@
 //! 3. LSI Logic, *CW33000 MIPS Embedded Processor User's Manual*, 1992: the
 //!    nearest published manual of the core family.
 //!
-//! This specification states hardware facts in original wording. Its author
-//! read no emulator source, vendor source or firmware disassembly.
+//! 4. ref: duckstation@c5a0ba997fe9c3f2e58bf057d2f027f81c1bac32:src/core/cpu_core.cpp:337-428,1866-1915,2335-2352
+//! 5. ref: beetle-psx-libretro@afb665d0b73fe47baac70106baf85802ac0f57a2:mednafen/psx/cpu.c:1596-1636
+//! 6. ares, through the single-step vectors generated from its interpreter,
+//!    pinned in `corpus/singlestep/r3000.sha256`.
+//!
+//! This specification states hardware facts in original wording. References 4
+//! and 5 were read for the two rules that cite them; no code was taken.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -178,7 +188,7 @@ pub const CACHE_CONTROL: u32 = 0xfffe_0130;
 pub const CLOCK_HZ: u32 = 33_868_800;
 
 /// Revision of the behaviour described above, stored in every snapshot.
-pub const BEHAVIOUR_REV: u16 = 1;
+pub const BEHAVIOUR_REV: u16 = 2;
 
 pub mod cop0;
 mod cpu;

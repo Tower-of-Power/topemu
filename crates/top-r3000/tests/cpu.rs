@@ -634,15 +634,19 @@ fn exception_entry_and_return() {
     assert_eq!(exception.vector, 0xbfc0_0180);
 }
 
-/// The manual leaves this case undefined; the crate follows from its two
-/// program counters: one instruction runs at the first target.
+/// One instruction runs at the first target, and the second target counts
+/// from there.
 #[test]
 fn a_branch_in_a_delay_slot() {
     let mut machine = Machine::new(&[i(0x04, 0, 0, 0x10), i(0x04, 0, 0, 0x20)]);
     machine.steps(2);
     assert_eq!(machine.cpu.pc(), BASE + 0x44);
     machine.step();
-    assert_eq!(machine.cpu.pc(), BASE + 0x88);
+    assert_eq!(machine.cpu.pc(), BASE + 0xc4);
+    // A linking branch there returns to the word after the first target.
+    let mut machine = Machine::new(&[i(0x04, 0, 0, 0x10), i(0x01, 0, 0x11, 0x20)]);
+    machine.steps(2);
+    assert_eq!(machine.reg(31), BASE + 0x48);
 }
 
 #[test]
@@ -659,6 +663,10 @@ fn trap_codes() {
         let exception = machine.step().exception.expect("trap");
         assert_eq!(exception.code, code, "{word:#x}");
     }
+    // CAUSE bits 29..28 repeat bits 27..26 of any instruction that traps.
+    let mut machine = Machine::new(&[i(0x23, 0, 1, 1)]);
+    machine.step();
+    assert_eq!(machine.cpu.cop0(13), Some(0x3000_0010));
     let values = [
         (Excode::Interrupt, 0),
         (Excode::AddressLoad, 4),
@@ -723,10 +731,11 @@ fn external_interrupts() {
         (Excode::Interrupt, BASE + 0x0c)
     );
     assert_eq!(machine.reg(2), 0);
-    assert_eq!(machine.cpu.cop0(13), Some(cop0::CAUSE_LINE));
+    // Bits 29..28 come from the instruction that did not run, an ORI.
+    assert_eq!(machine.cpu.cop0(13), Some(0x1000_0000 | cop0::CAUSE_LINE));
     // CAUSE follows the line; it is not latched in the core.
     machine.cpu.set_irq(false);
-    assert_eq!(machine.cpu.cop0(13), Some(0));
+    assert_eq!(machine.cpu.cop0(13), Some(0x1000_0000));
     // Masked, and disabled.
     for sr in [0x0000_0001, 0x0000_0400] {
         let mut machine = Machine::new(&with(&[(1, sr)], &[mtc0(1, 12), NOP]));

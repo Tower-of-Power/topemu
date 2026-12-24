@@ -132,7 +132,6 @@ pub struct Step {
 struct Fault {
     code: Excode,
     bad_address: Option<u32>,
-    coprocessor: u8,
 }
 
 impl Fault {
@@ -140,7 +139,6 @@ impl Fault {
         Self {
             code,
             bad_address: None,
-            coprocessor: 0,
         }
     }
 
@@ -148,15 +146,6 @@ impl Fault {
         Self {
             code,
             bad_address: Some(address),
-            coprocessor: 0,
-        }
-    }
-
-    const fn unusable(coprocessor: u8) -> Self {
-        Self {
-            code: Excode::CoprocessorUnusable,
-            bad_address: None,
-            coprocessor,
         }
     }
 }
@@ -359,7 +348,7 @@ impl Cpu {
         self.s.cause = cop0::cause_on_entry(
             self.s.cause,
             fault.code,
-            fault.coprocessor,
+            Word(at.word),
             at.in_slot,
             at.taken,
         );
@@ -510,14 +499,14 @@ impl Cpu {
                 if matches!(op, Op::Bc2f | Op::Bc2t) {
                     self.require_cop2()?;
                 }
-                Ok(self.control(op, word, at.pc))
+                Ok(self.control(op, word))
             }
             Class::Memory => self.memory(bus, cop2, op, word, pending),
             Class::Coprocessor => self.coprocessor(cop2, op, word),
             Class::Trap => Err(match op {
                 Op::Syscall => Fault::new(Excode::Syscall),
                 Op::Break => Fault::new(Excode::Breakpoint),
-                Op::CoprocessorUnusable(number) => Fault::unusable(number),
+                Op::CoprocessorUnusable(_) => Fault::new(Excode::CoprocessorUnusable),
                 _ => Fault::new(Excode::Reserved),
             }),
         }
@@ -573,12 +562,13 @@ impl Cpu {
         self.s.muldiv_left = cycles;
     }
 
-    /// Note 2. Runs with `pc` already at the delay slot.
-    fn control(&mut self, op: Op, word: Word, pc: u32) -> Effect {
+    /// Note 2. Runs with `pc` already at the next instruction, which is the
+    /// delay slot, or the first target when this branch is in a delay slot.
+    fn control(&mut self, op: Op, word: Word) -> Effect {
         let rs = self.reg(word.rs());
         let rt = self.reg(word.rt());
-        let slot = pc.wrapping_add(4);
-        let link = pc.wrapping_add(8);
+        let slot = self.s.pc;
+        let link = self.s.next_pc;
         let relative = slot.wrapping_add(word.simm() << 2);
         let absolute = (slot & 0xf000_0000) | (word.target() << 2);
         let negative = (rs as i32) < 0;
@@ -734,7 +724,7 @@ impl Cpu {
         if self.s.sr & cop0::SR_KUC == 0 || self.s.sr & cop0::SR_CU0 != 0 {
             Ok(())
         } else {
-            Err(Fault::unusable(0))
+            Err(Fault::new(Excode::CoprocessorUnusable))
         }
     }
 
@@ -742,7 +732,7 @@ impl Cpu {
         if self.s.sr & cop0::SR_CU2 != 0 {
             Ok(())
         } else {
-            Err(Fault::unusable(2))
+            Err(Fault::new(Excode::CoprocessorUnusable))
         }
     }
 }
