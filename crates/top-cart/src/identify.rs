@@ -44,6 +44,7 @@ pub const ROM_EXTENSIONS: &[&str] = &[
     "sc", "sc3000", "a26", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "lnx", "lyx", "o",
     "sfc", "smc", "swc", "fig", "nes", "unf", "unif", "fds", "qd", "a52", "car", "a78", "pce",
     "sgx", "gba", "agb", "mb", "j64", "jag", "abs", "cof", "tgc", "o2", "int", "itv", "vb",
+    "z64", "n64", "v64",
 ];
 
 /// Whether an extension warrants inspecting an archive member.
@@ -143,6 +144,9 @@ pub fn identify(name: FileName<'_>, head: &[u8], len: u64) -> Result<Option<[u8;
     }
     if name.has_extension("tgc") || has_gamecom_mark(head) {
         return Err(Foreign::OtherSystem(Family::Gamecom.label()));
+    }
+    if n64_extension(name) || crate::n64::has_magic(head) {
+        return Err(Foreign::OtherSystem(Family::N64.label()));
     }
     if name.has_extension("o2") {
         return Err(Foreign::OtherSystem(Family::Odyssey2.label()));
@@ -441,6 +445,8 @@ pub struct FamilyCandidates {
     jaguar: bool,
     /// The prefix holds a Game.com cartridge header ([`has_gamecom_mark`]).
     gamecom: bool,
+    /// The file starts as a Nintendo 64 cartridge does.
+    n64: bool,
     /// The whole image is a known Intellivision cartridge, or the prefix
     /// starts an Intellicart container ([`intv_evidence`]).
     intv: Option<FamilyProvenance>,
@@ -494,6 +500,7 @@ impl FamilyCandidates {
                 (self.extension == Some(Family::Atari7800)).then_some(Family::Atari7800),
                 self.has_lynx_header().then_some(Family::Lynx),
                 self.gamecom.then_some(Family::Gamecom),
+                self.n64.then_some(Family::N64),
                 self.intv.map(|_| Family::Intellivision),
                 self.a7800.map(|_| Family::Atari7800),
                 (self.atari == AtariEvidence::Catalogue).then_some(Family::Atari2600),
@@ -549,6 +556,7 @@ impl FamilyCandidates {
                                 | Family::Odyssey2
                                 | Family::Intellivision
                                 | Family::VirtualBoy
+                                | Family::N64
                         )
                     })
                     .map(Family::label)
@@ -774,6 +782,7 @@ impl FamilyCandidates {
             self.fds_header.then_some(Family::Fds),
             self.has_lynx_header().then_some(Family::Lynx),
             self.gamecom.then_some(Family::Gamecom),
+            self.n64.then_some(Family::N64),
             (self.intv == Some(FamilyProvenance::Catalogue)).then_some(Family::Intellivision),
         ]
         .into_iter()
@@ -785,8 +794,10 @@ impl FamilyCandidates {
         if let Some(resolution) = self.resolve_lynx(choice) {
             return Ok(resolution);
         }
-        if let Some(resolution) = self.resolve_gamecom(choice) {
-            return Ok(resolution);
+        for (family, marked) in [(Family::Gamecom, self.gamecom), (Family::N64, self.n64)] {
+            if let Some(resolution) = self.resolve_marked(family, marked, choice) {
+                return Ok(resolution);
+            }
         }
         if let Some(resolution) = self.resolve_intv(choice) {
             return Ok(resolution);
@@ -862,14 +873,18 @@ impl FamilyCandidates {
     /// The header mark names the family under any file name. Only a small or
     /// a partial image has its header in the prefix, so `.tgc` stands for the
     /// rest; the console's media loader checks the image.
-    fn resolve_gamecom(self, choice: FamilyChoice) -> Option<FamilyResolution> {
-        let family = Family::Gamecom;
-        if !self.gamecom && matches!(self.md_error, Some(MdEvidenceError::Foreign(_))) {
+    fn resolve_marked(
+        self,
+        family: Family,
+        marked: bool,
+        choice: FamilyChoice,
+    ) -> Option<FamilyResolution> {
+        if !marked && matches!(self.md_error, Some(MdEvidenceError::Foreign(_))) {
             return None;
         }
         let provenance = match choice {
             FamilyChoice::Explicit(explicit) if explicit == family => FamilyProvenance::Explicit,
-            FamilyChoice::Auto if self.gamecom => FamilyProvenance::Header,
+            FamilyChoice::Auto if marked => FamilyProvenance::Header,
             FamilyChoice::Auto if self.extension == Some(family) => FamilyProvenance::Extension,
             FamilyChoice::Auto if self.declaration == Some(family) => FamilyProvenance::Declaration,
             _ => return None,
@@ -1567,6 +1582,12 @@ fn has_gamecom_mark(head: &[u8]) -> bool {
     head.get(5..14) == Some(b"TigerDMGC")
 }
 
+fn n64_extension(name: FileName<'_>) -> bool {
+    ["z64", "n64", "v64"]
+        .into_iter()
+        .any(|extension| name.has_extension(extension))
+}
+
 fn intv_extension(name: FileName<'_>) -> bool {
     name.has_extension("int") || name.has_extension("itv")
 }
@@ -1620,6 +1641,8 @@ fn extension_family(name: FileName<'_>) -> Option<Family> {
                 Some(Family::Gamecom)
             } else if intv_extension(name) {
                 Some(Family::Intellivision)
+            } else if n64_extension(name) {
+                Some(Family::N64)
             } else if ["sfc", "smc", "swc", "fig"]
                 .iter()
                 .any(|known| ext.eq_ignore_ascii_case(known))
@@ -1719,6 +1742,7 @@ pub fn identify_family(
     Ok(FamilyCandidates {
         jaguar: jaguar::classify(name.extension, head, len).is_some(),
         gamecom: has_gamecom_mark(head),
+        n64: crate::n64::has_magic(head),
         intv,
         gba_explicit_name: name.extension.is_none() || name.has_extension("bin"),
         cart_header,
