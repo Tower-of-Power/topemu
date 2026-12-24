@@ -31,6 +31,7 @@ const CENTRES: Registers = Registers {
     fog_density: 0,
     clamp_max: 0,
     clamp_min: 0,
+    alpha_reference: 0,
     write_control: 0,
     write_stride: 0,
     write_start: [0; 2],

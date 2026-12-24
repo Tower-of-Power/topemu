@@ -75,6 +75,8 @@ pub struct Registers {
     pub clamp_max: u32,
     /// `FOG_CLAMP_MIN`.
     pub clamp_min: u32,
+    /// `PT_ALPHA_REF`.
+    pub alpha_reference: u32,
     /// `FB_W_CTRL`.
     pub write_control: u32,
     /// `FB_W_LINESTRIDE`.
