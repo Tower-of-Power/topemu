@@ -9,12 +9,13 @@ mod a5200;
 mod a7800;
 pub mod a8;
 mod atari;
+mod calibration;
+mod declared;
 mod jaguar;
 mod odyssey2;
 mod profiles;
 pub use a5200::{
-    A5200_DEAD_ZONE, A5200_JACKS, A5200Method, A5200Stick, StickCalibration, Sticks, Triggers,
-    a5200_stick_source,
+    A5200_DEAD_ZONE, A5200_JACKS, A5200Method, A5200Stick, Sticks, Triggers, a5200_stick_source,
 };
 pub use a7800::{
     A7800_AMIGA_MOUSE, A7800_ATARIVOX, A7800_DRIVING, A7800_JOYSTICK, A7800_KEYPAD,
@@ -22,6 +23,9 @@ pub use a7800::{
     A7800_TRACKBALL, Observed as A7800Observed,
 };
 pub use atari::ConsoleAction;
+pub use calibration::StickCalibration;
+pub use declared::{AxisBinding, AxisSource, DeclaredBindings, HostSource, option_key};
+pub(crate) use declared::{Declared, declared_devices};
 pub use jaguar::{JAG_KEYPAD_FIRST, JAG_KEYPAD_LEGENDS, jag_keypad_button, jag_keypad_key};
 pub use odyssey2::ODYSSEY2_RESET;
 pub use profiles::{Profile, ProfileBindings};
@@ -1242,6 +1246,7 @@ pub struct Input {
     a5200: a5200::State,
     jaguar: jaguar::State,
     odyssey2: odyssey2::State,
+    declared: declared::State,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1289,6 +1294,7 @@ impl Input {
             a5200: a5200::State::default(),
             jaguar: jaguar::State::default(),
             odyssey2: odyssey2::State::default(),
+            declared: declared::State::default(),
         }
     }
 
@@ -1304,11 +1310,13 @@ impl Input {
 
     pub(crate) fn configure(&mut self, bindings: Vec<Binding>, profiles: ProfileBindings) {
         self.bindings = bindings;
+        self.declared.bind(&profiles.declared);
         self.profiles = profiles;
         self.active_pads = None;
     }
 
     pub fn set_profiles(&mut self, profiles: ProfileBindings) {
+        self.declared.bind(&profiles.declared);
         self.profiles = profiles;
         self.active_pads = None;
     }
@@ -1389,6 +1397,7 @@ impl Input {
         self.a5200.loaded();
         self.jaguar.release();
         self.odyssey2.release();
+        self.declared.loaded();
         self.last_field = None;
     }
 
@@ -1416,6 +1425,9 @@ impl Input {
         }
         self.last_field = Some(field);
         self.observe_devices(devices);
+        if !self.declared.is_empty() {
+            return self.latch_declared(field, cut, push);
+        }
         if let Some((seats, seat_bindings)) = &self.seat_bindings {
             let count = usize::from(*seats).min(8);
             let seat_masks = |pressed: &BTreeSet<Control>| {
