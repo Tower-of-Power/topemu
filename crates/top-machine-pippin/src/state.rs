@@ -32,7 +32,7 @@ use crate::{
 };
 
 const BOARD_CHUNK: [u8; 4] = *b"PNBD";
-const BOARD_VERSION: u16 = 1;
+const BOARD_VERSION: u16 = 2;
 const POSITIONAL_REVISION: u16 = 1;
 const WIRING: &[u8] = b"Pippin; PowerPC 603, host bridge, I/O controller, video controller, \
     clock generator, VIA, Cuda, 1 MiB frame buffer, 4 MiB ROM, VGA output, two controller ports, \
@@ -272,7 +272,7 @@ macro_rules! instances {
         $visit!(generator, ClockGenerator, [2, 1, 0, 0], *b"PNCK", 1_u16);
         $visit!(io, IoScalars, [3, 0, 0, 0], *b"PNIO", 1_u16);
         $visit!(scsi, DiscScalars, [4, 2, 0, 0], *b"PNMS", 1_u16);
-        $visit!(drive, State, [4, 2, 1, 3], *b"PNCD", 1_u16);
+        $visit!(drive, State, [4, 2, 1, 3], *b"PNCD", 2_u16);
         $visit!(via, Via, [5, 0, 0, 0], *b"PNVI", 1_u16);
         $visit!(cuda, CudaScalars, [5, 1, 0, 0], *b"PNCU", 1_u16);
         $visit!(port_1, Port, [6, 1, 0, 0], *b"PNPT", 1_u16);
@@ -384,6 +384,7 @@ impl Stateful for Machine {
             && !(s.board.halted && open)
             && s.board.bridge.is_valid()
             && s.generator.is_valid()
+            && s.video.controller.is_valid()
             && s.video.controller.is_on() == s.video.beam.is_running()
             && s.video.beam.is_valid(
                 s.board.clock * PippinTimebase::CORE_CLOCK,
