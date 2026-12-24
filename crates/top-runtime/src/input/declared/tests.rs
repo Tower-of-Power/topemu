@@ -901,7 +901,7 @@ fn a_device_without_a_probe_never_asks_for_the_picture() {
 
 #[test]
 fn the_page_names_the_pointer_and_can_clear_it() {
-    let mut rows = defaults(PORT, &PROBE, None, 0);
+    let mut rows = defaults(PORT, &PROBE, None, 0, true);
     assert_eq!(
         edit::moves(&rows[0], edit::Way::High),
         [edit::HostMove::PointerPress]
