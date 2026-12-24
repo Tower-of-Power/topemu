@@ -287,6 +287,6 @@ Each of these is a later ticket of the plan:
 
 ## Unverified and open questions
 
-- The machine is not written, so nothing in §§3 to 6 has been built or run.
+- The devices that join after the picture (§6) are not written.
 - No ROM of the console has run on this board.
 - Hardware questions: [U-5015](../unknowns/U-5015-ppc603-multiply-clocks.md), [U-5020](../unknowns/U-5020-pippin-clock-tree.md), [U-5022](../unknowns/U-5022-pippin-ram-per-model.md), [U-5023](../unknowns/U-5023-pippin-video-interrupt.md), [U-5025](../unknowns/U-5025-pippin-unmapped-access.md), [U-5040](../unknowns/U-5040-pippin-video-timing.md) and [U-5041](../unknowns/U-5041-pippin-convolution-filter.md).

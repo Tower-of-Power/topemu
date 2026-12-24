@@ -7,8 +7,8 @@
 //! steps them on one clock. The units carry their own specifications; the
 //! notes below cover what only the assembly decides. So far it has the
 //! processor, the memories, the ROM socket, the host bridge, the interrupt
-//! controller and the DMA channels. The other units of ADR-0058 §6, the video
-//! controller first, join in later steps.
+//! controller, the DMA channels and the video controller with its clock
+//! generator. The other units of ADR-0058 §6 join in later steps.
 //!
 //! The machine counts core clocks from power on. One of them is
 //! `PippinTimebase::CORE_CLOCK` ticks.
@@ -23,8 +23,8 @@
 //! 1. **Order** (ADR-0058 §4, tie revision 1; a `choice`). The machine runs
 //!    one part of an instruction at a time. Each part starts on a core clock
 //!    and makes at most one access, at its start. Before it, on the same
-//!    clock, the DMA channels run from 0 to 10, then the processor samples
-//!    its interrupt input. [`Machine::advance`] is the one place with this
+//!    clock, the raster runs, then the DMA channels from 0 to 10, then the
+//!    processor samples its interrupt input. [`Machine::advance`] is the one place with this
 //!    order; a unit that joins takes its place in the list of ADR-0058 §4.
 //!    A cut ends the run before the first part that starts at or after it,
 //!    so the last part may be waiting beyond it.
@@ -54,12 +54,32 @@
 //! 8. **Checkstop.** The processor and its time base stand still until a
 //!    reset; the DMA channels go on.
 //! 9. **Reset button** (`choice`). The processor, the bridge, the interrupt
-//!    controller and the channels go back to their state at power on. The
+//!    controller, the channels and the video parts go back to their state at power on. The
 //!    memories and the emulated clock are left alone.
 //! 10. **ROM image.** This crate checks the size. The table of known images
 //!     (ADR-0058 §6) belongs to the caller and does not exist yet.
 //! 11. **Power management.** The machine does not act on `MSR[POW]`: the
 //!     processor goes on, as if it never slept.
+//! 12. **Raster.** The first pixel of line 0 starts at the write that turns
+//!     the output on, and the line ends when the clock generator has given
+//!     its pixels. A new pixel clock starts at the next pixel edge. A frame
+//!     of another shape starts at the write that asks for it; the one it
+//!     cuts short does not count (`choice`). While the output is off there
+//!     is no raster and no frame.
+//! 13. **Reading a line.** The machine reads the frame buffer, the colour
+//!     table and the registers once for each line, at its end (`choice`:
+//!     when the part reads them is not known). A change inside a line shows
+//!     on all of it. A line that is not wholly inside the frame buffer is
+//!     blank (`choice`).
+//! 14. **Picture.** Each line has one span of blank before the shown pixels
+//!     and one after them. The period of a pixel is the whole part of its
+//!     ticks, so the pixels end up to one tick each before their time; the
+//!     line has its exact length. No position is derived from the spans.
+//! 15. **Clock generator.** The program cannot reach it before the Cuda
+//!     joins, so the pixel clock stays the one of power on;
+//!     [`Machine::program_clock`] stands in for the serial bus.
+//! 16. **Outputs.** The switch at the back stands at VGA. A scan mode for a
+//!     television stops the run with its name.
 //!
 //! # How a run refuses
 //!
@@ -78,7 +98,9 @@
 //! - U-5001: revision of the processor; [`PROCESSOR_REVISION`] is assumed.
 //! - U-5015: clocks of a multiply. U-5020: clock tree.
 //! - U-5022: memory of the models other than the Atmark, which are refused.
+//! - U-5023: interrupt of the video controller; none is raised.
 //! - U-5024: what the DMA part does beyond the reference.
+//! - U-5040: pixel clocks and timing. U-5041: television output.
 //! - U-5058: how long the DMA channels hold the bus.
 //!
 //! # References
@@ -97,8 +119,10 @@
 
 extern crate alloc;
 
+mod beam;
 mod board;
 mod machine;
+mod output;
 mod reach;
 mod run;
 mod state;
@@ -108,6 +132,7 @@ mod run_tests;
 #[cfg(test)]
 mod tests;
 
+pub use beam::Beam;
 pub use board::Board;
 pub use machine::{BuildError, Machine, Stop};
 pub use reach::{Master, Reach, Refusal, Refused, reach};

@@ -2,6 +2,9 @@
 
 use alloc::{format, vec::Vec};
 
+use top_pippin::video::Timing;
+use top_ppc::Size;
+
 use super::*;
 use crate::tests::Program;
 
@@ -45,6 +48,8 @@ fn every_instance_is_registered_in_path_order() {
         [
             ([0, 0, 0, 0], *b"PNBD"),
             ([1, 0, 0, 0], *b"P603"),
+            ([2, 0, 0, 0], *b"PNVD"),
+            ([2, 1, 0, 0], *b"PNCK"),
             ([3, 0, 0, 0], *b"PNIO"),
         ]
     );
@@ -82,7 +87,7 @@ fn an_impossible_state_is_refused() {
         Machine::validate_cut(&scalars, &machine.params, Time::pippin(cut))
     };
     assert_eq!(check(0, |_| {}), Ok(()));
-    let refused: [fn(&mut Scalars); 9] = [
+    let refused: [fn(&mut Scalars); 11] = [
         |s| s.board.model = 1,
         |s| s.board.banks[2] = 0x40_0000,
         |s| s.board.clock = LONGEST_PART,
@@ -96,6 +101,32 @@ fn an_impossible_state_is_refused() {
         },
         |s| s.cpu.reg.pc = 2,
         |s| s.cpu.revision = 7,
+        // An output that is on without a raster, and the reverse.
+        |s| {
+            let writes = [
+                (0x3C, 640),
+                (0x40, 800),
+                (0x58, 480),
+                (0x64, 525),
+                (0x20, 0x10),
+            ];
+            for (offset, value) in writes {
+                let video = &mut s.video.controller;
+                video.write(offset, Size::Word, value << 20).unwrap();
+            }
+        },
+        |s| {
+            let timing = Timing {
+                pixels: 40,
+                lines: 6,
+                left: 10,
+                right: 18,
+                top: 2,
+                bottom: 5,
+            };
+            let clock = s.generator.clock();
+            s.video.beam.program(0, Some(timing), clock);
+        },
     ];
     for (index, change) in refused.into_iter().enumerate() {
         assert!(check(0, change).is_err(), "{index}");
