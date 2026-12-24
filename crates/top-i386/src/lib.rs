@@ -8,7 +8,8 @@
 //! protected mode it loads segments and the system registers, runs far jumps,
 //! calls and returns between privilege levels, enters interrupt and trap gates,
 //! and translates addresses through page tables. It runs virtual 8086 mode and
-//! asks the port permission bitmap. Task switches, debug and test registers and instruction clocks arrive with the CPU tickets of
+//! asks the port permission bitmap. Task switches, debug and test registers and
+//! instruction clocks arrive with the CPU tickets of
 //! `docs/research/marty/plan.md`; until then such an instruction reports
 //! [`Event::Missing`].
 //!

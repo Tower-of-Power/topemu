@@ -606,6 +606,16 @@ fn every_bit_of_the_operand_counts() {
 #[test]
 fn the_port_bitmap_ends_with_the_task_state_segment() {
     // Ten bytes: the map of ports 0 to 47h and the byte of ones.
+    for port in [0x00, 0x40, 0x47, 0x48] {
+        let mut b = mapped(IN_BYTE, port, 10);
+        b.poke(0, TSS + 0x68 + 9, 0xff, Width::Byte);
+        if port < 0x48 {
+            b.done();
+        } else {
+            b.faults(Exception::GeneralProtection);
+        }
+    }
+    // Without the ones the last byte is refused all the same (U-4734).
     for (port, open) in [
         (0x00, true),
         (0x47, true),

@@ -596,6 +596,7 @@ fn what_is_still_missing_changes_nothing() {
 fn virtual_machine(code: &[u8], flags: u32) -> Machine {
     let mut m = Machine::new(code, 3);
     m.b.task_stack(true, 0, INNER);
+    m.b.poke(0, TSS + 4, 0x1234_0000 | NEW_SP, Width::Dword);
     m.b.r.eflags |= VM | flags;
     m.b.r.gpr[gpr::ESP] = 0xabcd_1000;
     for (seg, selector) in [
@@ -652,7 +653,9 @@ fn out_of_virtual_8086_mode_and_back() {
             for (index, value) in (skip..).zip(frame) {
                 assert_eq!(m.slot(index, true), value, "slot {index}");
             }
-            assert_eq!(r.stack_pointer(), NEW_SP - 4 * (9 + skip));
+            // A 16-bit stack; the upper half is that of the task too.
+            let pointer = 0x1234_0000 | (NEW_SP - 4 * (9 + skip));
+            assert_eq!(r.gpr[gpr::ESP], pointer);
 
             m.b.r.gpr[gpr::ESP] += 4 * skip;
             assert_eq!(m.step(), Event::Instruction);

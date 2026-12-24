@@ -26,7 +26,9 @@
 //!    nonconforming code of level 0, else exception 13 with its selector.
 //!    `GS`, `FS`, `DS` and `ES` go on the new stack before the old stack
 //!    pointer and are null in the handler. `VM` is set in the image of the
-//!    flags and clear in the handler. A 16-bit gate pushes the same values in
+//!    flags and clear in the handler. The listing loads all of `ESP` from the
+//!    task state segment here, so the upper half is that of the task with a
+//!    16-bit stack too. A 16-bit gate pushes the same values in
 //!    16-bit slots, without `VM` (`inferred`, U-4734).
 //!
 //! Task gates belong to the task switch and report [`super::Step::Missing`].
@@ -135,6 +137,7 @@ impl<B: Bus> Execution<'_, '_, B> {
             let pointer = old.stack_pointer();
             (None, Stack { segment, pointer })
         };
+        let top = stack.pointer;
         let restart = if call.fault.is_some_and(|fault| fault.exception.restarts()) {
             RF
         } else {
@@ -172,6 +175,9 @@ impl<B: Bus> Execution<'_, '_, B> {
         let code = self.accept(code, level)?;
         self.fill(&frame, &values[first..last], size);
         let segment = segment.unwrap_or(stack.segment);
+        if from_virtual {
+            self.registers.gpr[gpr::ESP] = top;
+        }
         self.switch_level(level, code, segment, stack.pointer);
         self.registers.eip = gate.offset;
         self.registers.eflags &= !(cleared | VM);

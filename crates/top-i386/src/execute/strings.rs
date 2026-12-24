@@ -47,8 +47,9 @@
 //!    \[1, 8.3.2]\[2, 4.5]. A 286 task state segment has no bitmap, so it
 //!    refuses every port (`inferred`).
 //! 9. The bitmap is read as a word, whatever the port. This is `inferred` from
-//!    the byte of ones that must follow the map inside the limit; so the
-//!    ports of the last byte inside the limit are refused (U-4734).
+//!    the byte of ones that \[2, 4.5] wants behind the map and inside the
+//!    limit; so the ports of the last byte inside the limit are refused.
+//!    \[1, 8.3.2] has an example that allows them (U-4734).
 //!
 //! # Known unknowns
 //!
