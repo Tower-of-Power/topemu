@@ -249,6 +249,59 @@ fn a_line_is_the_same_in_parts() {
 }
 
 #[test]
+fn each_clock_shows_the_pixel_of_the_fetch_start() {
+    let mut vram = memory(&[]);
+    for (number, pixel) in (0..=u16::MAX).zip(vram.chunks_exact_mut(2)) {
+        pixel.copy_from_slice(&(number & 0x7fff).to_le_bytes());
+    }
+    let output = showing(0x0f);
+    for zoom in [1, 2, 3, 7, 16] {
+        // The fetch starts before the window, and inside a pixel.
+        for origin in [40, 45, 49, 50] {
+            let row = Row::new(
+                (View::Page(0), Format::Sixteen),
+                (50, 900),
+                origin,
+                zoom,
+                0,
+                true,
+            );
+            for from in [0, 48, 51, 57, 640] {
+                let mut line = [1; 700];
+                output.compose(&vram, &[row, None], from, &mut line);
+                for (clock, &shown) in (from..).zip(&line) {
+                    let expected = if (50..900).contains(&clock) {
+                        let pixel = (clock - origin) / zoom;
+                        output.colour(0, Format::Sixteen, pixel as u16)
+                    } else {
+                        0
+                    };
+                    assert_eq!(shown, expected, "{zoom} {origin} {from} {clock}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_row_at_the_last_clocks_stays_in_bounds() {
+    let vram = memory(&[(0, &[0xff, 0x03])]);
+    let output = showing(0x0f);
+    let last = u32::MAX - 1;
+    let row = Row::new(
+        (View::Whole, Format::Sixteen),
+        (last, u32::MAX),
+        last,
+        2,
+        0,
+        true,
+    );
+    let mut line = [0];
+    output.compose(&vram, &[row, None], last, &mut line);
+    assert_eq!(line, [0x00ff_00ff]);
+}
+
+#[test]
 fn state_validation() {
     let good = Output::default();
     assert!(good.validate().is_ok());
