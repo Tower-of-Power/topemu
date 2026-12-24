@@ -46,7 +46,7 @@ fn program(crtc: &mut Crtc, mode: Mode) {
 }
 
 fn running(mode: Mode) -> Crtc {
-    let mut crtc = Crtc::default();
+    let mut crtc = Crtc::POWER_ON;
     program(&mut crtc, mode);
     crtc
 }
@@ -73,7 +73,7 @@ fn first(range: core::ops::Range<u64>, test: impl Fn(u64) -> bool) -> u64 {
 
 #[test]
 fn registers_keep_sixteen_bits() {
-    let mut crtc = Crtc::default();
+    let mut crtc = Crtc::POWER_ON;
     for register in 0..32 {
         set(&mut crtc, register, 0xa5c3 ^ register as u16);
     }
@@ -308,8 +308,8 @@ fn the_lines_cover_both_windows() {
     assert_eq!(crtc.lines(), 0x80..0x83);
     set(&mut crtc, VDS0, 0x105);
     assert_eq!(crtc.lines(), 0..0);
-    assert_eq!(Crtc::default().lines(), 0..0);
-    assert_eq!(Crtc::default().shown(0, false), None);
+    assert_eq!(Crtc::POWER_ON.lines(), 0..0);
+    assert_eq!(Crtc::POWER_ON.shown(0, false), None);
 }
 
 #[test]
@@ -390,7 +390,7 @@ fn a_restart_keeps_the_timing_until_the_next_field() {
 
 #[test]
 fn a_start_joins_the_running_field() {
-    let mut crtc = Crtc::default();
+    let mut crtc = Crtc::POWER_ON;
     let time = 3 * FIELD + 100 * LINE + 7;
     // The syncs run without the controller.
     assert_eq!(status(&mut crtc, 3 * FIELD), 0x04);
@@ -456,7 +456,7 @@ fn the_status_shows_the_field_and_the_horizontal_window() {
 #[test]
 fn state_validation() {
     let good = running(GAME_15);
-    assert!(Crtc::default().validate().is_ok());
+    assert!(Crtc::POWER_ON.validate().is_ok());
     assert!(good.validate().is_ok());
     let timing = |line, clock| {
         let timing = Some(Timing {
@@ -664,5 +664,5 @@ fn a_fetch_ends_with_its_line() {
         set(&mut crtc, CR0, 0);
         assert_eq!(count(&crtc, [Some(Format::Eight), None]), Some(rest));
     }
-    assert_eq!(Crtc::default().next_fetch(0, [None; 2]), None);
+    assert_eq!(Crtc::POWER_ON.next_fetch(0, [None; 2]), None);
 }

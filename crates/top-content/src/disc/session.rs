@@ -446,6 +446,7 @@ mod tests {
                         number: u8::try_from(index + 1).unwrap(),
                         control: 0,
                         data: false,
+                        mode2: false,
                         start: 0,
                         index_one: stored_gap,
                         indices: track

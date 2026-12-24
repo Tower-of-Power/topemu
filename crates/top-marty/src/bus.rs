@@ -219,6 +219,8 @@ impl Bus {
             && self.free <= now.saturating_add(DMA_UNIT)
             && self.ready <= now.saturating_add(DMA_UNIT)
             && self.allowed <= now
+            // An earlier unit was made.
+            && self.next_unit().is_none_or(|unit| unit >= now)
             && (self.request || !self.kept)
             && (self.row == NONE || self.row < 0x100_0000 >> ROW_BITS)
             && (self.next == NONE || self.next <= 0x100_0000);

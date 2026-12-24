@@ -28,7 +28,9 @@ the PIF and the RCP.
 
 ## Current code path
 
-`top-joybus` parses frames and has no timing.
+`top-joybus` parses frames and has no timing. `crates/top-n64/src/pif.rs` has
+the boot phase window of 5 seconds and the 500 milliseconds of the reset. Its
+commands take no time.
 
 ## How to settle
 

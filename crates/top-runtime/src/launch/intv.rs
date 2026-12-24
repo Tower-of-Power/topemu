@@ -112,7 +112,7 @@ pub fn resolve_firmware<'a>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::num::NonZeroU64;
 
     use top_host_api::{CoreSession as _, DevicePath, KeySet};
@@ -164,7 +164,7 @@ mod tests {
         }
     }
 
-    fn session() -> IntvSession {
+    pub(crate) fn session() -> IntvSession {
         let boot = IntvBoot {
             profile: BoardProfile::default(),
             firmware: Firmware {

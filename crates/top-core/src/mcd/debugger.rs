@@ -69,7 +69,7 @@ impl System<MdCd> {
     /// at the current cut.
     #[must_use]
     pub fn debug_68k(&self, sub: bool) -> (crate::M68kRegisters, Option<u32>, u32) {
-        let m = &self.machine.sys;
+        let m = self.machine();
         let receipts = self.joint_receipts();
         if sub {
             let owed = receipts.second_instruction_end_announced(0);
@@ -96,7 +96,7 @@ impl System<MdCd> {
     /// Z80 registers and instruction address at the current cut.
     #[must_use]
     pub fn debug_z80(&self) -> (crate::Z80Registers, Option<u32>) {
-        let md = &self.machine.sys.md;
+        let md = &self.machine().md;
         let owed = self.receipts().instruction_end_announced(1);
         (md.sound_registers(), md.debug_md_pc(MasterSlot::Z80, owed))
     }
@@ -105,7 +105,7 @@ impl System<MdCd> {
     /// 0 for the main 68000, 1 for the Z80 and 7 for the sub 68000.
     #[must_use]
     pub fn debug_cpu_byte(&self, master: u8, address: u32) -> Option<u8> {
-        let m = &self.machine.sys;
+        let m = self.machine();
         if master == SUB {
             return m.expansion.island.c.debug_sub_byte(address);
         }
@@ -127,8 +127,7 @@ impl System<MdCd> {
     /// Byte offset in physical Word RAM, independent of the current bank and owner.
     #[must_use]
     pub fn debug_word_byte(&self, offset: usize) -> Option<u8> {
-        self.machine
-            .sys
+        self.machine()
             .expansion
             .island
             .c
@@ -141,12 +140,12 @@ impl System<MdCd> {
     /// First MD tick at or after an instant of any CPU.
     #[must_use]
     pub fn debug_md_time(&self, at: Time) -> Time {
-        Time::md(self.machine.sys.config.timebase().align_up(&super::MD, at))
+        Time::md(self.machine().config.timebase().align_up(&super::MD, at))
     }
 
     /// The RAM byte a CPU address selects now, if it selects RAM.
     fn debug_ram_byte(&self, master: u8, address: u32) -> Option<RamByte> {
-        let m = &self.machine.sys;
+        let m = self.machine();
         if master == SUB {
             return m.expansion.island.c.debug_sub_ram(address);
         }
@@ -189,7 +188,7 @@ impl System<MdCd> {
         address: u32,
         bytes: &[u8],
     ) -> Result<bool, DebugWriteMemoryError> {
-        if self.machine.canonical().is_err() {
+        if self.state().canonical().is_err() {
             return Err(DebugWriteMemoryError::Provisional);
         }
         let mut writes: Vec<(RamByte, u8)> = Vec::with_capacity(bytes.len());
@@ -201,7 +200,7 @@ impl System<MdCd> {
                 .ok_or(DebugWriteMemoryError::InvalidTarget)?;
             let target = match master {
                 None => {
-                    let word = &self.machine.sys.expansion.island.c.word;
+                    let word = &self.machine().expansion.island.c.word;
                     if at as usize >= word.bytes().len() {
                         return Err(DebugWriteMemoryError::InvalidTarget);
                     }
@@ -228,10 +227,9 @@ impl System<MdCd> {
         }
 
         // Check both prefetch windows before anything moves.
-        let main = self.machine.sys.md.debug_boundary_pc();
+        let main = self.machine().md.debug_boundary_pc();
         let sub = self
-            .machine
-            .sys
+            .machine()
             .expansion
             .island
             .c
@@ -268,7 +266,7 @@ impl System<MdCd> {
         for (id, page) in pages {
             let start = page * top_state::PAGE;
             let mut image = Vec::new();
-            self.machine.sys.blocks(|block| {
+            self.machine().blocks(|block| {
                 if block.id() == id {
                     let end = (start + top_state::PAGE).min(block.bytes().len());
                     image = block.bytes()[start..end].to_vec();
@@ -280,31 +278,33 @@ impl System<MdCd> {
                 }
             }
             changed |= self
-                .machine
-                .import_page(id, page, &image)
+                .access(&crate::md::OWNER_KEY)
+                .patch_page(id, page, &image)
                 .expect("validated RAM page");
         }
         if !changed {
             return Ok(false);
         }
-        for (master, window) in refill.into_iter().flatten() {
-            let [a, b, c, d] =
-                window.map(|at| self.debug_cpu_byte(master, at).expect("validated window"));
-            let (ir, irc) = (u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d]));
-            if master == SUB {
-                self.machine
-                    .sys
-                    .expansion
-                    .island
-                    .c
-                    .cpu
-                    .debug_refill_prefetch(ir, irc);
-            } else {
-                self.machine.sys.md.debug_refill_main(ir, irc);
-            }
-        }
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(true)
+        let refill = refill.map(|slot| {
+            slot.map(|(master, window)| {
+                let [a, b, c, d] =
+                    window.map(|at| self.debug_cpu_byte(master, at).expect("validated window"));
+                (u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d]))
+            })
+        });
+        self.access(&crate::md::OWNER_KEY).edit_with(
+            |_| DebugWriteMemoryError::Provisional,
+            |m| {
+                let [main, sub] = refill;
+                if let Some((ir, irc)) = main {
+                    m.md.debug_refill_main(ir, irc);
+                }
+                if let Some((ir, irc)) = sub {
+                    m.expansion.island.c.cpu.debug_refill_prefetch(ir, irc);
+                }
+                Ok((true, true))
+            },
+        )
     }
 
     /// Run an armed debugger command up to an exclusive target. Both slots must

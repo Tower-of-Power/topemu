@@ -2361,7 +2361,9 @@ impl Driver<'_> {
         let packet = restored_picture(&mut *self.session, &mut self.io.video);
         if let Some(packet) = packet {
             self.io.video.timing = None;
-            self.io.video.post(packet, None, None);
+            self.io
+                .video
+                .post(packet, self.session.active_lines(), None);
         } else {
             self.io.video.discard_pending();
         }
@@ -3817,5 +3819,7 @@ mod movie_tests;
 mod pacing_tests;
 #[cfg(test)]
 mod pause_tests;
+#[cfg(test)]
+mod repeat_tests;
 #[cfg(test)]
 mod rewind_tests;

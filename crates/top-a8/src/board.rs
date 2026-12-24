@@ -198,9 +198,22 @@ impl Board {
         samples: Samples,
         read_io: impl FnOnce(Io) -> Driven,
     ) -> BusSample {
-        let region = self.decode(edge.address);
+        self.read_selected(edge, self.decode(edge.address), || samples, read_io)
+    }
+
+    /// Read using the region selected for this edge, before publishing any
+    /// pin changes from the transaction. Only a PIA read requests samples.
+    pub fn read_selected(
+        &mut self,
+        edge: CartEdge,
+        region: Region,
+        sample_pia: impl FnOnce() -> Samples,
+        read_io: impl FnOnce(Io) -> Driven,
+    ) -> BusSample {
         let driven = match region {
-            Region::Io(Io::Pia(rs)) => Driven::byte(self.pia.read(rs, edge.time.edge, samples)),
+            Region::Io(Io::Pia(rs)) => {
+                Driven::byte(self.pia.read(rs, edge.time.edge, sample_pia()))
+            }
             Region::Io(Io::Expansion) => Driven::OPEN,
             Region::Io(io) => read_io(io),
             Region::Cartridge(_) => self.primary.read(edge),
@@ -217,6 +230,19 @@ impl Board {
     /// write to firmware or an absent device. Pin publication is separate.
     pub fn write(&mut self, edge: CartEdge, value: u8, write_io: impl FnOnce(Io, u8)) -> Region {
         let region = self.decode(edge.address);
+        self.write_selected(edge, region, value, write_io);
+        region
+    }
+
+    /// Write using the region selected for this edge, before publishing any
+    /// pin changes from the transaction.
+    pub fn write_selected(
+        &mut self,
+        edge: CartEdge,
+        region: Region,
+        value: u8,
+        write_io: impl FnOnce(Io, u8),
+    ) {
         match region {
             Region::Io(Io::Pia(rs)) => self.pia.write(rs, edge.time.edge, value),
             Region::Io(Io::Expansion) => {}
@@ -225,7 +251,6 @@ impl Board {
             _ => self.mmu.write(region, value),
         }
         self.state.main = value;
-        region
     }
 
     /// Inspect or supply a stalled CPU read for virtual DMA without
@@ -237,9 +262,22 @@ impl Board {
         samples: Samples,
         peek_io: impl FnOnce(Io) -> Driven,
     ) -> BusSample {
+        self.peek_with_pia(edge, || samples, peek_io)
+    }
+
+    /// Peek without side effects, requesting pin samples only for the PIA.
+    #[must_use]
+    pub fn peek_with_pia(
+        &self,
+        edge: CartEdge,
+        sample_pia: impl FnOnce() -> Samples,
+        peek_io: impl FnOnce(Io) -> Driven,
+    ) -> BusSample {
         let region = self.decode(edge.address);
         let driven = match region {
-            Region::Io(Io::Pia(rs)) => Driven::byte(self.pia.peek(rs, edge.time.edge, samples)),
+            Region::Io(Io::Pia(rs)) => {
+                Driven::byte(self.pia.peek(rs, edge.time.edge, sample_pia()))
+            }
             Region::Io(Io::Expansion) => Driven::OPEN,
             Region::Io(io) => peek_io(io),
             Region::Cartridge(_) => self.primary.peek(edge.address),
@@ -378,19 +416,31 @@ mod tests {
     #[test]
     fn portb_changes_only_the_access_after_publication() {
         let mut board = board(Slot::Empty);
+        assert!(board.mmu.ram_mut().set(0xfffc, 0x37));
         write(&mut board, 0xd303, 4);
         write(&mut board, 0xd301, 0); // ORB low, DDR still input.
         board.publish_after_strobe();
         assert_eq!(board.state().portb(), 0xff);
 
+        let vector = edge(0xfffc);
+        let selected = board.decode(vector.address);
         write(&mut board, 0xd303, 0);
         write(&mut board, 0xd301, 1); // Drive OS enable low.
         assert_eq!(board.pia().port(Side::B).mask, 1);
         assert_eq!(board.state().portb(), 0xff);
-        assert_eq!(board.decode(0xfffc), Region::Os(0x3ffc));
+        assert_eq!(selected, Region::Os(0x3ffc));
+        assert_eq!(board.decode(vector.address), selected);
+        let read = board.read_selected(
+            vector,
+            selected,
+            || panic!("OS read samples no PIA pins"),
+            |io| panic!("unexpected I/O read {io:?}"),
+        );
+        assert_eq!(read.value, 0xa0);
         board.publish_after_strobe();
         assert_eq!(board.state().portb(), 0xfe);
-        assert_eq!(board.decode(0xfffc), Region::Ram(0xfffc));
+        assert_eq!(board.decode(vector.address), Region::Ram(0xfffc));
+        assert_eq!(sample(&board, vector.address).value, 0x37);
 
         write(&mut board, 0xd303, 4);
         write(&mut board, 0xd301, 1); // Drive OS enable high through ORB.

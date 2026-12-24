@@ -703,10 +703,7 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
                 self.pad_router
                     .button(now, PadDeviceId(which.raw()), button, pressed, &mut out);
                 self.apply_pad_output(out);
-                if pressed
-                    && let Some(control) = self.controls.pad_control(which, button)
-                    && matches!(control, Control::Gamepad(_, button) if button.is_basic())
-                {
+                if pressed && let Some(control) = self.controls.pad_control(which, button) {
                     batch.pressed.push(control);
                 }
             }

@@ -26,7 +26,8 @@
 //!
 //! They come from the hints. A stick axis and a knob also take the direction
 //! or shoulder buttons that the device leaves free, so that a player without
-//! sticks can use them. Buttons bring the keys of the `RetroPad` layout. A
+//! sticks can use them. Buttons bring the keys of the `RetroPad` layout, and a
+//! second direction pad has [`SECOND_PAD_KEYS`] for the first player. A
 //! stick places a control that stays; it turns it only when the player asks
 //! (decision Q5). The console's own knobs have no default: the first player's
 //! sticks belong to the device in the port.
@@ -44,7 +45,13 @@ use super::{
     Triggers, apply_change,
 };
 
+pub mod edit;
 mod keys;
+
+/// The first player's keys for a second direction pad: T, G, F and H, in the
+/// order up, down, left, right. They are no key of either player's pad and no
+/// default shortcut.
+pub const SECOND_PAD_KEYS: [u16; 4] = [0x17, 0x0a, 0x09, 0x0b];
 
 /// Ports looked at for declared devices.
 const PORTS: u32 = 8;
@@ -97,10 +104,10 @@ pub enum AxisSource {
         side: Side,
     },
     Mouse(#[serde(with = "AxisName")] Axis),
-    /// Two controls: towards `low` and towards `high`.
+    /// Two controls: towards `low` and towards `high`. One may be missing.
     Controls {
-        low: Control,
-        high: Control,
+        low: Option<Control>,
+        high: Option<Control>,
     },
 }
 
@@ -215,6 +222,14 @@ impl DeclaredBindings {
         };
         self.0.insert(name.to_owned(), row);
         true
+    }
+
+    /// The stored sources of a control. `None` leaves it its default ones.
+    #[must_use]
+    pub fn row(&self, path: DevicePath, device: &str, control: &str) -> Option<&[HostSource]> {
+        self.0
+            .get(&row_key(path, device, control))
+            .map(Vec::as_slice)
     }
 }
 
@@ -366,7 +381,10 @@ impl Seat {
         ]
         .into_iter()
         .flatten()
-        .map(|(low, high)| HostSource::Axis(AxisSource::Controls { low, high }.into()))
+        .map(|(low, high)| {
+            let (low, high) = (Some(low), Some(high));
+            HostSource::Axis(AxisSource::Controls { low, high }.into())
+        })
         .collect()
     }
 
@@ -427,6 +445,10 @@ fn defaults(
                         invert,
                         ..seat.stick(Side::Right, axis)
                     }));
+                    if player == 0 {
+                        let key = SECOND_PAD_KEYS[direction as usize];
+                        row.push(HostSource::Control(Control::Key(key)));
+                    }
                 }
                 Hint::Stick { index, axis } => {
                     if let Some(&side) = [Side::Left, Side::Right].get(usize::from(index)) {
@@ -595,11 +617,15 @@ impl Host<'_> {
                 };
                 Reading::Motion(f64::from(counts) * scale)
             }
-            AxisSource::Controls { low, high } => Reading::Held {
-                end: sign
-                    * (f64::from(u8::from(self.on(high))) - f64::from(u8::from(self.on(low)))),
-                sensitivity,
-            },
+            AxisSource::Controls { low, high } => {
+                let end = |control: Option<Control>| {
+                    f64::from(u8::from(control.is_some_and(|control| self.on(control))))
+                };
+                Reading::Held {
+                    end: sign * (end(high) - end(low)),
+                    sensitivity,
+                }
+            }
         }
     }
 }

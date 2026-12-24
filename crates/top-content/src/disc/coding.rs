@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Mode 1 framing, position subcode and the canonical fingerprint.
+//! Mode 1 framing, data sector checks, position subcode and the canonical fingerprint.
 //!
 //! EDC and the two Reed–Solomon parity words follow ECMA-130: the EDC is the
 //! reflected CRC over sync through user data, and each P/Q word uses the
@@ -8,6 +8,7 @@
 
 use sha2::{Digest, Sha256};
 use top_core::{CdSector, CdToc};
+use top_disc::mode2::{self, EdcCheck, Form, SectorFormat};
 
 use super::error::{DiscError, ErrorKind};
 use super::model::{BuiltDisc, BuiltTrack};
@@ -151,8 +152,19 @@ pub(crate) fn cook_mode1(payload: &[u8], absolute: u32) -> Result<[u8; SECTOR], 
     Ok(sector)
 }
 
-pub(crate) fn virtual_data(absolute: u32) -> Result<[u8; SECTOR], DiscError> {
-    cook_mode1(&[0u8; PAYLOAD], absolute)
+/// An empty sector of a data track's virtual gap.
+pub(crate) fn virtual_data(absolute: u32, mode2: bool) -> Result<[u8; SECTOR], DiscError> {
+    if !mode2 {
+        return cook_mode1(&[0u8; PAYLOAD], absolute);
+    }
+    let mut sector = [0u8; SECTOR];
+    sector[..12].copy_from_slice(&SYNC);
+    put_msf(&mut sector[12..15], absolute)?;
+    sector[15] = mode2::MODE;
+    sector[18] = mode2::SUBMODE_FORM2;
+    sector[22] = mode2::SUBMODE_FORM2;
+    mode2::seal_form2(&mut sector);
+    Ok(sector)
 }
 
 pub(crate) fn virtual_audio() -> [u8; SECTOR] {
@@ -165,9 +177,11 @@ fn seal_mode1(sector: &mut [u8; SECTOR]) {
     ecc(sector);
 }
 
+/// What is wrong with a stored data sector of a track of this mode.
 pub(crate) fn header_anomaly(
     raw: &[u8; SECTOR],
     absolute: u32,
+    mode2: bool,
 ) -> Result<Option<String>, DiscError> {
     let mut reasons = Vec::new();
     if raw[..12] != SYNC {
@@ -178,25 +192,52 @@ pub(crate) fn header_anomaly(
     if raw[12..15] != expect {
         reasons.push("address");
     }
-    if raw[15] != 1 {
+    if raw[15] != if mode2 { mode2::MODE } else { 1 } {
         reasons.push("mode");
     }
-    let stored_edc = u32::from_le_bytes([raw[2064], raw[2065], raw[2066], raw[2067]]);
-    if stored_edc != edc(&raw[..2064]) {
-        reasons.push("edc");
-    }
-    let mut rebuilt = *raw;
-    ecc(&mut rebuilt);
-    if rebuilt[2076..] != raw[2076..] {
-        reasons.push("ecc");
+    if mode2 {
+        mode2_codes(raw, &mut reasons);
+    } else {
+        let stored_edc = u32::from_le_bytes([raw[2064], raw[2065], raw[2066], raw[2067]]);
+        if stored_edc != edc(&raw[..2064]) {
+            reasons.push("edc");
+        }
+        let mut rebuilt = *raw;
+        ecc(&mut rebuilt);
+        if rebuilt[2076..] != raw[2076..] {
+            reasons.push("ecc");
+        }
     }
     if reasons.is_empty() {
         Ok(None)
     } else {
         Ok(Some(format!(
-            "MODE1/2352 absolute {absolute} kept anomalous {}",
+            "MODE{}/2352 absolute {absolute} kept anomalous {}",
+            if mode2 { 2 } else { 1 },
             reasons.join("+")
         )))
+    }
+}
+
+/// Checks the codes of a Mode 2 sector. Only its two forms have any; a
+/// damaged sync, mode or subheader leaves the form unknown.
+fn mode2_codes(raw: &[u8; SECTOR], reasons: &mut Vec<&'static str>) {
+    let form = match mode2::format(raw) {
+        SectorFormat::Mode2Form1 => Form::One,
+        SectorFormat::Mode2Form2 => Form::Two,
+        _ => return,
+    };
+    if mode2::check_edc(raw, form) == EdcCheck::Mismatch {
+        reasons.push("edc");
+    }
+    if form == Form::One {
+        // The correction code counts the header as zero.
+        let mut rebuilt = *raw;
+        rebuilt[mode2::HEADER_OFFSET..mode2::SUBHEADER_OFFSET].fill(0);
+        ecc(&mut rebuilt);
+        if rebuilt[mode2::FORM1_ECC_OFFSET..] != raw[mode2::FORM1_ECC_OFFSET..] {
+            reasons.push("ecc");
+        }
     }
 }
 

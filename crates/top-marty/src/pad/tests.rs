@@ -149,3 +149,45 @@ fn loaded_buttons_are_checked() {
     assert!(Buttons::from_bits(0x1fff).validate().is_ok());
     assert!(Buttons::from_bits(0x2000).validate().is_err());
 }
+
+#[test]
+fn a_unit_comes_back_from_its_state() {
+    let held = Buttons::UP.with(Buttons::Z);
+    let mut mouse = Mouse::IDLE;
+    mouse.move_by(3, -4);
+    mouse.common_edge(5);
+    let units = [
+        Unit::Empty,
+        Unit::Console(held),
+        Unit::SixButton(held),
+        Unit::Mouse(mouse),
+    ];
+    for unit in units {
+        assert_eq!(UnitState::from(unit).unit(5), Ok(unit));
+    }
+    // A mouse that knows a later edge, and what a unit does not have.
+    assert!(UnitState::from(Unit::Mouse(mouse)).unit(4).is_err());
+    let empty = UnitState::EMPTY;
+    for state in [
+        UnitState { kind: 4, ..empty },
+        UnitState { held, ..empty },
+        UnitState { mouse, ..empty },
+        UnitState {
+            kind: 1,
+            mouse,
+            ..empty
+        },
+        UnitState {
+            kind: 3,
+            held,
+            ..empty
+        },
+        UnitState {
+            kind: 1,
+            held: Buttons::from_bits(0x8000),
+            ..empty
+        },
+    ] {
+        assert!(state.unit(5).is_err(), "{state:?}");
+    }
+}
