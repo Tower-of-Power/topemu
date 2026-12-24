@@ -43,7 +43,7 @@ use crate::{
         NesPalError, NesPalette, NesPresentationSettings, NesPresenter, NtscFilter,
     },
     system::stopped,
-    video::anaglyph::{Anaglyph, EyeHistory, EyeOrder, Stereo},
+    video::stereo::{Anaglyph, EyeHistory, EyeOrder, Stereo},
 };
 
 /// Console timing / TV standard override (`auto`, `ntsc`, `pal`, `dendy`).

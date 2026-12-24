@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-pub(crate) mod anaglyph;
 mod mars;
 mod odyssey2;
+pub(crate) mod stereo;
 mod ti;
 pub(crate) use mars::MarsPicture;
 pub(crate) use odyssey2::ODYSSEY2_RGBI;
