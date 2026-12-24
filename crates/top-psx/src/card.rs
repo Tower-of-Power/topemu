@@ -61,7 +61,7 @@
 //!    `ref: beetle-psx-libretro@afb665d0b73fe47baac70106baf85802ac0f57a2:mednafen/psx/frontio.c:5358-5630`.
 //!    Read for behaviour. It has no identify command and no extra read delay.
 
-use top_state::pod_struct;
+use top_state::{MemBlock, MemClass, MemId, pod_struct};
 
 use crate::sockets::Answer;
 
@@ -71,8 +71,52 @@ pub const FRAME_LEN: usize = 128;
 pub const FRAMES: usize = 1_024;
 /// Bytes in a card.
 pub const CARD_LEN: usize = FRAME_LEN * FRAMES;
-/// The contents of a card.
-pub type CardMemory = [u8; CARD_LEN];
+
+/// The contents of a card. The machine owns one for each slot, with or
+/// without a card in it.
+pub struct CardMemory(MemBlock);
+
+impl CardMemory {
+    /// Contents of zeros. `id` names them in the saved state.
+    #[must_use]
+    pub fn new(id: MemId) -> Self {
+        Self(MemBlock::new(id, MemClass::Durable, CARD_LEN))
+    }
+
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        self.0.bytes()
+    }
+
+    /// Replaces the whole contents.
+    ///
+    /// # Panics
+    /// Never: both sides have the length of a card.
+    pub fn replace(&mut self, contents: &[u8; CARD_LEN]) {
+        assert!(self.0.write(0, contents));
+    }
+
+    /// Goes back to zeros.
+    ///
+    /// # Panics
+    /// Never: the range is the whole card.
+    pub fn erase(&mut self) {
+        for start in (0..CARD_LEN).step_by(FRAME_LEN) {
+            assert!(self.0.write(start, &[0; FRAME_LEN]));
+        }
+    }
+
+    /// The contents as the state codec sees them.
+    #[must_use]
+    pub const fn block(&self) -> &MemBlock {
+        &self.0
+    }
+
+    #[must_use]
+    pub const fn block_mut(&mut self) -> &mut MemBlock {
+        &mut self.0
+    }
+}
 
 const ADDRESS: u8 = 0x81;
 const READ: u8 = 0x52;
@@ -150,6 +194,9 @@ impl MemoryCard {
     }
 
     /// Exchanges one byte with a card that holds `memory`.
+    ///
+    /// # Panics
+    /// Never: a frame past the end is refused before the write.
     pub fn exchange(&mut self, sent: u8, memory: &mut CardMemory) -> Answer {
         let phase = self.phase;
         if phase == SILENT {
@@ -215,7 +262,7 @@ impl MemoryCard {
             (8, _) => (high, true),
             (9, _) => (low, true),
             (READ_DATA..READ_CHECKSUM, Some(start)) => {
-                let data = memory[start + usize::from(phase - READ_DATA)];
+                let data = memory.bytes()[start + usize::from(phase - READ_DATA)];
                 self.checksum ^= data;
                 (data, true)
             }
@@ -254,7 +301,7 @@ impl MemoryCard {
         let Some(start) = self.start() else {
             return NO_FRAME;
         };
-        memory[start..start + FRAME_LEN].copy_from_slice(&self.buffer);
+        assert!(memory.0.write(start, &self.buffer));
         self.flags &= !FLAG_NEW;
         GOOD
     }
