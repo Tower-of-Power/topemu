@@ -2,6 +2,10 @@
 //! Tests against the register map, the frame map and the time tables quoted
 //! in the module headers, and against the M68000 family encodings.
 
+extern crate std;
+
+use std::vec::Vec;
+
 use crate::decode::{self, BitOp, LogicTarget, Op, ShiftKind, Size, decode};
 use crate::frame::{self, LongFrame, Return};
 use crate::interrupts::{Interrupts, PriorityRegister, Source};

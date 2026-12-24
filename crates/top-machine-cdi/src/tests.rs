@@ -642,7 +642,8 @@ fn return_from_a_refused_read(mmu: bool, bits: u16) {
 
     let special = frame::SSW_DF | frame::SSW_RW | 5 | if mmu { frame::SSW_BM } else { 0 } | bits;
     let expected = LongFrame {
-        sr: 0x2700,
+        // The last MOVE that sets flags wrote $80 to turn the MMU on.
+        sr: if mmu { 0x2708 } else { 0x2700 },
         pc: next,
         vector: frame::VECTOR_BUS_ERROR,
         ssw: special,
