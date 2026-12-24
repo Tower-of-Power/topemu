@@ -4591,6 +4591,7 @@ dependencies = [
 name = "top-saturn"
 version = "0.1.0"
 dependencies = [
+ "top-scu",
  "top-smpc",
 ]
 
