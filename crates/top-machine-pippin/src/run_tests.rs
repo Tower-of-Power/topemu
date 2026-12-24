@@ -7,10 +7,10 @@ use core::num::NonZeroU64;
 use top_core::{Play, RunOutcome, System};
 use top_pippin::model::Model;
 use top_state::{Slot, StateHash, file::Directory};
-use top_time::{PippinTimebase, Time};
+use top_time::{PippinTimebase, Time, civil::CivilTime};
 
 use crate::{
-    Machine, Pippin, PippinExt, PowerOnError,
+    Launch, Machine, Pippin, PippinExt, PowerOnError,
     tests::{Program, RESET, with_channel_interrupt},
 };
 
@@ -45,7 +45,7 @@ fn busy() -> Program {
 }
 
 fn power_on(program: &Program) -> System<Pippin> {
-    Pippin::power_on(Model::Atmark, 0, program.image(), NonZeroU64::MIN).unwrap()
+    Pippin::power_on(program.launch(), NonZeroU64::MIN).unwrap()
 }
 
 fn run_to(system: &mut System<Pippin>, clock: u64) {
@@ -147,8 +147,8 @@ fn a_state_file_opens_inside_an_instruction() {
 #[test]
 fn a_refusal_ends_the_run_at_its_clock() {
     let mut program = Program::new();
-    // lis r1, 0xF080; addi r2, 0, 7; lwz r3, 4(r1)
-    program.words(&[0x3C20_F080, 0x3840_0007, 0x8061_0004]);
+    // lis r1, 0xF200; addi r2, 0, 7; lwz r3, 4(r1)
+    program.words(&[0x3C20_F200, 0x3840_0007, 0x8061_0004]);
     let mut system = power_on(&program);
     let mut recovery = system.slot();
     let far = Time::pippin(1_000 * CORE);
@@ -156,7 +156,7 @@ fn a_refusal_ends_the_run_at_its_clock() {
     // Two clocks, then the fetch of the load.
     let expected = RunOutcome::UnknownHardware {
         cut: Time::pippin(3 * CORE),
-        evidence: "Pippin video controller is not modelled",
+        evidence: "Pippin expansion bus I/O space is not modelled",
     };
     assert_eq!(outcome, expected);
     let refused = system.pippin_refused().unwrap();
@@ -169,7 +169,7 @@ fn a_refusal_ends_the_run_at_its_clock() {
     // Going on gives the same end, and a reset clears it.
     let again = system.run_until(&mut Play, far, &mut recovery);
     assert_eq!(again, expected);
-    system.pippin_reset().unwrap();
+    system.pippin_reset(&mut ()).unwrap();
     assert_eq!(system.pippin_refused(), None);
     assert_eq!(system.machine().cpu().reg.pc, RESET);
 }
@@ -189,7 +189,8 @@ fn a_cut_is_a_core_clock_before_the_horizon() {
 
 #[test]
 fn a_console_without_a_rom_does_not_start() {
-    let none = Pippin::power_on(Model::Atmark, 0, vec![].into(), NonZeroU64::MIN);
+    let empty = Launch::new(Model::Atmark, vec![].into(), CivilTime::Y2000);
+    let none = Pippin::power_on(empty, NonZeroU64::MIN);
     assert_eq!(
         none.err(),
         Some(PowerOnError::Build(crate::BuildError::RomSize))

@@ -10,6 +10,7 @@ description = "OpenGL ES 1.x fixed-function pipeline state for TopEmu"
 [dependencies]
 top-softfloat = { path = "../top-softfloat" }
 top-state = { path = "../top-state" }
+top-time = { path = "../top-time" }
 
 [lints]
 workspace = true

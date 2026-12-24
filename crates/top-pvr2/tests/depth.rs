@@ -45,7 +45,7 @@ const GREATER: u32 = 4 << 29;
 const KEEP_DEPTH: u32 = 1 << 26;
 
 fn real(value: f32) -> Real {
-    Real(value.to_bits())
+    Real::from_bits(value.to_bits())
 }
 
 fn primitive(isp: u32, corners: &[[f32; 3]]) -> Primitive {
@@ -269,12 +269,12 @@ fn opaque_list_over_the_background() {
     tile.begin(&snapshot, &region(0));
     let background = tile.pixel(31, 31);
     assert_eq!(background.tag, Some(Tag(0x0123_4560)));
-    assert_eq!(background.depth.0, 0.25f32.to_bits());
+    assert_eq!(background.depth.bits(), 0.25f32.to_bits());
 
     tile.opaque(&snapshot, ListPointer(LIST));
     let seen = |column, row| {
         let pixel = tile.pixel(column, row);
-        (f32::from_bits(pixel.depth.0), pixel.tag.unwrap())
+        (f32::from_bits(pixel.depth.bits()), pixel.tag.unwrap())
     };
     assert_eq!(seen(0, 0), (0.5, far));
     assert_eq!(seen(7, 30), (0.5, far));

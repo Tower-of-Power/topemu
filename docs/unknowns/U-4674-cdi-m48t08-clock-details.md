@@ -34,7 +34,7 @@ rest of the datasheet and the application notes it names (AN923, AN934) were not
 
 ## Current behaviour
 
-`Time::advance` uses the usual month lengths and treats a year divisible by four as a leap
+`Time::advance` and `Time::advance_by` use the usual month lengths and treat a year divisible by four as a leap
 year. `M48t08` reads the stop bit from the seconds cell at each tick, keeps the stop and
 frequency-test bits across updates, stores every written byte, masks the fields when loading
 the counters, and lets the next update overwrite a time cell written without the write bit.

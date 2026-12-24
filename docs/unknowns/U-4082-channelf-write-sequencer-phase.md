@@ -17,4 +17,4 @@ filed_from: "[Channel F board specification](../../crates/top-channelf/src/lib.r
 
 **How it could be settled** — Tracing the sequencer on sheet 2 state by state; a test program that sweeps the delay between two requests one CPU cycle at a time and shows which cells land.
 
-**Current implementation choice** — A released request waits for the end of the current scanline and is written there with the latches as they are at that instant. Setting the port bit again before that drops the request.
+**Current implementation choice** — A released request waits for the end of the current scanline and is written there with the latches as they are at that instant. When a machine cycle ends on the same clock, the cell takes the latches from before that cycle (ADR-0049 §4). Setting the port bit again before that drops the request.

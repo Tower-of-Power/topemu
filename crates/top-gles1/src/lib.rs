@@ -7,7 +7,7 @@
 //! extensions (`docs/research/zeebo/README.md` §2.5). Plan decision D8 makes that pipeline a
 //! component of its own: the state machine as the specification writes it, an exact
 //! software rasteriser that is the truth, and draw-list emission for a GPU renderer later.
-//! Saved states do not exist yet (phase G of the plan). What there is:
+//! What there is:
 //!
 //! - State: [`state`] (every table of the specification's state chapter as a savestate
 //!   structure with its initial value), [`client`] (vertex arrays and buffer bindings), [`egl`]
@@ -17,6 +17,10 @@
 //!   [`array`] (vertex arrays and draw checks), [`buffer`], [`light`] and
 //!   [`texture`] (objects, images and completeness). [`parameter`] converts the
 //!   argument types of the fixed-point and float forms.
+//! - Memory: [`heap`] is the one arena of the driver, for textures, buffer objects and the
+//!   surface, and [`objects`] joins it with the first two. It is state, in two
+//!   blocks of fixed size, with a check for a saved table.
+//! - [`pipeline`] is all of it as one component with the savestate chunk `GLS1`.
 //! - The vertex stage: [`transform`] takes a vertex to clip coordinates, with its colours from
 //!   the lighting equation ([`light`]) and its fog factor. [`assembly`] groups vertices
 //!   into points, lines and triangles, [`clip`] cuts them to the view volume, and [`window`]
@@ -68,9 +72,10 @@
 //! 13. Array data needs no alignment. The specification puts that duty on the program and does
 //!     not say what follows when it fails.
 //! 14. A buffer object created without data holds zeros; the specification leaves its
-//!     contents undefined. All buffers together are limited to the machine's memory
-//!     ([`limits::BUFFER_BYTES`]), so that the result does not depend on the host.
-//! 15. New buffer names are the lowest unused ones. The specification asks only for unused.
+//!     contents undefined.
+//! 15. New names are the lowest unused ones. The specification asks only for unused. A name takes
+//!     a record of the driver's memory ([`heap::SLOTS`]); without one the command is
+//!     `OUT_OF_MEMORY`.
 //! 16. Normals go through the inverse of the upper 3 × 3 of the model-view matrix, one of the
 //!     two forms §2.10.3 allows, and are rescaled by the factor of that matrix, not one per
 //!     normal. A singular matrix has no inverse; its cofactors stand in, which keep the
@@ -102,9 +107,13 @@
 //!     afterwards. A `q` of zero, where the specification leaves the result undefined, counts as
 //!     the smallest number above zero, and one below zero goes through the same division.
 //! 23. A texture keeps the component widths it was given: a 5:6:5 image stays 5:6:5, and a
-//!     sub-image of another type is rounded to them. An image without data holds zeros. All
-//!     images together are limited to the machine's memory, counted as the program gave them,
-//!     and apart from the buffer objects ([`limits::BUFFER_BYTES`]).
+//!     sub-image of another type is rounded to them. An image without data holds zeros. Images,
+//!     buffer objects and the surface share one memory ([`heap`]), for this console the 8 MB that
+//!     its software sets aside for 3D graphics ([`limits::GRAPHICS_BYTES`], from the guide).
+//!     What does not fit is `OUT_OF_MEMORY` and changes nothing. An image takes the bytes it was
+//!     given, without the fill of its rows; a paletted one those of its texels in the format of
+//!     its palette. A pixel of the surface takes 5: colour, depth, and one for the stencil
+//!     value. How the console's driver used this memory, and so where it failed, is U-5433.
 //! 24. The level of detail is the ideal one of equation 3.14, from the derivatives at the centre
 //!     of each pixel and not from differences between pixels. Its logarithms have 12 fraction
 //!     bits and it is rounded to 8. A texel position is rounded to 1/256 of a texel before the
@@ -176,6 +185,7 @@
 //!
 //! - U-5431: what the console's graphics core does for each open rule above. Nothing in this
 //!   cut depends on it.
+//! - U-5433: how the console's driver divided its memory, and where it ran out of it.
 //! - The vendor's compressed texture formats are decoded as the vendor's own tool does
 //!   ([`atitc`]). Whether the graphics core rounds in the same way is part of U-5431.
 //! - The console's maximum viewport size (rule 7) and its largest points and lines (rule 32) are
@@ -221,18 +231,22 @@ pub mod environment;
 pub mod fixed;
 mod fog;
 pub mod framebuffer;
+pub mod heap;
 pub mod interpolate;
 pub mod light;
 pub mod limits;
 pub mod line;
 pub mod matrix;
 mod names;
+pub mod objects;
 pub mod output;
 pub mod parameter;
+pub mod pipeline;
 pub mod point;
 pub mod raster;
 pub mod read;
 mod real;
+mod replay;
 pub mod sample;
 pub mod set;
 pub mod state;

@@ -204,7 +204,7 @@ the declaration's key, `<x>` the extension.
 | Console | `<slug>-<K>-<console>.<x>` | physical console, as the family's `console` answers |
 | Content, the first row of a role, raw | `<slug>-<64 hex>.<x>` | medium, by the digest of ADR-0066 |
 | Content, further rows | `<slug>-<64 hex>-<K>.<x>` | the same |
-| Content, writes over a base | `<slug>-<role>-<64 hex>.topw` | medium. The stem is that of ADR-0066 F5 |
+| Content, writes over a base | `<slug>-<role>-<64 hex>.topw` | medium. The role is without the number of a second place, as in ADR-0066 F5 |
 | Unit | `<slug>-<K>-<32 hex>.<x>` | unit, by its id (§2.4) |
 | Clock part of any of them | the same stem, `.rtc` | medium |
 
@@ -214,7 +214,18 @@ the declaration's key, `<x>` the extension.
   console. Neo Geo CD (`ngcd-front-jp`), 3DO and PC Engine already follow this.
 - **N2.** A save follows **its** medium, not the entry (ADR-0066 §2.7). The save
   of `cartridge.2` has the digest of the second cartridge, so it is the same file
-  when that cartridge is started alone.
+  when that cartridge is started alone. The number of a place and the key of a
+  whole combination are in no file name. The first user is the Mega Drive tower of
+  ADR-0041: a modem cartridge or a lock-on cartridge sits in the console, and the
+  game with the battery sits on top of it, in the second place.
+  *One battery memory* in the second place has the first form of the table and
+  needs nothing more; its row has the extension of the first place. *Two in one
+  cartridge* need a name for the second: its row in `cartridge.2` takes the `<K>`
+  of the same part in `cartridge`, never a key of its own. `check_saves` refuses
+  that second row until a family declares it. The step of the tower that needs it
+  lifts the refusal, with a test that the game alone and the game on top of
+  another cartridge open the same files. A cartridge that is a unit belongs to the
+  unit (§2.4), and this rule is not for it.
 - **N3.** The name is made by one function in `top-runtime`, next to
   `content_key.rs`, from the declaration and the identity. A family writes no
   file name.
@@ -343,7 +354,8 @@ player saves, and the state from a minute ago names a card that no longer exists
 - **T4. A load that brings other save data detaches.** If the working image after
   the load is not the confirmed image, the medium is **detached**: the game goes
   on with the bytes of the state, the file stays as it is, and the player is told
-  once. A rewind, run-ahead or a rollback inside the session's own time does not
+  once. What the guest had saved before the load, and the disk does not have yet,
+  is still written. A rewind, run-ahead or a rollback inside the session's own time does not
   detach (`Lineage::Retained`).
 
   The old answer, where the file takes the bytes of the state, is wrong for a
@@ -538,10 +550,13 @@ impl SaveSet {
     /// At a confirmed cut only (ADR-0003 §10).
     pub fn confirm(&mut self, id: SaveId, image: &[u8]);
     pub fn restored(&mut self, id: SaveId, image: &[u8], lineage: Lineage);
-    pub fn offer(&mut self) -> Option<SaveOffer>;         // names its SaveId
+    pub fn touch(&mut self, id: SaveId);                  // C4: a write to the clock
+    /// What is due, with a number that changes with each change (B2).
+    pub fn waiting(&self) -> impl Iterator<Item = (SaveId, u64)>;
+    pub fn offer(&mut self, id: SaveId) -> Option<SaveOffer>;
     pub fn acknowledge(&mut self, id: SaveId, write: u64, ack: WriteAck);
     pub fn detach(&mut self, id: SaveId, why: DetachReason);
-    pub fn keep(&mut self, id: SaveId, image: &[u8]);     // T5
+    pub fn keep(&mut self, id: SaveId, image: &[u8]) -> bool; // T5; false if sealed
     pub fn take_notice(&mut self) -> Option<SaveNotice>;
 }
 // RuntimeSession: the one accessor that replaces the pairs of methods.
@@ -554,7 +569,8 @@ fn saves(&mut self) -> Option<&mut SaveSet> { None }
   second, and at the latest three seconds after the first change. It writes at
   once when a unit leaves, on a held machine, and at close. A guest that programs
   a flash byte by byte then causes a few writes and not sixty a second. This is
-  host time and reaches no machine.
+  host time and reaches no machine. So `SaveSet` says which media wait and the
+  runtime picks one; a set that chose by itself would need the time.
 - **B3. A backup before the first write.** The first time a session replaces an
   existing file, the old one is copied to
   `backups/<stem>.<39 digits>.<x>` in the folder of saves, the form of
@@ -649,9 +665,10 @@ and B3 gives the older copies.
 | Virtual Boy | `cartridge` | content | raw, 8 KiB | `vb-<key>.sav` of #3988 is already the name of §2.3 |
 
 The files of a Zeebo applet are per package: the canonical body is the list of
-paths, lengths and bytes in the order of ADR-0066 §3.4, with a declared limit.
-**UNVERIFIED**: whether titles read each other's files. If they do, those files
-are in the second row.
+paths, lengths and bytes in the order of ADR-0066 §3.4. The family declares a limit
+of 64 KB for each title, whose files are in a directory of its own (from the Zeebo
+thread). **UNVERIFIED**: whether titles read each other's files; no official source
+says so. If they do, those files are in the second row.
 
 ### 3.2 Existing families: names and formats stay
 
@@ -683,6 +700,11 @@ found on main; step 1 pins each row by a test, and a row I missed is added there
 - **E1.** A row of this table becomes a `SaveDecl` with a **fixed name function**
   beside it, in the table of step 1. The general names of §2.3 are only for new
   families, and cannot collide: they start with a slug that no old family uses.
+- **A name to migrate.** A dump of a lock-on cartridge together with the game on
+  top is one image today, so its save has the key of the combination. The modem
+  sessions of Mega Drive and SNES already open the file of the game alone. When the
+  tower splits such a dump (ADR-0041 §2.2.1), the save of the combination is offered
+  to the game on top once, after a backup, and an existing file of the game wins.
 - **E2.** `Follow` and `FollowWithBackup` stay as a property of the old rows in that
   table. No new family can choose them. Whether a family leaves them is a change
   the player sees, and is not made by a refactoring.
@@ -713,7 +735,7 @@ Each step is one pull request.
 | 11 | Seats: `.seat2`, one unit in one seat | `top-runtime::bench` | two seats with one game write two files, in the same order after a restart; a card refused in the second |
 | 12 | Dreamcast flash and memory units (its thread) | family files | eight units; flash made once |
 | 13 | Movies: roles, `boot` tags, M4's refusal; the seat digests of M5 | `top-runtime::movie`, `top-workbench` | record and play with a card taken out and put back; a bench file loads after one of its games has saved |
-| 14 | The older families, one pull request each, smallest first | the driver, `io_worker`, the family | step 1, unedited |
+| 14 | The older families, one pull request each, smallest first. For Mega Drive with the lock-on name of §3.2 | the driver, `io_worker`, the family | step 1, unedited; the game alone and on top of another cartridge open the same file |
 
 Steps 4, 6, 7, 11, 13 and 14 touch `driver.rs`, `io_worker.rs` or a desktop file.
 Each asks the guardian for its turn before the final rebase.

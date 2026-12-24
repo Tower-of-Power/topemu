@@ -209,6 +209,24 @@ accepts only the power switch.
   13 ticks and takes the level at its centre. The first dot starts 1,360 ticks
   into the line and the first row is line 14. That holds the whole travel of the
   position knobs. None of this is machine state or part of the digest.
+- **Options.** `odyssey_run` (`blak-2`, `blak-1`, `bk12`) and `odyssey_vertical`
+  (`locked`, `free`), the first value being the default. Both are configuration
+  and need a new start. The card is content (ADR-0066 §3.1).
+- **Going back** (ticket T18). The history is the one that every native session
+  uses. It keeps field edges with their pictures. A state load and the power
+  switch start a new history.
+- **Movies** use the container of [ADR-0042](0042-movie-container.md) and nothing
+  of their own. The seat has one console, `odyssey`, with the profile `exact`:
+
+  | Part | Content |
+  | --- | --- |
+  | `media` | `card`, scheme 2, the digest of ADR-0066 §3.1, 64; no row for an empty slot |
+  | `boot` `card_links` | the 64 bytes of the canonical links, since no player has a file of them |
+  | `boot` `power` | the fill profile as one byte, then the seed as a big-endian `u64` |
+  | `entries` | the two options |
+
+  A movie therefore starts without any file. The power switch is in the log as a
+  `Reset` event. It puts the time back to zero, and going back does not cross it.
 - **Steps.** "Step line" evaluates one line and stops where it ends. "Step
   field" stops at the next vertical edge.
 
@@ -260,11 +278,15 @@ accepts only the power switch.
    Its memory window says that the machine has no memory.
 10. The ends of each control's range and values between them read back as pushed,
     before and after a saved state.
+11. Every kept field comes back with its state and picture. A movie with turned
+    knobs, with a step back and with a power cycle replays to the same state on
+    the console that its own manifest builds.
 
 ## Unverified and open questions
 
 - §§3–6 are in code since tickets T9 and T5 (`top-machine-odyssey`), with tests.
-  §9 is in `top_session::odyssey`.
+  §9 is in `top_session::odyssey`, and the row of a movie in
+  `top_runtime::launch::odyssey`.
 - Nothing in the model has been compared with a real console.
 - Hardware questions: [U-4241](../unknowns/U-4241-odyssey-sync-pulse-shape.md),
   [U-4243](../unknowns/U-4243-odyssey-vertical-lock.md),

@@ -188,7 +188,7 @@ impl Setup {
 impl Registers {
     /// `FPU_CULL_VAL` as a number.
     const fn cull_value(&self) -> Real {
-        Real(self.cull)
+        Real::from_bits(self.cull)
     }
 
     /// Where the depth stage samples a pixel (quirk 6).

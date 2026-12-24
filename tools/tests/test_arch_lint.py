@@ -936,6 +936,31 @@ class CrateRegistrationTests(FixtureCase):
                 self.assertEqual(len(errors), 1)
                 self.assertIn("'top-user' may not depend on 'top-format'", errors[0])
 
+    def test_only_top_cart_of_the_core_layer_reads_the_families(self) -> None:
+        def families(root, errors):
+            rules = arch_lint.architecture_rules(root, errors)
+            arch_lint.check_families(root, errors, arch_lint.check_crates(root, errors, rules), rules)
+
+        self.add_crate("top-families", top_arch("library"), {"family/one.rs": "pub const A: u8 = 1;\n"})
+        self.add_dependent("top-cart", "chip", "top-families")
+        self.assertEqual(self.errors_of(families), [])
+        for layer in ("library", "chip", "family", "machine"):
+            with self.subTest(layer=layer):
+                self.add_dependent("top-user", layer, "top-families")
+                self.assertEqual(len(errors := self.errors_of(families)), 1)
+                self.assertIn("'top-user' must not depend on 'top-families'", errors[0])
+        self.add_crate("top-user", top_arch("library"))
+        self.add_dependent("top-families", "library", "top-user")
+        self.assertIn("it depends on no workspace crate", self.errors_of(families)[0])
+
+    def test_family_files_are_formatted(self) -> None:
+        self.add_crate("top-families", top_arch("library"), {"family/one.rs": "pub  const A:u8=1;\n"})
+        rules = arch_lint.architecture_rules(self.root, [])
+        errors = self.errors_of(lambda root, errors: arch_lint.check_families(
+            root, errors, {"top-families": set()}, rules))
+        self.assertEqual(len(errors), 1)
+        self.assertIn("not formatted", errors[0])
+
     def test_library_rejects_every_edge_above_it(self) -> None:
         self.add_crate("top-device", top_arch("chip"))
         self.add_crate("top-family", top_arch("family"))

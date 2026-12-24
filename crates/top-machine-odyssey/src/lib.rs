@@ -97,7 +97,7 @@ pub use input::{Control, Player};
 pub use machine::{Config, LaunchError, Machine, OdysseyExt};
 pub use output::{FieldTarget, MAX_ROWS, MAX_SPANS};
 pub use run::{LINE_STEPPER, Odyssey, PowerOnError};
-pub use state::{Parameters, Scalars};
+pub use state::{Parameters, Scalars, card_bytes, card_digest, card_from_bytes};
 pub use top_odyssey::{
     MACHINE_TAG,
     card::{Card, LinkSet},
@@ -107,6 +107,8 @@ pub use top_odyssey::{
     timing::{Beam, TICKS_PER_SECOND, VerticalLock},
     video::{Edge, Level, LineVideo},
 };
+/// How the two flip-flops come up, a part of [`Config`].
+pub use top_state::file::{FillProfile, PowerOn};
 
 /// First Odyssey board behaviour profile (ADR-0047).
 pub const BEHAVIOUR_EPOCH: u16 = 1;

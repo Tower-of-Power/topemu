@@ -9,6 +9,8 @@ use crate::consts::{
     tex_param_name,
 };
 use crate::framebuffer::Pixel;
+use crate::objects::Objects;
+use crate::objects::tests::objects;
 use crate::state::{F_ONE, F_ZERO};
 use crate::texture::{Pixels, TEXTURE_2D};
 
@@ -41,7 +43,7 @@ struct Scene {
     context: Context,
     client: Client,
     memory: Guest,
-    textures: Textures,
+    objects: Objects,
     surface: Framebuffer,
 }
 
@@ -51,7 +53,7 @@ impl Scene {
             context: Context::initial(),
             client: Client::initial(),
             memory: Guest(vec![0; 0x4000]),
-            textures: Textures::default(),
+            objects: objects(),
             surface: Framebuffer::new(8, 8),
         };
         scene.context.raster.viewport = [0, 0, 8, 8];
@@ -102,7 +104,7 @@ impl Scene {
             draw,
             &self.client,
             &mut self.memory,
-            &self.textures,
+            self.objects.textures(),
             &mut self.surface,
         )
     }
@@ -134,7 +136,8 @@ impl Scene {
             data: Some(&data),
         };
         let context = &mut self.context;
-        self.textures
+        self.objects
+            .edit_textures()
             .image(context, TEXTURE_2D, format::RGB, 0, &pixels);
         for (name, value) in [
             (tex_param_name::MIN_FILTER, tex_param::NEAREST),
@@ -142,7 +145,9 @@ impl Scene {
         ] {
             let value = [i32::try_from(value).unwrap()];
             let value = crate::parameter::Values::Fixed(&value);
-            self.textures.parameter(context, TEXTURE_2D, name, value);
+            self.objects
+                .edit_textures()
+                .parameter(context, TEXTURE_2D, name, value);
         }
         context.set_enabled(capability::TEXTURE_2D, true);
         assert_eq!(context.get_error(), 0);
@@ -204,7 +209,7 @@ fn a_texture_is_mapped_and_modulated() {
     scene.draw(primitive::TRIANGLE_STRIP, 4).unwrap();
     assert_eq!(corners(&scene), [RED, GREEN, 0, RED | GREEN]);
     // An incomplete texture is as good as none.
-    scene.textures = Textures::default();
+    scene.objects = objects();
     scene.draw(primitive::TRIANGLE_STRIP, 4).unwrap();
     assert_eq!(corners(&scene), [RED | GREEN; 4]);
 }
@@ -349,7 +354,7 @@ impl Scene {
     /// `glDrawTex` with the texture of [`Scene::texture`].
     fn draw_texture(&mut self, position: [f32; 3], size: [f32; 2]) -> u32 {
         self.context.draw_texture(
-            &self.textures,
+            self.objects.textures(),
             &mut self.surface,
             position.map(f32::to_bits),
             size.map(f32::to_bits),
@@ -360,7 +365,8 @@ impl Scene {
     fn crop(&mut self, crop: [i32; 4]) {
         let values = crate::parameter::Values::Fixed(&crop);
         let name = tex_param_name::CROP_RECT_OES;
-        self.textures
+        self.objects
+            .edit_textures()
             .parameter(&mut self.context, TEXTURE_2D, name, values);
         assert_eq!(self.context.get_error(), 0);
     }

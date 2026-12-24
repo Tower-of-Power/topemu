@@ -851,6 +851,32 @@ def check_crates(root: Path, errors: list[str], rules: ArchitectureRules | None 
     return graph
 
 
+def check_families(root: Path, errors: list[str], graph: dict[str, set[str]], rules: ArchitectureRules) -> None:
+    """ADR-0064: `top-families` is data about systems, and the core never reads it."""
+    crate = "top-families"
+    if crate not in graph:
+        return
+    for dep in sorted(graph[crate]):
+        errors.append(f"'{crate}' must not depend on '{dep}': it depends on no workspace crate (ADR-0064)")
+    for name in sorted(rules.core_layer & graph.keys() - {crate, "top-cart"}):
+        if crate in graph[name]:
+            errors.append(f"'{name}' must not depend on '{crate}': of the core layer only 'top-cart' may (ADR-0064)")
+    # `cargo fmt` does not follow the `mod` lines a build script writes.
+    source = root / "crates" / crate / "src"
+    files = [path for directory in ("family", "listed") for path in sorted((source / directory).glob("*.rs"))]
+    if not files:
+        return
+    try:
+        result = subprocess.run(["rustfmt", "--check", "--edition", "2024", *map(str, files)],
+                                cwd=root, capture_output=True, text=True, check=False)
+    except FileNotFoundError:
+        errors.append(f"{crate}: rustfmt is not installed, so src/family and src/listed are not checked")
+        return
+    if result.returncode:
+        errors.append(f"{crate}: src/family and src/listed are not formatted; run rustfmt --edition 2024 "
+                      f"on each file:\n{(result.stdout + result.stderr).strip()}")
+
+
 def check_frontend_sources(root: Path, errors: list[str]) -> None:
     """Check the pure-layer crate attributes and workspace unsafe lint."""
     workspace_lints = load_toml(root / "Cargo.toml").get("workspace", {}).get("lints", {})
@@ -2835,6 +2861,7 @@ def run_checks(root: Path, target_dir: Path | None) -> int:
     errors: list[str] = list(DATA_ERRORS)
     rules = architecture_rules(root, errors)
     graph = check_crates(root, errors, rules)
+    check_families(root, errors, graph, rules)
     if (root / "Cargo.toml").is_file():
         check_frontend_sources(root, errors)
         check_frontend_resolve(root, errors)

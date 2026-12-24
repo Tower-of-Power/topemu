@@ -18,6 +18,7 @@ const COLLISION: usize = STATUS + 1;
 const ROM: usize = COLLISION + 1;
 const SIZE: usize = ROM + CHARACTER_ROM_LEN;
 const PICTURE: usize = SIZE + 4;
+const FIRMWARE_LEN: usize = 0x400;
 const OVERLAP: u8 = 0x80;
 
 /// Runs from inside one vertical blank to the start of the next and returns
@@ -62,7 +63,8 @@ fn compare(path: &Path) -> Result<(), String> {
     let ours = frame(&mut chip, width);
     let overlap = chip.read(0xa1) & OVERLAP;
     let collision = chip.read(0xa2);
-    let reference = &case[PICTURE..];
+    // The firmware follows the picture.
+    let reference = &case[PICTURE..case.len() - FIRMWARE_LEN];
     if ours.len() != reference.len() {
         return Err(format!("{name}: {} half dots", ours.len()));
     }

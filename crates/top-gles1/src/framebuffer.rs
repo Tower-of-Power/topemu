@@ -5,8 +5,11 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
+use top_state::StateError;
+
 use crate::consts::{clear_bit, error};
-use crate::limits::DEPTH_BITS;
+use crate::heap::{Full, Heap, Kind, Record, Table};
+use crate::limits::{DEPTH_BITS, STENCIL_MASK};
 use crate::output::{store, to_fixed};
 use crate::raster::Bounds;
 use crate::state::Context;
@@ -64,6 +67,114 @@ impl Framebuffer {
         }
         let [x, y, width] = [x, y, self.width].map(|n| usize::try_from(n).ok());
         self.pixels.get_mut(y?.checked_mul(width?)? + x?)
+    }
+}
+
+/// The bits of a stencil value in its byte.
+const STENCIL_BYTE: u8 = STENCIL_MASK.to_le_bytes()[0];
+/// Bytes of a pixel in the memory of the driver: colour, depth and stencil, each in a buffer of
+/// its own, in this order.
+const PIXEL_BYTES: usize = 5;
+
+/// Give the surface memory for this size, or none, instead of what it has.
+///
+/// # Errors
+/// [`Full`] when there is no room; then nothing has changed.
+pub(crate) fn claim(heap: &mut Heap, size: Option<[u32; 2]>) -> Result<(), Full> {
+    let old = heap.table().find(Kind::Surface).map(|(slot, _)| slot);
+    let new = match size {
+        Some(size) => Some(surface_record(size).ok_or(Full)?),
+        None => None,
+    };
+    heap.replace(old.as_slice(), new.as_slice())?;
+    Ok(())
+}
+
+fn surface_record([width, height]: [u32; 2]) -> Option<Record> {
+    let len = u64::from(width) * u64::from(height);
+    Some(Record {
+        kind: Kind::Surface,
+        len: u32::try_from(len.checked_mul(PIXEL_BYTES as u64)?).ok()?,
+        info: [width, height, 0, 0, 0, 0, 0, 0],
+        ..Record::default()
+    })
+}
+
+impl Framebuffer {
+    /// Write the buffers to the memory of the surface. Drawing changes this structure alone, so
+    /// this has to come before the memory is saved. Rows that are the same stay untouched.
+    /// False when the surface has no memory of this size.
+    pub fn settle(&self, heap: &mut Heap) -> bool {
+        let Some((slot, record)) = heap.table().find(Kind::Surface) else {
+            return false;
+        };
+        if record.info[..2] != self.size() {
+            return false;
+        }
+        let row = (self.width as usize).max(1);
+        let buffers = [
+            self.pixels
+                .iter()
+                .flat_map(|p| p.color.to_le_bytes())
+                .collect(),
+            self.pixels
+                .iter()
+                .flat_map(|p| p.depth.to_le_bytes())
+                .collect(),
+            self.pixels.iter().map(|p| p.stencil).collect::<Vec<u8>>(),
+        ];
+        let mut at = 0;
+        for bytes in buffers.iter().flat_map(|buffer| buffer.chunks(row)) {
+            let held = heap.data(&record).get(at..at + bytes.len());
+            if held != Some(bytes) {
+                heap.store(slot, at, bytes);
+            }
+            at += bytes.len();
+        }
+        true
+    }
+
+    /// The buffers that the memory of the surface holds, or `None` when there is no surface.
+    #[must_use]
+    pub fn load(heap: &Heap) -> Option<Self> {
+        let (_, record) = heap.table().find(Kind::Surface)?;
+        let data = heap.data(&record);
+        let count = data.len() / PIXEL_BYTES;
+        let (color, rest) = data.split_at_checked(2 * count)?;
+        let (depth, stencil) = rest.split_at_checked(2 * count)?;
+        let word = |bytes: &[u8]| u16::from_le_bytes([bytes[0], bytes[1]]);
+        let pixels = color
+            .chunks_exact(2)
+            .zip(depth.chunks_exact(2))
+            .zip(stencil);
+        let [width, height, ..] = record.info;
+        Some(Self {
+            width,
+            height,
+            pixels: pixels
+                .map(|((color, depth), stencil)| Pixel {
+                    color: word(color),
+                    depth: word(depth),
+                    stencil: *stencil & STENCIL_BYTE,
+                })
+                .collect(),
+        })
+    }
+
+    /// Whether a table has at most one surface, and that a possible one.
+    pub(crate) fn check(table: Table) -> Result<(), StateError> {
+        let mut surfaces = table
+            .records()
+            .filter(|(_, record)| record.kind == Kind::Surface);
+        let good = surfaces.next().is_none_or(|(_, record)| {
+            let [width, height, ..] = record.info;
+            surface_record([width, height]) == Some(Record { at: 0, ..record })
+        });
+        if good && surfaces.next().is_none() {
+            Ok(())
+        } else {
+            Err(StateError::InvalidScalar)
+        }
     }
 }
 
