@@ -223,12 +223,20 @@ The CD-i is not in the list: its banks are 512 KiB each. Save memory, which is
   exclusive-or, and the others are kept. The result goes from the newer end to
   the older end in one step.
 - **H8. Packing** runs on the worker as today, and a late or lost result changes
-  only the size. The codec is `lz4_flex` (MIT, Rust), page by page. The present one
-  (`rewind::pack`) finds runs of one byte, and the difference of a picture with
-  16-bit pixels has few of them: on synthetic pictures `lz4_flex` leaves a fifth to
-  a twelfth of its size for a fifth to a ninth of its instructions (*measured*, B7).
-  When every word of a page changed at random, no codec saves anything, and the
-  page is stored raw. Real pictures can pack worse than B7: §5.5.
+  only the size. The codec is `lz4_flex` (MIT, Rust), on the whole record at once.
+  The present one (`rewind::pack`) finds runs of one byte, and the difference of a
+  picture with 16-bit pixels has few of them: on synthetic pictures `lz4_flex`
+  leaves a fifth to a twelfth of its size for a fifth to a ninth of its
+  instructions (*measured*, B7). When every word of a page changed at random, no
+  codec saves anything, and a record that does not shrink stays raw.
+  - It packs the history in memory and nothing else. Its output is never written
+    to a file and enters no identity, so its format is not a contract. The
+    envelope of §8 stays deflate.
+  - Only the safe encoder and decoder are used. The unchecked ones need a measured
+    row that misses the budget without them.
+  - The pictures of B7 repeat inside a page, which favours it. The ratio is
+    measured again on the first real family of step 5, before the run-length codec
+    is deleted.
 - **H9. Trust.** Records never leave the process and are not validated like a
   file. A record that does not unpack ends the history. The mirror is dropped
   with it, and the running machine is untouched, because the load comes last.

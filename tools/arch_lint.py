@@ -209,8 +209,9 @@ PURE_FRONTEND_EXTERNAL_ALLOWLIST = {
     "elf", "gimli",  # F13 (frontend Q45): byte-slice readers, default features off.
     "sha1", "sha2", "digest", "crypto-common", "block-buffer", "generic-array",
     "typenum", "cfg-if", "cpufeatures", "libc",
-    # ADR-0071 H8: packs the rewind history in memory. top-session asks for no
-    # default feature; the 7z reader of the host turns `std` on for the build.
+    # ADR-0071 H8: packs the rewind history in memory. top-session uses only
+    # `block` and asks for no default feature. The 7z reader of the host turns
+    # `std` and `frame` on for the whole build, and `frame` brings twox-hash.
     "lz4_flex", "twox-hash",
 }
 UNSAFE_ALLOWLIST = {
@@ -1168,8 +1169,8 @@ def check_frontend_resolve(root: Path, errors: list[str]) -> None:
             # (Eq, Hash and PartialEq implementations with no std requirement).
             libc_no_std = (dep_name == "libc" and packages[dep_id]["version"] == "0.2.191"
                            and features <= {"default", "std", "extra_traits"})
-            # At this pin `std` adds only the frame format, which the history
-            # does not use.
+            # At this pin `std` alone changes no code; it lets the crate use
+            # std, which only `frame` does.
             lz4_no_std = dep_name == "lz4_flex" and packages[dep_id]["version"] == "0.14.2"
             if "std" in features and not (libc_no_std or lz4_no_std):
                 errors.append(f"'{name}' resolves '{dep_name}' with the std feature")

@@ -988,3 +988,43 @@ fn a_smaller_limit_shortens_the_history_at_once() {
     session.capture_rewind().unwrap().unwrap();
     assert_eq!(session.rewind_available(), 0);
 }
+
+#[test]
+fn a_late_or_damaged_result_never_reaches_the_machine() {
+    let mut session = boot(PROFILE, true);
+    let len = session.positional_len();
+    assert!(session.configure_rewind(64 * len, 4));
+    let mut captures = Vec::new();
+    for _ in 0..7 {
+        field(&mut session, ExecutionPhase::Retained);
+        captures.push(session.capture_rewind().unwrap().unwrap());
+    }
+    // The cuts of fields 3 to 7 are left, and going back drops 6 and 7.
+    session.rewind(2).unwrap();
+    let before = session.rewind_storage();
+    let mut late = captures.into_iter();
+    for _ in 0..2 {
+        assert!(!session.accept_rewind(late.next().unwrap().damaged()));
+    }
+    // The way back from the oldest cut is gone, though the cut is not.
+    assert!(!session.accept_rewind(late.next().unwrap().damaged()));
+    let good = late.next().unwrap();
+    let bad = late.next().unwrap();
+    for dropped in late {
+        assert!(!session.accept_rewind(dropped.damaged()));
+    }
+    assert_eq!(session.rewind_storage(), before);
+
+    assert!(session.accept_rewind(good.compress().unwrap()));
+    assert!(session.accept_rewind(bad.damaged()));
+    field(&mut session, ExecutionPhase::Retained);
+    let live = save(&mut session, StateContext::SameInstance);
+    assert_eq!(session.rewind(2), Err(StateError::Invalid));
+    assert!(save(&mut session, StateContext::SameInstance) == live);
+    assert_eq!(session.rewind_available(), 0);
+    // The history starts again.
+    session.capture_rewind().unwrap().unwrap();
+    field(&mut session, ExecutionPhase::Retained);
+    session.rewind(1).unwrap();
+    assert!(save(&mut session, StateContext::SameInstance) == live);
+}

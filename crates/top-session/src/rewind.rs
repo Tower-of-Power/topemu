@@ -141,6 +141,16 @@ impl RewindCapture {
         &self.raw
     }
 
+    /// A result that does not unpack.
+    #[cfg(test)]
+    pub(crate) fn damaged(self) -> RewindResult {
+        RewindResult {
+            tag: self.tag,
+            packed: Some(Box::new([0xff])),
+            picture: None,
+        }
+    }
+
     /// Compress this capture, returning a result only when it saves space.
     #[must_use]
     pub fn compress(self) -> Option<RewindResult> {
