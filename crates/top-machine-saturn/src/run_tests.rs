@@ -130,7 +130,7 @@ fn a_target_without_room_before_the_horizon_is_refused() {
         let outcome = system.run_until(&mut Play, Time::saturn(edge), &mut recovery);
         assert_eq!(outcome, RunOutcome::InvalidTarget);
     }
-    let outcome = system.run_until(&mut Play, Time::md(1), &mut recovery);
+    let outcome = system.run_until(&mut Play, Time::pippin(1), &mut recovery);
     assert_eq!(outcome, RunOutcome::InvalidTarget);
     assert_eq!(system.cut(), Time::saturn(0));
 }

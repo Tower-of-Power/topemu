@@ -151,6 +151,6 @@ fn a_state_too_far_from_its_cut_is_refused() {
     assert!(check(Time::saturn(now.edge - line)));
     assert!(!check(Time::saturn(now.edge - 3 * line)));
     assert!(!check(Time::saturn(now.edge + line)));
-    assert!(!check(Time::md(now.edge)));
+    assert!(!check(Time::pippin(now.edge)));
     assert!(!check(Time::saturn(u64::MAX)));
 }
