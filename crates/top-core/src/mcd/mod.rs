@@ -725,6 +725,12 @@ impl CdConfig {
             .then(|| (t.align_up(&MD, from), t.align_up(&MD, target)))
     }
 
+    /// Order of two instants on the MD, CD and drive timeline.
+    pub(crate) fn joint_order(&self, a: Time, b: Time) -> Option<Ordering> {
+        let t = self.timebase();
+        (t.is_live(a) && t.is_live(b)).then(|| t.cmp(a, b))
+    }
+
     const fn profile(&self) -> &'static str {
         match self.board {
             CdBoard::MegaCd => self.boot.profile(),
@@ -1263,6 +1269,8 @@ impl md::ExpansionSide for MegaCdUnit {
 
 impl md::Shape for (md::ConsoleSlot, MegaCdUnit) {
     type Machine = CdMachine;
+    const SECOND_DOMAIN: Option<DomainId> = Some(DomainId::Cd);
+
     fn console(machine: &CdMachine) -> &MdMachine {
         &machine.md
     }
@@ -1275,6 +1283,9 @@ impl md::Shape for (md::ConsoleSlot, MegaCdUnit) {
     }
     fn reference_bounds(m: &CdMachine, from: Time, target: Time) -> Option<(u64, u64)> {
         m.config.reference_bounds(from, target)
+    }
+    fn joint_order(m: &CdMachine, a: Time, b: Time) -> Option<Ordering> {
+        m.config.joint_order(a, b)
     }
     fn scalar_seed(m: &CdMachine) -> CdScalars {
         m.expansion.capture(&m.md, &m.config)

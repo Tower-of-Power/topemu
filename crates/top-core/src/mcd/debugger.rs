@@ -20,8 +20,8 @@ use top_state::{MemId, Slot, StateError, Stateful, Synced};
 use top_time::{DomainTimebase, Time, Timebase};
 
 use super::{CdBoard, CdMachine, MdCd};
-use crate::exec::{BoundaryHistory, DebugHistory, Hit, Pass, RunMark, take_ties_by};
-use crate::md::MdPass;
+use crate::exec::{DebugHistory, Hit, JointReceipts, Pass, RunMark, take_ties_by};
+use crate::md::{MdPass, OWNER_KEY};
 use crate::x32::decode::MdSelect;
 use crate::x32cd::debugger::{after_instant, earlier, matching_receipts, ordered_stops};
 use crate::{
@@ -38,7 +38,7 @@ enum Fault {
 
 struct Scan<R> {
     hits: Vec<Hit<Matches<R>>>,
-    receipts: BoundaryHistory,
+    receipts: JointReceipts,
     fault: Option<(Time, Fault)>,
     ceiling: Time,
 }
@@ -70,9 +70,9 @@ impl System<MdCd> {
     #[must_use]
     pub fn debug_68k(&self, sub: bool) -> (crate::M68kRegisters, Option<u32>, u32) {
         let m = &self.machine.sys;
-        let live = self.receipts.epoch == self.debug_epoch;
+        let receipts = self.joint_receipts();
         if sub {
-            let owed = live && self.receipts.cd.boundaries[0][0].is_some();
+            let owed = receipts.second_instruction_end_announced(0);
             (
                 m.expansion.island.c.cpu.registers(),
                 m.expansion
@@ -84,7 +84,7 @@ impl System<MdCd> {
                 m.expansion.island.c.cpu.debug_pc() & 0xff_ffff,
             )
         } else {
-            let owed = live && self.receipts.boundaries[0].is_some();
+            let owed = receipts.reference().instruction_end_announced(0);
             (
                 m.md.main_registers(),
                 m.md.debug_md_pc(MasterSlot::M68000, owed),
@@ -97,7 +97,7 @@ impl System<MdCd> {
     #[must_use]
     pub fn debug_z80(&self) -> (crate::Z80Registers, Option<u32>) {
         let md = &self.machine.sys.md;
-        let owed = self.receipts.epoch == self.debug_epoch && self.receipts.boundaries[2].is_some();
+        let owed = self.receipts().instruction_end_announced(1);
         (md.sound_registers(), md.debug_md_pc(MasterSlot::Z80, owed))
     }
 
@@ -360,7 +360,6 @@ impl System<MdCd> {
                 exec.resume.clear();
             }
         }
-        self.validate_receipts();
         let entry = RunMark::take(exec);
         output.ld = None;
         self.machine
@@ -406,7 +405,7 @@ impl System<MdCd> {
     {
         let from = self.cut();
         let t = self.machine.sys.config.timebase();
-        let entry_receipts = self.receipts;
+        let entry_receipts = self.joint_receipts();
         let mut announced = matching_receipts(exec, &entry_receipts, from, target, t);
         entry.restore(exec);
         let ceiling = exec
@@ -475,7 +474,10 @@ impl System<MdCd> {
             cut,
             admissions: self.debug_admissions,
         });
-        self.receipts = retained.receipts;
+        let published = self
+            .access(&OWNER_KEY)
+            .accept_joint_receipts(&retained.receipts);
+        assert!(published, "receipts of the published cut");
         // Bus and register activity at the stop edge needs a one-edge replay,
         // which only the 32X CD driver has. Access stops name their own cycle.
         let stops = ordered_stops(ties, self.machine.sys.md.reverse_rank(), |_| None);
@@ -495,7 +497,7 @@ impl System<MdCd> {
         &mut self,
         exec: &mut Inspect<O>,
         equality: &mut Slot<CdMachine>,
-        receipts: &BoundaryHistory,
+        receipts: &JointReceipts,
     ) -> Result<Option<Scan<R>>, StateError>
     where
         O: Observer<Reason = Matches<R>> + Rewind,
@@ -532,7 +534,7 @@ fn scan<O, R>(
     from: Time,
     target: Time,
     pass: Pass,
-    receipts: &BoundaryHistory,
+    receipts: &JointReceipts,
 ) -> Scan<R>
 where
     O: Observer<Reason = Matches<R>> + Rewind,
@@ -542,10 +544,8 @@ where
     let table = MdCd::table(exec.table);
     let mut run = Execution::new(exec, md_target, table);
     run.install_cd(t, machine.sys.md.reverse_rank());
-    run.seed_cd(&receipts.cd, Some(from));
-    run.irq_at = receipts.irq_at;
-    run.pass = pass;
-    run.with_exact_matches();
+    run.bound_cd(from);
+    let mut run = run.with_joint_matches::<MdCd, _>(md_from, pass, receipts);
     machine.begin_provisional();
     let advanced = t.cmp(from, target).is_lt();
     let cd_fault = advanced
@@ -559,13 +559,16 @@ where
     let ceiling = fault
         .as_ref()
         .map_or(target, |(at, _)| earlier(t, target, *at));
-    let mut receipts = *receipts;
+    let mut report = run.finish_joint();
+    let mut receipts = receipts.clone();
     if advanced {
-        receipts.retain_exact(&run, target);
+        let accepted =
+            receipts.accept::<MdCd>(&machine.sys, &report.pass.receipts, &report.second, target);
+        assert!(accepted, "a pass announces on the joint timeline");
     }
-    run.requests.retain(|hit| !hit.reason.is_empty());
+    report.pass.hits.retain(|hit| !hit.reason.is_empty());
     Scan {
-        hits: run.requests,
+        hits: report.pass.hits,
         receipts,
         fault,
         ceiling,
