@@ -281,7 +281,6 @@ pub(crate) mod tests {
                 os: Some(os.into()),
                 basic: Some(vec![0; 0x2000].into()),
                 game: Some(vec![0; 0x2000].into()),
-                ..RomImages::default()
             },
             A8FirmwareOrigin::Test,
             None,
@@ -554,9 +553,10 @@ pub(crate) mod tests {
         ));
         input.declared.bind(&bindings);
         assert_eq!(sample(&mut input, &mut session, 1).len(), 2);
+        // The first joystick has the arrow keys by default: trigger and right.
         assert_eq!(
             session.device_state(DevicePath::port(0)).unwrap().actions,
-            1
+            0x81
         );
         let paddles = session.device_state(DevicePath::port(1)).unwrap();
         assert_eq!(paddles.axes[..2], [122, 128]);
