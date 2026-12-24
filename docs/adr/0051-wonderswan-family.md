@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0051 — WonderSwan family
 
-- Status: Proposed
+- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation, with five edits; read whole by the guardian at b5b1fdc9e
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: [plan](../research/wswan/plan.md) (decisions D1 to D16), [hardware research](../research/wswan/README.md), the specifications in `crates/top-v30mz/src/lib.rs`, `crates/top-wswan/src/lib.rs` and `crates/top-machine-wswan/src/lib.rs`, [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0019](0019-neo-geo-pocket-family.md), [ADR-0063](0063-video-frame-contract-views-interlace-rasters.md), [ADR-0064](0064-family-declaration.md), [ADR-0065](0065-controls-pointers-and-vibration.md), [ADR-0066](0066-content-identity-and-media-list.md), epic #2951
@@ -25,8 +25,8 @@ time domain, a machine tag, a lock file and instance paths.
 Two properties of this machine need a rule of their own:
 
 - The processor runs whole instructions, and the kernel does not know the end of
-  one in advance. A DMA transfer is part of the instruction that starts it, and
-  can last longer than a frame.
+  one in advance. A general DMA transfer stops the processor and can last longer
+  than a frame.
 - The program can change the number of lines of a frame, and switching the panel
   off at the end of the picture whitens the whole picture.
 
@@ -84,9 +84,10 @@ line, field and rate constants are Neo Geo Pocket values. The WonderSwan's are i
 
 1. The machine tag is `WSWN`.
 2. The lock file is `schemas/wswan.lock`. The first saved layout creates it, and
-   its rows are append-only. It also holds the row of the V30MZ, which no other
-   family uses. If one ever does, its ADR decides about that row.
-3. Chunk tags start with `WS`.
+   its rows are append-only.
+3. Chunk tags start with `WS`. The processor is the exception: it is a chip crate,
+   so it has the standalone chunk `V30M` and its row goes in
+   `schemas/shared.lock`, as for the SM85CPU and the V810.
 4. The behaviour epoch starts at 1.
 5. Append one video source, `SourceId::WswanLcd = 35`, with the layout
    **`Native`**: the 12-bit colour `0x0RGB` in bits 0 to 11, as in the source
@@ -98,7 +99,7 @@ line, field and rate constants are Neo Geo Pocket values. The WonderSwan's are i
 
 | Path | Unit |
 | --- | --- |
-| `[0, 0, 0, 0]` | Board: internal RAM, system control, ports without a unit, position in the line and in the frame, clocks owed |
+| `[0, 0, 0, 0]` | Board: internal RAM, system control, ports without a unit, position in the line and in the frame, general DMA registers with the running bit, clocks owed |
 | `[1, 0, 0, 0]` | V30MZ |
 | `[2, 0, 0, 0]` | Display: latched registers, composed line, sprite table copy and the picture so far |
 | `[3, 0, 0, 0]` | Sound unit with its DMA |
@@ -120,27 +121,36 @@ slow response of a panel are presentation (plan D10).
 
 ### 4. Order of events
 
-The processor drives the machine, one processor step at a time. One function of
+The machine advances one step at a time. A step is a **processor step**, which is
+one instruction, one element of a repeated string instruction or one interrupt
+entry, or a **transfer step** of the general DMA. One function of
 `top-machine-wswan` holds this order.
 
 1. The interrupt line is sampled at the start of the step.
 2. The processor runs one step. Before an access takes effect, the picture, the
    sprite table copy and the sound unit run up to the clock of that access, if it
-   changes something they read or reads something they change. A general DMA
-   transfer happens whole at the write that starts it.
+   changes something they read or reads something they change.
 3. The clocks of the step pass for the serial port, the cartridge and the sound
    unit.
 4. The line events that the step reached or passed follow in time order: clock
    224, then the start of the next line, and again if the step was longer than a
    line.
 
+**General DMA.** The instruction whose write starts a transfer ends as an ordinary
+step. The processor is then held, and points 1 and 2 give way to transfer steps:
+one for the set-up time of 5 clocks, then one of 2 clocks for each word, until
+the length is zero or the source stops the transfer. The source, destination and
+length ports count as it runs, so the position needs only a running bit beside
+them. Interrupts wait until the processor runs again.
+
 An event of 3 or 4 is seen by the processor at the next step, even when its tick
 is inside the step. `single-source (Mesen2)` for the place of the line events
 (U-4363).
 
-Today `Machine::run_line` applies the start of a line outside `Machine::step`.
-The kernel work moves it into the step, so that no event is pending at a cut.
-The order does not change.
+Two things change from today's code. `Machine::run_line` applies the start of a
+line outside `Machine::step`; it moves into the step, so that no event is pending
+at a cut. And a transfer is copied whole at the write that starts it; it becomes
+steps, so that the lines that pass during it see the memory as it is then.
 
 **Host input** admitted at a cut is in place before the next step. The program
 reads it at any time, and the key interrupt compares it once per frame, at line
@@ -152,16 +162,14 @@ their contents, and everything else starts again.
 
 ### 5. Cuts
 
-A cut falls between two processor steps. The machine runs steps while its clock is
+A cut falls between two steps. The machine runs steps while its clock is
 below the host's target, so the cut is the first step boundary at or after the
 target. The clock of the machine, not the target, goes into the state. The
 Game.com works the same way (ADR-0052 §4).
 
-A step that crosses the target runs to its end. The longest one is the write that
-starts a general DMA transfer of 32,767 words: 65,539 processor clocks and those
-of the instruction, or 1.6 frames. The next target may then already be in the
-past, and that run does nothing. The largest valid cut leaves room for one such
-step.
+A step that crosses the target runs to its end. The longest one is a single
+instruction. A transfer of the general DMA, up to 65,539 processor clocks or 1.6
+frames, can be cut at every word.
 
 No processor step becomes resumable. A step's accesses take effect in program
 order at known clocks, but the length of the step is known only when it has run.
@@ -181,8 +189,10 @@ order at known clocks, but the length of the step is known only when it has run.
 4. The field boundary is the tick of rule 2. Consecutive fields are as far apart
    as the program makes them: one frame of 159 lines by default. A last-line
    register of 0 gives a field per line, 12,000 a second. What the hardware shows
-   then is unknown (U-4364). The machine delivers them all, and which ones the
-   desktop shows belongs to #3230.
+   then is unknown (U-4364). The machine delivers them all. Until #3230 decides
+   otherwise, the session presents the last field delivered in a host frame and
+   counts the others as delivered but not shown. Which one is shown changes
+   neither the state, nor a digest, nor a movie.
 5. The panel icons are never drawn into the picture. They are status for the
    interface (#3258).
 6. Sound leaves the machine as signed stereo pairs at 48 kHz. Each native
@@ -215,22 +225,28 @@ older path.
 - **Persistence.** The internal EEPROM is storage of the console, one for each
   model, and shared by all games (plan D14, #3287). Save RAM, cartridge EEPROM,
   clock and flash are storage of the cartridge. The clock takes its first date
-  from the session and then runs on emulated time.
+  from the session and then runs on emulated time. The family builds no store and
+  no clock seed of its own: ADR-0070 (#3287) decides the save media and ADR-0069
+  (#3393) the session clock. The persistence pull request waits for both. The
+  kernel work of §7 does not.
 - **Declaration** (ADR-0064). The family's key is `wswan`, and there is one system,
   `bandai.wonderswan`. The model comes from the colour flag of the footer, and
   the player can choose another. A program for the colour chips is not refused on
   the mono chip: it runs, as it would there.
-- **Controls** (ADR-0065). The session declares one device, `wswan-console`, and
-  takes only `Device` events for it. The family adds no host event. The device
-  has the controls of the console under their own names:
+- **Controls** (ADR-0065). The session declares two devices and takes only
+  `Device` events for them. The family adds no host event.
 
-  | Control | Action bit |
-  | --- | ---: |
-  | X1, X3, X4, X2 (up, down, left, right when held horizontally) | 4, 5, 6, 7 |
-  | Y1, Y3, Y4, Y2 (the same) | 16, 17, 18, 19 |
-  | A, B, Start | 8, 0, 3 |
-  | Sound button | 20 |
+  | Device and path | Control | Action bit |
+  | --- | --- | ---: |
+  | `wswan-keys`, `DevicePath::port(0)` | X1, X3, X4, X2 (up, down, left, right when held horizontally) | 4, 5, 6, 7 |
+  | | Y1, Y3, Y4, Y2 (the same) | 16, 17, 18, 19 |
+  | | A, B, Start | 8, 0, 3 |
+  | `wswan-console`, `DevicePath::CONSOLE` | Sound | 0 |
 
+  The bits of the keys follow ADR-0065 D2: the joypad ids below 16, and a second
+  direction pad at 16 to 19. The Sound button is a control of the console and not
+  a key: a program cannot read it, and it only changes the volume of the chip and
+  shows the volume icons (`top_wswan::keys`, `single-source (WSdev)`).
 - **Orientation** is a presentation option that applies live: automatic,
   horizontal or vertical. It turns the picture and chooses which physical
   direction reaches which key. It never changes a control's bit, a state or a
@@ -280,8 +296,8 @@ older path.
 - **Delivering each row when it is shown.** The picture's end can still whiten it.
 - **Rotating the picture in the core.** It would put a choice of presentation into
   states and digests (plan D9).
-- **Two declared devices, one for each way to hold the console.** It is one device
-  with one set of keys. A turn during play would become a change of device.
+- **Two sets of keys, one device for each way to hold the console.** The console
+  has one set of keys. A turn during play would become a change of device.
 
 ## Acceptance tests
 
@@ -290,8 +306,8 @@ older path.
   samples as through `Machine::run_frame`.
 - A run stopped at every step boundary over several lines gives the same state,
   fields and sound as an uninterrupted run. The boundaries include one inside a
-  repeated string instruction, one in HALT, one after a DMA transfer longer than a
-  line, one inside line 144 and one inside a sound sample.
+  repeated string instruction, one in HALT, one inside a DMA transfer that is
+  longer than a line, one inside line 144 and one inside a sound sample.
 - Save, restore and run gives the same state as an uninterrupted run on every
   cartridge board, with a clock transfer and a flash command in progress.
 - A state is refused on another model, cartridge, cartridge board or boot ROM.
