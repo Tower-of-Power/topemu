@@ -311,7 +311,7 @@ fn a_late_slave_starts_at_the_clock_of_the_master() {
     let was_off = |machine: &Machine| machine.devices.hw.board.resets[1].is_held();
     let access = Access::write(0x0010_001F, Width::Byte);
     machine.devices.transact(access, Command::Sshon as u32);
-    let mut master = LocalTime::default();
+    let mut master = LocalTime::from_clocks(0);
     while was_off(&machine) {
         master = reached(&machine.processors[0]);
         machine.step().unwrap();
@@ -459,10 +459,10 @@ fn a_state_of_another_length_or_with_a_forged_board_is_refused() {
         assert!(Machine::validate(&scalars, &machine.params).is_err());
     };
     refuse(|scalars| scalars.board.irl[1].level = 16);
-    refuse(|scalars| scalars.board.resets[0].hold(LocalTime::default()));
+    refuse(|scalars| scalars.board.resets[0].hold(LocalTime::from_clocks(0)));
     refuse(|scalars| scalars.board.resets[1].line.level = 2);
-    refuse(|scalars| scalars.board.dma_at = Some(LocalTime::default()));
-    refuse(|scalars| scalars.board.draw_at = Some(LocalTime::default()));
+    refuse(|scalars| scalars.board.dma_at = Some(LocalTime::from_clocks(0)));
+    refuse(|scalars| scalars.board.draw_at = Some(LocalTime::from_clocks(0)));
     refuse(|scalars| scalars.board.now = LocalTime::from_clocks(u64::MAX));
     refuse(|scalars| scalars.board.b_bus_busy = 1_000);
     refuse(|scalars| scalars.board.pads[0] = 1);
@@ -529,7 +529,7 @@ fn both_processors_count_the_same_way_every_time() {
     let fits = master > 1_000 && slave > 500 && slave < master;
     assert!(fits, "{master} and {slave} loops");
     // Nobody is granted the bus while another has it.
-    let mut free = LocalTime::default();
+    let mut free = LocalTime::from_clocks(0);
     for (request, start) in &first.devices.hw.log {
         assert!(*start >= free && *start >= request.clock);
         free = *start;

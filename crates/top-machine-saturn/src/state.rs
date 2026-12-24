@@ -39,7 +39,7 @@ const SOUND_CPU_PATH: [u8; 4] = [6, 1, 0, 0];
 pub(crate) const BACKUP_PATH: [u8; 4] = [9, 0, 0, 0];
 
 pub const BOARD_CHUNK: [u8; 4] = *b"SABD";
-pub const BOARD_VERSION: u16 = 3;
+pub const BOARD_VERSION: u16 = 4;
 
 /// The scalars of the board itself. The two entries of a pair are the master
 /// and the slave.
@@ -102,7 +102,7 @@ pub struct BoardScalars {
     #[id(20)]
     pub pads: [u16; 2],
     /// The input pins of the sound processor. Version 2 had only the reset
-    /// line, with number 16.
+    /// line, with number 16, and version 3 had the pins one level deeper.
     #[id(21)]
     pub sound: SoundPins,
 }

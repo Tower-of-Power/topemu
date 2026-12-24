@@ -24,7 +24,7 @@ const PROGRAM: [u16; 8] = [
 #[test]
 fn saturn_tables_identities_and_files() {
     assert_eq!(MACHINE_TAG, *b"SATN");
-    assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"SABD", 3));
+    assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"SABD", 4));
     assert_eq!(BEHAVIOUR_EPOCH, 1);
     let mut rom = vec![0; 0x8_0000];
     // The entry and the stack.

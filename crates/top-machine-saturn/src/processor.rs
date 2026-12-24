@@ -84,7 +84,7 @@ use top_time::{SaturnClock, SaturnTimebase, Time};
 const UNITS: u64 = top_time::SH2_TICKS as u64;
 
 /// An instant on the system clock: whole clocks since power on.
-#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd, Pod)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Pod)]
 pub struct LocalTime {
     #[id(1)]
     clocks: u64,
