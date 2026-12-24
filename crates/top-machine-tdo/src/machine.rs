@@ -1472,10 +1472,12 @@ impl TdoMachine {
                 false,
             );
             let at = if batch_arm {
-                self.run_play_window(run, debug, end)
+                let dspp_end = self.dspp_window_end::<X, D>(end, horizon);
+                self.run_play_window(run, debug, end, dspp_end)
             } else {
                 let end = end.min(self.next_arm_tick().unwrap_or(end).max(cursor));
-                self.run_dspp_window(end, run.policy().hooks())
+                let dspp_end = self.dspp_window_end::<X, D>(end, horizon);
+                self.run_dspp_window(dspp_end, run.policy().hooks())
                     .unwrap_or(end)
             };
             if at >= horizon {
@@ -1608,6 +1610,7 @@ impl TdoMachine {
         run: &mut Execution<'_, X>,
         debug: &mut D,
         end: u64,
+        dspp_end: u64,
     ) -> u64 {
         // One mark for the window. The DSPP opens its own inside it.
         let hooks = run.policy().hooks();
@@ -1618,9 +1621,9 @@ impl TdoMachine {
         let mut at = end;
         let mut arm_at = self.arm.now();
         loop {
-            // The DSPP issue phase precedes a tied CPU phase. The next
-            // device deadline itself is reserved for the full edge path.
-            let limit = arm_at.saturating_add(1).min(end);
+            // The DSPP issue phase precedes a tied CPU phase. The CPU phase
+            // of the next device deadline is reserved for the full edge path.
+            let limit = if arm_at < end { arm_at + 1 } else { dspp_end };
             if let Some(event_at) = self.advance_play_dspp(limit, &mut issued, hooks) {
                 at = event_at;
                 break;
@@ -1638,6 +1641,24 @@ impl TdoMachine {
         }
         self.sync_dspp_window(dspp_start, issued);
         at
+    }
+
+    /// Tick up to which the DSPP may run before the devices are served at
+    /// `end`. Nothing served there ahead of the DSPP can touch it, so its own
+    /// tick at `end` joins the run, except beside an AUDWS edge or a reset. A
+    /// listener is told of the signals of an edge in their order.
+    pub(super) fn dspp_window_end<X: Exec, D: super::debug::Tap>(
+        &self,
+        end: u64,
+        horizon: u64,
+    ) -> u64 {
+        let board = &self.bus.board;
+        let apart = X::OBSERVED
+            || D::ENABLED
+            || end >= horizon
+            || end == self.bus.audio.next_dac_tick
+            || board.pending_soft_reset && board.soft_reset_at <= end;
+        if apart { end } else { end + 1 }
     }
 
     fn run_dspp_window(&mut self, limit: u64, hooks: impl Hooks) -> Option<u64> {

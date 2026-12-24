@@ -12,19 +12,22 @@ use alloc::{vec, vec::Vec};
 use core::{cell::RefCell, num::NonZeroU64};
 
 use top_bus::av::{AudioSink, PcmBatch};
+use top_dspp::DsppObserver;
 use top_madam::ccb_flags;
 use top_state::xxh64;
 use top_time::Time;
 
 use super::{
-    Tdo, TdoConfig, TdoController, TdoExecutionProfile, TdoFirmware, TdoProfile, TdoVideoArena,
-    debug::{Access, Cpu, Debugger, Error, Phase, Rule, Space, Step},
+    Tdo, TdoConfig, TdoController, TdoExecutionProfile, TdoFirmware, TdoMachine, TdoProfile,
+    TdoVideoArena,
+    audio_tests::{AudioDmaTrace, load_dspp_program},
+    debug::{Access, Cpu, Debugger, Error, Phase, Rule, Space, Step, Tap},
     machine::play,
     prelude::*,
     tests::{file_bytes, positional_bytes, run_to, tamper},
     video_tests::{DotLog, ROM_ENTER_DRAM, build_rom, install_rich_vdl_fixture, write_vram_word},
 };
-use top_core::{Play, RunOutcome, System};
+use top_core::{Inspect, Play, RunOutcome, System};
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
 
@@ -498,4 +501,91 @@ fn play_refuses_stops_and_traces_and_keeps_running() {
     let target = Time::tdo(1_000_000);
     assert!(debug.run_until(target).is_ok());
     assert_eq!(debug.cut(), target);
+}
+
+/// A DSPP that never sleeps and is somewhere else in its program on every
+/// tick, `ticks` ticks before a DSPP tick inside a turn. Returns that tick.
+fn busy_dspp(execution: TdoExecutionProfile, ticks: u64) -> (System<Tdo>, u64) {
+    let mut sys = boot(false, execution);
+    // i[0] += 1, forty times, and again from the start.
+    let mut program = [0x4620, 0x8900, 0xC001].repeat(40);
+    program.push(0x8400);
+    load_dspp_program(&mut sys, &program);
+    tamper(&mut sys, |m| {
+        let _ = m.bus.clio.write_word(0x0024, 0xC005_0F0F);
+        m.bus.dspp.set_running(true);
+        m.bus.sync_dspp_to_clio();
+    });
+    let tick = u64::from(sys.tdo_timebase().dspp());
+    run_to(&mut sys, 40 * play::TURN_TICKS * tick + 3 * tick + 1);
+    let next = sys.machine().bus.audio.dspp_next_tick;
+    (sys, next + ticks * tick)
+}
+
+/// Runs over `edge` in one go and with a cut there, which always keeps the
+/// DSPP tick at `edge` out of the run before it.
+fn same_with_a_cut(prepare: impl Fn(&mut TdoMachine, u64)) {
+    for execution in [TdoExecutionProfile::Exact, TdoExecutionProfile::Play] {
+        for ticks in [9, 10, 11, 12] {
+            let [straight, split] = [false, true].map(|cut| {
+                let (mut sys, edge) = busy_dspp(execution, ticks);
+                tamper(&mut sys, |m| prepare(m, edge));
+                if cut {
+                    run_to(&mut sys, edge);
+                    assert_eq!(sys.machine().bus.audio.dspp_next_tick, edge);
+                }
+                run_to(&mut sys, edge + 30 * u64::from(sys.tdo_timebase().dspp()));
+                digest(&sys)
+            });
+            assert_eq!(straight, split, "{execution:?}, {ticks} ticks ahead");
+        }
+    }
+}
+
+#[test]
+fn the_dspp_tick_of_an_audio_frame_edge_follows_the_edge() {
+    same_with_a_cut(|m, edge| m.bus.audio.next_dac_tick = edge);
+}
+
+#[test]
+fn the_dspp_tick_of_a_reset_follows_the_reset() {
+    same_with_a_cut(|m, edge| {
+        m.bus.board.pending_soft_reset = true;
+        m.bus.board.soft_reset_at = edge;
+    });
+}
+
+#[test]
+fn the_dspp_tick_at_the_end_of_a_run_belongs_to_the_next_run() {
+    for execution in [TdoExecutionProfile::Exact, TdoExecutionProfile::Play] {
+        let (mut sys, first) = busy_dspp(execution, 0);
+        let tick = u64::from(sys.tdo_timebase().dspp());
+        // Over two ends of a turn.
+        for edge in (1..=2 * play::TURN_TICKS).map(|n| first + n * tick) {
+            run_to(&mut sys, edge);
+            assert_eq!(sys.machine().bus.audio.dspp_next_tick, edge);
+        }
+        // In Play the end of a turn is such an end too.
+        let machine = sys.machine();
+        let end = machine.bus.audio.dspp_next_tick;
+        assert_eq!(machine.dspp_window_end::<Play, ()>(end, end), end);
+    }
+}
+
+#[test]
+fn only_a_run_without_a_listener_takes_the_dspp_tick_of_a_deadline() {
+    struct Tapped;
+    impl DsppObserver for Tapped {}
+    impl Tap for Tapped {}
+
+    let (sys, end) = busy_dspp(TdoExecutionProfile::Play, 9);
+    let machine = sys.machine();
+    assert_ne!(machine.bus.audio.next_dac_tick, end);
+    let limit = end + 1;
+    assert_eq!(machine.dspp_window_end::<Play, ()>(end, limit), end + 1);
+    assert_eq!(machine.dspp_window_end::<Play, Tapped>(end, limit), end);
+    assert_eq!(
+        machine.dspp_window_end::<Inspect<AudioDmaTrace>, ()>(end, limit),
+        end
+    );
 }
