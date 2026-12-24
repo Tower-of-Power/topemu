@@ -4510,6 +4510,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-vdp2"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-vectors"
 version = "0.1.0"
 dependencies = [

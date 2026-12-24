@@ -126,12 +126,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
-extern crate alloc;
-
-use alloc::boxed::Box;
-use alloc::vec;
-
-use top_state::{StateError, Stateful, pod_struct};
+use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, ordered_blocks, pod_struct};
 
 /// VRAM size in bytes.
 pub const VRAM_BYTES: usize = 0x8_0000;
@@ -562,13 +557,21 @@ pub struct Config {
     pub version: u8,
 }
 
+const VRAM_ID: MemId = MemId {
+    path: [0; 4],
+    key: 1,
+};
+const COLOUR_RAM_ID: MemId = MemId {
+    path: [0; 4],
+    key: 2,
+};
+
 /// The VDP2.
-#[derive(Clone, Debug)]
 pub struct Vdp2 {
     config: Config,
     state: Vdp2State,
-    vram: Box<[u8]>,
-    colour_ram: Box<[u8]>,
+    vram: MemBlock,
+    colour_ram: MemBlock,
 }
 
 impl Vdp2 {
@@ -580,8 +583,8 @@ impl Vdp2 {
         Self {
             config,
             state: Vdp2State::power_on(),
-            vram: vec![0; VRAM_BYTES].into_boxed_slice(),
-            colour_ram: vec![0; COLOUR_RAM_BYTES].into_boxed_slice(),
+            vram: MemBlock::new(VRAM_ID, MemClass::Volatile, VRAM_BYTES),
+            colour_ram: MemBlock::new(COLOUR_RAM_ID, MemClass::Volatile, COLOUR_RAM_BYTES),
         }
     }
 
@@ -592,20 +595,30 @@ impl Vdp2 {
 
     #[must_use]
     pub fn vram(&self) -> &[u8] {
-        &self.vram
+        self.vram.bytes()
     }
 
-    pub fn vram_mut(&mut self) -> &mut [u8] {
-        &mut self.vram
+    /// Store `bytes` at byte address `address`, wrapped into VRAM. The bus
+    /// writes one, two or four bytes at an aligned address, which never cross
+    /// the end; a longer range that would is refused and returns `false`.
+    #[must_use = "a refused write is a core bug"]
+    pub fn write_vram(&mut self, address: u32, bytes: &[u8]) -> bool {
+        self.vram
+            .write((address as usize) & (VRAM_BYTES - 1), bytes)
     }
 
     #[must_use]
     pub fn colour_ram(&self) -> &[u8] {
-        &self.colour_ram
+        self.colour_ram.bytes()
     }
 
-    pub fn colour_ram_mut(&mut self) -> &mut [u8] {
-        &mut self.colour_ram
+    /// Store `bytes` at byte address `address`, wrapped into colour RAM. The bus
+    /// writes one, two or four bytes at an aligned address, which never cross
+    /// the end; a longer range that would is refused and returns `false`.
+    #[must_use = "a refused write is a core bug"]
+    pub fn write_colour_ram(&mut self, address: u32, bytes: &[u8]) -> bool {
+        self.colour_ram
+            .write((address as usize) & (COLOUR_RAM_BYTES - 1), bytes)
     }
 
     /// Lines per field for this console, without interlace.
@@ -718,4 +731,9 @@ impl Stateful for Vdp2 {
             Err(StateError::InvalidScalar)
         }
     }
+
+    ordered_blocks!(vram => VRAM_ID, colour_ram => COLOUR_RAM_ID);
 }
+
+#[cfg(test)]
+mod tests;
