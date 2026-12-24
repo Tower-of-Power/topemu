@@ -507,7 +507,7 @@ const STATUS: &Phases = &[(4, 1), (8, 1), (9, 0)];
 /// goes through the phases after it, for each command. The drive starts when
 /// the controller lets go of the last byte of the command, which it does for
 /// the next sequence.
-fn busy(commands: &[([u8; 6], &Phases)]) -> Program {
+fn busy(commands: &[(&[u8], &Phases)]) -> Program {
     let mut program = Program::new();
     program.open_io();
     let store = |program: &mut Program, register: Register, value: u8| {
@@ -519,8 +519,12 @@ fn busy(commands: &[([u8; 6], &Phases)]) -> Program {
     };
     store(&mut program, Register::Destination, NUMBER);
     for (block, phases) in commands {
-        let before: [(u8, u8, &[u8]); 4] =
-            [(1, 0, &[]), (0x22, 0, &[]), (7, 1, &[0x80]), (3, 6, block)];
+        let before: [(u8, u8, &[u8]); 4] = [
+            (1, 0, &[]),
+            (0x22, 0, &[]),
+            (7, 1, &[0x80]),
+            (3, block.len() as u8, block),
+        ];
         let after = phases
             .iter()
             .map(|&(sequence, count)| (sequence, count, &[][..]));
@@ -550,7 +554,7 @@ fn busy(commands: &[([u8; 6], &Phases)]) -> Program {
 
 #[test]
 fn a_cut_changes_nothing_inside_a_command() {
-    let program = busy(&[(TEST_UNIT_READY, &[(4, 1)])]);
+    let program = busy(&[(&TEST_UNIT_READY, &[(4, 1)])]);
     let end = 16_000;
     let power_on = || Pippin::power_on(program.launch(), NonZeroU64::MIN).unwrap();
     let mut whole = power_on();
@@ -609,14 +613,18 @@ impl FrameSource for Loose {
         let sector = self.disc.sector(frame).expect("a frame of the disc");
         out.raw = sector.raw;
         out.subcode = sector.subcode;
-        out.kind = SectorKind::Mode1;
+        out.kind = if self.disc.tracks()[0].data {
+            SectorKind::Mode1
+        } else {
+            SectorKind::Audio
+        };
         Ok(())
     }
 }
 
-/// Counts the frames of sound.
+/// The frames of sound, without a gap.
 #[derive(Default)]
-struct Frames(u64);
+struct Frames(Vec<[i16; 2]>);
 
 impl FrameSink for Frames {
     fn wants_pixels(&self) -> bool {
@@ -626,25 +634,15 @@ impl FrameSink for Frames {
     fn span(&mut self, _: Span, _: &[PixelCode]) {}
 
     fn pcm(&mut self, batch: PcmBatch<'_>) {
-        self.0 = batch.first + batch.frames.len() as u64;
+        assert!(self.0.is_empty() || batch.first == self.0.len() as u64);
+        self.0.resize(batch.first as usize, [0; 2]);
+        self.0.extend_from_slice(batch.frames);
     }
 }
 
-/// Core clocks until the program of [`reading`] waits for a seek.
-const SEEKS: u64 = 40_000;
-/// Core clocks until it has the bytes of the sector.
-const HAS_READ: u64 = SEEKS + 290_000;
-
-/// A console that reads a sector whose head is in place, at [`SEEKS`], and
-/// the switch that makes the disc unreadable.
-fn reading() -> (System<Pippin>, Arc<AtomicBool>) {
-    let program = busy(&[
-        (TEST_UNIT_READY, STATUS),
-        (seek(3), STATUS),
-        (read_one(3), &[(6, 16)]),
-    ]);
+/// A console with a disc, and the switch that makes the disc unreadable.
+fn with_loose(program: &Program, image: &CdMedia) -> (System<Pippin>, Arc<AtomicBool>) {
     let lost = Arc::new(AtomicBool::new(false));
-    let image = disc(0x40);
     let source = Loose {
         disc: image.clone(),
         lost: Arc::clone(&lost),
@@ -656,7 +654,24 @@ fn reading() -> (System<Pippin>, Arc<AtomicBool>) {
         discs: set(vec![image]),
         ..program.launch()
     };
-    let mut system = Pippin::power_on(launch, NonZeroU64::MIN).unwrap();
+    let system = Pippin::power_on(launch, NonZeroU64::MIN).unwrap();
+    (system, lost)
+}
+
+/// Core clocks until the program of [`reading`] waits for a seek.
+const SEEKS: u64 = 40_000;
+/// Core clocks until it has the bytes of the sector.
+const HAS_READ: u64 = SEEKS + 290_000;
+
+/// A console that reads a sector whose head is in place, at [`SEEKS`], and
+/// the switch that makes the disc unreadable.
+fn reading() -> (System<Pippin>, Arc<AtomicBool>) {
+    let program = busy(&[
+        (&TEST_UNIT_READY, STATUS),
+        (&seek(3), STATUS),
+        (&read_one(3), &[(6, 16)]),
+    ]);
+    let (mut system, lost) = with_loose(&program, &disc(0x40));
     run_to(&mut system, SEEKS);
     let access = system.access(&owner::KEY).admit(|machine| {
         spin_up(machine);
@@ -690,7 +705,10 @@ fn a_sector_that_cannot_be_read_stops_the_run() {
     assert_eq!((fault.frame, fault.code), (153, 5));
     assert_eq!(system.cut(), cut);
     // The host has no sound of the time after the cut.
-    assert_eq!(heard.0, cut.edge.div_ceil(PippinTimebase::HOST_SAMPLE));
+    assert_eq!(
+        heard.0.len() as u64,
+        cut.edge.div_ceil(PippinTimebase::HOST_SAMPLE)
+    );
     let mut stopped = system.slot();
     system.save(&mut stopped).unwrap();
     let state = hash(&mut system);
@@ -762,4 +780,106 @@ fn a_state_keeps_the_tray_and_belongs_to_its_discs() {
         disc: Some(1),
     };
     assert!(tray.is_valid(2) && !tray.is_valid(1));
+}
+
+/// Level of each sector of the disc of [`playing`].
+const LEVELS: [[i16; 2]; 2] = [[0x1000, -0x800], [0x3000, 0x2000]];
+
+/// A console that plays a disc, about 16,000 core clocks before the second
+/// sector, with the switch that makes the disc unreadable and the present
+/// core clock.
+fn playing() -> (System<Pippin>, Arc<AtomicBool>, u64) {
+    let track = CdTrack {
+        start: 0,
+        index_one: 150,
+        data: false,
+    };
+    let sector = |frame: usize| {
+        let [left, right] = LEVELS[usize::from(frame > 150)].map(i16::to_le_bytes);
+        let mut raw = [0; 2352];
+        for bytes in raw.chunks_exact_mut(4) {
+            bytes.copy_from_slice(&[left[0], left[1], right[0], right[1]]);
+        }
+        CdSector {
+            raw,
+            subcode: [0; 96],
+        }
+    };
+    let image = CdMedia::new(Box::new([track]), 153)
+        .and_then(|disc| disc.with_sectors((0..153).map(sector).collect()))
+        .unwrap();
+    // PLAY AUDIO of three sectors.
+    let play = [0x45, 0, 0, 0, 0, 0, 0, 0, 3, 0];
+    let program = busy(&[(&TEST_UNIT_READY, STATUS), (&play, STATUS)]);
+    let (mut system, lost) = with_loose(&program, &image);
+    run_to(&mut system, SEEKS);
+    let access = system.access(&owner::KEY).admit(|machine| {
+        let disc = &mut machine.board.disc;
+        assert_eq!(disc.drive.view().audio, Audio::Playing);
+        while disc.drive.output() == [0; 2] {
+            let clocks = disc.drive.clocks_to_event().unwrap();
+            disc.drive.run(clocks, disc.discs.disc(0)).unwrap();
+        }
+        let clocks = disc.drive.clocks_to_event().unwrap() - 4_000;
+        disc.drive.run(clocks, disc.discs.disc(0)).unwrap();
+        disc.plan();
+        Ok::<_, top_state::StateError>(())
+    });
+    access.unwrap();
+    (system, lost, SEEKS)
+}
+
+fn listen(
+    system: &mut System<Pippin>,
+    clock: u64,
+    frames: &mut Frames,
+) -> RunOutcome<core::convert::Infallible> {
+    let mut recovery = system.slot();
+    let end = Time::pippin(clock * PippinTimebase::CORE_CLOCK);
+    system.run_pippin_with_output(&mut Play, end, &mut recovery, frames)
+}
+
+#[test]
+fn the_sound_of_a_disc_reaches_the_host() {
+    let (mut system, lost, from) = playing();
+    let end = from + 40_000;
+    let mut start = system.slot();
+    system.save(&mut start).unwrap();
+    let mut whole = Frames::default();
+    listen(&mut system, from + 14_000, &mut whole);
+    assert_eq!(whole.0.last(), Some(&LEVELS[0]));
+    listen(&mut system, end, &mut whole);
+    assert_eq!(whole.0.last(), Some(&LEVELS[1]));
+    let expected = hash(&mut system);
+
+    // Cuts and restored states change nothing.
+    let mut kept = system.slot();
+    system.load(&mut start).unwrap();
+    let mut parts = Frames::default();
+    let mut clock = from;
+    while clock < end {
+        clock = (clock + 1 + clock * 5 % 1_483).min(end);
+        listen(&mut system, clock, &mut parts);
+        system.save(&mut kept).unwrap();
+        system.load(&mut start).unwrap();
+        system.load(&mut kept).unwrap();
+    }
+    assert!(parts.0 == whole.0);
+    assert_eq!(hash(&mut system), expected);
+
+    // The second sector cannot be read at first.
+    system.load(&mut start).unwrap();
+    lost.store(true, Ordering::Relaxed);
+    let mut heard = Frames::default();
+    let outcome = listen(&mut system, end, &mut heard);
+    let RunOutcome::MediaFault { cut, fault } = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(fault.frame, 151);
+    let frames = cut.edge.div_ceil(PippinTimebase::HOST_SAMPLE);
+    assert_eq!(heard.0.len() as u64, frames);
+    lost.store(false, Ordering::Relaxed);
+    listen(&mut system, end, &mut heard);
+    assert!(heard.0 == whole.0);
+    assert_eq!(hash(&mut system), expected);
 }

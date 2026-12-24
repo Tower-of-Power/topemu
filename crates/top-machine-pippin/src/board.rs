@@ -245,11 +245,17 @@ impl Board {
     /// The disc has no line to the others but through the interrupt
     /// controller and its channel, which come after all of them, so its
     /// changes need no order with theirs. The same is true of the serial
-    /// controller, the codec, which runs on its own ([`Sound::run`]), and the
-    /// flash storage, which only the processor sees.
+    /// controller, the codec, which runs on its own ([`Sound::run`]) with the
+    /// output of the drive at each step, and the flash storage, which only the
+    /// processor sees.
     pub(crate) fn run_devices(&mut self, now: u64) {
-        while let Some(due) = self.disc.due(now) {
-            self.run_disc(due);
+        loop {
+            // On one tick the drive comes first.
+            match (self.disc.due(now), self.sound.disc_due(now)) {
+                (Some(due), step) if step.is_none_or(|step| due <= step) => self.run_disc(due),
+                (_, Some(step)) => self.take_disc_sound(step),
+                _ => break,
+            }
             if self.fault.is_some() {
                 return;
             }
@@ -319,6 +325,15 @@ impl Board {
             self.fault.get_or_insert(fault);
         }
         self.drive_disc_lines();
+    }
+
+    fn take_disc_sound(&mut self, step: u64) {
+        match self.disc.sound(step) {
+            Ok(sample) => self.sound.hear_disc(sample),
+            Err(fault) => {
+                self.fault.get_or_insert(fault);
+            }
+        }
     }
 
     /// The user at the tray ([`Disc::move_tray`]).

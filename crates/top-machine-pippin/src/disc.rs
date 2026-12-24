@@ -19,7 +19,7 @@ use top_disc::{DiscSet, Lid, LidAction, LidError, MediaFault};
 use top_mesh::{CLOCK_HZ, DISCRETE_ID, Direction, Mesh, Register, interrupt};
 use top_pippin::dma::{self, Channel};
 use top_ppc::Bus;
-use top_scsi_cdrom::{CdDrive, Page, Profile, State, standard};
+use top_scsi_cdrom::{Audio, CdDrive, Page, Profile, State, standard};
 use top_state::{MemId, Pod};
 use top_time::PippinTimebase;
 
@@ -198,6 +198,19 @@ impl Disc {
         } else {
             self.tray.disc()
         }
+    }
+
+    /// Brings the drive to tick `now`, with no change before it, and returns
+    /// its analogue output there.
+    ///
+    /// # Errors
+    /// As [`Self::run`].
+    pub(crate) fn sound(&mut self, now: u64) -> Result<[i16; 2], MediaFault> {
+        if self.drive.view().audio != Audio::Playing {
+            return Ok([0; 2]);
+        }
+        self.run(now)?;
+        Ok(self.drive.output())
     }
 
     pub(crate) const fn scalars(&self) -> DiscScalars {
