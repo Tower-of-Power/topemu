@@ -15,5 +15,6 @@ pub use top_machine_odyssey as odyssey;
 pub use top_machine_odyssey2 as odyssey2;
 pub use top_machine_pippin as pippin;
 pub use top_machine_psx as psx;
+pub use top_machine_saturn as saturn;
 pub use top_machine_tdo as tdo;
 pub use top_machine_vb as vb;

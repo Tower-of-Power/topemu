@@ -714,12 +714,14 @@ pub struct Config {
     pub version: u8,
 }
 
+/// The instance path in the machine (ADR-0056 §3).
+pub const PATH: [u8; 4] = [5, 0, 0, 0];
 const VRAM_ID: MemId = MemId {
-    path: [0; 4],
+    path: PATH,
     key: 1,
 };
 const COLOUR_RAM_ID: MemId = MemId {
-    path: [0; 4],
+    path: PATH,
     key: 2,
 };
 
@@ -899,9 +901,8 @@ impl Vdp2 {
 impl Stateful for Vdp2 {
     type Scalars = Vdp2State;
     type Config = Config;
-    /// Provisional: the tag is assigned at integration (plan decision D16).
-    const CHUNK: [u8; 4] = *b"VDP2";
-    const VERSION: u16 = 1;
+    const CHUNK: [u8; 4] = *b"SAV2";
+    const VERSION: u16 = 2;
 
     fn config(&self) -> &Self::Config {
         &self.config

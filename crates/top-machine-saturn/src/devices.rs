@@ -34,7 +34,7 @@ use top_vdp2::{Edge, LineKind, Vdp2};
 
 use crate::processor::{LocalTime, SystemClock};
 use crate::sound;
-use crate::state::{BOARD_PATH, BoardScalars};
+use crate::state::{BACKUP_PATH, BOARD_PATH, BoardScalars};
 
 /// Order of the units inside one tick, and of the owners of the bus on a tie
 /// (ADR-0056 §4). Part of the machine identity: a change of
@@ -59,10 +59,22 @@ pub enum Action {
     Nmi,
 }
 
-const fn block(key: u8) -> MemId {
-    MemId {
-        path: BOARD_PATH,
-        key,
+/// Settings of the chips of a console.
+pub const SCU_CONFIG: top_scu::Config = top_scu::Config {
+    version: SCU_VERSION,
+};
+
+pub const fn smpc_config(profile: Profile) -> top_smpc::Config {
+    top_smpc::Config {
+        area: profile.area,
+        durations: COMMAND_PERIODS,
+    }
+}
+
+pub const fn vdp2_config(profile: Profile) -> top_vdp2::Config {
+    top_vdp2::Config {
+        pal: profile.area.is_pal(),
+        version: VDP2_VERSION,
     }
 }
 
@@ -327,29 +339,22 @@ impl DmaBus for Transfer<'_> {
 impl Devices {
     pub fn new(time: SaturnTimebase, profile: Profile, boot_rom: Box<[u8]>, start: Start) -> Self {
         let clock = SystemClock::power_on(time, SaturnClock::Dots320);
-        let memory = |key, class, len: u32| MemBlock::new(block(key), class, len as usize);
+        let memory =
+            |path, key, class, len: u32| MemBlock::new(MemId { path, key }, class, len as usize);
         let mut devices = Self {
             time,
-            scu: Scu::new(top_scu::Config {
-                version: SCU_VERSION,
-            }),
+            scu: Scu::new(SCU_CONFIG),
             hw: Hardware {
                 board: BoardScalars::power_on(clock),
-                smpc: Smpc::new(top_smpc::Config {
-                    area: profile.area,
-                    durations: COMMAND_PERIODS,
-                }),
+                smpc: Smpc::new(smpc_config(profile)),
                 vdp1: Vdp1::new(top_vdp1::Config),
-                vdp2: Vdp2::new(top_vdp2::Config {
-                    pal: profile.area.is_pal(),
-                    version: VDP2_VERSION,
-                }),
+                vdp2: Vdp2::new(vdp2_config(profile)),
                 scsp: Scsp::new(top_scsp::Config),
                 sound_cpu: sound::processor(time),
                 cd: CdBlock::new(top_cdblock::Config),
-                ram_low: memory(1, MemClass::Volatile, map::WORK_RAM_BYTES),
-                ram_high: memory(2, MemClass::Volatile, map::WORK_RAM_BYTES),
-                backup: memory(3, MemClass::Durable, map::BACKUP_RAM_BYTES),
+                ram_low: memory(BOARD_PATH, 1, MemClass::Volatile, map::WORK_RAM_BYTES),
+                ram_high: memory(BOARD_PATH, 2, MemClass::Volatile, map::WORK_RAM_BYTES),
+                backup: memory(BACKUP_PATH, 1, MemClass::Durable, map::BACKUP_RAM_BYTES),
                 boot_rom,
                 pulses: [None; 2],
                 action: None,

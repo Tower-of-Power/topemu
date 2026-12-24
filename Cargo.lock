@@ -4191,8 +4191,10 @@ dependencies = [
 name = "top-machine-saturn"
 version = "0.1.0"
 dependencies = [
+ "sha2 0.10.9",
  "top-bus",
  "top-cdblock",
+ "top-core",
  "top-m68000",
  "top-saturn",
  "top-scsp",
@@ -5077,9 +5079,11 @@ dependencies = [
  "top-machine-odyssey2",
  "top-machine-pippin",
  "top-machine-psx",
+ "top-machine-saturn",
  "top-machine-tdo",
  "top-machine-vb",
  "top-state",
+ "top-time",
 ]
 
 [[package]]

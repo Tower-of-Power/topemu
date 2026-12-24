@@ -580,8 +580,8 @@ pub struct Waiting {
 
 /// The waiting access of a processor and of its DMA controller.
 #[must_use]
-pub fn waiting(cpu: &Sh7604) -> [Option<Waiting>; 2] {
-    cpu.state().pending_transfers().map(|pending| {
+pub fn waiting(cpu: &top_sh7604::Scalars) -> [Option<Waiting>; 2] {
+    cpu.pending_transfers().map(|pending| {
         pending.map(|pending| Waiting {
             address: pending.req.addr,
             clock: LocalTime::from_units(pending.req.request.edge),

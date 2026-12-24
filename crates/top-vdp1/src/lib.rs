@@ -587,16 +587,18 @@ pub enum Effect {
 #[derive(Clone, Copy, Debug)]
 pub struct Config;
 
+/// The instance path in the machine (ADR-0056 §3).
+pub const PATH: [u8; 4] = [4, 0, 0, 0];
 const VRAM_ID: MemId = MemId {
-    path: [0; 4],
+    path: PATH,
     key: 1,
 };
 const FB0_ID: MemId = MemId {
-    path: [0; 4],
+    path: PATH,
     key: 2,
 };
 const FB1_ID: MemId = MemId {
-    path: [0; 4],
+    path: PATH,
     key: 3,
 };
 
@@ -735,9 +737,8 @@ impl Vdp1 {
 impl Stateful for Vdp1 {
     type Scalars = Vdp1State;
     type Config = Config;
-    /// Provisional: the tag is assigned at integration (plan decision D16).
-    const CHUNK: [u8; 4] = *b"VDP1";
-    const VERSION: u16 = 1;
+    const CHUNK: [u8; 4] = *b"SAV1";
+    const VERSION: u16 = 2;
 
     fn config(&self) -> &Self::Config {
         &self.config
