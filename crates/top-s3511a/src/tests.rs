@@ -3,6 +3,16 @@ extern crate std;
 
 use super::{BitOrder, NonZeroU32, Pod, S3511a};
 use std::vec::Vec;
+use top_state::Put;
+
+#[derive(Default)]
+struct Wire(Vec<u8>);
+
+impl Put for Wire {
+    fn put(&mut self, data: &[u8]) {
+        self.0.extend_from_slice(data);
+    }
+}
 
 const SECOND: u64 = 65_536;
 const MSB: BitOrder = BitOrder::MostSignificantFirst;
@@ -298,14 +308,14 @@ fn pod_round_trip_preserves_serial_state_and_subsecond_phase() {
     rtc.transfer_byte(0, LSB);
     rtc.set_pins(true, false, true); // First bit of seconds.
     for file in [false, true] {
-        let mut wire = Vec::new();
+        let mut wire = Wire::default();
         if file {
             rtc.put_file(&mut wire);
         } else {
             rtc.put(&mut wire);
         }
         let mut restored = chip();
-        let mut bytes = wire.as_slice();
+        let mut bytes = wire.0.as_slice();
         if file {
             restored.get_file(&mut bytes).unwrap();
         } else {
