@@ -138,3 +138,14 @@ fn taylor_q60(x: i128, first: i128) -> i64 {
 pub fn equal(a: F, b: F) -> bool {
     ENV.compare(F32(a), F32(b), false).0 == Some(core::cmp::Ordering::Equal)
 }
+
+/// True for a zero of either sign.
+pub fn is_zero(x: F) -> bool {
+    x << 1 == 0
+}
+
+/// True for a number above zero, infinity included; false for a NaN.
+pub fn is_positive(x: F) -> bool {
+    const INFINITY: F = 0x7F80_0000;
+    (1..=INFINITY).contains(&x)
+}

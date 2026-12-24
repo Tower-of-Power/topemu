@@ -10,7 +10,7 @@
 
 use crate::consts::{TEXTURE0, error, matrix_mode};
 use crate::limits::{MODELVIEW_STACK_DEPTH, PROJECTION_STACK_DEPTH, TEXTURE_STACK_DEPTH};
-use crate::real::{Wide, add, equal, mul, sin_cos_degrees};
+use crate::real::{Wide, add, equal, is_positive, is_zero, mul, sin_cos_degrees};
 use crate::state::{Context, F, F_MINUS_ONE, F_ZERO, IDENTITY, Matrix};
 
 /// `a · b`, both column-major. Each element is the sum of its four products from left to
@@ -29,7 +29,7 @@ pub fn product(a: &Matrix, b: &Matrix) -> Matrix {
 fn rotation(angle: F, axis: [F; 3]) -> Matrix {
     let [x, y, z] = axis.map(Wide::from);
     let length = x.times(x).plus(y.times(y)).plus(z.times(z)).root();
-    if axis.iter().all(|&a| equal(a, F_ZERO)) {
+    if axis.iter().all(|&a| is_zero(a)) {
         return IDENTITY;
     }
     let [x, y, z] = [x, y, z].map(|a| a.divided_by(length));
@@ -68,8 +68,7 @@ fn volume(planes: [F; 6]) -> Result<[(Wide, Wide); 3], u32> {
 
 fn frustum_matrix(planes: [F; 6]) -> Result<Matrix, u32> {
     let [.., near, far] = planes;
-    let positive = |x: F| f32::from_bits(x) > 0.0;
-    if !positive(near) || !positive(far) {
+    if !is_positive(near) || !is_positive(far) {
         return Err(error::INVALID_VALUE);
     }
     let [x, y, z] = volume(planes)?;
