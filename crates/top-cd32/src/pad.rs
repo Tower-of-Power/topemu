@@ -28,7 +28,8 @@
 //!    the eighth register input is tied high and the serial input low.
 //!    Sources disagree on the bits after the buttons (`U-4930`); this is
 //!    the model chosen until it is settled. WinUAE and MAME, at the pinned
-//!    revisions, return the same bits.
+//!    revisions, return the same bits, and the pad driver of AROS accepts
+//!    a pad only with them.
 //! 4. Those two emulators shift on the falling edge of pin 6, the pin
 //!    description on the rising edge. A program that reads between whole
 //!    pulses sees the same bits either way (`U-4930`).

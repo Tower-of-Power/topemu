@@ -153,10 +153,11 @@ No battery-backed clock is fitted. What unmapped ranges return on this board (bu
 | Kickstart | Version 3.1 (40.60) for the CD32, 512 KiB at `$F80000` | consensus [R6] |
 | Extended ROM | 512 KiB at `$E00000` (CD file system, `cd.device`, `lowlevel.library`, `nonvolatile.library`, the boot animation and the audio CD player) | consensus [R6] |
 | FMV ROM | On the module (version 40.30 by secondary sources) | secondary [R7] |
-| SHA-1, Kickstart 3.1 r40.60 (CD32) | `3525be8887f79b5929e017b42380a79edfee542d` | secondary [R15]; not yet checked against a file, the project's BIOS pool has no CD32 entry |
-| SHA-1, CD32 extended ROM r40.60 | `5bef3d628ce59cc02a66e6e4ae0da48f60e78f7f` | secondary [R15]; same caveat |
-| SHA-1, FMV ROM | not found in any documentation | unknown (U-4944) |
-| Free replacement | The AROS m68k ROM is distributed with several emulators as a Kickstart replacement; their documentation calls its compatibility low to fair and does not mention the CD32. One mailing-list message claims AROS supports the CD32 drive. Whether it boots CD32 discs (it needs working `cd.device`, Akiko and `lowlevel.library` equivalents) was not confirmed | unknown: U-4950 |
+| SHA-1, Kickstart 3.1 r40.60 (CD32) | `3525be8887f79b5929e017b42380a79edfee542d` | secondary [R15]; the ROM table of WinUAE has the same value. Not yet checked against a file, the project's BIOS pool has no CD32 entry |
+| SHA-1, CD32 extended ROM r40.60 | `5bef3d628ce59cc02a66e6e4ae0da48f60e78f7f` | secondary [R15] and WinUAE; same caveat |
+| SHA-1, both ROMs in one 1 MiB image | `9fa14825c40a2475a2eba5cf325bd483c447e7c1`; a dump of the chip marked 391640-03 is `816ce6c5077875850c7d43452230a9ba3a2902db` | secondary, WinUAE. The byte order of the second is not stated |
+| SHA-1, FMV ROM, 256 KiB | `03ca81c7a7b259cf64bc9582863eca0f6529f435` (40.30) and `94e469a76030dcb299ebc7520aaeef9db54284cf` (40.22, marked 391777-01) | secondary, WinUAE |
+| Free replacement | The AROS m68k ROM is distributed with several emulators as a Kickstart replacement; their documentation calls its compatibility low to fair and does not mention the CD32. Its source has a driver for the CD32 drive, one for the save memory and the pad code. Whether it boots CD32 discs was not confirmed | unknown: U-4950 |
 
 NVRAM: 1 KiB (8 kbit) of I²C serial EEPROM for saves, reached through Akiko and `nonvolatile.library`. Size: consensus [R5][R6]. Part: an Atmel AT24C08 by one hobbyist source (secondary).
 
@@ -190,14 +191,16 @@ New: the 68EC020, Alice, Lisa, Paula, the 8520, Akiko, the CD32 drive model, the
 
 ## Test suites
 
-| Name | Author | What it covers | Licence | Confidence |
-| --- | --- | --- | --- | --- |
-| vAmigaTS | Dirk Hoffmann | Several hundred small test programs for Agnus, Copper, Blitter, Denise, Paula, CIA and CPU timing, with reference pictures taken from real machines; OCS/ECS on Kickstart 1.3, no AGA or 68020 claim. <https://github.com/dirkwhoffmann/vAmigaTS> | GPL-3.0 (repository metadata) | secondary |
-| cputester | Toni Wilen | 680x0 instruction tester with generated per-instruction test data, covers the 68020; runs on real hardware | to verify (distributed with an emulator's sources; use only its documentation and binaries) | recalled |
-| 680x0 single-step JSON tests | Tom Harte and contributors | 68000 only; no 68020 vector set was found anywhere. <https://github.com/SingleStepTests/680x0> | not stated in its README | secondary |
-| DiagROM | John Hertell | Diagnostic ROM replacing Kickstart: memory, CIA, chipset, audio, port tests; has CD32 support | to verify | recalled |
-| Amiga Test Kit | Keir Fraser | Keyboard, controller (including the CD32 pad), CIA timer, audio and video tests from a bootable image | public domain (to verify) | recalled |
-| AGA and Akiko test programs | various (forum attachments) | Individual quirk tests | per program | recalled |
+| Name | Author | What it covers | Licence | Run it | Redistribute it |
+| --- | --- | --- | --- | --- | --- |
+| [vAmigaTS](https://github.com/dirkwhoffmann/vAmigaTS) | Dirk Hoffmann | Several hundred small programs for Agnus, Copper, Blitter, Denise, Paula, CIA and CPU timing, with pictures taken from real machines. OCS and ECS on Kickstart 1.3 | GPL-3.0 (its `LICENSE`) | yes | yes, under its licence, with source |
+| cputester | Toni Wilen | 680x0 instruction tester with generated data; covers the 68020; runs on real hardware. Cycle counts only for the 68000 and 68010 | none of its own; it is part of the WinUAE repository, which is GPL-2.0 | yes | treat as GPL-2.0, with source |
+| [680x0 single-step JSON tests](https://github.com/SingleStepTests/680x0) | Tom Harte and contributors | 68000 only. No such set was found for the 68020 | not stated in its README | yes | no, until a licence is stated |
+| [DiagROM](https://github.com/ChuckyGang/DiagROM) | John Hertell | Diagnostic ROM that replaces Kickstart: memory, CIA, chipset, audio, ports. CD32 support is recalled, not checked | MIT text with an added clause about sales (its `LICENSE`) | yes | yes, with the notice; the clause applies to paid copies |
+| [Amiga Test Kit](https://github.com/keirf/amiga-stuff) | Keir Fraser | Keyboard, controllers, CIA timers, audio and video, from a bootable image. CD32 pad support is recalled, not checked | public domain (its `COPYING`) | yes | yes |
+| AGA and Akiko test programs | various (forum attachments) | Single quirks | per program | per program | no, unless the program says so |
+
+Read on 2026-12-24. The licences decide what may be in this repository; none of these suites is in it today.
 
 None of these is a CD32-specific conformance suite. The project will need its own test discs for Akiko, the pad and the CD interface (plan, group T).
 

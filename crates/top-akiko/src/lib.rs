@@ -18,6 +18,8 @@
 //! emulators at the revisions pinned in `docs/research/cd32/references.md`:
 //! WinUAE \[5], which binds, MAME \[6] and Minimig-AGA \[7]. None of them
 //! names its sources, so their agreement is not independent evidence.
+//! The CD driver, save driver and headers of AROS \[8], a free operating
+//! system, are the software side of the same interface.
 //! Below, "all three" marks agreement and "WinUAE" a claim of that one
 //! alone. Nothing here has been checked on a console (`U-4910`).
 //!
@@ -81,6 +83,7 @@
 //! 25  data mode, effect not known; clear in normal use
 //! 24  data mode, effect not known
 //! 23  rate of the vertical count sent to CIA-A: 0 = 50 Hz, 1 = 60 Hz
+//!     (WinUAE). AROS names it a reset, pulses it at start and leaves it 0
 //! ```
 //!
 //! # Buffers in Chip RAM
@@ -102,7 +105,8 @@
 //! +$003  1 byte      sector counter, modulo 32
 //! +$004  2348 bytes  raw sector from byte 4: rest of the sync, header, data,
 //!                    error correction
-//! +$C00  146 bytes   written as 0; contents on hardware not known
+//! +$C00  146 bytes   written as 0. AROS calls $C00-$FFF the error status of
+//!                    the sector; contents on hardware not known
 //! ```
 //!
 //! # Behaviour and quirks
@@ -178,7 +182,7 @@
 //! ```
 //!
 //! MAME answers code 5 with a table of contents entry and ignores codes 0
-//! and 1. WinUAE binds.
+//! and 1. AROS uses codes 0 to 7 as in the table, with the same lengths.
 //!
 //! Status bits: 0 door closed, 3 playing, 7 error. A command with a wrong
 //! checksum gets `x5 $88|door` and an invalid code `x5 $80|door`, where `x`
@@ -193,9 +197,11 @@
 //! ```text
 //! 1-3   start
 //! 4-6   end
-//! 7     bit 7 read data; bit 2 scan forward, bit 3 scan backward
+//! 7     bit 7 read data; bit 2 scan forward, bit 3 scan backward. AROS
+//!       sends 3 to read the table of contents
 //! 8     bit 6 double speed
-//! 10    bit 2: no subcode (WinUAE), or play instead of seek (MAME)
+//! 10    bit 2: no subcode (WinUAE), play instead of seek (MAME), motor on
+//!       (AROS, which sets it to read and to play)
 //! ```
 //!
 //! - Bit 7 of byte 7 set: result `$02`. Sectors go to the free slots from
@@ -218,7 +224,8 @@
 //! Packets without a command. At power-on with a disc in the drive, the
 //! first packet is `$0A $01`. Nothing else is sent until command 7 has been
 //! answered. After that, a change of disc sends `$0A $01` or, for an empty
-//! drive, `$0A $00`. (WinUAE.)
+//! drive, `$0A $00`. (WinUAE. AROS expects `$83` with a disc and takes
+//! any other value, `$80` in its table, as no disc: `U-4912`.)
 //!
 //! Times. Sectors arrive 75 times a second, or 150 at double speed. WinUAE
 //! runs a command in the video line of its last byte. Its seek takes one
@@ -245,8 +252,10 @@
 //! - \[5] WinUAE, `akiko.cpp`.
 //! - \[6] MAME, `akiko.cpp`, and `amiga.cpp` for the interrupt line.
 //! - \[7] Minimig-AGA for MiSTer, `akiko.v`.
+//! - \[8] AROS, `arch/m68k-amiga`: `devs/cd/cd32.c`, `cd32.h`,
+//!   `chinon.h` and `nvdisk/akiko.c`.
 //!
-//! Research provenance: \[5] to \[7] were read for the behaviour above,
+//! Research provenance: \[5] to \[8] were read for the behaviour above,
 //! which is described and implemented in our own words.
 #![no_std]
 #![forbid(unsafe_code)]

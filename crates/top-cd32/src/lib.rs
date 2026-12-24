@@ -47,8 +47,9 @@
 //! noted). The computers use the same bits as in \[1] appendix F.
 //!
 //! ```text
-//! bit 0    CD audio on when high; an input reads as high. MAME has the
-//!          opposite level (U-4904). On the computers this is the overlay
+//! bit 0    CD audio on when high; an input reads as high. The driver of
+//!          AROS [8] agrees; MAME has the opposite level (U-4904). On the
+//!          computers this is the overlay
 //! bit 1    power light, on when low
 //! bits 2-5 floppy inputs of the computers; no drive on this console
 //! bit 6    port 1 fire, and the shift clock of its pad
@@ -101,8 +102,10 @@
 //! - \[6] WinUAE, `memory.cpp`, `cia.cpp`, `custom.cpp`, `gayle.cpp`,
 //!   `inputdevice.cpp`, with its CD32 preset.
 //! - \[7] MAME, `amiga.cpp`.
+//! - \[8] AROS, `arch/m68k-amiga`: `devs/cd/cd32.c` and
+//!   `lowlevel/readjoyport.c`.
 //!
-//! The revisions of \[6] and \[7] are pinned in
+//! The revisions of \[6] to \[8] are pinned in
 //! `docs/research/cd32/references.md`. They were read for the behaviour
 //! above, which is described and implemented in our own words.
 #![no_std]
