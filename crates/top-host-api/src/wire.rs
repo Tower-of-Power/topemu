@@ -520,6 +520,7 @@ tagged!(DomainId {
     22 Saturn;
     23 Dc;
     24 Cd32;
+    27 Marty;
 });
 
 records! {
