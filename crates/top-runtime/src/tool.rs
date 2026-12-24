@@ -194,7 +194,7 @@ mod tests {
         for family in families() {
             assert_eq!(super::family(family.key()), Ok(family));
             // One size and one content that every family here takes.
-            let image = [0xa1; 0x8000];
+            let image = vec![0xa1; 0x8000];
             let image = if family == Family::Odyssey2 {
                 &image[..0x800]
             } else {
