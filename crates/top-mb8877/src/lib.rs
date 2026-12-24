@@ -57,7 +57,10 @@
 //!    \[1] pp. 2–3, 5–7. \[3] pp. 31–33.
 //! 5. Type I status exposes live drive inputs and HLD AND HLT. Transfer status
 //!    reports the command result and mirrors DRQ instead of INDEX. A Type II
-//!    or III command with READY low completes with INTRQ and Not Ready.
+//!    or III command samples READY on acceptance and completes with INTRQ
+//!    and Not Ready if it is low. Inferred from the entry-only checks in
+//!    \[3] pp. 29, 33, 36, 38. A drive that stops supplying bytes and index
+//!    can leave an accepted command busy until Force Interrupt (inferred).
 //!    Accepted transfers load the head and wait for HLT. The E flag adds
 //!    30,000 clocks before HLT sampling (15 ms at 2 MHz, 30 ms at 1 MHz).
 //!    At 2 MHz a cell is 16 µs for MFM or 32 µs for FM, so the byte deadlines
@@ -69,7 +72,9 @@
 //!    An accepted non-Force command disarms the edge sources. Immediate INTRQ
 //!    remains asserted until D0 in this model. A force interrupt while idle
 //!    selects Type I status. While busy it preserves the interrupted status
-//!    layout. The mask lifetime, immediate latch and status layout are inferred
+//!    layout and DRQ status. Holding the corresponding DRQ pin on abort for
+//!    both reads and writes is inferred from \[3] p. 39. Accessing Data clears
+//!    DRQ. The mask lifetime, immediate latch and status layout are inferred
 //!    from the status-read exception and comparable part. \[1] pp. 2, 5–7.
 //!    \[3] pp. 30, 37, 39, 50.
 //!
@@ -77,24 +82,32 @@
 //!    enables comparison. The length field maps codes 0–3 to 128, 256, 512
 //!    and 1,024 bytes. A read latches the normal or deleted mark and stops
 //!    on a data CRC error. A matching bad ID sets CRC Error while the search
-//!    continues. Missing or unmatched IDs or marks reach RNF on the fifth
-//!    index assertion. The data mark must begin within 30 FM or 43 MFM byte
+//!    continues. Five index assertions exhaust the search for the next ID.
+//!    A pending ID or data-mark search can finish first. RNF is reported if
+//!    the search for another ID then begins. The data mark must appear
+//!    within 30 FM or 43 MFM byte
 //!    cells after the ID CRC. Multiple mode increments Sector and starts a
 //!    fresh search after each successful sector. \[1] pp. 6–9 (size/flags).
 //!    Search, multiple and timeout details are inferred from \[3] pp. 33–35.
-//! 8. Write Sector checks write protect after HLT. After a matching ID, it
+//! 8. Write Sector checks write protect after HLT and again on entry to each
+//!    subsequent sector in multiple mode. After a matching ID, it
 //!    requests the first byte after two gap cells and aborts if DRQ is still
 //!    outstanding after ten. At 11 FM or 22 MFM cells it opens the write gate
 //!    and writes sync, the selected normal or deleted mark, data, CRC and a final
 //!    FF byte. A later write underrun emits zero, records Lost Data and
 //!    continues. A read overrun replaces unread data and records Lost Data.
 //!    Write fault ends an active write, lowers DRQ and sets status bit 5.
+//!    The reference part asserts INTRQ 8–12 µs after the last CRC byte at
+//!    2 MHz (\[3] p. 35). This whole-cell model completes at the end of the
+//!    trailing FF cell, later than the reference timing.
 //!    \[1] pp. 3, 6–9. Write sequence and underruns are inferred from \[3]
 //!    pp. 29, 34–35, 40.
 //! 9. Read Address delivers all six ID bytes, checks their CRC and copies the
 //!    track byte into Sector. It reports RNF at the sixth index without an ID.
 //!    Read Track and Write Track start at the next index and stop at the
-//!    following one. Read Track passes the decoded bytes without checking CRC.
+//!    following one. A due cell is exchanged before the closing index takes
+//!    effect, representing exactly one revolution at byte granularity
+//!    (inferred from \[3] pp. 36–38). Read Track passes bytes without checking CRC.
 //!    Write Track requests its first byte before index and aborts if it is
 //!    missing at the three-byte deadline. Inferred from \[3] pp. 35–39.
 //!    The Read Address register update also appears in \[1] p. 5.
@@ -125,20 +138,26 @@
 //! - DDEN is sampled at command acceptance. The sheet requires stable density
 //!   while busy.
 //! - Exact byte/index alignment, write splice and sub-cell interrupt timing
-//!   are unknown with a decoded-byte interface. Index is processed before a
-//!   coincident cell, the first raw cell is one byte after starting index,
-//!   and sector writes finish at the final FF cell. A sector data mark's
+//!   are represented at decoded-byte granularity. Other than a closing raw
+//!   index, index is processed before a coincident cell. The first raw cell
+//!   is due one byte after starting index. A sector data mark's
 //!   window ends at the cell containing the mark byte itself. F7 keeps its
 //!   computed CRC across both output cells and requests the next host byte
 //!   after the low byte.
 //! - Lost raw read cells set Lost Data without producing DRQ. Missing cells
 //!   abandon a partial ID or contribute a zero to sector data/CRC. Length
-//!   codes above 3 are skipped. The last exposed read byte can remain
+//!   codes above 3 are skipped (inferred from the four codes in \[1] p. 9). The last exposed read byte can remain
 //!   pending across INTRQ until Data is accessed. Sector reads recognize FB
 //!   and F8 for normal and deleted data, respectively.
-//! - READY dropping during a transfer terminates it with the live Not Ready
-//!   status. Write protect is sampled after HLT. Sector increments wrap as
-//!   an eight-bit register and a subsequent search can reach RNF.
+//! - For FM Write Track, the table and prose on \[3] p. 37 and the flow chart
+//!   on p. 36 disagree. The prose gives the entire F8–FE range as CRC presets.
+//!   The flow chart groups FD with the marked CRC presets and gives FC a
+//!   C7 clock byte. The model follows the table: FD is ordinary, FC uses
+//!   the index mark clock D7 without presetting CRC, and F8–FB and FE use
+//!   C7 and preset CRC. The byte interface represents both marks by the
+//!   missing-clock flag.
+//! - Sector increments wrap as an eight-bit register and a subsequent search
+//!   can reach RNF.
 //! - The model checks decoded marks and has no flux, separator, precompensation
 //!   or analogue synchronization. The board supplies physical index and cells.
 //!
@@ -499,9 +518,7 @@ impl Mb8877 {
                     && self.remaining == 0
             }
             Phase::Verify => can_settle && motion && self.media.valid(self, command),
-            Phase::Transfer => {
-                !motion && self.inputs.ready && self.head_load && self.media.valid(self, command)
-            }
+            Phase::Transfer => !motion && self.head_load && self.media.valid(self, command),
         }
     }
 
@@ -549,14 +566,6 @@ impl Mb8877 {
             self.intrq = true;
         }
 
-        if !inputs.ready
-            && self.phase != Phase::Idle
-            && self.status_layout == StatusLayout::Transfer
-        {
-            self.drq = false;
-            self.finish();
-            return;
-        }
         if self.write_gate() && inputs.write_fault {
             self.write_failed();
             return;
@@ -682,11 +691,11 @@ impl Mb8877 {
             if self.phase == Phase::Idle {
                 self.status_layout = StatusLayout::Motion;
                 self.result = 0;
+                self.drq = false;
             }
             self.clear_work();
             self.command = value;
             self.intrq = false;
-            self.drq = false;
             let conditions = value & FORCE_MASK;
             self.force = if conditions == 0 {
                 0

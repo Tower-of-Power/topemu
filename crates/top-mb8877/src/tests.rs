@@ -621,7 +621,7 @@ const fn sector_size(mfm: bool) -> usize {
     if mfm { 256 } else { 128 }
 }
 
-fn host_format(mfm: bool) -> Vec<u8> {
+fn host_format(mfm: bool, code: u8, size: usize) -> Vec<u8> {
     let mut host = Vec::new();
     let gap = if mfm { 0x4e } else { 0xff };
     let sync = if mfm { 12 } else { 6 };
@@ -637,7 +637,7 @@ fn host_format(mfm: bool) -> Vec<u8> {
         if mfm {
             host.extend([0xf5; 3]);
         }
-        host.extend([0xfe, 3, 1, sector, u8::from(mfm), 0xf7]);
+        host.extend([0xfe, 3, 1, sector, code, 0xf7]);
         host.extend(core::iter::repeat_n(gap, if mfm { 22 } else { 11 }));
         host.extend(core::iter::repeat_n(0, sync));
         if mfm {
@@ -646,7 +646,7 @@ fn host_format(mfm: bool) -> Vec<u8> {
         host.push(if sector == 1 { 0xf8 } else { 0xfb });
         host.extend(core::iter::repeat_n(
             if sector == 1 { 0x35 } else { 0x7a },
-            sector_size(mfm),
+            size,
         ));
         host.push(0xf7);
     }
@@ -655,8 +655,12 @@ fn host_format(mfm: bool) -> Vec<u8> {
 }
 
 fn format_track(mfm: bool) -> Vec<TrackByte> {
+    format_track_with_size(mfm, u8::from(mfm), sector_size(mfm))
+}
+
+fn format_track_with_size(mfm: bool, code: u8, size: usize) -> Vec<TrackByte> {
     let mut chip = transfer_chip(mfm, 1);
-    let mut tokens = host_format(mfm).into_iter();
+    let mut tokens = host_format(mfm, code, size).into_iter();
     command(&mut chip, 0xf0);
     assert!(chip.drq());
     chip.write(Register::Data, tokens.next().unwrap());
@@ -975,13 +979,6 @@ fn transfer_head_delay_ready_protect_and_fault() {
     assert_eq!(chip.status(), 0x20);
     assert!(chip.intrq());
     assert!(!chip.write_gate());
-    command(&mut chip, 0x80);
-    chip.set_inputs(DriveInputs {
-        ready: false,
-        ..chip.inputs
-    });
-    assert_eq!(chip.status(), 0x80);
-    assert!(chip.intrq());
 }
 
 #[test]
@@ -991,7 +988,7 @@ fn force_interrupt_cancels_each_transfer_at_a_cell_boundary() {
         let mut chip = transfer_chip(false, 1);
         command(&mut chip, opcode);
         if opcode == 0xf0 {
-            chip.write(Register::Data, 0xf7);
+            chip.write(Register::Data, 0x4e);
             chip.clock(192);
         }
         if matches!(opcode, 0xe0 | 0xf0) {
@@ -1006,16 +1003,21 @@ fn force_interrupt_cancels_each_transfer_at_a_cell_boundary() {
             }
         }
         assert_eq!(chip.status() & 1, 1);
-        let mut copy = round_trip(&chip);
-        command(&mut chip, 0xd8);
-        command(&mut copy, 0xd8);
-        assert_eq!(chip, copy);
-        assert!(chip.valid());
-        assert_eq!(chip.next_event(), None);
-        assert!(!chip.drq());
-        assert!(!chip.write_gate());
-        assert!(chip.intrq());
-        assert_eq!(chip.track_cell(Some(plain(0))), None);
+        assert!(chip.drq());
+        for force in [0xd0, 0xd8] {
+            let mut copy = round_trip(&chip);
+            command(&mut copy, force);
+            assert!(copy.valid());
+            assert_eq!(copy.next_event(), None);
+            assert!(copy.drq());
+            assert_eq!(copy.status() & 3, 2);
+            assert!(!copy.write_gate());
+            assert_eq!(copy.intrq(), force == 0xd8);
+            assert_eq!(copy.track_cell(Some(plain(0))), None);
+            copy.read(Register::Data);
+            assert!(!copy.drq());
+            assert_eq!(copy.status() & 3, 0);
+        }
     }
 }
 
@@ -1076,4 +1078,214 @@ fn transfer_validation_rejects_bad_deadlines_and_stage_mismatches() {
     assert!(chip.cell_due());
     assert_eq!(chip.track_cell(None), None);
     assert_eq!(chip.next_event(), Some(32));
+}
+
+#[test]
+fn raw_track_exchanges_the_byte_due_at_closing_index() {
+    for mfm in [false, true] {
+        let revolution = [0x11, 0x22, 0x33, 0x44];
+        let mut writer = transfer_chip(mfm, 1);
+        command(&mut writer, 0xf0);
+        writer.write(Register::Data, revolution[0]);
+        writer.clock(3 * writer.byte_clocks());
+        index_pulse(&mut writer);
+        let mut written = Vec::new();
+        for (i, &value) in revolution.iter().enumerate() {
+            if i != 0 {
+                writer.write(Register::Data, value);
+            }
+            if i == revolution.len() - 1 {
+                writer.clock(writer.byte_clocks());
+                index_pulse(&mut writer);
+                assert!(!writer.intrq());
+                assert!(writer.cell_due());
+            }
+            written.push(cell(&mut writer, None).unwrap());
+        }
+        assert!(writer.intrq());
+        assert_eq!(writer.status(), 0);
+
+        let mut reader = transfer_chip(mfm, 1);
+        command(&mut reader, 0xe0);
+        index_pulse(&mut reader);
+        let mut read = Vec::new();
+        for (i, &byte) in written.iter().enumerate() {
+            if i == revolution.len() - 1 {
+                reader.clock(reader.byte_clocks());
+                index_pulse(&mut reader);
+                assert!(!reader.intrq());
+            }
+            cell(&mut reader, Some(byte));
+            read.push(reader.read(Register::Data));
+        }
+        assert!(reader.intrq());
+        assert_eq!(read, revolution);
+        assert_eq!(reader.status(), 0);
+    }
+}
+
+#[test]
+fn transfer_runs_across_ready_drop_and_return() {
+    let media = format_track(false);
+    let mut chip = transfer_chip(false, 1);
+    command(&mut chip, 0x80);
+    chip.set_inputs(DriveInputs {
+        ready: false,
+        ..chip.inputs
+    });
+    chip.clock(u32::MAX);
+    assert_eq!(chip.status(), 0x81);
+    assert!(!chip.intrq());
+    assert!(chip.cell_due());
+    assert!(chip.valid());
+
+    chip.set_inputs(DriveInputs {
+        ready: true,
+        ..chip.inputs
+    });
+    assert_eq!(chip.status(), 1);
+    assert_eq!(read_cells(&mut chip, &media, true), [0x35; 128]);
+    assert!(chip.intrq());
+}
+
+#[test]
+fn matching_id_and_data_mark_can_straddle_the_last_index() {
+    let disk = format_track(false);
+    let id = find_byte(&disk, 0xfe);
+    for split in [id + 2, id + 8] {
+        let mut chip = transfer_chip(false, 1);
+        command(&mut chip, 0x80);
+        for _ in 0..4 {
+            index_pulse(&mut chip);
+        }
+        assert!(read_cells(&mut chip, &disk[..split], true).is_empty());
+        index_pulse(&mut chip);
+        assert!(!chip.intrq());
+        assert!(chip.valid());
+        assert_eq!(read_cells(&mut chip, &disk[split..], true), [0x35; 128]);
+        assert_eq!(chip.status(), 0x20);
+        assert!(chip.intrq());
+    }
+
+    let mut damaged = disk;
+    damaged[id + 5].value ^= 1;
+    let mut chip = transfer_chip(false, 1);
+    command(&mut chip, 0x80);
+    for _ in 0..4 {
+        index_pulse(&mut chip);
+    }
+    assert!(read_cells(&mut chip, &damaged[..id + 2], true).is_empty());
+    index_pulse(&mut chip);
+    assert!(!chip.intrq());
+    assert!(read_cells(&mut chip, &damaged[id + 2..], true).is_empty());
+    assert!(chip.intrq());
+    assert_eq!(chip.status(), 0x18);
+}
+
+#[test]
+fn data_mark_window_includes_its_last_cell() {
+    for mfm in [false, true] {
+        let disk = format_track(mfm);
+        let id_crc = find_byte(&disk, 0xfe) + 6;
+        let mark = find_byte(&disk, 0xf8);
+        let limit = if mfm { 43 } else { 30 };
+        let sync = if mfm { mark - 3 } else { mark };
+        for late in [0, 1] {
+            let mut spaced = disk.clone();
+            let gap = limit + late + id_crc - mark;
+            spaced.splice(sync..sync, core::iter::repeat_n(plain(0), gap));
+            let mut chip = transfer_chip(mfm, 1);
+            command(&mut chip, 0x80);
+            let bytes = read_cells(&mut chip, &spaced, true);
+            if late == 0 {
+                assert_eq!(bytes, std::vec![0x35; sector_size(mfm)]);
+                assert_eq!(chip.status(), 0x20);
+            } else {
+                assert!(bytes.is_empty());
+                for _ in 0..5 {
+                    index_pulse(&mut chip);
+                }
+                assert_eq!(chip.status(), 0x10);
+            }
+            assert!(chip.intrq());
+        }
+    }
+}
+
+#[test]
+fn write_sector_checks_protect_at_entry_to_each_sector() {
+    let mut disk = format_track(false);
+    let mut chip = transfer_chip(false, 1);
+    chip.set_inputs(DriveInputs {
+        write_protect: true,
+        ..chip.inputs
+    });
+    command(&mut chip, 0xa0);
+    assert_eq!(chip.status(), 0x40);
+    assert!(chip.intrq());
+
+    chip.set_inputs(DriveInputs {
+        write_protect: false,
+        ..chip.inputs
+    });
+    command(&mut chip, 0xb0);
+    let crc_end = find_byte(&disk, 0xf8) + 130;
+    write_to_media(&mut chip, &mut disk[..=crc_end], 0x55);
+    assert!(chip.write_gate());
+    chip.set_inputs(DriveInputs {
+        write_protect: true,
+        ..chip.inputs
+    });
+    assert!(chip.write_gate());
+    assert_eq!(cell(&mut chip, Some(disk[crc_end + 1])), Some(plain(0xff)));
+    assert_eq!(chip.status(), 0x40);
+    assert!(chip.intrq());
+    assert_eq!(chip.read(Register::Sector), 2);
+}
+
+#[test]
+fn read_multiple_searches_past_the_last_sector() {
+    let disk = format_track(false);
+    let mut chip = transfer_chip(false, 1);
+    command(&mut chip, 0x90);
+    let data = read_cells(&mut chip, &disk, true);
+    assert_eq!(data.len(), 256);
+    assert_eq!(chip.read(Register::Sector), 3);
+    for _ in 0..4 {
+        index_pulse(&mut chip);
+        assert!(read_cells(&mut chip, &disk, true).is_empty());
+        assert!(!chip.intrq());
+    }
+    index_pulse(&mut chip);
+    assert!(chip.intrq());
+    assert_eq!(chip.status(), 0x10);
+}
+
+#[test]
+fn large_lengths_rejected_length_and_mfm_crc() {
+    for (code, size) in [(2, 512), (3, 1024)] {
+        let disk = format_track_with_size(true, code, size);
+        let mut chip = transfer_chip(true, 1);
+        command(&mut chip, 0x80);
+        assert_eq!(read_cells(&mut chip, &disk, true), std::vec![0x35; size]);
+        assert_eq!(chip.status(), 0x20);
+
+        let mut damaged = disk;
+        let mark = find_byte(&damaged, 0xf8);
+        damaged[mark + size + 1].value ^= 1;
+        command(&mut chip, 0x80);
+        assert_eq!(read_cells(&mut chip, &damaged, true).len(), size);
+        assert_eq!(chip.status(), 0x28);
+        assert!(chip.intrq());
+    }
+
+    let disk = format_track_with_size(true, 4, 128);
+    let mut chip = transfer_chip(true, 1);
+    command(&mut chip, 0x80);
+    assert!(read_cells(&mut chip, &disk, true).is_empty());
+    for _ in 0..5 {
+        index_pulse(&mut chip);
+    }
+    assert!(chip.intrq());
+    assert_eq!(chip.status(), 0x10);
 }

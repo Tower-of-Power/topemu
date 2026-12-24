@@ -104,6 +104,14 @@ impl TrackPhase {
         )
     }
 
+    const fn raw(self) -> bool {
+        matches!(self, Self::RawRead | Self::RawWrite | Self::RawCrcLow)
+    }
+
+    const fn searching(self) -> bool {
+        matches!(self, Self::FindId | Self::Id | Self::FindData)
+    }
+
     const fn cell(self) -> bool {
         !matches!(self, Self::Inactive | Self::WaitIndex | Self::PrimeTrack)
     }
@@ -119,6 +127,7 @@ pub(super) struct Media {
     id: [u8; 4],
     sync: u8,
     pub(super) indices: u8,
+    closing_index: bool,
 }
 
 pod_struct!(Media {
@@ -130,6 +139,7 @@ pod_struct!(Media {
     6 => id: [u8; 4],
     7 => sync: u8,
     8 => indices: u8,
+    9 => closing_index: bool,
 });
 
 impl Media {
@@ -142,6 +152,7 @@ impl Media {
         id: [0; 4],
         sync: 0,
         indices: 0,
+        closing_index: false,
     };
 
     pub(super) fn inactive(self) -> bool {
@@ -157,15 +168,15 @@ impl Media {
         let read = command == Command::ReadSector;
         let write = command == Command::WriteSector;
         let write_track = command == Command::WriteTrack;
-        let index_limit = if address {
-            ADDRESS_INDEX_LIMIT
-        } else {
-            SECTOR_INDEX_LIMIT
-        };
+        let index_limit = chip.index_limit();
         if self.sync > 3
-            || (!self.mfm && self.sync != 0)
-            || self.indices >= index_limit
-            || (verify && (chip.result & !CRC_ERROR != 0 || self.length != 0))
+            || (self.sync != 0
+                && (!self.mfm || !matches!(self.stage, TrackPhase::FindId | TrackPhase::FindData)))
+            || self.indices > index_limit
+            || (self.stage == TrackPhase::FindId && self.indices == index_limit)
+            || (!self.stage.searching() && self.indices != 0)
+            || (self.closing_index && (!self.stage.raw() || !chip.cell_due()))
+            || (verify && chip.result & !CRC_ERROR != 0)
             || !matches!(self.length, 0 | 128 | 256 | 512 | 1024)
         {
             return false;
@@ -176,8 +187,14 @@ impl Media {
         let has_length = self.length != 0;
         match self.stage {
             TrackPhase::Inactive => false,
-            TrackPhase::FindId => (verify || address || read || write) && self.cursor == 0,
-            TrackPhase::Id => (verify || address || read || write) && self.cursor < ADDRESS_BYTES,
+            TrackPhase::FindId => {
+                (verify || address || read || write) && self.length == 0 && self.cursor == 0
+            }
+            TrackPhase::Id => {
+                (verify || address || read || write)
+                    && self.length == 0
+                    && self.cursor < ADDRESS_BYTES
+            }
             TrackPhase::FindData => read && has_length && self.cursor < self.mark_window(),
             TrackPhase::ReadData => read && self.cursor < self.length,
             TrackPhase::ReadCrc => read && has_length && self.cursor < 2,
@@ -189,16 +206,24 @@ impl Media {
             TrackPhase::SectorData => write && self.cursor < self.length,
             TrackPhase::SectorCrc => write && has_length && self.cursor < 2,
             TrackPhase::PrimeTrack => {
-                write_track && self.cursor == 0 && (1..=3 * self.period()).contains(&chip.remaining)
+                write_track
+                    && self.length == 0
+                    && self.cursor == 0
+                    && (1..=3 * self.period()).contains(&chip.remaining)
             }
             TrackPhase::WaitIndex => {
                 (write_track || command == Command::ReadTrack)
+                    && self.length == 0
                     && self.cursor == 0
                     && chip.remaining == 0
                     && !chip.drq
             }
-            TrackPhase::RawRead => command == Command::ReadTrack && self.cursor == 0,
-            TrackPhase::RawWrite | TrackPhase::RawCrcLow => write_track && self.cursor == 0,
+            TrackPhase::RawRead => {
+                command == Command::ReadTrack && self.length == 0 && self.cursor == 0
+            }
+            TrackPhase::RawWrite | TrackPhase::RawCrcLow => {
+                write_track && self.length == 0 && self.cursor == 0
+            }
         }
     }
 
@@ -298,7 +323,8 @@ impl Mb8877 {
     /// The board supplies the decoded byte, or `None` if no byte was decoded.
     /// A returned byte replaces this cell on the medium. Early calls have
     /// no effect. A track command schedules its first cell one byte after
-    /// the starting index edge.
+    /// the starting index edge. If the closing index coincides with a due
+    /// cell, this exchange finishes the revolution before INTRQ is asserted.
     pub fn track_cell(&mut self, input: Option<TrackByte>) -> Option<TrackByte> {
         if !self.cell_due() {
             return None;
@@ -308,7 +334,7 @@ impl Mb8877 {
             return None;
         }
         self.remaining = self.media.period();
-        match self.media.stage {
+        let output = match self.media.stage {
             TrackPhase::FindId | TrackPhase::FindData => {
                 self.find_mark(input);
                 None
@@ -340,7 +366,11 @@ impl Mb8877 {
             }
             TrackPhase::RawWrite | TrackPhase::RawCrcLow => Some(self.write_raw_cell()),
             TrackPhase::Inactive | TrackPhase::PrimeTrack | TrackPhase::WaitIndex => None,
+        };
+        if self.media.closing_index {
+            self.finish_raw();
         }
+        output
     }
 
     pub(super) fn start_transfer(&mut self) {
@@ -427,23 +457,17 @@ impl Mb8877 {
                 self.remaining = self.media.period();
             }
             TrackPhase::RawRead | TrackPhase::RawWrite | TrackPhase::RawCrcLow => {
-                if self.write_gate() {
-                    self.drq = false;
+                if self.cell_due() {
+                    self.media.closing_index = true;
+                } else {
+                    self.finish_raw();
                 }
-                self.finish();
             }
             TrackPhase::FindId | TrackPhase::Id | TrackPhase::FindData => {
-                let limit = if self.verifying() {
-                    VERIFY_INDEX_LIMIT
-                } else if Command::decode(self.command) == Command::ReadAddress {
-                    ADDRESS_INDEX_LIMIT
-                } else {
-                    SECTOR_INDEX_LIMIT
-                };
-                self.media.indices = self.media.indices.saturating_add(1);
-                if self.media.indices >= limit {
-                    self.result |= SEEK_ERROR_OR_RNF;
-                    self.finish();
+                let limit = self.index_limit();
+                self.media.indices = self.media.indices.saturating_add(1).min(limit);
+                if self.media.stage == TrackPhase::FindId && self.media.indices == limit {
+                    self.find_next_id();
                 }
             }
             TrackPhase::Inactive
@@ -456,6 +480,33 @@ impl Mb8877 {
             | TrackPhase::SectorCrc
             | TrackPhase::SectorTail
             | TrackPhase::PrimeTrack => {}
+        }
+    }
+
+    fn finish_raw(&mut self) {
+        if self.write_gate() {
+            self.drq = false;
+        }
+        self.finish();
+    }
+
+    fn index_limit(&self) -> u8 {
+        if self.verifying() {
+            VERIFY_INDEX_LIMIT
+        } else if Command::decode(self.command) == Command::ReadAddress {
+            ADDRESS_INDEX_LIMIT
+        } else {
+            SECTOR_INDEX_LIMIT
+        }
+    }
+
+    fn find_next_id(&mut self) {
+        if self.media.indices >= self.index_limit() {
+            self.result |= SEEK_ERROR_OR_RNF;
+            self.finish();
+        } else {
+            self.media.length = 0;
+            self.media.set_stage(TrackPhase::FindId);
         }
     }
 
@@ -475,6 +526,13 @@ impl Mb8877 {
         if let Some(byte) = input {
             if self.media.mark(byte) {
                 if byte.value == ID_MARK {
+                    if self.media.stage == TrackPhase::FindData
+                        && self.media.indices >= self.index_limit()
+                    {
+                        self.find_next_id();
+                        return;
+                    }
+                    self.media.length = 0;
                     self.media.set_stage(TrackPhase::Id);
                     self.media.mark_crc(ID_MARK);
                     return;
@@ -486,6 +544,7 @@ impl Mb8877 {
                     if byte.value == DELETED_DATA_MARK {
                         self.result |= TYPE_OR_FAULT;
                     }
+                    self.media.indices = 0;
                     self.media.set_stage(TrackPhase::ReadData);
                     self.media.mark_crc(byte.value);
                     return;
@@ -497,14 +556,14 @@ impl Mb8877 {
         if self.media.stage == TrackPhase::FindData {
             self.media.cursor += 1;
             if self.media.cursor == self.media.mark_window() {
-                self.media.set_stage(TrackPhase::FindId);
+                self.find_next_id();
             }
         }
     }
 
     fn read_id(&mut self, input: Option<TrackByte>) {
         let Some(byte) = input else {
-            self.media.set_stage(TrackPhase::FindId);
+            self.find_next_id();
             return;
         };
         let address =
@@ -532,14 +591,16 @@ impl Mb8877 {
             return;
         }
 
-        self.media.set_stage(TrackPhase::FindId);
         if track != self.track {
+            self.find_next_id();
             return;
         }
         if self.verifying() {
             self.set_crc_status(good_crc);
             if good_crc {
                 self.finish();
+            } else {
+                self.find_next_id();
             }
             return;
         }
@@ -547,14 +608,17 @@ impl Mb8877 {
         let side_matches =
             self.command & COMPARE_SIDE == 0 || (side & 1 != 0) == (self.command & SIDE != 0);
         if sector != self.sector || !side_matches {
+            self.find_next_id();
             return;
         }
         self.set_crc_status(good_crc);
         if !good_crc || length > 3 {
+            self.find_next_id();
             return;
         }
         self.media.length = 128 << length;
         let stage = if Command::decode(self.command) == Command::WriteSector {
+            self.media.indices = 0;
             TrackPhase::SectorGap
         } else {
             TrackPhase::FindData
@@ -608,7 +672,12 @@ impl Mb8877 {
         } else {
             self.sector = self.sector.wrapping_add(1);
             self.media.indices = 0;
-            self.media.set_stage(TrackPhase::FindId);
+            if Command::decode(self.command) == Command::WriteSector && self.inputs.write_protect {
+                self.result |= PROTECTED;
+                self.finish();
+            } else {
+                self.find_next_id();
+            }
         }
     }
 
