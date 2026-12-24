@@ -114,17 +114,17 @@ impl Tmem {
         let turn = (row & 1) << 1;
         let place = |bank: u32| {
             let next = if first & 1 != 0 && bank == 0 { 4 } else { 0 };
-            ((first & !1) + bank + next) % (HALVES / 2) ^ turn
+            (((first & !1) + bank + next) % (HALVES / 2)) ^ turn
         };
         let upper = HALVES / 2;
-        let [a, b, c, d, e, f, g, h] = value;
+        let bytes = |one: usize, two: usize| [value[one], value[two]];
         if tile.is_split() {
             let (low, high) = if yuv {
                 // Chroma, luma, chroma, luma ...
-                ([[a, c], [e, g]], [[b, d], [f, h]])
+                ([bytes(0, 2), bytes(4, 6)], [bytes(1, 3), bytes(5, 7)])
             } else {
                 // Red, green, blue, alpha ...
-                ([[a, b], [e, f]], [[c, d], [g, h]])
+                ([bytes(0, 1), bytes(4, 5)], [bytes(2, 3), bytes(6, 7)])
             };
             let pair = offset & 2;
             for (bank, (low, high)) in (pair..).zip(low.into_iter().zip(high)) {
@@ -132,7 +132,7 @@ impl Tmem {
                 self.put_half(place(bank) + upper, high);
             }
         } else {
-            for (bank, half) in (0..).zip([[a, b], [c, d], [e, f], [g, h]]) {
+            for (bank, half) in (0..).zip([bytes(0, 1), bytes(2, 3), bytes(4, 5), bytes(6, 7)]) {
                 self.put_half(place(bank) + (first & upper), half);
             }
         }
