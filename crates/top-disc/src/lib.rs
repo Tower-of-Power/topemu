@@ -53,7 +53,7 @@ pub use cdrom::{
     SubcodeEvidence, q_position_index,
 };
 pub use chd::open_chd;
-pub use gdi::open_gdi;
+pub use gdi::{GdiTrack, gdi_layout, gdi_sector, open_gdi, parse_gdi};
 pub use import::ImportError;
 pub use layout::{
     AreaToc, CD_LEAD_OUT_LIMIT, CdIndex, CdLayout, CdRawStatus, CdSession, CdTrackExtent,
