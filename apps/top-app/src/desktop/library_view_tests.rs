@@ -224,10 +224,7 @@ fn enter_after_a_rescan_starts_the_focused_file() {
     let (frame, commands) = pass(&mut app, enter.into());
     row(&frame, "Alpha");
     row(&frame, "Charlie");
-    assert_eq!(
-        frame.accessibility.as_ref().unwrap().focus,
-        row(&frame, "Beta")
-    );
+    assert_eq!(frame.accessibility.as_ref().unwrap().focus, row(&frame, "Beta"));
     let [ShellCommand::Launch(id)] = commands[..] else {
         panic!("Enter launches one row: {commands:?}");
     };
@@ -272,10 +269,7 @@ fn the_library_launches_the_selected_archive_member() {
     second[0x150] = b'B';
     for (name, bytes) in [("First.md", &first), ("sub/Second.bin", &second)] {
         archive
-            .start_file(
-                name,
-                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
-            )
+            .start_file(name, SimpleFileOptions::default().compression_method(CompressionMethod::Deflated))
             .unwrap();
         archive.write_all(bytes).unwrap();
     }
@@ -288,18 +282,10 @@ fn the_library_launches_the_selected_archive_member() {
     let selected = row(&frame, "Collection — Second");
     let tree = frame.accessibility.as_ref().unwrap();
     let (_, node) = tree.nodes.iter().find(|(id, _)| *id == selected).unwrap();
-    assert!(
-        node.description()
-            .unwrap()
-            .contains("Collection.zip / sub/Second.bin")
-    );
-    let id = app
-        .library
-        .listed()
-        .into_iter()
+    assert!(node.description().unwrap().contains("Collection.zip / sub/Second.bin"));
+    let id = app.library.listed().into_iter()
         .find(|(_, game)| game.source.game_path() == Path::new("Second.bin"))
-        .unwrap()
-        .0;
+        .unwrap().0;
     app.launch(id);
     wait_for("cartridge load", || {
         app.poll_choices();
@@ -323,9 +309,7 @@ fn a_single_rom_archive_uses_its_filename_in_the_library_and_during_play() {
     let path = roms.join("My Game.zip");
     let mut archive = ZipWriter::new(fs::File::create(path).unwrap());
     let rom = synthetic_cartridge();
-    archive
-        .start_file("rom.bin", SimpleFileOptions::default())
-        .unwrap();
+    archive.start_file("rom.bin", SimpleFileOptions::default()).unwrap();
     archive.write_all(&rom).unwrap();
     archive.finish().unwrap();
     app.config.settings.add_content_path(roms);
@@ -391,7 +375,8 @@ fn assert_library_settings_focus(frame: &UiFrame) {
         .nodes
         .iter()
         .find(|(_, node)| {
-            node.role() == top_ui::accesskit::Role::Dialog && node.label() == Some("Settings")
+            node.role() == top_ui::accesskit::Role::Dialog
+                && node.label() == Some("Settings")
         })
         .expect("settings dialog")
         .0;
@@ -436,7 +421,9 @@ fn library_focus_target(frame: &UiFrame, name: &str) -> top_ui::accesskit::NodeI
         })
         // The menu bar also has a System button. The table header is below it.
         .max_by(|(_, a), (_, b)| {
-            let top = |node: &top_ui::accesskit::Node| node.bounds().map_or(0., |bounds| bounds.y0);
+            let top = |node: &top_ui::accesskit::Node| {
+                node.bounds().map_or(0., |bounds| bounds.y0)
+            };
             top(a).total_cmp(&top(b))
         })
         .unwrap_or_else(|| panic!("no {name}"))
@@ -501,7 +488,10 @@ fn library_shoulders_follow_physical_tab_through_the_shell() {
     ];
     for pad in [false, true] {
         let frame = pass(&mut app, Vec::new()).0;
-        pass(&mut app, vec![focus_event(&frame, stops[0], Action::Focus)]);
+        pass(
+            &mut app,
+            vec![focus_event(&frame, stops[0], Action::Focus)],
+        );
         let frame = pass(&mut app, Vec::new()).0;
         focus_is(&frame, stops[0]);
         for &name in &stops[1..] {
@@ -567,16 +557,7 @@ fn library_game_sidebar_pad_x_folds_and_width_round_trips() {
     let (key, modifiers) = top_platform_sdl::pad_navigation(PadButton::North).unwrap();
     assert_eq!(key, Key::I);
     assert!(modifiers.command && !modifiers.shift);
-    pass(
-        &mut app,
-        [true, false]
-            .map(|pressed| UiEvent::PadKey {
-                key,
-                pressed,
-                modifiers,
-            })
-            .into(),
-    );
+    pass(&mut app, [true, false].map(|pressed| UiEvent::PadKey { key, pressed, modifiers }).into());
     assert!(!app.shell.library.view.details_open);
 
     app.shell.library.view.details_width = 408;
@@ -586,18 +567,9 @@ fn library_game_sidebar_pad_x_folds_and_width_round_trips() {
     assert_eq!(app.shell.library.view.details_width, 408);
     assert!(!app.shell.library.view.details_open);
     rescan(&mut app);
-    pass(
-        &mut app,
-        [true, false]
-            .map(|pressed| UiEvent::Key {
-                key: Key::I,
-                physical_key: Some(Key::I),
-                pressed,
-                repeat: false,
-                modifiers: Modifiers::COMMAND,
-            })
-            .into(),
-    );
+    pass(&mut app, [true, false].map(|pressed| UiEvent::Key {
+        key: Key::I, physical_key: Some(Key::I), pressed, repeat: false, modifiers: Modifiers::COMMAND,
+    }).into());
     assert!(desktop(&root).shell.library.view.details_open);
 }
 
@@ -605,8 +577,8 @@ fn library_game_sidebar_pad_x_folds_and_width_round_trips() {
 fn library_game_sidebar_reads_existing_save_ram_and_slots() {
     use top_ui::{
         UiEvent,
-        accesskit::{Action, ActionRequest, Role, TreeId},
         game_list::SidebarData,
+        accesskit::{Action, ActionRequest, Role, TreeId},
     };
 
     let scratch = Scratch::new("library-details-saves");
@@ -627,55 +599,29 @@ fn library_game_sidebar_reads_existing_save_ram_and_slots() {
     rescan(&mut app);
     let frame = pass(&mut app, Vec::new()).0;
     let id = app.library.listed()[0].0;
-    assert_eq!(
-        app.shell.library.details_request(),
-        Some((id, SidebarData::Board))
-    );
-    let saves = frame
-        .accessibility
-        .unwrap()
-        .nodes
-        .into_iter()
+    assert_eq!(app.shell.library.details_request(), Some((id, SidebarData::Board)));
+    let saves = frame.accessibility.unwrap().nodes.into_iter()
         .find(|(_, node)| node.role() == Role::Tab && node.label() == Some("Saves"))
-        .unwrap()
-        .0;
-    pass(
-        &mut app,
-        vec![UiEvent::Accessibility(ActionRequest {
-            action: Action::Click,
-            target_node: saves,
-            target_tree: TreeId::ROOT,
-            data: None,
-        })],
-    );
-    assert_eq!(
-        app.shell.library.details_request(),
-        Some((id, SidebarData::Saves))
-    );
+        .unwrap().0;
+    pass(&mut app, vec![UiEvent::Accessibility(ActionRequest {
+        action: Action::Click,
+        target_node: saves,
+        target_tree: TreeId::ROOT,
+        data: None,
+    })]);
+    assert_eq!(app.shell.library.details_request(), Some((id, SidebarData::Saves)));
     wait_for("the sidebar's saved files", || {
         app.poll_choices();
         let frame = pass(&mut app, Vec::new()).0;
         let tree = frame.accessibility.unwrap();
         tree.nodes.iter().any(|(_, node)| {
-            node.value()
-                .or_else(|| node.label())
-                .is_some_and(|text| text.starts_with("Save RAM") && text.contains("bytes"))
-        }) && tree
-            .nodes
-            .iter()
-            .any(|(_, node)| node.value().or_else(|| node.label()) == Some("Slot 10"))
+            node.value().or_else(|| node.label()).is_some_and(|text| text.starts_with("Save RAM") && text.contains("bytes"))
+        }) && tree.nodes.iter().any(|(_, node)| node.value().or_else(|| node.label()) == Some("Slot 10"))
     });
     let modified = fs::metadata(&slot_path).unwrap().modified().unwrap();
     let timestamp = super::slots::timestamp(modified);
-    assert!(
-        pass(&mut app, Vec::new())
-            .0
-            .accessibility
-            .unwrap()
-            .nodes
-            .iter()
-            .any(|(_, node)| node.value().or_else(|| node.label()) == Some(timestamp.as_str()))
-    );
+    assert!(pass(&mut app, Vec::new()).0.accessibility.unwrap().nodes.iter()
+        .any(|(_, node)| node.value().or_else(|| node.label()) == Some(timestamp.as_str())));
     assert_eq!(fs::read(slot_path).unwrap(), snapshot);
 }
 
@@ -686,26 +632,15 @@ fn library_picture_settings_persist_independently_of_the_database() {
     let scratch = Scratch::new("library-picture-settings");
     let mut app = desktop(&scratch.0);
     assert!(super::library_media::download_enabled(&app.config.settings));
-    assert_eq!(
-        super::library_media::budget(&app.config.settings),
-        PictureCacheLimit::MiB512
-    );
+    assert_eq!(super::library_media::budget(&app.config.settings), PictureCacheLimit::MiB512);
     app.folder_edit(FolderEdit::OnlineDatabase(false), &[]);
     app.folder_edit(FolderEdit::DownloadPictures(false), &[]);
     app.folder_edit(FolderEdit::PictureCacheLimit(PictureCacheLimit::GiB2), &[]);
     drop(app);
     let app = desktop(&scratch.0);
-    assert!(
-        !app.database_online
-            .load(std::sync::atomic::Ordering::Acquire)
-    );
-    assert!(!super::library_media::download_enabled(
-        &app.config.settings
-    ));
-    assert_eq!(
-        super::library_media::budget(&app.config.settings),
-        PictureCacheLimit::GiB2
-    );
+    assert!(!app.database_online.load(std::sync::atomic::Ordering::Acquire));
+    assert!(!super::library_media::download_enabled(&app.config.settings));
+    assert_eq!(super::library_media::budget(&app.config.settings), PictureCacheLimit::GiB2);
 }
 
 #[test]
@@ -800,10 +735,7 @@ fn audience_is_stored_with_the_presentation_preferences() {
     let scratch = Scratch::new("desktop-audience");
     let mut app = desktop(&scratch.0.join("config"));
     assert_eq!(app.audience, Audience::Player);
-    assert_eq!(
-        library_view::audience(&app.config.settings),
-        Audience::Player
-    );
+    assert_eq!(library_view::audience(&app.config.settings), Audience::Player);
 
     app.set_audience(Audience::Developer);
     assert_eq!(app.audience, Audience::Developer);
@@ -825,20 +757,14 @@ fn audience_is_stored_with_the_presentation_preferences() {
     app.set_audience(Audience::Player);
     assert!(!app.show_debugger);
     assert!(!app.events.open);
-    assert_eq!(
-        library_view::audience(&app.config.settings),
-        Audience::Player
-    );
+    assert_eq!(library_view::audience(&app.config.settings), Audience::Player);
 
     // A value this build does not know reads as Player.
     app.config
         .settings
         .library_view
         .insert("audience".into(), "tester".into());
-    assert_eq!(
-        library_view::audience(&app.config.settings),
-        Audience::Player
-    );
+    assert_eq!(library_view::audience(&app.config.settings), Audience::Player);
 }
 
 /// UX-A5: a library file that went missing is a typed problem: the dialog
@@ -1148,8 +1074,7 @@ fn a_title_of_the_build_is_a_row_that_a_rescan_keeps() {
     assert!(app.library.source_of(row).is_none());
 
     app.toggle_favourite(row);
-    app.library_meta
-        .played(&Locator::BuiltIn(id), 1_734_567_890);
+    app.library_meta.played(&Locator::BuiltIn(id), 1_734_567_890);
     app.config.settings.add_content_path(roms);
     rescan(&mut app);
     app.publish_library();
