@@ -121,7 +121,7 @@ name the choice that decides the machine, and a second key (`machine_key`,
 | Neo Geo set | the files of the set, by the family's rules | the set name | the set name |
 | MSU-1 | files named after the cartridge | the cartridge | the cartridge; the state identity includes the MSU-1 manifest (`crates/top-core/src/snes/state.rs`) |
 | MD+ | files named after the cartridge | the cartridge | a folder `mdplus-<firmware>-<pack fingerprint>` (`desktop/mdplus.rs:56`) |
-| Cartridge with a disc in the Mega CD | an option that holds a **path** (`companion_cue`, `apps/top-app/src/pairing.rs:11`) | the cartridge | a folder `cd-<…>` over the key, the machine, the disc and the BIOS (`desktop/disc.rs:98`) |
+| Cartridge with a disc in the Mega CD | an option that holds a **path** (`companion_cue`, `apps/top-app/src/pairing.rs:11`) | the cartridge | a folder `cd-<…>` over the key, the machine, the disc, the BIOS and the profile (`desktop/disc.rs:98`) |
 | 32X cartridge with a disc | the same screen, `x32cd_mode1_v1` (`pairing.rs:162`), path and fingerprint | the cartridge | `32x-cd-mode1-<…>` over machine and tray (`launch/mode1.rs:473`) |
 | Modem cartridge with a game on it | chosen at start | the modem | `xband-<game key>` (`launch/xband.rs:79`); the game's save stays under the game |
 | Neo Geo cabinet | a list the player builds | the cabinet id | the cabinet id |

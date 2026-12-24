@@ -353,10 +353,11 @@ fn a_disc_keeps_the_key_of_each_system() {
     )
     .unwrap();
     assert_eq!(jag::disc_key(&probed.disc), format!("jag-disc-{DISC}"));
-    assert_eq!(
-        pcecd::key_of([0xab; 20]),
-        format!("pcecd-{}", "ab".repeat(20))
-    );
+    let pce = format!("pcecd-{}", "ab".repeat(20));
+    assert_eq!(pcecd::key_of([0xab; 20]), pce);
+    // A LaserDisc package takes its files from the same function.
+    let files = pce::save_files(&player.folders, &player.config, &pce);
+    assert_eq!(player.slot(&files), format!("pce-{pce}.slot1.state"));
 }
 
 #[test]
