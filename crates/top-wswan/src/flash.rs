@@ -136,7 +136,7 @@ struct Erase {
 
 /// State of the part. The content is the ROM image of the cartridge. Times
 /// are processor clocks since power-on and never go back.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Flash {
     /// One bit per sector that cannot change.
     #[id(1)]
@@ -155,6 +155,25 @@ pub struct Flash {
     /// Status bits 6 and 2 as last read.
     #[id(7)]
     toggles: u8,
+}
+
+impl Default for Flash {
+    fn default() -> Self {
+        Self::POWER_ON
+    }
+}
+
+impl Flash {
+    /// Idle, reading as memory, no sector protected.
+    pub const POWER_ON: Self = Self {
+        protected: 0,
+        step: Step::Start,
+        codes: None,
+        fast: false,
+        program: None,
+        erase: None,
+        toggles: 0,
+    };
 }
 
 fn read_byte(memory: &MemBlock, offset: u32) -> u8 {

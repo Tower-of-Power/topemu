@@ -355,7 +355,7 @@ enum Phase {
 
 /// Ports `0xCA` and `0xCB` of the 2003. Times are processor clocks since
 /// power-on and never go back.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Interface {
     /// The chip, if the board has one.
     #[id(1)]
@@ -376,6 +376,26 @@ pub struct Interface {
     position: u8,
     #[id(8)]
     payload: [u8; 7],
+}
+
+impl Default for Interface {
+    fn default() -> Self {
+        Self::POWER_ON
+    }
+}
+
+impl Interface {
+    /// No chip fitted and no transaction.
+    pub const POWER_ON: Self = Self {
+        clock: None,
+        command: 0,
+        ready: false,
+        data: 0,
+        phase: Phase::Idle,
+        due: 0,
+        position: 0,
+        payload: [0; 7],
+    };
 }
 
 impl Interface {

@@ -43,13 +43,27 @@ pub struct SerialEeprom {
 }
 
 /// What the ports of a [`SerialEeprom`] hold.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub(crate) struct Latches {
     #[id(1)]
     pub(crate) port: eeprom::Port,
     /// Data word as last written.
     #[id(2)]
     data: u16,
+}
+
+impl Default for Latches {
+    fn default() -> Self {
+        Self::POWER_ON
+    }
+}
+
+impl Latches {
+    /// The part at rest and the data word at zero.
+    pub(crate) const POWER_ON: Self = Self {
+        port: eeprom::Port::new(),
+        data: 0,
+    };
 }
 
 impl SerialEeprom {
@@ -118,7 +132,7 @@ pub struct Cartridge {
 }
 
 /// Registers of the mapper chip.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub(crate) struct MapperState {
     #[id(1)]
     banks: Banks,
@@ -132,7 +146,21 @@ pub(crate) struct MapperState {
     rom_in_save_window: bool,
 }
 
+impl Default for MapperState {
+    fn default() -> Self {
+        Self::POWER_ON
+    }
+}
+
 impl MapperState {
+    /// Banks at their start values, every pin an input.
+    pub(crate) const POWER_ON: Self = Self {
+        banks: Banks::POWER_ON,
+        pin_direction: 0,
+        pin_level: 0,
+        rom_in_save_window: false,
+    };
+
     pub(crate) const fn valid(&self) -> bool {
         (self.pin_direction | self.pin_level) < 0x10
     }

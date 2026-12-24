@@ -23,13 +23,22 @@ pub enum Button {
 
 /// Buttons held down, one bit per [`Button`]. The bit order is the 12-bit
 /// mask convention of the page (Y4..Y1, X4..X1, then B, A, Start).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Held {
     #[id(1)]
     bits: u16,
 }
 
+impl Default for Held {
+    fn default() -> Self {
+        Self::POWER_ON
+    }
+}
+
 impl Held {
+    /// No key held.
+    pub const POWER_ON: Self = Self { bits: 0 };
+
     /// Every button.
     const ALL: u16 = 0x0FF7;
 

@@ -127,7 +127,7 @@ impl SoundControl {
 
 /// Sound DMA: byte copy to channel 2 or Hyper Voice. Any source works; a slow
 /// one makes the transfer longer.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Sound {
     /// Running 20-bit source.
     #[id(1)]
@@ -147,6 +147,24 @@ pub struct Sound {
     /// Sample windows to wait before the next transfer.
     #[id(6)]
     pub timer: u8,
+}
+
+impl Default for Sound {
+    fn default() -> Self {
+        Self::POWER_ON
+    }
+}
+
+impl Sound {
+    /// Stopped, every port at zero.
+    pub const POWER_ON: Self = Self {
+        source: 0,
+        length: 0,
+        source_shadow: 0,
+        length_shadow: 0,
+        control: SoundControl(0),
+        timer: 0,
+    };
 }
 
 /// `single-source (Mesen2)` for the turn of the unit and the port values:
