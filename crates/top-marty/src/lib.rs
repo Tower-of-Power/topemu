@@ -154,6 +154,7 @@
 //! 25. **CD answers.** A missing disc gives `00 09`. A changed disc gives
 //!     `21 08` once, in one packet, `single-source (Marty_MiSTer)`; for `80h`,
 //!     Geartowns adds a second packet, `00 00`, for one computer driver. An
+//!     open lid is a missing disc, and its closing a changed one, `inferred`. An
 //!     unknown command, `9Fh`, and `87h` without a pause get `01` and the state,
 //!     `86h` and `1Fh` get `00` and the state, `single-source (FMT)`. The state
 //!     is `00` until a command moves the head, `single-source (Geartowns)`.
@@ -424,6 +425,14 @@
 //!     it, `single-source (Geartowns)`. That it ends a play is
 //!     `single-source (Marty_MiSTer)`; Geartowns plays on. That a position off
 //!     the disc leaves the pickup where it is is a `choice`.
+//! 73. **CD subcode.** During a play, port `04CDh` gives the symbols of the
+//!     subcode, channel P in bit 7. Port `04CCh` has bit 0 for a symbol that
+//!     waits and bit 1 for one that was lost, `official` \[1, section 9.1]. A
+//!     read of `04CDh` clears both, `single-source (Marty_MiSTer)`; Geartowns
+//!     has no subcode and reads zero. The 96 symbols of a frame come 1/7350 s
+//!     apart after a gap of two; the time of each, that silent data in a play
+//!     gives them too, and that a pause holds them while a stop or a reset keeps
+//!     the last one, is a `choice`, U-4750.
 //!
 //! # Known unknowns
 //!
@@ -454,6 +463,7 @@
 //! - U-4747: when a sprite entry is read and its pixels are drawn.
 //! - U-4748: the low two bits of the number of a direct colour pattern.
 //! - U-4749: which other accesses hold the sprite engine back.
+//! - U-4750: when the CD drive gives subcode, and how its flags clear.
 //!
 //! # References
 //!

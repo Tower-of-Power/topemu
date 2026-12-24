@@ -2,7 +2,7 @@
 //! CD controller \[1, section 9.1]: ports `04C0h`-`04CDh`, the command and its
 //! parameters, the queue of answer packets, the reads with their two kinds of
 //! transfer, interrupt 9, the table of contents, and the play of audio with
-//! its position (quirks 23-26, 40-43 and 67-72).
+//! its position (quirks 23-26, 40-43 and 67-73).
 
 use top_disc::{CdMedia, Frame, MediaFault, SectorKind, mode2, subchannel::bcd_frames};
 use top_state::{Pod, StateError, pod_enum};
@@ -11,6 +11,7 @@ use crate::clock::{CD_SECTOR, MICROSECOND};
 
 mod drive;
 mod play;
+mod subcode;
 
 use drive::{ENTRY_SPIN_UP_TIME, LONGEST_ACCESS, PLAY_SPIN_UP_TIME, SPIN_UP_TIME};
 use play::Play;
@@ -347,13 +348,14 @@ impl Cd {
     }
 
     /// The disc was changed or taken out. A read or a play stops without an
-    /// answer.
+    /// answer. The owner calls this when the lid opens, and gives no disc until
+    /// it closes; then it calls this again, also for the same disc.
     pub fn change_disc(&mut self) {
         self.changed = true;
         self.state = IDLE;
         self.holds_at = None;
         self.stop_transfer();
-        self.play.stop();
+        self.play.stop(self.now);
         self.place = FIRST_FRAME;
         if !matches!(self.event, Event::Fail | Event::Entry | Event::Arrive) {
             self.event_at = None;
@@ -461,8 +463,8 @@ impl Cd {
         }
     }
 
-    /// Read a port. A read of `04C2h` takes a byte from the queue, and one of
-    /// `04C4h` a byte of the sector.
+    /// Read a port. A read of `04C2h` takes a byte from the queue, one of
+    /// `04C4h` a byte of the sector, and one of `04CDh` a symbol of the subcode.
     pub fn read(&mut self, port: u16) -> u8 {
         let value = self.peek(port);
         if port == 0x04c2 && self.waiting != 0 {
@@ -478,6 +480,8 @@ impl Cd {
             if self.offset == self.end {
                 self.end_sector();
             }
+        } else if port == 0x04cd {
+            self.play.take_subcode(self.now);
         }
         value
     }
@@ -502,8 +506,10 @@ impl Cd {
             }
             0x04c2 if self.waiting != 0 => self.queue[usize::from(self.head)],
             0x04c4 if self.transfer == Transfer::Processor => self.sector[usize::from(self.offset)],
-            // No data and no subcode.
-            0x04c4 | 0x04c6 | 0x04cc | 0x04cd => 0,
+            0x04cc => self.play.subcode_status(self.now),
+            0x04cd => self.play.subcode_symbol(self.now),
+            // No data.
+            0x04c4 | 0x04c6 => 0,
             _ => 0xff,
         }
     }
@@ -562,7 +568,7 @@ impl Cd {
         if self.ends_at.is_some() && self.ending == Ending::Stop {
             self.state = STANDS;
         }
-        if self.play.stop() {
+        if self.play.stop(self.now) {
             self.state = HOLDS;
         }
         *self = Self {
@@ -713,7 +719,7 @@ impl Cd {
     fn stop(&mut self, disc: Option<&CdMedia>) {
         let state = self.state_with(disc);
         self.clear_queue();
-        self.play.stop();
+        self.play.stop(self.now);
         if !self.report_disc(disc) {
             self.push(ACCEPTED, state);
             let time = if self.state == STANDS {
@@ -734,7 +740,7 @@ impl Cd {
         if let Some((disc, (first, end))) = disc.zip(range) {
             let first = first.max(FIRST_FRAME);
             let end = end.min(disc.lead_out());
-            self.play.stop();
+            self.play.stop(self.now);
             let spin_up = self.spin_up(PLAY_SPIN_UP_TIME);
             self.state = IDLE;
             let track = disc.track(first).checked_sub(1);
@@ -885,7 +891,7 @@ impl Cd {
     fn start_seek(&mut self, disc: Option<&CdMedia>) {
         let state = self.state_with(disc);
         self.clear_queue();
-        self.play.stop();
+        self.play.stop(self.now);
         self.drive_command = self.active;
         self.holds_at = None;
         // The answer for a missing or changed disc comes without the interrupt.
@@ -931,7 +937,7 @@ impl Cd {
     /// Commands `01h`, `02h` and `03h` (quirk 40).
     fn start_read(&mut self, disc: Option<&CdMedia>) {
         let state = self.state_with(disc);
-        self.play.stop();
+        self.play.stop(self.now);
         self.drop_play_finished();
         self.drive_command = self.active;
         self.finished = false;

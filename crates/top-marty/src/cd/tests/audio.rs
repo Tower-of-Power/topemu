@@ -5,15 +5,20 @@ use crate::clock::GRID_HZ;
 
 const MS: u64 = 1000 * US;
 const TRACK_2: u32 = 330;
-const TRACK_3: u32 = 480;
+pub(super) const TRACK_3: u32 = 480;
 const END: u32 = 700;
 
 /// Data, then two audio tracks. The first of them has a pregap of 30 frames.
-fn mixed() -> Drive {
+/// The symbols are different at each place and in each frame.
+pub(super) fn subcode(frame: u32) -> [u8; 96] {
+    core::array::from_fn(|index| (index as u32 * 5 + frame * 29) as u8)
+}
+
+pub(super) fn mixed() -> Drive {
     tracks(&[(0, 150, true), (300, TRACK_2, false), (480, TRACK_3, false)])
 }
 
-fn tracks(list: &[(u32, u32, bool)]) -> Drive {
+pub(super) fn tracks(list: &[(u32, u32, bool)]) -> Drive {
     let tracks: Vec<_> = list
         .iter()
         .map(|&(start, index_one, data)| CdTrack {
@@ -25,7 +30,7 @@ fn tracks(list: &[(u32, u32, bool)]) -> Drive {
     let sectors: Vec<_> = (0..END)
         .map(|frame| CdSector {
             raw: raw(frame),
-            subcode: [0; 96],
+            subcode: subcode(frame),
         })
         .collect();
     let disc = CdMedia::new(tracks.into(), END).and_then(|disc| disc.with_sectors(sectors.into()));
@@ -59,7 +64,7 @@ fn sample(frame: u32, index: usize) -> [i16; 2] {
 }
 
 /// Send a play of the frames from `first` to the one before `end`.
-fn send_play(cd: &mut Drive, command: u8, first: u32, end: u32, repeat: u8) {
+pub(super) fn send_play(cd: &mut Drive, command: u8, first: u32, end: u32, repeat: u8) {
     for value in decimal_frames(first).into_iter().chain(decimal_frames(end)) {
         cd.write(0x04c4, value);
     }
@@ -69,7 +74,7 @@ fn send_play(cd: &mut Drive, command: u8, first: u32, end: u32, repeat: u8) {
 }
 
 /// Play, and return the time when the sound starts.
-fn play(cd: &mut Drive, first: u32, end: u32, repeat: u8) -> u64 {
+pub(super) fn play(cd: &mut Drive, first: u32, end: u32, repeat: u8) -> u64 {
     send_play(cd, PLAY | WITH_ANSWER, first, end, repeat);
     finish(cd);
     packets(cd);
@@ -699,11 +704,13 @@ fn state_validation_of_a_play() {
             |cd| cd.play.heard = cd.now + 1,
             |cd| cd.play.frame_at = cd.now + LONGEST_ACCESS + 1,
             |cd| cd.play.back = LONGEST_ACCESS + 1,
+            |cd| cd.play.subcode.waiting = 3,
+            |cd| cd.play.subcode.taken = 97,
             |cd| cd.play.frame_at = cd.now.saturating_sub(CD_SECTOR + SHORT_ANSWER_TIME),
             |cd| (cd.transfer, cd.end) = (Transfer::Ready, 1),
             |cd| cd.entry = 103,
             |cd| cd.state = 4,
-        ] as [fn(&mut Cd); 12]
+        ] as [fn(&mut Cd); 14]
         {
             assert!(!ok(*cd, change));
         }
