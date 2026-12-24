@@ -1154,9 +1154,8 @@ impl Driver<'_> {
                 set.detach(key, why);
             }
         } else if let Some(media) = &mut self.media {
-            media
-                .refused(unit.tag, &mut *self.session)
-                .map_err(CommandError::Io)?;
+            // Only a save thread that is gone fails here, and the next poll says so.
+            let _ = media.refused(unit.tag, &mut *self.session);
         }
         result
     }

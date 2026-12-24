@@ -18,7 +18,7 @@ use std::{
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
 use top_host_api::{
     SaveDecl, SaveId,
-    saves::{FirstImage, SaveSize},
+    saves::{ClockPart, FirstImage, SaveSize},
 };
 use top_session::save_set::UnitTag;
 
@@ -47,11 +47,12 @@ pub struct Unit {
 
 impl Unit {
     /// The unit with this id, for the socket `at` of a family with this slug and
-    /// this list. A clock part beside its memory is not read yet.
+    /// this list.
     ///
     /// # Errors
-    /// Refuses a row that is no unit, or one whose size or first contents only
-    /// the family knows.
+    /// Refuses a row that is no unit, one whose size or first contents only the
+    /// family knows, and one with a clock beside its memory, which nothing writes
+    /// for a unit yet.
     pub fn new(
         slug: &str,
         decls: &[SaveDecl],
@@ -66,6 +67,9 @@ impl Unit {
         let (SaveSize::Fixed(size), FirstImage::Fill(fill)) = (decl.size, decl.first) else {
             return Err(NoName::Declaration);
         };
+        if decl.clock == ClockPart::Beside {
+            return Err(NoName::Declaration);
+        }
         at.validate(decls).map_err(|_| NoName::Declaration)?;
         Ok(Self {
             at,
@@ -94,7 +98,11 @@ pub fn stored(saves: &Path, slug: &str, decl: &SaveDecl) -> io::Result<Vec<[u8; 
     let end = format!(".{}", decl.extension);
     let mut ids = Vec::new();
     for entry in list {
-        let name = entry.map_err(|error| at_path(saves, error))?.file_name();
+        let entry = entry.map_err(|error| at_path(saves, error))?;
+        if !entry.path().is_file() {
+            continue;
+        }
+        let name = entry.file_name();
         let id = name
             .to_str()
             .and_then(|name| name.strip_prefix(&start)?.strip_suffix(&end))
@@ -230,7 +238,7 @@ fn is(row: &Table, unit: UnitTag) -> bool {
 mod tests {
     use top_host_api::{
         DevicePath,
-        saves::{ClockPart, SaveForm, SaveOwner},
+        saves::{SaveForm, SaveOwner},
     };
 
     use super::*;
@@ -270,7 +278,15 @@ mod tests {
             first: FirstImage::Generated,
             ..LIST[0]
         }];
-        for (list, at) in [(&generated[..], AT), (LIST, SaveId { decl: 1, ..AT })] {
+        let clock = [SaveDecl {
+            clock: ClockPart::Beside,
+            ..LIST[0]
+        }];
+        for (list, at) in [
+            (&generated[..], AT),
+            (&clock[..], AT),
+            (LIST, SaveId { decl: 1, ..AT }),
+        ] {
             assert_eq!(
                 Unit::new("psx", list, at, 7, id, false),
                 Err(NoName::Declaration)
@@ -293,6 +309,7 @@ mod tests {
         ] {
             fs::write(dir.0.join(name), []).unwrap();
         }
+        fs::create_dir(dir.0.join(format!("psx-card-{}.mcr", "2".repeat(32)))).unwrap();
         assert_eq!(find(&dir.0), [1_u128.to_be_bytes(), [0xff; 16]]);
     }
 

@@ -1246,6 +1246,61 @@ fn an_odyssey_card_starts_from_the_library_and_keeps_its_states() {
     app.close().unwrap();
 }
 
+/// SPEED and CENTER are on screen for every card. The rifle is plugged in for
+/// the two cards of its games.
+#[test]
+fn a_card_starts_with_its_knobs_on_screen_and_its_rifle() {
+    use top_host_api::DevicePath;
+    use top_ui::console_panel::{ConsoleAction, ConsoleLevel};
+
+    let scratch = Scratch::new("library-odyssey-console");
+    let mut app = desktop(&scratch.0.join("config"));
+    app.library.add_built_in(crate::launch::odyssey::entries());
+    app.publish_library();
+    let cards: Vec<_> = app.library.built_in().iter().map(|card| card.0).collect();
+    let shown = |app: &Desktop| -> Vec<(&'static str, i32)> {
+        let rows = app.console_rows();
+        assert!(rows.iter().all(|row| {
+            row.path == DevicePath::CONSOLE
+                && row.level
+                    == ConsoleLevel::Knob {
+                        low: 0,
+                        high: 65_535,
+                    }
+        }));
+        rows.iter().map(|row| (row.control, row.value)).collect()
+    };
+    for (card, rifle) in [(0, false), (8, true), (9, true)] {
+        app.launch(cards[card]);
+        wait_for("the card", || {
+            app.poll_load();
+            app.loading.is_none()
+        });
+        assert!(app.dialog.is_none());
+        command(&mut game(&mut app).core, Command::Pause);
+        command(&mut game(&mut app).core, Command::RunField);
+        let ports = game(&mut app).core.runtime.status().ports;
+        assert_eq!(ports.levels(DevicePath::port(2)).is_some(), rifle);
+        assert_eq!(shown(&app).len(), 2);
+
+        app.handle_console_panel(vec![
+            ConsoleAction::Set {
+                path: DevicePath::CONSOLE,
+                control: "speed",
+                value: 60_000,
+            },
+            ConsoleAction::Set {
+                path: DevicePath::CONSOLE,
+                control: "center",
+                value: 1_234,
+            },
+        ]);
+        command(&mut game(&mut app).core, Command::RunField);
+        assert_eq!(shown(&app), [("speed", 60_000), ("center", 1_234)]);
+        app.close().unwrap();
+    }
+}
+
 /// A card has no file to read, so its settings open before it ever ran.
 #[test]
 fn the_settings_of_a_card_open_from_the_library() {
@@ -1274,7 +1329,7 @@ fn the_settings_of_a_card_open_from_the_library() {
     assert_eq!(app.selected_settings_system(), Some(System::Odyssey));
     let page = app.controls_page();
     let ports: Vec<_> = page.ports.iter().map(|port| port.title.as_str()).collect();
-    assert_eq!(ports, ["Player 1", "Player 2", "Console"]);
+    assert_eq!(ports, ["Player 1", "Player 2", "Accessory jack", "Console"]);
     pass(&mut app, Vec::new());
     let (frame, _) = pass(&mut app, Vec::new());
     let title = app.bridge.locale().t(card.name);
