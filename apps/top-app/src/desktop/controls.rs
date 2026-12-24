@@ -374,6 +374,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// Whether the mouse drives a jack: a Mega Drive or SNES mouse, a Master
     /// System Sports Pad, a Neo Geo trackball or dial, or an Atari 2600 paddle,
     /// driving controller, pointing device or `MindLink`.
+    #[allow(clippy::too_many_lines)] // One check per family with a pointer device.
     pub(super) fn relative_mouse(&self) -> bool {
         self.game.as_ref().is_some_and(|game| {
             let status = game.core.runtime.status();

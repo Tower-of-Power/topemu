@@ -6661,11 +6661,13 @@ fn jaguar_launch_refusals() {
 #[test]
 fn atari_xegs_console_bar_and_on_screen_keyboard() {
     let mut gallery = gallery();
-    let model = ShellModel {
+    let board = BoardReading {
+        short: "8K",
+        full: "8 KB cartridge. From the cartridge header.",
         console: Some(ConsoleReading::xegs(true)),
-        ..running(&EMPTY)
+        ..ATARI_BOARD
     };
-    let state = gallery.settled(model);
+    let state = gallery.settled(atari(&EMPTY, &board));
     for name in ["Reset", "Start", "Select", "Option", "On-screen keyboard"] {
         state.node(Role::Button, name);
     }

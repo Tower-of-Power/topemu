@@ -1040,7 +1040,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 "Launch waiting for a HuCard bit order: {}",
                 refusal.source.path.display()
             ));
-            self.pce_order_prompt = Some((*refusal.source, key));
+            self.pce_order_prompt = Some((*refusal.source, key.into()));
             return;
         }
         let bios = refusal.problem.firmware;

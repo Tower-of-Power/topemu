@@ -2638,10 +2638,17 @@ fn atari_xegs_console_bar_has_the_console_keys_and_the_keyboard() {
         surface: Some((SIZE, 1.)),
         ..Default::default()
     };
-    let model = ShellModel {
+    let board = BoardReading {
+        short: "8K",
+        full: "8 KB cartridge. From the cartridge header.",
+        source: BoardSource::Header,
         console: Some(ConsoleReading::xegs(false)),
-        ..running(&EMPTY)
+        tape: None,
+        pocket: false,
+        neogeo: None,
     };
+    let mut model = running(&EMPTY);
+    model.status.board = Some(&board);
     script.frame(model, []);
     let shown = script.frame(model, []);
     // The XEGS has no difficulty or TV type switches.

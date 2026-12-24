@@ -979,12 +979,6 @@ struct VideoOptions {
     shader_context: Option<&'static str>,
 }
 
-static EMPTY_VIDEO_OPTIONS: VideoOptions = VideoOptions {
-    rows: Vec::new(),
-    categories: Vec::new(),
-    shader_context: None,
-};
-
 /// The label context of the Pocket's `shader` row, "LCD presentation".
 pub(crate) const NGP_SHADER_CONTEXT: &str = "ngp";
 /// The label context of the Game Boy's `shader` row, "LCD presentation".

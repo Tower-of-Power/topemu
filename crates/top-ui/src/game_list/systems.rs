@@ -165,7 +165,7 @@ impl System {
                 "Atari XEGS",
                 "Atari XEGS",
                 Color32::from_rgb(192, 145, 105),
-                "A8",
+                "XEGS",
             ),
             Self::Odyssey2 => info(
                 "magnavox.odyssey2",

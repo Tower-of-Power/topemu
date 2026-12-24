@@ -81,7 +81,7 @@ pub(crate) struct Refusal {
     pub a8_type: Option<Box<a8::TypeChoice>>,
     pub nes_board: Option<Box<nes::BoardChoicePrompt>>,
     /// The game key of a `HuCard` whose bit order the player has to choose.
-    pub pce_order: Option<String>,
+    pub pce_order: Option<Box<str>>,
     /// A 7800 image waiting for the player to pick its cartridge layout.
     pub a7800_board: Option<Box<a7800::BoardPrompt>>,
     pub problem: Box<Problem>,
@@ -1851,7 +1851,7 @@ fn stage_bytes_with_key(
         return a5200::stage(config, folders, source, key, bytes, resolution);
     }
     if resolution.family == Family::Atari8Bit {
-        return a8::stage(config, folders, source, key, bytes, resolution);
+        return a8::stage(config, folders, &source, &key, bytes, resolution);
     }
     if resolution.family.is_pocket() {
         return ngp::stage(config, folders, source, key, bytes, resolution);

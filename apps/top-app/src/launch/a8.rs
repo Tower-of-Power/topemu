@@ -354,13 +354,13 @@ impl A8Start {
 pub(super) fn stage(
     config: &Config,
     folders: &Folders,
-    source: Source,
-    key: String,
+    source: &Source,
+    key: &str,
     bytes: Vec<u8>,
     resolution: FamilyResolution,
 ) -> Result<Staged, Refusal> {
-    let refuse = |problem| Refusal::new(&source, Some(key.clone()), problem);
-    let chosen = chosen_type(config, &key);
+    let refuse = |problem| Refusal::new(source, Some(key.to_owned()), problem);
+    let chosen = chosen_type(config, key);
     let type_id = match cart::resolve(&bytes, chosen, &[]) {
         Ok(resolved) => resolved.scheme.cart_type(),
         Err(error) => {
@@ -371,22 +371,22 @@ pub(super) fn stage(
             let mut refusal = refuse(Problem::a8_cartridge(error));
             refusal.a8_type = candidates.map(|candidates| {
                 Box::new(TypeChoice {
-                    key: key.clone(),
+                    key: key.to_owned(),
                     candidates,
                 })
             });
             return Err(refusal);
         }
     };
-    let setup = setup(config, &key, Start::Cartridge { chosen });
+    let setup = setup(config, key, Start::Cartridge { chosen });
     let label = type_label(type_id);
     ready(
-        config, folders, &source, &key, setup, bytes, label, resolution,
+        config, folders, source, key, setup, bytes, label, resolution,
     )
 }
 
 /// Stage the console with no cartridge: its built-in game or BASIC.
-pub(super) fn stage_console(
+pub(crate) fn stage_console(
     config: &Config,
     folders: &Folders,
     source: &Source,
@@ -606,13 +606,13 @@ pub(crate) fn prepare(
 }
 
 pub(crate) fn error(error: ToolLaunchError) -> io::Error {
-    io::Error::other(Problem(error))
+    io::Error::other(ToolProblem(error))
 }
 
 #[derive(Debug)]
-struct Problem(ToolLaunchError);
+struct ToolProblem(ToolLaunchError);
 
-impl fmt::Display for Problem {
+impl fmt::Display for ToolProblem {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         let detail = self.0.to_string();
         let message = match &self.0 {
@@ -637,7 +637,7 @@ impl fmt::Display for Problem {
     }
 }
 
-impl std::error::Error for Problem {
+impl std::error::Error for ToolProblem {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         Some(&self.0)
     }
@@ -655,8 +655,8 @@ mod tests {
         stage(
             config,
             &Folders::legacy(dir.to_path_buf()),
-            Source::file(&path),
-            key,
+            &Source::file(&path),
+            &key,
             bytes,
             FamilyResolution {
                 family: Family::Atari8Bit,
