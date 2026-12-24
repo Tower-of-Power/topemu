@@ -48,7 +48,7 @@ use crate::scene::Snapshot;
 use crate::setup::Setup;
 
 /// Pixels of a tile.
-const PIXELS: usize = (TILE_PIXELS * TILE_PIXELS) as usize;
+pub(crate) const PIXELS: usize = (TILE_PIXELS * TILE_PIXELS) as usize;
 
 /// What the depth stage knows of one pixel.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -62,8 +62,8 @@ pub struct Pixel {
 #[derive(Clone, Debug)]
 pub struct Tile {
     /// Column and row of its corner on the screen, in pixels.
-    corner: [u32; 2],
-    pixels: [Pixel; PIXELS],
+    pub(crate) corner: [u32; 2],
+    pub(crate) pixels: [Pixel; PIXELS],
 }
 
 impl Default for Tile {

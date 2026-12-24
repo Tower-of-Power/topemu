@@ -61,6 +61,20 @@ pub struct Registers {
     pub background_tag: u32,
     /// `ISP_FEED_CFG`.
     pub feed_config: u32,
+    /// `TEXT_CONTROL`.
+    pub texture_control: u32,
+    /// `PAL_RAM_CTRL`.
+    pub palette_control: u32,
+    /// `FOG_COL_RAM`.
+    pub fog_table_colour: u32,
+    /// `FOG_COL_VERT`.
+    pub fog_vertex_colour: u32,
+    /// `FOG_DENSITY`.
+    pub fog_density: u32,
+    /// `FOG_CLAMP_MAX`.
+    pub clamp_max: u32,
+    /// `FOG_CLAMP_MIN`.
+    pub clamp_min: u32,
 }
 
 impl Registers {
@@ -83,6 +97,10 @@ impl Registers {
 pub struct Snapshot<'a> {
     /// The 8 MiB of texture memory, in the order of the 64-bit path.
     pub memory: &'a [u8],
+    /// `PALETTE_RAM`.
+    pub palette: &'a [u32; 1024],
+    /// `FOG_TABLE`.
+    pub fog_table: &'a [u32; 128],
     pub registers: Registers,
 }
 
