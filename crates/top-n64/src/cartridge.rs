@@ -64,12 +64,29 @@ impl SaveKind {
 }
 
 /// The state of the save chips, without their data.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Chips {
     pub eeprom: Eeprom,
     /// RCP cycles until the EEPROM has stored its block.
     pub eeprom_left: u32,
     pub flash: Flash,
+}
+
+impl Default for Chips {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Chips {
+    /// The value before anything has happened.
+    fn blank() -> Self {
+        Self {
+            eeprom: Eeprom::default(),
+            eeprom_left: 0,
+            flash: Flash::default(),
+        }
+    }
 }
 
 pod_struct!(Chips { 1 => eeprom: Eeprom, 2 => eeprom_left: u32, 3 => flash: Flash });
