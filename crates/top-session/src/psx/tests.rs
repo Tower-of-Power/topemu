@@ -464,12 +464,12 @@ fn write(session: &mut PsxSession, slot: usize, unit: UnitTag, fill: u8) {
         .unwrap();
 }
 
-fn event(kind: HostEventKind) -> HostEvent {
+fn host_event(kind: HostEventKind) -> HostEvent {
     HostEvent { at: None, kind }
 }
 
 fn insert(slot: usize, unit: UnitTag, image: ImageDigest) -> HostEvent {
-    event(HostEventKind::Insert {
+    host_event(HostEventKind::Insert {
         path: card_id(slot).at,
         device: MEMORY_CARD,
         medium: unit,
@@ -480,7 +480,7 @@ fn insert(slot: usize, unit: UnitTag, image: ImageDigest) -> HostEvent {
 }
 
 fn take(slot: usize) -> HostEvent {
-    event(HostEventKind::Attach {
+    host_event(HostEventKind::Attach {
         path: card_id(slot).at,
         device: 0,
     })
@@ -582,7 +582,7 @@ fn an_event_that_cannot_happen_changes_nothing() {
             EventError::Unsupported,
         ),
         (
-            event(HostEventKind::Attach {
+            host_event(HostEventKind::Attach {
                 path: card_id(1).at,
                 device: MEMORY_CARD,
             }),
