@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Channel F firmware selection for a desktop or headless launch (ADR-0049
+//! §8). The console needs both of its firmware chips.
+
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+};
+
+use top_content::firmware::{
+    Folder, Slot,
+    channelf::{SLOTS, images},
+};
+use top_core::channelf::Firmware;
+
+/// Why the firmware could not be read. The text names the images by length
+/// and digest and never by a file path.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FirmwareError {
+    /// No image was found for these chips.
+    Missing(Vec<Slot>),
+    /// The file chosen for a chip is not one of its images, or cannot be read.
+    Unusable { slot: Slot, detail: String },
+}
+
+/// The images a chip takes, without a word to translate:
+/// `SL31253 (SHA-1 ...) / SL90025 (SHA-1 ...)`.
+#[must_use]
+pub fn accepted(slot: Slot) -> String {
+    let images: Vec<_> = images(slot)
+        .map(|image| format!("{} (SHA-1 {})", image.name, image.sha1))
+        .collect();
+    images.join(" / ")
+}
+
+impl fmt::Display for FirmwareError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = |f: &mut fmt::Formatter<'_>, slot: Slot| {
+            let (key, bytes) = (slot.key(), slot.size());
+            write!(f, " {key} ({bytes} bytes, {})", accepted(slot))
+        };
+        match self {
+            Self::Missing(slots) => {
+                f.write_str("Missing Channel F firmware:")?;
+                slots.iter().try_for_each(|&slot| name(f, slot))
+            }
+            Self::Unusable { slot, detail } => {
+                f.write_str("Unusable Channel F firmware:")?;
+                name(f, *slot)?;
+                write!(f, ": {detail}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for FirmwareError {}
+
+/// Read the two chips: a file chosen for a slot, or else the BIOS folder's.
+/// The paths are in the order of [`SLOTS`].
+///
+/// # Errors
+/// Lists every chip without an image, or says why a chosen file is refused.
+pub fn resolve_firmware<'a>(
+    explicit: impl Fn(Slot) -> Option<&'a Path>,
+    bios_dir: &Path,
+) -> Result<(Firmware, [PathBuf; 2]), FirmwareError> {
+    let folder = Folder::scan(bios_dir).unwrap_or_default();
+    let paths = SLOTS.map(|slot| {
+        explicit(slot)
+            .map(Path::to_owned)
+            .or_else(|| folder.detected(slot).map(|dump| dump.path.clone()))
+    });
+    let [Some(first), Some(second)] = paths else {
+        let missing = SLOTS.into_iter().zip(paths);
+        return Err(FirmwareError::Missing(
+            missing
+                .filter_map(|(slot, path)| path.is_none().then_some(slot))
+                .collect(),
+        ));
+    };
+    let read = |slot: Slot, path: &Path| {
+        slot.read(path).map_err(|error| FirmwareError::Unusable {
+            slot,
+            detail: error.to_string(),
+        })
+    };
+    let chips = [read(SLOTS[0], &first)?, read(SLOTS[1], &second)?];
+    // Each slot has verified its image, so the console takes both.
+    Firmware::new(Some(&chips[0]), Some(&chips[1]))
+        .map(|firmware| (firmware, [first, second]))
+        .map_err(|_| FirmwareError::Missing(SLOTS.to_vec()))
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::num::NonZeroU64;
+
+    use top_core::channelf::Model;
+    use top_host_api::{CoreSession as _, DevicePath};
+    use top_session::channelf::{ChannelFBoot, ChannelFSession};
+
+    use super::*;
+    use crate::input::{Button, Control, ControlChange, Input, InputProvider, declared_devices};
+
+    #[test]
+    fn a_refusal_names_every_image_a_chip_takes() {
+        let dir = tempfile::tempdir().unwrap();
+        let error = resolve_firmware(|_| None, dir.path()).err().unwrap();
+        assert_eq!(error, FirmwareError::Missing(SLOTS.to_vec()));
+        let text = error.to_string();
+        for image in SLOTS.into_iter().flat_map(images) {
+            assert!(text.contains(image.sha1) && text.contains(image.name));
+        }
+        assert!(text.contains("1024 bytes"));
+
+        // The right size with the wrong contents is no image of the console,
+        // whether it was found or chosen.
+        let path = dir.path().join("private-name.bin");
+        std::fs::write(&path, [0; 1024]).unwrap();
+        assert_eq!(
+            resolve_firmware(|_| None, dir.path()).err().unwrap(),
+            FirmwareError::Missing(SLOTS.to_vec())
+        );
+        let [first, second] = SLOTS;
+        let one = |slot| (slot == first).then_some(path.as_path());
+        assert_eq!(
+            resolve_firmware(one, dir.path()).err().unwrap(),
+            FirmwareError::Missing(vec![second])
+        );
+        let error = resolve_firmware(|_| Some(path.as_path()), dir.path())
+            .err()
+            .unwrap();
+        assert!(matches!(&error, FirmwareError::Unusable { slot, .. } if *slot == first));
+        assert!(!error.to_string().contains("private-name"), "{error}");
+    }
+
+    /// What a player holds down.
+    struct Held(Vec<Control>);
+
+    impl InputProvider for Held {
+        fn poll(&mut self, _: u64, change: &mut dyn FnMut(ControlChange)) {
+            for control in self.0.drain(..) {
+                change(ControlChange {
+                    control,
+                    pressed: true,
+                });
+            }
+        }
+    }
+
+    /// A console that runs no-operations in place of its firmware.
+    pub(crate) fn session() -> ChannelFSession {
+        let boot = ChannelFBoot {
+            model: Model::FirstNtsc,
+            firmware: Firmware::authored(&[]),
+            cartridge: None,
+        };
+        ChannelFSession::boot(boot, NonZeroU64::MIN).unwrap()
+    }
+
+    #[test]
+    fn a_pad_plays_the_controllers_and_the_panel_without_a_table_here() {
+        let mut session = session();
+        let mut hold = |held: Vec<Control>| {
+            let mut input = Input::new(Held(held), Vec::new());
+            input.observe_declared(&declared_devices(session.ports()));
+            let cut = session.cut();
+            input
+                .latch(0, cut, [None; 2], |event| session.push_event(event))
+                .unwrap();
+            [
+                DevicePath::port(0),
+                DevicePath::port(1),
+                DevicePath::CONSOLE,
+            ]
+            .map(|path| session.ports().device_state(path).unwrap().actions)
+        };
+        for (button, action) in [(Button::Up, 4), (Button::Right, 7)] {
+            for player in 0..2 {
+                let mut expected = [0; 3];
+                expected[usize::from(player)] = 1 << action;
+                assert_eq!(hold(vec![Control::Gamepad(player, button)]), expected);
+            }
+        }
+        // The first player's Start button is the panel's.
+        let start = hold(vec![Control::Gamepad(0, Button::Start)]);
+        assert_eq!(start, [0, 0, 1 << 3]);
+    }
+}
