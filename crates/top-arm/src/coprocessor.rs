@@ -28,7 +28,8 @@
 pub struct CoprocessorCall {
     /// The instruction word.
     pub opcode: u32,
-    /// What the core sends: the register of an MCR in the first place, otherwise 0.
+    /// What the core sends: the register of an MCR in the first place, both registers of an
+    /// MCRR (`Rd`, then `Rn`), otherwise 0.
     pub sent: [u32; 2],
     /// Whether the core is in a privileged mode.
     pub privileged: bool,
@@ -41,29 +42,38 @@ impl CoprocessorCall {
         (self.opcode >> 8) & 0xF
     }
 
-    /// MRC: from the coprocessor to the core.
+    /// MCRR or MRRC: two registers and no `CRn`.
+    #[must_use]
+    pub const fn is_pair(&self) -> bool {
+        (self.opcode >> 21) & 0x7F == 0b110_0010
+    }
+
+    /// MRC and MRRC: from the coprocessor to the core.
     #[must_use]
     pub const fn is_read(&self) -> bool {
-        self.opcode & (1 << 4) != 0 && self.opcode & (1 << 20) != 0
+        (self.is_pair() || self.opcode & (1 << 4) != 0) && self.opcode & (1 << 20) != 0
     }
 
-    /// MCR: from the core to the coprocessor.
+    /// MCR and MCRR: from the core to the coprocessor.
     #[must_use]
     pub const fn is_write(&self) -> bool {
-        self.opcode & (1 << 4) != 0 && self.opcode & (1 << 20) == 0
+        (self.is_pair() || self.opcode & (1 << 4) != 0) && self.opcode & (1 << 20) == 0
     }
 
-    /// The first operation: three bits for MCR and MRC, four for CDP.
+    /// The first operation: three bits for MCR and MRC, four for CDP, and the only one of
+    /// MCRR and MRRC, four bits.
     #[must_use]
     pub const fn operation1(&self) -> u32 {
-        if self.opcode & (1 << 4) == 0 {
+        if self.is_pair() {
+            (self.opcode >> 4) & 0xF
+        } else if self.opcode & (1 << 4) == 0 {
             (self.opcode >> 20) & 0xF
         } else {
             (self.opcode >> 21) & 7
         }
     }
 
-    /// The second operation.
+    /// The second operation of CDP, MCR and MRC.
     #[must_use]
     pub const fn operation2(&self) -> u32 {
         (self.opcode >> 5) & 7

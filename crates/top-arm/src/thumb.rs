@@ -4,8 +4,8 @@
 use crate::alu::{add_with_carry, multiply_cycles};
 use crate::arm::{Block, shift_imm, shift_reg};
 use crate::bus::{Bus, Kind, Size};
-use crate::cpu::{ArmCore, BIT_T, FLAG_C, FLAG_V};
-use crate::level::Level;
+use crate::cpu::{ArmCore, FLAG_C, FLAG_V};
+use crate::level::{Arch, Level};
 
 /// Register-only Thumb ALU operation. Each operation writes N/Z.
 pub(crate) fn thumb_alu_result(opcode: u32, a: u32, b: u32, c: bool, v: bool) -> (u32, bool, bool) {
@@ -253,6 +253,14 @@ impl<L: Level> ArmCore<L> {
                 self.state.r[14] = link;
                 self.branch(bus, target);
             }
+            // The BLX suffix. Bit 0 set is undefined.
+            0b11101 if L::ARCH >= Arch::V5T && op & 1 == 0 => {
+                let target = self.state.r[14].wrapping_add((op & 0x7FF) << 1) & !3;
+                let link = self.state.r[15].wrapping_sub(2) | 1;
+                self.advance(bus, Kind::S);
+                self.state.r[14] = link;
+                self.branch_exchange(bus, target);
+            }
             // The BLX suffix does not exist on ARMv4T.
             _ => self.undefined(bus),
         }
@@ -279,7 +287,10 @@ impl<L: Level> ArmCore<L> {
         }
         let (value, c, v) = thumb_alu_result(opcode, a, b, carry, self.flag(FLAG_V));
         self.set_nz(value);
-        self.set_flag(FLAG_C, c);
+        // A multiply leaves the carry alone from ARMv5T on.
+        if L::ARCH < Arch::V5T || opcode != 0xD {
+            self.set_flag(FLAG_C, c);
+        }
         self.set_flag(FLAG_V, v);
         if thumb_alu_writes(opcode) {
             self.state.r[rd] = value;
@@ -300,12 +311,11 @@ impl<L: Level> ArmCore<L> {
             }
             2 => self.write_hi(bus, rd, b),
             _ => {
-                if b & 1 != 0 {
-                    self.state.cpsr |= BIT_T;
-                } else {
-                    self.state.cpsr &= !BIT_T;
+                if L::ARCH >= Arch::V5T && op & (1 << 7) != 0 {
+                    // BLX: R15 is one step further on since the fetch.
+                    self.state.r[14] = self.state.r[15].wrapping_sub(4) | 1;
                 }
-                self.branch(bus, b);
+                self.branch_exchange(bus, b);
             }
         }
     }
@@ -345,6 +355,8 @@ impl<L: Level> ArmCore<L> {
                 load,
             };
             self.block_transfer(bus, shape, 13, list);
+        } else if L::ARCH >= Arch::V5T && op & 0xFF00 == 0xBE00 {
+            self.breakpoint(bus);
         } else {
             self.undefined(bus);
         }

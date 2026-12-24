@@ -148,6 +148,9 @@ use top_gfx::Rect;
 use top_host_api::{GunGeometry, GunInput};
 use top_ui::{CursorIcon, Key, PointerButton, Ui, UiEvent};
 
+/// A device that measures the light at the pointer (ADR-0065 §4.2).
+const LIGHT_PROBE: &str = "light-probe";
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct PointerState {
     owners: [bool; 3],
@@ -202,6 +205,7 @@ impl Presentation {
     ) -> Self {
         let game = app.game.as_ref();
         let config = &app.config.settings;
+        let light = app.light_probe();
         let crosshair = game
             .and_then(|game| config.game_options.get(&game.key))
             .and_then(|options| options.get(top_session::GUN_CROSSHAIR_KEY))
@@ -222,6 +226,8 @@ impl Presentation {
                 let status = game.core.runtime.status();
                 if status.contact_pointer {
                     Some("stylus".into())
+                } else if light {
+                    Some(LIGHT_PROBE.into())
                 } else if game.family == top_content::Family::MasterSystem {
                     let devices = [status.port_one_device, status.port_two_device];
                     if devices.contains(&Some(top_session::SMS_PHASER)) {
@@ -268,7 +274,14 @@ impl Presentation {
                     }
                 }
             }),
-            geometry: app.presenter.picture.as_ref().and_then(|p| p.gun_geometry),
+            geometry: app.presenter.picture.as_ref().and_then(|picture| {
+                // A probe has the whole picture for its surface, not a beam.
+                if light {
+                    Some(top_gfx::LIGHT_SURFACE)
+                } else {
+                    picture.gun_geometry
+                }
+            }),
             // A captured pointer reaches the Sports Pad as raw mouse motion,
             // and the picture no longer sees its button releases.
             enabled: focused && !app.ui_owns_input() && !(sports_pad && app.shell.mouse_captured()),
@@ -740,6 +753,54 @@ mod tests {
             assert_eq!(pass(vec![click([356., 304.], true)], true).unwrap(), aim);
             assert_eq!(pass(vec![], true).unwrap(), aim);
         }
+    }
+
+    /// A probe gets the place over the whole picture, not in a beam, and a
+    /// click over the picture is its trigger.
+    #[test]
+    fn a_light_probe_gets_the_place_in_the_picture() {
+        use top_ui::UiEvent::{PointerButton as Click, PointerMoved};
+        let (image, _) = RETINA_PICTURE.unwrap();
+        let mut bridge = top_ui::UiBridge::default();
+        let mut state = PointerState::default();
+        let mut pass = |events: Vec<top_ui::UiEvent>| {
+            let mut result = None;
+            let mut frame = bridge.run(
+                top_ui::UiInput {
+                    size: [900, 600],
+                    scale: 1.,
+                    time: 0.,
+                    focused: true,
+                },
+                events,
+                |ui| {
+                    result = sample(
+                        ui,
+                        Some(LIGHT_PROBE),
+                        Some((image, top_gfx::LIGHT_SURFACE)),
+                        Some(image),
+                        true,
+                        &mut state,
+                        false,
+                        [true; 2],
+                        false,
+                    )
+                    .0;
+                },
+            );
+            frame.textures.clear();
+            result.unwrap()
+        };
+        let middle = pass(vec![PointerMoved([420., 304.])]);
+        assert_eq!((middle.x, middle.y), (32_767, 32_767));
+        assert_eq!((middle.offscreen, middle.buttons), (false, 0));
+        let shot = pass(vec![Click {
+            pos: [260., 192.],
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: top_ui::Modifiers::NONE,
+        }]);
+        assert_eq!((shot.x, shot.y, shot.buttons), (16_383, 16_383, 1));
     }
 
     /// The aim follows motion between two layouts, as the next layout would

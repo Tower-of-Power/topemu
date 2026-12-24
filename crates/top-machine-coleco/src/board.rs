@@ -26,7 +26,7 @@ use top_time::DomainId;
 use top_vdp::ti::{self, PortAccess, TiPart, TiVdp};
 use top_z80::{Silicon, Z80Config};
 
-use crate::output::BoardSink;
+use crate::{debug::Storage, output::BoardSink};
 
 /// Bus master index of the Z80A.
 pub const CPU: u8 = 0;
@@ -270,6 +270,17 @@ impl Board {
         }
     }
 
+    /// Store a RAM byte for a debugger. The caller has checked the place.
+    pub(crate) fn poke_ram(&mut self, storage: Storage, offset: usize, value: u8) {
+        let ram = match storage {
+            Storage::Ram => Some(self.memory.ram_mut()),
+            Storage::ModuleRam => self.module.as_mut().map(SuperGameModule::ram_mut),
+            Storage::Video | Storage::Cartridge => None,
+        };
+        let written = ram.is_some_and(|ram| ram.set(offset, value));
+        debug_assert!(written, "checked RAM offset");
+    }
+
     pub(crate) const fn cartridge_mut(&mut self) -> &mut Cartridge {
         &mut self.cartridge
     }
@@ -486,6 +497,11 @@ impl Board {
     #[must_use]
     pub const fn int_release(&self) -> Option<u64> {
         int_release(self.fired)
+    }
+
+    /// Tick of the last firing edge on a connector.
+    pub(crate) const fn fired(&self, connector: ControllerPort) -> Option<u64> {
+        self.fired[connector.index()]
     }
 
     /// Turn the encoder on one connector by one quadrature step at a tick.

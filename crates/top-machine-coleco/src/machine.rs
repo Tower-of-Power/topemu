@@ -3,23 +3,27 @@
 
 extern crate alloc;
 
-use alloc::sync::Arc;
+use alloc::{sync::Arc, vec::Vec};
 
 use top_bus::{
     Observer,
-    av::{Field, FieldWriter, FrameSink},
+    av::{Field, FieldWriter, FrameSink, Retain},
 };
-use top_core::{Exec, Rewind, RunOutcome, System};
+use top_core::{
+    Exec, Inspect, Rewind, RuleMatch, RunOutcome, System,
+    run::{StopWorkspace, run_stoppable},
+};
 use top_state::{
-    Scratch, Slot,
+    Scratch, Slot, StateError,
     file::{self, Directory, LoadReport, MediaPolicy},
 };
 use top_time::{DomainId, Time};
-use top_z80::{Registers, Z80};
+use top_z80::{DebugPokeError, DebugRegister, Registers, Z80};
 
 use crate::{
     Cartridge, Coleco, Config, ControllerPort, FieldTarget, LaunchError,
-    board::{Board, CPU_CONFIG},
+    board::{Board, CPU, CPU_CONFIG},
+    debug::{Stops, Storage},
     input::{ControllerInput, ControllerKind, ControllerLevels, InputError, Inputs},
     output,
     reset::ResetLine,
@@ -114,6 +118,43 @@ pub trait ColecoExt {
     where
         X::Obs: Rewind;
 
+    /// Run to an exclusive target or to an earlier stop that the observer asks
+    /// for. A stopped run gives the same machine and output as one that never
+    /// stopped.
+    fn run_coleco_stoppable<O, R, S>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        workspace: StopWorkspace<'_, Machine>,
+        output: &mut S,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+        S: Retain;
+
+    /// Change processor registers for a debugger.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a machine whose processor is inside an instruction, a value or
+    /// register that cannot be set, and a provisional machine.
+    fn coleco_edit_registers(
+        &mut self,
+        changes: &[(DebugRegister, u64)],
+    ) -> Result<(), DebugPokeError>;
+
+    /// Address of the instruction that runs, or of the next one. An
+    /// instruction that ends in a bus cycle ends when that byte has moved.
+    fn coleco_instruction_address(&self) -> u16;
+
+    /// Change bytes of either RAM for a debugger, all of them or none.
+    ///
+    /// # Errors
+    ///
+    /// Refuses another memory, an offset past its end and a provisional
+    /// machine.
+    fn coleco_write_ram(&mut self, writes: &[(Storage, usize, u8)]) -> Result<(), StateError>;
+
     /// The next field boundary after the published cut, unless it lies
     /// beyond the last tick this board can represent.
     fn coleco_field_target(&self) -> Option<FieldTarget>;
@@ -177,12 +218,10 @@ impl ColecoExt for System<Coleco> {
         for &(at, input) in inputs {
             queued.insert(queue_tick(at, cut)?, input)?;
         }
-        self.access(&KEY)
-            .admit(|machine| {
-                machine.inputs = queued;
-                Ok(())
-            })
-            .map_err(InputError::State)
+        self.state().canonical().map_err(InputError::State)?;
+        // A plain change keeps what a debugger knows about its last stop.
+        self.access(&KEY).drive(|machine| machine.inputs = queued);
+        Ok(())
     }
 
     fn coleco_push_reset(&mut self, changes: &[(Time, bool)]) -> Result<(), InputError> {
@@ -191,12 +230,9 @@ impl ColecoExt for System<Coleco> {
         for &(at, held) in changes {
             queued.insert(queue_tick(at, cut)?, held)?;
         }
-        self.access(&KEY)
-            .admit(|machine| {
-                machine.reset = queued;
-                Ok(())
-            })
-            .map_err(InputError::State)
+        self.state().canonical().map_err(InputError::State)?;
+        self.access(&KEY).drive(|machine| machine.reset = queued);
+        Ok(())
     }
 
     fn coleco_controller(&self, connector: ControllerPort) -> ControllerKind {
@@ -224,6 +260,61 @@ impl ColecoExt for System<Coleco> {
         X::Obs: Rewind,
     {
         run::run_with_output(self, exec, target, recovery, output)
+    }
+
+    fn run_coleco_stoppable<O, R, S>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        workspace: StopWorkspace<'_, Machine>,
+        output: &mut S,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+        S: Retain,
+    {
+        let mut stops = Stops { sink: output };
+        run_stoppable(self, &KEY, inspect, target, workspace, &mut stops)
+    }
+
+    fn coleco_edit_registers(
+        &mut self,
+        changes: &[(DebugRegister, u64)],
+    ) -> Result<(), DebugPokeError> {
+        self.state()
+            .canonical()
+            .map_err(|_| DebugPokeError::Unavailable)?;
+        self.machine().cpu.debug_validate_registers(changes)?;
+        self.access(&KEY)
+            .drive(|machine| machine.cpu.debug_apply_registers(changes));
+        Ok(())
+    }
+
+    fn coleco_instruction_address(&self) -> u16 {
+        let ends = self.receipts().instruction_end_announced(CPU);
+        let machine = self.machine();
+        let next = machine.cpu_registers().pc;
+        machine.cpu.debug_location(ends).unwrap_or(next)
+    }
+
+    fn coleco_write_ram(&mut self, writes: &[(Storage, usize, u8)]) -> Result<(), StateError> {
+        self.state().canonical()?;
+        let board = &self.machine().board;
+        let fits = |&(storage, offset, _): &(Storage, usize, u8)| {
+            matches!(storage, Storage::Ram | Storage::ModuleRam)
+                && board
+                    .storage(storage)
+                    .is_some_and(|bytes| offset < bytes.len())
+        };
+        if !writes.iter().all(fits) {
+            return Err(StateError::InvalidScalar);
+        }
+        self.access(&KEY).drive(|machine| {
+            for &(storage, offset, byte) in writes {
+                machine.board.poke_ram(storage, offset, byte);
+            }
+        });
+        Ok(())
     }
 
     fn coleco_field_target(&self) -> Option<FieldTarget> {
