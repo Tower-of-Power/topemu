@@ -20,13 +20,16 @@ parsing. Two details stay open:
 - whether the last byte, which is the command byte, counts as room for a
   transfer;
 - what a transmit length of `0x40`, `0x80` or `0xC0` does. These are not
-  escape codes, and their length field is zero.
+  escape codes, and their length field is zero;
+- whether the command of a transfer still goes out after the reset flag of
+  its transmit length reset the device.
 
 ## Current code path
 
 `top_joybus::parse` ends the frame area before the command byte and treats
-those three values as a transfer that sends no bytes.
+those three values as a transfer that sends no bytes. `top_joybus::run` sends
+no command after a reset flag.
 
 ## How to settle
 
-The disassembly the page cites answers both. Ticket R-SPEC-PIF reads it.
+The disassembly the page cites answers all of them. Ticket R-SPEC-PIF reads it.
