@@ -28,6 +28,7 @@
 //! | [`table`] | form of every opcode, register field and `LOCK` rules |
 //! | [`mod@fetch`] | instruction fetch through the code segment |
 //! | [`mod@decode`] | instruction decoder |
+//! | [`disasm`] | text of one instruction |
 //! | [timing] | instruction clocks, bus and prefetch |
 //!
 //! # Register map
@@ -486,6 +487,7 @@ pub mod access;
 mod bus;
 pub mod decode;
 pub mod descriptor;
+pub mod disasm;
 pub mod exception;
 pub mod fetch;
 pub mod paging;
@@ -496,6 +498,7 @@ pub mod timing;
 pub use access::{Fault, Intent, Port};
 pub use bus::{Bus, Cycle, Purpose, Reply, cycles};
 pub use decode::{Instruction, Source, Stop, decode};
+pub use disasm::{Line, disassemble};
 pub use exception::Exception;
 pub use fetch::fetch;
 pub use regs::{Mode, Registers, Seg, Segment};
