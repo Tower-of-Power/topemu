@@ -186,11 +186,15 @@ impl Port {
     }
 
     /// The state the boot ROM leaves the internal part in: enabled for
-    /// writes. `single-source (Mesen2)` (U-4375).
+    /// writes, `single-source (Mesen2)` (U-4375), and with the owner's data
+    /// protected if the cartridge does not ask otherwise.
     #[must_use]
-    pub const fn after_boot() -> Self {
+    pub const fn after_boot(protect: bool) -> Self {
         let mut port = Self::new();
         port.flags |= FLAG_WRITE_ENABLED;
+        if protect {
+            port.flags |= FLAG_PROTECT;
+        }
         port
     }
 
