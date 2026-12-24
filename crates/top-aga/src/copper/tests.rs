@@ -119,7 +119,7 @@ impl Bench {
         loop {
             let (slot, line, write) = self.step();
             writes.extend(write);
-            if line == last && slot.clock == slot.last() {
+            if line == last && slot.clock == slot.last {
                 return writes;
             }
         }

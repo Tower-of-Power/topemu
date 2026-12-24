@@ -31,7 +31,7 @@ fn vertical_blank_requests_on_the_first_refresh_for_line_zero() {
             if edge.field {
                 assert_eq!(raised, INT_VERTB);
                 assert_eq!((beam.line, beam.clock), (0, LINE_CHANGE));
-                assert_eq!(slot.clock, slot.last());
+                assert_eq!(slot.clock, slot.last);
                 assert_eq!(strobe, Some(Reg::STREQU));
                 requests += 1;
             } else {
