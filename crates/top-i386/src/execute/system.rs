@@ -80,6 +80,7 @@ use crate::regs::{
     Registers, TableRegister,
 };
 use crate::table::Map;
+use crate::timing::Case;
 use crate::translate::TEST_DATA;
 
 /// Busy bit of a task state segment, in the access byte.
@@ -89,6 +90,8 @@ const STATUS_WORD: u32 = CR0_MP | CR0_EM | CR0_TS;
 const CR0_WRITABLE: u32 = CR0_PE | STATUS_WORD | CR0_ET | CR0_PG;
 /// Bits of the upper descriptor half that `LAR` gives.
 const RIGHTS: u32 = 0x00f0_ff00;
+/// Bit of the upper descriptor half that makes the limit count pages.
+const GRANULAR: u32 = 1 << 23;
 /// Bits of a table base that a 16-bit load gives.
 const NARROW_BASE: u32 = 0x00ff_ffff;
 
@@ -265,6 +268,9 @@ impl<B: Bus> Execution<'_, '_, B> {
         let found = self.look_up(selector, accepts)?;
         self.set_zero(found.is_some());
         if let Some(descriptor) = found {
+            if limit && descriptor.high & GRANULAR != 0 {
+                self.case = Case::Pages;
+            }
             let value = if limit {
                 descriptor.limit()
             } else {

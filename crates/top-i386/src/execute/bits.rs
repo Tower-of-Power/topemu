@@ -240,12 +240,18 @@ impl<B: Bus> Execution<'_, '_, B> {
         let src = self.place(width, Intent::Read)?;
         let value = self.load(src, width);
         if value == 0 {
+            self.units = width.bits();
             self.registers.eflags = logic(self.registers.eflags, 0, width).flags;
         } else {
             let index = if reverse {
                 value.ilog2()
             } else {
                 value.trailing_zeros()
+            };
+            self.units = if reverse {
+                width.bits() - 1 - index
+            } else {
+                index
             };
             self.store(Target::Register(self.field()), index, width);
             self.registers.eflags = scan_flags(self.registers.eflags, value, index, reverse, width);

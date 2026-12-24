@@ -26,9 +26,10 @@
 //!    tables, task state segments and page tables, are not (`inferred`,
 //!    U-4736).
 //!
-//! # Not here yet
+//! 6. **Clocks**: an instruction leaves in `case` and `units` what its count
+//!    in [`crate::timing`] depends on. The rest of the count passes when it is
+//!    complete.
 //!
-//! The clocks count bus cycles only; instruction clocks have their own ticket.
 //! [`Step::Missing`] is for an instruction that no part takes, a defect of this
 //! crate.
 
@@ -46,9 +47,11 @@ mod strings;
 mod system;
 mod task;
 
+use core::mem;
+
 use top_x86::{CF, OF, PF, SF, Width, ZF};
 
-use crate::access::{Fault, Intent, Port, Span};
+use crate::access::{Fault, Intent, Mark, Port, Span};
 use crate::bus::{Bus, Purpose};
 use crate::census::Feature;
 #[cfg(feature = "census")]
@@ -58,8 +61,9 @@ use crate::decode::{Instruction, Place};
 use crate::exception::Exception;
 use crate::fetch::fetch;
 use crate::paging::Access;
-use crate::regs::{Registers, Seg};
+use crate::regs::{Mode, Registers, Seg};
 use crate::table::Map;
+use crate::timing::{self, Case, Source};
 use crate::translate::{Tlb, translate};
 
 /// What one call of [`step`] did.
@@ -76,6 +80,7 @@ pub(crate) enum Step {
     Interrupt {
         vector: u8,
         next: u32,
+        source: Source,
         #[cfg(feature = "census")]
         instruction: Instruction,
     },
@@ -88,7 +93,11 @@ pub(crate) enum Step {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Exit {
     Fault(Fault),
-    Interrupt { vector: u8, next: u32 },
+    Interrupt {
+        vector: u8,
+        next: u32,
+        source: Source,
+    },
     Missing(Feature),
 }
 
@@ -156,6 +165,12 @@ struct Execution<'a, 'b, B: Bus> {
     effect: Effect,
     /// Data breakpoints that its operands hit, as bits of `DR6`.
     hits: u32,
+    /// Row of the count table.
+    case: Case,
+    /// Units for which the row has a count.
+    units: u32,
+    /// Not the last element of a repeated instruction.
+    more: bool,
 }
 
 /// Fetch and execute the instruction at `CS:EIP`. The effect counts for
@@ -167,10 +182,16 @@ pub(crate) fn step<B: Bus>(
     tlb: &mut Tlb,
     port: &mut Port<'_, B>,
 ) -> (Step, Effect, u32) {
+    let follows = mem::take(&mut port.follows);
     let instruction = match fetch(registers, tlb, port) {
         Ok(instruction) => instruction,
         Err(fault) => return (Step::Fault(fault), Effect::None, 0),
     };
+    if follows {
+        port.aside(|port| port.idle(instruction.components.into()));
+    }
+    let mark = port.mark();
+    let protected = registers.mode() == Mode::Protected;
     #[cfg(feature = "census")]
     let before = *registers;
     #[cfg(feature = "census")]
@@ -182,6 +203,9 @@ pub(crate) fn step<B: Bus>(
         instruction,
         effect: Effect::None,
         hits: 0,
+        case: Case::Usual,
+        units: 0,
+        more: false,
     };
     let locked = execution.locked();
     if locked {
@@ -193,16 +217,30 @@ pub(crate) fn step<B: Bus>(
     }
     let step = match result {
         Ok(()) => {
+            execution.settle(mark, protected);
             #[cfg(feature = "census")]
             execution
                 .port
                 .note(|| Note::Instruction(&before, execution.registers, &instruction));
             Step::Done
         }
-        Err(Exit::Fault(fault)) => Step::Fault(fault),
-        Err(Exit::Interrupt { vector, next }) => Step::Interrupt {
+        Err(Exit::Fault(fault)) => {
+            if matches!(execution.case, Case::Switch(..)) {
+                // The new task raised it: the switch is complete.
+                execution.settle(mark, protected);
+            } else if fault.exception == Exception::Bounds {
+                execution.port.spent = execution.port.used(mark);
+            }
+            Step::Fault(fault)
+        }
+        Err(Exit::Interrupt {
             vector,
             next,
+            source,
+        }) => Step::Interrupt {
+            vector,
+            next,
+            source,
             #[cfg(feature = "census")]
             instruction,
         },
@@ -268,6 +306,22 @@ impl<B: Bus> Execution<'_, '_, B> {
             // The rest moves data or computes.
             _ => self.data(),
         }
+    }
+
+    /// Let the clocks of the instruction pass that its bus cycles did not use.
+    fn settle(&mut self, mark: Mark, protected: bool) {
+        let Some(clocks) = timing::instruction(&self.instruction, self.case, protected) else {
+            return;
+        };
+        let mut count = clocks.variable(self.units, self.port.splits());
+        if !self.more {
+            count += clocks.constant(&self.instruction);
+        }
+        if self.more {
+            self.port.spent = self.port.used(mark).saturating_sub(count);
+        }
+        self.port.settle(mark, count);
+        self.port.follows = clocks.next;
     }
 
     /// Whether the instruction keeps the bus from its first access to its last.

@@ -5,6 +5,7 @@ use super::super::{Step, step};
 use super::*;
 use crate::access::Port;
 use crate::bus::{Purpose, Reply};
+use crate::cpu::Cpu;
 use crate::exception::Exception;
 use crate::regs::{CR0_PE, IF, IOPL, VM};
 use top_x86::{AF, CF, OF, PF, SF};
@@ -661,4 +662,53 @@ fn a_task_without_a_port_bitmap_opens_no_port() {
     b.r.tr.access = 0x83;
     b.faults(Exception::GeneralProtection);
     assert_eq!(b.ram.accesses, 0);
+}
+
+#[test]
+fn clocks_of_a_port_that_the_bitmap_opens() {
+    for (code, open, mapped_clocks) in [
+        (&[0xe4, 0x40][..], 6, 26),
+        (&[0xec], 7, 27),
+        (&[0xe6, 0x40], 4, 24),
+        (&[0xee], 5, 25),
+        // INSB and OUTSB, alone and for one element.
+        (&[0x6c], 9, 29),
+        (&[0x6e], 8, 28),
+        (&[0xf3, 0x6c], 13, 33),
+        (&[0xf3, 0x6e], 11, 31),
+    ] {
+        for (flags, clocks) in [(0, mapped_clocks), (IOPL, open), (VM | IOPL, mapped_clocks)] {
+            let mut b = mapped(code, 0x40, 0x20);
+            b.r.eflags |= flags;
+            b.r.gpr[gpr::ECX] = 1;
+            assert_eq!(b.clocks(), clocks, "{code:x?} {flags:x}");
+        }
+    }
+}
+
+#[test]
+fn a_repeated_port_string_pays_for_the_bitmap_once() {
+    // REP INSB: 27+6n clocks, of which the first element takes its 8 of bus
+    // cycles.
+    let mut b = mapped(&[0xf3, 0x6c], 0x40, 0x20);
+    b.r.gpr[gpr::ECX] = 3;
+    let mut cpu = Cpu::reset();
+    cpu.registers = b.r;
+    let clocks = [(); 3].map(|()| {
+        let mut port = Port::new(&mut b.ram);
+        cpu.step(&mut port, false);
+        port.clock()
+    });
+    assert_eq!((clocks[0], clocks.iter().sum::<u32>()), (8, 27 + 3 * 6));
+}
+
+#[test]
+fn an_odd_word_input_has_one_star() {
+    // INSW from port 41h to ES:[101h], then with the bitmap.
+    for (flags, clocks) in [(IOPL, 9 + 2), (0, 29 + 4)] {
+        let mut b = mapped(&[0x6d], 0x41, 0x20);
+        b.r.eflags |= flags;
+        b.r.gpr[gpr::EDI] = 0x101;
+        assert_eq!(b.clocks(), clocks);
+    }
 }

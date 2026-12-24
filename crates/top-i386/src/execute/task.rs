@@ -70,7 +70,10 @@ use crate::census::{Far, Note};
 use crate::descriptor::{Descriptor, Kind, Selector};
 use crate::exception::Exception;
 use crate::paging::Access;
-use crate::regs::{CR0_PG, CR0_TS, DR7_LOCAL, FLAGS_DEFINED, FLAGS_ONES, NT, Seg, Segment, VM};
+use crate::regs::{
+    CR0_PG, CR0_TS, DR7_LOCAL, FLAGS_DEFINED, FLAGS_ONES, Mode, NT, Seg, Segment, VM,
+};
+use crate::timing::{Case, Task};
 
 /// What switches the task.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -224,7 +227,9 @@ impl<B: Bus> Execution<'_, '_, B> {
         let level = self.registers.cpl();
         let external = |exit| with_external(exit, switch.external);
         let plan = self.plan(entry, selector, switch.cause).map_err(external)?;
+        let from = self.kind(plan.old.wide);
         let local = self.commit(&plan, switch);
+        self.case = Case::Switch(from, self.kind(plan.new.wide));
         #[cfg(feature = "census")]
         if let Some((_, descriptor)) = entry {
             let kind = match switch.cause {
@@ -239,6 +244,15 @@ impl<B: Bus> Execution<'_, '_, B> {
         }
         self.load_segments(local).map_err(external)?;
         self.arrive(&plan, switch)
+    }
+
+    /// The kind of the current task, by the format of its segment.
+    fn kind(&self, wide: bool) -> Task {
+        match self.registers.mode() {
+            Mode::Virtual8086 => Task::Virtual,
+            _ if wide => Task::Wide,
+            _ => Task::Narrow,
+        }
     }
 
     /// Every check that belongs to the old task.

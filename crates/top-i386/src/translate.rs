@@ -257,7 +257,7 @@ fn frame<B: Bus>(
             return Ok(frame);
         }
     }
-    let entry = port.locked(|port| walk(cr3, port, linear, access))?;
+    let entry = port.aside(|port| port.locked(|port| walk(cr3, port, linear, access)))?;
     tlb.insert(linear, entry);
     Ok(entry.frame)
 }

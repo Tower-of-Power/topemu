@@ -547,3 +547,52 @@ fn only_level_0_returns_to_virtual_8086_mode() {
     assert_eq!((b.r.mode(), b.r.level), (Mode::Protected, 3));
     assert_eq!(b.r.gpr[gpr::ESP], 0x100c);
 }
+
+#[test]
+fn clocks_of_far_transfers() {
+    let pointer = |mut b: Bench, field: u8, selector: u16| {
+        b.code(&[0xff, 0x06 | field << 3, 0x40, 0]);
+        b.poke(DATA, 0x40, u32::from(selector) << 16 | 0x0300, Width::Dword);
+        b.clocks()
+    };
+    for (call, field, counts) in [(true, 3, [42, 46, 64, 68]), (false, 5, [31, 31, 53, 49])] {
+        let direct = || transfer(call, TARGET, 0, CODE_SEGMENT);
+        let gate = || {
+            let mut b = transfer(call, GATE, 0, CODE_SEGMENT);
+            b.gate(ENTRY, TARGET, 0x0444, 0x84, 0);
+            b
+        };
+        let found = [
+            direct().clocks(),
+            pointer(direct(), field, TARGET),
+            gate().clocks(),
+            pointer(gate(), field, GATE),
+        ];
+        assert_eq!(found, counts);
+    }
+    for (parameters, direct, memory) in [(0, 98, 102), (1, 114, 118), (3, 130, 134)] {
+        let b = || inner(false, false, parameters, 0);
+        assert_eq!(b().clocks(), direct);
+        assert_eq!(pointer(b(), 3, GATE | 3), memory);
+    }
+}
+
+#[test]
+fn clocks_of_far_returns() {
+    let same = || {
+        let mut b = returning(0, &[0x0300, TARGET], 0);
+        b.segment(TARGET, 0x1000, 0x0fff, CODE_SEGMENT);
+        b
+    };
+    assert_eq!(same().clocks(), 36);
+    assert_eq!(outward(OUTER | 3, at(3, DATA_SEGMENT)).clocks(), 72);
+    let mut b = same();
+    b.code(&[0xcf]);
+    assert_eq!(b.clocks(), 42);
+    let mut b = outward(OUTER | 3, at(3, DATA_SEGMENT));
+    b.code(&[0xcf]);
+    // The slot of the flags holds no NT.
+    b.poke(STACK, 0x1004, 2, Width::Word);
+    assert_eq!(b.clocks(), 86);
+    assert_eq!(virtual_frame(0).clocks(), 113);
+}

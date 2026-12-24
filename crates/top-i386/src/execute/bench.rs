@@ -246,6 +246,14 @@ impl Bench {
         step(&mut self.r, &mut self.tlb, &mut Port::new(&mut self.ram)).0
     }
 
+    /// Run one instruction that must complete, and give its clocks.
+    pub fn clocks(&mut self) -> u32 {
+        let mut port = Port::new(&mut self.ram);
+        let step = step(&mut self.r, &mut self.tlb, &mut port).0;
+        assert_eq!(step, Step::Done);
+        port.clock()
+    }
+
     /// Run one instruction that must complete.
     pub fn done(&mut self) {
         assert_eq!(self.step(), Step::Done);
