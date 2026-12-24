@@ -104,7 +104,8 @@ pub fn checksum(boot_code: &[u8; BOOT_CODE_BYTES], seed: u8) -> u64 {
             add(&mut state[13], after.rotate_right(after & 31));
             state[10] = fold(state[10].wrapping_add(own), after, round);
             state[11] = fold(state[11] ^ own, after, round);
-            add(&mut state[12], state[8] ^ own);
+            let mixed = state[8] ^ own;
+            add(&mut state[12], mixed);
         }
         before = own;
     }
