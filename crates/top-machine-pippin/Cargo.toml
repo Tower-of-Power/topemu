@@ -24,9 +24,6 @@ top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
 top-via6522 = { path = "../top-via6522" }
 
-[dev-dependencies]
-top-scsi = { path = "../top-scsi" }
-
 [package.metadata.top-arch]
 layer = "machine"
 deps = ["top-adb", "top-core", "top-cuda", "top-mesh", "top-pippin", "top-ppc", "top-scsi-cdrom", "top-time", "top-via6522"]
