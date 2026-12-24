@@ -86,7 +86,7 @@ When manuals are silent or incomplete:
   that a hardware test should confirm later. It never blocks implementation
   when an emulator already models the behaviour.
 
-Reference emulators (owner, 2026-12-09; Neo Geo CD row added by the orchestrator under the owner's delegation, 2026-12-11; Neo Geo Pocket and NES / Famicom / Famicom Disk System rows added the same way, 2026-12-17; Atari 2600 row added the same way, 2026-12-17; Neo Geo AES / MVS cartridge row added the same way, 2026-12-17; Game Boy row added the same way, 2026-12-17; 3DO row added the same way, 2026-12-20, #423; Atari Lynx row added the same way, 2026-12-20, #375; SNES / Super Famicom row added the same way, 2026-12-20, #677; Atari Jaguar row added the same way, 2026-12-21, #528; Atari 5200 and 7800 rows added the same way, 2026-12-21, #441 and #538; Game Boy Advance row added the same way, 2026-12-21, #459; ColecoVision row added the same way, 2026-12-24, #2818):
+Reference emulators (owner, 2026-12-09; Neo Geo CD row added by the orchestrator under the owner's delegation, 2026-12-11; Neo Geo Pocket and NES / Famicom / Famicom Disk System rows added the same way, 2026-12-17; Atari 2600 row added the same way, 2026-12-17; Neo Geo AES / MVS cartridge row added the same way, 2026-12-17; Game Boy row added the same way, 2026-12-17; 3DO row added the same way, 2026-12-20, #423; Atari Lynx row added the same way, 2026-12-20, #375; SNES / Super Famicom row added the same way, 2026-12-20, #677; Atari Jaguar row added the same way, 2026-12-21, #528; Atari 5200 and 7800 rows added the same way, 2026-12-21, #441 and #538; Game Boy Advance row added the same way, 2026-12-21, #459; ColecoVision row added the same way, 2026-12-24, #2818; FM Towns Marty row proposed 2026-12-24, #3207):
 
 | Scope | Reference | Then compare with |
 |---|---|---|
@@ -113,6 +113,7 @@ Reference emulators (owner, 2026-12-09; Neo Geo CD row added by the orchestrator
 | Game Boy Advance (ARM7TDMI, PPU, sound, DMA, timers, SIO, cartridge saves and GPIO, e-Reader) | [NanoBoyAdvance](https://github.com/nba-emu/NanoBoyAdvance) ([`55b5cf0ae3d929582ac5bfd486558173502b8354`](https://github.com/nba-emu/NanoBoyAdvance/commit/55b5cf0ae3d929582ac5bfd486558173502b8354)). Primary documentation: [GBATEK](https://problemkaputt.de/gbatek.htm) (no$gba 3.06 text, snapshot SHA-256 `d22096bb7a35d5ada5f345c9d8e38d011d6e39d7e9292b76d09509579865ac4d`). | Runnable differential oracle: [Mesen2](https://github.com/SourMesen/Mesen2) ([`b9fa69ddc6d0a331fb103fdb5eef6904305703c2`](https://github.com/SourMesen/Mesen2/commit/b9fa69ddc6d0a331fb103fdb5eef6904305703c2)) through [Mesen-for-ai](https://github.com/paulomanrique/mesen-for-ai) ([`3856ee25a00e7afb98b70514f73dd87ccc32a603`](https://github.com/paulomanrique/mesen-for-ai/commit/3856ee25a00e7afb98b70514f73dd87ccc32a603)). Also compare [mGBA](https://github.com/mgba-emu/mgba) ([`c63a312f61a6e48ba3d10b63aa6e9344f0f7801c`](https://github.com/mgba-emu/mgba/commit/c63a312f61a6e48ba3d10b63aa6e9344f0f7801c)), [ares](https://github.com/ares-emulator/ares) ([`99a40a48677075c4b6b120ef69c656fe48fbed98`](https://github.com/ares-emulator/ares/commit/99a40a48677075c4b6b120ef69c656fe48fbed98)), [SkyEmu](https://github.com/skylersaleh/SkyEmu) ([`c40cef7797143a37ae57dc771cd32899e02191f9`](https://github.com/skylersaleh/SkyEmu/commit/c40cef7797143a37ae57dc771cd32899e02191f9)) and MAME ([`043dda967f580d5d926124c2f866b9e5ce46f663`](https://github.com/mamedev/mame/commit/043dda967f580d5d926124c2f866b9e5ce46f663), `src/mame/nintendo/gba.cpp`). The NanoBoyAdvance organisation also publishes the [`hw-test`](https://github.com/nba-emu/hw-test) ROMs, so agreement between the two alone is one voice, not `consensus`. |
 | ColecoVision (board, controllers, cartridge boards, Super Game Module) | [Gearcoleco](https://github.com/drhelius/Gearcoleco) ([`b67899a61853a2c2eae04223e24b966ae075c5b4`](https://github.com/drhelius/Gearcoleco/commit/b67899a61853a2c2eae04223e24b966ae075c5b4)). The video, sound and processor chips keep their existing specifications. | [JollyCV](https://gitlab.com/jgemu/jollycv) (`2f2d856909144d54cd7e6d558d84949d7c4e1ab9`), openMSX ([`4a718ba53c9014aa5b44ae56af87945dca98829f`](https://github.com/openMSX/openMSX/commit/4a718ba53c9014aa5b44ae56af87945dca98829f)) and MAME `coleco` ([`43299ee947b34307404b8c726a19cefd1357d1ad`](https://github.com/mamedev/mame/commit/43299ee947b34307404b8c726a19cefd1357d1ad), `src/mame/coleco/coleco.cpp`). MAME is the reference for the spinner one-shot: the others raise the interrupt when software reads the port, which is not how the board works. |
 | Magnavox Odyssey² / Philips Videopac G7000, C52, G7400 / Brazilian Philips Odyssey (MCS-48, 8244/8245, The Voice, chess module, cartridge boards) | MAME ([`43299ee947b34307404b8c726a19cefd1357d1ad`](https://github.com/mamedev/mame/commit/43299ee947b34307404b8c726a19cefd1357d1ad): `src/mame/philips/odyssey2.cpp`, `src/devices/video/i8244.cpp`, `src/devices/cpu/mcs48/`, `src/devices/bus/odyssey2/`). Processor behaviour comes first from the Intel MCS-48 manual. | O2Hawk, part of [BizHawk](https://github.com/TASEmulators/BizHawk) ([`b477505714cbfb0656f2022e3c904c007dbe2ab1`](https://github.com/TASEmulators/BizHawk/commit/b477505714cbfb0656f2022e3c904c007dbe2ab1), `src/BizHawk.Emulation.Cores/Consoles/Magnavox/Odyssey2`). |
+| FM Towns Marty (386SX, console gate arrays, sprites, YM3438, RF5C68, CD and floppy) | [Geartowns](https://github.com/drhelius/Geartowns) ([`c2fcd462ea2c471ac5675fb8b00b38a5607a2acc`](https://github.com/drhelius/Geartowns/commit/c2fcd462ea2c471ac5675fb8b00b38a5607a2acc)), with the settings [below](#fm-towns-marty-reference-settings-and-sources). Where [fmtowns-tests](https://github.com/drhelius/fmtowns-tests) ([`248c37a0385aa92ca4736249ea8e3d1bfe500ee0`](https://github.com/drhelius/fmtowns-tests/commit/248c37a0385aa92ca4736249ea8e3d1bfe500ee0)) has an expected range, that range is the contract. | [Tsugaru](https://github.com/captainys/TOWNSEMU) ([`778cfd689891dbc055a0403b5ea31cc10bae3410`](https://github.com/captainys/TOWNSEMU/commit/778cfd689891dbc055a0403b5ea31cc10bae3410)), MAME `fmtmarty` ([`938df4c2bfd607a4632619e2fa91a1e5145cda25`](https://github.com/mamedev/mame/commit/938df4c2bfd607a4632619e2fa91a1e5145cda25)) and the [Marty_MiSTer](https://github.com/MiSTer-devel/Marty_MiSTer) core ([`06075787a98427c88db447717e09fb4b066de097`](https://github.com/MiSTer-devel/Marty_MiSTer/commit/06075787a98427c88db447717e09fb4b066de097)). |
 | Cross-system composition (the "tower": MD + CD + 32X together) | ares | the per-system references above |
 
 The per-system reference decides behaviour inside one system. ares decides how
@@ -287,6 +288,30 @@ Cite Atari's period technical documentation by title and revision, and record
 where each copy came from. Period source code follows the
 [original vendor source rule](#original-vendor-source-owner-2026-12-11). Use
 `jaguar` as the knowledge desk platform tag.
+
+### FM Towns Marty reference settings and sources
+
+Take reference traces from the pinned Geartowns revision with these options,
+and record every value with the trace. Three stock defaults have to be changed,
+because `auto` lets a game database choose the machine.
+
+- `geartowns_model=marty` (**`auto` by default**).
+- `geartowns_cpu_clock=16` (**`auto` by default**).
+- `geartowns_main_ram=2` (**`auto` by default**).
+- `geartowns_cdrom_speed=1x`, the speed of the console's drive, and
+  `geartowns_cdrom_fast_forward=Disabled`.
+- `geartowns_floppy_multidrive=Disabled` and `geartowns_save_disk=Disabled`.
+- `geartowns_up_down_allowed=Disabled`, and every volume at `100`.
+
+Geartowns and fmtowns-tests have the same author, so their agreement is one
+voice. A range that the author measured on a console is evidence from hardware.
+Behaviour that only the emulator shows is `single-source (Geartowns)`. The
+memory map of the MiSTer core cites MAME and Tsugaru, so its agreement with
+them on the map is not independent support either.
+
+The [research note](../research/marty/README.md#11-firmware) lists the firmware
+by SHA-1. Record the hashes used with each trace. Firmware is never part of the
+repository. Use `marty` as the knowledge desk platform tag.
 
 ## Original vendor source (owner, 2026-12-11)
 

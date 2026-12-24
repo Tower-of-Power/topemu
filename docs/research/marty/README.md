@@ -448,7 +448,7 @@ suites do not, so the processor can be finished first.
 |---|---|
 | Tsugaru (`captainys/TOWNSEMU`, BSD-3-Clause, `778cfd689891dbc055a0403b5ea31cc10bae3410`) | Independent; CD commands, system software behaviour; has a Marty model |
 | MAME `fmtmarty` (`938df4c2bfd607a4632619e2fa91a1e5145cda25`) | Maps, media hashes; marked not working |
-| `MiSTer-devel/Marty_MiSTer` (GPL-2.0, `06075787a98427c88db447717e09fb4b066de097`) | FPGA core; not read yet |
+| `MiSTer-devel/Marty_MiSTer` (GPL-2.0, `06075787a98427c88db447717e09fb4b066de097`) | FPGA core; read for U-4701, U-4702, U-4704, U-4705 and U-4710. Its memory map cites MAME and Tsugaru, and its wait states are calculated, not measured |
 
 ## Unknowns filed
 
