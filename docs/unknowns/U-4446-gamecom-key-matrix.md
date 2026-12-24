@@ -11,6 +11,6 @@ filed_from: "[Game.com board](../../crates/top-gamecom/src/lib.rs)"
 
 - **Question** — Which port and bit does each Game.com key drive, and which of Power, Reset, Sound, Volume and Contrast reach the microcomputer?
 - **Why it matters** — No key works until the mapping is known.
-- **What the references say** — Community sources list the keys. None gives a port or a bit, and none says whether the reset button, the power switch or the wheels are visible to the program.
-- **How it could be settled** — A research read of the reference emulator, then a board inspection.
-- **Current implementation choice** — `input::Key` names eleven keys and `Inputs::keys` holds them as host-side bits. No port is driven yet.
+- **What the references say** — MAME (commit `43299ee947b3`) selects with P2 and P1 bits 7..2 and senses on P0 and P1 bits 1..0, all active low. Line 15 selects up, down, left, right, menu, pause, sound, A, B and C. With no line selected the first two sense lines are the power key and D. It gives no reading for several selected lines: the ports then keep their last value.
+- **How it could be settled** — A board inspection, or a test program on a console.
+- **Current implementation choice** — `input::sense` follows this map. With several lines low it joins the groups as wires would (`inferred`).
