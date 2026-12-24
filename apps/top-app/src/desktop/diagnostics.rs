@@ -133,10 +133,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
 impl Running {
     pub(super) fn report_log(&self) -> Option<(&Source, &Path)> {
-        self.diagnostic_run
-            .path
-            .as_deref()
-            .map(|path| (&self.source, path))
+        Some((self.locator.file()?, self.diagnostic_run.path.as_deref()?))
     }
 
     fn enable_diagnostics(
@@ -150,7 +147,9 @@ impl Running {
             return Ok(());
         }
         let status = self.diagnostic_status();
-        let key = salt.map(|salt| diagnostic_log::library_key(&self.source, salt));
+        let key = salt
+            .zip(self.locator.file())
+            .map(|(salt, file)| diagnostic_log::library_key(file, salt));
         let board = self.board.short.as_str();
         let title = if self.no_disc {
             self.diagnostic_media.system
@@ -190,7 +189,7 @@ impl Running {
                         } else if let Some(bytes) = &self.patched {
                             Some(crate::games_index::rom_sha1(bytes))
                         } else {
-                            let (bytes, _) = crate::launch::read(&self.source).ok()?;
+                            let (bytes, _) = crate::launch::read(self.locator.file()?).ok()?;
                             (crate::game_key(&bytes) == self.key)
                                 .then(|| crate::games_index::rom_sha1(&bytes))
                         }

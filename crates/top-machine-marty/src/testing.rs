@@ -8,9 +8,10 @@ use top_marty::firmware::Part;
 use top_marty::map::Location;
 use top_marty::memory::{Memory, Roms, Windows};
 use top_marty::pad::{Buttons, Unit};
-use top_marty::rtc::Time;
+use top_marty::rtc::Start;
 use top_marty::system::blank_serial_rom;
 use top_marty::video::output::Colour;
+use top_time::civil::CivilTime;
 
 use crate::board::{Launch, Sink};
 
@@ -115,15 +116,7 @@ pub fn launch(pieces: &[(usize, &Code)]) -> Launch {
     Launch {
         roms: roms.unwrap_or_else(|part| panic!("{part:?}")),
         serial_rom: blank_serial_rom(),
-        time: Time {
-            second: 56,
-            minute: 34,
-            hour: 12,
-            weekday: 4,
-            day: 24,
-            month: 12,
-            year: 26,
-        },
+        clock: Start::Date(CivilTime::Y2000),
         units: [Unit::Console(Buttons::NONE), Unit::Empty],
     }
 }

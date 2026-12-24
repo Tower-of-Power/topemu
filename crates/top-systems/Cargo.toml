@@ -35,6 +35,7 @@ top-machine-gamecom = { path = "../top-machine-gamecom" }
 top-machine-intv = { path = "../top-machine-intv" }
 top-machine-odyssey = { path = "../top-machine-odyssey" }
 top-machine-odyssey2 = { path = "../top-machine-odyssey2" }
+top-machine-pippin = { path = "../top-machine-pippin" }
 top-machine-psx = { path = "../top-machine-psx" }
 top-machine-tdo = { path = "../top-machine-tdo" }
 top-machine-vb = { path = "../top-machine-vb" }

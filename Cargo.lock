@@ -3756,6 +3756,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-hostfloat"
+version = "0.1.0"
+dependencies = [
+ "top-softfloat",
+]
+
+[[package]]
 name = "top-huc6270"
 version = "0.1.0"
 dependencies = [
@@ -4078,10 +4085,12 @@ dependencies = [
 name = "top-machine-marty"
 version = "0.1.0"
 dependencies = [
+ "top-disc",
  "top-i386",
  "top-marty",
  "top-state",
  "top-time",
+ "top-upd71071",
 ]
 
 [[package]]
@@ -4112,6 +4121,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-machine-pippin"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+ "top-core",
+ "top-pippin",
+ "top-ppc",
+ "top-state",
+ "top-time",
+]
+
+[[package]]
 name = "top-machine-psx"
 version = "0.1.0"
 dependencies = [
@@ -4135,9 +4156,16 @@ name = "top-machine-saturn"
 version = "0.1.0"
 dependencies = [
  "top-bus",
+ "top-cdblock",
+ "top-saturn",
+ "top-scsp",
+ "top-scu",
  "top-sh7604",
+ "top-smpc",
  "top-state",
  "top-time",
+ "top-vdp1",
+ "top-vdp2",
 ]
 
 [[package]]
@@ -4221,6 +4249,7 @@ dependencies = [
  "top-msm58321",
  "top-opn2",
  "top-state",
+ "top-time",
  "top-upd71071",
 ]
 
@@ -4364,6 +4393,7 @@ name = "top-msm58321"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -4992,6 +5022,7 @@ dependencies = [
  "top-machine-intv",
  "top-machine-odyssey",
  "top-machine-odyssey2",
+ "top-machine-pippin",
  "top-machine-psx",
  "top-machine-tdo",
  "top-machine-vb",

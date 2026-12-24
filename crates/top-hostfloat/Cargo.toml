@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-hostfloat"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Host binary32 and binary64 behind types that give the same bits on every host, for TopEmu"
+
+[dependencies]
+top-softfloat = { path = "../top-softfloat" }
+
+[lints]
+workspace = true
+
+[package.metadata.top-arch]
+layer = "library"
+deps = ["top-softfloat"]

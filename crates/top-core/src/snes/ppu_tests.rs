@@ -4,11 +4,12 @@
 use crate::snes::WithMachine;
 use alloc::{vec, vec::Vec};
 use top_bus::av::{
-    FieldCut, FieldWriter, FrameSink, Parity, PixelCode, SourceId, SourceLine, SourceSpan, Span,
+    Field, FieldCut, FieldInfo, FieldWriter, FrameSink, Parity, PixelCode, SourceId, SourceLine,
+    SourceSpan, Span,
 };
 use top_sppu::{
-    PixelAspectRatio, SNES_HIRES_PIXEL_ASPECT_RATIO, SNES_PIXEL_ASPECT_RATIO, pixel_bgr555,
-    pixel_brightness, pixel_to_rgb8, scale_bgr555,
+    LayerMask, PixelAspectRatio, SNES_HIRES_PIXEL_ASPECT_RATIO, SNES_PIXEL_ASPECT_RATIO,
+    pixel_bgr555, pixel_brightness, pixel_to_rgb8, scale_bgr555,
 };
 use top_state::file::Directory;
 use top_time::Time;
@@ -709,7 +710,7 @@ fn play_equals_exact_modes_2_to_7_windows_math_hires_and_interlace() {
 
 #[test]
 #[allow(clippy::too_many_lines)]
-fn mixed_256_512_vid2_presentation_8_7_par_and_interlace_weave() {
+fn mixed_256_512_vid2_presentation_8_7_par() {
     // 1. Mixed 256/512 field with mid-line pseudo-hires switch at H=100 (Fixture 7).
     let mut sys = ppu_fixture(&[]);
     {
@@ -838,74 +839,83 @@ fn mixed_256_512_vid2_presentation_8_7_par_and_interlace_weave() {
     assert!(row6[..158].iter().all(|&p| p == [0, 0, 255]));
     assert_eq!(row6[158], [255, 0, 0]);
     assert_eq!(row6[159], [0, 0, 255]);
+}
 
-    // 2. Interlaced weaving: distinct colors per parity preserve the other field's rows!
-    let mut il = ppu_fixture(&[]);
-    il.with_machine(|m| m.ppu_ram.write_cgram_word(0, 0x001f)); // Field 0 = Red
-    il.with_machine(|m| m.write(0x2133, 0x01, 0, false)); // Interlace ON
-    il.with_machine(|m| m.write(0x2100, 0x0f, 0, false));
+#[test]
+fn snes_interlaced_field_presents_one_row_per_line() {
+    let all = LayerMask::ALL;
+    let hidden = LayerMask { main: 0, sub: 0 };
+    for (setini, lines) in [(0x01, 224u16), (0x05, 239)] {
+        let mut sys = ppu_fixture(&[]);
+        sys.with_machine(|m| m.write(0x2133, setini, 0, false));
+        sys.with_machine(|m| m.write(0x2100, 0x0f, 0, false));
+        let mut stage = SnesAvStage::new();
+        let mut present = SnesPresentBuffer::new();
+        let mut doubled = SnesPresentBuffer::new();
+        let mut start = 0;
+        for parity in [Parity::Even, Parity::Odd, Parity::Even] {
+            let field = stage.begin_field(&sys);
+            let rasters = if parity == Parity::Even { 263 } else { 262 };
+            assert_eq!(field.target, Time::snes_master(start + 1364 * rasters));
+            // The backdrop changes along the field, so no two halves are equal.
+            let step = (field.target.edge - start) / 8;
+            for part in 0..8u16 {
+                sys.with_machine(|m| m.ppu_ram.write_cgram_word(0, 0x0421 * (part + 1)));
+                let _ = stage.run_to(
+                    &mut sys,
+                    Time::snes_master(start + step * u64::from(part + 1)),
+                    DebugRequest::default(),
+                    &mut (),
+                );
+            }
+            assert_eq!(
+                stage.run_field(&mut sys, DebugRequest::default(), &mut ()),
+                StopOutcome::Reached(field.target)
+            );
+            start = field.target.edge;
+            let published = stage.finish(&sys).unwrap();
+            assert_eq!(published.video.info.parity, parity);
+            assert!(published.video.info.complete && published.video.info.aligned);
+            // The same lines as a progressive picture are the witness.
+            let progressive = Field {
+                info: FieldInfo {
+                    parity: Parity::Progressive,
+                    ..published.video.info
+                },
+                ..published.video
+            };
+            for mask in [hidden, all] {
+                let native = present.present_field_with_layer_mask(
+                    &published.video,
+                    published.overscan,
+                    mask,
+                    &sys,
+                );
+                let whole = doubled.present_field_with_layer_mask(
+                    &progressive,
+                    published.overscan,
+                    mask,
+                    &sys,
+                );
+                assert_eq!((native.height, native.visible_lines), (lines, lines));
+                assert_eq!((whole.height, whole.visible_lines), (2 * lines, lines));
+                for line in 0..usize::from(lines) {
+                    assert_eq!(present.row(line), doubled.row(2 * line), "line {line}");
+                    assert_eq!(present.row(line), doubled.row(2 * line + 1), "line {line}");
+                }
+            }
+            assert_ne!(present.row(0), present.row(usize::from(lines) - 1));
+        }
 
-    let mut il_stage = SnesAvStage::new();
-    let f0_pred = il_stage.begin_field(&il);
-    assert_eq!(f0_pred.target, Time::snes_master(358_732)); // NTSC interlace Field 0 = 263 lines
-    assert_eq!(
-        il_stage.run_field(&mut il, DebugRequest::default(), &mut ()),
-        StopOutcome::Reached(f0_pred.target)
-    );
-    let f0_pub = il_stage.finish(&il).unwrap();
-    assert_eq!(f0_pub.video.info.parity, Parity::Even);
-    assert!(f0_pub.video.info.complete && f0_pub.video.info.aligned);
-
-    let mut weave = SnesPresentBuffer::new();
-    let info0 = weave.present_field(&f0_pub.video, f0_pub.overscan);
-    assert!(info0.interlaced);
-    assert_eq!(weave.row(0).unwrap()[0], [255, 0, 0]);
-    assert_eq!(weave.row(1).unwrap()[0], [0, 0, 0]);
-
-    // Switch backdrop to Blue for Field 1 (Parity::Odd) and verify Field 0's even rows stay Red!
-    il.with_machine(|m| m.ppu_ram.write_cgram_word(0, 0x7c00));
-    let f1_pred = il_stage.begin_field(&il);
-    assert_eq!(f1_pred.target, Time::snes_master(358_732 + 357_368)); // Field 1 = 262 lines
-    assert_eq!(
-        il_stage.run_field(&mut il, DebugRequest::default(), &mut ()),
-        StopOutcome::Reached(f1_pred.target)
-    );
-    let f1_pub = il_stage.finish(&il).unwrap();
-    assert_eq!(f1_pub.video.info.parity, Parity::Odd);
-    assert!(f1_pub.video.info.complete && f1_pub.video.info.aligned);
-
-    let _ = weave.present_field(&f1_pub.video, f1_pub.overscan);
-    assert_eq!(
-        weave.row(0).unwrap()[0],
-        [255, 0, 0],
-        "Field 0 even row preserved"
-    );
-    assert_eq!(
-        weave.row(1).unwrap()[0],
-        [0, 0, 255],
-        "Field 1 odd row updated"
-    );
-
-    // Re-presenting an Even field (Green) overwrites even rows while preserving Field 1's odd Blue rows!
-    il.with_machine(|m| m.ppu_ram.write_cgram_word(0, 0x03e0));
-    let f2_pred = il_stage.begin_field(&il);
-    assert_eq!(
-        il_stage.run_field(&mut il, DebugRequest::default(), &mut ()),
-        StopOutcome::Reached(f2_pred.target)
-    );
-    let f2_pub = il_stage.finish(&il).unwrap();
-    assert_eq!(f2_pub.video.info.parity, Parity::Even);
-    let _ = weave.present_field(&f2_pub.video, f2_pub.overscan);
-    assert_eq!(
-        weave.row(0).unwrap()[0],
-        [0, 255, 0],
-        "Even row updated to Green"
-    );
-    assert_eq!(
-        weave.row(1).unwrap()[0],
-        [0, 0, 255],
-        "Odd row ownership preserved"
-    );
+        // A field without its last lines shows black there, not older rows.
+        let _ = stage.begin_field(&sys);
+        let _ = stage.run_field(&mut sys, DebugRequest::default(), &mut ());
+        let mut cut = stage.finish(&sys).unwrap().video;
+        cut.lines = &cut.lines[..100];
+        let _ = present.present_field(&cut, lines == 239);
+        assert_ne!(present.row(50).unwrap()[0], [0; 3]);
+        assert_eq!(present.row(200).unwrap()[0], [0; 3]);
+    }
 }
 
 #[test]

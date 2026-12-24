@@ -8,7 +8,7 @@ use top_scu::{Scu, Source, reg};
 use top_smpc::Effect;
 
 use crate::backup::{self, BackupRam};
-use crate::bus::{Access, BusTiming, Width, cost, halves, pulses, undriven};
+use crate::bus::{Access, BusTiming, Width, cost, dma_cost, halves, pulses, undriven};
 use crate::map::{Region, decode};
 use crate::wiring::{self, Line};
 
@@ -346,6 +346,8 @@ fn the_slave_follows_the_blanking_signals() {
     assert_eq!(line(true, false), Some((2, 0x41)));
     assert_eq!(line(false, true), Some((6, 0x43)));
     assert_eq!(line(true, true), Some((6, 0x43)));
+    // The acknowledge cycle may come after the end of the H-blank.
+    assert_eq!([false, true].map(wiring::slave_vector), [0x41, 0x43]);
 }
 
 #[test]
@@ -355,4 +357,32 @@ fn the_smpc_gives_the_master_its_nmi() {
     for effect in [Effect::None, Effect::Master(true), Effect::SystemReset] {
         assert!(!wiring::master_nmi(effect));
     }
+}
+
+#[test]
+fn a_transfer_waits_for_the_halves_of_the_outer_buses() {
+    let price = |address, write, set| {
+        let access = Access {
+            address,
+            width: Width::Long,
+            write,
+        };
+        dma_cost(decode(address), access, set)
+    };
+    for write in [false, true] {
+        assert_eq!(price(0x0600_0000, write, 0), 0);
+        assert_eq!(price(0x05C0_0000, write, 0), 2 * cost::DMA_B_BUS);
+        assert_eq!(price(0x05E0_0000, write, 0), 2 * cost::DMA_B_BUS);
+        assert_eq!(price(0x05A0_0000, write, 0), 2 * cost::DMA_SCSP);
+        assert_eq!(price(0x0580_0000, write, 0), 2 * cost::CD_BLOCK);
+        assert_eq!(price(0x0500_0000, write, 0), 2 * cost::DMA_DUMMY);
+        assert_eq!(price(0x0200_0000, write, 0), 2 * cost::A_BUS);
+    }
+    // The prefetch of a chip select makes no difference here, its waits do.
+    assert_eq!(price(0x0200_0000, false, 0x8000_0000), 2 * cost::A_BUS);
+    assert_eq!(price(0x0400_0000, false, 0x0030), 2 * (cost::A_BUS + 3));
+    assert_eq!(price(0x0400_0000, false, 0x0030 << 16), 2 * cost::A_BUS);
+    // A word to the B-bus is one half.
+    let word = Access::write(0x05C0_0002, Width::Word);
+    assert_eq!(dma_cost(decode(word.address), word, 0), cost::DMA_B_BUS);
 }

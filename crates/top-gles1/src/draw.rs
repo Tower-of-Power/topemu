@@ -8,10 +8,13 @@ use crate::array::{Draw, Fault, Memory};
 use crate::assembly::{Primitive, primitives};
 use crate::client::Client;
 use crate::consts::error;
-use crate::environment::Sample;
-use crate::framebuffer::{DEPTH_MAX, Framebuffer};
+use crate::environment::{Combiners, Sample};
+use crate::fixed::{self, DEPTH_BITS, DEPTH_ONE, rounded};
+use crate::fog::Veil;
+use crate::framebuffer::Framebuffer;
 use crate::interpolate::{Interpolator, Values};
 use crate::limits::TEXTURE_UNITS;
+use crate::output::Output;
 use crate::raster::{Bounds, COVERED};
 use crate::real::{Wide, clamp01, is_positive};
 use crate::sample::{Lod, Sampler};
@@ -29,6 +32,9 @@ struct Stage<'a> {
     context: &'a Context,
     /// Units that are enabled and have a usable texture.
     samplers: [Option<Sampler<'a>>; TEXTURE_UNITS],
+    combiners: Combiners<'a>,
+    veil: Veil,
+    output: Output<'a>,
     bounds: Bounds,
 }
 
@@ -103,11 +109,11 @@ impl Context {
         let [near, far] = self.raster.depth_range.map(Wide::from);
         let depth = Wide::from(clamp01(position[2]));
         let mut values = Values {
-            depth: near.plus(depth.times(far.minus(near))).round(),
-            color: self.current.color,
-            tex_coord: [[F_ZERO; 2]; TEXTURE_UNITS],
+            depth: fixed::depth(near.plus(depth.times(far.minus(near))).round()),
+            color: self.current.color.map(fixed::unit),
+            tex_coord: [[0; 2]; TEXTURE_UNITS],
             // At the eye.
-            fog: self.fog.factor(&[F_ZERO, F_ZERO, F_ZERO, F_ONE]),
+            fog: fixed::unit(self.fog.factor(&[F_ZERO, F_ZERO, F_ZERO, F_ONE])),
         };
         let lods: [Lod; TEXTURE_UNITS] = core::array::from_fn(|unit| {
             let [x, y] = [0, 1].map(|axis| {
@@ -115,6 +121,18 @@ impl Context {
                 texels.times(texels)
             });
             Lod::from_square(if x.is_below(y) { y } else { x })
+        });
+        // The coordinate at the centre of pixel 0 along each axis, and its step to the next one.
+        let paths = core::array::from_fn(|unit| {
+            let texels = stage.samplers[unit].as_ref().map_or([1; 2], Sampler::size);
+            let crop = &crops[unit];
+            [0, 1].map(|axis| {
+                let texels = Wide::from_int(texels[axis]);
+                let step = crop[axis + 2].divided_by(size[axis]);
+                let half = Wide::ONE.divided_by(Wide::from_int(2));
+                let first = crop[axis].plus(half.minus(start[axis]).times(step));
+                [first, step].map(|value| fixed::coord(value.divided_by(texels)))
+            })
         });
         // Every pixel that the rectangle touches.
         let touched = |axis: usize| {
@@ -125,51 +143,49 @@ impl Context {
         let columns = raster::clamped(touched(0), &stage.bounds.x);
         for y in raster::clamped(touched(1), &stage.bounds.y) {
             for x in columns.clone() {
-                let center = [x, y].map(|pixel| {
-                    Wide::from_int(2 * i64::from(pixel) + 1).divided_by(Wide::from_int(2))
+                values.tex_coord = paths.map(|unit: [[i64; 2]; 2]| {
+                    [(x, unit[0]), (y, unit[1])].map(|(pixel, [first, step])| {
+                        first.saturating_add(step.saturating_mul(pixel.into()))
+                    })
                 });
-                for (unit, coord) in values.tex_coord.iter_mut().enumerate() {
-                    let Some(sampler) = &stage.samplers[unit] else {
-                        continue;
-                    };
-                    let (crop, texels) = (&crops[unit], sampler.size());
-                    *coord = [0, 1].map(|axis| {
-                        let along = center[axis].minus(start[axis]);
-                        let texel = along.times(crop[axis + 2]).divided_by(size[axis]);
-                        crop[axis].plus(texel).over(texels[axis])
-                    });
-                }
                 stage.finish(framebuffer, [x, y], &values, COVERED, |_, unit| lods[unit]);
             }
         }
     }
 
-    /// What polygon offset adds to the depth of a polygon (§3.5.2), if it is enabled and the
-    /// polygon has an area.
-    fn depth_offset(&self, corners: &[Window]) -> Option<Wide> {
+    /// What polygon offset adds to the depth of a polygon (§3.5.2), in the format of a
+    /// fragment's depth. It is 0 when it is disabled or the polygon has no area.
+    fn depth_offset(&self, corners: &[Window]) -> i64 {
+        /// More than the whole range of the depth, and too little to overflow.
+        const LIMIT: i64 = 1 << 40;
         if !self.raster.polygon_offset_fill {
-            return None;
+            return 0;
         }
         // Rounding the corners bends the polygon a little, so its largest part speaks for it.
         let triangle = (2..corners.len())
             .map(|last| [corners[0], corners[last - 1], corners[last]])
-            .max_by_key(|triangle| doubled_area(triangle).abs())?;
-        let area = Wide::from_wide_int(doubled_area(&triangle).abs());
-        if area.is_zero() {
-            return None;
+            .max_by_key(|triangle| doubled_area(triangle).abs());
+        let Some(triangle) = triangle else {
+            return 0;
+        };
+        let area = doubled_area(&triangle).abs();
+        if area == 0 {
+            return 0;
         }
         let [x, y] = raster::weight_steps(&triangle).map(|step| {
-            let part = |i: usize| Wide::from_wide_int(step[i]).times(Wide::from(triangle[i].z));
-            part(0).plus(part(1)).plus(part(2)).divided_by(area)
+            let part = |i: usize| Wide::from_int(step[i]).times(Wide::from(triangle[i].z));
+            let whole = part(0).plus(part(1)).plus(part(2));
+            whole.divided_by(Wide::from_int(area))
         });
         let slope = x.times(x).plus(y.times(y)).root();
-        let units = Wide::from(self.raster.polygon_offset_units);
-        let units = units.divided_by(Wide::from_int(DEPTH_MAX.into()));
-        Some(
-            slope
-                .times(Wide::from(self.raster.polygon_offset_factor))
-                .plus(units),
-        )
+        slope
+            .times(Wide::from(self.raster.polygon_offset_factor))
+            .times(Wide::from_int(DEPTH_ONE))
+            .plus(
+                Wide::from(self.raster.polygon_offset_units).times(Wide::from_int(1 << DEPTH_BITS)),
+            )
+            .to_int()
+            .clamp(-LIMIT, LIMIT)
     }
 }
 
@@ -181,8 +197,16 @@ impl<'a> Stage<'a> {
                 let texture = unit.enabled.then(|| textures.get(unit.binding))??;
                 Sampler::new(texture)
             }),
+            combiners: context.combiners(),
+            veil: context.fog.veil(),
+            output: context.output(),
             bounds: context.bounds(framebuffer),
         }
+    }
+
+    /// Which units need texture coordinates.
+    fn units(&self) -> [bool; TEXTURE_UNITS] {
+        self.samplers.each_ref().map(Option::is_some)
     }
 
     /// Take a fragment through the texture units, the fog and the fragment operations.
@@ -202,13 +226,10 @@ impl<'a> Stage<'a> {
                 color: sampler.sample(values.tex_coord[unit], lod(sampler, unit)),
             })
         });
-        let color = self.context.texture_color(values.color, &samples);
-        let mut color = self.context.fog.blend(color, values.fog);
-        if coverage < COVERED {
-            let covered = Wide::from(color[3]).times(Wide::from_int(coverage.into()));
-            color[3] = covered.over(Wide::from_int(COVERED.into()));
-        }
-        self.context.write(framebuffer, at, values.depth, color);
+        let color = self.combiners.color(values.color, &samples);
+        let mut color = self.veil.blend(color, values.fog);
+        color[3] = rounded(color[3] * i64::from(coverage), COVERED.ilog2());
+        self.output.write(framebuffer, at, values.depth, color);
     }
 
     fn point(&self, framebuffer: &mut Framebuffer, vertex: &Processed) {
@@ -219,13 +240,13 @@ impl<'a> Stage<'a> {
         let center = self.context.window(&vertex.clip);
         let width = self.context.point_width(vertex);
         let mut values = Values {
-            depth: center.z,
-            color: vertex.front,
+            depth: fixed::depth(center.z),
+            color: vertex.front.map(fixed::unit),
             tex_coord: vertex.tex_coord.map(|[s, t, _, q]| {
                 let q = Wide::from(q);
-                [s, t].map(|value| Wide::from(value).over(q))
+                [s, t].map(|value| fixed::coord(Wide::from(value).divided_by(q)))
             }),
-            fog: vertex.fog,
+            fog: fixed::unit(vertex.fog),
         };
         let mut emit = |x: i32, y: i32, coverage: u32| {
             if state.point_sprite {
@@ -253,12 +274,13 @@ impl<'a> Stage<'a> {
         let steps = line::weight_steps(&windows);
         let [a, b] = &ends;
         let depth = [windows[0].z, windows[1].z, windows[1].z];
-        let interpolator = Interpolator::new([a, b, b], depth, true);
+        let interpolator = Interpolator::new([a, b, b], depth, true, &steps, self.units());
         let mut emit = |fragment: raster::Fragment, coverage: u32| {
             let raster::Fragment { x, y, weights } = fragment;
             let values = interpolator.at(weights);
             self.finish(framebuffer, [x, y], &values, coverage, |sampler, unit| {
-                sampler.line_lod(&interpolator, weights, &steps, unit)
+                let slopes = interpolator.slopes(weights, values.tex_coord[unit], unit);
+                slopes.map_or(Lod::ZERO, |slopes| sampler.line_lod(&slopes))
             });
         };
         let state = &self.context.raster;
@@ -286,22 +308,24 @@ impl<'a> Stage<'a> {
         let parts: Vec<_> = (2..corners.len())
             .map(|last| {
                 let names = [0, last - 1, last];
-                let depth: [F; 3] = names.map(|i| windows[i].z);
-                (
-                    Interpolator::new(names.map(|i| &corners[i]), depth, front),
-                    raster::weight_steps(&names.map(|i| windows[i])),
+                let windows = names.map(|i| windows[i]);
+                Interpolator::new(
+                    names.map(|i| &corners[i]),
+                    windows.map(|window| window.z),
+                    front,
+                    &raster::weight_steps(&windows),
+                    self.units(),
                 )
             })
             .collect();
         raster::polygon(&windows, &self.bounds, |[_, _, last], fragment| {
-            let (interpolator, steps) = &parts[last - 2];
+            let interpolator = &parts[last - 2];
             let raster::Fragment { x, y, weights } = fragment;
             let mut values = interpolator.at(weights);
-            if let Some(offset) = offset {
-                values.depth = Wide::from(values.depth).plus(offset).round();
-            }
+            values.depth = (values.depth + offset).clamp(0, DEPTH_ONE);
             self.finish(framebuffer, [x, y], &values, COVERED, |sampler, unit| {
-                sampler.lod(interpolator, weights, steps, unit)
+                let slopes = interpolator.slopes(weights, values.tex_coord[unit], unit);
+                slopes.map_or(Lod::ZERO, |slopes| sampler.lod(&slopes))
             });
         });
     }

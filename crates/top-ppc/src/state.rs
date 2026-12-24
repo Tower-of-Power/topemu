@@ -39,6 +39,21 @@ fn reachable(tlb: &Tlb) -> bool {
         .all(|entry| entry.vsid & !SR_VSID == 0 && entry.page & !0x0FFF_F000 == 0)
 }
 
+impl Cpu {
+    /// Everything saved, as it is now.
+    #[must_use]
+    pub const fn state(&self) -> CpuState {
+        CpuState {
+            revision: self.revision,
+            reg: self.reg,
+            itlb: self.itlb,
+            dtlb: self.dtlb,
+            lines: self.lines,
+            transfer: self.transfer,
+        }
+    }
+}
+
 impl Stateful for Cpu {
     type Scalars = CpuState;
     /// The revision of the part.
@@ -51,14 +66,7 @@ impl Stateful for Cpu {
     }
 
     fn save_scalars(&self, out: &mut CpuState) {
-        *out = CpuState {
-            revision: self.revision,
-            reg: self.reg,
-            itlb: self.itlb,
-            dtlb: self.dtlb,
-            lines: self.lines,
-            transfer: self.transfer,
-        };
+        *out = self.state();
     }
 
     fn load_scalars(&mut self, src: &CpuState) {

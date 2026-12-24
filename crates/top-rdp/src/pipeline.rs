@@ -5,6 +5,10 @@
 //! [`Pipeline::execute`] runs a whole command at once. A machine that stops
 //! inside a primitive uses [`Rasterizer::start`] and [`Rasterizer::step`]
 //! with the same parts instead.
+//!
+//! The noise source moves on by the clocks that each of these returns. A
+//! machine adds the clocks between commands with [`crate::Noise::pass`], and
+//! with [`Rasterizer::start`] also those of the command's words.
 
 use crate::command::Opcode;
 use crate::cost;
@@ -17,7 +21,7 @@ use top_state::pod_struct;
 /// `schemas/n64.lock`.
 pub const PIPELINE_CHUNK: [u8; 4] = *b"N6DP";
 /// Version of the layout of [`Pipeline`].
-pub const PIPELINE_VERSION: u16 = 1;
+pub const PIPELINE_VERSION: u16 = 2;
 
 /// Everything between a command word and main memory.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -40,6 +44,7 @@ impl Pipeline {
         }
         let opcode = Opcode::decode(word);
         let clocks = cost::command(opcode);
+        self.rasterizer.noise.pass(u64::from(clocks));
         if self.attributes.apply(opcode, word) {
             return clocks;
         }
@@ -50,13 +55,14 @@ impl Pipeline {
         let Self {
             attributes, tmem, ..
         } = self;
-        clocks
-            + match opcode {
-                Opcode::LoadTlut => attributes.load_tlut(tmem, memory, word),
-                Opcode::LoadBlock => attributes.load_block(tmem, memory, word),
-                Opcode::LoadTile => attributes.load_tile(tmem, memory, word),
-                _ => self.rasterizer.draw(attributes, tmem, memory, words),
-            }
+        let rows = match opcode {
+            Opcode::LoadTlut => attributes.load_tlut(tmem, memory, word),
+            Opcode::LoadBlock => attributes.load_block(tmem, memory, word),
+            Opcode::LoadTile => attributes.load_tile(tmem, memory, word),
+            _ => return clocks + self.rasterizer.draw(attributes, tmem, memory, words),
+        };
+        self.rasterizer.noise.pass(u64::from(rows));
+        clocks + rows
     }
 
     /// Runs a command list. An incomplete last command is ignored.
