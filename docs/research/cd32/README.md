@@ -121,7 +121,7 @@ Akiko is the CD32-specific gate array at `$B80000`. It provides the CD-ROM host 
 | `$30`, `$32` | byte | I²C data and direction for the NVRAM (clock and data on the top two bits) | recalled |
 | `$38` | long | chunky-to-planar: write exactly eight long words (32 chunky pixels of 8 bits), then read up to eight long words, bit plane 0 first. The operating system exposes the register through `GfxBase->ChunkyToPlanarPtr` and requires the caller to own the Blitter | contract official [R14]; the absolute address recalled |
 
-Every `recalled` row is covered by U-4910..U-4919 and must be confirmed from documentation (or, by the owner's baseline rule, by a research-only agent reading the reference emulator) before the chip is implemented. The drive command set (play, seek, read TOC, pause, status, each with a checksum byte) is likewise only known at that level (U-4912).
+Every `recalled` row is covered by U-4910..U-4919 and must be confirmed from documentation or from the reference emulator's behaviour before the chip is implemented. The drive command set (play, seek, read TOC, pause, status, each with a checksum byte) is likewise only known at that level (U-4912).
 
 ### CD drive and media
 
@@ -228,7 +228,7 @@ Named from their documentation only.
 | MAME | BSD-3-Clause / GPL-2.0 per file | Has a CD32 driver; a second opinion on Akiko and the drive |
 | Minimig-AGA (FPGA core) | GPL-3.0 | HDL evidence for AGA behaviour |
 
-Proposed contract (owner's baseline rule): WinUAE's behaviour where hardware knowledge is missing, cross-checked against vAmiga for the OCS subset. Reading either belongs to a research-only agent, never to an implementer.
+Proposed contract (owner's baseline rule): WinUAE's behaviour where hardware knowledge is missing, cross-checked against vAmiga for the OCS subset. Either may be read by whoever implements the part; no code is copied ([CLEAN-ROOM.md](../../process/CLEAN-ROOM.md)).
 
 ## Open questions
 
