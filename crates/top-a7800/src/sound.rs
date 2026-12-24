@@ -273,7 +273,7 @@
 //! 7. [MAME at 492ba87b59](https://github.com/mamedev/mame/tree/492ba87b59b1c76884736f05c209c36cf4d59270),
 //!    `src/mame/atari/a7800.cpp:1433`, `src/devices/bus/a7800/rom.cpp`.
 //!
-//! These notes were authored on the research side of the clean-room process.
+//! These notes are research written under the clean-room policy.
 
 use top_cart::a7800::{BoardConfig, Irq, Pokey as Fit};
 use top_pokey::{AudioOutput, DebugView, Pokey, PokeyState};

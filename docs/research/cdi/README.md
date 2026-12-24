@@ -335,7 +335,7 @@ file-system reader for the content layer.
 MAME, CDi_MiSTer and zcdi share one line of cartridge decoder work \[E2], so
 their agreement there counts as one witness. The MiSTer quirks list is the only
 published set of hardware-checked observations found; it is documentation, and
-a research agent may read it in full later. No reference emulator's source was
+it can be read in full later. No reference emulator's source was
 opened for this note.
 
 ## Needs a hardware owner

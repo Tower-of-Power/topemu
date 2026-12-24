@@ -368,7 +368,7 @@
 //! overclocking and run-ahead. There were no emulator runs, hardware traces
 //! or snes9x observations in this pass. snes9x remains black-box only.
 //! No vendor source was consulted and no firmware contents were reproduced.
-//! The Stage 1 author may not implement #928.
+//! The Stage 1 author may also implement #928.
 //!
 //! # Fixture list
 //!

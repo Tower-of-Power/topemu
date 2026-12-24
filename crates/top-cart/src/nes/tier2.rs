@@ -1262,7 +1262,7 @@
 //! 5. **`NESdev` Wiki — Corpus-Pinned Tier-2 Mappers**, <https://www.nesdev.org/wiki/TxSROM>, <https://www.nesdev.org/wiki/TQROM>, <https://www.nesdev.org/wiki/INES_Mapper_180>, <https://www.nesdev.org/wiki/INES_Mapper_078>, and <https://www.nesdev.org/wiki/Action_53_mapper>.
 //! 6. **`NESdev` Wiki — Commercial Licensed Tier-2 Mappers**, <https://www.nesdev.org/wiki/INES_Mapper_018>, <https://www.nesdev.org/wiki/INES_Mapper_032>, <https://www.nesdev.org/wiki/INES_Mapper_033>, <https://www.nesdev.org/wiki/INES_Mapper_048>, <https://www.nesdev.org/wiki/RAMBO-1>, <https://www.nesdev.org/wiki/INES_Mapper_065>, <https://www.nesdev.org/wiki/Sunsoft_4>, <https://www.nesdev.org/wiki/INES_Mapper_070>, <https://www.nesdev.org/wiki/VRC1>, <https://www.nesdev.org/wiki/NINA-03_and_NINA-06>, <https://www.nesdev.org/wiki/INES_Mapper_080>, <https://www.nesdev.org/wiki/INES_Mapper_087>, <https://www.nesdev.org/wiki/INES_Mapper_088>, <https://www.nesdev.org/wiki/INES_Mapper_093>, <https://www.nesdev.org/wiki/INES_Mapper_094>, <https://www.nesdev.org/wiki/INES_Mapper_113>, <https://www.nesdev.org/wiki/INES_Mapper_140>, <https://www.nesdev.org/wiki/INES_Mapper_152>, <https://www.nesdev.org/wiki/INES_Mapper_154>, <https://www.nesdev.org/wiki/INES_Mapper_184>, <https://www.nesdev.org/wiki/INES_Mapper_207>, <https://www.nesdev.org/wiki/INES_Mapper_210>, and <https://www.nesdev.org/wiki/INES_Mapper_232>.
 //! 7. **`NESdev` Forums — `TC0690` and `RAMBO-1` Hardware Investigations**, <https://forums.nesdev.org/viewtopic.php?t=12465> (Taito `TC0690` scanline IRQ delay) and `RAMBO-1` decapping/logic-analyzer prescaler studies linked from <https://www.nesdev.org/wiki/RAMBO-1>.
-//! 8. **`TopEmu` Clean-Room Policy**, `docs/process/CLEAN-ROOM.md:1-130` (two-stage pipeline, Mesen2 NES reference baseline, confidence levels).
+//! 8. **`TopEmu` Clean-Room Policy**, `docs/process/CLEAN-ROOM.md` (research, spec, then code; no copied code; Mesen2 NES reference baseline; confidence levels).
 //! 9. **Holy Mapperel v0.02** (Damian Yerrick / pinobatch), <https://github.com/pinobatch/holy-mapperel/releases/tag/v0.02>, pinned digests in `corpus/testroms/nes.sha256:4-46`.
 //! 10. **`TopEmu` NES Tier-1 Board Contract & Staged Loader (`S-NES-BOARD`, `#513`)**, `crates/top-cart/src/nes/mod.rs:113-132,317-489,870-965` and `crates/top-cart/src/nes/loader.rs:650-867`.
 //! 11. **`TopEmu` NES Compatibility & Static Board Census (`#672`)**, `docs/compatibility/nes.md:11-70`.
@@ -1288,9 +1288,9 @@
 //!   ares `f14ca4059b788e1f8e57ccafa98d70b0bdfcb558`), public `NESdev` Wiki
 //!   hardware documentation, and Xicor `X24C01`/`X24C02` datasheets. Per
 //!   `docs/process/CLEAN-ROOM.md`, whoever authored this Stage 1 specification
-//!   (`gemini-4-neon`) must not implement Stage 2 (`I-NES-BOARD2`, `#848`);
-//!   an independent Stage 2 implementer works strictly from this specification
-//!   and tests without opening reference emulator source.
+//!   (`gemini-4-neon`) may also implement Stage 2 (`I-NES-BOARD2`, `#848`).
+//!   The implementation is written from this specification and tests, and
+//!   copies no reference emulator source.
 //! - **Mapper `148` (issue `#2131`):** Written from references 15 and 16 only.
 //!   No emulator source was opened for this board.
 //! - **Mappers `13`, `89`, `97` and `185` (issue `#2131`):** Written by

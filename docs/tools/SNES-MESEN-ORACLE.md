@@ -8,12 +8,12 @@ and API paths. The results characterize the oracle's output.
 
 ## Clean-room boundary
 
-- **Stage 1 only.** Research tasks may inspect Mesen2 source and run the
-  oracle. They can provide behavioral specifications in their own words and
+- **Research.** Anyone may inspect Mesen2 source and run the oracle, SNES
+  implementers included. Write behavioral specifications in our own words and
   record fixture hashes, observations, and digests.
-- **Stage 2 isolation.** SNES implementers never open Mesen2 source or run the
-  oracle. They work from TopEmu's hardware specifications, tests, and
-  pre-recorded evidence. See [CLEAN-ROOM.md](../process/CLEAN-ROOM.md).
+- **Implementation.** Work from TopEmu's hardware specifications, tests, and
+  recorded evidence. Never copy or transliterate Mesen2 source. See
+  [CLEAN-ROOM.md](../process/CLEAN-ROOM.md).
 - **Media.** Qualification used only project-authored cartridge fixtures. The
   SPC700 ran the IPL built into Mesen. No external IPL or commercial media was
   supplied. Record fixture hashes and keep ROMs, emulator binaries, and raw

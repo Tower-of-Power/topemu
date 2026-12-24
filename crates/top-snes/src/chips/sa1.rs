@@ -720,7 +720,7 @@
 //! deterministic zero-filled RAM, with no runtime traces collected. snes9x was
 //! treated strictly as a black-box secondary note and excluded from the
 //! contract. No vendor source, ROM, BIOS, or firmware bytes were opened.
-//! **Clean-room provenance**: Stage 1 author (`gemini-4-neon`) may NOT
+//! **Clean-room provenance**: Stage 1 author (`gemini-4-neon`) may also
 //! implement `#922` (`X1-SNES-SA1: SA-1 implementation`).
 //!
 //! ## Fixture list

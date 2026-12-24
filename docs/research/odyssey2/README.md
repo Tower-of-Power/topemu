@@ -17,9 +17,9 @@ author opened no emulator source, no HDL, no vendor source and no firmware
 listing. A few facts (the chess module's processor and memory sizes, a list of
 opcode differences of other MCS-48 family members, a claim about which video
 registers stay writable) reached the research only as search-engine extracts
-of comments in an emulator's source. They are marked **tainted** or left out,
-are not used as evidence, and must be derived again from service manuals and
-data sheets before anyone implements them. Two of the enthusiast sources say
+of comments in an emulator's source. They are marked **extract only** or left
+out, are not used as evidence, and must be confirmed from service manuals, data
+sheets or the source itself before they are relied on. Two of the enthusiast sources say
 that their authors studied the firmware or an emulator's notes before testing
 on hardware (\[2], \[15]); their statements are used as hardware observations.
 
@@ -372,7 +372,7 @@ the G7400 adds keys (`unverified` matrix, U-4198).
   plug, its own processor and memory, running a chess program; the console
   only shows the board and reads the keys. `corroborated` \[6]\[12].
 - Processor family (National NSC800, which runs the Z80 instruction set),
-  8 KiB ROM and 2 KiB RAM: **tainted** (seen only as an extract of an
+  8 KiB ROM and 2 KiB RAM: **extract only** (seen only as an extract of an
   emulator comment) and repeated with a question mark by a games database.
   The Philips service manual for the C7010 \[13] is the documentation-class
   source and has the schematic with the two latches between the cartridge

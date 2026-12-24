@@ -314,7 +314,7 @@
 //! # References and provenance
 //!
 //! Written for `TopEmu` from the sources below. The author read emulator sources to
-//! establish behaviour and does not implement this module; nothing is copied from them.
+//! establish behaviour; nothing is copied from them.
 //!
 //! \[1\] NEC/Hudson "Device Notes: `HuC6261`", PC-FXGA GMAKER Starter Kit 1.0,
 //! 10 November 1995, as translated in the `pcfx_toolchain` collection (commit
