@@ -249,7 +249,7 @@ mod tests {
     fn twelve_cards_have_twelve_ids_names_and_keys() {
         let entries = entries();
         let locale = top_i18n::LocaleSnapshot::source();
-        let mut seen = [const { HashSet::new() }; 3];
+        let mut seen: [HashSet<String>; 3] = std::array::from_fn(|_| HashSet::new());
         for (number, entry) in (1..).zip(&entries) {
             assert_eq!(entry.id.as_str(), format!("odyssey/card-{number}"));
             assert_eq!(card(entry).unwrap().number(), number);

@@ -266,7 +266,7 @@ mod tests {
         let id = entry.id.clone();
         assert_eq!(refused(&other), Mismatch::Entry(id));
 
-        let damages: [fn(&mut Console); 3] = [
+        let damages: [fn(&mut Row); 3] = [
             |console| console.boot[0].1[63] = 1,
             |console| console.boot[1].1[0] = 3,
             |console| console.boot.clear(),
