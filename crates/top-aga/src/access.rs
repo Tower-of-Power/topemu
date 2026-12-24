@@ -24,12 +24,12 @@
 //! ```text
 //! item 3   [`ProcessorAccess::asks`] gives `Requests::processor`
 //! item 4   when the owner is the processor, the machine reads or writes the
-//!          memory or the register
+//!          memory or the register. This is the only access of the transfer
 //! item 7   the processor runs its four clocks, with the transfer still open.
 //!          When one opens in them: [`ProcessorAccess::open`]
-//! end      [`ProcessorAccess::ends`]; when true, the transfer is completed
-//!          with the data of item 4. What the processor does next begins in
-//!          the next step
+//! end      [`ProcessorAccess::ends`]; when true, the machine completes the
+//!          waiting transfer of the processor with the data kept from item 4.
+//!          What the processor does next begins in the next step
 //! ```
 //!
 //! # Behaviour and quirks
@@ -37,12 +37,16 @@
 //! 1. A transfer that is never denied takes 8 to 11 processor clocks, and 4
 //!    more for each denied colour clock. (Single source \[9]
 //!    `custom.cpp:12952-13056`; no measurement: `U-4908`.)
-//! 2. Custom registers take the same time as Chip RAM, also those of Lisa and
-//!    Paula: they are on the same bus, behind Alice. (Official \[1] for the
-//!    bus; single source \[9] `memory.cpp:2820-2822` for the time.)
-//! 3. The memory is accessed at the start of the granted colour clock. A write
-//!    to a register therefore works as early as one by the Copper in the same
-//!    slot. (Single source \[9].)
+//! 2. A transfer to a custom register takes the same time as one to Chip RAM,
+//!    also for those of Lisa and Paula: they are on the same bus, behind Alice.
+//!    Their port has 16 bits, so a long word is two transfers there and one in
+//!    Chip RAM. (Official \[1] for the bus; single source \[9]
+//!    `memory.cpp:2805-2822` for the ports and `newcpu.cpp:8720-8735` for the
+//!    transfers.)
+//! 3. The memory or the register is accessed once, in the granted colour clock,
+//!    at item 4, where the Copper writes its registers. The place inside the
+//!    colour clock is a choice: \[9] has the access between the grant and the
+//!    end of the colour clock, `custom.cpp:12959-13011`.
 //! 4. A transfer that the port or the alignment splits is one transfer for each
 //!    part, and each waits for a slot of its own. DMA can come between them.
 //!    (Official for the split, MC68020 User's Manual section 5.2.1; single
@@ -51,7 +55,8 @@
 //!    the processor (`TAS`, `CAS`, `CAS2`), Alice gives slots to DMA as always.
 //!    (Choice, `U-4908`.)
 //! 6. Transfers to the ROMs, the interface adapters and Akiko's registers ask
-//!    for no slot. (Single source \[9] `memory.cpp:2805-2838`.)
+//!    for no slot. (Single source \[9] `newcpu.cpp:8720-8747`, where only
+//!    the memory types of Chip RAM and the custom registers wait for one.)
 //!
 //! How long the Blitter can keep the processor waiting is in quirks 3 and 4 of
 //! [`crate::slot`]. Only the colour clocks in which the processor asks count.

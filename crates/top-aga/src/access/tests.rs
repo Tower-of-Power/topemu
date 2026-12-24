@@ -112,6 +112,32 @@ fn each_part_of_a_split_transfer_waits_for_a_slot() {
 }
 
 #[test]
+fn dma_comes_between_the_parts_and_each_part_waits_anew() {
+    let mut access = ProcessorAccess::default();
+    let mut allocator = Allocator::default();
+    let mut granted = Vec::new();
+    access.open(0);
+    for step in 0..200 {
+        let requests = Requests {
+            processor: access.asks(),
+            ..blitter(step)
+        };
+        let owner = allocator.grant(Slot::short(FREE_SLOT), DMACON, requests);
+        if access.ends(owner) {
+            granted.push(step);
+            if granted.len() == 2 {
+                break;
+            }
+            access.open(4);
+        }
+    }
+    // The address of the second part arrives in one colour clock, and then its
+    // wait is as long as that of the first.
+    let wait = u32::from(PROCESSOR_PATIENCE);
+    assert_eq!(granted, [wait, 2 * wait + 2]);
+}
+
+#[test]
 fn a_slot_of_another_user_ends_nothing() {
     let mut access = ProcessorAccess::default();
     assert!(!access.ends(Owner::Processor));
