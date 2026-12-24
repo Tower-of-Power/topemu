@@ -1304,7 +1304,7 @@ fn chd_import_resolves_mode2_and_applies_sbi_after_subcode_normalization() {
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("mode2.chd");
-    let mut units = [[0; BIN + 96]; 20];
+    let mut units = vec![[0; BIN + 96]; 20];
     units[16][..BIN].copy_from_slice(&cdi_label_sector());
     chd_fixture::synthetic_with_data(
         &path,

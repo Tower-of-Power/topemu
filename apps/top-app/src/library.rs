@@ -361,14 +361,14 @@ fn inspect_disc(
             DiscIdentification::Identified(DiscFamily::PceCd) => Some(ListedDisc::PceCd),
             DiscIdentification::Identified(DiscFamily::JaguarCd) => Some(ListedDisc::JaguarCd),
             DiscIdentification::Identified(DiscFamily::PcFx) => Some(ListedDisc::PcFx),
+            DiscIdentification::Ambiguous { .. } => Some(ListedDisc::Ambiguous),
             DiscIdentification::Identified(
                 DiscFamily::Cdi
                 | DiscFamily::PlayStation
                 | DiscFamily::Saturn
                 | DiscFamily::Dreamcast,
-            ) => None,
-            DiscIdentification::Ambiguous { .. } => Some(ListedDisc::Ambiguous),
-            DiscIdentification::Unidentified
+            )
+            | DiscIdentification::Unidentified
             | DiscIdentification::AudioOnly
             | DiscIdentification::Empty => None,
         };

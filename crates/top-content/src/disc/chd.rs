@@ -1451,11 +1451,7 @@ pub(super) fn import(
         .with_frame_source(source.clone())
         .ok_or_else(|| invalid(path, "invalid frame source identity"))?
         .with_evidence(source);
-    Ok(ResidentDisc {
-        toc,
-        fingerprint,
-        manifest,
-    })
+    Ok(ResidentDisc::from_parts(toc, fingerprint, manifest))
 }
 
 fn confirm_source(source: &Source, metadata: &std::fs::Metadata) -> Result<(), DiscError> {

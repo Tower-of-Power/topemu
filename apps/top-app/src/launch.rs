@@ -1156,12 +1156,8 @@ pub(crate) fn stage_disc(
             DiscIdentification::Ambiguous { candidates }
                 if candidates.contains(DiscFamily::PceCd)
                     || candidates.contains(DiscFamily::JaguarCd)
-                    || candidates.contains(DiscFamily::PcFx) =>
-            {
-                candidates.contains(DiscFamily::Sega)
-            }
-            DiscIdentification::Ambiguous { candidates }
-                if candidates.iter().any(DiscFamily::is_import_only) =>
+                    || candidates.contains(DiscFamily::PcFx)
+                    || candidates.iter().any(DiscFamily::is_import_only) =>
             {
                 candidates.contains(DiscFamily::Sega)
             }
