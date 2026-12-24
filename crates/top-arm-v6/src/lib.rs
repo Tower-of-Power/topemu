@@ -12,6 +12,7 @@
 //! - [`sat`]: saturating arithmetic and the sticky Q flag.
 //! - [`simd`]: the parallel add and subtract family and the GE flags.
 //! - [`bits`]: byte reversal, extension, packing, selection, absolute differences.
+//! - [`mul`]: the 16 × 16, 32 × 16 and dual 16-bit multiplies.
 //!
 //! It is a staging crate. Plan decision D3 puts these levels inside `top-arm` behind an
 //! architecture-level parameter (ticket A-01, KERNEL-GAP 4); until the guardian schedules
@@ -71,6 +72,7 @@
 
 pub mod bits;
 pub mod decode;
+pub mod mul;
 pub mod psr;
 pub mod sat;
 pub mod simd;
