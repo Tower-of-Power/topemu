@@ -11,7 +11,9 @@
 //! 2. **What a job holds.** Shared references to input that does not change
 //!    during the batch, and one exclusive reference to its own output and
 //!    scratch. No observer, no sink, no machine and no executor: a job starts no
-//!    other job. The borrow checker refuses two jobs that write the same place.
+//!    other job. The types only refuse two jobs with an exclusive reference to
+//!    the same place. The rest is a rule for the family, whose test compares
+//!    [`Serial`] with [`Shuffled`].
 //! 3. **Nothing is allocated here.** The caller owns the jobs and their scratch.
 //!
 //! [`Shuffled`] is for tests. It runs a batch in another order, without threads,

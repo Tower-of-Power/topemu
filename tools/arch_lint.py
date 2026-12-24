@@ -116,7 +116,7 @@ source, not an AST analysis; each names the ADR rule it approximates:
   * `Inspect` instantiated outside test crates only with `Mux` or a
     family's single observer (INSPECT_OBSERVERS).
   * Only the files in RENDER_JOBS ask a run policy for its executor or name
-    `WithWorkers` (ADR-0068 section 3.1). A family's row arrives with its
+    `Workers` or `WithWorkers` (ADR-0068 section 3.1). A family's row arrives with its
     first render job and the proof of its shipped copies.
 
 Views (ADR-0063 section 2):
@@ -452,7 +452,7 @@ ISLAND_LOCAL_CELLS = _DATA.island_local_cells
 DERIVED_POWER_ON = _DATA.derived_power_on
 SINGLE_VIEW_SINKS = _DATA.single_view_sinks
 RENDER_JOBS = _DATA.render_jobs
-RENDER_JOBS_RE = re.compile(r"\bWithWorkers\b|\bworkers\s*\(")
+RENDER_JOBS_RE = re.compile(r"\b(?:With)?Workers\b|\bworkers\s*\(")
 HOST_FLOAT = _DATA.host_float
 
 
@@ -2714,9 +2714,11 @@ def check_render_jobs(root: Path, errors: list[str]) -> None:
             if "orkers" not in path.read_text(encoding="utf-8"):
                 continue
             rel = path.relative_to(root).as_posix()
-            for lineno, line in enumerate(production_code(path).splitlines(), start=1):
-                if not RENDER_JOBS_RE.search(line):
-                    continue
+            # The whole text: a call may have a line break before its parenthesis.
+            code = production_code(path)
+            lines = {code.count("\n", 0, found.start()) + 1
+                     for found in RENDER_JOBS_RE.finditer(code)}
+            for lineno in sorted(lines):
                 used.add(rel)
                 if rel not in RENDER_JOBS:
                     errors.append(

@@ -20,3 +20,6 @@ FnMut = "one render job of a batch (ADR-0068)"
 [single_view_sinks."crates/top-bus/src/av.rs"]
 FieldWriter = "arena of one view; ViewWriter holds one for each"
 "()" = "discards everything"
+
+[render_jobs]
+"crates/top-bus/src/work.rs" = "defines the trait and its two executors"

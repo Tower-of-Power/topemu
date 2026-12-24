@@ -534,11 +534,12 @@ impl<'a, X: Exec> Exec for SingleStep<'a, X> {
 /// A policy, and who runs the render jobs of its runs (ADR-0068 §3.1).
 ///
 /// A family with render jobs ships `WithWorkers<Play>` in place of [`Play`], so
-/// the number of shipped copies stays the same. A family without them keeps
-/// [`Play`].
+/// that the number of shipped copies stays the same. That is UNVERIFIED until
+/// the first such family (W2). A family without them keeps [`Play`].
 ///
-/// An observed run and a run on the exact table use [`Serial`], whatever this
-/// holds. The bytes are the same; only a debugger could see the difference.
+/// A policy with [`Exec::OBSERVED`] and a run off the fast table use
+/// [`Serial`], whatever this holds. The bytes are the same; only a debugger
+/// could see the difference.
 pub struct WithWorkers<'a, X> {
     /// The policy that makes every other decision.
     pub exec: X,

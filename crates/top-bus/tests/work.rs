@@ -3,6 +3,8 @@
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
 use top_bus::work::{Job, Serial, Shuffled, Workers};
 
 /// The order in which eight jobs ran.
@@ -48,6 +50,24 @@ fn shuffled_runs_each_job_once_in_a_fixed_other_order() {
     orders.sort_unstable();
     orders.dedup();
     assert!(orders.len() > 1, "the seed changes the order");
+}
+
+/// The panic reaches the caller, and what had not started is left out.
+#[test]
+fn a_panic_in_a_job_ends_the_batch() {
+    let ran = AtomicUsize::new(0);
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let mut first = || {
+            ran.fetch_add(1, Ordering::Relaxed);
+        };
+        let mut second = || panic!("the second job fails");
+        let mut third = || {
+            ran.fetch_add(1, Ordering::Relaxed);
+        };
+        Serial.run(&mut [&mut first, &mut second, &mut third]);
+    }));
+    assert!(outcome.is_err());
+    assert_eq!(ran.load(Ordering::Relaxed), 1);
 }
 
 #[test]

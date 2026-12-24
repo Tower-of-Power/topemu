@@ -2015,6 +2015,10 @@ class RenderJobsTests(FixtureCase):
         self.assertEqual(self.findings(), [])
         for line in ("fn f(run: &R) { run.policy().workers().run(jobs); }\n",
                      "fn f(run: &R) { Exec::workers (run); }\n",
+                     "fn f(run: &R) { run.policy().workers\n().run(jobs); }\n",
+                     "impl Workers for Pool {}\n",
+                     "use top_bus::work::Workers as Hands;\n",
+                     "fn f(hands: &dyn Workers) {}\n",
                      "type Shipped<'a> = WithWorkers<'a, Play>;\n"):
             self.add_crate("top-machine-psx", files={"run.rs": line})
             errors = self.findings()
