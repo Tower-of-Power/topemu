@@ -63,8 +63,8 @@
 //!
 //! ## What is not written yet
 //!
-//! - Loading and saving battery RAM, the session entry and the debugger
-//!   (tickets VB-SESS, VB-DBG1 and VB-DBG2).
+//! - Views of the sound chip, the timer and the pad for the debugger (ticket
+//!   VB-DBG2). [`debug`] has the rest.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -72,11 +72,14 @@
 extern crate alloc;
 
 pub mod bus;
+pub mod debug;
 pub mod machine;
 mod output;
 mod run;
 mod state;
 
+#[cfg(test)]
+mod debug_tests;
 #[cfg(test)]
 mod run_tests;
 #[cfg(test)]

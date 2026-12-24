@@ -33,6 +33,7 @@ top-machine-a8 = { path = "../top-machine-a8" }
 top-machine-cdi = { path = "../top-machine-cdi" }
 top-machine-channelf = { path = "../top-machine-channelf" }
 top-machine-coleco = { path = "../top-machine-coleco" }
+top-machine-dc = { path = "../top-machine-dc" }
 top-machine-gamecom = { path = "../top-machine-gamecom" }
 top-machine-intv = { path = "../top-machine-intv" }
 top-machine-marty = { path = "../top-machine-marty" }

@@ -171,7 +171,11 @@ A board run without a characterised table is refused.
 
 ### 8. Out of scope
 
-- launching a card from the library, which has no file (#3372)
+- SPEED and CENTER on the screen (ADR-0065 step 4b) and the rifle on the
+  desktop. The twelve cards start from the library as built-in entries
+  (ADR-0066 §3.1), and the Controls page shows the ports that
+  `family/odyssey.rs` declares. SPEED and CENTER have no source there until the
+  player gives them one
 - input mapping for the knobs (#3334), the light probe of the rifle (#3321) and
   the screen overlay slot (#3316)
 - the 50 Hz export board, until a schematic of it is found (U-4249)
@@ -215,6 +219,9 @@ accepts only the power switch.
 - **Going back** (ticket T18). The history is the one that every native session
   uses. It keeps field edges with their pictures. A state load and the power
   switch start a new history.
+- **Slots.** The session writes a plain state file. The driver puts a label and the
+  last picture around it, as for every session that has no slot format of its own
+  (`crates/top-session/src/state.rs`).
 - **Movies** use the container of [ADR-0042](0042-movie-container.md) and nothing
   of their own. The seat has one console, `odyssey`, with the profile `exact`:
 

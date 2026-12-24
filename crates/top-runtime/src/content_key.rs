@@ -20,6 +20,7 @@ const LIBRETRO: &str = "libretro-";
 const MEGA_LD: &str = "mega-ld-";
 const NEOGEO: &str = "neogeo-";
 const NGCD_DISC: &str = "ngcd-disc-";
+const ODYSSEY_CARD: &str = "odyssey-card-";
 const PCECD: &str = "pcecd-";
 const PCELD: &str = "pceld-";
 const PCFX_DISC: &str = "pcfx-disc-";
@@ -123,6 +124,17 @@ pub fn is_neogeo_set(key: &str) -> bool {
 #[must_use]
 pub fn neogeo_cabinet(id: &[u8; 16]) -> String {
     hex("cabinet-", id)
+}
+
+/// A game card of the Magnavox Odyssey, by the digest of its links.
+#[must_use]
+pub fn odyssey_card(digest: [u8; 32]) -> String {
+    hex(ODYSSEY_CARD, &digest)
+}
+
+#[must_use]
+pub fn is_odyssey_card(key: &str) -> bool {
+    key.starts_with(ODYSSEY_CARD)
 }
 
 #[must_use]
