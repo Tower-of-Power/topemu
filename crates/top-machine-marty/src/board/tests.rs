@@ -30,6 +30,7 @@ pub fn snapshot(board: &Board) -> Snapshot {
         pcm,
         cd,
         floppy,
+        disk,
         pads,
         keyboard,
         card,
@@ -63,6 +64,7 @@ pub fn snapshot(board: &Board) -> Snapshot {
         memory.sprite_ram().to_vec(),
         video.vram.bytes().to_vec(),
         pcm.wave().bytes().to_vec(),
+        disk.writes().unwrap_or_default(),
     ];
     (core + &sound + &slow + &picture, blocks.into())
 }

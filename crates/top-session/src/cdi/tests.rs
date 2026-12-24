@@ -3,11 +3,15 @@
 
 use alloc::sync::Arc;
 
-use top_core::cdi::{Config, DiscSet, Launch, PointerPort};
+use top_core::{
+    CdMedia, CdSector, CdTrack,
+    cdi::{Config, DiscSet, Launch, PointerPort},
+};
 use top_host_api::{ControlError, DeviceInput, DevicePath, Parity};
 use top_time::civil::CivilTime;
 
 use super::*;
+use crate::{WriteAck, save_set::DetachReason};
 
 const RETAIN: RunControl = RunControl {
     video: true,
@@ -29,9 +33,9 @@ fn halves(long: u32) -> [u16; 2] {
     [u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d])]
 }
 
-/// Red at full level as the backdrop, then the display mode, then sleep.
-fn program(mode: u16) -> Arc<[u8]> {
-    let mut words = vec![];
+/// What the caller wants first, then red at full level as the backdrop, then the display mode, then sleep.
+fn program(mode: u16, first: &[u16]) -> Arc<[u8]> {
+    let mut words = first.to_vec();
     // MOVE.L value, address: the control program of channel 1.
     for (value, at) in [(0xd800_000c_u32, 0x400_u32), (0, 0x404)] {
         words.push(0x23fc);
@@ -52,17 +56,26 @@ fn program(mode: u16) -> Arc<[u8]> {
 }
 
 fn session(standard: CdiStandard, mode: u16) -> CdiSession {
+    launched(standard, program(mode, &[]), 0)
+}
+
+/// The discs have one silent audio track, each of another length.
+fn with_discs(standard: CdiStandard, mode: u16, count: u32) -> CdiSession {
+    launched(standard, program(mode, &[]), count)
+}
+
+fn launched(standard: CdiStandard, rom: Arc<[u8]>, count: u32) -> CdiSession {
     let machine = Machine::new(Launch {
         config: Config { standard },
-        system_rom: Some(program(mode)),
+        system_rom: Some(rom),
         battery: None,
         now: CivilTime::Y2000,
         away: None,
-        discs: DiscSet::default(),
+        discs: DiscSet::new((0..count).map(audio_disc).collect()).unwrap_or_default(),
         pointers: [true, false],
     })
     .unwrap();
-    CdiSession::boot(machine, NonZeroU64::MIN).unwrap()
+    CdiSession::boot(machine, NonZeroU64::MIN, SaveSet::new()).unwrap()
 }
 
 fn plain() -> CdiSession {
@@ -293,4 +306,170 @@ fn a_reset_switches_the_player_off_and_on() {
         // Less than a second went by, so the clock is where it was.
         assert_eq!(session.state_hash().unwrap(), start);
     }
+}
+
+fn audio_disc(number: u32) -> CdMedia {
+    let end = 160 + number;
+    let track = CdTrack {
+        start: 0,
+        index_one: 150,
+        data: false,
+    };
+    let sector = CdSector {
+        raw: [0; 2352],
+        subcode: [0; 96],
+    };
+    let disc = CdMedia::new([track].into(), end)
+        .unwrap()
+        .with_sectors(vec![sector; end as usize].into())
+        .unwrap();
+    let digest = disc.media_digest();
+    disc.with_fingerprint(digest)
+}
+
+#[test]
+fn the_tray_takes_another_disc_only_when_it_is_open() {
+    let mut session = with_discs(CdiStandard::Hz50, ON, 2);
+    run(&mut session);
+    let state = |session: &CdiSession| (session.ejected(), session.image_index());
+    assert_eq!((session.image_count(), state(&session)), (2, (false, 0)));
+    assert!(session.media().is_some());
+    let index = HostEventKind::DiscIndex;
+    assert_eq!(event(&mut session, index(0)), Ok(()));
+    assert_eq!(event(&mut session, index(1)), Err(EventError::Refused));
+    let change = [
+        HostEventKind::DiscEjected(true),
+        HostEventKind::DiscIndex(1),
+        HostEventKind::DiscEjected(false),
+    ];
+    let before = session.save_bytes(StateContext::File).unwrap();
+    for kind in change {
+        event(&mut session, kind).unwrap();
+    }
+    assert_eq!(state(&session), (false, 1));
+    let after = session.save_bytes(StateContext::File).unwrap();
+    session.load_bytes(StateContext::File, &before).unwrap();
+    assert_eq!(state(&session), (false, 0));
+    session.load_bytes(StateContext::File, &after).unwrap();
+    assert_eq!(state(&session), (false, 1));
+
+    // The place after the last disc is the empty tray.
+    assert_eq!(event(&mut session, index(3)), Err(EventError::Unsupported));
+    assert_eq!(session.set_image_index(3), Err(ControlError::Invalid));
+    session.set_ejected(true).unwrap();
+    session.set_image_index(2).unwrap();
+    assert_eq!(state(&session), (true, 2));
+    run(&mut session);
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(state(&session), (false, 0));
+}
+
+#[test]
+fn a_player_without_a_disc_has_no_media_control() {
+    let mut session = plain();
+    assert!(session.media().is_none());
+    for kind in [
+        HostEventKind::DiscEjected(true),
+        HostEventKind::DiscIndex(0),
+    ] {
+        assert_eq!(event(&mut session, kind), Err(EventError::Unsupported));
+    }
+}
+
+/// Writes the battery RAM's file, if that is due.
+fn offered(session: &mut CdiSession) -> Option<Arc<[u8]>> {
+    let offer = session.saves().offer(NVRAM)?;
+    session
+        .saves()
+        .acknowledge(NVRAM, offer.write, WriteAck::Complete);
+    Some(offer.image)
+}
+
+#[test]
+fn a_write_to_the_battery_ram_reaches_its_file_and_the_clock_does_not() {
+    const CELL: u16 = 5;
+    // MOVE.B #$5a, cell: a byte for a word.
+    let store = [0x13fc, 0x005a, 0x0032, 2 * CELL];
+    let mut session = launched(CdiStandard::Hz50, program(ON, &store), 0);
+    assert_eq!(
+        offered(&mut session),
+        None,
+        "a new battery RAM makes no file"
+    );
+    let before = session.save_bytes(StateContext::File).unwrap();
+
+    // A prediction is never written.
+    let mut quiet = Frames(0, 0);
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut quiet,
+        effects: &mut NoEffects,
+    };
+    let ahead = RunControl {
+        phase: ExecutionPhase::Speculative,
+        ..RETAIN
+    };
+    assert_eq!(session.run_frame(ahead, &mut out), RunOutcome::FrameDone);
+    assert_eq!(offered(&mut session), None);
+    session
+        .load_bytes(StateContext::SameInstance, &before)
+        .unwrap();
+
+    run(&mut session);
+    let written = offered(&mut session).unwrap();
+    assert_eq!(written.len(), 0x2000);
+    assert_eq!(written[usize::from(CELL)], 0x5a);
+    let after = session.save_bytes(StateContext::File).unwrap();
+
+    // More than a second.
+    for _ in 0..60 {
+        run(&mut session);
+    }
+    let image = session.system.machine().board().battery().image();
+    assert!(image[..] != written[..], "the clock runs");
+    assert_eq!(offered(&mut session), None);
+
+    // A state of another time of day leaves the file attached. One without
+    // the write does not.
+    session.load_bytes(StateContext::File, &after).unwrap();
+    assert_eq!(session.saves().detached(NVRAM), None);
+    run(&mut session);
+    assert_eq!(offered(&mut session), None);
+    session.load_bytes(StateContext::File, &before).unwrap();
+    assert_eq!(session.saves().detached(NVRAM), Some(DetachReason::Loaded));
+    run(&mut session);
+    assert_eq!(offered(&mut session), None);
+}
+
+#[test]
+fn a_date_that_the_program_sets_reaches_the_file_each_time() {
+    const MINUTES: usize = 0x1ffa;
+    // MOVE.B to the control cell, the minutes, and the control cell again.
+    let set = [
+        [0x13fc, 0x0080, 0x0032, 0x3ff0],
+        [0x13fc, 0x0034, 0x0032, 0x3ff4],
+        [0x13fc, 0x0000, 0x0032, 0x3ff0],
+    ];
+    let mut session = launched(CdiStandard::Hz50, program(ON, set.as_flattened()), 0);
+    let start = session.save_bytes(StateContext::SameInstance).unwrap();
+    run(&mut session);
+    assert_eq!(offered(&mut session).unwrap()[MINUTES], 0x34);
+    for _ in 0..60 {
+        run(&mut session);
+    }
+    assert_eq!(offered(&mut session), None);
+
+    // The program sets it again after the player was off, at other seconds.
+    session.reset(ResetKind::PowerOn).unwrap();
+    run(&mut session);
+    assert_eq!(offered(&mut session).unwrap()[MINUTES], 0x34);
+
+    // And after a step back to before that.
+    session
+        .load_bytes(StateContext::SameInstance, &start)
+        .unwrap();
+    assert_eq!(session.told.date_writes, None);
+    run(&mut session);
+    assert_eq!(offered(&mut session).unwrap()[MINUTES], 0x34);
+    assert_eq!(session.saves().detached(NVRAM), None);
 }

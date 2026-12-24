@@ -1050,6 +1050,7 @@ fn a_title_of_the_build_is_a_row_that_a_rescan_keeps() {
     let entry = Entry {
         id,
         name: "library-first-run-heading",
+        box_contents: None,
         content: ContentId {
             profile: Profile::from_key("atari.2600").unwrap(),
             media: vec![MediumId {
@@ -1206,6 +1207,8 @@ fn an_odyssey_card_starts_from_the_library_and_keeps_its_states() {
     let row = app.shell.library.tv_game(cards[0].0).unwrap();
     assert_eq!(row.catalogue_system, System::Odyssey);
     assert_eq!(row.title, "Card 01: Table Tennis");
+    let contents = row.details.box_contents.as_deref();
+    assert_eq!(contents, Some("Table Tennis: nothing else."));
     let first = game(&mut app).slot_path(slot);
     let saved = game(&mut app).core.runtime.status().cut;
     app.game_command(ShellCommand::SaveSlot(slot)).unwrap();

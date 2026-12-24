@@ -79,6 +79,12 @@
 //!     clock is special, low bit first. A track that rule 9 leaves without a
 //!     format has no bytes. The image is not in it. `choice`.
 //!
+//! 11. **State.** The writes are in a block of fixed size, for 83 cylinders with
+//!     two sides and the longest turn. A byte in it is the XOR with the one that
+//!     the image gives at the settings of the write, so a state has no byte of
+//!     the image (ADR-0070 W1). A track that was not written is zero there. A
+//!     write outside of those cylinders is lost. `choice`.
+//!
 //! # References
 //!
 //! 1. Geartowns, `ref: Geartowns@c2fcd462ea2c471ac5675fb8b00b38a5607a2acc`:
@@ -102,7 +108,7 @@ mod track;
 use alloc::vec::Vec;
 use core::ops::Range;
 
-pub use disk::{FloppyDisk, Head};
+pub use disk::{FloppyDisk, Head, Tracks};
 pub use track::Cell;
 use track::{Cells, FM, Format, MFM, SYNC, plain};
 
