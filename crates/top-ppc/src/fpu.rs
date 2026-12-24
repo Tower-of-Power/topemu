@@ -52,7 +52,7 @@ use top_softfloat::{Class, Env, F32, F64, Flags, Float, Rounding, ToInt};
 use crate::bus::{Bus, Size};
 use crate::decode::{Insn, Op};
 use crate::exception::{Exception, Fault, ProgramCause, alignment};
-use crate::exec::Cpu;
+use crate::exec::{Cpu, Flow};
 use crate::mmu::bat_lookup;
 use crate::reg::{cr, fpscr as bit, msr};
 
@@ -161,10 +161,10 @@ pub const fn narrow_bits(double: u64) -> u32 {
 }
 
 impl Cpu {
-    /// Execute a floating-point instruction with `MSR[FP]` set. Returns
-    /// `false`, with nothing changed, for one that is not implemented.
+    /// Execute a floating-point instruction with `MSR[FP]` set, or its next
+    /// part.
     #[allow(clippy::too_many_lines, reason = "one arm per instruction")]
-    pub(crate) fn float<B: Bus>(&mut self, bus: &mut B, op: Op, i: Insn) -> Result<bool, Fault> {
+    pub(crate) fn float<B: Bus>(&mut self, bus: &mut B, op: Op, i: Insn) -> Result<Flow, Fault> {
         use Op as O;
         let register = |field: usize| F64(self.reg.fpr[field]);
         let (a, b, c) = (register(i.a()), register(i.b()), register(i.c()));
@@ -180,9 +180,12 @@ impl Cpu {
                 if self.misaligned_float(ea, size) {
                     return Err(refused.into());
                 }
-                let value = self
+                let Some(value) = self
                     .load_wide(bus, ea, size)
-                    .map_err(|fault| fault.or_direct_store(refused))?;
+                    .map_err(|fault| fault.or_direct_store(refused))?
+                else {
+                    return Ok(Flow::Continues);
+                };
                 self.reg.fpr[i.d()] = if double {
                     value
                 } else {
@@ -214,8 +217,12 @@ impl Cpu {
                 if self.misaligned_float(ea, size) {
                     return Err(refused.into());
                 }
-                self.store_wide(bus, ea, size, value)
+                let done = self
+                    .store_wide(bus, ea, size, value)
                     .map_err(|fault| fault.or_direct_store(refused))?;
+                if !done {
+                    return Ok(Flow::Continues);
+                }
                 if update {
                     self.reg.gpr[i.a()] = ea;
                 }
@@ -335,9 +342,9 @@ impl Cpu {
                 }
                 self.finish(i, self.reg.fpscr & bit::FEX != 0)?;
             }
-            _ => return Ok(false),
+            _ => return Ok(Flow::Unimplemented),
         }
-        Ok(true)
+        Ok(Flow::Next)
     }
 
     const fn float_env(&self) -> Env {

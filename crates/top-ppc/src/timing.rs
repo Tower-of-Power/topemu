@@ -8,8 +8,8 @@
 //! 6-6, p. 6-28. Confidence: the manual, for accesses that hit the cache.
 //!
 //! The table gives the cost of one instruction in its own unit. It says
-//! nothing about dispatch, completion or cache misses, and the executor
-//! does not use it yet.
+//! nothing about dispatch, completion or cache misses. The executor does not
+//! use it: the machine places the parts of a step in time.
 //!
 //! Numbered notes:
 //!

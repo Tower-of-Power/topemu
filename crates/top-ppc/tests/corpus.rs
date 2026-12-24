@@ -170,7 +170,7 @@ fn vector(line: &str) -> String {
         base: 0,
         bytes: word.to_be_bytes().to_vec(),
     };
-    let step = cpu.step(&mut bus);
+    let step = cpu.run_instruction(&mut bus);
     let got = if float {
         cpu.reg.fpr[3]
     } else {
@@ -247,7 +247,7 @@ fn self_checking_program() {
         let pc = cpu.reg.pc;
         cpu.advance_timebase(1);
         // The program expects its caller to serve system calls and traps.
-        let served = match cpu.step(&mut bus) {
+        let served = match cpu.run_instruction(&mut bus) {
             Step::Executed(_) => continue,
             Step::Exception(Exception::SystemCall) => 1,
             Step::Exception(Exception::Program(ProgramCause::Trap)) => 0,

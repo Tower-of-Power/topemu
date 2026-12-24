@@ -178,7 +178,10 @@ fn the_processor_runs_from_the_reset_vector_in_rom() {
     let mut memory = memory(&program);
     let mut cpu = Cpu::new(0);
     for _ in program {
-        assert!(matches!(cpu.step(&mut memory), Step::Executed(_)));
+        assert!(matches!(
+            cpu.run_instruction(&mut memory),
+            Step::Executed(_)
+        ));
     }
     assert_eq!(memory.ram().bytes()[0x40..0x44], [0x12, 0x34, 0x56, 0x78]);
     assert_eq!(cpu.reg.gpr[4], 0x5678);
