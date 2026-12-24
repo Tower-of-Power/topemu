@@ -114,7 +114,7 @@ impl Drive {
         let mut frame = Frame::default();
         disc.read_normalized(request.frame, &mut frame)?;
         if frame.kind == SectorKind::Audio {
-            for sample in frame.raw.as_chunks_mut::<2>().0 {
+            for sample in frame.raw.chunks_exact_mut(2) {
                 sample.reverse();
             }
         }
