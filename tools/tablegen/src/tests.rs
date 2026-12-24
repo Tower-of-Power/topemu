@@ -558,7 +558,7 @@ fn every_path_of_the_scc68070_has_its_printed_time() {
             );
         }
     }
-    // The long frame is not in yet. A form of MOVE USP covers both directions,
+    // A rerun is not in yet (P4). A form of MOVE USP covers both directions,
     // and the second line of Scc has no meaning that is known (note N6).
     let unused: Vec<_> = clocks
         .unused(&desc.forms)
@@ -571,7 +571,6 @@ fn every_path_of_the_scc68070_has_its_printed_time() {
         [
             "MOVE L An,USP",
             "RTE - long,TAS",
-            "RTE - long,no-rerun",
             "RTE - long,rerun",
             "Scc L M",
             "Scc L Rn",

@@ -88,7 +88,7 @@ pub fn family_choice(choice: Option<&str>) -> FamilyChoice {
     };
     match Family::from_key(key) {
         // The picker offers none of them: a cartridge file cannot be one.
-        Some(Family::S32x | Family::NeoGeoCd | Family::Psx) => FamilyChoice::Auto,
+        Some(Family::S32x | Family::NeoGeoCd | Family::Psx | Family::Odyssey) => FamilyChoice::Auto,
         Some(family) => FamilyChoice::Explicit(family),
         None => top_session::SmsBoard::SMS_PROFILES
             .into_iter()

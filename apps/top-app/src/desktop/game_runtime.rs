@@ -900,6 +900,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             | top_content::Family::PcEngine
                             | top_content::Family::SuperGrafx
                             | top_content::Family::Jaguar
+                            | top_content::Family::Odyssey
                             | top_content::Family::Odyssey2
                     ) =>
             {

@@ -3,7 +3,8 @@
 
 use alloc::{format, string::String, vec::Vec};
 use top_v810::{
-    BRANCH_NAMES, Format, Instruction, Op, Path, decode as decode_words, instruction_len,
+    BRANCH_NAMES, Format, Instruction, Op, Path, PcFx, Profile, decode as decode_words,
+    decode_as as decode_words_as, instruction_len,
 };
 
 /// One V810 listing row at a full CPU address.
@@ -16,10 +17,16 @@ pub struct Decoded {
     pub target: Option<u32>,
 }
 
-/// Decode one instruction. Only addresses belonging to the selected form
+/// Decode one PC-FX instruction. Only addresses belonging to the selected form
 /// are peeked, including the extension of a reserved FPP form.
 #[must_use]
-pub fn decode(pc: u32, mut peek: impl FnMut(u32) -> Option<u8>) -> Option<Decoded> {
+pub fn decode(pc: u32, peek: impl FnMut(u32) -> Option<u8>) -> Option<Decoded> {
+    decode_as::<PcFx>(pc, peek)
+}
+
+/// As [`decode`], for the instruction set of one processor profile.
+#[must_use]
+pub fn decode_as<P: Profile>(pc: u32, mut peek: impl FnMut(u32) -> Option<u8>) -> Option<Decoded> {
     if pc & 1 != 0 {
         return None;
     }
@@ -33,7 +40,7 @@ pub fn decode(pc: u32, mut peek: impl FnMut(u32) -> Option<u8>) -> Option<Decode
     } else {
         0
     };
-    let instruction = decode_words(first, extension);
+    let instruction = decode_words_as::<P>(first, extension);
     let target = if instruction.op == Op::Bcond && instruction.condition() == 13 {
         None
     } else {
@@ -48,12 +55,22 @@ pub fn decode(pc: u32, mut peek: impl FnMut(u32) -> Option<u8>) -> Option<Decode
     })
 }
 
-/// Decode up to `rows` instructions, stopping at an unavailable byte.
+/// Decode up to `rows` PC-FX instructions, stopping at an unavailable byte.
 #[must_use]
-pub fn listing(mut pc: u32, rows: usize, mut peek: impl FnMut(u32) -> Option<u8>) -> Vec<Decoded> {
+pub fn listing(pc: u32, rows: usize, peek: impl FnMut(u32) -> Option<u8>) -> Vec<Decoded> {
+    listing_as::<PcFx>(pc, rows, peek)
+}
+
+/// As [`listing`], for the instruction set of one processor profile.
+#[must_use]
+pub fn listing_as<P: Profile>(
+    mut pc: u32,
+    rows: usize,
+    mut peek: impl FnMut(u32) -> Option<u8>,
+) -> Vec<Decoded> {
     let mut listing = Vec::new();
     for _ in 0..rows {
-        let Some(row) = decode(pc, &mut peek) else {
+        let Some(row) = decode_as::<P>(pc, &mut peek) else {
             break;
         };
         pc = row.next;
@@ -70,7 +87,8 @@ fn text(i: Instruction, target: Option<u32>) -> String {
         Op::IllegalShort => return format!(".hword {:#06x}", i.first),
         Op::IllegalLong => return format!(".hword {:#06x}, {b:#06x}", i.first),
         Op::Jmp => return format!("JMP [r{x}]"),
-        Op::Reti | Op::Halt => return String::from(name),
+        Op::Reti | Op::Halt | Op::Cli | Op::Sei => return String::from(name),
+        Op::Xb | Op::Xh => return format!("{name} r{y}"),
         Op::Trap => return format!("TRAP {x}"),
         Op::Ldsr => return format!("LDSR r{y}, {x}"),
         Op::Stsr => return format!("STSR {x}, r{y}"),
@@ -203,7 +221,46 @@ pub const fn exception_active(psw: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode, decode_bytes, listing};
+    use alloc::vec::Vec;
+
+    use super::{decode, decode_bytes, listing, listing_as};
+    use top_v810::Nvc;
+
+    /// The six forms that only the Virtual Boy's processor has are reserved
+    /// words for the PC-FX.
+    #[test]
+    fn a_profile_selects_its_own_instructions() {
+        let words: [u16; 11] = [
+            0x5800, 0x7800, 0xf8e0, 0x2000, 0xf8e0, 0x2400, 0xf906, 0x2800, 0xf906, 0x3000, 0x0043,
+        ];
+        let bytes: Vec<u8> = words.into_iter().flat_map(u16::to_le_bytes).collect();
+        let peek = |address| bytes.get(address as usize).copied();
+        let text = |rows: Vec<super::Decoded>| rows.into_iter().map(|row| row.text);
+        let nvc = listing_as::<Nvc>(0, 9, peek);
+        let pc_fx = listing(0, 9, peek);
+        for rows in [&nvc, &pc_fx] {
+            let read: Vec<u8> = rows.iter().flat_map(|row| row.bytes.clone()).collect();
+            assert_eq!(read, bytes);
+        }
+        assert!(text(nvc).eq([
+            "CLI",
+            "SEI",
+            "XB r7",
+            "XH r7",
+            "REV r6, r8",
+            "MPYHW r6, r8",
+            "MOV r3, r2",
+        ]));
+        assert!(text(pc_fx).eq([
+            ".hword 0x5800",
+            ".hword 0x7800",
+            ".hword 0xf8e0, 0x2000",
+            ".hword 0xf8e0, 0x2400",
+            ".hword 0xf906, 0x2800",
+            ".hword 0xf906, 0x3000",
+            "MOV r3, r2",
+        ]));
+    }
 
     #[test]
     fn listing_uses_shared_lengths_and_wraps_addresses() {

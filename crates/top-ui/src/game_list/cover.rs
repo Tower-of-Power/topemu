@@ -66,6 +66,7 @@ impl BoxAspect {
             | System::Atari5200
             | System::Atari8Bit
             | System::Gamecom
+            | System::Odyssey
             | System::Odyssey2
             | System::Intellivision
             | System::GameBoy
@@ -117,6 +118,7 @@ fn system_of(system: &str) -> Option<System> {
         "Atari 5200" | "Atari - 5200" => System::Atari5200,
         "Atari XEGS" | "Atari 8-bit" | "Atari - 8-bit" => System::Atari8Bit,
         "Game.com" | "Tiger - Game.com" => System::Gamecom,
+        "Magnavox Odyssey" | "Magnavox - Odyssey" => System::Odyssey,
         "Odyssey² / Videopac" | "Magnavox / Philips - Odyssey² / Videopac" => System::Odyssey2,
         "Intellivision" | "Mattel - Intellivision" => System::Intellivision,
         "Game Boy" | "GB" => System::GameBoy,
@@ -508,6 +510,7 @@ mod tests {
             System::Atari2600,
             System::Atari7800,
             System::Atari5200,
+            System::Odyssey,
             System::Odyssey2,
             System::GameBoy,
             System::GameBoyColor,

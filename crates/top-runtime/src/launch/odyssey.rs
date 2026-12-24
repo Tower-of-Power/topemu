@@ -12,6 +12,7 @@
 //! There is no firmware and nothing durable.
 use std::{fmt, num::NonZeroU64};
 
+use top_content::{ContentId, MediumId, MediumScheme, Profile};
 use top_core::odyssey::{
     Config, FillProfile, LinkSet, PowerOn, PowerOnError, card_bytes, card_digest, card_from_bytes,
 };
@@ -20,9 +21,41 @@ use top_session::{
     OdysseySession,
     odyssey::{OdysseyBootError, odyssey_select},
 };
-use top_workbench::{BenchMovie, Console, DigestScheme, Manifest, Medium, ReplayLaw, SeatManifest};
+use top_workbench::{
+    BenchMovie, Console as Row, DigestScheme, Manifest, Medium, ReplayLaw, SeatManifest,
+};
 
-use crate::movie::{self, BadManifest, Mismatch};
+use crate::{
+    content_key,
+    movie::{self, BadManifest, Mismatch},
+};
+
+/// What a host needs to start one: a card and the console it goes into.
+pub use top_core::odyssey::{Card, Config as Console};
+
+/// The identity of a card (ADR-0066 §3.1).
+///
+/// # Panics
+/// Never: the system is in the list.
+#[must_use]
+pub fn content(card: Card) -> ContentId {
+    let links = card.links();
+    ContentId {
+        profile: Profile::from_key("magnavox.odyssey").expect("a system of the library"),
+        media: vec![MediumId {
+            role: CARD.into(),
+            scheme: MediumScheme::Fingerprint,
+            digest: card_digest(&links),
+            size: card_bytes(&links).len() as u64,
+        }],
+    }
+}
+
+/// The key of a card's settings and states.
+#[must_use]
+pub fn card_key(card: Card) -> String {
+    content_key::odyssey_card(card_digest(&card.links()))
+}
 
 /// Names in the manifest. They are part of the movie format.
 pub const CARD: &str = "card";
@@ -63,7 +96,7 @@ pub(crate) fn replay_law(session: &OdysseySession) -> ReplayLaw {
     }
 }
 
-pub(crate) fn console(config: &Config) -> Console {
+pub(crate) fn console(config: &Config) -> Row {
     let links = card_bytes(&config.links);
     let card = (config.links != LinkSet::EMPTY).then(|| Medium {
         role: CARD.into(),
@@ -73,11 +106,11 @@ pub(crate) fn console(config: &Config) -> Console {
     });
     let mut power = vec![config.power.profile as u8];
     power.extend(config.power.seed.to_be_bytes());
-    Console {
+    Row {
         name: "odyssey".into(),
         media: card.into_iter().collect(),
         boot: vec![(CARD_LINKS.into(), links.into()), (POWER.into(), power)],
-        ..Console::default()
+        ..Row::default()
     }
 }
 
@@ -153,6 +186,25 @@ mod tests {
 
     use super::*;
 
+    /// The text is on players' disks: the digest was computed by a separate
+    /// program (ADR-0066 rule K2).
+    #[test]
+    fn a_card_keeps_its_settings_key() {
+        assert_eq!(
+            card_key(Card::Card1),
+            "odyssey-card-c5799962f3870de90a8e03d092c65594dc249d510fa811429c4ed894226b01a9"
+        );
+        let content = content(Card::Card1);
+        assert_eq!(content.profile.key(), "magnavox.odyssey");
+        let row = console(&Config {
+            links: Card::Card1.links(),
+            ..Config::default()
+        });
+        // A movie names the card by the same digest.
+        assert_eq!(row.media[0].digest, content.media[0].digest);
+        assert_eq!(row.media[0].size, content.media[0].size);
+    }
+
     fn row(config: Config) -> SeatManifest {
         let mut session = OdysseySession::boot(config, NonZeroU64::MIN).unwrap();
         movie::seat_manifest(&mut session, "odyssey", &[]).unwrap()
@@ -216,7 +268,7 @@ mod tests {
         let id = entry.id.clone();
         assert_eq!(refused(&other), Mismatch::Entry(id));
 
-        let damages: [fn(&mut Console); 3] = [
+        let damages: [fn(&mut Row); 3] = [
             |console| console.boot[0].1[63] = 1,
             |console| console.boot[1].1[0] = 3,
             |console| console.boot.clear(),
