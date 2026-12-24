@@ -221,8 +221,9 @@
 //!     the second with the field offset. A 24 or 31 kHz mode shows every other
 //!     line of the controller in each field, `single-source (Geartowns)`; that
 //!     the field from the middle of a television line has the later ones is a
-//!     `choice`. With the dot clock of the 31 kHz modes, a palette write shows
-//!     17 television lines below the beam, `single-source (Geartowns)`, U-4704.
+//!     `choice`. In a high-rate mode with the dot clock of the 31 kHz modes, a
+//!     palette write shows 17 television lines below the beam,
+//!     `single-source (Geartowns)`, U-4704.
 //!
 //! # Known unknowns
 //!

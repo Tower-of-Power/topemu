@@ -326,6 +326,33 @@ fn the_line_rate_that_separates_the_modes() {
         };
         assert!(high_rate(line) && !high_rate(line + 2), "{clock}");
     }
+    // The dot clock alone does not move the palette writes.
+    for (hst, lead) in [(1065, 17), (1067, 0)] {
+        let mut mode = VGA_31;
+        mode[1] = hst;
+        let crtc = running(mode);
+        let [scan, palette] = [crtc.scan(100 * LINE), crtc.palette_scan(100 * LINE)];
+        let lines = scan
+            .zip(palette)
+            .map(|(scan, palette)| palette.line - scan.line);
+        assert_eq!(lines, Some(lead));
+    }
+}
+
+#[test]
+fn a_window_of_one_half_line_may_leave_its_line_empty() {
+    let mut crtc = running(GAME_15);
+    set(&mut crtc, VDS0, 0x101);
+    set(&mut crtc, VDS0 + 1, 0x102);
+    set(&mut crtc, VDS0 + 2, 0);
+    set(&mut crtc, VDS0 + 3, 0);
+    assert_eq!(crtc.lines(), 0x80..0x81);
+    for mid_line_field in [false, true] {
+        let row = crtc
+            .shown(0x80, mid_line_field)
+            .and_then(|shown| crtc.row(0, LAYER, shown.half_line, shown.second_field));
+        assert_eq!(row, None);
+    }
 }
 
 #[test]

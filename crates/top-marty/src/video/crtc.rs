@@ -321,7 +321,8 @@ impl Crtc {
     }
 
     /// Lines of the picture that the windows of both layers cover. A field
-    /// shows them all, also those that the counters do not reach.
+    /// shows them all, also those that the counters do not reach. At an odd edge
+    /// of a window, a field may show the first or last of them empty.
     #[must_use]
     pub fn lines(&self) -> Range<u32> {
         let Some(timing) = self.timing else {
