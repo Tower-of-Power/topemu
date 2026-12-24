@@ -9,9 +9,11 @@
 //! documented bus cycle; Chip RAM stretching is C-21 and `U-4908`.
 //! (Official \[1] sections 1.6, 5.2.6, 5.2.7 and 8.1.1.)
 //!
-//! Only aligned transfers are made here. Dynamic bus sizing, a transfer
-//! that crosses a long-word boundary, and the read-modify-write lock
-//! belong to the rest of C-20.
+//! The device answers a waiting cycle with an 8-, 16- or 32-bit port.
+//! A cycle moves only the bytes that fit from the current address to the
+//! end of that port; remaining bytes continue on the next cycle.
+//! (Official \[1] sections 5.2.1 and 5.2.2.) The read-modify-write lock
+//! belongs to the rest of C-20.
 
 use top_state::pod_struct;
 
@@ -54,13 +56,14 @@ pub enum Direction {
 pub struct Transfer {
     /// Full 32-bit address. The pins carry [`Transfer::driven_address`].
     pub address: u32,
-    /// Bytes requested: 1, 2 or 4. An aligned transfer uses one cycle.
+    /// Bytes requested: 1, 2 or 4. A cycle may move fewer when the port
+    /// is narrower or the address is not aligned to the port.
     pub size: u8,
     /// Read or write.
     pub write: bool,
     /// Function code of the cycle, 0 to 7.
     pub function_code: u8,
-    /// Bytes still to move. For an aligned transfer this is [`Self::size`].
+    /// Bytes still to move, including those of the current cycle.
     pub bytes_left: u8,
     /// Operand bits, right-aligned: a byte in bits 7 to 0, a word in bits
     /// 15 to 0, a long word in all 32 bits. The same alignment is used for
@@ -69,7 +72,7 @@ pub struct Transfer {
     /// Minimum clocks still to run before the transfer may wait for a grant.
     pub clocks_left: u8,
     /// True after the minimum clocks, until
-    /// [`crate::cpu::Cpu::complete_waiting_transfer`] closes the transfer.
+    /// [`crate::cpu::Cpu::complete_waiting_transfer`] takes the cycle.
     pub waiting: bool,
     /// [`PURPOSE_PREFETCH`] or [`PURPOSE_DATA`]. A program-space operand
     /// read is not a prefetch, even when it is a long word.
@@ -80,6 +83,51 @@ pub struct Transfer {
 pub const PURPOSE_PREFETCH: u8 = 0;
 /// Operand or other data access. The data stays in [`Transfer::data`].
 pub const PURPOSE_DATA: u8 = 1;
+
+/// Width of the port that answered the cycle.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Port {
+    /// 8-bit port on `D31..D24`.
+    Byte,
+    /// 16-bit port on `D31..D16`.
+    Word,
+    /// 32-bit port on `D31..D0`.
+    Long,
+}
+
+impl Port {
+    /// Bytes the port can move in one cycle.
+    #[must_use]
+    pub const fn bytes(self) -> u8 {
+        match self {
+            Self::Byte => 1,
+            Self::Word => 2,
+            Self::Long => 4,
+        }
+    }
+}
+
+/// Bytes this cycle moves: the lesser of the bytes still requested and the
+/// bytes from the current address to the end of the port. (Official \[1]
+/// sections 5.2.1 and 5.2.2, table 5-6.)
+#[must_use]
+pub const fn cycle_bytes(address: u32, bytes_left: u8, port: Port) -> u8 {
+    let offset = match port {
+        Port::Byte => 0,
+        Port::Word => match address & 1 {
+            0 => 0,
+            _ => 1,
+        },
+        Port::Long => match address & 3 {
+            0 => 0,
+            1 => 1,
+            2 => 2,
+            _ => 3,
+        },
+    };
+    let room = port.bytes() - offset;
+    if bytes_left < room { bytes_left } else { room }
+}
 
 pod_struct!(Transfer {
     1 => address: u32,
@@ -124,6 +172,32 @@ impl Transfer {
         } else {
             Direction::Read
         }
+    }
+
+    /// Bytes this cycle moves when the device answers with `port`.
+    #[must_use]
+    pub const fn cycle_bytes(self, port: Port) -> u8 {
+        cycle_bytes(self.address, self.bytes_left, port)
+    }
+
+    /// Operand bytes of this write cycle, in address order. Unused slots
+    /// are zero. The count is [`Self::cycle_bytes`]. The machine reads
+    /// these at completion; [`Self::data`] stays the whole right-aligned
+    /// operand.
+    #[must_use]
+    pub fn cycle_write_bytes(self, port: Port) -> [u8; 4] {
+        let moved = self.cycle_bytes(port);
+        let already = self.size.saturating_sub(self.bytes_left);
+        let operand = self.data.to_be_bytes();
+        let start = usize::from(4u8.saturating_sub(self.size).saturating_add(already));
+        let mut bytes = [0; 4];
+        for index in 0..moved {
+            let slot = start + usize::from(index);
+            if slot < 4 {
+                bytes[usize::from(index)] = operand[slot];
+            }
+        }
+        bytes
     }
 }
 

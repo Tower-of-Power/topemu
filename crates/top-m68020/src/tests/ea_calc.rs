@@ -35,7 +35,10 @@ impl Memory {
 
 fn grant(cpu: &mut Cpu, memory: &Memory) {
     let transfer = cpu.waiting_transfer().expect("waiting transfer");
-    cpu.complete_waiting_transfer(memory.read_long(transfer.driven_address()));
+    cpu.complete_waiting_transfer(
+        memory.read_long(transfer.driven_address()),
+        crate::bus::Port::Long,
+    );
 }
 
 fn resolve(cpu: &mut Cpu, memory: &Memory, mode: Mode, size: Size) -> Effective {
