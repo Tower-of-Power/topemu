@@ -177,11 +177,21 @@ struct Held {
     control: bool,
 }
 
+/// Whether the window is up, and who moves in it.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum Shown {
+    #[default]
+    Closed,
+    /// The mouse works it; controllers keep playing the game.
+    Pointer,
+    /// Controllers move in it.
+    Pad,
+}
+
 /// The window's own state.
 #[derive(Debug, Default)]
 pub struct A8Keyboard {
-    open: bool,
-    takes_pad: bool,
+    shown: Shown,
     /// The controller's selection, as `(row, column)`.
     selected: (usize, usize),
     /// Modifiers latched for the next key.
@@ -193,19 +203,22 @@ pub struct A8Keyboard {
 impl A8Keyboard {
     #[must_use]
     pub const fn is_open(&self) -> bool {
-        self.open
+        !matches!(self.shown, Shown::Closed)
     }
 
     /// Whether controllers move in this window instead of playing the game.
     #[must_use]
     pub const fn takes_pad(&self) -> bool {
-        self.open && self.takes_pad
+        matches!(self.shown, Shown::Pad)
     }
 
     /// Open the window. `takes_pad` hands it the controllers.
     pub fn open(&mut self, takes_pad: bool) {
-        self.open = true;
-        self.takes_pad = takes_pad;
+        self.shown = if takes_pad {
+            Shown::Pad
+        } else {
+            Shown::Pointer
+        };
         self.selected = (1, 1);
         self.shift = false;
         self.control = false;
@@ -215,7 +228,7 @@ impl A8Keyboard {
     pub fn close(&mut self) -> Vec<A8KeyboardAction> {
         let mut actions = Vec::new();
         self.release(&mut actions);
-        self.open = false;
+        self.shown = Shown::Closed;
         self.shift = false;
         self.control = false;
         actions
@@ -224,12 +237,12 @@ impl A8Keyboard {
     /// Draw the window and return what the player asked for this pass.
     pub fn show(&mut self, ctx: &Context, model: A8KeyboardModel) -> Vec<A8KeyboardAction> {
         let mut actions = Vec::new();
-        if !self.open {
+        if !self.is_open() {
             return actions;
         }
         let mut close = false;
         let mut tapped = None;
-        if self.takes_pad {
+        if self.takes_pad() {
             (tapped, close) = self.navigate(ctx);
         }
         close |= ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
@@ -266,7 +279,7 @@ impl A8Keyboard {
                         .is_some_and(|at| shown.response.rect.contains(at))
             })
         {
-            self.takes_pad = false;
+            self.shown = Shown::Pointer;
         }
         if model.attached {
             let now = ctx.input(|input| input.time);
@@ -357,7 +370,7 @@ impl A8Keyboard {
         for (row, caps) in ROWS.into_iter().enumerate() {
             ui.horizontal(|ui| {
                 for (column, &cap) in caps.iter().enumerate() {
-                    let selected = self.takes_pad && self.selected == (row, column);
+                    let selected = self.takes_pad() && self.selected == (row, column);
                     let latched = self.latch(cap.position).map(|latched| *latched);
                     let response = key_button(ui, cap, selected, latched);
                     if let Some(latched) = self.latch(cap.position) {
