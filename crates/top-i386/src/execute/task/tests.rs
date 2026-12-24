@@ -76,7 +76,7 @@ impl World {
         let rpl = u16::from(level);
         b.r.gpr = [0x1111_aaaa, 0x2222_bbbb, 3, 4, 0x1000, 6, 7, 0x8888_cccc];
         b.r.eflags |= CF | IF | IOPL;
-        b.r.dr7 = 0xffff_ffff;
+        b.r.dr7 = 0xffff_23ff;
         b.r.idtr.base = IDT;
         b.r.idtr.limit = 0x07ff;
         for (seg, selector, base, access) in [
@@ -274,7 +274,7 @@ fn every_cause_switches_in_both_formats() {
         assert_eq!((r.eip, r.level), (ENTRY, 2));
         assert_eq!(r.eflags, NEW_FLAGS | if nested { NT } else { 0 });
         assert_eq!(r.cr0, CR0_PE | CR0_ET | CR0_TS);
-        assert_eq!((r.cr3, r.dr7), (0, 0xffff_feaa));
+        assert_eq!((r.cr3, r.dr7), (0, 0xffff_22aa));
         for (index, value) in r.gpr.iter().enumerate() {
             let loaded = if index == 4 {
                 NEW_SP
@@ -372,14 +372,14 @@ fn attempt(w: &mut World) -> (Step, Effect) {
         instruction: None,
     };
     if external {
-        return gate::call(&mut b.r, &mut b.tlb, port, &event(START, true));
+        let (step, effect, _) = gate::call(&mut b.r, &mut b.tlb, port, &event(START, true));
+        return (step, effect);
     }
-    match step(&mut b.r, &mut b.tlb, port) {
-        (Step::Interrupt { next, .. }, _) => {
-            gate::call(&mut b.r, &mut b.tlb, port, &event(next, false))
-        }
-        result => result,
+    let (mut step, mut effect, _) = step(&mut b.r, &mut b.tlb, port);
+    if let Step::Interrupt { next, .. } = step {
+        (step, effect, _) = gate::call(&mut b.r, &mut b.tlb, port, &event(next, false));
     }
+    (step, effect)
 }
 
 #[test]
@@ -728,7 +728,7 @@ fn an_error_code_needs_room_in_the_new_task() {
             instruction: None,
         };
         let before = (b.r, b.ram.bytes.clone());
-        let (step, _) = gate::call(&mut b.r, &mut b.tlb, &mut Port::new(&mut b.ram), &call);
+        let (step, ..) = gate::call(&mut b.r, &mut b.tlb, &mut Port::new(&mut b.ram), &call);
         assert_eq!(step, Step::Fault(Fault::new(exception)));
         assert_eq!(b.r.gpr[4], pointer);
         if exception == Exception::GeneralProtection {

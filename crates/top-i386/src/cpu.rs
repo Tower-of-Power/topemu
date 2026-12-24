@@ -9,19 +9,23 @@
 //!    string instruction). An instruction that faults, or that is a software
 //!    interrupt, enters its handler in the same call.
 //! 2. **Order** \[2, table 2.6]: the debug trap of the last instruction, then a
-//!    non-maskable interrupt, then a maskable one, then the faults of the next
-//!    instruction. An event that waits is still there at the next boundary.
-//!    Entering a handler clears `IF`, so a maskable interrupt also waits for
-//!    that handler.
+//!    non-maskable interrupt, then a maskable one, then a breakpoint on the next
+//!    instruction, then its faults. \[1, table 9-2] and \[3] put that
+//!    breakpoint before the interrupts. An event that waits is still there at the
+//!    next boundary. Entering a handler clears `IF`, except through a trap
+//!    gate, so a maskable interrupt also waits for that handler.
 //! 3. **Single step** \[1, 12.3.1.4]: `TF` counts as it was when the
 //!    instruction started. An instruction that faults, or that is a software
 //!    interrupt, makes no trap. The trap sets `BS` in `DR6` and ends a halt
 //!    (`inferred`).
 //! 4. **Holds** \[1, 9.2.4 and `STI`]: after `MOV` or `POP` to `SS` no interrupt
-//!    comes in at the next boundary, and the debug trap of that load is lost
-//!    (`inferred`: the next instruction makes its own). After an `STI` that
-//!    sets a clear `IF`, maskable interrupts wait one more instruction. `STI`
-//!    with `IF` already set holds nothing (`inferred`).
+//!    comes in at the next boundary, and a breakpoint on the next instruction
+//!    does not count. The single step trap of that load is lost (`inferred`: the
+//!    next instruction makes its own); a data breakpoint that it hit waits for
+//!    one more instruction, or for the entry into the handler if that one faults
+//!    (`inferred`, U-4736). After an `STI` that sets a clear `IF`, maskable
+//!    interrupts wait one more instruction. `STI` with `IF` already set holds
+//!    nothing (`inferred`).
 //! 5. **Non-maskable interrupt** \[2, pp. 18 and 44]: the input is an edge. From
 //!    its entry to the next `IRET` another edge waits, and only one is
 //!    remembered. \[2] says on p. 18 that maskable requests wait for the `IRET`
@@ -39,7 +43,7 @@
 //! 8. **Shutdown** \[2, 3.4]: when exception 8 has no entry either, or the
 //!    stack has no room, as with `SP` 1, 3 or 5 \[1, `INT`]. A second handler
 //!    would use the same stack, so there is no attempt to enter one. Nothing is
-//!    written (`inferred`). A non-maskable interrupt ends a shutdown if the
+//!    written, and a debug trap that waits is lost (both `inferred`). A non-maskable interrupt ends a shutdown if the
 //!    limit of the table is at least `0Fh` and `SP` is above 5. During the
 //!    handler of another one it does not (`inferred`).
 //!    In protected mode any fault during the delivery of exception 8 shuts the
@@ -51,7 +55,9 @@
 //! 10. **Restart flag** \[1, 12.3]: a complete instruction clears `RF`, except
 //!     `IRET`, `POPF` and a switch to another task; a repeated one with its last
 //!     element. A software interrupt clears it once it is in its handler
-//!     (`inferred`).
+//!     (`inferred`). Any other event leaves it set for the first instruction of
+//!     the handler: the listing of \[1, `INT`] clears only `IF`, `TF` and `NT`
+//!     (U-4736).
 //! 11. **Entry in protected mode** is in `execute/gate.rs`. A fault during the
 //!     delivery of another exception goes by \[1, table 9-4]: one after the
 //!     other, exception 8, or shutdown. An interrupt or a trap counts as the
@@ -64,11 +70,27 @@
 //!     delivery of an exception it still counts as a second one for rule 11
 //!     (`inferred`, U-4735). `TF` of the old task traps in the new one
 //!     (`inferred`, U-4735), and the T bit of the new one sets `BT` in `DR6`.
+//! 13. **Instruction breakpoint** \[1, 12.3.1.1]: exception 1 as a fault,
+//!     before the first byte is fetched. `RF` masks it, for each element of a
+//!     repeated instruction too. A 16-bit frame cannot hold `RF`.
+//! 14. **Data breakpoint** \[1, 12.3.1.2]: a trap after the instruction or after
+//!     one element of a repeated one. It is always exact here: the processor
+//!     promises that only with `LE` or `GE` set (`inferred`, U-4736). An
+//!     instruction that faults reports none of its accesses. The frame of a
+//!     software interrupt counts, and the trap then comes before the first
+//!     instruction of its handler; the frame of another event does not
+//!     (`inferred`, U-4736).
+//! 15. **General detect** \[3, 2.12.3.2]: the fault sets `BD` in `DR6`. Entry
+//!     into the handler clears `GD`. That a debug exception with another cause
+//!     clears it too, and that `INT 1` and `F1h` leave it, is `inferred`
+//!     (U-4736).
+//!
+//! \[3] is the Intel386 DX data sheet, 231630-011.
 //!
 //! # Not here yet
 //!
-//! Breakpoints, the clocks of an entry other than its bus cycles, and the bus
-//! cycles that tell the board of a halt or a shutdown \[2, 5.4]:
+//! The clocks of an entry other than its bus cycles, and the bus cycles that
+//! tell the board of a halt or a shutdown \[2, 5.4]:
 //! [`Event::Halted`] and [`Event::Shutdown`] tell it for now.
 
 use core::mem;
@@ -76,15 +98,16 @@ use core::mem;
 use top_state::Pod;
 use top_x86::Width;
 
-use crate::access::{Fault, Port};
+use crate::access::{Fault, Intent, Port};
 use crate::bus::{Bus, Purpose};
 use crate::census::Feature;
 #[cfg(feature = "census")]
 use crate::census::Note;
+use crate::debug::{hits, instruction_hits};
 use crate::exception::{Exception, Outcome};
 use crate::execute::gate::{self, Call};
 use crate::execute::{Effect, Step, step};
-use crate::regs::{DR6_BS, DR6_BT, IF, Mode, RF, Registers, Seg, TF};
+use crate::regs::{DR6_BD, DR6_BS, DR6_BT, DR7_GD, IF, Mode, RF, Registers, Seg, TF};
 use crate::translate::Tlb;
 
 /// Lowest limit of the interrupt table with which an NMI ends a shutdown.
@@ -219,7 +242,7 @@ impl Cpu {
             }
             return Event::Shutdown;
         }
-        if self.trap != 0 {
+        if self.trap != 0 && self.hold != Hold::All {
             return self.debug_trap(port);
         }
         if nmi {
@@ -232,12 +255,19 @@ impl Cpu {
         if self.activity == Activity::Halted {
             return Event::Halted;
         }
+        if self.hold != Hold::All && !self.registers.flag(RF) {
+            let hits = instruction_hits(&self.registers);
+            if hits != 0 {
+                let fault = Fault::new(Exception::Debug);
+                return self.debug(port, hits, fault_call(fault, self.registers.eip));
+            }
+        }
         self.instruction(port)
     }
 
     fn instruction<B: Bus>(&mut self, port: &mut Port<'_, B>) -> Event {
         let before = self.registers;
-        let (step, effect) = step(&mut self.registers, &mut self.tlb, port);
+        let (step, effect, hits) = step(&mut self.registers, &mut self.tlb, port);
         match step {
             Step::Done => {}
             Step::Fault(fault) => {
@@ -247,7 +277,11 @@ impl Cpu {
                 } else {
                     before.eip
                 };
-                return self.deliver(port, fault_call(fault, next));
+                let call = fault_call(fault, next);
+                if fault.exception == Exception::Debug {
+                    return self.debug(port, DR6_BD, call);
+                }
+                return self.deliver(port, call);
             }
             Step::Interrupt {
                 vector,
@@ -285,7 +319,7 @@ impl Cpu {
         ) {
             self.registers.eflags &= !RF;
         }
-        self.trap = effect.arrival_trap();
+        self.trap |= effect.arrival_trap() | hits;
         if before.flag(TF) && self.hold != Hold::All {
             self.trap |= DR6_BS;
         }
@@ -295,8 +329,18 @@ impl Cpu {
     fn debug_trap<B: Bus>(&mut self, port: &mut Port<'_, B>) -> Event {
         #[cfg(feature = "census")]
         port.note(|| Note::Exception(Exception::Debug.vector()));
-        self.registers.dr6 |= mem::take(&mut self.trap);
-        self.deliver(port, self.external(Exception::Debug.vector()))
+        let causes = mem::take(&mut self.trap);
+        self.debug(port, causes, self.external(Exception::Debug.vector()))
+    }
+
+    /// Deliver exception 1, with its causes as bits of `DR6`.
+    fn debug<B: Bus>(&mut self, port: &mut Port<'_, B>, causes: u32, call: Call) -> Event {
+        self.registers.dr6 |= causes;
+        let event = self.deliver(port, call);
+        if event == Event::Interrupt(Exception::Debug.vector()) {
+            self.registers.dr7 &= !DR7_GD;
+        }
+        event
     }
 
     fn non_maskable<B: Bus>(&mut self, port: &mut Port<'_, B>) -> Event {
@@ -335,7 +379,10 @@ impl Cpu {
         }
         match event {
             Event::Interrupt(_) => self.activity = Activity::Running,
-            Event::Shutdown => self.activity = Activity::Shutdown,
+            Event::Shutdown => {
+                self.activity = Activity::Shutdown;
+                self.trap = 0;
+            }
             _ => return event,
         }
         self.hold = Hold::None;
@@ -356,10 +403,14 @@ impl Cpu {
             }
             (Exception::DoubleFault.vector(), self.registers.eip)
         };
-        if !self.in_table(vector) || !self.enter(port, vector, next) {
+        if !self.in_table(vector) {
             return Event::Shutdown;
         }
+        let Some(hits) = self.enter(port, vector, next) else {
+            return Event::Shutdown;
+        };
         if call.software && found {
+            self.trap |= hits;
             self.registers.eflags &= !RF;
             #[cfg(feature = "census")]
             if let Some(instruction) = &call.instruction {
@@ -376,7 +427,7 @@ impl Cpu {
         loop {
             #[cfg(feature = "census")]
             let before = self.registers;
-            let (step, effect) = gate::call(&mut self.registers, &mut self.tlb, port, &call);
+            let (step, effect, hits) = gate::call(&mut self.registers, &mut self.tlb, port, &call);
             let switched = matches!(effect, Effect::TaskSwitch { .. });
             if switched {
                 restart = self.registers.eip;
@@ -384,6 +435,9 @@ impl Cpu {
             let second = match step {
                 Step::Done => {
                     self.trap |= effect.arrival_trap();
+                    if call.software {
+                        self.trap |= hits;
+                    }
                     if call.software && !switched {
                         self.registers.eflags &= !RF;
                     }
@@ -424,15 +478,16 @@ impl Cpu {
         4 * vector as u16 + 3 <= self.registers.idtr.limit
     }
 
-    /// Save the return address and jump through the table. Returns false, with
-    /// nothing changed, when the stack has no room.
-    fn enter<B: Bus>(&mut self, port: &mut Port<'_, B>, vector: u8, next: u32) -> bool {
+    /// Save the return address and jump through the table. Returns the data
+    /// breakpoints that the frame hit, or nothing, with nothing changed, when
+    /// the stack has no room.
+    fn enter<B: Bus>(&mut self, port: &mut Port<'_, B>, vector: u8, next: u32) -> Option<u32> {
         let r = &mut self.registers;
         let mut pointer = r.stack_pointer();
         let mut slots = [0; 3];
         for slot in &mut slots {
             let Ok((address, after)) = r.push_slot(pointer, Width::Word) else {
-                return false;
+                return None;
             };
             *slot = address;
             pointer = after;
@@ -440,14 +495,16 @@ impl Cpu {
         let entry = r.idtr.base.wrapping_add(4 * u32::from(vector));
         let target = port.read(entry, Width::Dword, Purpose::System);
         let selector = r.seg[Seg::Cs as usize].selector;
+        let mut hit = 0;
         for (slot, value) in slots.into_iter().zip([r.eflags, selector.into(), next]) {
+            hit |= hits(r, slot, 2, Intent::Write);
             port.write(slot, value, Width::Word, Purpose::Data);
         }
         r.set_stack_pointer(pointer);
         r.eflags &= !(IF | TF);
         r.load_real(Seg::Cs, (target >> 16) as u16);
         r.eip = target & 0xffff;
-        true
+        Some(hit)
     }
 }
 

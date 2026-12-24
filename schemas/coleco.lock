@@ -8,3 +8,5 @@
 434c434e 1 fe599e91116925b1
 # 48 kHz mixer history on the audio path.
 434c4155 1 852a53e0057eaa25
+# Timed controller changes and turning encoders.
+434c494e 1 a646fc26fc935b16

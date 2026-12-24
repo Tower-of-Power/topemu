@@ -44,7 +44,7 @@ const MAX_CYCLE_CLOCKS: u32 = 4 + SOUND_HOLD_CLOCKS;
 const CLOCK: u64 = timing::CPU_TICKS as u64;
 
 /// Room kept after the last cut for every deadline the board can post.
-const MAX_CUT: u64 = u64::MAX - 0x40_0000;
+pub(crate) const MAX_CUT: u64 = u64::MAX - 0x40_0000;
 
 const BUS_RESOURCE: u16 = 0;
 const NMI_RESOURCE: u16 = 4;
@@ -458,7 +458,8 @@ impl Machine {
                 .cpu
                 .now()
                 .min(effect.unwrap_or(u64::MAX))
-                .min(release.unwrap_or(u64::MAX));
+                .min(release.unwrap_or(u64::MAX))
+                .min(self.inputs.next());
             // Video events up to and at the next event, which they precede.
             loop {
                 let at = bus.board.video().next_event();
@@ -475,6 +476,9 @@ impl Machine {
                 break;
             }
             bus.at = next;
+            if self.inputs.next() == next {
+                self.inputs.apply(bus.board, next);
+            }
             if effect == Some(next) {
                 bus.apply_effect();
                 bus.settle_nmi();
@@ -486,12 +490,6 @@ impl Machine {
         }
         // Sound events at the cut stay pending, like every other.
         bus.board.advance_sound(target, bus.output);
-    }
-
-    /// Put an interrupt level changed by the host at a cut on its line.
-    pub(crate) fn settle_host(&mut self, at: u64) {
-        let level = self.board.int_asserted(at);
-        Wires::drive(&mut self.wires.int, level, at);
     }
 
     /// The one static table of this board.

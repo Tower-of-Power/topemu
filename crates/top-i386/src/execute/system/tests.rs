@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 use crate::execute::bench::{Bench, CODE, DATA};
-use crate::regs::{CF, FLAGS_ONES, SF, Seg, VM, gpr};
+use crate::regs::{CF, DR7_GD, FLAGS_ONES, SF, Seg, VM, gpr};
 
 const GENERAL: Exception = Exception::GeneralProtection;
 /// Register form of `ModRM` with `AX` as the operand.
@@ -404,4 +404,64 @@ fn code_goes_on_after_protection_is_switched_on_and_off() {
     assert_eq!(b.r.mode(), Mode::Real);
     // DS keeps its hidden part back in real mode.
     assert_eq!(b.r.gpr[gpr::EBX], 0x5a);
+}
+
+/// `0F opcode` with a special register and `EAX`.
+fn special(opcode: u8, field: u8) -> [u8; 3] {
+    [0x0f, opcode, AX | field << 3]
+}
+
+#[test]
+fn debug_and_test_registers_need_level_0() {
+    for (opcode, field) in [(0x21, 0), (0x23, 7), (0x24, 6), (0x26, 7)] {
+        let code = special(opcode, field);
+        Bench::new(&code).done();
+        Bench::protected(&code, 0).done();
+        for level in 1..4 {
+            let mut b = Bench::protected(&code, level);
+            // The level counts before general detect.
+            b.r.dr7 = DR7_GD;
+            b.faults(GENERAL);
+        }
+        let mut b = Bench::protected(&code, 3);
+        b.r.eflags |= VM;
+        b.faults(GENERAL);
+    }
+}
+
+#[test]
+fn debug_registers_keep_their_defined_bits() {
+    for (field, defined) in [
+        (0, u32::MAX),
+        (1, u32::MAX),
+        (2, u32::MAX),
+        (3, u32::MAX),
+        (4, 0xe00f),
+        (5, 0xffff_23ff),
+        (6, 0xe00f),
+        (7, 0xffff_23ff),
+    ] {
+        let mut b = Bench::new(&special(0x23, field));
+        b.r.gpr[gpr::EAX] = u32::MAX;
+        b.done();
+        let r = b.r;
+        let place = match field {
+            0..=3 => r.breakpoint[usize::from(field)],
+            4 | 6 => r.dr6,
+            _ => r.dr7,
+        };
+        assert_eq!(place, defined, "DR{field}");
+        let sum = r.breakpoint.iter().fold(0, |all, one| all ^ one) ^ r.dr6 ^ r.dr7;
+        assert_eq!(sum, defined, "nothing but DR{field} changes");
+
+        let mut b = Bench::new(&special(0x21, field));
+        (b.r.breakpoint, b.r.dr6, b.r.dr7) = (r.breakpoint, r.dr6, r.dr7 & !DR7_GD);
+        let expected = if place == r.dr7 {
+            place & !DR7_GD
+        } else {
+            place
+        };
+        b.done();
+        assert_eq!(b.r.gpr[gpr::EAX], expected, "DR{field}");
+    }
 }

@@ -87,19 +87,21 @@ impl Call {
 
 /// Deliver an event through the interrupt table of protected mode. A fault
 /// changes no register but `CR2`, unless the effect is
-/// [`Effect::TaskSwitch`]: then it belongs to the new task.
+/// [`Effect::TaskSwitch`]: then it belongs to the new task. The last part names
+/// the data breakpoints that the frame hit, as bits of `DR6`.
 pub(crate) fn call<B: Bus>(
     registers: &mut Registers,
     tlb: &mut Tlb,
     port: &mut Port<'_, B>,
     call: &Call,
-) -> (Step, Effect) {
+) -> (Step, Effect, u32) {
     let mut execution = Execution {
         registers,
         tlb,
         port,
         instruction: Instruction::NONE,
         effect: Effect::None,
+        hits: 0,
     };
     let step = match execution.gate(call) {
         Ok(()) => Step::Done,
@@ -112,7 +114,7 @@ pub(crate) fn call<B: Bus>(
         },
         Err(Exit::Missing(feature)) => Step::Missing(feature),
     };
-    (step, execution.effect)
+    (step, execution.effect, execution.hits)
 }
 
 impl<B: Bus> Execution<'_, '_, B> {
