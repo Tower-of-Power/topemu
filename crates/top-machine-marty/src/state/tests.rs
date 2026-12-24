@@ -8,7 +8,7 @@ use top_state::{Scratch, Slot, Synced};
 
 use super::*;
 use crate::board::tests::{DEMAND, SINGLE};
-use crate::machine::tests::{assert_same, copies, everything, run, show};
+use crate::machine::tests::{assert_same, copies, everything, run, show, show_launch};
 use crate::testing::{Code, Log, launch, peek};
 
 fn machine() -> Machine {
@@ -124,11 +124,17 @@ fn the_launch_is_part_of_the_identity() {
         assert_ne!(stock, fingerprint(change), "{index}");
     }
     // The player can change these, so a state brings its own.
-    let changes: [fn(&mut Launch); 2] = [
+    let changes: [fn(&mut Launch); 4] = [
+        |launch| launch.battery.settings = vec![1; 0x2000].try_into().ok(),
         |launch| launch.units.swap(0, 1),
+        |launch| launch.battery.backup = vec![1; 0x6000].try_into().ok(),
         |launch| {
             launch.clock = top_marty::rtc::Start::Kept {
-                registers: [0; 13],
+                chip: top_marty::rtc::Kept {
+                    digits: [0; 13],
+                    divider: 5,
+                    armed: false,
+                },
                 away: 5,
             };
         },
@@ -414,7 +420,19 @@ fn a_state_file_opens_in_another_machine() {
     let params = Parameters::new(&launch(&[]));
     // The programs are equal, so are the identities.
     let same = |s: &Synced<Machine>| s.sys.params.fingerprint;
-    let mut other = synced(show());
+    // The battery of the other console kept other things.
+    let mut start = show_launch();
+    start.battery.settings = vec![0x11; 0x2000].try_into().ok();
+    start.battery.backup = vec![0x22; 0x6000].try_into().ok();
+    start.clock = top_marty::rtc::Start::Kept {
+        chip: top_marty::rtc::Kept {
+            digits: [1; 13],
+            divider: 999,
+            armed: true,
+        },
+        away: 0,
+    };
+    let mut other = synced(Machine::new(start));
     assert_eq!(same(&source), same(&other));
     assert_ne!(same(&source), params.fingerprint);
 
@@ -444,6 +462,11 @@ fn a_state_file_opens_in_another_machine() {
     load(&mut other, &own).unwrap();
     assert_eq!(other.cut(), Time::marty(target));
     assert_same(&everything(&other.sys), &everything(&source.sys), "loaded");
+    let battery = |s: &Synced<Machine>| {
+        let kept = s.sys.memory().battery_backed();
+        (kept.map(|block| block.bytes().to_vec()), *s.sys.clock())
+    };
+    assert_same(&battery(&other), &battery(&source), "battery");
     let end = 2 * FIELD;
     let mut other_log = Log::default();
     run_synced(&mut other, end, &mut other_log);
