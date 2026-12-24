@@ -19,6 +19,10 @@ pub mod vb {
     pub use top_cart::vb::{DEFAULT_RAM_BYTES, PakError};
     pub use top_core::vb::LaunchError;
 }
+/// The Channel F cartridge reader and firmware, shared by every host.
+pub mod channelf {
+    pub use top_core::channelf::{Firmware, Image, ImageError, Model, load_cartridge};
+}
 /// Atari 5200 resolver and mounted cartridge, shared by every host.
 pub mod a5200 {
     pub use top_cart::a5200::{

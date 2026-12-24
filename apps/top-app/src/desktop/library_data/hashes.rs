@@ -479,6 +479,9 @@ impl<'a> Saves<'a> {
             Some(Family::Intellivision) => {
                 self.states.contains(&("intv".to_owned(), key.to_owned()))
             }
+            Some(Family::Channelf) => self
+                .states
+                .contains(&("channelf".to_owned(), key.to_owned())),
             Some(Family::VirtualBoy) => {
                 self.states.contains(&("vb".to_owned(), key.to_owned()))
                     || crate::launch::vb::save_files(self.folders, self.config, key)
