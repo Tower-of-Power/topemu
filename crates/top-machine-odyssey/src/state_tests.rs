@@ -141,3 +141,35 @@ fn a_restore_brings_back_the_size_of_the_target() {
     fresh.load_scalars(&played.scalars());
     assert_eq!(fresh.board, played.board);
 }
+
+/// ADR-0066 §3.1: the content identity of a card. It names saved slots and
+/// movies, so it never changes.
+#[test]
+fn a_card_has_one_permanent_digest() {
+    let cards = (1..=12).map(|number| Card::from_number(number).unwrap().links());
+    let mut digests: Vec<_> = cards.clone().map(|links| card_digest(&links)).collect();
+    digests.sort_unstable();
+    digests.dedup();
+    assert_eq!(digests.len(), 12);
+    // Computed from the ADR with another program.
+    let first = [
+        0xc5, 0x79, 0x99, 0x62, 0xf3, 0x87, 0x0d, 0xe9, 0x0a, 0x8e, 0x03, 0xd0, 0x92, 0xc6, 0x55,
+        0x94, 0xdc, 0x24, 0x9d, 0x51, 0x0f, 0xa8, 0x11, 0x42, 0x9c, 0x4e, 0xd8, 0x94, 0x22, 0x6b,
+        0x01, 0xa9,
+    ];
+    assert_eq!(card_digest(&Card::Card1.links()), first);
+    for links in cards {
+        let bytes = card_bytes(&links);
+        assert_eq!(card_from_bytes(&bytes), Some(links.canonical()));
+        let mut nets = *links.nets();
+        nets.reverse();
+        let reversed = LinkSet::from_nets(nets).unwrap();
+        assert_eq!(card_digest(&reversed), card_digest(&links));
+    }
+    assert_eq!(card_from_bytes(&[0; 64]), Some(LinkSet::EMPTY));
+    // One pin alone, and a short form.
+    let mut lone = [0; 64];
+    lone[7] = 4;
+    assert_eq!(card_from_bytes(&lone), None);
+    assert_eq!(card_from_bytes(&[0; 63]), None);
+}

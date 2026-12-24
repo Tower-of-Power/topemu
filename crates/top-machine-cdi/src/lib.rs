@@ -13,12 +13,15 @@
 //! ## State of this crate
 //!
 //! [`Board`] owns every unit except the processor, and [`advance`] runs it
-//! with one. [`Machine`] is both together, and [`Cdi`] runs it on the
-//! kernel. They are generic over the profile of the processor: the one of
-//! the board, `Cpu<Scc68070>`, is not in `top-m68000` yet, and the tests use
-//! a plain 68000 and a scripted master. **Not written yet:** the machine
-//! with its own processor, state files, sound, and everything that needs a
-//! disc or a cartridge. No system ROM has been run on it.
+//! with any bus master that has the pins of the 68000. [`Machine`] is the
+//! board with its own processor, `Cpu<Scc68070>`, and [`Cdi`] runs it on the
+//! kernel. That profile still runs as a plain 68000: the addresses above
+//! 16 MiB, with them the devices on the chip, and the long exception frame
+//! come with the next steps of #3384. **Not written yet:** sound,
+//! and everything that needs a disc or a cartridge. No system ROM has been
+//! run on it. State files work, but none is meant to last: the processor's
+//! behaviour, and with it what its chunk means, still changes until #3384 is
+//! done.
 //!
 //! ## Behaviour and quirks
 //!
@@ -86,8 +89,7 @@
 //!     data starts at the session's date and runs, although the part is
 //!     shipped with its oscillator stopped (`choice`; ADR-0054 §2). What
 //!     system software makes of a year after 1999 is U-4677. None of this is
-//!     part of the launch identity: the standard, the system ROM and the
-//!     kind of processor are.
+//!     part of the launch identity: the standard and the system ROM are.
 //!
 //! ## Known unknowns
 //!
@@ -129,7 +131,7 @@ mod state;
 mod tests;
 
 pub use board::{Board, Config, LaunchError, PointerPort, ScanLine, Sink};
-pub use machine::{Cdi, CdiExt, Launch, Machine, Parameters};
+pub use machine::{Cdi, CdiExt, Launch, Machine, Parameters, Processor};
 pub use output::{FIELD_CODES, FIELD_ROWS, FieldTarget, Output};
 pub use run::{CPU, advance, resource_table};
 pub use state::{BoardScalars, Scalars};

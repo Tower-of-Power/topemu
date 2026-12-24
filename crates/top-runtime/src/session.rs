@@ -16,7 +16,7 @@ use top_session::{
 };
 use top_workbench::{Console, DigestScheme, DurableImage, Medium, ReplayLaw};
 
-use crate::launch::md;
+use crate::launch::{md, odyssey};
 
 /// What a session says about its own settings, read at one command boundary.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -121,6 +121,7 @@ runtime_rewind!(GgPairSession, GgPairSession::integrity_mode);
 runtime_rewind!(top_session::gb_pair::GbPairSession, no_integrity_gate);
 runtime_rewind!(top_session::gb_quad::GbQuadSession, no_integrity_gate);
 runtime_rewind!(top_session::GamecomSession, no_integrity_gate);
+runtime_rewind!(top_session::OdysseySession, no_integrity_gate);
 runtime_rewind!(
     top_session::SmsSession,
     top_session::SmsSession::integrity_mode
@@ -2743,6 +2744,52 @@ impl RuntimeSession for top_session::IntvSession {
 
     fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
         self.digests()
+    }
+}
+
+impl RuntimeSession for top_session::OdysseySession {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+
+    fn cut(&self) -> Time {
+        top_session::OdysseySession::cut(self)
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        top_session::OdysseySession::ticks_per_second()
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        top_session::OdysseySession::state_hash(self)
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(odyssey::replay_law(self))
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        Some(vec![odyssey::console(self.config())])
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.av_info().height)
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 0)
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 1)
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(self)
     }
 }
 

@@ -15,7 +15,7 @@ use top_odyssey::{
     video::LineVideo,
 };
 use top_state::{
-    Scratch, Slot, StateError,
+    Form, Scratch, Slot, StateError,
     file::{self, Directory, LoadReport, MediaPolicy, PowerOn},
 };
 use top_time::Time;
@@ -215,6 +215,22 @@ pub trait OdysseyExt {
         writer: FieldWriter<'a>,
     ) -> Option<Field<'a>>;
 
+    /// Length of the state image of [`Self::odyssey_decode`], which is a
+    /// positional checkpoint of the kernel.
+    fn odyssey_positional_len(&self) -> usize;
+
+    /// Replace the machine's state with an image of this build and launch.
+    ///
+    /// # Errors
+    ///
+    /// Refuses an image of another machine or an invalid one and leaves the
+    /// machine alone.
+    fn odyssey_decode(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(), StateError>;
+
     /// Buffer length and directory entries of a state file.
     ///
     /// # Errors
@@ -314,6 +330,19 @@ impl OdysseyExt for System<Odyssey> {
         writer: FieldWriter<'a>,
     ) -> Option<Field<'a>> {
         output::finish_field(self, field, writer)
+    }
+
+    fn odyssey_positional_len(&self) -> usize {
+        top_state::size_bound(self.state())
+    }
+
+    fn odyssey_decode(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(), StateError> {
+        self.access(&KEY)
+            .replace_state(|state| top_state::decode(state, Form::Positional, input, scratch))
     }
 
     fn odyssey_file_requirements(
