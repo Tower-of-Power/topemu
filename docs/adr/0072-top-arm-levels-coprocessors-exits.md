@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0072 — `top-arm`: architecture levels, coprocessors and exits to the machine
 
-- Status: Proposed
+- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: #3408, #3071, epic #3062; gap KG4 and decisions D3 and D6 of the
@@ -17,7 +17,8 @@ lands.
 ## 0. Decision in brief
 
 1. `top-arm` has three executors. **Only one of them, `Cpu`, gets architecture
-   levels.** The executors of the GBA and of the ARM60 family are not touched.
+   levels.** The executors of the GBA and of the ARM60 family keep their code, but for
+   two lines of the GBA in step 2 (§2.1, §2.2).
 2. A level is a type parameter, so a present user compiles to what it compiles to
    today. `Cpu` stays the name of the ARMv4T core.
 3. A coprocessor belongs to the machine. The core asks its bus, and the default
@@ -56,9 +57,17 @@ every instruction by the consoles that already work.
 | N-Gage | `Cpu` as an ARM920T | this document, later |
 
 `GbaCpu` has its own state machine on `top_bus::Bus`, because the GBA needs a cut
-between any two bus cycles. It borrows pure functions from the ARMv4T code
-(`dp_result`, the shifter, the register banks) and has a decode table of its own.
-`Arm60` borrows only `Cycle`, `Dir`, `Kind`, `Lines` and `Size`.
+between any two bus cycles. Neither it nor `Arm60` calls `step`, but both borrow:
+
+| From | `GbaCpu` | `Arm60` |
+| --- | --- | --- |
+| `alu.rs` | `add_with_carry`, `multiply_cycles`, `gba_multiply_carry` | `add_with_carry` |
+| `arm.rs` | `shift_imm`, `shift_reg`, `dp_result`, `Block`, `Class`, `gba_class_of` with its own table | `shift_imm`, `shift_reg`, `Block` |
+| `thumb.rs` | `thumb_alu_result`, `thumb_alu_writes` | nothing |
+| `cpu.rs`, `bus.rs` | `State`, `Mode`, `Exception`, the flag masks; of `Cpu`: `condition`, `reg_in`, `set_reg_in`, `switch_mode`, `spsr`, `set_spsr` | `Cycle`, `Dir`, `Kind`, `Lines`, `Size`, the `Bus` of `step_bus` |
+
+What these call in turn, such as the single shifts, counts as borrowed too. The
+disassembler for the GBA also reads `Class`.
 
 **So the two rows named as the speed bar, GBA and 3DO, do not run the executor that
 changes.** They catch damage through shared functions and code layout, nothing
@@ -126,7 +135,9 @@ ARMv3 is not in the list. It has 26-bit modes and program status in R15, and its
 executor is another one.
 
 **2.2 Decode.** `Class` gets one variant for each family of added instructions
-(about 25). In an ARMv4T build the arms of the new variants are the undefined trap,
+(about 25). `GbaCpu` and the disassembler match on `Class` too. Step 2 gives their
+matches a last arm for everything else, which is the undefined trap, so that later
+variants do not touch them. In an ARMv4T build the arms of the new variants are the undefined trap,
 decided by L1, and `V4T::CLASSES` is the table of today, byte for byte. The table of
 `V6` is computed at compile time from the rows of `top-arm-v6`. A test walks all
 4,096 places and proves that the order of the rows decides nothing.
@@ -225,8 +236,9 @@ impl<L: Level> ArmCore<L> {
 
 ```rust
 // the machine's loop, one step of ADR-0062 §5.1
-if GATES.contains(&cpu.next_address()) {
-    self.call(slot_of(cpu.next_address()));            // reads r0..r3, sp; sets r0
+let next = cpu.next_address();
+if next >= GATE_FIRST && next <= GATE_LAST {
+    self.call(slot_of(next));                          // reads r0..r3, sp; sets r0
     cpu.branch_exchange(&mut bus, cpu.state.r[14]);
 } else {
     cpu.step(&mut bus, Lines::default());
@@ -250,6 +262,10 @@ if GATES.contains(&cpu.next_address()) {
   Thumb. This works from ARMv4T on.
 - **G7.** Calls that run guest code use the same thing (ADR-0062 §5.2): the
   link register given to the guest function is itself a gate.
+- **G8.** A state can be taken while such a call has not returned. G4 covers the core
+  and not the component behind the gate. Where that component keeps what it needs to
+  go on is decided in ADR-0073 (#3417), all of it in guest memory or in plain tables.
+  No step of this document may put it in the core.
 
 **4.3 Traps of the Zeebo.** The first machine treats a software interrupt, an
 undefined instruction and an access outside its memory as an error of the program:
@@ -346,15 +362,22 @@ each next opcode, costs both of them something for each instruction.
 | --- | --- | --- |
 | `gba-heavy` of `top-bench` | shared functions and layout, `GbaCpu` | +0.2 % |
 | `tdo-dspp` of `top-bench` | the same for `Arm60` | +0.2 % |
-| `arm-v4t`, **new** | `Cpu` itself: a fixed ARM and Thumb program of this project on a flat memory | +0.5 % |
+| `arm-v4t` of `top-arm`, **new** | `Cpu` itself: a fixed ARM and Thumb program of this project on a flat memory | +0.5 % |
 
-- The new row lands first, alone, so that before and after run the same program.
+- The new row lands first, alone, so that before and after run the same program. It
+  is a small bench target of `top-arm` itself, so its release build compiles this
+  crate and the few it depends on, and not the emulator. A row of `top-bench` may
+  wrap the same program later. The bar is the small one.
+- `arm-v4t` is measured in every step that §9 marks. `gba-heavy` and `tdo-dspp` need
+  a release build of `top-bench`, so they are measured in steps 1, 2, 4 and 7, and
+  in any other step that edits something `GbaCpu` or `Arm60` borrows (§1.2). A step
+  that leaves all of that byte for byte says so in its body in place of the two
+  counts.
 - Before and after come from the same machine, tool chain and options, one after the
   other, and are written in the pull request.
-- Steps 2 and 4 to 7 measure, and also step 8 and 9 when they come. A step over the
-  limit does not merge: it takes the fallback of §2.2 or goes back to design.
-- The counts need a release build, so each of these steps asks the guardian for the
-  release slot.
+- A step over a limit does not merge: it takes the fallback of §2.2 or goes back to
+  design.
+- Each release build asks the guardian for the release slot.
 - The limits are a margin for layout and not a budget. A rise that repeats in the
   same row over two steps counts as one rise.
 
@@ -382,22 +405,24 @@ in a pull request that also changes every caller. None of these steps does.
 
 | Step | Content | Measured |
 | --- | --- | --- |
-| 1 | The row `arm-v4t` and the base counts of the three rows | base |
-| 2 | `ArmCore<L>`, `Level`, `Arch`, `V4T`, the alias `Cpu`; the coprocessor question, with a test-only level that asks it | yes |
+| 1 | The row `arm-v4t` and the base counts of the three rows | all three, base |
+| 2 | `ArmCore<L>`, `Level`, `Arch`, `V4T`, the alias `Cpu`; the coprocessor question, with a test-only level that asks it | all three |
 | 3 | `next_address`, `branch_exchange`, and tests of a gate from ARM and Thumb | no: no present user calls them |
-| 4 | The files of `top-arm-v6` move into `top-arm`, and the crate and its place in the workspace go. `V6` with its table, the status word and the ARMv5TE instructions | yes |
-| 5 | The ARMv6 instructions in ARM and Thumb state, unaligned and big-endian data | yes |
-| 6 | The exclusive monitor, `cost`, the chunk `ARV6`, the disassembler joined to the present one | yes |
-| 7 | CP15 for a user program of the ARM1136 as a register file | yes |
-| 8 | `Arm920T`: the files of `top-arm920t` move, the crate goes, `trap`, `skip`, `deliver` | **with the N-Gage** |
-| 9 | Abort delivery | **after #3071** |
+| 4 | The files of `top-arm-v6` move into `top-arm`, and the crate and its place in the workspace go. `V6` with its table, the status word and the ARMv5TE instructions | all three |
+| 5 | The ARMv6 instructions in ARM and Thumb state, unaligned and big-endian data | `arm-v4t` |
+| 6 | The exclusive monitor, `cost`, the chunk `ARV6`, the disassembler joined to the present one | `arm-v4t` |
+| 7 | CP15 for a user program of the ARM1136 as a register file | all three |
+| 8 | `Arm920T`: the files of `top-arm920t` move, the crate goes, `trap`, `skip`, `deliver` | `arm-v4t`; **with the N-Gage** |
+| 9 | Abort delivery | `arm-v4t`; **after #3071** |
 
 - The first Zeebo machine needs steps 2 to 7.
 - `tools/arm_v6_decode_compare.py` and the links to the crate move with step 4.
 - Step 2 and step 5 can be split if they get large. The order stays.
 - The speed thread of the 3DO works in `armv3/` and in its own machine crate. No step
   edits either. If one should have to, its author asks that thread first.
-- #3408 stays open until step 9.
+- #3408 closes with step 7. Its author then opens two issues and writes their
+  numbers into the table: step 8 under the epic of the N-Gage, and step 9 with #3071
+  as its blocker.
 
 ## Consequences
 
