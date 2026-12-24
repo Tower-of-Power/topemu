@@ -21,8 +21,8 @@
 //! whoever else drove the bus.
 //!
 //! These make no event: instruction fetches (reads of program memory as data
-//! do), the joystick and keyboard inputs, the data bytes and the bank latch
-//! of a cartridge, and the port 2 lines during an expander transfer.
+//! do), the joystick and keyboard inputs, the data bytes of a cartridge and
+//! writes to its bank latch, and the port 2 lines during an expander transfer.
 //!
 //! The processor does not show its internal RAM
 //! on any bus, so the board compares the RAM around each cycle: a write that
@@ -61,8 +61,9 @@ pub enum Space {
     External = 2,
     /// Registers of the video chip, 8 bits.
     Video = 3,
-    /// Output latches of ports 1 and 2, at addresses 1 and 2. Address 0 is
-    /// unused and reads zero.
+    /// Output latches of ports 1 and 2, at addresses 1 and 2. Address 0 has
+    /// the number of the cartridge bank that the program sees; a cycle that
+    /// changes it makes a write.
     Port = 4,
     /// The three-bit stack pointer, at address 0. A cycle that moves it makes
     /// a write.
@@ -160,9 +161,10 @@ impl Machine {
             Space::External => self.console.ram.read(low),
             Space::Video => Some(self.console.video.peek(low)),
             Space::Port => match address {
+                0 => Some(self.cartridge_bank()),
                 1 => Some(self.console.port1),
                 2 => Some(self.console.port2),
-                _ => Some(0),
+                _ => None,
             },
             Space::Stack => Some(self.cpu.registers().stack_pointer()),
         }
@@ -229,6 +231,7 @@ impl Machine {
         let entry = self.cpu.takes_interrupt();
         let before = self.cpu.registers().ram;
         let stack = self.cpu.registers().stack_pointer();
+        let bank = self.cartridge_bank();
         let mut watched = Watched {
             sink,
             accesses: [None; CYCLE_ACCESSES],
@@ -254,8 +257,19 @@ impl Machine {
             data: pointer,
             write: true,
         });
+        let shown = self.cartridge_bank();
+        let switched = (shown != bank).then_some(Access {
+            space: Space::Port,
+            address: 0,
+            data: shown,
+            write: true,
+        });
         let last = self.now() - 1;
-        for access in stores.chain(moved).chain(accesses.into_iter().flatten()) {
+        for access in stores
+            .chain(moved)
+            .chain(accesses.into_iter().flatten())
+            .chain(switched)
+        {
             let event = ProbeEvent::After {
                 master: CPU,
                 addr: access_address(access.space, access.address),

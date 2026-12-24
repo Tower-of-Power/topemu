@@ -584,12 +584,17 @@ fn parse_track(
     Ok((track, format))
 }
 
-fn validate_legacy_layout(path: &Path, built: &BuiltDisc) -> Result<(), DiscError> {
+fn validate_legacy_layout(source: &Source, ready: bool) -> Result<(), DiscError> {
+    let path = &source.path;
+    let built = &source.built;
     if !built.sessions.is_empty() {
         return Ok(());
     }
     if built.lead_out >= MAX_FRAMES {
         return Err(invalid(path, "lead-out exceeds CD timeline bound"));
+    }
+    if ready {
+        return Ok(());
     }
     if built.tracks[0].index_one != 150 {
         return Err(invalid(
@@ -682,8 +687,41 @@ struct Source {
     digest: [u8; 32],
     evidence_digest: [u8; 32],
     data_track: DataTrackHashes,
+    sidecar: Option<Arc<top_disc::subchannel::Sidecar>>,
 }
 impl Source {
+    fn admit_cdi_ready(&mut self) -> Result<bool, DiscError> {
+        use crate::disc::family::boot;
+
+        let track = &self.built.tracks[0];
+        if track.data || track.pregap != 0 || !self.built.sessions.is_empty() {
+            return Ok(false);
+        }
+        let Some(prefix) = boot::ready_prefix(track.stored_gap, None, |frame| {
+            self.frame(frame)
+                .map(|frame| frame.raw)
+                .map_err(|error| crate::disc::family::read_error(&error))
+        })?
+        else {
+            return Ok(false);
+        };
+        if prefix != 0 {
+            self.built.tracks[0].pregap = prefix;
+            self.built.tracks[0].virtual_status = top_core::CdRawStatus::Unavailable;
+            for track in &mut self.built.tracks {
+                if track.number != 1 {
+                    track.start += prefix;
+                }
+                track.index_one += prefix;
+                for point in &mut track.indices {
+                    point.absolute += prefix;
+                }
+            }
+            self.built.lead_out += prefix;
+        }
+        Ok(true)
+    }
+
     fn fault(&self, frame: u32, reason: impl std::fmt::Display) -> MediaFault {
         MediaFault {
             frame,
@@ -885,6 +923,9 @@ impl Source {
             }
         } else if t.data {
             raw = coding::virtual_data(frame, t.mode2).map_err(|e| self.fault(frame, e))?;
+        }
+        if let Some(sidecar) = &self.sidecar {
+            sidecar.apply(frame, &mut subcode);
         }
         let evidence = SectorEvidence {
             main: main_ev,
@@ -1260,8 +1301,11 @@ pub(super) fn probe(
         let evidence = family::identify_disc(Some(&disc))?;
         return Ok((evidence, fingerprint, Some(disc)));
     }
-    validate_legacy_layout(path, &built)?;
-    if !built.tracks.iter().any(|track| track.data) {
+    if !built.tracks.iter().any(|track| track.data)
+        && built.tracks[0].stored_gap == 0
+        && built.tracks[0].index_one == 150
+        && built.lead_out < MAX_FRAMES
+    {
         let mut evidence = family::no_data(crate::DiscIdentification::AudioOnly);
         evidence.session_diagnostic = built.session_diagnostic;
         return Ok((evidence, None, None));
@@ -1269,7 +1313,7 @@ pub(super) fn probe(
     let (chd, entries) = decode_map(file, path, &h, size)?;
     // The probe owns this validated decoder. It has no launch identity and a
     // read failure aborts the probe before there can be another hunk request.
-    let source = Source {
+    let mut source = Source {
         path: path.to_owned(),
         size,
         header_sha1: h.sha1().expect("v5 SHA-1"),
@@ -1289,7 +1333,10 @@ pub(super) fn probe(
         digest: [0; 32],
         evidence_digest: [0; 32],
         data_track: DataTrackHashes::default(),
+        sidecar: None,
     };
+    let ready = source.admit_cdi_ready()?;
+    validate_legacy_layout(&source, ready)?;
     let data = source
         .built
         .tracks
@@ -1299,7 +1346,7 @@ pub(super) fn probe(
             number: track.number,
             blocks: track.program,
         });
-    let evidence = family::identify_tracks(data, |number, lba| {
+    let mut evidence = family::identify_tracks(data, |number, lba| {
         ensure_running(options)?;
         let at = source.built.tracks[usize::from(number) - 1].index_one + lba;
         let frame = source
@@ -1307,6 +1354,10 @@ pub(super) fn probe(
             .map_err(|error| family::read_error(&error))?;
         family::data_payload(at, &frame)
     })?;
+    if ready {
+        evidence.note_cdi_ready();
+    }
+    evidence.session_diagnostic = source.built.session_diagnostic;
     Ok((evidence, None, None))
 }
 
@@ -1337,6 +1388,7 @@ pub(super) fn import(
         digest: [0; 32],
         evidence_digest: [0; 32],
         data_track: DataTrackHashes::default(),
+        sidecar: None,
     };
     let mut resolved = source.built.clone();
     options
@@ -1345,8 +1397,10 @@ pub(super) fn import(
             hash_tracks(&source, built, options)
         })?;
     source.built = resolved;
-    validate_legacy_layout(path, &source.built)?;
+    let ready = source.admit_cdi_ready()?;
+    validate_legacy_layout(&source, ready)?;
     read_controls(&mut source)?;
+    source.sidecar = crate::disc::sidecar::load(path, None, &source.built)?;
     let toc = source.built.toc(|track| {
         let format = &source.tracks[usize::from(track.number) - 1];
         (
@@ -1361,7 +1415,8 @@ pub(super) fn import(
     let key = identity_key(&source);
     // A session layout requires verified source bytes for each open. The
     // legacy host cache retains its existing CHD identity rules.
-    let cacheable = header_sha1 != [0; 20] && source.built.sessions.is_empty();
+    let cacheable =
+        header_sha1 != [0; 20] && source.built.sessions.is_empty() && source.sidecar.is_none();
     let cached = cacheable
         .then(|| read_identity_cache(streaming, &key, 1))
         .flatten();
@@ -1394,7 +1449,11 @@ pub(super) fn import(
             },
         );
     }
-    let manifest = chd_manifest(&source, &toc, &hashes, &anomalies, &h);
+    let manifest = crate::disc::DiscManifest {
+        sidecar: source.sidecar.clone(),
+        ..chd_manifest(&source, &toc, &hashes, &anomalies, &h)
+    };
+    let fingerprint = crate::disc::sidecar::fingerprint(fingerprint, source.sidecar.as_deref());
     source.fingerprint = fingerprint;
     source.digest = digest;
     source.evidence_digest = evidence_digest;
@@ -1409,11 +1468,7 @@ pub(super) fn import(
         .with_frame_source(source.clone())
         .ok_or_else(|| invalid(path, "invalid frame source identity"))?
         .with_evidence(source);
-    Ok(ResidentDisc {
-        toc,
-        fingerprint,
-        manifest,
-    })
+    Ok(ResidentDisc::from_parts(toc, fingerprint, manifest))
 }
 
 fn confirm_source(source: &Source, metadata: &std::fs::Metadata) -> Result<(), DiscError> {

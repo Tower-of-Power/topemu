@@ -354,21 +354,10 @@ fn inspect_disc(
     };
     let mut game = listed(Source::file(path), size, None, None);
     if let Some((canonical, evidence)) = &primary {
-        game.disc = match evidence.identification {
-            DiscIdentification::Identified(DiscFamily::Sega) => Some(ListedDisc::MegaCd),
-            DiscIdentification::Identified(DiscFamily::NeoGeoCd) => Some(ListedDisc::NeoGeoCd),
-            DiscIdentification::Identified(DiscFamily::Tdo) => Some(ListedDisc::Tdo),
-            DiscIdentification::Identified(DiscFamily::PceCd) => Some(ListedDisc::PceCd),
-            DiscIdentification::Identified(DiscFamily::JaguarCd) => Some(ListedDisc::JaguarCd),
-            DiscIdentification::Identified(DiscFamily::PcFx) => Some(ListedDisc::PcFx),
-            DiscIdentification::Ambiguous { .. } => Some(ListedDisc::Ambiguous),
-            DiscIdentification::Unidentified
-            | DiscIdentification::AudioOnly
-            | DiscIdentification::Empty => None,
-        };
+        game.disc = listed_disc(evidence.identification);
         if let DiscIdentification::Ambiguous { candidates } = evidence.identification {
             // The dialog that asks for the system offers them in this order.
-            game.candidate = candidates.as_slice().first().copied().map(disc_system);
+            game.candidate = candidates.iter().find_map(disc_system);
         }
         if game.disc == Some(ListedDisc::Tdo) {
             game.details.header_name = crate::launch::tdo::opera_title(evidence);
@@ -442,6 +431,26 @@ fn inspect_disc(
     }
     game.disc = Some(ListedDisc::MegaCd);
     Ok(Some(game))
+}
+
+fn listed_disc(identification: top_content::DiscIdentification) -> Option<ListedDisc> {
+    use top_content::DiscIdentification::{Ambiguous, AudioOnly, Empty, Identified, Unidentified};
+
+    match identification {
+        Identified(DiscFamily::Sega) => Some(ListedDisc::MegaCd),
+        Identified(DiscFamily::NeoGeoCd) => Some(ListedDisc::NeoGeoCd),
+        Identified(DiscFamily::Tdo) => Some(ListedDisc::Tdo),
+        Identified(DiscFamily::PceCd) => Some(ListedDisc::PceCd),
+        Identified(DiscFamily::JaguarCd) => Some(ListedDisc::JaguarCd),
+        Identified(DiscFamily::PcFx) => Some(ListedDisc::PcFx),
+        Ambiguous { .. } => Some(ListedDisc::Ambiguous),
+        Identified(
+            DiscFamily::Cdi | DiscFamily::PlayStation | DiscFamily::Saturn | DiscFamily::Dreamcast,
+        )
+        | Unidentified
+        | AudioOnly
+        | Empty => None,
+    }
 }
 
 fn probe_disc(
@@ -638,15 +647,18 @@ fn companion_badge(path: &Path, choice: Option<&str>) -> Option<top_ui::game_lis
     Pair::resolve(path, choice, || top_runtime::mdcd::companion_cue(path)).badge()
 }
 
-const fn disc_system(family: DiscFamily) -> System {
-    match family {
+const fn disc_system(family: DiscFamily) -> Option<System> {
+    Some(match family {
         DiscFamily::Sega => System::MegaCd,
         DiscFamily::NeoGeoCd => System::NeoGeoCd,
         DiscFamily::Tdo => System::Tdo,
         DiscFamily::JaguarCd => System::JaguarCd,
         DiscFamily::PceCd => System::PcEngineCd,
         DiscFamily::PcFx => System::PcFx,
-    }
+        DiscFamily::Cdi | DiscFamily::PlayStation | DiscFamily::Saturn | DiscFamily::Dreamcast => {
+            return None;
+        }
+    })
 }
 
 /// A system's place in the fixed order that lists a file fitting several:

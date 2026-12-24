@@ -11,6 +11,8 @@ description = "Sega Dreamcast board modules for TopEmu"
 workspace = true
 
 [dependencies]
+top-aica = { path = "../top-aica" }
+top-arm = { path = "../top-arm" }
 top-holly = { path = "../top-holly" }
 top-pvr2 = { path = "../top-pvr2" }
 top-state = { path = "../top-state" }
@@ -20,4 +22,4 @@ top-time = { path = "../top-time" }
 
 [package.metadata.top-arch]
 layer = "family"
-deps = ["top-holly", "top-pvr2"]
+deps = ["top-aica", "top-arm", "top-holly", "top-pvr2"]

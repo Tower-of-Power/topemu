@@ -3308,6 +3308,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-awacs"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-ay"
 version = "0.1.0"
 dependencies = [
@@ -3580,6 +3587,8 @@ dependencies = [
 name = "top-dc"
 version = "0.1.0"
 dependencies = [
+ "top-aica",
+ "top-arm",
  "top-holly",
  "top-pvr2",
  "top-state",
@@ -4195,6 +4204,7 @@ version = "0.1.0"
 dependencies = [
  "top-bus",
  "top-cdblock",
+ "top-m68000",
  "top-saturn",
  "top-scsp",
  "top-scu",
@@ -4941,6 +4951,7 @@ name = "top-smpc"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-time",
 ]
 
 [[package]]
