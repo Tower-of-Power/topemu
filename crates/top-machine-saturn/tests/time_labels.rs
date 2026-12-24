@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The SH7604 marks its requests as Mega Drive time. Only the `processor`
+//! module of the machine may touch such a request, and no Saturn module may
+//! build that time (`docs/process/HACKS.md`).
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+const CRATES: [&str; 8] = [
+    "top-saturn",
+    "top-scu",
+    "top-smpc",
+    "top-vdp1",
+    "top-vdp2",
+    "top-scsp",
+    "top-cdblock",
+    "top-machine-saturn",
+];
+
+fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            sources(&path, out);
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn no_saturn_module_uses_mega_drive_time() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut files = Vec::new();
+    for name in CRATES {
+        sources(&crates.join(name).join("src"), &mut files);
+    }
+    let adapter = Path::new("top-machine-saturn/src/processor.rs");
+    assert!(files.iter().any(|file| file.ends_with(adapter)));
+    for file in files {
+        let text = fs::read_to_string(&file).unwrap();
+        for (index, line) in text.lines().enumerate() {
+            let code = line.split("//").next().unwrap();
+            let place = || format!("{}:{}", file.display(), index + 1);
+            for label in ["Time::md", "DomainId::Md"] {
+                assert!(!code.contains(label), "{}: {label}", place());
+            }
+            // The core's own request type carries the wrong label.
+            if !file.ends_with(adapter) {
+                assert!(!code.contains("CycleReq"), "{}: CycleReq", place());
+            }
+        }
+    }
+}

@@ -70,7 +70,7 @@ before the ticket that depends on it starts.
 |---|---|---|---|
 | G1 | **N masters on one bus with arbitration.** A bus on which several owners request, one is granted, and the others' cycles wait, with the hand-over cost as a board property. | D4; tickets BRD-04, SCU-07 | The 32X composition gives each SH-2 its own port; the Mega Drive tower has one master plus DMA. |
 | G2 | Closed by ADR-0056 §2. **A domain whose rate changes at run time.** The system clock switches between two rates on an SMPC command; conversions to the audio and CD domains must change at an exact instant and survive a savestate. | D3; tickets K-02, SMPC-06 | ADR-0002 fixes rates per composition today. |
-| G3 | **The clock period of `top-sh7604` as a parameter.** `top_time::SH2_TICKS` is a global constant used by the fold, the Play engine, the DMAC and the peripherals. | D2; tickets SH-01, SH-02 | Must be additive and land with the owner of today's speed work. |
+| G3 | Closed by the note of 2026-12-24 in ADR-0056 §2: the board converts, and the crate does not change. **The clock period of `top-sh7604` as a parameter.** `top_time::SH2_TICKS` is a global constant used by the fold, the Play engine, the DMAC and the peripherals. | D2; tickets SH-01, SH-02 | Must be additive and land with the owner of today's speed work. |
 | G4 | **An exact software rasteriser on worker threads outside the determinism boundary.** A contract for work whose result is deterministic but computed early on other threads, with a join point the core controls. | D5; tickets V1-12, V2-20 | Shared with every later 3D system. |
 | G5 | **Pluggable cartridge and memory parts for a new family.** The ADR-0041 connection model beyond the Mega Drive tower: a slot on the A-bus that takes a part with its own state and save data. | D10; tickets CART-01..05 | |
 | G6 | **Block-timed execution for the SH-2 pair.** A Play scheduler contract for two processors plus device deadlines, with Exact as the reference and a lockstep comparison between them. | D14; tickets PERF-01..04 | Extends today's quiet-loop work. |
@@ -133,8 +133,8 @@ transliterated ([knowledge policy](../../process/CLEAN-ROOM.md)).
 
 | Id | Ticket | Size | Dep |
 |---|---|---|---|
-| SH-01 | G3: clock period as a parameter in the fold and peripherals | L | K-02 |
-| SH-02 | G3 in the Play engine and its quiet-loop detection | M | SH-01 |
+| SH-01 | Not needed (note in ADR-0056 §2). G3: clock period as a parameter in the fold and peripherals | L | K-02 |
+| SH-02 | Not needed (note in ADR-0056 §2). G3 in the Play engine and its quiet-loop detection | M | SH-01 |
 | SH-03 | Mode pin level for the BCR1 master / slave bit | S | |
 | SH-04 | External vector fetch: prove with tests, settle against the 32X unknown | M | |
 | SH-05 | Bus request / grant from a peer: stall and resume a cycle from outside | M | K-03 |

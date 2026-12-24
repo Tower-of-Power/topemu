@@ -81,6 +81,20 @@ without a kernel change. The consequence for the processor crate is gap G3: the
 clock period of `top-sh7604` must be a value that can change between two
 instructions, not a constant.
 
+> **Note, 2026-12-24.** Gap G3 is closed without a change to `top-sh7604`. Each
+> processor counts its own clocks, and `top-machine-saturn::processor` converts
+> them with one saved origin that both share: domain tick, clock count, and
+> ticks per clock. A clock change moves the origin to the clock that the
+> processor behind the other has reached. Every instant that crosses is a whole
+> number of system clocks, so the conversion is exact. The sound, SMPC and CD
+> clocks keep their own time, and only the instant at which a processor's pin
+> sees them is rounded, up to the next clock edge. The delay is at most 21,514
+> ticks on NTSC and 48,034 on PAL, under 38 ns. Prototype passed:
+> `a_clock_change_adds_and_loses_no_clock`,
+> `both_processors_take_the_new_clock_at_the_same_edge`,
+> `a_state_cut_around_a_change_goes_on_the_same` and
+> `an_interrupt_of_another_clock_is_taken_after_its_instant`.
+
 **The ratios are a modelling choice**, because the hardware has none between
 these oscillators. The audio clock is exact and the others are rounded to it:
 
@@ -246,6 +260,9 @@ Each of these is a later ticket of the plan:
   change.
 - The Hertz constants of `top-saturn::timing` stay as the nominal values. The
   machine converts chip clocks to ticks from the table above.
+- Note, 2026-12-24: the second item above no longer holds. `top-sh7604` keeps its
+  constant, and no part of the 32X moves (note in §2). Its requests still carry
+  the Mega Drive label, which `docs/process/HACKS.md` registers.
 - Played time has a limit. A state and all the states saved after it share one
   clock, which ends after 369 days of play on NTSC and 166 on PAL. The machine
   then stops with the horizon error.

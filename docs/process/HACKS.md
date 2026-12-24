@@ -181,3 +181,12 @@ debt). It suppresses the branch fetches of a 68000 self-branch in console ROM,
 which changes bus contention. It is off by default, declared machine-altering
 in the option schema, bound to state, replay and peer identity, and refused
 for all integrity claims.
+
+## Mega Drive time label on SH7604 requests
+
+`top-sh7604` marks its bus requests with `Time::md`. On the Saturn that label
+is wrong: the count is the processor's own time (ADR-0056 §2). The adapter in
+`crates/top-machine-saturn/src/processor.rs` reads the bare count and drops the
+label, and the test `time_labels` keeps it out of every other Saturn module.
+This is debt in a type, not in behaviour. There is nothing to switch off, so it
+has no `HackId` and no ledger file. Issue #3684 removes it.
