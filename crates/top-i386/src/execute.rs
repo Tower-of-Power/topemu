@@ -78,7 +78,7 @@ pub(crate) enum Effect {
     /// `IRET`: the processor accepts the next non-maskable interrupt, and `RF`
     /// stays as loaded.
     EndNmi,
-    /// `POPF`: `RF` stays.
+    /// `POPF`, or a repeated instruction with elements left: `RF` stays.
     KeepRestart,
 }
 

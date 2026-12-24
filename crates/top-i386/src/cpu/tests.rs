@@ -417,6 +417,39 @@ fn maskable_before_fault() {
 }
 
 #[test]
+fn events_come_in_between_the_elements_of_a_repeat() {
+    // ES: REP MOVSB and a NOP.
+    let machine = |flags| {
+        let mut m = Machine::with_flags(&[0x26, 0xf3, 0xa4, 0x90], flags);
+        m.cpu.registers.gpr[gpr::ECX] = 3;
+        m
+    };
+    let mut m = machine(IF | RF);
+    m.runs(&[I]);
+    assert!(m.cpu.registers.flag(RF));
+    m.line = true;
+    m.runs(&[REQUEST]);
+    m.line = false;
+    // The handler returns to the first prefix, with two elements left.
+    assert_eq!(m.stacked(0), START);
+    assert_eq!(m.cpu.registers.gpr[gpr::ECX], 2);
+    m.runs(&[I, I]);
+    m.cpu.nmi();
+    m.runs(&[NMI, I, I]);
+    let r = m.cpu.registers;
+    assert_eq!((r.eip, r.gpr[gpr::ECX]), (START + 3, 0));
+    assert_eq!((r.gpr[gpr::ESI], r.gpr[gpr::EDI]), (3, 3));
+    assert!(!r.flag(RF));
+
+    // Single step traps after each element.
+    let mut m = machine(TF);
+    m.runs(&[I, DEBUG]);
+    assert_eq!(m.stacked(0), START);
+    m.runs(&[I, I, DEBUG, I, I, DEBUG]);
+    assert_eq!(m.stacked(0), START + 3);
+}
+
+#[test]
 fn halt_ends_with_an_event() {
     let mut m = Machine::new(&[0xf4, 0x90]);
     m.line = true;

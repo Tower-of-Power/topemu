@@ -43,8 +43,8 @@
 //! 9. **Halt** \[1, `HLT`]: any event that is delivered ends it and returns to
 //!    the instruction after `HLT`.
 //! 10. **Restart flag** \[1, 12.3]: a complete instruction clears `RF`, except
-//!     `IRET` and `POPF`. A software interrupt clears it once it is in its
-//!     handler (`inferred`).
+//!     `IRET` and `POPF`; a repeated one with its last element. A software
+//!     interrupt clears it once it is in its handler (`inferred`).
 //!
 //! # Not here yet
 //!

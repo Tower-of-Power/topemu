@@ -58,7 +58,7 @@
 
 use top_x86::{Width, ZF, sub};
 
-use super::{Checked, Execution, Exit, Target};
+use super::{Checked, Effect, Execution, Exit, Target};
 use crate::access::Intent;
 use crate::bus::Bus;
 use crate::decode::Repeat;
@@ -113,6 +113,7 @@ impl<B: Bus> Execution<'_, '_, B> {
                 .set_general(gpr::ECX as u8, address_width, remaining);
             if remaining != 0 && (!compares || self.registers.flag(ZF) == (prefix == Repeat::Equal))
             {
+                self.effect = Effect::KeepRestart;
                 return Ok(());
             }
         }
