@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 pub(crate) mod anaglyph;
 mod mars;
+mod odyssey2;
 mod ti;
 pub(crate) use mars::MarsPicture;
+pub(crate) use odyssey2::ODYSSEY2_RGBI;
 pub use ti::{TI_COMPONENT, TI_COMPOSITE};
 
 use alloc::{vec, vec::Vec};
