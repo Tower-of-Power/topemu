@@ -91,7 +91,8 @@
 //! 8. **`MOV` with control, debug and test registers** (official, \[1],
 //!    pp. 17-111, A-4): the operand is a 32-bit general register, with
 //!    ModR/M.mod documented as 11b. The decoder treats other mod values
-//!    identically (inferred, U-4720).
+//!    identically (inferred, U-4720). `DR4` and `DR5` name `DR6` and `DR7`
+//!    (official, \[7], for the 386 and 486).
 //! 9. **Default segment** (official, \[1], pp. 2-16–2-19, 17-6–17-7):
 //!    BP, EBP or ESP as the base selects SS. EBP used as an index leaves
 //!    the default determined by the base.
@@ -462,6 +463,8 @@
 //!    [DOS Days scan](https://www.dosdays.co.uk/media/intel/1986_80386_Hardware_Reference_Manual.pdf).
 //! 6. Intel, *Returning to real mode on the 80386*, memo, 8 January 1986.
 //!    [PCjs scan](https://docs.pcjs.org/manuals/intel/80386/80386_Returning_To_Real_Mode-1986-01-08.pdf).
+//! 7. Intel, *Software Developer's Manual*, volume 2, `MOV` with debug
+//!    registers. [HTML copy](https://www.felixcloutier.com/x86/mov-2).
 //!
 //! See `docs/research/marty/README.md` for system context.
 

@@ -124,3 +124,40 @@ fn bad_encodings_raise_their_exception() {
         Err(Fault::new(Exception::GeneralProtection))
     );
 }
+
+#[test]
+fn physical_addresses_wrap_after_24_bits() {
+    // MOV AX,1234h at the last byte of the physical space.
+    let mut r = at(0, 0);
+    r.seg[Seg::Cs as usize].base = 0x00ff_ffff;
+    let mut bus = Code::new(0x00ff_ffff, &[0xb8]);
+    let i = run(&r, &mut bus).unwrap();
+    assert_eq!((i.opcode, i.length), (0xb8, 3));
+    assert_eq!(bus.reads[..bus.count], [0x00ff_fffe, 0]);
+}
+
+#[test]
+fn a_byte_outside_the_limit_faults_even_when_its_word_was_read() {
+    // The limit ends inside the word at 0.
+    let mut r = at(0, 0);
+    r.seg[Seg::Cs as usize].limit = 0;
+    let mut bus = Code::new(0, &[0xb0, 0x12]);
+    assert_eq!(
+        run(&r, &mut bus),
+        Err(Fault::new(Exception::GeneralProtection))
+    );
+    assert_eq!(bus.count, 1);
+}
+
+#[test]
+fn the_offset_does_not_wrap_in_a_flat_segment() {
+    let mut r = at(0, u32::MAX);
+    r.seg[Seg::Cs as usize].limit = u32::MAX;
+    r.seg[Seg::Cs as usize].big = true;
+    let nop = run(&r, &mut Code::new(0x00ff_ffff, &[0x90])).unwrap();
+    assert_eq!(nop.length, 1);
+    assert_eq!(
+        run(&r, &mut Code::new(0x00ff_ffff, &[0xb8])),
+        Err(Fault::new(Exception::GeneralProtection))
+    );
+}

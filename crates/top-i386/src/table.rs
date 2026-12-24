@@ -128,8 +128,8 @@ pub const fn field_defined(map: Map, opcode: u8, field: u8) -> bool {
         (Map::Two, 0x00) => field < 6,
         (Map::Two, 0x01) => field != 5 && field != 7,
         // Control, debug and test registers.
+        // DR4 and DR5 are second names of DR6 and DR7 \[7].
         (Map::Two, 0x20 | 0x22) => matches!(field, 0 | 2 | 3),
-        (Map::Two, 0x21 | 0x23) => field != 4 && field != 5,
         (Map::Two, 0x24 | 0x26) => field >= 6,
         (Map::Two, 0xba) => field >= 4,
         _ => true,

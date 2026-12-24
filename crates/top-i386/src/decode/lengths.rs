@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Length of every encoding. The expected length comes from the operand codes
 //! of the opcode maps \[1, appendix A] and the address tables \[1, tables 17-2
-//! to 17-4], written here a second time and not taken from `table.rs`.
+//! to 17-4], written here a second time and not taken from `table.rs`. So are the
+//! encodings that exist: a change of the table must be made here too.
 
 use super::tests::run;
 use super::*;
@@ -12,7 +13,7 @@ use super::*;
 fn operands(map: Map, opcode: u8, field: u8, z: usize, a: usize) -> (bool, usize) {
     if map == Map::Two {
         return match opcode {
-            // PUSH and POP of FS and GS, CLTS, 286 LOADALL form.
+            // PUSH and POP of FS and GS, CLTS, the 386 LOADALL.
             0x06 | 0x07 | 0xa0 | 0xa1 | 0xa8 | 0xa9 => (false, 0),
             0x80..=0x8f => (false, z),
             // SHLD and SHRD by an immediate, bit tests by an immediate.
@@ -44,6 +45,45 @@ fn operands(map: Map, opcode: u8, field: u8, z: usize, a: usize) -> (bool, usize
         0xf6 => (true, usize::from(field < 2)),
         0xf7 => (true, if field < 2 { z } else { 0 }),
         _ => (false, 0),
+    }
+}
+
+/// Whether an encoding exists \[1, appendix A], with the additions of \[3] that
+/// U-4720 lists.
+fn exists(map: Map, opcode: u8, modrm: u8) -> bool {
+    let (field, register) = (modrm >> 3 & 7, modrm >= 0xc0);
+    if map == Map::One {
+        return match opcode {
+            0x62 | 0x8d | 0xc4 | 0xc5 => !register,
+            0x8c => field <= 5,
+            0x8e => matches!(field, 0 | 2..=5),
+            0x8f | 0xc6 | 0xc7 => field == 0,
+            0xfe => field <= 1,
+            0xff => match field {
+                3 | 5 => !register,
+                7 => false,
+                _ => true,
+            },
+            _ => true,
+        };
+    }
+    match opcode {
+        0x00 => field <= 5,
+        0x01 => match field {
+            0..=3 => !register,
+            4 | 6 => true,
+            _ => false,
+        },
+        0x02 | 0x03 | 0x06 | 0x07 => true,
+        0x20 | 0x22 => matches!(field, 0 | 2 | 3),
+        0x21 | 0x23 => true,
+        0x24 | 0x26 => matches!(field, 6 | 7),
+        0x80..=0x9f => true,
+        0xa0 | 0xa1 | 0xa3..=0xa5 | 0xa8 | 0xa9 | 0xab..=0xad | 0xaf => true,
+        0xb2 | 0xb4 | 0xb5 => !register,
+        0xb3 | 0xb6 | 0xb7 | 0xbb..=0xbf => true,
+        0xba => field >= 4,
+        _ => false,
     }
 }
 
@@ -79,7 +119,12 @@ fn every_encoding_has_the_length_of_the_manual() {
             .into_iter()
             .flat_map(|map| (0..=255u8).map(move |opcode| (map, opcode)))
         {
-            if matches!(form(map, opcode), Form::Prefix | Form::Escape) {
+            // Segment, size, LOCK and repeat prefixes, and the escape.
+            let prefix = matches!(
+                opcode,
+                0x0f | 0x26 | 0x2e | 0x36 | 0x3e | 0x64..=0x67 | 0xf0 | 0xf2 | 0xf3
+            );
+            if map == Map::One && prefix {
                 continue;
             }
             let mut bytes = [0; 20];
@@ -105,11 +150,7 @@ fn every_encoding_has_the_length_of_the_manual() {
                     bytes[at + 1] = sib;
                     let result = run(&bytes, big);
                     let field = modrm >> 3 & 7;
-                    let defined = form(map, opcode) != Form::Undefined
-                        && (!has_modrm
-                            || field_defined(map, opcode, field)
-                                && (modrm < 0xc0 || !memory_only(map, opcode, field)));
-                    if !defined {
+                    if !exists(map, opcode, modrm) {
                         assert_eq!(result, Err(Stop::Undefined), "{map:?} {opcode:02x}");
                         continue;
                     }
