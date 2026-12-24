@@ -261,6 +261,13 @@ impl TimingState {
     pub fn set_board_filter(&mut self, board: MdBoardFilter) {
         self.board_filter.select(board);
     }
+    /// The block as the state hash compares it. The board output filter
+    /// shapes the sound for the host and only advances on kept samples, so
+    /// it reads as the bypass here. Saved states keep it.
+    pub const fn compared(mut self) -> Self {
+        self.board_filter = MdOutputFilter::BYPASS;
+        self
+    }
     pub fn seed_fm_history(&mut self, slot: u8) {
         self.fm_reconstruction.seed_missing(slot);
     }
