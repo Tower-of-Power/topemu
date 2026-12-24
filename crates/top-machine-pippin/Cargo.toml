@@ -16,12 +16,14 @@ top-adb = { path = "../top-adb" }
 top-bus = { path = "../top-bus" }
 top-core = { path = "../top-core", default-features = false }
 top-cuda = { path = "../top-cuda" }
+top-mesh = { path = "../top-mesh" }
 top-pippin = { path = "../top-pippin" }
 top-ppc = { path = "../top-ppc" }
+top-scsi-cdrom = { path = "../top-scsi-cdrom" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
 top-via6522 = { path = "../top-via6522" }
 
 [package.metadata.top-arch]
 layer = "machine"
-deps = ["top-adb", "top-core", "top-cuda", "top-pippin", "top-ppc", "top-time", "top-via6522"]
+deps = ["top-adb", "top-core", "top-cuda", "top-mesh", "top-pippin", "top-ppc", "top-scsi-cdrom", "top-time", "top-via6522"]

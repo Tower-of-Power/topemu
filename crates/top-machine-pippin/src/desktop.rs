@@ -22,7 +22,7 @@ use top_state::Pod;
 use top_time::PippinTimebase;
 use top_via6522::{PORT_B, Register, Via};
 
-use crate::{applejack::Ports, beam::Beam};
+use crate::{applejack::Ports, beam::Beam, clock::Clock};
 
 const TREQ: u8 = 0x08;
 const BYTEACK: u8 = 0x10;
@@ -30,14 +30,6 @@ const TIP: u8 = 0x20;
 
 /// Address of the television encoder on the serial bus.
 const ENCODER: u8 = 0x44;
-
-/// A clock whose edges are not on the grid: `clocks` edges in `ticks` ticks,
-/// counted from tick zero, so that no remainder has to be saved. An edge belongs
-/// to the first tick at or after it.
-struct Clock {
-    ticks: u64,
-    clocks: u64,
-}
 
 const VIA: Clock = Clock {
     ticks: PippinTimebase::VIA_CLOCK.0,
@@ -50,26 +42,6 @@ const CUDA: Clock = Clock {
 };
 const _: () =
     assert!(CUDA.ticks * CLOCK_HZ as u64 == CUDA.clocks * PippinTimebase::TICKS_PER_SECOND);
-
-impl Clock {
-    /// Edges after tick zero, up to and including those of `tick`.
-    const fn edges(&self, tick: u64) -> u64 {
-        tick / self.ticks * self.clocks + tick % self.ticks * self.clocks / self.ticks
-    }
-
-    /// The tick of an edge.
-    const fn tick(&self, edge: u64) -> u64 {
-        let whole = (edge / self.clocks).saturating_mul(self.ticks);
-        whole.saturating_add((edge % self.clocks * self.ticks).div_ceil(self.clocks))
-    }
-
-    /// Edges after `from`, up to and including those of `to`.
-    fn between(&self, from: u64, to: u64) -> u32 {
-        // The parts stop at every event, and the VIA has one within 65,536
-        // clocks.
-        u32::try_from(self.edges(to) - self.edges(from)).unwrap_or(u32::MAX)
-    }
-}
 
 /// What the devices on the serial bus of the Cuda remember of a transfer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]

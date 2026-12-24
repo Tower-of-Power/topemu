@@ -3587,6 +3587,8 @@ dependencies = [
 name = "top-dc"
 version = "0.1.0"
 dependencies = [
+ "top-aica",
+ "top-arm",
  "top-holly",
  "top-pvr2",
  "top-state",
@@ -4046,6 +4048,7 @@ dependencies = [
  "top-cdi",
  "top-cdic",
  "top-core",
+ "top-disc",
  "top-m48t08",
  "top-m68000",
  "top-mcd212",
@@ -4167,8 +4170,10 @@ dependencies = [
  "top-bus",
  "top-core",
  "top-cuda",
+ "top-mesh",
  "top-pippin",
  "top-ppc",
+ "top-scsi-cdrom",
  "top-state",
  "top-time",
  "top-via6522",

@@ -34,8 +34,8 @@ const SECOND: u64 = CdiTimebase::TICKS_PER_SECOND;
 /// Program start in the ROM, after the two reset vectors.
 const START: usize = 8;
 const ROM: u32 = 0x0040_0000;
-const CDIC: u32 = 0x0030_0000;
-const SLAVE: u32 = 0x0031_0000;
+pub(crate) const CDIC: u32 = 0x0030_0000;
+pub(crate) const SLAVE: u32 = 0x0031_0000;
 const CSR1: u32 = 0x004f_fff0;
 pub(crate) const DCR1: u32 = 0x004f_fff2;
 /// DCR1 bit of a 30 MHz crystal.
@@ -49,8 +49,8 @@ const NOWHERE: u32 = 0x0060_0000;
 
 /// Lines and faults that the board reported.
 #[derive(Default)]
-struct Seen {
-    lines: Vec<(u64, Line, Vec<u32>)>,
+pub(crate) struct Seen {
+    pub(crate) lines: Vec<(u64, Line, Vec<u32>)>,
     faults: Vec<(u64, u32)>,
 }
 
@@ -67,10 +67,10 @@ impl Sink for Seen {
 // Programs
 
 #[derive(Default)]
-struct Asm(Vec<u16>);
+pub(crate) struct Asm(Vec<u16>);
 
 impl Asm {
-    fn words(mut self, words: &[u16]) -> Self {
+    pub(crate) fn words(mut self, words: &[u16]) -> Self {
         self.0.extend_from_slice(words);
         self
     }
@@ -80,7 +80,7 @@ impl Asm {
         self.words(&[u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d])])
     }
 
-    fn move_word(self, value: u16, to: u32) -> Self {
+    pub(crate) fn move_word(self, value: u16, to: u32) -> Self {
         self.words(&[0x33fc, value]).long(to)
     }
 
@@ -88,7 +88,7 @@ impl Asm {
         self.words(&[0x13fc, value.into()]).long(to)
     }
 
-    fn move_long(self, value: u32, to: u32) -> Self {
+    pub(crate) fn move_long(self, value: u32, to: u32) -> Self {
         self.words(&[0x23fc]).long(value).long(to)
     }
 
@@ -105,7 +105,7 @@ impl Asm {
         ROM + u32::try_from(START + 2 * self.0.len()).unwrap()
     }
 
-    fn rom(self) -> Vec<u8> {
+    pub(crate) fn rom(self) -> Vec<u8> {
         let mut rom = vec![0; SYSTEM_ROM_BYTES];
         rom[..4].copy_from_slice(&0x0000_8000_u32.to_be_bytes());
         rom[4..8].copy_from_slice(&(ROM + u32::try_from(START).unwrap()).to_be_bytes());
@@ -129,7 +129,7 @@ pub(crate) fn run<S: Sink>(
 ) {
     let mut play = Play;
     let mut exec = Execution::new_reference(&mut play, Time::cdi(to), resource_table());
-    advance(board, master, &mut exec, from, sink);
+    advance(board, master, &mut exec, from, sink).unwrap();
 }
 
 pub(crate) fn processor(config: Config) -> M68000 {
@@ -151,10 +151,10 @@ pub(crate) struct Script {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Done {
+pub(crate) struct Done {
     grant: u64,
     end: u64,
-    data: u32,
+    pub(crate) data: u32,
     status: CycleStatus,
 }
 
@@ -177,7 +177,7 @@ const fn read(addr: u32) -> CycleReq {
     op(CycleKind::Read, addr, Size::Word, 0)
 }
 
-const fn read_byte(addr: u32) -> CycleReq {
+pub(crate) const fn read_byte(addr: u32) -> CycleReq {
     op(CycleKind::Read, addr, Size::Byte, 0)
 }
 
@@ -185,7 +185,7 @@ pub(crate) const fn write(addr: u32, data: u32) -> CycleReq {
     op(CycleKind::Write, addr, Size::Word, data)
 }
 
-const fn write_byte(addr: u32, data: u32) -> CycleReq {
+pub(crate) const fn write_byte(addr: u32, data: u32) -> CycleReq {
     op(CycleKind::Write, addr, Size::Byte, data)
 }
 
@@ -255,7 +255,13 @@ impl Master for Script {
 }
 
 /// Lets the boot overlay pass, then makes these cycles from tick `from`.
-fn script(board: &mut Board, from: u64, to: u64, ops: &[CycleReq], sink: &mut Seen) -> Vec<Done> {
+pub(crate) fn script(
+    board: &mut Board,
+    from: u64,
+    to: u64,
+    ops: &[CycleReq],
+    sink: &mut Seen,
+) -> Vec<Done> {
     let mut script = Script::new(from, ops);
     run(board, &mut script, from, to, sink);
     assert_eq!(script.done.len(), ops.len(), "a cycle did not end");

@@ -7,6 +7,7 @@ use top_bus::{
     ProbeEvent, RecordPhase, Reservation, SampleAt, SourceId, Stop, Timing, Transaction,
 };
 use top_core::{ArbiterId, Exec, Execution, Resource, ResourceTable};
+use top_disc::MediaFault;
 use top_m68000::Inputs;
 use top_scc68070::dma::{BusSide, Device};
 use top_state::xxh64;
@@ -339,13 +340,19 @@ impl<X: Exec, S: Sink> Bus for Port<'_, '_, X, S> {
 /// The processor is the seam of this crate: any bus master with the inputs
 /// of the 68000 family fits. The machine runs `Cpu<Scc68070>`, the tests of
 /// the board a plain 68000 and scripted masters.
+///
+/// # Errors
+///
+/// Stops when the host cannot read a sector, and gives the tick. The board
+/// and the processor stand at the cut of that tick, so the run can go on from
+/// there.
 pub fn advance<X: Exec, S: Sink>(
     board: &mut Board,
     processor: &mut impl Master<Inputs = Inputs>,
     exec: &mut Execution<'_, X>,
     from: u64,
     sink: &mut S,
-) {
+) -> Result<(), (u64, MediaFault)> {
     let target = exec.target();
     let mut floor = from;
     let mut port = Port {
@@ -358,10 +365,16 @@ pub fn advance<X: Exec, S: Sink>(
         let due = port.board.processor_due(processor.now(), floor);
         let next = port.board.next_event().min(due.unwrap_or(u64::MAX));
         if next >= target {
-            break;
+            return Ok(());
         }
+        // Before anything changes on this tick: the host may fail.
+        let sector = if port.board.next_sector() == next {
+            port.board.read_disc().map_err(|fault| (next, fault))?
+        } else {
+            None
+        };
         port.at = next;
-        port.board.run_devices(next, port.sink);
+        port.board.run_devices(next, sector.as_deref(), port.sink);
         if port.board.wires.transaction.pending_effect() == Some(next) {
             port.apply_effect();
         }
