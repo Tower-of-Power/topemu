@@ -456,4 +456,4 @@ exists; this list reserves the questions.
 20. ares, README, <https://github.com/ares-emulator/ares>. Read 2026-12-23.
 21. ata4, *angrylion-rdp-plus*, README, <https://github.com/ata4/angrylion-rdp-plus>. Read 2026-12-23.
 22. n64dev, *cen64*, README, <https://github.com/n64dev/cen64>. Read 2026-12-23.
-23. gopher64, README, <https://github.com/gopher64/gopher64>. Read 2026-12-23.
+23. gopher64, README, <https://github.com/gopher64/gopher64>. Read 2026-12-23. Similarity-scan pin: `922368c71c05f7df145b3168c6f6c071b99d8cd5`.
