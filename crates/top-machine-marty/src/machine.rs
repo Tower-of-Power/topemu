@@ -19,10 +19,11 @@
 //! \[3] and \[4] are the references of [`top_marty`].
 
 use top_i386::{Cpu, Event, Feature};
-use top_marty::{memory::Memory, pad::Unit};
+use top_marty::{memory::Memory, pad::Unit, rtc::Rtc};
 use top_state::MemId;
 
 use crate::board::{Board, Cycles, Launch, Sink};
+use crate::disk::Disk;
 use crate::state::Parameters;
 use crate::step::{Defect, Progress, Steps};
 
@@ -50,7 +51,7 @@ pub struct Stopped {
     pub fault: Fault,
 }
 
-/// An FM Towns Marty with empty drives, an empty card slot and no keyboard.
+/// An FM Towns Marty with an empty CD drive, an empty card slot and no keyboard.
 pub struct Machine {
     pub(crate) steps: Steps<Cpu>,
     pub(crate) board: Board,
@@ -148,6 +149,18 @@ impl Machine {
     #[must_use]
     pub const fn memory(&self) -> &Memory {
         self.board.memory()
+    }
+
+    /// The clock chip, at the last tick of the last run.
+    #[must_use]
+    pub const fn clock(&self) -> &Rtc {
+        self.board.rtc()
+    }
+
+    /// The floppy in the drive with its writes, at the last tick of the last run.
+    #[must_use]
+    pub const fn disk(&self) -> &Disk {
+        &self.board.disk
     }
 
     /// The unit in pad port 0 or 1, to change what the player holds.

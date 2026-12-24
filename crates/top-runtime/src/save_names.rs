@@ -27,8 +27,9 @@
 //! 4. The families before ADR-0070 keep their names, which are not made here.
 //!    [`is_slug`] refuses the beginnings that they use.
 
+use sha2::{Digest, Sha256};
 use top_host_api::{
-    SaveDecl,
+    DevicePath, SaveDecl,
     saves::{ClockPart, SaveForm, SaveOwner, SaveSize},
 };
 
@@ -124,6 +125,22 @@ pub fn save_files(
         clock: (row.clock == ClockPart::Beside).then(|| format!("{stem}.rtc")),
         memory: (row.size != SaveSize::Fixed(0)).then(|| format!("{stem}.{extension}")),
     })
+}
+
+/// The id of the unit that a socket holds when the player has chosen none
+/// (ADR-0070 U6). It is not random, so a new settings file finds the unit again.
+#[must_use]
+pub fn default_unit(slug: &str, key: &str, at: DevicePath) -> [u8; 16] {
+    let mut hash = Sha256::new();
+    hash.update(b"topemu/unit-default/v1\0");
+    for text in [slug, key] {
+        hash.update((text.len() as u64).to_be_bytes());
+        hash.update(text);
+    }
+    hash.update(at.port.to_be_bytes());
+    hash.update(at.sockets);
+    let digest = hash.finalize();
+    std::array::from_fn(|at| digest[at])
 }
 
 /// Whether the names of a family can begin so: 1 to 12 of a-z and 0-9 with a

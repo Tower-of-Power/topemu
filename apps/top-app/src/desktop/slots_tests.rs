@@ -536,3 +536,50 @@ fn a_developer_stop_inside_a_field_still_asks_for_advance_frame() {
     );
     app.close().unwrap();
 }
+
+/// A console without a rewind history can still save a slot, find it again in a
+/// new start and show it among the latest saves.
+#[test]
+fn a_playstation_slot_is_saved_and_listed() {
+    let scratch = Scratch::new("psx-slot");
+    let mut app = desktop(&scratch.0.join("config"));
+    let staged = crate::launch::psx::tests::synthetic(&app.folders, &app.config.settings);
+    app.switch(staged, None, None).unwrap();
+    assert!(app.dialog.is_none());
+    let running = game(&mut app);
+    let kind = running.cd.as_ref().unwrap().reading.kind;
+    assert_eq!(kind, top_ui::shell::DiscKind::Psx);
+    assert!(!kind.supports_rewind());
+    let slot = SlotNumber::new(1).unwrap();
+    let path = running.slot_path(slot);
+    command(&mut game(&mut app).core, Command::Pause);
+    for _ in 0..2 {
+        command(&mut game(&mut app).core, Command::RunField);
+    }
+    let cut = game(&mut app).core.runtime.status().cut;
+    app.game_command(ShellCommand::SaveSlot(slot)).unwrap();
+    wait_for("PlayStation slot", || {
+        let mut events = Vec::new();
+        game(&mut app).core.drain(&mut events);
+        for event in events {
+            app.event(event);
+        }
+        game(&mut app).slots[slot.index()].is_some()
+    });
+    let slots = game(&mut app).files.slots.to_vec();
+    let listed = super::recent_saves::latest_save_thumbnails(&[(GameId(7), slots)], 1);
+    assert_eq!(listed[0].latest.as_ref().unwrap().slot, slot);
+    app.close().unwrap();
+    assert!(path.is_file());
+
+    let staged = crate::launch::psx::tests::synthetic(&app.folders, &app.config.settings);
+    app.switch(staged, None, None).unwrap();
+    command(&mut game(&mut app).core, Command::Pause);
+    assert!(game(&mut app).slots[slot.index()].is_some());
+    assert_ne!(game(&mut app).core.runtime.status().cut, cut);
+    app.game_command(ShellCommand::LoadSlot(slot)).unwrap();
+    wait_for("the saved moment", || {
+        game(&mut app).core.runtime.status().cut == cut
+    });
+    app.close().unwrap();
+}

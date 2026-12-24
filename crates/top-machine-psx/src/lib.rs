@@ -157,7 +157,9 @@ pub use machine::{BuildError, Halt, Machine};
 pub use run::{PowerOnError, Psx, PsxExt};
 pub use state::{Parameters, Scalars};
 pub use top_disc::{DiscSet, LidAction, LidError};
-pub use top_psx::{Board as MainBoard, ConsoleProfile, ConsoleRegion, card::CARD_LEN, pad::button};
+pub use top_psx::{
+    Board as MainBoard, ConsoleProfile, ConsoleRegion, card::CARD_LEN, firmware, pad::button,
+};
 
 /// Machine tag in saved states (ADR-0053 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"PSX1";

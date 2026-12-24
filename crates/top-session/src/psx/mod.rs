@@ -8,6 +8,8 @@
 //! says that a field has ended, and the time it takes is not fixed.
 //!
 //! Memory cards go in at boot only. No host event for a card in play exists.
+//! What a program writes to them is offered to the host at the end of a field
+//! that is not a prediction (ADR-0070).
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU64;
@@ -17,16 +19,17 @@ use top_core::{
     psx::{CARD_LEN, ConsoleProfile, DiscSet, Machine, PowerOnError, Psx, PsxExt},
 };
 use top_host_api::{
-    AvInfo, ControlError, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs,
-    FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl,
-    MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, PcmBatch, PortDevice,
-    PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext,
-    StateError, StateSink, StateSource, StateToken, StopReason, Time, VideoOut,
+    AvInfo, ControlError, CoreInfo, CoreSession, DevicePath, EventError, ExecutionPhase,
+    FrameOutputs, FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
+    MediaControl, MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, PcmBatch,
+    PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SaveId, SessionCaps,
+    StateContext, StateError, StateSink, StateSource, StateToken, StopReason, Time, VideoOut,
 };
 use top_state::file::{self, Directory};
 
 use crate::{
     FrameDigests, Pcm,
+    save_set::{DetachReason, Lineage, SaveSet},
     state::{file_error, positional_error},
     system::{SAMPLE_RATE, cd_outcome, stopped},
 };
@@ -65,6 +68,18 @@ const CAPS: SessionCaps = SessionCaps {
 /// The contents of the two memory card slots.
 pub type Cards<'a> = [Option<&'a [u8; CARD_LEN]>; 2];
 
+/// The save medium of the card in slot 0 or 1. The slots are the connectors
+/// after those of the controllers (ADR-0065 §1), and the card is the only
+/// declaration of the family.
+#[must_use]
+pub const fn card_id(slot: usize) -> SaveId {
+    SaveId {
+        console: 0,
+        decl: 0,
+        at: DevicePath::port(if slot == 0 { 2 } else { 3 }),
+    }
+}
+
 /// A running console.
 pub struct PsxSession {
     system: System<Psx>,
@@ -79,6 +94,8 @@ pub struct PsxSession {
     /// Discs in the set of this launch.
     discs: u32,
     devices: Vec<PortDevice>,
+    /// The cards that were in the slots at boot.
+    saves: SaveSet,
     info: CoreInfo,
 }
 
@@ -99,7 +116,11 @@ impl PsxSession {
     ) -> Result<Self, PowerOnError> {
         let count = u32::try_from(discs.discs().len()).unwrap_or(u32::MAX);
         let mut system = Psx::power_on(profile, firmware, discs, instance)?;
+        let mut saves = SaveSet::new();
         for (place, card) in cards.into_iter().enumerate() {
+            if let Some(card) = card {
+                saves.add(card_id(place), card);
+            }
             system
                 .psx_set_pad(place, true)
                 .and_then(|()| system.psx_set_card(place, card))
@@ -122,6 +143,7 @@ impl PsxSession {
             digests: None,
             discs: count,
             devices: input::devices(),
+            saves,
             info: CoreInfo {
                 name: "TopEmu PlayStation".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -154,6 +176,40 @@ impl PsxSession {
     #[must_use]
     pub fn card(&self, slot: usize) -> Option<&[u8]> {
         self.system.psx_card(slot)
+    }
+
+    /// What of the cards still has to reach the disk.
+    #[must_use]
+    pub const fn saves(&mut self) -> &mut SaveSet {
+        &mut self.saves
+    }
+
+    fn confirm_cards(&mut self) {
+        for slot in 0..2 {
+            let id = card_id(slot);
+            if let Some(card) = self.system.psx_card(slot)
+                && self.saves.image(id).is_some()
+            {
+                self.saves.confirm(id, card);
+            }
+        }
+    }
+
+    /// The machine went to another state. A card that only the state had in its
+    /// slot has no file.
+    fn restored_cards(&mut self, lineage: Lineage) {
+        for slot in 0..2 {
+            let id = card_id(slot);
+            let Some(card) = self.system.psx_card(slot) else {
+                continue;
+            };
+            if self.saves.image(id).is_some() {
+                self.saves.restored(id, card, lineage);
+            } else {
+                self.saves.add(id, card);
+                self.saves.detach(id, DetachReason::Loaded);
+            }
+        }
     }
 
     /// Digests of the last field, if it was complete.
@@ -268,6 +324,10 @@ impl PsxSession {
             .psx_load_file(bytes, &mut scratch, &mut directory)
             .map_err(file_error)?;
         self.after_restore();
+        self.restored_cards(match context {
+            StateContext::SameInstance => Lineage::Retained,
+            _ => Lineage::Foreign,
+        });
         Ok(())
     }
 
@@ -368,6 +428,9 @@ impl CoreSession for PsxSession {
         let shown = ctl.phase != ExecutionPhase::Speculative;
         if let Err(stop) = self.run_field(shown) {
             return RunOutcome::Stopped(stop);
+        }
+        if shown {
+            self.confirm_cards();
         }
         if ctl.audio && shown && self.pcm.complete {
             out.audio.push(PcmBatch {

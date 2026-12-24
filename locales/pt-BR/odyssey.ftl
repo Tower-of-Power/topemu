@@ -50,3 +50,43 @@ debug-odyssey-crowbar-off = Crowbar: liberado
 debug-odyssey-contact = Contato: { $first } e { $second }
 # Context: Magnavox Odyssey debugger, signal view, no two shapes overlap on this line. Room: a line.
 debug-odyssey-no-contact = Nenhuma forma se toca nesta linha
+# Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
+game-odyssey-card-1 = Cartão 01: Table Tennis
+# Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
+game-odyssey-card-2 = Cartão 02: Ski, Simon Says, Fun Zoo, Percepts
+# Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
+game-odyssey-card-3 = Cartão 03: Tennis, Hockey, Football, Baseball, Soccer, Analogic, Brain Wave
+# Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
+game-odyssey-card-4 = Cartão 04: Cat and Mouse, Haunted House, Football, Invasion, Win
+# Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
+game-odyssey-card-5 = Cartão 05: Submarine, Wipeout, Soccer, Invasion
+# Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
+game-odyssey-card-6 = Cartão 06: Roulette, States, Invasion
+# Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
+game-odyssey-card-7 = Cartão 07: Volleyball
+# Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
+game-odyssey-card-8 = Cartão 08: Handball, Basketball
+# Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
+game-odyssey-card-9 = Cartão 09: Shootout, Dogfight, Prehistoric Safari
+# Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
+game-odyssey-card-10 = Cartão 10: Shooting Gallery
+# Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the card was planned and never sold. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
+game-odyssey-card-11 = Cartão 11: nunca vendido
+# Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
+game-odyssey-card-12 = Cartão 12: Interplanetary Voyage
+# Context: Magnavox Odyssey setting: which version of the console's circuit board is used. Room: ~28 characters.
+option-odyssey-run = Placa
+    .help = A versão do console. Muda a velocidade e o tamanho da bola e vale na próxima vez que o jogo começar.
+# Context: Magnavox Odyssey circuit board choice. BLAK is the name printed on the board; run is a production run. Room: ~28 characters.
+option-odyssey-run-blak-2 = BLAK, segunda série (1973)
+# Context: Magnavox Odyssey circuit board choice. BLAK is the name printed on the board; run is a production run. Room: ~28 characters.
+option-odyssey-run-blak-1 = BLAK, primeira série (1972)
+# Context: Magnavox Odyssey circuit board choice. BK12 is the name printed on the board. Room: ~28 characters.
+option-odyssey-run-bk12 = BK12 (1974)
+# Context: Magnavox Odyssey setting: whether the picture stays still from top to bottom. Vertical hold is the name of this knob on old televisions. Room: ~28 characters.
+option-odyssey-vertical = Ajuste vertical
+    .help = Uma imagem firme, ou uma que pode deslizar devagar como nos primeiros consoles. Vale na próxima vez que o jogo começar.
+# Context: Magnavox Odyssey vertical hold choice: the picture does not move. Room: ~28 characters.
+option-odyssey-vertical-locked = Firme
+# Context: Magnavox Odyssey vertical hold choice: the picture may drift slowly. Room: ~28 characters.
+option-odyssey-vertical-free = Livre

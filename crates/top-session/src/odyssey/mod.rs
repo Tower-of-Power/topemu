@@ -46,7 +46,9 @@ mod tests;
 mod timeline;
 
 pub use controls::{CONSOLE_CONTROLS, PLAYER_CONTROLS, PLAYER_UNIT};
-pub use options::{ODYSSEY_RUN_KEY, ODYSSEY_VERTICAL_KEY, odyssey_option_schema, odyssey_select};
+pub use options::{
+    ODYSSEY_RUN_KEY, ODYSSEY_VERTICAL_KEY, odyssey_option_schema, odyssey_run_key, odyssey_select,
+};
 pub use signals::signal_view;
 
 use debug::Step;

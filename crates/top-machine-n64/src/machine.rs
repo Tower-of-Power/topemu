@@ -12,6 +12,7 @@ use top_n64::boot::{self, BOOT_ROM_BYTES, Refusal, START_BYTES};
 use top_n64::cartridge::SaveKind;
 use top_n64::cic::BOOT_CODE_BYTES;
 use top_n64::clock::Standard;
+use top_n64::map::RDRAM_BYTES;
 use top_n64::mi::Source;
 use top_n64::pif::{Cic, Failure};
 use top_n64::scan::Scan;
@@ -211,6 +212,45 @@ impl Machine {
         None
     }
 
+    #[must_use]
+    pub const fn standard(&self) -> Standard {
+        self.params.standard()
+    }
+
+    /// The controller in a port, if there is one.
+    #[must_use]
+    pub fn controller(&self, path: DevicePath) -> Option<&Controller> {
+        self.plugs.controllers[Plugs::port(path).ok()?].as_ref()
+    }
+
+    /// Whether the reset button does something (crate note 6).
+    #[must_use]
+    pub const fn has_reset_button(&self) -> bool {
+        !self.boot_rom.is_empty()
+    }
+
+    /// What a new console with the same parts starts from. The contents of the
+    /// save memory and what is in the controller ports are not in it.
+    pub(crate) fn launch(&self) -> Launch {
+        let boot = <[u8; BOOT_ROM_BYTES]>::try_from(&*self.boot_rom)
+            .map_or(Boot::Direct, |image| Boot::Rom(Box::new(image)));
+        Launch {
+            standard: self.params.standard(),
+            expansion_pak: self.board.ram.bytes().len() > RDRAM_BYTES,
+            boot,
+            cartridge: self.plugs.rom.clone(),
+            chip: Some(self.params.lockout),
+            save: self.plugs.kind,
+        }
+    }
+
+    /// Puts in what the player leaves in place while the console is off.
+    pub(crate) fn keep_plugs(&mut self, before: &Self) {
+        let taken = self.set_save_bytes(before.save_bytes());
+        debug_assert!(taken, "the same chip");
+        self.plugs.keep(&before.plugs);
+    }
+
     /// Plugs a controller into a port, or takes out what is there with its
     /// pak.
     pub(crate) fn set_controller(
@@ -257,10 +297,11 @@ impl Machine {
         self.plugs.pak_bytes(Plugs::connector(path).ok()?)
     }
 
-    /// Whether the motor of a Rumble Pak at the path runs.
+    /// Whether the motor of the Rumble Pak at the path runs. `None` if there
+    /// is no such pak.
     #[must_use]
-    pub fn motor(&self, path: DevicePath) -> bool {
-        Plugs::connector(path).is_ok_and(|port| self.plugs.paks[port].motor())
+    pub fn motor(&self, path: DevicePath) -> Option<bool> {
+        self.plugs.paks[Plugs::connector(path).ok()?].motor()
     }
 
     /// The contents of the cartridge's save memory. Empty without one.
