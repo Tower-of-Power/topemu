@@ -231,10 +231,9 @@ impl Pif {
     /// Switches the console on, with the chip of the cartridge if there is
     /// one.
     pub fn power_on(&mut self, chip: Option<Cic>) {
-        *self = Self {
-            button: self.button,
-            ..Self::default()
-        };
+        let button = self.button;
+        *self = Self::default();
+        self.button = button;
         let Some(chip) = chip else {
             return self.fail(Failure::NoChip);
         };
