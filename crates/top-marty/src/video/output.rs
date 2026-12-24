@@ -158,6 +158,17 @@ impl Output {
         if self.enable & 0x0c >> (2 * layer) == 0 {
             return None;
         }
+        self.selected(layer)
+    }
+
+    /// Formats that output control selects, also for a layer that port `FDA0h`
+    /// hides. Goes to [`Crtc::next_fetch`](super::crtc::Crtc::next_fetch).
+    #[must_use]
+    pub fn formats(&self) -> [Option<Format>; 2] {
+        [0, 1].map(|layer| self.selected(layer).map(|(_, format)| format))
+    }
+
+    const fn selected(&self, layer: usize) -> Option<(View, Format)> {
         if self.two_layers() {
             let format = match self.registers[0] >> (2 * layer) & 3 {
                 1 => Format::Four,

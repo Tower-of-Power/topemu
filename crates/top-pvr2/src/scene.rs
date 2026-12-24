@@ -49,12 +49,46 @@ pub struct Registers {
     pub region_base: u32,
     /// `FPU_SHAD_SCALE`.
     pub shadow_scale: u32,
+    /// `FPU_CULL_VAL`.
+    pub cull: u32,
     /// `FPU_PARAM_CFG`.
     pub param_config: u32,
+    /// `HALF_OFFSET`.
+    pub half_offset: u32,
+    /// `ISP_BACKGND_D`.
+    pub background_depth: u32,
     /// `ISP_BACKGND_T`.
     pub background_tag: u32,
     /// `ISP_FEED_CFG`.
     pub feed_config: u32,
+    /// `TEXT_CONTROL`.
+    pub texture_control: u32,
+    /// `PAL_RAM_CTRL`.
+    pub palette_control: u32,
+    /// `FOG_COL_RAM`.
+    pub fog_table_colour: u32,
+    /// `FOG_COL_VERT`.
+    pub fog_vertex_colour: u32,
+    /// `FOG_DENSITY`.
+    pub fog_density: u32,
+    /// `FOG_CLAMP_MAX`.
+    pub clamp_max: u32,
+    /// `FOG_CLAMP_MIN`.
+    pub clamp_min: u32,
+    /// `PT_ALPHA_REF`.
+    pub alpha_reference: u32,
+    /// `FB_W_CTRL`.
+    pub write_control: u32,
+    /// `FB_W_LINESTRIDE`.
+    pub write_stride: u32,
+    /// `FB_W_SOF1` and `FB_W_SOF2`.
+    pub write_start: [u32; 2],
+    /// `FB_X_CLIP`.
+    pub clip_x: u32,
+    /// `FB_Y_CLIP`.
+    pub clip_y: u32,
+    /// `SCALER_CTL`.
+    pub scaler: u32,
 }
 
 impl Registers {
@@ -77,6 +111,10 @@ impl Registers {
 pub struct Snapshot<'a> {
     /// The 8 MiB of texture memory, in the order of the 64-bit path.
     pub memory: &'a [u8],
+    /// `PALETTE_RAM`.
+    pub palette: &'a [u32; 1024],
+    /// `FOG_TABLE`.
+    pub fog_table: &'a [u32; 128],
     pub registers: Registers,
 }
 

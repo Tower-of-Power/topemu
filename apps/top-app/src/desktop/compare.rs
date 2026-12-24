@@ -264,6 +264,13 @@ impl<P: InputProvider> InputProvider for Gated<P> {
             top_runtime::input::Sticks::default()
         }
     }
+    fn triggers(&mut self) -> top_runtime::input::Triggers {
+        if self.open() {
+            self.inner.triggers()
+        } else {
+            top_runtime::input::Triggers::default()
+        }
+    }
     fn trackball(&mut self) -> TrackballInput {
         if self.open() {
             self.inner.trackball()
@@ -386,6 +393,7 @@ fn system_name(running: &Running) -> &'static str {
         Family::Lynx => Family::Lynx.label(),
         Family::Gamecom => Family::Gamecom.label(),
         Family::Odyssey2 => Family::Odyssey2.label(),
+        Family::Intellivision => Family::Intellivision.label(),
         Family::PcEngine => Family::PcEngine.label(),
         Family::SuperGrafx => Family::SuperGrafx.label(),
         Family::GameBoyAdvance => Family::GameBoyAdvance.label(),

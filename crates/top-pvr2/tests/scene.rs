@@ -36,6 +36,8 @@ impl Memory {
     fn snapshot(&self, registers: Registers) -> Snapshot<'_> {
         Snapshot {
             memory: &self.0,
+            palette: &[0; 1024],
+            fog_table: &[0; 128],
             registers: Registers {
                 region_base: REGIONS,
                 param_base: PARAMETERS,
@@ -259,7 +261,9 @@ fn quads_and_modifier_volumes() {
     let memory = Memory::new(&[(PARAMETERS, &two)]);
     let quads = memory.read(Registers::default(), 0xA220_0000);
     assert_eq!(quads.len(), 2);
-    assert_eq!(quads[0], quads[1]);
+    assert_eq!(quads[0].vertices, quads[1].vertices);
+    // The second block starts 19 words after the first one.
+    assert_eq!([quads[0].tag.0, quads[1].tag.0], [0x0100_0000, 0x0100_0098]);
     assert!(quads[0].quad);
     assert_eq!(positions(&quads[1])[3], [0.0, 8.0, 1.0]);
 

@@ -4,6 +4,9 @@
 use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 use sha2::{Digest, Sha256};
 
+/// Control bit of a data track.
+const CONTROL_DATA: u8 = 4;
+
 /// Positions are absolute 75 Hz frames, including the 150-frame MSF bias.
 #[derive(Clone, Copy, Debug)]
 pub struct CdTrack {
@@ -84,6 +87,8 @@ pub struct CdMedia {
     layout: Option<Arc<crate::CdLayout>>,
     evidence: Option<Arc<dyn crate::SectorEvidenceSource>>,
     lead_in: crate::LeadIn,
+    /// Control bits of each track, or empty when the importer supplied none.
+    controls: Box<[u8]>,
 }
 /// Compatibility name for resident CUE/BIN callers.
 pub type CdToc = CdMedia;
@@ -246,6 +251,31 @@ impl CdMedia {
     #[must_use]
     pub const fn lead_in(&self) -> crate::LeadIn {
         self.lead_in
+    }
+
+    /// Attach the control bits of each track as Q has them: pre-emphasis 1,
+    /// copy permitted 2, data 4, four channels 8. They are outside the identity
+    /// and the digest, so they must follow from the disc's contents. None when
+    /// they do not fit the tracks.
+    #[must_use]
+    pub fn with_controls(mut self, controls: Box<[u8]>) -> Option<Self> {
+        let fits = |(track, &control): (&CdTrack, &u8)| {
+            control < 16 && (control & CONTROL_DATA != 0) == track.data
+        };
+        if controls.len() != self.tracks.len() || !self.tracks.iter().zip(&controls).all(fits) {
+            return None;
+        }
+        self.controls = controls;
+        Some(self)
+    }
+
+    /// Control bits of a track, by its index in [`Self::tracks`]. Without bits
+    /// from the importer, only the one for data can be set.
+    #[must_use]
+    pub fn control(&self, index: usize) -> Option<u8> {
+        let track = self.tracks.get(index)?;
+        let plain = if track.data { CONTROL_DATA } else { 0 };
+        Some(self.controls.get(index).copied().unwrap_or(plain))
     }
 
     /// Whether the timeline covers this frame and a provider backs it.

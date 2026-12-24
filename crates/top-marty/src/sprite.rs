@@ -12,6 +12,7 @@ use top_state::{MemBlock, Pod, StateError};
 
 use crate::clock::{CPU, FIELD};
 use crate::map::Region;
+use crate::video::crtc::Fetch;
 use crate::video::field::next_field;
 
 mod entry;
@@ -34,6 +35,10 @@ const LEAD: u64 = 214 * CPU / 2;
 /// are fitted to measured loads, `single-source (Geartowns)`.
 const READ_DELAY: u64 = (75 * CPU + 128) / 256;
 const WRITE_DELAY: u64 = (169 * CPU + 128) / 256;
+/// How long each byte that the layers fetch holds the engine back, in 1/65536 of
+/// a clock: at 15 kHz, and at 24 and 31 kHz. Fitted in the same way,
+/// `single-source (Geartowns)`, U-4749.
+const FETCH_DELAYS: [u64; 2] = [190, 1000];
 
 /// The second page of video memory, which holds the two halves.
 const HALVES: usize = 0x4_0000;
@@ -49,7 +54,11 @@ const PIECES: u64 = (HALF / PATTERN) as u64;
 /// The registers and the transfer in progress.
 ///
 /// Times are grid ticks since power-on. The owner calls [`Self::advance`]
-/// before each access to a port, to video memory or to sprite memory.
+/// before each access to a port, to video memory or to sprite memory. It does
+/// the same before a write to the display controller or to output control, and
+/// at each start of a field before
+/// [`Crtc::start_field`](crate::video::crtc::Crtc::start_field): these change
+/// what the layers fetch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Sprites {
     /// Register that port `0452h` reaches.
@@ -84,7 +93,7 @@ pub struct Sprites {
     /// The entry whose time runs.
     #[id(11)]
     entry: Option<Entry>,
-    /// Time that the transfer in progress still loses to the processor.
+    /// Time that the transfer in progress still loses to other accesses.
     #[id(12)]
     held: u64,
 }
@@ -199,13 +208,30 @@ impl Sprites {
     }
 
     /// Run the engine until `now`, with sprite memory `ram`
-    /// ([`crate::memory::Memory::sprite_ram`]) and video memory `vram`.
-    pub fn advance(&mut self, now: u64, ram: &[u8], vram: &mut MemBlock) {
+    /// ([`crate::memory::Memory::sprite_ram`]) and video memory `vram`. `fetch`
+    /// is [`Crtc::next_fetch`](crate::video::crtc::Crtc::next_fetch) with the
+    /// formats of output control: the first end of a line after a time.
+    pub fn advance(
+        &mut self,
+        now: u64,
+        ram: &[u8],
+        vram: &mut MemBlock,
+        fetch: impl Fn(u64) -> Option<Fetch>,
+    ) {
         while self.now < now {
             let field = next_field(self.now);
-            let until = field.map_or(now, |field| field.min(now));
+            let mut until = field.map_or(now, |field| field.min(now));
             if self.busy {
+                let line = fetch(self.now).filter(|line| line.time <= until);
+                if let Some(line) = line {
+                    debug_assert!(line.time > self.now, "a line that ended before");
+                    until = line.time;
+                }
                 self.run(until - self.now, ram, vram);
+                // The layers hold back what is left of the transfer.
+                if let (Some(line), true) = (line, self.busy) {
+                    self.held = self.held.saturating_add(fetch_delay(line));
+                }
             }
             self.now = until;
             // An engine that is still busy starts nothing, and the shown half
@@ -304,6 +330,12 @@ impl Sprites {
             Err(StateError::InvalidScalar)
         }
     }
+}
+
+/// Time that the fetch of a line takes from the engine, to the nearest tick.
+fn fetch_delay(line: Fetch) -> u64 {
+    let delay = FETCH_DELAYS[usize::from(line.high_rate)] * CPU;
+    (u64::from(line.bytes) * delay + 0x8000) >> 16
 }
 
 /// Copies that are done after `elapsed` ticks of a transfer.

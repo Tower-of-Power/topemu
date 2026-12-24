@@ -9,12 +9,13 @@ mod a5200;
 mod a7800;
 pub mod a8;
 mod atari;
+mod calibration;
+mod declared;
 mod jaguar;
 mod odyssey2;
 mod profiles;
 pub use a5200::{
-    A5200_DEAD_ZONE, A5200_JACKS, A5200Method, A5200Stick, StickCalibration, Sticks,
-    a5200_stick_source,
+    A5200_DEAD_ZONE, A5200_JACKS, A5200Method, A5200Stick, Sticks, Triggers, a5200_stick_source,
 };
 pub use a7800::{
     A7800_AMIGA_MOUSE, A7800_ATARIVOX, A7800_DRIVING, A7800_JOYSTICK, A7800_KEYPAD,
@@ -22,6 +23,9 @@ pub use a7800::{
     A7800_TRACKBALL, Observed as A7800Observed,
 };
 pub use atari::ConsoleAction;
+pub use calibration::StickCalibration;
+pub use declared::{AxisBinding, AxisSource, DeclaredBindings, HostSource, option_key};
+pub(crate) use declared::{Declared, declared_devices};
 pub use jaguar::{JAG_KEYPAD_FIRST, JAG_KEYPAD_LEGENDS, jag_keypad_button, jag_keypad_key};
 pub use odyssey2::ODYSSEY2_RESET;
 pub use profiles::{Profile, ProfileBindings};
@@ -47,8 +51,45 @@ pub enum Button {
     X,
     L,
     R,
+    /// The left trigger past half travel, or the button in its place.
+    L2,
+    R2,
+    /// A press on the left stick.
+    L3,
+    R3,
 }
 
+impl Button {
+    /// Whether it is one of the twelve buttons that the binding pages offer.
+    /// The triggers and stick presses follow with their rows (ADR-0065 §13,
+    /// step 4).
+    #[must_use]
+    pub const fn is_basic(self) -> bool {
+        (self as u8) <= Self::R as u8
+    }
+}
+
+/// Every host button, in the order of its joypad id.
+pub(crate) const HOST_BUTTONS: [Button; 16] = [
+    Button::B,
+    Button::Y,
+    Button::Select,
+    Button::Start,
+    Button::Up,
+    Button::Down,
+    Button::Left,
+    Button::Right,
+    Button::A,
+    Button::X,
+    Button::L,
+    Button::R,
+    Button::L2,
+    Button::R2,
+    Button::L3,
+    Button::R3,
+];
+
+/// The buttons that default bindings and the older layouts know.
 pub(crate) const BUTTONS: [Button; 12] = [
     Button::B,
     Button::Y,
@@ -1140,6 +1181,11 @@ pub trait InputProvider: Send {
     fn sticks(&mut self) -> Sticks {
         Sticks::default()
     }
+    /// The analog triggers of the same slots, sampled with the buttons. Past
+    /// half travel a trigger is [`Button::L2`] or [`Button::R2`] too.
+    fn triggers(&mut self) -> Triggers {
+        Triggers::default()
+    }
     /// The sticks even while the UI has the controllers: what a calibration
     /// screen measures.
     fn raw_sticks(&mut self) -> Sticks {
@@ -1179,8 +1225,51 @@ impl InputProvider for ScriptedInput {
     }
 }
 
-pub struct Input {
+/// The host's provider, and the changes that the present field's poll gave.
+struct Host {
     provider: Box<dyn InputProvider>,
+    changes: Vec<ControlChange>,
+}
+
+impl Host {
+    fn new(provider: impl InputProvider + 'static) -> Self {
+        Self {
+            provider: Box::new(provider),
+            changes: Vec::new(),
+        }
+    }
+
+    fn poll(&mut self, field: u64, change: &mut dyn FnMut(ControlChange)) {
+        self.provider.poll(field, &mut |next| {
+            self.changes.push(next);
+            change(next);
+        });
+    }
+
+    fn poll_with_sc_capture(&mut self, field: u64, change: &mut dyn FnMut(ControlChange)) -> bool {
+        self.provider.poll_with_sc_capture(field, &mut |next| {
+            self.changes.push(next);
+            change(next);
+        })
+    }
+}
+
+impl std::ops::Deref for Host {
+    type Target = dyn InputProvider;
+
+    fn deref(&self) -> &Self::Target {
+        &*self.provider
+    }
+}
+
+impl std::ops::DerefMut for Host {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut *self.provider
+    }
+}
+
+pub struct Input {
+    provider: Host,
     bindings: Vec<Binding>,
     pressed: BTreeSet<Control>,
     last_field: Option<u64>,
@@ -1200,6 +1289,7 @@ pub struct Input {
     a5200: a5200::State,
     jaguar: jaguar::State,
     odyssey2: odyssey2::State,
+    declared: declared::State,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1227,7 +1317,7 @@ impl Input {
         layout: Layout,
     ) -> Self {
         Self {
-            provider: Box::new(provider),
+            provider: Host::new(provider),
             bindings,
             pressed: BTreeSet::new(),
             last_field: None,
@@ -1247,12 +1337,13 @@ impl Input {
             a5200: a5200::State::default(),
             jaguar: jaguar::State::default(),
             odyssey2: odyssey2::State::default(),
+            declared: declared::State::default(),
         }
     }
 
     /// Read the controls from another provider.
     pub(crate) fn set_provider(&mut self, provider: impl InputProvider + 'static) {
-        self.provider = Box::new(provider);
+        self.provider = Host::new(provider);
     }
 
     /// Whether the session reads a whole keyboard matrix.
@@ -1262,11 +1353,13 @@ impl Input {
 
     pub(crate) fn configure(&mut self, bindings: Vec<Binding>, profiles: ProfileBindings) {
         self.bindings = bindings;
+        self.declared.bind(&profiles.declared);
         self.profiles = profiles;
         self.active_pads = None;
     }
 
     pub fn set_profiles(&mut self, profiles: ProfileBindings) {
+        self.declared.bind(&profiles.declared);
         self.profiles = profiles;
         self.active_pads = None;
     }
@@ -1347,6 +1440,7 @@ impl Input {
         self.a5200.loaded();
         self.jaguar.release();
         self.odyssey2.release();
+        self.declared.loaded();
         self.last_field = None;
     }
 
@@ -1361,7 +1455,6 @@ impl Input {
         self.previous_devices = devices;
     }
 
-    #[allow(clippy::too_many_lines)] // Keep the frame sample and its event ordering together.
     pub(crate) fn latch(
         &mut self,
         field: u64,
@@ -1373,7 +1466,28 @@ impl Input {
             return Ok(());
         }
         self.last_field = Some(field);
+        let held = self.declared.has_keys().then(|| self.pressed.clone());
+        self.provider.changes.clear();
+        let result = self.latch_layout(field, cut, devices, &mut push);
+        let Some(held) = held else {
+            return result;
+        };
+        let changes = std::mem::take(&mut self.provider.changes);
+        result.and(self.latch_keys(held, &changes, cut, push))
+    }
+
+    #[allow(clippy::too_many_lines)] // Keep the frame sample and its event ordering together.
+    fn latch_layout(
+        &mut self,
+        field: u64,
+        cut: Time,
+        devices: [Option<u32>; 2],
+        mut push: impl FnMut(HostEvent) -> Result<(), EventError>,
+    ) -> Result<(), EventError> {
         self.observe_devices(devices);
+        if !self.declared.is_empty() {
+            return self.latch_declared(field, cut, push);
+        }
         if let Some((seats, seat_bindings)) = &self.seat_bindings {
             let count = usize::from(*seats).min(8);
             let seat_masks = |pressed: &BTreeSet<Control>| {
@@ -2626,6 +2740,53 @@ mod tests {
             row(&effective(&global, &rows), Port::One, Button::Start),
             []
         );
+    }
+}
+
+#[cfg(test)]
+mod host_button_tests {
+    use super::*;
+
+    /// The stored names and the bits of the first twelve are in players'
+    /// settings and in movies.
+    #[test]
+    fn a_host_button_keeps_its_stored_name_and_its_bit() {
+        let names = [
+            "B", "Y", "Select", "Start", "Up", "Down", "Left", "Right", "A", "X", "L", "R", "L2",
+            "R2", "L3", "R3",
+        ];
+        assert_eq!(names.len(), HOST_BUTTONS.len());
+        for (bit, (button, name)) in HOST_BUTTONS.into_iter().zip(names).enumerate() {
+            assert_eq!(button as usize, bit);
+            assert_eq!(button.is_basic(), bit < 12);
+            let stored = format!(r#"{{"Gamepad":[1,"{name}"]}}"#);
+            let control = Control::Gamepad(1, button);
+            assert_eq!(serde_json::to_string(&control).unwrap(), stored);
+            assert_eq!(serde_json::from_str::<Control>(&stored).unwrap(), control);
+        }
+        assert_eq!(BUTTONS[..], HOST_BUTTONS[..12]);
+    }
+
+    /// No default binding uses a trigger or a stick press, so a layout makes
+    /// the same pad mask whether or not they are held.
+    #[test]
+    fn the_older_layouts_do_not_see_the_triggers() {
+        for layout in Layout::ALL {
+            let bindings = layout.defaults();
+            let basic: BTreeSet<_> = [0, 1]
+                .into_iter()
+                .flat_map(|slot| BUTTONS.map(|button| Control::Gamepad(slot, button)))
+                .collect();
+            let mut all = basic.clone();
+            for slot in [0, 1] {
+                all.extend(HOST_BUTTONS.map(|button| Control::Gamepad(slot, button)));
+            }
+            assert_eq!(
+                pad_masks(&bindings, &basic, false),
+                pad_masks(&bindings, &all, false),
+                "{layout:?}"
+            );
+        }
     }
 }
 

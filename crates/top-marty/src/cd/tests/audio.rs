@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Table of contents, play, stop, pause and position.
 use super::*;
+use crate::cd::deemphasis::Deemphasis;
 use crate::clock::GRID_HZ;
 
 const MS: u64 = 1000 * US;
@@ -126,6 +127,109 @@ fn the_table_of_contents_of_a_mixed_disc() {
         ]
     );
     assert_eq!(answer(&mut cd, 0xa0), [[0x00, HOLDS, 0, 0]]);
+}
+
+/// The mixed disc with these control bits.
+fn with_controls(controls: [u8; 3]) -> Drive {
+    let mut cd = mixed();
+    cd.disc = cd
+        .disc
+        .take()
+        .and_then(|disc| disc.with_controls(controls.into()));
+    assert!(cd.disc.is_some());
+    cd
+}
+
+#[test]
+fn the_control_bits_of_the_tracks() {
+    let mut cd = with_controls([6, 3, 8]);
+    let entries = answer(&mut cd, TABLE_OF_CONTENTS);
+    let bits: Vec<_> = entries.iter().step_by(2).map(|entry| entry[1]).collect();
+    assert_eq!(bits, [0x61, 0x61, 0x61, 0x61, 0x31, 0x81]);
+    for (first, bits) in [(TRACK_2, 0x31), (TRACK_3, 0x81)] {
+        let mut cd = with_controls([6, 3, 8]);
+        let start = play(&mut cd, first, END, 0);
+        cd.advance(start + MS);
+        assert_eq!(position(&mut cd)[1][1], bits);
+    }
+}
+
+/// What the filter makes of the frames from `first` to the one before `end`.
+fn filtered(first: u32, end: u32) -> Vec<[i16; 2]> {
+    let mut filter = Deemphasis::OFF;
+    let frames = (first..end).flat_map(|frame| {
+        let mut frame = raw(frame);
+        filter.run(&mut frame);
+        frame
+    });
+    let bytes: Vec<u8> = frames.collect();
+    let pair = |bytes: &[u8]| [[bytes[0], bytes[1]], [bytes[2], bytes[3]]];
+    bytes
+        .chunks_exact(4)
+        .map(|bytes| pair(bytes).map(i16::from_le_bytes))
+        .collect()
+}
+
+/// The level at each sample from `start`.
+fn heard(cd: &mut Drive, start: u64, frames: u64, slice: u64) -> Vec<[i16; 2]> {
+    let levels = listen(cd, start + frames * CD_SECTOR, slice);
+    let level = |sample: u64| {
+        let time = start + (sample * GRID_HZ).div_ceil(44_100);
+        let next = levels.partition_point(|level| level.0 <= time);
+        levels[next - 1].1
+    };
+    (0..frames * 588).map(level).collect()
+}
+
+#[test]
+fn a_track_with_pre_emphasis_goes_through_the_filter() {
+    let plain = |first, end| -> Vec<_> {
+        let pairs = (first..end).flat_map(|frame| (0..588).map(move |index| sample(frame, index)));
+        pairs.collect()
+    };
+    let first = TRACK_3 - 3;
+    // The filter runs on through the frames of a track, and ends with it.
+    let mut expected = filtered(first, TRACK_3);
+    expected.extend(plain(TRACK_3, TRACK_3 + 2));
+    for slice in [u64::MAX / 2, CD_SECTOR / 7 + 11] {
+        let mut cd = with_controls([4, 1, 0]);
+        let start = play(&mut cd, first, END, 0);
+        assert_eq!(heard(&mut cd, start, 5, slice), expected);
+        // Other control bits, or none, leave each sample alone.
+        for mut cd in [with_controls([6, 2, 8]), mixed()] {
+            let start = play(&mut cd, first, END, 0);
+            assert_eq!(heard(&mut cd, start, 5, slice), plain(first, TRACK_3 + 2));
+        }
+    }
+}
+
+#[test]
+fn the_filter_starts_anew_in_each_round_and_goes_on_after_a_pause() {
+    let mut cd = with_controls([4, 0, 1]);
+    let start = play(&mut cd, TRACK_3, TRACK_3 + 2, 1);
+    let round = 2 * CD_SECTOR + cd.play.back;
+    let expected = filtered(TRACK_3, TRACK_3 + 2);
+    assert_eq!(heard(&mut cd, start, 2, u64::MAX / 2), expected);
+    listen(&mut cd, start + round - 1, u64::MAX / 2);
+    assert_eq!(cd.play.deemphasis, Deemphasis::OFF);
+    assert_eq!(
+        heard(&mut cd, start + round, 1, u64::MAX / 2),
+        expected[..588]
+    );
+
+    let mut cd = with_controls([4, 0, 1]);
+    let start = play(&mut cd, TRACK_3, END, 0);
+    cd.advance(start + MS);
+    ask(&mut cd, 0xa5);
+    let filter = cd.play.deemphasis;
+    cd.advance(start + 20 * MS);
+    ask(&mut cd, 0xa7);
+    assert_eq!(cd.play.deemphasis, filter);
+    let next = cd.play.frame_at + CD_SECTOR;
+    listen(&mut cd, next, u64::MAX / 2);
+    assert_eq!(heard(&mut cd, next, 1, u64::MAX / 2), expected[588..]);
+    ask(&mut cd, 0x84);
+    assert_eq!(cd.play.deemphasis, Deemphasis::OFF);
 }
 
 #[test]
@@ -608,6 +712,7 @@ fn a_host_that_cannot_read_stops_the_sound() {
     let empty = CdMedia::new(vec![track].into(), END);
     assert!(cd.cd.advance(start + 5, empty.as_ref()).is_err());
     assert_eq!((cd.now, cd.next_event()), (start, Some(start)));
+    assert!(cd.validate(start).is_ok());
     let levels = listen(&mut cd, start + 5, u64::MAX / 2);
     assert_eq!(levels.last(), Some(&(start, sample(TRACK_3, 0))));
 }
@@ -631,6 +736,7 @@ fn a_host_that_fails_in_the_middle_changes_nothing() {
             for _ in 0..2 {
                 assert!(cd.cd.advance(time, empty.as_ref()).is_err());
                 assert_eq!(cd.next_event(), Some(time));
+                assert!(cd.validate(time).is_ok());
             }
         }
         levels.extend(listen(&mut cd, start + 5 * CD_SECTOR, u64::MAX / 2));
@@ -706,11 +812,12 @@ fn state_validation_of_a_play() {
             |cd| cd.play.back = LONGEST_ACCESS + 1,
             |cd| cd.play.subcode.waiting = 3,
             |cd| cd.play.subcode.taken = 97,
+            |cd| cd.play.deemphasis.samples = [0, 1],
             |cd| cd.play.frame_at = cd.now.saturating_sub(CD_SECTOR + SHORT_ANSWER_TIME),
             |cd| (cd.transfer, cd.end) = (Transfer::Ready, 1),
             |cd| cd.entry = 103,
             |cd| cd.state = 4,
-        ] as [fn(&mut Cd); 14]
+        ] as [fn(&mut Cd); 15]
         {
             assert!(!ok(*cd, change));
         }
@@ -724,7 +831,7 @@ fn state_validation_of_a_play() {
     assert_eq!(paused.now, now);
     assert!(!ok(paused, |cd| cd.play.begun = false));
     assert!(!ok(paused, |cd| cd.play.paused_at = cd.now + 1));
-    assert!(!ok(paused, |cd| cd.ends_at = Some(cd.now)));
+    assert!(!ok(paused, |cd| cd.ends_at = Some(cd.now - 1)));
     assert!(!ok(paused, |cd| cd.ends_at = Some(cd.now + STOP_TIME + 1)));
 }
 

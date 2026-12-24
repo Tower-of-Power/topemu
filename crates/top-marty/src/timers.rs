@@ -34,8 +34,9 @@ const ENABLES: u8 = 0x03;
 
 /// Timer channels 0-5, ports `0040h`-`0056h`, and their interrupt control at
 /// `0060h`, with the second switch of the buzzer at [`BUZZER_SWITCH`]. Channels
-/// 0 and 1 time interrupts, 2 is the buzzer, 4 clocks the serial port; 3 and 5
-/// have no clock, they are reserved.
+/// 0 and 1 time interrupts, 2 is the buzzer, 4 is the clock of a serial
+/// port that the console does not have (quirk 88); 3 and 5 have no clock, they
+/// are reserved.
 ///
 /// Times are grid ticks since power-on. The owner calls [`Self::advance`]
 /// before every access, at [`Self::next_event`] and before it saves the state.
@@ -108,7 +109,7 @@ impl ChannelTimers {
                 buzzer((first + edge.offset) * TIMER, Some(edge.level));
             }
         }
-        // The serial port reads the level of its clock.
+        // Nothing on the console takes this clock (quirk 88).
         let _ = self.high.clock(1, serial);
         self.now = now;
     }

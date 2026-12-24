@@ -11,7 +11,9 @@ description = "NEC PC-FX HuC6272 KING graphics and transfer controller"
 workspace = true
 
 [dependencies]
+top-scsi = { path = "../top-scsi" }
 top-state = { path = "../top-state" }
 
 [package.metadata.top-arch]
 layer = "chip"
+deps = ["top-scsi"]

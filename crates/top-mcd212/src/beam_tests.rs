@@ -142,6 +142,28 @@ fn status_follows_the_counters() {
 }
 
 #[test]
+fn the_end_of_a_field_is_known_ahead() {
+    use regs::{DCR_CF, DCR_FD, DCR_SM};
+    for dcr in [0, DCR_CF, DCR_CF | DCR_FD, DCR_CF | DCR_SM, DCR_FD | DCR_SM] {
+        let mut chip = chip(dcr);
+        chip.advance(100, |_, _| STOP);
+        for _ in 0..4 {
+            let (expected, following) = (chip.clk_to_field(), chip.clk_in_next_field());
+            let mut clk = 0;
+            loop {
+                let left = chip.clk_to_line();
+                clk += left;
+                if chip.advance(left, |_, _| STOP) == Some(FIELD) {
+                    break;
+                }
+            }
+            assert_eq!(clk, expected);
+            assert_eq!(chip.clk_to_field(), following);
+        }
+    }
+}
+
+#[test]
 #[should_panic(expected = "one line at a time")]
 fn advancing_past_a_line_is_a_caller_error() {
     chip(0).advance(1793, |_, _| STOP);

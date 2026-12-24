@@ -5,7 +5,8 @@
 //! the processor sees (registers, tile accelerator, video output) is
 //! `top-holly`.
 //!
-//! **Status:** the reader of the display list. Nothing is drawn yet.
+//! **Status:** draws all lists of a display list into the frame buffer. What
+//! is missing is listed in the module headers.
 //!
 //! ## Overview
 //!
@@ -23,11 +24,19 @@
 //! | [`scene`] | the snapshot, the region array walk, the object lists |
 //! | [`number`] | arithmetic with the same result on every host |
 //! | [`params`] | triangles, quads and their attributes from the stored parameters |
+//! | [`setup`] | plane equations, culling and coverage |
+//! | [`isp`] | depth and visible primitive of each pixel of a tile |
+//! | [`passes`] | punch-through and translucent polygons, modifier volumes |
+//! | [`texture`] | texel formats and filters |
+//! | [`shade`] | colours, fog and the blend unit |
+//! | [`frame`] | the whole render, and the frame buffer formats |
+//! | [`readout`] | frame buffer pixels to 24-bit colours |
 //!
 //! ## Known unknowns
 //!
-//! U-5223 (precision), U-5225 (object code `110`), U-5227 (sort, fog, dither,
-//! scaler) and U-5237 (lists without an end).
+//! U-5223 (precision), U-5239 (mip-map level and bump maps), U-5225 (object code `110`), U-5227 (sort, fog, dither,
+//! scaler), U-5237 (lists without an end), U-5238 (coverage of edges) and U-5242
+//! (`fb_concat` for green).
 //!
 //! ## References
 //!
@@ -37,6 +46,13 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod frame;
+pub mod isp;
 pub mod number;
 pub mod params;
+pub mod passes;
+pub mod readout;
 pub mod scene;
+pub mod setup;
+pub mod shade;
+pub mod texture;

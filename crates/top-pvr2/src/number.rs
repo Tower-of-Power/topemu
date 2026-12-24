@@ -78,6 +78,25 @@ impl Real {
         }
     }
 
+    /// The whole part with its sign, or the nearest value that fits. What is
+    /// not a number gives 0.
+    #[must_use]
+    pub fn truncated(self) -> i32 {
+        let size = i32::try_from(self.abs().whole()).unwrap_or(i32::MAX);
+        if self.0 & SIGN == 0 { size } else { -size }
+    }
+
+    /// Two to the power of `exponent`, for exponents from -149 to 127.
+    #[must_use]
+    pub const fn power_of_two(exponent: i32) -> Self {
+        let place = exponent + 126;
+        if place >= 0 {
+            Self((place.unsigned_abs() + 1) << 23)
+        } else {
+            Self(0x0080_0000 >> place.unsigned_abs())
+        }
+    }
+
     /// Orders all numbers as integers; both zeros give 0.
     const fn key(self) -> i64 {
         let size = (self.0 & !SIGN) as i64;

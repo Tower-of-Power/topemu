@@ -221,6 +221,10 @@ one of three places:
    never read from the host while the machine runs (#3393).
 5. Results that a game or a picture can see use integers or `top-softfloat`, never
    the host's floating point.
+   *2026-12-24:* [ADR-0068](0068-rendering-numbers-threads-and-gpu.md) §2 amends
+   this for the vertex stage of `top-gles1`, which may use the host's binary64
+   through the closed types of `top-hostfloat`. They give the same bits as
+   `top-softfloat`. The fragment stage has integers only.
 6. A restore checks every index and range before it changes the machine.
 
 ### 7. Picture
@@ -247,6 +251,12 @@ one of three places:
    changes no clock and nothing that a game sees.
 6. The software renderer is the Exact model. A renderer on the host's graphics
    hardware comes later and must give the same pixels.
+
+7. *2026-12-24:* a title can also get a pointer to pixels: to the device bitmap,
+   and by a deprecated extension to the colour buffer of OpenGL ES. The first
+   machine has the first of the two, in guest memory of its own. A request for the
+   second stops it with a diagnostic
+   ([U-5432](../unknowns/U-5432-zeebo-pointer-to-surface-pixels.md)).
 
 ### 8. What the first machine composes
 
@@ -288,9 +298,12 @@ range (#3408), and the versions of §4 in states and movies (#3417).
 - a network of any kind
 - the desktop entry
 - rendering on more than one host thread. The first machine renders on one. Worker
-  threads inside a core crate are a question for every 3D system and belong to the
-  extension of [ADR-0044](0044-gpu-rendering-and-visual-enhancements.md). The
-  constraint stays for later: a result may not depend on the number of threads
+  threads inside a core crate are a question for every 3D system. *2026-12-24:*
+  [ADR-0068](0068-rendering-numbers-threads-and-gpu.md) §3 answers it: the core
+  creates none, the caller of a run hands in an executor, and no byte depends on
+  the number of threads. It also says what a renderer on the host's graphics
+  hardware must match (§4 and §6 there), next to
+  [ADR-0044](0044-draw-list-enhancement-contract.md)
 
 ## Consequences
 
@@ -361,6 +374,7 @@ range (#3408), and the versions of §4 in states and movies (#3417).
   [U-5420](../unknowns/U-5420-zeebo-interface-method-order.md),
   [U-5430](../unknowns/U-5430-zeebo-frame-post-and-pacing.md),
   [U-5431](../unknowns/U-5431-zeebo-adreno-rasterisation-rules.md),
+  [U-5432](../unknowns/U-5432-zeebo-pointer-to-surface-pixels.md),
   [U-5440](../unknowns/U-5440-zeebo-audio-synthesis-and-mixing.md),
   [U-5460](../unknowns/U-5460-zeebo-millisecond-clock-source.md) and
   [U-5462](../unknowns/U-5462-zeebo-event-loop-order.md).

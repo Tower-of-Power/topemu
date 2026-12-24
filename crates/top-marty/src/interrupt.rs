@@ -19,13 +19,12 @@ const OPEN_VECTOR: u8 = 0xff;
 
 /// Lines that follow the level of one source. Line 0 has
 /// [`Interrupts::set_timers`] and line 11 [`Interrupts::raise_vertical`].
-/// Lines 3, 8, 12 and those of the expansion bus exist and stay low.
+/// Lines 2 (quirk 88), 3, 8, 12 and those of the expansion bus exist and stay
+/// low.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Line {
     /// Keyboard controller.
     Keyboard = 1,
-    /// Serial port.
-    Serial = 2,
     /// Floppy controller.
     Floppy = 6,
     /// CD controller.
