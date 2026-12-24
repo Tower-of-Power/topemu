@@ -49,7 +49,8 @@ const SHELF: usize = 32;
 /// A medium as its file knows it.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum SaveKey {
-    /// One that stays where it is, or whatever unit is in this socket.
+    /// One that stays where it is. For a socket that has a unit, every method
+    /// takes it for the key of that unit.
     Place(SaveId),
     Unit(UnitTag),
 }
@@ -87,6 +88,8 @@ pub enum DetachReason {
 /// Something to tell the player once.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SaveNotice {
+    /// Where the medium is. A unit that has left was there last, and another can
+    /// be there now.
     pub id: SaveId,
     pub detached: DetachReason,
 }
@@ -206,22 +209,27 @@ impl SaveSet {
     /// Adds a medium with the bytes that the machine started with: those of its
     /// file, or its first image. An unchanged first image makes no file.
     pub fn add(&mut self, id: SaveId, image: &[u8]) {
+        debug_assert!(self.unit(id).is_none(), "{id:?} has a unit");
         let old = self.media.insert(id.into(), Medium::new(id, image));
         debug_assert!(old.is_none(), "{id:?} is in the set");
     }
 
     /// Puts a unit into a socket, at the start or while the machine runs. The
-    /// image is what the machine gets. A unit that was here before goes on with
-    /// what it still has to write.
+    /// image is what the machine gets: for a unit that the set still has, its
+    /// newest one ([`Self::image`]). It goes on with what it still has to write.
     ///
-    /// Returns `false` and changes nothing if the socket has another unit, or
-    /// this one is in another socket: a card is in one place at a time.
+    /// Returns `false` and changes nothing if the socket is taken, if this unit
+    /// is in another socket, or if the set has a newer image of it.
     pub fn put_in(&mut self, id: SaveId, unit: UnitTag, image: &[u8]) -> bool {
         let free = self
             .sockets
             .iter()
             .all(|(&at, &tag)| (at == id) == (tag == unit));
-        if !free || self.media.contains_key(&SaveKey::Place(id)) {
+        let known = self.media.get(&SaveKey::Unit(unit));
+        if !free
+            || self.media.contains_key(&SaveKey::Place(id))
+            || known.is_some_and(|medium| medium.image() != image)
+        {
             return false;
         }
         self.sockets.insert(id, unit);
@@ -230,12 +238,12 @@ impl SaveSet {
             .entry(SaveKey::Unit(unit))
             .or_insert_with(|| Medium::new(id, image));
         medium.id = id;
-        self.confirm(id, image);
         true
     }
 
-    /// Takes out the unit of a socket. Its last confirmed image is its last
-    /// one, and it is written at once. `None` if the socket is empty.
+    /// Takes out the unit of a socket. Its last confirmed image is its last one,
+    /// so the caller confirms first. It goes to the shelf, and what the file does
+    /// not have waits as [`Waiting::out`]. `None` if the socket is empty.
     pub fn take_out(&mut self, id: SaveId) -> Option<UnitTag> {
         let unit = self.sockets.remove(&id)?;
         if let Some(medium) = self.media.get(&SaveKey::Unit(unit)) {
@@ -277,11 +285,15 @@ impl SaveSet {
 
     /// Lets go of a unit whose file is closed. From then on the file is the only
     /// place that knows its bytes, because another machine can have the unit.
-    /// Returns `false` for one that is in a socket or has something to write.
+    /// Returns `false` for one that the set does not have, that is in a socket or
+    /// has something to write, and for a detached one: only the session has its
+    /// bytes.
     pub fn forget(&mut self, unit: UnitTag) -> bool {
         let key = SaveKey::Unit(unit);
         let out = !self.sockets.values().any(|&tag| tag == unit);
-        let rests = |medium: &Medium| self.sealed || medium.pending.is_none() && !medium.due();
+        let rests = |medium: &Medium| {
+            self.sealed || medium.pending.is_none() && !medium.due() && medium.detached.is_none()
+        };
         if out && self.media.get(&key).is_some_and(rests) {
             self.media.remove(&key);
             true
@@ -378,7 +390,8 @@ impl SaveSet {
     }
 
     /// The media with something to write, and a number that changes with each
-    /// change. The runtime waits until it rests (ADR-0070 B2).
+    /// change. The runtime waits until it rests, unless the unit is out
+    /// (ADR-0070 B2).
     pub fn waiting(&self) -> impl Iterator<Item = Waiting> {
         self.media
             .iter()
@@ -764,11 +777,32 @@ mod tests {
         // The other slot, as a player would.
         let newest = set.image(SaveKey::Unit(RED)).unwrap().to_vec();
         assert_eq!(newest, [2; 2]);
+        assert!(!set.put_in(card(3), RED, &[1; 2]), "an older image");
+        assert_eq!(set.image(SaveKey::Unit(RED)), Some(&newest[..]));
         assert!(set.put_in(card(3), RED, &newest));
         assert_eq!(set.offer(card(3)), None, "one is under way");
         set.acknowledge(offer.key, offer.write, WriteAck::Complete);
         assert_eq!(write(&mut set, card(3)), Some((vec![2; 2], false)));
         assert_eq!(set.image(card(2)), None);
+    }
+
+    #[test]
+    fn a_write_that_fails_after_the_unit_left_follows_it() {
+        let mut set = set();
+        assert!(set.put_in(card(2), RED, &[0; 2]));
+        set.confirm(card(2), &[1; 2]);
+        let offer = set.offer(card(2)).unwrap();
+        set.take_out(card(2));
+        assert!(set.put_in(card(2), BLUE, &[5; 2]));
+        set.acknowledge(offer.key, offer.write, WriteAck::Incomplete);
+        assert!(set.waiting().eq([Waiting {
+            key: SaveKey::Unit(RED),
+            revision: 1,
+            out: true,
+        }]));
+        assert!(set.put_in(card(3), RED, &[1; 2]));
+        assert_eq!(write(&mut set, card(3)), Some((vec![1; 2], false)));
+        assert_eq!(set.offer(card(2)), None);
     }
 
     #[test]
@@ -784,6 +818,9 @@ mod tests {
         );
         assert_eq!(set.unit(card(2)), Some(RED));
         assert_eq!(set.unit(card(3)), None);
+        // What was refused changed nothing.
+        assert_eq!(set.image(card(0)), Some(&[0; 2][..]));
+        assert_eq!(set.waiting().count(), 0);
         // A rollback repeats the event.
         assert!(set.put_in(card(2), RED, &[1; 2]));
     }
@@ -841,6 +878,10 @@ mod tests {
         set.confirm(card(2), &[8; 2]);
         assert_eq!(set.waiting().count(), 0);
         assert_eq!(set.take_notice().unwrap().id, card(2));
+        // Its file does not have these bytes, so the session keeps them.
+        set.take_out(card(2));
+        assert!(!set.forget(RED));
+        assert_eq!(set.image(SaveKey::Unit(RED)), Some(&[8; 2][..]));
     }
 
     #[test]

@@ -653,7 +653,8 @@ impl SaveMedia {
         result
     }
 
-    /// Stops the thread. The writes under way are finished and answered.
+    /// Stops the thread. The writes under way are finished and answered. What
+    /// still waits is not written: [`Self::commit`] does that first.
     pub(crate) fn close(mut self, session: &mut dyn RuntimeSession) -> io::Result<()> {
         let mut result = Ok(());
         while !self.under_way.is_empty() {
@@ -672,9 +673,9 @@ impl SaveMedia {
         let Some(offer) = session.saves().and_then(|set| set.offer(key)) else {
             return Ok(());
         };
-        let clock = self.clock(session, key);
+        let clock = self.clock(session, offer.key);
         self.send(Job {
-            key,
+            key: offer.key,
             write: Some(offer.write),
             memory: Some(offer.image),
             clock,
