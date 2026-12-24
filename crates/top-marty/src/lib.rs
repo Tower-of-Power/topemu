@@ -29,7 +29,7 @@
 //! | [`timers`] | timer channels, free-running counter, second interval timer, wait port |
 //! | [`dma`] | DMA controller, its two devices, the high address byte |
 //! | [`cd`] | CD controller: commands, reads, table of contents, audio play |
-//! | [`floppy`] | floppy controller and its ports, the drive: head, motor, ready, index, reads |
+//! | [`floppy`] | floppy controller and its ports, the drive: head, motor, ready, index, reads, writes |
 //! | [`fm`] | FM chip: clock, ports, output samples |
 //! | [`pcm`] | PCM chip: clock, registers, wave memory, block interrupts, output samples |
 //! | [`sound`] | interrupt line that the two sound chips share |
@@ -487,9 +487,16 @@
 //!     with 1024 bytes at 360 rpm, `official` \[1, section 9.2]. A 2DD disk
 //!     needs the 1 MHz clock without the high speed, and a 2HD disk the 2 MHz
 //!     clock. At another setting the head finds no sector. The drive turns
-//!     every 2HD disk at 360 rpm, so it finds none on a 1.44 MB disk.
+//!     every 2HD disk at 360 rpm, so it finds none on the image of
+//!     a 1.44 MB disk.
 //!     `single-source (Geartowns)`. The crate `top-floppy` has the image
 //!     formats and the layout of a track.
+//! 80. **Floppy writes.** They stay beside the image, which never changes. A
+//!     format needs the clock of the disk, else the track is left without a
+//!     format. A 1.44 MB disk that the console formats turns at 360 rpm, so
+//!     the drive then reads it. `single-source (Geartowns)`, which from the
+//!     first formatted track on also reads the other tracks of such a disk;
+//!     here only the formatted ones, `choice`.
 //!
 //! # Known unknowns
 //!

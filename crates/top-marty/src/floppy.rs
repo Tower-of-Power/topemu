@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Floppy drive and the board logic of its controller at ports
-//! `0200h`-`020Eh` (quirks 76-79).
+//! `0200h`-`020Eh` (quirks 76-80).
 //!
-//! The console has one drive. The owner holds the disk, a [`FloppyImage`].
-//! What the controller writes is lost.
+//! The console has one drive. The owner holds the disk, a [`FloppyDisk`], which
+//! keeps what the controller writes beside its image.
 
-use top_floppy::{FloppyImage, Kind};
+use top_floppy::{Cell, FloppyDisk, Head, Kind};
 use top_mb8877::{Direction, DriveInputs, Mb8877, Register, TrackByte};
 use top_state::{Pod, StateError, pod_enum};
 
@@ -133,8 +133,16 @@ impl Floppy {
     }
 
     /// Put another disk in the drive, or take it out. From then on
-    /// [`Self::advance`] takes that disk.
-    pub fn change_disk(&mut self, medium: Medium, protected: bool) {
+    /// [`Self::advance`] takes that disk. It is protected if its image or the
+    /// player says so.
+    pub fn insert(&mut self, disk: Option<&FloppyDisk>, protected: bool) {
+        match disk.map(FloppyDisk::image) {
+            Some(image) => self.change_disk(image.kind().into(), protected || image.protected()),
+            None => self.change_disk(Medium::None, false),
+        }
+    }
+
+    fn change_disk(&mut self, medium: Medium, protected: bool) {
         self.medium = medium;
         self.protected = medium != Medium::None && protected;
         self.changed = true;
@@ -143,12 +151,11 @@ impl Floppy {
     }
 
     /// Run up to `now` with the disk in the drive.
-    pub fn advance(&mut self, now: u64, disk: Option<&FloppyImage>) {
+    pub fn advance(&mut self, now: u64, mut disk: Option<&mut FloppyDisk>) {
         while let Some(time) = self.next_event().filter(|time| *time <= now) {
             self.run(time);
             if self.chip.cell_due() {
-                let byte = disk.and_then(|disk| self.track_byte(disk));
-                self.chip.track_cell(byte);
+                self.pass_byte(disk.as_deref_mut());
             }
         }
         self.run(now);
@@ -230,7 +237,7 @@ impl Floppy {
     }
 
     /// Turns per minute.
-    fn rpm(&self) -> u64 {
+    fn rpm(&self) -> u16 {
         if self.medium == Medium::HighDensity || self.high_speed {
             360
         } else {
@@ -240,7 +247,7 @@ impl Floppy {
 
     /// Time of one turn.
     fn turn(&self) -> u64 {
-        GRID_HZ * 60 / self.rpm()
+        GRID_HZ * 60 / u64::from(self.rpm())
     }
 
     /// How long the index hole takes to pass the sensor, 2.9% of a turn.
@@ -263,10 +270,34 @@ impl Floppy {
         self.ready().then(|| start.checked_add(offset)).flatten()
     }
 
-    /// The last byte that has passed the head at the end of the current clock
-    /// of the controller.
-    fn track_byte(&self, disk: &FloppyImage) -> Option<TrackByte> {
-        if !self.ready() || self.medium != disk.kind().into() {
+    /// The controller reads or writes the byte under the head.
+    fn pass_byte(&mut self, disk: Option<&mut FloppyDisk>) {
+        let Some((disk, (head, at))) = disk.and_then(|disk| {
+            let place = self.head(disk.image().kind())?;
+            Some((disk, place))
+        }) else {
+            self.chip.track_cell(None);
+            return;
+        };
+        let cell = disk.cell(head, at);
+        let written = self.chip.track_cell(Some(TrackByte {
+            value: cell.value,
+            missing_clock: cell.missing_clock,
+        }));
+        // The controller looks at the write protection at the start only.
+        if let Some(byte) = written.filter(|_| !self.protected) {
+            let cell = Cell {
+                value: byte.value,
+                missing_clock: byte.missing_clock,
+            };
+            disk.write(head, at, cell);
+        }
+    }
+
+    /// Setting of the head and number of the last byte that has passed it at
+    /// the end of the current clock of the controller.
+    fn head(&self, kind: Kind) -> Option<(Head, usize)> {
+        if !self.ready() || self.medium != kind.into() {
             return None;
         }
         let clocks = self.chip.byte_clocks();
@@ -276,18 +307,15 @@ impl Floppy {
         // A turn is no whole number of clocks, so a byte can end inside a
         // clock. It counts from the start of that clock, up to one clock early.
         let place = self.now % turn + period - 1;
-        let cell = (place + turn - time) % turn / time;
-        // The disk was written at one bit rate and speed.
-        let slow = self.medium == Medium::DoubleDensity;
-        let readable =
-            (self.control & SLOW_CLOCK != 0) == slow && self.rpm() == u64::from(disk.rpm());
-        let place = readable.then_some((self.cylinder, self.side()));
-        let double_density = clocks == DOUBLE_DENSITY_CLOCKS;
-        let cell = disk.cell(place, double_density, (turn / time) as usize, cell as usize);
-        Some(TrackByte {
-            value: cell.value,
-            missing_clock: cell.missing_clock,
-        })
+        let at = (place + turn - time) % turn / time;
+        let head = Head {
+            cylinder: self.cylinder,
+            side: self.side(),
+            double_density: clocks == DOUBLE_DENSITY_CLOCKS,
+            high_rate: self.control & SLOW_CLOCK == 0,
+            rpm: self.rpm(),
+        };
+        Some((head, at as usize))
     }
 
     /// Give the controller the levels of the drive.
