@@ -5,7 +5,7 @@
 //!
 //! Names of registers and attribute bits are the hardware's own and are not
 //! translated.
-use std::sync::Arc;
+use std::{fmt::Write as _, sync::Arc};
 
 use egui::{
     Color32, ColorImage, Grid, Id, Image, ScrollArea, Sense, TextStyle, TextureHandle,
@@ -80,7 +80,7 @@ fn image(view: &VbVideoView, right: bool, buffer: u8) -> ColorImage {
 }
 
 fn picture(ui: &mut Ui, view: &VbVideoView) {
-    let choice_id = Id::new("vb frame buffer choice");
+    let choice_id = Id::unique("vb frame buffer choice");
     let mut choice: Choice = ui.data(|data| data.get_temp(choice_id)).unwrap_or_default();
     ui.horizontal(|ui| {
         ui.selectable_value(&mut choice.right, false, t!("debug-vb-eye-left"));
@@ -93,7 +93,7 @@ fn picture(ui: &mut Ui, view: &VbVideoView) {
 
     let buffer = (view.shown ^ u8::from(choice.drawn)) & 1;
     let pixels = &view.frame_buffers[usize::from(choice.right)][usize::from(buffer)];
-    let picture_id = Id::new("vb frame buffer picture");
+    let picture_id = Id::unique("vb frame buffer picture");
     let loaded: Option<Loaded> = ui.data(|data| data.get_temp(picture_id));
     let current = loaded.filter(|loaded| {
         (loaded.choice, loaded.buffer) == (choice, buffer) && *loaded.pixels == **pixels
@@ -185,13 +185,13 @@ fn source(world: &VbWorldView) -> String {
     let mut text = format!("BG {} {wide}×{tall}", world.map);
     // An affine world takes the place from its row parameters.
     if world.mode != VbWorldMode::Affine {
-        text += &format!("  X {}  Y {}", eyes(world.source_x), world.source_y);
+        let _ = write!(text, "  X {}  Y {}", eyes(world.source_x), world.source_y);
     }
     if let Some(parameters) = world.parameters {
-        text += &format!("  PARAM {parameters:04X}");
+        let _ = write!(text, "  PARAM {parameters:04X}");
     }
     if let Some(cell) = world.overplane {
-        text += &format!("  OVER {cell:04X}");
+        let _ = write!(text, "  OVER {cell:04X}");
     }
     text
 }
