@@ -160,8 +160,10 @@ impl Cpu {
     /// cycle of the same operand. `port` is the width the device answered.
     /// `read_data` is the data bus: a 32-bit port uses all bits, a 16-bit
     /// port uses `D31..D16`, an 8-bit port uses `D31..D24`. Ignored on a
-    /// write. The device sees the access once, here. (ADR-0057 sections
-    /// 5.2 and 5.3; official \[1] section 5.2.1.)
+    /// write. On a write the machine takes the bytes of this cycle from
+    /// [`crate::bus::Transfer::cycle_write_bytes`]. The device sees the
+    /// access once, here. (ADR-0057 sections 5.2 and 5.3; official \[1]
+    /// section 5.2.1.)
     pub fn complete_waiting_transfer(&mut self, read_data: u32, port: crate::bus::Port) {
         let Some(transfer) = self.bus.transfer.as_mut() else {
             return;
