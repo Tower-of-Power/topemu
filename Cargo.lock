@@ -3879,6 +3879,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-machine-wswan"
+version = "0.1.0"
+dependencies = [
+ "top-v30mz",
+ "top-wswan",
+]
+
+[[package]]
 name = "top-madam"
 version = "0.1.0"
 dependencies = [
@@ -4568,6 +4576,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-v30mz"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-v810"
 version = "0.1.0"
 dependencies = [
@@ -4633,6 +4648,13 @@ version = "0.1.0"
 dependencies = [
  "top-host-api",
  "top-time",
+]
+
+[[package]]
+name = "top-wswan"
+version = "0.1.0"
+dependencies = [
+ "top-state",
 ]
 
 [[package]]

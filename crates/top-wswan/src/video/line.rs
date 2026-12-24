@@ -238,9 +238,10 @@ pub fn compose_line(
             None
         };
         let chosen = match (sprites[dot], second) {
-            (Some((palette, index, true)), _) => Some((palette, index)),
+            (Some((palette, index, true)), _) | (Some((palette, index, false)), None) => {
+                Some((palette, index))
+            }
             (_, Some(layer)) => Some(layer),
-            (Some((palette, index, false)), None) => Some((palette, index)),
             (None, None) => lower[dot],
         };
         *value = match chosen {
