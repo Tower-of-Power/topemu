@@ -29,11 +29,11 @@ const TIME_BASE: u64 = PippinTimebase::TIME_BASE_STEP / PippinTimebase::CORE_CLO
 const MEMORY_IDS: MemoryIds = MemoryIds {
     ram: MemId {
         path: [0, 0, 0, 0],
-        key: 0,
+        key: 1,
     },
     frame_buffer: MemId {
         path: [2, 0, 0, 0],
-        key: 0,
+        key: 1,
     },
 };
 
