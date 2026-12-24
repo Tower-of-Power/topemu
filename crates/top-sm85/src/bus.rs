@@ -9,7 +9,10 @@ pub enum Access {
     Opcode = 0,
     /// A later byte of the instruction stream.
     Operand = 1,
-    /// A general register, reached through the register pointer.
+    /// A general register, reached through the register pointer. The
+    /// address is the RAM cell. Below `0080h` that cell is behind the
+    /// register file, so the board must not answer with a control or
+    /// peripheral register.
     Register = 2,
     /// The register file or the RAM page reached by an `R` or `RR` operand.
     File = 3,
