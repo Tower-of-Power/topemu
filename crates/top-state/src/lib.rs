@@ -17,8 +17,9 @@ pub use memory::{MemBlock, MemClass, MemId, PAGE};
 pub use snapshot::{
     BlockHash, Cursor, DeltaSink, Form, HashCache, HashTree, Lineage, MachineIdentity,
     POSITIONAL_MAGIC, PageImportError, Pending, ScalarDigest, Scratch, Slot, StateHash, Synced,
-    ack, decode, decode_checked, delta, encode, hash, hash_slot, load, positional_checkpoint,
-    positional_delta, positional_epoch, save, size_bound,
+    UndoRecord, ack, decode, decode_checked, delta, encode, hash, hash_slot, load,
+    positional_checkpoint, positional_delta, positional_epoch, save, save_with_undo, size_bound,
+    undo,
 };
 pub use xxh64::{Xxh64, xxh64};
 
