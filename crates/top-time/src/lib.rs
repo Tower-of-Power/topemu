@@ -97,6 +97,9 @@ pub enum DomainId {
     Gamecom = 19,
     /// `PlayStation` grid with a rate selected by model (ADR-0053).
     Psx = 20,
+    // 21 is the CD-i family (ADR-0054).
+    /// Sega Saturn grid with a rate selected by video standard (ADR-0056).
+    Saturn = 22,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -113,6 +116,7 @@ mod odyssey2;
 mod pce;
 mod pcfx;
 mod psx;
+mod saturn;
 mod snes;
 pub use a7800::{A7800Timebase, A7800TimingProfile};
 pub use gba::{GbaCut, GbaTimebase};
@@ -122,6 +126,7 @@ pub use odyssey2::{Odyssey2Timebase, Odyssey2TimingProfile};
 pub use pce::{PceTimeError, PceTimebase};
 pub use pcfx::PcfxTimebase;
 pub use psx::{PsxTimebase, PsxTimingProfile};
+pub use saturn::{SaturnClock, SaturnStandard, SaturnTimebase};
 pub use snes::SnesTimebase;
 
 impl Time {
@@ -137,6 +142,14 @@ impl Time {
     pub const fn psx(edge: u64) -> Self {
         Self {
             domain: DomainId::Psx,
+            edge,
+        }
+    }
+
+    #[must_use]
+    pub const fn saturn(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Saturn,
             edge,
         }
     }
@@ -2089,6 +2102,7 @@ mod ngcd_tests {
             DomainId::Odyssey2,
             DomainId::Gamecom,
             DomainId::Psx,
+            DomainId::Saturn,
         ];
         for (grid, own) in [
             (NeoGeoTimebase::MVS, DomainId::NgMvs),
