@@ -3,26 +3,46 @@
 
 use alloc::boxed::Box;
 use alloc::vec;
-use alloc::vec::Vec;
 use core::fmt;
 
+use top_bus::av::FrameSink;
 use top_dc::board::Board;
 use top_dc::flash_image::{self, Settings};
 use top_dc::{ConsoleProfile, map};
 use top_maple::{Controller, ControllerCondition};
 use top_sh7750::cpg::Reset;
 use top_sh7750::{Event, Op, Sh7750};
+use top_state::file::PowerOn;
+use top_state::{MemBlock, MemClass, MemId};
 use top_time::civil::CivilTime;
 use top_time::{DcTimebase, Time};
 
 use crate::console::{Console, Memory, drive};
 use crate::schedule::CORE;
+use crate::state::Parameters;
 
 /// Levels of the mode pins MD7 to MD0 (U-5287): bus master, area 0 as a
 /// 64-bit multiplexed bus, little endian, clock mode 5.
 const MODE_PINS: u32 = 0b1010_0101;
 /// The version register of the SH7750 (\[2] appendix J, U-5203).
 const VERSION: u32 = 0x0402_0500;
+
+/// Where the memories are in the machine (ADR-0060 §3).
+const MAIN: [u8; 4] = [0, 0, 0, 0];
+const TEXTURE: [u8; 4] = [2, 0, 0, 0];
+const SOUND: [u8; 4] = [3, 0, 0, 0];
+const FLASH: [u8; 4] = [6, 0, 0, 0];
+
+/// A memory that holds what its chips have after power on.
+fn ram(path: [u8; 4], length: u32, power: PowerOn) -> MemBlock {
+    let mut block = MemBlock::new(MemId { path, key: 1 }, MemClass::Volatile, length as usize);
+    let _ = block.update(0, length as usize, |bytes| {
+        for (offset, byte) in (0..).zip(bytes) {
+            *byte = power.page_byte(path, 1, 1, offset);
+        }
+    });
+    block
+}
 
 /// What a console starts with.
 pub struct Setup {
@@ -34,6 +54,8 @@ pub struct Setup {
     pub flash: Option<Box<[u8]>>,
     /// The date in the console's clock.
     pub date: CivilTime,
+    /// What the memories hold before anything is written.
+    pub power: PowerOn,
 }
 
 /// Why a machine was not built.
@@ -79,14 +101,15 @@ impl core::error::Error for Halt {}
 
 /// The assembled console.
 pub struct Machine {
-    chip: Sh7750,
-    console: Console,
+    pub(crate) params: Parameters,
+    pub(crate) chip: Sh7750,
+    pub(crate) console: Console,
     /// When the next part of the processor starts.
-    next: u64,
+    pub(crate) next: u64,
     /// When the present step started.
-    step: u64,
-    /// The tick of the next event.
-    due: u64,
+    pub(crate) step: u64,
+    /// The tick of the next event. It follows from the rest.
+    pub(crate) due: u64,
 }
 
 impl Machine {
@@ -101,6 +124,7 @@ impl Machine {
             boot,
             flash,
             date,
+            power,
         } = setup;
         if boot.len() != map::BOOT_ROM_LEN as usize {
             return Err(BuildError::BootSize(boot.len()));
@@ -115,15 +139,22 @@ impl Machine {
         if flash.len() != map::FLASH_LEN as usize {
             return Err(BuildError::FlashSize(flash.len()));
         }
-        let zeros = |length: u32| vec![0; length as usize].into_boxed_slice();
+        let id = MemId {
+            path: FLASH,
+            key: 1,
+        };
+        let mut array = MemBlock::new(id, MemClass::Durable, flash.len());
+        let _ = array.write(0, &flash);
+        let params = Parameters::new(profile, &boot, power);
         let memory = Memory {
             boot,
-            flash,
-            main: zeros(map::MAIN_RAM_LEN),
-            texture: zeros(map::TEXTURE_RAM_LEN),
-            sound: zeros(map::SOUND_RAM_LEN),
+            flash: array,
+            main: ram(MAIN, map::MAIN_RAM_LEN, power),
+            texture: ram(TEXTURE, map::TEXTURE_RAM_LEN, power),
+            sound: ram(SOUND, map::SOUND_RAM_LEN, power),
         };
         let mut machine = Self {
+            params,
             chip: Sh7750::power_on(MODE_PINS, VERSION),
             console: Console::new(profile, memory),
             next: 0,
@@ -147,29 +178,53 @@ impl Machine {
 
     #[must_use]
     pub fn main_memory(&self) -> &[u8] {
-        &self.console.memory.main
+        self.console.memory.main.bytes()
     }
 
     #[must_use]
     pub fn texture_memory(&self) -> &[u8] {
-        &self.console.memory.texture
+        self.console.memory.texture.bytes()
     }
 
     #[must_use]
     pub fn sound_memory(&self) -> &[u8] {
-        &self.console.memory.sound
+        self.console.memory.sound.bytes()
     }
 
     /// The flash ROM, which the host keeps for the next session.
     #[must_use]
     pub fn flash(&self) -> &[u8] {
-        &self.console.memory.flash
+        self.console.memory.flash.bytes()
     }
 
     /// When the processor goes on.
     #[must_use]
     pub const fn now(&self) -> Time {
         Time::dc(self.next)
+    }
+
+    /// What the controller in a port, 0 to 3, reports to the program.
+    #[must_use]
+    pub fn controller(&self, port: usize) -> Option<ControllerCondition> {
+        let controller = self.console.ports.get(port)?.as_ref()?;
+        Some(controller.condition())
+    }
+
+    /// The same console after its switch was off for a moment. What is plugged
+    /// in, the flash ROM and the date stay.
+    pub(crate) fn switched_on(&self) -> Result<Self, BuildError> {
+        let mut machine = Self::new(Setup {
+            profile: self.console.profile,
+            boot: self.console.memory.boot.clone(),
+            flash: Some(self.flash().into()),
+            date: CivilTime::Y2000,
+            power: self.params.power(),
+        })?;
+        machine.console.board.clock = self.console.board.clock;
+        for port in 0..self.console.ports.len() {
+            machine.set_controller(port, self.controller(port));
+        }
+        Ok(machine)
     }
 
     /// Plugs a controller with this input into a port, 0 to 3, or changes the
@@ -187,11 +242,6 @@ impl Machine {
         }
     }
 
-    /// The sound since the last call, 44,100 samples a second.
-    pub fn take_audio(&mut self) -> Vec<[i16; 2]> {
-        core::mem::take(&mut self.console.audio)
-    }
-
     /// The first cut that is not before `target`: a core clock.
     #[must_use]
     pub const fn normalize(target: u64) -> u64 {
@@ -204,17 +254,44 @@ impl Machine {
     /// # Errors
     /// Returns [`Halt`] when the machine cannot go on.
     pub fn run_until(&mut self, target: Time) -> Result<(), Halt> {
+        self.run(target, &mut (), |_| {})
+    }
+
+    /// The same with picture and sound for `sink`. `step` gets the tick at
+    /// which a part of the processor has ended.
+    ///
+    /// # Errors
+    /// Returns [`Halt`] when the machine cannot go on. The sink then has what
+    /// came before.
+    pub fn run(
+        &mut self,
+        target: Time,
+        sink: &mut impl FrameSink,
+        mut step: impl FnMut(u64),
+    ) -> Result<(), Halt> {
         if !DcTimebase.is_live(target) {
             return Err(Halt::Horizon);
         }
         let target = Self::normalize(target.edge);
-        while self.next < target {
-            self.part(target)?;
+        self.console.pending.wanted = sink.wants_pixels();
+        let mut result = Ok(());
+        while self.next < target && result.is_ok() {
+            result = self.part(target);
+            if result.is_ok() {
+                step(self.next);
+            }
+            if !self.console.pending.is_empty() {
+                self.console.deliver(sink);
+            }
         }
-        if target > 0 {
-            self.events_to(target - 1);
+        let end = if result.is_ok() { target } else { self.next };
+        if let Some(last) = end.checked_sub(1) {
+            self.events_to(last);
         }
-        Ok(())
+        self.console.sound_to(end);
+        self.console.deliver(sink);
+        self.console.pending.wanted = false;
+        result
     }
 
     /// Runs the next part of a step, after the events up to its start. A core
@@ -272,7 +349,10 @@ impl Machine {
             console.start_render();
         }
         if requests.reset {
+            let pixel = console.pixel();
+            console.picture_restarts();
             console.board.reset(drive());
+            console.keep_pace(pixel);
             console.schedule.reset();
             self.chip.reset(Reset::PowerOn);
         }

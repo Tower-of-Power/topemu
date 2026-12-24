@@ -409,6 +409,8 @@ a hash for that combination. ADR-0022 decides that, not this list.
   entry has no path, no size, no "show in folder" and no file hash. Those
   commands are absent, not disabled with a fake value. The fake
   `Source::file("Mega CD")` of the empty tray is not copied.
+  An entry may name a message with what its original package held. The game's
+  details show it (2026-12-24).
 - B3. Their recent, favourite and date go to a separate table `builtin` in
   `library-meta.toml`, with the id as key. The table `games` is unchanged. An
   older version of the program ignores `builtin` when it reads the file and
@@ -840,9 +842,8 @@ The guardian answered on 2026-12-24.
 - Steps 1 to 4 and 10a are built (4 in `apps/top-app/src/library/built_in.rs`,
   10a in `crates/top-content/src/floppy.rs`). Of step 5 the shared part is
   built: a prepared and a running game hold a `Locator`, and an entry has the
-  start that its family declares. It is proved with a family that exists only in
-  tests. No family declares an entry yet: the Odyssey's cards are the rest of
-  step 5.
+  start that its family declares. The Odyssey's cards are the first
+  entries (`apps/top-app/src/launch/odyssey.rs`).
 - Step 6 is built in `crates/top-runtime/src/attachment.rs`: the stored form, the
   check of a cartridge file, the refusal as data and the stem. The host gives the
   search its candidates.
@@ -855,6 +856,12 @@ The guardian answered on 2026-12-24.
   so the game does not ask again. The mark for a game with saves in the library
   looks at the plain stem only.
 - Steps 8, 9 and 10b are not built.
+- Next step (2026-12-24): work on this decision stops here. Step 9 is next: the
+  options that hold a path (`companion_cue`, `x32cd_mode1_v1`, the modem's game)
+  read as attachments, with the assembly of ADR-0041; its proof is that old
+  settings files start the same machine under the same stems. Step 10b waits for
+  steps 7 and 9 of ADR-0070 and for a session of the FM Towns Marty. Step 11 is
+  not started.
 - The vectors of step 1 corrected three rows of the first version of this
   document: the XEGS (it has a key and does not start), a cartridge with a disc
   in the Mega CD, and MD+ (both have a folder of their own for states, not the

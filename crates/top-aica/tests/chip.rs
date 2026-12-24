@@ -43,7 +43,7 @@ impl Bench {
         self.chip.read(Side::Main, offset)
     }
     fn sample(&mut self) -> [i16; 2] {
-        self.chip.sample([0; 2], &mut self.memory)
+        self.chip.sample([0; 2], &mut self.memory[..])
     }
     fn samples(&mut self, count: usize) -> [i16; 2] {
         (0..count).fold([0; 2], |_, _| self.sample())
@@ -111,7 +111,7 @@ fn an_effect_passes_through_the_dsp() {
 #[test]
 fn the_disc_drive_has_its_own_level() {
     let mut bench = Bench::new();
-    let play = |bench: &mut Bench| bench.chip.sample([0x100, 0x200], &mut bench.memory);
+    let play = |bench: &mut Bench| bench.chip.sample([0x100, 0x200], &mut bench.memory[..]);
     assert_eq!(play(&mut bench), [0, 0]);
     bench.write(0x2040, 0x0F1F);
     bench.write(0x2044, 0x0F0F);

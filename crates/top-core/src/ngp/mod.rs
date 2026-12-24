@@ -561,7 +561,7 @@ use top_ngp::hle::{Hle, HleState};
 pub use top_ngp::persist;
 use top_ngp::persist::{Capture as SaveCapture, CartBody, ProfileBody};
 use top_ngp::rtc;
-pub use top_ngp::rtc::{Backup, Inputs, Policy, Rtc};
+pub use top_ngp::rtc::{Backup, Inputs, Policy, Rtc, calendar};
 pub use top_ngp::shutdown::Shutdown;
 use top_ngp::shutdown::{Off, OffState};
 use top_state::{MachineIdentity, MemBlock, Slot, StateError, Synced};

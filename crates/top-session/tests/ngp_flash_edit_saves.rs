@@ -11,10 +11,21 @@ use top_core::{
         persist::{MemFiles, Pumped, Store},
     },
 };
-use top_session::{NgpRtcChoice, NgpSaves, ngp_cartridge_key, ngp_open_saves};
+use top_host_api::clock::{CivilTime, ClockChoice, HostInstant};
+use top_session::{NgpSaves, ngp_cartridge_key, ngp_open_saves};
 
-const CALENDAR: [u8; 7] = [0x24, 0x06, 0x15, 0x10, 0x29, 0x59, 3];
+/// Saturday, 2024-06-15 10:29:59.
+const WALL: CivilTime = CivilTime::new(1_718_447_399).unwrap();
 const NOW: u64 = 1_800_000_000;
+
+/// The host at `utc` in a zone where the player's wall shows [`WALL`].
+fn host(utc: u64) -> ClockChoice {
+    let ahead = i128::from(WALL.seconds()) - i128::from(utc);
+    ClockChoice::Host(HostInstant {
+        utc,
+        offset_seconds: ahead.try_into().unwrap(),
+    })
+}
 
 fn bios() -> Vec<u8> {
     let mut bios = vec![0xff; BIOS_LEN];
@@ -53,16 +64,7 @@ fn open(store: &mut Store<MemFiles>, now: u64) -> Session {
     let game = game();
     let key = ngp_cartridge_key(Some(&game)).unwrap();
     let loaded = store.load(Model::Ngpc as u8, key).unwrap();
-    let opened = ngp_open_saves(
-        Model::Ngpc,
-        Some(&game),
-        &loaded,
-        NgpRtcChoice::Host {
-            now,
-            calendar: CALENDAR,
-        },
-    )
-    .unwrap();
+    let opened = ngp_open_saves(Model::Ngpc, Some(&game), &loaded, host(now)).unwrap();
     let system = System::<Ngp>::ngp_boot_saved(
         Model::Ngpc,
         bios().into(),

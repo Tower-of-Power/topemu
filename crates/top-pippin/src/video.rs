@@ -196,6 +196,15 @@ const PINS_VGA: u32 = 0b110 << 29;
 const PIN_TRAY_CLOSED: u32 = 1 << 27;
 const PIN_NO_BLANK: u32 = 1 << 25;
 
+/// What the pins of the controller show of the board.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Pins {
+    /// The raster is in the vertical blank.
+    pub blank: bool,
+    /// The tray of the disc drive is open.
+    pub tray_open: bool,
+}
+
 /// Something that is not modelled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unmodelled {
@@ -313,14 +322,17 @@ impl VideoController {
         self.registers[CLEAR] == 0 && self.registers[SET] == 0
     }
 
-    /// Reads a register or a part of it. `blank`: the raster is in the
-    /// vertical blank.
+    /// Reads a register or a part of it.
     #[must_use]
-    pub fn read(&self, offset: u32, size: Size, blank: bool) -> Option<u32> {
+    pub fn read(&self, offset: u32, size: Size, pins: Pins) -> Option<u32> {
         let (shift, mask) = lanes(offset, size)?;
         let word = match register(offset)? {
             VERSION => VERSION_WORD,
-            PINS => PINS_VGA | PIN_TRAY_CLOSED | if blank { 0 } else { PIN_NO_BLANK },
+            PINS => {
+                let tray = if pins.tray_open { 0 } else { PIN_TRAY_CLOSED };
+                let blank = if pins.blank { 0 } else { PIN_NO_BLANK };
+                PINS_VGA | tray | blank
+            }
             index => self.registers[index],
         };
         Some(word >> shift & mask)

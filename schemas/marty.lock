@@ -18,3 +18,7 @@
 4d544b42 1 8876342cfdc9d946
 4d544353 1 34ebea947731564e
 4d545254 1 0e02600478c50089
+# The last television line that the field gave, and whether it has a parity.
+4d545644 2 e34d367ee277cc26
+# The floppy in the drive: its tag, and how each track was written.
+4d54444b 1 949f3447ec4eef13

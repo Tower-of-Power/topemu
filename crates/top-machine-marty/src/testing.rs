@@ -6,10 +6,11 @@ use alloc::{vec, vec::Vec};
 
 use top_marty::firmware::Part;
 use top_marty::map::Location;
-use top_marty::memory::{Memory, Roms, Windows};
+use top_marty::memory::{Battery, Memory, Roms, Windows};
 use top_marty::pad::{Buttons, Unit};
 use top_marty::rtc::Start;
 use top_marty::system::blank_serial_rom;
+use top_marty::video::crtc::Raster;
 use top_marty::video::output::Colour;
 use top_state::file::{FillProfile, PowerOn};
 use top_time::civil::CivilTime;
@@ -123,7 +124,9 @@ pub fn launch(pieces: &[(usize, &Code)]) -> Launch {
     Launch {
         roms: roms.unwrap_or_else(|part| panic!("{part:?}")),
         serial_rom: blank_serial_rom(),
+        battery: Battery::default(),
         clock: Start::Date(CivilTime::Y2000),
+        floppy: None,
         units: [Unit::Console(Buttons::NONE), Unit::Empty],
         power: ZEROS,
     }
@@ -191,9 +194,11 @@ pub struct Log {
 }
 
 impl Sink for Log {
-    fn strip(&mut self, line: u32, clock: u32, colours: &[Colour]) {
-        self.strips
-            .push((self.fields.len(), line, clock, colours.to_vec()));
+    fn strip(&mut self, raster: Raster, clock: u32, colours: &[Colour]) {
+        let field = self.fields.len();
+        // Line 3 is the first that starts in a field, see `PICTURE`.
+        let number = u32::from(raster.line) + 3;
+        self.strips.push((field, number, clock, colours.to_vec()));
     }
 
     fn field(&mut self, time: u64) {

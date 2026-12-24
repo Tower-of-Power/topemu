@@ -96,7 +96,7 @@ fn edge(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> f64 {
     (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
 }
 #[allow(clippy::float_cmp)] // Exact equality implements shared-edge ownership.
-fn raster(target: &mut Image, tex: &Texture, mut v: [Vertex2D; 3], clip: Rect) {
+fn raster(target: &mut Image, tex: &Texture, mut v: [Vertex2D; 3], clip: Rect, blend: Blend) {
     let mut p = v.map(|v| v.pos.map(f64::from));
     let mut area = edge(p[0], p[1], p[2]);
     if area == 0. || !area.is_finite() {
@@ -156,8 +156,14 @@ fn raster(target: &mut Image, tex: &Texture, mut v: [Vertex2D; 3], clip: Rect) {
             });
             let index = target.offset(x, y);
             let dst = target.pixels[index];
+            let film = 1. - src[3] / 255.;
             target.pixels[index] = std::array::from_fn(|i| {
-                (src[i] + f64::from(dst[i]) * (1. - src[3] / 255.)).round() as u8
+                let under = f64::from(dst[i]);
+                match blend {
+                    Blend::Premultiplied => (src[i] + under * film).round() as u8,
+                    Blend::Multiply if i == 3 => dst[i],
+                    Blend::Multiply => (under * (src[i] / 255. + film)).round() as u8,
+                }
             });
         }
     }
@@ -323,7 +329,7 @@ impl GfxBackend for Reference {
         verts: &[Vertex2D],
         indices: &[u32],
         clip: Rect,
-        _: Blend,
+        blend: Blend,
     ) -> Result<(), GfxError> {
         let t = self.textures.get(&id).ok_or(GfxError::UnknownTexture)?;
         let target = self.target.as_mut().ok_or(GfxError::InvalidFrame)?;
@@ -340,6 +346,7 @@ impl GfxBackend for Reference {
                     verts[tri[2] as usize],
                 ],
                 clip,
+                blend,
             );
         }
         Ok(())

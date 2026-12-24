@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! A disk in a drive: an image that never changes, and what was written.
+//! The disk in a drive: an image that never changes, and what was written.
 
-use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
+
+use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
 
 use super::track::plain;
 use super::{Cell, FloppyImage, ImageError, Kind};
@@ -14,6 +15,13 @@ const TRACK_HEADER: usize = 5;
 /// Bits of the third one.
 const DOUBLE_DENSITY: u8 = 0x01;
 const HIGH_RATE: u8 = 0x02;
+
+/// Places of the head: 83 cylinders with two sides.
+const PLACES: usize = 83 * 2;
+/// Bytes in the longest turn, that of 2HD at 300 rpm.
+const LONGEST: usize = 12_500;
+/// Bytes of the block for a place: those of a turn, then a bit for each.
+const STRIDE: usize = LONGEST + LONGEST.div_ceil(8);
 
 /// Place and settings of the head of an 80-cylinder drive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,48 +50,146 @@ impl Head {
     const fn fits(self, kind: Kind) -> bool {
         match kind {
             Kind::DoubleDensity => !self.high_rate && self.rpm == 300,
-            Kind::HighDensity => self.high_rate,
+            Kind::HighDensity => self.high_rate && self.rpm >= 300,
+        }
+    }
+
+    /// Bytes that a written track keeps.
+    const fn kept(self, kind: Kind) -> usize {
+        if self.fits(kind) { self.cells() } else { 0 }
+    }
+
+    /// Number of the place, in the order of cylinder and side.
+    fn place(self) -> Option<usize> {
+        let place = usize::from(self.cylinder) * 2 + usize::from(self.side);
+        (self.side < 2 && self.rpm != 0 && place < PLACES).then_some(place)
+    }
+}
+
+/// How a track was written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+struct Track {
+    /// 0 if nothing was written since the image.
+    #[id(1)]
+    rpm: u16,
+    #[id(2)]
+    double_density: bool,
+    #[id(3)]
+    high_rate: bool,
+}
+
+impl Track {
+    const UNTOUCHED: Self = Self {
+        rpm: 0,
+        double_density: false,
+        high_rate: false,
+    };
+
+    const fn of(head: Head) -> Self {
+        Self {
+            rpm: head.rpm,
+            double_density: head.double_density,
+            high_rate: head.high_rate,
+        }
+    }
+
+    fn head(self, place: usize) -> Head {
+        // There are 166 places.
+        let place = u8::try_from(place).unwrap_or(u8::MAX);
+        Head {
+            cylinder: place / 2,
+            side: place % 2,
+            double_density: self.double_density,
+            high_rate: self.high_rate,
+            rpm: self.rpm,
         }
     }
 }
 
-/// A track that was written, from the index on.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Track {
-    /// Settings of the last write.
-    head: Head,
-    /// Empty if the coating did not take the bit rate.
-    cells: Vec<Cell>,
+/// How each track was written: the part of a [`FloppyDisk`] that a state has
+/// beside its block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+pub struct Tracks {
+    /// By cylinder of the drive, then side.
+    #[id(1)]
+    tracks: [Track; PLACES],
 }
 
-/// An image and the tracks that were written since.
-#[derive(Clone, Debug, PartialEq, Eq)]
+impl Tracks {
+    /// Nothing was written.
+    pub const UNTOUCHED: Self = Self {
+        tracks: [Track::UNTOUCHED; PLACES],
+    };
+
+    /// Check a loaded state.
+    ///
+    /// # Errors
+    /// No sequence of writes leads to it.
+    pub fn validate(&self) -> Result<(), StateError> {
+        let valid = |track: &Track| track.rpm != 0 || *track == Track::UNTOUCHED;
+        if self.tracks.iter().all(valid) {
+            Ok(())
+        } else {
+            Err(StateError::InvalidScalar)
+        }
+    }
+}
+
+/// The place for a disk in a drive: an image, or none, and the tracks that were
+/// written since. A state has [`Self::tracks`] and [`Self::block`].
 pub struct FloppyDisk {
-    image: FloppyImage,
-    /// By cylinder of the drive and side.
-    written: BTreeMap<(u8, u8), Track>,
+    image: Option<FloppyImage>,
+    tracks: Tracks,
+    /// The written tracks, as the difference (XOR) to what the image gives at
+    /// the settings of the write. Zero for a track that was not written.
+    patch: MemBlock,
 }
 
 impl FloppyDisk {
-    /// The disk as the image has it.
+    /// The disk as the image has it, or an empty drive. The block of the writes
+    /// gets the name `id`.
     #[must_use]
-    pub const fn new(image: FloppyImage) -> Self {
+    pub fn new(id: MemId, image: Option<FloppyImage>) -> Self {
         Self {
             image,
-            written: BTreeMap::new(),
+            tracks: Tracks::UNTOUCHED,
+            patch: MemBlock::new(id, MemClass::Durable, PLACES * STRIDE),
         }
     }
 
     /// The image without the writes.
     #[must_use]
-    pub const fn image(&self) -> &FloppyImage {
-        &self.image
+    pub const fn image(&self) -> Option<&FloppyImage> {
+        self.image.as_ref()
+    }
+
+    /// How the tracks were written.
+    #[must_use]
+    pub const fn tracks(&self) -> &Tracks {
+        &self.tracks
+    }
+
+    /// Take the tracks of a state. The owner checked them, and that the state
+    /// is for this image. The bytes come with [`Self::block_mut`].
+    pub const fn restore(&mut self, tracks: Tracks) {
+        self.tracks = tracks;
+    }
+
+    /// What was written, without a byte of the image.
+    #[must_use]
+    pub const fn block(&self) -> &MemBlock {
+        &self.patch
+    }
+
+    /// For a load of a state.
+    pub const fn block_mut(&mut self) -> &mut MemBlock {
+        &mut self.patch
     }
 
     /// Something was written.
     #[must_use]
     pub fn changed(&self) -> bool {
-        !self.written.is_empty()
+        self.tracks != Tracks::UNTOUCHED
     }
 
     /// The writes as bytes, the same for the same writes. Rule 10 of the crate
@@ -91,7 +197,14 @@ impl FloppyDisk {
     #[must_use]
     pub fn export(&self) -> Vec<u8> {
         let mut bytes = Vec::from([VERSION]);
-        for Track { head, cells } in self.written.values() {
+        let Some(image) = &self.image else {
+            return bytes;
+        };
+        for (place, track) in self.tracks.tracks.iter().enumerate() {
+            if *track == Track::UNTOUCHED {
+                continue;
+            }
+            let head = track.head(place);
             let density = if head.double_density {
                 DOUBLE_DENSITY
             } else {
@@ -100,6 +213,8 @@ impl FloppyDisk {
             let rate = if head.high_rate { HIGH_RATE } else { 0 };
             bytes.extend([head.cylinder, head.side, density | rate]);
             bytes.extend(head.rpm.to_le_bytes());
+            let cells = 0..head.kept(image.kind());
+            let cells: Vec<_> = cells.map(|at| self.cell(head, at)).collect();
             bytes.extend(cells.iter().map(|cell| cell.value));
             bytes.extend(cells.chunks(8).map(|cells| {
                 let bits = cells.iter().rev();
@@ -113,70 +228,128 @@ impl FloppyDisk {
     /// this image. The owner checks that the image is the same.
     ///
     /// # Errors
-    /// The bytes are no writes to a disk of this kind. Nothing changes then.
+    /// The bytes are no writes to a disk of this kind, or the drive is empty.
+    /// Nothing changes then.
     pub fn import(&mut self, bytes: &[u8]) -> Result<(), ImageError> {
         let (&version, mut rest) = bytes.split_first().ok_or(ImageError::Unknown)?;
         if version != VERSION {
             return Err(ImageError::Unknown);
         }
-        let mut written = BTreeMap::new();
+        let kind = self.image.as_ref().ok_or(ImageError::Inconsistent)?.kind();
+        let mut written: Vec<(usize, Head, Vec<Cell>)> = Vec::new();
         while !rest.is_empty() {
-            let (track, after) = read_track(rest, self.image.kind())?;
-            let place = (track.head.cylinder, track.head.side);
+            let (head, cells, after) = read_track(rest, kind)?;
+            let place = head.place().ok_or(ImageError::Inconsistent)?;
             // In the order of the export, each once.
-            if written
-                .last_key_value()
-                .is_some_and(|(last, _)| *last >= place)
-            {
+            if written.last().is_some_and(|(last, ..)| *last >= place) {
                 return Err(ImageError::Inconsistent);
             }
-            written.insert(place, track);
+            written.push((place, head, cells));
             rest = after;
         }
-        self.written = written;
+        self.tracks = Tracks::UNTOUCHED;
+        let cleared = self.patch.fill(0, PLACES * STRIDE, 0);
+        debug_assert!(cleared, "the whole block");
+        for (place, head, cells) in written {
+            self.tracks.tracks[place] = Track::of(head);
+            for (at, cell) in cells.into_iter().enumerate() {
+                self.patch(place, head, at, cell);
+            }
+        }
         Ok(())
     }
 
     /// Byte number `at` after the index.
     #[must_use]
     pub fn cell(&self, head: Head, at: usize) -> Cell {
-        if let Some(track) = self.written.get(&(head.cylinder, head.side)) {
-            let cells = if track.head == head {
-                &track.cells[..]
-            } else {
-                &[]
-            };
-            let gap = plain(super::gap(head.double_density));
-            return cells.get(at).copied().unwrap_or(gap);
+        let gap = plain(super::gap(head.double_density));
+        let Some(image) = &self.image else {
+            return gap;
+        };
+        let written = head
+            .place()
+            .map(|place| (place, self.tracks.tracks[place]))
+            .filter(|(_, track)| *track != Track::UNTOUCHED);
+        let Some((place, track)) = written else {
+            return original(image, head, at);
+        };
+        if track != Track::of(head) || at >= head.kept(image.kind()) {
+            return gap;
         }
-        let readable = head.fits(self.image.kind()) && head.rpm == self.image.rpm();
-        let place = readable.then_some((head.cylinder, head.side));
-        self.image
-            .cell(place, head.double_density, head.cells(), at)
+        let Cell {
+            value,
+            missing_clock,
+        } = original(image, head, at);
+        let (byte, bit) = self.difference(place, at);
+        Cell {
+            value: value ^ byte,
+            missing_clock: missing_clock ^ bit,
+        }
     }
 
     /// Replace byte number `at` after the index. One after the last whole
-    /// byte of the turn is lost.
+    /// byte of the turn is lost, and so is one where the drive has no track.
     pub fn write(&mut self, head: Head, at: usize, cell: Cell) {
-        let place = (head.cylinder, head.side);
-        if self.written.get(&place).is_none_or(|t| t.head != head) {
-            let cells = if head.fits(self.image.kind()) {
-                (0..head.cells()).map(|at| self.cell(head, at)).collect()
-            } else {
-                Vec::new()
-            };
-            let track = Track { head, cells };
-            self.written.insert(place, track);
+        let (Some(image), Some(place)) = (&self.image, head.place()) else {
+            return;
+        };
+        let kept = head.kept(image.kind());
+        let before = self.tracks.tracks[place];
+        if before != Track::of(head) {
+            self.tracks.tracks[place] = Track::of(head);
+            // Nothing of the old settings is left. An untouched track has only
+            // zeros, except in a damaged state.
+            let cleared = self.patch.fill(place * STRIDE, STRIDE, 0);
+            debug_assert!(cleared, "a place of the block");
+            if before != Track::UNTOUCHED {
+                let gap = plain(super::gap(head.double_density));
+                for at in 0..kept {
+                    self.patch(place, head, at, gap);
+                }
+            }
         }
-        let track = self.written.get_mut(&place);
-        if let Some(old) = track.and_then(|track| track.cells.get_mut(at)) {
-            *old = cell;
+        if at < kept {
+            self.patch(place, head, at, cell);
         }
+    }
+
+    /// The difference to the image of a byte and its clock.
+    fn difference(&self, place: usize, at: usize) -> (u8, bool) {
+        let track = &self.patch.bytes()[place * STRIDE..][..STRIDE];
+        (track[at], track[LONGEST + at / 8] >> (at % 8) & 1 != 0)
+    }
+
+    /// Make a byte of a track that keeps it read as `cell`.
+    fn patch(&mut self, place: usize, head: Head, at: usize, cell: Cell) {
+        let Some(image) = &self.image else {
+            return;
+        };
+        let original = original(image, head, at);
+        let byte = original.value ^ cell.value;
+        let bit = original.missing_clock != cell.missing_clock;
+        let (old_byte, old_bit) = self.difference(place, at);
+        let mut stored = true;
+        if byte != old_byte {
+            stored &= self.patch.set(place * STRIDE + at, byte);
+        }
+        if bit != old_bit {
+            let flip = |clocks: &mut [u8]| clocks[0] ^= 1 << (at % 8);
+            let clocks = place * STRIDE + LONGEST + at / 8;
+            stored &= self.patch.update(clocks, 1, flip);
+        }
+        debug_assert!(stored, "a place of the block");
     }
 }
 
+/// Byte number `at` after the index, as the image has it.
+fn original(image: &FloppyImage, head: Head, at: usize) -> Cell {
+    let readable = head.fits(image.kind()) && head.rpm == image.rpm();
+    let place = readable.then_some((head.cylinder, head.side));
+    image.cell(place, head.double_density, head.cells(), at)
+}
+
 /// One exported track and the bytes after it.
-fn read_track(bytes: &[u8], kind: Kind) -> Result<(Track, &[u8]), ImageError> {
+fn read_track(bytes: &[u8], kind: Kind) -> Result<(Head, Vec<Cell>, &[u8]), ImageError> {
     let (header, rest) = super::cut(bytes, TRACK_HEADER)?;
     let head = Head {
         cylinder: header[0],
@@ -188,7 +361,7 @@ fn read_track(bytes: &[u8], kind: Kind) -> Result<(Track, &[u8]), ImageError> {
     if head.side > 1 || header[2] > DOUBLE_DENSITY | HIGH_RATE || head.rpm == 0 {
         return Err(ImageError::Inconsistent);
     }
-    let count = if head.fits(kind) { head.cells() } else { 0 };
+    let count = head.kept(kind);
     let (values, rest) = super::cut(rest, count)?;
     let (clocks, rest) = super::cut(rest, count.div_ceil(8))?;
     // The bits after the last byte.
@@ -200,5 +373,5 @@ fn read_track(bytes: &[u8], kind: Kind) -> Result<(Track, &[u8]), ImageError> {
         missing_clock: clocks[at / 8] >> (at % 8) & 1 != 0,
     };
     let cells = values.iter().enumerate().map(cell).collect();
-    Ok((Track { head, cells }, rest))
+    Ok((head, cells, rest))
 }

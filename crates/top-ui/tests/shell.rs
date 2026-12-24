@@ -3731,9 +3731,17 @@ fn a_title_of_the_build_has_no_file_commands() {
         for tab in ["Details", "Saves", "Cheats"] {
             page.node(Role::Tab, tab);
         }
-        assert_eq!(
-            page.find(Role::Button, "More game actions").is_none(),
-            built_in
+        script.frame(model, [page.click("More game actions")]);
+        let menu = script.frame(model, []);
+        for item in ["Find ROM hacks…", "Show in folder"] {
+            assert_eq!(menu.find(Role::Button, item).is_none(), built_in, "{item}");
+        }
+        let chosen = script.frame(model, [menu.click("Game settings")]);
+        assert!(
+            chosen
+                .output
+                .commands
+                .contains(&ShellCommand::OpenLibraryGameSettings(GameId(9)))
         );
     }
 }

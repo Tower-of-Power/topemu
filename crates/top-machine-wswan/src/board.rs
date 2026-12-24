@@ -3,9 +3,10 @@
 
 use alloc::boxed::Box;
 
+use top_state::{MemBlock, MemClass};
 use top_v30mz::{Bus, Fetched};
 use top_wswan::{
-    dma::{self, General, GeneralControl, Sound as SoundDma, SoundControl},
+    dma::{self, GeneralControl, Sound as SoundDma, SoundControl},
     eeprom::{self, Part},
     irq::{Controller, Source},
     keys::{self, Held},
@@ -20,7 +21,7 @@ use top_wswan::{
 
 use crate::{
     boot,
-    cartridge::{Cartridge, SerialEeprom},
+    cartridge::{Cartridge, SerialEeprom, memory_id},
 };
 
 /// Value of a memory read with nothing behind it: holes of the internal
@@ -31,12 +32,17 @@ pub const OPEN_MEMORY_VALUE: u8 = 0x90;
 /// Number of system chip ports, `0x00-0xB7`.
 pub const SOC_PORTS: usize = 0xB8;
 
+/// Paths of the memories in a state (ADR-0051 §3).
+pub(crate) const BOARD_PATH: [u8; 4] = [0, 0, 0, 0];
+pub(crate) const VIDEO_PATH: [u8; 4] = [2, 0, 0, 0];
+pub(crate) const EEPROM_PATH: [u8; 4] = [7, 0, 0, 0];
+
 /// Everything on the bus except the processor.
 pub struct Board {
     pub model: Model,
     /// Internal RAM. 64 KiB are always allocated; the decode limits what the
     /// model and mode can reach.
-    pub ram: Box<[u8; RAM_BYTES]>,
+    pub ram: MemBlock,
     pub cartridge: Cartridge,
     pub boot_rom: Option<Box<[u8]>>,
     pub irq: Controller,
@@ -50,16 +56,16 @@ pub struct Board {
     pub held: Held,
     pub key_select: u8,
     /// Port `0xB5` as it read at the last key check.
-    key_read: u8,
+    pub(crate) key_read: u8,
     pub serial: serial::Port,
     pub sound: sound::Unit,
     pub sound_dma: SoundDma,
     /// Clocks the sound unit is behind the start of the current processor
     /// step, and clocks it already ran into the step. One of them is zero.
-    sound_behind: u32,
-    sound_ahead: u32,
+    pub(crate) sound_behind: u32,
+    pub(crate) sound_ahead: u32,
     /// Frames the sound button still shows its icons for.
-    volume_icons: u8,
+    pub(crate) volume_icons: u8,
     /// Current line, port `0x02`.
     pub line: u8,
     /// Internal EEPROM, ports `0xBA-0xBE`.
@@ -68,22 +74,26 @@ pub struct Board {
     /// header).
     pub beam: Beam,
     /// The picture: 144 lines of 224 dots, top line first, as 12-bit `0x0RGB`
-    /// words; mono shades are greys. Turning them into light is the
-    /// presentation's work (plan decision D10).
-    pub picture: Box<[u16]>,
-    /// Clock of the line at which the current processor step started; the
-    /// `clock` argument of the bus counts from it.
-    pub step_clock: u32,
+    /// words ([`beam::PICTURE_BYTES`]); mono shades are greys. Turning them
+    /// into light is the presentation's work (plan decision D10).
+    pub picture: MemBlock,
+    /// Clock of the line at which the current step started; the `clock`
+    /// argument of the bus counts from it.
+    pub line_clock: u32,
+    /// Clock at which the picture before the current one ended.
+    pub(crate) field_start: u64,
+    /// The set-up time of the running general DMA is over.
+    pub(crate) moving: bool,
     /// Wait-state clocks collected since the processor last asked.
-    wait: u32,
+    pub(crate) wait: u32,
     /// Where instructions last came from. It follows from the banks and the
     /// two system registers, so every port write forgets it.
-    code: CodeWindow,
+    pub(crate) code: CodeWindow,
 }
 
 /// 64 KiB of plain ROM on the bus of the processor.
 #[derive(Clone, Copy, Debug)]
-struct CodeWindow {
+pub(crate) struct CodeWindow {
     /// The upper bits of the address.
     bank: u32,
     /// Place of the first byte in the image.
@@ -93,7 +103,7 @@ struct CodeWindow {
 }
 
 impl CodeWindow {
-    const NONE: Self = Self {
+    pub(crate) const NONE: Self = Self {
         bank: u32::MAX,
         start: 0,
         wide: false,
@@ -101,11 +111,9 @@ impl CodeWindow {
     };
 }
 
-fn cleared_ram() -> Box<[u8; RAM_BYTES]> {
-    alloc::vec![0; RAM_BYTES]
-        .into_boxed_slice()
-        .try_into()
-        .expect("the length of the array")
+/// The internal RAM as the units read it.
+fn array(ram: &MemBlock) -> &[u8; RAM_BYTES] {
+    ram.bytes().first_chunk().expect("allocated with this size")
 }
 
 impl Board {
@@ -119,11 +127,19 @@ impl Board {
         if model != Model::Sphinx2 {
             ports[0x17] = 155;
         }
-        let mut owner = alloc::vec![0; model.internal_eeprom_bytes() as usize].into_boxed_slice();
-        eeprom::default_owner(model, &mut owner);
+        let bytes = model.internal_eeprom_bytes() as usize;
+        let mut owner = MemBlock::new(memory_id(EEPROM_PATH), MemClass::Durable, bytes);
+        let stored = owner.update(0, bytes, |owner| eeprom::default_owner(model, owner));
+        debug_assert!(stored);
+        let mut picture = MemBlock::new(
+            memory_id(VIDEO_PATH),
+            MemClass::Volatile,
+            beam::PICTURE_BYTES,
+        );
+        beam::whiten(&mut picture, 0);
         let mut board = Self {
             model,
-            ram: cleared_ram(),
+            ram: MemBlock::new(memory_id(BOARD_PATH), MemClass::Volatile, RAM_BYTES),
             cartridge,
             boot_rom,
             irq: Controller::default(),
@@ -133,7 +149,7 @@ impl Board {
             system: SystemControl(model.power_on_system_control()),
             system2: SystemControl2(0),
             ports,
-            held: Held(0),
+            held: Held::default(),
             key_select: 0,
             key_read: 0,
             serial: serial::Port::default(),
@@ -145,8 +161,10 @@ impl Board {
             line: 0,
             eeprom: SerialEeprom::new(eeprom::Port::new(), true, owner),
             beam: Beam::default(),
-            picture: alloc::vec![beam::WHITE; beam::PICTURE_DOTS].into_boxed_slice(),
-            step_clock: 0,
+            picture,
+            line_clock: 0,
+            field_start: 0,
+            moving: false,
             wait: 0,
             code: CodeWindow::NONE,
         };
@@ -234,6 +252,30 @@ impl Board {
         self.model.open_bus_port_value(self.colour_mode())
     }
 
+    /// Processor clocks from power-on to the start of the current step.
+    #[must_use]
+    pub const fn clock(&self) -> u64 {
+        self.cartridge.now
+    }
+
+    /// Lets the clocks of a step pass, then applies the line events that it
+    /// reached, in time order.
+    pub fn pass(&mut self, clocks: u32) {
+        self.advance(clocks);
+        let before = self.line_clock;
+        self.line_clock += clocks;
+        if before < timing::HBLANK_CLOCK && self.line_clock >= timing::HBLANK_CLOCK {
+            self.horizontal_blank();
+        }
+        while self.line_clock >= timing::CLOCKS_PER_LINE {
+            self.line_clock -= timing::CLOCKS_PER_LINE;
+            self.begin_line();
+            if self.line_clock >= timing::HBLANK_CLOCK {
+                self.horizontal_blank();
+            }
+        }
+    }
+
     /// Lets `clocks` processor clocks pass for the units that do not run by
     /// lines. Nothing is on the other end of the serial cable, so the bytes
     /// sent are lost (plan ticket LINK1).
@@ -264,7 +306,7 @@ impl Board {
         self.sound_behind = 0;
         self.sound_ahead = until;
         while left != 0 {
-            let (ran, dma) = self.sound.run(left, &self.ram);
+            let (ran, dma) = self.sound.run(left, array(&self.ram));
             left -= ran;
             if dma && let Some(address) = self.sound_dma.turn() {
                 // The read adds the wait state of a slow source.
@@ -282,6 +324,12 @@ impl Board {
         self.run_sound(0);
         self.sound.volume_button();
         self.volume_icons = 128;
+    }
+
+    /// Plugs the headphones in or out.
+    pub fn set_headphones(&mut self, plugged: bool) {
+        self.run_sound(0);
+        self.sound.headphones = plugged;
     }
 
     /// Port `0x1A`: the panel block as written, the volume segments, and for
@@ -307,15 +355,16 @@ impl Board {
     fn catch_up(&mut self, until: u32) {
         let regs = self.video_registers();
         let colour_mode = self.colour_mode();
-        self.beam.show(&regs, &self.ram, until, &mut self.picture);
-        self.beam.copy_sprites(&regs, colour_mode, &self.ram, until);
+        let ram = array(&self.ram);
+        self.beam.show(&regs, ram, until, &mut self.picture);
+        self.beam.copy_sprites(&regs, colour_mode, ram, until);
     }
 
     /// Event at clock 224 of a line (quirk 1 of the crate header).
     pub fn horizontal_blank(&mut self) {
         self.catch_up(LINE_DOTS as u32);
         let regs = self.video_registers();
-        self.beam.compose(&regs, &self.ram);
+        self.beam.compose(&regs, array(&self.ram));
         if self.hblank_timer.tick(
             self.timer_control.hblank_enable(),
             self.timer_control.hblank_repeat(),
@@ -336,6 +385,7 @@ impl Board {
         {
             beam::finish(&regs, &mut self.picture);
             self.volume_icons = self.volume_icons.saturating_sub(1);
+            self.field_start = self.clock() - u64::from(self.line_clock);
         }
         self.beam.begin_line(&regs, self.video_mode());
         if self.line == 0 {
@@ -412,7 +462,7 @@ impl Board {
             return;
         }
         if matches!(index, 0x00..=0x3F | port::SYSTEM_CONTROL_2) {
-            self.catch_up(self.step_clock + clock);
+            self.catch_up(self.line_clock + clock);
         }
         match index {
             0x40..=0x53 if !self.colour_mode() => {}
@@ -460,7 +510,7 @@ impl Board {
             port::GDMA_CONTROL => {
                 self.ports[usize::from(index)] = dma::written(index, value);
                 if GeneralControl(value).enable() {
-                    self.general_dma(clock);
+                    self.start_transfer();
                 }
             }
             0x40..=0x49 => self.ports[usize::from(index)] = dma::written(index, value),
@@ -468,49 +518,69 @@ impl Board {
         }
     }
 
-    /// General DMA (quirk 6 of the crate header): the whole transfer runs at
-    /// the write that sets the start bit, and its clocks are charged to the
-    /// processor as wait states.
-    fn general_dma(&mut self, clock: u32) {
-        let mut source =
-            u32::from_le_bytes([self.ports[0x40], self.ports[0x41], self.ports[0x42], 0])
-                & 0xF_FFFE;
-        let mut destination = u16::from_le_bytes([self.ports[0x44], self.ports[0x45]]) & !1;
-        let mut length = u16::from_le_bytes([self.ports[0x46], self.ports[0x47]]) & !1;
-        let down = GeneralControl(self.ports[0x48]).decrement();
-        let mut copied: u16 = 0;
-        while length != 0 {
-            let fast = match self.region(source) {
+    /// Ports `0x40-0x42`, the running source of the general DMA.
+    const fn transfer_source(&self) -> u32 {
+        u32::from_le_bytes([self.ports[0x40], self.ports[0x41], self.ports[0x42], 0])
+    }
+
+    /// Ports `0x46` and `0x47`: the bytes left.
+    const fn transfer_length(&self) -> u16 {
+        u16::from_le_bytes([self.ports[0x46], self.ports[0x47]])
+    }
+
+    /// The general DMA holds the processor.
+    #[must_use]
+    pub const fn transferring(&self) -> bool {
+        GeneralControl(self.ports[port::GDMA_CONTROL as usize]).enable()
+    }
+
+    /// Whether the general DMA has a word to move and can read it.
+    fn can_transfer(&self) -> bool {
+        self.transfer_length() != 0
+            && match self.region(self.transfer_source()) {
                 Region::InternalRam | Region::InternalOpen => true,
                 Region::Rom0 | Region::Rom1 | Region::RomLinear => {
                     self.system.rom_bus_16() && !self.system.rom_wait()
                 }
                 Region::Save | Region::BootRom => false,
-            };
-            if !fast {
-                break;
             }
-            for half in 0..2 {
-                let value = self.read(source + half, 0);
-                let to = destination.wrapping_add(half as u16);
-                self.write(u32::from(to), value, clock + General::cost(copied + 1));
-            }
-            if down {
-                source = source.wrapping_sub(2) & 0xF_FFFF;
-                destination = destination.wrapping_sub(2);
-            } else {
-                source = (source + 2) & 0xF_FFFF;
-                destination = destination.wrapping_add(2);
-            }
-            length -= 2;
-            copied += 1;
+    }
+
+    /// Clears the start bit unless there is a word to move.
+    fn start_transfer(&mut self) {
+        self.moving = false;
+        if !self.can_transfer() {
+            self.ports[usize::from(port::GDMA_CONTROL)] &= 0x7F;
         }
-        self.wait += General::cost(copied);
-        let source = source.to_le_bytes();
+    }
+
+    /// A step of the general DMA (quirk 6 of the crate header): its set-up
+    /// time, then a word at a time. Returns the clocks of the step.
+    pub fn transfer_step(&mut self) -> u32 {
+        if !self.moving {
+            self.moving = true;
+            return dma::SETUP_CLOCKS + self.take_wait();
+        }
+        let source = self.transfer_source();
+        let destination = u16::from_le_bytes([self.ports[0x44], self.ports[0x45]]);
+        let length = self.transfer_length();
+        let word = self.read_word(source, 1);
+        self.write_word(destination.into(), word, dma::WORD_CLOCKS);
+        let down = GeneralControl(self.ports[usize::from(port::GDMA_CONTROL)]).decrement();
+        let (source, destination) = if down {
+            (source.wrapping_sub(2), destination.wrapping_sub(2))
+        } else {
+            (source + 2, destination.wrapping_add(2))
+        };
+        let source = (source & map::ADDRESS_MASK).to_le_bytes();
         self.ports[0x40..0x43].copy_from_slice(&source[..3]);
         self.ports[0x44..0x46].copy_from_slice(&destination.to_le_bytes());
-        self.ports[0x46..0x48].copy_from_slice(&length.to_le_bytes());
-        self.ports[0x48] &= 0x7F;
+        self.ports[0x46..0x48].copy_from_slice(&(length - 2).to_le_bytes());
+        if !self.can_transfer() {
+            self.moving = false;
+            self.ports[usize::from(port::GDMA_CONTROL)] &= 0x7F;
+        }
+        dma::WORD_CLOCKS + self.take_wait()
     }
 }
 
@@ -551,7 +621,7 @@ impl Board {
     /// Byte at an address, without its wait state.
     fn peek(&mut self, region: Region, address: u32, clock: u32) -> u8 {
         match region {
-            Region::InternalRam => Some(self.ram[(address & 0xFFFF) as usize]),
+            Region::InternalRam => self.ram.get((address & 0xFFFF) as usize),
             Region::InternalOpen => None,
             Region::Save => self.cartridge.read_save(address, clock),
             Region::Rom0 | Region::Rom1 | Region::RomLinear => {
@@ -572,7 +642,8 @@ impl Board {
         match region {
             Region::InternalRam => {
                 let at = (address & 0xFFFE) as usize;
-                [self.ram[at], self.ram[at + 1]]
+                let ram = array(&self.ram);
+                [ram[at], ram[at + 1]]
             }
             Region::Rom0 | Region::Rom1 | Region::RomLinear => self
                 .cartridge
@@ -629,12 +700,13 @@ impl Board {
                 if address & 0xFFFF >= u32::from(PALETTE_RAM)
                     || u32::from(self.line) == timing::VBLANK_LINE
                 {
-                    self.catch_up(self.step_clock + clock);
+                    self.catch_up(self.line_clock + clock);
                 }
                 if (address & 0xFFFF) >> 6 == u32::from(self.sound.registers().wave_base) {
                     self.run_sound(clock);
                 }
-                self.ram[(address & 0xFFFF) as usize] = value;
+                let stored = self.ram.set((address & 0xFFFF) as usize, value);
+                debug_assert!(stored);
             }
             Region::Save => self.cartridge.write_save(address, value, clock),
             // The system chip drops writes to the ROM windows, so a flash is
@@ -664,9 +736,10 @@ impl Bus for Board {
         // RAM in every model and mode.
         if address < 0x4000 {
             let at = (address & 0x3FFF) as usize;
+            let ram = array(&self.ram);
             return Fetched {
-                low: self.ram[at],
-                high: (address & 1 == 0).then(|| self.ram[at | 1]),
+                low: ram[at],
+                high: (address & 1 == 0).then(|| ram[at | 1]),
                 wait: 0,
             };
         }

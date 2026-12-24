@@ -38,7 +38,7 @@ use top_state::pod_struct;
 
 use crate::arm_bus::Side;
 use crate::common::{CommonRegs, Effect, MONITOR_ENVELOPE, MONITOR_POSITION};
-use crate::dsp::{DSP_FIRST, DSP_LAST, Dsp};
+use crate::dsp::{DSP_FIRST, DSP_LAST, Dsp, SoundMemory};
 use crate::mixer::{RETURNS, Voice, add_returns, execute_keys, master, mix};
 use crate::slot::{SLOT_STRIDE, SLOTS, SlotRegs};
 
@@ -89,6 +89,13 @@ const fn return_of(offset: u32) -> usize {
 }
 
 impl Chip {
+    /// Whether the values are ones that the chip can have. A saved state is
+    /// checked with it.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.dsp.is_valid()
+    }
+
     /// The chip after a reset: nothing plays, and the sound processor is held.
     pub const RESET: Self = Self {
         slots: [SlotRegs::cleared(); SLOTS],
@@ -159,17 +166,21 @@ impl Chip {
 
     /// Runs one output sample. `external` is the sample of the disc drive,
     /// left and right; so is the result.
-    pub fn sample(&mut self, external: [i16; 2], memory: &mut [u8]) -> [i16; 2] {
+    pub fn sample<M: SoundMemory + ?Sized>(
+        &mut self,
+        external: [i16; 2],
+        memory: &mut M,
+    ) -> [i16; 2] {
         let mono = self.common.master & MONO != 0;
-        let open = self.open_to(INHIBIT_SLOTS, memory);
+        let open = self.open_to(INHIBIT_SLOTS, memory.bytes());
         let mut mix = mix(&mut self.voices, &self.slots, open, mono);
-        let open = if self.common.dma[0] & INHIBIT_DSP == 0 {
-            memory
-        } else {
-            &mut []
-        };
         let ring = self.common.ring_buffer;
-        self.dsp.sample(&mix.inputs, external, ring, open);
+        if self.common.dma[0] & INHIBIT_DSP == 0 {
+            self.dsp.sample(&mix.inputs, external, ring, memory);
+        } else {
+            let closed: &mut [u8] = &mut [];
+            self.dsp.sample(&mix.inputs, external, ring, closed);
+        }
         let outputs = self.dsp.outputs();
         add_returns(&mut mix.direct, outputs, external, &self.returns, mono);
         self.common.clock_sample();

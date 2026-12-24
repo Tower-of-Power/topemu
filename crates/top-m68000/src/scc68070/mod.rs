@@ -21,16 +21,23 @@
 //!    four words: SR, PC high, PC low, then format 0 with the vector number in
 //!    bits 9 to 2. The format word is written last, after an interrupt's
 //!    acknowledge cycle. That order is a choice ([U-4601]).
-//! 2. **`RTE`** (P3) reads the format word first. Format 0 pops the four words.
-//!    Any other raises vector 14 and leaves the frame on the stack; the stacked
-//!    PC is the address of `RTE`. Both details of the error are choices. Format
-//!    `F` raises it too until the long frame exists (P2).
+//! 2. **Long frame** (P2). A bus or address error stacks 17 words, laid out in
+//!    `fault.rs`.
 //! 3. **`CLR`** (P8) to memory writes and does not read first.
 //! 4. **`RESET`** (P10) takes 154 clocks, with the pin edges 146 apart.
 //! 5. **Addresses** (P11) have 32 bits on the bus and in the debugger. The
 //!    family's bus decodes the on-chip ones and cuts the rest to 24.
-//! 6. **Bus and address errors** still stack the MC68000's seven words, with
-//!    the prefetch position as the PC (`fault.rs`).
+//! 6. **`RTE`** (P3) reads the format word first. Format 0 pops the four words.
+//!    Format `F` then reads the special status word. With `RR` set it pops the
+//!    17 words and goes on at the stacked PC. Any other format raises vector 14
+//!    and leaves the frame on the stack; the stacked PC is the address of `RTE`.
+//!    Both details of the error are choices.
+//!
+//!    With `RR` clear the chip runs the refused cycle again and finishes the
+//!    instruction. That is **not in yet** (P4): it raises vector 14 like an
+//!    unknown format ([U-4600]). The special status word is then still on the
+//!    stack at `0x10` from the new stack pointer, and
+//!    `Bus::stack_boundary` reports the exception.
 //! 7. **Times** (P6, P7). Every instruction and exception has the total of the
 //!    manual's Tables 11 to 23, which `docs/specs/cdi/scc68070-clocks.tsv`
 //!    transcribes. Multiply and divide are constant, and `DIVS` always takes
@@ -54,7 +61,7 @@
 //! Not printed, and also choices:
 //!
 //! - Lines A and F take the time of an illegal instruction. A format error takes
-//!   that time after the read of the format word.
+//!   that time after its reads of the refused frame.
 //! - A bus error takes the time of an address error ([U-4603]).
 //! - The 43 clocks of reset end at the first fetch, so the two prefetches come
 //!   on top.
@@ -71,6 +78,7 @@
 //! | `JMP (An)` | 7 | 8 | 20 |
 //! | `RTS` | 15 | 16 | 22 |
 //!
+//! [U-4600]: ../../../../docs/unknowns/U-4600-cdi-scc68070-long-frame-internals.md
 //! [U-4601]: ../../../../docs/unknowns/U-4601-cdi-scc68070-bus-cycle-placement.md
 //! [U-4603]: ../../../../docs/unknowns/U-4603-cdi-scc68070-timing-table-gaps.md
 
@@ -122,7 +130,7 @@ impl Tables for Scc68070 {
 
     const ADDRESS_MASK: u32 = u32::MAX;
     const FRAME_BYTES: u32 = 8;
-    const GROUP0_FRAME_BYTES: u32 = 14;
+    const GROUP0_FRAME_BYTES: u32 = 34;
     const EXCEPTIONS: ExceptionEntries = EXCEPTIONS;
     const UNTIMED_IDLES: bool = true;
 
@@ -206,8 +214,8 @@ impl Tables for Scc68070 {
             Body::Own(act) => state.dispatch_own(act, &entry, uop.kind),
         }
     }
-    fn capture_fault(state: &mut Scalars, req: CycleReq, uop: Uop<Act>, _odd: bool) {
-        fault::capture(state, req, uop);
+    fn capture_fault(state: &mut Scalars, req: CycleReq, uop: Uop<Act>, _odd: bool, data: u32) {
+        fault::capture(state, req, uop, data);
     }
 }
 

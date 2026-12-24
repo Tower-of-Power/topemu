@@ -76,6 +76,11 @@ impl Queue {
         }
     }
 
+    /// Whether a queue can be in this state.
+    pub(crate) const fn valid(&self) -> bool {
+        self.head < SIZE && self.len <= SIZE && self.pause <= RESTART_CLOCKS
+    }
+
     /// Bytes ready.
     #[must_use]
     pub const fn len(&self) -> u8 {
