@@ -197,5 +197,10 @@ mod tests {
         let pad = [Button::Up, Button::Right, Button::B];
         let second = pad.map(|button| Control::Gamepad(1, button));
         assert_eq!(hold(second.into()), [rest, up_right]);
+        // The top, bottom left and bottom right buttons of each player.
+        for (keys, action) in [([0x04, 0x11], 1), ([0x16, 0x10], 0), ([0x07, 0x37], 8)] {
+            let pressed = ([0, 0], 1 << action);
+            assert_eq!(hold(keys.map(Control::Key).into()), [pressed; 2]);
+        }
     }
 }

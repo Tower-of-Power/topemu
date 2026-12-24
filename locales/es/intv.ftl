@@ -20,8 +20,8 @@ error-intv-firmware-missing = Los juegos de Intellivision necesitan las imágene
 error-intv-firmware-unusable = El archivo elegido para esta imagen de ROM de Intellivision no se puede usar: { $image }. Elige el correcto en Ajustes → BIOS. { $detail }
 # Context: Launch-failure reason: the file is empty, too large or an odd number of bytes; $size is the size in bytes as plain digits. Room: a paragraph.
 error-intv-cart-size = Este archivo tiene { $size } bytes, que no es el tamaño de un cartucho de Intellivision.
-# Context: Launch-failure reason: a .rom cartridge file ends too early or fails its checksum. Room: a paragraph.
-error-intv-cart-damaged = Este archivo .rom está dañado o incompleto.
+# Context: Launch-failure reason: a cartridge file in the Intellicart container (.rom, or .bin) ends too early or fails its checksum. Room: a paragraph.
+error-intv-cart-damaged = Este archivo de cartucho está dañado o incompleto.
 # Context: Launch-failure reason: the .cfg text file next to the cartridge file, which says where its parts go in memory, has a mistake or asks for something unsupported. Room: a paragraph.
 error-intv-cart-description = El archivo .cfg que acompaña a este cartucho no se puede usar. Corrígelo o muévelo a otro lugar para iniciar el juego sin él.
 # Context: Launch-failure reason: the memory layout of the cartridge asks for more than the file has or uses addresses of the console. Room: a paragraph.
