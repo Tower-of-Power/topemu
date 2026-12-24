@@ -87,8 +87,11 @@ timebase. One setting passes a crystal straight through: it is 31.3344 MHz, as
 in MAME, the reference. The other reading, and the fact that the numbers which
 the system software writes for the three outputs are not known, are in U-5040.
 
-**Serial.** The serial controller is a quiet device in this decision, without a
-clock. A line rate comes from its own clock with a saved remainder.
+**Serial.** The serial controller has nothing plugged in, and it runs on its own
+clocks: without them a character that a program sends would never leave, and a
+program that waits for that would never go on. The clocks are not on the grid.
+Their edges are counted from tick zero, so no remainder is saved. (Changed on
+2026-12-24; the first text had no clock.)
 
 **Clock of the bus.** The 603 steps its time base once in four bus clocks, and
 DingusPPC steps it at 16.5 MHz. That gives a bus of 66 MHz. A 33 MHz bus, which

@@ -65,6 +65,7 @@ fn every_instance_is_registered_in_path_order() {
             ([6, 1, 0, 0], *b"PNPT"),
             ([6, 2, 0, 0], *b"PNPT"),
             ([7, 0, 0, 0], *b"PNAC"),
+            ([8, 0, 0, 0], *b"PNSC"),
             ([9, 0, 0, 0], *b"PNFL"),
             ([11, 0, 0, 0], *b"PNAP"),
         ]

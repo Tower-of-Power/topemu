@@ -27,6 +27,7 @@ use crate::{
     disc::{DiscScalars, drive_is_valid},
     flash::MICROSECOND,
     machine::Machine,
+    serial::SerialScalars,
     sound::{CodecScalars, PathScalars},
 };
 
@@ -35,7 +36,8 @@ const BOARD_VERSION: u16 = 1;
 const POSITIONAL_REVISION: u16 = 1;
 const WIRING: &[u8] = b"Pippin; PowerPC 603, host bridge, I/O controller, video controller, \
     clock generator, VIA, Cuda, 1 MiB frame buffer, 4 MiB ROM, VGA output, two controller ports, \
-    MESH, CD-ROM drive 3 without a disc, AWACS, Am29F010";
+    MESH, CD-ROM drive 3 without a disc, AWACS, Am29F010, \
+    serial controller with nothing plugged in";
 /// What the memories hold at power on.
 const POWER: PowerOn = PowerOn {
     seed: file::DEFAULT_SEED,
@@ -252,6 +254,8 @@ pub struct Scalars {
     sound: PathScalars,
     #[id(14)]
     flash: top_am29f010::State,
+    #[id(15)]
+    serial: SerialScalars,
 }
 
 macro_rules! instances {
@@ -274,6 +278,7 @@ macro_rules! instances {
         $visit!(port_1, Port, [6, 1, 0, 0], *b"PNPT", 1_u16);
         $visit!(port_2, Port, [6, 2, 0, 0], *b"PNPT", 1_u16);
         $visit!(codec, CodecScalars, [7, 0, 0, 0], *b"PNAC", 1_u16);
+        $visit!(serial, SerialScalars, [8, 0, 0, 0], *b"PNSC", 1_u16);
         $visit!(flash, top_am29f010::State, [9, 0, 0, 0], *b"PNFL", 1_u16);
         $visit!(sound, PathScalars, [11, 0, 0, 0], *b"PNAP", 1_u16);
     };
@@ -325,6 +330,7 @@ impl Machine {
             codec,
             sound,
             flash: self.board.flash.chip().state(),
+            serial: self.board.serial.scalars(),
         }
     }
 }
@@ -361,6 +367,7 @@ impl Stateful for Machine {
         self.board.disc.load(&s.scsi, s.drive);
         self.board.sound.load(&s.codec, &s.sound);
         self.board.flash.load(s.flash);
+        self.board.serial.load(&s.serial);
         // The report of the last refusal stays: the kernel loads the state
         // before it to bring the machine back to the cut.
         self.broken = false;
@@ -391,6 +398,8 @@ impl Stateful for Machine {
             && drive_is_valid(&s.drive)
             && s.codec.is_valid()
             && s.sound.is_valid()
+            && s.serial
+                .is_valid(s.board.clock * PippinTimebase::CORE_CLOCK)
             && s.flash
                 .is_valid(MICROSECOND, s.board.clock * PippinTimebase::CORE_CLOCK)
         {
@@ -412,6 +421,7 @@ impl Stateful for Machine {
             && s.scsi.has_reached(cut.edge)
             && s.codec.has_reached(cut.edge)
             && s.sound.has_reached(cut.edge)
+            && s.serial.has_reached(cut.edge)
             && s.flash.next().is_none_or(|next| next > cut.edge)
         {
             Ok(())
