@@ -7,7 +7,7 @@
 
 extern crate std;
 
-use std::{boxed::Box, vec, vec::Vec};
+use std::{boxed::Box, string::String, vec, vec::Vec};
 
 use crate::{
     Model,
@@ -653,6 +653,27 @@ fn eeprom_write_and_protect() {
     port.write_data(0x5678);
     eeprom_send(&mut port, &mut memory, 0b1_01_000010, 0x30);
     assert_eq!(memory[4..6], [0x34, 0x12]);
+}
+
+/// The default owner: a name in the console's characters, the loudest volume.
+#[test]
+fn eeprom_default_owner() {
+    for (model, name, volume) in [
+        (Model::Aswan, "WONDERSWAN", None),
+        (Model::Sphinx, "WONDERSWANCOLOR", Some(3)),
+        (Model::Sphinx2, "SWANCRYSTAL", Some(3)),
+    ] {
+        let mut memory = vec![0xFF; model.internal_eeprom_bytes() as usize];
+        eeprom::default_owner(model, &mut memory);
+        let found: String = memory[0x60..0x70]
+            .iter()
+            .take_while(|&&code| code != 0)
+            .map(|&code| char::from(b'A' + code - 11))
+            .collect();
+        assert_eq!(found, name);
+        assert_eq!(memory.get(0x83).copied(), volume);
+        assert!(memory[..0x60].iter().all(|&byte| byte == 0));
+    }
 }
 
 // --- Cartridge -----------------------------------------------------------
