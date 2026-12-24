@@ -126,6 +126,7 @@ pub fn launch(pieces: &[(usize, &Code)]) -> Launch {
         serial_rom: blank_serial_rom(),
         battery: Battery::default(),
         clock: Start::Date(CivilTime::Y2000),
+        floppy: None,
         units: [Unit::Console(Buttons::NONE), Unit::Empty],
         power: ZEROS,
     }
