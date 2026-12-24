@@ -4,11 +4,14 @@
 //!
 //! - **Addresses.** An address space is a [`Space`] of the machine. A code
 //!   address is what the program counter holds, and a listing shows the bank
-//!   that is selected now, with the offset in the cartridge image.
+//!   that is selected now, with the offset in the cartridge image. The image
+//!   is an address space of the session, and address 0 of the ports is the
+//!   number of the bank.
 //! - **Breakpoints** stop before the instruction. **Watchpoints** stop at the
 //!   end of the machine cycle of the access; the machine reports nothing
 //!   before one. The internal RAM reports only writes that change a byte
-//!   (`top_core::odyssey2::debug`). Conditions, counts and marks are refused.
+//!   (`top_core::odyssey2::debug`). An execution breakpoint in the image stops
+//!   only in the bank that holds it. Conditions, counts and marks are refused.
 //! - **Steps.** "Over" waits for the instruction behind a `CALL`, and "out"
 //!   for an instruction with one return address less, both by the stack
 //!   pointer, which has three bits: a program that uses all eight levels can
@@ -33,7 +36,7 @@ use top_core::{
     System, TableKind, Time,
     av::{self, FrameSink, Retain},
     odyssey2::{
-        FieldTarget, Machine, Odyssey2, Odyssey2Ext,
+        Board, FieldTarget, Machine, Odyssey2, Odyssey2Ext,
         debug::{Space, access_address},
     },
     run::StopWorkspace,
@@ -48,7 +51,7 @@ use top_host_api::{
 use super::Odyssey2Session;
 use crate::{Pcm, debug::STEP_FIELDS, system::stopped};
 
-const CPU: SourceId = SourceId(0);
+pub(super) const CPU: SourceId = SourceId(0);
 const MAX_HITS: usize = 128;
 
 const fn space_id(space: Space) -> AddressSpace {
@@ -63,12 +66,17 @@ const CPUS: &[DebugCpu] = &[DebugCpu {
     ram_start: 0,
 }];
 
+/// The cartridge image, whatever bank the program sees.
+pub(super) const CARTRIDGE: AddressSpace = AddressSpace(0x100);
+
+/// The cartridge comes last, for a console without one.
 const SPACES: &[(AddressSpace, &str)] = &[
     (space_id(Space::Program), "Program"),
     (space_id(Space::Internal), "Internal RAM"),
     (space_id(Space::External), "External RAM"),
     (space_id(Space::Video), "Video chip"),
     (space_id(Space::Port), "Ports"),
+    (CARTRIDGE, "Cartridge ROM"),
 ];
 
 /// The storage behind an address space of [`SPACES`].
@@ -85,11 +93,36 @@ fn storage(space: AddressSpace) -> Result<Space, DebugError> {
 enum Trigger {
     Pc(u16),
     Access(Space, AccessFilter),
+    /// Instructions in a part of the cartridge image, or anywhere in program
+    /// memory.
+    Execute(AccessFilter),
+}
+
+/// How the program sees the cartridge.
+#[derive(Clone, Copy)]
+struct Window {
+    board: Board,
+    bank: u8,
+}
+
+impl Window {
+    fn of(machine: &Machine) -> Option<Self> {
+        machine.cartridge().map(|(board, _)| Self {
+            board,
+            bank: machine.cartridge_bank(),
+        })
+    }
+
+    fn offset(self, pc: u32) -> Option<u64> {
+        let pc = u16::try_from(pc).ok()?;
+        let offset = self.board.offset_in(self.bank.into(), pc)?;
+        u64::try_from(offset).ok()
+    }
 }
 
 impl Trigger {
     /// The trigger of a rule and whether it acts only once.
-    fn new(rule: &Rule) -> Result<(Self, bool), DebugError> {
+    fn new(rule: &Rule, image: u64) -> Result<(Self, bool), DebugError> {
         if rule.source != CPU {
             return Err(DebugError::InvalidTarget);
         }
@@ -100,7 +133,9 @@ impl Trigger {
                 trigger: RuleTrigger::Pc(pc),
                 options,
             } => (Self::pc(*pc)?, options),
-            RuleSelector::ConditionalAccess { access, options } => (Self::access(access)?, options),
+            RuleSelector::ConditionalAccess { access, options } => {
+                (Self::access(access, image)?, options)
+            }
             RuleSelector::Access {
                 space,
                 addresses,
@@ -111,15 +146,18 @@ impl Trigger {
                 status,
                 action: RuleAction::Stop,
             } => (
-                Self::access(&AccessFilter {
-                    space: *space,
-                    addresses: addresses.clone(),
-                    kind: *kind,
-                    lanes: *lanes,
-                    phase: *phase,
-                    value: *value,
-                    status: *status,
-                })?,
+                Self::access(
+                    &AccessFilter {
+                        space: *space,
+                        addresses: addresses.clone(),
+                        kind: *kind,
+                        lanes: *lanes,
+                        phase: *phase,
+                        value: *value,
+                        status: *status,
+                    },
+                    image,
+                )?,
                 &plain,
             ),
             _ => return Err(DebugError::Unsupported),
@@ -141,10 +179,17 @@ impl Trigger {
             .ok_or(DebugError::InvalidTarget)
     }
 
-    fn access(filter: &AccessFilter) -> Result<Self, DebugError> {
+    /// `image` is the length of the cartridge image.
+    fn access(filter: &AccessFilter, image: u64) -> Result<Self, DebugError> {
         let AccessSpace::Architectural(space) = filter.space else {
             return Err(DebugError::Unsupported);
         };
+        if filter.kind == AccessKind::Execute {
+            return Self::execute(filter, space, image);
+        }
+        if space == CARTRIDGE {
+            return Err(DebugError::Unsupported);
+        }
         let space = storage(space)?;
         if filter.addresses.is_empty()
             || *filter.addresses.end() >= u64::from(space.addresses())
@@ -154,7 +199,6 @@ impl Trigger {
         }
         if filter.lanes > 1
             || filter.status.is_some()
-            || filter.kind == AccessKind::Execute
             || filter.phase != AccessPhase::Post
             // The part does not show reads of its own RAM.
             || (space == Space::Internal && filter.kind == AccessKind::Read)
@@ -164,8 +208,48 @@ impl Trigger {
         Ok(Self::Access(space, filter.clone()))
     }
 
-    fn matches(&self, event: &ProbeEvent) -> Option<StopDetail> {
+    fn execute(filter: &AccessFilter, space: AddressSpace, image: u64) -> Result<Self, DebugError> {
+        let len = if space == CARTRIDGE {
+            image
+        } else if space == space_id(Space::Program) {
+            Space::Program.addresses().into()
+        } else {
+            return Err(DebugError::Unsupported);
+        };
+        if filter.addresses.is_empty() || *filter.addresses.end() >= len {
+            return Err(DebugError::InvalidTarget);
+        }
+        if filter.lanes != 0
+            || filter.value.is_some()
+            || filter.status.is_some()
+            || filter.phase != AccessPhase::Post
+        {
+            return Err(DebugError::Unsupported);
+        }
+        Ok(Self::Execute(filter.clone()))
+    }
+
+    fn matches(&self, event: &ProbeEvent, window: Option<Window>) -> Option<StopDetail> {
         match (self, *event) {
+            (Self::Execute(filter), ProbeEvent::Insn { pc, .. }) => {
+                let address = if filter.space == AccessSpace::Architectural(CARTRIDGE) {
+                    window?.offset(pc)?
+                } else {
+                    pc.into()
+                };
+                filter
+                    .addresses
+                    .contains(&address)
+                    .then_some(StopDetail::Access {
+                        space: filter.space,
+                        address,
+                        kind: AccessKind::Execute,
+                        lanes: 0,
+                        phase: AccessPhase::Post,
+                        value: None,
+                        status: None,
+                    })
+            }
             (Self::Pc(want), ProbeEvent::Insn { pc, .. }) if pc == u32::from(*want) => {
                 Some(StopDetail::Instruction { pc })
             }
@@ -250,6 +334,7 @@ pub(super) struct Odyssey2Observer {
     step: Option<Step>,
     /// Stack pointer of the instruction that starts next.
     stack: u8,
+    window: Option<Window>,
 }
 
 impl Odyssey2Observer {
@@ -277,12 +362,17 @@ impl Observer for Odyssey2Observer {
             self.stack = data.to_le_bytes()[0];
             return Flow::Continue;
         }
+        if let (ProbeEvent::After { addr, data, .. }, Some(window)) = (*event, &mut self.window)
+            && addr == access_address(Space::Port, 0)
+        {
+            window.bank = data.to_le_bytes()[0];
+        }
         let mut stops: Vec<_> = self
             .rules
             .iter()
             .filter(|(_, rule)| !rule.status.disabled)
             .filter_map(|(&rule_id, rule)| {
-                let reason = rule.trigger.matches(event)?;
+                let reason = rule.trigger.matches(event, self.window)?;
                 Some(RuleMatch { rule_id, reason })
             })
             .collect();
@@ -315,14 +405,14 @@ impl Observer for Odyssey2Observer {
 }
 
 impl Rewind for Odyssey2Observer {
-    type Mark = u8;
+    type Mark = (u8, Option<Window>);
 
-    fn mark(&mut self) -> u8 {
-        self.stack
+    fn mark(&mut self) -> Self::Mark {
+        (self.stack, self.window)
     }
 
-    fn rewind(&mut self, mark: &u8) {
-        self.stack = *mark;
+    fn rewind(&mut self, mark: &Self::Mark) {
+        (self.stack, self.window) = *mark;
     }
 }
 
@@ -454,6 +544,7 @@ pub(super) fn play(
                 .equality
                 .get_or_insert_with(|| Box::new(system.slot()));
             inspect.obs.stack = system.machine().cpu().registers().stack_pointer();
+            inspect.obs.window = Window::of(system.machine());
             inspect.stopping = true;
             let outcome = system.run_odyssey2_stoppable(
                 &mut **inspect,
@@ -579,6 +670,11 @@ impl Odyssey2Session {
         self.system.machine()
     }
 
+    /// The cartridge as the board reads it.
+    fn image(&self) -> Option<&[u8]> {
+        self.machine().cartridge().map(|(_, image)| image)
+    }
+
     /// Fill in where the processor stands at each stop.
     pub(super) fn locate(&self, reason: &mut StopReason) {
         let pc = self.machine().cpu().registers().pc;
@@ -589,7 +685,8 @@ impl Odyssey2Session {
 
     fn label(&self, pc: u16) -> Option<(String, u32)> {
         let offset = self.machine().cartridge_offset(pc)?;
-        Some((format!("Cartridge ${offset:04X}"), 0))
+        let bank = self.machine().cartridge_bank();
+        Some((format!("Cartridge ${offset:04X}, bank {bank}"), 0))
     }
 
     fn location_at(&self, pc: u16) -> Location {
@@ -603,7 +700,9 @@ impl Odyssey2Session {
     }
 
     fn install(&mut self, rule: Rule, old: Option<RuleId>) -> Result<RuleId, DebugError> {
-        let (trigger, once) = Trigger::new(&rule)?;
+        let image = self.image().map_or(0, <[u8]>::len);
+        let image = u64::try_from(image).map_err(|_| DebugError::Unavailable)?;
+        let (trigger, once) = Trigger::new(&rule, image)?;
         if let Some(old) = old {
             self.remove(old)?;
         }
@@ -669,7 +768,7 @@ impl Odyssey2Session {
             StepUnit::Out { master: CPU } => Ok(Goal::Stack(stack.wrapping_sub(1) & 7)),
             StepUnit::RunTo { master: CPU, pc } => match Trigger::pc(pc)? {
                 Trigger::Pc(pc) => Ok(Goal::AtPc(pc, None)),
-                Trigger::Access(..) => Err(DebugError::InvalidTarget),
+                Trigger::Access(..) | Trigger::Execute(_) => Err(DebugError::InvalidTarget),
             },
             StepUnit::Line => self.next_line().map(Goal::Tick),
             StepUnit::Field => self
@@ -686,6 +785,9 @@ impl Odyssey2Session {
         address: u64,
         bytes: &[u8],
     ) -> Result<(), DebugError> {
+        if space == CARTRIDGE {
+            return Err(DebugError::Refused);
+        }
         let space = storage(space)?;
         let first = match space {
             Space::Internal => 0,
@@ -747,10 +849,17 @@ impl Probe for Odyssey2Session {
     }
 
     fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
-        SPACES
+        if self.image().is_some() {
+            SPACES
+        } else {
+            &SPACES[..SPACES.len() - 1]
+        }
     }
 
     fn memory_len(&self, space: AddressSpace) -> Option<u64> {
+        if space == CARTRIDGE {
+            return u64::try_from(self.image()?.len()).ok();
+        }
         storage(space).ok().map(|space| space.addresses().into())
     }
 
@@ -843,6 +952,13 @@ impl Probe for Odyssey2Session {
     }
 
     fn peek(&self, space: AddressSpace, address: u64, out: &mut [u8]) -> Result<(), DebugError> {
+        if space == CARTRIDGE {
+            let start = usize::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
+            let image = self.image().ok_or(DebugError::InvalidTarget)?;
+            let bytes = image.get(start..).and_then(|rest| rest.get(..out.len()));
+            out.copy_from_slice(bytes.ok_or(DebugError::InvalidTarget)?);
+            return Ok(());
+        }
         let space = storage(space)?;
         for (address, byte) in (address..).zip(out) {
             *byte = u16::try_from(address)
