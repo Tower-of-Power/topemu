@@ -36,11 +36,19 @@ a pixel clock select. The decoder memory gives a bus error until the registers w
 times; the source says that this only keeps the memory probe out and that the real mechanism is not
 known.
 
+The manufacturer has the mechanism. The chip select of the DRAM works only while the decoder is in
+transparent or debug mode (Motorola, MCD251TS/D, host interface; the MCD270 summary, page 2-245, says
+the same). Neither names the register. The recorded start of the driver writes 1 and then 4 to
+`0xE040DA` (CDi_MiSTer, `doc/scratchpad/Notes.md:145`), and the MCD270 has its global control register
+at that offset, so it is the first candidate. The whole map is in
+[the cartridge specification](../research/cdi/dvc.md).
+
 ## Current behaviour
 
 Nothing is implemented.
 
 ## How to resolve
 
-A bus capture on a cartridge, or the address decoder of the board. For the model, use the table
-above.
+In a run of the cartridge ROM, log every register write from reset to the first access of the DRAM
+window; the mode change is among them. The number of writes in that log also shows whether the 64 of
+the reference is only a coincidence. For the model until then, use the table above.
