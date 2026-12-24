@@ -19,6 +19,7 @@
 //! 4. A sealed set has no way to a file: it offers nothing and keeps nothing.
 
 use alloc::{
+    borrow::ToOwned,
     collections::{BTreeMap, VecDeque},
     sync::Arc,
     vec::Vec,
