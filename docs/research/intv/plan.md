@@ -142,6 +142,9 @@ lock family, an audio rate entry, the firmware pool directory.
   action inputs; on-screen keypad with the user's overlay image (ADR-0043
   content overlays); firmware check by SHA-1 with a clear message naming
   the missing image by role.
+  *Note of 2026-12-24:* [ADR-0067](../../adr/0067-keypads-and-keyboards.md) §6
+  replaces the route through ADR-0043: the overlay image is a setting of the
+  player for that game.
 
 ## Verification
 

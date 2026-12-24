@@ -1475,6 +1475,31 @@ fn xegs_uses_byte_wide_ram_and_physical_cartridge_offsets() {
 }
 
 #[test]
+fn odyssey2_codes_use_the_flat_ram_map_and_image_offsets() {
+    let system = System::Odyssey2;
+    assert_eq!(System::from_key(system.key()), Some(system));
+    let admitted =
+        |kind, code| decode(system, kind, code).and_then(|patch| validate(system, patch));
+    for (kind, code) in [
+        (Kind::Ram, "0:5"),
+        (Kind::Ram, "BF:a5"),
+        (Kind::Rom, "0:12"),
+        (Kind::Rom, "3FFF:7f"),
+    ] {
+        assert_eq!(admitted(kind, code), Ok(()), "{code}");
+    }
+    for (kind, code) in [
+        (Kind::Ram, "C0:05"),
+        (Kind::Ram, "10:1234"),
+        (Kind::Rom, "4000:05"),
+        (Kind::GameGenie, "0010:05"),
+        (Kind::Par, "0010:05"),
+    ] {
+        assert!(admitted(kind, code).is_err(), "{code}");
+    }
+}
+
+#[test]
 fn a_set_goes_through_its_patches_and_each_has_its_own_text() {
     let list = [
         (

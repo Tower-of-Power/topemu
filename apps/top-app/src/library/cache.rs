@@ -257,6 +257,7 @@ pub(super) mod family {
             Family::GameBoyAdvance,
             Family::Jaguar,
             Family::Gamecom,
+            Family::Intellivision,
         ]
         .into_iter()
         .find(|&family| top_runtime::content::family_key(family) == key)

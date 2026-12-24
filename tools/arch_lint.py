@@ -5,22 +5,25 @@
 Checks workspace dependencies, state invariants and the hack registry.
 See docs/process/HACKS.md. Standard library only.
 
-Register families, chips, libraries and machines at the end of their Cargo.toml
-under [package.metadata.top-arch], with layer = "family", "chip", "library" or
-"machine". The optional deps list names allowed workspace edges beyond the
-foundation.
+Register families, chips, libraries, operating-system layers and machines at the
+end of their Cargo.toml under [package.metadata.top-arch], with layer = "family",
+"chip", "library", "os" or "machine". The optional deps list names allowed
+workspace edges beyond the foundation.
 Libraries and chips may list only foundation crates and libraries.
 Families may list only foundation crates, libraries, chips or top-audio.
 A family whose console physically contains another family's hardware names that
 family crate in contains = [...]: other family crates only, without cycles.
-Entries become allowed workspace edges like deps. Only families have this key.
+Entries become allowed workspace edges like deps.
+Os crates may list only foundation crates and libraries. An os crate that uses
+another os crate names it in contains = [...], by the same rules: other os crates
+only, without cycles. Only families and os crates have this key.
 A family can narrow its default foundation edges with foundation = [...].
-Machines may also list top-core and family crates.
+Machines may also list top-core, family crates and os crates.
 
 The rows that name one crate, family or file are data, in tools/arch_lint.d/,
 not in this script. Two pull requests of different families then never edit
 the same file. Where a new row goes:
-  * A family, chip, library or machine crate: its own Cargo.toml, as above.
+  * A family, chip, library, os or machine crate: its own Cargo.toml, as above.
   * Any other crate: tools/arch_lint.d/<crate>.toml, table [crates.<crate>],
     with deps = [...], foundation = true for the four foundation crates,
     test_only_deps = [...] and test_only_external_deps = [...] for edges
@@ -55,8 +58,14 @@ Crate rules (the effective core layer and workspace edges are derived per run):
     Dev-dependencies and build-dependencies count exactly
     like normal dependencies (ADR-0004 section 11: a chip crate cannot
     carry a JSON dependency even as a dev-dependency).
-  * Everything up to and including top-core, libraries included, plus machines and the
-    top-systems facade, is in CORE_LAYER: it must be
+  * An os crate is a re-implemented operating environment. It depends only on
+    the foundation crates, on libraries and on the os crates that its own
+    declaration lists. It never names a chip, a family or a machine: what it
+    needs from the hardware is a set of traits that it defines and the machine
+    implements (ADR-0062 section 1). A chip, a library and a family never name
+    an os crate; a machine may.
+  * Everything up to and including top-core, libraries included, plus os crates,
+    machines and the top-systems facade, is in CORE_LAYER: it must be
     `#![no_std]` + `#![forbid(unsafe_code)]` and may not depend on any
     std-only (external, non-workspace) crate. Verified-no_std external
     crates may be added to ALLOWED_EXTERNAL_DEPS explicitly. A chip crate's
@@ -594,7 +603,7 @@ class ArchitectureRules:
 
 
 def check_containment_cycles(contains: dict[str, set[str]], errors: list[str]) -> None:
-    """Report cycles in the family containment graph, naming the crates of each."""
+    """Report cycles in the containment graph, naming the crates of each."""
     done: set[str] = set()
 
     def visit(name: str, trail: list[str]) -> None:
@@ -635,10 +644,11 @@ def architecture_rules(root: Path, errors: list[str]) -> ArchitectureRules:
             errors.append(f"{label} must be a table")
             continue
         layer = declaration.get("layer")
-        if layer not in ("chip", "family", "library", "machine"):
-            errors.append(f"{label} has unknown layer {layer!r}; expected 'chip', 'family', 'library' or 'machine'")
+        if layer not in ("chip", "family", "library", "machine", "os"):
+            errors.append(f"{label} has unknown layer {layer!r}; "
+                          "expected 'chip', 'family', 'library', 'machine' or 'os'")
             continue
-        keys = {"layer", "deps", "foundation", "contains"} if layer == "family" else {"layer", "deps"}
+        keys = {"layer", "deps"} | {"family": {"foundation", "contains"}, "os": {"contains"}}.get(layer, set())
         for key in sorted(declaration.keys() - keys):
             errors.append(f"{label} has unknown key '{key}' for layer '{layer}'")
         deps = declaration.get("deps", [])
@@ -652,10 +662,10 @@ def architecture_rules(root: Path, errors: list[str]) -> ArchitectureRules:
         for dep in sorted(set(foundation) - FOUNDATION):
             errors.append(f"{label} foundation edge '{dep}' must name a foundation crate")
         declarations[name] = (layer, set(deps), set(foundation) & FOUNDATION)
-        if layer == "family":
+        if "contains" in keys:
             contained = declaration.get("contains", [])
             if not isinstance(contained, list) or not all(isinstance(dep, str) for dep in contained):
-                errors.append(f"{label} contains must be a list of family crate names")
+                errors.append(f"{label} contains must be a list of {layer} crate names")
                 contained = []
             contains[name] = set(contained)
 
@@ -663,14 +673,16 @@ def architecture_rules(root: Path, errors: list[str]) -> ArchitectureRules:
     libraries = {name for name, (layer, _, _) in declarations.items() if layer == "library"}
     families = {name for name, (layer, _, _) in declarations.items() if layer == "family"}
     machines = {name for name, (layer, _, _) in declarations.items() if layer == "machine"}
+    os_crates = {name for name, (layer, _, _) in declarations.items() if layer == "os"}
     library_deps = FOUNDATION | libraries
     family_deps = library_deps | chips | SHARED_HARDWARE
-    machine_deps = family_deps | families | {"top-core"}
+    machine_deps = family_deps | families | os_crates | {"top-core"}
     layer_deps = {
         "library": (library_deps, "foundation crates or libraries"),
         "chip": (library_deps, "foundation crates or libraries"),
         "family": (family_deps, "foundation crates, libraries, chips or top-audio"),
-        "machine": (machine_deps, "top-core, foundation crates, libraries, chips, families or top-audio"),
+        "machine": (machine_deps, "top-core, foundation crates, libraries, chips, families, os crates or top-audio"),
+        "os": (library_deps, "foundation crates or libraries"),
     }
     allowed = dict(ALLOWED_WORKSPACE_DEPS)
     allowed["top-core"] = allowed["top-core"] | libraries | chips | families
@@ -688,23 +700,27 @@ def architecture_rules(root: Path, errors: list[str]) -> ArchitectureRules:
                 if layer == "family" and dep in families - {name}:
                     hint = ("; a console that physically contains another family's hardware "
                             "declares it under `contains`")
+                elif layer == "os" and dep in os_crates - {name}:
+                    hint = "; an os crate that uses another os crate declares it under `contains`"
                 errors.append(f"{path}: {layer} crate '{name}' top-arch deps edge '{dep}' "
                               f"is forbidden; {layer} declarations may name only {rule}{hint}")
         allowed[name] = foundation | (deps & permitted & packages.keys())
     for name, contained in contains.items():
         path = packages[name][0]
+        layer = declarations[name][0]
+        peers = os_crates if layer == "os" else families
         for dep in sorted(contained):
             if dep not in packages:
                 errors.append(f"{path}: crate '{name}' top-arch contains edge '{dep}' is not a workspace crate")
             elif dep == name:
-                errors.append(f"{path}: family crate '{name}' top-arch contains itself")
-            elif dep not in families:
-                errors.append(f"{path}: family crate '{name}' top-arch contains edge '{dep}' "
-                              "is forbidden; contains may name only other family crates")
-        contains[name] = contained & families - {name}
+                errors.append(f"{path}: {layer} crate '{name}' top-arch contains itself")
+            elif dep not in peers:
+                errors.append(f"{path}: {layer} crate '{name}' top-arch contains edge '{dep}' "
+                              f"is forbidden; contains may name only other {layer} crates")
+        contains[name] = contained & peers - {name}
         allowed[name] |= contains[name]
     check_containment_cycles(contains, errors)
-    return ArchitectureRules(chips, BASE_CORE_LAYER | libraries | chips | families | machines, allowed)
+    return ArchitectureRules(chips, BASE_CORE_LAYER | libraries | chips | families | os_crates | machines, allowed)
 
 
 def check_crates(root: Path, errors: list[str], rules: ArchitectureRules | None = None) -> dict[str, set[str]]:
@@ -723,7 +739,7 @@ def check_crates(root: Path, errors: list[str], rules: ArchitectureRules | None 
         if package not in rules.allowed_workspace_deps:
             errors.append(
                 f"{rel}: crate '{package}' is not registered in "
-                "tools/arch_lint.d; register a family, chip, library or machine "
+                "tools/arch_lint.d; register a family, chip, library, os or machine crate "
                 "with [package.metadata.top-arch] in its Cargo.toml"
             )
             continue
@@ -1860,15 +1876,33 @@ class RustFile:
         self.imports = dict((name, path) for path, name in used if name != "*")
         self.globs = [path[:-1] for path, name in used if name == "*"]
         self.types = {}
+        # Every `type` item with a value: a name may repeat within one file.
+        self.aliases = []
         self.impls = list(TRAIT_IMPL.finditer(self.code))
         self.macros = [(self.rust.words[i + 2], self.rust.offsets[i], self.rust.offsets[self.rust.ends[i + 3]])
                        for i, word in enumerate(self.rust.words)
                        if word == "macro_rules" and i + 3 in self.rust.ends]
-        for decl in TYPE_DECL.finditer(self.code):
-            # Associated types are contracts, not workspace type aliases.
-            if decl["name"] == "Scalars" and decl["kind"] == "type":
+        traits = set()
+        for i, word in enumerate(self.rust.words):
+            if word != "impl":
                 continue
+            brace = self.rust.find(i + 1, len(self.rust.words), {"{", ";"})
+            head = self.rust.words[i + 1:brace + 1]
+            # `for<'a>` is a bound, not the `for` of a trait implementation.
+            if brace in self.rust.ends and any(
+                    a == "for" and b != "<" for a, b in zip(head, head[1:])):
+                traits.add(brace)
+        self.trait_impls = traits
+        for decl in TYPE_DECL.finditer(self.code):
             pos = decl.start()
+            # Associated types are contracts, not workspace type aliases.
+            if decl["kind"] == "type":
+                associated = self.in_trait_impl(bisect_left(self.rust.offsets, pos))
+                if decl["start"] == "=":
+                    self.aliases.append((decl, associated))
+                # `type Name;` is a trait's declaration.
+                if associated or decl["start"] != "=" or decl["name"] == "Scalars":
+                    continue
             i = bisect_left(self.rust.offsets, pos) - 1
             words = self.rust.words
             if i in self.rust.starts and words[i] == ")":
@@ -1894,7 +1928,22 @@ class RustFile:
                 names = [name for start, end in self.invocations(macro)
                          if (name := self.first_argument(start, end))] if macro else []
             for name in names:
+                # An alias never hides an enum or a struct of the same name.
+                if decl["kind"] == "type" and name in self.types:
+                    continue
                 self.types[name] = (decl, derives, mark)
+
+    def in_trait_impl(self, item):
+        """Whether the item is a direct member of an `impl Trait for Type`."""
+        depth = 0
+        for i in range(item - 1, -1, -1):
+            if i in self.rust.starts:
+                depth += 1
+            elif i in self.rust.ends:
+                if not depth:
+                    return i in self.trait_impls
+                depth -= 1
+        return False
 
     def macro_of(self, offset):
         """The macro_rules definition an offset lies in, if any."""
@@ -2261,6 +2310,27 @@ def check_scalar_defaults(root, errors, files=None, *, rules: ArchitectureRules 
                 errors.append(f"{path}: DERIVED_POWER_ON entry '{name}' is unused; remove it")
 
 
+def aliased_path(rust, decl):
+    """The path a `type` item names, qualified forms included; else ()."""
+    start = bisect_left(rust.offsets, decl.end())
+    words = rust.words[start:rust.find(start, len(rust.words), {";"})]
+    while words and (words[0], words[-1]) in {("<", ">"), ("(", ")")}:
+        words = words[1:-1]
+    if words[:1] == ["<"]:  # `<T as Trait>::Name`
+        depth = 0
+        for i, word in enumerate(words):
+            depth += (word == "<") - (word == ">")
+            if not depth:
+                words = ["Self"] + words[i + 1:]
+                break
+    if words[:1] == ["::"]:
+        words = words[1:]
+    path = tuple(words[::2])
+    if set(words[1::2]) - {"::"} or not all(re.fullmatch(r"[A-Za-z_]\w*", w) for w in path):
+        return ()
+    return path
+
+
 def variants_in(file, decl):
     start = decl.end()
     brace = bisect_left(file.rust.offsets, start - 1)
@@ -2279,6 +2349,11 @@ def check_action_matches(root, errors, files=None, *, rules: ArchitectureRules |
     """Enforce the textual selector rules (ADR-0007 §12.2)."""
     rules = rules if rules is not None else architecture_rules(root, errors)
     files = files if files is not None else rust_files(root, rules.chip_crates)
+    exported = {}
+    for file in files:
+        for name, (decl, _, mark) in file.types.items():
+            if decl["kind"] == "enum" and (file.generated or mark == "selector"):
+                exported.setdefault(file.package.replace("-", "_"), set()).add(name)
     for package in sorted(rules.chip_crates):
         chip = [file for file in files if file.package == package]
         enums = {name: (file, decl, derives, mark)
@@ -2296,10 +2371,11 @@ def check_action_matches(root, errors, files=None, *, rules: ArchitectureRules |
         for file in chip:
             if file.generated:
                 continue
-            check_selectors(file, root, errors, selectors, enums, constants, selector_fields)
+            check_selectors(file, root, errors, selectors, enums, constants, selector_fields,
+                            exported)
 
 
-def check_selectors(file, root, errors, selectors, enums, constants, selector_fields):
+def check_selectors(file, root, errors, selectors, enums, constants, selector_fields, exported):
     rust = file.rust
     words = rust.words
     local_typed_names = {name for name, ty in re.findall(
@@ -2310,7 +2386,8 @@ def check_selectors(file, root, errors, selectors, enums, constants, selector_fi
         file.report(errors, root, rust.offsets[i], f"{message} (D2)")
 
     def named(text, self_type=None):
-        for ty, variant in re.findall(r"\b(\w+)\s*::\s*(\w+)", text):
+        # The lookahead keeps the middle of `path::Type::Variant` for the next pair.
+        for ty, variant in re.findall(r"\b(\w+)\s*::\s*(?=(\w+))", text):
             name = self_type if ty == "Self" else ty
             if variant in selectors.get(name, ()):
                 yield name, variant
@@ -2318,10 +2395,36 @@ def check_selectors(file, root, errors, selectors, enums, constants, selector_fi
     for name, (decl, derives, _) in file.types.items():
         if name in selectors and derives & COMPARISON_TRAITS:
             file.report(errors, root, decl.start(), f"selector {name} derives a comparison trait (D2)")
-        if decl["kind"] == "type":
-            target = re.match(IDENT_PATH, file.code[decl.end():].lstrip())
-            if target and imported_name(file, target[0])[-1] in selectors:
-                file.report(errors, root, decl.start(), "type alias of a selector (D2)")
+    module_heads = ({"crate", "self", "super"} | set(file.imports) | set(exported)
+                    | set(re.findall(r"\bmod\s+(\w+)", file.code)))
+    for decl, associated in file.aliases:
+        path = aliased_path(rust, decl)
+        if not path:
+            continue
+        path = imported_name(file, "::".join(path))
+        foreign = path[0] in exported and path[0] != file.package.replace("-", "_")
+        if path[-1] not in (exported[path[0]] if foreign else selectors):
+            continue
+        # A trait implementation may bind this crate's selector under its own name.
+        if not associated or foreign or decl["name"] != path[-1]:
+            file.report(errors, root, decl.start(), "type alias of a selector (D2)")
+    for i, word in enumerate(words):
+        if word not in selectors:
+            continue
+        end = i + 1
+        while words[end:end + 1] == [">"]:
+            end += 1
+        if words[end:end + 1] != ["::"] or words[end + 1:end + 2] == []:
+            continue
+        # `module::Act::V` names the enum; `P::Act::V` and `<..>::V` go through a type.
+        # A path that starts with neither a module nor a crate starts with a type.
+        qualified = end > i + 1
+        if i >= 2 and words[i - 1] == "::":
+            head = words[i - 2]
+            qualified |= head == ">" or head[0].isupper() or (
+                words[i - 3:i - 2] != ["::"] and head not in module_heads)
+        if qualified and words[end + 1] in selectors[word]:
+            report(i, f"variant of selector {word} named through a type")
     for impl in file.impls:
         if (imported_name(file, impl["trait"])[-1] in COMPARISON_TRAITS
                 and imported_name(file, impl["target"])[-1] in selectors):

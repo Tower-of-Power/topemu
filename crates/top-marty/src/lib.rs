@@ -28,7 +28,11 @@
 //! | [`interrupt`] | interrupt lines, the two controllers, vertical interrupt |
 //! | [`timers`] | timer channels, free-running counter, second interval timer, wait port |
 //! | [`dma`] | DMA controller, its two devices, the high address byte |
-//! | [`cd`] | command interface of the CD controller |
+//! | [`cd`] | CD controller: commands, reads, table of contents, audio play |
+//! | [`floppy`] | floppy controller and its ports, the drive: head, motor, ready, index, reads, writes |
+//! | [`card`] | IC card slot: window, bank, status |
+//! | [`pad`] | pad ports, pads, mouse |
+//! | [`keyboard`] | keyboard controller, the keyboard: line, answers, keys, repeat |
 //! | [`fm`] | FM chip: clock, ports, output samples |
 //! | [`pcm`] | PCM chip: clock, registers, wave memory, block interrupts, output samples |
 //! | [`sound`] | interrupt line that the two sound chips share |
@@ -154,6 +158,7 @@
 //! 25. **CD answers.** A missing disc gives `00 09`. A changed disc gives
 //!     `21 08` once, in one packet, `single-source (Marty_MiSTer)`; for `80h`,
 //!     Geartowns adds a second packet, `00 00`, for one computer driver. An
+//!     open lid is a missing disc, and its closing a changed one, `inferred`. An
 //!     unknown command, `9Fh`, and `87h` without a pause get `01` and the state,
 //!     `86h` and `1Fh` get `00` and the state, `single-source (FMT)`. The state
 //!     is `00` until a command moves the head, `single-source (Geartowns)`.
@@ -305,9 +310,271 @@
 //! 55. **Buzzer.** Timer channel 2 sounds while the sound bit of port `0060h` is
 //!     set or the switch at `CFF98h` is on: a read there turns it on, a write
 //!     turns it off. `consensus` \[3]\[4].
+//! 56. **Sprite halves.** The engine draws into one half of page 1 and layer 1
+//!     shows the other, or the one of register 6 while the engine is off,
+//!     `consensus` \[3]\[4]. With the engine on, the halves change places at the
+//!     start of vertical sync, where bit 1 of port `044Ch` rises; bit 0 is the
+//!     half that the engine draws. An engine that is still busy there starts
+//!     nothing, and the shown half stays. `single-source (FMT)`.
+//! 57. **Sprite time.** A transfer clears the half in 59 µs and then takes
+//!     68.53 µs for each entry from the first to number 1023, whatever they
+//!     hold. The console was measured at 55 to 65 and 68.4 to 68.9 µs,
+//!     `single-source (FMT)`. So 242 entries fit in a field, without the
+//!     slow-down of quirk 66.
+//! 58. **Sprite registers.** Register 6 takes its bit in bit 7 and gives it in
+//!     bit 4, `single-source (FMT)`; its bit 3 is U-4742. The first entry and
+//!     the enable count from the next transfer on, `consensus` \[3]\[4]. The
+//!     first two lines of the half are the pattern that clears the rest,
+//!     U-4702.
+//! 59. **Plane window.** Byte n at `C0000h` has one bit of the eight pixels at
+//!     byte 4n of page 0, the first pixel in bit 7; bit 4 of `CFF83h` moves the
+//!     window 128 KiB on. `CFF81h` selects the plane of a read in bits 7-6 and
+//!     the planes of a write in bits 3-0. The write mask of port `0458h` has no
+//!     effect here. `consensus` \[3]\[4].
+//! 60. **FM-R display register.** Bits 2-0 and 5 of `CFF82h` show the planes of
+//!     layer 0 in 16 colours: a pixel without a bit that shows has colour 0,
+//!     which is transparent in the layer in front. Bit 4 shows the second half
+//!     of page 0; in a one-layer mode the bytes of page 1 stay. `consensus`
+//!     \[3]\[4]. What then shows in place of the second half is U-4744.
+//! 61. **FM-R registers.** Those at `CFF80h` are the ones at port `FF80h`.
+//!     `CFF86h` has vertical sync in bit 2 and one in bit 4, `consensus`
+//!     \[3]\[4]. What the others read is U-4743. A processor reset keeps
+//!     `CFF82h`, `single-source (Geartowns)`.
+//! 62. **Font port.** A JIS code at `CFF94h` (high byte) and `CFF95h` selects a
+//!     character of the font ROM, and the low byte goes back to its first row.
+//!     `CFF96h` and `CFF97h` read the left and the right half of the row; a
+//!     read of the right one steps to the next of the 16 rows. `CFF94h` reads
+//!     `80h`, the second level of kanji is present, `single-source
+//!     (Geartowns)`, U-4743. Each character has 32
+//!     bytes. Codes below `28h` come first, in blocks of 32 by 8 with the
+//!     second and the third exchanged; the kanji start at character `400h` in
+//!     blocks of 32 by 16. `consensus` \[3]\[4]. The codes from `7060h` on
+//!     would then lie behind the ROM: these, codes outside the font and a write
+//!     to `CFF97h` are U-4746.
+//! 63. **Text flag.** A read of port `05C8h` tells whether the text window was
+//!     written since the last one, and clears that, `consensus` \[3]\[4]. The
+//!     bits other than bit 7, and a write to `CB000h`, are U-4745.
+//! 64. **Sprite entry.** X, Y, attributes and colour, a word each, `official`
+//!     \[1]. Coordinates wrap at 512, and only the pixels on lines 2 to 255 and
+//!     columns 0 to 255 are drawn (lines 0 and 1: U-4702). Bit 14 of the
+//!     attributes exchanges the axes of the pattern, then bits 13 and 12 mirror
+//!     the picture in X and Y, then bits 10 and 11 halve it in X and Y; of the
+//!     pixels that fall on one place the last opaque one in the order of the
+//!     pattern stays. With a colour table, colour 0 is transparent; in direct colour
+//!     bit 15 of the pixel makes it so. Bit 15 of what is drawn is bit 14 of the
+//!     colour word. `consensus` \[3]\[4]. Later entries cover earlier ones,
+//!     U-4701; the number of a direct pattern is U-4748.
+//! 65. **Sprite drawing time.** The engine reads an entry when its time starts
+//!     and spreads the pixels over that time, so new offsets move the pixels
+//!     still to come. `single-source (Geartowns)`, U-4747.
+//! 66. **Sprite slow-down.** A processor cycle on video memory or sprite memory
+//!     holds a transfer back, a write longer than a read. A console lost 0.6 to
+//!     1.1 ms to a loop of reads and 2.3 to 3.0 ms to one of writes in 26 ms,
+//!     `single-source (FMT)`. The time of a cycle is fitted to that,
+//!     `single-source (Geartowns)`. So is the time of a byte that the layers
+//!     fetch, taken at the end of each line: 190/65536 of a clock at 15 kHz and
+//!     1000/65536 at 24 and 31 kHz, also for a layer that port `FDA0h` hides.
+//!     Other users of the memory are U-4749.
+//! 67. **CD play.** Command `04h` plays from its first position to the frame
+//!     before its second one. A seventh parameter of 1 repeats that. The
+//!     command empties the queue and answers with the state that it found. A
+//!     start in a data track plays nothing, and data after audio is silent.
+//!     The next command waits until the sound starts. The end gives `07 01`,
+//!     but not when the range repeats. A read stops the play and takes that
+//!     packet out of the queue. `single-source (Geartowns)`; the end with and
+//!     without repeat is `single-source (FMT)`.
+//! 68. **CD stop and pause.** A stop, `84h`, answers even if bit 5 does not
+//!     ask for it, and gives `11 05` when the disc stands. A pause, `85h`, ends
+//!     a read or holds the sound, and gives `12 01`; a pause of nothing gives
+//!     no second packet. `87h` goes on at the same sample. A command in between
+//!     waits for the end and answers ahead of its packet; a read, a play or the
+//!     table of contents drops the `11 05`. `single-source (Geartowns)`; the
+//!     packets of a pause and of `87h` are `single-source (FMT)`, and the times
+//!     are U-4708.
+//! 69. **CD position.** Command `06h` with a first parameter of 1 answers while
+//!     audio plays: `18`, control and address, track, index; `19`, the time in
+//!     the track; `19 00`, minute and second on the disc; `20`, the frame on
+//!     the disc. The time in the track counts down in the gap before index 1,
+//!     where the index is 0. Anything else gets `01` and the state, even if bit
+//!     5 does not ask for it. `single-source (Geartowns)`; the refusal in a
+//!     pause and after the end is `single-source (FMT)`. Higher index numbers
+//!     are given as 1.
+//! 70. **CD table of contents.** Command `05h` empties the queue and gives two
+//!     packets for each entry: `16`, control and address, the point; `17`,
+//!     minute, second and frame. The points are `A0h` with the first track,
+//!     `A1h` with the last one, `A2h` with the end of the disc, and then each
+//!     track with its index 1, all in decimal digits. If bit 5 asks for an
+//!     answer, a missing or changed disc gets its one packet instead, without
+//!     the interrupt. `consensus` \[3]\[4]. The control and address byte has the
+//!     control bits of the track in its high half (pre-emphasis 1, copy
+//!     permitted 2, data 4, four channels 8) and 1 in its low half; the three
+//!     points before the tracks have those of the first track,
+//!     `single-source (Geartowns)`. The FPGA core has a zero address. A disc
+//!     that stands turns first, and its entries come one by one,
+//!     `single-source (Geartowns)`.
+//! 71. **CD drive.** The disc turns at 1.218 m/s under the pickup, with its
+//!     first sector at 25 mm and its tracks 1.6 µm apart, so a turn takes 129 ms
+//!     there and longer further out. A seek takes 25 ms over less than two
+//!     tracks, and otherwise 38 ms and 7.05 ms times the square root of the
+//!     tracks. The first sector comes 53 ms after it, but not sooner than 96 ms
+//!     after the answer, and then when the frame comes round. A disc that
+//!     stands needs 1.9 s first, or 2.2 s for a play. Audio sounds one sector
+//!     time before that sector would come, and a repeat makes the same way back
+//!     to its start. `single-source (Geartowns)`, fitted to one console, U-4708.
+//!     That a controller reset keeps the pickup where it is, and that another
+//!     disc puts it at the first sector, is a `choice`.
+//! 72. **CD seek.** Command `00h` moves the pickup to its first position. It
+//!     empties the queue and answers with the state that it found; when the
+//!     pickup is there, `04 01` follows, both only if bit 5 asks for them. The
+//!     time of the move counts from the command, or from 2 ms before the end of
+//!     a stop or a pause that the command waits for. The question for the state,
+//!     `80h`, waits for the pickup and answers after `04 01`,
+//!     `single-source (Geartowns)`, from a console. A seek replaces a read, and
+//!     one that waits for a stop drops the `11 05`, `single-source (FMT)`; a missing
+//!     or changed disc gets its packet without the interrupt, and `04 01` after
+//!     it, `single-source (Geartowns)`. That it ends a play is
+//!     `single-source (Marty_MiSTer)`; Geartowns plays on. That a position off
+//!     the disc leaves the pickup where it is is a `choice`.
+//! 73. **CD subcode.** During a play, port `04CDh` gives the symbols of the
+//!     subcode, channel P in bit 7. Port `04CCh` has bit 0 for a symbol that
+//!     waits and bit 1 for one that was lost, `official` \[1, section 9.1]. A
+//!     read of `04CDh` clears both, `single-source (Marty_MiSTer)`; Geartowns
+//!     has no subcode and reads zero. The 96 symbols of a frame come 1/7350 s
+//!     apart after a gap of two; the time of each, that silent data in a play
+//!     gives them too, and that a pause holds them while a stop or a reset keeps
+//!     the last one, is a `choice`, U-4750.
+//! 74. **Register readback.** Bit 0 of port `FDA4h` lets registers that only
+//!     take writes be read: `FDA2h` gives bits 3-0 of `FDA0h`, `CFF88h` gives
+//!     `CFF82h` with bit 6 set, `CFF99h` its bit 0, `CFF9Ch` and `CFF9Dh` the
+//!     JIS code, and `CFF9Eh` the row, which a write there also sets. With the
+//!     switch off they read `FFh`. `FDA4h` itself always reads its bit. All of
+//!     it is `single-source (Geartowns)`, U-4751.
+//! 75. **CD de-emphasis.** The sound of a track with the pre-emphasis bit goes
+//!     through a filter with the 50/15 µs curve. It starts anew at the start
+//!     of a play, of each round of a repeat, and after a frame without the
+//!     bit. That the console has it is `single-source (Geartowns)`; the filter
+//!     is our own, within 0.08 dB of the curve up to 20 kHz, U-4752.
+//! 76. **Floppy ports.** The controller is at `0200h`, `0202h`, `0204h` and
+//!     `0206h`. Port `0208h` takes the interrupt enable in bit 0, double
+//!     density in bit 1, the side in bit 2, the motor in bit 4 and the clock in
+//!     bit 5, 2 MHz if it is 0 or 1 MHz, `official` \[1, section 9.2]; the side
+//!     that 1 selects is a `choice`, U-4703. It reads ready in bit 1 and the disk
+//!     change in bit 0, and zero while no drive is selected. Port `020Ch`
+//!     selects a drive with bits 0-3, of which the lowest counts, and bit 6 is
+//!     the high speed, taken when the selection goes from none to some. Bit 0
+//!     of `020Eh` exchanges drives 0 and 1 with 2 and 3. The console has drive
+//!     0. The other ports read `FFh`, `single-source (Geartowns)`. The enable
+//!     hides a request but does not lose it, `single-source (FMT)`. A DMA
+//!     cycle carries one byte, also as a word, and none without a request,
+//!     `single-source (Geartowns)`.
+//! 77. **Floppy drive.** It is ready with a disk 363 ms after the motor starts,
+//!     and 480 ms after the disk goes in with the motor on,
+//!     `single-source (Geartowns)`; a console took 430 to 530 ms. There the
+//!     second time only starts when software reads `0208h`; here it always
+//!     starts with the disk, `choice`. While the drive is ready the index hole
+//!     shows for 2.9% of each turn. The turn has 360 rpm for a 2HD disk or the
+//!     high speed, otherwise 300 rpm. The disk change is set without a disk,
+//!     and after a new one until the head steps. An empty drive reports a
+//!     protected disk. The head goes from cylinder 0 to 82.
+//!     `single-source (Geartowns)`. The place of the disk in its turn follows
+//!     the time since power-on, and a reset leaves the head where it is,
+//!     `choice`. Without a turning disk no index comes, so a transfer that was
+//!     under way stays busy until a forced end or a new disk, `inferred` from
+//!     the controller; Geartowns ends its search.
+//! 78. **Floppy head.** The head reads 55 ms after the controller loads it,
+//!     `single-source (Geartowns)`. The controller model keeps it loaded until
+//!     a command lifts it, where a console lifts it by itself after 15 turns
+//!     without a command.
+//! 79. **Floppy disks.** The formats of the console are 2DD, 80 cylinders of 8
+//!     sectors with 512 bytes at 300 rpm, and 2HD, 77 cylinders of 8 sectors
+//!     with 1024 bytes at 360 rpm, `official` \[1, section 9.2]. A 2DD disk
+//!     needs the 1 MHz clock without the high speed, and a 2HD disk the 2 MHz
+//!     clock. At another setting the head finds no sector. The drive turns
+//!     every 2HD disk at 360 rpm, so it finds none on the image of
+//!     a 1.44 MB disk.
+//!     `single-source (Geartowns)`. The crate `top-floppy` has the image
+//!     formats and the layout of a track.
+//! 80. **Floppy writes.** They stay beside the image, which never changes. A
+//!     format needs the clock of the disk, else the track is left without a
+//!     format. A 1.44 MB disk that the console formats turns at 360 rpm, so
+//!     the drive then reads it. `single-source (Geartowns)`, which from the
+//!     first formatted track on also reads the other tracks of such a disk;
+//!     here only the formatted ones, `choice`.
+//! 81. **IC card slot.** The window at `D00000h` shows 1 MiB of a card of up to
+//!     64 MiB; port `0490h` has the bank in bits 0 to 5. Port `0491h` bit 0
+//!     shows the attribute memory instead. Port `048Ah` has a change flag in
+//!     bit 7, which a read clears, and in bits 2 and 1 the card detect lines,
+//!     high without a card. The window reads ones and takes no write without a
+//!     card, past its end and in the attribute memory. The battery and ready
+//!     bits are zero (U-4753). `consensus` \[3]\[4]. Without a card the
+//!     protection bit reads one, `single-source (FMT)`. A processor reset does
+//!     not reach the slot. A reset of the board clears the bank and the
+//!     attribute bit but keeps the change flag. The size of a card is a
+//!     multiple of 1 KiB. `single-source (Geartowns)`.
+//! 82. **Pad ports.** Ports `04D0h` and `04D2h` read the data lines in bits 0
+//!     to 3 (up, down, left, right), the trigger lines in bits 4 and 5 (A, B)
+//!     and the common line in bit 6. A held button of the data and trigger
+//!     lines pulls its line to zero; Run is left and right together, Select is
+//!     up and down. The outputs at `04D6h` drive the trigger and common lines,
+//!     and a line that they hold at zero reads zero. `official` \[1, section 10]. Bit 7 is zero, an
+//!     empty port returns the outputs, and `04D6h` reads ones,
+//!     `consensus` \[3]\[4]. A reset of the board sets the trigger outputs and
+//!     clears the common lines, `single-source (Geartowns)`; the FPGA core
+//!     clears both.
+//! 83. **Pads.** The pad of the console holds the common line at zero, and
+//!     Zoom lets it go: bit 6 reads one only while Zoom is held and the output
+//!     is one (U-4715). A six-button pad puts Z, Y, X and C on the data lines
+//!     while the common line is one. `consensus` \[3]\[4]. With it bit 7 reads
+//!     one, and A and B do not depend on the trigger outputs,
+//!     `single-source (Geartowns)` (U-4754).
+//! 84. **Mouse.** Each edge of the common line puts the next four bits of a
+//!     report on the data lines: X high, X low, Y high, Y low. The counts are
+//!     signed, right and down negative, and a pause of more than 150 µs starts
+//!     a new report, `official` \[1, section 10]. The buttons are on the
+//!     trigger lines, and a report takes the movement at its first edge,
+//!     `consensus` \[3]\[4]. The 150 µs are for the third edge; the others
+//!     allow 1 ms. A report has at most 127 counts each way, and what is over
+//!     goes into later reports. The lines change at once. A reset of the board
+//!     clears the movement. `single-source (Geartowns)` (U-4755).
+//! 85. **Keyboard line** \[1, section 10]. `0600h` gives the byte in the
+//!     buffer and empties it, `0602h` bit 0 says that there is one, and an
+//!     empty buffer reads zero, `consensus` \[3]\[4]. A byte takes eleven bits
+//!     at 9600 bit/s: speed and parity are `official`, one stop bit is
+//!     `inferred`. The keyboard waits for the buffer to be empty, `inferred`.
+//!     `0604h` bit 0 enables interrupt 1 and reads as its cause, `consensus`;
+//!     it does so also while the interrupt is off, `single-source (Geartowns)`
+//!     (U-4756).
+//! 86. **Keyboard reset.** `A0h` on port `0602h` is answered with `B0h`,
+//!     `7Fh`, `E8h`, `25h`, `A1h` with the first two or with all four, and
+//!     both turn the interrupt off. `A1h` and `A2h` on port `0600h` are
+//!     answered with the four bytes and keep the interrupt. The answers are
+//!     `consensus` \[3]\[4]; that `A1h` is long only right after `A0h`, and
+//!     that `0602h` turns the interrupt off, is `single-source (Geartowns)`.
+//!     Without a keyboard nothing arrives, `choice` (U-4757).
+//! 87. **Keys.** A key sends its flags, then its code. The flags are `A0h` for
+//!     a press, `B0h` for a release and `F0h` for a repeat, plus `08h` while
+//!     Control and `04h` while Shift is held after the event. The last key
+//!     pressed repeats until its release, first after 400 ms and then every
+//!     30 ms. Commands `A9h` to `ABh` make the delay 400, 500 or 300 ms, `ACh`
+//!     to `AEh` the time between repeats 50, 30 or 20 ms, and a reset on port
+//!     `0602h` goes back to the first values. Flags, times and the codes are
+//!     `consensus` \[3]\[4]. The FPGA core lacks 16 of the 117 keys, `=` and
+//!     `000` of the number pad and PF13 to PF20 among them, and a second `A1h`
+//!     in a row changes no time there: both `single-source (Geartowns)`.
+//!     Control, Shift and Alt do not repeat, a reset on port `0602h` ends the
+//!     repeat, and a press or a repeat needs room for the release of each key
+//!     held, `single-source (Geartowns)`. The keys held follow the answer to a
+//!     reset as far as there is that room, `choice` (U-4758).
+//! 88. **No serial port.** The computers have one at `0A00h` to `0A0Bh`, with
+//!     interrupt 2. The console has none, `consensus` \[3]\[4], so interrupt 2
+//!     stays low. The ports read `FFh` and writes do nothing,
+//!     `single-source (Geartowns)` (U-4759).
 //!
 //! # Known unknowns
 //!
+//! - U-4701: which of two sprites covers the other.
+//! - U-4702: the first two lines of the sprite half.
+//! - U-4703: which side of a floppy disk the side bit selects.
 //! - U-4704: 24 and 31 kHz modes in the television field.
 //! - U-4705: exact dot clocks.
 //! - U-4706: the PCM chip marked RU6101MF.
@@ -325,6 +592,24 @@
 //! - U-4739: a status read of the FM chip right after a data write.
 //! - U-4740: control register of the electronic volume.
 //! - U-4741: the converter's queue when it is full or empty.
+//! - U-4742: bit 3 of sprite register 6.
+//! - U-4743: what the FM-R display registers read.
+//! - U-4744: the FM-R display page past the end of page 0.
+//! - U-4745: port `05C8h` below bit 7, and which writes set it.
+//! - U-4746: the font port at the end of the font and outside it, and its writes.
+//! - U-4747: when a sprite entry is read and its pixels are drawn.
+//! - U-4748: the low two bits of the number of a direct colour pattern.
+//! - U-4749: which other accesses hold the sprite engine back.
+//! - U-4750: when the CD drive gives subcode, and how its flags clear.
+//! - U-4751: the readback of video registers through port `FDA4h`.
+//! - U-4752: the de-emphasis of CD audio.
+//! - U-4753: battery, ready and attribute memory of an IC card.
+//! - U-4754: bit 7 and the trigger lines with a six-button pad.
+//! - U-4755: pauses and delays of the mouse, and its largest movement.
+//! - U-4756: how the bytes of the keyboard are paced.
+//! - U-4757: answers to a keyboard reset, also without a keyboard.
+//! - U-4758: a full queue, repeat of modifiers, keys held at a reset.
+//! - U-4759: what the ports of the missing serial port read.
 //!
 //! # References
 //!
@@ -334,21 +619,38 @@
 //!    `disc5-pass-fail/c313_irq.c`,
 //!    `disc2-video/t21_sync.c`, `disc2-video/t24_crtc.c`,
 //!    `disc5-pass-fail/c24_crtc.c`, `disc5-pass-fail/c21_sync.c`, `disc1-cpu-board/t13_bus.c`,
+//!    `disc1-cpu-board/t11_census.c`,
 //!    `disc1-cpu-board/t14_timer2.c`, `disc5-pass-fail/c14_timer2.c`,
 //!    `disc5-pass-fail/c23_irq.c`, `disc5-pass-fail/c44_drive.c`,
-//!    `disc5-pass-fail/c310_errors.c`, `disc3-sound-cd/t33_ym.c`,
-//!    `disc3-sound-cd/t313_irq.c`.
+//!    `disc5-pass-fail/c310_errors.c`, `disc5-pass-fail/c312_play.c`,
+//!    `disc3-sound-cd/t312_play.c`, `disc3-sound-cd/t35_stop.c`,
+//!    `disc5-pass-fail/c35_stop.c`, `disc3-sound-cd/t38_timing.c`,
+//!    `disc3-sound-cd/t36_pregap.c`, `disc3-sound-cd/t33_ym.c`,
+//!    `disc3-sound-cd/t313_irq.c`, `disc2-video/t29_sprite.c`,
+//!    `disc2-video/t210_regs.c`, `disc5-pass-fail/c29_sprite.c`,
+//!    `disc5-pass-fail/c210_regs.c`, `disc4-input-storage/t44_drive.c`,
+//!    `disc4-input-storage/t43_keyboard.c`,
+//!    `disc4-input-storage/t49_card.c`, `disc5-pass-fail/c49_card.c`.
 //! 3. Geartowns, commit `c2fcd462`: `system/memory.cpp`,
 //!    `system/machine_profiles.h`, `system/system_control.cpp`,
 //!    `system/io.cpp`, `system/pit.cpp`, `system/pic.cpp`,
-//!    `system/upd71071.cpp`, `cdrom/cdrom.cpp`, `video/video.cpp`,
+//!    `system/upd71071.cpp`, `cdrom/cdrom.cpp`,
+//!    `cdrom/cdrom_audio.cpp`, `video/video.cpp`, `video/sprite.cpp`,
 //!    `audio/ym3438.cpp`, `audio/rf5c68.cpp`, `audio/audio.cpp`,
-//!    `audio/audio_inline.h`.
+//!    `audio/audio_inline.h`, `drive/fdc.cpp`, `drive/fdc.h`,
+//!    `drive/fdc_inline.h`, `drive/mb8877.h`,
+//!    `drive/mb8877.cpp`, `drive/memory_card.cpp`,
+//!    `input/input.cpp`, `input/input.h`, `input/keyboard.cpp`,
+//!    `input/keyboard.h`.
 //! 4. `Marty_MiSTer`, commit `06075787`: `rtl/mainboard/towns_memmap.sv`,
 //!    `rtl/mainboard/marty_mainboard.sv`, `rtl/cdrom/towns_cdc.sv`,
 //!    `rtl/cdrom/cd_sub_mpu.sv`, `rtl/gatearray/towns_crtc.sv`,
 //!    `rtl/gatearray/towns_audio_mixer.sv`, `rtl/chips/rf5c68/rf5c68.sv`,
-//!    `rtl/mainboard/towns_intctrl.sv`.
+//!    `rtl/mainboard/towns_intctrl.sv`, `rtl/gatearray/towns_sprite.sv`,
+//!    `rtl/gatearray/towns_vram_ctrl.sv`,
+//!    `rtl/mainboard/towns_iccard.sv`,
+//!    `rtl/mainboard/towns_padport.sv`, `rtl/mainboard/towns_keyboard.sv`,
+//!    `rtl/mainboard/towns_rs232.sv`.
 //! 5. MAME, commit `938df4c2`: `fujitsu/fmtowns.cpp`, console memory map and
 //!    firmware digests.
 //!
@@ -367,18 +669,24 @@
 
 extern crate alloc;
 
+pub mod card;
 pub mod cd;
 pub mod clock;
 pub mod dma;
 pub mod firmware;
+pub mod floppy;
 pub mod fm;
+pub mod glyph;
 pub mod interrupt;
+pub mod keyboard;
 pub mod map;
 pub mod memory;
 pub mod mixer;
+pub mod pad;
 pub mod pcm;
 pub mod port;
 pub mod sound;
+pub mod sprite;
 pub mod system;
 pub mod timers;
 pub mod video;

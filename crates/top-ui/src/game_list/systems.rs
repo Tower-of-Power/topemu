@@ -54,6 +54,7 @@ pub enum System {
     Atari8Bit,
     Gamecom,
     Odyssey2,
+    Intellivision,
 }
 
 pub struct SystemInfo {
@@ -81,7 +82,7 @@ const fn info(
 }
 
 impl System {
-    pub const ROWS: [Self; 35] = [
+    pub const ROWS: [Self; 36] = [
         Self::All,
         Self::Tdo,
         Self::Atari2600,
@@ -92,6 +93,7 @@ impl System {
         Self::Lynx,
         Self::Atari8Bit,
         Self::Odyssey2,
+        Self::Intellivision,
         Self::PcEngineLd,
         Self::PcEngine,
         Self::PcEngineCd,
@@ -333,6 +335,13 @@ impl System {
                 Color32::from_rgb(150, 172, 104),
                 "GCOM",
             ),
+            Self::Intellivision => info(
+                "mattel.intv",
+                "Mattel - Intellivision",
+                "Intellivision",
+                Color32::from_rgb(196, 152, 92),
+                "INTV",
+            ),
         }
     }
 
@@ -348,6 +357,7 @@ impl System {
         Self::Lynx,
         Self::Atari8Bit,
         Self::Odyssey2,
+        Self::Intellivision,
         Self::PcEngineLd,
         Self::PcEngine,
         Self::PcEngineCd,

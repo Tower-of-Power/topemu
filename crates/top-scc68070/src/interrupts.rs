@@ -284,6 +284,21 @@ impl Interrupts {
             .or_else(|| on_chip.map(|(level, source)| (level, Origin::OnChip(source))))
     }
 
+    /// Who answers an acknowledge cycle for `level`, `None` when the request
+    /// has gone. A pin wins inside its level (quirk 4).
+    #[must_use]
+    pub fn origin_at(&self, level: u8, dma_levels: [u8; 2]) -> Option<Origin> {
+        let pin = Pin::ALL
+            .into_iter()
+            .find(|pin| self.pins & pin.bit() != 0 && pin.level() == level);
+        let pending = |source: &Source| {
+            self.pending & source.bit() != 0 && self.level(*source, dma_levels) == level
+        };
+        pin.map(Origin::Pin)
+            .or_else(|| Source::ALL.into_iter().find(pending).map(Origin::OnChip))
+            .filter(|_| level != 0)
+    }
+
     /// The processor acknowledged `source` (quirk 5).
     pub const fn acknowledge(&mut self, source: Source) {
         if !matches!(source, Source::Dma1 | Source::Dma2) {

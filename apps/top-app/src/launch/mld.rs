@@ -381,3 +381,29 @@ pub(crate) fn stage_authored(
         },
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_and_state_files_keep_their_names() {
+        assert_eq!(
+            manifest_key(&[0xab; 32]),
+            format!("mega-ld-{}", "ab".repeat(32))
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let files = game_files(
+            &Config::default(),
+            &Folders::legacy(dir.path().to_owned()),
+            CdRegion::Japan,
+            &[0xcd; 32],
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            files.slots[0].file_name().unwrap(),
+            "mega-ld-japan-cdcdcdcdcdcdcdcd-player.slot1.state"
+        );
+    }
+}

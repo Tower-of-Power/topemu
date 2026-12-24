@@ -26,6 +26,7 @@ use crate::{
     board::{BOARD_PATH, Board, CPU_CONFIG, Latches, MODULE_PATH, SOUND_CONFIG, VIDEO_PATH},
     input::Inputs,
     machine::Machine,
+    reset::ResetLine,
     run::{Wires, valid_cut},
 };
 
@@ -36,10 +37,12 @@ const MODULE_SOUND_PATH: [u8; 4] = [5, 1, 1, 0];
 const CONTROLLER_PATH: [u8; 4] = [6, 0, 0, 0];
 const AUDIO_PATH: [u8; 4] = [7, 0, 0, 0];
 const INPUT_PATH: [u8; 4] = [8, 0, 0, 0];
+const RESET_PATH: [u8; 4] = [9, 0, 0, 0];
 
 const BOARD_CHUNK: [u8; 4] = *b"CLBD";
 const BOARD_VERSION: u16 = 1;
-const POSITIONAL_REVISION: u16 = 1;
+/// 2: the reset line.
+const POSITIONAL_REVISION: u16 = 2;
 const WIRING: &[u8] = b"ColecoVision Z80A/TMS99x8A/SN76489AN; 1 KiB RAM, two controller connectors, cartridge slot, expansion connector";
 
 /// Launch inputs a state must agree with.
@@ -307,6 +310,8 @@ pub struct Scalars {
     audio: PsgMixer,
     #[id(10)]
     inputs: Inputs,
+    #[id(11)]
+    reset: ResetLine,
 }
 
 macro_rules! instances {
@@ -327,6 +332,7 @@ macro_rules! instances {
         );
         $visit!(audio, PsgMixer, AUDIO_PATH, *b"CLAU", 1_u16);
         $visit!(inputs, Inputs, INPUT_PATH, *b"CLIN", 1_u16);
+        $visit!(reset, ResetLine, RESET_PATH, *b"CLRS", 1_u16);
     };
 }
 
@@ -374,6 +380,7 @@ impl Machine {
             controllers: ControllerScalars::capture(latches.bay),
             audio: latches.mixer,
             inputs: self.inputs,
+            reset: self.reset,
         }
     }
 }
@@ -397,6 +404,7 @@ impl Stateful for Machine {
         self.cpu.load_scalars(&s.cpu);
         self.wires = s.board.wires;
         self.inputs = s.inputs;
+        self.reset = s.reset;
         self.board.restore_latches(&Latches {
             mode: s.board.mode,
             fired: s.board.fired,
@@ -453,7 +461,7 @@ impl Stateful for Machine {
         }
         s.board
             .wires
-            .validate(&s.cpu, at, s.video.irq_asserted(), int)
+            .validate(&s.cpu, &s.reset, at, s.video.irq_asserted(), int)
     }
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {

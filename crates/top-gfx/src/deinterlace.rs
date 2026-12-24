@@ -2,7 +2,7 @@
 //! The one deinterlacer of every host (ADR-0063 §4). A field stays the unit
 //! of emulation and evidence; this makes a picture from it after the machine
 //! has run. [`Parity::Even`] holds the upper row of each pair.
-use top_host_api::{FieldInfo, Parity};
+use top_host_api::{EnhancementClass, FieldInfo, OptionDef, OptionValue, Parity};
 
 use crate::{
     FrameRef, PixelFormat,
@@ -29,6 +29,34 @@ impl From<Option<&str>> for Interlace {
             Some("single") => Self::Single,
             _ => Self::Bob,
         }
+    }
+}
+
+/// The option of a host whose session does not offer one, such as `md_interlace`.
+/// A family names its own key, because its default may differ.
+#[must_use]
+pub fn option(key: &str, default: Interlace) -> OptionDef {
+    const VALUES: [(Interlace, &str, &str); 3] = [
+        (Interlace::Bob, "bob", "Bob"),
+        (Interlace::Weave, "weave", "Weave"),
+        (Interlace::Single, "single", "Single field"),
+    ];
+    let value = VALUES.iter().find(|(mode, ..)| *mode == default);
+    OptionDef {
+        key: key.into(),
+        label: "Interlace presentation".into(),
+        description: "Weave joins two fields into one sharper picture and shows combs on motion. Bob and Single field show each field alone.".into(),
+        category: Some("video".into()),
+        values: VALUES
+            .into_iter()
+            .map(|(_, key, label)| OptionValue {
+                key: key.into(),
+                label: label.into(),
+            })
+            .collect(),
+        default: value.map_or("bob", |(_, key, _)| key).into(),
+        takes_effect_on_load: false,
+        enhancement: Some(EnhancementClass::FinalPresentation),
     }
 }
 

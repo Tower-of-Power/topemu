@@ -244,6 +244,18 @@ impl Banks {
             3 => (usize::from(self.rom1) << 16) | (address & 0xFFFF) as usize,
             _ => (usize::from(self.linear & 0x3F) << 20) | address as usize,
         };
+        Self::rom_space(rom_len, space)
+    }
+
+    /// Offset into the ROM image for a physical address in `0x10000` to
+    /// `0x1FFFF` while port `0xCE` of the 2003 maps the ROM there.
+    #[must_use]
+    pub fn rom_offset_in_save_window(&self, rom_len: usize, address: u32) -> Option<usize> {
+        let space = (usize::from(self.ram) << 16) | (address & 0xFFFF) as usize;
+        Self::rom_space(rom_len, space)
+    }
+
+    fn rom_space(rom_len: usize, space: usize) -> Option<usize> {
         if rom_len == 0 {
             return None;
         }
@@ -299,8 +311,9 @@ pub enum RtcCommand {
     WriteTime,
     ReadTime,
     WriteAlarm,
-    /// Commands 9, 10 and 11: no effect on the clock chip; reads return
-    /// `0xFF` bytes.
+    /// Commands 9, 10 and 11. The mapper reads two `0xFF` bytes in 9 and 11
+    /// and sends two bytes the chip ignores in 10. The chip takes 9 for a
+    /// write of `0xFFFF` to the alarm register.
     Nonsense(u8),
 }
 
@@ -343,7 +356,7 @@ impl RtcCommand {
     pub const fn is_read(self) -> bool {
         matches!(
             self,
-            Self::ReadConfiguration | Self::ReadDateTime | Self::ReadTime | Self::Nonsense(11)
+            Self::ReadConfiguration | Self::ReadDateTime | Self::ReadTime | Self::Nonsense(9 | 11)
         )
     }
 }

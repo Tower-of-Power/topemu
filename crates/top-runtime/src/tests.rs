@@ -821,6 +821,57 @@ fn deferred_fixture_fields(mode: u16) -> Vec<Arc<top_session::SealedField>> {
 }
 
 #[test]
+fn a_woven_picture_joins_consecutive_fields_and_keeps_its_buffer() {
+    use crate::video::{Picture, frames};
+    use top_gfx::deinterlace::{Deinterlacer, Interlace};
+    use top_session::Surface;
+
+    let fields = deferred_fixture_fields(0x8c87);
+    let (mut sender, mut receiver) = frames();
+    let mut show = |receiver: &mut crate::FrameReceiver, index: usize| {
+        sender.post(Picture::Native(fields[index].clone(), 224), None, None);
+        match receiver.take() {
+            Some(FramePacket::Software(frame)) => frame,
+            _ => panic!("missing field {index}"),
+        }
+    };
+    for mode in [Interlace::Bob, Interlace::Single] {
+        receiver.interlace = mode;
+        let shown = show(&mut receiver, 2);
+        assert_eq!(shown.as_frame(), fields[2].resolve(&mut Surface::md()));
+        assert_eq!(shown.row_step(), 1);
+        receiver.recycle(shown);
+    }
+
+    receiver.interlace = Interlace::Weave;
+    let mut plain = Deinterlacer::default();
+    // The largest picture so far and where its bytes are.
+    let mut buffer = (0, std::ptr::null());
+    // The gap before the last field leaves it alone.
+    for index in [1, 2, 3, 1] {
+        let mut surface = Surface::md();
+        let native = fields[index].resolve(&mut surface);
+        let height = native.height;
+        let expected = plain.deinterlace(native, Interlace::Weave);
+        let shown = show(&mut receiver, index);
+        assert_eq!(shown.as_frame(), expected);
+        assert_eq!(shown.as_frame().height, 2 * height);
+        assert_eq!((shown.row_step(), shown.integer_lines()), (2, 448));
+        let geometry = shown.gun_geometry.unwrap();
+        let native = fields[index].gun_geometry().unwrap();
+        assert_eq!(geometry.source[1], 2 * native.source[1]);
+        assert_eq!(geometry.active[3], 2 * native.active[3]);
+        assert_eq!(geometry.beam, native.beam);
+        let pixels = shown.as_frame().pixels;
+        if pixels.len() > buffer.0 {
+            buffer = (pixels.len(), pixels.as_ptr());
+        }
+        assert_eq!(buffer.1, pixels.as_ptr(), "a picture that fits allocated");
+        receiver.recycle(shown);
+    }
+}
+
+#[test]
 fn deferred_video_preserves_pitched_fields_and_pinned_pictures() {
     use crate::video::{Picture, frames};
     use top_session::Surface;

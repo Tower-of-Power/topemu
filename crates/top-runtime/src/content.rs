@@ -42,6 +42,7 @@ pub const CARTRIDGE_SYSTEMS: [(&str, &str); 34] = [
     ("ngp", Family::NeoGeoPocket.label()),
     ("ngpc", Family::NeoGeoPocketColor.label()),
     ("gamecom", Family::Gamecom.label()),
+    ("intv", Family::Intellivision.label()),
     profile(top_session::SmsBoard::Sms1ExportNtsc),
     profile(top_session::SmsBoard::Sms2ExportNtsc),
     profile(top_session::SmsBoard::SmsJapanNtsc),
@@ -87,6 +88,7 @@ pub const fn family_key(family: Family) -> &'static str {
         Family::Jaguar => "jag",
         Family::Gamecom => "gamecom",
         Family::Odyssey2 => "odyssey2",
+        Family::Intellivision => "intv",
     }
 }
 
@@ -133,6 +135,7 @@ pub fn family_choice(choice: Option<&str>) -> FamilyChoice {
         Some("jag") => FamilyChoice::Explicit(Family::Jaguar),
         Some("gamecom") => FamilyChoice::Explicit(Family::Gamecom),
         Some("odyssey2") => FamilyChoice::Explicit(Family::Odyssey2),
+        Some("intv") => FamilyChoice::Explicit(Family::Intellivision),
         Some("nes") => FamilyChoice::Explicit(Family::Nes),
         Some("fds") => FamilyChoice::Explicit(Family::Fds),
         Some("sc") => FamilyChoice::Explicit(Family::Sc3000),

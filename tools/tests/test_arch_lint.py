@@ -980,6 +980,120 @@ class CrateRegistrationTests(FixtureCase):
                 self.assertEqual(len(errors), 1)
                 self.assertIn("may not depend on external crate 'serde_json'", errors[0])
 
+    def test_os_names_foundation_library_and_declared_os_crates(self) -> None:
+        self.add_crate("top-time")
+        self.add_crate("top-format", top_arch("library"))
+        self.add_dependent("top-env", "os", "top-time", "")
+        self.add_dependent("top-env-format", "os", "top-format")
+        self.add_dependent("top-env-outer", "os", "top-env", 'contains = ["top-env"]\n')
+        self.assertEqual(self.errors_of(arch_lint.check_crates), [])
+
+    def test_os_edges_must_be_declared(self) -> None:
+        self.add_crate("top-format", top_arch("library"))
+        self.add_crate("top-env", top_arch("os"))
+        for layer, dep in (("os", "top-format"), ("os", "top-env"), ("machine", "top-env")):
+            with self.subTest(layer=layer, dep=dep):
+                self.add_dependent("top-user", layer, dep, "")
+                errors = self.errors_of(arch_lint.check_crates)
+                self.assertEqual(len(errors), 1)
+                self.assertIn(f"'top-user' may not depend on '{dep}'", errors[0])
+
+    def test_os_rejects_every_edge_to_hardware_and_above(self) -> None:
+        self.add_crate("top-device", top_arch("chip"))
+        self.add_crate("top-family", top_arch("family"))
+        self.add_crate("top-machine-test", top_arch("machine"))
+        for dep in ("top-core", "top-audio", "top-systems", "top-session"):
+            self.add_crate(dep)
+        for dep in ("top-device", "top-family", "top-machine-test", "top-core", "top-audio",
+                    "top-systems", "top-session"):
+            for key, expected in (
+                ("deps", f"os crate 'top-env' top-arch deps edge '{dep}' is forbidden; "
+                         "os declarations may name only foundation crates or libraries"),
+                ("contains", f"os crate 'top-env' top-arch contains edge '{dep}' is forbidden; "
+                             "contains may name only other os crates"),
+            ):
+                with self.subTest(dep=dep, key=key):
+                    self.add_crate("top-env", top_arch("os", f'{key} = ["{dep}"]\n'))
+                    errors = self.errors_of(arch_lint.check_crates)
+                    self.assertEqual(len(errors), 1)
+                    self.assertTrue(errors[0].endswith(expected), errors[0])
+                    # Declared or not, the Cargo dependency itself is refused.
+                    for fields in (f'{key} = ["{dep}"]\n', ""):
+                        self.add_dependent("top-env", "os", dep, fields)
+                        self.assertTrue(any(f"'top-env' may not depend on '{dep}'" in error
+                                            for error in self.errors_of(arch_lint.check_crates)))
+
+    def test_only_a_machine_may_name_an_os_crate(self) -> None:
+        self.add_crate("top-env", top_arch("os"))
+        self.add_dependent("top-machine-test", "machine", "top-env")
+        self.assertEqual(self.errors_of(arch_lint.check_crates), [])
+        for layer in ("library", "chip", "family"):
+            with self.subTest(layer=layer):
+                self.add_dependent("top-user", layer, "top-env")
+                errors = self.errors_of(arch_lint.check_crates)
+                self.assertEqual(len(errors), 2)
+                self.assertIn(f"{layer} crate 'top-user' top-arch deps edge 'top-env' is forbidden", errors[0])
+                self.assertIn("'top-user' may not depend on 'top-env'", errors[1])
+        (self.root / "crates/top-user/Cargo.toml").unlink()
+        self.add_crate("top-family", top_arch("family", 'contains = ["top-env"]\n'))
+        errors = self.errors_of(arch_lint.check_crates)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("contains may name only other family crates", errors[0])
+        (self.root / "crates/top-family/Cargo.toml").unlink()
+        # The layers around the machine keep their own rules.
+        for package in ("top-core", "top-systems", "top-vectors", "top-session"):
+            with self.subTest(package=package):
+                self.add_crate(package, '[dependencies]\ntop-env = { path = "../top-env" }\n')
+                errors = self.errors_of(arch_lint.check_crates)
+                self.assertEqual(len(errors), 1)
+                self.assertIn(f"'{package}' may not depend on 'top-env'", errors[0])
+                (self.root / f"crates/{package}/Cargo.toml").unlink()
+
+    def test_os_to_os_edge_uses_contains(self) -> None:
+        self.add_crate("top-image", top_arch("os"))
+        self.add_crate("top-env", top_arch("os", 'deps = ["top-image"]\n'))
+        errors = self.errors_of(arch_lint.check_crates)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("an os crate that uses another os crate declares it under `contains`", errors[0])
+        for fields, expected in (
+            ('contains = ["top-env"]\n', "os crate 'top-env' top-arch contains itself"),
+            ('contains = ["top-missing"]\n', "contains edge 'top-missing' is not a workspace crate"),
+            ('contains = "top-image"\n', "contains must be a list of os crate names"),
+            ('foundation = ["top-time"]\n', "unknown key 'foundation' for layer 'os'"),
+        ):
+            with self.subTest(fields=fields):
+                self.add_crate("top-env", top_arch("os", fields))
+                errors = self.errors_of(arch_lint.check_crates)
+                self.assertEqual(len(errors), 1)
+                self.assertIn(expected, errors[0])
+        self.add_crate("top-env", top_arch("os", 'contains = ["top-image"]\n'))
+        self.add_crate("top-image", top_arch("os", 'contains = ["top-env"]\n'))
+        self.assertEqual(self.errors_of(arch_lint.check_crates),
+                         ["top-arch contains cycle: top-env -> top-image -> top-env"])
+
+    def test_os_follows_the_core_layer_rules(self) -> None:
+        self.add_crate("top-env", top_arch("os"))
+        self.assertEqual(self.errors_of(arch_lint.check_crates), [])
+        self.assertEqual(self.errors_of(arch_lint.check_core_source_rules), [])
+        write(self.root, "crates/top-env/src/lib.rs", "use std::time::Instant;\n")
+        errors = self.errors_of(arch_lint.check_crates)
+        self.assertEqual(len(errors), 2)
+        self.assertIn("'top-env' must declare #![no_std]", errors[0])
+        self.assertIn("'top-env' must declare #![forbid(unsafe_code)]", errors[1])
+        for code, expected in (("fn f() -> f32 { 0.0 }", "no f32/f64 in core-layer crate 'top-env'"),
+                               ("fn f(x: &dyn Unlisted) {}", "'dyn Unlisted' is not on the core-layer allowlist")):
+            with self.subTest(code=code):
+                write(self.root, "crates/top-env/src/lib.rs", CORE_LIB + code)
+                errors = self.errors_of(arch_lint.check_core_source_rules)
+                self.assertEqual(len(errors), 1)
+                self.assertIn(expected, errors[0])
+        for section in ("dependencies", "dev-dependencies"):
+            with self.subTest(section=section):
+                self.add_crate("top-env", f'[{section}]\nserde_json = "1"\n' + top_arch("os"))
+                errors = self.errors_of(arch_lint.check_crates)
+                self.assertEqual(len(errors), 1)
+                self.assertIn("may not depend on external crate 'serde_json'", errors[0])
+
     def test_family_can_narrow_its_foundation_edges(self) -> None:
         self.add_crate(
             "top-family",
@@ -1660,6 +1774,68 @@ class SelectorTests(FixtureCase):
         ):
             with self.subTest(body=body):
                 self.assertEqual(self.lint(body), [])
+
+    def test_associated_type_may_name_a_selector(self):
+        tables = "trait Tables { type Phase; }\nstruct Chip;\n"
+        for prefix in (
+            "impl Tables for Chip { type Phase = Phase; }",
+            "impl Tables for Chip { type Phase = crate::execution::Phase; }",
+            "impl<T> Tables for Wrap<T> where T: Copy { const N: u8 = 1; type Phase = Phase; }",
+            # A bound on the way to the implementation's own `for`.
+            "impl<F: for<'a> Fn(&'a u8)> Tables for Wrap<F> { type Phase = Phase; }",
+        ):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(self.lint(self.EXHAUSTIVE, tables + prefix), [])
+                # The dispatch rules still see the selector declared beside it.
+                self.assertTrue(any("wildcard" in error for error in self.lint(
+                    "match phase { Phase::Read => true, _ => false }", tables + prefix)))
+        for prefix in (
+            "type Phase2 = Phase;",
+            "pub type Route = (Phase);",
+            "type Route = <Chip as Tables>::Phase;",
+            "type Route<P> = <P as Tables>::Phase;",
+            "impl Chip { type Phase = Phase; }",
+            "impl<F> Wrap<F> where F: for<'a> Fn(&'a u8) { type Phase = Phase; }",
+            "impl Tables for Chip { type Route = Phase; }",
+            "impl Tables for Chip { fn f() { type Phase = crate::Phase; } }",
+            "mod routes { pub type Phase = crate::Phase; }",
+        ):
+            with self.subTest(prefix=prefix):
+                self.assertTrue(any("type alias" in error for error in
+                                    self.lint(self.EXHAUSTIVE, tables + prefix)))
+
+    def test_selector_of_another_crate_is_not_renamed(self):
+        self.add_crate("top-m68000", top_arch("chip"), files={
+            "tables.rs": "enum Act { Other }",
+        })
+        for prefix in ("impl Tables for Chip { type Act = top_m68000::Act; }",
+                       "use top_m68000::Act;\nimpl Tables for Chip { type Act = Act; }",
+                       "type Remote = top_m68000::Act;"):
+            with self.subTest(prefix=prefix):
+                self.assertTrue(any("type alias" in error for error in
+                                    self.lint(self.EXHAUSTIVE, prefix)))
+
+    def test_variant_through_the_associated_type(self):
+        for path in ("P::Phase", "Self::Phase", "Chip::Phase", "<P::Phase>",
+                     "<P as Tables>::Phase", "<<P as Tables>::Phase>", "<Phase>",
+                     "P :: Phase", "p::Phase", "$t::Phase"):
+            for body in (f"fn f<P: Tables>() -> P::Phase {{ {path}::Read }}",
+                         f"match phase {{ {path}::Read => true, {path}::Write => false }}"):
+                with self.subTest(body=body):
+                    self.assertTrue(any("through a type" in error for error in self.lint(body)))
+        for body in (
+            "fn f<P: Tables>(raw: u8) -> Option<P::Phase> { P::Phase::from_raw(raw) }",
+            "fn f() -> Phase { crate::execution::Phase::Read }",
+            "match phase { crate::execution::Phase::Read => 0, self::Phase::Write => 1 }",
+            "macro_rules! read { () => { $crate::Phase::Read } }",
+            "use crate::execution;\nfn f() -> Phase { execution::Phase::Read }",
+            "mod inner { } fn f() -> Phase { inner::Phase::Read }",
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(self.lint(body), [])
+        # A module path does not hide a dispatch either.
+        self.assertTrue(any("wildcard" in error for error in self.lint(
+            "match phase { crate::execution::Phase::Read => true, _ => false }")))
 
     def test_declarations_and_action_arms(self):
         for prefix, body, reason in (

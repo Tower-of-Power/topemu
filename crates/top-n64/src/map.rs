@@ -45,9 +45,36 @@ pub enum Region {
     CartridgeRom,
     PifRom,
     PifRam,
+    /// The rest of the serial interface's range. What a read gives is not
+    /// known.
+    PifReserved,
     /// The upper cartridge-bus range, domain 1.
     CartridgeBus,
+    /// No device answers, and the processor waits for ever.
     Unmapped,
+}
+
+impl Region {
+    /// Whether the processor gets an answer. Only main memory does cached
+    /// requests, and only the RDRAM range answers a 64-bit read with both
+    /// words; anywhere else either stops the processor for good
+    /// (`doc-verified` \[1], *Memory map*).
+    #[must_use]
+    pub const fn answers(self, cached: bool, wide_read: bool) -> bool {
+        match self {
+            Self::Unmapped => false,
+            Self::Rdram => true,
+            Self::RdramRegisters => !cached,
+            _ => !cached && !wide_read,
+        }
+    }
+}
+
+/// Offset in the 8 KiB of signal processor memory: data memory first. The
+/// 8 KiB repeat through the range (`doc-verified` \[1], *Memory map*).
+#[must_use]
+pub const fn sp_memory_offset(address: u32) -> u32 {
+    address & 0x1fff
 }
 
 /// The device a physical address selects.
@@ -58,7 +85,7 @@ pub const fn decode(address: u32) -> Region {
         0x03f0_0000..=0x03ff_ffff => Region::RdramRegisters,
         0x0400_0000..=0x0403_ffff => Region::SpMemory,
         0x0404_0000..=0x0407_ffff => Region::SpRegisters,
-        0x0408_0000..=0x040f_ffff => Region::SpProgramCounter,
+        0x0408_0000..=0x040b_ffff => Region::SpProgramCounter,
         0x0410_0000..=0x041f_ffff => Region::DpCommand,
         0x0420_0000..=0x042f_ffff => Region::DpSpan,
         0x0430_0000..=0x043f_ffff => Region::Mi,
@@ -73,6 +100,7 @@ pub const fn decode(address: u32) -> Region {
         0x1000_0000..=0x1fbf_ffff => Region::CartridgeRom,
         0x1fc0_0000..=0x1fc0_07bf => Region::PifRom,
         0x1fc0_07c0..=0x1fc0_07ff => Region::PifRam,
+        0x1fc0_0800..=0x1fcf_ffff => Region::PifReserved,
         0x1fd0_0000..=0x7fff_ffff => Region::CartridgeBus,
         _ => Region::Unmapped,
     }

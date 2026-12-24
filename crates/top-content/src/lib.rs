@@ -6,6 +6,7 @@
 
 mod archive;
 mod classify;
+mod content_id;
 mod disc;
 /// The Atari 2600 cartridge resolver, for hosts that may not depend on
 /// `top-cart` directly (ADR-0020, "Resolution and firmware").
@@ -57,6 +58,7 @@ pub use archive::{
     MAX_INITIAL_MISSES, MAX_ROM_CANDIDATES, Member, MemberId, Source, read_prefix,
 };
 pub use classify::{DiscClass, classify_disc};
+pub use content_id::{ContentId, MediumId, MediumScheme, Profile};
 pub use disc::operafs;
 pub use disc::{
     AudioCounts, CANON_SCHEMA, DECODER, DECODER_FEATURES, DECODER_OPTIONS, DiscCandidates,

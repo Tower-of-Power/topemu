@@ -14,4 +14,4 @@ top-state = { path = "../top-state" }
 workspace = true
 
 [package.metadata.top-arch]
-layer = "family"
+layer = "os"

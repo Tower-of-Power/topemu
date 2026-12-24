@@ -20,6 +20,7 @@ use crate::{
     Message, PacingMode, PlaybackConfig, Reply, RuntimeSession, Status,
     audio::{Audio, PcmQueue},
     diagnostics::{Buttons, Capture, Entry, FieldAccount, FieldParts},
+    input::declared_devices,
     io_worker::{self, SaveWorker},
     movie::{MovieRefusal, SEAT},
     pacing::{CadenceWindow, Pacer, SpeedMeter, VSYNC_SPEED_LIMIT, VsyncPacer, cadence_locks},
@@ -1253,6 +1254,9 @@ impl Driver<'_> {
             Command::Odyssey2Keyboard(keys) => {
                 self.update_input(|input| input.set_odyssey2_keys(keys));
             }
+            Command::PanelKeys { path, down } => {
+                self.update_input(|input| input.set_panel_keys(path, down));
+            }
             Command::A5200Sticks(sticks) => {
                 self.update_input(|input| input.set_a5200_sticks(sticks));
             }
@@ -1869,6 +1873,9 @@ impl Driver<'_> {
                 .mld()
                 .is_some_and(|session| session.active_integrity_claim().is_some())
         {
+            if let Some(input) = &mut self.io.input {
+                input.skipped();
+            }
             return;
         }
         if let Some(input) = &mut self.io.input {
@@ -1882,6 +1889,7 @@ impl Driver<'_> {
             input.observe_a7800(self.session.a7800_observed());
             input.observe_a8(self.session.a8_observed());
             input.observe_contact_pointer(self.session.contact_pointer());
+            input.observe_declared(&declared_devices(self.session.core().ports()));
             let mut recorder = self.movie.recorder();
             if let Err(error) = input.latch(self.field, cut, devices, |event| {
                 if let Some(recorder) = &mut recorder {

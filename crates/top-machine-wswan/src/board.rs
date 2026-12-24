@@ -216,6 +216,9 @@ impl Board {
         if self.serial.advance(clocks).is_some() {
             self.serial_lines();
         }
+        self.cartridge.advance(clocks);
+        self.irq
+            .set_level(Source::Cartridge, self.cartridge.interrupt());
         let due = self.sound_behind + clocks;
         self.sound_behind = due.saturating_sub(self.sound_ahead);
         self.sound_ahead = self.sound_ahead.saturating_sub(due);
@@ -487,20 +490,20 @@ impl Board {
 }
 
 impl Bus for Board {
-    fn read(&mut self, address: u32, _clock: u32) -> u8 {
+    fn read(&mut self, address: u32, clock: u32) -> u8 {
         match self.region(address) {
             Region::InternalRam => self.ram[(address & 0xFFFF) as usize],
             Region::InternalOpen => OPEN_MEMORY_VALUE,
             Region::Save => {
                 self.wait += u32::from(!self.model.is_colour() || self.system2.save_wait());
                 self.cartridge
-                    .read_save(address)
+                    .read_save(address, clock)
                     .unwrap_or(OPEN_MEMORY_VALUE)
             }
             Region::Rom0 | Region::Rom1 | Region::RomLinear => {
                 self.wait += u32::from(self.system.rom_wait());
                 self.cartridge
-                    .read_rom(address)
+                    .read_rom(address, clock)
                     .unwrap_or(OPEN_MEMORY_VALUE)
             }
             Region::BootRom => {
@@ -529,10 +532,10 @@ impl Bus for Board {
             }
             Region::Save => {
                 self.wait += u32::from(!self.model.is_colour() || self.system2.save_wait());
-                self.cartridge.write_save(address, value);
+                self.cartridge.write_save(address, value, clock);
             }
-            // ROM, the boot ROM and the holes ignore writes. Flash
-            // programming through the save window is plan ticket CART5.
+            // The system chip drops writes to the ROM windows, so a flash is
+            // programmed through the save window.
             Region::InternalOpen
             | Region::Rom0
             | Region::Rom1
@@ -553,7 +556,7 @@ impl Bus for Board {
             },
             PortOwner::Cartridge => self
                 .cartridge
-                .read_port(index)
+                .read_port(index, clock)
                 .unwrap_or_else(|| self.open_port()),
             PortOwner::Open => self.open_port(),
         }
@@ -563,7 +566,7 @@ impl Bus for Board {
         let index = number as u8;
         match map::port_owner(number) {
             PortOwner::Soc => self.soc_write(index, value, clock),
-            PortOwner::Cartridge => self.cartridge.write_port(index, value),
+            PortOwner::Cartridge => self.cartridge.write_port(index, value, clock),
             PortOwner::InternalEeprom => {
                 if matches!(index, port::EEPROM_DATA..=port::EEPROM_CONTROL) {
                     let part = self.eeprom_part();

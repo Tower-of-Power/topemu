@@ -294,6 +294,7 @@ copied ([CLEAN-ROOM.md](../../process/CLEAN-ROOM.md)).
 | U-5023 | Which input of the I/O controller the video controller drives | Vertical-blank interrupt |
 | U-5024 | Details of the DMA command descriptor (the channel assignment is known) | SCSI, audio |
 | U-5026 | Whether an interrupt event outlives its source | Nothing; short pulses |
+| U-5027 | What some registers of the host bridge read as | Nothing; probes at boot |
 | U-5040 | Video timing per output (VGA, NTSC, PAL): dot clocks, totals, active window | Video |
 | U-5041 | Convolution filter: weights, which depths, how it is switched | Video |
 | U-5050 | Audio codec: clock source, rates, control and status words | Audio |

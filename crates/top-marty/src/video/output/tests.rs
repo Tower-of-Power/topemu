@@ -61,6 +61,45 @@ fn registers_read_back() {
 }
 
 #[test]
+fn the_formats_do_not_depend_on_the_enable_port() {
+    use crate::video::layer::Format::{Eight, Four, Sixteen};
+    let mut output = Output::default();
+    for (value, formats) in [
+        (0x1d, [Some(Four), Some(Sixteen)]),
+        (0x17, [Some(Sixteen), Some(Four)]),
+        (0x1a, [None, None]),
+        (0x0a, [Some(Eight), None]),
+        (0x0f, [Some(Sixteen), None]),
+        (0x05, [None, None]),
+    ] {
+        control(&mut output, 0, value);
+        for enable in [0x00, 0x0f] {
+            output.write(0xfda0, enable);
+            assert_eq!(output.formats(), formats, "{value:02x}");
+        }
+    }
+}
+
+// `single-source (Geartowns)`, U-4751.
+#[test]
+fn the_enable_port_reads_back_through_the_switch() {
+    let mut output = Output::default();
+    output.write(0xfda0, 0xf6);
+    assert_eq!((output.read(0xfda2), output.read(0xfda4)), (0xff, 0x00));
+    for (value, on) in [(0xff, true), (0xfe, false), (0x01, true)] {
+        output.write(0xfda4, value);
+        assert_eq!(output.readback(), on);
+        assert_eq!(output.read(0xfda4), u8::from(on));
+        assert_eq!(output.read(0xfda2), if on { 0x06 } else { 0xff });
+        assert_eq!(output.read(0xfda0), 0xff);
+    }
+    // Port `FDA2h` takes no write.
+    let before = output;
+    output.write(0xfda2, 0x09);
+    assert_eq!(output, before);
+}
+
+#[test]
 fn a_write_reaches_the_selected_palette() {
     let mut output = Output::default();
     for (number, palette) in (1..).zip([0x00, 0x20, 0x10]) {

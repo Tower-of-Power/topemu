@@ -14,9 +14,11 @@ use crate::{
     cart::{Banks, Footer, Mapper, RtcCommand, SaveType, checksum, karnak_timer_period},
     dma::{General, Sound, SoundControl, SoundTarget},
     eeprom::{self, Command, Part, decode},
+    flash::{self, Flash},
     irq::{Controller, Kind, Source},
     keys::{self, Button, Held},
     map::{PortOwner, Region, port_owner, region, soc_port_exists},
+    rtc::{Clock, Interface},
     serial::{Baud, Control as SerialControl, Port as SerialPort, Status},
     sound::{
         HyperVoiceControl, NOISE_SEQUENCE_LENGTHS, OutputControl, Unit, noise_step, speaker_sample,
@@ -1267,4 +1269,341 @@ fn sound_blocks_are_exact() {
             assert!(single == blocks, "after a block of {size}, test {test:#x}");
         }
     }
+}
+
+// --- Cartridge clock -----------------------------------------------------
+
+const SECOND: u64 = 3_072_000;
+
+/// Runs `command` from `time` on and returns the time it is over. `bytes` go
+/// out, or are filled with what comes in.
+fn transact(rtc: &mut Interface, command: u8, bytes: &mut [u8], time: u64) -> u64 {
+    let read = RtcCommand::from_port(command).unwrap().is_read();
+    if !read && let Some(&first) = bytes.first() {
+        rtc.write_data(first, time);
+    }
+    rtc.write_command(command, time);
+    let mut time = time + 64;
+    assert_eq!(rtc.read_status(time - 1), command);
+    for at in 0..bytes.len() {
+        assert_eq!(rtc.read_status(time + 63), command, "byte {at}");
+        time += 64;
+        let busy = if at + 1 == bytes.len() { 0 } else { 0x10 };
+        assert_eq!(rtc.read_status(time), 0x80 | busy | command & 0x0F);
+        if read {
+            bytes[at] = rtc.read_data(time);
+        } else if let Some(&next) = bytes.get(at + 1) {
+            rtc.write_data(next, time);
+        }
+    }
+    if bytes.is_empty() {
+        assert_eq!(rtc.read_status(time), 0x80 | command & 0x0F);
+    }
+    time
+}
+
+fn fitted() -> Interface {
+    Interface::new(Some(Clock::default()))
+}
+
+fn date_at(rtc: &mut Interface, time: u64) -> [u8; 7] {
+    let mut bytes = [0; 7];
+    transact(rtc, 0x15, &mut bytes, time);
+    bytes
+}
+
+/// Power-on values, the power flag, and a board without the chip.
+#[test]
+fn clock_transactions() {
+    let mut rtc = fitted();
+    assert_eq!(date_at(&mut rtc, 0), [0, 1, 1, 0, 0, 0, 0]);
+    let mut configuration = [0];
+    transact(&mut rtc, 0x13, &mut configuration, 2_000);
+    assert_eq!(configuration, [0x82]);
+    transact(&mut rtc, 0x13, &mut configuration, 4_000);
+    assert_eq!(configuration, [0x02]);
+    // Only the bits that exist are kept.
+    transact(&mut rtc, 0x12, &mut [0xFF], 6_000);
+    transact(&mut rtc, 0x13, &mut configuration, 8_000);
+    assert_eq!(configuration, [0x6A]);
+    // The program may wait as long as it likes between two bytes.
+    rtc.write_command(0x17, 10_000);
+    assert_eq!(rtc.read_status(20_000), 0x97);
+    let _ = rtc.read_data(20_000);
+    assert_eq!(rtc.read_status(20_063), 0x17);
+    assert_eq!(rtc.read_status(20_064), 0x97);
+    // An invalid command ends the transaction.
+    rtc.write_command(0x1C, 20_100);
+    assert_eq!(rtc.read_status(30_000), 0x1C);
+    rtc.write_command(0x05, 30_000);
+    assert_eq!(rtc.read_status(40_000), 0x05);
+
+    let mut empty = Interface::new(None);
+    assert_eq!(date_at(&mut empty, 0), [0xFF; 7]);
+    assert!(!empty.interrupt(1_000));
+}
+
+/// Rollovers, hour modes and values that do not exist.
+#[test]
+fn clock_calendar() {
+    // Bytes written in the 24-hour mode, seconds that pass, bytes read.
+    let cases: [([u8; 7], u64, [u8; 7]); 8] = [
+        // The last second of a day in a leap February.
+        (
+            [0x24, 0x02, 0x28, 3, 0x23, 0x59, 0x59],
+            1,
+            [0x24, 0x02, 0x29, 4, 0x00, 0x00, 0x00],
+        ),
+        (
+            [0x23, 0x02, 0x28, 6, 0x23, 0x59, 0x59],
+            1,
+            [0x23, 0x03, 0x01, 0, 0x00, 0x00, 0x00],
+        ),
+        (
+            [0x99, 0x12, 0x31, 4, 0x23, 0x59, 0x58],
+            2,
+            [0x00, 0x01, 0x01, 5, 0x00, 0x00, 0x00],
+        ),
+        // Noon sets bit 7.
+        (
+            [0x05, 0x06, 0x07, 1, 0x11, 0x59, 0x59],
+            1,
+            [0x05, 0x06, 0x07, 1, 0x92, 0x00, 0x00],
+        ),
+        // Values out of range.
+        (
+            [0x1A, 0x13, 0x32, 7, 0x24, 0x60, 0x00],
+            0,
+            [0x00, 0x01, 0x01, 0, 0x00, 0x00, 0x00],
+        ),
+        // A day the month does not have.
+        (
+            [0x21, 0x04, 0x31, 2, 0x89, 0x00, 0x00],
+            0,
+            [0x21, 0x05, 0x01, 2, 0x09, 0x00, 0x00],
+        ),
+        // An impossible second stays for its second.
+        (
+            [0x21, 0x04, 0x30, 2, 0x00, 0x09, 0x7B],
+            0,
+            [0x21, 0x04, 0x30, 2, 0x00, 0x09, 0x7B],
+        ),
+        (
+            [0x21, 0x04, 0x30, 2, 0x00, 0x09, 0x7B],
+            1,
+            [0x21, 0x04, 0x30, 2, 0x00, 0x10, 0x00],
+        ),
+    ];
+    for (mut written, seconds, expected) in cases {
+        let mut rtc = fitted();
+        transact(&mut rtc, 0x12, &mut [0x40], 0);
+        transact(&mut rtc, 0x14, &mut written, 1_000);
+        let read = date_at(&mut rtc, 10_000 + seconds * SECOND);
+        assert_eq!(read, expected, "{written:02X?} + {seconds}");
+    }
+    // The 12-hour mode.
+    let mut rtc = fitted();
+    transact(&mut rtc, 0x12, &mut [0x00], 0);
+    transact(&mut rtc, 0x16, &mut [0x81, 0x05, 0x09], 1_000);
+    let mut time = [0; 3];
+    transact(&mut rtc, 0x17, &mut time, 2_000);
+    assert_eq!(time, [0x81, 0x05, 0x09]);
+    transact(&mut rtc, 0x12, &mut [0x40], 3_000);
+    transact(&mut rtc, 0x17, &mut time, 4_000);
+    assert_eq!(time, [0x93, 0x05, 0x09]);
+    // A reset clears the configuration too.
+    transact(&mut rtc, 0x10, &mut [], 5_000);
+    assert_eq!(rtc.clock.unwrap().configuration, 0);
+    assert_eq!(date_at(&mut rtc, 6_000), [0, 1, 1, 0, 0, 0, 0]);
+}
+
+/// The interrupt modes of the clock.
+#[test]
+fn clock_interrupts() {
+    let level = |rtc: &mut Interface, time| {
+        rtc.run(time);
+        rtc.interrupt(time)
+    };
+    // Power-on: 1 Hz, active while the divider bit is low.
+    let mut rtc = fitted();
+    for (time, active) in [
+        (0, true),
+        (SECOND / 2 - 1, true),
+        (SECOND / 2, false),
+        (SECOND - 1, false),
+        (SECOND, true),
+    ] {
+        assert_eq!(level(&mut rtc, time), active, "{time}");
+    }
+    // 256 Hz is bit 7 of the first byte: half a period is 6000 clocks.
+    transact(&mut rtc, 0x18, &mut [0x80, 0x00], SECOND);
+    assert!(level(&mut rtc, SECOND + 5_999));
+    assert!(!level(&mut rtc, SECOND + 6_000));
+    assert!(level(&mut rtc, SECOND + 12_000));
+
+    // Alarm at 13:01, latched until the mode is turned off. The hour needs
+    // its afternoon bit in the 24-hour mode too.
+    for (hour, rings) in [(0x93, true), (0x13, false)] {
+        let mut rtc = fitted();
+        // The power-on alarm would ring at 00:00.
+        transact(&mut rtc, 0x18, &mut [hour, 0x01], 0);
+        transact(&mut rtc, 0x12, &mut [0x60], 1_000);
+        transact(&mut rtc, 0x16, &mut [0x13, 0x00, 0x58], 2_000);
+        assert!(!level(&mut rtc, 2 * SECOND - 1));
+        assert_eq!(level(&mut rtc, 2 * SECOND), rings);
+        assert_eq!(level(&mut rtc, 100 * SECOND), rings);
+        transact(&mut rtc, 0x12, &mut [0x40], 100 * SECOND);
+        assert!(!rtc.interrupt(100 * SECOND + 200));
+    }
+
+    // Every minute; the steady mode lets go at second 30.
+    for (mode, held) in [(0x48, true), (0x4A, false)] {
+        let mut rtc = fitted();
+        transact(&mut rtc, 0x16, &mut [0x00, 0x00, 0x59], 0);
+        transact(&mut rtc, 0x12, &mut [mode], 1_000);
+        assert!(!level(&mut rtc, SECOND - 1));
+        assert!(level(&mut rtc, SECOND));
+        assert!(level(&mut rtc, 31 * SECOND - 1));
+        assert_eq!(level(&mut rtc, 31 * SECOND), held);
+        assert!(level(&mut rtc, 61 * SECOND));
+    }
+    // Command 9 fills the alarm register.
+    let mut rtc = fitted();
+    let mut bytes = [0; 2];
+    transact(&mut rtc, 0x19, &mut bytes, 0);
+    assert_eq!(bytes, [0xFF; 2]);
+    assert_eq!(rtc.clock.unwrap().alarm, [0xFF; 2]);
+}
+
+// --- Cartridge flash -----------------------------------------------------
+
+const UNLOCK: [(u32, u8); 2] = [(0xAAA, 0xAA), (0x555, 0x55)];
+
+struct FlashBench {
+    flash: Flash,
+    memory: Vec<u8>,
+    time: u64,
+}
+
+impl FlashBench {
+    fn new(protected: u16) -> Self {
+        Self {
+            flash: Flash::new(protected),
+            memory: vec![0x5A; flash::BYTES],
+            time: 0,
+        }
+    }
+    fn write(&mut self, writes: &[(u32, u8)]) {
+        for &(offset, value) in writes {
+            self.flash.write(offset, value, self.time, &mut self.memory);
+        }
+    }
+    fn command(&mut self, writes: &[(u32, u8)]) {
+        self.write(&UNLOCK);
+        self.write(writes);
+    }
+    fn erase(&mut self, last: (u32, u8)) {
+        self.command(&[(0xAAA, 0x80)]);
+        self.command(&[last]);
+    }
+    fn read(&mut self, offset: u32) -> u8 {
+        self.flash.read(offset, self.time, &mut self.memory)
+    }
+}
+
+/// Programming: status of the busy bank, the other bank, protection, the
+/// fast mode and the codes.
+#[test]
+fn flash_program() {
+    let mut bench = FlashBench::new(flash::DEVELOPMENT_PROTECTION);
+    // Address bits above 11 do not count in the unlock.
+    bench.write(&[(0x3_0AAA, 0xAA), (0x3_0555, 0x55), (0x3_0AAA, 0xA0)]);
+    bench.write(&[(0x1_2345, 0x8F)]);
+    assert_eq!([bench.read(0), bench.read(0x1_2345)], [0x44, 0x04]);
+    assert_eq!(bench.read(0x6_0000), 0x5A);
+    bench.time += 25;
+    assert_eq!(bench.read(0x1_2345), 0x0A);
+    assert!(bench.flash.is_quiet());
+    // The last 64 KiB are protected.
+    bench.command(&[(0xAAA, 0xA0), (0x7_0000, 0x00)]);
+    assert_eq!(bench.read(0x7_0000) & 0x80, 0x80);
+    bench.time += 6;
+    assert_eq!(bench.read(0x7_0000), 0x5A);
+    // The fast mode.
+    bench.command(&[(0xAAA, 0x20)]);
+    for offset in [0x100, 0x101] {
+        bench.write(&[(0, 0xA0), (offset, 0x00)]);
+        bench.time += 25;
+        assert_eq!(bench.read(offset), 0x00);
+    }
+    bench.write(&[(0, 0x90), (0, 0xF0), (0, 0xA0), (0x102, 0x00)]);
+    bench.time += 25;
+    assert_eq!(bench.read(0x102), 0x5A);
+    // Codes of the bank addressed.
+    bench.command(&[(0x7_0AAA, 0x90)]);
+    let codes = [0x6_0000, 0x6_0002, 0x6_0004, 0x7_0004].map(|at| bench.read(at));
+    assert_eq!(codes, [0x04, 0x0C, 0x00, 0x01]);
+    assert_eq!(bench.read(0), 0x5A);
+    bench.write(&[(0, 0xF0)]);
+    assert_eq!(bench.read(0x6_0000), 0x5A);
+    // A wrong second unlock byte.
+    bench.write(&[(0xAAA, 0xAA), (0x554, 0x55), (0xAAA, 0xA0), (0, 0)]);
+    bench.time += 25;
+    assert_eq!(bench.read(0), 0x5A);
+}
+
+/// Erasing: the window for more sectors, suspend and resume, a whole chip.
+#[test]
+fn flash_erase() {
+    let mut bench = FlashBench::new(flash::DEVELOPMENT_PROTECTION);
+    bench.erase((0x6_C123, 0x30));
+    assert_eq!(bench.read(0x6_C000) & 0x88, 0x00);
+    bench.time += 100;
+    bench.write(&[(0x6_E000, 0x30)]);
+    bench.time += 153;
+    assert_eq!(bench.read(0x6_C000) & 0x08, 0x00);
+    bench.time += 1;
+    // Bits 6 and 2 toggle in a sector being erased, bit 6 alone elsewhere.
+    let first = bench.read(0x6_C000);
+    assert_eq!(first & 0x88, 0x08);
+    assert_eq!(first ^ bench.read(0x6_C000), 0x44);
+    let first = bench.read(0x6_0000);
+    assert_eq!(first ^ bench.read(0x6_0000), 0x40);
+    assert_eq!(bench.read(0x0_0000), 0x5A);
+    // Suspended: the other sectors can be read and programmed.
+    bench.write(&[(0x6_0000, 0xB0)]);
+    assert_eq!(bench.read(0x6_0000), 0x5A);
+    let first = bench.read(0x6_E000);
+    assert_eq!(first & 0xF8, 0xC0);
+    assert_eq!(first ^ bench.read(0x6_E000), 0x04);
+    bench.command(&[(0xAAA, 0xA0), (0x6_0000, 0x00)]);
+    bench.time += 10 * SECOND;
+    assert_eq!(bench.read(0x6_0000), 0x00);
+    bench.write(&[(0x6_0000, 0x30)]);
+    let both = 2 * (SECOND + 0x2000 * 25);
+    bench.time += both - 1;
+    assert_eq!(bench.read(0x6_C000) & 0x80, 0x00);
+    bench.time += 1;
+    assert_eq!(bench.read(0x6_C000), 0xFF);
+    assert!(
+        bench.memory[0x6_C000..0x7_0000]
+            .iter()
+            .all(|&byte| byte == 0xFF)
+    );
+    assert_eq!([bench.memory[0x6_BFFF], bench.memory[0x7_0000]], [0x5A; 2]);
+    // Another command in the window drops the erase.
+    bench.erase((0x0_0000, 0x30));
+    bench.write(&[(0, 0xF0)]);
+    assert_eq!(bench.read(0), 0x5A);
+    // The whole chip leaves the protected sectors.
+    bench.erase((0xAAA, 0x10));
+    assert_eq!(bench.read(0) & 0x88, 0x08);
+    bench.time += 30 * SECOND;
+    assert_eq!([bench.read(0), bench.read(0x7_0000)], [0xFF, 0x5A]);
+    // A protected sector alone: status for 100 us.
+    bench.erase((0x7_0000, 0x30));
+    bench.time += 154 + 306;
+    assert_eq!(bench.read(0x7_0000) & 0x88, 0x08);
+    bench.time += 1;
+    assert_eq!(bench.read(0x7_0000), 0x5A);
 }

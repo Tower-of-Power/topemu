@@ -42,6 +42,7 @@ pub(crate) mod a8;
 pub(crate) mod gamecom;
 pub(crate) mod gb;
 pub(crate) mod gba;
+pub(crate) mod intv;
 pub(crate) mod jag;
 pub(crate) mod libretro;
 pub(crate) mod lynx;
@@ -434,6 +435,7 @@ enum Launch {
     Lynx(Box<lynx::LynxStart>),
     Gamecom(Box<gamecom::GamecomStart>),
     Odyssey2(Box<odyssey2::Odyssey2Start>),
+    Intv(Box<intv::IntvStart>),
     Jag(Box<jag::Start>),
     Ngp(Box<ngp::NgpStart>),
     NeoGeo(Box<neogeo::NeoGeoStart>),
@@ -802,6 +804,7 @@ pub(crate) fn sms_settings(
         | Family::Lynx
         | Family::Gamecom
         | Family::Odyssey2
+        | Family::Intellivision
         | Family::Snes
         | Family::Nes
         | Family::Fds
@@ -1874,6 +1877,9 @@ fn stage_bytes_with_key(
     if resolution.family == Family::Gamecom {
         return gamecom::stage(config, folders, source, key, bytes, resolution);
     }
+    if resolution.family == Family::Intellivision {
+        return intv::stage(config, folders, source, key, bytes, resolution);
+    }
     if resolution.family == Family::Lynx {
         return lynx::stage(config, folders, source, key, bytes, resolution);
     }
@@ -2539,6 +2545,10 @@ impl Staged {
                 info.region = Some(start.model_label().into());
                 info.firmware.extend(start.diagnostic_firmware());
             }
+            Launch::Intv(start) => {
+                info.region = Some(start.model_label().into());
+                info.firmware.extend(start.diagnostic_firmware());
+            }
             Launch::Lynx(lynx) => {
                 info.region = Some(lynx.model_label().into());
                 info.firmware.push(lynx.diagnostic_firmware());
@@ -2907,7 +2917,7 @@ impl Staged {
             | Launch::Jag(_)
             | Launch::Lynx(_)
             | Launch::Gamecom(_)
-            | Launch::Odyssey2(_)
+            | Launch::Intv(_)
             | Launch::Nes(_)
             | Launch::Pce(_)
             | Launch::A5200(_)
@@ -2956,6 +2966,12 @@ impl Staged {
             }),
             Launch::Gba(_) => Some(AchievementMedia::Cartridge {
                 console: AchievementConsole::GameBoyAdvance,
+                bytes: &self.bytes,
+                path_hint,
+                is_patched,
+            }),
+            Launch::Odyssey2(_) => Some(AchievementMedia::Cartridge {
+                console: AchievementConsole::Odyssey2,
                 bytes: &self.bytes,
                 path_hint,
                 is_patched,
@@ -3172,6 +3188,7 @@ impl Staged {
             | Launch::Lynx(_)
             | Launch::Gamecom(_)
             | Launch::Odyssey2(_)
+            | Launch::Intv(_)
             | Launch::A5200(_)
             | Launch::A8(_)
             | Launch::Ngp(_)
@@ -3208,6 +3225,7 @@ impl Staged {
             | Launch::Lynx(_)
             | Launch::Gamecom(_)
             | Launch::Odyssey2(_)
+            | Launch::Intv(_)
             | Launch::A5200(_)
             | Launch::A8(_)
             | Launch::Ngp(_)
@@ -3362,6 +3380,17 @@ impl Staged {
             if media.is_some() {
                 return Err(self.refusal(&io::Error::other(
                     "A Game.com cartridge cannot start with a companion disc.",
+                )));
+            }
+            return start
+                .spawn(clock, options, bytes)
+                .map(GameRuntime::new)
+                .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::Intv(start) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "An Intellivision cartridge cannot start with a companion disc.",
                 )));
             }
             return start
@@ -3717,6 +3746,9 @@ mod elf_fixture;
 #[cfg(test)]
 #[path = "../tests/support/s32x.rs"]
 pub(crate) mod mars_fixture;
+
+#[cfg(test)]
+mod identity_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

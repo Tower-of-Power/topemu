@@ -1575,6 +1575,10 @@ pub(crate) fn pad_label(slot: u8, button: Button) -> String {
         Button::Right => "D-pad right",
         Button::L => "Left shoulder",
         Button::R => "Right shoulder",
+        Button::L2 => "Left trigger",
+        Button::R2 => "Right trigger",
+        Button::L3 => "Left stick",
+        Button::R3 => "Right stick",
     };
     format!("Controller {} {position}", u16::from(slot) + 1)
 }

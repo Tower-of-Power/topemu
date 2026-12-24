@@ -507,6 +507,11 @@ mod slot_tests {
             profile: Some("profile"),
         };
         let original = slot_directory(id, "cartridge", "profile");
+        // SHA-256 of the parts in order, from a separate program.
+        assert_eq!(
+            original,
+            "cd-6220fc7eb60c2e53c878b00bf0e5b84c5056acd1ee2c173874d9eb4b852b16fd"
+        );
         id.bios.model = top_core::CdModel::Model2;
         id.bios.status = top_core::CdBiosStatus::Verified;
         assert_eq!(slot_directory(id, "cartridge", "profile"), original);

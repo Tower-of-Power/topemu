@@ -1128,6 +1128,7 @@ fn report_system(system: System) -> (&'static str, &'static str) {
         System::Atari8Bit => ("XEGS", ""),
         System::Gamecom => ("GCOM", ""),
         System::Odyssey2 => ("O2", ""),
+        System::Intellivision => ("INTV", ""),
         System::GameBoy => ("GB", "sys:gb"),
         System::GameBoyColor => ("GBC", "sys:gbc"),
         System::Gba => ("GBA", "sys:gba"),

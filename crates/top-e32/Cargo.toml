@@ -11,4 +11,4 @@ description = "Symbian E32 image structures (first-generation kernel) for TopEmu
 workspace = true
 
 [package.metadata.top-arch]
-layer = "chip"
+layer = "os"
