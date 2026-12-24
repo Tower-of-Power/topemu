@@ -63,7 +63,7 @@ pub struct Launch<'a> {
 impl Launch<'_> {
     /// A new console without a memory module.
     #[must_use]
-    pub const fn new(model: Model, rom: Box<[u8]>, now: CivilTime) -> Self {
+    pub fn new(model: Model, rom: Box<[u8]>, now: CivilTime) -> Self {
         Self {
             model,
             module_mib: 0,
@@ -112,7 +112,8 @@ impl core::error::Error for BuildError {}
 pub enum Stop {
     /// Something that is not modelled (crate note 6).
     Refused(Refused),
-    /// The host could not read the disc. The part of the step did not happen.
+    /// The host could not read the disc. The processor did not go on, but the
+    /// devices may have. The machine gives this error until a state is loaded.
     Disc(MediaFault),
     /// Emulated time has reached its end (ADR-0058 §2). The machine did not
     /// change.
@@ -271,7 +272,7 @@ impl Machine {
     /// Runs one part of a step (crate note 1).
     ///
     /// # Errors
-    /// [`Stop`]. After a refusal the machine stands inside the part and
+    /// [`Stop`]. After a disc error or a refusal the machine stands inside the part and
     /// gives the same error until a state is loaded.
     pub fn advance(&mut self) -> Result<(), Stop> {
         if let Some(fault) = &self.board.fault {
@@ -313,6 +314,10 @@ impl Machine {
     fn part(&mut self) -> Result<u32, Refusal> {
         let now = self.now().edge;
         self.board.run_devices(now);
+        if self.board.fault.is_some() {
+            // [`Self::advance`] reports it.
+            return Ok(0);
+        }
         self.board.sound.run(now);
         if let Some(power) = self.board.desktop.cuda.take_power() {
             // Crate note 22.
