@@ -27,6 +27,7 @@
 //! | [`system`] | reset, power, identification, latches, mapping and settings ports |
 //! | [`interrupt`] | interrupt lines, the two controllers, vertical interrupt |
 //! | [`timers`] | timer channels, free-running counter, second interval timer, wait port |
+//! | [`video`] | television field generator |
 //! | [`firmware`] | parts, packagings, digests |
 //!
 //! # Behaviour and quirks
@@ -120,6 +121,13 @@
 //!     clears its own, `official`; so does a mode that leaves its output low,
 //!     and it is set at power-on, both `single-source (Geartowns)`. An enable
 //!     bit lets a timeout request, and does not change it.
+//! 21. **Sync status**, port `FDA0h`. Bit 0 is one in vertical sync, the first
+//!     191 µs of the field, and bit 1 is zero in horizontal sync,
+//!     `single-source (FMT)`. The vertical interrupt rises with bit 0. The
+//!     field runs at the same rate whether the display controller is set or
+//!     stopped, `single-source (FMT)`. Horizontal sync lasts 116 video clocks,
+//!     and lines run on from one field to the next, so every second field
+//!     starts in the middle of a line, both `single-source (Geartowns)`.
 //!
 //! # Known unknowns
 //!
@@ -136,12 +144,13 @@
 //! 2. `fmtowns-tests`, commit `248c37a0`: `disc1-cpu-board/t12_memory.c`,
 //!    `disc1-cpu-board/t16_protect.c`, `disc5-pass-fail/c16_protect.c`,
 //!    `disc5-pass-fail/c313_irq.c`,
-//!    `disc2-video/t21_sync.c`, `disc1-cpu-board/t13_bus.c`,
+//!    `disc2-video/t21_sync.c`, `disc5-pass-fail/c21_sync.c`, `disc1-cpu-board/t13_bus.c`,
 //!    `disc1-cpu-board/t14_timer2.c`, `disc5-pass-fail/c14_timer2.c`,
 //!    `disc5-pass-fail/c23_irq.c`, `disc5-pass-fail/c44_drive.c`.
 //! 3. Geartowns, commit `c2fcd462`: `system/memory.cpp`,
 //!    `system/machine_profiles.h`, `system/system_control.cpp`,
-//!    `system/io.cpp`, `system/pit.cpp`, `system/pic.cpp`, the text window of `video.cpp`, the
+//!    `system/io.cpp`, `system/pit.cpp`, `system/pic.cpp`, the text window and
+//!    the sync status of `video.cpp`, the
 //!    wave window of `audio.cpp`.
 //! 4. `Marty_MiSTer`, commit `06075787`: `rtl/mainboard/towns_memmap.sv`.
 //! 5. MAME, commit `938df4c2`: `fujitsu/fmtowns.cpp`, console memory map and
@@ -170,3 +179,4 @@ pub mod memory;
 pub mod port;
 pub mod system;
 pub mod timers;
+pub mod video;
