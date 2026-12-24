@@ -1569,7 +1569,13 @@ impl Driver<'_> {
             .diagnostics
             .as_ref()
             .and_then(|_| Buttons::from_event(&event.kind));
+        let before = self.session.cut();
         self.session.core().push_event(event)?;
+        if self.session.cut().edge < before.edge {
+            // A power switch that starts the time again. The cuts of the
+            // movie before it would be taken for those after it.
+            self.movie.forget();
+        }
         if video_view && let Some(frame) = self.session.video_view_picture() {
             let frame = self.io.video.copy(frame);
             // A reprojected picture can replace a pending paced field. Its
