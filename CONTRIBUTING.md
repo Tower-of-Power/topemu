@@ -38,7 +38,7 @@ raises the MD scheduler instantiation count above baseline or increases
 than 10% must measure and report before/after `/usr/bin/time -v` wall time,
 peak RSS, and scheduler symbol counts in its description.
 
-## Registering family, chip and library crates
+## Registering family, chip, library and os crates
 
 A new folder under `crates/` or `apps/` with a `Cargo.toml` is a workspace
 member as soon as it exists. Do not add it to `members` in the root
@@ -50,13 +50,14 @@ under `crates/` or `apps/` with no `Cargo.toml` makes every Cargo command fail:
 remove what an old branch left behind.
 
 At the end of the new crate's `Cargo.toml`, add `[package.metadata.top-arch]`
-with `layer = "family"`, `layer = "chip"` or `layer = "library"`. The optional `deps` list names
+with `layer = "family"`, `layer = "chip"`, `layer = "library"` or
+`layer = "os"`. The optional `deps` list names
 allowed workspace edges beyond the foundation. A family may name only
 foundation crates, libraries, chip crates and `top-audio`, and never
 `top-core`, `top-session`, `top-runtime`, `top-ui`, `top-host-api` or
 another family in `deps`. Use the optional `foundation` list if the family needs fewer
-than the default four foundation crates. Chips and libraries may name only
-foundation crates and libraries.
+than the default four foundation crates. Chips, libraries and os crates may name
+only foundation crates and libraries in `deps`.
 
 A library is shared, pure code below the chips: data formats, parsers,
 decoders, arithmetic. It owns no clock or time domain, implements no bus,
@@ -65,6 +66,15 @@ plain state types that a chip embeds in its own saved state. A chip that uses
 one lists it: `deps = ["top-disc"]`. A chip never depends on another chip,
 even one it physically contains: the family composes the two, or the shared
 part moves into a library.
+
+An os crate is a re-implemented operating environment, such as BREW on the
+Zeebo. It is part of the core, so every core-layer source rule applies to it. It
+never names a chip, a family or a machine: what it needs from the hardware is a
+set of traits that it defines and the machine implements. A chip, a library and
+a family never name an os crate. A machine may. An os crate may name another os
+crate only when its own declaration lists it, with the key a family uses:
+`contains = ["top-<os>"]`. The list takes only other os crates and cannot form a
+cycle.
 
 Lint rows that are not a layer declaration (a `dyn` site, a debugger observer,
 an island cell, the edges of a crate outside these layers) go in
@@ -87,7 +97,7 @@ re-exports the same types.
 A `top-machine-<family>` crate declares `layer = "machine"` under
 `[package.metadata.top-arch]`. Use `deps` to name the kernel (`top-core`)
 and any hardware dependencies beyond the default foundation. Machines may
-name library, chip and family crates, and `top-audio`.
+name library, chip, family and os crates, and `top-audio`.
 
 Every crate above the machine layer (session, runtime, UI, app, content,
 front-ends and tools) depends on the assembly facade `top-systems`, never on

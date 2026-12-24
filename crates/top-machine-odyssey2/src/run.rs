@@ -2,17 +2,19 @@
 //! The console on the kernel: composition, power-on and host access at a
 //! cut (note 6 of the crate header).
 
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec::Vec};
 use core::num::NonZeroU64;
 
 use top_bus::{
     Observer,
-    av::{Field, FieldWriter, FrameSink},
+    av::{Field, FieldWriter, FrameSink, Retain},
 };
 use top_core::{
-    Composition, Exec, Execution, MachineOwner, Resource, ResourceTable, Rewind, RunOutcome,
-    System, TableKind,
+    Composition, Exec, Execution, Inspect, MachineOwner, Resource, ResourceTable, Rewind,
+    RuleMatch, RunOutcome, System, TableKind,
+    run::{StopWorkspace, run_stoppable},
 };
+use top_mcs48::Registers;
 use top_state::{
     Scratch, Slot, StateError, Synced,
     file::{self, Directory, LoadReport, MediaPolicy},
@@ -22,6 +24,7 @@ use top_time::{DomainId, Time};
 
 use crate::{
     Cartridge, CharacterRom, FieldTarget, Firmware, Key, Machine, Model, Sink,
+    debug::Stops,
     machine::timebase,
     output::{self, Batches},
     state::Scalars,
@@ -30,8 +33,6 @@ use crate::{
 /// Last cut. The sound path counts up to 44 parts per tick (note 8), and
 /// room is kept for a machine cycle.
 const MAX_CUT: u64 = u64::MAX / 44 - 0x40_0000;
-
-const CPU: u8 = 0;
 
 static TABLE: ResourceTable =
     ResourceTable::exact::<1, { Resource::Global as usize + 1 }>(|seed| {
@@ -44,7 +45,7 @@ pub(crate) const fn valid_cut(cut: Time) -> bool {
 }
 
 /// Drops the picture and the sound.
-struct Discard;
+pub(crate) struct Discard;
 
 impl Sink for Discard {
     fn half_dot(&mut self, _: u64, _: u16, _: u16, _: Option<u8>) {}
@@ -55,18 +56,6 @@ impl Machine {
     #[must_use]
     pub const fn resource_table() -> &'static ResourceTable {
         &TABLE
-    }
-
-    /// Runs whole machine cycles to the target of the pass.
-    fn advance<X: Exec>(&mut self, exec: &mut Execution<'_, X>, sink: &mut impl Sink) {
-        while self.now() < exec.target() {
-            exec.count(|counters| {
-                counters.masters[usize::from(CPU)].steps += 1;
-                counters.masters[usize::from(CPU)].cycles += 1;
-            });
-            self.cycle(sink);
-        }
-        self.finish_sound(sink);
     }
 }
 
@@ -191,9 +180,25 @@ pub trait Odyssey2Ext {
     /// Refuses a provisional machine.
     fn odyssey2_reset(&mut self) -> Result<(), StateError>;
 
+    /// Replaces the cartridge's ROM patches, given by offset in the dump.
+    /// Returns `false`, with the old patches in place, for an offset outside
+    /// the dump or a provisional machine. Patches are no part of the state
+    /// or of the launch identity.
+    fn odyssey2_replace_rom_patches(&mut self, writes: &[(usize, u8)]) -> bool;
+
+    /// Writes bytes of the block that [`Machine::ram`] reads, without a bus
+    /// access.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine.
+    fn odyssey2_apply_ram_patches(
+        &mut self,
+        writes: impl Iterator<Item = (u8, u8)>,
+    ) -> Result<(), StateError>;
+
     /// Runs to the first cut at or after `target` and delivers the picture
-    /// and the sound of the interval (notes 7 and 8). Stops of a debugger are
-    /// not supported yet.
+    /// and the sound of the interval (notes 7 and 8). An observer sees the
+    /// events of [`crate::debug`], and cannot stop the run.
     fn run_odyssey2_with_output<X: Exec>(
         &mut self,
         exec: &mut X,
@@ -203,6 +208,27 @@ pub trait Odyssey2Ext {
     ) -> RunOutcome<<X::Obs as Observer>::Reason>
     where
         X::Obs: Rewind;
+
+    /// Runs to the first cut at or after `target` or to an earlier stop that
+    /// the observer asks for, and delivers the picture and the sound of the
+    /// interval that is kept ([`crate::debug`]).
+    fn run_odyssey2_stoppable<O, R, S>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        workspace: StopWorkspace<'_, Machine>,
+        output: &mut S,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+        S: Retain;
+
+    /// Replaces the processor's registers and internal RAM, for a debugger.
+    /// The port latches of the board do not follow.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine and registers the part cannot hold.
+    fn odyssey2_edit_cpu(&mut self, registers: &Registers) -> Result<(), StateError>;
 
     /// The interval from the cut to the next field boundary, or `None` at
     /// the end of the time grid.
@@ -272,6 +298,28 @@ impl Odyssey2Ext for System<Odyssey2> {
         })
     }
 
+    fn odyssey2_replace_rom_patches(&mut self, writes: &[(usize, u8)]) -> bool {
+        let mut access = self.access(&owner::KEY);
+        if access.canonical().is_err() {
+            return false;
+        }
+        access.with_auxiliary(|machine| machine.replace_rom_patches(writes))
+    }
+
+    fn odyssey2_apply_ram_patches(
+        &mut self,
+        writes: impl Iterator<Item = (u8, u8)>,
+    ) -> Result<(), StateError> {
+        let mut access = self.access(&owner::KEY);
+        access.canonical()?;
+        access.drive(|machine| {
+            for (address, value) in writes {
+                machine.set_ram(address, value);
+            }
+        });
+        Ok(())
+    }
+
     fn run_odyssey2_with_output<X: Exec>(
         &mut self,
         exec: &mut X,
@@ -283,6 +331,35 @@ impl Odyssey2Ext for System<Odyssey2> {
         X::Obs: Rewind,
     {
         run_with_output(self, exec, target, recovery, output)
+    }
+
+    fn run_odyssey2_stoppable<O, R, S>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        workspace: StopWorkspace<'_, Machine>,
+        output: &mut S,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+        S: Retain,
+    {
+        let Some(target) = Odyssey2::normalize_target(self.machine(), target) else {
+            return RunOutcome::InvalidTarget;
+        };
+        run_stoppable(
+            self,
+            &owner::KEY,
+            inspect,
+            target,
+            workspace,
+            &mut Stops { output },
+        )
+    }
+
+    fn odyssey2_edit_cpu(&mut self, registers: &Registers) -> Result<(), StateError> {
+        self.access(&owner::KEY)
+            .admit(|machine| machine.cpu.restore(registers))
     }
 
     fn odyssey2_field_target(&self) -> Option<FieldTarget> {

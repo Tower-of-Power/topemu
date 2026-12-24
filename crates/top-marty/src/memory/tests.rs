@@ -44,6 +44,18 @@ pub(crate) fn memory() -> Memory {
     Memory::new(roms)
 }
 
+/// The font port at a row of a character.
+fn glyph(code: u16, row: usize) -> Glyph {
+    let mut m = memory();
+    let [high, low] = code.to_be_bytes();
+    m.write_font_register(0x14, high, false);
+    m.write_font_register(0x15, low, false);
+    for _ in 0..row {
+        m.read_font_register(0x17, false);
+    }
+    m.latches.glyph
+}
+
 fn read(memory: &Memory, address: u32) -> u8 {
     memory.read(address, false, &mut Log::default()) as u8
 }
@@ -269,6 +281,108 @@ fn fonts_cover_the_text_window() {
 // The even byte: `single-source (FMT)`. The zero above it and the odd byte
 // cycles: `single-source (Geartowns)`.
 #[test]
+fn the_font_port_steps_through_the_rows() {
+    let mut m = memory();
+    let font = |offset| pattern(Part::Font, offset);
+    // The first kanji of the code. Bit 7 of its high byte is ignored.
+    m.write_font_register(0x14, 0xb0, false);
+    m.write_font_register(0x15, 0x21, false);
+    for row in (0..16).chain(0..3) {
+        let place = 0x401 * 32 + row * 2;
+        assert_eq!(m.read_font_register(0x14, false), 0x80);
+        // Only a read of the right byte steps.
+        for _ in 0..2 {
+            assert_eq!(m.read_font_register(0x16, false), font(place));
+            assert_eq!(m.peek_font_register(0x17, false), font(place + 1));
+        }
+        assert_eq!(m.read_font_register(0x17, false), font(place + 1));
+    }
+    // A write steps too. The high byte keeps the row, and the low byte starts
+    // the character again.
+    m.write_font_register(0x17, 0, false);
+    m.write_font_register(0x14, 0x31, false);
+    assert_eq!(m.read_font_register(0x16, false), font(0x421 * 32 + 4 * 2));
+    m.write_font_register(0x15, 0x22, false);
+    assert_eq!(m.read_font_register(0x16, false), font(0x422 * 32));
+    // A write to the left half does nothing.
+    m.read_font_register(0x17, false);
+    let before = m.latches;
+    m.write_font_register(0x16, 0xff, false);
+    assert_eq!(m.latches, before);
+    // The rest of the block is not the font's.
+    for offset in (0..0x14).chain([0x15, 0x18]).chain(0x19..0x80) {
+        let before = m.latches;
+        assert_eq!(m.read_font_register(offset, false), 0xff, "{offset:x}");
+        if !matches!(offset, 0x15 | 0x19) {
+            m.write_font_register(offset, 0xff, false);
+        }
+        assert_eq!(m.latches, before);
+    }
+}
+
+// `single-source (Geartowns)`, U-4751.
+#[test]
+fn the_font_registers_read_back() {
+    let mut m = memory();
+    m.write_font_register(0x14, 0xb1, false);
+    m.write_font_register(0x15, 0xa2, false);
+    m.write_font_register(0x19, 0xff, false);
+    for _ in 0..5 {
+        m.read_font_register(0x17, false);
+    }
+    let registers = [(0x19, 0x01), (0x1c, 0x31), (0x1d, 0xa2), (0x1e, 0x05)];
+    let before = m.latches;
+    for (offset, value) in registers {
+        assert_eq!(m.read_font_register(offset, true), value, "{offset:x}");
+        assert_eq!(m.read_font_register(offset, false), 0xff, "{offset:x}");
+    }
+    // The switch changes no other register.
+    for offset in (0..0x80).filter(|&offset| registers.iter().all(|r| r.0 != offset)) {
+        let read = |readback| m.peek_font_register(offset, readback);
+        assert_eq!(read(true), read(false), "{offset:x}");
+    }
+    // The code takes no write here, and the row takes one with the switch on.
+    m.write_font_register(0x1c, 0x55, true);
+    m.write_font_register(0x1d, 0x55, true);
+    m.write_font_register(0x1e, 0x0a, false);
+    assert_eq!(m.latches, before);
+    m.write_font_register(0x1e, 0xfa, true);
+    assert_eq!(m.read_font_register(0x1e, true), 0x0a);
+    let glyph = m.latches.glyph;
+    assert_eq!(glyph.place(), before.glyph.place() + 5 * 2);
+    m.write_font_register(0x19, 0xfe, true);
+    assert_eq!(m.read_font_register(0x19, true), 0x00);
+}
+
+#[test]
+fn the_font_window_has_a_register() {
+    let mut m = memory();
+    for (value, on) in [(0xff, true), (0xfe, false), (0x01, true)] {
+        m.write_font_register(0x19, value, false);
+        assert_eq!(m.latches.font_window, on);
+    }
+}
+
+#[test]
+fn the_written_flag_clears_when_it_is_read() {
+    let mut m = memory();
+    // Text memory and kanji memory, and the same bytes at their own address.
+    for (address, flag) in [
+        (0x0c_8000, 0xff),
+        (0x0c_9fff, 0xff),
+        (0x0c_a000, 0xff),
+        (0x0c_afff, 0xff),
+        (0x0c_b000, 0),
+        (0xc0_0000, 0),
+    ] {
+        write(&mut m, address, 1);
+        let _ = read(&m, address);
+        assert_eq!(m.take_text_written(), flag, "{address:x}");
+        assert_eq!(m.take_text_written(), 0);
+    }
+}
+
+#[test]
 fn wave_memory_is_on_the_low_lane() {
     let mut m = memory();
     let mut log = Log::default();
@@ -321,13 +435,16 @@ fn processor_reset_shows_the_rom_again() {
         protect_vector: true,
         font_window: true,
         text_written: true,
+        glyph: glyph(0x3441, 5),
     };
     latches.processor_reset();
     let mut expected = Latches::POWER_ON;
     expected.switches.backup_protect = 6;
     expected.protect_vector = true;
     expected.text_written = true;
+    expected.glyph = latches.glyph;
     assert_eq!(latches, expected);
+    assert_eq!(latches.glyph, glyph(0x3441, 5));
 }
 
 #[test]
@@ -373,6 +490,7 @@ fn state_round_trip_keeps_every_memory_and_latch() {
         protect_vector: true,
         font_window: true,
         text_written: true,
+        glyph: glyph(0x3441, 5),
     };
     let mut source = memory();
     for (i, address) in ends.into_iter().enumerate() {

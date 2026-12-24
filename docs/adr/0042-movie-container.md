@@ -2,7 +2,10 @@
 # ADR-0042 — One movie container: recording, replay and the active-entry list
 
 - Status: Accepted. Amended 2026-12-23 in §2.3: no section count, and in §2.4:
-  the class of an option's value
+  the class of an option's value. Notes of 2026-12-24 in §2.4: what `DiscIndex`
+  counts, and the clock keys, amended by [ADR-0069](0069-session-clock.md).
+  Amended 2026-12-24 in §2.4 by [ADR-0070](0070-save-media.md): what the seat
+  digests take of save data
 - Date: 2026-12-23
 - Deciders: owner, delegated to the architecture guardian, who approved the
   direction, named seven points (revision 2) and accepted revision 3 on
@@ -423,6 +426,10 @@ entry    := id:text kind:u8 class:u8 value:text default:u8 digests:list(32)
   list means all of them, which is the case of every seat with one console.
   §2.12 says why a fused session is written this way.
 - `media` and `firmware` are ordered. `DiscIndex` events index `media`.
+  *Note, 2026-12-24 ([ADR-0066](0066-content-identity-and-media-list.md) §2.6):
+  `DiscIndex n` is the n-th medium of role `disc`, counting from zero, and not
+  the n-th of the whole list. The two are the same for a list of discs only, and
+  no movie written before this note holds another kind of list with a disc.*
   `scheme` says what the digest is: 1 for SHA-256 of the image bytes as
   loaded, 2 for the fingerprint the family already binds into its state
   identity (a disc's table-of-contents fingerprint, for example).
@@ -449,6 +456,11 @@ entry    := id:text kind:u8 class:u8 value:text default:u8 digests:list(32)
   for it and a `boot` pair where it has none. Wall-clock
   values that arrive later are host events already
   (`crates/top-host-api/src/lib.rs`, `GbRtcStart`, `GbRtcAdvance`).
+
+  *Note, 2026-12-24 (architecture guardian, [ADR-0069](0069-session-clock.md) §6):* the
+  clock seed is the same two keys for every family, `clock.start` and
+  `clock.away.<role>`. A later change of a clock is the event `Clock` (wire
+  tag 45); the two Game Boy events named above retire.
 - `entries` is the **active-entry list** (#175):
 
   | Field | Content |
@@ -559,9 +571,22 @@ entry    := id:text kind:u8 class:u8 value:text default:u8 digests:list(32)
   - `law`: the first 16 bytes of SHA-256 of the encoded `law`;
   - `media`: SHA-256 of, for each console in order, its encoded `media`
     list, its encoded `firmware` list and, for each durable image, its
-    encoded `role` and its `sha256` (not its bytes);
+    encoded `role` (see the amendment below);
   - `options`: SHA-256 of the encoded entries that bind, then for each
-    console in order its encoded `boot` and `ports`.
+    console in order its encoded `boot` and `ports`, without the
+    `unit@<path>` pairs of `boot`.
+
+    *Note, 2026-12-24 (architecture guardian, [ADR-0069](0069-session-clock.md) M2):* a
+    seat digest names what a state cannot carry or check by itself. So the
+    `boot` keys that begin with `clock.` and the entry of the clock option
+    are left out here. A movie still compares them one by one.
+
+  *Amended 2026-12-24 (ADR-0070 M5).* `media` also took the `sha256` of each
+  durable image, so a bench file stopped loading as soon as one of its games
+  had saved. A seat digest names what a state cannot carry or check by itself.
+  The save bytes are in the state, and a load compares the units that the
+  `unit@<path>` pairs name. A movie still binds every row of `durable` and
+  `boot`. The code follows in step 13 of ADR-0070.
 
   `top-workbench` has no SHA-256 and takes none: its decoder checks the
   grammar and the seat count only. `top_runtime::movie` recomputes the three

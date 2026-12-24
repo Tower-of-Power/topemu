@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::{vec, vec::Vec};
-use top_core::intv::{LEFT, Model, RIGHT, VideoStandard};
-use top_host_api::ControlError;
+use top_core::intv::{Contacts, LEFT, Model, RIGHT, VideoStandard};
+use top_host_api::{ControlError, DeviceInput, DevicePath, keys::KeySet};
 
 use super::*;
 
@@ -100,10 +100,6 @@ fn event(session: &mut IntvSession, kind: HostEventKind) -> Result<(), EventErro
     session.push_event(HostEvent { at: None, kind })
 }
 
-fn pad(port: u32, buttons: u16) -> HostEventKind {
-    HostEventKind::Pad { port, buttons }
-}
-
 /// The ports as the program saw them, closed lines set.
 fn seen(session: &IntvSession) -> [u16; 2] {
     let ram = session.system().machine().board().ram();
@@ -137,33 +133,9 @@ fn a_field_has_a_picture_and_its_sound() {
 }
 
 #[test]
-fn every_contact_of_both_controllers_has_an_event() {
+fn every_key_of_both_controllers_has_an_event() {
     let mut session = session();
     for port in 0..2 {
-        // Pad bits: up, right, down, left and what lies between; Y, X, B, A.
-        for (buttons, expected) in [
-            (0x010, 0x04),
-            (0x090, 0x16),
-            (0x080, 0x02),
-            (0x0a0, 0x13),
-            (0x020, 0x01),
-            (0x060, 0x19),
-            (0x040, 0x08),
-            (0x050, 0x1c),
-            (0x030, 0x00),
-            (0x0c0, 0x00),
-            (0x002, 0xa0),
-            (0x200, 0xa0),
-            (0x001, 0x60),
-            (0x100, 0xc0),
-        ] {
-            event(&mut session, pad(port, buttons)).unwrap();
-            run(&mut session);
-            let mut lines = [0; 2];
-            lines[port as usize] = expected;
-            assert_eq!(seen(&session), lines, "port {port}, {buttons:#x}");
-        }
-        event(&mut session, pad(port, 0)).unwrap();
         for (key, expected) in [
             0x81, 0x41, 0x21, 0x82, 0x42, 0x22, 0x84, 0x44, 0x24, 0x88, 0x48, 0x28,
         ]
@@ -179,20 +151,212 @@ fn every_contact_of_both_controllers_has_an_event() {
         let rows = [0; 4];
         event(&mut session, HostEventKind::AtariKeypad { port, rows }).unwrap();
     }
-    assert_eq!(event(&mut session, pad(2, 0)), Err(EventError::Unsupported));
+    let rows = [0; 4];
+    let missing = HostEventKind::AtariKeypad { port: 2, rows };
+    assert_eq!(event(&mut session, missing), Err(EventError::Unsupported));
 }
 
 #[test]
-fn the_pad_and_the_keypad_share_one_unit() {
+fn the_buttons_and_the_keypad_share_one_unit() {
     let mut session = session();
     let rows = [0, 0b010, 0, 0];
     event(&mut session, HostEventKind::AtariKeypad { port: 0, rows }).unwrap();
-    event(&mut session, pad(0, 1)).unwrap();
+    event(&mut session, hand(0, [0, 0], 1)).unwrap();
     run(&mut session);
     let held = session.system().machine().board().controllers;
     assert_eq!((held[LEFT].keys, held[LEFT].actions), (1 << 4, 1 << 1));
     assert_eq!(held[RIGHT], Contacts::RELEASED);
     assert_eq!(seen(&session), [0x42 | 0x60, 0]);
+}
+
+fn hand(port: u32, [x, y]: [i32; 2], actions: u32) -> HostEventKind {
+    HostEventKind::Device {
+        path: DevicePath::port(port),
+        input: DeviceInput {
+            actions,
+            axes: [x, y, 0, 0, 0, 0, 0, 0],
+        },
+    }
+}
+
+#[test]
+fn the_declared_device_reaches_all_sixteen_directions() {
+    let mut session = session();
+    // From north, clockwise.
+    let lines = [
+        0x04, 0x14, 0x16, 0x06, 0x02, 0x12, 0x13, 0x03, 0x01, 0x11, 0x19, 0x09, 0x08, 0x18, 0x1c,
+        0x0c,
+    ];
+    let edge = [
+        [0, -127],
+        [49, -117],
+        [90, -90],
+        [117, -49],
+        [127, 0],
+        [117, 49],
+        [90, 90],
+        [49, 117],
+        [0, 127],
+        [-49, 117],
+        [-90, 90],
+        [-117, 49],
+        [-127, 0],
+        [-117, -49],
+        [-90, -90],
+        [-49, -117],
+    ];
+    for port in 0..2 {
+        for (at, expected) in edge.into_iter().zip(lines) {
+            event(&mut session, hand(port, at, 0)).unwrap();
+            run(&mut session);
+            assert_eq!(seen(&session)[port as usize], expected, "{port}, {at:?}");
+        }
+        for (actions, expected) in [(1 << 1, 0xa0), (1, 0x60), (1 << 8, 0xc0), (0, 0)] {
+            event(&mut session, hand(port, [0, 0], actions)).unwrap();
+            run(&mut session);
+            assert_eq!(seen(&session)[port as usize], expected, "{actions:#x}");
+        }
+    }
+}
+
+#[test]
+fn a_device_sample_is_checked_and_leaves_the_keys() {
+    let mut session = session();
+    run(&mut session);
+    let rows = [0, 0b010, 0, 0];
+    event(&mut session, HostEventKind::AtariKeypad { port: 0, rows }).unwrap();
+    event(&mut session, hand(0, [127, 0], 1)).unwrap();
+    let held = Contacts {
+        keys: 1 << 4,
+        actions: 1 << 1,
+        disc: 5,
+    };
+    let state = |session: &IntvSession| session.device_state(DevicePath::port(0)).unwrap();
+    let input = state(&session);
+    assert_eq!((input.actions, input.axes[0], input.axes[1]), (1, 127, 0));
+
+    let pad = HostEventKind::Pad {
+        port: 0,
+        buttons: 1,
+    };
+    assert_eq!(event(&mut session, pad), Err(EventError::Unsupported));
+    let cut = session.cut();
+    for (kind, at, error) in [
+        (hand(2, [0, 0], 0), cut, EventError::Unsupported),
+        (hand(0, [128, 0], 0), cut, EventError::Refused),
+        (hand(0, [0, 0], 1 << 9), cut, EventError::Refused),
+        (
+            hand(0, [0, 0], 0),
+            Time {
+                edge: cut.edge + 1,
+                ..cut
+            },
+            EventError::Refused,
+        ),
+        (
+            hand(0, [0, 0], 0),
+            Time {
+                edge: cut.edge - 1,
+                ..cut
+            },
+            EventError::Past,
+        ),
+    ] {
+        let at = Some(at);
+        assert_eq!(session.push_event(HostEvent { at, kind }), Err(error));
+    }
+    assert_eq!(session.system().machine().board().controllers[LEFT], held);
+
+    // What the machine held comes back with a state, and the next event of one
+    // kind does not bring back what the other kind held after the save.
+    let bytes = session.save_bytes(StateContext::File).unwrap();
+    let rows = [0; 4];
+    event(&mut session, HostEventKind::AtariKeypad { port: 0, rows }).unwrap();
+    session.load_bytes(StateContext::File, &bytes).unwrap();
+    assert_eq!(state(&session), input);
+    event(&mut session, hand(0, [127, 0], 1)).unwrap();
+    assert_eq!(session.system().machine().board().controllers[LEFT], held);
+}
+
+#[test]
+fn both_key_events_hold_the_same_keys() {
+    let mut session = session();
+    run(&mut session);
+    for port in 0..2 {
+        let path = DevicePath::port(port);
+        // Every key, and every pair of keys.
+        for (first, second) in (0..12_u8).flat_map(|first| (first..12).map(move |key| (first, key)))
+        {
+            // The disc and a button stay as they are.
+            event(&mut session, hand(port, [90, 90], 1)).unwrap();
+            let held = session.device_state(path);
+            let down = KeySet::EMPTY.with(first).with(second);
+            event(&mut session, HostEventKind::Keys { path, down }).unwrap();
+            assert_eq!(session.key_state(path), Some(down));
+            let declared = session.state_hash().unwrap();
+            let none = KeySet::EMPTY;
+            event(&mut session, HostEventKind::Keys { path, down: none }).unwrap();
+            assert_ne!(session.state_hash().unwrap(), declared);
+
+            let mut rows = [0; 4];
+            for key in [first, second] {
+                rows[usize::from(key / 3)] |= 1 << (key % 3);
+            }
+            event(&mut session, HostEventKind::AtariKeypad { port, rows }).unwrap();
+            assert_eq!(session.state_hash().unwrap(), declared, "{first}, {second}");
+            assert_eq!(session.device_state(path), held);
+
+            // The declared event replaces what the older one held.
+            let rows = [7; 4];
+            event(&mut session, HostEventKind::AtariKeypad { port, rows }).unwrap();
+            assert_ne!(session.state_hash().unwrap(), declared);
+            event(&mut session, HostEventKind::Keys { path, down }).unwrap();
+            assert_eq!(session.state_hash().unwrap(), declared, "{first}, {second}");
+        }
+    }
+}
+
+#[test]
+fn a_set_of_keys_is_checked_and_comes_back_with_a_state() {
+    let mut session = session();
+    run(&mut session);
+    let path = DevicePath::port(1);
+    let keys = |path, down| HostEventKind::Keys { path, down };
+    let down = KeySet::EMPTY.with(9).with(11);
+    event(&mut session, keys(path, down)).unwrap();
+    run(&mut session);
+    // Clear and Enter, ORed by the machine.
+    assert_eq!(seen(&session), [0, 0x88 | 0x28]);
+
+    let cut = session.cut();
+    let later = Time {
+        edge: cut.edge + 1,
+        ..cut
+    };
+    for (kind, at, error) in [
+        (keys(path, down.with(12)), cut, EventError::Refused),
+        (keys(path, down), later, EventError::Refused),
+        (
+            keys(DevicePath::port(2), down),
+            cut,
+            EventError::Unsupported,
+        ),
+        (
+            keys(DevicePath::CONSOLE, down),
+            cut,
+            EventError::Unsupported,
+        ),
+    ] {
+        let at = Some(at);
+        assert_eq!(session.push_event(HostEvent { at, kind }), Err(error));
+    }
+    assert_eq!(session.key_state(path), Some(down));
+
+    let bytes = session.save_bytes(StateContext::File).unwrap();
+    event(&mut session, keys(path, KeySet::EMPTY)).unwrap();
+    session.load_bytes(StateContext::File, &bytes).unwrap();
+    assert_eq!(session.key_state(path), Some(down));
+    assert_eq!(session.key_state(DevicePath::port(0)), Some(KeySet::EMPTY));
 }
 
 #[test]
@@ -202,25 +366,26 @@ fn an_event_acts_at_the_cut_only() {
     let cut = session.cut();
     let at = |edge| HostEvent {
         at: Some(Time { edge, ..cut }),
-        kind: pad(0, 1),
+        kind: hand(0, [0, 0], 1),
     };
     assert_eq!(session.push_event(at(cut.edge - 1)), Err(EventError::Past));
-    assert_eq!(
-        session.push_event(at(cut.edge + 1)),
-        Err(EventError::Unsupported)
-    );
+    let later = session.push_event(at(cut.edge + 1));
+    assert_eq!(later, Err(EventError::Refused));
     let foreign = HostEvent {
         at: Some(Time::odyssey2(cut.edge)),
-        kind: pad(0, 1),
+        kind: hand(0, [0, 0], 1),
     };
-    assert_eq!(session.push_event(foreign), Err(EventError::Unsupported));
+    assert_eq!(session.push_event(foreign), Err(EventError::Refused));
     // Nothing refused was kept.
-    assert_eq!(event(&mut session, pad(2, 1)), Err(EventError::Unsupported));
+    assert_eq!(
+        event(&mut session, hand(2, [0, 0], 1)),
+        Err(EventError::Unsupported)
+    );
     run(&mut session);
     assert_eq!(seen(&session), [0, 0]);
     let now = HostEvent {
         at: Some(session.cut()),
-        kind: pad(0, 1),
+        kind: hand(0, [0, 0], 1),
     };
     assert_eq!(session.push_event(now), Ok(()));
     run(&mut session);
@@ -237,7 +402,7 @@ fn a_state_continues_the_run_it_was_saved_in() {
         run(&mut session);
     }
     let bytes = session.save_bytes(StateContext::File).unwrap();
-    event(&mut session, pad(1, 1)).unwrap();
+    event(&mut session, hand(1, [0, 0], 1)).unwrap();
     let (_, picture, sound) = run(&mut session);
     let changed = session.state_hash().unwrap();
     session.load_bytes(StateContext::File, &bytes).unwrap();
@@ -246,7 +411,7 @@ fn a_state_continues_the_run_it_was_saved_in() {
     run(&mut session);
     assert_eq!(seen(&session), [0, 0]);
     session.load_bytes(StateContext::File, &bytes).unwrap();
-    event(&mut session, pad(1, 1)).unwrap();
+    event(&mut session, hand(1, [0, 0], 1)).unwrap();
     let again = run(&mut session);
     assert_eq!(session.state_hash().unwrap(), changed);
     assert!(again.1 == picture && (again.2.0, again.2.1) == (sound.0, sound.1));
@@ -265,7 +430,7 @@ fn the_button_resets_the_processor_and_the_switch_everything() {
     for _ in 0..3 {
         run(&mut session);
     }
-    event(&mut session, pad(0, 1)).unwrap();
+    event(&mut session, hand(0, [0, 0], 1)).unwrap();
     let (cut, counted) = (session.cut(), count(&session));
     assert!(counted > 0);
     session.reset(ResetKind::Soft).unwrap();

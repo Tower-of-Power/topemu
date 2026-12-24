@@ -47,6 +47,7 @@ pub mod diagnostic;
 pub mod guest;
 mod line;
 pub mod observe;
+mod path;
 pub mod pce_observe;
 pub mod pcfx_events;
 mod record;
@@ -56,6 +57,7 @@ pub mod telemetry;
 
 pub use device::{DeviceError, HackSet};
 pub use line::{EdgeRule, Filter, Received, Receiver, Receiving};
+pub use path::DevicePath;
 pub use record::{Cost, RecordPhase, Transaction};
 
 use top_state::{pod_enum, pod_struct};

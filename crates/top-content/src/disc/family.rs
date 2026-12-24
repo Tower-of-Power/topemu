@@ -255,7 +255,7 @@ pub enum DiscFamily {
 }
 
 impl DiscFamily {
-    const ALL: [Self; 6] = [
+    const ALL: &'static [Self] = &[
         Self::Sega,
         Self::NeoGeoCd,
         Self::Tdo,
@@ -315,10 +315,7 @@ impl DiscCandidates {
     /// Construct the canonical set of all disc families.
     #[must_use]
     pub const fn all() -> Self {
-        Self {
-            items: DiscFamily::ALL,
-            len: DiscFamily::ALL.len(),
-        }
+        Self::from_slice(DiscFamily::ALL)
     }
 
     const fn from_bits(bits: u128) -> Self {

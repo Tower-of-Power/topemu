@@ -618,6 +618,8 @@ fn a_capture_replays_into_empty_memory() {
         pipeline.rasterizer = top_rdp::Rasterizer::default();
         let mut capture = Capture::new(&pipeline);
         for words in after {
+            // The time since the command before.
+            pipeline.rasterizer.noise.pass(1000);
             capture.execute(&mut pipeline, words, &mut ram);
         }
         let bytes = capture.into_bytes();
@@ -628,7 +630,7 @@ fn a_capture_replays_into_empty_memory() {
             match record.expect("a whole record") {
                 Record::Command { words, length } => found.push(words[..length].to_vec()),
                 Record::Block { address, .. } => touched.push(address as usize),
-                Record::TextureMemory(_) => {}
+                Record::TextureMemory(_) | Record::Noise(_) => {}
             }
         }
         assert_eq!(found[found.len() - after.len()..], *after);
@@ -659,8 +661,8 @@ fn a_damaged_capture_is_refused() {
     };
     assert_eq!(error(b"NOPE\x01"), CaptureError::NotACapture);
     assert_eq!(error(b"TRDP"), CaptureError::Short);
-    assert_eq!(error(b"TRDP\x02"), CaptureError::Version(2));
-    assert_eq!(error(b"TRDP\x01\x09"), CaptureError::Kind(9));
+    assert_eq!(error(b"TRDP\x01"), CaptureError::Version(1));
+    assert_eq!(error(b"TRDP\x02\x09"), CaptureError::Kind(9));
     assert_eq!(error(&bytes[..bytes.len() - 1]), CaptureError::Short);
 }
 
@@ -683,7 +685,9 @@ fn a_primitive_can_stop_after_each_line() {
                     clocks += parts.execute(words, &mut other);
                     continue;
                 }
-                clocks += top_rdp::cost::command(Opcode::decode(words[0]));
+                let cost = top_rdp::cost::command(Opcode::decode(words[0]));
+                rasterizer.noise.pass(u64::from(cost));
+                clocks += cost;
                 while let Some(line) = rasterizer.step(attributes, tmem, &mut other) {
                     clocks += line;
                     // What a saved state keeps.

@@ -13,6 +13,8 @@
 //!   running DPC+, CDF, CDFJ and CDFJ+ drivers (M-A26 phase 6, epic #317).
 //! - Game Boy Advance (ARM7TDMI, `ARMv4T`) when M-GBA lands (epic #458).
 //! - 3DO (ARM60, `ARMv3`, big-endian) and the SNES ST018 as later variants (epics #422, #353).
+//! - The sound chip of the Sega Dreamcast (ARM7DI, `ARMv3`, little-endian; epic #2829): the
+//!   configuration in [`arm7di`].
 //!
 //! # Crate name and sharing (read first)
 //!
@@ -30,6 +32,7 @@
 //! module     scope                                              owner / extends
 //! armv3      ARM60 (ARMv3, big-endian): ISA delta, 2-bit Booth   shared. 3DO S-ARM60 #436;
 //!            MUL/MLA, bus timing, board strapping, BE lane map   SNES ST018 reuses LE variant
+//! arm7di     ARM7DI: the armv3 core as the Dreamcast AICA has it  shared
 //! armv4t     ARM7TDMI-S: ARM + Thumb ISA, cycle timing, bus      shared. M-GBA S-GBA-CPU #464
 //!            cycle contract, exceptions                           appends GBA-specific sections
 //! cpu, arm,  the implementation of armv4t: state, banking,       shared; no cartridge knowledge
@@ -97,6 +100,7 @@
 
 mod alu;
 mod arm;
+pub mod arm7di;
 pub mod armv3;
 pub mod armv4t;
 pub mod bus;

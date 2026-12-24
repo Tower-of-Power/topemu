@@ -5,10 +5,8 @@
 use alloc::boxed::Box;
 
 use crate::{CdMedia, Frame, MediaFault, SectorKind};
-use top_huc6272::{
-    bus::ScsiBus,
-    scsi::{CdDisc, CdDrive, DriveOutput, SectorRead, Track},
-};
+use top_huc6272::scsi::{CdDisc, CdDrive, DriveOutput, SectorRead};
+use top_scsi::{bus::ScsiBus, cd::Track};
 
 pub(super) struct Drive {
     pub chip: CdDrive,

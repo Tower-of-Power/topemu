@@ -273,6 +273,55 @@ mod tests {
         );
     }
 
+    /// `ContentId::digest` has its own vectors (ADR-0066 K3) and does not
+    /// follow this format. If a new container version changes the encoding,
+    /// this test goes and the vectors stay.
+    #[test]
+    fn a_content_list_is_encoded_like_the_media_of_a_movie() {
+        use top_content::{ContentId, MediumId, MediumScheme, Profile};
+        let rows = [
+            ("cartridge", MediumScheme::Sha256, [1; 32], 5),
+            ("disc", MediumScheme::Fingerprint, [2; 32], 1 << 40),
+        ];
+        let profile = Profile::from_key("sega.mcd").unwrap();
+        let content = ContentId {
+            profile,
+            media: rows
+                .map(|(role, scheme, digest, size)| MediumId {
+                    role: role.into(),
+                    scheme,
+                    digest,
+                    size,
+                })
+                .into(),
+        };
+        let mut seat = row();
+        seat.consoles = vec![top_workbench::Console {
+            media: rows
+                .map(|(role, scheme, digest, size)| top_workbench::Medium {
+                    role: role.into(),
+                    scheme: match scheme {
+                        MediumScheme::Sha256 => top_workbench::DigestScheme::Sha256,
+                        MediumScheme::Fingerprint => top_workbench::DigestScheme::Fingerprint,
+                    },
+                    digest,
+                    size,
+                })
+                .into(),
+            ..top_workbench::Console::default()
+        }];
+        let movie = seat.media_bytes();
+        // The movie adds the length of an empty firmware list.
+        let media = movie.strip_suffix(&[0; 8]).unwrap();
+        let key = profile.key();
+        let mut sha = Sha256::new();
+        sha.update(b"topemu/content/v1\0");
+        sha.update((key.len() as u64).to_be_bytes());
+        sha.update(key);
+        sha.update(media);
+        assert_eq!(content.digest(), <[u8; 32]>::from(sha.finalize()));
+    }
+
     #[test]
     fn a_presentation_entry_does_not_bind() {
         let movie = row();

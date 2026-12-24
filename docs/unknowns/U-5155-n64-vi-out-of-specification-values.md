@@ -19,7 +19,7 @@ The *Video Interface* page of the N64brew wiki (revision 5791) records errata on
 
 ## Current code path
 
-`crates/top-n64/src/vi.rs` counts lines and fields for any value. It resets the burst register to zero and ignores leap lengths below the usual one. No pixel path exists yet.
+`crates/top-n64/src/vi.rs` counts lines and fields for any value. It resets the burst register to zero and ignores leap lengths below the usual one. `scan.rs` scales with any value and shows none of the errata but the repeated pixels of the replicate mode.
 
 ## How to settle
 

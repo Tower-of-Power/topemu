@@ -6,22 +6,22 @@
 //! picture and the console starts at the interrupt (`top-machine-intv` note
 //! 9). It counts as incomplete.
 
-use alloc::{boxed::Box, vec, vec::Vec};
+use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::num::{NonZeroU16, NonZeroU64};
 
 use top_core::{
     Play, Slot, System, av,
     intv::{
-        BoardProfile, Cartridge, Contacts, FIELD_LINES, FIRST_RASTER, Firmware, Intellivision,
-        IntellivisionExt, LINE_CODES, Machine, PowerOnError,
+        BoardProfile, Cartridge, FIELD_LINES, FIRST_RASTER, Firmware, Intellivision,
+        IntellivisionExt, LINE_CODES, Machine, Model, PowerOnError,
     },
 };
 use top_host_api::{
-    AvInfo, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs, FrameRef, HostEvent,
-    HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap,
-    OptionCategory, OptionDef, OptionSet, PcmBatch, PortDevice, PortSet, Probe, Ratio, ResetKind,
-    RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink, StateSource,
-    StateToken, Time, VideoOut,
+    AvInfo, CoreInfo, CoreSession, EnhancementClass, EventError, ExecutionPhase, FrameOutputs,
+    FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl,
+    MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, OptionValue, PcmBatch,
+    PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps,
+    StateContext, StateError, StateSink, StateSource, StateToken, Time, VideoOut,
 };
 use top_state::file::{self, Directory};
 
@@ -33,10 +33,12 @@ use crate::{
 };
 
 mod input;
+mod keys;
 #[cfg(test)]
 mod tests;
 
-pub use input::INTV_HAND;
+pub use input::{HAND, INTV_HAND};
+pub use keys::KEYS;
 
 const MAGIC: &[u8; 8] = b"TOPINTV\x01";
 const LINE_TICKS: NonZeroU16 = NonZeroU16::new(10_260).unwrap();
@@ -64,6 +66,58 @@ const CAPS: SessionCaps = SessionCaps {
     preserves_state_on_load_failure: true,
 };
 
+/// The console that runs the cartridge. A game reads it when it starts.
+pub const INTV_MODEL_KEY: &str = "intv_model";
+
+/// The models a player can choose, with their setting value and name.
+const MODELS: [(Model, &str, &str); 3] = [
+    (Model::MasterComponent, "intellivision", "Intellivision"),
+    (Model::Sears, "sears", "Sears Super Video Arcade"),
+    (
+        Model::IntellivisionII,
+        "intellivision_2",
+        "Intellivision II",
+    ),
+];
+
+/// The model a setting names.
+#[must_use]
+pub fn model_from_key(key: &str) -> Option<Model> {
+    MODELS
+        .into_iter()
+        .find_map(|(model, own, _)| (own == key).then_some(model))
+}
+
+/// The name of a model.
+#[must_use]
+pub fn model_label(model: Model) -> &'static str {
+    MODELS
+        .into_iter()
+        .find_map(|(own, _, label)| (own == model).then_some(label))
+        .unwrap_or_default()
+}
+
+/// The options of this console, with labels in English.
+#[must_use]
+pub fn intv_option_schema() -> Vec<OptionDef> {
+    vec![OptionDef {
+        key: INTV_MODEL_KEY.into(),
+        label: "Console".into(),
+        description: String::new(),
+        category: None,
+        values: MODELS
+            .iter()
+            .map(|&(_, key, label)| OptionValue {
+                key: key.into(),
+                label: label.into(),
+            })
+            .collect(),
+        default: MODELS[0].1.into(),
+        takes_effect_on_load: true,
+        enhancement: Some(EnhancementClass::Configuration),
+    }]
+}
+
 /// Everything a console starts from. The console does nothing without its
 /// firmware.
 pub struct IntvBoot {
@@ -82,10 +136,9 @@ pub struct IntvSession {
     /// Whether the surface holds a field of the present timeline.
     shown: bool,
     digests: Option<FrameDigests>,
-    /// Contacts the host holds, left hand controller first. The pad and the
-    /// keypad arrive as separate events and share one unit.
-    input: [Contacts; 2],
     devices: Vec<PortDevice>,
+    model: Model,
+    options: Vec<OptionDef>,
     info: CoreInfo,
 }
 
@@ -118,8 +171,9 @@ impl IntvSession {
             surface,
             shown: false,
             digests: None,
-            input: [Contacts::RELEASED; 2],
             devices: input::devices(),
+            model: profile.model,
+            options: intv_option_schema(),
             info: CoreInfo {
                 name: "TopEmu Intellivision".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -324,6 +378,12 @@ impl CoreSession for IntvSession {
 
     /// Input acts at the cut; the machine takes no later timestamp.
     fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
+        if let HostEventKind::Device { path, input } = event.kind {
+            return self.device_event(event.at, path, &input);
+        }
+        if let HostEventKind::Keys { path, down } = event.kind {
+            return self.keys_event(event.at, path, &down);
+        }
         let cut = self.cut();
         match event.at {
             Some(at) if at.domain != cut.domain => return Err(EventError::Unsupported),
@@ -333,7 +393,8 @@ impl CoreSession for IntvSession {
         }
         match event.kind {
             HostEventKind::Reset(kind) => self.reset(kind),
-            kind => self.controller_event(&kind),
+            HostEventKind::AtariKeypad { port, rows } => self.keypad_event(port, rows),
+            _ => Err(EventError::Unsupported),
         }
     }
 
@@ -393,7 +454,6 @@ impl CoreSession for IntvSession {
                 self.system = Intellivision::power_cycle(&self.system, self.instance)
                     .map_err(|_| EventError::Refused)?;
                 *self.recovery = self.system.slot();
-                self.input = [Contacts::RELEASED; 2];
                 self.after_restore();
                 Ok(())
             }
@@ -419,11 +479,14 @@ impl OptionSet for IntvSession {
     }
 
     fn schema(&self) -> &[OptionDef] {
-        &[]
+        &self.options
     }
 
-    fn value(&self, _: &str) -> Option<&str> {
-        None
+    fn value(&self, key: &str) -> Option<&str> {
+        MODELS
+            .into_iter()
+            .find_map(|(model, value, _)| (model == self.model).then_some(value))
+            .filter(|_| key == INTV_MODEL_KEY)
     }
 }
 

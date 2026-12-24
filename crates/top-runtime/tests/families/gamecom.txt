@@ -1,0 +1,101 @@
+family gamecom "Game.com" frame-cut=1
+picker gamecom "Game.com"
+firmware gamecom-internal 4096
+firmware gamecom-system 262144
+layout gamecom_bindings game_gamecom_bindings ports=1
+default gamecom_bindings 00 {"control":{"Gamepad":[0,"B"]},"port":"One","button":"B"}
+default gamecom_bindings 01 {"control":{"Gamepad":[0,"Y"]},"port":"One","button":"Y"}
+default gamecom_bindings 02 {"control":{"Gamepad":[0,"Select"]},"port":"One","button":"Select"}
+default gamecom_bindings 03 {"control":{"Gamepad":[0,"Start"]},"port":"One","button":"Start"}
+default gamecom_bindings 04 {"control":{"Gamepad":[0,"Up"]},"port":"One","button":"Up"}
+default gamecom_bindings 05 {"control":{"Gamepad":[0,"Down"]},"port":"One","button":"Down"}
+default gamecom_bindings 06 {"control":{"Gamepad":[0,"Left"]},"port":"One","button":"Left"}
+default gamecom_bindings 07 {"control":{"Gamepad":[0,"Right"]},"port":"One","button":"Right"}
+default gamecom_bindings 08 {"control":{"Gamepad":[0,"A"]},"port":"One","button":"A"}
+default gamecom_bindings 09 {"control":{"Gamepad":[0,"X"]},"port":"One","button":"X"}
+default gamecom_bindings 10 {"control":{"Gamepad":[0,"L"]},"port":"One","button":"L"}
+default gamecom_bindings 11 {"control":{"Gamepad":[0,"R"]},"port":"One","button":"R"}
+default gamecom_bindings 12 {"control":{"Key":82},"port":"One","button":"Up"}
+default gamecom_bindings 13 {"control":{"Key":81},"port":"One","button":"Down"}
+default gamecom_bindings 14 {"control":{"Key":80},"port":"One","button":"Left"}
+default gamecom_bindings 15 {"control":{"Key":79},"port":"One","button":"Right"}
+default gamecom_bindings 16 {"control":{"Key":4},"port":"One","button":"Y"}
+default gamecom_bindings 17 {"control":{"Key":22},"port":"One","button":"B"}
+default gamecom_bindings 18 {"control":{"Key":7},"port":"One","button":"A"}
+default gamecom_bindings 19 {"control":{"Key":20},"port":"One","button":"L"}
+default gamecom_bindings 20 {"control":{"Key":26},"port":"One","button":"X"}
+default gamecom_bindings 21 {"control":{"Key":8},"port":"One","button":"R"}
+default gamecom_bindings 22 {"control":{"Key":40},"port":"One","button":"Start"}
+default gamecom_bindings 23 {"control":{"Key":21},"port":"One","button":"Select"}
+mark gamecom 32768 5:5469676572444d4743
+detect game.tgc auto - | plain varied small md vectors sms gg tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program | gamecom Extension
+detect game.tgc auto - | 32x | 32x Header
+detect game.tgc auto - | gb | gb Header conflict
+detect game.tgc auto - | gbc | gbc Header conflict
+detect game.tgc auto - | nes | nes Header conflict
+detect game.tgc auto - | fds quick-disk | fds Header conflict
+detect game.tgc auto - | lynx bll | lynx Header conflict
+detect game.tgc auto - | a78 | a78 Header conflict
+detect game.tgc auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.tgc auto - | gamecom | gamecom Header
+detect game.tgc auto - | zip | refused Foreign(Archive("ZIP"))
+detect game.tgc auto gamecom | plain varied small md vectors sms gg tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program | gamecom Extension
+detect game.tgc auto gamecom | 32x | 32x Header
+detect game.tgc auto gamecom | gb | refused Ambiguous { first: Gamecom, second: GameBoy }
+detect game.tgc auto gamecom | gbc | refused Ambiguous { first: Gamecom, second: GameBoyColor }
+detect game.tgc auto gamecom | nes | refused Ambiguous { first: Gamecom, second: Nes }
+detect game.tgc auto gamecom | fds quick-disk | refused Ambiguous { first: Gamecom, second: Fds }
+detect game.tgc auto gamecom | lynx bll | lynx Header conflict
+detect game.tgc auto gamecom | a78 | a78 Header conflict
+detect game.tgc auto gamecom | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.tgc auto gamecom | gamecom | gamecom Header
+detect game.tgc auto gamecom | zip | refused Foreign(Archive("ZIP"))
+detect game.tgc gamecom - | plain varied small md vectors sms gg tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | gamecom Explicit
+detect game.tgc gamecom - | 32x | refused Ambiguous { first: S32x, second: Gamecom }
+detect game.tgc gamecom - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.tgc gamecom - | nes | refused Foreign(OtherSystem("NES"))
+detect game.tgc gamecom - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.tgc gamecom - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.tgc gamecom - | a78 | gamecom Explicit conflict
+detect game.tgc gamecom - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.tgc gamecom - | zip | refused Foreign(Archive("ZIP"))
+detect game.tgc gamecom gamecom | plain varied small md vectors sms gg tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | gamecom Explicit
+detect game.tgc gamecom gamecom | 32x | refused Ambiguous { first: S32x, second: Gamecom }
+detect game.tgc gamecom gamecom | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.tgc gamecom gamecom | nes | refused Foreign(OtherSystem("NES"))
+detect game.tgc gamecom gamecom | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.tgc gamecom gamecom | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.tgc gamecom gamecom | a78 | gamecom Explicit conflict
+detect game.tgc gamecom gamecom | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.tgc gamecom gamecom | zip | refused Foreign(Archive("ZIP"))
+detect game.bin auto gamecom | plain varied small md vectors sms gg tmr unif ngp ngpc jag jag-program | gamecom Declaration
+detect game.bin auto gamecom | 32x | 32x Header
+detect game.bin auto gamecom | gb | refused Ambiguous { first: Gamecom, second: GameBoy }
+detect game.bin auto gamecom | gbc | refused Ambiguous { first: Gamecom, second: GameBoyColor }
+detect game.bin auto gamecom | nes | refused Ambiguous { first: Gamecom, second: Nes }
+detect game.bin auto gamecom | fds quick-disk | refused Ambiguous { first: Gamecom, second: Fds }
+detect game.bin auto gamecom | lynx bll | lynx Header conflict
+detect game.bin auto gamecom | a78 | a78 Header conflict
+detect game.bin auto gamecom | cart-a52 | refused Ambiguous { first: Atari5200, second: Gamecom }
+detect game.bin auto gamecom | cart-a8 | refused Ambiguous { first: Atari8Bit, second: Gamecom }
+detect game.bin auto gamecom | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin auto gamecom | gamecom | gamecom Header
+detect game.bin auto gamecom | zip | refused Foreign(Archive("ZIP"))
+detect game.bin gamecom - | plain varied small md vectors sms gg tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | gamecom Explicit
+detect game.bin gamecom - | 32x | refused Ambiguous { first: S32x, second: Gamecom }
+detect game.bin gamecom - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin gamecom - | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin gamecom - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin gamecom - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin gamecom - | a78 | gamecom Explicit conflict
+detect game.bin gamecom - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin gamecom - | zip | refused Foreign(Archive("ZIP"))
+detect game.bin gamecom gamecom | plain varied small md vectors sms gg tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | gamecom Explicit
+detect game.bin gamecom gamecom | 32x | refused Ambiguous { first: S32x, second: Gamecom }
+detect game.bin gamecom gamecom | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin gamecom gamecom | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin gamecom gamecom | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin gamecom gamecom | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin gamecom gamecom | a78 | gamecom Explicit conflict
+detect game.bin gamecom gamecom | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin gamecom gamecom | zip | refused Foreign(Archive("ZIP"))

@@ -18,10 +18,16 @@ use top_odyssey2::{
 };
 use top_time::{Odyssey2Timebase, Odyssey2TimingProfile};
 
-use crate::{output::Sound, state::Parameters};
+use crate::{
+    debug::{Access, Space},
+    output::Sound,
+    state::Parameters,
+};
 
 /// States per machine cycle.
 const STATES: u32 = 5;
+/// Bytes of RAM inside the 8048.
+pub(crate) const INTERNAL_RAM_LEN: u8 = 64;
 /// Bright bit of a colour index.
 const BRIGHT: u8 = 0x08;
 
@@ -32,7 +38,10 @@ pub type Firmware = [u8; FIRMWARE_LEN];
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Cartridge {
     board: Board,
+    /// What the board reads: the dump with the ROM patches in it.
     dump: Vec<u8>,
+    /// The dump itself, while there are patches.
+    unpatched: Option<Vec<u8>>,
 }
 
 impl Cartridge {
@@ -42,7 +51,11 @@ impl Cartridge {
     /// Refuses a length that the board cannot have.
     pub fn new(board: Board, dump: Vec<u8>) -> Result<Self, LaunchError> {
         if board.accepts(dump.len()) {
-            Ok(Self { board, dump })
+            Ok(Self {
+                board,
+                dump,
+                unpatched: None,
+            })
         } else {
             Err(LaunchError::CartridgeLength(dump.len()))
         }
@@ -66,8 +79,27 @@ impl Cartridge {
         self.board
     }
 
+    /// The dump without patches, which is the identity of the cartridge.
     pub(crate) fn dump(&self) -> &[u8] {
-        &self.dump
+        self.unpatched.as_ref().unwrap_or(&self.dump)
+    }
+
+    /// Replaces every ROM patch. An offset outside the dump leaves the
+    /// cartridge alone and returns `false`.
+    fn replace_patches(&mut self, writes: &[(usize, u8)]) -> bool {
+        if writes.iter().any(|&(offset, _)| offset >= self.dump.len()) {
+            return false;
+        }
+        if let Some(dump) = self.unpatched.take() {
+            self.dump = dump;
+        }
+        if !writes.is_empty() {
+            self.unpatched = Some(self.dump.clone());
+            for &(offset, value) in writes {
+                self.dump[offset] = value;
+            }
+        }
+        true
     }
 
     fn byte(&self, offset: Option<usize>) -> Option<u8> {
@@ -96,6 +128,12 @@ pub trait Sink {
     /// Vertical blank began: the picture is complete.
     fn field(&mut self, tick: u64) {
         let _ = tick;
+    }
+
+    /// The processor made an access, for a debugger ([`crate::debug`]). Its
+    /// internal RAM is not reported here.
+    fn access(&mut self, access: Access) {
+        let _ = access;
     }
 }
 
@@ -157,6 +195,27 @@ impl Console {
         }
     }
 
+    /// Position in the cartridge dump that answers at a program address in
+    /// the cartridge window.
+    pub(crate) fn cartridge_offset(&self, address: u16) -> Option<usize> {
+        let cartridge = self.cartridge.as_ref()?;
+        cartridge
+            .board
+            .offset(cartridge.dump.len(), self.port1, self.bank_latch, address)
+            .filter(|&offset| offset < cartridge.dump.len())
+    }
+
+    /// What the processor reads at a program address.
+    pub(crate) fn program_byte(&self, address: u16) -> u8 {
+        if address < CARTRIDGE_BASE {
+            return self.firmware[usize::from(address)];
+        }
+        self.cartridge
+            .as_ref()
+            .and_then(|cartridge| cartridge.byte(self.cartridge_offset(address)))
+            .unwrap_or(0xff)
+    }
+
     /// Runs the video chip to a position in the current machine cycle.
     fn run_states(&mut self, states: u8, sink: &mut (impl Sink + ?Sized)) {
         let ticks = u64::from(self.clock.machine_cycle / STATES) * u64::from(states);
@@ -170,6 +229,17 @@ struct Wiring<'a, S: Sink + ?Sized> {
     sink: &'a mut S,
 }
 
+impl<S: Sink + ?Sized> Wiring<'_, S> {
+    fn report(&mut self, space: Space, address: u16, data: u8, write: bool) {
+        self.sink.access(Access {
+            space,
+            address,
+            data,
+            write,
+        });
+    }
+}
+
 impl<S: Sink + ?Sized> Bus for Wiring<'_, S> {
     fn inputs(&mut self) -> Inputs {
         self.console.run_states(SAMPLE_STATES, self.sink);
@@ -181,20 +251,12 @@ impl<S: Sink + ?Sized> Bus for Wiring<'_, S> {
         }
     }
 
-    fn program(&mut self, address: u16, _: Fetch, _: ProgramSource) -> u8 {
-        let console = &*self.console;
-        if address < CARTRIDGE_BASE {
-            return console.firmware[usize::from(address)];
+    fn program(&mut self, address: u16, fetch: Fetch, _: ProgramSource) -> u8 {
+        let data = self.console.program_byte(address);
+        if matches!(fetch, Fetch::Table) {
+            self.report(Space::Program, address, data, false);
         }
-        let byte = console.cartridge.as_ref().and_then(|cartridge| {
-            cartridge.byte(cartridge.board.offset(
-                cartridge.dump.len(),
-                console.port1,
-                console.bank_latch,
-                address,
-            ))
-        });
-        byte.unwrap_or(0xff)
+        data
     }
 
     fn read_external(&mut self, address: u8) -> u8 {
@@ -209,11 +271,19 @@ impl<S: Sink + ?Sized> Bus for Wiring<'_, S> {
             data &= cartridge.byte(offset).unwrap_or(0xff);
         }
         let target = read_target(console.port1);
-        if matches!(target, ReadTarget::Ram | ReadTarget::Both) {
-            data &= console.ram.read(address).unwrap_or(0xff);
-        }
-        if matches!(target, ReadTarget::Video | ReadTarget::Both) {
+        let from_ram = matches!(target, ReadTarget::Ram | ReadTarget::Both);
+        let from_ram = from_ram.then(|| console.ram.read(address)).flatten();
+        data &= from_ram.unwrap_or(0xff);
+        let from_video = matches!(target, ReadTarget::Video | ReadTarget::Both);
+        if from_video {
             data &= console.video.read(address);
+        }
+        // The processor reads the whole bus, whoever drives it.
+        if from_ram.is_some() {
+            self.report(Space::External, address.into(), data, false);
+        }
+        if from_video {
+            self.report(Space::Video, address.into(), data, false);
         }
         data
     }
@@ -222,16 +292,22 @@ impl<S: Sink + ?Sized> Bus for Wiring<'_, S> {
         self.console.run_states(EXTERNAL_STATES, self.sink);
         let console = &mut *self.console;
         let target = write_target(console.port1);
-        if matches!(target, WriteTarget::Ram | WriteTarget::Both) {
-            console.ram.write(address, data);
-        }
-        if matches!(target, WriteTarget::Video | WriteTarget::Both) {
+        let to_ram = matches!(target, WriteTarget::Ram | WriteTarget::Both)
+            && console.ram.write(address, data);
+        let to_video = matches!(target, WriteTarget::Video | WriteTarget::Both);
+        if to_video {
             console.video.write(address, data);
         }
         if let Some(cartridge) = &console.cartridge {
             if cartridge.board.loads_latch(console.port1, address) {
                 console.bank_latch = data;
             }
+        }
+        if to_ram {
+            self.report(Space::External, address.into(), data, true);
+        }
+        if to_video {
+            self.report(Space::Video, address.into(), data, true);
         }
     }
 
@@ -255,10 +331,17 @@ impl<S: Sink + ?Sized> Bus for Wiring<'_, S> {
 
     fn write_port(&mut self, port: Port, latch: u8, states: u8) {
         self.console.run_states(states, self.sink);
-        match port {
-            Port::P1 => self.console.port1 = latch,
-            Port::P2 => self.console.port2 = latch,
-        }
+        let address = match port {
+            Port::P1 => {
+                self.console.port1 = latch;
+                1
+            }
+            Port::P2 => {
+                self.console.port2 = latch;
+                2
+            }
+        };
+        self.report(Space::Port, address, latch, true);
     }
 
     fn expander(&mut self, _: ExpanderOp, _: u8, _: u8) -> u8 {
@@ -324,6 +407,35 @@ impl Machine {
                 mixer: TiaMixer::SILENT,
             },
         }
+    }
+
+    pub(crate) fn replace_rom_patches(&mut self, writes: &[(usize, u8)]) -> bool {
+        match &mut self.console.cartridge {
+            Some(cartridge) => cartridge.replace_patches(writes),
+            None => writes.is_empty(),
+        }
+    }
+
+    /// Reads both RAMs as one block: the RAM inside the processor, then the
+    /// one outside it. `None` past the end.
+    #[must_use]
+    pub fn ram(&self, address: u8) -> Option<u8> {
+        match address.checked_sub(INTERNAL_RAM_LEN) {
+            None => Some(self.cpu.registers().ram[usize::from(address)]),
+            Some(outside) => self.console.ram.read(outside),
+        }
+    }
+
+    /// Writes a byte of the same block. Past the end it does nothing.
+    pub(crate) fn set_ram(&mut self, address: u8, value: u8) {
+        if let Some(outside) = address.checked_sub(INTERNAL_RAM_LEN) {
+            self.console.ram.write(outside, value);
+            return;
+        }
+        let mut registers = self.cpu.snapshot();
+        registers.ram[usize::from(address)] = value;
+        let restored = self.cpu.restore(&registers);
+        debug_assert!(restored.is_ok(), "a RAM byte has no invalid value");
     }
 
     /// The model.

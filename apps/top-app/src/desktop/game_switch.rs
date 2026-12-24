@@ -6,7 +6,7 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
-use top_content::{MemberId, Source};
+use top_content::{Locator, MemberId, Source};
 use top_platform_sdl::SdlAudio;
 use top_runtime::{
     Command, RuntimeOptions,
@@ -821,7 +821,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if self.shell.library.view.performance {
             self.performance = Some(performance::History::default());
         }
-        let played = (!launch::jag::game_key(&running.key)).then(|| running.source.clone());
+        let played =
+            (!launch::jag::game_key(&running.key)).then(|| Locator::from(running.source.clone()));
         let tdo = running.is_tdo();
         if running.family == top_content::Family::Jaguar {
             self.invalidate_library_details();

@@ -34,7 +34,7 @@
 //! 5. The developer guide gives two mappings for a press of the right stick: the second
 //!    soft key in its mapping table, and "select" in the prose after it.
 //!    [`event::DEFAULT_KEY_MAP`] follows the table; U-5420 covers the conflict.
-//! 6. Reading the time-of-day clock costs "a few milliseconds" more than reading the uptime
+//! 6. Reading the time-of-day clock takes some milliseconds longer than reading the uptime
 //!    clock (U-5460).
 //!
 //! # Known unknowns

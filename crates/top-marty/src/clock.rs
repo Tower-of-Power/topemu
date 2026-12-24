@@ -39,7 +39,7 @@ pub const FIELD: u64 = FIELD_HALF_LINES * LINE / 2;
 
 /// CD audio sample rate. Off the grid: use a [`Divider`].
 pub const CD_AUDIO_HZ: u32 = 44_100;
-/// Clock chip crystal. Off the grid: use a [`Divider`].
+/// Clock chip crystal. Off the grid: use a [`Rate`].
 pub const RTC_HZ: u32 = 32_768;
 
 /// Rate of a clock that the grid may not divide, `hertz / divisor` Hz.
@@ -72,6 +72,18 @@ impl Rate {
     pub const fn periods(self, ticks: u64) -> u64 {
         (ticks as u128 * self.hertz as u128 / (GRID_HZ as u128 * self.divisor as u128)) as u64
     }
+
+    /// The first time, in ticks, at which `periods` whole periods have passed.
+    /// None when the clock stands still or the time is out of range.
+    #[must_use]
+    pub fn ticks(self, periods: u64) -> Option<u64> {
+        if self.hertz == 0 {
+            return None;
+        }
+        let period = u128::from(GRID_HZ) * u128::from(self.divisor);
+        let ticks = u128::from(periods).checked_mul(period)?;
+        u64::try_from(ticks.div_ceil(u128::from(self.hertz))).ok()
+    }
 }
 
 /// Exact divider for a clock whose period is not a whole number of ticks. It
@@ -103,6 +115,21 @@ impl Divider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_number_of_periods_has_a_first_time() {
+        for rate in [Rate::new(315_000_000, 11), Rate::new(21_052_500, 1)] {
+            assert_eq!(rate.ticks(0), Some(0));
+            for periods in [1, 2, 3, 1000, 123_457, 1 << 32] {
+                let time = rate.ticks(periods).unwrap();
+                assert_eq!(rate.periods(time), periods);
+                assert_eq!(rate.periods(time - 1), periods - 1);
+            }
+        }
+        assert_eq!(Rate::new(0, 1).ticks(1), None);
+        assert_eq!(Rate::new(1, 1).ticks(1 << 60), None);
+        assert_eq!(Rate::new(1, u32::MAX).ticks(u64::MAX), None);
+    }
 
     #[test]
     fn main_clocks_divide_the_grid() {

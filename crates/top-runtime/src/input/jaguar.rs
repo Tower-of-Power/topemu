@@ -251,6 +251,24 @@ mod tests {
     use crate::input::Layout;
 
     #[test]
+    fn the_declared_keypad_has_the_default_keys_of_this_layout() {
+        for (index, key) in top_session::jag::KEYPAD.keys.iter().enumerate() {
+            assert_eq!(usize::from(key.code), index);
+            assert_eq!(key.label, JAG_KEYPAD_LEGENDS[index]);
+            for port in 0..2 {
+                assert_eq!(jag_keypad_key(port, index), Some(key.usage[port]));
+            }
+            let button = match key.hint {
+                top_host_api::controls::Hint::Pad(9) => Some(Button::X),
+                top_host_api::controls::Hint::Pad(10) => Some(Button::L),
+                top_host_api::controls::Hint::Pad(11) => Some(Button::R),
+                _ => None,
+            };
+            assert_eq!(jag_keypad_button(index), button);
+        }
+    }
+
+    #[test]
     fn default_keypad_keys_are_distinct_and_leave_the_pad_rows_alone() {
         let mut used = BTreeSet::new();
         for binding in Layout::Jaguar.defaults() {

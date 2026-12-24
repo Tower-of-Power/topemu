@@ -23,10 +23,8 @@
 //! - the kernel contract (`top-core` composition, machine owner and board
 //!   traits, the time domain for 12 288 000 Hz, the state file), which needs
 //!   the numbers the architecture guardian assigns at integration;
-//! - the other end of the serial cable, and the cartridge clock, flash and
-//!   KARNAK parts, whose ports read as open bus;
-//! - the firmware-free start (plan decision D6): without a boot ROM the
-//!   processor is left at its reset state.
+//! - the other end of the serial cable, and the KARNAK ports, which read as
+//!   open bus.
 //!
 //! ## Behaviour and quirks
 //!
@@ -87,7 +85,11 @@
 //!    place in the window.
 //! 10. **Cartridge.** The footer names the mapper chip and the save hardware
 //!     ([`cartridge`]). Ports of a part the board does not have read as open
-//!     bus.
+//!     bus. The clock and the flash follow the processor step by step; the
+//!     cartridge interrupt changes at the end of a step. The footer cannot
+//!     name the flash, so [`Cartridge::fit_flash`] asks for it.
+//! 11. **Start.** With a boot ROM image the processor starts in it. Without
+//!     one the machine is in the state the boot ROM leaves ([`boot`]).
 //!
 //! ## Known unknowns
 //!
@@ -97,7 +99,10 @@
 //! - U-4376: open-bus values outside the documented case.
 //! - U-4378: serial buffer behaviour at the edges.
 //! - U-4379: bits of the sound test port.
-//! - U-4380: cartridge pins set as inputs.
+//! - U-4380: cartridge pins at power-on.
+//! - U-4381: divider and interrupt details of the clock.
+//! - U-4382: details of the flash.
+//! - U-4383: the rest of the state the boot ROM leaves.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -109,6 +114,7 @@
 extern crate alloc;
 
 pub mod board;
+pub mod boot;
 pub mod cartridge;
 mod machine;
 

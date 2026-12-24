@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Dither patterns and the noise source.
+//! Dither patterns.
 //!
 //! 1. Two 4 by 4 patterns are fixed: "magic square" (selector 0) and "Bayer"
 //!    (1). The colour can use noise instead (2) or nothing (3). The alpha
@@ -11,11 +11,9 @@
 //!    the next multiple of eight, or to 255 (`reference` \[4]).
 //! 4. With the field bit of the scissor set, the pattern advances every
 //!    second line (`reference` \[4]).
-//! 5. The noise generator of the chip is not known (U-5140). This one is a
-//!    linear congruential generator whose value is saved, so that a replay
-//!    gives the same picture.
 
 use crate::command::{SCISSOR_FIELD, other_modes as mode};
+use crate::noise::Noise;
 use crate::state::Attributes;
 
 const MAGIC: [[u8; 4]; 4] = [[0, 6, 1, 7], [4, 2, 5, 3], [3, 5, 2, 4], [7, 1, 6, 0]];
@@ -32,6 +30,8 @@ pub(crate) struct Dither {
     pub alpha: i32,
     /// The noise input of the combiner.
     pub noise: i32,
+    /// The noise of the alpha comparison.
+    pub threshold: i32,
 }
 
 /// Selected patterns.
@@ -54,15 +54,9 @@ impl Patterns {
     }
 }
 
-/// Next noise word, 32 bits; the upper ones are the better ones.
-pub(crate) fn noise(state: &mut u32) -> u32 {
-    *state = state.wrapping_mul(0x915f_77f5).wrapping_add(1);
-    *state >> 8
-}
-
 impl Dither {
     /// The dither of the pixel at column `x` of line `y`.
-    pub(crate) fn new(patterns: Patterns, state: &mut u32, x: i32, y: i32) -> Self {
+    pub(crate) fn new(patterns: Patterns, noise: &Noise, x: i32, y: i32) -> Self {
         let Patterns {
             color,
             alpha,
@@ -70,22 +64,21 @@ impl Dither {
         } = patterns;
         let y = y >> u32::from(interlaced);
         let cell = |pattern: [[u8; 4]; 4]| i32::from(pattern[(y & 3) as usize][(x & 3) as usize]);
-        let random = noise(state);
-        let field = |shift: u32| (random >> shift & 7) as i32;
         let pattern = cell(if color & 1 == 0 { MAGIC } else { BAYER });
         Self {
             color: match color {
                 0 | 1 => [pattern; 3],
-                2 => [field(0), field(3), field(6)],
+                2 => noise.color(),
                 _ => [OFF; 3],
             },
             alpha: match alpha {
                 0 => pattern,
                 1 => 7 - pattern,
-                2 => field(9),
+                2 => noise.alpha(),
                 _ => 0,
             },
-            noise: field(9) << 6 | 0x20,
+            noise: noise.combiner(),
+            threshold: noise.threshold(),
         }
     }
 }

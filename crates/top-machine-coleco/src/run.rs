@@ -28,6 +28,7 @@ use crate::{
     board::{Board, CPU, CPU_CONFIG, INT_PULSE_TICKS},
     machine::{Firmware, Machine},
     output::{Batches, BoardSink},
+    reset::ResetLine,
     state::Scalars,
 };
 
@@ -60,7 +61,7 @@ static TABLE: ResourceTable =
 
 // Every time of this machine is in one domain, so the epoch that relates it
 // to a compact disc never takes part.
-const TIMEBASE: DomainTimebase = DomainTimebase::new(Epoch::NTSC_CD);
+pub(crate) const TIMEBASE: DomainTimebase = DomainTimebase::new(Epoch::NTSC_CD);
 
 /// Both interrupt inputs of the processor.
 const INTERRUPT: Receiver = Receiver {
@@ -161,11 +162,14 @@ impl Wires {
     pub(crate) fn validate(
         &self,
         cpu: &top_z80::Z80State,
+        reset: &ResetLine,
         cut: u64,
         nmi: bool,
         int: bool,
     ) -> Result<(), StateError> {
-        let now = Z80::validate_transaction(cpu, &self.transaction, 0)?;
+        reset.validate(cpu, cut)?;
+        let now = Z80::validate_transaction(cpu, &self.transaction, reset.decided())?;
+        let due = reset.processor_due(cpu, now);
         let record = &self.transaction;
         let line = |line: &Receiving<0>, level: bool| {
             line.direct_valid(&INTERRUPT, 1)
@@ -176,13 +180,16 @@ impl Wires {
         let request = record.req();
         let granted = record.phase() == RecordPhase::Granted
             && record.pending_effect().is_some_and(|at| at >= cut)
-            && !record.is_abandoned()
+            // A cycle the reset cut short still ends on the bus, and the
+            // processor cannot leave reset before that.
+            && (!record.is_abandoned() || cpu.in_reset() && record.timing().end == Some(now))
             && record.target() == Target::of(request.kind) as u16
             && cycle_timing(request) == (record.timing(), record.charged());
         let furthest = cut.saturating_add(u64::from(MAX_CYCLE_CLOCKS + 32) * CLOCK);
         if record.is_valid()
             && (record.phase() == RecordPhase::Idle || granted)
-            && (cut..=furthest).contains(&now)
+            && now <= furthest
+            && due >= cut
             && line(&self.nmi, nmi)
             && line(&self.int, int)
         {
@@ -207,6 +214,7 @@ struct CpuBus<'a, 'e, X: Exec, O: BoardSink> {
     board: &'a mut Board,
     output: &'a mut O,
     wires: &'a mut Wires,
+    reset: &'a mut ResetLine,
     exec: &'a mut Execution<'e, X>,
     at: u64,
 }
@@ -313,6 +321,7 @@ impl<X: Exec, O: BoardSink> CpuBus<'_, '_, X, O> {
         let inputs = Z80Inputs {
             int: self.wires.int.sample(&TIMEBASE, &INTERRUPT, self.at),
             nmi: self.wires.nmi.sample(&TIMEBASE, &INTERRUPT, self.at),
+            reset: self.reset.input(),
             ..Z80Inputs::default()
         };
         let limit = Limit {
@@ -320,7 +329,7 @@ impl<X: Exec, O: BoardSink> CpuBus<'_, '_, X, O> {
             steps: self.exec.steps(),
         };
         let stop = cpu.run(self, &inputs, limit);
-        debug_assert_eq!(stop, Stop::Bound);
+        debug_assert!(stop == Stop::Bound || cpu.held_in_reset());
     }
 }
 
@@ -383,11 +392,13 @@ impl<X: Exec, O: BoardSink> Bus for CpuBus<'_, '_, X, O> {
     }
 
     fn abandon(&mut self, _: u8, at: u64) -> u64 {
-        // Nothing on this board drives RESET or BUSREQ while it runs.
+        self.reset.accept();
         self.wires.transaction.abandon().unwrap_or(at).max(at)
     }
 
-    fn dismiss(&mut self, _: u8, _: u64) {}
+    fn dismiss(&mut self, _: u8, _: u64) {
+        self.reset.accept();
+    }
 
     fn granted(&self, master: u8, seq: u32) -> bool {
         self.wires.transaction.granted(master, seq)
@@ -448,17 +459,18 @@ impl Machine {
             board: &mut self.board,
             output,
             wires: &mut self.wires,
+            reset: &mut self.reset,
             exec,
             at: 0,
         };
         loop {
             let effect = bus.wires.transaction.pending_effect();
             let release = bus.board.int_release().filter(|_| bus.wires.int.level != 0);
-            let next = self
-                .cpu
-                .now()
+            let due = bus.reset.processor_due(self.cpu.state(), self.cpu.now());
+            let next = due
                 .min(effect.unwrap_or(u64::MAX))
                 .min(release.unwrap_or(u64::MAX))
+                .min(bus.reset.next())
                 .min(self.inputs.next());
             // Video events up to and at the next event, which they precede.
             loop {
@@ -479,12 +491,15 @@ impl Machine {
             if self.inputs.next() == next {
                 self.inputs.apply(bus.board, next);
             }
+            if bus.reset.next() == next && bus.reset.apply(next) {
+                bus.board.reset_module(next, bus.output);
+            }
             if effect == Some(next) {
                 bus.apply_effect();
                 bus.settle_nmi();
             }
             bus.settle_int();
-            if self.cpu.now() == next {
+            if due == next {
                 bus.run_cpu(&mut self.cpu);
             }
         }

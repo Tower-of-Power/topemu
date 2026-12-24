@@ -32,6 +32,7 @@ const WORK_RAM: MemId = memory(0);
 const VIDEO_MEMORY: MemId = memory(2);
 /// Where a pak's battery RAM is saved.
 pub const PAK_RAM: MemId = memory(4);
+pub(crate) const PICTURE: MemId = memory(8);
 
 /// Everything the processor can address.
 pub struct Parts {

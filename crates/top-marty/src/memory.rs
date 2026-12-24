@@ -14,6 +14,7 @@ use alloc::boxed::Box;
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError, Stateful, ordered_blocks};
 
 use crate::firmware::Part;
+use crate::glyph::Glyph;
 use crate::map::{
     BACKUP_RAM_SIZE, Location, MAIN_RAM_SIZE, Region, SETTINGS_RAM_SIZE, SPRITE_RAM_SIZE, Switches,
     decode,
@@ -21,8 +22,8 @@ use crate::map::{
 
 const MAIN: MemId = id(1);
 const SPRITE: MemId = id(2);
-const SETTINGS: MemId = id(3);
-const BACKUP: MemId = id(4);
+const SETTINGS: MemId = battery(1);
+const BACKUP: MemId = battery(2);
 
 /// Main memory bytes that hold the non-maskable interrupt vector.
 const NMI_VECTOR: core::ops::RangeInclusive<u32> = 0x08..=0x0b;
@@ -35,6 +36,15 @@ const FONT_8X16: u32 = 0x3_d800;
 
 const fn id(key: u8) -> MemId {
     MemId { path: [0; 4], key }
+}
+
+/// The battery-backed memories are a unit of their own in a state (ADR-0055,
+/// section 3).
+const fn battery(key: u8) -> MemId {
+    MemId {
+        path: [13, 0, 0, 0],
+        key,
+    }
 }
 
 /// Memory-mapped devices outside [`Memory`].
@@ -103,6 +113,9 @@ pub struct Latches {
     /// The text window was written. Port `05C8h` reports it.
     #[id(4)]
     pub text_written: bool,
+    /// FM-R registers `CFF94h`-`CFF97h`: what the font port shows.
+    #[id(5)]
+    pub glyph: Glyph,
 }
 
 impl Latches {
@@ -112,6 +125,7 @@ impl Latches {
         protect_vector: false,
         font_window: false,
         text_written: false,
+        glyph: Glyph::POWER_ON,
     };
 
     /// A processor reset, by software or after a shutdown: the low view goes
@@ -176,6 +190,58 @@ impl Memory {
             },
             value,
         );
+    }
+
+    /// Read an FM-R register of the fonts at an offset from `CFF80h`: `14h` to
+    /// `17h`, `19h` and `1Ch` to `1Eh`. The others belong to the video board and
+    /// the timers. `readback` is [`Output::readback`], U-4751.
+    ///
+    /// [`Output::readback`]: crate::video::output::Output::readback
+    pub fn read_font_register(&mut self, offset: u16, readback: bool) -> u8 {
+        let value = self.peek_font_register(offset, readback);
+        if offset == 0x17 {
+            self.latches.glyph.step();
+        }
+        value
+    }
+
+    /// The value that a read gives, without the step to the next row.
+    #[must_use]
+    pub fn peek_font_register(&self, offset: u16, readback: bool) -> u8 {
+        let glyph = self.latches.glyph;
+        let place = glyph.place();
+        match offset {
+            // The second level of kanji is present.
+            0x14 => 0x80,
+            0x16 => self.roms.font[place],
+            0x17 => self.roms.font[place + 1],
+            0x19 if readback => u8::from(self.latches.font_window),
+            0x1c | 0x1d if readback => glyph.code()[usize::from(offset & 1)],
+            0x1e if readback => glyph.row(),
+            _ => 0xff,
+        }
+    }
+
+    /// Write an FM-R register of the fonts, as for the read.
+    pub fn write_font_register(&mut self, offset: u16, value: u8, readback: bool) {
+        match offset {
+            0x14 => self.latches.glyph.set_high(value),
+            0x15 => self.latches.glyph.set_low(value),
+            0x17 => self.latches.glyph.step(),
+            0x19 => self.latches.font_window = value & 1 != 0,
+            0x1e if readback => self.latches.glyph.set_row(value),
+            _ => {}
+        }
+    }
+
+    /// Read port `05C8h`: ones if the text window was written since the last
+    /// read. U-4745.
+    pub fn take_text_written(&mut self) -> u8 {
+        if core::mem::take(&mut self.latches.text_written) {
+            0xff
+        } else {
+            0
+        }
     }
 
     /// One read cycle. `address` is even when `word` is set.
@@ -319,6 +385,7 @@ impl Stateful for Memory {
             backup_protect,
             ..
         } = state.switches;
+        state.glyph.validate()?;
         if dictionary_bank & !0x0f == 0 && backup_protect & !0x0e == 0 {
             Ok(())
         } else {

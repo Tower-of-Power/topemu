@@ -340,6 +340,17 @@ impl I2c {
         }
     }
 
+    /// Processor clocks until the current phase ends, `None` while none
+    /// runs.
+    #[must_use]
+    pub const fn clocks_to_event(&self) -> Option<u32> {
+        if self.phase().bits() != 0 && self.bit_clocks() != 0 {
+            Some(self.remaining)
+        } else {
+            None
+        }
+    }
+
     fn finish(&mut self, bus: &mut impl I2cBus) {
         let mut next = Phase::Idle;
         match self.phase() {

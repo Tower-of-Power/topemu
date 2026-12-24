@@ -24,10 +24,10 @@
 //! `X / 4`, high-resolution pixel `X / 2`, super-high-resolution pixel
 //! `X`. (Official \[1].)
 //!
-//! This crate is a skeleton: it holds the register map, the Copper
-//! instruction model, the beam counters, the fixed slots, the Blitter's data
-//! path and the colour table. The engines are tickets A-4 to A-22 and L-1 to
-//! L-16 of the plan.
+//! The crate is not complete. It holds the register map, the beam counters,
+//! the owner of each DMA slot, the Copper, the bit-plane DMA, the Blitter's
+//! data path and the colour table. The rest is in tickets A-4 to A-22 and
+//! L-1 to L-16 of the plan.
 //!
 //! # Register map
 //!
@@ -71,18 +71,19 @@
 //!    eight banks and, with `LOCT`, the low half. (Official \[2].)
 //! 4. `FMODE` widens the bit-plane and sprite fetches to 32 or 64 bits.
 //!    The register semantics are official \[2]; the slot pattern each
-//!    mode produces is not in an official document (`U-4901`).
+//!    mode produces is a consensus of emulators, see [`slot`] (`U-4901`).
 //! 5. The delay between a register write and its first visible pixel
-//!    differs per register and is not in an official document
-//!    (`U-4902`).
+//!    differs per register and is not in an official document;
+//!    [`lisa`] has the table of one emulator (`U-4902`).
 //!
 //! # Known unknowns
 //!
-//! - `U-4901`: fetch slot patterns of `FMODE` 1 to 3.
-//! - `U-4902`: Lisa's register-to-pixel delays.
+//! - `U-4901`: hardware evidence for the fetch slots of `FMODE` 1 to 3.
+//! - `U-4902`: hardware evidence for Lisa's register-to-pixel delays.
 //! - `U-4907`: the value read from a write-only or reserved register
-//! - `U-4909`: Copper comparator offset, wake-up cost and blocked slots.
+//! - `U-4909`: hardware evidence for the Copper's slots.
 //! - `U-4962`: details of the Blitter's B shifter, texture and fill bits.
+//! - `U-4967`: a bit-plane fetch interrupted and started again in a line.
 //!
 //! # References
 //!
@@ -103,6 +104,10 @@
 //! - \[10] vAmiga at `6691bdd8687f3762bad7cab25feca662964dfb01`,
 //!   `Core/Components/Agnus/Beam.cpp:228-268`, `AgnusRegs.cpp:141-275`.
 //!   Behaviour read; no code taken.
+//! - \[11] Minimig-AGA for `MiSTer` at
+//!   `375e34427c1076298454fb553680e5c1afa62f77`, `rtl/agnus.v`,
+//!   `rtl/agnus_bitplanedma.v`, `rtl/agnus_spritedma.v`, `rtl/denise.v`.
+//!   Behaviour read; no code taken.
 //!
 //! Numbers 1 to 8 match the reference table of the research note
 //! `docs/research/cd32/README.md`.
@@ -116,7 +121,9 @@ pub mod blitter;
 pub mod copper;
 pub mod counter;
 pub mod lisa;
+pub mod planes;
 pub mod regs;
+pub mod slot;
 
 #[cfg(test)]
 mod tests;

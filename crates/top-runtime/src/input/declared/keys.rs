@@ -1,0 +1,339 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Host sampling of the devices that declare their keys (ADR-0067 §2 to §4).
+//!
+//! It runs after the session's other input, whether that is the declared
+//! controls or an older layout, and reads the host changes that one polled.
+//! Each device keeps the keys that the host's controls hold and the keys that
+//! its panel holds. What it sends is a set of guest codes.
+//!
+//! # Rules
+//!
+//! 1. A device gets at most one event per field, and only when its set
+//!    changes. After a load, a rewind or a movie it always gets one. An event
+//!    that is not accepted is sent again in the next field.
+//! 2. A press lasts at least the declared number of fields, even when it began
+//!    and ended between two of them. A load ends the presses that are over and
+//!    keeps the keys that are still held.
+//! 3. A serial device gets one key transition per field, in the order the host
+//!    gave them. When too many wait, it gets the keys held at the cut instead.
+//! 4. The host's keyboard reaches the quick keys only. The other keys come
+//!    from the panel or from a controller, until a player can give the whole
+//!    keyboard to a device (step 6 of the ADR).
+//! 5. With one device that has quick keys, both columns of default host keys
+//!    play it. With two, each has one column. A third has none. A stored
+//!    binding replaces every default of its key.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use top_host_api::controls::Hint;
+use top_host_api::{DeviceKeys, DevicePath, EventError, HostEvent, HostEventKind, KeySet, Time};
+
+use super::super::{Control, ControlChange, HOST_BUTTONS, Input, apply_change};
+use super::{Declared, DeclaredBindings, HostSource, row_key};
+
+/// Transitions that wait for one serial device.
+const WAITING: usize = 64;
+
+#[derive(Clone, Debug)]
+struct Device {
+    path: DevicePath,
+    keys: &'static DeviceKeys,
+    player: u8,
+    /// The columns of default host keys that play it.
+    columns: [bool; 2],
+    /// The host controls of each key, in declaration order.
+    lines: Vec<Vec<Control>>,
+    host: KeySet,
+    panel: KeySet,
+    /// The keys held by either.
+    level: KeySet,
+    /// Fields that a press still has to last, by code.
+    left: BTreeMap<u8, u8>,
+    /// What a serial device still has to get.
+    waiting: VecDeque<(u8, bool)>,
+    /// The set of the last event.
+    out: KeySet,
+    /// The session has `out`.
+    accepted: bool,
+}
+
+impl Device {
+    fn new(path: DevicePath, keys: &'static DeviceKeys) -> Self {
+        Self {
+            path,
+            keys,
+            player: 0,
+            columns: [false; 2],
+            lines: Vec::new(),
+            host: KeySet::EMPTY,
+            panel: KeySet::EMPTY,
+            level: KeySet::EMPTY,
+            left: BTreeMap::new(),
+            waiting: VecDeque::new(),
+            out: KeySet::EMPTY,
+            accepted: false,
+        }
+    }
+
+    fn bind(&mut self, bindings: &DeclaredBindings) {
+        self.lines = self
+            .keys
+            .keys
+            .iter()
+            .map(|key| {
+                let stored = bindings.0.get(&row_key(self.path, self.keys.key, key.key));
+                let mut line: Vec<_> = if let Some(row) = stored {
+                    row.iter()
+                        .filter_map(|source| match source {
+                            HostSource::Control(control) => Some(*control),
+                            HostSource::Axis(_) => None,
+                        })
+                        .collect()
+                } else {
+                    let button = match key.hint {
+                        Hint::Pad(id) => HOST_BUTTONS.get(usize::from(id)),
+                        _ => None,
+                    };
+                    self.columns
+                        .into_iter()
+                        .zip(key.usage)
+                        .filter(|&(plays, usage)| plays && usage != 0)
+                        .map(|(_, usage)| Control::Key(usage))
+                        .chain(button.map(|&button| Control::Gamepad(self.player, button)))
+                        .collect()
+                };
+                line.retain(|control| key.quick || !control.is_key());
+                line
+            })
+            .collect();
+    }
+
+    /// Take the host controls that are held.
+    fn hear(&mut self, held: &BTreeSet<Control>) {
+        self.host = self
+            .keys
+            .keys
+            .iter()
+            .zip(&self.lines)
+            .filter(|(_, line)| line.iter().any(|control| held.contains(control)))
+            .fold(KeySet::EMPTY, |set, (key, _)| set.with(key.code));
+        self.settle();
+    }
+
+    /// Note what went up and down since the last call.
+    fn settle(&mut self) {
+        let level = union(self.host, self.panel);
+        // Releases first, then presses, both in declaration order.
+        for down in [false, true] {
+            for key in self.keys.keys {
+                if level.contains(key.code) != down || self.level.contains(key.code) == down {
+                    continue;
+                }
+                if self.keys.serial {
+                    self.waiting.push_back((key.code, down));
+                } else if down {
+                    self.left.insert(key.code, self.keys.tap);
+                }
+            }
+        }
+        self.level = level;
+    }
+
+    /// Send the keys that are held now, and forget what is over.
+    fn restart(&mut self) {
+        self.accepted = false;
+        self.left.clear();
+        self.waiting.clear();
+        self.out = self.level;
+    }
+
+    /// The transition a serial device gets next. A release waits for the end
+    /// of its press.
+    fn next(&self) -> Option<(u8, bool)> {
+        self.waiting
+            .front()
+            .copied()
+            .filter(|(code, down)| *down || !self.left.contains_key(code))
+    }
+
+    fn send(
+        &mut self,
+        cut: Time,
+        push: &mut impl FnMut(HostEvent) -> Result<(), EventError>,
+    ) -> Result<(), EventError> {
+        if self.waiting.len() > WAITING {
+            self.restart();
+        }
+        let step = if self.accepted { self.next() } else { None };
+        let down = if self.keys.serial {
+            match step {
+                Some((code, true)) => self.out.with(code),
+                Some((code, false)) => self.out.without(code),
+                None => self.out,
+            }
+        } else {
+            self.left
+                .keys()
+                .fold(self.level, |set, &code| set.with(code))
+        };
+        if !self.accepted || down != self.out {
+            push(HostEvent {
+                at: Some(cut),
+                kind: HostEventKind::Keys {
+                    path: self.path,
+                    down,
+                },
+            })?;
+        }
+        self.accepted = true;
+        self.out = down;
+        if let Some((code, pressed)) = step {
+            self.waiting.pop_front();
+            if pressed {
+                self.left.insert(code, self.keys.tap);
+            }
+        }
+        self.left.retain(|_, fields| {
+            *fields = fields.saturating_sub(1);
+            *fields != 0
+        });
+        Ok(())
+    }
+}
+
+fn union(a: KeySet, b: KeySet) -> KeySet {
+    KeySet(std::array::from_fn(|word| a.0[word] | b.0[word]))
+}
+
+/// The columns of default host keys that play each device.
+fn columns(devices: &[(&'static DeviceKeys, u8)]) -> Vec<[bool; 2]> {
+    let mut quick: Vec<_> = (0..devices.len())
+        .filter(|&index| devices[index].0.keys.iter().any(|key| key.quick))
+        .collect();
+    quick.sort_by_key(|&index| devices[index].1);
+    (0..devices.len())
+        .map(|index| {
+            if quick == [index] {
+                [true; 2]
+            } else {
+                [0, 1].map(|column| quick.get(column) == Some(&index))
+            }
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct State {
+    devices: Vec<Device>,
+}
+
+impl State {
+    pub(super) fn is_empty(&self) -> bool {
+        self.devices.is_empty()
+    }
+
+    pub(super) fn bind(&mut self, bindings: &DeclaredBindings) {
+        for device in &mut self.devices {
+            device.bind(bindings);
+        }
+    }
+
+    pub(super) fn loaded(&mut self) {
+        for device in &mut self.devices {
+            device.restart();
+        }
+    }
+
+    pub(super) fn observe(
+        &mut self,
+        seen: &[Declared],
+        players: &[u8],
+        bindings: &DeclaredBindings,
+    ) {
+        let (paths, seen): (Vec<_>, Vec<_>) = seen
+            .iter()
+            .zip(players)
+            .filter_map(|(seen, &player)| Some((seen.path, (seen.keys?, player))))
+            .unzip();
+        let columns = columns(&seen);
+        let same = self.devices.len() == seen.len()
+            && self
+                .devices
+                .iter()
+                .zip(&paths)
+                .zip(&seen)
+                .zip(&columns)
+                .all(|(((device, path), &(keys, player)), columns)| {
+                    device.path == *path
+                        && device.keys == keys
+                        && device.player == player
+                        && device.columns == *columns
+                });
+        if same {
+            return;
+        }
+        let mut old = std::mem::take(&mut self.devices);
+        for ((path, (keys, player)), columns) in paths.into_iter().zip(seen).zip(columns) {
+            let mut device = old
+                .iter()
+                .position(|device| device.path == path && device.keys == keys)
+                .map_or_else(|| Device::new(path, keys), |index| old.swap_remove(index));
+            if device.player != player {
+                // What the other player held or typed is not this player's.
+                device = Device {
+                    panel: device.panel,
+                    ..Device::new(path, keys)
+                };
+            }
+            device.player = player;
+            device.columns = columns;
+            device.bind(bindings);
+            self.devices.push(device);
+        }
+    }
+}
+
+impl Input {
+    /// The keys that the panel of one device holds, until the next call for
+    /// it. A path without keys and an undeclared code do nothing.
+    pub(crate) fn set_panel_keys(&mut self, path: DevicePath, down: KeySet) {
+        let mut devices = self.declared.keys.devices.iter_mut();
+        if let Some(device) = devices.find(|device| device.path == path) {
+            device.panel = device
+                .keys
+                .keys
+                .iter()
+                .filter(|key| down.contains(key.code))
+                .fold(KeySet::EMPTY, |set, key| set.with(key.code));
+            device.settle();
+        }
+    }
+
+    /// Send the keys of a field. `held` is what the host held before it, and
+    /// `changes` is what the field's poll gave.
+    pub(in super::super) fn latch_keys(
+        &mut self,
+        mut held: BTreeSet<Control>,
+        changes: &[ControlChange],
+        cut: Time,
+        mut push: impl FnMut(HostEvent) -> Result<(), EventError>,
+    ) -> Result<(), EventError> {
+        let mut result = Ok(());
+        for device in &mut self.declared.keys.devices {
+            device.hear(&held);
+        }
+        for &change in changes {
+            apply_change(&mut held, change);
+            for device in &mut self.declared.keys.devices {
+                device.hear(&held);
+            }
+        }
+        for device in &mut self.declared.keys.devices {
+            result = result.and(device.send(cut, &mut push));
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests;

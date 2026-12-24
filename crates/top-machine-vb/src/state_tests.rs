@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use alloc::{vec, vec::Vec};
+use core::num::NonZeroU64;
 
+use top_state::{
+    Scratch, Synced,
+    file::{Directory, MediaPolicy},
+    xxh64,
+};
 use top_v810::Event;
 
 use super::*;
@@ -50,6 +56,7 @@ fn every_instance_is_registered_in_path_order() {
             ([5, 0, 0, 0], *b"VBTM"),
             ([6, 0, 0, 0], *b"VBPD"),
             ([7, 0, 0, 0], *b"VBLK"),
+            ([8, 0, 0, 0], *b"VBAV"),
         ]
     );
 }
@@ -85,7 +92,7 @@ fn at(clock: u64) -> (Machine, Time) {
 fn an_impossible_state_is_refused() {
     let (machine, cut) = at(1_000);
     let check = |scalars: &Scalars| Machine::validate_cut(scalars, &machine.params, cut);
-    let changes: [fn(&mut Scalars); 6] = [
+    let changes: [fn(&mut Scalars); 7] = [
         |s| s.board.clock += 1,
         |s| s.video.phase += 1,
         |s| s.sound.sample_phase ^= 1,
@@ -93,6 +100,8 @@ fn an_impossible_state_is_refused() {
         |s| s.video.column = 0,
         |s| s.video.column = 5,
         |s| s.pad.held = button::SIGNATURE,
+        // More sound than the open frame has time for.
+        |s| s.output = Sound::with_area(u32::MAX),
     ];
     assert_eq!(check(&machine.scalars()), Ok(()));
     for (index, change) in changes.iter().enumerate() {
@@ -130,4 +139,84 @@ fn registers_29_and_31_survive_a_restore() {
     other.load_scalars(&scalars);
     assert_eq!(other.cpu.system_register(29), 0x1234_5678);
     assert_eq!(other.cpu.system_register(31), 1);
+}
+
+/// A state file with one chunk cut out and the `END ` count lowered to match.
+fn without(image: &[u8], key: file::Key) -> Vec<u8> {
+    const HEADER: usize = 23;
+    const END: usize = HEADER + 4 + 8;
+
+    let mut frame = [0; 9];
+    frame[..4].copy_from_slice(&key.tag);
+    frame[4..8].copy_from_slice(&key.path);
+    frame[8] = key.kind;
+    let start = image
+        .windows(frame.len())
+        .position(|at| at == frame)
+        .unwrap();
+    let len = u32::from_be_bytes(image[start + 19..start + HEADER].try_into().unwrap());
+    let next = start + HEADER + len as usize + 8;
+
+    let mut cut = [&image[..start], &image[next..]].concat();
+    let end = cut.len() - END;
+    let (frame, sum) = cut[end..].split_at_mut(HEADER + 4);
+    assert_eq!(&frame[..4], b"END ");
+    let count = u32::from_be_bytes(frame[HEADER..].try_into().unwrap());
+    frame[HEADER..].copy_from_slice(&(count - 1).to_be_bytes());
+    sum.copy_from_slice(&xxh64(0, frame).to_be_bytes());
+    cut
+}
+
+/// The first merged layout had no output path. Its files have no field for
+/// the sound projection and no chunk on `[8, 0, 0, 0]`.
+#[test]
+fn a_file_without_the_output_path_is_refused() {
+    let (machine, cut) = at(1_000);
+    let params = machine.params.clone();
+    let identity = machine.identity();
+    let mut synced = Synced::new(machine, NonZeroU64::MIN, &identity).unwrap();
+    synced.set_cut(cut);
+    let mut scratch = Scratch::new(synced.sys.scalars());
+    let mut directory = Directory::new(64);
+    let key = file::Key {
+        tag: *b"VBAV",
+        path: OUTPUT_PATH,
+        kind: 1,
+    };
+    let encode = |id: &Identity<'_>, scratch: &mut Scratch<Machine>| {
+        let mut image = vec![0; file::buffer_requirements(&synced, id, scratch).unwrap().0];
+        let length = file::encode(&synced, id, &mut image, scratch).unwrap();
+        image.truncate(length);
+        image
+    };
+    let (image, old) = params.with_file_identity(|id| {
+        let first = Identity {
+            fields: &id.fields[..3],
+            ..*id
+        };
+        (encode(id, &mut scratch), encode(&first, &mut scratch))
+    });
+    let mut decode = |image: &[u8]| {
+        params.with_file_identity(|id| {
+            file::decode(
+                &mut synced,
+                id,
+                image,
+                &mut scratch,
+                &mut directory,
+                MediaPolicy::Require,
+            )
+        })
+    };
+    for old in [without(&old, key), old] {
+        let refused = decode(&old);
+        assert!(matches!(
+            refused,
+            Err(file::Error::Identity("configuration field count"))
+        ));
+    }
+    // The chunk alone is missing.
+    let refused = decode(&without(&image, key));
+    assert!(matches!(refused, Err(file::Error::Missing(missing)) if missing == key));
+    decode(&image).unwrap();
 }

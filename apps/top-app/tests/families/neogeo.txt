@@ -1,0 +1,10 @@
+family neogeo snk.neogeo layout=NeoGeo recording=neogeo disc=neogeo
+files neogeo old/games/<key>/save.ram old/games/<key>/slot-1.topstate
+system snk.neogeo "SNK - Neo Geo" "Neo Geo" NEO cc985c catalog
+page snk.neogeo shader.snk.neogeo layout=NeoGeo console=- controls=- enhanced-psg=false
+options snk.neogeo neogeo_region=auto neogeo_bios=auto neogeo_rtc=host neogeo_dip_free_play=off neogeo_dip_freeze=off neogeo_dip_setting=off neogeo_dip_chutes=off neogeo_dip_controller=off neogeo_dip_comm_id=0 neogeo_dip_link=off neogeo_controller=standard neogeo_run_ahead=0 neogeo_crop_304=off shader=off
+bios snk.neogeo neogeo-bios neogeo-sm1 neogeo-sfix neogeo-lo
+bios-row neogeo-bios "Neo Geo · System BIOS"
+bios-row neogeo-lo "Neo Geo · Zoom ROM (L0)"
+bios-row neogeo-sfix "Neo Geo · Fix ROM (SFIX)"
+bios-row neogeo-sm1 "Neo Geo · Z80 System ROM (SM1)"

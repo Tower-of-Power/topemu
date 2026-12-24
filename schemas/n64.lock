@@ -4,3 +4,5 @@
 4e364350 1 501aec9d191ab1af
 # The RDP: attributes, texture memory and the primitive in work.
 4e364450 1 89c4a14944832582
+# The same with the noise registers.
+4e364450 2 8e5e0379f5be64e3

@@ -3189,6 +3189,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-adb"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-aga"
 version = "0.1.0"
 dependencies = [
@@ -3394,6 +3401,7 @@ dependencies = [
 name = "top-channelf"
 version = "0.1.0"
 dependencies = [
+ "top-cart",
  "top-f8",
  "top-state",
 ]
@@ -3443,6 +3451,7 @@ dependencies = [
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
  "top-cart",
+ "top-floppy",
  "top-mmi-synth",
  "top-music",
  "top-systems",
@@ -3514,6 +3523,7 @@ dependencies = [
  "top-ppu",
  "top-psg",
  "top-riot",
+ "top-scsi",
  "top-sdsp",
  "top-sh7604",
  "top-sm83",
@@ -3554,9 +3564,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-cuda"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-dc"
 version = "0.1.0"
 dependencies = [
+ "top-holly",
+ "top-pvr2",
  "top-state",
  "top-time",
 ]
@@ -3590,6 +3609,10 @@ version = "0.1.0"
 dependencies = [
  "top-state",
 ]
+
+[[package]]
+name = "top-floppy"
+version = "0.1.0"
 
 [[package]]
 name = "top-gamecom"
@@ -3733,6 +3756,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-hostfloat"
+version = "0.1.0"
+dependencies = [
+ "top-softfloat",
+]
+
+[[package]]
 name = "top-huc6270"
 version = "0.1.0"
 dependencies = [
@@ -3752,6 +3782,7 @@ dependencies = [
 name = "top-huc6272"
 version = "0.1.0"
 dependencies = [
+ "top-scsi",
  "top-state",
 ]
 
@@ -3988,6 +4019,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-machine-cdi"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+ "top-bus",
+ "top-cdi",
+ "top-cdic",
+ "top-core",
+ "top-m48t08",
+ "top-m68000",
+ "top-mcd212",
+ "top-scc68070",
+ "top-state",
+ "top-time",
+]
+
+[[package]]
 name = "top-machine-coleco"
 version = "0.1.0"
 dependencies = [
@@ -4034,6 +4082,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-machine-marty"
+version = "0.1.0"
+dependencies = [
+ "top-i386",
+ "top-marty",
+ "top-state",
+ "top-time",
+]
+
+[[package]]
 name = "top-machine-odyssey"
 version = "0.1.0"
 dependencies = [
@@ -4061,10 +4119,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-machine-pippin"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+ "top-core",
+ "top-pippin",
+ "top-ppc",
+ "top-state",
+ "top-time",
+]
+
+[[package]]
 name = "top-machine-psx"
 version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
+ "top-audio",
+ "top-bus",
  "top-core",
  "top-gte",
  "top-mdec",
@@ -4109,6 +4181,8 @@ name = "top-machine-vb"
 version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
+ "top-audio",
+ "top-bus",
  "top-cart",
  "top-core",
  "top-state",
@@ -4155,11 +4229,15 @@ dependencies = [
 name = "top-marty"
 version = "0.1.0"
 dependencies = [
+ "sha1",
  "top-audio",
  "top-disc",
+ "top-floppy",
  "top-i8253",
  "top-i8259",
  "top-mb87078",
+ "top-mb8877",
+ "top-msm58321",
  "top-opn2",
  "top-state",
  "top-upd71071",
@@ -4334,7 +4412,10 @@ dependencies = [
 name = "top-n64"
 version = "0.1.0"
 dependencies = [
+ "top-rdp",
+ "top-rsp",
  "top-state",
+ "top-vr4300",
 ]
 
 [[package]]
@@ -4550,6 +4631,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-pvr2"
+version = "0.1.0"
+dependencies = [
+ "top-pvr2-format",
+ "top-softfloat",
+]
+
+[[package]]
 name = "top-pvr2-format"
 version = "0.1.0"
 dependencies = [
@@ -4662,6 +4751,26 @@ dependencies = [
 name = "top-scc68070"
 version = "0.1.0"
 dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-scc8530"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-scsi"
+version = "0.1.0"
+
+[[package]]
+name = "top-scsi-cdrom"
+version = "0.1.0"
+dependencies = [
+ "top-disc",
+ "top-scsi",
  "top-state",
 ]
 
@@ -4902,6 +5011,7 @@ dependencies = [
  "top-machine-intv",
  "top-machine-odyssey",
  "top-machine-odyssey2",
+ "top-machine-pippin",
  "top-machine-psx",
  "top-machine-tdo",
  "top-machine-vb",
@@ -5058,6 +5168,13 @@ dependencies = [
  "top-v30mz",
  "top-ym2413",
  "top-z80",
+]
+
+[[package]]
+name = "top-via6522"
+version = "0.1.0"
+dependencies = [
+ "top-state",
 ]
 
 [[package]]

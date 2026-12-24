@@ -24,16 +24,20 @@ fn regions() {
         (0x03f0_0000, Region::RdramRegisters),
         (0x0400_1000, Region::SpMemory),
         (0x0408_0000, Region::SpProgramCounter),
+        (0x040b_ffff, Region::SpProgramCounter),
+        (0x040c_0000, Region::Unmapped),
         (0x0410_000c, Region::DpCommand),
         (0x0430_0000, Region::Mi),
         (0x0480_0018, Region::Si),
+        (0x0490_0000, Region::Unmapped),
         (0x0500_0500, Region::DiskDrive),
         (0x0600_0000, Region::DiskRom),
         (0x0800_0000, Region::CartridgeSave),
         (0x1000_0000, Region::CartridgeRom),
         (0x1fbf_ffff, Region::CartridgeRom),
+        (0x1fcf_ffff, Region::PifReserved),
         (0x1fd0_0000, Region::CartridgeBus),
-        (0x8000_0000, Region::Unmapped),
+        (0x8000_0000, Region::External),
     ];
     for (address, region) in cases {
         assert_eq!(decode(address), region, "{address:x}");
@@ -44,7 +48,7 @@ fn regions() {
     assert_eq!(decode(ram_start), Region::PifRam);
     let end = PIF_RAM_BASE + PIF_RAM_BYTES as u32;
     assert_eq!(decode(end - 1), Region::PifRam);
-    assert_eq!(decode(end), Region::Unmapped);
+    assert_eq!(decode(end), Region::PifReserved);
 }
 
 /// Whether `value` equals `base * factor`, all as fractions.

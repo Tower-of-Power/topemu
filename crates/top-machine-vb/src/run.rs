@@ -5,19 +5,29 @@
 use alloc::boxed::Box;
 use core::{fmt, num::NonZeroU64};
 
+use top_bus::{
+    Observer,
+    av::{Field, FrameSink, ViewSet, ViewWriter},
+};
 use top_cart::vb::{Pak, PakError};
 use top_core::{
-    Composition, Exec, Execution, MachineOwner, Resource, ResourceTable, System, TableKind,
+    Composition, Exec, Execution, MachineOwner, Resource, ResourceTable, Rewind, RunOutcome,
+    System, TableKind,
 };
 use top_state::{
-    Scratch, StateError, Synced,
+    Scratch, Slot, StateError, Synced,
     file::{self, Directory, LoadReport, MediaPolicy},
     xxh64,
 };
 use top_time::{DomainId, PcfxTimebase, Time};
 use top_v810::Event;
 
-use crate::{bus::PAK_RAM, machine::Machine, state::Scalars};
+use crate::{
+    bus::PAK_RAM,
+    machine::{Machine, Output},
+    output::{self, Batches, FrameTarget},
+    state::Scalars,
+};
 
 /// Reference ticks of one processor clock (ADR-0046 section 2).
 pub const CLOCK: u64 = PcfxTimebase::RATE / 20_000_000;
@@ -43,6 +53,20 @@ impl Machine {
     pub const fn resource_table() -> &'static ResourceTable {
         &TABLE
     }
+
+    /// Runs to the target of the pass. A step moves the clock by one at most
+    /// while no beat waits ([`crate::bus::wait_clocks`]), so the run ends on
+    /// the target.
+    fn advance<X: Exec>(&mut self, exec: &mut Execution<'_, X>, output: &mut impl Output) {
+        while self.clock() * CLOCK < exec.target() {
+            let event = self.step(output);
+            exec.count(|counters| {
+                let cpu = &mut counters.masters[CPU];
+                cpu.steps += 1;
+                cpu.cycles += u64::from(matches!(event, Event::Clock | Event::Halted(_)));
+            });
+        }
+    }
 }
 
 /// Why a console does not start.
@@ -67,6 +91,9 @@ impl core::error::Error for LaunchError {}
 pub struct VirtualBoy;
 
 impl VirtualBoy {
+    /// A frame has a picture for each eye (ADR-0063 section 2).
+    pub const VIEWS: ViewSet = ViewSet::StereoPair;
+
     /// Power a console on at tick zero, with a pak of this ROM image.
     /// `ram_bytes` is the size of its battery RAM, or `None` when the image
     /// is not identified ([`Pak::new`]).
@@ -111,17 +138,48 @@ impl Composition for VirtualBoy {
     }
 
     fn run<X: Exec>(machine: &mut Machine, exec: &mut Execution<'_, X>, _: u64) {
-        // A step moves the clock by one at most while no beat waits
-        // ([`crate::bus::wait_clocks`]), so the run ends on the target.
-        while machine.clock() * CLOCK < exec.target() {
-            let event = machine.step(&mut ());
-            exec.count(|counters| {
-                let cpu = &mut counters.masters[CPU];
-                cpu.steps += 1;
-                cpu.cycles += u64::from(matches!(event, Event::Clock | Event::Halted(_)));
-            });
-        }
+        machine.advance(exec, &mut ());
     }
+}
+
+/// Runs to a target and delivers the output of the interval.
+fn run_with_output<X: Exec>(
+    system: &mut System<VirtualBoy>,
+    exec: &mut X,
+    target: Time,
+    recovery: &mut Slot<Machine>,
+    output: &mut impl FrameSink,
+) -> RunOutcome<<X::Obs as Observer>::Reason>
+where
+    X::Obs: Rewind,
+{
+    let from = system.cut();
+    let target = match VirtualBoy::normalize_target(system.machine(), target) {
+        Some(target) if target.edge >= from.edge => target,
+        _ => return RunOutcome::InvalidTarget,
+    };
+    if exec.stopping() {
+        return RunOutcome::InvalidPolicy;
+    }
+    if let Err(error) = system
+        .state()
+        .canonical()
+        .and_then(|()| recovery.check(system.state()))
+    {
+        return RunOutcome::StateError(error);
+    }
+    if from == target {
+        return RunOutcome::Reached(from);
+    }
+    let mut access = system.access(&owner::KEY);
+    let mut pass = access.begin_pass();
+    let mut run = Execution::new_reference(exec, target, &TABLE);
+    let mut batches = Batches::new(output);
+    pass.machine_mut().advance(&mut run, &mut batches);
+    batches.finish();
+    let cut = Time::pcfx(run.stop_at());
+    pass.commit(cut);
+    RunOutcome::Reached(cut)
 }
 
 mod owner {
@@ -146,6 +204,34 @@ pub trait VirtualBoyExt {
     /// # Errors
     /// Refuses a provisional machine.
     fn vb_reset(&mut self) -> Result<(), StateError>;
+
+    /// Runs to the first cut at or after `target` and delivers the picture
+    /// and the sound of the interval (behaviours 8 and 9). Stops of a debugger
+    /// are not supported yet.
+    fn run_vb_with_output<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind;
+
+    /// The interval from the cut to the next display frame, or `None` at the
+    /// end of the time grid.
+    fn vb_frame_target(&self) -> Option<FrameTarget>;
+
+    /// Index of the frame of the 48 kHz grid that is open at the cut.
+    fn vb_audio_position(&self) -> u64;
+
+    /// Closes the frame that [`Self::vb_frame_target`] opened: the left and
+    /// the right view. `None` if the machine is not at its target.
+    fn vb_finish_frame<'a>(
+        &self,
+        frame: FrameTarget,
+        writer: ViewWriter<'a, 2>,
+    ) -> Option<[Field<'a>; 2]>;
 
     /// Buffer length and directory entries of a state file.
     ///
@@ -191,6 +277,35 @@ impl VirtualBoyExt for System<VirtualBoy> {
             machine.reset();
             Ok(())
         })
+    }
+
+    fn run_vb_with_output<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind,
+    {
+        run_with_output(self, exec, target, recovery, output)
+    }
+
+    fn vb_frame_target(&self) -> Option<FrameTarget> {
+        output::frame_target(self)
+    }
+
+    fn vb_audio_position(&self) -> u64 {
+        output::sound_index(self.machine().clock())
+    }
+
+    fn vb_finish_frame<'a>(
+        &self,
+        frame: FrameTarget,
+        writer: ViewWriter<'a, 2>,
+    ) -> Option<[Field<'a>; 2]> {
+        output::finish_frame(self, frame, writer)
     }
 
     fn vb_file_requirements(

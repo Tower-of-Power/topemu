@@ -661,6 +661,9 @@ impl<B: GfxBackend> Runner<'_, B> {
         if resolution.payload.family == top_content::Family::Gamecom {
             return self.open_gamecom(config.unwrap_or(&defaults), &key, &rom);
         }
+        if resolution.payload.family == top_content::Family::Intellivision {
+            return self.open_intv(config.unwrap_or(&defaults), &key, &rom, &source);
+        }
         if resolution.payload.family == top_content::Family::Atari5200 {
             return self.open_a5200(config.unwrap_or(&defaults), &key, &rom);
         }
@@ -1083,6 +1086,27 @@ impl<B: GfxBackend> Runner<'_, B> {
         rom: &[u8],
     ) -> io::Result<()> {
         let session = crate::launch::odyssey2::headless(config, key, rom)?;
+        self.game = Some(GameRuntime::new(Runtime::spawn_with(
+            MonotonicClock::default(),
+            None,
+            RuntimeOptions {
+                audio_device: Box::new(NullAudioDevice::default()),
+                ..RuntimeOptions::default()
+            },
+            move |_| Ok(session),
+        )?));
+        self.field_step_only = true;
+        Ok(())
+    }
+
+    fn open_intv(
+        &mut self,
+        config: &top_runtime::config::Config,
+        key: &str,
+        rom: &[u8],
+        source: &top_content::Source,
+    ) -> io::Result<()> {
+        let session = crate::launch::intv::headless(config, key, rom, source)?;
         self.game = Some(GameRuntime::new(Runtime::spawn_with(
             MonotonicClock::default(),
             None,
@@ -2108,158 +2132,161 @@ mod mdcd_tests {
 
     #[test]
     fn l5_open_mega_cd_explicit_and_configured_bios_runs_fields() {
-        let _sdl_guard = crate::SDL_TEST_LOCK.lock().unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let bios = dir.path().join("bios.bin");
-        fs::write(&bios, crate::launch::no_disc_tests::stand_in()).unwrap();
-        let sdl = top_platform_sdl::init_headless().unwrap();
-        let mut transcript = Transcript::default();
-        let mut runner = Runner {
-            saves: Some(dir.path().join("Saves")),
-            game: None,
-            field_step_only: false,
-            mars_view: None,
-            presenter: Presenter::new(Reference::default()),
-            backend: "Reference",
-            bridge: UiBridge::default(),
-            shell: Shell::default(),
-            breakpoint: None,
-            shutdown: false,
-            transcript: &mut transcript,
-            sdl: &sdl,
-        };
-        let mut config = top_runtime::config::Config::default();
-        crate::bios::set_path(&mut config, "mega_cd_usa", bios.to_str());
-        runner
-            .configured_action(
-                serde_json::from_str(r#"{"op":"open_mega_cd"}"#).unwrap(),
-                dir.path(),
-                Some(crate::test_profile::SYNTHETIC),
-                Some(&config),
-            )
-            .unwrap();
-        runner.play(2, &[]).unwrap();
-        assert_eq!(runner.transcript.frames.len(), 2);
-        let before = runner.game.as_ref().unwrap().runtime.status().cut;
-        let bad = dir.path().join("bad.brm");
-        fs::write(&bad, [0; 3]).unwrap();
-        assert!(
+        crate::sdl_tests::on_sdl_thread(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let bios = dir.path().join("bios.bin");
+            fs::write(&bios, crate::launch::no_disc_tests::stand_in()).unwrap();
+            let sdl = top_platform_sdl::init_headless().unwrap();
+            let mut transcript = Transcript::default();
+            let mut runner = Runner {
+                saves: Some(dir.path().join("Saves")),
+                game: None,
+                field_step_only: false,
+                mars_view: None,
+                presenter: Presenter::new(Reference::default()),
+                backend: "Reference",
+                bridge: UiBridge::default(),
+                shell: Shell::default(),
+                breakpoint: None,
+                shutdown: false,
+                transcript: &mut transcript,
+                sdl: &sdl,
+            };
+            let mut config = top_runtime::config::Config::default();
+            crate::bios::set_path(&mut config, "mega_cd_usa", bios.to_str());
             runner
-                .open_mega_cd(Some(&bios), Some(&bad), false, None, None, None)
-                .is_err()
-        );
-        assert_eq!(runner.game.as_ref().unwrap().runtime.status().cut, before);
-        runner
-            .open_mega_cd(
-                Some(&bios),
-                Some(&dir.path().join("absent.brm")),
-                false,
-                Some(crate::test_profile::SYNTHETIC),
-                None,
-                None,
-            )
-            .unwrap();
-        runner.play(1, &[]).unwrap();
-        assert_eq!(runner.transcript.frames.len(), 3);
-        runner.action(Action::Quit, dir.path()).unwrap();
-        assert!(!dir.path().join("Saves/mega-cd-usa.brm").exists());
+                .configured_action(
+                    serde_json::from_str(r#"{"op":"open_mega_cd"}"#).unwrap(),
+                    dir.path(),
+                    Some(crate::test_profile::SYNTHETIC),
+                    Some(&config),
+                )
+                .unwrap();
+            runner.play(2, &[]).unwrap();
+            assert_eq!(runner.transcript.frames.len(), 2);
+            let before = runner.game.as_ref().unwrap().runtime.status().cut;
+            let bad = dir.path().join("bad.brm");
+            fs::write(&bad, [0; 3]).unwrap();
+            assert!(
+                runner
+                    .open_mega_cd(Some(&bios), Some(&bad), false, None, None, None)
+                    .is_err()
+            );
+            assert_eq!(runner.game.as_ref().unwrap().runtime.status().cut, before);
+            runner
+                .open_mega_cd(
+                    Some(&bios),
+                    Some(&dir.path().join("absent.brm")),
+                    false,
+                    Some(crate::test_profile::SYNTHETIC),
+                    None,
+                    None,
+                )
+                .unwrap();
+            runner.play(1, &[]).unwrap();
+            assert_eq!(runner.transcript.frames.len(), 3);
+            runner.action(Action::Quit, dir.path()).unwrap();
+            assert!(!dir.path().join("Saves/mega-cd-usa.brm").exists());
+        });
     }
 
     #[test]
     fn no_disc_first_bram_write_creates_fresh_saves_directory() {
-        let _sdl_guard = crate::SDL_TEST_LOCK.lock().unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let bios = dir.path().join("writer.bin");
-        fs::write(&bios, crate::launch::no_disc_tests::writing_stand_in()).unwrap();
-        let saves = dir.path().join("Saves");
-        assert!(!saves.exists());
-        let sdl = top_platform_sdl::init_headless().unwrap();
-        let mut transcript = Transcript::default();
-        let mut runner = Runner {
-            saves: Some(saves.clone()),
-            game: None,
-            field_step_only: false,
-            mars_view: None,
-            presenter: Presenter::new(Reference::default()),
-            backend: "Reference",
-            bridge: UiBridge::default(),
-            shell: Shell::default(),
-            breakpoint: None,
-            shutdown: false,
-            transcript: &mut transcript,
-            sdl: &sdl,
-        };
-        runner
-            .open_mega_cd(Some(&bios), None, false, Some(SYNTHETIC), None, None)
-            .unwrap();
-        runner.play(1, &[]).unwrap();
-        runner.action(Action::Quit, dir.path()).unwrap();
-        let mut expected = vec![0; top_core::CD_BRAM_LEN];
-        expected[0] = 0x5a;
-        assert_eq!(fs::read(saves.join("mega-cd-usa.brm")).unwrap(), expected);
+        crate::sdl_tests::on_sdl_thread(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let bios = dir.path().join("writer.bin");
+            fs::write(&bios, crate::launch::no_disc_tests::writing_stand_in()).unwrap();
+            let saves = dir.path().join("Saves");
+            assert!(!saves.exists());
+            let sdl = top_platform_sdl::init_headless().unwrap();
+            let mut transcript = Transcript::default();
+            let mut runner = Runner {
+                saves: Some(saves.clone()),
+                game: None,
+                field_step_only: false,
+                mars_view: None,
+                presenter: Presenter::new(Reference::default()),
+                backend: "Reference",
+                bridge: UiBridge::default(),
+                shell: Shell::default(),
+                breakpoint: None,
+                shutdown: false,
+                transcript: &mut transcript,
+                sdl: &sdl,
+            };
+            runner
+                .open_mega_cd(Some(&bios), None, false, Some(SYNTHETIC), None, None)
+                .unwrap();
+            runner.play(1, &[]).unwrap();
+            runner.action(Action::Quit, dir.path()).unwrap();
+            let mut expected = vec![0; top_core::CD_BRAM_LEN];
+            expected[0] = 0x5a;
+            assert_eq!(fs::read(saves.join("mega-cd-usa.brm")).unwrap(), expected);
+        });
     }
 
     #[test]
     fn failed_composite_replacement_keeps_the_playable_md_session() {
-        let _sdl_guard = crate::SDL_TEST_LOCK.lock().unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let rom = dir.path().join("cart.md");
-        let mut bytes = vec![0; 0x800];
-        bytes[..8].copy_from_slice(&[0x00, 0xff, 0xff, 0xf0, 0, 0, 2, 0]);
-        bytes[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");
-        bytes[0x200..0x204].copy_from_slice(&[0x4e, 0x72, 0x27, 0]);
-        fs::write(&rom, bytes).unwrap();
-        let cue = rom.with_extension("cue");
-        fs::write(
-            &cue,
-            "FILE \"audio.bin\" BINARY\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n",
-        )
-        .unwrap();
-        fs::write(dir.path().join("audio.bin"), [0; 2352]).unwrap();
-        let bios = dir.path().join("short.bin");
-        fs::write(&bios, [0; 32]).unwrap();
-        let sdl = top_platform_sdl::init_headless().unwrap();
-        let mut transcript = Transcript::default();
-        let mut runner = Runner {
-            saves: Some(dir.path().join("Saves")),
-            game: None,
-            field_step_only: false,
-            mars_view: None,
-            presenter: Presenter::new(Reference::default()),
-            backend: "Reference",
-            bridge: UiBridge::default(),
-            shell: Shell::default(),
-            breakpoint: None,
-            shutdown: false,
-            transcript: &mut transcript,
-            sdl: &sdl,
-        };
-        runner.open(&rom, None, None, None, None, None).unwrap();
-        runner.play(1, &[]).unwrap();
-        let save = |r: &mut Runner<'_, Reference>| {
-            let Reply::State(bytes) = r
-                .command(
-                    Command::Save {
-                        label: "retained".into(),
-                    },
-                    false,
-                )
-                .unwrap()
-                .0
-            else {
-                panic!("missing slot")
+        crate::sdl_tests::on_sdl_thread(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let rom = dir.path().join("cart.md");
+            let mut bytes = vec![0; 0x800];
+            bytes[..8].copy_from_slice(&[0x00, 0xff, 0xff, 0xf0, 0, 0, 2, 0]);
+            bytes[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");
+            bytes[0x200..0x204].copy_from_slice(&[0x4e, 0x72, 0x27, 0]);
+            fs::write(&rom, bytes).unwrap();
+            let cue = rom.with_extension("cue");
+            fs::write(
+                &cue,
+                "FILE \"audio.bin\" BINARY\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n",
+            )
+            .unwrap();
+            fs::write(dir.path().join("audio.bin"), [0; 2352]).unwrap();
+            let bios = dir.path().join("short.bin");
+            fs::write(&bios, [0; 32]).unwrap();
+            let sdl = top_platform_sdl::init_headless().unwrap();
+            let mut transcript = Transcript::default();
+            let mut runner = Runner {
+                saves: Some(dir.path().join("Saves")),
+                game: None,
+                field_step_only: false,
+                mars_view: None,
+                presenter: Presenter::new(Reference::default()),
+                backend: "Reference",
+                bridge: UiBridge::default(),
+                shell: Shell::default(),
+                breakpoint: None,
+                shutdown: false,
+                transcript: &mut transcript,
+                sdl: &sdl,
             };
-            bytes
-        };
-        let before = save(&mut runner);
-        assert!(runner.open_cd(&rom, None, &bios, None, None).is_err());
-        assert_eq!(save(&mut runner), before);
-        fs::write(&cue, "malformed").unwrap();
-        assert!(runner.open_cd(&rom, Some(cue), &bios, None, None).is_err());
-        assert_eq!(save(&mut runner), before);
-        runner.play(1, &[]).unwrap();
-        assert_ne!(save(&mut runner), before);
-        runner.action(Action::Quit, dir.path()).unwrap();
+            runner.open(&rom, None, None, None, None, None).unwrap();
+            runner.play(1, &[]).unwrap();
+            let save = |r: &mut Runner<'_, Reference>| {
+                let Reply::State(bytes) = r
+                    .command(
+                        Command::Save {
+                            label: "retained".into(),
+                        },
+                        false,
+                    )
+                    .unwrap()
+                    .0
+                else {
+                    panic!("missing slot")
+                };
+                bytes
+            };
+            let before = save(&mut runner);
+            assert!(runner.open_cd(&rom, None, &bios, None, None).is_err());
+            assert_eq!(save(&mut runner), before);
+            fs::write(&cue, "malformed").unwrap();
+            assert!(runner.open_cd(&rom, Some(cue), &bios, None, None).is_err());
+            assert_eq!(save(&mut runner), before);
+            runner.play(1, &[]).unwrap();
+            assert_ne!(save(&mut runner), before);
+            runner.action(Action::Quit, dir.path()).unwrap();
+        });
     }
 }
 
@@ -2435,72 +2462,57 @@ mod mdplus_tests {
 
     #[test]
     fn mdplus_session_construction_headless_open_and_state_identity() {
-        let _sdl_guard = crate::SDL_TEST_LOCK.lock().unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let rom = dir.path().join("cart.md");
-        let bytes = crate::load_error::tests::synthetic_cartridge();
-        fs::write(&rom, &bytes).unwrap();
-        let cue = rom.with_extension("cue");
-        let text = "FILE \"audio.bin\" BINARY\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n";
-        fs::write(&cue, text).unwrap();
-        fs::write(dir.path().join("audio.bin"), [7; 2352]).unwrap();
-        let media =
-            top_runtime::megasd::MegaSdMedia::import(&cue, &top_content::ImportOptions::new())
-                .unwrap();
-        assert_megasd_firmware_construction(&media, &bytes);
-        let sdl = top_platform_sdl::init_headless().unwrap();
-        let mut transcript = Transcript::default();
-        let mut runner = Runner {
-            saves: Some(dir.path().join("Saves")),
-            game: None,
-            field_step_only: false,
-            mars_view: None,
-            presenter: Presenter::new(Reference::default()),
-            backend: "Reference",
-            bridge: UiBridge::default(),
-            shell: Shell::default(),
-            breakpoint: None,
-            shutdown: false,
-            transcript: &mut transcript,
-            sdl: &sdl,
-        };
-        runner.open_megasd(&rom, None, None, None).unwrap();
-        runner.play(1, &[]).unwrap();
-        let save = |r: &mut Runner<'_, Reference>| {
-            let Reply::State(bytes) = r
-                .command(
-                    Command::Save {
-                        label: "identity".into(),
-                    },
-                    false,
-                )
-                .unwrap()
-                .0
-            else {
-                panic!("missing state")
+        crate::sdl_tests::on_sdl_thread(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let rom = dir.path().join("cart.md");
+            let bytes = crate::load_error::tests::synthetic_cartridge();
+            fs::write(&rom, &bytes).unwrap();
+            let cue = rom.with_extension("cue");
+            let text = "FILE \"audio.bin\" BINARY\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n";
+            fs::write(&cue, text).unwrap();
+            fs::write(dir.path().join("audio.bin"), [7; 2352]).unwrap();
+            let media =
+                top_runtime::megasd::MegaSdMedia::import(&cue, &top_content::ImportOptions::new())
+                    .unwrap();
+            assert_megasd_firmware_construction(&media, &bytes);
+            let sdl = top_platform_sdl::init_headless().unwrap();
+            let mut transcript = Transcript::default();
+            let mut runner = Runner {
+                saves: Some(dir.path().join("Saves")),
+                game: None,
+                field_step_only: false,
+                mars_view: None,
+                presenter: Presenter::new(Reference::default()),
+                backend: "Reference",
+                bridge: UiBridge::default(),
+                shell: Shell::default(),
+                breakpoint: None,
+                shutdown: false,
+                transcript: &mut transcript,
+                sdl: &sdl,
             };
-            bytes
-        };
-        let original = save(&mut runner);
-        runner
-            .command(Command::Load(original.clone()), false)
-            .unwrap();
-        runner.open_megasd(&rom, None, Some("1.03"), None).unwrap();
-        runner.play(1, &[]).unwrap();
-        let before = save(&mut runner);
-        assert!(
+            runner.open_megasd(&rom, None, None, None).unwrap();
+            runner.play(1, &[]).unwrap();
+            let save = |r: &mut Runner<'_, Reference>| {
+                let Reply::State(bytes) = r
+                    .command(
+                        Command::Save {
+                            label: "identity".into(),
+                        },
+                        false,
+                    )
+                    .unwrap()
+                    .0
+                else {
+                    panic!("missing state")
+                };
+                bytes
+            };
+            let original = save(&mut runner);
             runner
                 .command(Command::Load(original.clone()), false)
-                .is_err()
-        );
-        assert_eq!(save(&mut runner), before);
-        // Both loop directives and PCM bytes bind the pack independently of paths.
-        for (cue_text, audio) in [(format!("{text} REM NOLOOP\n"), 7), (text.into(), 8)] {
-            fs::write(&cue, cue_text).unwrap();
-            fs::write(dir.path().join("audio.bin"), [audio; 2352]).unwrap();
-            runner
-                .open_megasd(&rom, Some(cue.clone()), None, None)
                 .unwrap();
+            runner.open_megasd(&rom, None, Some("1.03"), None).unwrap();
             runner.play(1, &[]).unwrap();
             let before = save(&mut runner);
             assert!(
@@ -2509,28 +2521,44 @@ mod mdplus_tests {
                     .is_err()
             );
             assert_eq!(save(&mut runner), before);
-        }
-        fs::write(&cue, text).unwrap();
-        fs::write(dir.path().join("audio.bin"), [7; 2352]).unwrap();
-        let mut changed = bytes;
-        changed[0x180] ^= 1;
-        fs::write(&rom, changed).unwrap();
-        runner
-            .open_megasd(&rom, Some(cue.clone()), None, None)
-            .unwrap();
-        runner.play(1, &[]).unwrap();
-        let before = save(&mut runner);
-        assert!(runner.command(Command::Load(original), false).is_err());
-        assert_eq!(save(&mut runner), before);
-        fs::remove_file(dir.path().join("audio.bin")).unwrap();
-        assert!(runner.open_megasd(&rom, Some(cue), None, None).is_err());
-        assert_eq!(save(&mut runner), before);
-        assert!(runner.open_megasd(&rom, None, Some("1.02"), None).is_err());
-        runner.action(Action::Quit, dir.path()).unwrap();
-        drop(runner);
-        drop(sdl);
-        fs::write(dir.path().join("audio.bin"), [7; 2352]).unwrap();
-        assert_scripted_megasd_open(dir.path());
+            // Both loop directives and PCM bytes bind the pack independently of paths.
+            for (cue_text, audio) in [(format!("{text} REM NOLOOP\n"), 7), (text.into(), 8)] {
+                fs::write(&cue, cue_text).unwrap();
+                fs::write(dir.path().join("audio.bin"), [audio; 2352]).unwrap();
+                runner
+                    .open_megasd(&rom, Some(cue.clone()), None, None)
+                    .unwrap();
+                runner.play(1, &[]).unwrap();
+                let before = save(&mut runner);
+                assert!(
+                    runner
+                        .command(Command::Load(original.clone()), false)
+                        .is_err()
+                );
+                assert_eq!(save(&mut runner), before);
+            }
+            fs::write(&cue, text).unwrap();
+            fs::write(dir.path().join("audio.bin"), [7; 2352]).unwrap();
+            let mut changed = bytes;
+            changed[0x180] ^= 1;
+            fs::write(&rom, changed).unwrap();
+            runner
+                .open_megasd(&rom, Some(cue.clone()), None, None)
+                .unwrap();
+            runner.play(1, &[]).unwrap();
+            let before = save(&mut runner);
+            assert!(runner.command(Command::Load(original), false).is_err());
+            assert_eq!(save(&mut runner), before);
+            fs::remove_file(dir.path().join("audio.bin")).unwrap();
+            assert!(runner.open_megasd(&rom, Some(cue), None, None).is_err());
+            assert_eq!(save(&mut runner), before);
+            assert!(runner.open_megasd(&rom, None, Some("1.02"), None).is_err());
+            runner.action(Action::Quit, dir.path()).unwrap();
+            drop(runner);
+            drop(sdl);
+            fs::write(dir.path().join("audio.bin"), [7; 2352]).unwrap();
+            assert_scripted_megasd_open(dir.path());
+        });
     }
 
     fn assert_scripted_megasd_open(base: &Path) {

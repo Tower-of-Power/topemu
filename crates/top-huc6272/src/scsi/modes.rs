@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::vec::Vec;
+use top_scsi::{
+    mode::{self, Descriptor},
+    sense::Sense,
+};
 use top_state::pod_struct;
 
-use super::{INVALID, Sense};
+use super::INVALID;
 
 const PAGES: [(u8, &[u8]); 5] = [
     (0x28, &[0; 4]),
@@ -103,26 +107,22 @@ impl Mode {
     }
 
     fn select_pages(&mut self, list: &[u8]) -> Result<(), Sense> {
-        let descriptor_len = usize::from(*list.get(3).ok_or(INVALID)?);
-        if descriptor_len % 8 != 0 {
-            return Err(INVALID);
-        }
-        let descriptors = list.get(4..4 + descriptor_len).ok_or(INVALID)?;
-        if let Some(desc) = descriptors.get(..8) {
-            let length = u16::from_be_bytes([desc[6], desc[7]]);
-            let density = desc[0];
-            self.offset = match (density, length, desc[5]) {
-                (0, 2048, 0) | (0 | 0x81, 2336, 0) | (0x81, 2056 | 2332, 0) => 16,
-                (0x81, 2048 | 2324, 0) => 24,
-                (0 | 0x81, 2340, 0) => 12,
+        let (descriptor, mut rest) = mode::split(list).ok_or(INVALID)?;
+        if let Some(Descriptor {
+            density, length, ..
+        }) = descriptor
+        {
+            self.offset = match (density, length) {
+                (0, 2048) | (0 | 0x81, 2336) | (0x81, 2056 | 2332) => 16,
+                (0x81, 2048 | 2324) => 24,
+                (0 | 0x81, 2340) => 12,
                 _ => return Err(INVALID),
             };
             self.density = density;
-            self.window = length;
+            self.window = u16::try_from(length).map_err(|_| INVALID)?;
             self.programmed = true;
         }
 
-        let mut rest = &list[4 + descriptor_len..];
         while let Some(&code) = rest.first() {
             if code == 0 {
                 rest = rest.get(6..).ok_or(INVALID)?;
@@ -132,16 +132,15 @@ impl Mode {
                 .iter()
                 .position(|(id, _)| *id == code)
                 .ok_or(INVALID)?;
-            let len = PAGES[idx].1.len();
-            if rest.get(1).copied().map(usize::from) != Some(len) {
+            let (_, payload, next) = mode::page(rest).ok_or(INVALID)?;
+            if payload.len() != PAGES[idx].1.len() {
                 return Err(INVALID);
             }
-            let payload = rest.get(2..2 + len).ok_or(INVALID)?;
             for (i, &byte) in payload.iter().enumerate() {
                 let mask = if idx == 4 { AUDIO_WRITE[i] } else { 255 };
                 self.pages[idx][i] = (self.pages[idx][i] & !mask) | (byte & mask);
             }
-            rest = &rest[2 + len..];
+            rest = next;
         }
         Ok(())
     }
@@ -174,11 +173,11 @@ impl Mode {
         if control == 3 || (page != 0x3f && !PAGES.iter().any(|(id, _)| *id == page)) {
             return Err(INVALID);
         }
-        let mut bytes = Vec::from([0, 0, 0, if dbd { 0 } else { 8 }]);
-        if !dbd {
-            let [hi, lo] = self.window.to_be_bytes();
-            bytes.extend_from_slice(&[self.density, 0, 0, 0x6e, 0, 0, hi, lo]);
-        }
+        let mut bytes = mode::reply((!dbd).then(|| Descriptor {
+            density: self.density,
+            blocks: 0x6e,
+            length: self.window.into(),
+        }));
         for (idx, (id, default)) in PAGES.iter().copied().enumerate() {
             if page != 0x3f && page != id {
                 continue;
@@ -190,11 +189,9 @@ impl Mode {
                 1 => &[0; 14][..len],
                 _ => default,
             };
-            bytes.extend_from_slice(&[id, u8::try_from(len).unwrap_or_default()]);
-            bytes.extend_from_slice(data);
+            mode::push_page(&mut bytes, id, data);
         }
-        bytes.truncate(allocation);
-        bytes[0] = u8::try_from(bytes.len() - 1).unwrap_or_default();
+        mode::finish(&mut bytes, allocation);
         Ok(bytes)
     }
 }

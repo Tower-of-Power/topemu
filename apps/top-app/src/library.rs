@@ -30,6 +30,7 @@
 //! Starting a file whose system the scan could not settle records the system
 //! it ran as (`library-meta.toml`), and the file is listed there from then
 //! on, including one the scan had left out.
+pub(crate) mod built_in;
 mod cache;
 mod scanner;
 
@@ -1557,6 +1558,10 @@ pub(crate) fn pad_label(slot: u8, button: Button) -> String {
         Button::Right => "D-pad right",
         Button::L => "Left shoulder",
         Button::R => "Right shoulder",
+        Button::L2 => "Left trigger",
+        Button::R2 => "Right trigger",
+        Button::L3 => "Left stick",
+        Button::R3 => "Right stick",
     };
     format!("Controller {} {position}", u16::from(slot) + 1)
 }

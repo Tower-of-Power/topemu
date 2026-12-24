@@ -2097,6 +2097,22 @@ with:**
 >      its variants, a renaming import and a type alias of a selector
 >      are refused. That is what lets the lint recognise a dispatch by
 >      its patterns.
+>
+>      *Amendment, 2026-12-24, accepted by the architecture guardian
+>      under the owner's delegation.* An implementation of a trait may
+>      bind an associated type to a selector, in the crate that defines
+>      the selector and under the selector's own name
+>      (`impl Tables for Chip { type Act = Act; }`): an engine generic
+>      over a processor profile has to name the profile's selector type.
+>      A free alias, an alias in an inherent `impl` or inside a
+>      function, an associated type with another name, and a selector of
+>      another crate stay refused, because each would let a dispatch be
+>      written without the name the lint looks for. For the same reason
+>      a variant is never reached through a type: `P::Act::V`,
+>      `Self::Act::V`, `<P::Act>::V` and `<<T as Tables>::Act>::V` are
+>      refused, in patterns and in expressions. A dispatch over a
+>      profile's selector is therefore written in that profile, on the
+>      concrete enum.
 >   6. **A selector cannot be compared** (revision 5). A selector
 >      implements none of `PartialEq`, `Eq`, `PartialOrd`, `Ord` and
 >      `Hash`. The generator emits none of them for its enums, and the

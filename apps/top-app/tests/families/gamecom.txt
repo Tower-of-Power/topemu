@@ -1,0 +1,8 @@
+family gamecom tiger.gamecom layout=Gamecom recording=gamecom disc=gamecom
+files gamecom data/Saves/gamecom-<key>.sav data/States/gamecom-<key>.slot1.state
+system tiger.gamecom "Tiger - Game.com" "Game.com" GCOM 96ac68 catalog
+page tiger.gamecom shader.tiger.gamecom layout=Gamecom console=- controls=- enhanced-psg=false
+options tiger.gamecom gamecom_model=original gamecom_palette=lcd shader=off
+bios tiger.gamecom gamecom-internal gamecom-system
+bios-row gamecom-internal "Game.com internal ROM"
+bios-row gamecom-system "Game.com system ROM"

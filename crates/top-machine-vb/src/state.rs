@@ -25,6 +25,7 @@ use top_vsu::{CLOCKS_PER_SAMPLE, CPU_CLOCKS_PER_CLOCK, VsuState};
 use crate::{
     BEHAVIOUR_EPOCH, MACHINE_TAG,
     machine::Machine,
+    output::{SOUND_REVISION, Sound},
     run::{CLOCK, valid_cut},
 };
 
@@ -36,6 +37,7 @@ const SOUND_PATH: [u8; 4] = [3, 0, 0, 0];
 const TIMER_PATH: [u8; 4] = [5, 0, 0, 0];
 const PAD_PATH: [u8; 4] = [6, 0, 0, 0];
 const LINK_PATH: [u8; 4] = [7, 0, 0, 0];
+const OUTPUT_PATH: [u8; 4] = [8, 0, 0, 0];
 
 const BOARD_CHUNK: [u8; 4] = *b"VBBD";
 const BOARD_VERSION: u16 = 1;
@@ -78,6 +80,7 @@ impl Parameters {
         hash.update(CLOCK.to_be_bytes());
         hash.update(BEHAVIOUR_EPOCH.to_be_bytes());
         hash.update(POSITIONAL_REVISION.to_be_bytes());
+        hash.update(SOUND_REVISION.to_be_bytes());
         hash.update(top_v810::BEHAVIOUR_REV.to_be_bytes());
         hash.update(rom.0);
         hash.update(rom.1.to_be_bytes());
@@ -109,6 +112,10 @@ impl Parameters {
                 IdentityField {
                     name: "Exact table",
                     bytes: &self.tables.to_be_bytes(),
+                },
+                IdentityField {
+                    name: "sound projection",
+                    bytes: &SOUND_REVISION.to_be_bytes(),
                 },
             ],
             manifest: &[Medium {
@@ -157,6 +164,9 @@ pub struct Scalars {
     pad: PadScalars,
     #[id(8)]
     link: Link,
+    /// The sound path. The lit columns are a memory on the same path.
+    #[id(9)]
+    output: Sound,
 }
 
 macro_rules! instances {
@@ -169,6 +179,7 @@ macro_rules! instances {
         $visit!(timer, Timer, TIMER_PATH, *b"VBTM", 1_u16);
         $visit!(pad, PadScalars, PAD_PATH, *b"VBPD", 1_u16);
         $visit!(link, Link, LINK_PATH, *b"VBLK", 1_u16);
+        $visit!(output, Sound, OUTPUT_PATH, *b"VBAV", 1_u16);
     };
 }
 
@@ -204,6 +215,7 @@ impl Machine {
                 held: self.held,
             },
             link: board.link,
+            output: self.sound,
         }
     }
 }
@@ -230,6 +242,7 @@ impl Stateful for Machine {
         self.cpu.restore_own_registers(s.cpu_own);
         self.clock = s.board.clock;
         self.held = s.pad.held;
+        self.sound = s.output;
         self.parts.vip.restore(s.video);
         self.parts.vsu.restore(s.sound);
         let board = &mut self.parts.board;
@@ -256,6 +269,7 @@ impl Stateful for Machine {
             || clock.checked_mul(CLOCK) != Some(cut.edge)
             || clock % u64::from(FRAME_CLOCKS) != u64::from(s.video.phase)
             || sample != u64::from(s.sound.sample_phase)
+            || !s.output.valid(clock)
         {
             return Err(StateError::InvalidScalar);
         }
@@ -268,6 +282,7 @@ impl Stateful for Machine {
         if let Some(ram) = self.parts.pak.ram() {
             f(ram);
         }
+        f(self.picture.memory());
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
@@ -276,6 +291,7 @@ impl Stateful for Machine {
         if let Some(ram) = self.parts.pak.ram_mut() {
             f(ram);
         }
+        f(self.picture.memory_mut());
     }
 
     fn describe_instances<W: Put>(w: &mut W) {

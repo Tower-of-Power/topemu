@@ -58,25 +58,45 @@
 //!     PU-7 (`choice`). Where it lists several, the choice between them is
 //!     ours too (U-4541).
 //!
-//! 12. **Saved state.** The machine stops between steps only, so a state holds
-//!     no half of one. A cut of the kernel can fall anywhere: the state then
-//!     holds the end of the step that crosses it, and the next run starts
-//!     there. No cut can separate two devices inside a round, because the round
-//!     has no point where the machine gives control back.
+//! 12. **Saved state.** The machine gives control back between instructions,
+//!     and every 512 clocks while a transfer stops the processor. A cut of the
+//!     kernel can fall anywhere: the state then holds the end of the part that
+//!     crosses it, and the next run starts there. No cut can separate two
+//!     devices inside a round, because the round has no point where the
+//!     machine gives control back. The words of a transfer move when it
+//!     begins (U-4587).
+//! 13. **Picture.** The graphics chip's registers count from the start of a
+//!     line (`single-source (Mednafen)` \[3]) and its video memory is read when
+//!     the horizontal blank begins (`choice`: the real chip reads during the
+//!     line). Rows are counted from the end of the vertical blank.
+//! 14. **Fields on the kernel.** Every line of a field comes out, as a blank
+//!     border, the shown dots and a blank border. A field begins at the start
+//!     of line zero. Without interlace it is progressive. With it, the field
+//!     whose field bit is set holds the lower lines.
+//! 15. **Sound.** The chip's 44.1 kHz samples pass the resampler of
+//!     `top_audio` to the 48 kHz grid of the host. Frame n belongs to tick n
+//!     of that grid, and one on a cut belongs to the next run.
+//!
+//! 16. **Reset button** (U-4588). The processor, the chips and the display go
+//!     back to their state at power on. The memories keep their contents, and
+//!     whatever is plugged in stays with its own state. Emulated time and the
+//!     sound output go on. The picture starts a new field at once, and the one
+//!     that was cut short does not count.
+//! 17. **Memory cards.** The machine holds the contents of each slot. A card
+//!     that goes in counts as just plugged in, even if it was there before.
 //!
 //! # What is not written yet
 //!
-//! - The picture output of the session (plan ticket A5). [`Sink`] hands out
-//!   the sound.
-//! - The reset button.
 //! - A disc: the drive is empty, with its lid closed or open.
-//! - Memory cards and everything for the parallel port. A digital pad fits in
-//!   either connector.
+//! - Everything for the parallel port. A digital pad fits in either connector
+//!   and a memory card in either slot.
+//! - Card files. The host gives and takes the plain contents of a card.
 //!
 //! # Known unknowns
 //!
 //! - U-4501: access times. U-4521: drawing time. U-4582: unused addresses.
 //! - U-4541: controller versions. U-4587: how far the processor runs during a transfer.
+//! - U-4588: what the reset button leaves alone.
 //!
 //! # References
 //!
@@ -103,6 +123,7 @@ extern crate alloc;
 mod beam;
 pub mod board;
 mod machine;
+mod output;
 mod run;
 mod state;
 mod transfer;
@@ -115,7 +136,7 @@ mod tests;
 pub use beam::Beam;
 pub use board::Board;
 pub use machine::{BuildError, Horizon, Machine};
-pub use run::{PowerOnError, Psx, PsxExt, Sink};
+pub use run::{PowerOnError, Psx, PsxExt};
 pub use state::{Parameters, Scalars};
 pub use top_psx_cdc::Tray;
 

@@ -17,6 +17,7 @@ use crate::{
     CommandError, Event, RuntimeSession,
     driver::{self, Opened, RETAIN, SaveRam},
     events::EventSender,
+    input::declared_devices,
     movie, session,
     video::Picture,
 };
@@ -120,6 +121,7 @@ impl FieldSeat {
             console: session.console_switches(),
             a7800: session.a7800_observed(),
             contact_pointer: session.contact_pointer(),
+            declared: declared_devices(session.core().ports()),
         }
     }
 

@@ -37,6 +37,7 @@ mod nes;
 mod ngcd;
 mod ngp;
 mod odyssey;
+mod odyssey2;
 mod pce;
 mod pcfx;
 mod pokey;
@@ -70,6 +71,7 @@ macro_rules! with_families {
             ngcd, Ngcd, ngcd_ext, ngcd_ext_mut, NgcdProbeExt, NgcdCommand;
             ngp, Ngp, ngp_ext, ngp_ext_mut, NgpProbeExt, NgpCommand;
             odyssey, Odyssey, odyssey_ext, odyssey_ext_mut, OdysseyProbeExt, OdysseyCommand;
+            odyssey2, Odyssey2, odyssey2_ext, odyssey2_ext_mut, Odyssey2ProbeExt, Odyssey2Command;
             pce, Pce, pce_ext, pce_ext_mut, PceProbeExt, PceCommand;
             pcfx, Pcfx, pcfx_ext, pcfx_ext_mut, PcfxProbeExt, PcfxCommand;
             pokey, Pokey, pokey_ext, pokey_ext_mut, PokeyProbeExt, PokeyCommand;

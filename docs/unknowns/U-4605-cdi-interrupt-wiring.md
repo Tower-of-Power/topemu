@@ -35,7 +35,7 @@ supplies no vector for the other two. No DMA request line is modelled there.
 
 ## Current behaviour
 
-`top_cdi::board` names the three inputs. No interrupt is raised yet.
+`top-machine-cdi` drives the three inputs that `top_cdi::board` names from the MCD212, the CDIC and the SLAVE.
 
 ## How to resolve
 

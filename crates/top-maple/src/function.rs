@@ -4,7 +4,8 @@
 //! ## Function codes
 //!
 //! A device implements up to three functions. Each is one bit of a 32-bit
-//! word, numbered here as in the specification. Official \[2], recalled.
+//! word, numbered here as in the specification. Official \[2], recalled; the
+//! controller's bit is official \[5] §3.2.
 //!
 //! | Bit | Function | Typical device |
 //! |---|---|---|
@@ -22,7 +23,7 @@
 //! ## Device status block
 //!
 //! The payload of the device status reply is 28 words (112 bytes).
-//! Official \[2], recalled.
+//! Official \[5] §5.1 and §6.2; byte order of the currents: \[3], U-5274.
 //!
 //! | Bytes | Field |
 //! |---|---|

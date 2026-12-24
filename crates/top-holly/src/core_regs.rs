@@ -1112,6 +1112,18 @@ impl CoreRegs {
         }
     }
 
+    /// The palette RAM, as written.
+    #[must_use]
+    pub const fn palette(&self) -> &[u32; PALETTE_RAM_LEN] {
+        &self.palette
+    }
+
+    /// The fog table, with entries as in [`Self::fog_entry`].
+    #[must_use]
+    pub const fn fog_table(&self) -> &[u32; FOG_TABLE_LEN] {
+        &self.fog_table
+    }
+
     /// One palette RAM entry, as written.
     #[must_use]
     pub fn palette_entry(&self, index: usize) -> u32 {

@@ -18,7 +18,10 @@ use top_wswan::{
     video::{Beam, LINE_DOTS, PALETTE_RAM, Registers, VideoMode, beam, line::RAM_BYTES, regs},
 };
 
-use crate::cartridge::{Cartridge, SerialEeprom};
+use crate::{
+    boot,
+    cartridge::{Cartridge, SerialEeprom},
+};
 
 /// Value of a memory read with nothing behind it: holes of the internal
 /// address space, an empty cartridge window. `single-source (Mesen2)`
@@ -83,7 +86,8 @@ fn cleared_ram() -> Box<[u8; RAM_BYTES]> {
 }
 
 impl Board {
-    /// A board at power-on with a cartridge.
+    /// A board at power-on with a cartridge. Without a boot ROM image it is in
+    /// the state the boot ROM leaves ([`crate::boot`]).
     #[must_use]
     pub fn new(model: Model, cartridge: Cartridge, boot_rom: Option<Box<[u8]>>) -> Self {
         let mut ports = [0; SOC_PORTS];
@@ -92,16 +96,9 @@ impl Board {
         if model != Model::Sphinx2 {
             ports[0x17] = 155;
         }
-        // The boot ROM turns the panel on; without one it starts on.
-        ports[0x14] = u8::from(boot_rom.is_none());
         let mut owner = alloc::vec![0; model.internal_eeprom_bytes() as usize].into_boxed_slice();
         eeprom::default_owner(model, &mut owner);
-        let eeprom_port = if boot_rom.is_none() {
-            eeprom::Port::after_boot()
-        } else {
-            eeprom::Port::new()
-        };
-        Self {
+        let mut board = Self {
             model,
             ram: cleared_ram(),
             cartridge,
@@ -123,12 +120,16 @@ impl Board {
             sound_ahead: 0,
             volume_icons: 0,
             line: 0,
-            eeprom: SerialEeprom::new(eeprom_port, true, owner),
+            eeprom: SerialEeprom::new(eeprom::Port::new(), true, owner),
             beam: Beam::default(),
             picture: alloc::vec![beam::WHITE; beam::PICTURE_DOTS].into_boxed_slice(),
             step_clock: 0,
             wait: 0,
+        };
+        if board.boot_rom.is_none() {
+            boot::leave_board(&mut board);
         }
+        board
     }
 
     /// Whether the colour-only resources are switched on (port `0x60` bit 7).
@@ -216,6 +217,9 @@ impl Board {
         if self.serial.advance(clocks).is_some() {
             self.serial_lines();
         }
+        self.cartridge.advance(clocks);
+        self.irq
+            .set_level(Source::Cartridge, self.cartridge.interrupt());
         let due = self.sound_behind + clocks;
         self.sound_behind = due.saturating_sub(self.sound_ahead);
         self.sound_ahead = self.sound_ahead.saturating_sub(due);
@@ -487,20 +491,20 @@ impl Board {
 }
 
 impl Bus for Board {
-    fn read(&mut self, address: u32, _clock: u32) -> u8 {
+    fn read(&mut self, address: u32, clock: u32) -> u8 {
         match self.region(address) {
             Region::InternalRam => self.ram[(address & 0xFFFF) as usize],
             Region::InternalOpen => OPEN_MEMORY_VALUE,
             Region::Save => {
                 self.wait += u32::from(!self.model.is_colour() || self.system2.save_wait());
                 self.cartridge
-                    .read_save(address)
+                    .read_save(address, clock)
                     .unwrap_or(OPEN_MEMORY_VALUE)
             }
             Region::Rom0 | Region::Rom1 | Region::RomLinear => {
                 self.wait += u32::from(self.system.rom_wait());
                 self.cartridge
-                    .read_rom(address)
+                    .read_rom(address, clock)
                     .unwrap_or(OPEN_MEMORY_VALUE)
             }
             Region::BootRom => {
@@ -529,10 +533,10 @@ impl Bus for Board {
             }
             Region::Save => {
                 self.wait += u32::from(!self.model.is_colour() || self.system2.save_wait());
-                self.cartridge.write_save(address, value);
+                self.cartridge.write_save(address, value, clock);
             }
-            // ROM, the boot ROM and the holes ignore writes. Flash
-            // programming through the save window is plan ticket CART5.
+            // The system chip drops writes to the ROM windows, so a flash is
+            // programmed through the save window.
             Region::InternalOpen
             | Region::Rom0
             | Region::Rom1
@@ -553,7 +557,7 @@ impl Bus for Board {
             },
             PortOwner::Cartridge => self
                 .cartridge
-                .read_port(index)
+                .read_port(index, clock)
                 .unwrap_or_else(|| self.open_port()),
             PortOwner::Open => self.open_port(),
         }
@@ -563,7 +567,7 @@ impl Bus for Board {
         let index = number as u8;
         match map::port_owner(number) {
             PortOwner::Soc => self.soc_write(index, value, clock),
-            PortOwner::Cartridge => self.cartridge.write_port(index, value),
+            PortOwner::Cartridge => self.cartridge.write_port(index, value, clock),
             PortOwner::InternalEeprom => {
                 if matches!(index, port::EEPROM_DATA..=port::EEPROM_CONTROL) {
                     let part = self.eeprom_part();

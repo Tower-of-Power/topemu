@@ -5,7 +5,7 @@
 //!
 //! Philips CD-i players, which hold their non-volatile memory and calendar
 //! clock in an 8 KB timekeeper RAM of this class (the part per model and
-//! its address are [U-4671]). Not wired into a machine yet.
+//! its address are [U-4671]). Wired by `top-machine-cdi`.
 //!
 //! ## Overview
 //!

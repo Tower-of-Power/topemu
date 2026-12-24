@@ -7,7 +7,7 @@
 //! slots depend on `DDFSTRT`, `DDFSTOP`, the resolution and `FMODE`, and
 //! every slot left over goes to the Copper (even slots), the Blitter and
 //! the processor. (Official \[1] "DMA time slot allocation".) The counters
-//! are in [`crate::counter`].
+//! are in [`crate::counter`]; [`crate::slot`] picks the owner of each slot.
 //!
 //! # Behaviour and quirks
 //!
@@ -16,17 +16,28 @@
 //! 2. A PAL field has 312 lines when short and 313 when long; NTSC has
 //!    262 and 263. The long-frame bit toggles each field only while
 //!    interlace is selected. (Official \[1].)
-//! 3. The fourth memory-refresh slot sits at the end of the line (`$E2`)
-//!    rather than next to the other three. (Consensus \[8].)
+//! 3. The fourth memory-refresh slot is the last of the line (`$E2`, or
+//!    `$E3` in a long line) and not next to the other three. (Consensus
+//!    \[8], \[9] `custom.cpp:71, 10098-10103`, \[10]
+//!    `AgnusEvents.cpp:713-716`.)
 //! 4. Bit-plane fetches cannot start before `$18` or continue past `$D8`
 //!    whatever the data-fetch registers say. (Official \[1].)
+//! 5. Slot numbers are those of the manual's diagram, in which a fetch
+//!    with `DDFSTRT` = `$38` begins in slot `$38`. The beam counter is
+//!    ahead of them: the owner of a slot is decided while the counter is
+//!    three clocks past its number, see [`Slot::decided`]. (Consensus
+//!    \[9]\[10]: \[9] counts from the counter and \[10] from the slot, and
+//!    the two agree on the refresh, the Copper and the counter reads with
+//!    this one offset.)
 //!
 //! # Known unknowns
 //!
-//! - `U-4901`: the bit-plane and sprite slot patterns of `FMODE` values 1
-//!   to 3.
+//! - `U-4901`: hardware evidence for the fetch patterns of `FMODE` values 1
+//!   to 3, which are in [`crate::slot`].
 //!
 //! References are numbered in the crate header.
+
+use crate::counter::{Counter, Totals};
 
 /// Video standard of the console, which selects the master crystal.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -56,7 +67,7 @@ pub const COLOR_CLOCKS_PER_LINE: u16 = 227;
 /// Colour clocks in a long NTSC line.
 pub const COLOR_CLOCKS_PER_LONG_LINE: u16 = 228;
 
-/// The memory-refresh slots (quirk 3).
+/// The memory-refresh slots of a short line (quirk 3).
 pub const REFRESH_SLOTS: [u8; 4] = [0x01, 0x03, 0x05, 0xE2];
 /// The disk DMA slots.
 pub const DISK_SLOTS: [u8; 3] = [0x07, 0x09, 0x0B];
@@ -98,13 +109,73 @@ impl Standard {
     }
 }
 
+/// Clocks by which the beam counter is ahead of the slot whose owner is
+/// being decided (quirk 5).
+pub const DECISION_LEAD: u8 = 3;
+
+/// One DMA slot of a line: a colour clock of the Chip RAM bus.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Slot {
+    /// Number within the line, as in the manual's diagram.
+    pub clock: u8,
+    /// The line has 228 slots.
+    pub long_line: bool,
+}
+
+impl Slot {
+    /// A slot of a 227-clock line, which every PAL line is.
+    #[must_use]
+    pub const fn short(clock: u8) -> Self {
+        Self {
+            clock,
+            long_line: false,
+        }
+    }
+
+    /// The slot whose owner is decided in the colour clock the beam counter
+    /// shows (quirk 5). The first counts of a line decide the last slots of
+    /// the line before it.
+    #[must_use]
+    pub const fn decided(counter: &Counter, totals: Totals) -> Self {
+        if counter.clock >= DECISION_LEAD {
+            Self {
+                clock: counter.clock - DECISION_LEAD,
+                long_line: counter.long_line,
+            }
+        } else {
+            let long_line = totals.alternate && !counter.long_line;
+            let slots = totals.last_clock + 1 + long_line as u8;
+            Self {
+                clock: counter.clock + slots - DECISION_LEAD,
+                long_line,
+            }
+        }
+    }
+
+    /// The last slot of the line.
+    #[must_use]
+    pub const fn last(self) -> u8 {
+        if self.long_line { 0xE3 } else { 0xE2 }
+    }
+
+    /// The number of the slot after this one.
+    #[must_use]
+    pub const fn next_clock(self) -> u8 {
+        if self.clock >= self.last() {
+            0
+        } else {
+            self.clock + 1
+        }
+    }
+}
+
 /// A user whose slot position within the line is fixed by the chip.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FixedSlot {
     /// Memory refresh.
     Refresh,
-    /// Disk DMA.
-    Disk,
+    /// Disk DMA: the slot of the line, 0 to 2.
+    Disk(u8),
     /// Audio DMA for the channel.
     Audio(u8),
     /// Sprite DMA: the sprite, and false for its first word of the line
@@ -112,19 +183,21 @@ pub enum FixedSlot {
     Sprite(u8, bool),
 }
 
-/// The fixed user of colour clock `color_clock`, if any. Whether the user
+/// The fixed user of `slot`, if any. Whether the user
 /// takes the slot depends on its DMA enable and its own state; an unused
 /// fixed slot is free for the Copper, the Blitter and the processor.
 #[must_use]
-pub fn fixed_slot(color_clock: u8) -> Option<FixedSlot> {
-    match color_clock {
-        0x01 | 0x03 | 0x05 | 0xE2 => Some(FixedSlot::Refresh),
-        0x07 | 0x09 | 0x0B => Some(FixedSlot::Disk),
-        0x0D | 0x0F | 0x11 | 0x13 => Some(FixedSlot::Audio((color_clock - 0x0D) / 2)),
-        0x15..=0x33 if color_clock & 1 == 1 => {
-            let index = (color_clock - FIRST_SPRITE_SLOT) / 2;
+pub fn fixed_slot(slot: Slot) -> Option<FixedSlot> {
+    let clock = slot.clock;
+    match clock {
+        0x01 | 0x03 | 0x05 => Some(FixedSlot::Refresh),
+        0x07 | 0x09 | 0x0B => Some(FixedSlot::Disk((clock - 0x07) / 2)),
+        0x0D | 0x0F | 0x11 | 0x13 => Some(FixedSlot::Audio((clock - 0x0D) / 2)),
+        0x15..=0x33 if clock & 1 == 1 => {
+            let index = (clock - FIRST_SPRITE_SLOT) / 2;
             Some(FixedSlot::Sprite(index / 2, index & 1 == 1))
         }
+        _ if clock == slot.last() => Some(FixedSlot::Refresh),
         _ => None,
     }
 }

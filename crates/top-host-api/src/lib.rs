@@ -9,10 +9,12 @@ use alloc::{boxed::Box, string::String, vec::Vec};
 
 pub mod achievements;
 mod av;
+pub mod controls;
 mod debug;
 mod entries;
 pub mod guest;
 pub mod keyboard;
+pub mod keys;
 pub mod observe;
 #[path = "debug/pcfx_timing.rs"]
 pub mod pcfx_timing;
@@ -20,12 +22,17 @@ pub mod wire;
 
 pub use achievements::{AchievementConsole, AchievementMemory};
 pub use av::*;
+pub use controls::{DeviceControls, DeviceInput};
 pub use debug::*;
 pub use entries::{
     IntegrityClaim, cheat_entry, entry_binds, entry_list, entry_list_with, patch_entry,
     refused_class,
 };
-pub use top_bus::av::{Level, RumbleMotor};
+pub use keys::{DeviceKeys, KeySet};
+pub use top_bus::{
+    DevicePath,
+    av::{Level, RumbleMotor},
+};
 pub use top_time::{DomainId, Time};
 pub mod a5200;
 pub mod a8;
@@ -322,8 +329,8 @@ pub mod lynx_buttons {
 /// Host events are the only way in for outside input (ADR-0003 §10).
 /// `CoreSession::reset` and the `MediaControl` setters push the same
 /// events, stamped at the current cut. Movies and netplay need stable, explicit
-/// event tags independent of variant order: a new variant also takes the next
-/// free tag in [`wire`].
+/// event tags independent of variant order: a new variant also takes a new
+/// tag in [`wire`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum HostEventKind {
     /// The whole state of one pad. Bit `n` of `buttons` is libretro's
@@ -332,6 +339,22 @@ pub enum HostEventKind {
     Pad {
         port: u32,
         buttons: u16,
+    },
+    /// The whole state of one device that declares its controls
+    /// ([`PortSet::controls`], ADR-0065 §3). A device that takes this event
+    /// refuses `Pad`. The session checks it with [`controls::admit_device`]
+    /// before anything changes.
+    Device {
+        path: DevicePath,
+        input: DeviceInput,
+    },
+    /// Every key that is down on one device that declares its keys
+    /// ([`PortSet::keys`], ADR-0067 §2). The same set twice changes nothing.
+    /// The session checks it with [`keys::admit_keys`] before anything
+    /// changes.
+    Keys {
+        path: DevicePath,
+        down: KeySet,
     },
     /// An encoded device-to-host PS/2 scan byte.
     Ps2Byte {
@@ -663,6 +686,35 @@ pub trait PortSet {
     /// # Errors
     /// Returns an error for an unknown port or unsupported device.
     fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError>;
+
+    /// The controls of the device now at `path`. `None` means that there is
+    /// no device, or one that takes the older events only.
+    fn controls(&self, _path: DevicePath) -> Option<&'static DeviceControls> {
+        None
+    }
+
+    /// The levels the machine holds now for that device, with 0 in the
+    /// relative slots. The host reads it after a load, so that a stored knob
+    /// does not jump.
+    fn device_state(&self, _path: DevicePath) -> Option<DeviceInput> {
+        None
+    }
+
+    /// The devices that the socket at `path` accepts.
+    fn socket_devices(&self, _path: DevicePath) -> &[PortDevice] {
+        &[]
+    }
+
+    /// The keys of the device now at `path`. `None` means that there is no
+    /// device, or one that has no keys or takes them from the older events.
+    fn keys(&self, _path: DevicePath) -> Option<&'static DeviceKeys> {
+        None
+    }
+
+    /// The keys the machine holds down now for that device.
+    fn key_state(&self, _path: DevicePath) -> Option<KeySet> {
+        None
+    }
 }
 
 pub trait MediaControl {
