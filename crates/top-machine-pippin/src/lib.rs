@@ -154,7 +154,8 @@
 //!     request (`choice`, U-5032).
 //! 34. **`LocalTalk` support.** The abort detector reports as soon as it is on,
 //!     whatever is sent, as in both references. The enhancement registers and
-//!     the recovery count keep their value and do nothing.
+//!     the recovery count keep their value and do nothing (`choice`; the
+//!     references differ on the width of the count; U-5032).
 //!
 //! # How a run refuses
 //!

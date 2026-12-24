@@ -230,6 +230,17 @@ impl Scc {
         }
     }
 
+    /// Whether the chip can have this state. The fields refuse values outside
+    /// their ranges when a saved state is read; this is what they cannot see
+    /// alone: what is on the line has at least one clock left.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.channels.iter().all(|channel| {
+            let transmitter = &channel.transmitter;
+            transmitter.phase == channel::PHASE_IDLE || transmitter.left > 0
+        })
+    }
+
     /// The reset pins.
     pub const fn reset(&mut self) {
         self.channels[CHANNEL_A].reset(true);

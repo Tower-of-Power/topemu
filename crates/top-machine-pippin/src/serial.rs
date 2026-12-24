@@ -13,13 +13,13 @@
 //!   B    its result: bit 1 A, bit 0 B
 //!   0x100 (alone) timer: 8 bits, counts down to zero with PCLK / 4
 //! block 0x12000   the older layout: 0 and 4 control and data of B, 2 and 6
-//!   of A, 8 and A enhancement of B and A; from 0x60 on as above
+//!   of A, 8 and A enhancement of B and A; from 0x60 to 0xFF as above
 //! interrupts      0x0F channel A   0x10 channel B
 //! DMA channels    4, 5 output and input of A   6, 7 of B
 //!   general status bit 5 of 4 and 6: result of the abort detector
 //! RTxC            3.6864 MHz, both channels
 //! PCLK            3.672 MHz
-//! TRxC            nothing
+//! TRxC            nothing (`choice`: the reference gives it the clock of RTxC)
 //! ```
 //!
 //! `reference`: MAME `43299ee9`, `apple/heathrow.cpp` 40-41, 76-97, 152-204,
@@ -77,8 +77,8 @@ enum Register {
 impl Register {
     fn decode(unit: Unit, offset: u32) -> Option<Self> {
         let number = match (unit, offset) {
-            (_, 0x100) => return Some(Self::Timer),
-            (_, 0x101..) => return None,
+            (Unit::Serial, 0x100) => return Some(Self::Timer),
+            (_, 0x100..) => return None,
             (Unit::SerialCompact, ..0x0C) => [0, 2, 1, 3, 4, 5].as_slice()[(offset >> 1) as usize],
             (Unit::SerialCompact, ..0x60) => return None,
             _ => offset >> 4,
@@ -137,7 +137,8 @@ impl SerialScalars {
     /// Whether the machine can have this state with its clock at tick `now`.
     pub(crate) fn is_valid(&self, now: u64) -> bool {
         let [a, b] = self.enhancement;
-        self.at <= now
+        self.chip.is_valid()
+            && self.at <= now
             && self.timer_at <= self.at
             && (a | b) & !ENHANCEMENT == 0
             && self.recovery & !RECOVERY == 0

@@ -240,9 +240,8 @@ impl Board {
     /// The disc has no line to the others but through the interrupt
     /// controller and its channel, which come after all of them, so its
     /// changes need no order with theirs. The same is true of the serial
-    /// controller, of the codec, which
-    /// runs on its own ([`Sound::run`]), and of the flash storage, which only
-    /// the processor sees.
+    /// controller, the codec, which runs on its own ([`Sound::run`]), and the
+    /// flash storage, which only the processor sees.
     pub(crate) fn run_devices(&mut self, now: u64) {
         while let Some(due) = self.disc.due(now) {
             self.run_disc(due);

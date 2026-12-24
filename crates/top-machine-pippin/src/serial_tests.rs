@@ -110,6 +110,7 @@ fn a_register_that_no_source_describes_is_refused() {
         (BASE + 0xC0, Size::Byte),
         (BASE + 0x101, Size::Byte),
         (COMPACT + 0x0C, Size::Byte),
+        (COMPACT + 0x100, Size::Byte),
         (BASE, Size::Half),
     ] {
         let mut machine = start(&mut Program::new());
@@ -368,7 +369,11 @@ fn a_new_divisor_inside_a_character_counts_the_same_after_a_cut() {
 fn an_impossible_state_is_refused() {
     let good = SerialScalars::new();
     assert!(good.is_valid(0));
+    // A character on the line that has no clock left would never go.
+    let mut stuck = good;
+    stuck.chip.channels[CHANNEL_B].transmitter.phase = 1;
     let bad = [
+        stuck,
         SerialScalars { at: 1, ..good },
         SerialScalars {
             timer_at: 1,
