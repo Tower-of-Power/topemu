@@ -3514,6 +3514,7 @@ dependencies = [
  "top-ppu",
  "top-psg",
  "top-riot",
+ "top-scsi",
  "top-sdsp",
  "top-sh7604",
  "top-sm83",
@@ -3752,6 +3753,7 @@ dependencies = [
 name = "top-huc6272"
 version = "0.1.0"
 dependencies = [
+ "top-scsi",
  "top-state",
 ]
 
