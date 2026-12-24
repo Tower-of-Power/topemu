@@ -22,12 +22,21 @@ documentation) state these:
   memory is being loaded, without the time spent waiting for main memory.
 - A line of a primitive above the scissor region costs one clock.
 
-They give no duration for drawing or loading, and no size for the queue.
+The page *Reality Display Processor/Pipeline* adds these:
+
+- One-cycle mode takes one clock for each pixel and two-cycle mode takes two.
+  One-cycle mode has one more clock at the end of each line.
+- Fill mode writes 64 bits at a time, and copy mode samples 64 bits at a time.
+
+None of them gives the time spent waiting for main memory, the duration of a
+texture load, or the size of the queue.
 
 ## Current code path
 
 `top-rdp` has the status bits, the counters and the fixed waits. Nothing
-advances the counters yet.
+advances the counters yet. [ADR-0059](../adr/0059-nintendo-64-family.md) §4 has
+the cost table that the machine uses while this question is open; it does not
+count waits for main memory.
 
 ## How to settle
 
