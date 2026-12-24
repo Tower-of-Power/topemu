@@ -95,6 +95,8 @@ pub enum DomainId {
     /// Tiger Game.com half-main-oscillator grid (ADR-0052): 22,118,400 Hz
     /// ticks.
     Gamecom = 19,
+    /// `PlayStation` grid with a rate selected by model (ADR-0053).
+    Psx = 20,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -110,6 +112,7 @@ mod nes;
 mod odyssey2;
 mod pce;
 mod pcfx;
+mod psx;
 mod snes;
 pub use a7800::{A7800Timebase, A7800TimingProfile};
 pub use gba::{GbaCut, GbaTimebase};
@@ -118,6 +121,7 @@ pub use nes::{NesTimebase, NesTimingProfile};
 pub use odyssey2::{Odyssey2Timebase, Odyssey2TimingProfile};
 pub use pce::{PceTimeError, PceTimebase};
 pub use pcfx::PcfxTimebase;
+pub use psx::{PsxTimebase, PsxTimingProfile};
 pub use snes::SnesTimebase;
 
 impl Time {
@@ -125,6 +129,14 @@ impl Time {
     pub const fn pce(edge: u64) -> Self {
         Self {
             domain: DomainId::Pce,
+            edge,
+        }
+    }
+
+    #[must_use]
+    pub const fn psx(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Psx,
             edge,
         }
     }
@@ -2076,6 +2088,7 @@ mod ngcd_tests {
             DomainId::A7800,
             DomainId::Odyssey2,
             DomainId::Gamecom,
+            DomainId::Psx,
         ];
         for (grid, own) in [
             (NeoGeoTimebase::MVS, DomainId::NgMvs),
