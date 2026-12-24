@@ -4078,10 +4078,12 @@ dependencies = [
 name = "top-machine-marty"
 version = "0.1.0"
 dependencies = [
+ "top-disc",
  "top-i386",
  "top-marty",
  "top-state",
  "top-time",
+ "top-upd71071",
 ]
 
 [[package]]

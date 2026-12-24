@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-use alloc::{format, string::String, vec::Vec};
+use alloc::{format, string::String, vec, vec::Vec};
 
+use top_disc::{CdMedia, CdSector, CdTrack};
 use top_i386::Purpose;
-use top_marty::clock::{CPU, FIELD, LINE};
+use top_marty::clock::{CPU, FIELD, LINE, MICROSECOND};
 use top_marty::map::VRAM_SIZE;
 
 use super::*;
@@ -16,6 +17,7 @@ pub fn snapshot(board: &Board) -> Snapshot {
     let Board {
         now,
         wake: _,
+        bus,
         memory,
         system,
         interrupts,
@@ -34,7 +36,7 @@ pub fn snapshot(board: &Board) -> Snapshot {
         rtc,
     } = board;
     let core = format!(
-        "{now} {:?} {:?} {interrupts:?} {channels:?} {interval:?} {dma:?} {:?} {:?}",
+        "{now} {bus:?} {:?} {:?} {interrupts:?} {channels:?} {interval:?} {dma:?} {:?} {:?}",
         memory.latches,
         system.state,
         mixer.state(),
@@ -65,6 +67,95 @@ pub fn snapshot(board: &Board) -> Snapshot {
     (core + &sound + &slow + &picture, blocks.into())
 }
 
+/// The bytes of the sector of [`with_sector`].
+fn sector() -> [u8; 2352] {
+    core::array::from_fn(|index| (index * 7 + index / 256) as u8)
+}
+
+/// A board whose CD controller has the only sector of a read ready, and the
+/// tick.
+pub fn with_sector(launch: Launch) -> (Board, u64) {
+    let track = CdTrack {
+        start: 0,
+        index_one: 150,
+        data: true,
+    };
+    let sectors = vec![
+        CdSector {
+            raw: sector(),
+            subcode: [0; 96],
+        };
+        160
+    ];
+    let disc = CdMedia::new(vec![track].into(), 160)
+        .and_then(|disc| disc.with_sectors(sectors.into()))
+        .unwrap();
+    let mut cd = Cd::new();
+    // Read frame 150, 00:02:00 in the time of the disc, with answers.
+    for parameter in [0, 2, 0, 0, 2, 0, 0, 0] {
+        cd.write(0x04c4, parameter);
+    }
+    cd.write(0x04c2, 0x22);
+    let mut now = 0;
+    // The answer, then the sector.
+    for _ in 0..2 {
+        now = cd.next_event().unwrap();
+        cd.advance(now, Some(&disc)).unwrap();
+    }
+    // Clear the request and enable no interrupt.
+    cd.write(0x04c0, 0xc0);
+    cd.sound(now, |_, _| {});
+    let mut board = Board::new(launch);
+    board.finish(now, &mut Log::default());
+    board.cd = cd;
+    board.settle(now);
+    (board, now)
+}
+
+/// When the DMA controller makes its next unit, and the units that are left
+/// after it.
+pub fn next_unit(board: &Board) -> (Option<u64>, u16) {
+    let count = [0xa2, 0xa3].map(|port| board.dma.peek(port));
+    (board.bus.next_unit(), u16::from_le_bytes(count))
+}
+
+/// Where [`program`] puts the sector.
+pub const BUFFER: u32 = 0x18_0000;
+
+/// The writes that send the sector to [`BUFFER`] through channel 3, in a mode
+/// of the controller.
+pub fn program(mode: u8) -> Vec<(u16, u8)> {
+    let units: u16 = if mode & 1 == 0 { 2048 } else { 1024 };
+    let [low, high] = (units - 1).to_le_bytes();
+    let [a0, a1, a2, a3] = BUFFER.to_le_bytes();
+    vec![
+        (0xa0, 0x02),
+        (0xa1, 3),
+        (0xaa, mode),
+        (0xa2, low),
+        (0xa3, high),
+        (0xa4, a0),
+        (0xa5, a1),
+        (0xa6, a2),
+        (0xa7, a3),
+        (0xaf, 0x07),
+        (0x04c6, 0x10),
+    ]
+}
+
+pub fn assert_sector(memory: &Memory) {
+    let words = (0..2048).step_by(2);
+    let got: Vec<u8> = words
+        .flat_map(|offset| peek(memory, BUFFER + offset).to_le_bytes())
+        .collect();
+    assert!(got == sector()[16..2064], "the sector");
+}
+
+/// Single transfers from the device to memory, by bytes.
+pub const SINGLE: u8 = 0x44;
+/// The same in demand mode.
+pub const DEMAND: u8 = 0x04;
+
 struct Bench {
     board: Board,
     log: Log,
@@ -88,6 +179,22 @@ impl Bench {
             sink: &mut self.log,
         };
         cycles.call(access, self.now)
+    }
+
+    /// One cycle when the bus is free, at `now` or later. `now` is its end
+    /// after it. Returns the delay.
+    fn compete(&mut self, access: Access) -> u64 {
+        let mut cycles = Cycles {
+            board: &mut self.board,
+            sink: &mut self.log,
+        };
+        let Some(granted) = cycles.grant(access, self.now, u64::MAX) else {
+            panic!("no grant");
+        };
+        let Answer { wait, .. } = cycles.call(access, granted);
+        let delay = granted - self.now;
+        self.now = granted + u64::from(2 + wait) * CPU;
+        delay
     }
 
     fn input(&mut self, port: u32, word: bool) -> u16 {
@@ -197,7 +304,7 @@ fn a_port_without_a_latch_has_its_value() {
     // The clock chip is ready.
     assert_eq!(bench.input(0x0070, false) & 0x80, 0x80);
     // The free counter, in microseconds.
-    bench.now = 0x1234 * clock::MICROSECOND;
+    bench.now = 0x1234 * MICROSECOND;
     assert_eq!(bench.input(0x0026, true), 0x1234);
     // Vertical sync, and the digital palette until it is read.
     bench.now = FIELD;
@@ -226,8 +333,8 @@ fn a_word_at_the_ports_is_two_bytes() {
 #[test]
 fn the_wait_port_holds_the_processor() {
     let mut bench = Bench::new();
-    assert_eq!(bench.output(0x006c, 0), 16);
-    assert_eq!(bench.output(0x0060, 0), 0);
+    assert_eq!(bench.output(0x006c, 0), 14);
+    assert_eq!(bench.output(0x0ffe, 0), 4);
 }
 
 #[test]
@@ -311,4 +418,191 @@ fn a_line_shows_memory_at_its_end() {
             .count()
     };
     assert_eq!((white(1), white(2)), (4, 0));
+}
+
+/// A bench with the sector ready and channel 3 started in a mode.
+fn transferring(mode: u8) -> Bench {
+    let (board, now) = with_sector(launch(&[(0, &Code::default())]));
+    let mut bench = Bench {
+        board,
+        log: Log::default(),
+        now,
+    };
+    for (port, value) in program(mode) {
+        bench.compete(Access::PortOut {
+            port: port.into(),
+            value: value.into(),
+            word: false,
+        });
+    }
+    bench
+}
+
+impl Bench {
+    /// The CD controller reports the end of the transfer.
+    fn ended(&self) -> bool {
+        self.board.cd.peek(0x04c0) & 0x40 != 0
+    }
+}
+
+const fn data(address: u32, write: bool) -> Access {
+    let (word, purpose) = (true, Purpose::Data);
+    if write {
+        Access::Write {
+            address,
+            value: 0,
+            word,
+            purpose,
+        }
+    } else {
+        Access::Read {
+            address,
+            word,
+            purpose,
+        }
+    }
+}
+
+#[test]
+fn a_sector_takes_its_time_whatever_the_processor_does() {
+    let idle = 3900 * MICROSECOND..=4000 * MICROSECOND;
+    let busy = 3850 * MICROSECOND..=4050 * MICROSECOND;
+    let mut bench = transferring(SINGLE);
+    let start = bench.now;
+    while !bench.ended() {
+        bench.now += 10 * MICROSECOND;
+        bench.board.finish(bench.now, &mut bench.log);
+    }
+    assert!(idle.contains(&(bench.now - start)));
+    assert_sector(bench.board.memory());
+
+    // The end of the bus time of a unit, on the next clock.
+    let longest = 26 * CPU;
+    for access in [
+        data(0x1000, true),
+        data(0x1000, false),
+        data(0xa0_0000, true),
+        data(0xa0_0000, false),
+    ] {
+        let mut bench = transferring(SINGLE);
+        let (start, mut cycles) = (bench.now, 0);
+        while !bench.ended() {
+            let delay = bench.compete(access);
+            assert!(delay <= longest, "{access:?} {delay}");
+            cycles += 1;
+        }
+        let time = bench.now - start;
+        assert!(busy.contains(&time), "{access:?} {}", time / MICROSECOND);
+        // At least one between two units.
+        assert!(cycles >= 2047, "{access:?} {cycles}");
+        assert_sector(bench.board.memory());
+    }
+}
+
+#[test]
+fn a_unit_moves_a_word_in_the_time_of_a_byte() {
+    let mut bench = transferring(SINGLE | 1);
+    let start = bench.now;
+    while !bench.ended() {
+        bench.now += 10 * MICROSECOND;
+        bench.board.finish(bench.now, &mut bench.log);
+    }
+    let time = (bench.now - start) / MICROSECOND;
+    assert!((1950..=2000).contains(&time), "{time}");
+    assert_sector(bench.board.memory());
+}
+
+#[test]
+fn demand_mode_keeps_the_bus_to_the_end() {
+    let mut bench = transferring(DEMAND);
+    let start = bench.now;
+    // A target in the transfer: no grant yet, however often one asks.
+    let access = data(0x1000, false);
+    for micros in [1, 500, 500, 3000] {
+        let mut cycles = Cycles {
+            board: &mut bench.board,
+            sink: &mut bench.log,
+        };
+        let target = start + micros * MICROSECOND;
+        assert_eq!(cycles.grant(access, start, target), None);
+        assert!(!bench.ended());
+    }
+    let delay = bench.compete(access);
+    assert!(bench.ended());
+    assert!((3900..=4000).contains(&(delay / MICROSECOND)), "{delay}");
+    assert_sector(bench.board.memory());
+}
+
+/// Only the processor could end this request, and it has no bus to do it.
+#[test]
+fn a_cascade_that_does_not_end_keeps_the_bus() {
+    let mut bench = Bench::new();
+    // Channel 0 in cascade mode, with the request of the idle floppy drive
+    // inverted.
+    for (port, value) in [(0xa1, 0), (0xaa, 0xc0), (0xa8, 0x40)] {
+        bench.output(port, value);
+    }
+    bench.compete(data(0x1000, false));
+    bench.output(0xaf, 0x0e);
+    let start = bench.now + 10 * CPU;
+    let mut cycles = Cycles {
+        board: &mut bench.board,
+        sink: &mut bench.log,
+    };
+    for millis in [1, 100] {
+        let target = start + millis * 1000 * MICROSECOND;
+        assert_eq!(cycles.grant(data(0x1000, false), start, target), None);
+    }
+}
+
+#[test]
+fn a_locked_sequence_keeps_the_controller_out() {
+    let mut bench = transferring(SINGLE);
+    for _ in 0..10 {
+        bench.compete(data(0x1000, false));
+    }
+    let count = |bench: &Bench| [0xa2, 0xa3].map(|port| bench.board.dma.peek(port));
+    let before = count(&bench);
+    bench.compete(Access::Hold { allowed: false });
+    let locked = count(&bench);
+    bench.now += 50 * MICROSECOND;
+    assert_eq!(bench.compete(data(0x1000, false)), 0);
+    assert_eq!(count(&bench), locked);
+    assert_ne!(before, [0xff, 0x07]);
+    bench.compete(Access::Hold { allowed: true });
+    assert_eq!(count(&bench), locked);
+    // One request waited for the lock.
+    assert!(bench.compete(data(0x1000, false)) > 0);
+    assert_ne!(count(&bench), locked);
+}
+
+#[test]
+fn cycles_in_video_memory_hold_the_sprites_back() {
+    let end = |address: Option<u32>| {
+        let mut bench = Bench::new();
+        bench.start_picture();
+        // One entry in each field.
+        for (register, value) in [(0, 0xff), (1, 0x83)] {
+            bench.output(0x0450, register);
+            bench.output(0x0452, value);
+        }
+        bench.now = FIELD + 10 * MICROSECOND;
+        bench.board.finish(bench.now, &mut bench.log);
+        let busy = |bench: &Bench| bench.board.video.sprites.status() & 2 != 0;
+        assert!(busy(&bench));
+        while busy(&bench) {
+            if let Some(address) = address {
+                bench.compete(data(address, true));
+            } else {
+                bench.now += MICROSECOND / 4;
+                bench.board.finish(bench.now, &mut bench.log);
+            }
+        }
+        bench.now
+    };
+    let alone = end(None);
+    assert!(end(Some(0xa0_0000)) > alone + 10 * MICROSECOND);
+    // Clearing the half and one entry take 127 µs.
+    let time = alone - FIELD;
+    assert!((120..140).contains(&(time / MICROSECOND)), "{time}");
 }
