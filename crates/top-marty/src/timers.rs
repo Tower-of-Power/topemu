@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Timers of the console that the computers do not all have \[1, sections 3.3
-//! and 5]: the free-running counter, the second interval timer and the wait
-//! port. The timer channels at `0040h`-`0056h` are a separate chip.
+//! Timers of the board \[1, sections 3.3 and 5]: the channels of two 8253 chips
+//! with their interrupt control, and what the computers do not all have, the
+//! free-running counter, the second interval timer and the wait port.
 
+use top_i8253::I8253;
 use top_state::{Pod, StateError};
 
-use crate::clock::MICROSECOND;
+use crate::clock::{MICROSECOND, SERIAL_TIMER, TIMER};
 
 /// Time that a write to port `006Ch` holds the processor, on top of the bus
 /// cycle. A read does not wait. `single-source (FMT)`.
@@ -20,6 +21,191 @@ pub const WAIT_READ: u8 = 0;
 pub const fn free_run(port: u16, uptime: u64) -> u8 {
     let [low, high] = ((uptime / MICROSECOND) as u16).to_le_bytes();
     if port & 1 == 0 { low } else { high }
+}
+
+const CLEAR_TIMEOUT_0: u8 = 0x80;
+const SOUND_GATE: u8 = 0x04;
+const ENABLES: u8 = 0x03;
+
+/// Timer channels 0-5, ports `0040h`-`0056h`, and their interrupt control at
+/// `0060h`. Channels 0 and 1 time interrupts, 2 is the buzzer, 4 clocks the
+/// serial port; 3 and 5 have no clock, they are reserved.
+///
+/// Times are grid ticks since power-on. The owner calls [`Self::advance`]
+/// before every access, at [`Self::next_event`] and before it saves the state.
+/// Every gate input is tied high (`inferred`: no source names a gate signal).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+pub struct ChannelTimers {
+    #[id(1)]
+    low: I8253,
+    #[id(2)]
+    high: I8253,
+    /// Time up to which the channels have counted.
+    #[id(3)]
+    now: u64,
+    /// Timeouts of channels 0 and 1, in bits 0 and 1.
+    #[id(4)]
+    timeouts: u8,
+    /// Interrupt enables of channels 0 and 1, in the same bits.
+    #[id(5)]
+    enables: u8,
+    /// The buzzer output reaches the mixer.
+    #[id(6)]
+    sound: bool,
+}
+
+impl ChannelTimers {
+    /// The channels at power-on.
+    #[must_use]
+    pub fn new() -> Self {
+        let mut chip = I8253::new();
+        for channel in 0..3 {
+            chip.set_gate(channel, true);
+        }
+        Self {
+            low: chip,
+            high: chip,
+            now: 0,
+            timeouts: 0b10,
+            enables: 0,
+            sound: false,
+        }
+    }
+
+    /// Let time pass until `now`.
+    pub fn advance(&mut self, now: u64) {
+        let pulses = |period| now / period - self.now / period;
+        let (low, serial) = (pulses(TIMER), pulses(SERIAL_TIMER));
+        for channel in 0..2 {
+            // One rising edge is enough: the timeout is a level.
+            if self.low.clock(channel, low).any(|edge| edge.level) {
+                self.timeouts |= 1 << channel;
+            }
+        }
+        // The caller of the buzzer and of the serial port reads the levels.
+        let _ = self.low.clock(2, low);
+        let _ = self.high.clock(1, serial);
+        self.now = now;
+    }
+
+    /// When the request next rises by itself.
+    #[must_use]
+    pub fn next_event(&self) -> Option<u64> {
+        if self.request() {
+            return None;
+        }
+        (0..2)
+            .filter(|channel| self.enables & 1 << channel != 0)
+            .filter_map(|channel| {
+                let mut chip = self.low;
+                chip.clock(channel, HORIZON).find(|edge| edge.level)
+            })
+            .map(|edge| (self.now / TIMER + edge.offset) * TIMER)
+            .min()
+    }
+
+    /// Level of the interrupt request of the two channels.
+    #[must_use]
+    pub const fn request(&self) -> bool {
+        self.timeouts & self.enables != 0
+    }
+
+    /// Whether the buzzer output reaches the mixer.
+    #[must_use]
+    pub const fn sound_gate(&self) -> bool {
+        self.sound
+    }
+
+    /// Output level of a channel, 0-5.
+    #[must_use]
+    pub fn output(&self, channel: usize) -> bool {
+        if channel < 3 {
+            self.low.output(channel)
+        } else {
+            self.high.output(channel - 3)
+        }
+    }
+
+    /// Read a port. A counter gives its next byte.
+    pub fn read(&mut self, port: u16) -> u8 {
+        match port {
+            0x0040..=0x0046 => self.low.read(register(port)),
+            0x0050..=0x0056 => self.high.read(register(port)),
+            _ => self.peek(port),
+        }
+    }
+
+    /// Value of a port without the effect of the read.
+    #[must_use]
+    pub fn peek(&self, port: u16) -> u8 {
+        match port {
+            0x0040..=0x0046 => self.low.peek(register(port)),
+            0x0050..=0x0056 => self.high.peek(register(port)),
+            0x0060 => u8::from(self.sound) << 4 | self.enables << 2 | self.timeouts,
+            _ => 0xff,
+        }
+    }
+
+    /// Write a port.
+    pub fn write(&mut self, port: u16, value: u8) {
+        match port {
+            0x0040..=0x0046 => self.write_low(register(port), value),
+            0x0050..=0x0056 => self.high.write(register(port), value),
+            0x0060 => {
+                if value & CLEAR_TIMEOUT_0 != 0 {
+                    self.timeouts &= !1;
+                }
+                self.enables = value & ENABLES;
+                self.sound = value & SOUND_GATE != 0;
+            }
+            _ => {}
+        }
+    }
+
+    fn write_low(&mut self, register: u8, value: u8) {
+        let before = [self.low.output(0), self.low.output(1)];
+        self.low.write(register, value);
+        // A latch command, bits 5-4 clear, is not a mode.
+        let mode_of_1 = register == 3 && value >> 6 == 1 && value & 0x30 != 0;
+        if register == 1 || mode_of_1 && !self.low.output(1) {
+            self.timeouts &= !0b10;
+        }
+        for (channel, was_high) in before.into_iter().enumerate() {
+            if !was_high && self.low.output(channel) {
+                self.timeouts |= 1 << channel;
+            }
+        }
+    }
+
+    /// Check a loaded state against the time of the machine that owns it.
+    ///
+    /// # Errors
+    /// No sequence of accesses leads to the state.
+    pub fn validate(&self, now: u64) -> Result<(), StateError> {
+        if self.now == now
+            && self.low.valid()
+            && self.high.valid()
+            && (self.timeouts | self.enables) & !ENABLES == 0
+        {
+            Ok(())
+        } else {
+            Err(StateError::InvalidScalar)
+        }
+    }
+}
+
+impl Default for ChannelTimers {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Pulses in which a running channel surely raises its output: two of the
+/// longest counts.
+const HORIZON: u64 = 0x2_0000;
+
+const fn register(port: u16) -> u8 {
+    (port >> 1 & 3) as u8
 }
 
 const DISABLE: u8 = 0x80;

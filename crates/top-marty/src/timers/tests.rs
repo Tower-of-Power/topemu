@@ -194,3 +194,128 @@ fn an_overdue_timer_is_advanced_before_it_is_saved() {
     assert!(timer.validate(7 * US).is_ok());
     assert_eq!(timer.peek(0x0068), 0x60);
 }
+
+/// Program a channel with both bytes of a count.
+fn program(timers: &mut ChannelTimers, channel: u8, mode: u8, count: u16) {
+    let [low, high] = count.to_le_bytes();
+    let port = 0x0040 + u16::from(channel) * 2;
+    timers.write(0x0046, channel << 6 | 0x30 | mode << 1);
+    timers.write(port, low);
+    timers.write(port, high);
+}
+
+#[test]
+fn channel_0_requests_once_per_period() {
+    let mut timers = ChannelTimers::new();
+    program(&mut timers, 0, 3, 3072);
+    timers.write(0x0060, 0x81);
+    let mut last = None;
+    for _ in 0..5 {
+        let event = timers.next_event().unwrap();
+        timers.advance(event - 1);
+        assert!(!timers.request());
+        timers.advance(event);
+        assert!(timers.request());
+        assert_eq!(timers.next_event(), None);
+        assert_eq!(timers.read(0x0060), 0x07);
+        if let Some(last) = last {
+            // 3072 pulses of 307.2 kHz.
+            assert_eq!(event - last, 10_000 * US);
+        }
+        last = Some(event);
+        timers.write(0x0060, 0x81);
+        assert!(!timers.request());
+    }
+}
+
+#[test]
+fn channel_1_times_out_once_and_its_counter_clears_it() {
+    let mut timers = ChannelTimers::new();
+    // Set at power-on, and the enable alone makes it a request.
+    assert_eq!(timers.read(0x0060), 0x02);
+    timers.write(0x0060, 0x02);
+    assert!(timers.request());
+    program(&mut timers, 1, 0, 100);
+    assert_eq!(timers.read(0x0060), 0x08);
+    timers.advance(101 * TIMER);
+    assert!(timers.request());
+    // Bit 7 is for channel 0.
+    timers.write(0x0060, 0x82);
+    assert!(timers.request());
+    timers.advance(300_000 * TIMER);
+    timers.write(0x0042, 100);
+    assert!(!timers.request());
+    // Half a count does not run.
+    assert_eq!(timers.next_event(), None);
+}
+
+#[test]
+fn a_mode_with_a_low_output_clears_channel_1() {
+    let mut timers = ChannelTimers::new();
+    // Latching the count changes nothing.
+    timers.write(0x0046, 0x40);
+    assert_eq!(timers.peek(0x0060), 0x02);
+    timers.write(0x0046, 0x70);
+    assert_eq!(timers.peek(0x0060), 0x00);
+    // Mode 2 raises the output at once.
+    timers.write(0x0046, 0x74);
+    assert_eq!(timers.peek(0x0060), 0x02);
+}
+
+#[test]
+fn a_disabled_timeout_waits() {
+    let mut timers = ChannelTimers::new();
+    program(&mut timers, 0, 3, 100);
+    timers.write(0x0060, 0x80);
+    assert_eq!(timers.next_event(), None);
+    timers.advance(1000 * TIMER);
+    assert!(!timers.request());
+    assert_eq!(timers.peek(0x0060) & 1, 1);
+    timers.write(0x0060, 0x01);
+    assert!(timers.request());
+}
+
+#[test]
+fn sound_gate_reads_back_in_another_bit() {
+    let mut timers = ChannelTimers::new();
+    timers.write(0x0060, 0x04);
+    assert!(timers.sound_gate());
+    assert_eq!(timers.read(0x0060), 0x12);
+}
+
+#[test]
+fn serial_channel_has_its_own_clock() {
+    let mut timers = ChannelTimers::new();
+    // Channel 4, mode 3, 8 pulses of 1.2288 MHz: two of the slower clock.
+    timers.write(0x0056, 0x76);
+    timers.write(0x0052, 8);
+    timers.write(0x0052, 0);
+    timers.advance(SERIAL_TIMER);
+    let mut changes = 0;
+    let mut level = timers.output(4);
+    for pulse in 2..=33 {
+        timers.advance(pulse * SERIAL_TIMER);
+        changes += u32::from(timers.output(4) != level);
+        level = timers.output(4);
+    }
+    assert_eq!(changes, 8);
+}
+
+#[test]
+fn channels_may_be_advanced_in_pieces() {
+    let mut whole = ChannelTimers::new();
+    program(&mut whole, 0, 3, 7);
+    program(&mut whole, 1, 0, 50);
+    program(&mut whole, 2, 3, 9);
+    let mut pieces = whole;
+    let end = 60 * TIMER + 17;
+    whole.advance(end);
+    let mut now = 0;
+    while now < end {
+        now = (now + TIMER / 3 + 1).min(end);
+        pieces.advance(now);
+    }
+    assert_eq!(whole, pieces);
+    assert!(whole.validate(end).is_ok());
+    assert!(whole.validate(end + 1).is_err());
+}

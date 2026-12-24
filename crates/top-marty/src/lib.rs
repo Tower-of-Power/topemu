@@ -25,7 +25,8 @@
 //! | [`memory`] | memories, firmware windows, protections, bus cycles |
 //! | [`port`] | owner of each I/O port |
 //! | [`system`] | reset, power, identification, latches, mapping and settings ports |
-//! | [`timers`] | free-running counter, second interval timer, wait port |
+//! | [`interrupt`] | interrupt lines, the two controllers, vertical interrupt |
+//! | [`timers`] | timer channels, free-running counter, second interval timer, wait port |
 //! | [`firmware`] | parts, packagings, digests |
 //!
 //! # Behaviour and quirks
@@ -109,6 +110,16 @@
 //!     the rule is `single-source (Geartowns)`.
 //! 18. **Wait port.** A write to `006Ch` holds the processor for 1 µs more
 //!     than its bus cycle; a read does not. `single-source (FMT)`.
+//! 19. **Interrupt lines** \[1, section 6]. Two controllers in cascade through
+//!     line 7. The timers share line 0, which stays high until none of them
+//!     requests. The vertical interrupt, line 11, holds until a write to
+//!     `05CAh`, `single-source (FMT)`.
+//! 20. **Timer interrupt control**, port `0060h` \[1, section 5]. Channels 0
+//!     and 1 each set a timeout when their output rises. A write with bit 7
+//!     clears the timeout of channel 0. A write to the counter of channel 1
+//!     clears its own, `official`; so does a mode that leaves its output low,
+//!     and it is set at power-on, both `single-source (Geartowns)`. An enable
+//!     bit lets a timeout request, and does not change it.
 //!
 //! # Known unknowns
 //!
@@ -126,10 +137,11 @@
 //!    `disc1-cpu-board/t16_protect.c`, `disc5-pass-fail/c16_protect.c`,
 //!    `disc5-pass-fail/c313_irq.c`,
 //!    `disc2-video/t21_sync.c`, `disc1-cpu-board/t13_bus.c`,
-//!    `disc1-cpu-board/t14_timer2.c`, `disc5-pass-fail/c14_timer2.c`.
+//!    `disc1-cpu-board/t14_timer2.c`, `disc5-pass-fail/c14_timer2.c`,
+//!    `disc5-pass-fail/c23_irq.c`, `disc5-pass-fail/c44_drive.c`.
 //! 3. Geartowns, commit `c2fcd462`: `system/memory.cpp`,
 //!    `system/machine_profiles.h`, `system/system_control.cpp`,
-//!    `system/io.cpp`, `system/pit.cpp`, the text window of `video.cpp`, the
+//!    `system/io.cpp`, `system/pit.cpp`, `system/pic.cpp`, the text window of `video.cpp`, the
 //!    wave window of `audio.cpp`.
 //! 4. `Marty_MiSTer`, commit `06075787`: `rtl/mainboard/towns_memmap.sv`.
 //! 5. MAME, commit `938df4c2`: `fujitsu/fmtowns.cpp`, console memory map and
@@ -152,6 +164,7 @@ extern crate alloc;
 
 pub mod clock;
 pub mod firmware;
+pub mod interrupt;
 pub mod map;
 pub mod memory;
 pub mod port;
