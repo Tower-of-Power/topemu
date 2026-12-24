@@ -748,8 +748,9 @@
 //!    form does in \[4] (`single-source`).
 //! 5. An interrupt that arrives during one of the six is taken after it.
 //! 6. System register 29 holds 32 bits and 31 returns the absolute value of
-//!    the word written to it. Both read zero here: they need saved words
-//!    that the shared layout does not have (U-4122).
+//!    the word written to it. Reset clears both (project choice, U-4122).
+//!    They are [`NvcRegisters`], outside the shared [`Snapshot`], and the
+//!    machine has to save them beside it.
 //! 7. A beat carries only the bytes of its width. The 16-bit bus of this
 //!    console drives both lanes on a byte store, and a device that takes them
 //!    reads [`Core::store_register`].
@@ -769,7 +770,9 @@
 //! remains staged across a cut until the CPU consumes it.
 //!
 //! Persist [`Snapshot`] and the matching board receipt together. Validate
-//! both before replacing the live machine. The board assigns the File
+//! both before replacing the live machine. [`NvcCpu`] also has
+//! [`NvcCpu::own_registers`]; [`Core::restore`] clears them, so call
+//! [`NvcCpu::restore_own_registers`] after it. The board assigns the File
 //! chunk identity and timestamps, including the edge of a retirement or
 //! exception and the next eligible CPU edge.
 //!
@@ -904,5 +907,5 @@ pub use decode::{
     condition, decode, decode_as, instruction_len,
 };
 pub use leap::{Leap, Memory};
-pub use profile::{Nvc, PcFx, Profile};
+pub use profile::{Nvc, NvcRegisters, PcFx, Profile};
 pub use state::{Continuation, Phase, Snapshot};

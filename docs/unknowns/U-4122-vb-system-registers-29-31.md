@@ -17,4 +17,4 @@ filed_from: "[Virtual Boy research note](../research/vb/README.md)"
 
 **How it could be settled** — Read and write probes on a console.
 
-**Current implementation choice** — `top-v810` returns 4 for register 30 in this console's profile. Registers 29 and 31 read zero and ignore writes. They need two saved words, and the saved layout of the processor is shared with the PC-FX. The values at reset are not documented.
+**Current implementation choice** — The console profile of `top-v810` does what the documentation says for all three. A reset clears 29 and 31, whose values at reset are not documented. They are not in the processor layout shared with the PC-FX; the Virtual Boy machine has to save them in a layout of its own.
