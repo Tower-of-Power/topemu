@@ -4085,9 +4085,14 @@ dependencies = [
 name = "top-machine-marty"
 version = "0.1.0"
 dependencies = [
+ "sha2 0.10.9",
+ "top-core",
  "top-disc",
+ "top-floppy",
  "top-i386",
  "top-marty",
+ "top-mb87078",
+ "top-opn2",
  "top-state",
  "top-time",
  "top-upd71071",

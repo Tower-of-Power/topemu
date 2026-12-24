@@ -326,6 +326,7 @@ fn step(cpu: &mut Cpu, board: &mut Board) -> Event {
     let mut port = Port::new(board);
     let event = cpu.step(&mut port, false);
     let clocks = port.clock();
+    assert!(cpu.valid());
     assert!(board.calls <= LONGEST_STEP, "{} calls", board.calls);
     board.clock += clocks;
     event

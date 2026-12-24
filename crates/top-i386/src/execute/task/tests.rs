@@ -191,6 +191,7 @@ impl World {
     fn step(&mut self) -> Event {
         self.cpu.registers = self.b.r;
         let event = self.cpu.step(&mut Port::new(&mut self.b.ram), self.line);
+        assert!(self.cpu.valid());
         self.b.r = self.cpu.registers;
         event
     }

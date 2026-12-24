@@ -16,13 +16,13 @@ const PERIOD: u16 = 0x200;
 
 const END_OF_INTERRUPT: u8 = 0x20;
 
-fn run(machine: &mut Machine, target: u64, log: &mut Log) {
+pub fn run(machine: &mut Machine, target: u64, log: &mut Log) {
     machine.run(target, log).unwrap();
 }
 
 /// A console whose timer, field and FM interrupts change the picture and the
 /// sound.
-fn show() -> Machine {
+pub fn show() -> Machine {
     let mut main = Code::default();
     main.start()
         .vector(0x40, 0x2000)
@@ -86,13 +86,13 @@ fn show() -> Machine {
     Machine::new(launch(&pieces))
 }
 
-fn everything(machine: &Machine) -> (Snapshot, Cpu, crate::step::State) {
+pub fn everything(machine: &Machine) -> (Snapshot, Cpu, crate::step::State) {
     let steps = &machine.steps;
     (snapshot(&machine.board), *steps.processor(), steps.state())
 }
 
 /// Compare without a message of megabytes.
-fn assert_same<T: PartialEq>(got: &T, expected: &T, what: &str) {
+pub fn assert_same<T: PartialEq>(got: &T, expected: &T, what: &str) {
     let same = got == expected;
     assert!(same, "{what}");
 }
@@ -240,7 +240,7 @@ fn an_earlier_target_does_nothing() {
 /// A console that starts at the tick at which a sector is ready. It sends it to
 /// memory in a mode of the DMA controller, while the processor uses the bus in
 /// every way.
-fn copies(mode: u8) -> Machine {
+pub fn copies(mode: u8) -> Machine {
     let mut main = Code::default();
     main.start();
     for (port, value) in program(mode) {
@@ -257,10 +257,13 @@ fn copies(mode: u8) -> Machine {
     main.bytes(&[0xe4, 0x30]);
     let back = around.wrapping_sub(main.0.len() + 2);
     main.bytes(&[0xeb, back as u8]);
-    let (board, now) = with_sector(launch(&[(0, &main)]));
+    let launch = launch(&[(0, &main)]);
+    let params = Parameters::new(&launch);
+    let (board, now) = with_sector(launch);
     Machine {
-        steps: Steps::new(Cpu::reset(), now, RECORD),
+        steps: Steps::new(Cpu::reset(), now.next_multiple_of(CPU), RECORD),
         board,
+        params,
         reached: now,
     }
 }
