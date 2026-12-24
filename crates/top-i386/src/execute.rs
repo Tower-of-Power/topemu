@@ -38,6 +38,7 @@ mod segment;
 mod stack;
 mod strings;
 mod system;
+mod task;
 
 use top_x86::{CF, OF, PF, SF, Width, ZF};
 
@@ -60,7 +61,8 @@ pub(crate) enum Step {
     /// The instruction is complete.
     Done,
     /// It raised an exception. The registers are those before it, except that
-    /// `POPA` keeps what it has loaded, and that a page fault sets `CR2`.
+    /// `POPA` keeps what it has loaded, that a page fault sets `CR2`, and after
+    /// [`Effect::TaskSwitch`].
     Fault(Fault),
     /// It calls an interrupt procedure, which returns to `next`. The registers
     /// are those before it; the caller delivers the interrupt.
@@ -100,6 +102,14 @@ pub(crate) enum Effect {
     /// `IRET`: the processor accepts the next non-maskable interrupt, and `RF`
     /// stays as loaded.
     EndNmi,
+    /// The registers are those of another task, also after a fault, which then
+    /// belongs to that task. `RF` stays as loaded.
+    TaskSwitch {
+        /// The new task asks for a debug trap on arrival.
+        trap: bool,
+        /// By `IRET`, which also does what [`Effect::EndNmi`] does.
+        returned: bool,
+    },
     /// `POPF`, or a repeated instruction with elements left: `RF` stays.
     KeepRestart,
 }
@@ -140,7 +150,8 @@ struct Execution<'a, 'b, B: Bus> {
 }
 
 /// Fetch and execute the instruction at `CS:EIP`. The effect counts for
-/// [`Step::Done`]; of the others, [`Effect::EndNmi`] counts for a fault too.
+/// [`Step::Done`]; of the others, [`Effect::EndNmi`] and
+/// [`Effect::TaskSwitch`] count for a fault too.
 pub(crate) fn step<B: Bus>(
     registers: &mut Registers,
     tlb: &mut Tlb,

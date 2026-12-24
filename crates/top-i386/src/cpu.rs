@@ -49,8 +49,9 @@
 //! 9. **Halt** \[1, `HLT`]: any event that is delivered ends it and returns to
 //!    the instruction after `HLT`.
 //! 10. **Restart flag** \[1, 12.3]: a complete instruction clears `RF`, except
-//!     `IRET` and `POPF`; a repeated one with its last element. A software
-//!     interrupt clears it once it is in its handler (`inferred`).
+//!     `IRET`, `POPF` and a switch to another task; a repeated one with its last
+//!     element. A software interrupt clears it once it is in its handler
+//!     (`inferred`).
 //! 11. **Entry in protected mode** is in `execute/gate.rs`. A fault during the
 //!     delivery of another exception goes by \[1, table 9-4]: one after the
 //!     other, exception 8, or shutdown. An interrupt or a trap counts as the
@@ -58,12 +59,19 @@
 //!     event came in (`inferred` for exception 8, U-4732). The external bit is
 //!     clear only for a software interrupt (`inferred` for an earlier exception,
 //!     U-4732: \[1, 9.7] speaks of events outside the program).
+//! 12. **Task switch**, in `execute/task.rs`: a fault behind its commit point
+//!     returns to the first instruction of the new task \[1, 7.5]. During the
+//!     delivery of an exception it still counts as a second one for rule 11
+//!     (`inferred`, U-4735). `TF` of the old task traps in the new one
+//!     (`inferred`, U-4735), and the T bit of the new one sets `BT` in `DR6`.
 //!
 //! # Not here yet
 //!
-//! Delivery through a task gate, breakpoints, the clocks of an entry other than its bus cycles, and the bus cycles that tell
-//! the board of a halt or a shutdown \[2, 5.4]: [`Event::Halted`] and
-//! [`Event::Shutdown`] tell it for now.
+//! Breakpoints, the clocks of an entry other than its bus cycles, and the bus
+//! cycles that tell the board of a halt or a shutdown \[2, 5.4]:
+//! [`Event::Halted`] and [`Event::Shutdown`] tell it for now.
+
+use core::mem;
 
 use top_state::Pod;
 use top_x86::Width;
@@ -76,7 +84,7 @@ use crate::census::Note;
 use crate::exception::{Exception, Outcome};
 use crate::execute::gate::{self, Call};
 use crate::execute::{Effect, Step, step};
-use crate::regs::{DR6_BS, IF, Mode, RF, Registers, Seg, TF};
+use crate::regs::{DR6_BS, DR6_BT, IF, Mode, RF, Registers, Seg, TF};
 use crate::translate::Tlb;
 
 /// Lowest limit of the interrupt table with which an NMI ends a shutdown.
@@ -95,6 +103,21 @@ const fn fault_call(fault: Fault, next: u32) -> Call {
         external: true,
         #[cfg(feature = "census")]
         instruction: None,
+    }
+}
+
+impl Effect {
+    /// The processor accepts the next non-maskable interrupt.
+    const fn ends_nmi(self) -> bool {
+        matches!(self, Self::EndNmi | Self::TaskSwitch { returned: true, .. })
+    }
+
+    /// Cause of a debug trap before the first instruction of a new task.
+    const fn arrival_trap(self) -> u32 {
+        match self {
+            Self::TaskSwitch { trap: true, .. } => DR6_BT,
+            _ => 0,
+        }
     }
 }
 
@@ -141,9 +164,9 @@ pub struct Cpu {
     activity: Activity,
     #[id(3)]
     hold: Hold,
-    /// The last instruction ran with `TF` set.
+    /// Causes of the debug trap that waits, as bits of `DR6`.
     #[id(4)]
-    trap: bool,
+    trap: u32,
     /// An edge on the non-maskable input waits.
     #[id(5)]
     nmi: bool,
@@ -163,7 +186,7 @@ impl Cpu {
             registers: Registers::reset(),
             activity: Activity::Running,
             hold: Hold::None,
-            trap: false,
+            trap: 0,
             nmi: false,
             in_nmi: false,
             tlb: Tlb::new(),
@@ -196,8 +219,8 @@ impl Cpu {
             }
             return Event::Shutdown;
         }
-        if self.trap {
-            return self.single_step(port);
+        if self.trap != 0 {
+            return self.debug_trap(port);
         }
         if nmi {
             return self.non_maskable(port);
@@ -218,15 +241,13 @@ impl Cpu {
         match step {
             Step::Done => {}
             Step::Fault(fault) => {
-                let in_nmi = self.in_nmi;
-                self.in_nmi &= effect != Effect::EndNmi;
-                let event = self.deliver(port, fault_call(fault, before.eip));
-                if matches!(event, Event::Missing(_)) {
-                    // `POPA` changes registers before it faults.
-                    self.registers = before;
-                    self.in_nmi = in_nmi;
-                }
-                return event;
+                self.in_nmi &= !effect.ends_nmi();
+                let next = if matches!(effect, Effect::TaskSwitch { .. }) {
+                    self.registers.eip
+                } else {
+                    before.eip
+                };
+                return self.deliver(port, fault_call(fault, next));
             }
             Step::Interrupt {
                 vector,
@@ -254,35 +275,34 @@ impl Cpu {
             Effect::HoldMaskable if !before.flag(IF) => Hold::Maskable,
             _ => Hold::None,
         };
-        match effect {
-            Effect::Halt => self.activity = Activity::Halted,
-            Effect::EndNmi => self.in_nmi = false,
-            _ => {}
+        if effect == Effect::Halt {
+            self.activity = Activity::Halted;
         }
-        if !matches!(effect, Effect::EndNmi | Effect::KeepRestart) {
+        self.in_nmi &= !effect.ends_nmi();
+        if !matches!(
+            effect,
+            Effect::EndNmi | Effect::KeepRestart | Effect::TaskSwitch { .. }
+        ) {
             self.registers.eflags &= !RF;
         }
-        self.trap = before.flag(TF) && self.hold != Hold::All;
+        self.trap = effect.arrival_trap();
+        if before.flag(TF) && self.hold != Hold::All {
+            self.trap |= DR6_BS;
+        }
         Event::Instruction
     }
 
-    fn single_step<B: Bus>(&mut self, port: &mut Port<'_, B>) -> Event {
+    fn debug_trap<B: Bus>(&mut self, port: &mut Port<'_, B>) -> Event {
         #[cfg(feature = "census")]
         port.note(|| Note::Exception(Exception::Debug.vector()));
-        let event = self.deliver(port, self.external(Exception::Debug.vector()));
-        if !matches!(event, Event::Missing(_)) {
-            self.trap = false;
-            self.registers.dr6 |= DR6_BS;
-        }
-        event
+        self.registers.dr6 |= mem::take(&mut self.trap);
+        self.deliver(port, self.external(Exception::Debug.vector()))
     }
 
     fn non_maskable<B: Bus>(&mut self, port: &mut Port<'_, B>) -> Event {
         let event = self.deliver(port, self.external(Exception::Nmi.vector()));
-        if !matches!(event, Event::Missing(_)) {
-            self.nmi = false;
-            self.in_nmi = true;
-        }
+        self.nmi = false;
+        self.in_nmi = true;
         event
     }
 
@@ -352,13 +372,19 @@ impl Cpu {
     /// Follow the faults of the delivery itself until a handler runs or the
     /// processor shuts down.
     fn deliver_protected<B: Bus>(&mut self, port: &mut Port<'_, B>, mut call: Call) -> Event {
-        let restart = self.registers.eip;
+        let mut restart = self.registers.eip;
         loop {
             #[cfg(feature = "census")]
             let before = self.registers;
-            let second = match gate::call(&mut self.registers, &mut self.tlb, port, &call) {
+            let (step, effect) = gate::call(&mut self.registers, &mut self.tlb, port, &call);
+            let switched = matches!(effect, Effect::TaskSwitch { .. });
+            if switched {
+                restart = self.registers.eip;
+            }
+            let second = match step {
                 Step::Done => {
-                    if call.software {
+                    self.trap |= effect.arrival_trap();
+                    if call.software && !switched {
                         self.registers.eflags &= !RF;
                     }
                     #[cfg(feature = "census")]

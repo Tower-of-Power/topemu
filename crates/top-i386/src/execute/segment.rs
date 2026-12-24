@@ -22,20 +22,20 @@
 //! 5. **Accessed bit** \[1, 5.1.1]: set in the table by a load that passes
 //!    every check. A null selector leaves the rest of the hidden part as it
 //!    was (`inferred`); nothing can use it.
-//!
 //! 6. **Virtual 8086 mode** \[1, 15.1]\[2, 4.5]: a load reads no table and
 //!    cannot fault. The base is the selector times 16. The limit of `FFFFh`,
 //!    the 16-bit size and the access rights of level 3 data come with every
 //!    load (`inferred`), whatever the register held before.
 //!
-//! Loads of `CS` in protected mode belong to the far transfers.
+//! A task switch checks presence before the privilege levels (rule 7 of
+//! `execute/task.rs`). Loads of `CS` in protected mode belong to the far transfers.
 //!
 //! \[1] Intel, *80386 Programmer's Reference Manual* (1986).
 //! \[2] Intel, *Intel386 SX Microprocessor*, 240187-008.
 
 use top_x86::Width;
 
-use super::{Checked, Execution, Exit, UNKNOWN};
+use super::{Checked, Effect, Execution, Exit, UNKNOWN};
 use crate::access::Fault;
 use crate::bus::Bus;
 #[cfg(feature = "census")]
@@ -56,6 +56,20 @@ pub(super) fn names(exception: Exception, selector: Selector) -> Exit {
         exception,
         code: selector.error_code(),
     })
+}
+
+/// Set the external bit in the error code of an exception, for an event that
+/// the program did not cause. The code of a page fault has other bits.
+pub(super) fn with_external(exit: Exit, external: bool) -> Exit {
+    match exit {
+        Exit::Fault(Fault { exception, code }) if exception != Exception::PageFault => {
+            Exit::Fault(Fault {
+                exception,
+                code: code | u16::from(external),
+            })
+        }
+        other => other,
+    }
 }
 
 impl<B: Bus> Execution<'_, '_, B> {
@@ -149,21 +163,24 @@ impl<B: Bus> Execution<'_, '_, B> {
             return Err(invalid);
         };
         let level = self.registers.cpl();
-        let (allowed, absent) = if stack {
+        let (suitable, permitted, absent) = if stack {
             let writable = matches!(descriptor.kind(), Kind::Data { writable: true, .. });
             let same = selector.rpl() == level && descriptor.dpl() == level;
-            (writable && same, Exception::Stack)
+            (writable, same, Exception::Stack)
         } else {
             let readable = matches!(
                 descriptor.kind(),
                 Kind::Data { .. } | Kind::Code { readable: true, .. }
             );
             (
-                readable && self.visible(selector, descriptor),
+                readable,
+                self.visible(selector, descriptor),
                 Exception::NotPresent,
             )
         };
-        if !allowed {
+        // In a new task presence comes before privilege.
+        let late = matches!(self.effect, Effect::TaskSwitch { .. }) && !descriptor.present();
+        if !suitable || !permitted && !late {
             return Err(invalid);
         }
         if !descriptor.present() {

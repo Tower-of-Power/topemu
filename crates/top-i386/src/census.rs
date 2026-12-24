@@ -20,7 +20,7 @@
 //! | `segment.<kind>` | descriptors loaded into a segment register, `LDTR` or `TR`; `VERR` and the like load none |
 //! | `segment.limit_above_1mib`, `segment.big` | those loads with such a limit, or with the D/B bit |
 //! | `segment_base.<block>` | those loads by 64 KiB block of the base; `above` is 16 MiB and up |
-//! | `far.<kind>.same`, `far.<kind>.changed` | far transfers in protected mode that kept or changed the privilege level; virtual 8086 mode is level 3 |
+//! | `far.<kind>.same`, `far.<kind>.changed` | far transfers in protected mode that kept or changed the privilege level; virtual 8086 mode is level 3; a `task_` kind is a task switch past its commit point, and its segment loads count in `segment` |
 //! | `page.<name>` | page walks by the privilege of the page or `absent`, bits set in the tables, and faults |
 //! | `exception.<vector>` | exceptions raised, not software interrupts or external ones |
 //! | `delivery_fault.<vector>` | faults while an event was delivered: the actual one, even when it became a double fault |
@@ -37,16 +37,16 @@
 //! - After [`Event::Missing`](crate::Event::Missing) the same step can be tried
 //!   again, and each try counts in `missing`, `register` and `exception`. The
 //!   first stop stays the same.
-//! - Task switches are not executed yet, so their only rows are `missing` and
-//!   `stop`.
+//! - `system.cr3` has no loads by a task switch, and `cr0.ts` no changes by one
+//!   that an interrupt or an exception caused.
+//! - A task switch marks every flag as defined, and a flag that was undefined
+//!   when it was saved is not followed.
 
 use core::fmt;
 
 /// A feature that this crate does not execute yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feature {
-    /// A task gate, a task state segment as a target, or `IRET` with `NT`.
-    TaskSwitch,
     /// `MOV` with a debug register.
     DebugRegisters,
     /// `MOV` with a test register.
@@ -61,7 +61,6 @@ impl Feature {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Self::TaskSwitch => "task switch",
             Self::DebugRegisters => "debug registers",
             Self::TestRegisters => "test registers",
             Self::Instruction => "unknown instruction",
@@ -126,7 +125,7 @@ mod counted {
         "ldt",
         "tss",
     ];
-    const FAR: [&str; 7] = [
+    const FAR: [&str; 11] = [
         "jump",
         "call",
         "call_gate",
@@ -134,10 +133,13 @@ mod counted {
         "trap_gate",
         "ret",
         "iret",
+        "task_jump",
+        "task_call",
+        "task_interrupt",
+        "task_return",
     ];
     const PAGING: [&str; 6] = ["supervisor", "user", "absent", "accessed", "dirty", "fault"];
-    const FEATURES: [Feature; 4] = [
-        Feature::TaskSwitch,
+    const FEATURES: [Feature; 3] = [
         Feature::DebugRegisters,
         Feature::TestRegisters,
         Feature::Instruction,
@@ -161,6 +163,10 @@ mod counted {
         TrapGate,
         Ret,
         Iret,
+        TaskJump,
+        TaskCall,
+        TaskInterrupt,
+        TaskReturn,
     }
 
     pub(crate) enum Note<'a> {
@@ -196,6 +202,9 @@ mod counted {
         delivery_faults: [u64; 32],
         handlers: [u64; 256],
         undefined: u32,
+        /// The same flags of the task that the last switch left, until the next
+        /// instruction is counted.
+        outgoing: Option<u32>,
         flag_reads: [u64; FLAGS.len()],
         flag_saves: [u64; FLAGS.len()],
         missing: [u64; FEATURES.len()],
@@ -249,6 +258,7 @@ mod counted {
                 delivery_faults: [0; 32],
                 handlers: [0; 256],
                 undefined: 0,
+                outgoing: None,
                 flag_reads: [0; FLAGS.len()],
                 flag_saves: [0; FLAGS.len()],
                 missing: [0; FEATURES.len()],
@@ -285,7 +295,13 @@ mod counted {
                 Note::Instruction(before, after, i) => self.instruction(before, after, i),
                 Note::Segment(descriptor) => self.segment(descriptor),
                 Note::Far(kind, changed) => {
-                    count(&mut self.far[kind as usize][usize::from(changed)]);
+                    let kind = kind as usize;
+                    if kind >= Far::TaskJump as usize {
+                        // The new task has its own flags.
+                        self.outgoing = Some(self.undefined);
+                        self.undefined = 0;
+                    }
+                    count(&mut self.far[kind][usize::from(changed)]);
                 }
                 Note::Walk(user) => count(&mut self.paging[user.map_or(2, usize::from)]),
                 Note::PageWrite(bits) => {
@@ -321,13 +337,19 @@ mod counted {
             }
 
             let effects = flags::effects(i, before, field);
+            // An instruction that switched tasks read the flags of the old one.
+            let outgoing = self.outgoing.take();
+            let outgoing = outgoing.filter(|_| before.tr.selector != after.tr.selector);
+            let undefined = outgoing.unwrap_or(self.undefined);
             let reads = if i.map == Map::One && i.opcode == 0x9c {
                 &mut self.flag_saves
             } else {
                 &mut self.flag_reads
             };
-            count_bits(reads, &FLAGS, effects.read & self.undefined);
-            self.undefined = (self.undefined & !effects.defined) | effects.undefined;
+            count_bits(reads, &FLAGS, effects.read & undefined);
+            if outgoing.is_none() {
+                self.undefined = (undefined & !effects.defined) | effects.undefined;
+            }
         }
 
         fn segment(&mut self, descriptor: Descriptor) {

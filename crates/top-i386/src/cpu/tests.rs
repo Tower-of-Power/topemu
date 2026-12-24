@@ -556,7 +556,7 @@ fn state_round_trip() {
     let mut cpu = Cpu::reset();
     cpu.activity = Activity::Halted;
     cpu.hold = Hold::All;
-    cpu.trap = true;
+    cpu.trap = DR6_BS;
     cpu.nmi = true;
     cpu.in_nmi = true;
     cpu.registers.eip = 0x1234;
