@@ -482,6 +482,12 @@ impl<'a> Saves<'a> {
             Some(Family::Channelf) => self
                 .states
                 .contains(&("channelf".to_owned(), key.to_owned())),
+            Some(Family::N64) => {
+                self.states.contains(&("n64".to_owned(), key.to_owned()))
+                    || crate::launch::n64::save_files(self.folders, self.config, key)
+                        .save
+                        .is_file()
+            }
             Some(Family::VirtualBoy) => {
                 self.states.contains(&("vb".to_owned(), key.to_owned()))
                     || crate::launch::vb::save_files(self.folders, self.config, key)

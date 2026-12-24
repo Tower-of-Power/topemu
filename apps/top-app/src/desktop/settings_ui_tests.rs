@@ -33,11 +33,15 @@ fn fast_cartridge_rom_checkbox_persists_only_for_the_selected_32x_game() {
     let (first, first_path) = make_game("first.32x", b'A');
     let (second, second_path) = make_game("second.32x", b'B');
     let add_games = |app: &mut Desktop| {
-        app.known.insert(first.clone(), top_content::Source::file(&first_path));
-        app.known.insert(second.clone(), top_content::Source::file(&second_path));
+        app.known
+            .insert(first.clone(), top_content::Source::file(&first_path));
+        app.known
+            .insert(second.clone(), top_content::Source::file(&second_path));
     };
     let checked = |tree: &TreeUpdate| {
-        tree.nodes.iter().find(|(_, node)| node.role() == Role::CheckBox && node.label() == Some(LABEL))
+        tree.nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::CheckBox && node.label() == Some(LABEL))
             .and_then(|(_, node)| node.toggled())
     };
     let game_page = |app: &mut Desktop, key: &str, time: &mut f64| {
@@ -69,14 +73,28 @@ fn fast_cartridge_rom_checkbox_persists_only_for_the_selected_32x_game() {
     assert_eq!(change.apply, ApplySetting::NextStart);
     app.apply(change).unwrap();
     app.config.save().unwrap();
-    assert!(fs::read_to_string(dir.join("Games").join(format!("{first}.toml"))).unwrap().contains(KEY));
-    assert!(!fs::read_to_string(&config_path).unwrap_or_default().contains(KEY));
+    assert!(
+        fs::read_to_string(dir.join("Games").join(format!("{first}.toml")))
+            .unwrap()
+            .contains(KEY)
+    );
+    assert!(
+        !fs::read_to_string(&config_path)
+            .unwrap_or_default()
+            .contains(KEY)
+    );
     drop(app);
 
     let mut app = open();
     add_games(&mut app);
-    assert_eq!(checked(&game_page(&mut app, &first, &mut time)), Some(Toggled::True));
-    assert_eq!(checked(&game_page(&mut app, &second, &mut time)), Some(Toggled::False));
+    assert_eq!(
+        checked(&game_page(&mut app, &first, &mut time)),
+        Some(Toggled::True)
+    );
+    assert_eq!(
+        checked(&game_page(&mut app, &second, &mut time)),
+        Some(Toggled::False)
+    );
     assert!(
         !app.options
             .for_system(top_ui::game_list::System::MegaDrive)
@@ -215,12 +233,20 @@ fn settings_swap_and_reset_to_global_keep_the_running_game_and_cut() {
         game: Some(key),
         key: "md_pad_2".into(),
         value: Some("mega-mouse".into()),
-        apply: ApplySetting::Live(HostEvent { at: None, kind: HostEventKind::Option {
-            key: "md_pad_2".into(), value: "mega-mouse".into()
-        }}),
-    }).unwrap();
+        apply: ApplySetting::Live(HostEvent {
+            at: None,
+            kind: HostEventKind::Option {
+                key: "md_pad_2".into(),
+                value: "mega-mouse".into(),
+            },
+        }),
+    })
+    .unwrap();
     barrier(&mut app);
-    assert_eq!(game(&mut app).core.runtime.status().port_two_device, Some(top_session::MD_MEGA_MOUSE));
+    assert_eq!(
+        game(&mut app).core.runtime.status().port_two_device,
+        Some(top_session::MD_MEGA_MOUSE)
+    );
     app.binding_edit(BindingEdit::ResetGame);
     barrier(&mut app);
     let running = game(&mut app);
@@ -262,7 +288,11 @@ fn a_disc_shows_the_region_it_chose_and_keeps_its_own_choice() {
 
     let scratch = Scratch::new("disc-region");
     let mut app = desktop(&scratch.0.join("config"));
-    let bios = write(&scratch.0, "bios", &crate::launch::no_disc_tests::stand_in());
+    let bios = write(
+        &scratch.0,
+        "bios",
+        &crate::launch::no_disc_tests::stand_in(),
+    );
     for slot in ["mega_cd_europe", "mega_cd_japan"] {
         crate::bios::set_path(&mut app.config.settings, slot, bios.to_str());
     }
@@ -358,9 +388,9 @@ fn settings_pages_are_built_only_for_an_open_window() {
 
     let dialog = |frame: &UiFrame| {
         let nodes = &frame.accessibility.as_ref().unwrap().nodes;
-        nodes.iter().any(|(_, node)| {
-            node.role() == Role::Dialog && node.label() == Some("Settings")
-        })
+        nodes
+            .iter()
+            .any(|(_, node)| node.role() == Role::Dialog && node.label() == Some("Settings"))
     };
     let escape = || {
         [true, false]
@@ -454,6 +484,7 @@ fn healthy_cartridge(family: top_content::Family) -> Option<(&'static str, Vec<u
         Family::Intellivision => ("a.int", vec![0; 0x2000]),
         Family::VirtualBoy => ("a.vb", vec![0; 0x400]),
         Family::Channelf => ("a.chf", vec![0; 0x800]),
+        Family::N64 => ("a.z64", vec![0; 0x1000]),
         // Sets and discs have pages of their own, an XEGS cartridge is chosen
         // on a page of its own, and the NES tests open a disk's page.
         Family::NeoGeo | Family::NeoGeoCd | Family::Atari8Bit | Family::Fds => return None,
@@ -496,6 +527,6 @@ fn a_healthy_cartridge_of_any_family_shows_no_problem_in_its_settings() {
             wrong.push(format!("{name}: {found:?}: {}", page.in_use));
         }
     }
-    assert_eq!(opened.len(), 25, "{opened:?}");
+    assert_eq!(opened.len(), 26, "{opened:?}");
     assert!(wrong.is_empty(), "{wrong:#?}");
 }

@@ -1148,6 +1148,7 @@ fn report_system(system: System) -> (&'static str, &'static str) {
         System::Snes => ("SNES", "sys:snes"),
         System::VirtualBoy => ("VB", ""),
         System::Channelf => ("CHF", ""),
+        System::N64 => ("N64", ""),
         System::Lynx => ("LYNX", "sys:lynx"),
         System::PcEngine => ("PCE", "sys:pce"),
         System::PcEngineLd => ("LD²", "sys:pceld"),

@@ -541,6 +541,7 @@ const fn name(family: Family) -> &'static str {
         Family::Intellivision => "intv",
         Family::VirtualBoy => "vb",
         Family::Channelf => "channelf",
+        Family::N64 => "n64",
         Family::PcEngine => "pce",
         Family::SuperGrafx => "sgx",
     }
@@ -586,7 +587,8 @@ fn route(path: &Path, image: &[u8], choice: FamilyChoice, pal: bool) -> (Route, 
                 | Family::Odyssey2
                 | Family::Intellivision
                 | Family::VirtualBoy
-                | Family::Channelf) => Route::Unsupported(family),
+                | Family::Channelf
+                | Family::N64) => Route::Unsupported(family),
                 Family::NeoGeo
                 | Family::NeoGeoCd
                 | Family::NeoGeoPocket

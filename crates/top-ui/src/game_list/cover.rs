@@ -76,6 +76,7 @@ impl BoxAspect {
             | System::Snes
             | System::VirtualBoy
             | System::Channelf
+            | System::N64
             | System::Lynx
             | System::PcEngine
             | System::PcEngineCd
@@ -125,6 +126,7 @@ fn system_of(system: &str) -> Option<System> {
         "Super Nintendo" | "Super Famicom" | "SNES" | "Nintendo - Super Nintendo" => System::Snes,
         "Virtual Boy" | "Nintendo - Virtual Boy" => System::VirtualBoy,
         "Channel F" | "Fairchild - Channel F" => System::Channelf,
+        "Nintendo 64" | "Nintendo - Nintendo 64" | "N64" => System::N64,
         "Atari - Lynx" | "Atari Lynx" | "LYNX" => System::Lynx,
         "PC Engine" | "TurboGrafx-16" | "PCE" | "NEC - PC Engine / TurboGrafx-16" => {
             System::PcEngine
@@ -513,6 +515,7 @@ mod tests {
             System::Snes,
             System::VirtualBoy,
             System::Channelf,
+            System::N64,
             System::Lynx,
             System::PcEngine,
             System::PcEngineCd,

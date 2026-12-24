@@ -36,7 +36,8 @@
 //!             GamecomInternal, GamecomSystem,
 //!             Odyssey2Firmware, C52Firmware, Odyssey2Characters,
 //!             IntvExec, IntvSearsExec, IntvTwoExec, IntvGrom,
-//!             ChannelfFirst, ChannelfSecond
+//!             ChannelfFirst, ChannelfSecond,
+//!             N64PifNtsc, N64PifPal, N64PifMpal
 //! CD BIOS     131072 bytes, SHA-1 catalogued below (28 entries)
 //! BRAM file   <Saves>/mega-cd-<usa|europe|japan>.brm (8192 bytes raw);
 //!             libretro: scd_U.brm / scd_E.brm / scd_J.brm
@@ -325,6 +326,7 @@ pub mod gba;
 pub mod images;
 pub mod intv;
 pub mod lynx;
+pub mod n64;
 pub mod neogeo;
 pub mod ngcd;
 pub mod ngp;
@@ -391,6 +393,12 @@ pub enum Slot {
     ChannelfFirst,
     /// The Channel F firmware chip at address `0400`.
     ChannelfSecond,
+    /// The boot ROM of the Nintendo 64 for Japan and North America.
+    N64PifNtsc,
+    /// The boot ROM of the Nintendo 64 for Europe and Australia.
+    N64PifPal,
+    /// The boot ROM of the Nintendo 64 for Brazil.
+    N64PifMpal,
 }
 
 impl Slot {
@@ -438,6 +446,9 @@ impl Slot {
         Self::IntvGrom,
         Self::ChannelfFirst,
         Self::ChannelfSecond,
+        Self::N64PifNtsc,
+        Self::N64PifPal,
+        Self::N64PifMpal,
     ];
 
     #[must_use]
@@ -477,6 +488,9 @@ impl Slot {
             Self::IntvGrom => "intv-grom",
             Self::ChannelfFirst => "channelf-1",
             Self::ChannelfSecond => "channelf-2",
+            Self::N64PifNtsc => "n64-pif-ntsc",
+            Self::N64PifPal => "n64-pif-pal",
+            Self::N64PifMpal => "n64-pif-mpal",
         }
     }
 
@@ -510,6 +524,7 @@ impl Slot {
             Self::Odyssey2Characters => odyssey2::CHARACTER_ROM_LEN as u64,
             Self::IntvExec | Self::IntvSearsExec => 0x2000,
             Self::IntvTwoExec => 0x2200,
+            Self::N64PifNtsc | Self::N64PifPal | Self::N64PifMpal => n64::BOOT_ROM_LEN,
             Self::CdUsa | Self::CdEurope | Self::CdJapan => 131_072,
         }
     }
@@ -524,6 +539,11 @@ impl Slot {
     /// A firmware chip of the Channel F (ADR-0049).
     const fn is_channelf(self) -> bool {
         matches!(self, Self::ChannelfFirst | Self::ChannelfSecond)
+    }
+
+    /// A boot ROM of the Nintendo 64 (ADR-0059).
+    const fn is_n64(self) -> bool {
+        matches!(self, Self::N64PifNtsc | Self::N64PifPal | Self::N64PifMpal)
     }
 
     /// A ROM of the Odyssey² family (ADR-0048).
@@ -1003,6 +1023,7 @@ impl Dump {
             .or_else(|| odyssey2::identify(size, &hash))
             .or_else(|| intv::identify(size, &hash))
             .or_else(|| channelf::identify(size, &hash))
+            .or_else(|| n64::identify(size, &hash))
             .or_else(|| {
                 sha256_hex
                     .as_deref()
@@ -1025,6 +1046,7 @@ impl Dump {
         if (slot.is_a8()
             || slot.is_odyssey2()
             || slot.is_channelf()
+            || slot.is_n64()
             || matches!(
                 slot,
                 Slot::A7800NtscBios
@@ -1187,6 +1209,7 @@ impl Folder {
                     !slot.is_a8()
                         && !slot.is_odyssey2()
                         && !slot.is_channelf()
+                        && !slot.is_n64()
                         && !matches!(
                             slot,
                             Slot::LynxBoot

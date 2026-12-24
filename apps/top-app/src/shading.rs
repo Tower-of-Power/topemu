@@ -266,6 +266,7 @@ pub(crate) struct DesktopOptions {
     intv: VideoOptions,
     vb: VideoOptions,
     channelf: VideoOptions,
+    n64: VideoOptions,
     ngp: VideoOptions,
     neogeo: VideoOptions,
     snes: VideoOptions,
@@ -363,6 +364,7 @@ impl Default for DesktopOptions {
             categories: vec![video_category.clone()],
             shader_context: None,
         };
+        let n64 = n64_options(&shader, video_category.clone());
         let ngp = ngp_options(&shader);
         let neogeo = neogeo_options(&shader);
         let snes = snes_options(&shader, video_category.clone());
@@ -436,6 +438,7 @@ impl Default for DesktopOptions {
             intv,
             vb,
             channelf,
+            n64,
             ngp,
             neogeo,
             snes,
@@ -583,6 +586,18 @@ fn odyssey2_options(shader: &OptionDef, video_category: OptionCategory) -> Video
 /// Intellivision settings: the console model and the shader.
 fn intv_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
     let (mut categories, mut rows) = crate::launch::intv::options();
+    categories.push(video_category);
+    rows.push(shader.clone());
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: None,
+    }
+}
+
+/// Nintendo 64 settings: the console, the cartridge and the four ports.
+fn n64_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
+    let (mut categories, mut rows) = crate::launch::n64::options();
     categories.push(video_category);
     rows.push(shader.clone());
     VideoOptions {
@@ -932,6 +947,7 @@ impl DesktopOptions {
             System::Intellivision => (&self.intv, Layout::Gamecom, None, None, false),
             System::VirtualBoy => (&self.vb, Layout::Gamecom, None, None, false),
             System::Channelf => (&self.channelf, Layout::Gamecom, None, None, false),
+            System::N64 => (&self.n64, Layout::Gamecom, None, None, false),
             System::PcEngine | System::SuperGrafx => {
                 (&self.pce, Layout::PcEngine, None, None, false)
             }

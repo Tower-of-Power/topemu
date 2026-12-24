@@ -45,6 +45,7 @@ pub const CARTRIDGE_SYSTEMS: &[(&str, &str)] = &[
     ("intv", Family::Intellivision.label()),
     ("vb", Family::VirtualBoy.label()),
     ("channelf", Family::Channelf.label()),
+    ("n64", Family::N64.label()),
     profile(top_session::SmsBoard::Sms1ExportNtsc),
     profile(top_session::SmsBoard::Sms2ExportNtsc),
     profile(top_session::SmsBoard::SmsJapanNtsc),

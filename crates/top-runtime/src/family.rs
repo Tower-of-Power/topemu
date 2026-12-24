@@ -27,12 +27,14 @@ use crate::save_names;
 
 mod channelf;
 mod intv;
+mod n64;
 mod vb;
 
 /// The families that answer here. The others keep the mapping page they have.
 pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[
     (Family::Channelf, &channelf::Channelf),
     (Family::Intellivision, &intv::Intellivision),
+    (Family::N64, &n64::N64),
     (Family::VirtualBoy, &vb::VirtualBoy),
 ];
 

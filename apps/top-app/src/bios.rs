@@ -9,7 +9,7 @@ use std::{
 
 use top_content::{
     PcfxBoard,
-    firmware::{channelf, intv},
+    firmware::{channelf, intv, n64},
 };
 use top_host_api::{OptionDef, OptionSet, OptionValue};
 use top_i18n::t;
@@ -993,6 +993,7 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         System::Odyssey2 => key.starts_with("odyssey2-"),
         System::Channelf => slot(key).is_some_and(|slot| channelf::SLOTS.contains(&slot)),
         System::Intellivision => slot(key).is_some_and(|slot| intv::image(slot).is_some()),
+        System::N64 => slot(key).is_some_and(|slot| n64::sha1(slot).is_some()),
         System::Jaguar => jag::Slot::from_key(key).is_some_and(jag::Slot::cartridge),
         System::JaguarCd => jag::Slot::from_key(key).is_some_and(jag::Slot::disc),
         System::PcEngineLd => key == pceld::BIOS,
@@ -1110,6 +1111,18 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
         Slot::ChannelfSecond => (
             "Channel F second firmware ROM",
             "Needed to run Channel F games. SL31254.",
+        ),
+        Slot::N64PifNtsc => (
+            "Nintendo 64 boot ROM, NTSC",
+            "Optional for most games of Japan and North America. Some start only with it.",
+        ),
+        Slot::N64PifPal => (
+            "Nintendo 64 boot ROM, PAL",
+            "Optional for most games of Europe and Australia. Some start only with it.",
+        ),
+        Slot::N64PifMpal => (
+            "Nintendo 64 boot ROM, PAL-M",
+            "Optional for most games of Brazil. Some start only with it.",
         ),
         Slot::GbaBios => (
             "Game Boy Advance BIOS",

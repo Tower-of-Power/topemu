@@ -27,8 +27,9 @@
 //! 4. The families before ADR-0070 keep their names, which are not made here.
 //!    [`is_slug`] refuses the beginnings that they use.
 
+use sha2::{Digest as _, Sha256};
 use top_host_api::{
-    SaveDecl,
+    DevicePath, SaveDecl,
     saves::{ClockPart, SaveForm, SaveOwner, SaveSize},
 };
 
@@ -124,6 +125,24 @@ pub fn save_files(
         clock: (row.clock == ClockPart::Beside).then(|| format!("{stem}.rtc")),
         memory: (row.size != SaveSize::Fixed(0)).then(|| format!("{stem}.{extension}")),
     })
+}
+
+/// The id of the card that a socket holds when the player has chosen nothing
+/// (ADR-0070 U6): the first half of
+/// `SHA-256("topemu/unit-default/v1" 00 ‖ text(slug) ‖ text(key) ‖ u32 port ‖ sockets)`,
+/// with `text` and the order of the bytes as in ADR-0066 K3.
+#[must_use]
+pub fn default_unit(slug: &str, key: &str, at: DevicePath) -> [u8; 16] {
+    let mut sha = Sha256::new();
+    sha.update(b"topemu/unit-default/v1\0");
+    for text in [slug, key] {
+        sha.update((text.len() as u64).to_be_bytes());
+        sha.update(text);
+    }
+    sha.update(at.port.to_be_bytes());
+    sha.update(at.sockets);
+    let digest: [u8; 32] = sha.finalize().into();
+    std::array::from_fn(|at| digest[at])
 }
 
 /// Whether the names of a family can begin so: 1 to 12 of a-z and 0-9 with a

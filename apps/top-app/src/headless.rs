@@ -667,6 +667,9 @@ impl<B: GfxBackend> Runner<'_, B> {
         if resolution.payload.family == top_content::Family::Channelf {
             return self.open_channelf(config.unwrap_or(&defaults), &rom);
         }
+        if resolution.payload.family == top_content::Family::N64 {
+            return self.open_n64(config.unwrap_or(&defaults), &key, &rom);
+        }
         if resolution.payload.family == top_content::Family::VirtualBoy {
             return self.open_vb(config.unwrap_or(&defaults), &key, rom);
         }
@@ -1140,6 +1143,26 @@ impl<B: GfxBackend> Runner<'_, B> {
                 ..RuntimeOptions::default()
             },
             move |_| Ok(session),
+        )?));
+        self.field_step_only = true;
+        Ok(())
+    }
+
+    fn open_n64(
+        &mut self,
+        config: &top_runtime::config::Config,
+        key: &str,
+        rom: &[u8],
+    ) -> io::Result<()> {
+        let game = crate::launch::n64::headless(config, key, rom)?;
+        self.game = Some(GameRuntime::new(Runtime::spawn_with(
+            MonotonicClock::default(),
+            None,
+            RuntimeOptions {
+                audio_device: Box::new(NullAudioDevice::default()),
+                ..RuntimeOptions::default()
+            },
+            move |_| Ok(game),
         )?));
         self.field_step_only = true;
         Ok(())

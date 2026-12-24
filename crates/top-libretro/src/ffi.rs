@@ -308,6 +308,8 @@ impl Core {
                 | Family::Gamecom
                 | Family::Intellivision
                 | Family::VirtualBoy
+                | Family::Channelf
+                | Family::N64
                 | Family::NeoGeoPocket
                 | Family::NeoGeoPocketColor
                 | Family::NeoGeo

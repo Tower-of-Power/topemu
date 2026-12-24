@@ -166,7 +166,7 @@ mod tests {
     use super::*;
 
     fn image() -> [u8; 0x40] {
-        let mut image = core::array::from_fn(|at| at as u8);
+        let mut image = core::array::from_fn(|at| u8::try_from(at).unwrap());
         image[..4].copy_from_slice(&MAGIC);
         image
     }
