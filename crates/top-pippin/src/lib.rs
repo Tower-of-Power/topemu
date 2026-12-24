@@ -20,12 +20,15 @@
 //! ## Memory map
 //!
 //! No Apple document with the map was found. The rows marked "reference"
-//! are what the proposed reference emulator decodes \[2].
+//! are what the reference emulator decodes \[2]; \[3] agrees except where a
+//! note says so. The flash storage is not decoded here yet.
 //!
 //! ```text
 //! range                     unit                              confidence
 //! 0x00000000 + n * 16 MiB   RAM bank n: 0, 1 on the board,    reference
 //!                           2, 3 in the expansion slot
+//! 0x40000000 .. 0x4007FFFF  flash storage, one byte in the    reference
+//!                           top lane of each word (U-5080)
 //! 0xF0000000 .. 0xF00FFFFF  frame buffer, 1 MiB               reference
 //! 0xF0800000 .. 0xF08007FF  video controller registers        reference
 //! 0xF1000000 .. 0xF10003FF  colour table, 256 words           reference
@@ -58,7 +61,8 @@
 //! than one byte are big-endian; the video controller puts its fields at
 //! the most significant end of the word. The block of the console's
 //! controller is taken to be that of the Macintosh boards with the same
-//! part: Ethernet and the second SCSI are not expected on a console.
+//! part, and Ethernet is not expected on a console. The CD-ROM drive is on
+//! the second SCSI controller, `map::DISC_SCSI` (U-5055).
 //!
 //! ## Interrupts
 //!
@@ -67,36 +71,38 @@
 //! latched when a source rises; set, on both edges. An event stays until
 //! software writes its clear bit; clear bit 31 in the second mode clears
 //! all of them. The processor input is active while an event is not masked.
-//! The input of the video controller is U-5023.
+//! The input of the video controller is U-5023; `map::VIDEO_INTERRUPT` is
+//! the one place that names it.
 //!
 //! ## DMA channels
 //!
 //! `map::DmaChannel` lists the assignment (reference). Channel `n` requests
-//! interrupt bit `n`.
+//! interrupt bit `n`. The command descriptor is U-5024.
 //!
 //! ## Behaviour and quirks
 //!
 //! 1. **Unmapped accesses.** A data read that no unit answers returns all
-//!    ones and a write is dropped, as in the reference \[2]; a fetch ends
-//!    with an error. Each one is counted so that the machine can report it
-//!    (U-5025). An access to a device that is not modelled yet ends with an
+//!    ones and a write is dropped, as in \[3]; a fetch ends with an error.
+//!    Each one is counted so that the machine can report it (U-5025). An access to a device that is not modelled yet ends with an
 //!    error.
 //! 2. **Writes to ROM.** Ignored and counted (U-5025).
 //! 3. **RAM banks.** Each bank answers in a window of 16 MiB, so RAM has
 //!    holes. A bank holds 1, 4, 8 or 16 MiB. A real bank repeats inside its
-//!    window, and the ROM sizes memory by it; the pattern is U-5022 and the
-//!    rest of a window is treated as unmapped here.
+//!    window, and the ROM sizes memory by it. As in the reference, only the
+//!    pages that the ROM probes repeat (U-5022) and the rest of a window is
+//!    unmapped.
 //! 4. **Video.** 640×480 in 8-bit indexed or 16-bit direct colour \[1]. A
 //!    direct pixel takes each component through the colour table (U-5042).
 //!    The registers are in the research note, section 2.4; the scale of the
-//!    frame-buffer address is U-5043. Timing per output is U-5040, the
-//!    convolution filter U-5041.
+//!    frame-buffer address is U-5043 (`video::first_pixel`). Timing per
+//!    output is U-5040, the convolution filter U-5041.
 //!
 //! ## Known unknowns
 //!
 //! - U-5020: clock tree. U-5021: whether the memory map is that of the
 //!   hardware. U-5022: RAM per model and bank aliases.
-//! - U-5023: interrupt input of the video controller.
+//! - U-5023: interrupt input of the video controller. U-5024: DMA command
+//!   descriptor. U-5055: SCSI controller of the drive. U-5080: flash.
 //! - U-5025: unmapped accesses and writes to ROM.
 //! - U-5040: video timing. U-5041: convolution filter. U-5042: colour
 //!   table. U-5043: frame-buffer registers.
@@ -104,7 +110,10 @@
 //! ## References
 //!
 //! - \[1] `docs/research/pippin/README.md` and the sources it cites.
-//! - \[2] `DingusPPC` `82aa59be4a51fd1c891925433d8afe2f6477fb49`:
+//! - \[2] MAME `43299ee947b34307404b8c726a19cefd1357d1ad`:
+//!   `src/mame/apple/pippin.cpp:97-275`, `src/mame/apple/heathrow.cpp:55-113`,
+//!   `src/mame/apple/bandit.cpp:93-176`, `src/mame/apple/taos.cpp`.
+//! - \[3] `DingusPPC` `82aa59be4a51fd1c891925433d8afe2f6477fb49`:
 //!   `machines/machinepippin.cpp:38-90` (ROM, banks, bus slots),
 //!   `devices/memctrl/aspen.cpp:28-178`, `devices/video/taos.h:39-118`,
 //!   `devices/video/taos.cpp:35-265`, `devices/common/pci/bandit.cpp:145-355`,

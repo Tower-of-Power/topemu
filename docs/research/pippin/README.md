@@ -75,7 +75,7 @@ PowerPC.
 | Video memory | 1 MB with its own address range | `reference` \[R7]; "1 MB of the on-board RAM" `secondary` |
 | Expansion | Memory modules of 2, 4, 8 and 16 MB. The chipset limits the total to 32 MB; the system software addresses up to 37 MB | `secondary` \[R1] |
 | ROM | 4 MB, on a 120-pin plug-in board. Early boards use flash, later ones mask ROM | `secondary` (search extract of the community wiki) |
-| Non-volatile storage | 128 KB of flash for settings and saved data. The part, its command set and its address are not known: U-5080 | `secondary` \[R1]; details `unknown` |
+| Non-volatile storage | 128 KB of flash for settings and saved data: an Am29F010 at `0x40000000`, one byte in the top lane of each word, data lines in reverse order. What the system software does with it is U-5080 | `secondary` \[R1]; part and address `reference` \[R8] |
 | Parameter RAM and clock | Held by the Cuda microcontroller, as on other Macintosh boards of the generation | `recalled` \[R5] |
 
 ### 2.3 Board and memory map
@@ -83,14 +83,14 @@ PowerPC.
 | Block | What is believed | Confidence |
 |---|---|---|
 | Host bridge and memory controller | "Aspen": four RAM banks, ROM, the expansion bus with its configuration space, eight general-purpose pins | `reference` \[R7] |
-| I/O controller | "Grand Central", device 16 of the expansion bus: interrupt controller, eleven descriptor-based DMA channels, SCSI (53C94), serial, VIA/Cuda, audio, floppy, and six chip selects | `reference` \[R7] |
+| I/O controller | "Grand Central", device 16 of the expansion bus: interrupt controller, eleven descriptor-based DMA channels, two SCSI blocks, serial, VIA/Cuda, audio, floppy, and six chip selects | `reference` \[R7] |
 | Video | "Taos": frame buffer of 1 MB, RGB and encoded television output, convolution filter. An "Athens" clock generator with a 20 MHz crystal (I2C address `0x29`) and a Bt856 television encoder (`0x44`) | `reference` \[R7] |
 | ROM address | `0xFFC00000`..`0xFFFFFFFF`, so that the reset vector `0xFFF00100` falls inside it | `reference` \[R7]; `manual` for the vector \[R3] |
 | RAM address | Bank `n` at `n` × 16 MB | `reference` \[R7] |
 | I/O base, register offsets, interrupt numbers, DMA channels | In the header of `crates/top-pippin` and in its `map` module | `reference` \[R7] |
 
 No Apple document with the map was found. The rows come from reading the
-sources of the proposed reference emulator \[R7]. They are not independent
+sources of two emulators \[R7] \[R8], one derived from the other. They are not independent
 evidence of the hardware: U-5021 stays open for that, and no longer blocks the
 bus decode.
 
@@ -106,7 +106,7 @@ bus decode.
 | Timing, NTSC | 525 lines per frame, two fields, field rate 60000/1001 Hz, colour subcarrier 315/88 MHz | standard |
 | Timing, PAL | 625 lines per frame, two fields, field rate 50 Hz, colour subcarrier 4.43361875 MHz | standard |
 | Dot clocks for television output, active window and overscan | Not known: U-5040 | `unknown` |
-| Vertical-blank interrupt | Bit 29 of the video controller's interrupt registers; its general-purpose pins take the bits below. How the controller reaches the I/O controller is U-5023 | `reference` \[R7] |
+| Vertical-blank interrupt | Bit 29 of the video controller's interrupt registers; its general-purpose pins take the bits below. How the controller reaches the I/O controller is U-5023; neither emulator raises it | `reference` \[R7] |
 | Registers | Word registers from `0xF0800000`, fields at the most significant end. `0x00` frame-buffer address, `0x04` row length in bytes, `0x08` depth (bit 31: 16-bit), `0x0C` mode (2 bits: progressive; interlaced; interlaced with convolution; the same with scaling), `0x10`..`0x1C` field starts, active start, convolution end, `0x20` control (bit 24: output on), `0x2C`..`0x64` horizontal and vertical timing, `0x68`..`0x74` pins, `0x78`..`0x80` and `0x90` interrupt levels, enables, clear and set, `0x8C` version (`0xA5`) | `reference` \[R7]; scale of the address U-5043 |
 | Output switch | Pins 0 to 2, active low: PAL, NTSC, VGA. Pin 4 is the closed disc tray, pin 6 the vertical sync | `reference` \[R7] |
 
@@ -129,7 +129,7 @@ a mode register set and the filter.
 |---|---|---|
 | Drive | 4× CD-ROM | `secondary` \[R1] |
 | Interface | SCSI, internal. The KMP 2000 can have an external 50-pin SCSI port | `secondary` \[R1] for the external port; internal SCSI `recalled` |
-| Controller | A 53C9x-family SCSI chip selected by the I/O controller | `recalled` \[R5] |
+| Controller | "MESH", a relative of the 53C9x family, in the I/O controller's second SCSI block; the drive has SCSI number 3 (U-5055) | `reference` \[R8] |
 | Drive identity | The ROM and the disc driver may test the INQUIRY strings and use vendor audio commands: U-5056 | `unknown` |
 | Disc format | Mode 1 data track with an Apple partition map and an HFS volume that holds a System Folder; optional audio tracks | `recalled` \[R4] |
 | Protection | No physical protection. Retail ROMs verify a signature carried on the disc before booting it; see 2.9 | `secondary` |
@@ -215,20 +215,43 @@ No Pippin-specific test ROM suite is known. Bring-up evidence will be the
 ROM's boot progress, then comparison with the reference emulator at the
 device-register level.
 
-## 5. Reference emulator candidates
+## 5. Reference emulator
 
-Named from their documentation only. None was opened.
+**MAME** (`pippin`), at commit `43299ee947b34307404b8c726a19cefd1357d1ad`. **DingusPPC**, at
+commit `82aa59be4a51fd1c891925433d8afe2f6477fb49`, is the comparison.
 
-| Emulator | Licence | Trusted for | Note |
+| Emulator | Licence | How far it takes the console, by its own documents | Use here |
 |---|---|---|---|
-| DingusPPC | GPL-3.0 | Old World PowerPC Macintosh hardware at device level, including a Pippin machine | Proposed reference for the board. R-REF confirms its Pippin state |
-| MAME (`pippin`) | BSD-3-Clause for most of the tree (per file) | Device inventory and ROM set naming | Its documentation lists the driver as not working. Comparison only |
-| QEMU (`ppc`) | GPL-2.0 | PowerPC instruction and MMU semantics across many processors | Comparison for the core; it has no Pippin board |
-| SheepShaver, PearPC | GPL-2.0 | — | Not hardware-level for this generation. Not used |
+| MAME | BSD-3-Clause for these files | The driver has carried no "not working" flag since 2026-09-02. Of 88 entries in its software list, 63 are marked working and 3 partly \[R8] | Reference for the board |
+| DingusPPC | GPL-3.0 | "Early implementations" of the Pippin (user manual). An open report says that one game stops it (issue 138) | Comparison; first source for what MAME does not name |
+| QEMU (`target/ppc`) | GPL-2.0 | No Pippin board | Comparison for the processor |
+| SheepShaver, PearPC | GPL-2.0 | Not hardware-level for this generation | Not used |
 
-Anyone may read the reference to learn, implementers included, and no code is
-copied ([CLEAN-ROOM.md](../../process/CLEAN-ROOM.md)). The author of this note and of
-the phase-3 skeleton has not read any of them.
+Nobody ran either emulator for this choice. It rests on their documents and
+sources.
+
+Trusted for: the address map, the position and wiring of each device, the
+order in which registers are used, and the flash storage.
+
+Not trusted for:
+
+- **Timing.** Neither emulator states a source for a clock (U-5020).
+- **The television path.** Neither has the convolution filter or an interlaced
+  picture (U-5040, U-5041).
+- **The processor.** The manuals \[R2] \[R3] come first.
+- **Independent proof.** MAME's driver thanks the DingusPPC team, so agreement
+  between the two is one source, not two.
+
+Where they differ:
+
+| Point | MAME | DingusPPC | Followed |
+|---|---|---|---|
+| Controller of the CD-ROM drive | The second one, "MESH", which is in its list of the board's chips | The first one, 53C94 | MAME (U-5055) |
+| Flash storage | 128 KB at `0x40000000` | None | MAME (U-5080) |
+| Scale of the frame-buffer address | Bits 31 to 24, in units of 2 bytes | Bits 31 to 20, in bytes | DingusPPC, because its scale is that of the row length (U-5043) |
+
+Anyone may read these sources to learn, implementers included, and no code is
+copied ([CLEAN-ROOM.md](../../process/CLEAN-ROOM.md)).
 
 ## 6. Cost against value, stated plainly
 
@@ -261,9 +284,10 @@ the phase-3 skeleton has not read any of them.
 | U-5040 | Video timing per output (VGA, NTSC, PAL): dot clocks, totals, active window | Video |
 | U-5041 | Convolution filter: weights, which depths, how it is switched | Video |
 | U-5050 | Audio codec: clock source, rates, control and status words | Audio |
+| U-5055 | Which SCSI controller has the CD-ROM drive | Boot from disc |
 | U-5056 | CD drive identity and vendor commands the ROM and driver rely on | Boot from disc |
 | U-5066 | AppleJack: ADB handler ID, register 0 layout, trackball resolution | Input |
-| U-5080 | Flash storage: part, command set, address, how the system software uses it | Saves |
+| U-5080 | Flash storage: how the system software uses it, and the wiring from a second source | Saves |
 | U-5082 | Disc authentication: algorithm, location and coverage of the signature | Explaining a refused disc |
 | U-5090 | Title list by disc hash, with the titles that need a keyboard or the modem | Compatibility page |
 
@@ -276,3 +300,4 @@ the phase-3 skeleton has not read any of them.
 - \[R5] Apple Computer, *Developer Note* series for the PCI Power Macintosh boards and *Macintosh Technology in the Common Hardware Reference Platform* (I/O controller, DMA, Cuda, SCC, SCSI, audio). Not fetched in this session.
 - \[R6] Pippin community wiki (<https://pippin.fandom.com/>): ROM revisions, memory modules, logic board. Search extracts only; the pages refused automated fetches.
 - \[R7] DingusPPC, commit `82aa59be4a51fd1c891925433d8afe2f6477fb49` (GPL-3.0), read as evidence of behaviour: the files and lines are in the header of `crates/top-pippin/src/lib.rs`.
+- \[R8] MAME, commit `43299ee947b34307404b8c726a19cefd1357d1ad` (BSD-3-Clause for the files used): `src/mame/apple/pippin.cpp`, `taos.cpp`, `heathrow.cpp`, `bandit.cpp`, `athensprime.cpp`, `hash/pippin.xml`; commit `81c45c5bdf00` for the change of status.

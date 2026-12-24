@@ -34,7 +34,7 @@ pub enum Unit {
     PciSpecial,
     /// Registers of the I/O controller itself: interrupts and DMA.
     IoController,
-    /// SCSI controller that has the CD-ROM drive.
+    /// First SCSI controller, a 53C94 where one is fitted.
     Scsi,
     /// Ethernet controller; the console has none.
     Ethernet,
@@ -48,7 +48,7 @@ pub enum Unit {
     Floppy,
     /// VIA of the Cuda microcontroller, one register every 512 bytes.
     Via,
-    /// Second SCSI controller.
+    /// Second SCSI controller, "MESH".
     ScsiFast,
     /// Ethernet address ROM.
     EthernetRom,
@@ -64,7 +64,7 @@ pub enum Region {
     /// RAM, with the byte offset inside the installed RAM: the banks one
     /// after the other.
     Ram(u32),
-    /// The window of a bank, above what the bank holds (U-5022).
+    /// The window of a bank, where neither the bank nor an alias answers.
     BankHole,
     /// Frame buffer, with the byte offset inside it.
     FrameBuffer(u32),
@@ -114,17 +114,45 @@ const fn io_controller(offset: u32) -> Region {
     Region::Device(unit, offset & 0xFFF)
 }
 
+/// Size of each alias of a bank inside its window.
+const ALIAS_BYTES: u32 = 0x1000;
+
+/// Offset inside a bank of `bytes` that an alias at `offset` of its window
+/// selects. Only the pages with which the ROM sizes memory are known
+/// (U-5022).
+const fn bank_alias(offset: u32, bytes: u32) -> Option<u32> {
+    // Each page is an alias in the banks smaller than a limit.
+    let limit = match offset & !(ALIAS_BYTES - 1) {
+        0xC0_1000 => u32::MAX,
+        0xC0_0000 => 0x100_0000,
+        0x40_0000 => 0x80_0000,
+        _ => 0,
+    };
+    if bytes == 0 || bytes >= limit {
+        return None;
+    }
+    // The address bits that the smaller banks do not have drop out.
+    let start = match bytes >> 20 {
+        1 => 0,
+        4 => 0x200,
+        _ => 0x600,
+    };
+    Some(start + offset % ALIAS_BYTES)
+}
+
 /// Decode a physical address for a machine whose banks hold `banks` bytes.
 #[must_use]
 pub fn decode(address: u32, banks: &[u32; BANKS]) -> Region {
     let bank = (address / BANK_WINDOW) as usize;
     if let Some(&bytes) = banks.get(bank) {
         let offset = address % BANK_WINDOW;
-        return if offset < bytes {
-            Region::Ram(banks[..bank].iter().sum::<u32>() + offset)
-        } else {
-            Region::BankHole
+        let inside = match bank_alias(offset, bytes) {
+            None if offset < bytes => Some(offset),
+            alias => alias,
         };
+        return inside.map_or(Region::BankHole, |inside| {
+            Region::Ram(banks[..bank].iter().sum::<u32>() + inside)
+        });
     }
     if address >= ROM_BASE {
         return Region::Rom(address - ROM_BASE);
@@ -175,6 +203,13 @@ pub enum Interrupt {
     /// Expansion bus device 14.
     ExpansionE = 0x1E,
 }
+
+/// The SCSI controller that has the CD-ROM drive (U-5055).
+pub const DISC_SCSI: Unit = Unit::ScsiFast;
+
+/// The input that the video controller drives. The reference raises none
+/// (U-5023).
+pub const VIDEO_INTERRUPT: Option<Interrupt> = None;
 
 impl Interrupt {
     /// The source as a bit of the registers.

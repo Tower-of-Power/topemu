@@ -10,7 +10,9 @@ use top_state::MemId;
 use crate::map::{DmaChannel, IO_BASE, Interrupt, ROM_BASE, ROM_BYTES, Region, Unit, decode};
 use crate::memory::{Memory, MemoryError, MemoryIds};
 use crate::model::{MIB, Model};
-use crate::video::{ColourTable, Depth, WIDTH, direct15_to_rgb, scan_out_line};
+use crate::video::{
+    ColourTable, Depth, WIDTH, direct15_to_rgb, first_pixel, row_bytes, scan_out_line,
+};
 
 const MB: u32 = MIB as u32;
 /// The Atmark with a 2 MB module.
@@ -44,7 +46,13 @@ fn physical_addresses_select_their_unit() {
     for (address, region) in [
         (0, Region::Ram(0)),
         (4 * MB - 1, Region::Ram(4 * MB - 1)),
-        (4 * MB, Region::BankHole),
+        // The pages with which the ROM sizes a bank.
+        (0x0040_0010, Region::Ram(0x210)),
+        (0x0040_1000, Region::BankHole),
+        (0x00C0_0FFF, Region::Ram(0x11FF)),
+        (0x00C0_1000, Region::Ram(0x200)),
+        (0x00C0_2000, Region::BankHole),
+        (0x01C0_1004, Region::Ram(4 * MB + 4)),
         // Every bank has a window of 16 MiB; the block has no gaps.
         (0x0100_0000, Region::Ram(4 * MB)),
         (0x0110_0000, Region::BankHole),
@@ -77,6 +85,28 @@ fn physical_addresses_select_their_unit() {
     ] {
         assert_eq!(decode(address, &BANKS), region, "{address:08x}");
     }
+}
+
+#[test]
+fn a_larger_bank_has_fewer_aliases() {
+    let banks = [8 * MB, 16 * MB, 0, 0];
+    for (address, region) in [
+        (0x0040_0000, Region::Ram(0x0040_0000)),
+        (0x00C0_0000, Region::Ram(0x600)),
+        (0x00C0_1000, Region::Ram(0x600)),
+        (0x01C0_0000, Region::Ram(8 * MB + 0x00C0_0000)),
+        (0x01C0_1000, Region::Ram(8 * MB + 0x600)),
+        (0x02C0_1000, Region::BankHole),
+    ] {
+        assert_eq!(decode(address, &banks), region, "{address:08x}");
+    }
+}
+
+#[test]
+fn video_registers_hold_their_field_at_the_top() {
+    assert_eq!(first_pixel(0), 0);
+    assert_eq!(row_bytes(0x2800_0000), WIDTH);
+    assert_eq!(row_bytes(0x5000_0000), 2 * WIDTH);
 }
 
 #[test]

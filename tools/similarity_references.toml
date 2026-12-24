@@ -480,7 +480,7 @@ scope = "N-Gage comparison"
 name = "dingusppc"
 url = "https://github.com/dingusdev/dingusppc"
 commit = "82aa59be4a51fd1c891925433d8afe2f6477fb49"
-scope = "Pippin"
+scope = "Pippin comparison"
 
 [[reference]]
 name = "qemu"
