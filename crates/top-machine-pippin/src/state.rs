@@ -32,7 +32,7 @@ use crate::{
 };
 
 const BOARD_CHUNK: [u8; 4] = *b"PNBD";
-const BOARD_VERSION: u16 = 1;
+const BOARD_VERSION: u16 = 2;
 const POSITIONAL_REVISION: u16 = 1;
 const WIRING: &[u8] = b"Pippin; PowerPC 603, host bridge, I/O controller, video controller, \
     clock generator, VIA, Cuda, 1 MiB frame buffer, 4 MiB ROM, VGA output, two controller ports, \
