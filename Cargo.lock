@@ -3647,6 +3647,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-intv"
+version = "0.1.0"
+dependencies = [
+ "top-cp1610",
+ "top-state",
+]
+
+[[package]]
 name = "top-io"
 version = "0.1.0"
 dependencies = [
@@ -3771,6 +3779,15 @@ dependencies = [
  "top-pokey",
  "top-state",
  "top-time",
+]
+
+[[package]]
+name = "top-machine-intv"
+version = "0.1.0"
+dependencies = [
+ "top-cp1610",
+ "top-intv",
+ "top-stic",
 ]
 
 [[package]]
@@ -4286,6 +4303,13 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "top-stic"
+version = "0.1.0"
+dependencies = [
+ "top-state",
 ]
 
 [[package]]
