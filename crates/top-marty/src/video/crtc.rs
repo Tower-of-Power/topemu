@@ -153,6 +153,17 @@ pub struct Window {
     pub bottom: u32,
 }
 
+/// The end of a line of the picture, for the sprite engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fetch {
+    /// Grid ticks since power-on.
+    pub time: u64,
+    /// Bytes that both layers read on the line.
+    pub bytes: u32,
+    /// The line belongs to a 24 or 31 kHz mode.
+    pub high_rate: bool,
+}
+
 /// The controller.
 ///
 /// The owner calls [`Self::start_field`] at each start of a field, before any
@@ -317,6 +328,49 @@ impl Crtc {
         Some(Shown {
             half_line,
             second_field: mid_line_field && timing.alternates(),
+        })
+    }
+
+    /// The next end of a line of the picture after `uptime` in the same field,
+    /// with what layers of these formats read on it. None before the first start
+    /// and in the last line of a field, which the next field cuts off.
+    ///
+    /// The bytes are those of the programmed windows up to the end of the line,
+    /// also in horizontal sync and after a stop, `single-source (Geartowns)`,
+    /// U-4749.
+    #[must_use]
+    pub fn next_fetch(&self, uptime: u64, formats: [Option<Format>; 2]) -> Option<Fetch> {
+        let timing = self.timing?;
+        let step = timing.step();
+        let first = u32::from(self.registers[VST1]);
+        let line = self.scan(uptime).map_or(first / step, |scan| scan.line);
+        // Half lines from the start of the counters to the end of the line.
+        let half_lines = u64::from((line + 1) * step - first);
+        let since = if timing.high_rate() {
+            HIGH_RATE_START + (half_lines * LINE).div_ceil(4)
+        } else {
+            let clocks = (half_lines * u64::from(timing.line)).div_ceil(2);
+            timing.rate().ticks(clocks)?
+        };
+        if since >= FIELD {
+            return None;
+        }
+        let shown = self.shown(line, Beam::at(uptime).starts_in_mid_line())?;
+        let bytes = |(layer, format): (usize, Option<Format>)| {
+            let window = self.programmed_window(layer);
+            let across = window.right.min(timing.line).saturating_sub(window.left);
+            let zoom = u32::from(self.registers[ZOOM].to_le_bytes()[layer] & 0x0f) + 1;
+            match format {
+                Some(format) if (window.top..window.bottom).contains(&shown.half_line) => {
+                    format.bytes(across / zoom)
+                }
+                _ => 0,
+            }
+        };
+        Some(Fetch {
+            time: (uptime - uptime % FIELD).checked_add(since)?,
+            bytes: formats.into_iter().enumerate().map(bytes).sum(),
+            high_rate: timing.high_rate(),
         })
     }
 

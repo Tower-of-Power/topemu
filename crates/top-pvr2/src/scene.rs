@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: MPL-2.0
+//! # Snapshot, region array and object lists
+//!
+//! ## Overview
+//!
+//! [`Snapshot`] is the input of a render. [`Snapshot::regions`] walks the region
+//! array and [`Snapshot::objects`] one object list. The layouts are in
+//! `top_pvr2_format::region`. (official \[1] §3.7.7, §3.7.8, confidence high)
+//!
+//! All addresses are on the 32-bit path of the texture memory. The memory is
+//! one block in the order of the 64-bit path, as `top-holly` keeps it.
+//!
+//! ## Behaviour and quirks
+//!
+//! 1. The region array starts at `REGION_BASE` and ends with the entry that has
+//!    the last-region bit. That entry is drawn too. (official \[1] §3.7.7,
+//!    confidence high)
+//! 2. Bit 21 of `FPU_PARAM_CFG` selects entries of six words, with a
+//!    punch-through list and a sort mode of their own. Entries of five words
+//!    take the sort mode from bit 0 of `ISP_FEED_CFG`. (official \[1] §3.4.2,
+//!    confidence high)
+//! 3. An object list goes on in another block at a link, and ends at a link
+//!    with the end bit. (official \[1] §3.7.8, confidence high)
+//! 4. An entry with the code `110` draws nothing. (U-5225)
+//! 5. A walk stops when it has read as many words as the memory has. The chip
+//!    would not stop. (U-5237)
+//!
+//! ## Known unknowns
+//!
+//! U-5225 and U-5237.
+//!
+//! ## References
+//!
+//! See the crate root.
+
+use top_pvr2_format::bit;
+use top_pvr2_format::region::{ListPointer, ObjectEntry, RegionEntry};
+use top_pvr2_format::texture::{SIZE, view32_to_view64};
+
+/// Words in the texture memory.
+const WORDS: u32 = SIZE / 4;
+
+/// Raw values of the registers that a render reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Registers {
+    /// `PARAM_BASE`.
+    pub param_base: u32,
+    /// `REGION_BASE`.
+    pub region_base: u32,
+    /// `FPU_SHAD_SCALE`.
+    pub shadow_scale: u32,
+    /// `FPU_CULL_VAL`.
+    pub cull: u32,
+    /// `FPU_PARAM_CFG`.
+    pub param_config: u32,
+    /// `HALF_OFFSET`.
+    pub half_offset: u32,
+    /// `ISP_BACKGND_D`.
+    pub background_depth: u32,
+    /// `ISP_BACKGND_T`.
+    pub background_tag: u32,
+    /// `ISP_FEED_CFG`.
+    pub feed_config: u32,
+    /// `TEXT_CONTROL`.
+    pub texture_control: u32,
+    /// `PAL_RAM_CTRL`.
+    pub palette_control: u32,
+    /// `FOG_COL_RAM`.
+    pub fog_table_colour: u32,
+    /// `FOG_COL_VERT`.
+    pub fog_vertex_colour: u32,
+    /// `FOG_DENSITY`.
+    pub fog_density: u32,
+    /// `FOG_CLAMP_MAX`.
+    pub clamp_max: u32,
+    /// `FOG_CLAMP_MIN`.
+    pub clamp_min: u32,
+    /// `PT_ALPHA_REF`.
+    pub alpha_reference: u32,
+    /// `FB_W_CTRL`.
+    pub write_control: u32,
+    /// `FB_W_LINESTRIDE`.
+    pub write_stride: u32,
+    /// `FB_W_SOF1` and `FB_W_SOF2`.
+    pub write_start: [u32; 2],
+    /// `FB_X_CLIP`.
+    pub clip_x: u32,
+    /// `FB_Y_CLIP`.
+    pub clip_y: u32,
+    /// `SCALER_CTL`.
+    pub scaler: u32,
+}
+
+impl Registers {
+    /// Entries of the region array have six words.
+    #[must_use]
+    pub const fn region_type2(&self) -> bool {
+        bit(self.param_config, 21)
+    }
+
+    /// Polygons with the shadow bit have a second set of parameters
+    /// (parameter selection volume mode). Otherwise area 1 is darker.
+    #[must_use]
+    pub const fn two_volumes(&self) -> bool {
+        !bit(self.shadow_scale, 8)
+    }
+}
+
+/// Everything a render reads.
+#[derive(Clone, Copy, Debug)]
+pub struct Snapshot<'a> {
+    /// The 8 MiB of texture memory, in the order of the 64-bit path.
+    pub memory: &'a [u8],
+    /// `PALETTE_RAM`.
+    pub palette: &'a [u32; 1024],
+    /// `FOG_TABLE`.
+    pub fog_table: &'a [u32; 128],
+    pub registers: Registers,
+}
+
+impl<'a> Snapshot<'a> {
+    /// The word at `address` on the 32-bit path.
+    ///
+    /// # Panics
+    ///
+    /// When the memory is shorter than 8 MiB.
+    #[must_use]
+    pub fn word(&self, address: u32) -> u32 {
+        let place = view32_to_view64(address & !3) as usize;
+        let mut bytes = [0; 4];
+        bytes.copy_from_slice(&self.memory[place..place + 4]);
+        u32::from_le_bytes(bytes)
+    }
+
+    /// The entries of the region array, in drawing order.
+    #[must_use]
+    pub const fn regions(self) -> Regions<'a> {
+        Regions {
+            snapshot: self,
+            next: self.registers.region_base & 0x00FF_FFFC,
+            left: WORDS,
+        }
+    }
+
+    /// The objects of a list, in the order of the list, without the links.
+    #[must_use]
+    pub const fn objects(self, list: ListPointer) -> Objects<'a> {
+        let (next, left) = match list.address() {
+            Some(address) => (address, WORDS),
+            None => (0, 0),
+        };
+        Objects {
+            snapshot: self,
+            next,
+            left,
+        }
+    }
+
+    /// Whether the translucent polygons of `region` are drawn in list order
+    /// (quirk 2).
+    #[must_use]
+    pub const fn pre_sorted(&self, region: &RegionEntry) -> bool {
+        if self.registers.region_type2() {
+            region.control.pre_sort()
+        } else {
+            bit(self.registers.feed_config, 0)
+        }
+    }
+}
+
+/// See [`Snapshot::regions`].
+#[derive(Clone, Debug)]
+pub struct Regions<'a> {
+    snapshot: Snapshot<'a>,
+    next: u32,
+    /// Words that the walk may still read.
+    left: u32,
+}
+
+impl Iterator for Regions<'_> {
+    type Item = RegionEntry;
+
+    fn next(&mut self) -> Option<RegionEntry> {
+        let type2 = self.snapshot.registers.region_type2();
+        let count = if type2 { 6 } else { 5 };
+        self.left = self.left.checked_sub(count)?;
+        let mut words = [0; 6];
+        for word in words.iter_mut().take(count as usize) {
+            *word = self.snapshot.word(self.next);
+            self.next = self.next.wrapping_add(4);
+        }
+        let entry = RegionEntry::parse(&words, type2);
+        if entry.control.last() {
+            self.left = 0;
+        }
+        Some(entry)
+    }
+}
+
+/// See [`Snapshot::objects`].
+#[derive(Clone, Debug)]
+pub struct Objects<'a> {
+    snapshot: Snapshot<'a>,
+    next: u32,
+    /// Words that the walk may still read.
+    left: u32,
+}
+
+impl Iterator for Objects<'_> {
+    type Item = ObjectEntry;
+
+    fn next(&mut self) -> Option<ObjectEntry> {
+        loop {
+            self.left = self.left.checked_sub(1)?;
+            let entry = ObjectEntry::parse(self.snapshot.word(self.next));
+            self.next = self.next.wrapping_add(4);
+            match entry {
+                ObjectEntry::Link {
+                    end_of_list: true, ..
+                } => self.left = 0,
+                ObjectEntry::Link { next, .. } => self.next = next,
+                ObjectEntry::Undocumented(_) => {}
+                _ => return Some(entry),
+            }
+        }
+    }
+}

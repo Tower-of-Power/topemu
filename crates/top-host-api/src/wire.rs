@@ -18,7 +18,8 @@
 //! A new [`HostEventKind`] variant needs a row in the table of this module,
 //! or the crate does not compile, and a golden row in the tests.
 //!
-//! - Give it the next free tag. A tag is never reused or renumbered.
+//! - Ask the architecture guardian for its tag (ADR-0065 §3). A tag is never
+//!   reused or renumbered.
 //! - The fields of a tag never change once it is on `main`. A variant that
 //!   gains a field gets a new tag, and the old tag keeps decoding.
 //! - A payload type owned by another module is written out field by field
@@ -57,8 +58,8 @@
 use alloc::{boxed::Box, string::String, vec::Vec};
 
 use crate::{
-    DomainId, EnhancementClass, GunInput, HostEvent, HostEventKind, ResetKind, TapeKey, Time,
-    TrackballInput, a8, a5200,
+    DeviceInput, DevicePath, DomainId, EnhancementClass, GunInput, HostEvent, HostEventKind,
+    KeySet, ResetKind, TapeKey, Time, TrackballInput, a8, a5200,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -235,6 +236,16 @@ impl<T: Wire + Copy + Default, const N: usize> Wire for [T; N] {
             *item = T::get(from)?;
         }
         Ok(items)
+    }
+}
+
+impl Wire for KeySet {
+    fn put(&self, out: &mut Vec<u8>) {
+        self.0.put(out);
+    }
+
+    fn get(from: &mut &[u8]) -> Result<Self, WireError> {
+        Wire::get(from).map(Self)
     }
 }
 
@@ -450,6 +461,8 @@ tagged!(HostEventKind {
     39 Activator { port, sensors };
     40 PortDevice { port, device };
     41 Cheats { codes };
+    42 Device { path, input };
+    44 Keys { path, down };
 });
 
 tagged!(TapeKey {
@@ -521,11 +534,14 @@ tagged!(DomainId {
     22 Saturn;
     23 Dc;
     24 Cd32;
+    25 N64;
     26 Pippin;
     27 Marty;
 });
 
 records! {
+    DevicePath { port, sockets }
+    DeviceInput { actions, axes }
     GunInput { x, y, offscreen, buttons }
     TrackballInput { delta, buttons }
     a5200::ControllerInput { port, axes, keys, lower_fire, upper_fire }

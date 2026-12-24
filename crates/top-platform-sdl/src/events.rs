@@ -212,6 +212,7 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
         let mut out = RouterOutput::default();
         self.pad_router.reset_neutral(&mut out);
         self.apply_pad_output(out);
+        self.controls.release_triggers();
     }
 
     /// Every connected controller, for the Controls tab's player cards
@@ -702,7 +703,10 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
                 self.pad_router
                     .button(now, PadDeviceId(which.raw()), button, pressed, &mut out);
                 self.apply_pad_output(out);
-                if pressed && let Some(control) = self.controls.pad_control(which, button) {
+                if pressed
+                    && let Some(control) = self.controls.pad_control(which, button)
+                    && matches!(control, Control::Gamepad(_, button) if button.is_basic())
+                {
                     batch.pressed.push(control);
                 }
             }

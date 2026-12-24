@@ -256,6 +256,20 @@ impl Board {
         }
     }
 
+    /// The reset signal on the expansion connector went active: the module
+    /// maps as after power-on and its sound chip is silent. Its RAM stays
+    /// (U-4005).
+    pub(crate) fn reset_module(&mut self, tick: u64, output: &mut impl BoardSink) {
+        if self.module.is_none() {
+            return;
+        }
+        self.advance_sound(tick, output);
+        if let (Some(module), Some(ay)) = (self.module.as_mut(), self.ay.as_mut()) {
+            module.set_state(SgmState::POWER_ON);
+            ay.reset_hardware();
+        }
+    }
+
     pub(crate) const fn cartridge_mut(&mut self) -> &mut Cartridge {
         &mut self.cartridge
     }

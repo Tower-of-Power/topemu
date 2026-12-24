@@ -4,7 +4,7 @@ use alloc::{string::ToString, vec::Vec};
 use top_core::odyssey2::{
     CHARACTER_ROM_LEN, CHARACTER_ROM_SHA1, CharacterRom, FIRMWARE_LEN, Key, Model,
 };
-use top_host_api::ControlError;
+use top_host_api::{AchievementMemory as _, ControlError};
 
 use super::*;
 
@@ -283,9 +283,115 @@ fn a_state_continues_the_run_it_was_saved_in() {
     *damaged.last_mut().unwrap() ^= 1;
     assert!(session.load_bytes(StateContext::File, &damaged).is_err());
     assert!(session.load_bytes(StateContext::File, &bytes[1..]).is_err());
-    let mut other = self::session(Model::VideopacG7000);
-    assert!(other.load_bytes(StateContext::File, &bytes).is_err());
     assert_eq!(session.state_hash().unwrap(), changed);
+}
+
+#[test]
+fn a_state_of_another_model_is_refused_by_name() {
+    for saved in MODELS {
+        let bytes = session(saved).save_bytes(StateContext::File).unwrap();
+        for running in MODELS {
+            let mut session = session(running);
+            let before = session.state_hash().unwrap();
+            let result = session.load_bytes(StateContext::File, &bytes);
+            // Even where both consoles hold the same ROMs and video chip.
+            let expected = if running == saved {
+                Ok(())
+            } else {
+                Err(StateError::Incompatible)
+            };
+            assert_eq!(result, expected, "{saved:?} in {running:?}");
+            assert_eq!(session.state_hash().unwrap(), before);
+        }
+    }
+}
+
+/// A console whose cartridge puts a byte of its own in R3 on every pass, and
+/// whose program calls it.
+fn cartridge_session() -> Odyssey2Session {
+    let mut boot = boot(Model::Odyssey2);
+    // $1B: CALL $400; JMP $00C.
+    boot.firmware[0x1b..0x1f].copy_from_slice(&[0x94, 0x00, 0x04, 0x0c]);
+    let mut dump = vec![0; 0x800];
+    // $400: MOV R3,#$11; RET.
+    dump[..3].copy_from_slice(&[0xbb, 0x11, 0x83]);
+    boot.cartridge = Some(top_core::odyssey2::Cartridge::from_dump(dump).unwrap());
+    Odyssey2Session::boot(boot, NonZeroU64::MIN).unwrap()
+}
+
+fn codes(list: &[(top_cheats::Kind, &str)]) -> top_cheats::Patches {
+    let system = top_cheats::System::Odyssey2;
+    top_cheats::Patches::from_patches(
+        list.iter()
+            .map(|&(kind, code)| top_cheats::decode(system, kind, code).unwrap()),
+    )
+}
+
+#[test]
+fn codes_reach_both_rams_and_the_cartridge() {
+    use top_cheats::Kind::{Ram, Rom};
+    let byte = |session: &Odyssey2Session, at| session.read_achievement_byte(at).unwrap();
+    let mut session = cartridge_session();
+    run(&mut session);
+    assert_eq!(
+        [3, 0x20, 0x40, 0xbf].map(|at| byte(&session, at)),
+        [0x11, 0, 0, 0]
+    );
+
+    let all = codes(&[
+        (Ram, "20:21"),
+        (Ram, "40:22"),
+        (Ram, "BF:23"),
+        (Rom, "1:99"),
+    ]);
+    session.set_patches(all.clone()).unwrap();
+    run(&mut session);
+    let patched = [0x99, 0x21, 0x22, 0x23];
+    assert_eq!([3, 0x20, 0x40, 0xbf].map(|at| byte(&session, at)), patched);
+
+    // An offset past this cartridge is refused and changes nothing.
+    assert!(session.set_patches(codes(&[(Rom, "800:01")])).is_err());
+    assert_eq!(session.cheats(), &all);
+
+    // The codes outlive the power switch and are no part of a state's launch.
+    session.reset(ResetKind::PowerOn).unwrap();
+    run(&mut session);
+    assert_eq!([3, 0x20, 0x40, 0xbf].map(|at| byte(&session, at)), patched);
+    let bytes = session.save_bytes(StateContext::File).unwrap();
+    let mut plain = cartridge_session();
+    plain.load_bytes(StateContext::File, &bytes).unwrap();
+    run(&mut plain);
+    assert_eq!([3, 0x20].map(|at| byte(&plain, at)), [0x11, 0x21]);
+
+    session.set_patches(top_cheats::Patches::new()).unwrap();
+    run(&mut session);
+    assert_eq!(byte(&session, 3), 0x11);
+}
+
+#[test]
+fn the_achievement_map_is_the_internal_ram_and_then_the_external_one() {
+    let mut session = session(Model::Odyssey2);
+    session
+        .set_patches(codes(&[
+            (top_cheats::Kind::Ram, "3F:0a"),
+            (top_cheats::Kind::Ram, "40:0b"),
+            (top_cheats::Kind::Ram, "BF:0c"),
+        ]))
+        .unwrap();
+    run(&mut session);
+    let before = session.state_hash().unwrap();
+    let console = session.achievement_console().unwrap();
+    assert_eq!(console.console_id(), 23);
+    let mut two = [0; 2];
+    assert_eq!(session.read_achievement_memory(0x3f, &mut two), 2);
+    assert_eq!(two, [0x0a, 0x0b]);
+    let mut tail = [0x99; 3];
+    assert_eq!(session.read_achievement_memory(0xbf, &mut tail), 1);
+    assert_eq!(tail, [0x0c, 0x99, 0x99]);
+    for address in [0xc0, 0x13f, 0x140, u32::MAX] {
+        assert_eq!(session.read_achievement_byte(address), None);
+    }
+    assert_eq!(session.state_hash().unwrap(), before);
 }
 
 #[test]

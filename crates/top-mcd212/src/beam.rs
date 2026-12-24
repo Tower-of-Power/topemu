@@ -230,6 +230,26 @@ impl Mcd212 {
         if left == 0 { 1 } else { left }
     }
 
+    /// CLK periods until the next field starts, if the format stays as it is.
+    /// Never zero.
+    #[must_use]
+    pub const fn clk_to_field(&self) -> u32 {
+        let raster = self.raster();
+        let beam = &self.state.beam;
+        let after = raster
+            .lines_in_field(beam.odd_field)
+            .saturating_sub(beam.line + 1);
+        self.clk_to_line() + after * raster.clk_per_line()
+    }
+
+    /// Length of the field after this one in the format of now, in whole
+    /// lines (quirk 1).
+    #[must_use]
+    pub const fn clk_in_next_field(&self) -> u32 {
+        let raster = self.raster();
+        raster.lines_in_field(!self.state.beam.odd_field) * raster.clk_per_line()
+    }
+
     /// Moves the raster by `clk` periods, which must not pass the start of
     /// the next line ([`Self::clk_to_line`]).
     ///

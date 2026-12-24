@@ -29,6 +29,8 @@ pub enum AchievementConsole {
     NeoGeoPocket = 14,
     /// Sega Game Gear (`RC_CONSOLE_GAME_GEAR`).
     GameGear = 15,
+    /// Magnavox Odyssey² and Philips Videopac (`RC_CONSOLE_MAGNAVOX_ODYSSEY2`).
+    Odyssey2 = 23,
     /// Atari 2600 (`RC_CONSOLE_ATARI_2600`).
     Atari2600 = 25,
     /// Sega SG-1000 / SC-3000 (`RC_CONSOLE_SG1000`).
@@ -88,6 +90,7 @@ mod tests {
         assert_eq!(AchievementConsole::AtariLynx.console_id(), 13);
         assert_eq!(AchievementConsole::NeoGeoPocket.console_id(), 14);
         assert_eq!(AchievementConsole::GameGear.console_id(), 15);
+        assert_eq!(AchievementConsole::Odyssey2.console_id(), 23);
         assert_eq!(AchievementConsole::Atari2600.console_id(), 25);
         assert_eq!(AchievementConsole::Sg1000.console_id(), 33);
         assert_eq!(AchievementConsole::NeoGeoCd.console_id(), 56);

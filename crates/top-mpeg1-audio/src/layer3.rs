@@ -80,7 +80,7 @@
 //! compared with \[2], \[3] and an older release of \[1]: each stream without intensity
 //! stereo agrees with \[3] to rounding, and each case of quirks 2 to 4 agrees with at least one.
 //! No single decoder follows all of them, so the two MPEG-2 streams with intensity stereo agree
-//! with none as a whole.
+//! with none as a whole (U-5441).
 //!
 //! # References
 //!

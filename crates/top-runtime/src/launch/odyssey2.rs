@@ -12,8 +12,8 @@ use top_content::firmware::{
     Folder, Slot, images,
     odyssey2::{self as firmware, firmware_slot},
 };
-use top_core::odyssey2::{Cartridge, LaunchError};
 pub use top_core::odyssey2::{Board, Key, Model};
+use top_core::odyssey2::{Cartridge, LaunchError};
 use top_host_api::{
     CoreSession, EnhancementClass, HostEvent, HostEventKind, OptionCategory, OptionDef, OptionValue,
 };

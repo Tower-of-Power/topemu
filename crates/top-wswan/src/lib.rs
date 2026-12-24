@@ -109,6 +109,8 @@
 //! - U-4375: EEPROM busy time and power-on write-enable state.
 //! - U-4378: serial buffer behaviour at the edges.
 //! - U-4379: bits of the sound test port.
+//! - U-4381: divider and interrupt details of the cartridge clock ([`rtc`]).
+//! - U-4382: details of the cartridge flash ([`flash`]).
 //!
 //! # References
 //!
@@ -155,10 +157,12 @@
 pub mod cart;
 pub mod dma;
 pub mod eeprom;
+pub mod flash;
 pub mod irq;
 pub mod keys;
 pub mod map;
 pub mod model;
+pub mod rtc;
 pub mod serial;
 pub mod sound;
 pub mod system;

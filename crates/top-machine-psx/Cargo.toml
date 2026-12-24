@@ -12,6 +12,8 @@ workspace = true
 
 [dependencies]
 sha2 = { version = "0.10", default-features = false }
+top-audio = { path = "../top-audio" }
+top-bus = { path = "../top-bus" }
 top-core = { path = "../top-core", default-features = false }
 top-gte = { path = "../top-gte" }
 top-mdec = { path = "../top-mdec" }
@@ -25,4 +27,4 @@ top-time = { path = "../top-time" }
 
 [package.metadata.top-arch]
 layer = "machine"
-deps = ["top-core", "top-gte", "top-mdec", "top-psx", "top-psx-cdc", "top-psx-gpu", "top-psx-spu", "top-r3000", "top-time"]
+deps = ["top-audio", "top-core", "top-gte", "top-mdec", "top-psx", "top-psx-cdc", "top-psx-gpu", "top-psx-spu", "top-r3000", "top-time"]

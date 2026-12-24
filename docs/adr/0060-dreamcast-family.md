@@ -31,7 +31,7 @@ That was not calculated, and it is wrong.
 | `top-sh7750` | chip | The main processor, with FPU, MMU, store queues and on-chip modules. |
 | `top-holly` | chip | System bus, interrupts, sync generator, video output, tile accelerator, Maple transport. |
 | `top-pvr2-format` | library | Parameter, region, object list and texture formats. |
-| `top-pvr2` | chip | The software renderer. Its input is a snapshot. Not started. |
+| `top-pvr2` | chip | The software renderer. Its input is a snapshot. |
 | `top-aica` | chip | Slots, sound DSP, timers, sound interrupts. |
 | `top-arm` | chip | The sound processor (`armv3` module). |
 | `top-gdrom` | chip | Drive registers, packet commands, drive state. |
@@ -279,3 +279,13 @@ Each of these is a later ticket or group of the plan:
 - The machine is not written, so nothing in §§3 to 6 has been built or run.
 - No boot ROM has run on this board.
 - Hardware questions: [U-5204](../unknowns/U-5204-dc-sh4-observable-timing.md), [U-5226](../unknowns/U-5226-dc-ta-dma-timing.md), [U-5228](../unknowns/U-5228-dc-pvr2-render-duration.md), [U-5250](../unknowns/U-5250-dc-aica-arm-clock.md), [U-5261](../unknowns/U-5261-dc-gdrom-drive-timing.md), [U-5271](../unknowns/U-5271-dc-maple-frame-timing.md) and [U-5280](../unknowns/U-5280-dc-board-oscillators.md).
+
+## Correction (2026-12-24) — reference for the picture
+
+Plan decision D1 names the exact software renderer of Flycast as the reference
+for pictures. Flycast's current tree has no software renderer. The reference is
+`refsw-offline` (<https://github.com/skmp/refsw-offline>), a software renderer
+for this chip that draws recorded scenes; it is only read. Where it contradicts
+Sega's *System Architecture*, the document wins.
+[U-5223](../unknowns/U-5223-dc-isp-tsp-internal-precision.md) lists those
+places. Flycast stays the reference for everything else in D1.

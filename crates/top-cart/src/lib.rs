@@ -158,6 +158,7 @@ pub use a2600_scheme::{MapperError as A2600MapperError, Scheme as A2600Scheme};
 mod board;
 #[cfg(feature = "identify")]
 mod cart_envelope;
+pub mod channelf;
 mod eeprom;
 mod flash;
 pub mod gamedrive;

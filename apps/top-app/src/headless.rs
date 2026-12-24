@@ -661,6 +661,9 @@ impl<B: GfxBackend> Runner<'_, B> {
         if resolution.payload.family == top_content::Family::Gamecom {
             return self.open_gamecom(config.unwrap_or(&defaults), &key, &rom);
         }
+        if resolution.payload.family == top_content::Family::Intellivision {
+            return self.open_intv(config.unwrap_or(&defaults), &key, &rom, &source);
+        }
         if resolution.payload.family == top_content::Family::Atari5200 {
             return self.open_a5200(config.unwrap_or(&defaults), &key, &rom);
         }
@@ -1083,6 +1086,27 @@ impl<B: GfxBackend> Runner<'_, B> {
         rom: &[u8],
     ) -> io::Result<()> {
         let session = crate::launch::odyssey2::headless(config, key, rom)?;
+        self.game = Some(GameRuntime::new(Runtime::spawn_with(
+            MonotonicClock::default(),
+            None,
+            RuntimeOptions {
+                audio_device: Box::new(NullAudioDevice::default()),
+                ..RuntimeOptions::default()
+            },
+            move |_| Ok(session),
+        )?));
+        self.field_step_only = true;
+        Ok(())
+    }
+
+    fn open_intv(
+        &mut self,
+        config: &top_runtime::config::Config,
+        key: &str,
+        rom: &[u8],
+        source: &top_content::Source,
+    ) -> io::Result<()> {
+        let session = crate::launch::intv::headless(config, key, rom, source)?;
         self.game = Some(GameRuntime::new(Runtime::spawn_with(
             MonotonicClock::default(),
             None,

@@ -71,6 +71,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
         }
         let started = (self.performance.is_some() || self.recording.is_some()).then(Instant::now);
+        game.core.frames.interlace = self.presenter.interlace_shown();
         let (new_picture, ticket) = self.presenter.take(&mut game.core.frames);
         if (self.recording.is_some() || game.core.diagnostic_log.is_some())
             && let Some(input) = &mut self.presenter.field_input
@@ -884,6 +885,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             | top_content::Family::Atari5200
                             | top_content::Family::Lynx
                             | top_content::Family::Gamecom
+                            | top_content::Family::Intellivision
                             | top_content::Family::GameBoyAdvance
                             | top_content::Family::Snes
                             | top_content::Family::Nes

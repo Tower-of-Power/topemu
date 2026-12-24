@@ -919,6 +919,12 @@ pub struct Inspect<O: Observer>  // observer, step limit honoured, table chosen 
   enforces the dependencies and the core-layer source rules; review checks
   the rest of the definition.
 
+  *Amendment (2026-12-24, later the same day, #3112).* There is a fifth layer,
+  `os`: a re-implemented operating environment. An `os` crate depends on the
+  foundation and on libraries, and on another `os` crate only when it lists it
+  under `contains`. It names no chip, family or machine, and only a machine may
+  name it.
+
 ---
 
 ## 9. Observation and stopping

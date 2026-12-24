@@ -75,6 +75,7 @@ fn every_instance_is_registered_in_path_order() {
             ([6, 0, 0, 0], *b"CLCN"),
             ([7, 0, 0, 0], *b"CLAU"),
             ([8, 0, 0, 0], *b"CLIN"),
+            ([9, 0, 0, 0], *b"CLRS"),
         ]
     );
 }

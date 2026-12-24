@@ -427,6 +427,8 @@ pub struct ProfileBindings {
     pub devices: BTreeMap<(usize, Profile), BTreeMap<u16, Option<Control>>>,
     /// Complete per-player pad rows for device types with their own layout.
     pub pads: BTreeMap<Profile, Vec<super::Binding>>,
+    /// The controls that a device declares.
+    pub declared: super::DeclaredBindings,
 }
 
 impl ProfileBindings {

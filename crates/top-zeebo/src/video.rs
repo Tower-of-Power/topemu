@@ -17,7 +17,7 @@ pub const DISPLAY_HEIGHT: u32 = 480;
 /// Bits per pixel of the colour buffer.
 pub const COLOR_BITS: u32 = 16;
 /// Safe-area margin the platform holder asks for on each edge, in pixels: the lower and
-/// upper bound of the guide's "four to eight".
+/// upper bound of the range the guide gives.
 pub const SAFE_MARGIN_PIXELS: [u32; 2] = [4, 8];
 
 /// Red field of a 5:6:5 pixel code.

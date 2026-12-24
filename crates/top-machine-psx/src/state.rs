@@ -7,7 +7,7 @@ use top_gte::Gte;
 use top_mdec::Mdec;
 use top_psx::{
     ConsoleProfile, ControllerPort, DigitalPad, Dma, Expansion2, FrontLines, InterruptController,
-    MemoryControl, SerialPort, Timers, dma,
+    MemoryCard, MemoryControl, SerialPort, Timers, dma,
 };
 use top_psx_cdc::{Cdc, Controller, ControllerState};
 use top_psx_gpu::Gpu;
@@ -24,14 +24,15 @@ use top_time::{PsxTimebase, Time};
 use crate::{
     BEHAVIOUR_EPOCH, MACHINE_TAG,
     beam::Beam,
-    board::{generation, identity, timebase},
+    board::{PART, generation, identity, timebase},
     machine::Machine,
+    output::Sound,
 };
 
 const BOARD_CHUNK: [u8; 4] = *b"PXBD";
-const BOARD_VERSION: u16 = 1;
+const BOARD_VERSION: u16 = 2;
 const POSITIONAL_REVISION: u16 = 1;
-const WIRING: &[u8] = b"PlayStation; 2 MiB RAM, 1 KiB scratchpad, 1 MiB video RAM, 512 KiB sound RAM, 512 KiB firmware, empty drive";
+const WIRING: &[u8] = b"PlayStation; 2 MiB RAM, 1 KiB scratchpad, 1 MiB video RAM, 512 KiB sound RAM, 512 KiB firmware, empty drive, two memory card slots";
 /// Memory starts at zero.
 const POWER: PowerOn = PowerOn {
     seed: 0,
@@ -40,14 +41,16 @@ const POWER: PowerOn = PowerOn {
 
 /// Words of the longest uninterrupted part of a transfer.
 const LONGEST_TRANSFER: u32 = 0x1_0000;
-/// Clocks no step reaches: the longest transfer on the slowest channel, and
-/// room for the instruction before it.
-const LONGEST_STEP: u64 = dma::transfer_clocks(
+/// Clocks no stop reaches: the longest transfer on the slowest channel, and
+/// room for a list header.
+const LONGEST_STOP: u32 = dma::transfer_clocks(
     top_psx::Device::Cdrom,
     LONGEST_TRANSFER,
     dma::CD_WORD_CLOCKS_USUAL,
-) as u64
-    + 0x1_0000;
+) + 0x100;
+/// Clocks no part of a step reaches: room for the slowest instruction.
+const LONGEST_PART: u64 = 0x1_0000;
+const _: () = assert!((PART as u64) < LONGEST_PART);
 /// The longest processor window of a chopped burst.
 const LONGEST_WINDOW: u32 = 128;
 
@@ -86,6 +89,10 @@ impl Parameters {
             tables,
             fingerprint,
         }
+    }
+
+    pub(crate) const fn profile(&self) -> &ConsoleProfile {
+        &self.profile
     }
 
     pub(crate) const fn time(&self) -> PsxTimebase {
@@ -138,7 +145,8 @@ const fn model(profile: &ConsoleProfile) -> [u8; 2] {
 struct BoardScalars {
     #[id(1)]
     model: [u8; 2],
-    /// System clocks since power on, at a step boundary at or after the cut.
+    /// System clocks since power on, at the end of a part of a step, at or
+    /// after the cut.
     #[id(2)]
     clock: u64,
     /// DMA channels inside a chopped burst, and the clocks left of its
@@ -159,6 +167,12 @@ struct BoardScalars {
     expansion2: Expansion2,
     #[id(10)]
     beam: Beam,
+    /// Clocks left of a transfer that stops the processor, and the window
+    /// that opens after it.
+    #[id(11)]
+    stopped: u32,
+    #[id(12)]
+    next_window: u32,
 }
 
 #[derive(Clone, Copy, Pod)]
@@ -199,9 +213,15 @@ pub struct Scalars {
     #[id(9)]
     pad_one: Option<DigitalPad>,
     #[id(10)]
-    pad_two: Option<DigitalPad>,
+    card_one: Option<MemoryCard>,
     #[id(11)]
+    pad_two: Option<DigitalPad>,
+    #[id(12)]
+    card_two: Option<MemoryCard>,
+    #[id(13)]
     serial: SerialPort,
+    #[id(14)]
+    sound: Sound,
 }
 
 macro_rules! instances {
@@ -221,8 +241,11 @@ macro_rules! instances {
         $visit!(disc, DiscScalars, [4, 0, 0, 0], *b"PXCD", 1_u16);
         $visit!(front, FrontScalars, [5, 0, 0, 0], *b"PXFP", 1_u16);
         $visit!(pad_one, Option<DigitalPad>, [5, 1, 1, 0], *b"PXPD", 1_u16);
+        $visit!(card_one, Option<MemoryCard>, [5, 1, 2, 0], *b"PXMC", 1_u16);
         $visit!(pad_two, Option<DigitalPad>, [5, 2, 1, 0], *b"PXPD", 1_u16);
+        $visit!(card_two, Option<MemoryCard>, [5, 2, 2, 0], *b"PXMC", 1_u16);
         $visit!(serial, SerialPort, [6, 0, 0, 0], *b"PXSR", 1_u16);
+        $visit!(sound, Sound, [8, 0, 0, 0], *b"PXAU", 1_u16);
     };
 }
 
@@ -244,6 +267,7 @@ impl Machine {
     pub const fn scalars(&self) -> Scalars {
         let board = &self.board;
         let [pad_one, pad_two] = board.front.pads();
+        let [card_one, card_two] = board.front.cards();
         Scalars {
             board: BoardScalars {
                 model: model(&self.params.profile),
@@ -256,6 +280,8 @@ impl Machine {
                 dma: board.dma,
                 expansion2: board.expansion2,
                 beam: board.beam,
+                stopped: board.stopped,
+                next_window: board.next_window,
             },
             cpu: *self.cpu.snapshot(),
             geometry: self.geometry.0.snapshot(),
@@ -271,8 +297,11 @@ impl Machine {
                 lines: board.front.lines(),
             },
             pad_one,
+            card_one,
             pad_two,
+            card_two,
             serial: board.serial,
+            sound: board.sound,
         }
     }
 }
@@ -346,19 +375,33 @@ impl Stateful for Machine {
         board.dma = s.board.dma;
         board.expansion2 = s.board.expansion2;
         board.beam = s.board.beam;
+        board.stopped = s.board.stopped;
+        board.next_window = s.board.next_window;
         board.controller = s.front.port;
         board.front.set_lines(s.front.lines);
         board.front.set_pad(0, s.pad_one);
         board.front.set_pad(1, s.pad_two);
+        board.front.set_card(0, s.card_one);
+        board.front.set_card(1, s.card_two);
         board.serial = s.serial;
+        board.sound = s.sound;
     }
 
     fn validate(s: &Scalars, params: &Parameters) -> Result<(), StateError> {
         Chips::restore(s, &params.profile)?;
+        let time = params.time();
+        let Some(now) = s.board.clock.checked_mul(time.system_clock()) else {
+            return Err(StateError::InvalidScalar);
+        };
         if s.board.model == model(&params.profile)
             && s.board.open >> dma::CHANNELS == 0
             && s.board.window <= LONGEST_WINDOW
-            && s.board.beam.is_valid(params.time())
+            && s.board.stopped < LONGEST_STOP
+            && s.board.next_window <= LONGEST_WINDOW
+            // The window opens when the stop ends.
+            && (s.board.stopped == 0 || s.board.window == 0)
+            && s.board.beam.is_valid(now, time)
+            && s.sound.is_valid(now, time)
         {
             Ok(())
         } else {
@@ -372,7 +415,7 @@ impl Stateful for Machine {
         let now = s.board.clock.checked_mul(time.system_clock());
         let ahead = now.and_then(|now| now.checked_sub(cut.edge));
         if time.is_live(cut)
-            && ahead.is_some_and(|ticks| ticks < LONGEST_STEP * time.system_clock())
+            && ahead.is_some_and(|ticks| ticks < LONGEST_PART * time.system_clock())
         {
             Ok(())
         } else {
@@ -385,6 +428,9 @@ impl Stateful for Machine {
         f(&self.board.scratchpad);
         f(self.board.video_memory.block());
         f(self.board.sound_memory.block());
+        for card in &self.board.card_memory {
+            f(card.block());
+        }
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
@@ -392,6 +438,9 @@ impl Stateful for Machine {
         f(&mut self.board.scratchpad);
         f(self.board.video_memory.block_mut());
         f(self.board.sound_memory.block_mut());
+        for card in &mut self.board.card_memory {
+            f(card.block_mut());
+        }
     }
 
     fn describe_instances<W: Put>(w: &mut W) {

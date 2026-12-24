@@ -1,0 +1,705 @@
+// SPDX-License-Identifier: MPL-2.0
+use std::sync::{Arc, Mutex};
+
+use top_host_api::controls::{ControlSpec, PointerRole, Surface, admit_device};
+use top_host_api::{ControlError, GunInput, PortDevice, RumbleMotor, TrackballInput};
+
+use super::super::{ControlChange, InputProvider, ProfileBindings};
+use super::*;
+
+const fn control(key: &'static str, kind: ControlKind, hint: Hint) -> ControlSpec {
+    ControlSpec {
+        key,
+        label: key,
+        kind,
+        hint,
+    }
+}
+
+const fn action(bit: u8, latching: bool) -> ControlKind {
+    ControlKind::Action { bit, latching }
+}
+
+const fn axis(slot: u8, low: i32, high: i32, rest: Rest) -> ControlKind {
+    ControlKind::Absolute {
+        slot,
+        low,
+        high,
+        rest,
+    }
+}
+
+/// One control of every kind.
+const EVERY: DeviceControls = DeviceControls {
+    key: "every",
+    controls: &[
+        control("fire", action(0, false), Hint::Pad(0)),
+        control("switch", action(16, true), Hint::Pad(8)),
+        control(
+            "stick",
+            axis(0, 0, 255, Rest::Springs(128)),
+            Hint::Stick {
+                index: 0,
+                axis: Axis::X,
+            },
+        ),
+        control("knob", axis(1, 0, 65_535, Rest::Stays), Hint::None),
+        control(
+            "wheel",
+            ControlKind::Relative {
+                slot: 2,
+                per_turn: 60,
+            },
+            Hint::Spin,
+        ),
+        control(
+            "pedal",
+            axis(3, 0, 255, Rest::Springs(0)),
+            Hint::Trigger(Side::Right),
+        ),
+        control(
+            "aim",
+            ControlKind::Pointer {
+                index: 0,
+                role: PointerRole::Aim,
+                surface: Surface::Picture,
+            },
+            Hint::None,
+        ),
+    ],
+    motors: &[],
+};
+
+const PLAIN: DeviceControls = DeviceControls {
+    key: "plain",
+    controls: &[
+        control("fire", action(0, false), Hint::Pad(0)),
+        control("trigger", action(12, false), Hint::Pad(12)),
+        control("c-up", action(16, false), Hint::SecondPad(Direction::Up)),
+    ],
+    motors: &[],
+};
+
+const PACK: DeviceControls = DeviceControls {
+    key: "pack",
+    controls: &[],
+    motors: &[RumbleMotor::Strong],
+};
+
+const CASE: DeviceControls = DeviceControls {
+    key: "case",
+    controls: &[control("speed", axis(0, 0, 100, Rest::Stays), Hint::Knob)],
+    motors: &[],
+};
+
+/// A machine that holds the levels of its devices.
+#[derive(Default)]
+struct Machine {
+    devices: BTreeMap<DevicePath, (&'static DeviceControls, DeviceInput)>,
+    /// Units without controls of their own that have sockets.
+    taps: Vec<DevicePath>,
+    refuses: bool,
+    log: Vec<(DevicePath, DeviceInput)>,
+    guns: Vec<(u32, GunInput)>,
+}
+
+impl PortSet for Machine {
+    fn devices(&self, _: u32) -> &[PortDevice] {
+        &[]
+    }
+    fn device(&self, _: u32) -> Option<u32> {
+        None
+    }
+    fn set_device(&mut self, _: u32, _: u32) -> Result<(), ControlError> {
+        Err(ControlError::Unsupported)
+    }
+    fn controls(&self, path: DevicePath) -> Option<&'static DeviceControls> {
+        self.devices.get(&path).map(|(controls, _)| *controls)
+    }
+    fn device_state(&self, path: DevicePath) -> Option<DeviceInput> {
+        self.devices.get(&path).map(|(_, state)| *state)
+    }
+    fn socket_devices(&self, path: DevicePath) -> &[PortDevice] {
+        const ANY: &[PortDevice] = &[PortDevice {
+            id: 1,
+            label: String::new(),
+        }];
+        let holds = parent(path)
+            .is_some_and(|outer| self.taps.contains(&outer) || self.devices.contains_key(&outer));
+        if holds && self.devices.contains_key(&path) {
+            ANY
+        } else {
+            &[]
+        }
+    }
+}
+
+impl Machine {
+    fn with(devices: &[(DevicePath, &'static DeviceControls)]) -> Self {
+        Self {
+            devices: devices
+                .iter()
+                .map(|&(path, controls)| (path, (controls, DeviceInput::default())))
+                .collect(),
+            ..Self::default()
+        }
+    }
+
+    fn push(&mut self, cut: Time, event: &HostEvent) -> Result<(), EventError> {
+        let (path, input) = match event.kind {
+            HostEventKind::Device { path, input } => (path, input),
+            HostEventKind::Gun {
+                port,
+                secondary: false,
+                input,
+            } => {
+                self.guns.push((port, input));
+                return Ok(());
+            }
+            _ => panic!("neither a device nor a pointer: {event:?}"),
+        };
+        if self.refuses {
+            return Err(EventError::Full);
+        }
+        admit_device(self, cut, event.at, path, &input).expect("inside the declaration");
+        self.log.push((path, input));
+        self.devices.get_mut(&path).expect("declared").1 = input;
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Levels {
+    changes: Vec<ControlChange>,
+    sticks: Sticks,
+    triggers: Triggers,
+    mouse: [i16; 2],
+    gun: Option<GunInput>,
+}
+
+#[derive(Clone, Default)]
+struct Desk(Arc<Mutex<Levels>>);
+
+impl InputProvider for Desk {
+    fn poll(&mut self, _: u64, change: &mut dyn FnMut(ControlChange)) {
+        let changes = std::mem::take(&mut self.0.lock().unwrap().changes);
+        changes.into_iter().for_each(change);
+    }
+    fn sticks(&mut self) -> Sticks {
+        self.0.lock().unwrap().sticks
+    }
+    fn triggers(&mut self) -> Triggers {
+        self.0.lock().unwrap().triggers
+    }
+    fn gun(&mut self) -> Option<GunInput> {
+        self.0.lock().unwrap().gun
+    }
+    fn mouse(&mut self) -> TrackballInput {
+        TrackballInput {
+            delta: std::mem::take(&mut self.0.lock().unwrap().mouse),
+            buttons: 0,
+        }
+    }
+}
+
+struct Rig {
+    desk: Desk,
+    input: Input,
+    machine: Machine,
+    field: u64,
+}
+
+impl Rig {
+    fn new(devices: &[(DevicePath, &'static DeviceControls)]) -> Self {
+        let desk = Desk::default();
+        Self {
+            input: Input::new(desk.clone(), Vec::new()),
+            desk,
+            machine: Machine::with(devices),
+            field: 0,
+        }
+    }
+
+    fn bound(devices: &[(DevicePath, &'static DeviceControls)], rows: &[(&str, &str)]) -> Self {
+        let mut rig = Self::new(devices);
+        rig.rebind(rows);
+        rig
+    }
+
+    fn rebind(&mut self, rows: &[(&str, &str)]) {
+        let mut profiles = ProfileBindings::default();
+        for (key, value) in rows {
+            assert!(profiles.declared.read(key, value), "{key} = {value}");
+        }
+        self.input.set_profiles(profiles);
+    }
+
+    fn press(&self, control: Control, pressed: bool) {
+        self.desk
+            .0
+            .lock()
+            .unwrap()
+            .changes
+            .push(ControlChange { control, pressed });
+    }
+
+    fn try_field(&mut self) -> Result<Vec<(DevicePath, DeviceInput)>, EventError> {
+        let cut = Time::default();
+        self.input
+            .observe_declared(&declared_devices(&self.machine));
+        let machine = &mut self.machine;
+        let result = self.input.latch(self.field, cut, [None; 2], |event| {
+            machine.push(cut, &event)
+        });
+        self.field += 1;
+        result.map(|()| std::mem::take(&mut self.machine.log))
+    }
+
+    fn field(&mut self) -> Vec<(DevicePath, DeviceInput)> {
+        self.try_field().unwrap()
+    }
+
+    /// The one device after a field.
+    fn state(&mut self) -> DeviceInput {
+        self.field();
+        self.machine.devices.values().next().expect("a device").1
+    }
+
+    fn stick(&self, slot: usize, stick: [i16; 4]) {
+        self.desk.0.lock().unwrap().sticks[slot] = stick;
+    }
+}
+
+const PORT: DevicePath = DevicePath::port(0);
+const PAD_B: Control = Control::Gamepad(0, Button::B);
+
+#[test]
+fn the_test_devices_are_sound() {
+    for device in [EVERY, PLAIN, PACK, CASE] {
+        assert_eq!(device.validate(), Ok(()));
+    }
+}
+
+#[test]
+fn the_ends_and_the_rest_are_exact() {
+    let centred = Rest::Springs(128);
+    for (low, high, rest, at) in [
+        (0, 255, centred, [0, 128, 255]),
+        (0, 65_535, Rest::Stays, [0, 32_768, 65_535]),
+        (85, -85, Rest::Springs(0), [85, 0, -85]),
+        (0, 255, Rest::Springs(0), [0, 0, 255]),
+        (
+            i32::MIN,
+            i32::MAX,
+            Rest::Springs(0),
+            [i32::MIN, 0, i32::MAX],
+        ),
+    ] {
+        assert_eq!(
+            [-1.0, 0.0, 1.0].map(|value| quantise(value, low, high, rest)),
+            at
+        );
+        let steps = (-1000..=1000).map(|step| quantise(f64::from(step) / 1000.0, low, high, rest));
+        let forward = i64::from(high) - i64::from(low);
+        assert!(
+            steps
+                .collect::<Vec<_>>()
+                .windows(2)
+                .all(|pair| (i64::from(pair[1]) - i64::from(pair[0])) * forward.signum() >= 0),
+            "{low}..{high} never goes back"
+        );
+    }
+    for value in 0..=65_535 {
+        let place = fraction(value, 0, 65_535);
+        assert_eq!(quantise(place, 0, 65_535, Rest::Stays), value);
+    }
+}
+
+#[test]
+fn every_kind_reaches_the_machine_and_a_quiet_device_sends_nothing() {
+    let mut rig = Rig::new(&[(PORT, &EVERY)]);
+    let rest = rig.state();
+    assert_eq!((rest.actions, rest.axes[0], rest.axes[3]), (0, 128, 0));
+    assert_eq!(rig.field(), [], "nothing changed");
+
+    rig.press(PAD_B, true);
+    rig.press(Control::Gamepad(0, Button::A), true);
+    rig.press(Control::Gamepad(0, Button::A), false);
+    rig.stick(0, [i16::MIN, 0, 0, 0]);
+    rig.desk.0.lock().unwrap().triggers[0] = [0, i16::MAX];
+    let state = rig.state();
+    assert_eq!(state.actions, 1 | 1 << 16, "a short press moves the switch");
+    assert_eq!((state.axes[0], state.axes[3]), (0, 255));
+
+    rig.press(PAD_B, false);
+    rig.stick(0, [0; 4]);
+    rig.desk.0.lock().unwrap().triggers[0] = [0; 2];
+    let state = rig.state();
+    assert_eq!(state.actions, 1 << 16, "the switch keeps its place");
+    assert_eq!((state.axes[0], state.axes[3]), (128, 0));
+    rig.press(Control::Gamepad(0, Button::A), true);
+    assert_eq!(rig.state().actions, 0, "the next press moves it back");
+}
+
+#[test]
+fn a_short_press_lasts_one_field() {
+    let mut rig = Rig::new(&[(PORT, &PLAIN)]);
+    rig.field();
+    rig.press(PAD_B, true);
+    rig.press(PAD_B, false);
+    assert_eq!(rig.state().actions, 1);
+    assert_eq!(rig.state().actions, 0);
+}
+
+#[test]
+fn a_stick_presses_an_action_at_half_and_releases_below_forty_percent() {
+    let mut rig = Rig::bound(
+        &[(PORT, &PLAIN)],
+        &[(
+            "input.plain.0.c-up",
+            r#"{"source":{"Stick":{"slot":0,"stick":"Right","axis":"Y"}},"invert":true,"dead_zone":0}"#,
+        )],
+    );
+    for (percent, on) in [(49, 0), (51, 1), (41, 1), (39, 0), (45, 0), (-100, 0)] {
+        rig.stick(0, [0, 0, 0, -i16::MAX / 100 * percent]);
+        assert_eq!(rig.state().actions >> 16, on, "{percent}");
+    }
+}
+
+#[test]
+fn an_event_that_is_not_accepted_is_sent_again_with_its_motion() {
+    let mut rig = Rig::new(&[(PORT, &EVERY)]);
+    rig.field();
+    rig.press(PAD_B, true);
+    rig.desk.0.lock().unwrap().mouse = [100, 0];
+    rig.machine.refuses = true;
+    assert_eq!(rig.try_field(), Err(EventError::Full));
+    rig.machine.refuses = false;
+    let state = rig.state();
+    assert_eq!((state.actions, state.axes[2]), (1, 30), "half a turn of 60");
+    assert_eq!(rig.field(), [], "the motion counts once");
+}
+
+#[test]
+fn slow_motion_keeps_its_fractions() {
+    let mut rig = Rig::new(&[(PORT, &EVERY)]);
+    let mut sum = 0;
+    for _ in 0..200 {
+        rig.desk.0.lock().unwrap().mouse = [1, 0];
+        sum += rig
+            .field()
+            .iter()
+            .map(|(_, input)| input.axes[2])
+            .sum::<i32>();
+    }
+    assert!((59..=60).contains(&sum), "200 counts are one turn: {sum}");
+}
+
+const TURNED: &str =
+    r#"{"source":{"Stick":{"slot":0,"stick":"Right","axis":"X"}},"dead_zone":0,"turn":true}"#;
+const PLACED: &str = r#"{"source":{"Stick":{"slot":0,"stick":"Right","axis":"X"}},"dead_zone":0}"#;
+
+#[test]
+fn a_loaded_knob_stays_until_the_player_moves_it() {
+    for (binding, after) in [(TURNED, 1_000 + 1_092), (PLACED, 65_535)] {
+        let mut rig = Rig::bound(&[(PORT, &EVERY)], &[("input.every.0.knob", binding)]);
+        rig.stick(0, [0, 0, i16::MAX, 0]);
+        for _ in 0..10 {
+            rig.field();
+        }
+        rig.stick(0, [0; 4]);
+        rig.field();
+        // A state from another moment.
+        rig.machine.devices.get_mut(&PORT).unwrap().1.axes[1] = 1_000;
+        rig.input.loaded();
+        for _ in 0..3 {
+            assert_eq!(rig.state().axes[1], 1_000);
+        }
+        rig.stick(0, [0, 0, i16::MAX, 0]);
+        assert_eq!(rig.state().axes[1], after);
+    }
+}
+
+#[test]
+fn a_movie_that_ends_leaves_the_knob_where_it_put_it() {
+    let mut rig = Rig::bound(&[(PORT, &EVERY)], &[("input.every.0.knob", TURNED)]);
+    rig.field();
+    rig.input.skipped();
+    let state = &mut rig.machine.devices.get_mut(&PORT).unwrap().1;
+    state.axes[1] = 77;
+    state.actions = 1 << 16;
+    let state = rig.state();
+    assert_eq!((state.axes[1], state.actions), (77, 1 << 16));
+}
+
+#[test]
+fn a_load_always_sends_the_levels() {
+    let mut rig = Rig::new(&[(PORT, &PLAIN)]);
+    assert_eq!(rig.field().len(), 1);
+    assert_eq!(rig.field().len(), 0);
+    rig.input.loaded();
+    assert_eq!(rig.field().len(), 1);
+}
+
+#[test]
+fn two_keys_turn_a_knob_at_the_same_speed_each_field() {
+    let mut rig = Rig::bound(
+        &[(PORT, &EVERY)],
+        &[(
+            "input.every.0.knob",
+            r#"{"source":{"Controls":{"low":{"Key":4},"high":{"Key":7}}}}"#,
+        )],
+    );
+    rig.press(Control::Key(7), true);
+    // The state of the test machine starts at the low end.
+    for _ in 0..30 {
+        rig.field();
+    }
+    assert!((32_767..=32_768).contains(&rig.state_now().axes[1]));
+    for _ in 0..40 {
+        rig.field();
+    }
+    assert_eq!(rig.state_now().axes[1], 65_535, "it stops at the end");
+}
+
+impl Rig {
+    fn state_now(&self) -> DeviceInput {
+        self.machine.devices.values().next().expect("a device").1
+    }
+}
+
+#[test]
+fn a_mouse_moves_a_spring_that_returns() {
+    let mut rig = Rig::bound(
+        &[(PORT, &EVERY)],
+        &[("input.every.0.stick", r#"{"source":{"Mouse":"X"}}"#)],
+    );
+    rig.field();
+    rig.desk.0.lock().unwrap().mouse = [256, 0];
+    let pushed = rig.state().axes[0];
+    assert!((191..=192).contains(&pushed), "half way: {pushed}");
+    assert!(rig.state().axes[0] < pushed);
+    for _ in 0..80 {
+        rig.field();
+    }
+    assert_eq!(rig.state_now().axes[0], 128);
+}
+
+#[test]
+fn a_pointer_still_arrives_as_a_gun_beside_the_device() {
+    let aim = GunInput {
+        x: 31,
+        y: 17,
+        offscreen: false,
+        buttons: 1,
+    };
+    let second = DevicePath::port(1);
+    let every: &[(DevicePath, &'static DeviceControls)] = &[(PORT, &PLAIN), (second, &EVERY)];
+    let plain = &every[..1];
+    for (devices, contact, port) in [
+        (every, false, Some(1)),
+        (plain, true, Some(0)),
+        (plain, false, None),
+    ] {
+        let mut rig = Rig::new(devices);
+        rig.input.observe_contact_pointer(contact);
+        rig.desk.0.lock().unwrap().gun = Some(aim);
+        assert_eq!(rig.field().len(), devices.len());
+        rig.desk.0.lock().unwrap().gun = None;
+        assert_eq!(rig.field(), []);
+        // Without a host pointer it is offscreen, not where it was.
+        let expected: Vec<_> = port
+            .into_iter()
+            .flat_map(|port| [(port, aim), (port, GunInput::default())])
+            .collect();
+        assert_eq!(rig.machine.guns, expected);
+    }
+}
+
+#[test]
+fn each_port_and_socket_has_its_player() {
+    let socket = |port, number| DevicePath {
+        port,
+        sockets: [number, 0, 0],
+    };
+    // Two pads with a pack, then two more ports: as many controllers.
+    let four = Machine::with(&[
+        (DevicePath::CONSOLE, &CASE),
+        (PORT, &PLAIN),
+        (socket(0, 1), &PACK),
+        (DevicePath::port(1), &PLAIN),
+        (DevicePath::port(2), &PLAIN),
+        (DevicePath::port(3), &PLAIN),
+    ]);
+    let found = declared_devices(&four);
+    assert_eq!(found[0].path, DevicePath::CONSOLE);
+    assert_eq!(players(&found), [0, 0, 0, 1, 2, 3]);
+    // An empty first port keeps the second controller on the second port.
+    let second = Machine::with(&[(DevicePath::port(1), &PLAIN)]);
+    assert_eq!(players(&declared_devices(&second)), [1]);
+    // A multitap in the first port moves the second port behind it.
+    let mut tap = Machine::with(&[
+        (socket(0, 1), &PLAIN),
+        (socket(0, 2), &PLAIN),
+        (socket(0, 3), &PLAIN),
+        (DevicePath::port(1), &PLAIN),
+    ]);
+    tap.taps = vec![PORT];
+    assert_eq!(players(&declared_devices(&tap)), [0, 1, 2, 3]);
+    // The first player has the mouse, so a gun is theirs in any port.
+    let gun = Machine::with(&[(PORT, &PLAIN), (DevicePath::port(2), &EVERY)]);
+    assert_eq!(players(&declared_devices(&gun)), [0, 0]);
+}
+
+#[test]
+fn the_fourth_controller_drives_the_fourth_port_alone() {
+    let ports: Vec<_> = (0..4)
+        .map(|port| (DevicePath::port(port), &PLAIN))
+        .collect();
+    let mut rig = Rig::new(&ports);
+    assert_eq!(rig.field().len(), 4);
+    rig.press(Control::Gamepad(3, Button::L2), true);
+    rig.press(Control::Gamepad(4, Button::L2), true);
+    let events = rig.field();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, DevicePath::port(3));
+    assert_eq!(events[0].1.actions, 1 << 12);
+}
+
+#[test]
+fn a_changed_device_starts_from_the_machine_and_the_others_go_on() {
+    let mut rig = Rig::new(&[(PORT, &PLAIN), (DevicePath::port(1), &PLAIN)]);
+    rig.press(PAD_B, true);
+    rig.field();
+    rig.machine
+        .devices
+        .insert(DevicePath::port(1), (&CASE, DeviceInput::default()));
+    let events = rig.field();
+    assert_eq!(events.len(), 1, "only the new device speaks: {events:?}");
+    assert_eq!(events[0].0, DevicePath::port(1));
+    assert_eq!(rig.machine.devices[&PORT].1.actions, 1);
+}
+
+#[test]
+fn stored_rows_replace_the_defaults() {
+    let key = option_key(PORT, "plain", "fire");
+    assert_eq!(key, "input.plain.0.fire");
+    let nested = DevicePath {
+        port: 0,
+        sockets: [2, 1, 0],
+    };
+    assert_eq!(option_key(nested, "a", "b"), "input.a.0-2-1.b");
+    assert_eq!(
+        option_key(DevicePath::CONSOLE, "case", "speed"),
+        "input.case.console.speed"
+    );
+
+    let mut rig = Rig::new(&[(PORT, &PLAIN)]);
+    rig.field();
+    for (value, fires) in [
+        (r#"{"Key":9}"#, [true, false, false]),
+        (r#"[{"Key":9},{"Gamepad":[0,"X"]}]"#, [true, true, false]),
+        ("null", [false; 3]),
+    ] {
+        rig.rebind(&[(&key, value)]);
+        for (control, fires) in [Control::Key(9), Control::Gamepad(0, Button::X), PAD_B]
+            .into_iter()
+            .zip(fires)
+        {
+            rig.press(control, true);
+            assert_eq!(rig.state().actions == 1, fires, "{value} {control:?}");
+            rig.press(control, false);
+            rig.field();
+        }
+    }
+    rig.rebind(&[]);
+    rig.press(PAD_B, true);
+    assert_eq!(rig.state().actions, 1, "the default is back");
+}
+
+#[test]
+fn other_settings_are_not_declared_rows() {
+    let mut bindings = DeclaredBindings::default();
+    for (key, value) in [
+        ("input.md6.0.4", r#"{"Key":4}"#),
+        ("input.pad_layout_version", "1"),
+        ("input.plain.0.vibration", "50"),
+        ("input.plain.0.vibration", r#"{"Key":4}"#),
+        ("input.plain.0.fire", "nonsense"),
+        ("input.plain.0.fire", r#"{"Later":1}"#),
+        ("audio.plain.0.fire", r#"{"Key":4}"#),
+    ] {
+        assert!(!bindings.read(key, value), "{key} = {value}");
+    }
+    assert_eq!(bindings, DeclaredBindings::default());
+}
+
+#[test]
+fn a_binding_reads_back_the_same() {
+    for source in [
+        HostSource::Control(PAD_B),
+        HostSource::Axis(AxisBinding {
+            invert: true,
+            sensitivity: 250,
+            ..AxisSource::Trigger {
+                slot: 1,
+                side: Side::Left,
+            }
+            .into()
+        }),
+        HostSource::Axis(AxisSource::Mouse(Axis::Y).into()),
+    ] {
+        let text = serde_json::to_string(&source).unwrap();
+        assert_eq!(
+            serde_json::from_str::<HostSource>(&text).unwrap(),
+            source,
+            "{text}"
+        );
+    }
+}
+
+/// The first two ports of a console with two knobs and one button.
+#[test]
+fn a_knob_controller_works_without_sticks() {
+    const KNOBS: DeviceControls = DeviceControls {
+        key: "knobs",
+        controls: &[
+            control("reset", action(0, false), Hint::Pad(0)),
+            control(
+                "across",
+                axis(0, 0, 65_535, Rest::Stays),
+                Hint::Stick {
+                    index: 0,
+                    axis: Axis::X,
+                },
+            ),
+            control(
+                "spin",
+                axis(1, 0, 65_535, Rest::Stays),
+                Hint::Stick {
+                    index: 1,
+                    axis: Axis::Y,
+                },
+            ),
+        ],
+        motors: &[],
+    };
+    let mut rig = Rig::new(&[(PORT, &KNOBS)]);
+    rig.field();
+    rig.press(Control::Gamepad(0, Button::Right), true);
+    let across = rig.state();
+    assert!(across.axes[0] > 0 && across.axes[1] == 0);
+    rig.press(Control::Gamepad(0, Button::R), true);
+    assert!(rig.state().axes[1] > 0);
+    rig.press(Control::Gamepad(0, Button::Right), false);
+    rig.press(Control::Gamepad(0, Button::R), false);
+    let left = rig.state();
+    assert_eq!(rig.state(), left, "released, they stay");
+    // A stick places the knob, and holding it still does not turn it.
+    rig.stick(0, [i16::MAX, 0, 0, i16::MIN]);
+    assert_eq!(rig.state().axes[..2], [65_535, 0]);
+    rig.stick(0, [i16::MIN, 0, 0, i16::MIN]);
+    for _ in 0..3 {
+        assert_eq!(rig.state().axes[..2], [0, 0]);
+    }
+}

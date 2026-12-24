@@ -6,7 +6,7 @@
 - **Scope:** the Zeebo console (2009, Brazil and Mexico), its system software as seen by a game, and the state of preservation. No phone that shares the chipset is in scope.
 - **Unknown range:** U-5400..U-5499.
 
-**Provenance.** Written from documentation-class sources only: the platform holder's developer guide, the public BREW SDK documentation, Khronos specifications, ARM manuals, press and encyclopedia articles. The author did not open the source code of any emulator, any vendor source, a disassembly of the firmware, or any game or firmware image. Reference [ZDG] is a developer guide that carries a "confidential and proprietary" notice of a company that no longer operates; a copy is publicly hosted. It is documentation, not code; this note states its facts in our own words and reproduces none of its text or figures. Whether the project wants to keep citing it is an owner decision recorded as open question Q1. This note was written inside a time-boxed session: a row marked `recalled` has a named source that was not re-read in this session and must be checked before code depends on it.
+**Provenance.** Written from documentation-class sources only: the platform holder's developer guide, the public BREW SDK documentation, Khronos specifications, ARM manuals, press and encyclopedia articles. The author did not open the source code of any emulator, any vendor source, a disassembly of the firmware, or any game or firmware image. Reference [ZDG] is a developer guide that carries a confidentiality notice of a company that no longer operates. The project cites it by title and version, states its facts in its own words, reproduces no passage, table or figure of it, and links to no copy (owner's rule of 2026-12-23, question Q1). This note was written inside a time-boxed session: a row marked `recalled` has a named source that was not re-read in this session and must be checked before code depends on it.
 
 Confidence levels follow [CLEAN-ROOM.md](../../process/CLEAN-ROOM.md): `official` (manufacturer or platform-holder document), `consensus` (several independent secondary sources agree), `secondary` (one secondary source), `recalled` (see above), `unknown`.
 
@@ -24,7 +24,7 @@ Confidence levels follow [CLEAN-ROOM.md](../../process/CLEAN-ROOM.md): `official
 | WP-Z | Wikipedia, "Zeebo": <https://en.wikipedia.org/wiki/Zeebo> (dates, prices, ports, controllers, end of service). |
 | WP-B | Wikipedia, "Binary Runtime Environment for Wireless": <https://en.wikipedia.org/wiki/Binary_Runtime_Environment_for_Wireless> (version history, signing levels, file kinds). |
 | PRESS-1 | Engadget, "Zeebo, a Latin American console from the Wii era, is getting an emulator" (2023): <https://www.engadget.com/zeebo-a-latin-american-console-from-the-wii-era-is-getting-an-emulator-202555511.html> |
-| PRESS-2 | Time Extension, "Zeebo emulator makes 'lost' … games playable again" (May 2024): <https://www.timeextension.com/news/2024/05/zeebo-emulator-makes-lost-double-dragon-and-crash-bandicoot-games-playable-again> |
+| PRESS-2 | Time Extension, article on the state of the emulator, May 2024. |
 | PRESS-3 | The Register, GDC 2009 launch coverage: <https://www.theregister.com/2009/03/23/gdc09_zeebo_launch/> (same processor family as contemporary phones). |
 | ITU | ITU-R BT.470 / BT.1700 (System M with NTSC and with PAL colour): line and field rates, subcarrier frequencies. |
 
@@ -43,7 +43,7 @@ The video output is 525-line, 60000/1001 Hz in both regions; only the colour enc
 | Chipset | Qualcomm MSM7201A baseband and application processor, RTR6280 radio transceiver, PM7540 power management | official [ZDG 2.1] |
 | Application processor | ARM11 core at 528 MHz; applications, the graphics driver and the display control run here | official [ZDG 2.1, 3.1] |
 | Exact core | ARM1136EJ-S class (ARMv6, Thumb, Jazelle, DSP extensions, **no VFP**) | `recalled` for the part name; the absence of hardware floating point is official: the guide says floating-point math is not hardware accelerated and is emulated in software [ZDG 3.2.2]. Core revision (r0 or r1, i.e. with or without the ARMv6K additions): `unknown`, U-5401 |
-| Application DSP | QDSP5: audio decoding and synthesis, and "some 3D features" | official [ZDG 2.1, 3.1]; which 3D features: `unknown` |
+| Application DSP | QDSP5: audio decoding and synthesis, and a part of the 3D work | official [ZDG 2.1, 3.1]; which part: `unknown` |
 | Modem processor | ARM9 core with a QDSP4, inside the same chip, dedicated to the modem | official [ZDG 2.1, 3.1] |
 | Graphics | Adreno 130 core (2D and 3D), plus the Mobile Display Processor (MDP) that moves a finished frame buffer to the TV encoder | official [ZDG 2.1, 3.1] |
 | System bus | 32-bit, 133 MHz; two AXI data buses mastered by the ARM11 and by the graphics core; a slower AHB path for GPU status and ring-buffer pointers | official [ZDG 3.1, 3.1.4] |
@@ -71,12 +71,12 @@ The physical memory map of the chip (addresses of RAM, of the GPU registers, of 
 | --- | --- | --- |
 | Application processor | 528 MHz | official [ZDG 2.1] |
 | Reference oscillator | 19.2 MHz, so 528 MHz = 19.2 MHz × 55/2 | `recalled` (the usual reference of this chipset family); the PLL chain is `unknown`, U-5402 |
-| Memory and system bus | "133 MHz" as printed; 528/4 = 132 MHz is the likely exact value | official for the nominal figure [ZDG 3.1]; exact ratio `unknown`, U-5402 |
+| Memory and system bus | 133 MHz, a rounded figure; 528/4 = 132 MHz is the likely exact value | official for the nominal figure [ZDG 3.1]; exact ratio `unknown`, U-5402 |
 | Dynamic clock and voltage scaling | present at system level and it affects the GPU | official [ZDG 3.1.5]; steps `unknown` |
 | TV line rate | 4 500 000 / 286 Hz (15 734.27 Hz), 525 lines, field rate 60 000 / 1001 Hz | official standard [ITU] |
 | Colour subcarrier, NTSC | 315 / 88 MHz (3 579 545.45 Hz) | official standard [ITU] |
 | Colour subcarrier, PAL-M | 227.25 × line rate = 511 312 500 / 143 Hz (3 575 611.89 Hz) | official standard [ITU] |
-| Millisecond clock seen by applications | `GETUPTIMEMS()` (uptime) and `GETTIMEMS()` (time of day); the first is the one to use for pacing because the second "takes a few more milliseconds" | official [ZDG 11.9]; source and granularity of the tick `unknown`, U-5460 |
+| Millisecond clock seen by applications | `GETUPTIMEMS()` (uptime) and `GETTIMEMS()` (time of day); the first is the one to use for pacing because the second is slower by some milliseconds | official [ZDG 11.9]; source and granularity of the tick `unknown`, U-5460 |
 
 ### 2.4 Video
 
@@ -87,7 +87,7 @@ The physical memory map of the chip (addresses of RAM, of the GPU registers, of 
 | Colour buffer | 16-bit RGB 5:6:5, double buffered | official [ZDG 7.1.1, 7.4.1] |
 | Depth and stencil | 16-bit depth, 4-bit stencil, both optional per surface | official [ZDG 7.1.1, 7.4.1] |
 | Surface scaling | an EGL window surface can be given source and destination rectangles and is scaled while it is posted (`QUALCOMM_surface_scale`): games render below 640 × 480 and let the display path scale | official [ZDG 8.3] |
-| Frame pacing | "more than 30 frames per second" is possible; a published known issue tells games to hold the frame rate at or below 35 per second to avoid flicker on the video output; there is no native synchronisation between 2D and 3D on this chip | official [ZDG 3.1.6, 11.9, 7.1.2] |
+| Frame pacing | rates above 30 frames per second are possible; a published known issue limits games to 35 per second, because the video output flickers above that; there is no native synchronisation between 2D and 3D on this chip | official [ZDG 3.1.6, 11.9, 7.1.2] |
 | Post | the MDP moves the buffer to the display when the GPU signals that a frame is ready | official [ZDG 3.1]; whether the post waits for a field boundary, and what a viewer sees when it does not: `unknown`, U-5430 |
 | Safe area | 4 to 8 pixels on each edge | official [ZDG 3.1.6, 11.2] |
 
@@ -105,7 +105,7 @@ There are no video "modes" in the console sense: no line interrupts, no palette 
 | Fog | computed per vertex and interpolated | official [ZDG 7.1.5] |
 | Clipping | trivial rejection in hardware, clipping against the frustum in software (driver) | official [ZDG 7.4.1] |
 | Architecture | binning (the frame is split into bins that fit the 256 KB local memory) fed by a command ring buffer in system memory | official [ZDG 3.1.3, 3.1.4] |
-| Pixel pipe | "32-bit precision", dithering, logic operations, alpha test, scissor, blending | official [ZDG 7.4.1] |
+| Pixel pipe | 32 bits deep, dithering, logic operations, alpha test, scissor, blending | official [ZDG 7.4.1] |
 | Fixed point | `GLfixed` is s15.16 | official [ZDG 3.2.2] |
 | EGL | one context only; one 3D application at a time | official [ZDG 7.4.2] |
 | Rasterisation rules below the specification (sub-pixel bits, the dither matrix, how level of detail is rounded, the order of 5:6:5 truncation and blending, the texture decompressor's rounding) | not documented | `unknown`, U-5431 |
@@ -266,7 +266,7 @@ Unknowns filed with this note are marked ●.
 
 | # | Question |
 | --- | --- |
-| Q1 | Owner decision: may the project keep citing [ZDG], a publicly hosted document that carries a confidentiality notice of a defunct company? This note uses facts from it and reproduces no text. If the answer is no, sections 2 to 4 fall back to press-level confidence and the plan does not change shape. |
+| Q1 | Answered (Q-B of the plan): the project keeps citing [ZDG]. Where information comes from does not matter; nobody's text or code is copied. |
 | Q2 ● | U-5400: processor mode, address-space layout, instruction set (ARM or Thumb) and float ABI of an applet. |
 | Q3 ● | U-5401, U-5402: core revision and clock chain of the chip. |
 | Q4 ● | U-5410, U-5411, U-5412: byte layout of the module and of the module information file; what the signature and licence checks cover. |

@@ -11,6 +11,7 @@ description = "Nintendo 64 board hardware modules for TopEmu"
 workspace = true
 
 [dependencies]
+top-rdp = { path = "../top-rdp" }
 top-state = { path = "../top-state" }
 
 [package.metadata.top-arch]

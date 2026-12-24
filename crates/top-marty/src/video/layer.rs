@@ -33,6 +33,15 @@ impl Format {
         }
     }
 
+    /// Whole bytes in a number of pixels.
+    pub(crate) const fn bytes(self, pixels: u32) -> u32 {
+        match self {
+            Self::Four => pixels / 2,
+            Self::Eight => pixels,
+            Self::Sixteen => pixels * 2,
+        }
+    }
+
     /// Pixels in a number of bytes.
     const fn pixels(self, bytes: u32) -> u32 {
         match self {

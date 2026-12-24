@@ -11,7 +11,7 @@
 //! `0xFF000000–0xFFFFFFFF`. The same registers answer in area 7 at
 //! `0x1F000000–0x1FFFFFFF` when that address is reached through the MMU
 //! (\[2] MMU chapter; medium). This module is a map: constants and bit-field
-//! masks. No register behaviour is implemented here yet.
+//! masks. The behaviour is in the module of each block.
 //!
 //! # Register map
 //!
@@ -85,8 +85,8 @@
 //! - U-5203 — the version register value and SH7091 differences.
 //! - Which of the P4 registers answer through the area 7 mirror with the
 //!   MMU off (the manual restricts area 7 access; not transcribed).
-//! - Reset values of the BSC and CPG registers on the console (pin-strapped
-//!   mode pins decide FRQCR; board crate).
+//! - The levels of the mode pins on the console, which decide the reset values
+//!   of FRQCR, BCR1 and BCR2 (board crate).
 //!
 //! # References
 //!

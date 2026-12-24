@@ -57,7 +57,7 @@
 //! - U-5200.
 //! - PTEH.VPN, which address errors and TLB faults also write, belongs to
 //!   the MMU and is not modelled here.
-//! - Cycle counts: [`crate::decode::Entry::issue`] is not filled yet.
+//! - Cycle counts: [`Cpu::step`] does not add up [`crate::timing`] yet.
 //! - FIPR, FTRV, FSCA and FSRRA are not implemented;
 //!   [`Event::Unimplemented`] reports them.
 //!
