@@ -14,8 +14,8 @@ use crate::{
 };
 
 /// How a family prepares one of its entries. It runs on the loading thread,
-/// reads what it needs from the settings and folders, and returns a game whose
-/// locator is the entry's id.
+/// reads what it needs from the settings and folders. The game gets the entry's
+/// id as its locator, whatever the family put there.
 pub(crate) type Start = fn(&Config, &Folders, &Entry) -> Result<Staged, Refusal>;
 
 /// One title of the build.

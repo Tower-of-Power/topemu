@@ -1731,6 +1731,8 @@ pub(crate) fn stage_located(
         return Err(Refusal::of(locator.clone(), None, problem));
     };
     let mut staged = (entry.start)(config, folders, entry)?;
+    // The marks are stored under it, so it is not left to the family.
+    staged.locator = locator.clone();
     staged.trace = trace.clone();
     Ok(staged)
 }

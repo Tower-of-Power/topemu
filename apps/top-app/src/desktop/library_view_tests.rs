@@ -1012,13 +1012,12 @@ fn every_listed_game_has_a_system_and_a_played_one_moves_to_its_own() {
 fn start_test_card(
     config: &top_runtime::config::Config,
     folders: &crate::folders::Folders,
-    entry: &crate::library::built_in::Entry,
+    _: &crate::library::built_in::Entry,
 ) -> Result<crate::launch::Staged, crate::launch::Refusal> {
     let unused = top_content::Source::file("no-such-file.md");
     let cartridge = synthetic_cartridge();
-    let mut staged = crate::launch::stage_bytes(config, folders, unused, cartridge, None)?;
-    staged.locator = entry.id.into();
-    Ok(staged)
+    // The loader replaces this locator with the entry's.
+    crate::launch::stage_bytes(config, folders, unused, cartridge, None)
 }
 
 fn refuse_test_card(
