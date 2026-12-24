@@ -262,6 +262,7 @@ fn line_text(line: &ConsoleLine) -> String {
         DomainId::A7800 => "Atari 7800 ticks",
         DomainId::Odyssey2 => "Odyssey² ticks",
         DomainId::Gamecom => "Game.com ticks",
+        DomainId::Psx => "PlayStation ticks",
         _ => "MD ticks",
     };
     format!("[{} {unit}] {}", line.at.edge, line.text)
