@@ -1,0 +1,438 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Intellivision host session: one field per frame, two hand controllers and
+//! state files at a cut (ADR-0045, ADR-0050).
+//!
+//! The first field after power-on is short, because a field ends below the
+//! picture and the console starts at the interrupt (`top-machine-intv` note
+//! 9). It counts as incomplete.
+
+use alloc::{boxed::Box, vec, vec::Vec};
+use core::num::{NonZeroU16, NonZeroU64};
+
+use top_core::{
+    Play, Slot, System, av,
+    intv::{
+        BoardProfile, Cartridge, Contacts, FIELD_LINES, FIRST_RASTER, Firmware, Intellivision,
+        IntellivisionExt, LINE_CODES, Machine, PowerOnError,
+    },
+};
+use top_host_api::{
+    AvInfo, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs, FrameRef, HostEvent,
+    HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap,
+    OptionCategory, OptionDef, OptionSet, PcmBatch, PortDevice, PortSet, Probe, Ratio, ResetKind,
+    RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink, StateSource,
+    StateToken, Time, VideoOut,
+};
+use top_state::file::{self, Directory};
+
+use crate::{
+    Capture, FrameDigests, Surface,
+    state::{file_error, positional_error},
+    system::{SAMPLE_RATE, stopped},
+    video::STIC_NTSC,
+};
+
+mod input;
+#[cfg(test)]
+mod tests;
+
+pub use input::INTV_HAND;
+
+const MAGIC: &[u8; 8] = b"TOPINTV\x01";
+const LINE_TICKS: NonZeroU16 = NonZeroU16::new(10_260).unwrap();
+const LINES: NonZeroU16 = NonZeroU16::new(FIRST_RASTER + FIELD_LINES).unwrap();
+const FIELD_TICKS: NonZeroU64 = NonZeroU64::new(262 * 10_260).unwrap();
+const PIXEL_TICKS: usize = 45;
+const PCM_RATE: Ratio = Ratio {
+    numerator: SAMPLE_RATE as u64,
+    denominator: NonZeroU64::MIN,
+};
+const HZ: NonZeroU64 = NonZeroU64::new(161_079_525).unwrap();
+/// Shape of the 189 by 240 pixels. A pixel is one period of the colour
+/// subcarrier wide, which is 12/7 of its height.
+const ASPECT: Ratio = Ratio {
+    numerator: 27,
+    denominator: NonZeroU64::new(20).unwrap(),
+};
+
+const CAPS: SessionCaps = SessionCaps {
+    probe: false,
+    layers: false,
+    timestamped_input: false,
+    managed_states: false,
+    determinism_claim: true,
+    preserves_state_on_load_failure: true,
+};
+
+/// Everything a console starts from. The console does nothing without its
+/// firmware.
+pub struct IntvBoot {
+    pub profile: BoardProfile,
+    pub firmware: Firmware,
+    pub cartridge: Option<Cartridge>,
+}
+
+/// A running console.
+pub struct IntvSession {
+    system: System<Intellivision>,
+    recovery: Box<Slot<Machine>>,
+    instance: NonZeroU64,
+    capture: Capture,
+    surface: Surface,
+    /// Whether the surface holds a field of the present timeline.
+    shown: bool,
+    digests: Option<FrameDigests>,
+    /// Contacts the host holds, left hand controller first. The pad and the
+    /// keypad arrive as separate events and share one unit.
+    input: [Contacts; 2],
+    devices: Vec<PortDevice>,
+    info: CoreInfo,
+}
+
+impl IntvSession {
+    /// Power the console on.
+    ///
+    /// # Errors
+    /// Refuses a profile that cannot run yet and firmware that is missing or
+    /// of the wrong size.
+    pub fn boot(boot: IntvBoot, instance: NonZeroU64) -> Result<Self, PowerOnError> {
+        let IntvBoot {
+            profile,
+            firmware,
+            cartridge,
+        } = boot;
+        let system = Intellivision::power_on(profile, firmware, cartridge, instance)?;
+        let mut surface = Surface::new(LINE_TICKS, LINES, ASPECT);
+        surface.set_native_aperture(PIXEL_TICKS, PIXEL_TICKS * LINE_CODES);
+        surface.start_grid(PIXEL_TICKS);
+        surface.set_rectangle(
+            0..PIXEL_TICKS * LINE_CODES,
+            FIRST_RASTER..FIRST_RASTER + FIELD_LINES,
+        );
+        let lines = usize::from(FIELD_LINES);
+        Ok(Self {
+            recovery: Box::new(system.slot()),
+            system,
+            instance,
+            capture: Capture::with_capacity(lines, lines, lines * LINE_CODES),
+            surface,
+            shown: false,
+            digests: None,
+            input: [Contacts::RELEASED; 2],
+            devices: input::devices(),
+            info: CoreInfo {
+                name: "TopEmu Intellivision".into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+                build_id: env!("CARGO_PKG_VERSION").into(),
+                systems: vec!["Intellivision".into()],
+                content_types: vec!["int".into(), "bin".into(), "rom".into()],
+            },
+        })
+    }
+
+    #[must_use]
+    pub const fn cut(&self) -> Time {
+        self.system.cut()
+    }
+
+    #[must_use]
+    pub const fn ticks_per_second() -> NonZeroU64 {
+        HZ
+    }
+
+    #[must_use]
+    pub const fn system(&self) -> &System<Intellivision> {
+        &self.system
+    }
+
+    /// Digests of the last field, if it was complete.
+    #[must_use]
+    pub const fn digests(&self) -> Option<FrameDigests> {
+        self.digests
+    }
+
+    /// The last picture of the present timeline.
+    #[must_use]
+    pub fn retained_picture(&self) -> Option<FrameRef<'_>> {
+        let (info, ..) = self.capture.view.as_ref().filter(|_| self.shown)?;
+        Some(self.surface.frame(info))
+    }
+
+    /// Run to the next field boundary. A field entered at a restored cut
+    /// that is not a boundary comes out incomplete.
+    fn run_field(&mut self) -> Result<(), top_host_api::StopReason> {
+        let from = self.cut();
+        self.digests = None;
+        self.capture.view = None;
+        self.shown = false;
+        let Some(field) = self.system.intv_field_target() else {
+            return Err(stopped(from, from));
+        };
+        let pcm = &mut self.capture.pcm;
+        pcm.first = self.system.intv_audio_position();
+        pcm.frames.clear();
+        pcm.complete = true;
+        let mut writer = av::FieldWriter::new(
+            &mut self.capture.lines,
+            &mut self.capture.spans,
+            &mut self.capture.codes,
+        );
+        let outcome = self.system.run_intv_with_output(
+            &mut Play,
+            field.target,
+            &mut self.recovery,
+            &mut av::AvSink {
+                video: &mut writer,
+                audio: pcm,
+            },
+        );
+        if outcome != top_core::RunOutcome::Reached(field.target) {
+            return Err(stopped(self.system.cut(), field.target));
+        }
+        let Some(captured) = self.system.intv_finish_field(field, writer) else {
+            return Err(stopped(self.system.cut(), field.target));
+        };
+        let position = self.system.intv_audio_position();
+        pcm.complete &= pcm.first + pcm.frames.len() as u64 == position;
+        self.digests = captured
+            .digest()
+            .filter(|_| captured.info.complete)
+            .zip(pcm.digest())
+            .map(|(vid2, aud1)| FrameDigests { vid2, aud1 });
+        self.capture.projected.clear();
+        let info = crate::project(&captured, &mut self.capture.projected);
+        self.capture.view = Some((info, captured.spans.len(), captured.codes.len()));
+        Ok(())
+    }
+
+    /// Forget what belongs to the timeline that was left.
+    fn after_restore(&mut self) {
+        self.capture.view = None;
+        self.shown = false;
+        self.digests = None;
+        self.surface.clear();
+    }
+
+    /// Encode the machine for a file.
+    ///
+    /// # Errors
+    /// Refuses contexts other than a file or this build.
+    pub fn save_bytes(&self, context: StateContext) -> Result<Vec<u8>, StateError> {
+        check_context(context)?;
+        let mut scratch = self.system.state_scratch();
+        let (bound, _) = self
+            .system
+            .intv_file_requirements(&mut scratch)
+            .map_err(file_error)?;
+        let mut bytes = MAGIC.to_vec();
+        bytes.resize(MAGIC.len() + bound, 0);
+        let len = self
+            .system
+            .intv_save_file(&mut bytes[MAGIC.len()..], &mut scratch)
+            .map_err(file_error)?;
+        bytes.truncate(MAGIC.len() + len);
+        Ok(bytes)
+    }
+
+    /// Replace the machine with a saved one of the same launch. The machine
+    /// is left alone if the state is refused.
+    ///
+    /// # Errors
+    /// Refuses foreign or damaged states and unsupported contexts.
+    pub fn load_bytes(&mut self, context: StateContext, bytes: &[u8]) -> Result<(), StateError> {
+        check_context(context)?;
+        let bytes = bytes.strip_prefix(MAGIC).ok_or(StateError::Incompatible)?;
+        if file::image_epoch(bytes).map_err(file_error)? != self.system.behaviour_epoch() {
+            return Err(StateError::Incompatible);
+        }
+        let mut scratch = self.system.state_scratch();
+        let (_, chunks) = self
+            .system
+            .intv_file_requirements(&mut scratch)
+            .map_err(file_error)?;
+        let mut directory = Directory::try_new(chunks).map_err(file_error)?;
+        self.system
+            .intv_load_file(bytes, &mut scratch, &mut directory)
+            .map_err(file_error)?;
+        self.after_restore();
+        Ok(())
+    }
+
+    /// Hash of the machine at its cut.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine.
+    pub fn state_hash(&mut self) -> Result<top_state::StateHash, StateError> {
+        let (mut scratch, mut cache) = self.system.hash_tools();
+        self.system
+            .state_hash(&mut scratch, &mut cache)
+            .map_err(positional_error)
+    }
+}
+
+const fn check_context(context: StateContext) -> Result<(), StateError> {
+    match context {
+        StateContext::File | StateContext::SameBinary | StateContext::SameInstance => Ok(()),
+        StateContext::Netplay | StateContext::SameInstanceManaged => Err(StateError::Unsupported),
+    }
+}
+
+impl CoreSession for IntvSession {
+    fn info(&self) -> &CoreInfo {
+        &self.info
+    }
+
+    fn caps(&self) -> &SessionCaps {
+        &CAPS
+    }
+
+    fn av_info(&self) -> AvInfo {
+        let (width, height) = (self.surface.width(), self.surface.height());
+        AvInfo {
+            width,
+            height,
+            max_width: width,
+            max_height: height,
+            aspect: self.surface.aspect(),
+            fps: Ratio {
+                numerator: HZ.get(),
+                denominator: FIELD_TICKS,
+            },
+            sample_rate: PCM_RATE,
+        }
+    }
+
+    fn options(&mut self) -> &mut dyn OptionSet {
+        self
+    }
+
+    fn ports(&mut self) -> &mut dyn PortSet {
+        self
+    }
+
+    fn media(&mut self) -> Option<&mut dyn MediaControl> {
+        None
+    }
+
+    fn memory(&self) -> &dyn MemoryMap {
+        self
+    }
+
+    fn levels(&self) -> Option<&[Level]> {
+        None
+    }
+
+    /// Input acts at the cut; the machine takes no later timestamp.
+    fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
+        let cut = self.cut();
+        match event.at {
+            Some(at) if at.domain != cut.domain => return Err(EventError::Unsupported),
+            Some(at) if at.edge < cut.edge => return Err(EventError::Past),
+            Some(at) if at.edge > cut.edge => return Err(EventError::Unsupported),
+            _ => {}
+        }
+        match event.kind {
+            HostEventKind::Reset(kind) => self.reset(kind),
+            kind => self.controller_event(&kind),
+        }
+    }
+
+    fn run_frame<'frame>(
+        &'frame mut self,
+        ctl: RunControl,
+        out: &mut FrameOutputs<'_, 'frame>,
+    ) -> RunOutcome {
+        out.video = VideoOut::None;
+        if let Err(stop) = self.run_field() {
+            return RunOutcome::Stopped(stop);
+        }
+        let shown = ctl.phase != ExecutionPhase::Speculative;
+        if ctl.video
+            && shown
+            && let Some(field) = self.capture.field()
+        {
+            self.surface.resolve(&field, STIC_NTSC);
+            self.shown = true;
+        }
+        if ctl.audio && shown && self.capture.pcm.complete {
+            out.audio.push(PcmBatch {
+                first: self.capture.pcm.first,
+                rate: PCM_RATE,
+                frames: &self.capture.pcm.frames,
+            });
+        }
+        out.video = self
+            .retained_picture()
+            .map_or(VideoOut::None, VideoOut::Software);
+        RunOutcome::FrameDone
+    }
+
+    fn save_state(
+        &mut self,
+        ctx: StateContext,
+        sink: &mut dyn StateSink,
+    ) -> Result<StateToken, StateError> {
+        sink.write(&self.save_bytes(ctx)?)?;
+        Ok(StateToken::Unmanaged)
+    }
+
+    fn load_state(&mut self, ctx: StateContext, src: StateSource<'_>) -> Result<(), StateError> {
+        let StateSource::Bytes(bytes) = src else {
+            return Err(StateError::Unsupported);
+        };
+        self.load_bytes(ctx, bytes)
+    }
+
+    fn release_state(&mut self, _: StateToken) {}
+
+    /// The reset button, and the power switch with the cartridge left in.
+    fn reset(&mut self, kind: ResetKind) -> Result<(), EventError> {
+        match kind {
+            ResetKind::Soft => self.system.intv_reset().map_err(|_| EventError::Refused),
+            ResetKind::PowerOn => {
+                self.system = Intellivision::power_cycle(&self.system, self.instance)
+                    .map_err(|_| EventError::Refused)?;
+                *self.recovery = self.system.slot();
+                self.input = [Contacts::RELEASED; 2];
+                self.after_restore();
+                Ok(())
+            }
+        }
+    }
+
+    fn integrity(&self) -> IntegrityReport {
+        IntegrityReport::default()
+    }
+
+    fn probe(&mut self) -> Option<&mut dyn Probe> {
+        None
+    }
+
+    fn layers(&mut self) -> Option<&mut dyn LayerTap> {
+        None
+    }
+}
+
+impl OptionSet for IntvSession {
+    fn categories(&self) -> &[OptionCategory] {
+        &[]
+    }
+
+    fn schema(&self) -> &[OptionDef] {
+        &[]
+    }
+
+    fn value(&self, _: &str) -> Option<&str> {
+        None
+    }
+}
+
+impl MemoryMap for IntvSession {
+    fn descriptors(&self) -> &[MemoryDescriptor] {
+        &[]
+    }
+
+    fn view(&self, _: usize) -> Option<&[u8]> {
+        None
+    }
+}

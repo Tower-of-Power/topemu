@@ -113,7 +113,7 @@ fn priority_of_the_switches() {
         (EN, GAIN_TABLE[20]),
         (EN | C32, MINUS_32_DB),
         (EN | C0, UNITY),
-        (EN | C0 | C32, UNITY),
+        (EN | C0 | C32, MINUS_32_DB),
     ];
     for (switches, gain) in cases {
         set(&mut chip, 0, switches, 20);
@@ -173,12 +173,19 @@ fn switches_written_for_one_channel_leave_the_others_alone() {
 }
 
 #[test]
-fn a_control_write_takes_effect_with_the_next_data_write() {
+fn a_control_write_acts_without_a_data_write() {
     let mut chip = Mb87078::new();
+    set(&mut chip, 2, EN, 20);
     chip.write(Register::Control, 2);
-    assert_eq!(chip.gain(Channel::Ch2), UNITY);
-    chip.write(Register::Data, 0);
     assert_eq!(chip.gain(Channel::Ch2), 0);
+    assert_eq!(chip.read(Register::Control), 0xc0 | 2);
+    // The code of the channel is still there when it is enabled again.
+    chip.write(Register::Control, 2 | EN);
+    assert_eq!(chip.gain(Channel::Ch2), GAIN_TABLE[20]);
+    // The switches stay with later data writes.
+    chip.write(Register::Control, 2 | EN | C32);
+    chip.write(Register::Data, 30);
+    assert_eq!(chip.gain(Channel::Ch2), MINUS_32_DB);
 }
 
 #[test]
@@ -188,8 +195,8 @@ fn read_back_of_both_registers() {
     set(&mut chip, 2, C32, 0x2a);
     assert_eq!(chip.read(Register::Data), 0xc0 | 0x2a);
     assert_eq!(chip.read(Register::Control), 0xc0 | C32 | 2);
-    // Selecting a channel shows what that channel holds.
-    chip.write(Register::Control, 1);
+    // Selecting a channel shows its code and the switches just written.
+    chip.write(Register::Control, 1 | EN | C0);
     assert_eq!(chip.read(Register::Data), 0xc0 | 0x15);
     assert_eq!(chip.read(Register::Control), 0xc0 | EN | C0 | 1);
 }
@@ -245,7 +252,6 @@ fn state_round_trip_and_validation() {
 
     let bad = [
         State { select: 4, ..saved },
-        State { held: 1, ..saved },
         State {
             code: [0, 0, 0, 0x40],
             ..saved

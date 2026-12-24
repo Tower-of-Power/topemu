@@ -84,6 +84,11 @@ pub use debug::writers::PhysicalWriters;
 pub use debug::ym2610::{cartridge_ym2610_vgm_capture, cartridge_ym2610_view};
 pub use debug::{DebugSession, M68K, M68K_SPACE, PaletteEdit, PauseHandle, VDP, Z80, Z80_SPACE};
 mod effects;
+pub mod gamecom;
+pub use gamecom::{
+    GAMECOM_FIELD_TICKS, GAMECOM_MODEL_KEY, GAMECOM_PALETTE_KEY, GamecomBootError, GamecomFirmware,
+    GamecomMovie, GamecomPalette, GamecomSession, gamecom_option_schema,
+};
 pub mod gb;
 pub mod gb_pair;
 pub mod gb_quad;
@@ -95,6 +100,8 @@ pub use gg_pair::{GG_AUDIO_FOCUS_KEY, GgPairSession, GgSeatDigests};
 mod cd_rewind;
 pub mod coleco;
 pub use coleco::ColecoSession;
+pub mod intv;
+pub use intv::IntvSession;
 mod hd;
 pub mod odyssey2;
 pub use odyssey2::Odyssey2Session;
@@ -146,6 +153,7 @@ pub use md_replay::{MdFirmwareIdentity, MediumIdentity};
 pub mod mld;
 pub use mld::MldSession;
 pub mod nes;
+pub mod odyssey;
 pub mod pcfx;
 pub use nes::{
     ApuDebugSnapshot, ApuDmcView, ApuEnvelopeView, ApuFrameCounterView, ApuNoiseView, ApuPulseView,

@@ -3,18 +3,19 @@
 
 use top_ppc::mmu::{PTE_C, PTE_R, compare_word};
 use top_ppc::reg::{fpscr, msr};
-use top_ppc::{Cpu, CpuState, Registers, Tlb};
+use top_ppc::{Cpu, CpuState, Registers, Tlb, Transfer};
 use top_state::{StateError, Stateful};
 
 use super::{Machine, d, x};
 
-fn save(cpu: &Cpu) -> CpuState {
+pub(super) fn save(cpu: &Cpu) -> CpuState {
     let mut state = CpuState {
         revision: 0,
         reg: Registers::reset(),
         itlb: Tlb::new(),
         dtlb: Tlb::new(),
         lines: Cpu::new(0).lines,
+        transfer: Transfer::IDLE,
     };
     cpu.save_scalars(&mut state);
     state

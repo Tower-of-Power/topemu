@@ -11,6 +11,9 @@
 //! of the stall of a line fill, in processor clocks around the memory time:
 //! 7 or 8 for a data line and 13 or 14 for an instruction line (`official`
 //! \[1] tables 11-1 and 11-2). The memory time on this board is U-5103.
+//!
+//! [`crate::Cpu::part`] makes at most one request, so that other devices can
+//! use memory between two requests of one instruction.
 
 /// Bytes of an instruction cache line (`official` \[1] ch. 11).
 pub const INSTRUCTION_LINE: u32 = 32;
@@ -84,9 +87,12 @@ pub trait Bus {
     }
 }
 
-/// The bus during one step, with the clocks spent waiting for it.
+/// The bus during one part of an instruction, with the clocks spent waiting
+/// for it.
 pub(crate) struct Port<'a, B> {
     bus: &'a mut B,
+    /// The one request of this part was made.
+    pub used: bool,
     pub clocks: u32,
     /// The step used the data cache.
     pub data_cache: bool,
@@ -98,6 +104,7 @@ impl<'a, B: Bus> Port<'a, B> {
     pub const fn new(bus: &'a mut B) -> Self {
         Self {
             bus,
+            used: false,
             clocks: 0,
             data_cache: false,
             stored: false,
@@ -105,6 +112,8 @@ impl<'a, B: Bus> Port<'a, B> {
     }
 
     fn spend(&mut self, access: Access, physical: u32) {
+        debug_assert!(!self.used, "a part makes one request");
+        self.used = true;
         self.clocks = self
             .clocks
             .saturating_add(self.bus.clocks(access, physical));

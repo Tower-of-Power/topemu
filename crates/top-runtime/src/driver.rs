@@ -1250,6 +1250,9 @@ impl Driver<'_> {
             Command::JagKeypad { port, keys } => {
                 self.update_input(|input| input.set_jag_keys(port, keys));
             }
+            Command::Odyssey2Keyboard(keys) => {
+                self.update_input(|input| input.set_odyssey2_keys(keys));
+            }
             Command::A5200Sticks(sticks) => {
                 self.update_input(|input| input.set_a5200_sticks(sticks));
             }
@@ -1877,6 +1880,7 @@ impl Driver<'_> {
             input.set_keyboard_capacity(keyboard_capacity(&mut *self.session, devices));
             input.observe_console(self.session.console_switches());
             input.observe_a7800(self.session.a7800_observed());
+            input.observe_contact_pointer(self.session.contact_pointer());
             let mut recorder = self.movie.recorder();
             if let Err(error) = input.latch(self.field, cut, devices, |event| {
                 if let Some(recorder) = &mut recorder {
@@ -2610,6 +2614,7 @@ pub(crate) fn live_status(session: &mut dyn RuntimeSession, status: &Status) -> 
         jag_load: session.jag_load(),
         port_one_device: session.port_one_device(),
         port_two_device: session.port_two_device(),
+        contact_pointer: session.contact_pointer(),
         console: session.console_switches(),
         a7800_console: session.a7800_observed().map(|seen| seen.console),
         tape: session.tape(),

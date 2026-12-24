@@ -42,7 +42,7 @@ impl Values<'_> {
     }
 
     /// The first value as an enumerant.
-    fn enumerant(self) -> Option<u32> {
+    pub(crate) fn enumerant(self) -> Option<u32> {
         let value = match self {
             Self::Fixed(v) => *v.first()?,
             Self::Float(v) => to_int(*v.first()?)?,

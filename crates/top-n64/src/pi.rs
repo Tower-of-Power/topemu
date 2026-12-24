@@ -231,8 +231,9 @@ impl Pi {
     /// Writes a register by its index. A write to a length register starts a
     /// transfer, whose blocks [`Pi::block`] moves.
     ///
-    /// A write other than to the status during a transfer changes nothing
-    /// and sets the error bit (`doc-recalled` \[5]).
+    /// A write other than to the status while a transfer or a processor write
+    /// is on the bus changes nothing and sets the error bit (`reference`
+    /// \[10]; \[5] names the bit only).
     pub fn write(&mut self, index: u32, value: u32) -> Interrupt {
         if index == Register::Status as u32 {
             if value & status::RESET != 0 {
@@ -246,7 +247,7 @@ impl Pi {
                 Interrupt::Unchanged
             };
         }
-        if self.remaining != 0 {
+        if self.remaining != 0 || self.io_busy {
             self.error = true;
             return Interrupt::Unchanged;
         }

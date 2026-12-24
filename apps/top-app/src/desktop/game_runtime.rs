@@ -883,6 +883,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         top_content::Family::S32x
                             | top_content::Family::Atari5200
                             | top_content::Family::Lynx
+                            | top_content::Family::Gamecom
                             | top_content::Family::GameBoyAdvance
                             | top_content::Family::Snes
                             | top_content::Family::Nes
@@ -890,6 +891,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             | top_content::Family::PcEngine
                             | top_content::Family::SuperGrafx
                             | top_content::Family::Jaguar
+                            | top_content::Family::Odyssey2
                     ) =>
             {
                 (Command::RunField, None)
@@ -1047,21 +1049,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::ToggleKeypad
             | ShellCommand::OpenKeypadForPad
             | ShellCommand::CalibrateStick => {
-                let a5200 = game.a5200.is_some();
-                if !a5200 && game.family != top_content::Family::Jaguar {
+                let Some((kind, ..)) = game.keypad() else {
                     return Ok(());
-                }
+                };
                 let Some(top_ui::keypad::KeypadAction::Keys { port, keys }) =
                     self.a5200.command(&command)
                 else {
                     return Ok(());
                 };
-                let command = if a5200 {
-                    Command::A5200Keypad { port, keys }
-                } else {
-                    Command::JagKeypad { port, keys }
-                };
-                (command, None)
+                (super::a5200::keys_command(kind, port, keys), None)
             }
             ShellCommand::OpenNeoGeoManager => {
                 self.neogeo_manager.open();

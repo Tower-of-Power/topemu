@@ -50,3 +50,23 @@ fn exponentials() {
     let nan = wide(f32::NAN).exp().round();
     assert_eq!(clamp01(nan), F_ZERO);
 }
+
+#[test]
+fn floors() {
+    for (x, whole, fraction) in [
+        (2.75, 2, 0.75),
+        (-2.75, -3, 0.25),
+        (3.0, 3, 0.0),
+        (-3.0, -3, 0.0),
+        (0.5, 0, 0.5),
+        (1.5, 1, 0.5),
+        // Too close to 1 for the fraction: the next integer.
+        (-1.0e-30, 0, 0.0),
+        (1.0e30, i64::MAX, 0.0),
+        (f32::INFINITY, i64::MAX, 0.0),
+        (f32::NAN, i64::MIN, 0.0),
+    ] {
+        let (got, rest) = wide(x).floor();
+        assert_eq!((got, rest.round()), (whole, f32::to_bits(fraction)), "{x}");
+    }
+}

@@ -11,8 +11,13 @@ description = "Magnavox Odyssey (1972) machine assembly for TopEmu"
 workspace = true
 
 [dependencies]
+sha2 = { version = "0.10", default-features = false }
+top-bus = { path = "../top-bus" }
+top-core = { path = "../top-core", default-features = false }
 top-odyssey = { path = "../top-odyssey" }
+top-state = { path = "../top-state" }
+top-time = { path = "../top-time" }
 
 [package.metadata.top-arch]
 layer = "machine"
-deps = ["top-odyssey"]
+deps = ["top-core", "top-odyssey"]

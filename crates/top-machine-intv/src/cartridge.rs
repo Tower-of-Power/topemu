@@ -87,6 +87,17 @@ fn word(block: &MemBlock, index: usize) -> Option<u16> {
 }
 
 impl Cartridge {
+    /// The same cartridge with its power-on contents.
+    #[must_use]
+    pub(crate) fn replugged(&self) -> Self {
+        match &self.kind {
+            Kind::Mapped { map, image } => {
+                Self::new(map.clone(), image.clone()).expect("the map fitted before")
+            }
+            Kind::Intellicart(memory) => Self::from_intellicart((**memory).clone()),
+        }
+    }
+
     /// Builds a cartridge from a map and its image.
     ///
     /// # Errors

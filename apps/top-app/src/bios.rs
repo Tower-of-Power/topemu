@@ -996,6 +996,8 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         .into_iter()
         .any(|slot| key == slot.key()),
         System::Lynx => key == Slot::LynxBoot.key(),
+        System::Gamecom => key == Slot::GamecomInternal.key() || key == Slot::GamecomSystem.key(),
+        System::Odyssey2 => key.starts_with("odyssey2-"),
         System::Jaguar => jag::Slot::from_key(key).is_some_and(jag::Slot::cartridge),
         System::JaguarCd => jag::Slot::from_key(key).is_some_and(jag::Slot::disc),
         System::PcEngineLd => key == pceld::BIOS,
@@ -1075,6 +1077,20 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
         Slot::LynxBoot => (
             "Atari Lynx boot ROM",
             "Required for stock Atari Lynx cartridges.",
+        ),
+        Slot::GamecomInternal => ("Game.com internal ROM", "Needed to run Game.com games."),
+        Slot::GamecomSystem => ("Game.com system ROM", "Needed to run Game.com games."),
+        Slot::Odyssey2Firmware => (
+            "Odyssey² / Videopac G7000 firmware",
+            "Required 1,024-byte processor ROM of the Odyssey², the Videopac G7000 and the Brazilian Odyssey.",
+        ),
+        Slot::C52Firmware => (
+            "Videopac C52 firmware",
+            "Required 1,024-byte processor ROM of the Philips C52.",
+        ),
+        Slot::Odyssey2Characters => (
+            "Odyssey² / Videopac character ROM",
+            "Required 512-byte character ROM of the video chip, for every Odyssey² and Videopac.",
         ),
         Slot::GbaBios => (
             "Game Boy Advance BIOS",

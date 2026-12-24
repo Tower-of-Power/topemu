@@ -22,11 +22,13 @@
 //! another family's savestate identity.
 //!
 //! This crate is a skeleton: the programming model and cache
-//! ([`state`]), the first decode stage ([`decode`]), the indexed
-//! addressing extension words ([`ext`]) and the exception vectors and
-//! frames ([`exception`]). Execution, the bus contract and timing are
-//! tickets C-2 to C-21 of the plan; no bus trait is named yet because
-//! the 32-bit contract is an open foundation (KERNEL-GAP 2).
+//! ([`state`]), the decoder of the first word ([`decode`]) and of the
+//! words that select an operation ([`second`]), the indexed addressing
+//! extension words ([`ext`]) and the exception vectors and frames
+//! ([`exception`]). Execution, the bus contract and timing are tickets C-3
+//! to C-21 of the plan. There is no shared bus trait: the processor runs
+//! for a number of clocks, keeps its open transfer as saved data, and the
+//! machine crate arbitrates (ADR-0057 section 5).
 //!
 //! # Register model
 //!
@@ -67,6 +69,7 @@
 //!
 //! - `U-4908`: instruction timing against Chip RAM slot arbitration.
 //! - `U-4960`: reserved values in a full extension word.
+//! - `U-4965`: ones in the reserved bits of a second word.
 //!
 //! # References
 //!
@@ -87,6 +90,7 @@ pub mod decode;
 pub mod ea;
 pub mod exception;
 pub mod ext;
+pub mod second;
 pub mod state;
 
 #[cfg(test)]

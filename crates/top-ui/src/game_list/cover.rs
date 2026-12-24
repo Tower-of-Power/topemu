@@ -65,6 +65,8 @@ impl BoxAspect {
             | System::Atari7800
             | System::Atari5200
             | System::Atari8Bit
+            | System::Gamecom
+            | System::Odyssey2
             | System::GameBoy
             | System::GameBoyColor
             | System::Gba
@@ -109,6 +111,8 @@ fn system_of(system: &str) -> Option<System> {
         "Atari 7800" | "Atari - 7800" => System::Atari7800,
         "Atari 5200" | "Atari - 5200" => System::Atari5200,
         "Atari XEGS" | "Atari 8-bit" | "Atari - 8-bit" => System::Atari8Bit,
+        "Game.com" | "Tiger - Game.com" => System::Gamecom,
+        "Odyssey² / Videopac" | "Magnavox / Philips - Odyssey² / Videopac" => System::Odyssey2,
         "Game Boy" | "GB" => System::GameBoy,
         "Game Boy Color" | "GBC" => System::GameBoyColor,
         "Game Boy Advance" | "GBA" => System::Gba,
@@ -488,6 +492,7 @@ mod tests {
             System::Atari2600,
             System::Atari7800,
             System::Atari5200,
+            System::Odyssey2,
             System::GameBoy,
             System::GameBoyColor,
             System::Gba,
@@ -504,6 +509,7 @@ mod tests {
             System::MegaLd,
             System::Jaguar,
             System::JaguarCd,
+            System::Gamecom,
             System::All,
         ] {
             assert_eq!(BoxAspect::of(system), BoxAspect::Standard, "{system:?}");

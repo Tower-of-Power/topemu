@@ -137,6 +137,5 @@ pub mod spot;
 pub mod timing;
 pub mod video;
 
-/// Proposed family machine tag for chunked state files. The architecture
-/// guardian confirms it at integration (plan ticket K0).
+/// Family machine tag of state files (ADR-0047 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"ODY1";

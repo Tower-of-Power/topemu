@@ -117,6 +117,10 @@ pub struct ShellStatus<'a> {
     pub rewind_seconds: Option<f64>,
     pub rewind_memory_limited: bool,
     pub rewinding: bool,
+    /// Time was just locked and the games are not yet where they were
+    /// (`top_runtime::bench::BenchState::rejoining`). What moves, saves or
+    /// loads them is dimmed.
+    pub rejoining: bool,
     /// Outer option is active, inner option is the configured cap.
     pub fast_forward: Option<Option<u32>>,
     /// The current answer from the session's debugger probe.

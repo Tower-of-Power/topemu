@@ -42,9 +42,9 @@
 //!
 //! # Not here yet
 //!
-//! Host input at a chosen tick, debugger stops and bus events, 48 kHz
-//! sound, and keeping the extended RAM between sessions. The caller checks
-//! the firmware digests.
+//! Debugger stops and bus events, and keeping the extended RAM between
+//! sessions (U-4451). The session checks the firmware digests and makes the
+//! 48 kHz sound.
 //!
 //! # Known unknowns
 //!
@@ -79,7 +79,7 @@ pub use top_gamecom::{
     board::{FirmwareError, Unsupported},
     cartridge::{Cartridge, CartridgeError},
     input::{Inputs, Key, Pointer, STYLUS_DOWN},
-    profile::{FIRMWARE, Model},
+    profile::{FIRMWARE, Firmware, FirmwareRole, Model},
 };
 pub use top_sm8521::{lcd::ROWS, sound::MAX_LEVEL};
 

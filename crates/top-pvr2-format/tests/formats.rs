@@ -133,7 +133,7 @@ fn parameter_control_word() {
     assert!(pcw.group_enable() && pcw.gouraud() && pcw.uv16());
     assert_eq!((pcw.strip_len(), pcw.user_clip()), (6, UserClip::Inside));
     assert_eq!(pcw.col_type(), ColType::Packed);
-    assert_eq!(VertexKind::select(pcw), Some(VertexKind::P4));
+    assert_eq!(VertexKind::select(pcw), VertexKind::P4);
     // Vertex with end of strip.
     assert_eq!(Pcw(0xF000_0000).para_type(), ParaType::Vertex);
     assert!(Pcw(0xF000_0000).end_of_strip());
@@ -144,20 +144,21 @@ fn parameter_control_word() {
 fn layouts_for_every_control_combination() {
     for bits in 0..0x80 {
         let pcw = Pcw(0x8000_0000 | bits);
-        let floating_volumes = pcw.volume() && pcw.col_type() == ColType::Floating;
-        let vertex = VertexKind::select(pcw);
-        assert_eq!(vertex.is_none(), floating_volumes, "{bits:02X}");
-        assert_eq!(PolygonKind::select(pcw).is_none(), floating_volumes);
-        if let Some(kind) = vertex {
-            // Only textured vertices with floating colour or with two
-            // volumes need 16 words.
-            let long = pcw.texture() && (pcw.volume() || pcw.col_type() == ColType::Floating);
-            assert_eq!(kind.words(), if long { 16 } else { 8 }, "{bits:02X}");
+        let kind = VertexKind::select(pcw);
+        // Only textured vertices with floating colour or with two volumes need
+        // 16 words.
+        let long = pcw.texture() && (pcw.volume() || pcw.col_type() == ColType::Floating);
+        assert_eq!(kind.words(), if long { 16 } else { 8 }, "{bits:02X}");
+        if pcw.volume() && pcw.col_type() == ColType::Floating {
+            // As intensity with the previous face colours.
+            let intensity = Pcw(pcw.0 | 0x20);
+            assert_eq!(kind, VertexKind::select(intensity));
+            assert_eq!(PolygonKind::select(pcw), PolygonKind::select(intensity));
         }
     }
-    assert_eq!(PolygonKind::select(Pcw(0x2C)), Some(PolygonKind::Type2));
-    assert_eq!(PolygonKind::select(Pcw(0x20)), Some(PolygonKind::Type1));
-    assert_eq!(PolygonKind::select(Pcw(0x60)), Some(PolygonKind::Type4));
+    assert_eq!(PolygonKind::select(Pcw(0x2C)), PolygonKind::Type2);
+    assert_eq!(PolygonKind::select(Pcw(0x20)), PolygonKind::Type1);
+    assert_eq!(PolygonKind::select(Pcw(0x60)), PolygonKind::Type4);
 }
 
 #[test]

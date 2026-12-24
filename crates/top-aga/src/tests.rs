@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Unit tests for the register map, the Copper model, the fixed slots,
-//! the Blitter data path and the colour table.
+//! Unit tests for the register map, the Copper model, the beam, the
+//! fixed slots, the Blitter data path and the colour table.
 
-use crate::beam::{FixedSlot, fixed_slot};
+use crate::beam::{FixedSlot, Standard, fixed_slot};
 use crate::blitter::{fill, logic};
 use crate::copper::{Compare, Instruction, move_allowed};
-use crate::lisa::{LOCT, Palette, TRANSPARENT, bank, plane_count};
+use crate::counter::{Counter, Edge, LOLDIS, PAL, Totals};
+use crate::lisa::{
+    BPLCON3_RESET, BPLCON4_RESET, BRDRBLNK, ECSENA, LOCT, Palette, TRANSPARENT, bank,
+    effective_bplcon3, plane_count,
+};
 use crate::regs::{Access, AudioField, Reg, Revision, SpriteField};
 
 #[test]
@@ -168,4 +172,124 @@ fn fill_gives_the_words_printed_in_the_manual() {
     ] {
         assert_eq!(fill(pattern, carry, exclusive).0, expected);
     }
+}
+
+/// Steps to the next field start and returns the colour clocks it took and
+/// the number of long lines that began.
+fn run_field(counter: &mut Counter, totals: Totals, lace: bool) -> (u32, u32) {
+    let (mut clocks, mut long_lines) = (0, 0);
+    loop {
+        let edge = counter.step(totals, lace);
+        clocks += 1;
+        long_lines += u32::from(edge.line && counter.long_line);
+        if edge.field {
+            return (clocks, long_lines);
+        }
+    }
+}
+
+#[test]
+fn pal_fields_have_the_documented_length() {
+    let totals = Totals::fixed(PAL);
+    let mut counter = Counter::default();
+    run_field(&mut counter, totals, false);
+    assert_eq!(run_field(&mut counter, totals, false), (312 * 227, 0));
+    counter.write_vposw(0x8000);
+    // The write left the line at 0, so the field is complete and long.
+    assert_eq!(run_field(&mut counter, totals, false), (313 * 227, 0));
+    // Interlace alternates the two lengths.
+    assert_eq!(run_field(&mut counter, totals, true), (313 * 227, 0));
+    assert_eq!(run_field(&mut counter, totals, true), (312 * 227, 0));
+    assert_eq!(run_field(&mut counter, totals, true), (313 * 227, 0));
+}
+
+#[test]
+fn ntsc_lines_alternate_and_give_the_four_field_pattern() {
+    let totals = Totals::fixed(0);
+    let mut counter = Counter::default();
+    run_field(&mut counter, totals, true);
+    let mut fields = [(false, false, 0); 4];
+    for field in &mut fields {
+        let long_field = counter.long_field;
+        let start = counter.long_line;
+        let (clocks, _) = run_field(&mut counter, totals, true);
+        *field = (long_field, start, clocks);
+    }
+    // 262 lines hold 131 of each length; 263 lines hold one more of the
+    // length they begin with.
+    for (long_field, long_line, clocks) in fields {
+        let extra = match (long_field, long_line) {
+            (false, _) => 0,
+            (true, false) => 227,
+            (true, true) => 228,
+        };
+        assert_eq!(clocks, 131 * (227 + 228) + extra);
+    }
+    assert_ne!(fields[0].0, fields[1].0);
+    // The pattern repeats after four fields and not after two.
+    assert_ne!((fields[0].0, fields[0].1), (fields[2].0, fields[2].1));
+    assert_eq!(
+        (counter.long_field, counter.long_line),
+        (fields[0].0, fields[0].1)
+    );
+    assert!(!Totals::fixed(LOLDIS).alternate);
+}
+
+#[test]
+fn the_line_number_changes_at_colour_clock_two() {
+    let totals = Totals::fixed(PAL);
+    let mut counter = Counter {
+        clock: 225,
+        line: 128,
+        long_field: false,
+        long_line: false,
+    };
+    let mut seen = [0; 5];
+    for value in &mut seen {
+        counter.step(totals, false);
+        *value = counter.vhposr();
+    }
+    assert_eq!(seen, [0x80E2, 0x8000, 0x8001, 0x8102, 0x8103]);
+}
+
+#[test]
+fn position_registers_follow_the_manual() {
+    let mut counter = Counter {
+        clock: 0x40,
+        line: 0x12C,
+        long_field: true,
+        long_line: true,
+    };
+    assert_eq!(counter.vposr(Standard::Pal), 0xA381);
+    assert_eq!(counter.vposr(Standard::Ntsc), 0xB381);
+    assert_eq!(counter.vhposr(), 0x2C40);
+    counter.write_vposw(0x0080);
+    assert_eq!(counter.vposr(Standard::Pal), 0x2300);
+    counter.write_vhposw(0x1007);
+    assert_eq!((counter.line, counter.clock), (0x10, 7));
+    // The high line bits belong to the other register.
+    counter.line = 0x72C;
+    counter.write_vhposw(0x1007);
+    assert_eq!(counter.line, 0x710);
+}
+
+#[test]
+fn counters_written_past_the_end_run_to_their_width() {
+    let totals = Totals::fixed(PAL);
+    let mut counter = Counter::default();
+    counter.write_vhposw(0x05F0);
+    for _ in 0..15 {
+        assert_eq!(counter.step(totals, false), Edge::default());
+    }
+    assert_eq!(counter.vhposr(), 0x05FF);
+    assert_eq!(counter.step(totals, false), Edge::default());
+    assert_eq!(counter.vhposr(), 0x0500);
+}
+
+#[test]
+fn lisa_keeps_old_copper_lists_safe() {
+    assert_eq!((BPLCON3_RESET, BPLCON4_RESET), (0x0C00, 0x0011));
+    assert_eq!(effective_bplcon3(0, 0xFFFF), 0xFFC8);
+    assert_eq!(effective_bplcon3(ECSENA, 0xFFFF), 0xFFFF);
+    assert_eq!(effective_bplcon3(0, BPLCON3_RESET | BRDRBLNK), 0x0C00);
 }

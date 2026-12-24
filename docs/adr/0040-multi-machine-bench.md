@@ -8,7 +8,8 @@
   machines up (§2.9.1) and split sound (§2.11) are owner requirements; the
   router and the origin leave the bench identity (§2.10, I4). Amended on
   2026-12-23: early starts, the rule that lets stage 2 of §2.12 run seats on
-  worker threads (§2.12.1)
+  worker threads (§2.12.1). Note of 2026-12-24: machines that take up states
+  right after power-on (§2.11.1)
 - Inputs: [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0003](0003-state-model.md),
   [ADR-0006](0006-frontend-core-contract-and-video-backends.md),
   [ADR-0010](0010-island-threads.md), [ADR-0013](0013-debugger-stop-and-replay.md),
@@ -571,6 +572,28 @@ the timeline, the log, rewind or replay.
   and, while the bench is paused, an "advance one field" control (§2.9.1). A
   held side shows that it is held.
 - The bench is native only. The libretro ABI cannot express it (ADR-0006).
+
+#### 2.11.1 Taking up states after power-on (note of 2026-12-24)
+
+Locking time builds both machines again on the bench and loads into each the
+state it had. Between the power-on and the answer to the last of these loads
+the bench is *rejoining*, a published state of the host side:
+
+- The caller names the seats that wait and says whether the bench runs
+  afterwards, in the same request as the power-on. No turn, and no resume of
+  the caller, can come between them.
+- A command that moves, saves, loads, resets, holds, releases or routes to a
+  machine is refused with a typed answer, and the handles of the seats refuse
+  to run, input events and debugger edits. Nothing is queued: a load may fail,
+  and a queued command would then act on the machine as it was powered on.
+- The rewind history begins when the bench has rejoined, so it never leads
+  back to the power-on.
+- A pause is taken, and the bench then stays paused. It also stays paused when
+  a load fails. That load, and a seat that closes, end the wait for that seat.
+- The last load is answered before the bench goes on.
+- The interface dims its controls from this state and keeps none of its own.
+
+It is not state of the timeline: it is in no bench file, log or identity.
 
 ### 2.12 Threads
 

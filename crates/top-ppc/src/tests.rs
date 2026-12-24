@@ -85,7 +85,7 @@ fn run(program: &[u32], steps: usize) -> (Cpu, Ram) {
     let mut ram = Ram::with_program(program);
     let mut cpu = Cpu::new(0);
     for _ in 0..steps {
-        assert!(matches!(cpu.step(&mut ram), Step::Executed(_)));
+        assert!(matches!(cpu.run_instruction(&mut ram), Step::Executed(_)));
     }
     (cpu, ram)
 }
@@ -173,7 +173,10 @@ fn byte_store_then_load() {
 fn system_call_enters_its_vector() {
     let mut ram = Ram::with_program(&[0x4400_0002]);
     let mut cpu = Cpu::new(0);
-    assert_eq!(cpu.step(&mut ram), Step::Exception(Exception::SystemCall));
+    assert_eq!(
+        cpu.run_instruction(&mut ram),
+        Step::Exception(Exception::SystemCall)
+    );
     assert_eq!(cpu.reg.pc, 0xFFF0_0C00);
     assert_eq!(cpu.reg.srr0, RESET_PC + 4);
     assert_eq!(cpu.reg.msr, msr::IP);

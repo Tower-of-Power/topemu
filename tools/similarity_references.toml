@@ -505,3 +505,19 @@ commit = "096b0687e608d8b29fb16768af27c46bb4a44da1"
 paths = ["target/ppc/*", "fpu/*"]
 scope = "PowerPC comparison for the Pippin"
 note = "Only the PowerPC processor and the soft-float code."
+
+[[reference]]
+name = "linux-powermac"
+url = "https://github.com/torvalds/linux"
+commit = "19ccdec18fd37b0d8444f1eccf231f2e344450a2"
+paths = ["arch/powerpc/platforms/powermac/pic.c"]
+scope = "Pippin comparison"
+note = "Driver of the interrupt controller."
+
+[[reference]]
+name = "netbsd-macppc"
+url = "https://github.com/NetBSD/src"
+commit = "4133890626cf48aa23d1b706909ea90e348f8e67"
+paths = ["sys/arch/macppc/macppc/pic_ohare.c"]
+scope = "Pippin comparison"
+note = "Driver of the interrupt controller."

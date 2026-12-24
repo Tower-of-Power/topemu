@@ -6,7 +6,7 @@ use alloc::boxed::Box;
 use top_v30mz::{Chip, Cpu};
 use top_wswan::{model::Model, timing};
 
-use crate::board::Board;
+use crate::{Cartridge, board::Board};
 
 /// A powered machine.
 pub struct Machine {
@@ -22,19 +22,14 @@ impl Machine {
     /// starts at the reset vector inside the cartridge; the documented state
     /// the boot ROM leaves is not applied yet (plan decision D6).
     #[must_use]
-    pub fn new(
-        model: Model,
-        rom: Box<[u8]>,
-        save_bytes: usize,
-        boot_rom: Option<Box<[u8]>>,
-    ) -> Self {
+    pub fn new(model: Model, cartridge: Cartridge, boot_rom: Option<Box<[u8]>>) -> Self {
         let chip = match model {
             Model::Aswan => Chip::Aswan,
             Model::Sphinx | Model::Sphinx2 => Chip::Sphinx,
         };
         Self {
             cpu: Cpu::new(chip),
-            board: Board::new(model, rom, save_bytes, boot_rom),
+            board: Board::new(model, cartridge, boot_rom),
             line_clock: 0,
         }
     }
@@ -72,8 +67,10 @@ impl Machine {
     }
 
     /// Run to the next start of line 0: 159 lines, unless the program changed
-    /// the last line (port `0x16`).
+    /// the last line (port `0x16`). The sound samples of the frame before are
+    /// dropped.
     pub fn run_frame(&mut self) {
+        self.board.sound.clear_samples();
         loop {
             self.run_line();
             if self.board.line == 0 {

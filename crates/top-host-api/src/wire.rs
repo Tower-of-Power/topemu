@@ -517,8 +517,12 @@ tagged!(DomainId {
     18 Odyssey2;
     19 Gamecom;
     20 Psx;
+    21 Cdi;
     22 Saturn;
     23 Dc;
+    24 Cd32;
+    26 Pippin;
+    27 Marty;
 });
 
 records! {

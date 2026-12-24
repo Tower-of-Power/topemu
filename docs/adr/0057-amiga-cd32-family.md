@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0057 — Amiga CD32 family
 
-- Status: Proposed
+- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: [plan](../research/cd32/plan.md) (decisions D1 to D15), [research note](../research/cd32/README.md), the specifications in `crates/top-m68020`, `crates/top-aga`, `crates/top-paula`, `crates/top-cia8520`, `crates/top-akiko` and `crates/top-cd32`, [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0032](0032-multi-master-dma-arbitration.md), [ADR-0045](0045-colecovision-family.md), [ADR-0053](0053-playstation-family.md), [ADR-0054](0054-cdi-family.md), [ADR-0056](0056-saturn-family.md), [ADR-0063](0063-video-frame-contract-views-interlace-rasters.md), epic #2967
@@ -161,7 +161,9 @@ the colour clock of §2.
    event due inside a step is therefore seen by the next one. The E clock is
    five colour clocks and starts with the first step after power-on, so every
    adapter edge falls on a step boundary. A sound sample from the disc keeps its
-   own tick in the audio path.
+   own tick in the audio path. Any other event that is not on a step boundary (a
+   sector delivery, a drive or Akiko event, a controller change) is applied up to
+   one colour clock late. That is a stated limit of tie revision 1.
 3. **Slot owner.** Alice names one owner for this colour clock, from the whole
    machine state as it is after items 1 and 2. Owners in order: the fixed slots
    (refresh, disk, sound, sprites) and the display fetch, then the Copper, then
@@ -226,8 +228,11 @@ beside these two parts, in the same chunk.
    the middle.
 
 The crate gives the machine two calls: run for at most n clocks, and complete
-the waiting transfer. It never calls the arbiter. The exact Rust form is for
-ticket C-20 and must fit the bus contract that closes KERNEL-GAP 2.
+the waiting transfer. It never calls the arbiter. The machine crate owns the
+arbitration. This is the contract, and it closes KERNEL-GAP 2 of the plan without
+a kernel type: other processors of the project have the same shape, and a shared
+trait is extracted only when two chips on main have it and a third needs it.
+Ticket C-20 fixes the exact Rust form.
 
 ### 6. Picture
 
@@ -346,8 +351,6 @@ Each of these is a later ticket of the plan:
   processor crate has no execution engine yet, so §5 is a contract and not a
   description.
 - No ROM has run on this board.
-- KERNEL-GAP 2 of the plan, a bus contract for a 32-bit bus whose cycles a DMA
-  arbiter can stretch, is open.
 - Hardware questions: [U-4901](../unknowns/U-4901-cd32-fmode-fetch-slots.md), [U-4902](../unknowns/U-4902-cd32-lisa-pipeline-delays.md), [U-4903](../unknowns/U-4903-cd32-akiko-interrupt-line.md), [U-4904](../unknowns/U-4904-cd32-cia-board-wiring.md), [U-4905](../unknowns/U-4905-cd32-cd-clock-source.md), [U-4907](../unknowns/U-4907-cd32-unmapped-reads.md), [U-4908](../unknowns/U-4908-cd32-ec020-timing-on-chip-bus.md), [U-4961](../unknowns/U-4961-cd32-cia-clock-details.md) and [U-4963](../unknowns/U-4963-cd32-akiko-chip-ram-dma.md).
 
 ## References

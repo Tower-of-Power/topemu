@@ -8,7 +8,11 @@
 //! through \[4]; high unless stated.** [`Cpu::step`] runs one instruction, or
 //! a delayed branch together with its slot. Interrupts are not accepted
 //! between the two, so the pair is one step and no pending branch exists
-//! between steps (or in a savestate).
+//! between steps.
+//!
+//! [`Cpu::part`] runs the same step in parts, each with at most one bus access
+//! (ADR-0060 §4). The machine uses it where something else needs the bus
+//! inside a step, or where a state is cut there.
 //!
 //! # Behaviour and quirks
 //!
@@ -38,6 +42,15 @@
 //! 8. **SR.BL set.** A general exception then does not enter its handler.
 //!    [`Event::Blocked`] reports it with every register unchanged (U-5200),
 //!    and the owner decides what the reset does to the rest of the chip.
+//! 9. **Parts.** A step changes no state that a later access could fail to
+//!    reach, so a pending step is saved as the results of its finished
+//!    accesses. The next part runs the step again from its start on a copy of
+//!    the core, takes those results from the save, and makes one new access.
+//!    The first part that needs no further access keeps the copy. Nothing is
+//!    visible in the registers before that. LDTLB is not a bus access and
+//!    ends its step.
+//! 10. **TAS.B** makes its two accesses without letting go of the bus
+//!     (**Official · \[4]; high**): [`Cpu::holds_bus`].
 //!
 //! # Known unknowns
 //!
@@ -51,10 +64,10 @@
 //! # References
 //!
 //! See the crate root header: \[1], \[2] exception chapter, \[4], \[5].
-#![allow(clippy::cast_sign_loss)]
+#![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 use top_state::pod_struct;
 
-use crate::bus::{Bus, Fault};
+use crate::bus::{Bus, CacheOp, Fault};
 use crate::decode::{self, Op, flag};
 use crate::exception::{self, Exception, Outcome};
 use crate::fpu::{FpuTrap, execute_fpu};
@@ -64,6 +77,11 @@ use crate::regs::{Registers, sr};
 
 /// First address user mode cannot fetch from.
 const PRIVILEGED_START: u32 = 0x8000_0000;
+
+/// The longest step has four accesses: the fetch of a delayed branch, the fetch
+/// of its slot, and the two operands of MAC or the read and write of TAS.B.
+/// The last one ends the step and is never pending.
+const MAX_PENDING: usize = 3;
 
 /// What one step did.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -101,6 +119,12 @@ pub struct Cpu {
     pub intevt: u32,
     /// 1 between SLEEP and the event that ends it.
     asleep: u32,
+    /// How many results in `results` belong to the pending step. Zero between
+    /// steps.
+    finished: u32,
+    /// Results of the finished accesses of the pending step, oldest first
+    /// (quirk 9). A write counts with the value 0.
+    results: [u32; MAX_PENDING],
 }
 pod_struct!(Cpu {
     1 => regs: Registers,
@@ -109,6 +133,8 @@ pod_struct!(Cpu {
     4 => expevt: u32,
     5 => intevt: u32,
     6 => asleep: u32,
+    7 => finished: u32,
+    8 => results: [u32; MAX_PENDING],
 });
 
 /// How an instruction ended before it completed.
@@ -155,6 +181,8 @@ impl Cpu {
             expevt: Exception::PowerOnReset.code(),
             intevt: 0,
             asleep: 0,
+            finished: 0,
+            results: [0; MAX_PENDING],
         }
     }
 
@@ -165,6 +193,7 @@ impl Cpu {
         self.regs.manual_reset();
         self.expevt = kind.code();
         self.asleep = 0;
+        self.end_step();
     }
 
     /// True between SLEEP and the event that ends it.
@@ -173,22 +202,23 @@ impl Cpu {
         self.asleep != 0
     }
 
-    /// Offers a maskable request with its INTEVT `code` and `level` (1–15)
-    /// between two steps. Returns true when it was accepted.
+    /// Offers a maskable request with its INTEVT `code` and `level` (1–15).
+    /// Returns true when it was accepted, which never happens inside a step.
     pub fn interrupt(&mut self, code: u32, level: u32) -> bool {
         let sr = if self.asleep() {
             self.regs.sr & !sr::BL
         } else {
             self.regs.sr
         };
-        exception::accepts(sr, level) && self.enter_interrupt(code)
+        !self.mid_step() && exception::accepts(sr, level) && self.enter_interrupt(code)
     }
 
-    /// Offers the non-maskable interrupt between two steps. SR.BL holds it,
-    /// unless the core sleeps or `through_block` (`ICR.NMIB`) is set. Returns
-    /// true when it was accepted.
+    /// Offers the non-maskable interrupt. SR.BL holds it, unless the core
+    /// sleeps or `through_block` (`ICR.NMIB`) is set. Returns true when it was
+    /// accepted, which never happens inside a step.
     pub fn nmi(&mut self, through_block: bool) -> bool {
-        (through_block || self.asleep() || self.regs.sr & sr::BL == 0)
+        !self.mid_step()
+            && (through_block || self.asleep() || self.regs.sr & sr::BL == 0)
             && self.enter_interrupt(exception::Interrupt::Nmi.code())
     }
 
@@ -200,8 +230,93 @@ impl Cpu {
         true
     }
 
-    /// Runs one instruction, or a delayed branch and its slot.
+    /// True when [`Cpu::part`] has started a step and not finished it. The
+    /// public registers then hold the values from before the step.
+    #[must_use]
+    pub const fn mid_step(&self) -> bool {
+        self.finished != 0
+    }
+
+    /// True between the read and the write of TAS.B: no other master may use
+    /// the bus before the next part (quirk 10).
+    #[must_use]
+    pub fn holds_bus(&self) -> bool {
+        let results = self.pending();
+        let delayed = |word: u32| {
+            decode::lookup(word as u16).is_some_and(|entry| entry.flags & flag::DELAYED != 0)
+        };
+        // The fetched word, then what the read returned.
+        let (word, reads) = match results {
+            [branch, slot, reads @ ..] if delayed(*branch) => (*slot, reads),
+            [word, reads @ ..] => (*word, reads),
+            [] => return false,
+        };
+        reads.len() == 1 && decode::decode(word as u16) == Op::TasB
+    }
+
+    /// Takes a user break before the instruction at PC, or after the step that
+    /// ended there, and continues at `vector` when there is one. The caller
+    /// has checked SR.BL. A pending step is given up; it changed nothing.
+    pub(crate) fn user_break(&mut self, kind: Exception, vector: Option<u32>) -> Event {
+        let next = self.regs.pc;
+        self.end_step();
+        match exception::enter(&mut self.regs, kind, next, None) {
+            Outcome::Entered { code } => {
+                self.expevt = code;
+                self.regs.pc = vector.unwrap_or(self.regs.pc);
+                Event::Exception(kind)
+            }
+            Outcome::BlockedReset { .. } => Event::Blocked(kind),
+        }
+    }
+
+    /// The results of the finished accesses of the pending step.
+    pub(crate) fn pending(&self) -> &[u32] {
+        &self.results[..MAX_PENDING.min(self.finished as usize)]
+    }
+
+    const fn end_step(&mut self) {
+        self.finished = 0;
+        self.results = [0; MAX_PENDING];
+    }
+
+    /// Runs the step up to and including its next bus access, and to its end
+    /// when no access follows (quirk 9). Returns `None` when the step goes on
+    /// with another part.
+    pub fn part<B: Bus + ?Sized>(&mut self, bus: &mut B) -> Option<Event> {
+        let pending = self.pending();
+        let index = pending.len();
+        let mut replay = Replay {
+            bus,
+            finished: pending,
+            access: None,
+            suspended: false,
+        };
+        let mut after = *self;
+        let event = after.whole(&mut replay);
+        if replay.suspended {
+            let result = replay.access.unwrap_or(0);
+            self.results[index] = result;
+            self.finished += 1;
+            return None;
+        }
+        after.end_step();
+        *self = after;
+        Some(event)
+    }
+
+    /// Runs one instruction, or a delayed branch and its slot. Finishes the
+    /// step when a part of it has already run.
     pub fn step<B: Bus + ?Sized>(&mut self, bus: &mut B) -> Event {
+        while self.mid_step() {
+            if let Some(event) = self.part(bus) {
+                return event;
+            }
+        }
+        self.whole(bus)
+    }
+
+    fn whole<B: Bus + ?Sized>(&mut self, bus: &mut B) -> Event {
         if self.asleep() {
             return Event::Asleep;
         }
@@ -382,6 +497,87 @@ impl Cpu {
             Op::Rte => Next::Return,
             _ => return None,
         })
+    }
+}
+
+/// The bus of one part: it answers from the finished accesses, makes one new
+/// access, and refuses the one after that.
+struct Replay<'a, B: Bus + ?Sized> {
+    bus: &'a mut B,
+    finished: &'a [u32],
+    /// Result of the new access.
+    access: Option<u32>,
+    /// The step asked for one access more. Its outcome is thrown away.
+    suspended: bool,
+}
+
+impl<B: Bus + ?Sized> Replay<'_, B> {
+    fn next<T: Copy>(
+        &mut self,
+        restore: impl FnOnce(u32) -> T,
+        save: impl FnOnce(T) -> u32,
+        access: impl FnOnce(&mut B) -> Result<T, Fault>,
+    ) -> Result<T, Fault> {
+        if let [first, rest @ ..] = self.finished {
+            self.finished = rest;
+            return Ok(restore(*first));
+        }
+        if self.access.is_some() {
+            self.suspended = true;
+            // Any fault ends the run on the copy of the core.
+            return Err(Fault {
+                exception: Exception::DataAddressErrorRead,
+                address: 0,
+            });
+        }
+        let value = access(self.bus)?;
+        self.access = Some(save(value));
+        Ok(value)
+    }
+
+    fn write(&mut self, access: impl FnOnce(&mut B) -> Result<(), Fault>) -> Result<(), Fault> {
+        self.next(|_| (), |()| 0, access)
+    }
+}
+
+impl<B: Bus + ?Sized> Bus for Replay<'_, B> {
+    fn fetch(&mut self, address: u32) -> Result<u16, Fault> {
+        self.next(|value| value as u16, u32::from, |bus| bus.fetch(address))
+    }
+    fn read8(&mut self, address: u32) -> Result<u8, Fault> {
+        self.next(|value| value as u8, u32::from, |bus| bus.read8(address))
+    }
+    fn read16(&mut self, address: u32) -> Result<u16, Fault> {
+        self.next(|value| value as u16, u32::from, |bus| bus.read16(address))
+    }
+    fn read32(&mut self, address: u32) -> Result<u32, Fault> {
+        self.next(|value| value, |value| value, |bus| bus.read32(address))
+    }
+    fn write8(&mut self, address: u32, value: u8) -> Result<(), Fault> {
+        self.write(|bus| bus.write8(address, value))
+    }
+    fn write16(&mut self, address: u32, value: u16) -> Result<(), Fault> {
+        self.write(|bus| bus.write16(address, value))
+    }
+    fn write32(&mut self, address: u32, value: u32) -> Result<(), Fault> {
+        self.write(|bus| bus.write32(address, value))
+    }
+    fn prefetch(&mut self, address: u32) -> Result<(), Fault> {
+        self.write(|bus| bus.prefetch(address))
+    }
+    fn cache_block(&mut self, op: CacheOp, address: u32) -> Result<(), Fault> {
+        self.write(|bus| bus.cache_block(op, address))
+    }
+    fn load_tlb(&mut self) {
+        self.bus.load_tlb();
+    }
+    /// A quadword is one access and the last of its step, so its value never
+    /// has to be restored.
+    fn read64(&mut self, address: u32) -> Result<u64, Fault> {
+        self.next(u64::from, |_| 0, |bus| bus.read64(address))
+    }
+    fn write64(&mut self, address: u32, value: u64) -> Result<(), Fault> {
+        self.write(|bus| bus.write64(address, value))
     }
 }
 

@@ -289,7 +289,9 @@ const fn input_layout(family: top_content::Family) -> Layout {
         | top_content::Family::MegaDrive
         | top_content::Family::Atari8Bit => Layout::MegaDrive,
         top_content::Family::Lynx => Layout::Lynx,
+        top_content::Family::Odyssey2 => Layout::Odyssey2,
         top_content::Family::Jaguar => Layout::Jaguar,
+        top_content::Family::Gamecom => Layout::Gamecom,
         top_content::Family::GameBoy | top_content::Family::GameBoyColor => Layout::GameBoy,
         top_content::Family::GameBoyAdvance => Layout::GameBoyAdvance,
         top_content::Family::MasterSystem
@@ -326,7 +328,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn sc_capture(&self) -> Option<bool> {
         self.game
             .as_ref()
-            .filter(|game| game.family == top_content::Family::Sc3000 || self.md_keyboard())
+            .filter(|game| {
+                matches!(
+                    game.family,
+                    top_content::Family::Sc3000 | top_content::Family::Odyssey2
+                ) || self.md_keyboard()
+            })
             .map(|game| game.sc_capture)
     }
 

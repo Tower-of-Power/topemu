@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! MPEG-1 audio decoder, layers I and II (ISO/IEC 11172-3).
+//! MPEG-1 audio decoder (ISO/IEC 11172-3): layers I and II here, layer III in [`layer3`].
 //!
 //! # Used in
 //!
@@ -9,6 +9,10 @@
 //! attenuation and de-emphasis belong to the device that contains it.
 //!
 //! # Overview
+//!
+//! [`Audio`] decodes layers I and II, and the rest of this header is about them. The decoder
+//! of layer III has the same shape and its own header; the search for frames and the synthesis
+//! filter are common.
 //!
 //! [`Audio::push`] buffers coded bytes and [`Audio::step`] turns them into at
 //! most one frame of 16-bit stereo samples. The crate takes input in pieces
@@ -88,7 +92,7 @@
 //!    §B.2. In layer I it covers the allocation \[3].
 //! 9. **Scale factor index 63**, and a sample code of all ones in layer I, are
 //!    forbidden. They continue the formula of quirk 2 (project contract).
-//! 10. **Refused.** Layer III, the lower sampling rates of ISO/IEC 13818-3,
+//! 10. **Refused** by [`Audio`]. Layer III, the lower sampling rates of ISO/IEC 13818-3,
 //!     and free format, whose header does not give the length. They count as
 //!     a wrong header.
 //! 11. **Single channel** output has the same sample in both places.
@@ -119,6 +123,8 @@
 mod bits;
 mod frame;
 mod header;
+mod input;
+pub mod layer3;
 mod synthesis;
 mod tables;
 
@@ -128,15 +134,15 @@ mod tests;
 mod vectors;
 
 pub use header::{Emphasis, Header, Layer, Mode};
+pub use input::CODED_BYTES;
 
 use header::{HEADER_BYTES, MAX_FRAME_BYTES};
+use input::Input;
 use synthesis::Synthesis;
 use top_state::pod_struct;
 
 /// Most samples per channel in one frame.
 pub const MAX_SAMPLES: usize = 1152;
-/// Bytes the decoder can hold.
-pub const CODED_BYTES: usize = 4096;
 
 const _: () = assert!(MAX_FRAME_BYTES + HEADER_BYTES <= CODED_BYTES);
 
@@ -155,12 +161,12 @@ pub struct FrameInfo {
     pub damaged: bool,
 }
 
-/// Outcome of one [`Audio::step`].
+/// Outcome of one step of a decoder.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Step {
+pub enum Step<Info = FrameInfo> {
     /// No complete frame is buffered. Push more data.
     NeedInput,
-    Frame(FrameInfo),
+    Frame(Info),
     /// Bytes that belong to no frame were passed over. One gap can be
     /// reported in several parts, which depend on how the input was split.
     Skipped {
@@ -169,24 +175,16 @@ pub enum Step {
     },
 }
 
-/// The decoder and its whole state.
+/// The decoder of layers I and II and its whole state.
 #[derive(Clone, Copy)]
 pub struct Audio {
-    coded: [u8; CODED_BYTES],
-    fill: u32,
-    /// Offset of the first buffered byte from the start of the stream.
-    offset: u64,
-    /// [`Header::key`] of the stream being followed, or 0 while searching.
-    key: u32,
+    input: Input,
     synthesis: Synthesis,
 }
 
 pod_struct!(Audio {
-    1 => coded: [u8; CODED_BYTES],
-    2 => fill: u32,
-    3 => offset: u64,
-    4 => key: u32,
-    5 => synthesis: Synthesis,
+    1 => input: Input,
+    2 => synthesis: Synthesis,
 });
 
 impl Default for Audio {
@@ -198,77 +196,37 @@ impl Default for Audio {
 impl Audio {
     /// Nothing buffered, silent filters.
     pub const COLD: Self = Self {
-        coded: [0; CODED_BYTES],
-        fill: 0,
-        offset: 0,
-        key: 0,
+        input: Input::EMPTY,
         synthesis: Synthesis::SILENT,
     };
 
     /// Whether a restored value is one that this code can produce.
     #[must_use]
     pub fn is_valid(&self) -> bool {
-        self.fill as usize <= CODED_BYTES
-            && (self.key == 0 || Header::is_key(self.key))
+        self.input.fill as usize <= CODED_BYTES
+            && (self.input.key == 0 || Header::is_key(self.input.key))
             && self.synthesis.is_valid()
     }
 
     /// Buffers as much of `data` as fits and returns that length.
     pub fn push(&mut self, data: &[u8]) -> usize {
-        let fill = self.buffered();
-        let count = data.len().min(CODED_BYTES - fill);
-        self.coded[fill..fill + count].copy_from_slice(&data[..count]);
-        self.set_fill(fill + count);
-        count
+        self.input.push(data)
     }
 
     /// Buffered bytes that no step has consumed yet.
     #[must_use]
     pub fn buffered(&self) -> usize {
-        (self.fill as usize).min(CODED_BYTES)
-    }
-
-    fn set_fill(&mut self, fill: usize) {
-        self.fill = u32::try_from(fill).unwrap_or(0);
-    }
-
-    fn consume(&mut self, count: usize) {
-        let fill = self.buffered();
-        self.coded.copy_within(count..fill, 0);
-        self.set_fill(fill - count);
-        self.offset += count as u64;
-    }
-
-    /// The header at a buffered position, if the bytes there are one.
-    fn header_at(&self, at: usize) -> Option<Header> {
-        let bytes = self.coded[at..self.buffered()].first_chunk()?;
-        Header::parse(u32::from_be_bytes(*bytes))
+        self.input.buffered()
     }
 
     /// Decodes the next frame, if it is complete, into `out`.
     pub fn step(&mut self, out: &mut Samples) -> Step {
-        let fill = self.buffered();
-        if fill < HEADER_BYTES {
-            return Step::NeedInput;
-        }
-        let Some(header) = self.header_at(0) else {
-            return self.search();
+        let header: Header = match self.input.frame() {
+            Ok(header) => header,
+            Err(step) => return step,
         };
         let length = header.frame_bytes();
-        if self.key != header.key() {
-            self.key = 0;
-            if fill < length + HEADER_BYTES {
-                return Step::NeedInput;
-            }
-            if self.header_at(length).map(Header::key) != Some(header.key()) {
-                return self.search();
-            }
-            self.key = header.key();
-        }
-        if fill < length {
-            return Step::NeedInput;
-        }
-        let decoded = frame::decode(header, &self.coded[HEADER_BYTES..length]);
+        let decoded = frame::decode(header, self.input.body(length));
         let damaged = decoded.is_none();
         let bands = decoded.unwrap_or(frame::SILENCE);
         let samples = header.layer.samples();
@@ -278,29 +236,11 @@ impl Audio {
         }
         let info = FrameInfo {
             header,
-            stream_offset: self.offset,
+            stream_offset: self.input.offset,
             samples,
             damaged,
         };
-        self.consume(length);
+        self.input.consume(length);
         Step::Frame(info)
-    }
-
-    /// Drops the first byte and all after it that cannot start a header.
-    fn search(&mut self) -> Step {
-        self.key = 0;
-        let coded = &self.coded[..self.buffered()];
-        let may_start = |at: usize| {
-            coded[at] == 0xff && coded.get(at + 1).is_none_or(|next| next & 0xf0 == 0xf0)
-        };
-        let bytes = (1..coded.len())
-            .find(|&at| may_start(at))
-            .unwrap_or(coded.len());
-        let stream_offset = self.offset;
-        self.consume(bytes);
-        Step::Skipped {
-            stream_offset,
-            bytes,
-        }
     }
 }

@@ -2,14 +2,15 @@
 //! Instruction-stepped executor of the `PowerPC` 603: the exact
 //! interpreter's first cut (plan decision D2).
 //!
-//! One call to [`Cpu::step`] takes a pending interrupt or executes one
-//! instruction. Implemented: integer arithmetic and logic, rotates and
-//! shifts, compares, condition register logic, branches, traps, system
-//! call and `rfi`, register moves, byte / halfword / word loads and stores
-//! with their update, indexed and byte-reversed forms, `lmw` / `stmw`,
-//! the string instructions, `lwarx` / `stwcx.`, the TLB instructions,
-//! `dcbz`, floating point (`fpu`), the trace exception and the instruction
-//! address breakpoint.
+//! One call to [`Cpu::step`] runs one part of an instruction, with at most
+//! one access outside the processor (note 11). [`Cpu::run_instruction`]
+//! runs all the parts of one. Implemented: integer arithmetic and logic,
+//! rotates and shifts, compares, condition register logic, branches, traps,
+//! system call and `rfi`, register moves, byte / halfword / word loads and
+//! stores with their update, indexed and byte-reversed forms, `lmw` /
+//! `stmw`, the string instructions, `lwarx` / `stwcx.`, the TLB
+//! instructions, `dcbz`, floating point (`fpu`), the trace exception and
+//! the instruction address breakpoint.
 //!
 //! Not implemented, reported as [`Step::Unimplemented`]: the bus transfer
 //! of `eciwx` / `ecowx`, and loads and stores to a direct-store segment. Not
@@ -28,7 +29,7 @@
 //!    second is U-5010.
 //! 3. `rfi` restores the `MSR` bits listed in `reg::msr::SAVED` and clears
 //!    `TGPR` and `POW` \[2] p. 8-155.
-//! 4. The string instructions move one byte at a time, so an exception
+//! 4. The string instructions move one byte in each part, so an exception
 //!    part of the way through leaves the registers or the memory already
 //!    moved changed; the architecture allows this and the instruction is
 //!    restarted from its beginning \[2] ch. 8. A load string whose range
@@ -58,6 +59,13 @@
 //!     that instruction but those of its fetch \[1] p. 4-8, 4-35. It is in
 //!     force at once after `mtspr`; the hardware needs a context
 //!     synchronising instruction in between \[1] p. 4-36.
+//! 11. The first part takes a pending interrupt, or fetches and decodes. An
+//!     instruction that moves no data also ends there. Each later part moves
+//!     one datum: a register of `lmw` / `stmw`, a byte of a string or of an
+//!     access that crosses a page, a word of `dcbz`, or the whole datum of
+//!     any other load or store. [`Transfer`] holds what is needed to go on.
+//!     Interrupts wait for the end of the instruction. `stwcx.` tests its
+//!     reservation in the part that stores.
 
 use top_state::Pod;
 
@@ -88,9 +96,200 @@ pub struct Lines {
     pub decrementer: bool,
 }
 
+/// An instruction that moves data, between two of its parts (note 11). All
+/// fields are zero between instructions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+pub struct Transfer {
+    /// An instruction is open; the registers are those of its middle.
+    #[id(1)]
+    pub active: bool,
+    /// The instruction.
+    #[id(2)]
+    pub word: u32,
+    /// Data moved so far.
+    #[id(3)]
+    pub index: u32,
+    /// First address of an instruction that moves several data: effective,
+    /// or physical for `dcbz`. It is saved because the data can replace the
+    /// registers it came from.
+    #[id(4)]
+    pub address: u32,
+    /// Bytes loaded so far of a datum that crosses a page.
+    #[id(5)]
+    pub value: u64,
+}
+
+impl Transfer {
+    /// No instruction is open.
+    pub const IDLE: Self = Self {
+        active: false,
+        word: 0,
+        index: 0,
+        address: 0,
+        value: 0,
+    };
+
+    /// Whether the executor can leave this state, with `xer` in the register.
+    pub(crate) fn reachable(&self, xer: u32) -> bool {
+        if !self.active {
+            return *self == Self::IDLE;
+        }
+        let i = Insn(self.word);
+        let op = decode(self.word);
+        if !moves_data(op) {
+            return false;
+        }
+        if self.index == 0 {
+            return self.address == 0 && self.value == 0;
+        }
+        let (count, alignment) = match op {
+            Op::Lmw | Op::Stmw => (32 - i.d() as u32, 4),
+            Op::Lswi | Op::Stswi => (immediate_count(i), 1),
+            Op::Lswx | Op::Stswx => (xer & xer::COUNT, 1),
+            Op::Dcbz => (BLOCK_WORDS, 32),
+            // Aligned to its size, so it never crosses a page.
+            Op::Lwarx
+            | Op::Stwcx
+            | Op::Lfs
+            | Op::Lfsu
+            | Op::Lfsx
+            | Op::Lfsux
+            | Op::Stfs
+            | Op::Stfsu
+            | Op::Stfsx
+            | Op::Stfsux
+            | Op::Stfiwx => return false,
+            // An access that crosses a page, one byte at a time.
+            _ => {
+                let size = datum(op).bytes();
+                let loaded = if is_store(op) { 0 } else { 8 * self.index };
+                return self.index < size && self.address == 0 && self.value >> loaded == 0;
+            }
+        };
+        self.index < count && self.address % alignment == 0 && self.value == 0
+    }
+}
+
+/// Words that `dcbz` clears.
+const BLOCK_WORDS: u32 = 8;
+
+/// Byte count of `lswi` and `stswi`: 0 means 32.
+const fn immediate_count(i: Insn) -> u32 {
+    if i.b() == 0 { 32 } else { i.b() as u32 }
+}
+
+/// Register and shift of byte `index` of a string.
+const fn string_place(i: Insn, index: u32) -> (usize, u32) {
+    ((i.d() + index as usize / 4) & 31, 24 - 8 * (index % 4))
+}
+
+/// Whether the instruction makes data accesses, which run in parts of their
+/// own (note 11).
+const fn moves_data(op: Op) -> bool {
+    use Op as O;
+    is_store(op)
+        || matches!(
+            op,
+            O::Lbz
+                | O::Lbzu
+                | O::Lbzx
+                | O::Lbzux
+                | O::Lhz
+                | O::Lhzu
+                | O::Lhzx
+                | O::Lhzux
+                | O::Lha
+                | O::Lhau
+                | O::Lhax
+                | O::Lhaux
+                | O::Lhbrx
+                | O::Lwz
+                | O::Lwzu
+                | O::Lwzx
+                | O::Lwzux
+                | O::Lwbrx
+                | O::Lwarx
+                | O::Lmw
+                | O::Lswi
+                | O::Lswx
+                | O::Lfs
+                | O::Lfsu
+                | O::Lfsx
+                | O::Lfsux
+                | O::Lfd
+                | O::Lfdu
+                | O::Lfdx
+                | O::Lfdux
+        )
+}
+
+const fn is_store(op: Op) -> bool {
+    use Op as O;
+    matches!(
+        op,
+        O::Stb
+            | O::Stbu
+            | O::Stbx
+            | O::Stbux
+            | O::Sth
+            | O::Sthu
+            | O::Sthx
+            | O::Sthux
+            | O::Sthbrx
+            | O::Stw
+            | O::Stwu
+            | O::Stwx
+            | O::Stwux
+            | O::Stwbrx
+            | O::Stwcx
+            | O::Stmw
+            | O::Stswi
+            | O::Stswx
+            | O::Stfs
+            | O::Stfsu
+            | O::Stfsx
+            | O::Stfsux
+            | O::Stfd
+            | O::Stfdu
+            | O::Stfdx
+            | O::Stfdux
+            | O::Stfiwx
+            | O::Dcbz
+    )
+}
+
+/// Size of one datum of a load or store that is not a multiple.
+const fn datum(op: Op) -> Size {
+    use Op as O;
+    match op {
+        O::Lbz | O::Lbzu | O::Lbzx | O::Lbzux | O::Stb | O::Stbu | O::Stbx | O::Stbux => Size::Byte,
+        O::Lhz
+        | O::Lhzu
+        | O::Lhzx
+        | O::Lhzux
+        | O::Lha
+        | O::Lhau
+        | O::Lhax
+        | O::Lhaux
+        | O::Lhbrx
+        | O::Sth
+        | O::Sthu
+        | O::Sthx
+        | O::Sthux
+        | O::Sthbrx => Size::Half,
+        O::Lfd | O::Lfdu | O::Lfdx | O::Lfdux | O::Stfd | O::Stfdu | O::Stfdx | O::Stfdux => {
+            Size::Double
+        }
+        _ => Size::Word,
+    }
+}
+
 /// Result of one [`Cpu::step`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
+    /// The instruction is not complete: the next call runs its next part.
+    /// `pc` still points at it.
+    Continues(Op),
     /// The instruction completed.
     Executed(Op),
     /// The instruction completed and the trace exception was taken after
@@ -107,7 +306,9 @@ pub enum Step {
     Checkstop,
 }
 
-enum Flow {
+pub(crate) enum Flow {
+    /// The instruction has more parts.
+    Continues,
     Next,
     Jump(u32),
     Unimplemented,
@@ -120,6 +321,8 @@ pub struct Cpu {
     pub itlb: Tlb,
     pub dtlb: Tlb,
     pub lines: Lines,
+    /// The instruction in progress between two calls of [`Self::step`].
+    pub(crate) transfer: Transfer,
     /// Lower half of the processor version register (U-5001).
     pub revision: u16,
 }
@@ -137,6 +340,7 @@ impl Cpu {
                 system_management: false,
                 decrementer: false,
             },
+            transfer: Transfer::IDLE,
             revision,
         }
     }
@@ -167,7 +371,28 @@ impl Cpu {
         }
     }
 
-    /// Execute one instruction or take one pending interrupt.
+    /// Whether the next [`Self::step`] starts an instruction. Interrupts are
+    /// taken, and the program counter may be changed from outside, only
+    /// then.
+    #[must_use]
+    pub const fn at_boundary(&self) -> bool {
+        !self.transfer.active
+    }
+
+    /// Execute one instruction with all its parts, or take one pending
+    /// interrupt. For a host that has nothing to do between two accesses.
+    /// Never returns [`Step::Continues`].
+    pub fn run_instruction<B: Bus>(&mut self, bus: &mut B) -> Step {
+        loop {
+            let step = self.step(bus);
+            if !matches!(step, Step::Continues(_)) {
+                return step;
+            }
+        }
+    }
+
+    /// Run one part of an instruction, with at most one access to `bus`, or
+    /// take one pending interrupt (note 11).
     pub fn step<B: Bus>(&mut self, bus: &mut B) -> Step {
         self.step_observed(bus, &mut ())
     }
@@ -178,13 +403,17 @@ impl Cpu {
         match step {
             Step::Exception(exception) => observer.exception(&self.reg, exception),
             Step::Traced(_) => observer.exception(&self.reg, Exception::Trace),
-            Step::Executed(_) | Step::Unimplemented(_) | Step::Checkstop => {}
+            Step::Continues(_) | Step::Executed(_) | Step::Unimplemented(_) | Step::Checkstop => {}
         }
         step
     }
 
     fn advance<B: Bus, O: Observer>(&mut self, bus: &mut B, observer: &mut O) -> Step {
         let pc = self.reg.pc;
+        if self.transfer.active {
+            let word = self.transfer.word;
+            return self.part(bus, decode(word), Insn(word), pc);
+        }
         if let Some(exception) = self.pending() {
             exception.enter(&mut self.reg, pc);
             return Step::Exception(exception);
@@ -200,8 +429,27 @@ impl Cpu {
         }
         observer.instruction(&self.reg, word);
         let op = decode(word);
+        if moves_data(op) {
+            self.transfer = Transfer {
+                active: true,
+                word,
+                ..Transfer::IDLE
+            };
+            return Step::Continues(op);
+        }
+        self.part(bus, op, Insn(word), pc)
+    }
+
+    /// Execute `op`, or its next part. An open instruction leaves `MSR` as
+    /// it was at its start until it completes.
+    fn part<B: Bus>(&mut self, bus: &mut B, op: Op, i: Insn, pc: u32) -> Step {
         let started = self.reg.msr;
-        match self.execute(bus, op, Insn(word), pc) {
+        let flow = self.execute(bus, op, i, pc);
+        if !matches!(flow, Ok(Flow::Continues)) {
+            self.transfer = Transfer::IDLE;
+        }
+        match flow {
+            Ok(Flow::Continues) => Step::Continues(op),
             Ok(Flow::Next) => self.complete(op, started, pc.wrapping_add(4)),
             Ok(Flow::Jump(target)) => self.complete(op, started, target),
             Ok(Flow::Unimplemented) => Step::Unimplemented(op),
@@ -392,74 +640,92 @@ impl Cpu {
             .map_err(|_| Fault::Checkstop)
     }
 
-    /// Load at most a word from an effective address.
-    pub(crate) fn load<B: Bus>(&mut self, bus: &mut B, ea: u32, size: Size) -> Result<u32, Fault> {
-        self.load_wide(bus, ea, size).map(|value| value as u32)
+    /// Count one more datum moved. True while fewer than `count` are.
+    const fn more(&mut self, count: u32) -> bool {
+        self.transfer.index += 1;
+        self.transfer.index < count
     }
 
-    /// Load `size` bytes from an effective address.
+    /// [`Self::load_wide`] for at most a word.
+    fn load<B: Bus>(&mut self, bus: &mut B, ea: u32, size: Size) -> Result<Option<u32>, Fault> {
+        self.load_wide(bus, ea, size)
+            .map(|value| value.map(|value| value as u32))
+    }
+
+    /// Load a word or a byte that cannot cross a page.
+    fn load_whole<B: Bus>(&mut self, bus: &mut B, ea: u32, size: Size) -> Result<u32, Fault> {
+        let physical = self.translate(ea, Access::Read)?;
+        bus.read(physical, size, Access::Read)
+            .map(|value| value as u32)
+            .map_err(|_| Exception::MachineCheck.into())
+    }
+
+    /// Load `size` bytes from an effective address. `None` while a datum
+    /// that crosses a page has bytes left for the next part.
     pub(crate) fn load_wide<B: Bus>(
         &mut self,
         bus: &mut B,
         ea: u32,
         size: Size,
-    ) -> Result<u64, Fault> {
+    ) -> Result<Option<u64>, Fault> {
         let bytes = size.bytes();
         if (ea & 0xFFF) + bytes <= 0x1000 {
             let physical = self.translate(ea, Access::Read)?;
             return bus
                 .read(physical, size, Access::Read)
+                .map(Some)
                 .map_err(|_| Exception::MachineCheck.into());
         }
-        // Note 2: translate both pages first.
-        self.translate(ea, Access::Read)?;
-        self.translate(ea.wrapping_add(bytes - 1), Access::Read)?;
-        let mut value = 0;
-        for offset in 0..bytes {
-            let physical = self.translate(ea.wrapping_add(offset), Access::Read)?;
-            let byte = bus
-                .read(physical, Size::Byte, Access::Read)
-                .map_err(|_| Exception::MachineCheck)?;
-            value = (value << 8) | (byte & 0xFF);
+        let offset = self.transfer.index;
+        if offset == 0 {
+            // Note 2: translate both pages first.
+            self.translate(ea, Access::Read)?;
+            self.translate(ea.wrapping_add(bytes - 1), Access::Read)?;
         }
-        Ok(value)
+        let byte = self.load_whole(bus, ea.wrapping_add(offset), Size::Byte)?;
+        self.transfer.value = (self.transfer.value << 8) | u64::from(byte & 0xFF);
+        Ok((!self.more(bytes)).then_some(self.transfer.value))
     }
 
-    /// Store at most a word: the low `size` bytes of `value`.
-    pub(crate) fn store<B: Bus>(
+    /// Store at most a word: the low `size` bytes of `value`. False while
+    /// bytes are left for the next part.
+    fn store<B: Bus>(
         &mut self,
         bus: &mut B,
         ea: u32,
         size: Size,
         value: u32,
-    ) -> Result<(), Fault> {
+    ) -> Result<bool, Fault> {
         self.store_wide(bus, ea, size, u64::from(value))
     }
 
-    /// Store the low `size` bytes of `value`.
+    /// Store the low `size` bytes of `value`. False while a datum that
+    /// crosses a page has bytes left for the next part.
     pub(crate) fn store_wide<B: Bus>(
         &mut self,
         bus: &mut B,
         ea: u32,
         size: Size,
         value: u64,
-    ) -> Result<(), Fault> {
+    ) -> Result<bool, Fault> {
         let bytes = size.bytes();
         if (ea & 0xFFF) + bytes <= 0x1000 {
             let physical = self.translate(ea, Access::Write)?;
             return bus
                 .write(physical, size, value)
+                .map(|()| true)
                 .map_err(|_| Exception::MachineCheck.into());
         }
-        self.translate(ea, Access::Write)?;
-        self.translate(ea.wrapping_add(bytes - 1), Access::Write)?;
-        for offset in 0..bytes {
-            let physical = self.translate(ea.wrapping_add(offset), Access::Write)?;
-            let byte = (value >> (8 * (bytes - 1 - offset))) & 0xFF;
-            bus.write(physical, Size::Byte, byte)
-                .map_err(|_| Exception::MachineCheck)?;
+        let offset = self.transfer.index;
+        if offset == 0 {
+            self.translate(ea, Access::Write)?;
+            self.translate(ea.wrapping_add(bytes - 1), Access::Write)?;
         }
-        Ok(())
+        let physical = self.translate(ea.wrapping_add(offset), Access::Write)?;
+        let byte = (value >> (8 * (bytes - 1 - offset))) & 0xFF;
+        bus.write(physical, Size::Byte, byte)
+            .map_err(|_| Exception::MachineCheck)?;
+        Ok(!self.more(bytes))
     }
 
     /// The refusal of a direct-store segment by the reservation and external
@@ -481,11 +747,34 @@ impl Cpu {
     /// 32) for the immediate forms, `XER` bits 25-31 for the indexed forms.
     fn string_operands(&self, i: Insn, immediate: bool) -> (u32, u32) {
         if immediate {
-            let count = if i.b() == 0 { 32 } else { i.b() as u32 };
-            (self.base(i), count)
+            (self.base(i), immediate_count(i))
         } else {
             let ea = self.base(i).wrapping_add(self.reg.gpr[i.b()]);
             (ea, self.reg.xer & xer::COUNT)
+        }
+    }
+
+    /// First address of `lmw` and `stmw` (note 8).
+    fn multiple_address(&self, i: Insn) -> Result<u32, Exception> {
+        let ea = self.base(i).wrapping_add(i.simm());
+        if ea.trailing_zeros() >= 2 {
+            Ok(ea)
+        } else {
+            Err(alignment(i.0, ea.wrapping_add(4)))
+        }
+    }
+
+    /// Translate the block that `dcbz` clears. `None` in a direct-store
+    /// segment, where it does nothing (note 7). Memory that is write-through
+    /// or not cached, and a locked data cache, raise the alignment exception
+    /// \[1] table 5-4.
+    fn block_to_clear(&mut self, i: Insn, ea: u32) -> Result<Option<u32>, Fault> {
+        let locked = self.reg.hid0 & hid0::DLOCK != 0;
+        match self.resolve(ea, Access::Write, mmu::PTE_W | mmu::PTE_I) {
+            Ok(physical) if !locked => Ok(Some(physical & !31)),
+            Ok(_) | Err(Fault::Attributes) => Err(alignment(i.0, ea).into()),
+            Err(Fault::DirectStore) => Ok(None),
+            Err(fault) => Err(fault),
         }
     }
 
@@ -954,7 +1243,9 @@ impl Cpu {
                     O::Lwz | O::Lwzu => Size::Word,
                     _ => Size::Half,
                 };
-                let mut value = self.load(bus, ea, size)?;
+                let Some(mut value) = self.load(bus, ea, size)? else {
+                    return Ok(Flow::Continues);
+                };
                 if matches!(op, O::Lha | O::Lhau) {
                     value = value as u16 as i16 as i32 as u32;
                 }
@@ -981,7 +1272,9 @@ impl Cpu {
                     O::Lwzx | O::Lwzux | O::Lwbrx => Size::Word,
                     _ => Size::Half,
                 };
-                let mut value = self.load(bus, ea, size)?;
+                let Some(mut value) = self.load(bus, ea, size)? else {
+                    return Ok(Flow::Continues);
+                };
                 match op {
                     O::Lhax | O::Lhaux => value = value as u16 as i16 as i32 as u32,
                     O::Lhbrx => value = u32::from((value as u16).swap_bytes()),
@@ -1002,7 +1295,7 @@ impl Cpu {
                 let physical = self
                     .translate(ea, Access::Read)
                     .map_err(|fault| fault.or_direct_store(Self::wrong_access(ea, false)))?;
-                self.reg.gpr[i.d()] = self.load(bus, ea, Size::Word)?;
+                self.reg.gpr[i.d()] = self.load_whole(bus, ea, Size::Word)?;
                 self.reg.reserve_address = physical & !(RESERVATION - 1);
                 self.reg.reserve_valid = true;
             }
@@ -1017,7 +1310,9 @@ impl Cpu {
                     O::Sth | O::Sthu => Size::Half,
                     _ => Size::Word,
                 };
-                self.store(bus, ea, size, rs)?;
+                if !self.store(bus, ea, size, rs)? {
+                    return Ok(Flow::Continues);
+                }
                 if update {
                     self.reg.gpr[i.a()] = ea;
                 }
@@ -1040,7 +1335,9 @@ impl Cpu {
                     O::Stwbrx => (Size::Word, rs.swap_bytes()),
                     _ => (Size::Word, rs),
                 };
-                self.store(bus, ea, size, value)?;
+                if !self.store(bus, ea, size, value)? {
+                    return Ok(Flow::Continues);
+                }
                 if update {
                     self.reg.gpr[i.a()] = ea;
                 }
@@ -1063,29 +1360,26 @@ impl Cpu {
                 self.reg.set_cr_field(0, equal | so);
             }
             O::Lmw => {
-                let mut ea = self.base(i).wrapping_add(i.simm());
-                if ea & 3 != 0 {
-                    // Note 8.
-                    return Err(alignment(i.0, ea.wrapping_add(4)).into());
+                let index = self.transfer.index;
+                if index == 0 {
+                    self.transfer.address = self.multiple_address(i)?;
                 }
-                let mut register = i.d();
-                while register < 32 {
-                    self.reg.gpr[register] = self.load(bus, ea, Size::Word)?;
-                    ea = ea.wrapping_add(4);
-                    register += 1;
+                let ea = self.transfer.address.wrapping_add(4 * index);
+                self.reg.gpr[i.d() + index as usize] = self.load_whole(bus, ea, Size::Word)?;
+                if self.more(32 - i.d() as u32) {
+                    return Ok(Flow::Continues);
                 }
             }
             O::Stmw => {
-                let mut ea = self.base(i).wrapping_add(i.simm());
-                if ea & 3 != 0 {
-                    return Err(alignment(i.0, ea.wrapping_add(4)).into());
+                let index = self.transfer.index;
+                if index == 0 {
+                    self.transfer.address = self.multiple_address(i)?;
                 }
-                let mut register = i.d();
-                while register < 32 {
-                    let value = self.reg.gpr[register];
-                    self.store(bus, ea, Size::Word, value)?;
-                    ea = ea.wrapping_add(4);
-                    register += 1;
+                let ea = self.transfer.address.wrapping_add(4 * index);
+                let value = self.reg.gpr[i.d() + index as usize];
+                self.store(bus, ea, Size::Word, value)?;
+                if self.more(32 - i.d() as u32) {
+                    return Ok(Flow::Continues);
                 }
             }
 
@@ -1114,21 +1408,19 @@ impl Cpu {
                     Err(fault) => return Err(fault),
                 }
             }
-            // Memory that is write-through or not cached, and a locked data
-            // cache, raise the alignment exception \[1] table 5-4.
             O::Dcbz => {
-                let ea = self.base(i).wrapping_add(rb);
-                let locked = self.reg.hid0 & hid0::DLOCK != 0;
-                match self.resolve(ea, Access::Write, mmu::PTE_W | mmu::PTE_I) {
-                    Ok(physical) if !locked => {
-                        for offset in 0..8 {
-                            bus.write((physical & !31) + 4 * offset, Size::Word, 0)
-                                .map_err(|_| Exception::MachineCheck)?;
-                        }
+                let index = self.transfer.index;
+                if index == 0 {
+                    let ea = self.base(i).wrapping_add(rb);
+                    match self.block_to_clear(i, ea)? {
+                        Some(block) => self.transfer.address = block,
+                        None => return Ok(Flow::Next),
                     }
-                    Ok(_) | Err(Fault::Attributes) => return Err(alignment(i.0, ea).into()),
-                    Err(Fault::DirectStore) => {}
-                    Err(fault) => return Err(fault),
+                }
+                bus.write(self.transfer.address + 4 * index, Size::Word, 0)
+                    .map_err(|_| Exception::MachineCheck)?;
+                if self.more(BLOCK_WORDS) {
+                    return Ok(Flow::Continues);
                 }
             }
 
@@ -1221,48 +1513,49 @@ impl Cpu {
                 if self.reg.msr & msr::FP == 0 {
                     return Err(Exception::FpUnavailable.into());
                 }
-                if !self.float(bus, op, i)? {
-                    return Ok(Flow::Unimplemented);
-                }
+                return self.float(bus, op, i);
             }
 
             // String instructions (note 4). Bytes fill each register from
             // its most significant end; the unused end of the last
             // register loaded is zero.
             O::Lswi | O::Lswx => {
-                let (mut ea, mut count) = self.string_operands(i, op == O::Lswi);
-                let mut register = i.d();
-                let mut shift = 24;
-                let mut word = 0;
-                while count > 0 {
-                    word |= self.load(bus, ea, Size::Byte)? << shift;
-                    self.reg.gpr[register] = word;
-                    if shift == 0 {
-                        shift = 24;
-                        word = 0;
-                        register = (register + 1) & 31;
-                    } else {
-                        shift -= 8;
+                let (first, count) = self.string_operands(i, op == O::Lswi);
+                let index = self.transfer.index;
+                if index == 0 {
+                    if count == 0 {
+                        return Ok(Flow::Next);
                     }
-                    ea = ea.wrapping_add(1);
-                    count -= 1;
+                    self.transfer.address = first;
+                }
+                let ea = self.transfer.address.wrapping_add(index);
+                let byte = self.load_whole(bus, ea, Size::Byte)?;
+                let (register, shift) = string_place(i, index);
+                let kept = if index % 4 == 0 {
+                    0
+                } else {
+                    self.reg.gpr[register]
+                };
+                self.reg.gpr[register] = kept | byte << shift;
+                if self.more(count) {
+                    return Ok(Flow::Continues);
                 }
             }
             O::Stswi | O::Stswx => {
-                let (mut ea, mut count) = self.string_operands(i, op == O::Stswi);
-                let mut register = i.d();
-                let mut shift = 24;
-                while count > 0 {
-                    let byte = (self.reg.gpr[register] >> shift) & 0xFF;
-                    self.store(bus, ea, Size::Byte, byte)?;
-                    if shift == 0 {
-                        shift = 24;
-                        register = (register + 1) & 31;
-                    } else {
-                        shift -= 8;
+                let (first, count) = self.string_operands(i, op == O::Stswi);
+                let index = self.transfer.index;
+                if index == 0 {
+                    if count == 0 {
+                        return Ok(Flow::Next);
                     }
-                    ea = ea.wrapping_add(1);
-                    count -= 1;
+                    self.transfer.address = first;
+                }
+                let ea = self.transfer.address.wrapping_add(index);
+                let (register, shift) = string_place(i, index);
+                let byte = (self.reg.gpr[register] >> shift) & 0xFF;
+                self.store(bus, ea, Size::Byte, byte)?;
+                if self.more(count) {
+                    return Ok(Flow::Continues);
                 }
             }
         }

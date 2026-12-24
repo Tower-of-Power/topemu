@@ -19,7 +19,6 @@
 //!
 //! ## Known unknowns
 //!
-//! - U-5221: floating colour with two volumes.
 //! - U-5222: mip-map level offsets and texture format code 7.
 //! - U-5225: object-list entry code 110.
 //!

@@ -3,7 +3,7 @@
 //!
 //! ## Used in
 //!
-//! Fujitsu FM Towns Marty. Not wired into a machine yet.
+//! Fujitsu FM Towns Marty.
 //!
 //! ## Overview
 //!
@@ -43,34 +43,33 @@
 //! | EN | C0 | C32 | GD5–GD0 | Gain |
 //! |---|---|---|---|---|
 //! | 0 | X | X | X | off (−∞) |
-//! | 1 | 1 | X | X | 0 dB (inferred for C32 = 1, quirk 3) |
-//! | 1 | 0 | 1 | X | −32 dB |
+//! | 1 | X | 1 | X | −32 dB (consensus for C0 = 1, quirk 3) |
+//! | 1 | 1 | 0 | X | 0 dB |
 //! | 1 | 0 | 0 | `n` | −(63 − `n`) × 0.5 dB |
 //!
 //! ## Behaviour and quirks
 //!
-//! 1. **Two-step setting.** A control write stores the channel number and
-//!    the three switches in an internal register. The data write that
-//!    follows latches the code together with those switches into the
-//!    selected channel; until then no gain changes. Read from the caption of
-//!    a low-resolution timing figure and the block diagram \[1] p6 Figure 1,
-//!    p2. Inferred.
+//! 1. **Both writes act at once.** A control write selects a channel and
+//!    sets its three switches; a data write sets the code of the selected
+//!    channel. Neither waits for the other. Consensus \[2] \[3]. The caption
+//!    of a low-resolution timing figure and the block diagram \[1] p6
+//!    Figure 1, p2 can also be read as a control write that waits for the
+//!    next data write (U-4740).
 //! 2. **Channels are independent.** A write reaches only the selected
 //!    channel. Official \[1] p2.
 //! 3. **Priority.** EN = 0 silences the channel whatever the rest says; with
-//!    EN = 1, C0 gives 0 dB; with C0 = 0, C32 gives −32 dB; otherwise the
-//!    code counts. Official \[1] p4. That C0 wins when C32 is also 1 rests on
-//!    a barely legible "don't care" cell. Inferred.
+//!    EN = 1, C32 gives −32 dB; with C32 = 0, C0 gives 0 dB; otherwise the
+//!    code counts. Official \[1] p4 for each switch alone. That C32 wins when
+//!    C0 is also 1 is consensus \[2] \[3]; the cell of the sheet's table is
+//!    barely legible and may say the opposite (U-4740).
 //! 4. **Reset.** The reset input sets every channel to 0 dB: code `111111`,
-//!    EN = 1, C0 = 0, C32 = 0. Official \[1] p3 (RESET), p4 footnote. The
-//!    internal register and the channel number take channel 0 with the same
-//!    switches. Inferred.
-//! 5. **Read-back.** A data read returns the latched code of the selected
-//!    channel. A control read returns the channel number and the latched
-//!    switches of that channel. Official \[1] p4, p7 Figure 2. That the
-//!    switches come from the channel latch and not from the internal register
-//!    is read from the block diagram \[1] p2: inferred. That D5 reads low
-//!    rests on a poorly legible cell (p4) and a flat trace (p7): inferred.
+//!    EN = 1, C0 = 0, C32 = 0. Official \[1] p3 (RESET), p4 footnote. Channel
+//!    0 is selected. Consensus \[2] \[3].
+//! 5. **Read-back.** A data read returns the code of the selected channel. A
+//!    control read returns the channel number and the switches of that
+//!    channel. Official \[1] p4, p7 Figure 2. That D5 reads low rests on a
+//!    poorly legible cell (p4) and a flat trace (p7): inferred. A board can
+//!    show another level there.
 //! 6. **Bits above D5.** The part has no D6 or D7. [`Mb87078::read`] returns
 //!    them as 1 and writes ignore them. Inferred.
 //! 7. **Gain values.** The linear gain of an attenuation of `a` dB is
@@ -90,18 +89,21 @@
 //!
 //! ## Known unknowns
 //!
-//! - Whether a control write alone changes the gain of the selected channel
-//!   (quirk 1).
-//! - The C32 cell of the 0 dB row (quirk 3).
-//! - Channel number and internal register after reset (quirk 4).
-//! - Whether a control read shows the latched switches or the last written
-//!   ones, and the level of D5 (quirk 5).
+//! - Whether the switches of a control write wait for the next data write,
+//!   and which of C0 and C32 wins (quirks 1 and 3, U-4740).
+//! - The level of D5 on a control read (quirk 5).
 //! - What a system reads on the bus bits above D5 (quirk 6).
 //!
 //! ## References
 //!
 //! - \[1] Fujitsu, *MB87078: 6-bit, 4-channel Electronic Volume Controller*,
 //!   data sheet, edition 2.
+//! - \[2] `ref: Geartowns@c2fcd462ea2c471ac5675fb8b00b38a5607a2acc`,
+//!   `src/audio/audio.cpp:211-219`, `:246-267`, `:597-611`.
+//! - \[3] `Marty_MiSTer`, commit `06075787`,
+//!   `rtl/gatearray/towns_audio_mixer.sv:93-106`, `:179-187`.
+//!
+//! The sources were read for behaviour; no code is taken from them.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -200,26 +202,22 @@ impl Channel {
 pub struct State {
     /// Selected channel, 0–3.
     pub select: u8,
-    /// Switches held from the last control write, in control register bits.
-    pub held: u8,
-    /// Latched gain code of each channel.
+    /// Gain code of each channel.
     pub code: [u8; CHANNELS],
-    /// Latched switches of each channel, in control register bits.
+    /// Switches of each channel, in control register bits.
     pub switches: [u8; CHANNELS],
 }
 
 pod_struct!(State {
     1 => select: u8 => 0..4,
-    2 => held: u8,
-    3 => code: [u8; CHANNELS],
-    4 => switches: [u8; CHANNELS],
+    2 => code: [u8; CHANNELS],
+    3 => switches: [u8; CHANNELS],
 });
 
 impl State {
     /// The state the reset input leaves (quirk 4).
     pub const RESET: Self = Self {
         select: 0,
-        held: CONTROL_ENABLE,
         code: [DATA_MASK; CHANNELS],
         switches: [CONTROL_ENABLE; CHANNELS],
     };
@@ -230,7 +228,6 @@ impl State {
     pub fn valid(&self) -> bool {
         let switches_ok = |bits: &u8| bits & !CONTROL_SWITCHES == 0;
         self.select <= CONTROL_SELECT
-            && switches_ok(&self.held)
             && self.switches.iter().all(switches_ok)
             && self.code.iter().all(|code| code & !DATA_MASK == 0)
     }
@@ -267,12 +264,11 @@ impl Mb87078 {
         match register {
             Register::Control => {
                 self.state.select = value & CONTROL_SELECT;
-                self.state.held = value & CONTROL_SWITCHES;
+                self.state.switches[usize::from(self.state.select)] = value & CONTROL_SWITCHES;
             }
             Register::Data => {
                 let channel = usize::from(self.state.select & CONTROL_SELECT);
                 self.state.code[channel] = value & DATA_MASK;
-                self.state.switches[channel] = self.state.held;
             }
         }
     }
@@ -295,10 +291,10 @@ impl Mb87078 {
         let switches = self.state.switches[channel.index()];
         if switches & CONTROL_ENABLE == 0 {
             0
-        } else if switches & CONTROL_ZERO_DB != 0 {
-            UNITY
         } else if switches & CONTROL_MINUS_32_DB != 0 {
             MINUS_32_DB
+        } else if switches & CONTROL_ZERO_DB != 0 {
+            UNITY
         } else {
             GAIN_TABLE[usize::from(self.state.code[channel.index()] & DATA_MASK)]
         }

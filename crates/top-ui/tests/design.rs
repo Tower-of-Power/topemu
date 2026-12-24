@@ -2634,6 +2634,15 @@ fn atari_2600_bar_buttons_send_console_commands() {
             "{name}"
         );
     }
+    // Power is a reset, which waits until locked games are where they were.
+    let mut waiting = model;
+    for rejoining in [false, true] {
+        waiting.status.rejoining = rejoining;
+        let click = state.click(Role::Button, "Power");
+        let pressed = gallery.frame(waiting, [click], |_, _| {});
+        let sent = pressed.output.commands.contains(&ShellCommand::Reset);
+        assert_eq!(sent, !rejoining);
+    }
     // A switch already in that position sends nothing.
     let click = state.click(Role::Button, "TV type Color");
     let same = gallery.frame(model, [click], |_, _| {});
@@ -5700,7 +5709,7 @@ fn the_keypad_shows_the_games_key_names_and_sends_a_key() {
         [
             KeypadAction::Keys {
                 port: 0,
-                keys: PadKey::Hash.mask()
+                keys: PadKey::Hash.mask().into()
             },
             KeypadAction::Keys { port: 0, keys: 0 },
         ]
@@ -5740,7 +5749,7 @@ fn a_controller_presses_one_key_and_closes_the_keypad() {
         [
             KeypadAction::Keys {
                 port: 0,
-                keys: PadKey::Two.mask()
+                keys: PadKey::Two.mask().into()
             },
             KeypadAction::Keys { port: 0, keys: 0 },
             KeypadAction::Close,

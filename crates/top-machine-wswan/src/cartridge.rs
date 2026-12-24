@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: MPL-2.0
+//! What is in the slot: ROM, mapper registers, save RAM or serial EEPROM.
+//!
+//! The mapper chips and the footer are specified in `top_wswan::cart`, the
+//! EEPROM interface in `top_wswan::eeprom`. A Bandai 2001 answers ports
+//! `0xC0-0xC3`, `0xC4-0xC8` with an EEPROM, and `0xCF`. The wide bank
+//! registers and the output pins are on the 2003 only. The clock, the flash
+//! and the KARNAK ports are not connected yet (plan tickets CART4 to CART6).
+
+use alloc::boxed::Box;
+
+use top_wswan::{
+    cart::{Banks, Footer, Mapper, SaveType},
+    eeprom::{self, Part},
+    map::port,
+};
+
+/// Smallest image that can start: one 64 KiB bank.
+pub const SMALLEST_ROM: usize = 0x1_0000;
+
+/// The image has fewer than [`SMALLEST_ROM`] bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageTooSmall;
+
+/// A serial EEPROM behind its five ports: data, command, control.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SerialEeprom {
+    port: eeprom::Port,
+    /// Data word as last written.
+    data: u16,
+    internal: bool,
+    /// Content, two bytes per word, low byte first.
+    pub memory: Box<[u8]>,
+}
+
+impl SerialEeprom {
+    /// `internal` is the console's own part.
+    #[must_use]
+    pub const fn new(port: eeprom::Port, internal: bool, memory: Box<[u8]>) -> Self {
+        Self {
+            port,
+            data: 0,
+            internal,
+            memory,
+        }
+    }
+
+    /// Reads port `offset` (0..=4) of the interface.
+    #[must_use]
+    pub const fn read(&self, offset: u8) -> u8 {
+        match offset {
+            0 => self.port.read_data() as u8,
+            1 => (self.port.read_data() >> 8) as u8,
+            2 => self.port.command() as u8,
+            3 => (self.port.command() >> 8) as u8,
+            _ => self.port.status(self.internal),
+        }
+    }
+
+    /// Writes port `offset` (0..=4). `part` gives the command format.
+    pub fn write(&mut self, offset: u8, value: u8, part: Part) {
+        let replace = |word: u16| {
+            let mut bytes = word.to_le_bytes();
+            bytes[usize::from(offset & 1)] = value;
+            u16::from_le_bytes(bytes)
+        };
+        match offset {
+            0 | 1 => {
+                self.data = replace(self.data);
+                self.port.write_data(self.data);
+            }
+            2 | 3 => self.port.write_command(replace(self.port.command())),
+            _ => self
+                .port
+                .write_control(value, self.internal, part, &mut self.memory),
+        }
+    }
+}
+
+/// A cartridge.
+pub struct Cartridge {
+    rom: Box<[u8]>,
+    pub mapper: Mapper,
+    pub banks: Banks,
+    /// Battery-backed RAM, empty when the board has none.
+    pub save: Box<[u8]>,
+    pub eeprom: Option<(Part, SerialEeprom)>,
+    /// Ports `0xCC` and `0xCD`: a one makes the pin an output, and its level.
+    pin_direction: u8,
+    pin_level: u8,
+}
+
+impl Cartridge {
+    /// The board the footer of an image describes. A save type the page does
+    /// not list gives no save hardware, and an unlisted mapper the ports of a
+    /// 2001. `single-source (Mesen2)`:
+    /// `ref: Mesen2@b9fa69dd:Core/WS/WsConsole.cpp:35-72`.
+    ///
+    /// # Errors
+    ///
+    /// The image is too small to hold the reset vector's bank.
+    pub fn from_rom(rom: Box<[u8]>) -> Result<Self, ImageTooSmall> {
+        let footer = Footer::from_rom(&rom).ok_or(ImageTooSmall)?;
+        if rom.len() < SMALLEST_ROM {
+            return Err(ImageTooSmall);
+        }
+        let mapper = footer.mapper().unwrap_or(Mapper::Bandai2001);
+        Ok(Self::new(rom, mapper, footer.save_type()))
+    }
+
+    /// A board with the parts given. Save memory starts cleared.
+    #[must_use]
+    pub fn new(rom: Box<[u8]>, mapper: Mapper, save: SaveType) -> Self {
+        let cleared = |bytes: u32| alloc::vec![0; bytes as usize].into_boxed_slice();
+        let (ram, part) = match save {
+            SaveType::None | SaveType::Unknown(_) => (0, None),
+            SaveType::Ram { bytes } => (bytes, None),
+            SaveType::Eeprom(part) => (0, Some(part)),
+        };
+        Self {
+            rom,
+            mapper,
+            banks: Banks::default(),
+            save: cleared(ram),
+            eeprom: part.map(|part| {
+                let memory = cleared(part.bytes());
+                (part, SerialEeprom::new(eeprom::Port::new(), false, memory))
+            }),
+            pin_direction: 0,
+            pin_level: 0,
+        }
+    }
+
+    /// The footer, if the image has one.
+    #[must_use]
+    pub fn footer(&self) -> Option<Footer> {
+        Footer::from_rom(&self.rom)
+    }
+
+    /// Byte of the ROM windows, `0x20000-0xFFFFF`.
+    #[must_use]
+    pub fn read_rom(&self, address: u32) -> Option<u8> {
+        self.banks
+            .rom_offset(self.rom.len(), address)
+            .map(|offset| self.rom[offset])
+    }
+
+    /// Byte of the save RAM window, `0x10000-0x1FFFF`.
+    #[must_use]
+    pub fn read_save(&self, address: u32) -> Option<u8> {
+        self.banks
+            .ram_offset(self.save.len(), address)
+            .map(|offset| self.save[offset])
+    }
+
+    pub fn write_save(&mut self, address: u32, value: u8) {
+        if let Some(offset) = self.banks.ram_offset(self.save.len(), address) {
+            self.save[offset] = value;
+        }
+    }
+
+    const fn is_2003(&self) -> bool {
+        matches!(self.mapper, Mapper::Bandai2003)
+    }
+
+    /// Reads port `index`, `0xC0-0xFF`, or `None` when nothing answers.
+    #[must_use]
+    pub fn read_port(&self, index: u8) -> Option<u8> {
+        let banks = &self.banks;
+        Some(match index {
+            port::CART_BANK_LINEAR | port::CART_BANK_LINEAR_MIRROR => banks.linear,
+            port::CART_BANK_RAM => banks.ram as u8,
+            port::CART_BANK_ROM0 => banks.rom0 as u8,
+            port::CART_BANK_ROM1 => banks.rom1 as u8,
+            port::CART_EEPROM_DATA..=port::CART_EEPROM_CONTROL => {
+                let (_, eeprom) = self.eeprom.as_ref()?;
+                eeprom.read(index - port::CART_EEPROM_DATA)
+            }
+            _ if !self.is_2003() => return None,
+            port::CART_GPO_DIRECTION => self.pin_direction,
+            // Nothing drives a pin set as input (U-4380).
+            port::CART_GPO_DATA => self.pin_level & self.pin_direction,
+            0xD0 => banks.ram as u8,
+            0xD1 => (banks.ram >> 8) as u8,
+            0xD2 => banks.rom0 as u8,
+            0xD3 => (banks.rom0 >> 8) as u8,
+            0xD4 => banks.rom1 as u8,
+            0xD5 => (banks.rom1 >> 8) as u8,
+            _ => return None,
+        })
+    }
+
+    /// Writes port `index`, `0xC0-0xFF`.
+    pub fn write_port(&mut self, index: u8, value: u8) {
+        match index {
+            0xC0..=0xC3 | port::CART_BANK_LINEAR_MIRROR => self.banks.write_low(index, value),
+            port::CART_EEPROM_DATA..=port::CART_EEPROM_CONTROL => {
+                if let Some((part, eeprom)) = &mut self.eeprom {
+                    eeprom.write(index - port::CART_EEPROM_DATA, value, *part);
+                }
+            }
+            _ if !self.is_2003() => {}
+            port::CART_GPO_DIRECTION => self.pin_direction = value & 0x0F,
+            port::CART_GPO_DATA => self.pin_level = value & 0x0F,
+            // The low bytes are the registers 0xC1-0xC3.
+            0xD0 => self.banks.write_low(0xC1, value),
+            0xD2 => self.banks.write_low(0xC2, value),
+            0xD4 => self.banks.write_low(0xC3, value),
+            0xD1 | 0xD3 | 0xD5 => self.banks.write_high(index, value),
+            _ => {}
+        }
+    }
+}

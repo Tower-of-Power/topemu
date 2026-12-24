@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Sound generator registers and the pure steps of its channels (crate
-//! header \[13]\[14]\[17]). The sample mixer comes with ticket SND1.
+//! header \[13]\[14]\[17]). [`unit`] runs them.
+
+pub mod unit;
 
 use top_state::Pod;
+
+pub use unit::Unit;
 
 /// Samples in one wave.
 pub const WAVE_STEPS: u8 = 32;

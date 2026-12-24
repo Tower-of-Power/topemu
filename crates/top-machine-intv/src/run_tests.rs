@@ -13,7 +13,7 @@ use top_intv::{
     },
     controller::Key,
 };
-use top_state::StateHash;
+use top_state::{StateHash, scalar_hash};
 
 use super::*;
 use crate::{LEFT, Model, RIGHT, VideoStandard};
@@ -174,7 +174,8 @@ fn the_kernel_run_equals_the_plain_loop_wherever_it_stops() {
             plain.cycle();
         }
         assert_eq!(plain.now(), cut.edge);
-        assert_eq!(system.machine().scalars(), plain.scalars());
+        let words = |machine: &Machine| scalar_hash([0; 4], *b"TEST", &machine.scalars());
+        assert_eq!(words(system.machine()), words(&plain));
     }
     // One interrupt per frame, and a main loop that keeps counting. The run
     // ends a few cycles into the fourth frame, before its handler counts.
@@ -268,6 +269,26 @@ fn cartridge_memory_is_part_of_the_state() {
         run_to(&mut whole, 4_000);
         let expected = hash(&mut whole);
         check_cut(cartridge, 2_000, 4_000, expected);
+    }
+}
+
+#[test]
+fn a_power_cycle_starts_the_same_cartridge_afresh() {
+    for cartridge in [ram_cartridge, intellicart] {
+        let cold = hash(&mut power_on(cartridge()));
+        let mut system = power_on(cartridge());
+        run_to(&mut system, 2_000);
+        let read = |system: &System<Intellivision>, address| {
+            system.machine().board().cartridge().unwrap().read(address)
+        };
+        let fresh = power_on(cartridge());
+        assert_ne!(read(&system, 0x9000), read(&fresh, 0x9000));
+        let mut cycled = Intellivision::power_cycle(&system, NonZeroU64::MIN).unwrap();
+        assert_eq!(cycled.cut(), Time::md(0));
+        assert_eq!(hash(&mut cycled), cold);
+        for address in [0x5000, 0x9000, 0x9001] {
+            assert_eq!(read(&cycled, address), read(&fresh, address));
+        }
     }
 }
 

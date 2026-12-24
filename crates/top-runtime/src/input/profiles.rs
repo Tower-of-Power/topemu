@@ -47,10 +47,12 @@ pub enum Profile {
     /// Jaguar binding layout.
     JagKeypad,
     Activator,
+    /// The membrane keyboard of the Odyssey² family.
+    Odyssey2Keyboard,
 }
 
 impl Profile {
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 35] = [
         Self::Md3,
         Self::Md6,
         Self::TeamPlayer,
@@ -85,6 +87,7 @@ impl Profile {
         Self::PcfxMouse,
         Self::JagKeypad,
         Self::Activator,
+        Self::Odyssey2Keyboard,
     ];
 
     #[must_use]
@@ -124,6 +127,7 @@ impl Profile {
             Self::PcfxMouse => "PC-FX mouse",
             Self::JagKeypad => "Jaguar keypad",
             Self::Activator => "Activator",
+            Self::Odyssey2Keyboard => "Odyssey² / Videopac keyboard",
         }
     }
 
@@ -164,6 +168,7 @@ impl Profile {
             Self::PcfxMouse => "pcfx-mouse",
             Self::JagKeypad => "jag-keypad",
             Self::Activator => "activator",
+            Self::Odyssey2Keyboard => "odyssey2-keyboard",
         }
     }
 
@@ -255,6 +260,7 @@ impl Profile {
                 .enumerate()
                 .map(|(key, (action, name))| (action, name, super::jag_keypad_key(0, key)))
                 .collect(),
+            Self::Odyssey2Keyboard => super::odyssey2::actions(),
             Self::TenKey => top_host_api::keyboard::TEN_KEYS
                 .iter()
                 .map(|&(bit, name, usage, _)| (bit, name, Some(usage)))

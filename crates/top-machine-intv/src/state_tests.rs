@@ -74,6 +74,7 @@ fn every_instance_is_registered_in_path_order() {
             ([4, 0, 0, 0], *b"IVSL"),
             ([7, 1, 0, 0], *b"IVHC"),
             ([7, 2, 0, 0], *b"IVHC"),
+            ([8, 0, 0, 0], *b"IVAU"),
         ]
     );
 }
@@ -131,6 +132,7 @@ fn an_impossible_state_is_refused() {
     refused(&machine, |s| s.cpu.micro.step = 1);
     refused(&machine, |s| s.sound.prescaler ^= 1);
     refused(&machine, |s| s.sound.variant = 0);
+    refused(&machine, |s| s.audio = PsgMixer::SILENT);
     refused(&machine, |s| s.left.disc = 17);
     refused(&machine, |s| s.right.keys = 0x1000);
     // Pages belong to a mapped cartridge and banks to an Intellicart.

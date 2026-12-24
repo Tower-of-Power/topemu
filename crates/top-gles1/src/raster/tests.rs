@@ -213,3 +213,20 @@ fn the_largest_viewport_does_not_overflow() {
     let corners = [at((-far, -far)), at((far, -far)), at((0, far))];
     assert_eq!(covered(corners, &bounds(3, 2)).len(), 6);
 }
+
+#[test]
+fn weights_grow_by_their_steps() {
+    let corners = [at((5, 3)), at((130, 40)), at((37, 121))];
+    for order in [[0, 1, 2], [0, 2, 1]] {
+        let corners = order.map(|i: usize| corners[i]);
+        let mut found = Vec::new();
+        triangle(&corners, &bounds(9, 9), |f| found.push(f));
+        let [x, y] = weight_steps(&corners);
+        let first = found[0];
+        for f in &found {
+            let [right, up] = [f.x - first.x, f.y - first.y].map(i128::from);
+            let want = [0, 1, 2].map(|i| first.weights[i] + x[i] * right + y[i] * up);
+            assert_eq!(f.weights, want);
+        }
+    }
+}

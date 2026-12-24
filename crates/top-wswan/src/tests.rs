@@ -7,7 +7,7 @@
 
 extern crate std;
 
-use std::{boxed::Box, vec, vec::Vec};
+use std::{boxed::Box, string::String, vec, vec::Vec};
 
 use crate::{
     Model,
@@ -19,7 +19,7 @@ use crate::{
     map::{PortOwner, Region, port_owner, region, soc_port_exists},
     serial::{Baud, Control as SerialControl, Port as SerialPort, Status},
     sound::{
-        HyperVoiceControl, NOISE_SEQUENCE_LENGTHS, OutputControl, noise_step, speaker_sample,
+        HyperVoiceControl, NOISE_SEQUENCE_LENGTHS, OutputControl, Unit, noise_step, speaker_sample,
         sweep_step, wave_address, wave_period, wave_sample,
     },
     system::{NmiControl, SystemControl, SystemControl2, SystemControl3, SystemTest},
@@ -655,6 +655,27 @@ fn eeprom_write_and_protect() {
     assert_eq!(memory[4..6], [0x34, 0x12]);
 }
 
+/// The default owner: a name in the console's characters, the loudest volume.
+#[test]
+fn eeprom_default_owner() {
+    for (model, name, volume) in [
+        (Model::Aswan, "WONDERSWAN", None),
+        (Model::Sphinx, "WONDERSWANCOLOR", Some(3)),
+        (Model::Sphinx2, "SWANCRYSTAL", Some(3)),
+    ] {
+        let mut memory = vec![0xFF; model.internal_eeprom_bytes() as usize];
+        eeprom::default_owner(model, &mut memory);
+        let found: String = memory[0x60..0x70]
+            .iter()
+            .take_while(|&&code| code != 0)
+            .map(|&code| char::from(b'A' + code - 11))
+            .collect();
+        assert_eq!(found, name);
+        assert_eq!(memory.get(0x83).copied(), volume);
+        assert!(memory[..0x60].iter().all(|&byte| byte == 0));
+    }
+}
+
 // --- Cartridge -----------------------------------------------------------
 
 /// The footer fields \[18].
@@ -947,4 +968,303 @@ fn colour_line() {
     scene.regs.control = 0x01;
     let line = scene.line(0);
     assert_eq!(line[..4], [0x0ABC, 0x0123, 0x0ABC, 0x0123]);
+}
+
+// --- Running sound unit --------------------------------------------------
+
+/// Runs whole windows, without a DMA unit.
+fn run_sound(unit: &mut Unit, clocks: u32, ram: &[u8; RAM_BYTES]) {
+    let mut left = clocks;
+    while left != 0 {
+        left -= unit.run(left, ram).0;
+    }
+}
+
+fn sound_unit(model: Model, writes: &[(u8, u8)]) -> Unit {
+    let mut unit = Unit::new(model);
+    for &(port, value) in writes {
+        unit.write(port, value);
+    }
+    unit
+}
+
+/// Wave table at 0x0040: channel n has samples that rise from n, or all 15.
+fn wave_ram(flat: bool) -> Box<[u8; RAM_BYTES]> {
+    let mut ram: Box<[u8; RAM_BYTES]> = vec![0; RAM_BYTES].try_into().unwrap();
+    for at in 0..64 {
+        let channel = at / 16;
+        let low = (channel + 2 * at) & 15;
+        ram[0x40 + at] = if flat {
+            0xFF
+        } else {
+            (low | ((low + 1) & 15) << 4) as u8
+        };
+    }
+    ram
+}
+
+/// A channel steps through its wave once per `2048 - n` clocks, and its two
+/// volumes multiply the sample.
+#[test]
+fn wave_channel_output() {
+    let ram = wave_ram(false);
+    for channel in 0..4u8 {
+        let mut unit = sound_unit(
+            Model::Aswan,
+            &[
+                (0x8F, 1),
+                (0x80 + 2 * channel, 0x80), // 1920: 128 clocks per step
+                (0x81 + 2 * channel, 0x07),
+                (0x88 + channel, 0x31),
+                (0x90, 1 << channel),
+            ],
+        );
+        for window in 1..80u16 {
+            run_sound(&mut unit, 128, &ram);
+            // The first clock moves the wave to its second sample.
+            let sample = (u16::from(channel) + window) & 15;
+            let read =
+                |unit: &Unit, port| u16::from_le_bytes([unit.read(port), unit.read(port + 1)]);
+            assert_eq!(
+                read(&unit, 0x98),
+                3 * sample,
+                "channel {channel} window {window}"
+            );
+            assert_eq!(read(&unit, 0x96), sample);
+            assert_eq!(read(&unit, 0x9A), 4 * sample);
+        }
+        // Off: silent, and the wave stays where it is.
+        unit.write(0x90, 0);
+        run_sound(&mut unit, 1280, &ram);
+        assert_eq!(unit.read(0x98), 0);
+    }
+}
+
+/// The two outputs, from sums worked out by hand.
+#[test]
+fn sound_outputs() {
+    let ram = wave_ram(true);
+    let last = |model, headphones, writes: &[(u8, u8)]| {
+        // Channel 1 at 15 * 15 = 225 left and 15 * 3 = 45 right.
+        let mut unit = sound_unit(model, &[(0x8F, 1), (0x88, 0xF3), (0x90, 0x01)]);
+        unit.headphones = headphones;
+        for &(port, value) in writes {
+            unit.write(port, value);
+        }
+        run_sound(&mut unit, 256, &ram);
+        assert_eq!(unit.samples().len(), 2);
+        unit.samples()[1]
+    };
+    for model in MODELS {
+        assert_eq!(last(model, true, &[(0x91, 0x01)]), [0, 0]);
+        assert_eq!(last(model, true, &[(0x91, 0x08)]), [225 * 32, 45 * 32]);
+        assert_eq!(last(model, false, &[(0x91, 0x08)]), [0, 0]);
+        // 270 >> 1 = 135; without the shift 270 loses its ninth bit.
+        assert_eq!(last(model, false, &[(0x91, 0x03)]), [135 * 128; 2]);
+        assert_eq!(last(model, false, &[(0x91, 0x01)]), [14 * 128; 2]);
+    }
+    // Speaker levels of the colour models.
+    for (level, expected) in [(0, 0), (1, 5760), (2, 11520), (3, 17280)] {
+        let sample = last(Model::Sphinx, false, &[(0x91, 0x03), (0x9E, level)]);
+        assert_eq!(sample, [expected; 2]);
+    }
+    // Hyper Voice adds to the headphones and is clamped there.
+    let voice = [
+        (0x91, 0x08),
+        (0x64, 0x00),
+        (0x65, 0x10),
+        (0x67, 0x80),
+        (0x69, 0x10),
+        (0x69, 0x80),
+    ];
+    let on = [&voice[..], &[(0x6A, 0x88)]].concat();
+    assert_eq!(
+        last(Model::Sphinx, true, &on),
+        [7200 + 0x1000, 1440 + i16::MIN]
+    );
+    assert_eq!(last(Model::Sphinx, true, &voice), [7200, 1440]);
+    let loud = [(0x91, 0x08), (0x69, 0x7F), (0x69, 0x7F), (0x6A, 0x88)];
+    assert_eq!(last(Model::Sphinx, true, &loud), [i16::MAX; 2]);
+}
+
+/// The sound button goes down from the loudest level and starts over.
+#[test]
+fn sound_button() {
+    for (model, segments) in [
+        (Model::Aswan, &[3, 2, 0, 3][..]),
+        (Model::Sphinx, &[3, 1, 2, 0, 3]),
+    ] {
+        let mut unit = Unit::new(model);
+        for &expected in segments {
+            assert_eq!(unit.volume_segments(), expected, "{model:?}");
+            unit.volume_button();
+        }
+        assert_eq!(unit.read(0x9E), if model.is_colour() { 3 } else { 2 });
+        unit.headphones = true;
+        let before = unit.volume_segments();
+        unit.volume_button();
+        assert_eq!(unit.volume_segments(), before);
+    }
+}
+
+/// Channel 2 as a sample, with its own levels, also while the channel is off.
+#[test]
+fn channel_2_voice() {
+    let ram = wave_ram(true);
+    for (levels, left, right) in [
+        (0x00, 0, 0),
+        (0x04, 201, 0),
+        (0x08, 100, 0),
+        (0x03, 0, 201),
+        (0x0A, 100, 100),
+    ] {
+        let mut unit = sound_unit(Model::Aswan, &[(0x89, 201), (0x90, 0x20), (0x94, levels)]);
+        run_sound(&mut unit, 128, &ram);
+        assert_eq!(
+            (unit.read(0x98), unit.read(0x96)),
+            (left, right),
+            "{levels:#x}"
+        );
+    }
+}
+
+/// The first sweep step comes with the first tick of 8192 clocks, the next
+/// ones every `time + 1` ticks. The frequency wraps at 11 bits.
+#[test]
+fn channel_3_sweep() {
+    let ram = wave_ram(true);
+    let mut unit = sound_unit(
+        Model::Aswan,
+        &[
+            (0x84, 0xFE),
+            (0x85, 0x07),
+            (0x8C, 0x03),
+            (0x8D, 1),
+            (0x90, 0x44),
+        ],
+    );
+    run_sound(&mut unit, 8191, &ram);
+    assert_eq!(unit.registers().frequency[2], 0x7FE);
+    run_sound(&mut unit, 1, &ram);
+    assert_eq!(unit.registers().frequency[2], 0x001);
+    run_sound(&mut unit, 2 * 8192 - 1, &ram);
+    assert_eq!(unit.registers().frequency[2], 0x001);
+    run_sound(&mut unit, 1, &ram);
+    assert_eq!(unit.registers().frequency[2], 0x004);
+    // Without the channel, or without the sweep bit, nothing moves.
+    for control in [0x40, 0x04] {
+        unit.write(0x90, control);
+        run_sound(&mut unit, 10 * 8192, &ram);
+        assert_eq!(unit.registers().frequency[2], 0x004);
+    }
+}
+
+/// The noise register repeats with the measured lengths \[17], moves only
+/// when it is on, and gives 0 or 15.
+#[test]
+fn channel_4_noise() {
+    let ram = wave_ram(true);
+    for (tap, length) in (0u8..).zip(NOISE_SEQUENCE_LENGTHS) {
+        // One step per clock.
+        let mut unit = sound_unit(
+            Model::Aswan,
+            &[
+                (0x86, 0xFF),
+                (0x87, 0x07),
+                (0x8E, 0x18 | tap),
+                (0x8B, 0x10),
+                (0x90, 0x88),
+            ],
+        );
+        assert_eq!(unit.read(0x8E), 0x10 | tap);
+        // Past any lead-in, then one whole period.
+        run_sound(&mut unit, 32_768, &ram);
+        let start = unit.registers().noise;
+        run_sound(&mut unit, u32::from(length), &ram);
+        assert_eq!(unit.registers().noise, start, "tap {tap}");
+        assert!(matches!(unit.read(0x98), 0 | 15));
+        unit.write(0x8E, tap);
+        let held = unit.registers().noise;
+        run_sound(&mut unit, 1000, &ram);
+        assert_eq!(unit.registers().noise, held);
+        unit.write(0x8E, 0x08);
+        assert_eq!(unit.registers().noise, 0);
+    }
+}
+
+/// Hyper Voice takes a sample every `divisor` windows, and the four layouts
+/// place the bytes of the DMA unit.
+#[test]
+fn hyper_voice_rate_and_layout() {
+    let ram = wave_ram(true);
+    let outputs = |unit: &Unit| {
+        let regs = unit.registers();
+        (regs.hyper_voice_left, regs.hyper_voice_right)
+    };
+    for (bits, divisor) in (0u8..).zip([1, 2, 3, 4, 5, 6, 8, 12]) {
+        let mut unit = sound_unit(Model::Sphinx, &[(0x6A, 0x88 | bits << 4)]);
+        run_sound(&mut unit, 128, &ram);
+        unit.write(0x69, 0x12);
+        run_sound(&mut unit, 128 * (divisor - 1), &ram);
+        assert_eq!(outputs(&unit), (0, 0), "divisor {divisor}");
+        run_sound(&mut unit, 128, &ram);
+        assert_eq!(outputs(&unit), (0x1200, 0), "divisor {divisor}");
+    }
+    for (layout, expected) in [
+        (0x00, (0x1100, 0x2200)),
+        (0x20, (0x2200, 0)),
+        (0x40, (0, 0x2200)),
+        (0x60, (0x2200, 0x2200)),
+    ] {
+        let mut unit = sound_unit(Model::Sphinx, &[(0x6A, 0x88), (0x6B, 0x10 | layout)]);
+        unit.dma_write(SoundTarget::HyperVoice, 0x11);
+        unit.dma_write(SoundTarget::HyperVoice, 0x22);
+        run_sound(&mut unit, 128, &ram);
+        assert_eq!(outputs(&unit), expected, "layout {layout:#x}");
+        assert_eq!(unit.read(0x6B), layout);
+    }
+}
+
+/// Clock by clock and in blocks of any size the unit ends in the same state.
+#[test]
+fn sound_blocks_are_exact() {
+    let ram = wave_ram(false);
+    for test in [0x00, 0x02] {
+        let unit = sound_unit(
+            Model::Sphinx,
+            &[
+                (0x8F, 1),
+                (0x80, 0xF1),
+                (0x81, 7),
+                (0x82, 0x10),
+                (0x83, 5),
+                (0x84, 0xF0),
+                (0x85, 7),
+                (0x86, 0xFD),
+                (0x87, 7),
+                (0x88, 0x5A),
+                (0x89, 0xC3),
+                (0x8A, 0x71),
+                (0x8B, 0x2F),
+                (0x8C, 0xFB),
+                (0x8D, 0),
+                (0x8E, 0x15),
+                (0x90, 0xCF),
+                (0x91, 0x0B),
+                (0x95, test),
+                (0x6A, 0xA9),
+                (0x69, 0x44),
+                (0x69, 0x99),
+            ],
+        );
+        let mut single = unit.clone();
+        let mut blocks = unit;
+        for size in (1..400).step_by(7) {
+            run_sound(&mut blocks, size, &ram);
+            for _ in 0..size {
+                run_sound(&mut single, 1, &ram);
+            }
+            assert!(single == blocks, "after a block of {size}, test {test:#x}");
+        }
+    }
 }

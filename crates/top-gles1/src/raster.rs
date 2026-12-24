@@ -73,6 +73,18 @@ fn span(values: [i64; 3], range: &Range<i32>) -> Range<i32> {
     clamp(first)..clamp(end)
 }
 
+/// How much the weights of [`Fragment`] grow from one pixel to the next, in x and in y.
+#[must_use]
+pub fn weight_steps(corners: &[Window; 3]) -> [[i128; 3]; 2] {
+    let [a, b, c] = corners;
+    let sign = crate::window::doubled_area(corners).signum() * i128::from(PIXEL);
+    let edges = [(b, c), (c, a), (a, b)];
+    [
+        edges.map(|(from, to)| i128::from(from.y - to.y) * sign),
+        edges.map(|(from, to)| i128::from(to.x - from.x) * sign),
+    ]
+}
+
 /// Call `emit` for every pixel of a triangle, row by row from the lowest `y`. Both windings
 /// are drawn; a triangle without area has no pixels.
 pub fn triangle(corners: &[Window; 3], bounds: &Bounds, mut emit: impl FnMut(Fragment)) {

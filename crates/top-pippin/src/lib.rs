@@ -4,8 +4,9 @@
 //! **State of this crate: skeleton.** It holds what the research note
 //! (`docs/research/pippin/README.md`) establishes: the models, the address
 //! map, a bus over RAM, frame buffer and ROM for the `top-ppc` core, and the
-//! frame-buffer pixel formats. The devices are decoded and not modelled: an
-//! access to one is reported, not guessed.
+//! frame-buffer pixel formats. The interrupt controller and the DMA channels
+//! are units with their own tests, not on the bus yet. The devices are
+//! decoded and not modelled: an access to one is reported, not guessed.
 //!
 //! ## Overview
 //!
@@ -69,15 +70,17 @@
 //! `map::Interrupt` lists the sources (reference). A source is active high
 //! in the level register. Mask bit 31 selects the mode: clear, an event is
 //! latched when a source rises; set, on both edges. An event stays until
-//! software writes its clear bit; clear bit 31 in the second mode clears
-//! all of them. The processor input is active while an event is not masked.
+//! software writes its clear bit, even if its source falls (U-5026, \[4]);
+//! clear bit 31 in the second mode clears all of them. The processor input
+//! is active while an event is not masked.
 //! The input of the video controller is U-5023; `map::VIDEO_INTERRUPT` is
 //! the one place that names it.
 //!
 //! ## DMA channels
 //!
 //! `map::DmaChannel` lists the assignment (reference). Channel `n` requests
-//! interrupt bit `n`. The command descriptor is U-5024.
+//! interrupt bit `n`. The registers and the command descriptor are in `dma`;
+//! U-5024 is what the part may do beyond them.
 //!
 //! ## Behaviour and quirks
 //!
@@ -102,7 +105,8 @@
 //! - U-5020: clock tree. U-5021: whether the memory map is that of the
 //!   hardware. U-5022: RAM per model and bank aliases.
 //! - U-5023: interrupt input of the video controller. U-5024: DMA command
-//!   descriptor. U-5055: SCSI controller of the drive. U-5080: flash.
+//!   descriptor. U-5026: latched events. U-5055: SCSI controller of the
+//!   drive. U-5080: flash.
 //! - U-5025: unmapped accesses and writes to ROM.
 //! - U-5040: video timing. U-5041: convolution filter. U-5042: colour
 //!   table. U-5043: frame-buffer registers.
@@ -119,6 +123,11 @@
 //!   `devices/video/taos.cpp:35-265`, `devices/common/pci/bandit.cpp:145-355`,
 //!   `devices/ioctrl/grandcentral.cpp:160-560`,
 //!   `devices/ioctrl/macio.h:59-89`, `cpu/ppc/ppcmmu.cpp:800-910`.
+//! - \[4] Operating-system drivers of the same interrupt controller, for
+//!   comparison: Linux `19ccdec18fd37b0d8444f1eccf231f2e344450a2`,
+//!   `arch/powerpc/platforms/powermac/pic.c`, and NetBSD
+//!   `4133890626cf48aa23d1b706909ea90e348f8e67`,
+//!   `sys/arch/macppc/macppc/pic_ohare.c`.
 //!
 //! Savestate identity (machine tag, chunk ids, memory block ids, schema
 //! rows) is not defined here: integration assigns the numbers.
@@ -132,6 +141,8 @@
 
 extern crate alloc;
 
+pub mod dma;
+pub mod interrupt;
 pub mod map;
 pub mod memory;
 pub mod model;
