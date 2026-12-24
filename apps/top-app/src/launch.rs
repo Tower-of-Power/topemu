@@ -3768,6 +3768,9 @@ pub(crate) mod mars_fixture;
 pub(crate) mod identity_tests;
 
 #[cfg(test)]
+mod save_tests;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::load_error::tests::synthetic_cartridge;
