@@ -4121,9 +4121,16 @@ name = "top-machine-saturn"
 version = "0.1.0"
 dependencies = [
  "top-bus",
+ "top-cdblock",
+ "top-saturn",
+ "top-scsp",
+ "top-scu",
  "top-sh7604",
+ "top-smpc",
  "top-state",
  "top-time",
+ "top-vdp1",
+ "top-vdp2",
 ]
 
 [[package]]
