@@ -78,9 +78,8 @@ impl Register {
     fn decode(unit: Unit, offset: u32) -> Option<Self> {
         let number = match (unit, offset) {
             (Unit::Serial, 0x100) => return Some(Self::Timer),
-            (_, 0x100..) => return None,
             (Unit::SerialCompact, ..0x0C) => [0, 2, 1, 3, 4, 5].as_slice()[(offset >> 1) as usize],
-            (Unit::SerialCompact, ..0x60) => return None,
+            (_, 0x100..) | (Unit::SerialCompact, ..0x60) => return None,
             _ => offset >> 4,
         };
         Some(match number {
@@ -106,7 +105,7 @@ pub(crate) struct SerialScalars {
     chip: Scc,
     /// Tick up to which the chip has run.
     #[id(2)]
-    at: u64,
+    pub(crate) at: u64,
     #[id(3)]
     enhancement: [u8; 2],
     #[id(4)]

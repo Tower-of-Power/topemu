@@ -25,9 +25,9 @@ const PORT: u32 = 0x10;
 const COMMANDS: u32 = 0x4000;
 const DATA: u32 = 0x5000;
 
-/// 57,600 bits a second: RTxC in the clock mode 64, 8 data bits, one stop bit.
+/// 57,600 bits a second: `RTxC` in the clock mode 64, 8 data bits, one stop bit.
 const SET_UP: [(u8, u8); 4] = [(4, 0xC4), (11, 0), (3, 0xC1), (5, 0x68)];
-/// Ticks of a character with its start and stop bit: 640 clocks of RTxC.
+/// Ticks of a character with its start and stop bit: 640 clocks of `RTxC`.
 const CHARACTER: u64 = 640 * LINE.ticks / LINE.clocks;
 
 fn read(machine: &mut Machine, address: u32) -> u8 {
