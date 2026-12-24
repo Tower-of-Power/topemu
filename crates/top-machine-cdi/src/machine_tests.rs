@@ -73,6 +73,8 @@ fn the_kernel_run_equals_the_plain_run() {
         let end = SECOND / 40;
         let mut board = Board::new(config, Some(busy().into())).unwrap();
         board.connect_pointer(PointerPort::One, true);
+        board.battery_mut().set_date(CivilTime::Y2000);
+        board.battery_mut().start();
         let mut cpu = processor(config);
         run(&mut board, &mut cpu, 0, end, &mut ());
 
