@@ -837,7 +837,7 @@ fn listed_row(system: top_ui::game_list::System) -> Option<crate::library::Liste
         System::NeoGeoPocketColor => (Some(Family::NeoGeoPocketColor), None),
         System::GameBoy => (Some(Family::GameBoy), None),
         System::GameBoyColor => (Some(Family::GameBoyColor), None),
-        System::Gba => (Some(Family::GameBoyAdvance), None),
+        System::GameBoyAdvance => (Some(Family::GameBoyAdvance), None),
         System::Nes => (Some(Family::Nes), None),
         System::Fds => (Some(Family::Fds), None),
         System::Snes => (Some(Family::Snes), None),

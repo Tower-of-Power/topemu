@@ -253,7 +253,7 @@ fn catalogue_system(disc: Option<ListedDisc>, game: &Listed) -> Option<System> {
         None => {
             return game
                 .family
-                .map(crate::shading::system_for_family)
+                .map(top_content::Family::system)
                 .or(game.candidate);
         }
     })
@@ -449,7 +449,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 },
                 sha1: None,
                 system: Some(top_runtime::content::family_label(family).into()),
-                catalogue_system: crate::shading::system_for_family(family),
+                catalogue_system: family.system(),
                 size_bytes: None,
                 region: None,
                 date_added: None,

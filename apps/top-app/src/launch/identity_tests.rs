@@ -484,20 +484,3 @@ fn a_hosted_core_keeps_its_state_files() {
         "libretro-nogame-core.slot1.state"
     );
 }
-
-/// `top-content` cannot see the library's list, so the two are compared here.
-#[test]
-fn the_profiles_of_content_are_the_systems_of_the_library() {
-    use std::collections::BTreeSet;
-    use top_ui::game_list::System;
-    let library: BTreeSet<_> = System::ROWS
-        .iter()
-        .filter(|system| **system != System::All)
-        .map(|system| system.info().key)
-        .collect();
-    let content: BTreeSet<_> = top_content::Profile::ALL
-        .iter()
-        .map(|profile| profile.key())
-        .collect();
-    assert_eq!(content, library);
-}

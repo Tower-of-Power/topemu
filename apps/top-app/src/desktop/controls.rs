@@ -1045,7 +1045,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         // The family the launch resolves. A file it cannot resolve keeps the
         // system the library lists it under.
         self.game_family(key)
-            .map(crate::shading::system_for_family)
+            .map(top_content::Family::system)
             .or_else(|| self.listed_systems.get(key).copied())
     }
 
