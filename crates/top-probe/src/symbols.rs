@@ -103,6 +103,15 @@ impl Symbols {
             .or_insert_with(|| origin.into());
     }
 
+    /// Whether no file named a symbol or a source line.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+            && ![&self.source, &self.z80_source, &self.m65sc02_source]
+                .iter()
+                .any(|lines| lines.has_data())
+    }
+
     /// All symbols for one CPU, including aliases, in name and address order.
     pub fn entries(&self, cpu: Cpu) -> impl Iterator<Item = Symbol<'_>> {
         let neo_geo = self.neo_geo;
