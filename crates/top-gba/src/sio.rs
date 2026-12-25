@@ -298,7 +298,7 @@ const UART_FLAG_IRQ_PENDING: u8 = 1 << 5;
 const UART_FLAG_TX_DONE: u8 = 1 << 6;
 const UART_FLAG_MASK: u8 = 0x7f;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Normal8,
     Normal32,
