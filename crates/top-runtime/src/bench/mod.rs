@@ -81,6 +81,8 @@ pub struct BenchOptions {
     pub record: bool,
     /// How far back the whole bench can be rewound. Zero turns it off.
     pub rewind_seconds: u32,
+    /// The most memory of the history, shared equally by the seats.
+    pub rewind_bytes: usize,
     /// Let machines that stand at the same instant begin their turns together
     /// (ADR-0040 §2.12.1). Off takes one turn at a time. No state, log or
     /// picture depends on it. It is not used while the bench is paused or a
@@ -97,6 +99,7 @@ impl Default for BenchOptions {
             balance: Balance::default(),
             record: false,
             rewind_seconds: PlaybackConfig::default().rewind_seconds,
+            rewind_bytes: PlaybackConfig::REWIND_BYTES,
             early_starts: false,
         }
     }
@@ -140,8 +143,12 @@ pub enum BenchCommand {
     RewindHold(bool),
     /// Undo one turn while paused.
     StepBack,
-    /// Start the history over with this length. Zero turns it off.
-    SetRewindSeconds(u32),
+    /// Start the history over with this length, zero turns it off, and with
+    /// this much memory.
+    SetRewind {
+        seconds: u32,
+        bytes: usize,
+    },
     SetBalance(Balance),
     /// See [`BenchOptions::early_starts`]. It counts from the next turn on.
     SetEarlyStarts(bool),

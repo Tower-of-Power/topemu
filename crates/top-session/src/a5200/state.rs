@@ -118,16 +118,31 @@ impl A5200Session {
     /// # Errors
     /// Refuses a claim or a movie when turning rewind on.
     pub fn configure_rewind(&mut self, fields: usize) -> Result<(), StateError> {
+        self.configure_rewind_within(usize::MAX, fields)?;
+        self.forget_rewind();
+        self.remember_rewind();
+        Ok(())
+    }
+
+    /// Keep at most this many fields and bytes, and of the present history what
+    /// fits.
+    ///
+    /// # Errors
+    /// As [`Self::configure_rewind`].
+    pub fn configure_rewind_within(
+        &mut self,
+        bytes: usize,
+        fields: usize,
+    ) -> Result<(), StateError> {
         if fields != 0 {
             self.check_external_load()?;
         }
         if fields == 0 {
             self.staging.rewind = None;
         } else if let Some(history) = &mut self.staging.rewind {
-            history.forget();
-            history.set_limits(usize::MAX, fields);
+            history.set_limits(bytes, fields);
         } else {
-            self.staging.rewind = Some(History::new(&self.system, usize::MAX, fields));
+            self.staging.rewind = Some(History::new(&self.system, bytes, fields));
         }
         self.remember_rewind();
         Ok(())
@@ -157,6 +172,13 @@ impl A5200Session {
     pub fn rewind_available(&self) -> usize {
         let history = self.staging.rewind.as_ref();
         history.map_or(0, |history| history.available(self.cut()))
+    }
+
+    /// Whether the byte limit has shortened the history.
+    #[must_use]
+    pub fn rewind_memory_limited(&self) -> bool {
+        let history = self.staging.rewind.as_ref();
+        history.is_some_and(|history| history.usage().2)
     }
 
     /// Retained rewind points and the bytes they hold.
