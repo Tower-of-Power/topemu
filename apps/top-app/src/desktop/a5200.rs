@@ -4,6 +4,8 @@
 //! Odyssey²), and the 5200's joystick calibration.
 
 use std::{
+    collections::BTreeMap,
+    fmt::Write as _,
     io::{self, Cursor},
     path::{Path, PathBuf},
     sync::mpsc,
@@ -13,6 +15,7 @@ use top_host_api::{DeviceKeys, DevicePath, KeySet, a5200::Profile};
 use top_i18n::t;
 use top_runtime::{
     Command,
+    config::Config,
     family::FAMILIES,
     input::{InputProvider, StickCalibration},
 };
@@ -22,7 +25,7 @@ use top_session::{
 use top_ui::{
     ColorImage, TextureHandle, TextureOptions, Ui,
     calibration::{Calibration, CalibrationAction, CalibrationModel},
-    keypad::{Keypad, KeypadAction, KeypadModel},
+    keypad::{CardArea, Keypad, KeypadAction, KeypadModel},
     shell::ShellCommand,
 };
 
@@ -86,16 +89,147 @@ impl KeypadKind {
             Self::Declared(keys) => keys,
         }
     }
+}
 
-    /// The option with the player's picture (ADR-0067 C3).
-    fn overlay_key(self) -> String {
-        match self {
-            Self::Atari5200 => launch::OVERLAY_KEY.into(),
-            Self::Jaguar => JAG_OVERLAY_KEY.into(),
-            Self::Odyssey2 => ODYSSEY2_OVERLAY_KEY.into(),
-            Self::Declared(keys) => format!("card.{}", keys.key),
-        }
+/// Legacy per-game picture option name before ADR-0067 C3/C4.
+fn legacy_picture_key(device: &str) -> Option<&'static str> {
+    match device {
+        "a5200-keypad" => Some(launch::OVERLAY_KEY),
+        "jag-keypad" => Some(JAG_OVERLAY_KEY),
+        "odyssey2-keyboard" => Some(ODYSSEY2_OVERLAY_KEY),
+        _ => None,
     }
+}
+
+/// The option name for a device's shared card picture (ADR-0067 C3).
+fn card_device_key(device: &str) -> String {
+    format!("card.{device}")
+}
+
+/// The per-port suffix for a `card.<device>.<port>` option, or `None` for the
+/// console itself.
+fn card_port_key(device: &str, path: DevicePath) -> Option<String> {
+    if path.port == DevicePath::CONSOLE.port {
+        return None;
+    }
+    let mut key = format!("card.{device}.{}", path.port);
+    for socket in path.sockets.into_iter().take_while(|&socket| socket != 0) {
+        let _ = write!(key, "-{socket}");
+    }
+    Some(key)
+}
+
+/// Read the player's card picture path for one device and port (ADR-0067 C3, C4).
+///
+/// Checks `card.<device>.<port>`, then `card.<device>`, and finally the legacy
+/// option name when the new ones are absent.
+fn card_picture_option<'a>(
+    settings: &'a Config,
+    game: &str,
+    device: &str,
+    path: DevicePath,
+) -> Option<&'a str> {
+    if let Some(port_key) = card_port_key(device, path)
+        && let Some(value) = launch::option(settings, game, &port_key)
+    {
+        return Some(value);
+    }
+    if let Some(value) = launch::option(settings, game, &card_device_key(device)) {
+        return Some(value);
+    }
+    legacy_picture_key(device).and_then(|old| launch::option(settings, game, old))
+}
+
+/// Read the **Keys on the picture** insets for one device and port (ADR-0067 C5).
+fn card_area_option(
+    settings: &Config,
+    game: &str,
+    device: &str,
+    path: DevicePath,
+) -> Option<CardArea> {
+    if let Some(port_key) = card_port_key(device, path)
+        && let Some(area) =
+            launch::option(settings, game, &format!("{port_key}.area")).and_then(CardArea::read)
+    {
+        return Some(area);
+    }
+    launch::option(settings, game, &format!("{}.area", card_device_key(device)))
+        .and_then(CardArea::read)
+}
+
+/// The option key that stores a new picture or area choice: a port key when
+/// that port already has its own card, otherwise `card.<device>` (ADR-0067 C3, C4).
+fn card_write_key(
+    options: Option<&BTreeMap<String, String>>,
+    device: &str,
+    path: DevicePath,
+) -> String {
+    if let Some(port_key) = card_port_key(device, path)
+        && options.is_some_and(|opts| opts.contains_key(&port_key))
+    {
+        return port_key;
+    }
+    card_device_key(device)
+}
+
+/// Store or remove a card picture in one game's options (ADR-0067 C3, C4).
+///
+/// A new choice writes the new option name and leaves any legacy option
+/// untouched. Removing clears the active option, its `.area` insets, and any
+/// legacy option for this device so the picture does not reappear.
+fn update_card_picture(
+    options: &mut BTreeMap<String, String>,
+    device: &str,
+    path: DevicePath,
+    picture: Option<&str>,
+) {
+    if let Some(picture) = picture {
+        let key = card_write_key(Some(options), device, path);
+        options.insert(key, picture.into());
+        return;
+    }
+    if let Some(port_key) = card_port_key(device, path)
+        && options.contains_key(&port_key)
+    {
+        options.remove(&format!("{port_key}.area"));
+        options.remove(&port_key);
+        return;
+    }
+    let key = card_device_key(device);
+    options.remove(&format!("{key}.area"));
+    options.remove(&key);
+    if let Some(old) = legacy_picture_key(device) {
+        options.remove(old);
+    }
+}
+
+/// Store or remove the **Keys on the picture** insets in one game's options
+/// (ADR-0067 C5).
+fn update_card_area(
+    options: &mut BTreeMap<String, String>,
+    device: &str,
+    path: DevicePath,
+    area: Option<CardArea>,
+) {
+    let base = card_write_key(Some(options), device, path);
+    let key = format!("{base}.area");
+    if let Some(area) = area {
+        options.insert(key, area.write());
+    } else {
+        options.remove(&key);
+    }
+}
+
+/// The device the open keypad shows, matching `Keypad::show`.
+fn active_device(
+    devices: &[(DevicePath, &'static DeviceKeys)],
+    selected: DevicePath,
+) -> Option<(DevicePath, &'static DeviceKeys)> {
+    devices
+        .iter()
+        .find(|(path, _)| *path == selected)
+        .or_else(|| devices.first())
+        .copied()
 }
 
 /// The panel of a running game: the devices with keys, and the catalogue's
@@ -166,6 +300,14 @@ impl super::Running {
     }
 }
 
+/// The device and game waiting for the picture file chooser.
+struct PictureChoice {
+    game_key: String,
+    device_key: &'static str,
+    device_path: DevicePath,
+    answer: mpsc::Receiver<io::Result<Option<PathBuf>>>,
+}
+
 /// The screens' state. A closed or replaced game starts it over.
 #[derive(Default)]
 pub(super) struct A5200Desk {
@@ -173,7 +315,7 @@ pub(super) struct A5200Desk {
     calibration: Option<(u8, Calibration)>,
     picture: Option<Picture>,
     choose_picture: bool,
-    picker: Option<mpsc::Receiver<io::Result<Option<PathBuf>>>>,
+    picker: Option<PictureChoice>,
 }
 
 /// What a pass of the screens reads.
@@ -183,6 +325,7 @@ pub(super) struct A5200Model {
     calibrate: bool,
     labels: Option<&'static str>,
     picture: Option<PathBuf>,
+    card_area: Option<CardArea>,
     /// The raw position of the stick being calibrated.
     position: [i16; 2],
 }
@@ -269,6 +412,7 @@ impl A5200Desk {
                     labels: model.labels,
                     picture,
                     picture_problem: problem,
+                    card_area: model.card_area,
                     calibrate: model.calibrate,
                 },
             );
@@ -354,12 +498,22 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let position = self.a5200.calibration.as_ref().map_or([0; 2], |(port, _)| {
             self.raw_stick(self.port_stick(DevicePath::port((*port).into())))
         });
+        let (picture, card_area) = active_device(&devices, self.a5200.keypad.path()).map_or(
+            (None, None),
+            |(path, keys)| {
+                (
+                    card_picture_option(&self.config.settings, &game.key, keys.key, path)
+                        .map(PathBuf::from),
+                    card_area_option(&self.config.settings, &game.key, keys.key, path),
+                )
+            },
+        );
         Some(A5200Model {
             devices,
             calibrate: kind == KeypadKind::Atari5200,
             labels,
-            picture: launch::option(&self.config.settings, &game.key, &kind.overlay_key())
-                .map(PathBuf::from),
+            picture,
+            card_area,
             position,
         })
     }
@@ -370,7 +524,16 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             match action {
                 KeypadAction::Keys { path, keys } => self.send_keys(path, keys),
                 KeypadAction::ChoosePicture => self.a5200.choose_picture = true,
-                KeypadAction::RemovePicture => self.set_a5200_picture(None),
+                KeypadAction::RemovePicture => {
+                    if let Some((game_key, path, keys)) = self.active_keypad_device() {
+                        self.set_card_picture(&game_key, keys.key, path, None);
+                    }
+                }
+                KeypadAction::SetCardArea {
+                    path,
+                    area,
+                    settled,
+                } => self.set_card_area(path, area, settled),
                 KeypadAction::Calibrate { path } => {
                     if let Some(KeypadAction::Keys { path, keys }) =
                         self.a5200.calibrate(jack(path))
@@ -385,6 +548,13 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             self.a5200.calibration = None;
             self.store_stick(self.port_stick(DevicePath::port(port.into())), action);
         }
+    }
+
+    fn active_keypad_device(&self) -> Option<(String, DevicePath, &'static DeviceKeys)> {
+        let game = self.game.as_ref()?;
+        let (_, devices, _) = game.keypad()?;
+        let (path, keys) = active_device(&devices, self.a5200.keypad.path())?;
+        Some((game.key.clone(), path, keys))
     }
 
     /// Tell the running game which on-screen keys are held on a controller.
@@ -403,14 +573,13 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
-    fn set_a5200_picture(&mut self, path: Option<&Path>) {
-        let Some((key, kind)) = self
-            .game
-            .as_ref()
-            .and_then(|game| Some((game.key.clone(), game.keypad()?.0)))
-        else {
-            return;
-        };
+    fn set_card_picture(
+        &mut self,
+        game_key: &str,
+        device_key: &str,
+        device_path: DevicePath,
+        path: Option<&Path>,
+    ) {
         // Settings are text: keep the old picture when the name is not.
         let path = match path.map(Path::to_str) {
             Some(None) => return self.report(t!("keypad-picture-name")),
@@ -420,29 +589,58 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .config
             .settings
             .game_options
-            .entry(key.clone())
+            .entry(game_key.to_owned())
             .or_default();
-        if let Some(path) = path {
-            options.insert(kind.overlay_key(), path.into());
-        } else {
-            options.remove(&kind.overlay_key());
-            if options.is_empty() {
-                self.config.settings.game_options.remove(&key);
-            }
+        update_card_picture(options, device_key, device_path, path);
+        if options.is_empty() {
+            self.config.settings.game_options.remove(game_key);
         }
         self.a5200.picture = None;
         self.save_config();
+    }
+
+    fn set_card_area(&mut self, path: DevicePath, area: Option<CardArea>, settled: bool) {
+        let Some((game_key, device_key)) = self.game.as_ref().and_then(|game| {
+            let (_, devices, _) = game.keypad()?;
+            let (_, keys) = active_device(&devices, path)?;
+            Some((game.key.clone(), keys.key))
+        }) else {
+            return;
+        };
+        let options = self
+            .config
+            .settings
+            .game_options
+            .entry(game_key.clone())
+            .or_default();
+        update_card_area(options, device_key, path, area);
+        if options.is_empty() {
+            self.config.settings.game_options.remove(&game_key);
+        }
+        if settled {
+            self.save_config();
+        }
     }
 
     /// Open the file chooser for a picture and take its answer. Returns
     /// whether the screen needs redrawing.
     pub(super) fn pump_a5200(&mut self, window: &top_platform_sdl::Window) -> bool {
         if std::mem::take(&mut self.a5200.choose_picture) {
-            let (send, receive) = mpsc::channel();
+            let Some((game_key, device_path, keys)) = self.active_keypad_device() else {
+                return false;
+            };
+            let (send, answer) = mpsc::channel();
             match top_platform_sdl::choose_picture(window, move |choice| {
                 let _ = send.send(choice);
             }) {
-                Ok(()) => self.a5200.picker = Some(receive),
+                Ok(()) => {
+                    self.a5200.picker = Some(PictureChoice {
+                        game_key,
+                        device_key: keys.key,
+                        device_path,
+                        answer,
+                    });
+                }
                 Err(error) => self.report(error),
             }
             return true;
@@ -451,15 +649,24 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .a5200
             .picker
             .as_ref()
-            .and_then(|receive| receive.try_recv().ok())
+            .and_then(|picker| picker.answer.try_recv().ok())
         else {
             return false;
         };
-        self.a5200.picker = None;
-        match choice {
-            Ok(Some(path)) => self.set_a5200_picture(Some(&path)),
-            Ok(None) => {}
-            Err(error) => self.report(error),
+        if let Some(PictureChoice {
+            game_key,
+            device_key,
+            device_path,
+            ..
+        }) = self.a5200.picker.take()
+        {
+            match choice {
+                Ok(Some(path)) => {
+                    self.set_card_picture(&game_key, device_key, device_path, Some(&path));
+                }
+                Ok(None) => {}
+                Err(error) => self.report(error),
+            }
         }
         true
     }
@@ -527,5 +734,115 @@ mod tests {
         assert!(desk.takes_pad());
         desk.command(&ShellCommand::CalibrateStick);
         assert!(desk.modal() && !desk.keypad.is_open());
+    }
+
+    #[test]
+    fn legacy_picture_options_read_without_rewriting_and_new_choices_write_card_keys() {
+        let mut settings = Config::default();
+        let game = "game-hash";
+        for (device, legacy) in [
+            ("a5200-keypad", launch::OVERLAY_KEY),
+            ("jag-keypad", JAG_OVERLAY_KEY),
+            ("odyssey2-keyboard", ODYSSEY2_OVERLAY_KEY),
+        ] {
+            settings.game_options.clear();
+            settings
+                .game_options
+                .entry(game.into())
+                .or_default()
+                .insert(legacy.into(), "old.png".into());
+            assert_eq!(
+                card_picture_option(&settings, game, device, DevicePath::port(0)),
+                Some("old.png")
+            );
+            // A new choice writes `card.<device>` and keeps the legacy option untouched.
+            let opts = settings.game_options.entry(game.into()).or_default();
+            update_card_picture(opts, device, DevicePath::port(0), Some("new.png"));
+            assert_eq!(opts.get(legacy).map(String::as_str), Some("old.png"));
+            assert_eq!(
+                opts.get(&format!("card.{device}")).map(String::as_str),
+                Some("new.png")
+            );
+            assert_eq!(
+                card_picture_option(&settings, game, device, DevicePath::port(0)),
+                Some("new.png")
+            );
+            // Removing clears both so the legacy picture does not come back.
+            let opts = settings.game_options.entry(game.into()).or_default();
+            update_card_picture(opts, device, DevicePath::port(0), None);
+            assert_eq!(
+                card_picture_option(&settings, game, device, DevicePath::port(0)),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn per_port_picture_and_area_options_read_back() {
+        let mut settings = Config::default();
+        let game = "intv-game";
+        let opts = settings.game_options.entry(game.into()).or_default();
+        opts.insert("card.intv-hand".into(), "shared.png".into());
+        opts.insert("card.intv-hand.1".into(), "p2.png".into());
+        assert_eq!(
+            card_picture_option(&settings, game, "intv-hand", DevicePath::port(0)),
+            Some("shared.png")
+        );
+        assert_eq!(
+            card_picture_option(&settings, game, "intv-hand", DevicePath::port(1)),
+            Some("p2.png")
+        );
+        let shared_area = CardArea {
+            left: 50,
+            top: 200,
+            right: 50,
+            bottom: 25,
+        };
+        let p2_area = CardArea {
+            left: 100,
+            top: 300,
+            right: 100,
+            bottom: 50,
+        };
+        let opts = settings.game_options.entry(game.into()).or_default();
+        update_card_area(opts, "intv-hand", DevicePath::port(0), Some(shared_area));
+        update_card_area(opts, "intv-hand", DevicePath::port(1), Some(p2_area));
+        assert_eq!(
+            card_area_option(&settings, game, "intv-hand", DevicePath::port(0)),
+            Some(shared_area)
+        );
+        assert_eq!(
+            card_area_option(&settings, game, "intv-hand", DevicePath::port(1)),
+            Some(p2_area)
+        );
+        // Clearing port 1's area falls back to the shared device area; clearing
+        // port 0 removes the shared area.
+        let opts = settings.game_options.entry(game.into()).or_default();
+        update_card_area(opts, "intv-hand", DevicePath::port(1), None);
+        assert_eq!(
+            card_area_option(&settings, game, "intv-hand", DevicePath::port(1)),
+            Some(shared_area)
+        );
+        let opts = settings.game_options.entry(game.into()).or_default();
+        update_card_area(opts, "intv-hand", DevicePath::port(0), None);
+        assert_eq!(
+            card_area_option(&settings, game, "intv-hand", DevicePath::port(0)),
+            None
+        );
+        // Console paths have no per-port suffix; socket paths append each socket.
+        assert_eq!(
+            card_port_key("odyssey2-keyboard", DevicePath::CONSOLE),
+            None
+        );
+        assert_eq!(
+            card_port_key(
+                "jag-keypad",
+                DevicePath {
+                    port: 0,
+                    sockets: [2, 0, 0],
+                }
+            ),
+            Some("card.jag-keypad.0-2".into())
+        );
     }
 }
