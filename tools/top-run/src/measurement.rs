@@ -1198,13 +1198,18 @@ mod tests {
             work.add(frame.totals.group_work);
             assert_eq!(work.vdp_dots, to.div_ceil(30) - from.div_ceil(30));
             assert_eq!(work.fm_samples, to / 126 - from / 126);
-            assert!(
-                frame
-                    .windows
-                    .iter()
-                    .all(|w| w.x.is_none() || w.x_causes == Bound::CART)
-            );
-            // With the pair in reset, only the MD and its cartridge can cause a meeting.
+            // With the pair in reset, only cartridge arbitration and the 32X
+            // VDP / receiver raster calendar publish a finite X floor.
+            let allowed = Bound::CART | Bound::DEVICE;
+            assert!(frame.windows.iter().all(|w| {
+                if w.x.is_none() {
+                    w.x_causes == 0
+                } else {
+                    w.x_causes != 0 && w.x_causes & !allowed == 0
+                }
+            }));
+            // With the pair in reset, only the MD, its cartridge and the 32X
+            // raster calendar can cause a meeting.
             assert_eq!(frame.totals.zero_window_groups, frame.groups.len() as u64);
             assert_eq!(frame.totals.logical_joins, frame.groups.len() as u64);
             assert_eq!(
@@ -1215,10 +1220,10 @@ mod tests {
     }
 
     fn check_branch_reads(frames: &[Frame], starts: &[&Start], ticks: u64) {
-        let floors: BTreeMap<_, _> = frames
+        let windows: BTreeMap<_, _> = frames
             .iter()
             .flat_map(|f| &f.windows)
-            .map(|w| (w.start, w.x))
+            .map(|w| (w.start, w))
             .collect();
         let mut stretched = 0;
         for (ordinal, start) in starts.iter().enumerate() {
@@ -1234,8 +1239,20 @@ mod tests {
             // delay adds two to the read it hits (MD bus spec, refresh).
             // This crossing opens at grant. Its end becomes known on the
             // ready tick, after both islands can present their selects.
-            let ready = start.origin.edge + 1;
-            let end = floors[&ready].expect("ready cartridge publishes its end");
+            // A 32X VDP / receiver raster edge (`Bound::DEVICE`) can fall
+            // inside `(ready, end)` and shorten the first window; the next
+            // window after that edge publishes the cartridge end.
+            let mut at = start.origin.edge + 1;
+            let end = loop {
+                let window = windows[&at];
+                let x = window.x.expect("ready cartridge publishes its end");
+                if window.x_causes & Bound::CART != 0 {
+                    break x;
+                }
+                assert_eq!(window.x_causes, Bound::DEVICE, "start {ordinal} at {at}");
+                assert_eq!(window.end, x, "start {ordinal} device edge at {x}");
+                at = x;
+            };
             let read = end - start.origin.edge;
             assert!(read == 84 || read == 126, "start {ordinal}: {read}");
             stretched += u64::from(read == 126);
@@ -1515,7 +1532,27 @@ mod tests {
             (cpu.steps, cpu.grants)
         );
         let reference = published(&stepped.0.events);
-        assert_eq!(work, reference);
+        // Fast groups SH work inside owner windows and skips empty MD windows,
+        // so it uses fewer scheduler entries than one-step Exact. Every chip's
+        // work total over the cut must still match Exact.
+        assert_eq!(
+            (
+                work.steps,
+                work.sh_retired,
+                work.vdp_dots,
+                work.fm_samples,
+                work.external_cycles,
+            ),
+            (
+                reference.steps,
+                reference.sh_retired,
+                reference.vdp_dots,
+                reference.fm_samples,
+                reference.external_cycles,
+            )
+        );
+        assert!(work.entries[0] > 0 && work.entries[0] <= reference.entries[0]);
+        assert!(work.entries[1] > 0 && work.entries[1] <= reference.entries[1]);
         // Each CPU fetches without a cache: one pair-bus cycle an instruction.
         for chip in 0..2 {
             assert!(work.sh_retired[chip] > 100);
@@ -1524,11 +1561,28 @@ mod tests {
         assert_eq!((work.vdp_dots, work.fm_samples), (TICKS / 30, TICKS / 126));
 
         // With both CPUs running, every floor is published before it is
-        // reached, and all CPU work sits at a meeting.
+        // reached. MD work still sits at meetings; Fast runs SH-2 steps
+        // inside certified owner windows while M is empty.
         let frame = &frames[0];
         assert!(frame.windows.iter().all(|w| w.certified));
-        assert_eq!(frame.totals.window_work.steps, [0; 7]);
-        assert_eq!(frame.totals.zero_window_groups, frame.groups.len() as u64);
+        assert_eq!(frame.totals.window_work.steps[..3], [0; 3]);
+        assert!(frame.totals.window_work.steps[3] > 0 && frame.totals.window_work.steps[4] > 0);
+        // Non-meeting group records come only from SH-2 Wait/Wake/Dormant
+        // transitions inside certified owner windows.
+        let state_only: Vec<&Group> = frame.groups.iter().filter(|g| !g.zero_window).collect();
+        assert!(state_only.iter().all(|g| {
+            g.logical_joins == 0
+                && g.changed()
+                && g.waits
+                    .iter()
+                    .chain(&g.dormant)
+                    .chain(&g.wakes)
+                    .all(|&m| m == 3 || m == 4)
+        }));
+        assert_eq!(
+            frame.totals.zero_window_groups + state_only.len() as u64,
+            frame.groups.len() as u64
+        );
         // X replies to seven MD COMM cycles and the DREQ control write that sets RV.
         let comm: Vec<&Start> = frame
             .starts
@@ -1544,7 +1598,7 @@ mod tests {
         assert_eq!((comm.len(), control.len(), replies), (7, 1, 8));
         assert_eq!(
             frame.totals.logical_joins,
-            frame.groups.len() as u64 + replies
+            frame.totals.zero_window_groups + replies
         );
         for (start, cause) in comm
             .into_iter()
