@@ -152,12 +152,13 @@
 //!    D9).
 //! 4. MAME at commit `43299ee947b34307404b8c726a19cefd1357d1ad`:
 //!    `src/mame/philips/odyssey2.cpp:36-53` (crystals), `:355-450` (ports
-//!    and external accesses), machine configurations and firmware
-//!    identities after `:700`; `src/devices/bus/odyssey2/rom.cpp`,
+//!    and external accesses), `:700-906` (machine configurations),
+//!    `:908-932` (firmware identities); `src/devices/video/i8244.cpp:105-109`
+//!    (character ROM identity); `src/devices/bus/odyssey2/rom.cpp`,
 //!    `ktaa.cpp`, `4in1.cpp` and `rally.cpp` (cartridge boards);
 //!    `voice.cpp` (The Voice);
-//!    `hash/videopac.xml` (dump lengths per board). Read for behaviour; no
-//!    code was taken.
+//!    `hash/videopac.xml` (dump lengths per board, and The Voice speech ROM
+//!    identities). Read for behaviour; no code was taken.
 #![no_std]
 #![forbid(unsafe_code)]
 

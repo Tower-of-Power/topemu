@@ -29,6 +29,16 @@ tests on Windows and macOS.
 The libretro scripts (`tools/libretro-*`) are not part of the gate while that
 port is on hold. The unit tests of its crates still run.
 
+## Drafts
+
+A draft runs only `prepare`, `format, lints and locks` and
+`clippy, workspace (Linux)`. It has no `gate`: its last check is called
+`draft, tests not run`. Open the pull request as a draft, and mark it as ready
+when those checks are green. That starts a full run. Going back to a draft does
+not stop a run; the next push does.
+
+Closing or merging a pull request cancels its run.
+
 ## Changes to text only
 
 A pull request that changes only Markdown, files under `docs/` or translations
@@ -42,6 +52,9 @@ Compiling is what the gate spends its time on. A `cargo` call with other
 features or other packages than the shared test build compiles the shared
 crates again. Put a new test in the workspace, or run it from the archive that
 `build the tests` makes.
+
+A test is stopped after ten minutes. `.config/nextest.toml` lists the longest
+tests: they start first and have 30 minutes.
 
 ## Before you push
 
