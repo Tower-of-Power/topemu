@@ -354,6 +354,48 @@ shell-menu-import-memory-base = Memory Base 128 importieren…
 shell-menu-export-memory-base = Memory Base 128 exportieren…
 # Context: Game menu item, GBA e-Reader only: reads a card file and swipes it; e-Reader is the product name. Room: ~24 characters.
 shell-menu-scan-ereader-card = e-Reader-Karte einlesen…
+# Context: Heading of the memory cards of a game, in the Saves tab and as a window title. Room: ~24 characters.
+memory-cards-title = Speicherkarten
+# Context: Memory cards of a game (Saves tab and the window over the game): choice, the card that all games of the console share in this slot. Room: ~28 characters.
+memory-cards-shared = Gemeinsame Karte
+# Context: Memory cards of a game (Saves tab and the window over the game): choice, the shared card of another slot; $slot is its name, such as "Memory card slot 2". Room: ~40 characters.
+memory-cards-shared-of = Gemeinsame Karte · { $slot }
+# Context: Memory cards of a game (Saves tab and the window over the game): choice, nothing in the slot. Room: ~28 characters.
+memory-cards-none = Keine Karte
+# Context: Memory cards of a game (Saves tab and the window over the game): choice, makes an empty card and puts it in. Room: ~28 characters.
+memory-cards-new = Neue Karte für dieses Spiel
+# Context: Memory cards of a game (Saves tab and the window over the game): shown in place of a title when the chosen card is not known. Room: ~28 characters.
+memory-cards-missing = Unbekannte Karte
+# Context: Memory cards of a game (Saves tab and the window over the game): a card without a title; $number is an 8-digit hexadecimal identifier. Room: ~28 characters.
+memory-cards-numbered = Karte { $number }
+# Context: Memory cards of a game (Saves tab and the window over the game): button, reads a card from a file and puts it in. Room: ~14 characters.
+memory-cards-import = Importieren…
+# Context: Memory cards of a game (Saves tab and the window over the game): button, writes a copy of the card to a file. Room: ~14 characters.
+memory-cards-export = Exportieren…
+# Context: Memory cards of a game (Saves tab and the window over the game): below a new card, which the game or the console formats. Room: one line.
+memory-cards-unformatted = Neue Karte. Noch ist nichts darauf gespeichert.
+# Context: Memory cards of a game (Saves tab and the window over the game): how full the card is; $used and $free are counts of blocks, the unit of the console. Room: one line.
+memory-cards-blocks = Blöcke: { $used } belegt, { $free } frei
+# Context: Memory cards of a game (Saves tab and the window over the game): one save on the card; $title is the name that its game gave it, $blocks its size in blocks. Room: one line, cut at the end.
+memory-cards-file = { $title } · { $blocks }
+# Context: Memory cards of a game (Saves tab and the window over the game): the card's own file does not have the size of a card. Room: a paragraph.
+memory-cards-damaged = Diese Karte kann nicht benutzt werden. Ihre Datei hat die falsche Größe.
+# Context: Memory cards of a game (Saves tab and the window over the game): the stored choice for the slot cannot be read. Room: a paragraph.
+memory-cards-setting = Die für diesen Steckplatz gewählte Karte ist unbekannt. Wähle eine andere.
+# Context: Memory cards of a game (Saves tab and the window over the game): message, the chosen card is already in another slot; $slot is that slot's name. Room: a paragraph.
+memory-cards-in-use = Diese Karte steckt bereits in: { $slot }. Eine Karte kann nur in einem Steckplatz sein.
+# Context: Memory cards of a game (Saves tab and the window over the game): message, the running console did not take the card; $slot is the slot's name. Room: a paragraph.
+memory-cards-refused = Die Karte konnte nicht gewechselt werden in: { $slot }.
+# Context: Memory cards of a game (Saves tab and the window over the game): message, the file to import has another size than a card; $found and $expected are counts of bytes. Room: a paragraph.
+memory-cards-import-size = Diese Datei ist keine Speicherkarte für diese Konsole. Sie hat { $found } Bytes, eine Karte hat { $expected }.
+# Context: Memory cards of a game (Saves tab and the window over the game): message, the file to import has the size of a card and other contents. Room: a paragraph.
+memory-cards-import-other = Diese Datei ist keine Speicherkarte für diese Konsole. Die Größe stimmt, aber der Inhalt ist keine Karte.
+# Context: Memory cards of a game (Saves tab and the window over the game): message after a copy of the card was written. Room: one line.
+memory-cards-exported = Speicherkarte exportiert
+# Context: Memory cards of a game (Saves tab and the window over the game): message, the copy cannot go into the folder of the program's own saves. Room: a paragraph.
+memory-cards-export-live = Wähle einen anderen Ordner als den für Spielstände. Dort liegen die Karten, die TopEmu benutzt.
+# Context: Memory cards of a game (Saves tab and the window over the game): message, a copy was asked for a slot without a card, or with a card that has no file yet. Room: a paragraph.
+memory-cards-export-empty = In diesem Steckplatz gibt es keine Karte zum Exportieren, oder es ist noch nichts darauf gespeichert.
 # Context: Game menu item, PC-FX only: writes the external backup card to a file; FX-BMP is its product name. Room: ~24 characters.
 shell-menu-export-pcfx-card = FX-BMP exportieren…
 # Context: Help menu check item that switches between the Player and the Developer view. Room: ~24 characters.

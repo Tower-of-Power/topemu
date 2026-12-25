@@ -50,6 +50,7 @@ mod loading;
 mod locked;
 mod lynx_link;
 mod mdplus;
+mod memory_cards;
 mod movies;
 mod music;
 mod nav_sounds;
@@ -858,6 +859,11 @@ enum Pending {
     ExportTdoNvram(PathBuf),
     ExportPceSave(PathBuf),
     ImportPceSave,
+    /// What the running console was given for the slot with this place.
+    MemoryCard(usize, top_runtime::save_units::Choice),
+    /// The card that was in the slot before. The answer to the new one counts.
+    MemoryCardOut,
+    ExportMemoryCard(PathBuf),
     /// Card strips sent to the e-Reader.
     SwipeCard(usize),
     Events,
@@ -922,6 +928,7 @@ struct Desktop<I = SdlInput> {
     #[cfg(test)]
     settings_page_builds: std::cell::Cell<usize>,
     neogeo_manager: top_ui::neogeo_manager::ManagerWindow,
+    memory_cards: memory_cards::Cards,
     neogeo_manager_note: Option<String>,
     controls_layout: input::Layout,
     input_profile: Option<input::Profile>,
@@ -1256,6 +1263,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             #[cfg(test)]
             settings_page_builds: std::cell::Cell::new(0),
             neogeo_manager: top_ui::neogeo_manager::ManagerWindow::default(),
+            memory_cards: memory_cards::Cards::default(),
             neogeo_manager_note: None,
             soundtrack: soundtrack::Player::default(),
             music: music::DesktopMusic::new(
@@ -1515,6 +1523,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         changed |= self.poll_screen_two();
         changed |= self.poll_queued();
         changed |= self.poll_compare_picker();
+        changed |= self.poll_memory_cards();
         while let Ok((id, export, card, choice)) = self.bram_choices.1.try_recv() {
             if let Err(error) = choice.and_then(|path| {
                 path.map_or(Ok(()), |path| {
@@ -2015,6 +2024,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::ExportCdBram => self.choose_bram(true, window)?,
             ShellCommand::ImportPceSave(save) => self.choose_pce_save(save, false, window)?,
             ShellCommand::ExportPceSave(save) => self.choose_pce_save(save, true, window)?,
+            ShellCommand::MemoryCard(id, action) => self.memory_card(id, action, window)?,
             ShellCommand::ScanEreaderCard => self.choose_ereader_card(window)?,
             ShellCommand::ExportPcfxCard => self.choose_pcfx_card(window)?,
             ShellCommand::OpenMegaLd { japan } => self.request_mld_player(japan),

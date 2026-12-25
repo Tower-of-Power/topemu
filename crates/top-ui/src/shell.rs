@@ -381,6 +381,8 @@ pub enum ShellCommand {
     ExportCdBram,
     ImportPceSave(PceSave),
     ExportPceSave(PceSave),
+    /// Change or copy a memory card of a library game, or of the running one.
+    MemoryCard(Option<GameId>, crate::memory_cards::Action),
     /// Choose a card file for the running e-Reader.
     ScanEreaderCard,
     ExportPcfxCard,
@@ -559,6 +561,7 @@ fn library_command(command: GameListCommand) -> ShellCommand {
         GameListCommand::AddPack(id) => ShellCommand::AddPack(id),
         GameListCommand::RemovePack(id, index) => ShellCommand::RemovePack(id, index),
         GameListCommand::GameSettings(id) => ShellCommand::OpenLibraryGameSettings(id),
+        GameListCommand::MemoryCard(id, action) => ShellCommand::MemoryCard(Some(id), action),
         GameListCommand::Reveal(id) => ShellCommand::RevealLibraryGame(id),
         GameListCommand::Launch(id) => ShellCommand::Launch(id),
         GameListCommand::RemoveFromRecents(id) => ShellCommand::RemoveFromRecents(id),
