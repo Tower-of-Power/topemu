@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Colour packs of the VBoyColor project (`.vbcp`), read as they are
+//! Colour packs of the `VBoyColor` project (`.vbcp`), read as they are
 //! (ADR-0043, amendment "Foreign pack formats").
 //!
 //! # Overview
@@ -58,7 +58,7 @@
 //!
 //! # References
 //!
-//! 1. VBoyColor, <https://github.com/yuk27/VBoyColor>, commit
+//! 1. `VBoyColor`, <https://github.com/yuk27/VBoyColor>, commit
 //!    `9d1e5178a913d7244cd8d9ae0c3054f79915fc62`: `docs/COLOR_PACKS.md` and
 //!    `core/emu/TileColorPack.{h,cpp}`, read on 2026-12-25. The table was
 //!    checked against the 17 packs of that repository: each is used up to its
@@ -164,7 +164,7 @@ impl<K: Copy + Ord, V> Table<K, V> {
         Self(rows)
     }
 
-    pub(super) const fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
@@ -257,8 +257,8 @@ impl<'a> Reader<'a> {
     }
 
     /// Passes over a signature if it comes next.
-    fn block(&mut self, signature: &[u8; 8]) -> bool {
-        match self.0.strip_prefix(signature) {
+    fn block(&mut self, signature: [u8; 8]) -> bool {
+        match self.0.strip_prefix(&signature) {
             Some(rest) => {
                 self.0 = rest;
                 true
@@ -282,7 +282,7 @@ impl ColourPack {
         }
         let mut reader = Reader(bytes);
         let version = [*b"VBGOCP01", *b"VBGOCP02", *b"VBGOCP03"]
-            .iter()
+            .into_iter()
             .position(|signature| reader.block(signature))
             .ok_or(PackFault::Unknown)?
             + 1;
@@ -323,13 +323,13 @@ impl ColourPack {
                 0 => return Err(PackFault::Damaged),
                 level => level,
             };
-            if reader.block(b"VBGOCTX1") {
+            if reader.block(*b"VBGOCTX1") {
                 contexts = Contexts::read(&mut reader)?;
             }
-            if reader.block(b"VBGOAMB1") {
+            if reader.block(*b"VBGOAMB1") {
                 ambiguous = reader.rows(4, |r| Ok((r.word()?, ())))?;
             }
-            if reader.block(b"VBGOEYT1") {
+            if reader.block(*b"VBGOEYT1") {
                 right = reader.rows(12, |r| Ok((r.word()?, r.double()?)))?;
             }
         }
@@ -420,9 +420,9 @@ impl Contexts {
             Ok(((hash, group), r.paint()?))
         })?;
         let mut bound = Groups::default();
-        if reader.block(b"VBGOCTXL") {
+        if reader.block(*b"VBGOCTXL") {
             bound.0[0] = reader.double()?;
-        } else if reader.block(b"VBGOCTXW") {
+        } else if reader.block(*b"VBGOCTXW") {
             for word in &mut bound.0 {
                 *word = reader.double()?;
             }
