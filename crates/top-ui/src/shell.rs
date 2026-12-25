@@ -374,6 +374,8 @@ pub enum ShellCommand {
     ExportCdBram,
     ImportPceSave(PceSave),
     ExportPceSave(PceSave),
+    /// Show or hide the memory cards of the running game.
+    ToggleMemoryCards,
     /// Change or copy a memory card of a library game, or of the running one.
     MemoryCard(Option<GameId>, crate::memory_cards::Action),
     /// Choose a card file for the running e-Reader.
@@ -2513,6 +2515,15 @@ impl Shell {
                         if present {
                             pce_save_items(ui, save, out);
                         }
+                    }
+                    if model.status.memory_cards {
+                        menu_item(
+                            ui,
+                            &t!("shell-menu-memory-cards"),
+                            true,
+                            ShellCommand::ToggleMemoryCards,
+                            out,
+                        );
                     }
                     if model.status.ereader {
                         menu_item(

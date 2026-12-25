@@ -795,11 +795,14 @@ no longer reach their file, and why (#4220).
 The PlayStation is the first family that declares its saves (#4231) and the first
 with units that go in and out during play (#4281): two games share a card, a state
 with other cards is refused, and the runtime imports and exports the raw form.
-Step 8 lacks its desktop part: the choice of the card for a slot (U7), the titles,
-and the commands for import and export.
+The desktop part of step 8 is one list of slots in two places: the Saves tab of a
+library game, and a window over the running one, where a change goes to the console
+at once (U7, U9). A file to import or export is the raw form. Not there yet: to
+delete, copy or move a single save on a card, the write-protect switch, and the
+offer of T3 to put the right card in.
 
-**Next step.** The desktop part of step 8, then 6, with *Keep these saves*: until
-it exists the message can only advise a saved state. Step 10b of ADR-0066 has the
+**Next step.** Step 6, with *Keep these saves*: until it exists the message can
+only advise a saved state. Step 10b of ADR-0066 has the
 `Insert` it waited for. Step 5 belongs to the thread of the WonderSwan.
 
 ## 5. Consequences

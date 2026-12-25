@@ -527,9 +527,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     (Some(Pending::MemoryCard(slot, choice)), result) => {
                         self.card_answer(slot, choice, result.is_ok());
                     }
+                    (Some(Pending::MemoryCardImage(slot)), Ok(Reply::State(bytes))) => {
+                        self.card_image(slot, Some(&bytes));
+                    }
+                    (Some(Pending::MemoryCardImage(slot)), _) => self.card_image(slot, None),
                     (Some(Pending::ExportMemoryCard(path)), Ok(Reply::State(bytes))) => {
                         self.write_card(&path, &bytes);
                     }
+                    (
+                        Some(Pending::Load(slot)),
+                        Err(CommandError::Load(top_session::GuardError::Load(
+                            top_host_api::StateError::OtherUnit { at, unit },
+                        ))),
+                    ) => self.report(self.other_card(slot.get(), at, unit)),
                     (Some(Pending::ExportPceSave(path)), Ok(Reply::State(bytes))) => {
                         match atomic_replace(&path, &bytes) {
                             Ok(()) => self.notify(t!("pce-save-exported"), 2.),
