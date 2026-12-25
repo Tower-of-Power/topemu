@@ -36,8 +36,9 @@
 //!    run returns. [`Machine::stop`] tells why.
 //! 6. **Reset button.** Pressing it warns the program. The processor starts
 //!    again half a second later, when the button is up. Nothing else is reset
-//!    (`doc-verified` in `top_n64::pif`). It starts in the boot ROM, so a
-//!    console that started without one has no reset button.
+//!    (`doc-verified` in `top_n64::pif`). With a boot ROM the processor starts
+//!    in it; after a direct boot it enters the cartridge's boot code through
+//!    `top_n64::boot::warm_enter` with register 21 (`s5`) set to `1`.
 //! 7. **Display processor status.** The command and transfer bits are set from
 //!    the first command until none is left, and the pipeline bits until a full
 //!    synchronisation ends (`doc-verified` \[2]). The bit for a ready command
@@ -60,7 +61,6 @@
 //!
 //! # What is not written yet
 //!
-//! - A reset after a direct boot.
 //! - The 64DD, the Transfer Pak and paks with banks.
 //! - Speed: the parts run one by one.
 //!

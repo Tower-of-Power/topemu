@@ -336,7 +336,166 @@ fn the_host_plugs_and_unplugs() {
     let cycled = N64::power_cycle(&system, NonZeroU64::MIN).unwrap();
     assert_eq!(cycled.machine().save_bytes(), [3; 512]);
     assert_eq!(system.n64_set_save(&[3; 511]), Err(HostError::Size));
-    assert_eq!(system.n64_set_reset(true), Err(HostError::NeedsBootRom));
+    assert!(system.machine().has_reset_button());
+}
+
+/// Project-authored cartridge boot code that records `s5` (reset type) at
+/// `0x30c`, increments a preserved counter at `0x31c`, records `ErrorEPC` at
+/// `0x320`, overwrites a word at the end of the boot-code window in DMEM on
+/// cold start only, terminates the boot phase, and idles.
+fn reset_probe_program() -> Program {
+    let mut program = Program::default();
+    program.raw(&[
+        0x3c09_a000, // lui   t1, 0xa000
+        0xad35_030c, // sw    s5, 0x030c(t1)
+        0x8d28_031c, // lw    t0, 0x031c(t1)
+        0x2508_0001, // addiu t0, t0, 1
+        0xad28_031c, // sw    t0, 0x031c(t1)
+        0x4008_f000, // mfc0  t0, ErrorEPC
+        0xad28_0320, // sw    t0, 0x0320(t1)
+        0x16a0_0006, // bne   s5, zero, +6 (skip DMEM overwrite on warm start)
+        0x0000_0000, // nop
+    ]);
+    // Overwrite a word inside the boot code window of DMEM (past this program).
+    program.store(0x0400_0ff0, 0xdead_beef);
+    // End the boot phase so the reset button is enabled.
+    program.store(0x1fc0_07fc, 8);
+    program.idle();
+    program
+}
+
+/// Reads the reset type (`s5`) after a cold start and after a reset, on both
+/// boot paths (direct boot and a project-authored boot ROM).
+#[test]
+fn reset_type_after_cold_start_and_reset_on_both_boot_paths() {
+    let ram_word = |system: &System<N64>, address: usize| {
+        let bytes = &system.machine().board().ram.bytes()[address..address + 4];
+        u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+    };
+    let program = reset_probe_program();
+
+    // 1. Direct boot path.
+    let mut direct = system(&program);
+    run_to(&mut direct, MILLISECOND);
+    assert_eq!(ram_word(&direct, 0x30c), 0);
+    assert_eq!(ram_word(&direct, 0x31c), 1);
+    assert_eq!(
+        &direct.machine().board().signal.data[0xff0..0xff4],
+        &0xdead_beef_u32.to_be_bytes()
+    );
+    assert_eq!(
+        direct.machine().board().pif.phase(),
+        top_n64::pif::Phase::Running
+    );
+
+    direct.n64_set_reset(true).unwrap();
+    assert!(direct.machine().board().pif.reset_warning());
+    run_to(&mut direct, 100 * MILLISECOND);
+    direct.n64_set_reset(false).unwrap();
+    run_to(&mut direct, 500 * MILLISECOND);
+    assert_eq!(ram_word(&direct, 0x30c), 0);
+    run_to(&mut direct, 505 * MILLISECOND);
+    assert_eq!(ram_word(&direct, 0x30c), 1);
+    assert_eq!(ram_word(&direct, 0x31c), 2);
+    assert_ne!(ram_word(&direct, 0x320), 0);
+    assert_eq!(&direct.machine().board().signal.data[0xff0..0xff4], &[0; 4]);
+    assert_eq!(direct.machine().stop(), None);
+
+    // Second consecutive warm reset.
+    direct.n64_set_reset(true).unwrap();
+    direct.n64_set_reset(false).unwrap();
+    run_to(&mut direct, 1_010 * MILLISECOND);
+    assert_eq!(ram_word(&direct, 0x30c), 1);
+    assert_eq!(ram_word(&direct, 0x31c), 3);
+
+    // 2. Full boot path with a project-authored boot ROM.
+    let mut rom = Program::default();
+    rom.raw(&[
+        0x3c08_bfc0, // lui  t0, 0xbfc0
+        0x8d09_07e4, // lw   t1, 0x07e4(t0)
+        0x0009_ac42, // srl  s5, t1, 17
+        0x32b5_0001, // andi s5, s5, 1
+        0x3c0a_a400, // lui  t2, 0xa400
+        0x354a_1000, // ori  t2, t2, 0x1000
+        0x0140_0008, // jr   t2
+        0x0000_0000, // nop
+    ]);
+    let mut image = rom.bytes();
+    image.resize(1984, 0);
+    // IMEM handshake executed by our boot ROM after locking the ROM out.
+    let handshake: [u32; 25] = [
+        0x3409_0010, // ori  t1, zero, 0x10  (ROM_LOCKOUT)
+        0xad09_07fc, // sw   t1, 0x07fc(t0)
+        0x8d0a_07fc, // lw   t2, 0x07fc(t0)  (finish SI write)
+        0x3409_a536, // ori  t1, zero, 0xa536
+        0xad09_07f0, // sw   t1, 0x07f0(t0)
+        0x8d0a_07fc, // lw   t2, 0x07fc(t0)
+        0x3c09_c0f1, // lui  t1, 0xc0f1
+        0x3529_d859, // ori  t1, t1, 0xd859
+        0xad09_07f4, // sw   t1, 0x07f4(t0)
+        0x8d0a_07fc, // lw   t2, 0x07fc(t0)
+        0x3409_0020, // ori  t1, zero, 0x20  (ACQUIRE_CHECKSUM)
+        0xad09_07fc, // sw   t1, 0x07fc(t0)
+        0x8d0a_07fc, // lw   t2, 0x07fc(t0)
+        0x314a_0080, // andi t2, t2, 0x80
+        0x1140_fffd, // beq  t2, zero, -3
+        0x0000_0000, // nop
+        0x3409_0040, // ori  t1, zero, 0x40  (RUN_CHECKSUM)
+        0xad09_07fc, // sw   t1, 0x07fc(t0)
+        0x8d0a_07fc, // lw   t2, 0x07fc(t0)
+        0x3c09_3400, // lui  t1, 0x3400
+        0x4089_6000, // mtc0 t1, Status
+        0x3c0b_a400, // lui  t3, 0xa400
+        0x356b_0040, // ori  t3, t3, 0x0040
+        0x0160_0008, // jr   t3
+        0x0000_0000, // nop
+    ];
+    let mut launch = program.launch();
+    launch.boot = Boot::Rom(image.into_boxed_slice().try_into().unwrap());
+    let mut machine = Machine::new(launch).unwrap();
+    machine.board.ram.boot();
+    machine.board.signal.data[0x40..][..program.bytes().len()].copy_from_slice(&program.bytes());
+    let handshake_bytes: Vec<u8> = handshake.iter().flat_map(|w| w.to_be_bytes()).collect();
+    machine.board.signal.instructions[..handshake_bytes.len()].copy_from_slice(&handshake_bytes);
+    let mut full = N64::start(machine, NonZeroU64::MIN).unwrap();
+    run_to(&mut full, MILLISECOND);
+    assert_eq!(ram_word(&full, 0x30c), 0);
+    assert_eq!(ram_word(&full, 0x31c), 1);
+
+    full.n64_set_reset(true).unwrap();
+    assert!(full.machine().board().pif.reset_warning());
+    run_to(&mut full, 100 * MILLISECOND);
+    full.n64_set_reset(false).unwrap();
+    run_to(&mut full, 505 * MILLISECOND);
+    assert_eq!(ram_word(&full, 0x30c), 1);
+    assert_eq!(ram_word(&full, 0x31c), 2);
+    assert_eq!(full.machine().stop(), None);
+}
+
+#[test]
+fn direct_boot_reset_times_out_without_terminate() {
+    let mut program = Program::default();
+    // Terminate only on cold boot (s5 == 0); spin without terminating on warm boot.
+    program.raw(&[
+        0x16a0_0006, // bne   s5, zero, +6 (to idle)
+        0x0000_0000, // nop
+    ]);
+    program.store(0x1fc0_07fc, 8);
+    program.idle();
+    let mut sys = system(&program);
+    run_to(&mut sys, MILLISECOND);
+    assert_eq!(sys.machine().stop(), None);
+
+    sys.n64_set_reset(true).unwrap();
+    sys.n64_set_reset(false).unwrap();
+    run_to(&mut sys, 505 * MILLISECOND);
+    assert_eq!(sys.machine().stop(), None);
+    // Five seconds after reset completes, the PIF stops the processor.
+    run_to(&mut sys, 5_510 * MILLISECOND);
+    assert_eq!(
+        sys.machine().stop(),
+        Some(Stopped::Pif(top_n64::pif::Failure::BootTimeout))
+    );
 }
 
 fn si_frame(program: &mut Program, sent: u32, answer: u32, frame: &[u8]) {

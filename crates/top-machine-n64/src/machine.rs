@@ -253,7 +253,7 @@ impl Machine {
     /// Whether the reset button does something (crate note 6).
     #[must_use]
     pub const fn has_reset_button(&self) -> bool {
-        !self.boot_rom.is_empty()
+        true
     }
 
     /// The cartridge real-time clock, if this cartridge has one.
@@ -457,9 +457,31 @@ impl Machine {
 
     /// Runs one part of the processor. Returns whether it reached a device.
     fn processor(&mut self, now: u64) -> bool {
+        let mut restarted = false;
         if self.restart && self.cpu.between_instructions() {
             self.restart = false;
             self.cpu.non_maskable_interrupt();
+            if let Some((header, code)) = self
+                .boot_rom
+                .is_empty()
+                .then_some(&*self.plugs.rom)
+                .and_then(|rom| {
+                    let start = rom.first_chunk::<START_BYTES>()?;
+                    start
+                        .first_chunk::<4>()
+                        .zip(start.last_chunk::<BOOT_CODE_BYTES>())
+                })
+            {
+                boot::warm_enter(
+                    &mut self.cpu,
+                    &mut self.board,
+                    self.params.standard(),
+                    self.params.lockout,
+                    *header,
+                    code,
+                );
+                restarted = true;
+            }
         }
         self.cpu.cp0.set_line(LINE_RCP, self.board.mi.line());
         let warning = self.board.pif.reset_warning();
@@ -483,7 +505,7 @@ impl Machine {
         }
         let next = now.saturating_add(u64::from(clocks) * self.time().cpu_clock());
         self.schedule.set(Unit::Processor, next);
-        reached || self.stop().is_some()
+        restarted || reached || self.stop().is_some()
     }
 
     /// Runs one part of a unit that waits for its work.
