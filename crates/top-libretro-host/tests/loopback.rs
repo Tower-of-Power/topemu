@@ -183,9 +183,9 @@ fn native(bytes: &[u8], pal: bool, active: bool) -> NativeSession<Md> {
     if pal {
         settings.select("md_region", "pal").unwrap();
     }
-    if active {
-        settings.select("md_aperture", "active").unwrap();
-    }
+    settings
+        .select("md_aperture", if active { "active" } else { "aperture" })
+        .unwrap();
     let mut session = settings
         .load(bytes, Format::Auto, Box::new([]), &[], NonZeroU64::MIN)
         .unwrap();
@@ -663,7 +663,8 @@ fn registration(host: &mut LibretroSession) {
 #[allow(clippy::too_many_lines)] // Keep each per-field oracle beside the run it checks.
 fn streams(case: &Case, log: &Log) {
     let bytes = program(0x81);
-    let mut reference = native(&bytes, false, case.active);
+    let active = case.active || case.decline;
+    let mut reference = native(&bytes, false, active);
     let mut config = HostConfig {
         decline_environment: case.decline,
         pixel_format_limit: Some(case.format),
@@ -673,10 +674,11 @@ fn streams(case: &Case, log: &Log) {
         log: Some(log.record),
         ..HostConfig::default()
     };
-    if case.active {
-        config
-            .variables
-            .insert("md_aperture".into(), c"active".into());
+    if !case.decline {
+        config.variables.insert(
+            "md_aperture".into(),
+            if active { c"active" } else { c"aperture" }.into(),
+        );
     }
     let mut core = hosted(&bytes, config).unwrap();
     assert_eq!(core.info().name, "TopEmu");
@@ -799,6 +801,7 @@ fn pal_and_live_options() {
             variables: [
                 ("md_region".into(), c"pal".into()),
                 ("md_interlace".into(), c"single".into()),
+                ("md_aperture".into(), c"aperture".into()),
             ]
             .into(),
             ..HostConfig::default()
@@ -808,11 +811,17 @@ fn pal_and_live_options() {
     assert_av(reference.av_info(), host.av_info());
     let pal_timing = host.av_info().fps;
     let mut audio = Audio::default();
+    let mut aperture_size = (0, 0);
     for _ in 0..3 {
         let expected = picture(&run(&mut reference, PLAY, &mut Audio::default()));
         let actual = picture(&run(&mut host, PLAY, &mut audio));
         assert_pixels(expected, actual, PixelFormat::Xrgb8888);
+        aperture_size = (actual.width, actual.height);
     }
+    assert!(
+        aperture_size.0 > 1280 && aperture_size.1 > 224,
+        "md_aperture=aperture should show the full raster: {aperture_size:?}"
+    );
 
     let mut select = |key: &str, value: &str| {
         host.push_event(HostEvent {
@@ -833,6 +842,15 @@ fn pal_and_live_options() {
     for pair in actual.pixels.chunks_exact(pitch * 2) {
         assert_eq!(pair[..pitch], pair[pitch..]);
     }
+    assert_eq!(host.av_info().fps, pal_timing);
+    select("md_aperture", "aperture");
+    let full = picture(&run(&mut host, PLAY, &mut audio));
+    assert_eq!(full.width, aperture_size.0);
+    assert!(
+        full.height > 448,
+        "switching md_aperture back to aperture restores the full height: {}",
+        full.height
+    );
     assert_eq!(host.av_info().fps, pal_timing);
     host.reset(ResetKind::Soft).unwrap();
     assert!(matches!(
