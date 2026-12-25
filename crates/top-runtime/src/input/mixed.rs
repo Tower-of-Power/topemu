@@ -65,14 +65,6 @@ const fn port_of(kind: &HostEventKind) -> Option<u32> {
 }
 
 impl Input {
-    /// The family's devices without a declaration are read by its older layout,
-    /// beside those with one.
-    #[must_use]
-    pub const fn mixes(mut self, mixes: bool) -> Self {
-        self.mixes = mixes;
-        self
-    }
-
     pub(super) fn latch_mixed(
         &mut self,
         field: u64,

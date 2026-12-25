@@ -1216,7 +1216,9 @@ struct Host {
 /// gives each sample once.
 #[derive(Default)]
 struct Shared {
-    gun: Option<Option<GunInput>>,
+    gun: Option<GunInput>,
+    /// The provider gave its gun, which may be none.
+    aimed: bool,
     mouse: Option<TrackballInput>,
     trackball: Option<TrackballInput>,
     /// The other latch has the mouse.
@@ -1235,7 +1237,8 @@ impl Host {
     /// Keep the pointers of this field. `aim` is a sample already taken.
     fn share(&mut self, aim: Option<GunInput>) {
         self.shared = Some(Shared {
-            gun: aim.map(Some),
+            gun: aim,
+            aimed: aim.is_some(),
             ..Shared::default()
         });
     }
@@ -1252,7 +1255,12 @@ impl Host {
 
     fn gun(&mut self) -> Option<GunInput> {
         match &mut self.shared {
-            Some(shared) => *shared.gun.get_or_insert_with(|| self.provider.gun()),
+            Some(shared) => {
+                if !std::mem::replace(&mut shared.aimed, true) {
+                    shared.gun = self.provider.gun();
+                }
+                shared.gun
+            }
             None => self.provider.gun(),
         }
     }
@@ -1325,11 +1333,20 @@ pub struct Input {
     a8: a8::State,
     odyssey2: odyssey2::State,
     declared: declared::State,
-    /// The family declares its devices: a session that has none plugged in
-    /// gets no older layout.
-    declares: bool,
-    /// Ports without a declared device keep the older layout ([`mixed`]).
-    mixes: bool,
+    declares: Declares,
+}
+
+/// Which devices of a game's family have declared controls
+/// ([`crate::family::FAMILIES`]).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Declares {
+    /// The family has only its older layout.
+    #[default]
+    Nothing,
+    /// All of them: while every port is empty, nothing is sent.
+    Everything,
+    /// Some: a port with one of the others keeps the older layout ([`mixed`]).
+    Mixed,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1340,10 +1357,8 @@ enum InputBoard {
 }
 
 impl Input {
-    /// The game's family declares its ports ([`crate::family::FAMILIES`]).
-    /// While every port is empty, nothing is sent.
     #[must_use]
-    pub const fn declares(mut self, declares: bool) -> Self {
+    pub const fn declares(mut self, declares: Declares) -> Self {
         self.declares = declares;
         self
     }
@@ -1385,8 +1400,7 @@ impl Input {
             a8: a8::State::default(),
             odyssey2: odyssey2::State::default(),
             declared: declared::State::default(),
-            declares: false,
-            mixes: false,
+            declares: Declares::Nothing,
         }
     }
 
@@ -1533,7 +1547,7 @@ impl Input {
         mut push: impl FnMut(HostEvent) -> Result<(), EventError>,
     ) -> Result<(), EventError> {
         self.observe_devices(devices);
-        if self.mixes && !self.declared.is_empty() {
+        if self.declares == Declares::Mixed && !self.declared.is_empty() {
             return self.latch_mixed(field, cut, devices, push);
         }
         if !self.declared.is_empty() {
@@ -1544,7 +1558,7 @@ impl Input {
                     .map_or(changed, |console| console.sample(sample))
             });
         }
-        if self.declares {
+        if self.declares == Declares::Everything {
             self.provider.poll(field, &mut |change| {
                 apply_change(&mut self.pressed, change);
             });
@@ -2849,7 +2863,8 @@ mod host_button_tests {
             );
             // Nor do they see the latch for ports with declared devices, while
             // no device declares anything.
-            let [alone, beside] = [false, true].map(|mixes| latched(layout, mixes));
+            let [alone, beside] =
+                [Declares::Nothing, Declares::Mixed].map(|declares| latched(*layout, declares));
             assert!(!alone.is_empty(), "{layout:?}");
             assert_eq!(alone, beside, "{layout:?}");
         }
@@ -2857,7 +2872,7 @@ mod host_button_tests {
 
     /// The events of a layout for a set of devices, while the player presses
     /// one button after the other.
-    fn latched(layout: Layout, mixes: bool) -> Vec<HostEvent> {
+    fn latched(layout: Layout, declares: Declares) -> Vec<HostEvent> {
         let mut events = Vec::new();
         for device in (0..16).map(Some).chain([None]) {
             let mut script = ScriptedInput::default();
@@ -2870,7 +2885,7 @@ mod host_button_tests {
                     script.push(field, ControlChange { control, pressed });
                 }
             }
-            let mut input = Input::for_layout(script, layout.defaults(), layout).mixes(mixes);
+            let mut input = Input::for_layout(script, layout.defaults(), layout).declares(declares);
             for field in 0..30 {
                 input
                     .latch(field, Time::md(field), [device; 2], |event| {

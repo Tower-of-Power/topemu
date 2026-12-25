@@ -3,7 +3,7 @@
 
 use top_host_api::{DevicePath, Level, RumbleMotor};
 
-use super::{Control, Input};
+use super::{Control, Declares, Input};
 
 /// The strength of the motors of each host controller, by its slot.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -66,7 +66,7 @@ impl Input {
     /// The controller that plays the device at `at`, or the one that holds it.
     /// It is the first one that the bindings name.
     fn controller(&self, at: DevicePath) -> Option<u8> {
-        let older = self.mixes && !self.declared.holds(at.port);
+        let older = self.declares == Declares::Mixed && !self.declared.holds(at.port);
         if !self.declared.is_empty() && !older {
             return self.declared.controller(at);
         }

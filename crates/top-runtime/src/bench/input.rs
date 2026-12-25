@@ -441,7 +441,7 @@ mod tests {
         bench::seat::FieldSeat,
         driver::{Opened, movie_tests::light::Lamp},
         input::{
-            Binding, Button, Port, ProfileBindings, ScriptedInput, calibration_key,
+            Binding, Button, Declares, Port, ProfileBindings, ScriptedInput, calibration_key,
             declared_devices, default_bindings,
         },
     };
@@ -683,7 +683,8 @@ mod tests {
         let mut controls = Controls::new(Some(Box::new(Held([i16::MAX, 0]))));
         controls.router = mirrored();
         for declared in [declared_devices(&Jack(&PADDLE)), Vec::new()] {
-            let input = Input::new(SharedFeed::default(), default_bindings()).mixes(true);
+            let input =
+                Input::new(SharedFeed::default(), default_bindings()).declares(Declares::Mixed);
             controls.add(Some(input));
             controls.observe(controls.seats.len() - 1, view(1, declared));
         }

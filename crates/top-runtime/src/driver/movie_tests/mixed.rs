@@ -8,7 +8,7 @@ use super::{
     light::{Lamp, PAD_ID, PROBE_ID},
     *,
 };
-use crate::input::{ControlChange, GunInput, InputProvider, Layout};
+use crate::input::{ControlChange, Declares, GunInput, InputProvider, Layout};
 
 /// A pointer that rests on the lamp, and a second player whose stick moves in
 /// every field.
@@ -36,7 +36,7 @@ impl InputProvider for Players {
 fn a_movie_with_a_declared_port_and_an_older_port_replays() {
     let clock = VirtualClock::default();
     let layout = Layout::default();
-    let input = Input::for_layout(Players, layout.defaults(), layout).mixes(true);
+    let input = Input::for_layout(Players, layout.defaults(), layout).declares(Declares::Mixed);
     let mut rig = rig(&clock, Lamp::with_pads(), Some(input));
     rig.record();
     rig.run(4);

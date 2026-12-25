@@ -9,7 +9,7 @@ use top_host_api::{
 use top_session::{A2600_JOYSTICK, A2600_PADDLES, A2600_TRACKBALL};
 
 use super::super::{
-    Button, Control, ControlChange, InputProvider, Layout, ProfileBindings, Sticks,
+    Button, Control, ControlChange, Declares, InputProvider, Layout, ProfileBindings, Sticks,
     declared_devices,
 };
 use super::*;
@@ -115,9 +115,8 @@ impl Rig {
     fn new() -> Self {
         let desk = Desk::default();
         let layout = Layout::Atari2600;
-        let mut input = Input::for_layout(desk.clone(), layout.defaults(), layout)
-            .declares(true)
-            .mixes(true);
+        let mut input =
+            Input::for_layout(desk.clone(), layout.defaults(), layout).declares(Declares::Mixed);
         let mut profiles = ProfileBindings::default();
         for port in [0, 1] {
             let key = format!("input.knob.{port}.turn");

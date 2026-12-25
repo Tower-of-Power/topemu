@@ -150,6 +150,39 @@ mod declared_double {
     /// The double in the place of a family that has a page of its own.
     pub static FAMILIES: &[(top_content::Family, &dyn FamilyRuntime)] =
         &[(top_content::Family::Odyssey2, &Double)];
+
+    /// A family where the device in the first port keeps its older controls.
+    struct Mixed;
+
+    impl FamilyRuntime for Mixed {
+        fn ports(&self) -> &'static [PortDecl] {
+            &[
+                PortDecl {
+                    path: DevicePath::port(0),
+                    label: "First port",
+                    devices: &[
+                        device(1, "Joystick", None),
+                        device(2, "Hand controller", Some(&HAND)),
+                    ],
+                },
+                PortDecl {
+                    path: DevicePath::port(1),
+                    label: "Second port",
+                    devices: &[
+                        device(2, "Hand controller", Some(&HAND)),
+                        device(1, "Joystick", None),
+                    ],
+                },
+            ]
+        }
+
+        fn keeps_older_controls(&self) -> bool {
+            true
+        }
+    }
+
+    pub static MIXED: &[(top_content::Family, &dyn FamilyRuntime)] =
+        &[(top_content::Family::Atari2600, &Mixed)];
 }
 
 /// Open the global Controls page of a system.
@@ -230,6 +263,78 @@ fn a_declared_page_opens_without_a_game_and_other_pages_stay() {
             .iter()
             .all(|port| port.rows.iter().all(|row| !row.analog))
     );
+}
+
+/// A port whose device has declared controls takes its rows from them, and the
+/// one beside it stays as it was. An edit reaches the rows of its own port.
+#[test]
+fn a_mixed_page_edits_the_rows_of_each_port() {
+    use top_host_api::controls::{Axis, Side};
+    use top_runtime::input::edit::HostMove;
+    use top_ui::game_list::System;
+    let scratch = Scratch::new("mixed-page");
+    let mut app = desktop(&scratch.0.join("config"));
+    app.families = &[];
+    open_system_controls(&mut app, System::Atari2600);
+    let before = app.controls_page();
+    app.families = declared_double::MIXED;
+    let page = app.controls_page();
+    assert_eq!(page.ports.len(), before.ports.len());
+    for (port, (now, old)) in page.ports.iter().zip(&before.ports).enumerate() {
+        assert_eq!(now.device, old.device);
+        if port != 1 {
+            assert_eq!(format!("{now:?}"), format!("{old:?}"));
+        }
+    }
+    assert_eq!(page.ports[1].title, "Second port");
+    let actions: Vec<_> = page.ports[1].rows.iter().map(|row| &row.action).collect();
+    assert_eq!(actions, ["Fire", "Tilt: left", "Tilt: right", "Gas"]);
+    assert_eq!(page.options.len(), before.options.len());
+    let slots = |app: &Desktop| -> Vec<_> {
+        let players = app.controls_page().players;
+        players.iter().map(|card| (card.port, card.slot)).collect()
+    };
+    assert_eq!(slots(&app), [(0, Some(0)), (1, Some(1))]);
+
+    // A stick moves a declared row, and no older one.
+    let at = |port, row| BindingTarget { port, row };
+    let push = HostMove::Stick {
+        slot: 1,
+        stick: Side::Right,
+        axis: Axis::X,
+        positive: true,
+    };
+    assert!(!app.capture_declared(at(0, 0), push));
+    assert!(app.capture_declared(at(1, 2), push));
+    let tilt = "input.double-hand.1.tilt";
+    assert!(app.config.settings.options.contains_key(tilt));
+
+    // A button on an older row stays in the older table.
+    let older = |app: &Desktop| app.config.settings.bindings(Layout::Atari2600).to_vec();
+    let untouched = older(&app);
+    app.capture(at(0, 0), Control::Gamepad(0, input::Button::X));
+    let changed = older(&app);
+    assert_ne!(changed, untouched);
+    assert_eq!(app.config.settings.options.len(), 1);
+
+    // Each reset reaches one of the two.
+    app.binding_edit(BindingEdit::Reset(1));
+    assert!(app.config.settings.options.is_empty());
+    assert_eq!(older(&app), changed);
+    app.binding_edit(BindingEdit::Reset(0));
+    assert_eq!(older(&app), untouched);
+
+    // The players exchange controllers, each in the rows of its own port.
+    app.binding_edit(BindingEdit::SwapPlayers(0, 1));
+    assert_eq!(slots(&app), [(0, Some(1)), (1, Some(0))]);
+    assert!(
+        app.config
+            .settings
+            .options
+            .contains_key("input.double-hand.1.fire")
+    );
+    app.assign_pad(1, 1);
+    assert_eq!(slots(&app), [(0, Some(0)), (1, Some(1))]);
 }
 
 #[test]

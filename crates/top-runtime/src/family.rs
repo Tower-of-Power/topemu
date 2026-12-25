@@ -25,7 +25,11 @@ use top_host_api::{
     saves::{SaveForm, SaveOwner},
 };
 
-use crate::{config::Config, input::HostSource, save_names};
+use crate::{
+    config::Config,
+    input::{Declares, HostSource},
+    save_names,
+};
 
 mod a5200;
 mod a8;
@@ -94,6 +98,24 @@ pub trait FamilyRuntime: Sync {
     /// kind that has no list of files, and for contents of a wrong length.
     fn unit_files(&self, _decl: u8, _image: &[u8]) -> Option<UnitFiles> {
         None
+    }
+
+    /// Some of its devices have no declaration yet, and their ports keep the
+    /// controls from before (ADR-0065 §5).
+    fn keeps_older_controls(&self) -> bool {
+        false
+    }
+}
+
+impl dyn FamilyRuntime {
+    /// How the input of its games is read.
+    #[must_use]
+    pub fn declares(&self) -> Declares {
+        if self.keeps_older_controls() {
+            Declares::Mixed
+        } else {
+            Declares::Everything
+        }
     }
 }
 
