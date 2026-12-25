@@ -2866,6 +2866,28 @@ impl Staged {
         crate::games_index::rom_sha1(bytes)
     }
 
+    /// Whether symbols or source lines were found beside the image.
+    pub(crate) fn has_symbols(&self) -> bool {
+        match &self.launch {
+            Launch::Md(md) => !md.symbols.symbols().is_empty(),
+            Launch::Gba(start) => !start.symbols.is_empty(),
+            Launch::A2600(start) => !start.symbols.is_empty(),
+            Launch::A5200(start) => !start.symbols().is_empty(),
+            Launch::A7800(start) => start.has_symbols(),
+            Launch::Ngp(start) => !start.symbols().is_empty(),
+            Launch::Ngcd(media) => !media.symbols.symbols().is_empty(),
+            Launch::Pce(start) => !start.symbols.is_empty(),
+            Launch::Pcfx(media) => media.symbols.has_symbols(),
+            _ => false,
+        }
+    }
+
+    /// Whether the cartridge is a known release, and `None` for a system
+    /// with no release catalogue.
+    pub(crate) fn catalogued_release(&self) -> Option<bool> {
+        top_content::is_catalogued_release(self.family, &self.bytes)
+    }
+
     /// Whether [`Self::rom_sha1`] names one game, so its cheats have a place.
     pub(crate) fn names_one_game(&self) -> bool {
         !matches!(&self.launch, Launch::NeoGeo(neogeo) if neogeo.cheat_program().is_none())
@@ -3210,6 +3232,14 @@ impl Staged {
     pub fn ngp_symbols(&self) -> Option<(&top_session::ngp_symbols::NgpSymbols, &[String])> {
         match &self.launch {
             Launch::Ngp(start) => Some((start.symbols(), start.symbol_diagnostics())),
+            _ => None,
+        }
+    }
+
+    /// Why a colour pack for a Virtual Boy game was left out.
+    pub(crate) fn vb_pack_notice(&self) -> Option<String> {
+        match &self.launch {
+            Launch::Vb(start) => start.pack_notice(),
             _ => None,
         }
     }

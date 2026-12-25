@@ -48,28 +48,44 @@ impl Model {
     }
 }
 
-/// Firmware dumps of milestone M1, each 1,024 bytes. Their identities are
-/// those of the reference's machine definitions (crate reference 4).
+/// Known 1,024-byte console firmware dumps. Their CRC-32 and SHA-1 digests
+/// match the pinned reference's machine definitions (crate reference \[4],
+/// `odyssey2.cpp:908-932`), not yet recomputed from owner dumps.
+///
+/// `G7400` and `Jopac` belong to milestone M3 (`PLUS2`); their console
+/// models and `top-content` slots are added when that variant lands.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Firmware {
-    /// Odyssey² and Videopac G7000.
+    /// Odyssey² and Videopac G7000 (`o2bios.rom`, CRC-32 `8016a315`).
     Standard,
-    /// Philips C52.
+    /// Philips C52 (`c52.rom`, CRC-32 `a318e8d6`).
     C52,
+    /// Philips Videopac+ G7400 (`g7400.bin`, CRC-32 `e20a9f41`).
+    G7400,
+    /// Brandt Jopac JO7400 (`jopac.bin`, CRC-32 `11647ca5`).
+    Jopac,
 }
 
 impl Firmware {
-    /// SHA-1 of the dump.
+    /// Every known console firmware identity.
+    pub const ALL: [Self; 4] = [Self::Standard, Self::C52, Self::G7400, Self::Jopac];
+
+    /// SHA-1 of the dump (from reference \[4]; confirmation from owner dumps
+    /// is still owed).
     #[must_use]
     pub const fn sha1(self) -> &'static str {
         match self {
             Self::Standard => "b2e1955d957a475de2411770452eff4ea19f4cee",
             Self::C52 => "a6120aed50831c9c0d95dbdf707820f601d9452e",
+            Self::G7400 => "5130243429b40b01a14e1304d0394b8459a6fbae",
+            Self::Jopac => "54b8d2c1317628de51a85fc1c424423a986775e4",
         }
     }
 }
 
-/// SHA-1 of the 512-byte character ROM inside the video chip.
+/// SHA-1 of the 512-byte character ROM inside the video chip
+/// (`charset_i8244.bin`, CRC-32 `b46a3f31`, from reference \[4]
+/// `i8244.cpp:105-109`; not yet confirmed from an owner dump, U-4195).
 pub const CHARACTER_ROM_SHA1: &str = "415382715455b47b69401b3d60bd8f0036dd7fef";
 
 /// Scanning and colour standard.

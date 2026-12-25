@@ -27,7 +27,7 @@ use crate::{
     bus::PAK_RAM,
     debug::{NvcCpu, Stops},
     machine::{Machine, Output},
-    output::{self, Batches, FrameTarget},
+    output::{self, Batches, FrameTarget, Tap},
     state::Scalars,
 };
 
@@ -186,6 +186,7 @@ fn run_with_output<X: Exec>(
     target: Time,
     recovery: &mut Slot<Machine>,
     output: &mut impl FrameSink,
+    tap: &mut impl Tap,
 ) -> RunOutcome<<X::Obs as Observer>::Reason>
 where
     X::Obs: Rewind,
@@ -211,7 +212,7 @@ where
     let mut access = system.access(&owner::KEY);
     let mut pass = access.begin_pass();
     let mut run = Execution::new_reference(exec, target, &TABLE);
-    let mut batches = Batches::new(output);
+    let mut batches = Batches::new(output, tap);
     pass.machine_mut().advance(&mut run, &mut batches);
     batches.finish();
     let cut = Time::pcfx(run.stop_at());
@@ -251,6 +252,19 @@ pub trait VirtualBoyExt {
         target: Time,
         recovery: &mut Slot<Machine>,
         output: &mut impl FrameSink,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind;
+
+    /// As [`Self::run_vb_with_output`], and tells `tap` what drew the picture
+    /// (behaviour 10). The machine ends in the same state.
+    fn run_vb_tapped<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+        tap: &mut impl Tap,
     ) -> RunOutcome<<X::Obs as Observer>::Reason>
     where
         X::Obs: Rewind;
@@ -356,7 +370,21 @@ impl VirtualBoyExt for System<VirtualBoy> {
     where
         X::Obs: Rewind,
     {
-        run_with_output(self, exec, target, recovery, output)
+        run_with_output(self, exec, target, recovery, output, &mut ())
+    }
+
+    fn run_vb_tapped<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+        tap: &mut impl Tap,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind,
+    {
+        run_with_output(self, exec, target, recovery, output, tap)
     }
 
     fn run_vb_stoppable<O, R, S>(
