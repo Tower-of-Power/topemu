@@ -2,7 +2,7 @@
 # Nintendo Virtual Boy: hardware research (slug `vb`)
 
 - **Date:** 2026-12-23
-- **Status:** research note for a new family. The plan is in [plan.md](plan.md).
+- **Status:** research note for a new family. The plan is in [plan.md](plan.md), and colour in the presentation in [colour.md](colour.md).
 - **Superseded for sections 2.3 to 2.5 (2026-12-24):** the board, video and sound sections of [1] have since been read in full, and the pinned reference was read for what [1] leaves open. The module headers of `top-vb`, `top-vip` and `top-vsu` are the specification; a `doc-recalled` label below no longer marks an open re-read.
 - **Unknown range:** U-4120..U-4179.
 - **Policy:** [CLEAN-ROOM.md](../../process/CLEAN-ROOM.md). The first version of this note was written from documentation only. No vendor source or firmware disassembly was opened. Numbers in square brackets refer to [References](#references).

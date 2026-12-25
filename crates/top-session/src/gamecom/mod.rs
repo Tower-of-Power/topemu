@@ -53,7 +53,7 @@ use top_host_api::{
     controls::admit_device,
 };
 
-use crate::{HostedRewindRing, PauseHandle, md::NoMemory, system::stopped};
+use crate::{PauseHandle, md::NoMemory, system::stopped};
 
 pub mod devices;
 mod movie;
@@ -196,7 +196,7 @@ pub struct GamecomSession {
     options: Vec<OptionDef>,
     ports: [PortDevice; 1],
     pause: PauseHandle,
-    history: HostedRewindRing,
+    history: Option<state::Timeline>,
     recording: Option<GamecomMovie>,
     playback: Option<movie::Playback>,
 }
@@ -257,7 +257,7 @@ impl GamecomSession {
                 label: "Game.com keys and touch screen".into(),
             }],
             pause: PauseHandle::default(),
-            history: HostedRewindRing::new(0, 0),
+            history: None,
             recording: None,
             playback: None,
         })

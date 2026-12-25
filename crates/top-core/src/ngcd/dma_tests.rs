@@ -395,7 +395,7 @@ fn zero_count_and_clear_follow_the_low_lane() {
     sys.save(&mut slot).unwrap();
     let mut scratch = sys.state_scratch();
     let mut image = vec![0; sys.ngcd_positional_size()];
-    sys.positional_checkpoint(&mut image, &mut scratch).unwrap();
+    sys.save_ngcd_positional(&mut image, &mut scratch).unwrap();
     let saved = hash(&mut sys);
 
     tamper(&mut sys, |m| byte(m, CONTROL, 0));
@@ -629,7 +629,7 @@ fn publication_and_dma_cuts_replay_while_other_devices_advance() {
             assert_eq!(sys.machine().controls.dma.release, Some(release));
             // Restore a positional cut after the end callback with the
             // decoder and communication IRQs still pending.
-            sys.positional_checkpoint(&mut image, &mut scratch).unwrap();
+            sys.save_ngcd_positional(&mut image, &mut scratch).unwrap();
             sys.load_ngcd_positional(&image, &mut scratch).unwrap();
             audio_to(&mut sys, &mut split, &mut slot, &mut pcm, hold_cut);
             assert_eq!(
@@ -637,7 +637,7 @@ fn publication_and_dma_cuts_replay_while_other_devices_advance() {
                 RecordPhase::Posted
             );
             assert!(tamper(&mut sys, |m| m.memory.video.port_read(6, hold_cut)) >> 7 != 248);
-            sys.positional_checkpoint(&mut image, &mut scratch).unwrap();
+            sys.save_ngcd_positional(&mut image, &mut scratch).unwrap();
             let hold_mark = split.obs.mark();
             let hold_pcm = pcm.0;
             audio_to(&mut sys, &mut split, &mut slot, &mut pcm, end);
@@ -712,7 +712,7 @@ fn strict_stops_before_a_charged_strobe_and_reports_the_hypothesis() {
     let mut scratch = normal.state_scratch();
     let mut image = vec![0; normal.ngcd_positional_size()];
     normal
-        .positional_checkpoint(&mut image, &mut scratch)
+        .save_ngcd_positional(&mut image, &mut scratch)
         .unwrap();
 
     let mut strict = boot_with_policy(&START_CODE, true);
