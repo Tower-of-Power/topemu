@@ -876,6 +876,9 @@ impl Arm60 {
         )
     }
 
+    // One body with the bus cycle in it, as the phase path has always had: split
+    // into small pieces, each cycle of an exact run costs two more calls.
+    #[inline(never)]
     fn accept_transfer<B: Bus>(
         &mut self,
         bus: &mut B,
@@ -886,6 +889,8 @@ impl Arm60 {
         self.accept_access(bus, limit, req, access)
     }
 
+    #[allow(clippy::inline_always)] // See `accept_transfer`.
+    #[inline(always)]
     fn accept_access<B: Bus>(
         &mut self,
         bus: &mut B,
