@@ -86,6 +86,7 @@
 //!
 //! - U-5166: duration of a frame and of each transfer.
 //! - U-5181: voice unit commands.
+//! - U-5182: multi-bank Controller Pak edge cases.
 //!
 //! # References
 //!
@@ -132,13 +133,20 @@ pub use frame::{
     parse, run,
 };
 pub use mouse::Mouse;
-pub use pak::{Connector, RumblePak};
+pub use pak::{Connector, ControllerPak, RumblePak};
 
 /// Bytes in one pak block.
 pub const PAK_BLOCK_BYTES: usize = 32;
 
-/// Bytes in a Controller Pak (`doc-verified` \[1]).
+/// Bytes in one Controller Pak bank (`doc-verified` \[1]).
 pub const CONTROLLER_PAK_BYTES: usize = 32 * 1024;
+
+/// Maximum number of 32 KiB banks in a multi-bank Controller Pak
+/// (`doc-verified` \[5], supported by the official SDK).
+pub const MAX_CONTROLLER_PAK_BANKS: usize = 62;
+
+/// Maximum byte size of a multi-bank Controller Pak.
+pub const MAX_CONTROLLER_PAK_BYTES: usize = MAX_CONTROLLER_PAK_BANKS * CONTROLLER_PAK_BYTES;
 
 /// Bytes in one EEPROM block.
 pub const EEPROM_BLOCK_BYTES: usize = 8;

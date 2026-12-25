@@ -496,6 +496,83 @@ fn what_a_program_writes_is_offered_after_a_confirmed_field_only() {
 }
 
 #[test]
+fn a_test_program_writes_and_reads_two_controller_pak_banks() {
+    let mut program = Program(Vec::new());
+    program.memory();
+    // Announce the pak so reads and writes are accepted.
+    program.joybus(&[1, 3, 0x00, 0xff, 0xff, 0xff]);
+    // Write 0x11 to bank 0 block 0x0020 (address word 0x0020 -> check 0x15 -> 0x00, 0x35).
+    let mut write_bank0 = [0x11; 38];
+    write_bank0[..5].copy_from_slice(&[35, 1, 0x03, 0x00, 0x35]);
+    program.joybus(&write_bank0);
+    // Switch to bank 1 by writing 0x01 to 0x8000 (address word 0x8000 -> check 0x01 -> 0x80, 0x01).
+    let mut select_bank1 = [0x01; 38];
+    select_bank1[..5].copy_from_slice(&[35, 1, 0x03, 0x80, 0x01]);
+    program.joybus(&select_bank1);
+    // Write 0x22 to bank 1 block 0x0020.
+    let mut write_bank1 = [0x22; 38];
+    write_bank1[..5].copy_from_slice(&[35, 1, 0x03, 0x00, 0x35]);
+    program.joybus(&write_bank1);
+    // Read bank 1 block 0x0020 and copy the answer to RDRAM 0x6000.
+    let mut read_bank1 = [0; 38];
+    read_bank1[..5].copy_from_slice(&[3, 33, 0x02, 0x00, 0x35]);
+    program.joybus(&read_bank1);
+    program.store(0x0480_0000, 0x6000);
+    program.store(0x0480_0004, 0x1fc0_07c0);
+    program.wait();
+    // Switch back to bank 0 and read block 0x0020 to RDRAM 0x6040.
+    let mut select_bank0 = [0x00; 38];
+    select_bank0[..5].copy_from_slice(&[35, 1, 0x03, 0x80, 0x01]);
+    program.joybus(&select_bank0);
+    program.joybus(&read_bank1);
+    program.store(0x0480_0000, 0x6040);
+    program.store(0x0480_0004, 0x1fc0_07c0);
+    program.wait();
+
+    let mut two_bank_boot = boot(program.cartridge());
+    two_bank_boot.cards[0] = Some(vec![0; 2 * CONTROLLER_PAK_BYTES]);
+    let mut session = N64Session::boot(two_bank_boot, NonZeroU64::MIN).unwrap();
+    run(&mut session);
+    run(&mut session);
+    assert_eq!(session.system().machine().stop(), None);
+
+    let ram = session.system().machine().board().ram.bytes();
+    // The 32-byte payload starts at offset 5 of the joybus frame.
+    assert_eq!(&ram[0x6005..0x6005 + 32], &[0x22; 32]);
+    assert_eq!(&ram[0x6045..0x6045 + 32], &[0x11; 32]);
+
+    let pak = session.controller_pak(0).unwrap();
+    assert_eq!(pak.len(), 2 * CONTROLLER_PAK_BYTES);
+    assert_eq!(&pak[0x0020..0x0040], &[0x11; 32]);
+    assert_eq!(
+        &pak[CONTROLLER_PAK_BYTES + 0x0020..CONTROLLER_PAK_BYTES + 0x0040],
+        &[0x22; 32]
+    );
+
+    // State round-trip and power cycle keep both banks.
+    let state = session.save_bytes(StateContext::File).unwrap();
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(
+        session.controller_pak(0).unwrap().len(),
+        2 * CONTROLLER_PAK_BYTES
+    );
+    assert_eq!(
+        &session.controller_pak(0).unwrap()[0x0020..0x0040],
+        &[0x11; 32]
+    );
+    assert_eq!(
+        &session.controller_pak(0).unwrap()
+            [CONTROLLER_PAK_BYTES + 0x0020..CONTROLLER_PAK_BYTES + 0x0040],
+        &[0x22; 32]
+    );
+    session.load_bytes(StateContext::File, &state).unwrap();
+    assert_eq!(
+        session.controller_pak(0).unwrap().len(),
+        2 * CONTROLLER_PAK_BYTES
+    );
+}
+
+#[test]
 fn the_declarations_name_every_save_memory() {
     for (at, decl) in SAVES.iter().enumerate() {
         assert_eq!(decl.validate(), Ok(()), "{at}");

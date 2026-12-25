@@ -20,3 +20,5 @@
 4e365356 1 4367ef33bf48e911
 4e364354 1 2b5458aecf335fc2
 4e36504b 1 3848efe0cc38210f
+# Multi-bank Controller Pak state (active bank register, U-5182).
+4e36504b 2 45e1173ba220a4fd
