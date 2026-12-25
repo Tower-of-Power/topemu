@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use super::{
-    CheckOutcome, RmwCheckError, execute_cas, execute_cas2, execute_chk, execute_chk2_cmp2,
-    execute_tas,
+    CheckOutcome, RmwCheckError, cas_size, execute_cas, execute_cas2, execute_chk,
+    execute_chk2_cmp2, execute_tas,
 };
 use crate::ea::{Effective, Size};
 use crate::second::{BoundsCheck, CompareAndSwap, GeneralRegister};
@@ -78,6 +78,23 @@ fn cas_swaps_on_match_and_loads_dc_on_mismatch() {
     assert_eq!(regs.d[1], 0xAAAA_2000);
     assert_eq!(&mem[4..6], &0x2000u16.to_be_bytes());
     assert_eq!(regs.sr & 0x1F, X);
+
+    // Byte-size match updates only the single byte.
+    mem[6] = 0x3C;
+    regs.d[1] = 0x5555_553C;
+    regs.d[2] = 0x7777_77A5;
+    assert!(
+        execute_cas(
+            Size::Byte,
+            spec,
+            Effective::Memory(6),
+            &mut regs,
+            mem_cb(&mut mem),
+        )
+        .unwrap()
+    );
+    assert_eq!(mem[6], 0xA5);
+    assert_eq!(regs.sr & 0x1F, X | Z);
 }
 
 #[test]
@@ -112,20 +129,36 @@ fn cas2_handles_both_equal_first_fail_and_second_fail() {
             compare: 1,
         },
     );
+    regs.set_ccr(X);
     assert!(execute_cas2(Size::Long, p1, p2, &mut regs, mem_cb(&mut mem)).unwrap());
     assert_eq!(&mem[0..4], &99u32.to_be_bytes());
     assert_eq!(&mem[8..12], &88u32.to_be_bytes());
-    assert_eq!(regs.sr & 0x1F, Z);
+    assert_eq!(regs.sr & 0x1F, X | Z);
+
+    // Word-size swap updates only the low 16 bits.
+    mem[0..2].copy_from_slice(&0x1111u16.to_be_bytes());
+    mem[8..10].copy_from_slice(&0x2222u16.to_be_bytes());
+    regs.d[0] = 0xAAAA_1111;
+    regs.d[1] = 0xBBBB_2222;
+    regs.d[2] = 0xCCCC_3333;
+    regs.d[3] = 0xDDDD_4444;
+    regs.set_ccr(X);
+    assert!(execute_cas2(Size::Word, p1, p2, &mut regs, mem_cb(&mut mem)).unwrap());
+    assert_eq!(&mem[0..2], &0x3333u16.to_be_bytes());
+    assert_eq!(&mem[8..10], &0x4444u16.to_be_bytes());
+    assert_eq!(regs.sr & 0x1F, X | Z);
+    mem[0..4].copy_from_slice(&99u32.to_be_bytes());
+    mem[8..12].copy_from_slice(&88u32.to_be_bytes());
 
     // First fails: neither memory location updates, both Dc loaded, flags from op1.
     regs.d[0] = 50;
     regs.d[1] = 123;
-    regs.set_ccr(0);
+    regs.set_ccr(X);
     assert!(!execute_cas2(Size::Long, p1, p2, &mut regs, mem_cb(&mut mem)).unwrap());
     assert_eq!(&mem[0..4], &99u32.to_be_bytes());
     assert_eq!(&mem[8..12], &88u32.to_be_bytes());
     assert_eq!((regs.d[0], regs.d[1]), (99, 88));
-    assert_eq!(regs.sr & Z, 0);
+    assert_eq!(regs.sr & (X | Z), X);
 
     // Second fails: neither memory location updates, both Dc loaded.
     regs.d[0] = 99;
@@ -160,12 +193,69 @@ fn chk_checks_signed_bounds_and_sets_n_on_negative() {
     );
     assert_eq!(regs.sr & 0x1F, X | N);
 
+    regs.d[0] = 10;
+    assert_eq!(
+        execute_chk(0x4180, Size::Word, 10, &mut regs).unwrap(),
+        CheckOutcome::Ok
+    );
+    assert_eq!(regs.sr & 0x1F, X);
+
     regs.d[0] = 11;
     assert_eq!(
         execute_chk(0x4100, Size::Long, 10, &mut regs).unwrap(),
         CheckOutcome::TrapChk
     );
     assert_eq!(regs.sr & 0x1F, X);
+}
+
+#[test]
+fn cas_size_and_chk2_size_encodings_match_manual() {
+    assert_eq!(cas_size(0x08FC), None);
+    assert_eq!(cas_size(0x0AFC), Some(Size::Byte));
+    assert_eq!(cas_size(0x0CFC), Some(Size::Word));
+    assert_eq!(cas_size(0x0EFC), Some(Size::Long));
+    assert_eq!(Size::from_field(0x00D0 >> 9), Some(Size::Byte));
+    assert_eq!(Size::from_field(0x02D0 >> 9), Some(Size::Word));
+    assert_eq!(Size::from_field(0x04D0 >> 9), Some(Size::Long));
+    assert_eq!(Size::from_field(0x06D0 >> 9), None);
+}
+
+#[test]
+fn chk2_handles_word_and_long_sizes() {
+    let mut regs = Registers::reset();
+    let check_d0 = BoundsCheck {
+        register: GeneralRegister {
+            address: false,
+            number: 0,
+        },
+        trap: true,
+    };
+    let word_mem = [0xFF, 0xF0, 0x00, 0x10]; // [-16, 16]
+    regs.d[0] = 0x1234_FFF0;
+    regs.set_ccr(X);
+    assert_eq!(
+        execute_chk2_cmp2(Size::Word, check_d0, Effective::Memory(0), &mut regs, |a| {
+            word_mem[a as usize]
+        })
+        .unwrap(),
+        CheckOutcome::Ok
+    );
+    assert_eq!(regs.sr & 0x1F, X | Z);
+
+    let long_mem = [
+        0x00, 0x00, 0x01, 0x00, // 0x100
+        0x00, 0x00, 0x02, 0x00, // 0x200
+    ];
+    regs.d[0] = 0x0000_0201;
+    regs.set_ccr(X);
+    assert_eq!(
+        execute_chk2_cmp2(Size::Long, check_d0, Effective::Memory(0), &mut regs, |a| {
+            long_mem[a as usize]
+        })
+        .unwrap(),
+        CheckOutcome::TrapChk
+    );
+    assert_eq!(regs.sr & 0x1F, X | C);
 }
 
 #[test]

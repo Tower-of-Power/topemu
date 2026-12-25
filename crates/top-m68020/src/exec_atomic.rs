@@ -14,11 +14,14 @@
 //! 2. `CAS` compares the memory destination with `Dc` using `CMP` flags
 //!    (`dst - Dc`, `X` unchanged). If equal, `Du` is written to memory;
 //!    otherwise the memory value is copied into the sized low portion of
-//!    `Dc` (and on hardware written back to memory to finish the RMW
-//!    cycle). `CAS2` checks operand 1 first; only if equal does it check
-//!    operand 2 and update both destinations. If either compare fails,
-//!    neither destination changes and `Dc1`, `Dc2` receive the read
-//!    values. (Official \[2], pp. 4-67 to 4-68.)
+//!    `Dc` (hardware writes the read value back to finish the RMW cycle;
+//!    this pure helper omits that value-identical write-back). `CAS2`
+//!    compares operand 1 first (`CCR` from `dst1 - Dc1`): if equal, it
+//!    compares operand 2 (`CCR` from `dst2 - Dc2`) and writes both `Du1`
+//!    and `Du2` when equal; if either compare fails, neither memory
+//!    destination changes, operand 2 is still read on first-compare
+//!    failure, both `Dc1` and `Dc2` receive the read values, and `CCR`
+//!    reflects the failing compare. (Official \[2], pp. 4-67 to 4-68.)
 //! 3. `CHK` (word or long) traps with vector 6 if signed `Dn < 0` (`N=1`)
 //!    or signed `Dn > bound` (`N=0`). `Z`, `V` and `C` are undefined by
 //!    the manual and cleared here; `X` is unchanged. (Official \[2],
@@ -34,8 +37,8 @@
 //!
 //! # Known unknowns
 //!
-//! - Exact bus write-back on `CAS` mismatch and RMW bus-lock timing are
-//!   deferred to C-20 (`Cpu::bus` already exposes `rmw_lock`).
+//! None. Indivisible RMW bus locking is deferred to C-20 (`Cpu::bus`
+//! already exposes `rmw_lock`).
 //!
 //! # References
 //!
@@ -132,13 +135,15 @@ fn read_general(registers: &Registers, reg: GeneralRegister) -> u32 {
     }
 }
 
-/// Decodes the operand size of `CAS` / `CHK2` / `CMP2` from bits 10..=9.
+/// Decodes the operand size of `CAS` / `CAS2` from bits 10..=9
+/// (`01` = byte, `10` = word, `11` = long; `00` is reserved).
+/// (`CHK2` / `CMP2` use [`Size::from_field`] on `opcode >> 9`.)
 #[must_use]
-pub const fn size_bits_9_10(opcode: u16) -> Option<Size> {
+pub const fn cas_size(opcode: u16) -> Option<Size> {
     match (opcode >> 9) & 3 {
-        0 => Some(Size::Byte),
-        1 => Some(Size::Word),
-        2 => Some(Size::Long),
+        1 => Some(Size::Byte),
+        2 => Some(Size::Word),
+        3 => Some(Size::Long),
         _ => None,
     }
 }
