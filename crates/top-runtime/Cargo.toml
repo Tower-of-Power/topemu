@@ -12,6 +12,7 @@ meganet-gateway = ["dep:base64", "dep:ureq"]
 
 [dependencies]
 top-probe = { path = "../top-probe" }
+encoding_rs = "0.8"
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 toml = "0.9"

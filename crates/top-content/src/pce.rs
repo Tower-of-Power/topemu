@@ -20,7 +20,7 @@ pub use top_cart::pce::{
 };
 
 use crate::{
-    Foreign, PceCdEvidence, identify,
+    Family, Foreign, PceCdEvidence, identify,
     patch::{self, PatchError},
 };
 
@@ -28,7 +28,7 @@ use crate::{
 /// other system's signature.
 #[must_use]
 pub fn is_hucard(path: &Path, head: &[u8], len: u64) -> bool {
-    identify(path, head, len) == Err(Foreign::OtherSystem(top_cart::identify::PC_ENGINE_LABEL))
+    identify(path, head, len) == Err(Foreign::OtherSystem(Family::PcEngine.label()))
 }
 
 /// Why a `HuCard` did not load.

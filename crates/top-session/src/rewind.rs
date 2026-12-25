@@ -498,24 +498,6 @@ impl<P: RewindPicture> Ring<P> {
         })
     }
 
-    /// Give the newest cut a picture that was drawn after its capture. Older
-    /// groups make room for it. Without room beside its own group, the cut
-    /// stays without a picture.
-    pub(crate) fn show_latest(&mut self, picture: Arc<P>) {
-        let len = picture.retained_bytes();
-        while !self.fits(len) && self.entries.iter().skip(1).any(|entry| entry.distance == 0) {
-            self.evict_for_memory();
-        }
-        if self.fits(len)
-            && let Some(entry) = self.entries.back_mut()
-            && entry.picture.is_none()
-        {
-            entry.picture = Some(picture);
-            self.bytes += len;
-            self.counters.picture_bytes += len;
-        }
-    }
-
     pub(crate) fn ends_at(&self, cut: Time) -> bool {
         self.entries.back().is_some_and(|entry| entry.cut == cut)
     }

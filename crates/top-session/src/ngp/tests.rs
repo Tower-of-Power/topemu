@@ -1257,7 +1257,7 @@ fn the_firmware_classes_come_from_the_catalogue_hashes() {
     let s = session();
     assert_eq!(s.replay_identity().firmware, NgpFirmwareClass::Unrecognized);
     assert_eq!(s.replay_identity().model, Model::Ngpc);
-    assert_eq!(s.replay_identity().behaviour_epoch, 9);
+    assert_eq!(s.replay_identity().behaviour_epoch, 10);
     assert_eq!(NgpFirmwareClass::Stock.as_str(), "stock");
     assert_eq!(NgpFirmwareClass::Hle.as_str(), "hle");
 }

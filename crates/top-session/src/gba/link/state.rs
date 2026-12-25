@@ -9,7 +9,7 @@ use top_state::StateHash;
 use super::{Capture, GbaLinkSession, VideoState};
 use crate::{
     RewindCapture, RewindResult,
-    rewind::Ring,
+    history::History,
     state::{file_error, positional_error},
 };
 
@@ -145,11 +145,10 @@ impl GbaLinkSession {
         {
             return false;
         }
-        let fields = fields.min(usize::MAX - 1);
         if let Some(history) = &mut self.history {
-            history.resize_limits(bytes, fields);
+            history.set_limits(bytes, fields);
         } else {
-            self.history = Some(Ring::new(bytes, fields));
+            self.history = Some(History::new(&self.system, bytes, fields));
         }
         true
     }
@@ -181,13 +180,7 @@ impl GbaLinkSession {
         else {
             return Ok(None);
         };
-        let size = self.system.gba_link_positional_size();
-        history.capture(
-            &mut self.system,
-            &mut self.scratch,
-            (cut.edge, size),
-            Some(Arc::new(self.capture.video.clone())),
-        )
+        history.capture(&mut self.system, Some(Arc::new(self.capture.video.clone())))
     }
 
     pub fn accept_rewind(&mut self, result: RewindResult) -> bool {
@@ -200,13 +193,8 @@ impl GbaLinkSession {
     /// Refuses movie-controlled sessions, unavailable cuts and invalid images.
     pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
         self.allow_external_load()?;
-        let cut = self.system.cut();
         let history = self.history.as_mut().ok_or(StateError::Unsupported)?;
-        let (_, video) = history.restore_cut(cut, fields, |bytes| {
-            self.system
-                .load_gba_link_positional(bytes, &mut self.scratch)
-                .map_err(positional_error)
-        })?;
+        let video = history.rewind(&mut self.system, fields)?;
         self.after_restore();
         if let Some(video) = video {
             self.capture.video.clone_from(&video);

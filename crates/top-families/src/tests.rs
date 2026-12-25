@@ -100,7 +100,10 @@ fn the_catalogue_is_the_rows_that_have_settings() {
 fn a_family_has_the_system_of_its_own_file() {
     for &family in Family::ALL {
         assert_eq!(format!("{family:?}"), format!("{:?}", family.system()));
+        assert_eq!(family.system().family(), Some(family));
     }
+    let without = System::ROWS.iter().filter(|row| row.family().is_none());
+    assert_eq!(without.count(), 1 + LISTED.len());
 }
 
 #[test]
