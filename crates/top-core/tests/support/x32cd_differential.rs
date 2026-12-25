@@ -43,26 +43,81 @@ const ACCEPT_DELTAS: [(&str, Option<i128>); 8] = [
     ("control", None),
 ];
 
+#[derive(Default)]
+struct Trace {
+    events: Vec<Event>,
+    dma_held: bool,
+    dma_holds: Vec<(u64, Option<u64>)>,
+    held_offers: Vec<u64>,
+}
+
 // No global sink in the machine or extra scheduler cuts. Record effects in
 // presentation order, including a lagging CPU with an earlier local time.
 std::thread_local! {
-    static TRACE: RefCell<Option<Vec<Event>>> = const { RefCell::new(None) };
+    static TRACE: RefCell<Option<Trace>> = const { RefCell::new(None) };
+}
+
+struct TraceGuard;
+
+impl TraceGuard {
+    fn start() -> Self {
+        TRACE.set(Some(Trace::default()));
+        Self
+    }
+
+    fn take(self) -> Trace {
+        TRACE.take().unwrap()
+    }
+}
+
+impl Drop for TraceGuard {
+    fn drop(&mut self) {
+        TRACE.set(None);
+    }
+}
+
+fn recording(events: &[Event]) -> bool {
+    !events.is_empty() && events.last().is_none_or(|e| e.address != 0x402a)
 }
 
 pub(crate) fn record(who: &'static str, at: u64, address: u32, value: u32) {
-    TRACE.with_borrow_mut(|trace| {
-        if let Some(events) = trace {
-            if events.is_empty() && (address != 0xa1_2010 || value != 0x1234) {
+    TRACE.with_borrow_mut(|slot| {
+        if let Some(trace) = slot {
+            if trace.events.is_empty() && (address != 0xa1_2010 || value != 0x1234) {
                 return;
             }
-            if events.last().is_none_or(|e| e.address != 0x402a) {
-                assert!(events.len() < EVENT_LIMIT, "the event recorder is full");
-                events.push(Event {
+            if trace.events.last().is_none_or(|e| e.address != 0x402a) {
+                assert!(
+                    trace.events.len() < EVENT_LIMIT,
+                    "the event recorder is full"
+                );
+                trace.events.push(Event {
                     who,
                     at,
                     address,
                     value,
                 });
+                if who == "offer" && trace.dma_held {
+                    trace.held_offers.push(at);
+                }
+            }
+        }
+    });
+}
+
+pub(crate) fn dma_hold(held: bool, at: u64) {
+    TRACE.with_borrow_mut(|slot| {
+        if let Some(trace) = slot {
+            trace.dma_held = held;
+            if !recording(&trace.events) {
+                return;
+            }
+            if held {
+                trace.dma_holds.push((at, None));
+            } else if let Some(last) = trace.dma_holds.last_mut()
+                && last.1.is_none()
+            {
+                last.1 = Some(at);
             }
         }
     });
@@ -73,7 +128,7 @@ pub(crate) fn bus(who: &'static str, at: u64, req: &CycleReq, data: u32) {
     if matches!(addr, 0xa1_2002..=0xa1_2003 | 0xa1_2010 | 0xa1_2020 | 0x20_0000..=0x20_003f |
         0xff_8002..=0xff_8003 | 0xff_8010 | 0xff_8020 | 0xff_8031 | 0x08_0000..=0x08_003f)
     {
-        if TRACE.with_borrow(|t| t.as_ref().is_some_and(|events| !events.is_empty())) {
+        if TRACE.with_borrow(|t| t.as_ref().is_some_and(|t| !t.events.is_empty())) {
             assert_eq!(req.strobes(), (addr & 1 == 0, true));
         }
         record(
@@ -256,7 +311,36 @@ fn compare_mailbox(case: &str, trace: &str, polls: &[&Event]) {
     }
 }
 
-fn compare(case: &str, events: &[Event], trace: &str, expected: [u64; 5]) {
+fn verify_hold(recorded: &Trace, command: u64, poll: u64) -> usize {
+    let &[(dma_start, Some(dma_end))] = recorded.dma_holds.as_slice() else {
+        panic!(
+            "hold: expected one VDP DMA hold window, got {:?}",
+            recorded.dma_holds
+        );
+    };
+    assert!(command < dma_start && dma_start < dma_end && dma_end < poll);
+    let before_poll: Vec<_> = recorded
+        .events
+        .iter()
+        .filter(|e| e.who == "offer" && e.at < poll)
+        .map(|e| e.at)
+        .collect();
+    let inside_hold = &recorded.held_offers;
+    std::eprintln!(
+        "hold: DMA {dma_start}..{dma_end} (first poll at {poll}), {} offers inside hold ({:?} to {:?}) of {} before poll",
+        inside_hold.len(),
+        inside_hold.first(),
+        inside_hold.last(),
+        before_poll.len(),
+    );
+    assert!(!inside_hold.is_empty());
+    assert!(inside_hold.len() < before_poll.len());
+    assert!(inside_hold.iter().all(|at| before_poll.contains(at)));
+    before_poll.len()
+}
+
+fn compare(case: &str, recorded: &Trace, trace: &str, expected: [u64; 5]) {
+    let events = &recorded.events;
     let pick = |who, addr| {
         events
             .iter()
@@ -303,21 +387,8 @@ fn compare(case: &str, events: &[Event], trace: &str, expected: [u64; 5]) {
             assert_eq!(first, [15_151_400, 15_151_416]);
         }
         "hold" => {
-            // Recording starts at Main's command. The VDP DMA starts after
-            // it and holds Main until the first poll, so the offers listed
-            // here end with the hold.
-            let held: Vec<_> = events
-                .iter()
-                .filter(|e| e.who == "offer" && e.at < poll)
-                .map(|e| e.at)
-                .collect();
-            std::eprintln!(
-                "hold: {} offers before the first poll at {poll}, {:?} to {:?}",
-                held.len(),
-                held.first(),
-                held.last()
-            );
-            assert!(held.len() > 200);
+            let before_poll = verify_hold(recorded, command, poll);
+            assert!(before_poll > 200);
             assert!(publish * 567 < poll * 176);
         }
         _ => {
@@ -440,7 +511,7 @@ fn same_line_fixture_only() {
     .map(|s| totals[s as usize].get());
     std::eprintln!("fixture-only work {counts:?} after {} cuts", cuts.len());
     assert!(counts.iter().all(|n| *n > 0));
-    // Per-turn counting assumes no turn was rolled back by a recovery rewind.
+    // Committed SH work matches the retirement counters when no cut rewinds.
     assert_eq!(counts[..2], system.sh_retirements());
 
     // The same cuts with the hooks off reach the same state.
@@ -475,7 +546,7 @@ fn run_case(case: &str, expected: [u64; 5]) -> i128 {
     let mut before = system.slot();
     let mut hash = system.hash_tools();
     let totals = core::array::from_fn(|_| Cell::new(0));
-    TRACE.set(Some(Vec::new()));
+    let mut guard = Some(TraceGuard::start());
     let mut last_cut = 0;
     // Use the reference's actual raster cuts, including both partial cuts.
     for line in trace.lines().filter(|l| l.starts_with("cut ")).skip(1) {
@@ -495,9 +566,9 @@ fn run_case(case: &str, expected: [u64; 5]) -> i128 {
         assert_ne!(main, b"FAIL");
         assert_eq!(main == b"PASS", field >= 20, "{case} cut {field}");
         if field == 20 {
-            let events = TRACE.take().unwrap();
-            compare(case, &events, &trace, expected);
-            verify_order(case, &events);
+            let recorded = guard.take().unwrap().take();
+            compare(case, &recorded, &trace, expected);
+            verify_order(case, &recorded.events);
             fixture::verify_handoff(machine);
             assert_eq!(
                 &machine.slot.island.cd_comm()[12..14],
@@ -530,4 +601,138 @@ fn run_case(case: &str, expected: [u64; 5]) -> i128 {
     assert_eq!(last_cut, 24);
     let [command, accept, ..] = expected;
     accept_delta(&trace, command, accept)
+}
+
+fn synthetic_play_machine(main: &[u8]) -> crate::System<super::S32xCd> {
+    let mut p = super::tests::power(super::Boot::Disc, Profile::Play);
+    for rom in [
+        p.firmware.adapter.master.as_mut_slice(),
+        p.firmware.adapter.slave.as_mut_slice(),
+    ] {
+        for (i, word) in [0x10_u32, 0x0603_f000, 0x40, 0x0603_f000]
+            .iter()
+            .enumerate()
+        {
+            rom[4 * i..4 * i + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        rom[0x10..0x14].copy_from_slice(&[0xaf, 0xfe, 0x00, 0x09]);
+        rom[0x40..0x44].copy_from_slice(&[0xaf, 0xfe, 0x00, 0x09]);
+    }
+    let mut system = build(p).unwrap();
+    system
+        .machine
+        .sys
+        .md
+        .seed_writer(&[0, 0xff, 0xff, 0xfc, 0, 0xff, 0x10, 0], main);
+    system
+}
+
+fn push_write_word(program: &mut Vec<u8>, addr: u32, data: u16) {
+    program.extend([0x33, 0xfc]);
+    program.extend(data.to_be_bytes());
+    program.extend(addr.to_be_bytes());
+}
+
+#[test]
+fn hold_trace_separates_offers_inside_dma_hold() {
+    let mut main = Vec::new();
+    push_write_word(&mut main, 0xa1_5100, 3);
+    push_write_word(&mut main, 0xa1_2010, 0x1234);
+    for control in [
+        0x8114_u16, 0x8f02, 0x9300, 0x9402, 0x9500, 0x9600, 0x977f, 0x4000, 0x0080,
+    ] {
+        push_write_word(&mut main, 0xc0_0004, control);
+    }
+    // MOVE.W 0xa12020,D0 (first poll after the DMA hold); BRA .; NOP
+    main.extend([0x30, 0x39, 0x00, 0xa1, 0x20, 0x20, 0x60, 0xfe, 0x4e, 0x71]);
+    let mut system = synthetic_play_machine(&main);
+    let mut recovery = system.slot();
+    let guard = TraceGuard::start();
+    let target = Time::md(10 * LINE);
+    assert_eq!(
+        system.run_until(&mut Play, target, &mut recovery),
+        RunOutcome::Reached(target)
+    );
+    let recorded = guard.take();
+    let command = recorded
+        .events
+        .iter()
+        .find(|e| e.who == "main" && e.address == 0xa1_2010)
+        .expect("Main command recorded")
+        .at;
+    let poll = recorded
+        .events
+        .iter()
+        .find(|e| e.who == "main" && e.address == 0xa1_2020)
+        .expect("Main poll recorded")
+        .at;
+    let before_poll = verify_hold(&recorded, command, poll);
+    assert!(before_poll > 200);
+}
+
+#[test]
+fn profiled_sh_work_excludes_turns_rolled_back_by_recovery_rewind() {
+    let mut main = Vec::new();
+    push_write_word(&mut main, 0xa1_5100, 3);
+    main.extend([0x30, 0x3c, 0x01, 0x2c]); // MOVE.W #300,D0
+    main.extend([0x4e, 0x71, 0x51, 0xc8, 0xff, 0xfc]); // NOP; DBRA D0,-4
+    // VDP debug selector 1 + write triggers a RenderError::DebugWrite device stop.
+    push_write_word(&mut main, 0xc0_0018, 0x0100);
+    push_write_word(&mut main, 0xc0_001c, 0x0001);
+    main.extend([0x60, 0xfe, 0x4e, 0x71]); // BRA .; NOP
+    let mut system = synthetic_play_machine(&main);
+    let mut recovery = system.slot();
+    let mut before = system.slot();
+    let start = Time::md(LINE);
+    assert_eq!(
+        system.run_until(&mut Play, start, &mut recovery),
+        RunOutcome::Reached(start)
+    );
+    system.save(&mut before).unwrap();
+
+    let target = Time::md(20 * LINE);
+    let sh_before = system.sh_retirements();
+    let rewound_totals = core::array::from_fn(|_| Cell::new(0));
+    let cut = match system.run_until(
+        &mut ProfiledPlay(Work(&rewound_totals)),
+        target,
+        &mut recovery,
+    ) {
+        RunOutcome::DeviceStopped { cut, .. } => cut,
+        other => panic!("expected VDP device stop, got {other:?}"),
+    };
+    assert!(cut.edge > start.edge && cut.edge < target.edge);
+    let sh_after_rewind = system.sh_retirements();
+    let rewound_sh = [Stage::ShMaster, Stage::ShSlave].map(|s| rewound_totals[s as usize].get());
+
+    system.load(&mut before).unwrap();
+    let clean_before = system.sh_retirements();
+    let clean_totals = core::array::from_fn(|_| Cell::new(0));
+    assert_eq!(
+        system.run_until(&mut ProfiledPlay(Work(&clean_totals)), cut, &mut recovery),
+        RunOutcome::Reached(cut)
+    );
+    let clean_after = system.sh_retirements();
+    let clean_sh = [Stage::ShMaster, Stage::ShSlave].map(|s| clean_totals[s as usize].get());
+
+    assert!(clean_sh[0] > 0 && clean_sh[1] > 0);
+    assert_eq!(
+        clean_sh,
+        [
+            clean_after[0].wrapping_sub(clean_before[0]),
+            clean_after[1].wrapping_sub(clean_before[1]),
+        ]
+    );
+    assert_eq!(rewound_sh, clean_sh);
+    for (i, ((after, before), reported)) in sh_after_rewind
+        .into_iter()
+        .zip(sh_before)
+        .zip(rewound_sh)
+        .enumerate()
+    {
+        assert!(
+            after.wrapping_sub(before) > reported,
+            "chip {i} should have rolled back and replayed turns"
+        );
+    }
 }
