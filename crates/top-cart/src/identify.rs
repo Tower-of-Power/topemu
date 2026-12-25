@@ -3241,7 +3241,7 @@ mod tests {
             }
             for len in sizes {
                 let zeros = alloc::vec![0_u8; len];
-                let counting: alloc::vec::Vec<u8> = (0..len).map(|i| (i & 0xff) as u8).collect();
+                let counting: alloc::vec::Vec<u8> = (0..=u8::MAX).cycle().take(len).collect();
                 for bytes in [&zeros, &counting] {
                     for ext in [Some("bin"), Some("rom"), None] {
                         let name = FileName {
