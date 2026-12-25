@@ -23,6 +23,8 @@ const RIGHT: SeatIndex = SeatIndex(1);
 const START: Control = Control::Gamepad(0, Button::Start);
 /// The machine at this rate has no rewind.
 const NO_REWIND: u64 = 75;
+/// The machine at this rate has a clock that refuses every change.
+const STUBBORN_CLOCK: u64 = 90;
 /// Fields a session can run. After that it stops inside one.
 const FIELDS: usize = 300;
 
@@ -52,6 +54,11 @@ impl Player {
         let digests = Arc::new(Mutex::new(Vec::new()));
         let kept = Arc::clone(&digests);
         let fixture_clock = clock.clone();
+        let clock_reading = (fps == STUBBORN_CLOCK).then_some(ClockReading {
+            path: DevicePath::CONSOLE,
+            origin: None,
+            value: ClockValue::Date(None),
+        });
         let options = RuntimeOptions {
             input: Some(Input::new(ScriptedInput::default(), default_bindings())),
             bench: bench.place(format!("pattern-{fps}"), [1; 32], [2; 32]),
@@ -71,6 +78,7 @@ impl Player {
                 digests: kept,
                 cadence: None,
                 locked,
+                clock_reading,
                 ring: rewinds.then(Vec::new),
             })
         })?;
@@ -1082,6 +1090,31 @@ fn the_same_clock_gives_two_seats_one_date_and_every_later_change() {
     assert!(change(&left, ClockAct::Advance(DAY)).is_ok());
     assert_eq!(dates(), [civil(NOON + 2 * DAY), civil(NOON + DAY)]);
     drop((left, right));
+}
+
+#[test]
+fn a_refusal_of_one_clock_ends_the_sharing_and_says_whose_it_is() {
+    let time = VirtualClock::default();
+    let bench = BenchRuntime::start(time.clone(), BenchOptions::default()).unwrap();
+    let left = dated(&bench, "left", Some(GBA_FIXED_CLOCK)).0;
+    let right = Player::place(&bench, &time, STUBBORN_CLOCK, false, true, |_| {
+        Duration::ZERO
+    });
+    bench.power_on(Vec::new(), both()).unwrap();
+    let rig = Rig {
+        players: vec![right.unwrap()],
+        bench,
+    };
+    assert_eq!(rig.bench.state().same_clock, Some(false));
+    let noon = civil(1_709_211_600);
+    assert!(matches!(
+        rig.command(BenchCommand::SetSameClock(Some(noon))),
+        Err(BenchCommandError::Clock(RIGHT, _))
+    ));
+    assert_eq!(rig.bench.state().same_clock, Some(false));
+    // The one that could has the date, as the answer says.
+    assert_eq!(date(&left), noon);
+    drop(left);
 }
 
 #[test]

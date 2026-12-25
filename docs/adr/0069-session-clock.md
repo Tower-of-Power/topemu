@@ -560,9 +560,9 @@ date. The bench starts from machines that already run, so the option acts when t
 player turns it on: it sets every such clock to one reading of the host, which is
 the `Entered` date of B2 given as one `Clock` event per seat. As in the Clock
 window, that is the clock the save keeps. From then on a change made for one game
-goes to all, also to a clock that only counts. A load and a rewind treat
-these events like any other input. The option lasts as long as the bench and is not
-kept.
+goes to all, also to a clock that only counts. A load and a rewind treat these
+events like any other input. If one clock refuses what another has taken, the option
+ends and the player is told. The option lasts as long as the bench and is not kept.
 
 ## 9. Order of work
 

@@ -1100,6 +1100,8 @@ shell-compare-clock-on = 同じ時計: 一方のゲームの時計を変える�
 shell-compare-clock-off = 同じ時計: 両方のゲームの時計をこのコンピューターの時刻に合わせる
 # Context: Tooltip of the disabled Same clock button, and a short notice when a clock could not be changed, while one screen waits. Room: one line.
 shell-compare-clock-waits = 待機中の画面があります。両方の時計を変更できるように、先に再び動かしてください。
+# Context: Message while two games run beside each other with the Same clock button on: one game took a change of the clock and the other did not, so the button went off; $screen is 1 or 2. Room: a paragraph.
+shell-compare-clock-apart = 画面 { $screen } の時計を変更できなかったため、2 つのゲームの時計は同じではなくなりました。
 # Context: Name and tooltip of the pause button for both games while time is locked. Room: one line.
 shell-compare-both-pause = 両方の画面: 一時停止
 # Context: Name and tooltip of the pause button for both games while they are paused. Room: one line.

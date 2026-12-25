@@ -10,7 +10,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 use top_gfx::FramePacket;
-use top_host_api::*;
+use top_host_api::{clock::ClockReading, *};
 use top_test_pattern::{SOURCE, TestPatternSession};
 
 pub(crate) const FIELD: u64 = 800;
@@ -65,6 +65,8 @@ pub(crate) struct ScriptedPattern {
     pub(crate) cadence: Option<Arc<Mutex<FieldCadence>>>,
     /// The session claims integrity mode.
     pub(crate) locked: bool,
+    /// The session shows a clock, which takes no change.
+    pub(crate) clock_reading: Option<ClockReading>,
     /// The captured fields of a session that can rewind.
     pub(crate) ring: Option<Vec<u64>>,
 }
@@ -93,6 +95,10 @@ impl RuntimeSession for ScriptedPattern {
             numerator: self.fps * FIELD,
             denominator: self.fps_divisor,
         }
+    }
+
+    fn clock_readings(&self) -> Vec<ClockReading> {
+        self.clock_reading.into_iter().collect()
     }
 
     fn debugger_status(&mut self) -> (bool, bool) {
@@ -356,6 +362,7 @@ impl Rig {
                 digests: fixture_digests,
                 cadence: reported,
                 locked: false,
+                clock_reading: None,
                 ring: None,
             })
         })

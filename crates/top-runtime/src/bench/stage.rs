@@ -1200,9 +1200,10 @@ impl<'a> Stage<'a> {
         refusal.map_or(Ok(()), |error| Err(BenchCommandError::Bench(error)))
     }
 
-    /// Hand a change to the clocks of all machines but one, each at the path of
-    /// its own machine. One that has no date is not set. A machine that refuses
-    /// does not keep the change from the others.
+    /// Hand a change to the clocks of all machines but one, each at the paths of
+    /// its own machine. A clock that only counts is not set to a date. After a
+    /// refusal the clocks differ, so they stop sharing their changes. The
+    /// machines behind the one that refused still get this one.
     fn change_clocks(
         &mut self,
         act: ClockAct,
@@ -1213,30 +1214,28 @@ impl<'a> Stage<'a> {
             let Some(machine) = self.machines.get(seat) else {
                 continue;
             };
+            // One event reaches every clock at a path.
+            let mut paths = Vec::new();
             for clock in machine.session.clock_readings() {
-                if matches!(
-                    (act, clock.value),
-                    (ClockAct::Set(_), ClockValue::Counter(_))
-                ) {
-                    continue;
+                let dateless = matches!(clock.value, ClockValue::Counter(_));
+                if !(dateless && matches!(act, ClockAct::Set(_))) && !paths.contains(&clock.path) {
+                    paths.push(clock.path);
                 }
-                let kind = HostEventKind::Clock {
-                    path: clock.path,
-                    act,
+            }
+            for path in paths {
+                let kind = HostEventKind::Clock { path, act };
+                let refusal = match self.bench()?.admit(seat, HostEvent { at: None, kind }) {
+                    Ok(Ok(())) => continue,
+                    Ok(Err(refusal)) => match refusal.reason {
+                        RefusalReason::Event(error) => BenchCommandError::Clock(seat, error),
+                        RefusalReason::NotDue => {
+                            BenchCommandError::Clock(seat, EventError::Refused)
+                        }
+                    },
+                    Err(error) => BenchCommandError::Bench(error),
                 };
-                let admitted = self.bench()?.admit(seat, HostEvent { at: None, kind });
-                let admitted = match admitted {
-                    Ok(Ok(())) => Ok(()),
-                    Ok(Err(Refusal { reason, .. })) => Err(BenchCommandError::Clock(
-                        seat,
-                        match reason {
-                            RefusalReason::Event(error) => error,
-                            RefusalReason::NotDue => EventError::Refused,
-                        },
-                    )),
-                    Err(error) => Err(BenchCommandError::Bench(error)),
-                };
-                result = result.and(admitted);
+                self.same_clock = false;
+                result = result.and(Err(refusal));
             }
         }
         result
@@ -1651,11 +1650,13 @@ impl<'a> Stage<'a> {
             Ok(Err(_)) | Err(_) => return Err(refused()),
         }
         if let Some(act) = shared {
-            self.change_clocks(act, Some(seat))
-                .map_err(|error| match error {
-                    BenchCommandError::Clock(_, error) => CommandError::Input(error),
-                    _ => refused(),
-                })?;
+            // This machine has made the change, whatever another one says.
+            match self.change_clocks(act, Some(seat)) {
+                Err(BenchCommandError::Clock(other, _)) => {
+                    self.notify(BenchNotice::ClocksApart(other));
+                }
+                result => result.map_err(|_| refused())?,
+            }
         }
         if option && let Some(machine) = self.machines.get(seat) {
             // The option may have changed the view or a device in a port.

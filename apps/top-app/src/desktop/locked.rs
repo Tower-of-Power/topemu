@@ -1049,6 +1049,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         error = format!("{title}: {fault:?}")
                     ));
                 }
+                BenchNotice::ClocksApart(seat) => self.clocks_apart(seat),
                 BenchNotice::Refused(error) => {
                     self.report(t!("shell-notice-both-failed", error = format!("{error:?}")));
                 }
@@ -1058,6 +1059,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
         }
         changed
+    }
+
+    fn clocks_apart(&mut self, seat: SeatIndex) {
+        let screen = usize::from(seat.0) + 1;
+        self.report(t!("shell-compare-clock-apart", screen = screen));
     }
 
     fn bench_reply(&mut self, tag: u64, result: Result<BenchReply, BenchCommandError>) {
@@ -1096,8 +1102,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             (Some(Asked::Clock), Err(BenchCommandError::Bench(BenchError::Held(_)))) => {
                 self.notify(t!("shell-compare-clock-waits"), 3.);
             }
-            (Some(Asked::Clock), Err(BenchCommandError::Clock(..))) => {
-                self.report(t!("clock-refused"));
+            (Some(Asked::Clock), Err(BenchCommandError::Clock(seat, _))) => {
+                self.clocks_apart(seat);
             }
             (_, Err(error)) => self.report(failed(format!("{error:?}"))),
             (_, Ok(_)) => {}

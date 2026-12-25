@@ -154,9 +154,12 @@ pub enum BenchCommand {
     /// that can show one to it, and from then on hand each change of a clock to
     /// the clocks of all machines. `None` ends that and changes no clock.
     ///
-    /// Refused while a machine is held. A clock without a date only takes the
-    /// later changes. Loading and rewinding bring back what the clocks showed,
-    /// whatever this says.
+    /// Refused while a machine is held. A clock that only counts takes no date,
+    /// but the later changes. If one machine refuses a change that another has
+    /// made, the clocks are no longer the same, so this ends.
+    ///
+    /// Loading and rewinding bring back what the clocks showed, whatever this
+    /// says.
     SetSameClock(Option<CivilTime>),
     /// See [`BenchOptions::early_starts`]. It counts from the next turn on.
     SetEarlyStarts(bool),
@@ -188,9 +191,10 @@ pub enum BenchCommandError {
     NoHistory,
     /// The last turn of this seat failed.
     Faulted(SeatIndex),
-    /// Fewer than two machines have a clock that shows a date.
+    /// Fewer than two machines have a clock that keeps a date.
     NoClocks,
-    /// The clock of this seat refused the change. The others have made it.
+    /// The clock of this seat refused the date, and the machines do not share
+    /// their changes. Those before it have the date.
     Clock(SeatIndex, EventError),
     Bench(BenchError),
     Save(SaveError),
@@ -213,6 +217,9 @@ pub enum BenchNotice {
     Stopped(SeatIndex),
     /// Something that had to wait for the end of a turn was refused then.
     Refused(BenchError),
+    /// The clock of this seat refused a change that another one has made, so
+    /// [`BenchCommand::SetSameClock`] has ended.
+    ClocksApart(SeatIndex),
     /// The bench was rewound behind this many records of the log that
     /// [`BenchCommand::TakeLog`] had already handed over. Drop them from the
     /// end of the recording.
@@ -261,7 +268,7 @@ pub struct BenchState {
     pub balance: Balance,
     /// Whether the machines share changes of their clocks
     /// ([`BenchCommand::SetSameClock`]). `None` if fewer than two of them have
-    /// a clock that shows a date.
+    /// a clock that keeps a date.
     pub same_clock: Option<bool>,
     pub audio: AudioStatus,
 }
