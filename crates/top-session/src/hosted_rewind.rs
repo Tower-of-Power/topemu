@@ -174,6 +174,48 @@ impl<T: Copy> RewindPicture for StoredPicture<T> {
     }
 }
 
+/// What a session keeps beside a cut: its own state there, and the picture if
+/// one was shown. The bytes behind pointers in the state are not counted, so
+/// they must be few.
+pub(crate) struct SessionCut<T> {
+    pub(crate) state: Arc<T>,
+    picture: Option<StoredPicture<()>>,
+}
+
+impl<T> SessionCut<T> {
+    pub(crate) fn new(state: T, picture: Option<HostedRewindPicture>) -> Self {
+        Self {
+            state: Arc::new(state),
+            picture: picture.map(|picture| StoredPicture::new(Arc::new(picture), ())),
+        }
+    }
+
+    /// A damaged picture loses only itself: the machine is right.
+    pub(crate) fn picture(&self) -> Option<HostedRewindPicture> {
+        let pixels = self.picture.as_ref()?.pixels().ok()?;
+        Some(Arc::unwrap_or_clone(pixels))
+    }
+}
+
+impl<T> RewindPicture for SessionCut<T> {
+    fn retained_bytes(&self) -> usize {
+        let picture = self.picture.as_ref();
+        size_of::<Self>() + size_of::<T>() + picture.map_or(0, RewindPicture::retained_bytes)
+    }
+
+    fn unpacked(&self) -> Option<RawPicture> {
+        self.picture.as_ref()?.unpacked()
+    }
+
+    fn with_packed(&self, packed: SmallPicture) -> Option<Self> {
+        let picture = self.picture.as_ref()?.with_packed(packed)?;
+        Some(Self {
+            state: Arc::clone(&self.state),
+            picture: Some(picture),
+        })
+    }
+}
+
 struct Entry {
     cut: Time,
     distance: usize,
