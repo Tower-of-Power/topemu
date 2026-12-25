@@ -435,3 +435,52 @@ fn automatic_colours_change_the_picture_and_not_the_machine() {
     assert!(classes(&plain).is_empty());
     assert_eq!(classes(&coloured), [EnhancementClass::InformedPresentation]);
 }
+
+#[test]
+fn a_pack_colours_the_picture_and_not_the_machine() {
+    use super::colour_pack::{character_hash, tests::Written};
+
+    const PAINTED: u32 = 0x20_c040;
+    let mut plain = drawing();
+    let mut painted = drawing();
+    let rom = painted.system.machine().parts().pak.rom().to_vec();
+    let mut written = Written {
+        // World 31 only: world 30 covers the corner.
+        worlds: vec![(
+            character_hash(&[0x55; 16]),
+            31,
+            (0..64).map(|pixel| (pixel, PAINTED)).collect(),
+        )],
+        rom: Some((crc32(&rom), rom.len().try_into().unwrap())),
+        ..Written::default()
+    };
+    painted.use_colour_pack(Some(&written.bytes())).unwrap();
+    for _ in 0..5 {
+        run(&mut plain);
+        run(&mut painted);
+        assert_eq!(plain.state_hash().unwrap(), painted.state_hash().unwrap());
+        assert_eq!(plain.digests(), painted.digests());
+    }
+    let dots = |session: &VbSession| words(&session.retained_picture().unwrap());
+    let [red, colours] = [dots(&plain), dots(&painted)];
+    // The game shows less light than the pack is meant for, so it is darker.
+    let [_, r, g, b] = colours[100].to_be_bytes();
+    assert!(g > r && g > b && g < 0xc0);
+    assert_ne!(colours[0], colours[100]);
+    let classes = |session: &VbSession| session.integrity().enhancements;
+    assert_eq!(classes(&painted), [EnhancementClass::InformedPresentation]);
+    assert!(classes(&plain).is_empty());
+
+    // Another file is refused and the pack stays.
+    written.rom = Some((1, 2));
+    for (file, fault) in [
+        (written.bytes(), PackFault::OtherGame),
+        (Vec::new(), PackFault::Unknown),
+    ] {
+        assert_eq!(painted.use_colour_pack(Some(&file)), Err(fault));
+        assert_eq!(dots(&painted), colours);
+    }
+    painted.use_colour_pack(None).unwrap();
+    assert_eq!(dots(&painted), red);
+    assert!(classes(&painted).is_empty());
+}

@@ -30,14 +30,17 @@ use crate::{
 };
 
 mod colour;
+mod colour_pack;
 mod debug;
 mod input;
 mod present;
+mod repaint;
 mod saves;
 #[cfg(test)]
 mod tests;
 mod video_view;
 
+pub use colour_pack::{ColourPack, PackFault, crc32};
 pub use input::{PAD, VB_PAD};
 pub use present::{
     LIGHT_PROFILE, OPTION_KEYS, VB_3D_KEY, VB_AUTO_COLOUR_KEY, VB_SWAP_EYES_KEY, VB_TINT_KEY,
@@ -145,6 +148,23 @@ impl VbSession {
     #[must_use]
     pub const fn system(&self) -> &System<VirtualBoy> {
         &self.system
+    }
+
+    /// Colour the picture with the player's pack (`.vbcp`), or with none. It
+    /// starts with the next frame that the game draws, and only the picture
+    /// changes.
+    ///
+    /// # Errors
+    /// Refuses a file that is no pack, is damaged or names another game. The
+    /// pack in use stays then.
+    pub fn use_colour_pack(&mut self, file: Option<&[u8]>) -> Result<(), PackFault> {
+        let pack = file.map(ColourPack::read).transpose()?;
+        let rom = self.system.machine().parts().pak.rom();
+        if pack.as_ref().and_then(|pack| pack.is_for(rom)) == Some(false) {
+            return Err(PackFault::OtherGame);
+        }
+        self.picture.use_pack(pack);
+        Ok(())
     }
 
     /// Digests of the last frame, if it was complete.

@@ -14,6 +14,7 @@ use top_host_api::{EnhancementClass, FrameRef, OptionDef, OptionValue, PixelForm
 use super::{
     HEIGHT, WIDTH,
     colour::{Colours, Scheme},
+    colour_pack::ColourPack,
     ratio,
 };
 use crate::video::stereo::{
@@ -258,7 +259,15 @@ impl Picture {
 
     /// Whether a run has to say what drew each dot.
     pub(super) const fn wants_origins(&self) -> bool {
-        self.automatic.2
+        self.automatic.2 || self.colours.has_pack()
+    }
+
+    /// Use a pack, or none.
+    pub(super) fn use_pack(&mut self, pack: Option<ColourPack>) {
+        self.colours.use_pack(pack);
+        if self.shown {
+            self.show();
+        }
     }
 
     /// The console was switched on again.
@@ -300,7 +309,7 @@ impl Picture {
     /// Compose the frame in more than one colour. False if that is not asked
     /// for, or the run did not bring what it takes.
     fn show_coloured(&mut self) -> bool {
-        let automatic = self.automatic.2 && self.colours.traced();
+        let automatic = self.wants_origins() && self.colours.traced();
         let scheme = match &self.tint.2 {
             Tint::Scheme(scheme) if self.colours.ready() => scheme,
             _ if automatic => &PLAIN,

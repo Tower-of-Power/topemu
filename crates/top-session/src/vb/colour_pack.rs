@@ -118,8 +118,6 @@ impl Paint {
 /// The colours of one map cell.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct CellPaint {
-    /// Map cell, palette and hash, in the order they are sorted by.
-    pub key: (u16, u8, u32),
     pub bare: u64,
     pub paint: Paint,
 }
@@ -164,6 +162,10 @@ impl<K: Copy + Ord, V> Table<K, V> {
         rows.sort_by_key(|row| row.0);
         rows.dedup_by_key(|row| row.0);
         Self(rows)
+    }
+
+    pub(super) const fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 
     pub(super) fn get(&self, key: K) -> Option<&V> {
@@ -315,7 +317,7 @@ impl ColourPack {
                     mask,
                     colours: r.colours()?,
                 };
-                Ok((key, CellPaint { key, bare, paint }))
+                Ok((key, CellPaint { bare, paint }))
             })?;
             reference = match reader.below(64)? {
                 0 => return Err(PackFault::Damaged),
@@ -445,15 +447,15 @@ pub(super) fn character_hash(bytes: &[u8]) -> u32 {
 pub fn crc32(bytes: &[u8]) -> u32 {
     const TABLE: [u32; 256] = {
         let mut table = [0; 256];
-        let mut index = 0;
+        let mut index = 0_u32;
         while index < 256 {
-            let mut value = index as u32;
+            let mut value = index;
             let mut bit = 0;
             while bit < 8 {
                 value = (value >> 1) ^ (0xedb8_8320 & (value & 1).wrapping_neg());
                 bit += 1;
             }
-            table[index] = value;
+            table[index as usize] = value;
             index += 1;
         }
         table
@@ -469,16 +471,19 @@ pub(super) mod tests {
     use super::*;
     use alloc::vec;
 
+    /// Pixels and their colours.
+    type Pixels = Vec<(u8, u32)>;
+
     /// The parts of a file, before their counts.
     #[derive(Clone, Default)]
     pub(crate) struct Written {
-        pub characters: Vec<(u32, Vec<(u8, u32)>)>,
-        pub worlds: Vec<(u32, u32, Vec<(u8, u32)>)>,
-        pub palettes: Vec<(u32, u32, Vec<(u8, u32)>)>,
+        pub characters: Vec<(u32, Pixels)>,
+        pub worlds: Vec<(u32, u32, Pixels)>,
+        pub palettes: Vec<(u32, u32, Pixels)>,
         /// Cell, palette, hash, bare mask and paint.
-        pub cells: Vec<(u16, u16, u32, u64, Vec<(u8, u32)>)>,
+        pub cells: Vec<(u16, u16, u32, u64, Pixels)>,
         pub groups: Vec<Vec<u32>>,
-        pub contexts: Vec<(u32, u32, Vec<(u8, u32)>)>,
+        pub contexts: Vec<(u32, u32, Pixels)>,
         pub bound: u64,
         pub ambiguous: Vec<u32>,
         pub right: Vec<(u32, u64)>,
@@ -490,7 +495,9 @@ pub(super) mod tests {
     }
 
     fn mask(pixels: &[(u8, u32)]) -> [u8; 8] {
-        let bits = pixels.iter().fold(0_u64, |mask, (pixel, _)| mask | 1 << pixel);
+        let bits = pixels
+            .iter()
+            .fold(0_u64, |mask, (pixel, _)| mask | 1 << pixel);
         bits.to_le_bytes()
     }
 
@@ -506,7 +513,7 @@ pub(super) mod tests {
     impl Written {
         pub(crate) fn bytes(&self) -> Vec<u8> {
             let mut out = b"VBGOCP03".to_vec();
-            let named = |out: &mut Vec<u8>, rows: &[(u32, u32, Vec<(u8, u32)>)]| {
+            let named = |out: &mut Vec<u8>, rows: &[(u32, u32, Pixels)]| {
                 count(out, rows.len());
                 for (hash, which, pixels) in rows {
                     out.extend(hash.to_le_bytes());
@@ -572,7 +579,11 @@ pub(super) mod tests {
 
     fn full() -> Written {
         Written {
-            characters: vec![(9, vec![(0, 0x1)]), (5, vec![(63, 0x12_3456)]), (9, vec![(1, 0x2)])],
+            characters: vec![
+                (9, vec![(0, 0x1)]),
+                (5, vec![(63, 0x12_3456)]),
+                (9, vec![(1, 0x2)]),
+            ],
             worlds: vec![(5, 31, vec![(0, 0x3)])],
             palettes: vec![(5, 3, vec![(0, 0x4)])],
             cells: vec![(0xffff, 2, 5, 1 << 7, vec![(6, 0x5)])],
@@ -600,7 +611,10 @@ pub(super) mod tests {
         let cell = pack.cells.get((0xffff, 2, 5)).unwrap();
         assert_eq!((cell.paint.colour(6), cell.bare), (Some(5), 1 << 7));
         let contexts = pack.contexts_of(5);
-        assert_eq!(contexts.iter().map(|row| row.0.1).collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(
+            contexts.iter().map(|row| row.0.1).collect::<Vec<_>>(),
+            [0, 1]
+        );
         assert!(pack.contexts_of(9).is_empty());
         assert_eq!(pack.markers.get(9).unwrap().0[0], 0b11);
         assert_eq!(pack.markers.get(5).unwrap().0[0], 0b01);
