@@ -251,7 +251,8 @@ mod tests {
         let ctx = egui::Context::default();
         let populated = sample_view();
         for view in [None, Some(&VbSoundView::default()), Some(&populated)] {
-            let output = ctx.run_ui(egui::RawInput::default(), |ui| show(ui, view));
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| show(ui, view));
+            output.textures_delta.clear();
             assert!(!output.shapes.is_empty());
         }
     }

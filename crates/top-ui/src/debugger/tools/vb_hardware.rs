@@ -238,9 +238,10 @@ mod tests {
         let populated = sample_view();
         for view in [None, Some(&VbHardwareView::default()), Some(&populated)] {
             let mut emitted = None;
-            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 emitted = show(ui, view);
             });
+            output.textures_delta.clear();
             assert!(!output.shapes.is_empty());
             assert_eq!(emitted, None);
         }
