@@ -203,6 +203,45 @@ fn a_recording_from_power_on_replays_under_play_and_exact() {
     assert_eq!(replay(&movie, true), REPRODUCED);
 }
 
+/// The turn on which a movie ends runs no field, so it makes up for none.
+#[test]
+fn the_end_of_a_movie_is_not_a_made_up_field() {
+    let clock = VirtualClock::default();
+    let mut first = rig(&clock, reader(), None);
+    first.record();
+    first.run(4);
+    let movie = first.stop();
+
+    let mut rig = rig(&clock, reader(), None);
+    rig.play(&movie).unwrap();
+    rig.run(4);
+    let driver = &mut rig.driver;
+    let refresh = top_host_api::Ratio {
+        numerator: 60,
+        denominator: NonZeroU64::MIN,
+    };
+    driver.refresh = Some(refresh);
+    driver.command(Command::Resume).unwrap();
+    assert_eq!(driver.status.pacing, PacingMode::Vsync);
+    for _ in 0..16 {
+        driver.vsync.ran(Duration::from_millis(2));
+    }
+    let content = driver.status.content_rate.unwrap();
+    // The third present comes one refresh late.
+    for refreshes in [1, 2, 4] {
+        let at = Duration::from_nanos(refreshes * 1_000_000_000 / 60);
+        let counts = &mut driver.io.video.refresh;
+        driver.vsync.refreshed(at, refresh, content, counts);
+    }
+    assert!(driver.vsync.owes_field(clock.now()));
+    let field = driver.field;
+    assert!(!driver.make_up_field(clock.now()), "the machine paused");
+    assert!(driver.status.paused);
+    assert_eq!(driver.field, field);
+    let counts = driver.io.video.refresh;
+    assert_eq!((counts.missed, counts.made_up), (1, 0));
+}
+
 #[test]
 fn a_dropped_or_reordered_record_diverges() {
     let clock = VirtualClock::default();

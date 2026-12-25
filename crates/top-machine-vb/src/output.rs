@@ -10,7 +10,9 @@ use top_bus::av::{
 use top_core::System;
 use top_state::{MemBlock, MemClass, pod_struct};
 use top_time::Time;
-use top_vip::{COLUMN_PIXEL_BYTES, Column, ColumnEntry, FRAME_CLOCKS, HEIGHT, WIDTH};
+use top_vip::{
+    COLUMN_PIXEL_BYTES, Column, ColumnEntry, FRAME_CLOCKS, HEIGHT, Vip, WIDTH, origin::OriginBlock,
+};
 
 use crate::{
     bus::PICTURE,
@@ -65,43 +67,71 @@ pub struct Eye<'a> {
     /// Processor clock at which the window ends.
     pub clock: u64,
     pub right: bool,
+    /// The frame-buffer pair that was shown.
+    pub pair: u8,
     picture: &'a Picture,
 }
 
+/// One column of an [`Eye`].
+#[derive(Clone, Copy)]
+pub struct EyeColumn<'a> {
+    pixels: &'a [u8],
+    /// Lit time of each level in units of 5 ns.
+    pub light: [u16; 4],
+}
+
+impl EyeColumn<'_> {
+    /// The level the frame buffer has in row `y`, below 224.
+    #[must_use]
+    pub fn level(&self, y: u16) -> u8 {
+        (self.pixels[usize::from(y / 4)] >> (y % 4 * 2)) & 3
+    }
+}
+
 impl<'a> Eye<'a> {
-    pub(crate) const fn new(clock: u64, right: bool, picture: &'a Picture) -> Self {
+    pub(crate) const fn new(clock: u64, right: bool, pair: u8, picture: &'a Picture) -> Self {
         Self {
             clock,
             right,
+            pair,
             picture,
         }
     }
 
-    /// Hands out the rows, top first: lit time of each dot in units of 5 ns.
-    pub fn rows(&self, mut emit: impl FnMut(u16, &[u16; WIDTH as usize])) {
-        let bytes = self.picture.0.bytes();
-        let mut levels = [[0; 4]; WIDTH as usize];
-        for ((x, levels), bytes) in (0..).zip(&mut levels).zip(bytes.chunks_exact(COLUMN_BYTES)) {
-            let (_, light) = bytes.split_at(COLUMN_PIXEL_BYTES);
-            *levels = Column {
-                right: self.right,
+    /// The columns from left to right.
+    pub fn columns(&self) -> impl Iterator<Item = EyeColumn<'a>> {
+        let right = self.right;
+        let columns = self.picture.0.bytes().chunks_exact(COLUMN_BYTES);
+        (0..).zip(columns).map(move |(x, bytes)| {
+            let (pixels, light) = bytes.split_at(COLUMN_PIXEL_BYTES);
+            let column = Column {
+                right,
                 x,
                 pixels: [0; COLUMN_PIXEL_BYTES],
                 brightness: [light[2], light[3], light[4]],
                 rest: light[5],
                 entry: ColumnEntry(u16::from_le_bytes([light[0], light[1]])),
+            };
+            EyeColumn {
+                pixels,
+                light: column.levels(),
             }
-            .levels();
+        })
+    }
+
+    /// Hands out the rows, top first: lit time of each dot in units of 5 ns.
+    pub fn rows(&self, mut emit: impl FnMut(u16, &[u16; WIDTH as usize])) {
+        let mut columns = [EyeColumn {
+            pixels: &[],
+            light: [0; 4],
+        }; WIDTH as usize];
+        for (kept, column) in columns.iter_mut().zip(self.columns()) {
+            *kept = column;
         }
         let mut row = [0; WIDTH as usize];
         for y in 0..HEIGHT {
-            let (byte, shift) = (usize::from(y / 4), y % 4 * 2);
-            for ((dot, levels), column) in row
-                .iter_mut()
-                .zip(&levels)
-                .zip(bytes.chunks_exact(COLUMN_BYTES))
-            {
-                *dot = levels[usize::from((column[byte] >> shift) & 3)];
+            for (dot, column) in row.iter_mut().zip(&columns) {
+                *dot = column.light[usize::from(column.level(y))];
             }
             emit(y, &row);
         }
@@ -222,19 +252,45 @@ pub(crate) const fn sound_index(clock: u64) -> u64 {
     clock * CLOCK_PARTS / FRAME_PARTS
 }
 
+/// Takes what a presentation needs to colour the picture (behaviour 10 of the
+/// crate header). None of it is machine state.
+pub trait Tap {
+    /// Whether [`Self::pass`] and [`Self::origins`] are called.
+    const ORIGINS: bool;
+
+    /// A drawing pass into this frame-buffer pair starts. The chip is as the
+    /// first block sees it.
+    fn pass(&mut self, pair: u8, vip: &Vip);
+    /// What drew the dots of one block of one eye.
+    fn origins(&mut self, pair: u8, right: bool, block: u8, rows: &OriginBlock);
+    /// The window of one eye ends.
+    fn eye(&mut self, eye: &Eye<'_>);
+}
+
+/// Takes nothing.
+impl Tap for () {
+    const ORIGINS: bool = false;
+
+    fn pass(&mut self, _: u8, _: &Vip) {}
+    fn origins(&mut self, _: u8, _: bool, _: u8, _: &OriginBlock) {}
+    fn eye(&mut self, _: &Eye<'_>) {}
+}
+
 /// Turns the output of one run into kernel spans and batches. It is not
 /// machine state: a run delivers everything before it returns.
-pub(crate) struct Batches<'a, S: FrameSink> {
+pub(crate) struct Batches<'a, S: FrameSink, T: Tap> {
     sink: &'a mut S,
+    tap: &'a mut T,
     pcm: [[i16; 2]; 128],
     frames: usize,
     first: u64,
 }
 
-impl<'a, S: FrameSink> Batches<'a, S> {
-    pub(crate) const fn new(sink: &'a mut S) -> Self {
+impl<'a, S: FrameSink, T: Tap> Batches<'a, S, T> {
+    pub(crate) const fn new(sink: &'a mut S, tap: &'a mut T) -> Self {
         Self {
             sink,
+            tap,
             pcm: [[0; 2]; 128],
             frames: 0,
             first: 0,
@@ -253,8 +309,19 @@ impl<'a, S: FrameSink> Batches<'a, S> {
     }
 }
 
-impl<S: FrameSink> Output for Batches<'_, S> {
+impl<S: FrameSink, T: Tap> Output for Batches<'_, S, T> {
+    const ORIGINS: bool = T::ORIGINS;
+
+    fn pass(&mut self, pair: u8, vip: &Vip) {
+        self.tap.pass(pair, vip);
+    }
+
+    fn origins(&mut self, pair: u8, right: bool, block: u8, rows: &OriginBlock) {
+        self.tap.origins(pair, right, block, rows);
+    }
+
     fn eye(&mut self, eye: &Eye<'_>) {
+        self.tap.eye(eye);
         if !self.sink.wants_pixels() {
             return;
         }

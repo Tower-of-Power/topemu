@@ -7,29 +7,42 @@
 - **Scope:** the consoles only (Bandai Pippin Atmark, Bandai Pippin @WORLD, Katz Media KMP 2000). No Macintosh model is in scope.
 
 **Provenance.** Documentation-class sources only. The author opened no emulator
-source, no vendor source and no firmware disassembly. In this session the
-Pippin developer documents on the usual archive mirrors and the community wiki
-refused automated fetches (HTTP 402, 403, 404), so only the encyclopedia
-article \[R1] was re-read. Claims about the PowerPC 603 were later checked
-against the manufacturer manuals \[R2]\[R3]. Claims about the board are recalled from the
-Apple developer notes and community hardware write-ups \[R4]\[R5]\[R6] and
-are marked `recalled`. **A first-hand re-read of \[R4] and \[R5] is the first
-research ticket of the plan (R-DOCS)**, and every `recalled` row is an input
-to it.
+source, no vendor source and no firmware disassembly in either research pass.
+In the 2026-12-23 session the Pippin developer documents on the usual archive
+mirrors and the community wiki refused automated fetches (HTTP 402, 403, 404),
+so only the encyclopedia article \[R1] was re-read alongside \[R2]\[R3]. On
+2026-12-24 Open Firmware dumps \[R13], board photos \[R12], the vendor FAQ
+\[R11], and the Higher Intellect mirror \[R14] were read. On 2026-12-25
+(`R-DOCS` #2820, `R-CLK` #2839), every row previously marked `recalled` was
+checked via web search against Apple's PCI Power Macintosh developer notes
+\[R16], *Macintosh Technology in the Common Hardware Reference Platform*
+\[R17], classic Macintosh clock and convolution documentation \[R18]\[R19]\[R21],
+and the Brooktree Bt856/Bt857 datasheet \[R20]. **Original PDFs of \[R4],
+\[R5]/\[R16], and \[R17] could not be downloaded verbatim**; where only search
+extracts or mirrors were read, confidence is stated as `secondary` rather than
+`official`, and unresolved details remain tracked under `docs/unknowns/`. See
+[clocks.md](clocks.md) for the full exact-rational clock tree and video dot
+clocks (`R-CLK`).
 
 Confidence levels used below:
 
-- `manual`: stated by a manufacturer manual the author has read before (section given).
-- `secondary`: stated by an encyclopedia or community page read in this session.
-- `recalled`: remembered from documentation, not re-read in this session. Treat as a lead.
-- `unknown`: not known. An unknown number is proposed; the file is written when code reaches it.
+- `official`: stated directly by a manufacturer manual, datasheet, or standard
+  read for that fact (section given).
+- `manual`: stated by a manufacturer manual read in an earlier session (section
+  given; \[R2]\[R3]).
+- `secondary`: stated by an encyclopedia, blog, wiki mirror, or archived
+  developer-note search extract read in this session.
+- `reference`: stated by an emulator source in the baseline table (\[R7]–\[R9]).
+- `unknown`: not known; tracked by a file in `docs/unknowns/`.
 
 ## 1. What the machine is
 
 A PowerPC Macintosh without a keyboard, built into a console case. It runs a
 cut-down System 7.5.2 from each game disc \[R1] (`secondary`). The ROM is a
-4 MB Macintosh Toolbox ROM with the 68k emulator, as on the Power Macintosh
-models of the same period (`recalled` \[R5]). A title is a Macintosh
+4 MB Macintosh Toolbox ROM with the 68k emulator (targeting 68LC040 user mode),
+as on the Power Macintosh models of the same period (`secondary` \[R16],
+Developer Notes #12/#13 search extracts; size confirmed by Open Firmware \[R13]
+part 5). A title is a Macintosh
 application on a bootable HFS disc that carries its own System Folder. There
 is no console-specific game API to imitate at a high level: the Toolbox, the
 68k emulator and QuickDraw run as guest code. **The machine must be emulated at
@@ -38,12 +51,14 @@ hardware level with the real ROM.**
 **Correction to the planning notes.** The notes described the board as
 "PCI-less, derived from the Power Macintosh 6100". The evidence points the
 other way: the docking connector is a PCI riser \[R1] (`secondary`), and the
-"Grand Central" I/O controller exists only on the PCI generation of Power
-Macintosh boards (`recalled` \[R5]). The plan treats the board as a cut-down
-**PCI-generation** design with no PCI slots inside the console: host bridge
-and memory controller, one I/O controller behind it, on-board video. No PCI
-card is in scope, but the configuration-space accesses that the ROM makes at
-boot are.
+"Grand Central" I/O controller (`343S1125`) was introduced on the PCI ("Power
+Surge") generation of Power Macintosh boards — 7200, 7500, 8500, and 9500 —
+whereas the NuBus 6100/7100/8100 used Curio (`secondary` \[R16], Developer
+Notes #12/#13 and \[R17] search extracts; part number \[R8]). The plan treats
+the board as a cut-down **PCI-generation** design with no PCI slots inside the
+console: host bridge and memory controller, one I/O controller behind it,
+on-board video. No PCI card is in scope, but the configuration-space accesses
+that the ROM makes at boot are.
 
 ## 2. Inventory
 
@@ -52,8 +67,8 @@ boot are.
 | Item | Value | Confidence |
 |---|---|---|
 | Part | PowerPC 603 (MPC603 / PPC603, the original part, not the 603e) | `secondary` \[R1] |
-| Core clock | 66 MHz nominal. The exact crystal and PLL ratio are not known: U-5020 | `secondary` \[R1]; ratio `unknown` |
-| Bus clock | Not stated. 33 MHz (2:1) is the likely strap: U-5020 | `unknown` |
+| Core clock | 66 MHz nominal. Exact crystal and PLL ratio are not verified on a board photo: [clocks.md](clocks.md), U-5020 | `secondary` \[R1] \[R13] part 5; ratio `unknown` |
+| Bus clock | Open Firmware gives `timebase = 16.5 MHz` (`SYSCLK / 4` → 66 MHz, 1:1) and PCI `33.333333 MHz` (rounded): [clocks.md](clocks.md), U-5020 | `unknown` |
 | Architecture | 32-bit PowerPC, big-endian operation; user, supervisor and virtual-environment levels | `manual` \[R3] ch. 1 |
 | Registers | 32 GPR, 32 FPR (64-bit), CR, XER, LR, CTR, FPSCR, MSR, PVR, SRR0/1, SPRG0–3, DSISR, DAR, SDR1, DEC, TBL/TBU, EAR, 4 IBAT + 4 DBAT pairs, 16 segment registers | `manual` \[R3] ch. 2 |
 | 603-specific registers | HID0, IABR, and the table-search registers DMISS, DCMP, HASH1, HASH2, IMISS, ICMP, RPA | `manual` \[R2] ch. 2 |
@@ -71,20 +86,20 @@ PowerPC.
 
 | Item | Value | Confidence |
 |---|---|---|
-| RAM | 6 MB on the Atmark: banks of 4 MB and 1 MB, and the 1 MB frame buffer \[R7]. The article gives 8 MB for the @WORLD in one place; the KMP 2000 has more on board, figure not given: U-5022 | `secondary` \[R1]; split `reference` |
+| RAM | 6 MB combined (4 MB + 1 MB system + 1 MB frame buffer) on the Atmark \[R7] \[R14]. Community listings give 6 MB for @WORLD too and 8 MB for KMP 2000; Wikipedia gives 8 MB for @WORLD in one place: U-5022 | `secondary` \[R1] \[R6] \[R14]; split `reference` |
 | Video memory | 1 MB with its own address range | `reference` \[R7]; "1 MB of the on-board RAM" `secondary` |
 | Expansion | Memory modules of 2, 4, 8 and 16 MB. The chipset limits the total to 32 MB; the system software addresses up to 37 MB | `secondary` \[R1] |
 | ROM | 4 MB, on a 120-pin plug-in board. Early boards use flash, later ones mask ROM | `secondary` (search extract of the community wiki) |
-| Non-volatile storage | 128 KB of flash for settings and saved data: an Am29F010 at `0x40000000`, one byte in the top lane of each word, data lines in reverse order. What the system software does with it is U-5080 | `secondary` \[R1]; part and address `reference` \[R8] |
-| Parameter RAM and clock | Held by the Cuda microcontroller, as on other Macintosh boards of the generation | `recalled` \[R5] |
+| Non-volatile storage | 128 KB of flash for settings and saved data (8 KB reserved by system software, 120 KB usable as a small HFS volume): an Am29F010 at `0x40000000`, one byte in the top lane of each word, data lines in reverse order. What the system software does with it is U-5080 | `secondary` \[R1] \[R14]; part and address `reference` \[R8] |
+| Parameter RAM and clock | Held by the Cuda microcontroller (MC68HC05-family, separate from the 128 KB flash), as on PCI Power Macintosh boards | `secondary` \[R16] (Developer Notes #12/#13 summaries); `reference` \[R7] \[R8] |
 
 ### 2.3 Board and memory map
 
 | Block | What is believed | Confidence |
 |---|---|---|
-| Host bridge and memory controller | "Aspen": four RAM banks, ROM, the expansion bus with its configuration space, eight general-purpose pins | `reference` \[R7] |
-| I/O controller | "Grand Central", device 16 of the expansion bus: interrupt controller, eleven descriptor-based DMA channels, two SCSI blocks, serial, VIA/Cuda, audio, floppy, and six chip selects | `reference` \[R7] |
-| Video | "Taos": frame buffer of 1 MB, RGB and encoded television output, convolution filter. An "Athens" clock generator with a 20 MHz crystal (I2C address `0x29`) and a Bt856 television encoder (`0x44`) | `reference` \[R7] |
+| Host bridge and memory controller | "Aspen" (`343S0152`): four RAM banks, ROM, the expansion bus with its configuration space, eight general-purpose pins | `reference` \[R7]; part number `secondary` \[R8] |
+| I/O controller | "Grand Central" (`343S1125`), device 16 of the expansion bus: interrupt controller, descriptor-based DMA (16-byte base descriptors; 10 vs 11 channels noted in U-5024), two SCSI blocks, serial, VIA/Cuda, audio, floppy, and six chip selects | `reference` \[R7]; part number `secondary` \[R8] |
+| Video | "Taos" (`343S0153`): frame buffer of 1 MB, RGB and encoded television output, convolution filter. An "Athens Prime" (`343S1191`) clock generator with a 20 MHz crystal (I2C address `0x29`) and a Brooktree Bt856/Bt857 television encoder (`0x44`) | `reference` \[R7]; part numbers `secondary` \[R8] \[R20] |
 | ROM address | `0xFFC00000`..`0xFFFFFFFF`, so that the reset vector `0xFFF00100` falls inside it | `reference` \[R7]; `manual` for the vector \[R3] |
 | RAM address | Bank `n` at `n` × 16 MB | `reference` \[R7] |
 | I/O base, register offsets, interrupt numbers, DMA channels | In the header of `crates/top-pippin` and in its `map` module | `reference` \[R7] |
@@ -102,13 +117,13 @@ bus decode.
 | Item | Value | Confidence |
 |---|---|---|
 | Resolution | 640×480 | `secondary` \[R1] |
-| Depth | 8 bits (indexed, with a colour table) and 16 bits (5-5-5 direct) | `secondary` \[R1]; pixel format `recalled` |
+| Depth | 8 bits (indexed, with a colour table) and 16 bits (Mac OS "Thousands", big-endian 1-5-5-5 direct) | `secondary` \[R1] \[R14] (`PippinVideo.h`); CLUT gamma role `unknown` (U-5042) |
 | Outputs | VGA, S-Video and composite; NTSC and PAL selected by a switch | `secondary` \[R1] |
-| Convolution | For interlaced television output the video chip blends adjacent lines to reduce flicker. The kernel weights and whether 16-bit modes use it are not known: U-5041 | `recalled` \[R4]; weights `unknown` |
-| Timing, VGA | 640×480 at about 60 Hz. The standard dot clock for that mode is 25.175 MHz with 800×525 total; whether the Pippin uses the VGA or the Macintosh 66.67 Hz timing is not known: U-5040 | `unknown` |
-| Timing, NTSC | 525 lines per frame, two fields, field rate 60000/1001 Hz, colour subcarrier 315/88 MHz | standard |
-| Timing, PAL | 625 lines per frame, two fields, field rate 50 Hz, colour subcarrier 4.43361875 MHz | standard |
-| Dot clocks for television output, active window and overscan | Not known: U-5040 | `unknown` |
+| Convolution | For interlaced television output, `PippinVideo.h` exposes four scan modes (progressive, interlaced, interlaced + convolution, interlaced + convolution + scaling). On Apple's earlier 8•24 GC card, vertical convolution averages each line with the lines above and below for 1–8 bpp only. Taos's exact kernel weights and 16-bit behaviour are not known: U-5041 | `secondary` \[R14] \[R21]; weights `unknown` |
+| Timing, VGA | 640×480 at about 60 Hz. VESA standard is 25.175 MHz with 800×525; exact 60 Hz is 25.2 MHz (exact on Athens 20 MHz); Macintosh 13" RGB is 30.24 MHz with 864×525 (66.67 Hz). Which timing Pippin writes is not known: [clocks.md](clocks.md), U-5040 | `unknown` |
+| Timing, NTSC | 525 lines per frame, two fields, field rate 60000/1001 Hz, colour subcarrier 315/88 MHz. Bt856 datasheet modes: square-pixel `135/11 MHz` (`780×525`, 640×240 active/field) and CCIR 601 `13.5 MHz` (`858×525`, 720×240 active/field) | `official` (standard / \[R20]); Pippin choice `unknown` (U-5040) |
+| Timing, PAL | 625 lines per frame, two fields, field rate 50 Hz, colour subcarrier 4.43361875 MHz. Bt856 datasheet modes: square-pixel `14.75 MHz` (`944×625`, 768×288 active/field) and CCIR 601 `13.5 MHz` (`864×625`, 720×288 active/field) | `official` (standard / \[R20]); Pippin choice `unknown` (U-5040) |
+| Dot clocks for television output, active window and overscan | Candidate Bt856 exact rationals and Athens Prime `(N, D, P)` solutions are in [clocks.md](clocks.md); actual ROM register writes are not known: U-5040 | `unknown` |
 | Vertical-blank interrupt | Input `0x1C` of the I/O controller, raised by bit 21 of the video controller's interrupt registers. That is the bit of pin 6, the vertical sync; bit 29 is another candidate: U-5023 | input: console \[R13] part 5; bit `reference` \[R9], one source |
 | Registers | Word registers from `0xF0800000`, fields at the most significant end. `0x00` frame-buffer address, `0x04` row length in bytes, `0x08` depth (bit 31: 16-bit), `0x0C` mode (2 bits: progressive; interlaced; interlaced with convolution; the same with scaling), `0x10`..`0x1C` field starts, active start, convolution end, `0x20` control (bit 24: output on), `0x2C`..`0x64` horizontal and vertical timing, `0x68`..`0x74` pins, `0x78`..`0x80` and `0x90` interrupt levels, enables, clear and set, `0x8C` version (`0xA5`) | `reference` \[R7]; scale of the address U-5043 |
 | Output switch | Pins 0 to 2, active low: PAL, NTSC, VGA. Pin 4 is the closed disc tray, pin 6 the vertical sync | `reference` \[R7] |
@@ -122,7 +137,7 @@ a mode register set and the filter.
 | Item | Value | Confidence |
 |---|---|---|
 | Format | 16-bit stereo at 44.1 kHz, line outputs and a headphone jack | `secondary` \[R1] |
-| Codec | An AWACS-class serial codec fed by a DMA channel of the I/O controller; a second channel carries input | `recalled` \[R5] |
+| Codec | An AWACS-class 16-bit stereo serial codec fed by a Grand Central DBDMA channel (ch 8); a second channel (ch 9) carries input. MAME lists a Crystal CS4217 on the board (U-5050) | `secondary` \[R16] (Developer Notes #12/#13 summaries); `reference` \[R7] \[R8] Linux `sound/ppc/awacs.{h,c}` |
 | Rates and register layout | 22.5792 MHz divided by 512 to 3072; in the header of `crates/top-awacs`, open details in U-5050 | `reference` |
 | CD audio | Analogue from the drive to the speaker. The machine adds it at full level, as MAME does (`pippin.cpp` 198-204); the way through the input of the codec is open (U-5050) | `reference` |
 
@@ -131,10 +146,10 @@ a mode register set and the filter.
 | Item | Value | Confidence |
 |---|---|---|
 | Drive | 4× CD-ROM, Matsushita CR-504-L | `secondary` \[R1], photograph \[R12] |
-| Interface | SCSI, internal. The KMP 2000 can have an external 50-pin SCSI port | `secondary` \[R1] for the external port; internal SCSI `recalled` |
+| Interface | Internal SCSI (MESH controller in Grand Central, confirmed by Open Firmware \[R13] part 5). The KMP 2000 can have an external 50-pin SCSI port | `secondary` \[R1] \[R13] part 5 |
 | Controller | "MESH", a relative of the 53C9x family, in the I/O controller's second SCSI block; the drive has SCSI number 3 (U-5055) | controller: console \[R13] part 5; number `reference` \[R8] |
 | Drive identity | The ROM and the disc driver may test the INQUIRY strings and use vendor audio commands: U-5056. The machine answers with a CR-504-L | `unknown` |
-| Disc format | Mode 1 data track with an Apple partition map and an HFS volume that holds a System Folder; optional audio tracks | `recalled` \[R4] |
+| Disc format | Yellow Book (ISO/IEC 10149) Mode 1 data track with an Apple Partition Map and an HFS volume holding a blessed System Folder (trimmed System 7.5.2 / KanjiTalk 7.5.2); optional CD-DA audio tracks. Exact partition layout is ticket `R-DISC` | `secondary` \[R6] \[R14] |
 | Protection | No physical protection. Retail ROMs verify a signature carried on the disc before booting it; see 2.9 | `secondary` |
 
 ### 2.7 Controllers and ports
@@ -143,9 +158,9 @@ a mode register set and the filter.
 |---|---|---|
 | Controller bus | Apple Desktop Bus on a console-specific connector; two ports | `secondary` \[R1] |
 | Standard controller | "AppleJack": direction pad, trackball (a relative pointing device), face and shoulder buttons. A wireless version exists | `secondary` \[R1]; 18 switch numbers (`official`), 13 of them with a known switch (`reference`); address, handler ID and packet in `crates/top-machine-pippin/src/applejack.rs`, open details in U-5066 |
-| Other ADB devices | Keyboard and mouse work as on a Macintosh; several titles expect a keyboard or accept one | `recalled` |
-| ADB transceiver | The Cuda microcontroller, reached through a VIA shift register and three handshake lines | `recalled` \[R5] |
-| Serial | Two ports on an SCC (8530 family); one is GeoPort-capable and carries the modem (14.4 kbit/s, later 33.6 kbit/s) | `secondary` \[R1]; chip `recalled` |
+| Other ADB devices | Standard 4-pin Mini-DIN ADB keyboard and mouse work via passive P-ADB adapter, as on a Macintosh; titles requiring a keyboard remain U-5090 | `secondary` \[R6] \[R15] |
+| ADB transceiver | The Cuda microcontroller (MC68HC05-family), reached through Grand Central's VIA1 shift register (`CB1`/`CB2`) and three active-low Port B handshake lines (`TIP`, `BYTEACK`, `TREQ`). Handshake edge cases remain U-5031 | `secondary` \[R16] (Developer Notes #12/#13 summaries); `reference` \[R7] \[R8] |
+| Serial | Two RS-422 ports on an Enhanced SCC (`ESCC`, Z85C30-compatible core inside Grand Central at `0xF3013000`); one is GeoPort-capable and carries the modem (14.4 kbit/s, later 33.6 kbit/s). Clocking and LocalTalk details remain U-5030, U-5032 | `secondary` \[R1] \[R13] part 5 \[R16] |
 | Expansion | PCI riser on the underside for docking stations; the floppy drive exists only in a dock | `secondary` \[R1] |
 
 ### 2.8 Interrupts
@@ -349,14 +364,14 @@ copied ([CLEAN-ROOM.md](../../process/CLEAN-ROOM.md)).
 |---|---|---|
 | U-5001 | Whether every console has the 603 revision that one of them shows | Nothing |
 | U-5002 | Is there a public per-instruction test vector set for the PowerPC 603? | Test plan of the core |
-| U-5020 | Exact crystal frequencies and the processor-to-bus clock ratio | Time base and decrementer rate |
+| U-5020 | Exact crystal frequencies and the processor-to-bus clock ratio ([clocks.md](clocks.md)) | Time base and decrementer rate |
 | U-5021 | Is the memory map of the reference emulator that of the hardware? | Nothing; the decode follows the reference |
 | U-5022 | On-board RAM per model, and how a bank repeats inside its window | Machine models, memory sizing by the ROM |
 | U-5023 | Which bit of the video controller is the vertical blank, and how it is cleared | Nothing; one source is followed |
-| U-5024 | Details of the DMA command descriptor (the channel assignment is known) | SCSI, audio |
+| U-5024 | Details of the DMA command descriptor and 10 vs 11 channel count | SCSI, audio |
 | U-5026 | Whether an interrupt event outlives its source | Nothing; short pulses |
 | U-5027 | What some registers of the host bridge read as | Nothing; probes at boot |
-| U-5040 | Video timing per output (VGA, NTSC, PAL): dot clocks, totals, active window | Video |
+| U-5040 | Video timing per output (VGA, NTSC, PAL): dot clocks, totals, active window ([clocks.md](clocks.md)) | Video |
 | U-5041 | Convolution filter: weights, which depths, how it is switched | Video |
 | U-5050 | Audio codec: volume steps, plugs, inputs, busy time | Audio |
 | U-5055 | Whether the first SCSI controller is fitted (the drive is on the second) | Nothing |
@@ -382,3 +397,10 @@ copied ([CLEAN-ROOM.md](../../process/CLEAN-ROOM.md)).
 - \[R11] Pippin questions and answers, MacGeek museum, <https://www.macgeek.org/museum/pippin/faq.html>, read 2026-12-24.
 - \[R12] "Apple/Bandai Pippin Atmark PA-82001-S Monitoring Unit", Retrostuff, <https://retrostuff.org/2019/09/15/pippin-atmark-pa-82001-s-monitoring-unit/>, read 2026-12-24: photographs of an opened console with captions.
 - \[R13] K. Kaisershot, "Exploring the Pippin ROM(s)", parts 4 to 7 and 9, <https://blitter.net/blog/2018/09/24/exploring-the-pippin-roms-part-5-open-firmware/> and the posts linked from it, read 2026-12-24. Part 5 and its comments print what the Open Firmware of two consoles shows: an @WORLD with ROM 1.2 and an Atmark with ROM 1.3.
+- \[R15] "Pippin in My Orchard", Leaded Solder, 2023-05-30, <https://leadedsolder.com/> (search extract, read 2026-12-25): Atmark PA-82001 hardware ports, P-ADB connector, internal flash.
+- \[R16] Apple Computer, *Macintosh Developer Note Number 12* (*Power Macintosh 9500*, `R0651LL/A`) and *Macintosh Developer Note Number 13* (*Power Macintosh 7200, 7500, and 8500*), 1995 (search extracts only, read 2026-12-25; original PDFs not retrieved in full): Grand Central, DBDMA, Cuda/VIA, AWACS, ESCC, PCI 33 MHz slots.
+- \[R17] Apple Computer, *Macintosh Technology in the Common Hardware Reference Platform*, Morgan Kaufmann, 1995 (search extracts only, read 2026-12-25; full book not retrieved): Grand Central, DBDMA, Cuda, AWACS, ADB, OpenPIC context.
+- \[R18] Classic Macintosh and Power Macintosh clock-tree documentation (`31.3344 MHz`, `15.6672 MHz`, `783,360 Hz` VIA, `3.672 MHz` SCC, `45.1584 MHz` audio), archived notes via MacDat / Pepas / MacTech (search extracts, read 2026-12-25).
+- \[R19] Classic Macintosh Cuda / Egret (`MC68HC05`) 32.768 kHz RTC crystal (`Y1`) documentation (search extracts, read 2026-12-25).
+- \[R20] Brooktree Corporation, *Bt856/Bt857 Digital Video Encoder Datasheet* — operating modes, active/total pixels and lines, and `CLK` frequencies (search extract via datasheet index, read 2026-12-25).
+- \[R21] *MacTech* magazine, documentation of the *Macintosh Display Card 8•24 GC* and Apple vertical convolution filter (averaging adjacent scan lines, 1–8 bpp only, bypassed in 24-bit RGB) (search extract, read 2026-12-25).
