@@ -185,7 +185,7 @@ mod native {
                 sram_needs_sample: false,
                 undo_state: None,
                 last_picture: None,
-                rewind_enabled: Some(false),
+                rewind_enabled: false,
                 rewind_capable,
             })
         }
