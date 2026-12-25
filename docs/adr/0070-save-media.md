@@ -356,6 +356,20 @@ player saves, and the state from a minute ago names a card that no longer exists
   | card A | card A, with newer contents | loads; the medium is detached (T4) |
 
   The desktop can offer to do it in one step: put the card in, then load.
+
+  The place for this check is one hook, `FileMachine::admits_file` in `top-state`,
+  and a family with units writes no check of its own. A machine compares the tags
+  of the state with those in its sockets there and refuses with
+  `IncompatibleOption`. The session then calls `SaveSet::same_units`, which only
+  finds the socket and the tag for the text (`StateError::OtherUnit`). Every load
+  of a state file asks the hook, also one that the same run saved into a slot.
+  Going back to a snapshot in memory (rewind, run-ahead) does not ask: a change of
+  unit has ended that history (U13).
+
+  `Stateful::validate_attachments` is another question. It asks whether this machine
+  has the parts that the state needs, such as the sensor of a cartridge. Snapshots in
+  memory ask it too, and a refusal there is final. After `admits_file` the player can put
+  the other card in and load again.
 - **T4. A load that brings other save data detaches.** If the working image after
   the load is not the confirmed image, the medium is **detached**: the game goes
   on with the bytes of the state, the file stays as it is, and the player is told
