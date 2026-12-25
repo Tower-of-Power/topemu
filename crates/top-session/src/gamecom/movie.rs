@@ -182,8 +182,8 @@ impl GamecomSession {
         if movie.fingerprint != self.system.gamecom_fingerprint() {
             return Err(StateError::Incompatible);
         }
-        self.restore(StateContext::File, &movie.checkpoint, None)?;
-        self.history.clear();
+        self.restore(StateContext::File, &movie.checkpoint)?;
+        self.forget_rewind();
         self.playback = Some(Playback { movie, cursor: 0 });
         Ok(())
     }
