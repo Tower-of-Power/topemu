@@ -222,6 +222,9 @@ fn a_non_speculative_load_clears_the_pre_load_picture() {
             value: 0x1800,
         }])
         .unwrap();
+    // Field 1 mixes TIA at reset with MARIA after INPTCTRL is written, so
+    // Capture::finish returns no picture; run field 2 for a full MARIA frame.
+    run(&mut target);
     run(&mut target);
     let target_thumb = slot_thumb(target.retained_picture());
     assert!(
@@ -233,6 +236,7 @@ fn a_non_speculative_load_clears_the_pre_load_picture() {
     for context in [StateContext::File, StateContext::SameBinary] {
         let saved = target.save_bytes(context).unwrap();
         let mut live = fixture(|_| {});
+        run(&mut live);
         run(&mut live);
         let before_thumb = slot_thumb(live.retained_picture());
         assert!(
