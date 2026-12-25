@@ -14,13 +14,15 @@
 //! | `boot` `seed` | cold-boot RAM seed (big-endian `u64`, 8 bytes) |
 //! | `boot` `boot_class` | [`BootClass`] discriminant (1 byte) |
 //! | `boot` `cart_config` | resolved `GbCartConfig` (10 bytes: mapper, BE `rom_banks`, BE `ram_bytes`, flags, `cgb_flag`, `header_checksum`) |
+//! | `boot` `barcode_boy` | `1` when a Barcode Boy is attached at the start; no key without one |
 //! | `boot` `clock.*` | [`ClockStart::to_boot`] pairs when the cartridge has a clock (ADR-0069 §6 M1) |
 //!
 //! Sessions built via `GbSession::from_system` without boot ROM bytes for a
 //! non-handover boot return `None` from `manifest_consoles`.
 //!
-//! Recording is refused while a Barcode Boy is attached or a Pocket Sonar
-//! cartridge is loaded (reserved wire tags 47 and 48; follow-up issue #4417).
+//! Card swipes and sonar profiles are host events 47 and 48. A reader that is
+//! attached or detached during a movie is not (`top_session`,
+//! `gb/peripherals.rs`).
 
 use std::{
     fmt, io,
@@ -81,6 +83,7 @@ pub const PROFILE: &str = "profile";
 pub const SEED: &str = "seed";
 pub const BOOT_CLASS: &str = "boot_class";
 pub const CART_CONFIG: &str = "cart_config";
+pub const BARCODE_BOY: &str = "barcode_boy";
 
 /// The files the host found for a Game Boy movie. An image that the movie does
 /// not name is not used.
@@ -130,9 +133,6 @@ pub(crate) fn replay_law(session: &GbSession) -> ReplayLaw {
 }
 
 pub(crate) fn console(session: &GbSession) -> Option<Console> {
-    if session.has_unrecordable_peripheral() {
-        return None;
-    }
     let firmware = match session.boot_firmware() {
         GbBootFirmware::Unknown => return None,
         GbBootFirmware::None => Vec::new(),
@@ -167,6 +167,9 @@ pub(crate) fn console(session: &GbSession) -> Option<Console> {
         (BOOT_CLASS.into(), vec![boot_class as u8]),
         (CART_CONFIG.into(), encode_cart_config(cart.config())),
     ];
+    if session.barcode_boy_attached() {
+        boot.push((BARCODE_BOY.into(), vec![1]));
+    }
     if let Some(clock) = session.clock_start() {
         boot.extend(clock.to_boot());
     }
@@ -261,6 +264,13 @@ pub fn from_manifest(
         .map_err(|bad| ReplayLaunchError::Mismatch(Mismatch::Boot(bad.0)))?;
     let mut session = GbSession::from_system(system);
     session.record_boot_firmware(boot_firmware);
+    match boot_value(BARCODE_BOY) {
+        None => {}
+        Some([1]) => session
+            .attach_barcode_boy()
+            .map_err(|_| ReplayLaunchError::Unsupported)?,
+        Some(_) => return Err(ReplayLaunchError::Unsupported),
+    }
     match (clock_start, save) {
         (Some(start), save) => session
             .restore_clock_start(save, start)
@@ -1669,9 +1679,6 @@ impl CoreSession for GbDesktop {
 }
 
 impl RuntimeRewind for GbDesktop {
-    fn captures_itself(&self) -> bool {
-        true
-    }
     fn integrity_mode(&self) -> bool {
         self.session.integrity_mode()
     }

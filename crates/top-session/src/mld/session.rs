@@ -374,7 +374,8 @@ impl MldSession {
         Ok(())
     }
 
-    /// Enable automatic field checkpoints within the given byte and field limits.
+    /// Keep a rewind history within the given byte and field limits. The host
+    /// adds the cut of each field with [`Self::capture_rewind`].
     pub fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
         if self.claim.is_some() || fields == 0 || bytes <= self.cd.positional_len() {
             return false;
@@ -435,13 +436,25 @@ impl MldSession {
         ));
     }
 
-    fn checkpoint_rewind(&mut self) {
+    /// Keep the present cut, if it is one between two fields. A cut that is
+    /// kept already gives its job for the worker again.
+    ///
+    /// # Errors
+    /// Refuses an invalid checkpoint. The history keeps its earlier cuts.
+    pub fn capture_rewind(&mut self) -> Result<Option<RewindCapture>, StateError> {
         let cut = self.cut();
+        let ended = self
+            .retained_field
+            .as_ref()
+            .is_some_and(|(at, _)| *at == cut);
+        if cut.edge != 0 && !ended && !self.cd.at_field_boundary() {
+            return Ok(None);
+        }
         let Some(history) = &mut self.rewind else {
-            return;
+            return Ok(None);
         };
         if history.ends_at(cut) {
-            return;
+            return Ok(history.latest_capture());
         }
         let swap_mark = self
             .cd
@@ -455,15 +468,8 @@ impl MldSession {
             .filter(|(at, _)| *at == cut)
             .map_or_else(FieldOutput::default, |(_, output)| output.clone());
         let field = RewindField { output, swap_mark };
-        // A provisional cut cannot enter history. The history keeps its
-        // prior checkpoints if encoding the new one fails.
         let index = self.cd.next_index;
-        let _ = history.capture_numbered(&mut self.cd.system, index, Some(Arc::new(field)));
-    }
-
-    pub fn take_rewind_capture(&mut self) -> Option<RewindCapture> {
-        // The history already owns the raw bytes of the latest checkpoint.
-        self.rewind.as_ref()?.latest_capture()
+        history.capture_numbered(&mut self.cd.system, index, Some(Arc::new(field)))
     }
 
     pub fn accept_rewind(&mut self, result: RewindResult) -> bool {
@@ -719,9 +725,10 @@ impl CoreSession for MldSession {
         }
 
         let retained = ctl.phase == ExecutionPhase::Retained;
-        let record = retained && self.rewind.is_some();
-        if record && (self.cut().edge == 0 || self.cd.at_field_boundary()) {
-            self.checkpoint_rewind();
+        if retained && self.rewind.as_ref().is_some_and(History::is_empty) {
+            // Without this cut there is no way back to a load. A cut that
+            // cannot be saved leaves the history empty.
+            let _ = self.capture_rewind();
         }
         let depth = self
             .run_ahead_depth()
@@ -742,9 +749,6 @@ impl CoreSession for MldSession {
         if result == RunOutcome::FrameDone {
             if retained {
                 self.remember_field(picture.clone());
-                if record {
-                    self.checkpoint_rewind();
-                }
             }
             if let Some(depth) = depth {
                 picture = self.predict(depth).or(picture);
