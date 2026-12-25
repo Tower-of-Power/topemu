@@ -138,6 +138,95 @@ fn live_m92_stop_keeps_the_host_reason_and_identifies_the_running_file() {
     app.close().unwrap();
 }
 
+/// The message the desktop draws at `now`, without the notice covering it.
+fn detached_message(app: &mut Desktop, now: f64, covered: bool) -> Option<(String, f64)> {
+    let running = app.running_ids();
+    app.detached_saves.update(now, covered, running);
+    app.detached_saves
+        .shown()
+        .map(|(message, until)| (message.to_owned(), until))
+}
+
+fn detached_event(detached: top_session::save_set::DetachReason) -> Event {
+    let id = top_host_api::SaveId {
+        console: 0,
+        decl: 0,
+        at: top_host_api::DevicePath::CONSOLE,
+    };
+    Event::SaveDetached(top_session::save_set::SaveNotice { id, detached })
+}
+
+#[test]
+fn a_detached_save_says_why_and_the_game_goes_on() {
+    use top_session::save_set::DetachReason;
+    let dir = tempfile::tempdir().unwrap();
+    let rom = write(dir.path(), "sample.md", &synthetic_cartridge());
+    for (detached, why) in [
+        (DetachReason::Loaded, "The loaded state"),
+        (DetachReason::Locked, "Another running game"),
+        (DetachReason::Replaced, "Another program"),
+        (DetachReason::Unfit, "wrong size or format"),
+    ] {
+        let mut app = desktop(dir.path());
+        app.open(&rom).unwrap();
+        app.event(detached_event(detached));
+        let (message, until) = detached_message(&mut app, 100., false).unwrap();
+        assert!(message.contains(why), "{message}");
+        assert!(message.contains("no longer written"), "{message}");
+        assert!(until >= 110., "time to read");
+        assert!(detached_message(&mut app, until, false).is_none(), "it ends");
+        assert!(app.game.is_some());
+        app.close().unwrap();
+    }
+}
+
+/// The core reports the lost file before it answers the load.
+#[test]
+fn a_detached_save_comes_back_after_the_loaded_slot_notice() {
+    use top_session::save_set::DetachReason;
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = desktop(dir.path());
+    // Screen 2 refuses the game that is already on screen 1.
+    let first = write(dir.path(), "first.bin", &counter(b'A'));
+    let second = write(dir.path(), "second.bin", &counter(b'B'));
+    app.open(&first).unwrap();
+    app.open_compare(&top_content::Source::file(second));
+    assert!(app.compare.is_some(), "screen 2 started");
+    let slot = SlotNumber::new(1).unwrap();
+    let done = |tag| Event::Command {
+        tag,
+        result: Ok(top_runtime::Reply::Done),
+    };
+
+    app.event(detached_event(DetachReason::Loaded));
+    app.event(detached_event(DetachReason::Loaded));
+    app.event(detached_event(DetachReason::Unfit));
+    game(&mut app).pending.insert(10_001, Pending::Load(slot));
+    app.event(done(10_001));
+    assert_eq!(app.notice.as_ref().unwrap().0, "Loaded slot 1");
+
+    app.compare_event(detached_event(DetachReason::Replaced));
+    let two = &mut app.compare.as_mut().unwrap().running;
+    two.pending.insert(10_002, Pending::Load(slot));
+    app.compare_event(done(10_002));
+    assert_eq!(app.notice.as_ref().unwrap().0, "Screen 2: loaded slot 1");
+
+    assert!(detached_message(&mut app, 100., true).is_none());
+    let (message, until) = detached_message(&mut app, 102., false).unwrap();
+    let lines: Vec<_> = message.lines().collect();
+    assert_eq!(lines.len(), 3, "each reason once: {message}");
+    assert!(lines[0].starts_with("The loaded state"), "{message}");
+    assert!(lines[1].contains("wrong size or format"), "{message}");
+    assert!(lines[2].starts_with("Screen 2: Another program"), "{message}");
+    assert!(until >= 112., "the whole time to read, from when it shows");
+
+    app.leave_compare().unwrap();
+    let (message, _) = detached_message(&mut app, 103., false).unwrap();
+    assert!(!message.contains("Screen 2"), "{message}");
+    app.close().unwrap();
+    assert!(detached_message(&mut app, 104., false).is_none());
+}
+
 #[test]
 fn mode1_pairing_save_failure_shows_a_dialog_and_rolls_back() {
     let dir = tempfile::tempdir().unwrap();

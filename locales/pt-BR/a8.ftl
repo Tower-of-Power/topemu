@@ -260,7 +260,7 @@ option-a8-keyboard-detached = Removido
 
 # Context: Atari XEGS Video tab: the borders around the picture. Room: ~24 characters.
 option-a8-crop = Bordas
-    .help = Esconde as bordas em volta da imagem ou mostra tudo.
+    .help = Ocultas mostra a área visível na TV. Visíveis inclui as bordas visíveis da área de overscan.
 
 # Context: Border choice. Room: ~16 characters.
 option-a8-crop-active = Ocultas

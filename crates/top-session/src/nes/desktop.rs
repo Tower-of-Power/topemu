@@ -1410,7 +1410,7 @@ impl NesSession {
     pub fn rewind_storage(&self) -> (usize, usize, bool) {
         self.rewind
             .as_ref()
-            .map_or((0, 0, false), crate::rewind::Ring::usage)
+            .map_or((0, 0, false), crate::history::History::usage)
     }
 
     /// Capture one rewind checkpoint for async worker compression.
@@ -1431,13 +1431,7 @@ impl NesSession {
             // The field captured itself. The worker still wants its bytes.
             return Ok(history.latest_capture());
         }
-        let len = self.system.nes_positional_len();
-        history.capture(
-            &mut self.system,
-            &mut self.states.scratch,
-            (cut.edge, len),
-            None,
-        )
+        history.capture(&mut self.system, None)
     }
 
     pub fn accept_rewind(&mut self, result: crate::RewindResult) -> bool {
@@ -1732,7 +1726,7 @@ impl NesSession {
         self.retained.clear();
         self.invalidate_prediction();
         if let Some(history) = &mut self.rewind {
-            history.clear();
+            history.restart(&self.system);
         }
         self.movie = None;
         self.observed_field = false;

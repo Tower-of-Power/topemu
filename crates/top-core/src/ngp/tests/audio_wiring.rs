@@ -513,7 +513,7 @@ fn identity_rows_and_the_epoch_4_file() {
         ),
         (*b"NPMX", *b"NPAM", 1)
     );
-    assert_eq!((Machine::CHUNK, Machine::VERSION, EPOCH), (*b"NGP ", 5, 9));
+    assert_eq!((Machine::CHUNK, Machine::VERSION, EPOCH), (*b"NGP ", 5, 10));
 
     // Older files keep their bytes but have no reader. Each is refused whole.
     let olds: [&[u8]; 5] = [

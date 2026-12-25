@@ -139,22 +139,7 @@ fn read_image(path: &std::path::Path, kind: CartridgeKind) -> io::Result<Vec<u8>
             if let Some(inner) = error.get_ref()
                 && inner.is::<top_content::ArchiveError>()
                 && let Ok((_, _, resolution)) = source.read_family(FamilyChoice::Auto, None)
-                && matches!(
-                    resolution.family,
-                    Family::Lynx
-                        | Family::Atari5200
-                        | Family::Atari8Bit
-                        | Family::Coleco
-                        | Family::Gamecom
-                        | Family::Intellivision
-                        | Family::VirtualBoy
-                        | Family::Channelf
-                        | Family::Atari7800
-                        | Family::Odyssey
-                        | Family::Odyssey2
-                        | Family::PcEngine
-                        | Family::SuperGrafx
-                )
+                && refused_by_name(resolution.family)
             {
                 return Err(unsupported_family(resolution.family));
             }
@@ -164,26 +149,37 @@ fn read_image(path: &std::path::Path, kind: CartridgeKind) -> io::Result<Vec<u8>
     let resolution = identify_family(Some(selected.game_path()), &bytes, bytes.len() as u64, None)
         .and_then(|candidates| candidates.resolve(FamilyChoice::Auto));
     if let Ok(resolution) = resolution
-        && matches!(
-            resolution.family,
-            Family::Lynx
-                | Family::Atari5200
-                | Family::Atari8Bit
-                | Family::Coleco
-                | Family::Gamecom
-                | Family::Intellivision
-                | Family::VirtualBoy
-                | Family::Channelf
-                | Family::Atari7800
-                | Family::Odyssey
-                | Family::Odyssey2
-                | Family::PcEngine
-                | Family::SuperGrafx
-        )
+        && refused_by_name(resolution.family)
     {
         return Err(unsupported_family(resolution.family));
     }
     Ok(bytes)
+}
+
+/// Whether the file is refused with the name of its family. The families listed
+/// here either run or fail later, in the loader of the Mega Drive.
+const fn refused_by_name(family: Family) -> bool {
+    !matches!(
+        family,
+        Family::MegaDrive
+            | Family::S32x
+            | Family::MasterSystem
+            | Family::GameGear
+            | Family::Sg1000
+            | Family::Sc3000
+            | Family::Atari2600
+            | Family::NeoGeo
+            | Family::NeoGeoCd
+            | Family::NeoGeoPocket
+            | Family::NeoGeoPocketColor
+            | Family::GameBoy
+            | Family::GameBoyColor
+            | Family::GameBoyAdvance
+            | Family::Snes
+            | Family::Nes
+            | Family::Fds
+            | Family::Jaguar
+    )
 }
 
 fn unsupported_family(family: Family) -> io::Error {

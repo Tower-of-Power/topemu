@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Starting a Channel F cartridge (ADR-0049 §8). The console needs its two
 //! firmware chips; a launch without them is refused and names what is missing.
+//! With an empty slot the firmware runs its own two games, a title of the
+//! build (ADR-0066 §2.8, B8).
 
 use std::{
     io,
@@ -9,18 +11,22 @@ use std::{
 };
 
 use top_content::{
-    FamilyResolution, Source,
+    BuiltInId, ContentId, Family, FamilyResolution, Locator, Profile, Source,
     channelf::{Firmware as Chips, ImageError, Model, load_cartridge},
 };
 use top_i18n::t;
-use top_runtime::{Clock, Runtime, RuntimeOptions, config::Config, launch::channelf as rt};
+use top_runtime::{
+    Clock, Runtime, RuntimeOptions, config::Config, content_key::CHANNELF_EMPTY,
+    launch::channelf as rt,
+};
 use top_session::channelf::{ChannelFBoot, ChannelFSession};
-use top_ui::settings::DataFolder;
+use top_ui::{settings::DataFolder, shell::BoardSource};
 
-use super::{Launch, Refusal, Staged};
+use super::{BoardStatus, Launch, Refusal, Staged};
 use crate::{
     diagnostic_log::Firmware,
     folders::{Folders, GameFiles},
+    library::built_in::Entry,
     load_error::{self, Problem},
 };
 
@@ -30,6 +36,8 @@ pub(crate) struct ChannelfStart {
     firmware: Chips,
     /// The files of the first and the second chip.
     paths: [PathBuf; 2],
+    /// Nothing is in the cartridge slot.
+    empty_slot: bool,
 }
 
 impl ChannelfStart {
@@ -38,7 +46,11 @@ impl ChannelfStart {
         let explicit = |slot: top_content::firmware::Slot| crate::bios::path(config, slot.key());
         let (firmware, paths) =
             rt::resolve_firmware(explicit, bios_dir).map_err(Problem::channelf_firmware)?;
-        Ok(Self { firmware, paths })
+        Ok(Self {
+            firmware,
+            paths,
+            empty_slot: false,
+        })
     }
 
     pub(super) fn diagnostic_firmware(&self) -> impl Iterator<Item = Firmware> {
@@ -52,13 +64,17 @@ impl ChannelfStart {
     }
 
     fn boot(&self, bytes: &[u8]) -> io::Result<ChannelFSession> {
-        let cartridge = load_cartridge(bytes).map_err(io::Error::other)?;
+        let cartridge = if self.empty_slot {
+            None
+        } else {
+            Some(load_cartridge(bytes).map_err(io::Error::other)?)
+        };
         ChannelFSession::boot(
             ChannelFBoot {
                 // The timing of the other boards is not known (U-4080).
                 model: Model::FirstNtsc,
                 firmware: self.firmware.clone(),
-                cartridge: Some(cartridge),
+                cartridge,
             },
             NonZeroU64::MIN,
         )
@@ -86,10 +102,24 @@ pub(super) fn stage(
     resolution: FamilyResolution,
 ) -> Result<Staged, Refusal> {
     let refuse = |problem| Refusal::new(&source, Some(key.clone()), problem);
-    let from_start = |error: io::Error| refuse(load_error::from_start(&error, &source.path));
     load_cartridge(&bytes).map_err(|error| refuse(Problem::channelf_cartridge(error)))?;
     let bios_dir = folders.path(DataFolder::Bios, config);
     let start = ChannelfStart::new(config, &bios_dir).map_err(refuse)?;
+    stage_start(config, folders, source, key, bytes, resolution, start)
+}
+
+/// Stage a cartridge with the firmware already chosen.
+fn stage_start(
+    config: &Config,
+    folders: &Folders,
+    source: Source,
+    key: String,
+    bytes: Vec<u8>,
+    resolution: FamilyResolution,
+    start: ChannelfStart,
+) -> Result<Staged, Refusal> {
+    let refuse = |problem| Refusal::new(&source, Some(key.clone()), problem);
+    let from_start = |error: io::Error| refuse(load_error::from_start(&error, &source.path));
     // A trial boot, so that a refusal leaves the running game alone.
     start.boot(&bytes).map_err(from_start)?;
     folders
@@ -97,35 +127,109 @@ pub(super) fn stage(
         .map_err(from_start)?;
 
     let files = save_files(folders, config, &key);
-    Ok(Staged {
+    let board = super::system_status(resolution);
+    Ok(staged(source.into(), key, files, board, bytes, start))
+}
+
+fn staged(
+    locator: Locator,
+    key: String,
+    files: GameFiles,
+    board: BoardStatus,
+    bytes: Vec<u8>,
+    start: ChannelfStart,
+) -> Staged {
+    Staged {
         trace: crate::load_trace::Trace::default(),
         discovery: None,
         mdplus: None,
         mdplus_off: None,
         patch_title: None,
         content: Vec::new(),
-        locator: source.into(),
+        locator,
         key,
         files,
-        board: super::system_status(resolution),
+        board,
         svp_cartridge_boot: false,
-        family: resolution.family,
+        family: Family::Channelf,
         disc_targets: Vec::new(),
         machine_key: None,
         launch: Launch::Channelf(Box::new(start)),
         // Neither the console nor its cartridges keep anything without power.
         save_enabled: false,
         bytes,
-    })
+    }
 }
 
-/// Savestate paths of one game. The save path is never written.
+/// The titles this family has in the build: the firmware's own games.
+///
+/// # Panics
+/// Never: the system is in the list.
+pub(crate) fn entries() -> Vec<Entry> {
+    vec![Entry {
+        // Permanent: the player's marks are stored under it.
+        id: BuiltInId::new("channelf/empty"),
+        name: "game-channelf-empty",
+        box_contents: None,
+        content: ContentId {
+            profile: Profile::from_key("fairchild.channelf").expect("a system of the library"),
+            media: Vec::new(),
+        },
+        key: CHANNELF_EMPTY.into(),
+        start: stage_entry,
+    }]
+}
+
+/// Prepare a console with an empty slot before the running game is touched.
+#[allow(clippy::result_large_err)] // Cold launch-error path.
+fn stage_entry(config: &Config, folders: &Folders, entry: &Entry) -> Result<Staged, Refusal> {
+    let bios_dir = folders.path(DataFolder::Bios, config);
+    let start = ChannelfStart::new(config, &bios_dir)
+        .map_err(|problem| Refusal::of(entry.id.into(), Some(entry.key.clone()), problem))?;
+    stage_empty(config, folders, entry, start)
+}
+
+/// The same with the firmware already chosen.
+#[allow(clippy::result_large_err)] // Cold launch-error path.
+fn stage_empty(
+    config: &Config,
+    folders: &Folders,
+    entry: &Entry,
+    start: ChannelfStart,
+) -> Result<Staged, Refusal> {
+    let start = ChannelfStart {
+        empty_slot: true,
+        ..start
+    };
+    let key = entry.key.clone();
+    start.boot(&[]).map_err(|error| {
+        let problem = Problem::new("The Channel F could not start.", error.to_string());
+        Refusal::of(entry.id.into(), Some(key.clone()), problem)
+    })?;
+    let label = Family::Channelf.label();
+    let board = BoardStatus {
+        short: label.into(),
+        full: label.into(),
+        source: BoardSource::Catalogue,
+        sms_profile: None,
+    };
+    let files = save_files(folders, config, &key);
+    let locator = entry.id.into();
+    Ok(staged(locator, key, files, board, Vec::new(), start))
+}
+
+/// Savestate paths of one game (ADR-0066 §2.5): `channelf-<key>` for a
+/// cartridge, and the key itself for an empty slot. The save path is never
+/// written.
 pub(crate) fn save_files(folders: &Folders, config: &Config, key: &str) -> GameFiles {
+    if key != CHANNELF_EMPTY {
+        return super::own_save_files(folders, config, Family::Channelf, key);
+    }
     let saves = folders.path(DataFolder::Saves, config);
     let states = folders.path(DataFolder::States, config);
     GameFiles {
-        save: saves.join(format!("channelf-{key}.sav")),
-        slots: std::array::from_fn(|i| states.join(format!("channelf-{key}.slot{}.state", i + 1))),
+        save: saves.join(format!("{key}.sav")),
+        slots: std::array::from_fn(|i| states.join(format!("{key}.slot{}.state", i + 1))),
         notice: None,
     }
 }
@@ -161,28 +265,61 @@ pub(crate) fn cartridge_text(locale: &top_i18n::LocaleSnapshot, error: ImageErro
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use top_content::{
-        Family, FamilyProvenance,
+        FamilyProvenance,
         firmware::channelf::{SLOTS, images},
     };
     use top_ui::game_list::System;
 
     use super::*;
 
+    const RESOLUTION: FamilyResolution = FamilyResolution {
+        family: Family::Channelf,
+        provenance: FamilyProvenance::Extension,
+        conflicting_hints: false,
+    };
+
+    /// A program of this project, a branch to itself, in place of the
+    /// firmware.
+    fn authored() -> ChannelfStart {
+        ChannelfStart {
+            firmware: Chips::authored(&[0x90, 0xff]),
+            paths: Default::default(),
+            empty_slot: false,
+        }
+    }
+
+    /// The console with an empty slot, with [`authored`] in place of the
+    /// firmware.
+    pub(crate) fn start_authored(
+        config: &Config,
+        folders: &Folders,
+        entry: &Entry,
+    ) -> Result<Staged, Refusal> {
+        stage_empty(config, folders, entry, authored())
+    }
+
+    /// Stage a cartridge file with [`authored`] in place of the firmware.
+    pub(crate) fn stage_authored(
+        config: &Config,
+        folders: &Folders,
+        path: &Path,
+    ) -> Result<Staged, Refusal> {
+        let bytes = std::fs::read(path).unwrap();
+        let key = crate::game_key(&bytes);
+        let source = Source::file(path);
+        stage_start(config, folders, source, key, bytes, RESOLUTION, authored())
+    }
+
     fn stage_file(dir: &Path, bytes: Vec<u8>) -> Problem {
         let path = dir.join("cart.chf");
         std::fs::write(&path, &bytes).unwrap();
         let key = crate::game_key(&bytes);
-        let resolution = FamilyResolution {
-            family: Family::Channelf,
-            provenance: FamilyProvenance::Extension,
-            conflicting_hints: false,
-        };
         let folders = Folders::legacy(dir.to_path_buf());
         let source = Source::file(&path);
         let config = Config::default();
-        let refusal = stage(&config, &folders, source, key, bytes, resolution);
+        let refusal = stage(&config, &folders, source, key, bytes, RESOLUTION);
         *refusal.err().expect("refused without firmware").problem
     }
 
@@ -197,6 +334,20 @@ mod tests {
         }
         let folder = dir.path().to_string_lossy();
         assert!(!problem.summary.contains(&*folder));
+    }
+
+    #[test]
+    fn an_empty_slot_needs_the_same_firmware() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = Folders::legacy(dir.path().to_path_buf());
+        let entry = &entries()[0];
+        let refusal = stage_entry(&Config::default(), &folders, entry);
+        let refusal = refusal.err().expect("refused without firmware");
+        assert_eq!(*refusal.locator, Locator::BuiltIn(entry.id));
+        assert_eq!(refusal.problem.firmware_system, Some(System::Channelf));
+        for image in SLOTS.into_iter().flat_map(images) {
+            assert!(refusal.problem.summary.contains(image.sha1));
+        }
     }
 
     #[test]

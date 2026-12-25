@@ -810,41 +810,10 @@ fn a_missing_library_file_offers_locate_and_remove() {
 /// A library row as the scan leaves it, for a file that is not there.
 fn listed_row(system: top_ui::game_list::System) -> Option<crate::library::Listed> {
     use crate::library::ListedDisc as Disc;
-    use top_content::Family;
     use top_ui::game_list::System;
 
     let (family, disc) = match system {
         System::All => return None,
-        System::S32x => (Some(Family::S32x), None),
-        System::GameGear => (Some(Family::GameGear), None),
-        System::MasterSystem => (Some(Family::MasterSystem), None),
-        System::MegaDrive => (Some(Family::MegaDrive), None),
-        System::Sc3000 => (Some(Family::Sc3000), None),
-        System::Sg1000 => (Some(Family::Sg1000), None),
-        System::NeoGeo => (Some(Family::NeoGeo), None),
-        System::Atari2600 => (Some(Family::Atari2600), None),
-        System::Atari5200 => (Some(Family::Atari5200), None),
-        System::Atari7800 => (Some(Family::Atari7800), None),
-        System::Atari8Bit => (Some(Family::Atari8Bit), None),
-        System::Jaguar => (Some(Family::Jaguar), None),
-        System::Lynx => (Some(Family::Lynx), None),
-        System::Coleco => (Some(Family::Coleco), None),
-        System::Gamecom => (Some(Family::Gamecom), None),
-        System::Odyssey => (Some(Family::Odyssey), None),
-        System::Odyssey2 => (Some(Family::Odyssey2), None),
-        System::Intellivision => (Some(Family::Intellivision), None),
-        System::VirtualBoy => (Some(Family::VirtualBoy), None),
-        System::Channelf => (Some(Family::Channelf), None),
-        System::NeoGeoPocket => (Some(Family::NeoGeoPocket), None),
-        System::NeoGeoPocketColor => (Some(Family::NeoGeoPocketColor), None),
-        System::GameBoy => (Some(Family::GameBoy), None),
-        System::GameBoyColor => (Some(Family::GameBoyColor), None),
-        System::GameBoyAdvance => (Some(Family::GameBoyAdvance), None),
-        System::Nes => (Some(Family::Nes), None),
-        System::Fds => (Some(Family::Fds), None),
-        System::Snes => (Some(Family::Snes), None),
-        System::PcEngine => (Some(Family::PcEngine), None),
-        System::SuperGrafx => (Some(Family::SuperGrafx), None),
         System::MegaCd => (None, Some(Disc::MegaCd)),
         System::X32Cd => (None, Some(Disc::X32Cd)),
         System::MegaLd => (None, Some(Disc::MegaLd)),
@@ -855,6 +824,7 @@ fn listed_row(system: top_ui::game_list::System) -> Option<crate::library::Liste
         System::PcFx => (None, Some(Disc::PcFx)),
         System::Psx => (None, Some(Disc::Psx)),
         System::JaguarCd => (None, Some(Disc::JaguarCd)),
+        _ => (Some(system.family().expect("a family")), None),
     };
     Some(crate::library::Listed {
         source: top_content::Source::file(Path::new(&format!("/absent/{}", system.info().key))),
@@ -1299,6 +1269,77 @@ fn a_card_starts_with_its_knobs_on_screen_and_its_rifle() {
         assert_eq!(shown(&app), [("speed", 60_000), ("center", 1_234)]);
         app.close().unwrap();
     }
+}
+
+/// The games in the firmware of the Channel F start from the library with an
+/// empty slot. Their states are not those of a cartridge.
+#[test]
+fn the_channel_f_starts_from_the_library_with_an_empty_slot() {
+    use crate::launch::channelf;
+    use top_content::{Family, Locator};
+    use top_ui::game_list::System;
+
+    let scratch = Scratch::new("library-channelf");
+    let mut app = desktop(&scratch.0.join("config"));
+    let mut entries = channelf::entries();
+    entries[0].start = channelf::tests::start_authored;
+    app.library.add_built_in(entries);
+    app.publish_library();
+    assert_eq!(app.library.built_in().len(), 1);
+    let (row, entry) = app.library.built_in()[0].clone();
+    let listed = app.shell.library.tv_game(row).unwrap();
+    assert_eq!(listed.catalogue_system, System::Channelf);
+    assert_eq!(listed.title, app.bridge.locale().t(entry.name));
+    let start = |app: &mut Desktop| {
+        app.launch(row);
+        wait_for("the Channel F", || {
+            app.poll_load();
+            app.loading.is_none()
+        });
+        assert!(app.dialog.is_none());
+        let running = game(app);
+        assert_eq!(running.locator, Locator::BuiltIn(entry.id));
+        assert_eq!(running.family, Family::Channelf);
+        assert_eq!(running.key, entry.key);
+        command(&mut running.core, Command::Pause);
+        command(&mut running.core, Command::RunField);
+    };
+    start(&mut app);
+    let slot = SlotNumber::default();
+    let path = game(&mut app).slot_path(slot);
+    assert_eq!(path.file_name().unwrap(), "channelf-empty.slot1.state");
+    let saved = game(&mut app).core.runtime.status().cut;
+    app.game_command(ShellCommand::SaveSlot(slot)).unwrap();
+    wait_for("the saved slot", || {
+        pump(&mut app);
+        game(&mut app).slots[slot.index()].is_some()
+    });
+    app.close().unwrap();
+    assert_eq!(app.game_system(&entry.key), Some(System::Channelf));
+
+    // A cartridge has slots of its own and refuses a state of the empty slot.
+    let cart = write(&scratch.0, "cart.chf", &[0x2b; 0x800]);
+    let staged = channelf::tests::stage_authored(&app.config.settings, &app.folders, &cart);
+    app.finish_open(staged).unwrap();
+    let other = game(&mut app).slot_path(slot);
+    assert_ne!(other, path);
+    fs::copy(&path, &other).unwrap();
+    let before = settle(&mut app);
+    app.game_command(ShellCommand::LoadSlot(slot)).unwrap();
+    pump(&mut app);
+    assert_eq!(state(&mut game(&mut app).core), before.0);
+    app.close().unwrap();
+
+    start(&mut app);
+    for _ in 0..2 {
+        command(&mut game(&mut app).core, Command::RunField);
+    }
+    assert_ne!(game(&mut app).core.runtime.status().cut, saved);
+    app.game_command(ShellCommand::LoadSlot(slot)).unwrap();
+    wait_for("the loaded state", || {
+        game(&mut app).core.runtime.status().cut == saved
+    });
+    app.close().unwrap();
 }
 
 /// A card has no file to read, so its settings open before it ever ran.

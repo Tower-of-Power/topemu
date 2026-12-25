@@ -225,6 +225,13 @@ pub enum StateError {
     Incompatible,
     IncompatibleOption(&'static str),
     BufferTooSmall,
+    /// Another unit is in this socket than when the state was saved, or the
+    /// socket was empty then (ADR-0070 T3). `unit` is the tag of the one that
+    /// has to go in, `None` if the present one has to come out.
+    OtherUnit {
+        at: DevicePath,
+        unit: Option<[u8; 32]>,
+    },
 }
 
 pub trait StateSink {

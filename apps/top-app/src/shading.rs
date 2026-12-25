@@ -256,7 +256,6 @@ pub(crate) struct DesktopOptions {
     a7800: VideoOptions,
     a5200: VideoOptions,
     a8: VideoOptions,
-    coleco: VideoOptions,
     jaguar: VideoOptions,
     jaguar_cd: VideoOptions,
     gb: VideoOptions,
@@ -268,7 +267,8 @@ pub(crate) struct DesktopOptions {
     intv: VideoOptions,
     psx: VideoOptions,
     vb: VideoOptions,
-    channelf: VideoOptions,
+    /// The page of a system without options of its own.
+    plain: VideoOptions,
     ngp: VideoOptions,
     neogeo: VideoOptions,
     snes: VideoOptions,
@@ -351,7 +351,6 @@ impl Default for DesktopOptions {
         let a7800 = a7800_options(&shader);
         let a5200 = a5200_options(&shader);
         let a8 = a8_options(&shader);
-        let coleco = coleco_options(&shader, video_category.clone());
         let jaguar = jaguar_options(false, &shader, video_category.clone());
         let jaguar_cd = jaguar_options(true, &shader, video_category.clone());
         let gb = gb_options(&shader);
@@ -363,8 +362,7 @@ impl Default for DesktopOptions {
         let intv = intv_options(&shader, video_category.clone());
         let psx = psx_options(&shader, video_category.clone());
         let vb = vb_options(&shader, video_category.clone());
-        // The console has no options of its own.
-        let channelf = VideoOptions {
+        let plain = VideoOptions {
             rows: vec![shader.clone()],
             categories: vec![video_category.clone()],
             shader_context: None,
@@ -432,7 +430,6 @@ impl Default for DesktopOptions {
             a7800,
             a5200,
             a8,
-            coleco,
             jaguar,
             jaguar_cd,
             gb,
@@ -444,7 +441,7 @@ impl Default for DesktopOptions {
             intv,
             psx,
             vb,
-            channelf,
+            plain,
             ngp,
             neogeo,
             snes,
@@ -508,15 +505,6 @@ fn a8_options(shader: &OptionDef) -> VideoOptions {
     VideoOptions {
         rows,
         categories,
-        shader_context: None,
-    }
-}
-
-/// The `ColecoVision` has the shader row alone.
-fn coleco_options(shader: &OptionDef, video: OptionCategory) -> VideoOptions {
-    VideoOptions {
-        rows: vec![shader.clone()],
-        categories: vec![video],
         shader_context: None,
     }
 }
@@ -875,7 +863,11 @@ impl DesktopOptions {
         self.resolve(system).0
     }
 
-    #[allow(clippy::too_many_lines)] // One arm per system.
+    #[allow(
+        clippy::too_many_lines,
+        clippy::match_wildcard_for_single_variants,
+        reason = "One arm per system, and one for every system without options."
+    )]
     pub fn resolve(&self, system: System) -> (&dyn OptionSet, SettingsSystem) {
         const MD_SHARED: &str = "Shared with Mega Drive, Mega CD, 32X, 32X CD and Mega LD.";
         const SMS_SHARED_CONTROLS: &str = "Shared with Master System, SG-1000 and SC-3000.";
@@ -895,7 +887,7 @@ impl DesktopOptions {
             System::Atari7800 => (&self.a7800, Layout::Atari7800, None, None, false),
             System::Atari5200 => (&self.a5200, Layout::Atari5200, None, None, false),
             System::Coleco => (
-                &self.coleco,
+                &self.plain,
                 crate::launch::coleco::stand_in_layout(),
                 None,
                 None,
@@ -982,7 +974,6 @@ impl DesktopOptions {
             System::Intellivision => (&self.intv, Layout::Gamecom, None, None, false),
             System::Psx => (&self.psx, Layout::Gamecom, None, None, false),
             System::VirtualBoy => (&self.vb, Layout::Gamecom, None, None, false),
-            System::Channelf => (&self.channelf, Layout::Gamecom, None, None, false),
             System::PcEngine | System::SuperGrafx => {
                 (&self.pce, Layout::PcEngine, None, None, false)
             }
@@ -991,6 +982,8 @@ impl DesktopOptions {
             }
             System::Atari8Bit => (&self.a8, Layout::Atari8Bit, None, None, false),
             System::All => (&self.md, Layout::MegaDrive, None, None, false),
+            // The layout is borrowed, as in `input_layout`.
+            _ => (&self.plain, Layout::Gamecom, None, None, false),
         };
         (
             options,
