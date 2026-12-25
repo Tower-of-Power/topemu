@@ -152,6 +152,12 @@ pub fn tdo_disc(fingerprint: [u8; 32]) -> String {
     hex(TDO_DISC, &fingerprint)
 }
 
+/// The digits of a 3DO disc's key.
+#[must_use]
+pub fn tdo_disc_digits(key: &str) -> Option<&str> {
+    key.strip_prefix(TDO_DISC)
+}
+
 #[must_use]
 pub fn is_tdo(key: &str) -> bool {
     key == TDO_EMPTY || key.starts_with(TDO_DISC)
@@ -256,4 +262,18 @@ pub fn libretro_empty(core: &str) -> String {
 #[must_use]
 pub fn is_libretro(key: &str) -> bool {
     key.starts_with(LIBRETRO)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tdo_disc_digits_strips_only_the_disc_prefix() {
+        let digits = "1a".repeat(32);
+        let key = tdo_disc([0x1a; 32]);
+        assert_eq!(tdo_disc_digits(&key), Some(digits.as_str()));
+        assert_eq!(tdo_disc_digits(TDO_EMPTY), None);
+        assert_eq!(tdo_disc_digits(&digits), None);
+    }
 }
