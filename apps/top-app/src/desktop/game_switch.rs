@@ -11,7 +11,7 @@ use top_host_api::{SaveDecl, saves::SaveOwner};
 use top_platform_sdl::SdlAudio;
 use top_runtime::{
     Command, RuntimeOptions,
-    input::{self, Input},
+    input::{self, Declares, Input},
 };
 use top_ui::{
     debugger::{Debugger, View},
@@ -883,7 +883,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         ));
         if !staged.is_libretro() {
             let family = staged.hardware_family();
-            input = input.declares(self.families.iter().any(|(listed, _)| *listed == family));
+            let runtime = self.families.iter().find(|(listed, _)| *listed == family);
+            input = input.declares(runtime.map_or_else(Declares::default, |(_, of)| of.declares()));
             input.set_discrete_board(matches!(
                 staged.family,
                 top_content::Family::Sc3000 | top_content::Family::Sg1000
