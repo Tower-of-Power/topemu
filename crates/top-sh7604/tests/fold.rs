@@ -1071,51 +1071,55 @@ fn warm_restart_vectors_do_not_depend_on_power_on_edge_id() {
         bus.bytes[256..264].copy_from_slice(&[0x00, 0x09, 0x00, 0x09, 0xaf, 0xfd, 0x00, 0x09]);
         bus
     };
+    let pulse_reset = |cpu: &mut Sh7604, bus: &mut Ram, edge_id: u64, since: u64| {
+        let mut pins = INPUTS;
+        pins.reset = AsyncIn {
+            level: 1,
+            edge_id,
+            since,
+            released: None,
+        };
+        let hold_until = since + 100;
+        cpu.run(
+            bus,
+            &pins,
+            Limit {
+                steps: 4,
+                until: hold_until,
+            },
+        );
+        let mut restored = copy_chip(cpu);
+        pins.reset.level = 0;
+        pins.reset.released = Some(hold_until);
+        restored.run(
+            bus,
+            &pins,
+            Limit {
+                steps: 12,
+                until: hold_until + 600,
+            },
+        );
+        *cpu = restored;
+    };
 
     // Case 1: power-on with no initial reset pulse (edge_id = 0), then first
     // external reset with edge_id = 1 takes warm vectors 8/12.
     {
         let mut bus = make_bus();
         let mut cpu = chip_with(warm_cfg, false);
-        let mut pins = INPUTS;
         cpu.run(
             &mut bus,
-            &pins,
+            &INPUTS,
             Limit {
                 steps: 12,
                 until: 500,
             },
         );
         assert_eq!(cpu.state().regs.r[15], 1024);
-        assert!(cpu.state().regs.pc >= 128 && cpu.state().regs.pc < 256);
-
-        pins.reset = AsyncIn {
-            level: 1,
-            edge_id: 1,
-            since: 500,
-            released: None,
-        };
-        cpu.run(
-            &mut bus,
-            &pins,
-            Limit {
-                steps: 4,
-                until: 600,
-            },
-        );
-        let mut cpu = copy_chip(&cpu);
-        pins.reset.level = 0;
-        pins.reset.released = Some(600);
-        cpu.run(
-            &mut bus,
-            &pins,
-            Limit {
-                steps: 12,
-                until: 1200,
-            },
-        );
+        assert!((128..256).contains(&cpu.state().regs.pc));
+        pulse_reset(&mut cpu, &mut bus, 1, 500);
         assert_eq!(cpu.state().regs.r[15], 768);
-        assert!(cpu.state().regs.pc >= 256 && cpu.state().regs.pc < 300);
+        assert!((256..300).contains(&cpu.state().regs.pc));
     }
 
     // Cases 2 & 3: power-on reset held at an arbitrary edge_id (5, or u64::MAX
@@ -1125,67 +1129,17 @@ fn warm_restart_vectors_do_not_depend_on_power_on_edge_id() {
     for (cold_edge, warm_edge) in [(5_u64, 6_u64), (u64::MAX, 0_u64)] {
         let mut bus = make_bus();
         let mut cpu = chip_with(warm_cfg, false);
-        let mut pins = INPUTS;
-        pins.reset = AsyncIn {
-            level: 1,
-            edge_id: cold_edge,
-            since: 0,
-            released: None,
-        };
-        cpu.run(
-            &mut bus,
-            &pins,
-            Limit {
-                steps: 4,
-                until: 100,
-            },
-        );
-        let mut cpu = copy_chip(&cpu);
-        pins.reset.level = 0;
-        pins.reset.released = Some(100);
-        cpu.run(
-            &mut bus,
-            &pins,
-            Limit {
-                steps: 12,
-                until: 600,
-            },
-        );
+        pulse_reset(&mut cpu, &mut bus, cold_edge, 0);
         assert_eq!(cpu.state().regs.r[15], 1024, "cold edge {cold_edge}");
         assert!(
-            cpu.state().regs.pc >= 128 && cpu.state().regs.pc < 256,
+            (128..256).contains(&cpu.state().regs.pc),
             "cold edge {cold_edge}, pc={:#x}",
             cpu.state().regs.pc
         );
-
-        pins.reset = AsyncIn {
-            level: 1,
-            edge_id: warm_edge,
-            since: 600,
-            released: None,
-        };
-        cpu.run(
-            &mut bus,
-            &pins,
-            Limit {
-                steps: 4,
-                until: 700,
-            },
-        );
-        let mut cpu = copy_chip(&cpu);
-        pins.reset.level = 0;
-        pins.reset.released = Some(700);
-        cpu.run(
-            &mut bus,
-            &pins,
-            Limit {
-                steps: 12,
-                until: 1300,
-            },
-        );
+        pulse_reset(&mut cpu, &mut bus, warm_edge, 700);
         assert_eq!(cpu.state().regs.r[15], 768, "warm edge {warm_edge}");
         assert!(
-            cpu.state().regs.pc >= 256 && cpu.state().regs.pc < 300,
+            (256..300).contains(&cpu.state().regs.pc),
             "warm edge {warm_edge}, pc={:#x}",
             cpu.state().regs.pc
         );
