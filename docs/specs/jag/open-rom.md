@@ -7,8 +7,8 @@ and this file is then removed.
 
 - System / chip: `jag` / console ROM and the host code that selects it
 - Status: J3 is implemented in [firmware/jag-open](../../../firmware/jag-open/README.md). J4 is implemented in
-  `crates/top-core/src/jag/firmware.rs` and `apps/top-app/src/launch/jag.rs`. J2 is in
-  [testroms/jag](../../../testroms/jag/README.md) except `raster` and `tone`. J5 is open.
+  `crates/top-core/src/jag/firmware.rs` and `apps/top-app/src/launch/jag.rs`. J2 is complete in
+  [testroms/jag](../../../testroms/jag/README.md) with host tests in `crates/top-core/tests/jag_open_boot.rs`. J5 is open.
 - Provenance: written from [cartridge-handoff.md](cartridge-handoff.md), which lists its sources.
 
 ## Kinds of statement
