@@ -662,6 +662,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 || staged.mld().is_some_and(|media| media.titles.is_empty()),
             ngcd: staged.ngcd_titles().is_some(),
             guest_rom: super::guest::rom(&staged),
+            guest_image: super::guest::GuestImage::of(&staged),
             hosted,
             mdplus,
             xband,
@@ -1151,7 +1152,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
     pub(super) fn close(&mut self) -> io::Result<()> {
         self.finish_movie();
-        self.rumble = (0, 0);
         self.input.release_sc_capture();
         let two = self.starting_two.take();
         if two.is_some() {

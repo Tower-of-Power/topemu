@@ -80,7 +80,7 @@ pub use ngp_desktop::{
     NgpDesktop, NgpLaunch, cartridge as ngp_cartridge, inspect_cartridge as ngp_inspect_cartridge,
 };
 pub use observe::{PacketIdentity, SharedObservation};
-pub use pacing::vsync_interval;
+pub use pacing::{RefreshActivity, vsync_interval};
 pub use pce_cd::PreparedPceCd;
 pub use pcfx::{PcfxLaunch, PcfxRuntimeSession};
 pub use rewind_worker::{CaptureKind, RewindActivity};
@@ -529,6 +529,10 @@ pub struct Status {
     pub port_two_device: Option<u32>,
     /// Every port, and where the declared controls are.
     pub ports: PortStatus,
+    /// What the controllers of the host do for the motors of the machine at
+    /// the published cut. The levels stay while the game is paused, and the
+    /// host silences its controllers then.
+    pub rumble: input::HostRumble,
     /// The console switches of an Atari 2600 at the published cut.
     pub console: Option<top_session::ConsoleSwitches>,
     /// The console switches of an Atari 7800 at the published cut.

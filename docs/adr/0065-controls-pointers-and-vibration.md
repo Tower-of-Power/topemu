@@ -468,6 +468,15 @@ Level::Rumble { at: DevicePath, motor: RumbleMotor, strength: u16 }   // was `po
 - V5. `Level::Led` stays. It serves the light of the PlayStation's analogue
   mode.
 
+Note of 2026-12-25, on step 5. The runtime publishes the strength by host
+controller in `Status::rumble`, and the desktop only applies it. The controller
+of a device is the first one that its bindings name; a pack has the one of the
+pad that holds it. A player without a controller feels nothing, except the first
+player of a system with an older layout: that one keeps controller 0 while
+nobody else plays with it. On a bench the router says which host player
+holds each controller slot of a seat, and a seat that waits drives none. Only the game on screen 1 vibrates, as before. The
+strength setting of §11 with its test is not in step 5.
+
 ### 9. Where this ends and #3341 begins
 
 | This ADR | #3341 |
@@ -747,14 +756,12 @@ came with step 3.
   does; 5, which changes `Level::Rumble` in `top-bus` under the Game Boy
   families; and 8, the bench. Step 1 needs none.
 
-Note of 2026-12-24, on what is next. Steps 1 to 4, 6 and 7 are done; step 7 went
-before step 6. The other steps have not started, and nothing here depends on
-their order except where the list above says so.
+Note of 2026-12-25, on what is next. Steps 1 to 7 are done, in the
+order 1 to 4, 7, 6 and 5. The other steps have not started, and nothing here
+depends on their order except where the list above says so.
 
-- **Step 5 is next.** It gives a declared motor a host. The PlayStation and the
-  Nintendo 64 declare motors that need it.
-- **Step 8** lets a light probe see a picture on a bench. Until then it is dark
-  there.
+- **Step 8 is next.** It lets a light probe see a picture on a bench. Until then
+  it is dark there.
 - **Step 9** also brings a unit in a socket into `Status::ports`, which holds
   the ports and the console only.
 

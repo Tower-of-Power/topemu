@@ -40,13 +40,28 @@ option-vb-3d-anaglyph-green-magenta = 緑/マゼンタメガネ
 # Context: Virtual Boy setting, on or off: exchange the pictures of the two eyes. Room: ~28 characters.
 option-vb-swap-eyes = 左右の目を入れ替える
     .help = 左目用の映像を右目に、右目用の映像を左目に表示します。
-# Context: Virtual Boy setting: the color the single-color picture is shown in. Room: ~28 characters.
+# Context: Virtual Boy setting: the colors the picture is shown in. Room: ~28 characters.
 option-vb-tint = 映像の色
-    .help = 映像の色です。色付きメガネ用の映像では使われません。
+    .help = 映像の色です。色付きメガネ用の映像では赤と白は使われません。
 # Context: Virtual Boy picture color: red, as on the console. Room: ~28 characters.
 option-vb-tint-red = 赤
 # Context: Virtual Boy picture color: white and grays. Room: ~28 characters.
 option-vb-tint-white = 白
+# Context: Virtual Boy picture color: three colors on dark blue, one for each brightness level. Room: ~28 characters.
+option-vb-tint-blue-pink-yellow = 青・ピンク・黄
+# Context: Virtual Boy picture color: three colors on dark green, one for each brightness level. Room: ~28 characters.
+option-vb-tint-green-orange-cream = 緑・オレンジ・クリーム
+# Context: Virtual Boy picture color: three colors on dark purple, one for each brightness level. Room: ~28 characters.
+option-vb-tint-purple-teal-gold = 紫・青緑・金
+# Context: Virtual Boy picture color: from dark to light blue, by brightness. Room: ~28 characters.
+option-vb-tint-shades-blue = 青の濃淡
+# Context: Virtual Boy picture color: from dark to light green, by brightness. Room: ~28 characters.
+option-vb-tint-shades-green = 緑の濃淡
+# Context: Virtual Boy picture color: from dark to light amber, by brightness. Room: ~28 characters.
+option-vb-tint-shades-amber = 琥珀色の濃淡
+# Context: Virtual Boy setting, on or off: the emulator colors the parts of the picture; the console itself shows one color. Room: ~28 characters.
+option-vb-auto-colour = 自動カラー
+    .help = 映像を部分ごとに色付けします。背景は距離、キャラクターはゲームが指定するパレットで色が決まります。本体が表示するのは1色だけです。
 
 ## The debugger.
 

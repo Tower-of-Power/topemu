@@ -40,13 +40,28 @@ option-vb-3d-anaglyph-green-magenta = Gafas verde/magenta
 # Context: Virtual Boy setting, on or off: exchange the pictures of the two eyes. Room: ~28 characters.
 option-vb-swap-eyes = Intercambiar ojos
     .help = Muestra la imagen del ojo izquierdo al derecho y al revés.
-# Context: Virtual Boy setting: the color the single-color picture is shown in. Room: ~28 characters.
+# Context: Virtual Boy setting: the colors the picture is shown in. Room: ~28 characters.
 option-vb-tint = Color de la imagen
-    .help = El color de la imagen. Las imágenes para gafas de colores no lo usan.
+    .help = Los colores de la imagen. Las imágenes para gafas de colores no usan el rojo ni el blanco.
 # Context: Virtual Boy picture color: red, as on the console. Room: ~28 characters.
 option-vb-tint-red = Rojo
 # Context: Virtual Boy picture color: white and grays. Room: ~28 characters.
 option-vb-tint-white = Blanco
+# Context: Virtual Boy picture color: three colors on dark blue, one for each brightness level. Room: ~28 characters.
+option-vb-tint-blue-pink-yellow = Azul, rosa y amarillo
+# Context: Virtual Boy picture color: three colors on dark green, one for each brightness level. Room: ~28 characters.
+option-vb-tint-green-orange-cream = Verde, naranja y crema
+# Context: Virtual Boy picture color: three colors on dark purple, one for each brightness level. Room: ~28 characters.
+option-vb-tint-purple-teal-gold = Morado, turquesa y dorado
+# Context: Virtual Boy picture color: from dark to light blue, by brightness. Room: ~28 characters.
+option-vb-tint-shades-blue = Tonos de azul
+# Context: Virtual Boy picture color: from dark to light green, by brightness. Room: ~28 characters.
+option-vb-tint-shades-green = Tonos de verde
+# Context: Virtual Boy picture color: from dark to light amber, by brightness. Room: ~28 characters.
+option-vb-tint-shades-amber = Tonos de ámbar
+# Context: Virtual Boy setting, on or off: the emulator colors the parts of the picture; the console itself shows one color. Room: ~28 characters.
+option-vb-auto-colour = Colores automáticos
+    .help = Colorea la imagen por partes: los fondos según la distancia y los personajes según la paleta que les da el juego. La consola solo muestra un color.
 
 ## The debugger.
 

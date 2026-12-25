@@ -107,6 +107,7 @@ pub use top_n64::cartridge::SaveKind;
 pub use top_n64::clock::Standard;
 pub use top_n64::flash::Model as FlashModel;
 pub use top_n64::pif::Cic;
+pub use top_n64::save_table;
 
 /// Machine tag in saved states (ADR-0059 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"N64C";
