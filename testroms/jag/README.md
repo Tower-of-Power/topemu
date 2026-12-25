@@ -16,6 +16,8 @@ This needs the m68k-elf Binutils 2.44 from `tools/build-x32-binutils.sh`. Keep t
 | `width8`, `width16` | The same program at another bus width. An emulator that ignores the width passes them too |
 | `irq` | 60 video interrupts in 60 fields, without writing `VI` or SR |
 | `irq-default` | The handler that the boot ROM left keeps the program running for 60 fields |
+| `raster` | Writes only an object list and `OLP`; a 16-bit CRY rectangle appears in NTSC and PAL |
+| `tone` | Writes only `LTXD`/`RTXD` sample pairs; checks `SCLK`, `SMODE` and `JOYSTICK` |
 | `refuse-*` | The boot ROM shows its message and never runs the cartridge |
 
 ## Result

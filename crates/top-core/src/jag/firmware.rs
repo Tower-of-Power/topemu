@@ -7,7 +7,7 @@ use sha2::Sha256;
 use top_state::file::Medium;
 use top_time::JagStandard;
 
-use super::{MemoryTrack, OPEN_BOOT_SHA1, open_boot};
+use super::{open_boot, MemoryTrack, OPEN_BOOT_SHA1};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
@@ -247,6 +247,26 @@ impl Firmware {
         firmware.profile.board = Board::Cd;
         firmware.expansion = Some(Image::new(&rom));
         firmware
+    }
+
+    /// A cartridge board fitted with the bundled TopEmu open boot ROM and a
+    /// blank wave ROM, for project-authored fixtures. User content never takes
+    /// this path.
+    #[must_use]
+    pub fn synthetic_topemu(standard: JagStandard) -> Self {
+        Self {
+            profile: Profile {
+                board: Board::Cart,
+                standard,
+            },
+            console: Image::new(&open_boot::image()),
+            wave: Image::new(&[0; 0x1000]),
+            expansion: None,
+            console_class: Console::TopEmu,
+            expansion_class: Expansion::Retail,
+            memory_track: None,
+            cd_eeprom_seed: None,
+        }
     }
 
     /// Resolve the explicitly selected image per socket. [`Console::TopEmu`]
