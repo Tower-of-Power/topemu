@@ -5,7 +5,7 @@
 
 use top_cart::vb::Pak;
 use top_v810::{
-    Beat, Bus, BusResult, Event, Grant, Halt, InterruptLines, Memory, NvcCpu, Space, Width, WordBus,
+    Beat, Bus, BusResult, Event, Grant, InterruptLines, Memory, NvcCpu, Space, Width, WordBus,
 };
 use top_vb::{
     link,
@@ -411,16 +411,12 @@ impl Machine {
             }
             let before = self.interrupt_lines();
             let event = self.step(output);
-            if let Event::Halted(halt) = event
+            if matches!(event, Event::Halted(_))
                 && self.clock < target_clock
-                && (halt == Halt::Fatal || self.interrupt_lines() == before)
+                && self.interrupt_lines() == before
             {
                 let remaining = u32::try_from(target_clock - self.clock).unwrap_or(u32::MAX);
-                let skip = if halt == Halt::Fatal {
-                    remaining
-                } else {
-                    remaining.min(self.clocks_to_interrupt_edge())
-                };
+                let skip = remaining.min(self.clocks_to_interrupt_edge());
                 if skip != 0 {
                     self.tick_many(skip, output);
                 }

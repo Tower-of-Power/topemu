@@ -92,8 +92,9 @@ impl Workload {
                 }
             }
             if !matches!(self, Self::Typical) {
-                // Channel 5 sweep active.
-                program.extend([0xa0a0, 0x70, 0xd0a6, 0x0514]); // S5EV1 sweep on
+                // Channel 5 frequency sweep active (bit 6 enable, bit 4 clear = sweep,
+                // bits 1..0 keep envelope on + repeat).
+                program.extend([0xa0a0, 0x43, 0xd0a6, 0x0514]); // S5EV1
                 program.extend([0xa0a0, 0x13, 0xd0a6, 0x051c]); // S5SWP
             }
             // Channel 6 noise active.
@@ -308,7 +309,7 @@ pub(super) fn run(workload: Workload, opts: &Options, cpu: Option<usize>) -> Res
         plain_ms_per_field: per_field,
         profiled_ms_per_field: None,
         stages: BTreeMap::from([(
-            "Exact".into(),
+            format!("Exact ({})", opts.workload),
             Row {
                 instructions_per_second: ips,
                 host_instructions: instructions,
