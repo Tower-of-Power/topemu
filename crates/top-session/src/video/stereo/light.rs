@@ -297,7 +297,6 @@ mod tests {
 
     #[test]
     fn single_views_use_the_tint_and_the_eye_order() {
-        use EyeOrder::{Normal, Swapped};
         use LightTint::{Red, White};
         let left = [0x00ff_0000, 0, 0x00ff_0000, 0x00bc_0000];
         let right = [0, 0x00ff_0000, 0x00bc_0000, 0];
@@ -319,6 +318,8 @@ mod tests {
 
     #[test]
     fn coloured_eyes_are_joined_in_every_view() {
+        use EyeOrder::{Normal, Swapped};
+
         let eyes = [&[0xff_0000, 1][..], &[0x00_ff00, 2][..]];
         let joined = |view, order| {
             let mut pixels = vec![9; 5];

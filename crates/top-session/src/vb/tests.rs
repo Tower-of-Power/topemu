@@ -419,7 +419,7 @@ fn automatic_colours_change_the_picture_and_not_the_machine() {
     let dots = |session: &VbSession| words(&session.retained_picture().unwrap());
     let red = dots(&plain);
     let auto = dots(&coloured);
-    assert!(red.iter().all(|dot| dot & 0xffff == 0));
+    assert!(red.iter().all(|dot| dot.trailing_zeros() >= 16));
     // The figure and the background have the same level and other colours.
     assert_eq!(red[0], red[100]);
     assert_ne!(auto[0], auto[100]);
