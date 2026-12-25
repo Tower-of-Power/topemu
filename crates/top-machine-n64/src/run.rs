@@ -193,6 +193,18 @@ pub trait N64Ext {
     /// Refuses a path without a controller, and a provisional machine.
     fn n64_set_pak(&mut self, path: DevicePath, pak: Option<Pak<'_>>) -> Result<(), HostError>;
 
+    /// Mounts a Transfer Pak (with or without a Game Boy cartridge) in the
+    /// connector of a controller. Call [`Self::n64_set_pak`] with `None` to
+    /// remove it.
+    ///
+    /// # Errors
+    /// Refuses a path without a controller, and a provisional machine.
+    fn n64_set_transfer_pak(
+        &mut self,
+        path: DevicePath,
+        cartridge: Option<top_core::gb::cart::GbCart>,
+    ) -> Result<(), HostError>;
+
     /// Replaces the contents of the cartridge's save memory. Those of a run
     /// are in [`Machine::save_bytes`], and those of a Controller Pak in
     /// [`Machine::pak`].
@@ -286,6 +298,15 @@ impl N64Ext for System<N64> {
     fn n64_set_pak(&mut self, path: DevicePath, pak: Option<Pak<'_>>) -> Result<(), HostError> {
         self.access(&owner::KEY)
             .admit(|machine| Ok(machine.set_pak(path, pak)?))
+    }
+
+    fn n64_set_transfer_pak(
+        &mut self,
+        path: DevicePath,
+        cartridge: Option<top_core::gb::cart::GbCart>,
+    ) -> Result<(), HostError> {
+        self.access(&owner::KEY)
+            .admit(|machine| Ok(machine.set_transfer_pak(path, cartridge)?))
     }
 
     fn n64_set_save(&mut self, bytes: &[u8]) -> Result<(), HostError> {
