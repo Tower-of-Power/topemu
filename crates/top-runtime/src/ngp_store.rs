@@ -8,13 +8,11 @@
 //! that share the directory, the way the Neo Geo CD card does (ADR-0016). No
 //! wall clock is read here: the anchor of an image is the host time the
 //! session captured with it.
-use crate::atomic_replace;
+use crate::{atomic_replace, store_worker::StoreWorker};
 use std::{
     fs::{self, File, OpenOptions},
     io,
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, Sender},
-    thread,
 };
 use top_core::ngp::{
     BootError, Cartridge, Model,
@@ -32,6 +30,7 @@ const LOCK_NAME: &str = "ngp-saves.lock";
 /// The directory behind the store protocol.
 pub struct FsFiles {
     dir: PathBuf,
+    lock_name: &'static str,
     lock: File,
 }
 
@@ -41,6 +40,14 @@ impl FsFiles {
     /// # Errors
     /// The directory or the lock file could not be created.
     pub fn open(dir: impl Into<PathBuf>) -> io::Result<Self> {
+        Self::open_locked_by(dir, LOCK_NAME)
+    }
+
+    /// As [`Self::open`], for a store with another lock file.
+    pub(crate) fn open_locked_by(
+        dir: impl Into<PathBuf>,
+        lock_name: &'static str,
+    ) -> io::Result<Self> {
         let dir = dir.into();
         fs::create_dir_all(&dir)?;
         let lock = OpenOptions::new()
@@ -48,8 +55,12 @@ impl FsFiles {
             .write(true)
             .create(true)
             .truncate(false)
-            .open(dir.join(LOCK_NAME))?;
-        Ok(Self { dir, lock })
+            .open(dir.join(lock_name))?;
+        Ok(Self {
+            dir,
+            lock_name,
+            lock,
+        })
     }
 
     fn path(&self, name: &str) -> Result<PathBuf, FileError> {
@@ -87,7 +98,7 @@ fn unlock(_: &File) -> io::Result<()> {
 
 impl Files for FsFiles {
     fn lock(&mut self) -> Result<(), FileError> {
-        lock_exclusive(&self.lock).map_err(|e| at(&self.dir.join(LOCK_NAME), &e))
+        lock_exclusive(&self.lock).map_err(|e| at(&self.dir.join(self.lock_name), &e))
     }
 
     fn unlock(&mut self) {
@@ -181,65 +192,19 @@ impl NgpStore {
     }
 }
 
-/// What the worker thread reports for a job.
-pub type Reply = (u64, Outcome);
-
-/// The store behind a thread, so the core thread never waits on a disk. The
-/// writer stays on the core thread: it queues [`Job`]s here and applies each
-/// [`Reply`] with `Writer::complete`.
-pub struct NgpWorker {
-    requests: Sender<Job>,
-    pub replies: Receiver<Reply>,
-    join: thread::JoinHandle<()>,
-}
+/// The store behind a thread. The writer stays on the core thread: it queues
+/// [`Job`]s here and applies each answer with `Writer::complete`.
+pub type NgpWorker = StoreWorker<Job, Outcome>;
 
 impl NgpWorker {
-    /// Start the worker for an opened store. The core thread is unparked after
-    /// every reply, like the other save workers.
+    /// Start the worker for an opened store.
     ///
     /// # Errors
     /// The thread could not be started.
     pub fn start(mut store: NgpStore) -> io::Result<Self> {
-        let (requests, jobs) = mpsc::channel::<Job>();
-        let (results, replies) = mpsc::channel();
-        let core = thread::current();
-        let join = thread::Builder::new()
-            .name("top-ngp-save-io".into())
-            .spawn(move || {
-                for job in jobs {
-                    let outcome = store.publish(&job);
-                    if results.send((job.id, outcome)).is_err() {
-                        break;
-                    }
-                    core.unpark();
-                }
-            })?;
-        Ok(Self {
-            requests,
-            replies,
-            join,
+        Self::spawn("top-ngp-save-io", move |job: &Job| {
+            (job.id, store.publish(job))
         })
-    }
-
-    /// Queue a job. Offer the same job again after a transient failure.
-    ///
-    /// # Errors
-    /// The worker is gone.
-    pub fn submit(&self, job: Job) -> io::Result<()> {
-        self.requests
-            .send(job)
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "save worker disconnected"))
-    }
-
-    /// Finish the queued jobs and stop the thread.
-    ///
-    /// # Errors
-    /// The thread panicked.
-    pub fn close(self) -> io::Result<()> {
-        drop(self.requests);
-        self.join
-            .join()
-            .map_err(|_| io::Error::other("save worker panicked"))
     }
 }
 
@@ -251,6 +216,7 @@ mod tests {
             Arc,
             atomic::{AtomicBool, Ordering},
         },
+        thread,
         time::Duration,
     };
     use top_core::ngp::Backup;

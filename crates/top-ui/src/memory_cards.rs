@@ -4,13 +4,14 @@
 //!
 //! # Rules
 //!
-//! 1. Every place that shows the cards of a game draws the same rows ([`rows`]).
+//! 1. The library's Saves tab and the window over a running game draw the same
+//!    rows ([`rows`]).
 //! 2. Nothing here names a console. The host gives the slots that the family
 //!    declares, with their names.
 //! 3. The list of files is for reading. Deleting and copying single files is
 //!    not part of it yet.
 
-use egui::{ComboBox, Response, Ui};
+use egui::{ComboBox, Response, Ui, Window};
 use top_i18n::t;
 
 use crate::design::{self, Button, space, text};
@@ -169,5 +170,37 @@ fn contents(ui: &mut Ui, contents: &Contents) {
                     .on_hover_text(line);
             }
         }
+    }
+}
+
+/// The window over a running game. The game goes on behind it.
+#[derive(Default)]
+pub struct CardsWindow {
+    open: bool,
+}
+
+impl CardsWindow {
+    #[must_use]
+    pub const fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub const fn set_open(&mut self, open: bool) {
+        self.open = open;
+    }
+
+    pub fn show(&mut self, ctx: &egui::Context, slots: &[Slot]) -> Option<Action> {
+        let mut action = None;
+        Window::new(t!("memory-cards-title"))
+            .id(egui::Id::unique("memory cards"))
+            .open(&mut self.open)
+            .collapsible(false)
+            .default_width(320.)
+            .vscroll(true)
+            .show(ctx, |ui| {
+                design::comfortable(ui);
+                action = rows(ui, slots).0;
+            });
+        action
     }
 }

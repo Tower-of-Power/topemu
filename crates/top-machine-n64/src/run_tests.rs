@@ -296,7 +296,7 @@ fn the_host_plugs_and_unplugs() {
             .try_into()
             .unwrap();
     system
-        .n64_set_pak(connector, Some(Pak::Memory(&contents)))
+        .n64_set_pak(connector, Some(Pak::Memory(&contents[..])))
         .unwrap();
     assert_eq!(system.machine().pak(connector), Some(&contents[..]));
     let with_pak = hash(&mut system);

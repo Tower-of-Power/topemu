@@ -13,7 +13,7 @@ Nobody has to build or test the workspace on their own machine for the gate.
 | `format, lints and locks` | `cargo fmt`, the architecture and hack-registry lint, translations, the unknowns ledger, spec extracts, generated tables, CPU action revisions and savestate schemas against `main`, and the tests of the tools. |
 | `clippy, workspace (Linux)` | `cargo clippy --workspace --all-targets`, warnings denied. |
 | `build the tests` | Compiles every test once, with the counters that some tests read. Every test job below runs from this build. It also runs the tests that cargo-nextest cannot list and the documentation tests. |
-| `tests n/6` | Every other test of the workspace, split over the shards. |
+| `tests n` | The other tests that the change can break, split over one to six shards. `main` and tags run every test. |
 | `tests with assembled programs` | The tests that need a program built from `testroms/`: 32X boot, the desktop app without a display, the OpenGL shaders in software. |
 | `tests, quarantine (does not block)` | The tests of `tools/ci/quarantine.txt`. |
 | `gate` | Fails unless every check above, except the quarantine, passed or had nothing to do. |
@@ -46,6 +46,28 @@ skips the jobs that compile. Their names still report. A text file that Rust
 code reads counts as code, and so does `locales/en-US/`: see
 `tools/ci/needs-code.sh`.
 
+## Which tests a pull request runs
+
+`tools/ci/affected.py` finds the crate of each changed file. It selects that
+crate, every crate built with it, directly or through others, and every crate
+that has one of those as a dev-dependency or whose sources name a file in one of
+their folders. All of them are compiled; only the selected tests run. The summary
+of the run names the crates, what each changed file selected, and how many
+tests of each crate ran.
+
+Every test runs when the change touches:
+
+- a `Cargo.toml` or `Cargo.lock`, or a `build.rs`, in any folder;
+- any file outside the folders of the crates: `.cargo/`, `.config/`, `.github/`,
+  `tools/ci/`, `schemas/`, `locales/`, `testroms/`, `corpus/`, `firmware/` and
+  the rest.
+
+A Markdown file outside the crates that no source names selects nothing.
+
+Every 3000 tests get a shard, up to six. The other shards are skipped.
+`main` runs every test after the merge, so a test that a pull request did not
+select can fail there. Fix the selection as well as the test.
+
 ## Adding a check
 
 Compiling is what the gate spends its time on. A `cargo` call with other
@@ -67,7 +89,7 @@ green run proves the merge with the `main` of that time.
 
 ## Proof that a test ran
 
-The log of a test job names only the slow and the failed tests. Each `tests n/6`
+The log of a test job names only the slow and the failed tests. Each `tests n`
 job and the quarantine job upload a JUnit file, `results-<job>`, that names every
 test that ran, with its result, time and output. To find a test in a run:
 
