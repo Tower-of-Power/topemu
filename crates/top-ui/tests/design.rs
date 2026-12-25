@@ -4876,6 +4876,7 @@ fn neogeo_system_menu_gallery() {
 /// Every state of a memory card row, in the window over a game and in the Saves
 /// tab.
 #[test]
+#[allow(clippy::too_many_lines)] // One fixture for every state of the rows.
 fn memory_cards_gallery() {
     use top_ui::{
         game_list::{SidebarData, SidebarFacts, ViewMode},
