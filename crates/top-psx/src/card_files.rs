@@ -419,7 +419,7 @@ mod tests {
         for (block, byte) in [(2, 1), (5, 2), (3, 3)] {
             card[block * BLOCK_LEN..][..BLOCK_LEN].fill(byte);
         }
-        title(&mut card, 2, b"First");
+        title(&mut card, 2, b"First\0");
         card
     }
 
