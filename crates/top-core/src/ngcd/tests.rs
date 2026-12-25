@@ -681,7 +681,7 @@ fn cuts_round_trip_with_in_flight_cycles_and_pending_tray() {
     };
     audio_run(&mut sys, &mut slot, &mut pcm, first);
     let mut image = vec![0; sys.ngcd_positional_size()];
-    sys.positional_checkpoint(&mut image, &mut scratch).unwrap();
+    sys.save_ngcd_positional(&mut image, &mut scratch).unwrap();
     for tag in [0, 1, 2, 4, DomainId::Jag as u8, 255] {
         image[38] = tag;
         assert_eq!(

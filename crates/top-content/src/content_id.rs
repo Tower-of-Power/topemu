@@ -173,6 +173,11 @@ mod tests {
                 "241df5e01ba9d698a0a742fe254fd828dd281bdb9d63f1b7f03bdfee4333af00",
             ),
             (
+                "nintendo.n64",
+                vec![first()],
+                "94f3291382a8ba7670f3efca00d1cf386eaacf06532f5840696127c4930d9681",
+            ),
+            (
                 "sega.mcd",
                 vec![first(), disc],
                 "0c89f721bb3fb3ded473a64e38a5f3b657a459c3b43f6231484c05776d333fbd",

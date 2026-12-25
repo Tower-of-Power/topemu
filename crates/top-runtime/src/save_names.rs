@@ -130,8 +130,17 @@ pub fn save_files(
     })
 }
 
-/// The id of the unit that a socket holds when the player has chosen none
-/// (ADR-0070 U6). It is not random, so a new settings file finds the unit again.
+/// The id of the card that a socket holds when the player has chosen nothing
+/// (ADR-0070 U6): the first 16 bytes of the SHA-256 of these bytes, in order:
+///
+/// 1. `topemu/unit-default/v1` and one zero byte;
+/// 2. `slug`: its length in bytes as a big-endian `u64`, then its UTF-8 bytes
+///    (`text` of ADR-0066 K3);
+/// 3. `key`, in the same form;
+/// 4. the port as a big-endian `u32`;
+/// 5. the three socket numbers, one byte each.
+///
+/// The id is part of a file name, so none of this can change.
 #[must_use]
 pub fn default_unit(slug: &str, key: &str, at: DevicePath) -> [u8; 16] {
     let mut hash = texts(b"topemu/unit-default/v1\0", slug, key);
@@ -254,6 +263,25 @@ mod tests {
             ..CONSOLE
         },
     ];
+
+    #[test]
+    fn the_id_of_a_default_card_never_changes() {
+        for (slug, key, port, id) in [
+            ("n1", "card", 2, "02b50feff0b7a0842b9651193808ea47"),
+            (
+                "n64",
+                "controller-pak",
+                0,
+                "2f35c9b35a2b4aff5541b3b26ccaf644",
+            ),
+        ] {
+            let sockets = [1, 0, 0];
+            assert_eq!(
+                hex("", &default_unit(slug, key, DevicePath { port, sockets })),
+                id,
+            );
+        }
+    }
 
     #[test]
     fn each_owner_has_its_form_of_name() {

@@ -37,8 +37,7 @@ use top_host_api::{
 };
 
 use crate::{
-    FrameDigests, HostedRewindRing, IntegrityClaim, IntegrityGate, state::positional_error,
-    system::profiled_play,
+    FrameDigests, IntegrityClaim, IntegrityGate, state::positional_error, system::profiled_play,
 };
 
 mod cdl;
@@ -111,8 +110,7 @@ pub struct TdoSession {
     states: state::Tools,
     slots: BTreeMap<u64, TdoCheckpoint>,
     next_slot: u64,
-    history: HostedRewindRing,
-    rewind_enabled: bool,
+    history: Option<state::Timeline>,
     recording: Option<TdoMovie>,
     playback: Option<Playback>,
     private: bool,
@@ -225,8 +223,7 @@ impl TdoSession {
             cadence: None,
             slots: BTreeMap::new(),
             next_slot: 0,
-            history: HostedRewindRing::new(0, 0),
-            rewind_enabled: false,
+            history: None,
             recording: None,
             playback: None,
             private: false,
@@ -261,7 +258,9 @@ impl TdoSession {
         self.debug.replaced();
         self.slots.clear();
         self.pending.clear();
-        self.history.clear();
+        if let Some(history) = &mut self.history {
+            history.restart(&self.system);
+        }
         self.predictor = None;
         self.gate = IntegrityGate::default();
         self.reset_faults();
@@ -451,7 +450,7 @@ impl TdoSession {
         .map_err(|_| {
             DebugError::IntegrityOption("3DO stock firmware must match the console profile.")
         })?;
-        self.history.clear();
+        self.forget_rewind();
         self.portfolio_swi_resolver = None;
         self.portfolio_swi = SwiTrace::default();
         self.debug = LiveDebug::new(self.settings.execution);

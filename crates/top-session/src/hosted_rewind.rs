@@ -7,12 +7,16 @@ use core::mem::size_of;
 use top_host_api::{FrameRef, PixelFormat, Ratio, StateError, Time};
 
 use crate::{
+    history::{pack, unpack},
     picture_codec,
     rewind::{
-        self, KEY_INTERVAL, Payload, RawPicture, RewindCapture, RewindCounters, RewindPicture,
-        RewindResult, SmallPicture,
+        Payload, RawPicture, RewindCapture, RewindCounters, RewindPicture, RewindResult,
+        SmallPicture,
     },
 };
+
+/// Each cut of this number is a full image.
+const KEY_INTERVAL: usize = 60;
 
 /// An owned software frame associated with a hosted rewind cut.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -72,7 +76,7 @@ impl PackedPicture {
         let bytes = if picture.format == PixelFormat::Xrgb8888 {
             picture_codec::pack(&picture.pixels)
         } else {
-            rewind::pack(&picture.pixels)
+            pack(&picture.pixels)
         }?;
         let packed = Self {
             shape: HostedRewindPicture {
@@ -87,12 +91,12 @@ impl PackedPicture {
 
     fn unpack(&self) -> Result<HostedRewindPicture, StateError> {
         let pixels = if self.shape.format == PixelFormat::Xrgb8888 {
-            picture_codec::unpack(&self.bytes, self.len)
+            picture_codec::unpack(&self.bytes, self.len)?.into_boxed_slice()
         } else {
-            rewind::unpack(&self.bytes, self.len)
-        }?;
+            unpack(&self.bytes, self.len)?
+        };
         Ok(HostedRewindPicture {
-            pixels: pixels.into_boxed_slice(),
+            pixels,
             ..self.shape
         })
     }
@@ -170,6 +174,48 @@ impl<T: Copy> RewindPicture for StoredPicture<T> {
         matches!(self.pixels, Picture::Raw(_)).then(|| Self {
             pixels: Picture::Packed(Box::new(packed)),
             about: self.about,
+        })
+    }
+}
+
+/// What a session keeps beside a cut: its own state there, and the picture if
+/// one was shown. The bytes behind pointers in the state are not counted, so
+/// they must be few.
+pub(crate) struct SessionCut<T> {
+    pub(crate) state: Arc<T>,
+    picture: Option<StoredPicture<()>>,
+}
+
+impl<T> SessionCut<T> {
+    pub(crate) fn new(state: T, picture: Option<HostedRewindPicture>) -> Self {
+        Self {
+            state: Arc::new(state),
+            picture: picture.map(|picture| StoredPicture::new(Arc::new(picture), ())),
+        }
+    }
+
+    /// A damaged picture loses only itself: the machine is right.
+    pub(crate) fn picture(&self) -> Option<HostedRewindPicture> {
+        let pixels = self.picture.as_ref()?.pixels().ok()?;
+        Some(Arc::unwrap_or_clone(pixels))
+    }
+}
+
+impl<T> RewindPicture for SessionCut<T> {
+    fn retained_bytes(&self) -> usize {
+        let picture = self.picture.as_ref();
+        size_of::<Self>() + size_of::<T>() + picture.map_or(0, RewindPicture::retained_bytes)
+    }
+
+    fn unpacked(&self) -> Option<RawPicture> {
+        self.picture.as_ref()?.unpacked()
+    }
+
+    fn with_packed(&self, packed: SmallPicture) -> Option<Self> {
+        let picture = self.picture.as_ref()?.with_packed(packed)?;
+        Some(Self {
+            state: Arc::clone(&self.state),
+            picture: Some(picture),
         })
     }
 }
@@ -710,14 +756,19 @@ mod tests {
         let mut ring = HostedRewindRing::new(16_384, 10);
         let mut state = [0; 1024];
         let key = ring.capture(Time::nes(1), &state, None).unwrap();
-        state[1023] = 9;
+        // A shorter delta does not shrink, and then stays raw.
+        state[512..].fill(9);
         let expected = state;
         let delta = ring.capture(Time::nes(2), &state, None).unwrap();
         assert_eq!(ring.entries[1].distance, 1);
         let (_, before, _) = ring.usage();
         assert!(ring.accept(delta.compress().unwrap()));
         assert!(ring.accept(key.compress().unwrap()));
-        assert_eq!(ring.usage(), (2, 2 * size_of::<Entry>() + 22, false));
+        let packed = ring.entries.iter().map(|entry| {
+            assert!(matches!(entry.payload, Payload::Packed(..)));
+            size_of::<Entry>() + entry.payload.len()
+        });
+        assert_eq!(ring.usage(), (2, packed.sum(), false));
         assert!(ring.usage().1 < before);
 
         state[0] = 1;
@@ -975,7 +1026,9 @@ mod tests {
         ring.clear();
         let retained = ring.capture(first, &state, None).unwrap();
         assert!(!ring.accept(cleared.compress().unwrap()));
-        let discarded = ring.capture(second, &state, None).unwrap();
+        let mut other = state;
+        other[512..].fill(9);
+        let discarded = ring.capture(second, &other, None).unwrap();
         assert_eq!(ring.rewind(second, 1).unwrap().0, first);
         assert!(!ring.accept(retained.compress().unwrap()));
         let new_key = ring.capture(second, &state, None).unwrap();
