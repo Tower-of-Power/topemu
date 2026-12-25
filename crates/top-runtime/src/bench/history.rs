@@ -5,7 +5,7 @@
 //! history adds one entry per bench turn: the bench's side of that cut and how
 //! many captures each machine had made by then. Going back moves each machine
 //! by the difference, so the machines meet again where they stood together.
-use std::collections::VecDeque;
+use std::{collections::VecDeque, time::Duration};
 
 use top_host_api::StateError;
 use top_workbench::{Bench, BenchCut, LoadError, SeatIndex};
@@ -65,6 +65,17 @@ impl History {
     /// bench cannot rewind.
     pub(super) fn cuts(&self) -> Option<usize> {
         self.available.then(|| self.entries.len().saturating_sub(1))
+    }
+
+    /// How much bench time it goes back over, for the player to read. The
+    /// timeline does not depend on it.
+    pub(super) fn span(&self) -> Option<Duration> {
+        let ends = self.entries.front().zip(self.entries.back());
+        self.available.then(|| {
+            ends.map_or(Duration::ZERO, |(oldest, newest)| {
+                Duration::from_nanos(newest.at.saturating_sub(oldest.at))
+            })
+        })
     }
 
     /// Forget everything and begin at the present cut.
