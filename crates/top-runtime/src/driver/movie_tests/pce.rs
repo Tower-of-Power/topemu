@@ -410,11 +410,12 @@ fn replay_cd(movie: &BenchMovie, media: PceCdMedia<'_>) -> (MovieEvent, SessionS
     let session = from_cd_movie(&movie, media).unwrap();
     let mut player = rig(&clock, session, None);
     player.play(&movie).unwrap();
+    let event = player.paused_by();
     let tray = {
         let m = player.driver.session.core().media().unwrap();
         (m.ejected(), m.image_index())
     };
-    (player.paused_by(), session_state(&mut player), tray)
+    (event, session_state(&mut player), tray)
 }
 
 fn rebuild_cd_movie(movie: &BenchMovie, order: &[usize]) -> BenchMovie {
