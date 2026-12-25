@@ -1230,7 +1230,7 @@ option-jag-region-ntsc = NTSC (60 Hz)
 option-jag-region-pal = PAL (50 Hz)
 # Context: Jaguar settings, which console boot ROM starts the game. Room: ~24 characters.
 option-jag-boot-rom = ROM de boot
-    .help = Automática usa o arquivo escolhido em Configurações → BIOS; sem ele, Series K e depois Model M. A ROM de boot aberta do TopEmu não precisa de arquivo, só inicia cartuchos e só é usada quando você a escolhe. Alguns jogos podem não funcionar com ela.
+    .help = Automática usa o arquivo escolhido em Configurações → BIOS; sem ele, Series K e depois Model M. A ROM de boot aberta do TopEmu não precisa de arquivo e só inicia cartuchos. Automática a usa para um arquivo de cartucho sem cabeçalho de boot, que as ROMs de boot originais não conseguem iniciar. Alguns jogos podem não funcionar com ela.
 # Context: Jaguar settings, a choice of Boot ROM. Room: ~32 characters.
 option-jag-boot-rom-auto = Automática
 # Context: Jaguar settings, a choice of Boot ROM; a hardware name, left untranslated. Room: ~32 characters.

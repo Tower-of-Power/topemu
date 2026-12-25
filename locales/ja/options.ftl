@@ -1230,7 +1230,7 @@ option-jag-region-ntsc = NTSC (60 Hz)
 option-jag-region-pal = PAL (50 Hz)
 # Context: Jaguar settings, which console boot ROM starts the game. Room: ~24 characters.
 option-jag-boot-rom = ブートROM
-    .help = 「自動」は設定 → BIOS で選んだファイルを使います。指定がなければ Series K、次に Model M です。TopEmu オープンブートROMはファイル不要で、カートリッジ専用です。選んだときだけ使われます。動作しないゲームもあります。
+    .help = 「自動」は設定 → BIOS で選んだファイルを使います。指定がなければ Series K、次に Model M です。TopEmu オープンブートROMはファイル不要で、カートリッジ専用です。純正のブートROMでは起動できない、ブートヘッダーのないカートリッジファイルには「自動」でもこれを使います。動作しないゲームもあります。
 # Context: Jaguar settings, a choice of Boot ROM. Room: ~32 characters.
 option-jag-boot-rom-auto = 自動
 # Context: Jaguar settings, a choice of Boot ROM; a hardware name, left untranslated. Room: ~32 characters.
