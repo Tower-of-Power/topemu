@@ -1022,6 +1022,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.start_without_attached(&action);
             }
             Some(DialogOutcome::StartWithoutSave(start)) => self.start_without_save(start),
+            Some(DialogOutcome::CardForState(wanted)) => {
+                if let Err(error) = self.change_card_for_state(wanted) {
+                    self.report(error);
+                }
+            }
             None => {}
         }
         if let Some(action) = neogeo_action {
@@ -1662,6 +1667,11 @@ fn show_dialog(
         .or_else(|| {
             let attached = shown.attached.as_ref().filter(|attached| attached.choose);
             attached.map(|_| top_i18n::t!("error-action-choose-attached"))
+        })
+        .or_else(|| {
+            shown
+                .card_for_state
+                .map(super::memory_cards::CardForState::label)
         });
     let answer = notice::ask(
         ui,
@@ -1708,7 +1718,8 @@ fn show_dialog(
                             .missing_file
                             .map(|missing| DialogOutcome::LocateFile(missing.source))
                     })
-                    .or_else(|| dialog.attached.map(DialogOutcome::ChooseAttached));
+                    .or_else(|| dialog.attached.map(DialogOutcome::ChooseAttached))
+                    .or_else(|| dialog.card_for_state.map(DialogOutcome::CardForState));
             }
         }
     }

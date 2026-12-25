@@ -405,6 +405,10 @@ memory-cards-state-empty = スロット { $number } は「{ $slot }」にカー�
 memory-cards-state-other = スロット { $number } は「{ $slot }」に「{ $card }」が入った状態で保存されました。そのカードを入れてから、もう一度読み込んでください。
 # Context: Message: a state was saved with a memory card that is no longer there; $number is the state's slot, $slot the name of the card slot. Room: a paragraph.
 memory-cards-state-missing = スロット { $number } は、「{ $slot }」に今はないカードが入った状態で保存されました。
+# Context: Button below memory-cards-state-other: puts that memory card in and loads the state. Room: ~24 characters.
+memory-cards-state-put-in = 挿入してロード
+# Context: Button below memory-cards-state-empty: takes the memory card out and loads the state. Room: ~24 characters.
+memory-cards-state-take-out = 取り出してロード
 # Context: Game menu and command palette item: shows the clock that the console or the cartridge keeps. Room: ~24 characters.
 shell-menu-clock = 時計…
 # Context: Title of the Clock window over a game: the clock that the console or the cartridge keeps. Room: ~24 characters.

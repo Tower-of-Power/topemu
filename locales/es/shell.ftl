@@ -406,6 +406,10 @@ memory-cards-state-empty = La ranura { $number } se guardó sin tarjeta en: { $s
 memory-cards-state-other = La ranura { $number } se guardó con la tarjeta «{ $card }» en: { $slot }. Pon esa tarjeta y vuelve a cargarla.
 # Context: Message: a state was saved with a memory card that is no longer there; $number is the state's slot, $slot the name of the card slot. Room: a paragraph.
 memory-cards-state-missing = La ranura { $number } se guardó con una tarjeta que ya no está aquí, en: { $slot }.
+# Context: Button below memory-cards-state-other: puts that memory card in and loads the state. Room: ~24 characters.
+memory-cards-state-put-in = Ponerla y cargar
+# Context: Button below memory-cards-state-empty: takes the memory card out and loads the state. Room: ~24 characters.
+memory-cards-state-take-out = Sacarla y cargar
 # Context: Game menu and command palette item: shows the clock that the console or the cartridge keeps. Room: ~24 characters.
 shell-menu-clock = Reloj…
 # Context: Title of the Clock window over a game: the clock that the console or the cartridge keeps. Room: ~24 characters.

@@ -544,7 +544,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         Err(CommandError::Load(top_session::GuardError::Load(
                             top_host_api::StateError::OtherUnit { at, unit },
                         ))),
-                    ) => self.report(self.other_card(slot.get(), at, unit)),
+                    ) => self.state_needs_card(slot, at, unit),
                     (Some(Pending::ExportMemoryCard(_)), Err(_)) => {
                         self.report(t!("memory-cards-export-empty"));
                     }

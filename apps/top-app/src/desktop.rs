@@ -159,6 +159,9 @@ struct Dialog {
     /// The save file does not fit: the dialog offers to start without it
     /// (ADR-0070 B4).
     without_save: Option<WithoutSave>,
+    /// A state needs another memory card: the dialog offers to change it and to
+    /// load the state (ADR-0070 T3).
+    card_for_state: Option<memory_cards::CardForState>,
 }
 
 /// A start that waits for the player to leave its save file out.
@@ -216,6 +219,8 @@ enum DialogOutcome {
     StartWithoutAttached(attached::Action),
     /// Leave the save file as it is and start.
     StartWithoutSave(WithoutSave),
+    /// Change a memory card, then load the state.
+    CardForState(memory_cards::CardForState),
 }
 
 #[derive(Clone, Copy)]
@@ -249,6 +254,7 @@ impl Dialog {
             missing_file: None,
             attached: None,
             without_save: None,
+            card_for_state: None,
         }
     }
 
@@ -268,6 +274,7 @@ impl Dialog {
             missing_file: None,
             attached: None,
             without_save: None,
+            card_for_state: None,
         }
     }
 

@@ -5,7 +5,7 @@ use top_content::Family;
 use top_ui::memory_cards::{Contents, File, Pick};
 
 use super::*;
-use crate::desktop::memory_cards::Place;
+use crate::desktop::memory_cards::{CardForState, Place};
 
 const CARD_LEN: usize = 0x2_0000;
 
@@ -116,6 +116,17 @@ fn the_cards_of_a_library_game_are_chosen_imported_and_copied() {
     assert!(error.to_string().contains("no card to export"), "{error}");
 }
 
+/// Nothing of an offer outlives its game.
+fn close_with_offer(app: &mut Desktop, offer: CardForState) {
+    app.memory_cards.state = Some(offer);
+    app.dialog = Some(Dialog {
+        card_for_state: Some(offer),
+        ..Dialog::plain("", Vec::new())
+    });
+    app.close().unwrap();
+    assert!(app.memory_cards.state.is_none() && app.dialog.is_none());
+}
+
 #[test]
 fn a_card_changes_in_the_running_game_without_a_pause() {
     let scratch = Scratch::new("memory-cards-live");
@@ -179,17 +190,20 @@ fn a_card_changes_in_the_running_game_without_a_pause() {
     assert!(!none.exists());
 
     // The state needs the cards that were in the console.
-    app.notice = None;
+    let refusal = |app: &mut Desktop| {
+        wait_for("the refusal", || {
+            events(app);
+            app.dialog.is_some()
+        });
+        let dialog = app.dialog.take().unwrap();
+        (dialog.lines.concat(), dialog.card_for_state.unwrap())
+    };
     app.game_command(ShellCommand::LoadSlot(slot)).unwrap();
-    wait_for("the refusal", || {
-        events(&mut app);
-        app.notice.is_some()
-    });
-    let message = app.notice.as_ref().unwrap().0.clone();
+    let (message, offer) = refusal(&mut app);
     assert!(message.contains("“Shared card”"), "{message}");
     assert!(message.contains("Memory card slot 1"), "{message}");
     app.toggle_memory_cards();
-    app.close().unwrap();
+    close_with_offer(&mut app, offer);
 
     // The next start has the same cards.
     let staged = crate::launch::psx::tests::synthetic(&app.folders, &app.config.settings);
@@ -200,5 +214,24 @@ fn a_card_changes_in_the_running_game_without_a_pause() {
         let rows = &app.memory_cards.rows;
         rows[0].contents == listed() && rows[1].contents == Contents::Empty
     });
+
+    // The offer puts the cards of the state back, one slot after the other.
+    app.game_command(ShellCommand::LoadSlot(slot)).unwrap();
+    for name in ["Memory card slot 1", "Memory card slot 2"] {
+        let (message, offer) = refusal(&mut app);
+        assert!(message.contains(name), "{message}");
+        app.notice = None;
+        app.change_card_for_state(offer).unwrap();
+    }
+    wait_for("the state", || {
+        events(&mut app);
+        app.notice.is_some()
+    });
+    let message = app.notice.as_ref().unwrap().0.clone();
+    assert!(message.contains("Loaded"), "{message}");
+    assert!(app.dialog.is_none());
+    for name in ["unit.card@2", "unit.card@3"] {
+        assert_eq!(chosen(&app, name), None, "the shared card again");
+    }
     app.close().unwrap();
 }
