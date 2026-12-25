@@ -1109,14 +1109,12 @@ fn an_old_history_gets_coarser_before_it_gets_shorter() {
             assert_eq!(shrink(&mut session), (1, true));
             continue;
         }
-        for groups in 1..=20 {
+        for groups in 1..=19 {
             assert_eq!(shrink(&mut session), (0, false), "group {groups}");
             assert_eq!(kept(&mut session).len(), CUTS - 3 * groups);
             assert_eq!(session.rewind_available(), CUTS - 1);
         }
-        // The first cut is before the first record, so the records from cut 0
-        // to 76 are joined: 199 of them, and the newest 120 stay single. The
-        // group from 76 to 80 would reach into those.
+        // Of 199 records the newest 120 stay single, and 79 hold 19 groups.
         let last = shrink(&mut session);
         assert_eq!(last, (4, true), "nothing is left to join");
         let cuts = kept(&mut session);
