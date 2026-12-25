@@ -348,7 +348,7 @@ impl Machine {
 
 /// The board of a state, when its chips can be in it.
 fn board_of(s: &Scalars) -> Result<Board, StateError> {
-    let mut drive = GdRom::new(DriveIdentity::BLANK, None);
+    let mut drive = GdRom::new(DriveIdentity::RETAIL, None);
     drive.restore(&s.drive)?;
     let mut sound = Sound::RESET;
     sound.restore(&s.sound.chip, &s.arm)?;

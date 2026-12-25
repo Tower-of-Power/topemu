@@ -24,8 +24,7 @@ use top_session::{
 
 use super::*;
 use crate::launch::lynx::{
-    CARTRIDGE, LINK_ANCHOR, LynxMedia, MODEL, ReplayLaunchError, SEED, check_verify_movie,
-    from_link_movie, from_movie,
+    CARTRIDGE, LINK_ANCHOR, LynxMedia, MODEL, ReplayLaunchError, SEED, from_link_movie, from_movie,
 };
 
 /// Latches the latest non-zero `JOYSTICK` (`$FCB0`) byte into `$80` so both
@@ -140,8 +139,15 @@ fn lynx_power_on_movie_roundtrips_and_checks_mutants() {
         (REPRODUCED, end)
     );
 
-    // Verify stand-in refuses BLL direct load (no stock boot ROM).
-    assert!(check_verify_movie(&movie).is_err());
+    // A direct load has no stock boot ROM, so it is not a standard movie.
+    let mut direct = rig(&clock, standalone(&image, LynxConfig::default()), None);
+    let command = MovieCommand::Verify {
+        movie: Box::new(movie.clone()),
+    };
+    assert_eq!(
+        refusal(direct.movie(command)),
+        MovieRefusal::Verify(crate::movie::VerifyRefusal::Altered)
+    );
 
     // Baseline order reproduces; dropping or swapping the two turn-2 records diverges.
     assert_eq!(

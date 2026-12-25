@@ -511,6 +511,9 @@ struct Input(Buttons);
 impl fmt::Display for Input {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Buttons { port, source, mask } = self.0;
+        if source == InputSource::Console {
+            return write!(f, "Input console {mask:#06x}");
+        }
         write!(f, "Input P{}", port.saturating_add(1))?;
         match source {
             InputSource::Pad => f.write_str(" pad")?,
@@ -526,6 +529,7 @@ impl fmt::Display for Input {
             InputSource::Mouse => f.write_str(" mouse")?,
             InputSource::Paddle => f.write_str(" paddle")?,
             InputSource::Trackball => f.write_str(" trackball")?,
+            InputSource::Console => {}
         }
         write!(f, " {mask:#06x}")
     }
