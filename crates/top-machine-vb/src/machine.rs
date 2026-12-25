@@ -322,14 +322,14 @@ impl Machine {
     /// Conservative lower bound on processor clocks until any interrupt line
     /// can change while no board/VIP register is written (`>= 1`).
     pub(crate) fn clocks_to_interrupt_edge(&self) -> u32 {
+        const TIMER_ARMED: u8 = timer::ENABLE | timer::ZERO_INTERRUPT;
         let mut clocks = u32::MAX;
         if let Some(left) = self.parts.board.pad.clocks_to_end() {
             clocks = clocks.min(u32::from(left));
         }
         if !self.parts.board.timer.interrupt() {
             let tcr = self.parts.board.timer.read_control();
-            const ARMED: u8 = timer::ENABLE | timer::ZERO_INTERRUPT;
-            if tcr & ARMED == ARMED {
+            if tcr & TIMER_ARMED == TIMER_ARMED {
                 clocks = clocks.min(u32::from(self.parts.board.timer.clocks_to_tick()));
             }
         }
