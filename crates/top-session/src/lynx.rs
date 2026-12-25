@@ -46,6 +46,8 @@ pub use present::{LYNX_DAC_REVISION, LynxPresentation};
 /// ADR-0027 §5 exclusive predicted vertical cut.
 pub const LYNX_FRAME_CUT: u8 = 1;
 
+const CLAIM_CHEATS: &str = "Cheats are machine-altering and refused under Atari Lynx claims.";
+
 /// Cold-boot media, firmware, durable and hardware identity values for one
 /// Atari Lynx console, used to build a movie manifest (ADR-0042 §2.4).
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -391,8 +393,11 @@ impl LynxSession {
     }
 
     /// # Errors
-    /// Requires a qualified cold boot with no machine-altering options.
+    /// Refuses active cheats, a non-cold boot or machine-altering options.
     pub fn enter_integrity_claim(&mut self, claim: IntegrityClaim) -> Result<(), DebugError> {
+        if !self.patches.is_empty() {
+            return Err(DebugError::IntegrityOption(CLAIM_CHEATS));
+        }
         self.gate.check_entry(self.cut().edge)?;
         if self.debugger.is_some()
             || self.informed

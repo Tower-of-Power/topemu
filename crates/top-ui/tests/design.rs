@@ -4873,6 +4873,73 @@ fn neogeo_system_menu_gallery() {
     assert_eq!(manager.len(), 1, "one Memory card & cabinet item");
 }
 
+/// The clock window with a date, a counter and a clock that holds no date. Each
+/// button gives one action.
+#[test]
+fn clock_window_gallery() {
+    use top_host_api::{
+        DevicePath,
+        clock::{CivilTime, ClockAct, ClockOrigin, ClockReading, ClockSource, ClockValue},
+    };
+    use top_ui::clock::{Action, ClockWindow};
+
+    let path = DevicePath::CONSOLE;
+    let date = CivilTime::new(1_709_209_496).unwrap();
+    let reading = |source, away, value| ClockReading {
+        path,
+        origin: Some(ClockOrigin {
+            source,
+            away,
+            notice: None,
+        }),
+        value,
+    };
+    let dated = reading(
+        ClockSource::Host,
+        Some(273_906),
+        ClockValue::Date(Some(date)),
+    );
+    let counter = reading(ClockSource::Host, None, ClockValue::Counter(100_000));
+    let broken = reading(ClockSource::Fixed, Some(0), ClockValue::Date(None));
+    let hour = Action::Change(path, ClockAct::Advance(3600));
+    for (name, clock, buttons) in [
+        (
+            "clock-date",
+            dated,
+            vec![
+                ("Set to now", Action::SetToNow(path)),
+                ("Set", Action::Change(path, ClockAct::Set(date))),
+                ("Advance", hour),
+            ],
+        ),
+        ("clock-counter", counter, vec![("Advance", hour)]),
+        (
+            "clock-no-date",
+            broken,
+            vec![("Set to now", Action::SetToNow(path)), ("Advance", hour)],
+        ),
+    ] {
+        let mut window = ClockWindow::default();
+        window.set_open(true);
+        let mut gallery = gallery();
+        gallery.page([], |ui| {
+            window.show(ui.ctx(), &[clock]);
+        });
+        let state = gallery.see().page([], |ui| {
+            window.show(ui.ctx(), &[clock]);
+        });
+        state.dump(name);
+        for (label, expected) in buttons {
+            let mut actions = Vec::new();
+            let click = state.click(Role::Button, label);
+            gallery.page([click], |ui| {
+                actions.extend(window.show(ui.ctx(), &[clock]));
+            });
+            assert_eq!(actions, [expected], "{name}: {label}");
+        }
+    }
+}
+
 /// Every state of a memory card row, in the window over a game and in the Saves
 /// tab.
 #[test]

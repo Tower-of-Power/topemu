@@ -507,6 +507,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         (self.game.is_some() && self.session.front() != super::session_flow::Front::Game)
             || self.settings_window.is_open()
             || self.tdo_nvram.is_open()
+            || self.jag_saves.is_open()
             || self.vdp_viewers.editing_palette()
             || self.import.is_some()
             || self.disc_search.is_some()
@@ -532,6 +533,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn host_overlay_open(&self) -> bool {
         self.settings_window.is_open()
             || self.tdo_nvram.is_open()
+            || self.jag_saves.is_open()
+            || self.memory_cards.window.is_open()
+            || self.hack_browser.is_some()
             || self.vdp_viewers.editing_palette()
             || self.import.is_some()
             || self.disc_search.is_some()

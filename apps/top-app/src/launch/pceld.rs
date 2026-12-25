@@ -101,6 +101,14 @@ pub(crate) fn bios_row(config: &Config, folder: &Path) -> BiosRow {
     }
 }
 
+const fn board_source(region: Option<NecPacRegion>) -> BoardSource {
+    if region.is_some() {
+        BoardSource::Header
+    } else {
+        BoardSource::Detected
+    }
+}
+
 pub(super) fn stage(
     config: &Config,
     folders: &Folders,
@@ -158,7 +166,7 @@ pub(super) fn stage(
         board: BoardStatus {
             short: NAME.into(),
             full: format!("LaserActive · {}", pac.name),
-            source: BoardSource::Explicit,
+            source: board_source(region),
             sms_profile: None,
         },
         svp_cartridge_boot: false,
@@ -175,4 +183,16 @@ pub(super) fn stage(
         save_enabled: false,
         bytes: Vec::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn board_source_follows_manifest_region() {
+        assert_eq!(board_source(Some(NecPacRegion::Usa)), BoardSource::Header);
+        assert_eq!(board_source(Some(NecPacRegion::Japan)), BoardSource::Header);
+        assert_eq!(board_source(None), BoardSource::Detected);
+    }
 }

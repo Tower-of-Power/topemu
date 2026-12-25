@@ -509,7 +509,9 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
                     .map_err(event_error)
             }
             HostEventKind::Reset(ResetKind::Soft) => {
-                self.system.submit_soft_reset(at).map_err(event_error)
+                self.system.submit_soft_reset(at).map_err(event_error)?;
+                self.staging.debugger.clear_search();
+                Ok(())
             }
             HostEventKind::Option { key, value }
                 if at == cut && crate::settings::PAD_KEYS.contains(&key.as_str()) =>

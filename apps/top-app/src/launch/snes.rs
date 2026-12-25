@@ -21,14 +21,14 @@ use top_content::{
         read_snes_xband_game, score_headers,
     },
 };
-use top_host_api::clock::ClockChoice;
+use top_host_api::clock::CivilTime;
 use top_runtime::{
     Clock, Runtime, RuntimeOptions,
     config::Config,
     snes::{
-        Board, BootMode, IplRequest, PowerOnPolicy, SnesLaunch, SnesRtcStart, SnesXbandLaunch,
-        build_snes_session, build_snes_session_with_rtc, build_snes_xband_session, cartridge_rtc,
-        identify_snes_xband_sha256, resolve_snes_for_loader, start_rtc,
+        Board, BootMode, IplRequest, PowerOnPolicy, SNES_RTC_KEY, SnesLaunch, SnesRtcStart,
+        SnesXbandLaunch, build_snes_session, build_snes_session_with_rtc, build_snes_xband_session,
+        cartridge_rtc, identify_snes_xband_sha256, resolve_snes_for_loader, start_rtc,
     },
 };
 use top_session::{
@@ -42,7 +42,7 @@ use top_ui::{
     shell::BoardSource,
 };
 
-use super::{BoardStatus, Launch, Refusal, Staged, clock::host_now, read_save, system_status};
+use super::{BoardStatus, Launch, Refusal, Staged, clock, read_save, system_status};
 use crate::{
     GameRuntime,
     folders::{Folders, GameFiles},
@@ -106,6 +106,7 @@ pub(crate) struct SnesStart {
     xband_keyboard_port2: bool,
     xband_offline_modem: bool,
     rtc_path: Option<PathBuf>,
+    fixed_clock: Option<CivilTime>,
     run_ahead: Option<NonZeroU8>,
 }
 
@@ -421,6 +422,7 @@ pub(crate) fn stage(
             }),
             xband: None,
             rtc_path: None,
+            fixed_clock: None,
             board: settings.board,
             region_label: settings.region_label,
             stock_ipl: settings.stock_ipl,
@@ -505,11 +507,13 @@ pub(crate) fn stage(
     })?;
     let board = board_status(&resolved, &settings, resolution);
     let rtc_path = cartridge_rtc(resolved.board.mapper).map(|_| files.save.with_extension("rtc"));
+    let fixed_clock = clock::fixed(config, &key, SNES_RTC_KEY, Family::Snes);
     let start = SnesStart {
         resolved: Some(resolved),
         xband_modem: None,
         xband: None,
         rtc_path,
+        fixed_clock,
         board: settings.board,
         region_label: settings.region_label,
         stock_ipl: settings.stock_ipl,
@@ -691,6 +695,7 @@ impl SnesStart {
         let stock_ipl = self.stock_ipl;
         let peripherals = self.peripherals;
         let run_ahead = self.run_ahead;
+        let fixed_clock = self.fixed_clock;
         Runtime::spawn_snes(
             clock,
             save_path,
@@ -718,7 +723,7 @@ impl SnesStart {
                     machine_altering_options: Vec::new(),
                 };
                 let start = match cartridge_rtc(resolved.board.mapper) {
-                    Some(chip) => start_rtc(chip, rtc, ClockChoice::Host(host_now()?))?,
+                    Some(chip) => start_rtc(chip, rtc, clock::start(fixed_clock)?)?,
                     None => SnesRtcStart::SHIPPED,
                 };
                 let mut session =

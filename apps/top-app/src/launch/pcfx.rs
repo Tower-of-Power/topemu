@@ -606,6 +606,17 @@ pub(crate) fn stage_huexe(
     Ok(staged(config, folders, source, key, media, content, trace))
 }
 
+const fn board_source(board: PcfxBoard, huexe: bool) -> super::BoardSource {
+    if huexe {
+        super::BoardSource::Header
+    } else {
+        match board {
+            PcfxBoard::Fxga => super::BoardSource::Catalogue,
+            PcfxBoard::Console => super::BoardSource::Detected,
+        }
+    }
+}
+
 /// The files, identity and status of an admitted launch. `content` holds the
 /// fingerprints of the discs or the program.
 fn staged(
@@ -661,7 +672,7 @@ fn staged(
         board: BoardStatus {
             short,
             full: detail,
-            source: super::BoardSource::Explicit,
+            source: board_source(media.board, media.program.is_some()),
             sms_profile: None,
         },
         svp_cartridge_boot: false,
@@ -710,6 +721,22 @@ mod tests {
         assert_eq!(
             staged.files.slots[0].file_name().unwrap(),
             "pcfx-2b9f3fb3efd8391884d7844d87d3c3cdd1cabebf52e063d35aea7ffb412ed521.slot1.state"
+        );
+    }
+
+    #[test]
+    fn board_source_follows_how_the_board_was_selected() {
+        assert_eq!(
+            board_source(PcfxBoard::Console, false),
+            super::super::BoardSource::Detected
+        );
+        assert_eq!(
+            board_source(PcfxBoard::Fxga, false),
+            super::super::BoardSource::Catalogue
+        );
+        assert_eq!(
+            board_source(PcfxBoard::Fxga, true),
+            super::super::BoardSource::Header
         );
     }
 
