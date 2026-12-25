@@ -38,6 +38,8 @@ pub mod meganet;
 pub mod megasd;
 pub mod mld;
 pub mod movie;
+pub mod neogeo_desktop;
+pub mod neogeo_store;
 pub mod nes;
 pub mod ngp_desktop;
 pub mod ngp_store;
@@ -49,12 +51,14 @@ pub mod pcfx;
 pub mod performance;
 pub mod pro;
 mod render_pool;
+mod rewind_guard;
 mod rewind_worker;
 pub use render_pool::render_pool;
 pub mod save_media;
 pub mod save_names;
 pub mod save_units;
 mod session;
+mod store_worker;
 pub use session::Inspected;
 pub mod snes;
 pub mod tdo;
@@ -75,6 +79,8 @@ pub use io_worker::{
     save_prepared_ngcd_card_if_blank,
 };
 pub use mdcd::{MdCdLaunch, PreparedMdCd, build_mdcd_session, companion_cue};
+pub use neogeo_desktop::NeoGeoDesktop;
+pub use neogeo_store::NeoGeoStore;
 pub use ngp_desktop::{
     CartridgeFacts as NgpCartridgeFacts, CartridgeProblem as NgpCartridgeProblem, ConsoleOff,
     NgpDesktop, NgpLaunch, cartridge as ngp_cartridge, inspect_cartridge as ngp_inspect_cartridge,
@@ -83,6 +89,7 @@ pub use observe::{PacketIdentity, SharedObservation};
 pub use pacing::{RefreshActivity, vsync_interval};
 pub use pce_cd::PreparedPceCd;
 pub use pcfx::{PcfxLaunch, PcfxRuntimeSession};
+pub use rewind_guard::RewindState;
 pub use rewind_worker::{CaptureKind, RewindActivity};
 pub use session::{FieldCadence, FixedVsyncField, LinkedGgSession, RuntimeSession};
 pub use tdo::{TdoLaunch, TdoRuntimeSession};
@@ -100,7 +107,7 @@ pub use top_session::{
     NEOGEO_BIOS_KEY, NEOGEO_BOARD_KEY, NEOGEO_CONTROLLER_KEY, NEOGEO_CROP_304_KEY,
     NEOGEO_DIP_CHUTES_KEY, NEOGEO_DIP_COMM_ID_KEY, NEOGEO_DIP_CONTROLLER_KEY,
     NEOGEO_DIP_FREE_PLAY_KEY, NEOGEO_DIP_FREEZE_KEY, NEOGEO_DIP_LINK_KEY, NEOGEO_DIP_SETTING_KEY,
-    NEOGEO_IRRMAZE_TRACKBALL, NEOGEO_JOYPAD, NEOGEO_KIZUNA_4P, NEOGEO_MAHJONG,
+    NEOGEO_FIXED_CLOCK, NEOGEO_IRRMAZE_TRACKBALL, NEOGEO_JOYPAD, NEOGEO_KIZUNA_4P, NEOGEO_MAHJONG,
     NEOGEO_MEMCARD_BYTES, NEOGEO_POPBOUNCE_DIAL, NEOGEO_REGION_KEY, NEOGEO_RTC_KEY,
     NEOGEO_RUN_AHEAD_KEY, NES_FAMILY_TRAINER_A, NES_FAMILY_TRAINER_B, NES_FOUR_SCORE, NES_HORI_4P,
     NES_JOYPAD, NES_PORT_KEYS, NES_PORT1_KEY, NES_PORT2_KEY, NES_POWER_PAD_A, NES_POWER_PAD_B,
@@ -108,17 +115,16 @@ pub use top_session::{
     NeoGeoAvailability, NeoGeoBoard, NeoGeoBoardVariant, NeoGeoBootError, NeoGeoCabinetBoot,
     NeoGeoCalendar, NeoGeoCardBoot, NeoGeoCardSlot, NeoGeoControllerKind, NeoGeoFirmware,
     NeoGeoFirmwareClass, NeoGeoFit, NeoGeoInput, NeoGeoMovie, NeoGeoMovieEntry, NeoGeoOpenError,
-    NeoGeoOpenRequest, NeoGeoPeripherals, NeoGeoReplayIdentity, NeoGeoRtcChoice, NeoGeoRtcOrigin,
-    NeoGeoRtcPolicy, NeoGeoRtcSeed, NeoGeoSaves, NeoGeoSession, NeoGeoStart, NeoGeoUpd4990a,
-    NgcdFirmwareClass, NgcdReplayIdentity, NgcdSession, ResolvedNeoGeoSettings,
-    ResolvedNgcdSettings, SNES_BOARD_KEY, SNES_IPL_KEY, SNES_JOYPAD, SNES_MULTITAP, SNES_PORT2_KEY,
-    SNES_REGION_KEY, SNES_RUN_AHEAD_KEY, SNES_XBAND_KEYBOARD, SNES_XBAND_OFFLINE_MODEM_KEY,
-    SnesBoot, SnesBootError, SnesCheatError, SnesFirmwareClass, SnesInputEvent, SnesMovie,
-    SnesMovieEntry, SnesMovieError, SnesNetplayError, SnesNetplayInput, SnesNetplayMismatch,
-    SnesNetplayOutcome, SnesNetplayPolicy, SnesNetplaySession, SnesPeerIdentity, SnesPort2Input,
-    SnesReplayIdentity, SnesResyncReason, SnesSaveKey, SnesSession, neogeo_open_saves,
-    neogeo_option_schema, nes_option_schema, ngcd_card_filename, snes_option_schema,
-    snes_pad_from_host_buttons,
+    NeoGeoOpenRequest, NeoGeoPeripherals, NeoGeoReplayIdentity, NeoGeoRtcSeed, NeoGeoSaves,
+    NeoGeoSession, NeoGeoStart, NeoGeoUpd4990a, NgcdFirmwareClass, NgcdReplayIdentity, NgcdSession,
+    ResolvedNeoGeoSettings, ResolvedNgcdSettings, SNES_BOARD_KEY, SNES_IPL_KEY, SNES_JOYPAD,
+    SNES_MULTITAP, SNES_PORT2_KEY, SNES_REGION_KEY, SNES_RUN_AHEAD_KEY, SNES_XBAND_KEYBOARD,
+    SNES_XBAND_OFFLINE_MODEM_KEY, SnesBoot, SnesBootError, SnesCheatError, SnesFirmwareClass,
+    SnesInputEvent, SnesMovie, SnesMovieEntry, SnesMovieError, SnesNetplayError, SnesNetplayInput,
+    SnesNetplayMismatch, SnesNetplayOutcome, SnesNetplayPolicy, SnesNetplaySession,
+    SnesPeerIdentity, SnesPort2Input, SnesReplayIdentity, SnesResyncReason, SnesSaveKey,
+    SnesSession, neogeo_open_saves, neogeo_option_schema, nes_option_schema, ngcd_card_filename,
+    snes_option_schema, snes_pad_from_host_buttons,
 };
 pub use video::{FrameReceiver, PictureActivity};
 
@@ -380,22 +386,34 @@ impl FastForwardSpeed {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlaybackConfig {
-    pub rewind_enabled: bool,
+    /// `None` leaves it to the console (ADR-0071 §5.4).
+    pub rewind_enabled: Option<bool>,
     pub rewind_seconds: u32,
+    /// The most memory for stored machine state, pictures and ring entries.
+    pub rewind_bytes: usize,
     pub fast_forward_speed: FastForwardSpeed,
 }
 
 impl PlaybackConfig {
-    /// Budget for stored machine state, picture buffers, and ring entries.
-    pub const REWIND_BYTES: usize = 512 * 1024 * 1024;
+    pub const REWIND_BYTES: usize = 512 << 20;
+    /// The values that a player can choose for `rewind_bytes`, in MiB.
+    pub const REWIND_MIB: [usize; 6] = [128, 256, 512, 1024, 2048, 4096];
     pub const MAX_REWIND_SECONDS: u32 = 120;
+
+    /// Whether rewind can be on in a game that has not started: no console of
+    /// today is off by default.
+    #[must_use]
+    pub fn may_rewind(&self) -> bool {
+        self.rewind_enabled.unwrap_or(true)
+    }
 }
 
 impl Default for PlaybackConfig {
     fn default() -> Self {
         Self {
-            rewind_enabled: true,
+            rewind_enabled: None,
             rewind_seconds: 10,
+            rewind_bytes: Self::REWIND_BYTES,
             fast_forward_speed: FastForwardSpeed::Unlimited,
         }
     }
@@ -537,6 +555,20 @@ impl PortStatus {
     }
 }
 
+impl Status {
+    /// How far back the rewind history goes. `None` without a history.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)] // Shown with one decimal.
+    pub fn rewind_seconds(&self) -> Option<f64> {
+        let rate = self.content_rate?;
+        let held = self.rewind_storage.0 > 0 || self.rewind_memory_limited;
+        held.then(|| {
+            let cuts = self.rewind_fields as f64 * f64::from(self.rewind_spacing.max(1));
+            cuts * rate.denominator.get() as f64 / rate.numerator as f64
+        })
+    }
+}
+
 // Independent readings of one moment, not states of one machine.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -605,6 +637,9 @@ pub struct Status {
     /// Number and bytes of retained cuts, including the keyframe prefix.
     pub rewind_storage: (usize, usize),
     pub rewind_memory_limited: bool,
+    pub rewind_state: RewindState,
+    /// How many fields lie between two retained cuts. Zero without a history.
+    pub rewind_spacing: u32,
     /// Stays at zero on a bench, whose seats share one history.
     pub rewind_activity: RewindActivity,
     pub fast_forward: Option<FastForwardSpeed>,
@@ -1080,18 +1115,15 @@ impl Runtime {
 
     /// Start a native Neo Geo AES/MVS cartridge session.
     ///
-    /// Persistence uses the multi-key sealed stores of
-    /// `top_session::neogeo_persist` (`NPCB`, `NPMD`, `NPBR`, `NPGM`), managed
-    /// through [`NeoGeoSession::save_write`] and
-    /// [`NeoGeoSession::acknowledge_save`], so the single-file legacy worker is
-    /// disabled here.
+    /// The session writes its cabinet, its card and its calendar itself
+    /// ([`neogeo_desktop`]), so the workers for single files have nothing to do.
     ///
     /// # Errors
     /// Reports audio validation errors or any error returned by `create`.
     pub fn spawn_neogeo(
         clock: impl Clock + Send + 'static,
         options: RuntimeOptions,
-        create: impl FnOnce() -> io::Result<top_session::NeoGeoSession> + Send + 'static,
+        create: impl FnOnce() -> io::Result<NeoGeoDesktop> + Send + 'static,
     ) -> io::Result<(Self, FrameReceiver)> {
         Self::spawn_with_auxiliary(clock, None, None, options, move |_, _| create())
     }

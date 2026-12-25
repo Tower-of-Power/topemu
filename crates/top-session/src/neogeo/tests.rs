@@ -15,29 +15,16 @@
 
 use super::*;
 use crate::neogeo_persist::{BiosChangePolicy, CabinetId, CardId, MemFiles, Store};
-use crate::{NeoGeoOpenRequest, NeoGeoRtcChoice, neogeo_open_saves};
+use crate::{NeoGeoOpenRequest, neogeo_open_saves};
 use sha2::{Digest, Sha256};
-use top_core::neogeo::{Cartridge, Firmware, Fit, Input, rtc::Calendar};
+use top_core::neogeo::{Cartridge, Firmware, Fit, Input};
+use top_host_api::clock::{CivilTime, ClockChoice, HostInstant};
 use top_host_api::{EffectSink, PcmBatch, Ym2610MixControl, Ym2610MixSource};
 
-pub(super) const BASE_CAL: Calendar = Calendar {
-    year: 26,
-    month: 12,
-    weekday: 5,
-    day: 18,
-    hour: 12,
-    minute: 0,
-    second: 0,
-};
-const OTHER_CAL: Calendar = Calendar {
-    year: 27,
-    month: 1,
-    weekday: 1,
-    day: 4,
-    hour: 6,
-    minute: 30,
-    second: 0,
-};
+/// 2026-12-18 12:00:00.
+pub(super) const BASE_CAL: CivilTime = CivilTime::new(1_797_595_200).unwrap();
+/// 2027-01-04 06:30:00.
+const OTHER_CAL: CivilTime = CivilTime::new(1_799_044_200).unwrap();
 const CAB_1: CabinetId = CabinetId([0x11; 16]);
 const CARD_1: CardId = CardId([0xaa; 16]);
 
@@ -129,10 +116,7 @@ pub(super) fn synthetic_firmware_exec(board: Board) -> Firmware {
     .unwrap()
 }
 
-pub(super) fn boot_mvs_with_saves(
-    calendar: Calendar,
-    rtc_origin: NeoGeoRtcOrigin,
-) -> NeoGeoSession {
+pub(super) fn boot_mvs_with_saves(clock: ClockChoice) -> NeoGeoSession {
     let fw = synthetic_firmware_exec(Board::Mvs);
     let bios_sha256: [u8; 32] = Sha256::digest(fw.bios()).into();
     let mut store = Store::new(MemFiles::default());
@@ -143,13 +127,13 @@ pub(super) fn boot_mvs_with_saves(
         cabinet_id: Some(CAB_1),
         card_id: Some(CARD_1),
         loaded: &loaded,
-        rtc: NeoGeoRtcChoice::Fixed(calendar),
+        clock,
         bios_policy: BiosChangePolicy::Keep,
         fit: Fit::JAMMA_NO_LOCKOUT,
         dips: 0xff,
     })
     .unwrap();
-    let settings = ResolvedNeoGeoSettings::new(Board::Mvs, NeoGeoFirmwareClass::Stock, rtc_origin);
+    let settings = ResolvedNeoGeoSettings::new(Board::Mvs, NeoGeoFirmwareClass::Stock);
     NeoGeoSession::boot_with_saves(Board::Mvs, fw, Some(synthetic_cartridge()), start, settings)
         .unwrap()
 }
@@ -207,12 +191,12 @@ pub(super) fn run_one_field(session: &mut NeoGeoSession) -> (RunOutcome, Vec<Eff
 fn continuity_loopback_and_savestate_round_trip_on_both_boards() {
     for board in [Board::Mvs, Board::Aes] {
         let mut straight = if board == Board::Mvs {
-            boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default)
+            boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL))
         } else {
             boot_aes()
         };
         let mut split = if board == Board::Mvs {
-            boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default)
+            boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL))
         } else {
             boot_aes()
         };
@@ -275,7 +259,7 @@ fn continuity_loopback_and_savestate_round_trip_on_both_boards() {
 
 #[test]
 fn rewind_restores_exact_state_and_refuses_under_integrity_claim() {
-    let mut session = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    let mut session = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
     let budget = session.positional_len() * 8;
     assert!(session.configure_rewind(budget, 8));
 
@@ -296,7 +280,7 @@ fn rewind_restores_exact_state_and_refuses_under_integrity_claim() {
     assert_eq!(session.state_hash().unwrap(), hash_after_1);
 
     // Private slot rollback retains confirmation on a clean session.
-    let mut fresh = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    let mut fresh = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
     let mut slot = fresh.new_slot();
     assert_eq!(run_one_field(&mut fresh).0, RunOutcome::FrameDone);
     fresh.save_slot(&mut slot).unwrap();
@@ -305,7 +289,7 @@ fn rewind_restores_exact_state_and_refuses_under_integrity_claim() {
     assert!(!fresh.saves_detached());
 
     // Integrity claim refuses rewind and reconfiguration.
-    let mut claimed = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    let mut claimed = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
     assert!(claimed.configure_rewind(budget, 8));
     claimed
         .enter_integrity_claim(IntegrityClaim::Hardcore)
@@ -334,7 +318,7 @@ fn image(session: &mut NeoGeoSession) -> Vec<u8> {
 fn history_reaches_the_saved_states() {
     for board in [Board::Mvs, Board::Aes] {
         let mut session = match board {
-            Board::Mvs => boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default),
+            Board::Mvs => boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL)),
             Board::Aes => boot_aes(),
         };
         let len = session.positional_len();
@@ -376,8 +360,8 @@ fn history_reaches_the_saved_states() {
 
 #[test]
 fn run_ahead_preserves_retained_state_and_digests() {
-    let mut base = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
-    let mut ahead = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    let mut base = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
+    let mut ahead = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
     ahead.set_run_ahead(NonZeroU8::new(2));
 
     for _ in 0..3 {
@@ -389,8 +373,39 @@ fn run_ahead_preserves_retained_state_and_digests() {
 }
 
 #[test]
+fn a_session_stamps_the_cabinet_with_the_time_of_its_host() {
+    let utc = 1_800_000_000;
+    let mut session = boot_mvs_with_saves(ClockChoice::Host(HostInstant {
+        utc,
+        offset_seconds: 0,
+    }));
+    session.set_save_anchor(utc + 7_200);
+    assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+    let saves = session.saves_mut().unwrap();
+    // One field ran, so the two hours were a pause.
+    assert_eq!(saves.writer().newest_cabinet().unwrap().anchor, utc);
+    assert!(
+        session
+            .integrity()
+            .options
+            .contains(&(NEOGEO_RTC_KEY.into(), "host".into()))
+    );
+}
+
+#[test]
+fn a_pause_before_the_first_field_of_an_entered_date_is_made_up_for() {
+    let utc = 1_800_000_000;
+    let mut session = boot_mvs_with_saves(ClockChoice::Entered(BASE_CAL));
+    session.set_save_anchor(utc);
+    session.set_save_anchor(utc + 7_200);
+    assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+    let saves = session.saves_mut().unwrap();
+    assert_eq!(saves.writer().newest_cabinet().unwrap().anchor, utc);
+}
+
+#[test]
 fn movie_replay_with_sealed_rtc_seed_is_identical_and_rejects_mismatch() {
-    let mut recorder = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    let mut recorder = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
     assert_eq!(run_one_field(&mut recorder).0, RunOutcome::FrameDone);
     recorder.begin_movie().unwrap();
 
@@ -419,7 +434,7 @@ fn movie_replay_with_sealed_rtc_seed_is_identical_and_rejects_mismatch() {
     assert!(movie.rtc_seed.is_some());
 
     // Replay on a fresh session with matching RTC seed.
-    let mut replay = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    let mut replay = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
     movie.restore_start(&mut replay).unwrap();
     let mut cursor = 0;
     for _ in 0..3 {
@@ -431,7 +446,7 @@ fn movie_replay_with_sealed_rtc_seed_is_identical_and_rejects_mismatch() {
     assert_eq!(replay.state_hash().unwrap(), expected_hash);
 
     // Mismatched RTC seed is refused before loading checkpoint.
-    let mut wrong_rtc = boot_mvs_with_saves(OTHER_CAL, NeoGeoRtcOrigin::Default);
+    let mut wrong_rtc = boot_mvs_with_saves(ClockChoice::Fixed(OTHER_CAL));
     assert_eq!(
         movie.restore_start(&mut wrong_rtc),
         Err(StateError::Incompatible)
@@ -440,7 +455,7 @@ fn movie_replay_with_sealed_rtc_seed_is_identical_and_rejects_mismatch() {
 
 #[test]
 fn session_gate_refuses_probes_mutation_cheats_debug_dips_and_sound_commands() {
-    let mut session = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    let mut session = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
 
     // With probe open before claim, set hold_68000 and preview mix.
     {
@@ -452,7 +467,7 @@ fn session_gate_refuses_probes_mutation_cheats_debug_dips_and_sound_commands() {
     }
 
     // Fresh cold session admits Hardcore and clears hold_68000 + preview mix.
-    let mut claimed = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    let mut claimed = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
     claimed
         .enter_integrity_claim(IntegrityClaim::Hardcore)
         .unwrap();
@@ -492,7 +507,7 @@ fn session_gate_refuses_probes_mutation_cheats_debug_dips_and_sound_commands() {
     );
 
     // User-entered RTC seed refused by Hardcore/Ranked, admitted by Verify.
-    let mut user_rtc = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::UserEntered);
+    let mut user_rtc = boot_mvs_with_saves(ClockChoice::Entered(BASE_CAL));
     assert!(matches!(
         user_rtc.enter_integrity_claim(IntegrityClaim::Hardcore),
         Err(DebugError::IntegrityOption(_))
@@ -513,7 +528,7 @@ fn session_gate_refuses_probes_mutation_cheats_debug_dips_and_sound_commands() {
         NeoGeoFirmwareClass::DiagnosticOverride,
         NeoGeoFirmwareClass::Unqualified,
     ] {
-        let settings = ResolvedNeoGeoSettings::new(Board::Aes, class, NeoGeoRtcOrigin::Default);
+        let settings = ResolvedNeoGeoSettings::new(Board::Aes, class);
         let mut s = NeoGeoSession::boot_with_options(
             Board::Aes,
             synthetic_firmware_exec(Board::Aes),
@@ -546,7 +561,7 @@ fn a_freeze_arms_the_probe_and_a_search_does_not() {
 
     // "Work RAM" in the list of debugger spaces.
     const WORK_RAM: top_host_api::AddressSpace = top_host_api::AddressSpace(2);
-    let mut session = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    let mut session = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
     assert!(!session.probe().unwrap().armed());
     let request = MemorySearchRequest {
         space: WORK_RAM,
@@ -581,7 +596,7 @@ fn a_freeze_arms_the_probe_and_a_search_does_not() {
 
 #[test]
 fn a_held_68000_arms_the_probe_until_it_is_released() {
-    let mut session = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    let mut session = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
     assert!(!session.probe().unwrap().armed());
     let probe = session.probe().unwrap();
     probe.ym2610_set_hold_68000(true).unwrap();
@@ -595,7 +610,7 @@ fn a_held_68000_arms_the_probe_until_it_is_released() {
 
 #[test]
 fn probe_wires_dbg3_dbg5_and_dbg6_panels() {
-    let mut mvs = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    let mut mvs = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
     assert_eq!(run_one_field(&mut mvs).0, RunOutcome::FrameDone);
 
     // DBG3: LSPC viewer.
@@ -662,7 +677,7 @@ fn ram_codes_apply_through_the_session_gate_and_preserve_identity() {
         Err(top_cheats::AdmitError::HashMismatch)
     );
 
-    let mut session = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    let mut session = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
     let identity_before = session.replay_identity().clone();
     let state_id_before = session.system.neogeo_state_identity();
 
@@ -753,7 +768,7 @@ fn ram_codes_apply_through_the_session_gate_and_preserve_identity() {
     ));
 
     // Patch gate refuses claims and reports patched metadata.
-    let mut patched = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    let mut patched = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
     assert!(!patched.cartridge_patched());
     patched.mark_cartridge_patched().unwrap();
     assert!(patched.cartridge_patched());
@@ -781,7 +796,7 @@ fn ram_codes_apply_through_the_session_gate_and_preserve_identity() {
     }
 
     // Active claims refuse both set_cheats and mark_cartridge_patched.
-    let mut claimed = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    let mut claimed = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
     claimed
         .enter_integrity_claim(IntegrityClaim::Hardcore)
         .unwrap();
