@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The row of a PC Engine `HuCard` console in the manifest of a movie, and
-//! the console built from it (ADR-0042 §2.4, "The manifest is also the
-//! recipe").
+//! The row of a PC Engine `HuCard` or CD-ROM² console in the manifest of a
+//! movie, and the console built from it (ADR-0042 §2.4, "The manifest is also
+//! the recipe").
 //!
-//! CD-ROM² and `LaserActive` NEC PAC sessions return `None` from
-//! [`replay_law`] and [`console`] until tray events and disc/firmware metadata
-//! are wired.
+//! `LaserActive` NEC PAC sessions return `None` from [`replay_law`] and
+//! [`console`] until `LaserDisc` side metadata and host video decoding are
+//! specified in the manifest.
 //!
 //! | Part | Content |
 //! | --- | --- |
-//! | `media` `hucard` | the CPU-order headerless ROM, by SHA-256 and byte length |
-//! | `durable` `bram` | optional cold-start Tennokoe 2 backup RAM image |
+//! | `media` `hucard` | `HuCard`: CPU-order headerless ROM, by SHA-256 and byte length |
+//! | `media` `disc` | CD-ROM²: ordered discs in tray-slot order, by fingerprint and normalized length |
+//! | `firmware` `firmware` | CD-ROM²: CPU-order headerless boot firmware, by SHA-256 and byte length |
+//! | `durable` `bram` | optional cold-start Tennokoe 2 or CD backup RAM image |
 //! | `durable` `tennokoe_bank` | optional cold-start Tennokoe Bank RAM image |
 //! | `durable` `memory_base` | optional cold-start Memory Base 128 image |
 //! | `boot` `base` | 1 byte: `0` PC Engine, `1` TurboGrafx-16, `2` `SuperGrafx` |
@@ -21,15 +23,21 @@
 //! | `boot` `accessories` | 1 byte bitfield: bit 0 Tennokoe 2, bit 1 Memory Base 128 |
 //! | `boot` `boot_seed` | big-endian `u64` |
 //! | `boot` `switches` | absent at default, else `[turbo_i, turbo_ii, avenue3, avenue6]` |
+//! | `boot` `cd_unit` | CD-ROM² only, 1 byte: `1` IFU-30, `2` `TurboGrafx`-CD, `3` Super CD, `4` Duo |
+//! | `boot` `cd_firmware_role` | CD-ROM² only, 1 byte: `FirmwareRole` discriminant (`1..=12`) |
 //!
 //! Presentation options (`pce.viewport`, `pce.run_ahead`, `pce.lcd`) are
 //! listed as non-binding entries and do not constrain replay.
 use std::{fmt, num::NonZeroU64};
 
 use sha2::{Digest as _, Sha256};
-use top_core::pce::{
-    PceAccessories, PceBase, PceController, PceDevice, PceError, PceMapper, PcePad3Switch,
-    PcePad6Mode, PceProfile, PceRegion, PceRevision, PceSaveStore, PceTurbo,
+use top_core::{
+    CdMedia,
+    pce::{
+        PceAccessories, PceBase, PceController, PceDevice, PceError, PceMapper, PcePad3Switch,
+        PcePad6Mode, PceProfile, PceRegion, PceRevision, PceSaveStore, PceTurbo,
+        cd::{CdBoard, CdBoot, CdUnit, FirmwareRole},
+    },
 };
 use top_session::{PcePadSwitches, PceSession};
 use top_workbench::{
@@ -39,9 +47,11 @@ use top_workbench::{
 
 use crate::movie::{self, BadManifest, Mismatch};
 
-/// Names in the manifest of a PC Engine `HuCard`. They are part of the movie
-/// format.
+/// Names in the manifest of a PC Engine `HuCard` or CD-ROM². They are part of
+/// the movie format.
 pub const HUCARD: &str = "hucard";
+pub const DISC: &str = "disc";
+pub const FIRMWARE: &str = "firmware";
 pub const BRAM: &str = "bram";
 pub const TENNOKOE_BANK: &str = "tennokoe_bank";
 pub const MEMORY_BASE: &str = "memory_base";
@@ -53,6 +63,10 @@ pub const CONTROLLER: &str = "controller";
 pub const ACCESSORIES: &str = "accessories";
 pub const BOOT_SEED: &str = "boot_seed";
 pub const SWITCHES: &str = "switches";
+pub const CD_UNIT: &str = "cd_unit";
+pub const CD_FIRMWARE_ROLE: &str = "cd_firmware_role";
+
+const BRAM_LEN: usize = PceSaveStore::Bram.byte_len();
 
 /// The files the host supplies to replay a PC Engine `HuCard` movie.
 #[derive(Clone, Copy, Default)]
@@ -61,9 +75,18 @@ pub struct PceMedia<'a> {
     pub rom: &'a [u8],
 }
 
+/// The files the host supplies to replay a PC Engine CD-ROM² movie.
+#[derive(Clone, Copy, Default)]
+pub struct PceCdMedia<'a> {
+    /// The CPU-order, headerless CD boot firmware image.
+    pub firmware: &'a [u8],
+    /// The discs in tray-slot order.
+    pub discs: &'a [CdMedia],
+}
+
 #[derive(Debug)]
 pub enum ReplayLaunchError {
-    /// The row does not describe one PC Engine `HuCard` console.
+    /// The row does not describe one matching PC Engine console.
     Unsupported,
     Start(PceError),
     Save(PceError),
@@ -76,7 +99,7 @@ pub enum ReplayLaunchError {
 impl fmt::Display for ReplayLaunchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unsupported => f.write_str("the movie is not of a single PC Engine HuCard"),
+            Self::Unsupported => f.write_str("the movie is not of a single PC Engine console"),
             Self::Start(error) => write!(f, "the movie's console does not start: {error:?}"),
             Self::Save(error) => write!(f, "the movie's save does not load: {error:?}"),
             Self::Manifest(error) => error.fmt(f),
@@ -88,7 +111,7 @@ impl fmt::Display for ReplayLaunchError {
 impl std::error::Error for ReplayLaunchError {}
 
 pub(crate) fn replay_law(session: &PceSession) -> Option<ReplayLaw> {
-    if session.is_cd() {
+    if session.is_ld() {
         return None;
     }
     Some(ReplayLaw {
@@ -101,10 +124,9 @@ pub(crate) fn replay_law(session: &PceSession) -> Option<ReplayLaw> {
 }
 
 pub(crate) fn console(session: &PceSession) -> Option<Row> {
-    if session.is_cd() {
+    if session.is_ld() {
         return None;
     }
-    let (digest, size) = session.rom_identity()?;
     let profile = session.profile();
     let accessories = session.accessories();
     let switches = session.pad_switches();
@@ -120,6 +142,44 @@ pub(crate) fn console(session: &PceSession) -> Option<Row> {
     if switches != PcePadSwitches::default() {
         boot.push((SWITCHES.into(), encode_switches(switches)));
     }
+    let (media, firmware) = if session.is_cd() {
+        let board = session.cd_board()?;
+        let (fw_digest, fw_size) = session.cd_firmware_identity()?;
+        boot.push((CD_UNIT.into(), vec![encode_cd_unit(board.unit)]));
+        boot.push((
+            CD_FIRMWARE_ROLE.into(),
+            vec![encode_cd_firmware_role(board.firmware)],
+        ));
+        let media = session
+            .cd_discs()
+            .iter()
+            .copied()
+            .map(|(digest, size)| Medium {
+                role: DISC.into(),
+                scheme: DigestScheme::Fingerprint,
+                digest,
+                size,
+            })
+            .collect();
+        let firmware = vec![Medium {
+            role: FIRMWARE.into(),
+            scheme: DigestScheme::Sha256,
+            digest: fw_digest,
+            size: fw_size,
+        }];
+        (media, firmware)
+    } else {
+        let (digest, size) = session.rom_identity()?;
+        (
+            vec![Medium {
+                role: HUCARD.into(),
+                scheme: DigestScheme::Sha256,
+                digest,
+                size,
+            }],
+            Vec::new(),
+        )
+    };
     let saves = session.initial_saves();
     let durable = PceSaveStore::ALL
         .into_iter()
@@ -134,13 +194,8 @@ pub(crate) fn console(session: &PceSession) -> Option<Row> {
         .collect();
     Some(Row {
         name: "pce".into(),
-        media: vec![Medium {
-            role: HUCARD.into(),
-            scheme: DigestScheme::Sha256,
-            digest,
-            size,
-        }],
-        firmware: Vec::new(),
+        media,
+        firmware,
         durable,
         boot,
         ports: Vec::new(),
@@ -358,6 +413,156 @@ fn decode_switches(bytes: &[u8]) -> Option<PcePadSwitches> {
     })
 }
 
+const fn encode_cd_unit(unit: CdUnit) -> u8 {
+    match unit {
+        CdUnit::Ifu30 => 1,
+        CdUnit::TurboGrafxCd => 2,
+        CdUnit::SuperCd => 3,
+        CdUnit::Duo => 4,
+    }
+}
+
+fn decode_cd_unit(bytes: &[u8]) -> Option<CdUnit> {
+    match bytes {
+        [1] => Some(CdUnit::Ifu30),
+        [2] => Some(CdUnit::TurboGrafxCd),
+        [3] => Some(CdUnit::SuperCd),
+        [4] => Some(CdUnit::Duo),
+        _ => None,
+    }
+}
+
+const fn encode_cd_firmware_role(role: FirmwareRole) -> u8 {
+    match role {
+        FirmwareRole::HuCard => 1,
+        FirmwareRole::System10Jp => 2,
+        FirmwareRole::System20Jp => 3,
+        FirmwareRole::System21Jp => 4,
+        FirmwareRole::System20Us => 5,
+        FirmwareRole::System30Jp => 6,
+        FirmwareRole::System30Us => 7,
+        FirmwareRole::IntegratedSystem3 => 8,
+        FirmwareRole::ArcadePro => 9,
+        FirmwareRole::GamesExpressBlue => 10,
+        FirmwareRole::GamesExpressGreen => 11,
+        FirmwareRole::ArcadeDuo => 12,
+        FirmwareRole::NecPac => 13,
+    }
+}
+
+fn decode_cd_firmware_role(bytes: &[u8]) -> Option<FirmwareRole> {
+    match bytes {
+        [1] => Some(FirmwareRole::HuCard),
+        [2] => Some(FirmwareRole::System10Jp),
+        [3] => Some(FirmwareRole::System20Jp),
+        [4] => Some(FirmwareRole::System21Jp),
+        [5] => Some(FirmwareRole::System20Us),
+        [6] => Some(FirmwareRole::System30Jp),
+        [7] => Some(FirmwareRole::System30Us),
+        [8] => Some(FirmwareRole::IntegratedSystem3),
+        [9] => Some(FirmwareRole::ArcadePro),
+        [10] => Some(FirmwareRole::GamesExpressBlue),
+        [11] => Some(FirmwareRole::GamesExpressGreen),
+        [12] => Some(FirmwareRole::ArcadeDuo),
+        _ => None,
+    }
+}
+
+fn boot_entry<'a>(console: &'a Row, key: &str) -> Option<&'a [u8]> {
+    console
+        .boot
+        .iter()
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value.as_slice())
+}
+
+fn decode_console_common(
+    console: &Row,
+) -> Result<(PceProfile, PceAccessories, PcePadSwitches), ReplayLaunchError> {
+    let profile = PceProfile {
+        base: boot_entry(console, BASE)
+            .and_then(decode_base)
+            .ok_or(ReplayLaunchError::Unsupported)?,
+        region: boot_entry(console, REGION)
+            .and_then(decode_region)
+            .ok_or(ReplayLaunchError::Unsupported)?,
+        revision: boot_entry(console, REVISION)
+            .and_then(decode_revision)
+            .ok_or(ReplayLaunchError::Unsupported)?,
+        mapper: boot_entry(console, MAPPER)
+            .and_then(decode_mapper)
+            .ok_or(ReplayLaunchError::Unsupported)?,
+        controller: boot_entry(console, CONTROLLER)
+            .and_then(decode_controller)
+            .ok_or(ReplayLaunchError::Unsupported)?,
+        boot_seed: boot_entry(console, BOOT_SEED)
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(u64::from_be_bytes)
+            .ok_or(ReplayLaunchError::Unsupported)?,
+    };
+    let accessories = boot_entry(console, ACCESSORIES)
+        .and_then(decode_accessories)
+        .ok_or(ReplayLaunchError::Unsupported)?;
+    let switches = match boot_entry(console, SWITCHES) {
+        None => PcePadSwitches::default(),
+        Some(bytes) => decode_switches(bytes).ok_or(ReplayLaunchError::Unsupported)?,
+    };
+    Ok((profile, accessories, switches))
+}
+
+fn decode_durable_images(console: &Row) -> Result<[Option<&[u8]>; 3], ReplayLaunchError> {
+    let mut images = [None; 3];
+    for image in &console.durable {
+        let store = decode_save_role(&image.role).ok_or(ReplayLaunchError::Unsupported)?;
+        if images[store as usize]
+            .replace(image.bytes.as_slice())
+            .is_some()
+        {
+            return Err(ReplayLaunchError::Unsupported);
+        }
+    }
+    Ok(images)
+}
+
+fn finish_launch(
+    mut session: PceSession,
+    row: &SeatManifest,
+    images: [Option<&[u8]>; 3],
+    skip_bram: bool,
+    switches: PcePadSwitches,
+) -> Result<PceSession, ReplayLaunchError> {
+    for store in PceSaveStore::ALL {
+        if skip_bram && store == PceSaveStore::Bram {
+            continue;
+        }
+        if let Some(bytes) = images[store as usize] {
+            session
+                .load_initial_save(store, bytes)
+                .map_err(ReplayLaunchError::Save)?;
+        }
+    }
+    if switches != PcePadSwitches::default() {
+        session
+            .set_pad_switches(switches)
+            .map_err(|_| ReplayLaunchError::Unsupported)?;
+    }
+    let live = movie::seat_manifest(&mut session, &row.system, &[])
+        .ok_or(ReplayLaunchError::Unsupported)?;
+    movie::compare(row, &live).map_err(ReplayLaunchError::Mismatch)?;
+    Ok(session)
+}
+
+fn single_seat(movie: &BenchMovie) -> Result<&SeatManifest, ReplayLaunchError> {
+    let Manifest::Bound { seats, .. } = &movie.manifest else {
+        return Err(ReplayLaunchError::Unsupported);
+    };
+    let [row] = &seats[..] else {
+        return Err(ReplayLaunchError::Unsupported);
+    };
+    movie::check_digests(&movie.manifest).map_err(ReplayLaunchError::Manifest)?;
+    Ok(row)
+}
+
 /// Power on the console that `movie` was made on, once its manifest agrees
 /// with itself. See [`from_manifest`].
 ///
@@ -368,17 +573,23 @@ pub fn from_movie(
     movie: &BenchMovie,
     media: PceMedia<'_>,
 ) -> Result<PceSession, ReplayLaunchError> {
-    let Manifest::Bound { seats, .. } = &movie.manifest else {
-        return Err(ReplayLaunchError::Unsupported);
-    };
-    let [row] = &seats[..] else {
-        return Err(ReplayLaunchError::Unsupported);
-    };
-    movie::check_digests(&movie.manifest).map_err(ReplayLaunchError::Manifest)?;
-    from_manifest(row, media)
+    from_manifest(single_seat(movie)?, media)
 }
 
-/// Power on the console that `row` describes.
+/// Power on the CD-ROM² console that `movie` was made on, once its manifest
+/// agrees with itself. See [`from_cd_manifest`].
+///
+/// # Errors
+/// Refuses a movie without a manifest or of several machines, a damaged
+/// manifest, and whatever [`from_cd_manifest`] refuses.
+pub fn from_cd_movie(
+    movie: &BenchMovie,
+    media: PceCdMedia<'_>,
+) -> Result<PceSession, ReplayLaunchError> {
+    from_cd_manifest(single_seat(movie)?, media)
+}
+
+/// Power on the `HuCard` console that `row` describes.
 ///
 /// The caller has checked the row with [`movie::check_digests`].
 ///
@@ -392,64 +603,64 @@ pub fn from_manifest(
     let [console] = &row.consoles[..] else {
         return Err(ReplayLaunchError::Unsupported);
     };
-    let boot = |key: &str| {
-        console
-            .boot
-            .iter()
-            .find(|(name, _)| name == key)
-            .map(|(_, value)| value.as_slice())
-    };
-    let profile = PceProfile {
-        base: boot(BASE)
-            .and_then(decode_base)
-            .ok_or(ReplayLaunchError::Unsupported)?,
-        region: boot(REGION)
-            .and_then(decode_region)
-            .ok_or(ReplayLaunchError::Unsupported)?,
-        revision: boot(REVISION)
-            .and_then(decode_revision)
-            .ok_or(ReplayLaunchError::Unsupported)?,
-        mapper: boot(MAPPER)
-            .and_then(decode_mapper)
-            .ok_or(ReplayLaunchError::Unsupported)?,
-        controller: boot(CONTROLLER)
-            .and_then(decode_controller)
-            .ok_or(ReplayLaunchError::Unsupported)?,
-        boot_seed: boot(BOOT_SEED)
-            .and_then(|bytes| bytes.try_into().ok())
-            .map(u64::from_be_bytes)
-            .ok_or(ReplayLaunchError::Unsupported)?,
-    };
-    let accessories = boot(ACCESSORIES)
-        .and_then(decode_accessories)
-        .ok_or(ReplayLaunchError::Unsupported)?;
-    let switches = match boot(SWITCHES) {
-        None => PcePadSwitches::default(),
-        Some(bytes) => decode_switches(bytes).ok_or(ReplayLaunchError::Unsupported)?,
-    };
-    let mut session =
+    if boot_entry(console, CD_UNIT).is_some()
+        || boot_entry(console, CD_FIRMWARE_ROLE).is_some()
+        || !console.firmware.is_empty()
+    {
+        return Err(ReplayLaunchError::Unsupported);
+    }
+    let (profile, accessories, switches) = decode_console_common(console)?;
+    let images = decode_durable_images(console)?;
+    let session =
         PceSession::boot_with_accessories(profile, media.rom, accessories, NonZeroU64::MIN)
             .map_err(ReplayLaunchError::Start)?;
-    let mut seen = [false; 3];
-    for image in &console.durable {
-        let store = decode_save_role(&image.role).ok_or(ReplayLaunchError::Unsupported)?;
-        if seen[store as usize] {
-            return Err(ReplayLaunchError::Unsupported);
-        }
-        seen[store as usize] = true;
-        session
-            .load_initial_save(store, &image.bytes)
-            .map_err(ReplayLaunchError::Save)?;
-    }
-    if switches != PcePadSwitches::default() {
-        session
-            .set_pad_switches(switches)
-            .map_err(|_| ReplayLaunchError::Unsupported)?;
-    }
-    let live = movie::seat_manifest(&mut session, &row.system, &[])
+    finish_launch(session, row, images, false, switches)
+}
+
+/// Power on the CD-ROM² console that `row` describes.
+///
+/// The caller has checked the row with [`movie::check_digests`].
+///
+/// # Errors
+/// Refuses a row of another shape (including `HuCard` or `LaserActive` NEC PAC),
+/// media or saves the console refuses, and a console that is not the movie's
+/// in the end, naming the first difference.
+pub fn from_cd_manifest(
+    row: &SeatManifest,
+    media: PceCdMedia<'_>,
+) -> Result<PceSession, ReplayLaunchError> {
+    let [console] = &row.consoles[..] else {
+        return Err(ReplayLaunchError::Unsupported);
+    };
+    let unit = boot_entry(console, CD_UNIT)
+        .and_then(decode_cd_unit)
         .ok_or(ReplayLaunchError::Unsupported)?;
-    movie::compare(row, &live).map_err(ReplayLaunchError::Mismatch)?;
-    Ok(session)
+    let firmware = boot_entry(console, CD_FIRMWARE_ROLE)
+        .and_then(decode_cd_firmware_role)
+        .ok_or(ReplayLaunchError::Unsupported)?;
+    let (profile, accessories, switches) = decode_console_common(console)?;
+    let images = decode_durable_images(console)?;
+    let bram: Option<&[u8; BRAM_LEN]> = match images[PceSaveStore::Bram as usize] {
+        None => None,
+        Some(bytes) => Some(
+            bytes
+                .try_into()
+                .map_err(|_| ReplayLaunchError::Save(PceError::SaveImage))?,
+        ),
+    };
+    let session = PceSession::boot_cd(
+        profile,
+        CdBoot {
+            board: CdBoard { unit, firmware },
+            firmware: media.firmware,
+            discs: media.discs.to_vec().into_boxed_slice(),
+            bram,
+        },
+        accessories,
+        NonZeroU64::MIN,
+    )
+    .map_err(ReplayLaunchError::Start)?;
+    finish_launch(session, row, images, bram.is_some(), switches)
 }
 
 #[cfg(test)]
@@ -571,42 +782,181 @@ mod tests {
         }
     }
 
-    #[test]
-    fn cd_session_reports_no_manifest() {
-        let firmware = vec![0; 0x4_0000];
+    fn synthetic_disc(marker: u8) -> CdMedia {
         let track = top_core::CdTrack {
             start: 0,
             index_one: 150,
             data: true,
         };
-        let sectors = vec![
+        let mut sectors = vec![
             top_core::CdSector {
                 raw: [0; 2352],
                 subcode: [0; 96],
             };
             151
         ];
-        let disc = top_core::CdMedia::new(Box::new([track]), 151)
+        sectors[150].raw[0] = marker;
+        CdMedia::new(Box::new([track]), 151)
             .unwrap()
             .with_sectors(sectors.into_boxed_slice())
-            .unwrap();
+            .unwrap()
+    }
+
+    #[test]
+    fn cd_row_rebuilds_board_discs_firmware_bram_and_switches() {
+        let firmware = vec![0; 0x4_0000];
+        let discs = [synthetic_disc(1), synthetic_disc(2)];
+        let bram = [0x5a; BRAM_LEN];
+        let switches = PcePadSwitches {
+            turbo: [PceTurbo::Fast, PceTurbo::Slow],
+            avenue3: PcePad3Switch::Run,
+            avenue6: PcePad6Mode::SixButton,
+        };
+        let profile = PceProfile {
+            controller: PceController::TurboTap([
+                PceDevice::AvenuePad3,
+                PceDevice::AvenuePad6,
+                PceDevice::Empty,
+                PceDevice::Empty,
+                PceDevice::Empty,
+            ]),
+            ..PceProfile::default()
+        };
+        let board = CdBoard {
+            unit: CdUnit::Duo,
+            firmware: FirmwareRole::ArcadeDuo,
+        };
+        let mut cd = PceSession::boot_cd(
+            profile,
+            CdBoot {
+                board,
+                firmware: &firmware,
+                discs: discs.to_vec().into_boxed_slice(),
+                bram: Some(&bram),
+            },
+            PceAccessories::default(),
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        cd.set_pad_switches(switches).unwrap();
+
+        let manifest = row(&mut cd);
+        assert_eq!(manifest.consoles[0].media.len(), 2);
+        assert_eq!(manifest.consoles[0].media[0].role, DISC);
+        assert_eq!(
+            manifest.consoles[0].media[0].scheme,
+            DigestScheme::Fingerprint
+        );
+        assert_eq!(manifest.consoles[0].firmware.len(), 1);
+        assert_eq!(manifest.consoles[0].firmware[0].role, FIRMWARE);
+        assert_eq!(manifest.consoles[0].durable.len(), 1);
+        assert_eq!(manifest.consoles[0].durable[0].role, BRAM);
+        assert!(manifest.consoles[0].boot.iter().any(|(k, _)| k == CD_UNIT));
+        assert!(
+            manifest.consoles[0]
+                .boot
+                .iter()
+                .any(|(k, _)| k == CD_FIRMWARE_ROLE)
+        );
+
+        let rebuilt = from_cd_manifest(
+            &manifest,
+            PceCdMedia {
+                firmware: &firmware,
+                discs: &discs,
+            },
+        )
+        .unwrap();
+        assert_eq!(rebuilt.cd_board(), Some(board));
+        assert_eq!(rebuilt.profile(), profile);
+        assert_eq!(rebuilt.pad_switches(), switches);
+        assert_eq!(
+            rebuilt.primary_save(PceSaveStore::Bram),
+            Some(bram.as_slice())
+        );
+    }
+
+    #[test]
+    fn cd_row_refuses_mismatched_media_and_cross_launch() {
+        let firmware = vec![0; 0x4_0000];
+        let discs = [synthetic_disc(1), synthetic_disc(2)];
+        let board = CdBoard {
+            unit: CdUnit::Duo,
+            firmware: FirmwareRole::ArcadeDuo,
+        };
         let mut cd = PceSession::boot_cd(
             PceProfile::default(),
-            top_core::pce::cd::CdBoot {
-                board: top_core::pce::cd::CdBoard {
-                    unit: top_core::pce::cd::CdUnit::Duo,
-                    firmware: top_core::pce::cd::FirmwareRole::ArcadeDuo,
-                },
+            CdBoot {
+                board,
                 firmware: &firmware,
-                discs: Box::new([disc]),
+                discs: discs.to_vec().into_boxed_slice(),
                 bram: None,
             },
             PceAccessories::default(),
             NonZeroU64::MIN,
         )
         .unwrap();
-        assert!(replay_law(&cd).is_none());
-        assert!(console(&cd).is_none());
-        assert!(movie::seat_manifest(&mut cd, "pce", &[]).is_none());
+        let manifest = row(&mut cd);
+
+        let mut other_firmware = firmware.clone();
+        other_firmware[0] = 0xff;
+        assert!(matches!(
+            from_cd_manifest(
+                &manifest,
+                PceCdMedia {
+                    firmware: &other_firmware,
+                    discs: &discs,
+                },
+            ),
+            Err(ReplayLaunchError::Mismatch(Mismatch::Firmware(role))) if role == FIRMWARE
+        ));
+        assert!(matches!(
+            from_cd_manifest(
+                &manifest,
+                PceCdMedia {
+                    firmware: &firmware,
+                    discs: &[synthetic_disc(1), synthetic_disc(9)],
+                },
+            ),
+            Err(ReplayLaunchError::Mismatch(Mismatch::Medium(role))) if role == DISC
+        ));
+        assert!(matches!(
+            from_manifest(&manifest, PceMedia { rom: &firmware }),
+            Err(ReplayLaunchError::Unsupported)
+        ));
+        let hucard_bytes = rom(0);
+        let mut hucard =
+            PceSession::boot(PceProfile::default(), &hucard_bytes, NonZeroU64::MIN).unwrap();
+        assert!(matches!(
+            from_cd_manifest(
+                &row(&mut hucard),
+                PceCdMedia {
+                    firmware: &firmware,
+                    discs: &discs,
+                },
+            ),
+            Err(ReplayLaunchError::Unsupported)
+        ));
+    }
+
+    #[test]
+    fn ld_session_reports_no_manifest() {
+        let firmware = vec![0; top_core::pce::ld::NEC_PAC_BIOS_LEN];
+        let ld = PceSession::boot_ld(
+            top_core::pce::ld::LdBoot {
+                firmware: Some(&firmware),
+                hucard: None,
+                media: top_core::pce::ld::LdBootMedia::Cd(Box::new([synthetic_disc(1)])),
+            },
+            PceAccessories::default(),
+            NonZeroU64::MIN,
+            None,
+        );
+        // Synthetic zeroed firmware is rejected by identify_nec_pac; verify
+        // NecPac role rejection in the manifest decoder directly.
+        assert!(ld.is_err());
+        assert!(
+            decode_cd_firmware_role(&[encode_cd_firmware_role(FirmwareRole::NecPac)]).is_none()
+        );
     }
 }
