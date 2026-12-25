@@ -1696,7 +1696,7 @@ fn library_grid_renders_aligned_tile_metadata_in_the_real_shell() {
     assert!(band(untested, design::DARK.muted.to_array(), true).is_empty());
     let right_tile = grid.node(Role::Button, untested).1.bounds().unwrap();
     let refresh = grid
-        .node(Role::Button, "Refresh library")
+        .node(Role::Button, "Refresh library and clear the search")
         .1
         .bounds()
         .unwrap();

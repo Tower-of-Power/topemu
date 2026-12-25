@@ -612,7 +612,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             || launch::tdo::game_key(&key)
             || launch::pcfx::game_key(&key)
             || launch::psx::game_key(&key)
-            || launch::a8::console_key(&key)
+            || top_runtime::content_key::is_a8_console(&key)
             || launch::mld::is_game_key(&key)
             || launch::jag::cd_game_key(&key)
             || self

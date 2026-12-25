@@ -268,6 +268,20 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             // game, so the running console lets go of it first.
             self.close()?;
         }
+        let locks_saves = self
+            .families
+            .iter()
+            .any(|(family, runtime)| *family == staged.family && !runtime.saves().is_empty());
+        if locks_saves
+            && self
+                .game
+                .as_ref()
+                .is_some_and(|game| game.files.save == staged.files.save)
+        {
+            // The same save again: a declared one belongs to one console at a
+            // time (ADR-0070 O4).
+            self.close()?;
+        }
         if staged.psx_titles().is_some()
             && self.game.as_ref().is_some_and(|game| {
                 game.cd
@@ -889,6 +903,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.game = Some(running);
         self.read_watch_list();
         if tdo {
+            self.refresh_tdo_title();
             let _systems = trace.step("update_library_systems");
             self.update_library_systems();
         }

@@ -72,6 +72,37 @@ pub(crate) fn has_a78_header(input: &str) -> bool {
         })
 }
 
+/// Check that a cartridge import can interpret segment offsets in one file.
+pub(crate) fn check_cart_output(input: &str) -> Result<(), String> {
+    let mut output = None;
+    for (index, record) in input.lines().enumerate() {
+        let Some(segment) = record.strip_prefix("seg\t") else {
+            continue;
+        };
+        let pairs = fields(segment);
+        let Some(offset) = get(&pairs, "ooffs") else {
+            continue;
+        };
+        let line = index + 1;
+        if number_of(offset).is_none() {
+            return Err(format!("line {line}: invalid segment output offset"));
+        }
+        if let Some(name) = get(&pairs, "oname") {
+            let name =
+                text(name).ok_or_else(|| format!("line {line}: invalid segment output name"))?;
+            if output
+                .replace(name)
+                .is_some_and(|previous| previous != name)
+            {
+                return Err(format!(
+                    "line {line}: debug info describes multiple output files"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn number_of(value: &str) -> Option<u32> {
     match value
         .strip_prefix("0x")

@@ -705,10 +705,11 @@ impl Media {
     }
 
     pub fn content_sha1(&self) -> Option<String> {
-        self.discs
-            .first()
-            .and_then(|disc| disc.sha1)
-            .map(|hash| hex(&hash))
+        self.content_sha1_bytes().map(|hash| hex(&hash))
+    }
+
+    pub fn content_sha1_bytes(&self) -> Option<[u8; 20]> {
+        self.discs.first().and_then(|disc| disc.sha1)
     }
 }
 

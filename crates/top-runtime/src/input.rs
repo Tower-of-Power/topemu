@@ -185,9 +185,6 @@ pub enum Layout {
     Jaguar,
     /// Game.com: D-pad, A to D, Menu, Pause, Sound and Power.
     Gamecom,
-    /// Atari XEGS: the joystick and its trigger, a second paddle button, and
-    /// the console's Start, Select, Option and Reset.
-    Atari8Bit,
     /// Odyssey² and Videopac: two joysticks with one button. The keyboard is a
     /// device profile.
     Odyssey2,
@@ -214,7 +211,6 @@ impl Layout {
         Self::Atari5200,
         Self::Jaguar,
         Self::Gamecom,
-        Self::Atari8Bit,
         Self::Odyssey2,
     ];
 
@@ -254,7 +250,6 @@ impl Layout {
             Self::Atari5200 => ("a52_bindings", "game_a52_bindings"),
             Self::Jaguar => ("jag_bindings", "game_jag_bindings"),
             Self::Gamecom => ("gamecom_bindings", "game_gamecom_bindings"),
-            Self::Atari8Bit => ("a8_bindings", "game_a8_bindings"),
             Self::Odyssey2 => ("odyssey2_bindings", "game_odyssey2_bindings"),
         }
     }
@@ -292,9 +287,6 @@ impl Layout {
         }
         if self == Self::Jaguar {
             return default_jag_bindings();
-        }
-        if self == Self::Atari8Bit {
-            return default_a8_bindings();
         }
         if self == Self::Odyssey2 {
             return default_odyssey2_bindings();
@@ -750,43 +742,6 @@ pub(crate) fn default_a52_bindings() -> Vec<Binding> {
     }
     bindings.push(Binding::new(Control::Key(0x28), Port::One, Button::Start));
     bindings.push(Binding::new(Control::Key(0x13), Port::One, Button::Select));
-    bindings
-}
-
-/// Atari XEGS rows: the stick, the trigger on `B`, the second paddle button
-/// on `A`, and the console's Start on `Start`, Select on `Select`, Option on
-/// `X` and Reset on `R`. Reset has no default, so that a stray press cannot
-/// restart the game; its hotkey presses it.
-pub(crate) fn default_a8_bindings() -> Vec<Binding> {
-    let buttons = [
-        Button::Up,
-        Button::Down,
-        Button::Left,
-        Button::Right,
-        Button::B,
-        Button::A,
-    ];
-    let mut bindings = Vec::new();
-    for (slot, port, keys) in [
-        (0, Port::One, [0x52, 0x51, 0x50, 0x4f, 0x04, 0x16]),
-        (1, Port::Two, [0x0c, 0x0e, 0x0d, 0x0f, 0x11, 0x10]),
-    ] {
-        for (button, key) in buttons.into_iter().zip(keys) {
-            bindings.push(Binding::new(Control::Gamepad(slot, button), port, button));
-            bindings.push(Binding::new(Control::Key(key), port, button));
-        }
-        for button in [Button::Start, Button::Select, Button::X] {
-            bindings.push(Binding::new(Control::Gamepad(slot, button), port, button));
-        }
-    }
-    // Enter, R and O.
-    for (key, button) in [
-        (0x28, Button::Start),
-        (0x15, Button::Select),
-        (0x12, Button::X),
-    ] {
-        bindings.push(Binding::new(Control::Key(key), Port::One, button));
-    }
     bindings
 }
 
@@ -1544,7 +1499,12 @@ impl Input {
     ) -> Result<(), EventError> {
         self.observe_devices(devices);
         if !self.declared.is_empty() {
-            return self.latch_declared(field, cut, push);
+            let console = self.sample_a8_keyboard(cut, &mut push)?;
+            return self.latch_declared(field, cut, push, |path, sample, changed| {
+                console
+                    .filter(|_| path == top_host_api::DevicePath::CONSOLE)
+                    .map_or(changed, |console| console.sample(sample))
+            });
         }
         if let Some((seats, seat_bindings)) = &self.seat_bindings {
             let count = usize::from(*seats).min(8);
@@ -1602,9 +1562,6 @@ impl Input {
         }
         if self.layout == Layout::Jaguar {
             return self.latch_jaguar(field, cut, devices, push);
-        }
-        if self.layout == Layout::Atari8Bit {
-            return self.latch_a8(field, cut, devices, push);
         }
         if self.layout == Layout::Odyssey2 {
             return self.latch_odyssey2(field, cut, push);

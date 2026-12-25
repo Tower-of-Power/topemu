@@ -372,6 +372,10 @@ shell-menu-toolbar-fullscreen = En pantalla completa aparece siempre junto a la 
 shell-menu-cheats = Trucos
 # Context: View menu check item, Developer view only, that shows or hides the performance panel. Room: ~16 characters.
 shell-menu-performance = Rendimiento
+# Context: Game menu submenu for local link cable sessions.
+shell-menu-link-consoles = Conectar consolas
+# Context: Command palette action. $console is the console name. Room: ~30 characters.
+shell-palette-link-console = Conectar { $console }
 # Context: Game menu item that links two Game Gears by their link cable, each with a cartridge. Room: ~24 characters.
 shell-menu-link-game-gears = Conectar dos Game Gear
 # Context: Game menu submenu while two Game Gears are linked: which one's sound plays. Room: ~16 characters.
@@ -2983,8 +2987,6 @@ debug-jag-fault-jag-eeprom-protected = Un comando de programación llegó a una 
 
 ## Game Boy Advance link desk (ADR-0034 D14).
 
-# Context: Library button: opens the desk that links two to four Game Boy Advances.
-gba-link-open = Conectar Game Boy Advance…
 # Context: Heading of the Game Boy Advance link desk.
 gba-link-title = Conexión Game Boy Advance
 # Context: Button: leave the link desk.

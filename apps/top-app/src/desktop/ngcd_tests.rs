@@ -67,7 +67,7 @@ fn write_opera_test_label(sector: &mut [u8; 2048], total_blocks: u32, root_block
     sector[0x00] = operafs::LABEL_RECORD_TYPE;
     sector[0x01..0x06].copy_from_slice(&operafs::LABEL_SYNC);
     sector[0x06] = operafs::LABEL_VERSION;
-    sector[0x28..0x2E].copy_from_slice(b"APP3DO");
+    sector[0x28..0x2E].copy_from_slice(b"CD-ROM");
     sector[0x48..0x4C].copy_from_slice(&0x003D_0003_u32.to_be_bytes());
     sector[0x4C..0x50].copy_from_slice(&operafs::VOLUME_BLOCK_BYTES.to_be_bytes());
     sector[0x50..0x54].copy_from_slice(&total_blocks.to_be_bytes());
@@ -95,6 +95,12 @@ fn tdo_and_three_way_ambiguity_surface_cleanly_in_library_and_open() {
     write_opera_test_label(&mut tdo_sectors[0], 16, 1);
     write_opera_empty_root(&mut tdo_sectors[1]);
     let tdo_iso = write(&scratch.0, "Opera.iso", tdo_sectors.as_flattened());
+    write(&scratch.0, "track.bin", tdo_sectors.as_flattened());
+    let tdo_cue = write(
+        &scratch.0,
+        "Second Opera.cue",
+        b"FILE \"track.bin\" BINARY\nTRACK 01 MODE1/2048\nINDEX 01 00:00:00\n",
+    );
 
     let mut triple_sectors = boot_volume::boot_volume();
     triple_sectors.resize(240, [0u8; 2048]);
@@ -126,12 +132,16 @@ fn tdo_and_three_way_ambiguity_surface_cleanly_in_library_and_open() {
         Some(top_ui::game_list::System::Tdo)
     );
     assert!(tdo_refusal.problem.summary.contains("3DO System ROM1"));
-    let row = scan
-        .games
-        .iter()
-        .find(|row| row.source.path == tdo_iso)
-        .unwrap();
-    assert_eq!(row.title(), "APP3DO");
+    for (path, title) in [(&tdo_iso, "Opera"), (&tdo_cue, "Second Opera")] {
+        let row = scan
+            .games
+            .iter()
+            .find(|row| &row.source.path == path)
+            .unwrap();
+        assert_eq!(row.disc, Some(ListedDisc::Tdo));
+        assert_eq!(row.title(), title);
+        assert_eq!(row.details.header_name.as_deref(), Some("CD-ROM"));
+    }
     let game_key = tdo_refusal.key.as_deref().unwrap();
     assert!(crate::launch::tdo::game_key(game_key));
     let probe = crate::launch::ngcd::probe(
