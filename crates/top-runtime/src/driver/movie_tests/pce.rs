@@ -16,8 +16,8 @@ const I_HOST_BIT: u16 = 1 << 8;
 const II_HOST_BIT: u16 = 1 << 0;
 const RUN_HOST_BIT: u16 = 1 << 3;
 
-/// A small synthetic `HuCard` ROM that maps I/O and WRAM and folds joypad
-/// reads into `$2000`.
+/// A small synthetic `HuCard` ROM that maps I/O and WRAM and latches pressed
+/// joypad buttons into `$2000`.
 fn reader_rom(fill: u8) -> Vec<u8> {
     let mut rom = vec![fill; 0x2000];
     let program = [
@@ -25,10 +25,12 @@ fn reader_rom(fill: u8) -> Vec<u8> {
         0x53, 0x04, // TAM #$04 (I/O at $4000-$5FFF)
         0xa9, 0xf8, // LDA #$F8
         0x53, 0x02, // TAM #$02 (WRAM at $2000-$3FFF)
-        0xad, 0x00, 0x50, // LDA $5000 (joypad)
-        0x4d, 0x00, 0x20, // EOR $2000
+        0x9c, 0x00, 0x20, // STZ $2000
+        0xad, 0x00, 0x50, // LDA $5000 (joypad, active low)
+        0x49, 0xff, // EOR #$FF (active high)
+        0x0d, 0x00, 0x20, // ORA $2000
         0x8d, 0x00, 0x20, // STA $2000
-        0x4c, 0x08, 0xe0, // JMP $E008
+        0x4c, 0x0b, 0xe0, // JMP $E00B
     ];
     rom[..program.len()].copy_from_slice(&program);
     rom[0x1ffe..].copy_from_slice(&0xe000u16.to_le_bytes());
@@ -264,10 +266,12 @@ fn power_on_recording_replays_and_rejects_mutants() {
         let session = from_movie(&movie, PceMedia { rom: &rom }).unwrap();
         let mut player = rig(&clock, session, None);
         player.play(&movie).unwrap();
-        assert!(matches!(
-            player.paused_by(),
-            MovieEvent::Diverged(divergence) if divergence.at.turns == 12
-        ));
+        match player.paused_by() {
+            MovieEvent::Diverged(divergence) => {
+                assert_eq!(divergence.at.turns, 12, "mutant {mutant:?}");
+            }
+            other => panic!("mutant {mutant:?}: expected divergence at turn 12, got {other:?}"),
+        }
     }
 }
 

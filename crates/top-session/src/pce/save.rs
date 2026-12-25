@@ -177,6 +177,9 @@ impl PceSession {
         }
         self.import_save(store, bytes)?;
         self.saves[store as usize] = Some(Store::new(bytes));
+        if self.cut().edge == 0 {
+            self.initial_saves[store as usize] = Some(bytes.to_vec());
+        }
         Ok(())
     }
 
