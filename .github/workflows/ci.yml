@@ -11,11 +11,14 @@ name: Checks
 #   cases apart: it is the one check to require.
 # - A pull request is checked on one platform, Linux x86-64. The other targets,
 #   macOS and Windows are checked for a release tag.
+# - A draft runs only the lints and clippy. Its last job has another name, so
+#   a draft never has a `gate`, not even a skipped one, which would count as passed.
 # - Only runs of `main` save a cache. A pull request reads them.
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
+    # `closed` runs no job. It only cancels what still runs for the pull request.
+    types: [opened, synchronize, reopened, ready_for_review, closed]
   merge_group:
   push:
     branches: [main]
@@ -29,7 +32,8 @@ permissions:
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   # On main a run in progress finishes and saves its cache; the newest push waits.
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  # The `closed` event of a merged pull request has main as its ref.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -49,6 +53,7 @@ env:
 jobs:
   prepare:
     name: prepare
+    if: github.event.action != 'closed'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
@@ -127,6 +132,7 @@ jobs:
 
   fast:
     name: format, lints and locks
+    if: github.event.action != 'closed'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -212,7 +218,7 @@ jobs:
   build-tests:
     name: build the tests
     needs: prepare
-    if: needs.prepare.outputs.code == 'true'
+    if: needs.prepare.outputs.code == 'true' && !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -413,21 +419,25 @@ jobs:
             echo "::warning::A quarantined test failed. It does not block; see tools/ci/quarantine.txt."
 
   gate:
-    name: gate
+    name: ${{ github.event.pull_request.draft && 'draft, tests not run' || 'gate' }}
     needs: [prepare, fast, clippy, build-tests, tests-1, tests-2, tests-3, tests-4, tests-5, tests-6, programs]
-    if: always()
+    if: always() && github.event.action != 'closed'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Every blocking job passed, or had nothing to check
         env:
           CODE: ${{ needs.prepare.outputs.code }}
+          DRAFT: ${{ github.event.pull_request.draft || false }}
           RESULTS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.value.result)\t\(.key)"' <<<"$RESULTS"
-          jq -e --arg code "$CODE" '
+          if [[ $DRAFT == true ]]; then
+            echo "Draft: the tests did not run. Mark the pull request as ready to run them." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          jq -e --arg code "$CODE" --arg draft "$DRAFT" '
             .prepare.result == "success" and .fast.result == "success" and
-            all(.[]; .result == "success" or (.result == "skipped" and $code == "false"))
+            all(.[]; .result == "success" or (.result == "skipped" and ($code == "false" or $draft == "true")))
           ' <<<"$RESULTS"
 
   # Releases only: the owner's rule is one platform, Linux x86-64, for a pull request.
