@@ -825,6 +825,12 @@ shell-chip-accuracy-workarounds-description = 実機での測定がまだ必要�
 shell-chip-idle-description = 実行中のゲームはありません。
 # Context: Status line chip, Developer view, with no game running. Room: ~10 characters.
 shell-chip-ready = 準備完了
+# Context: Status line chip on a console whose games start with buttons on its own case. It must be true at any moment, so it does not say that the console waits. $buttons lists them with the key that presses each, as in "Time (1): A · Start (4): Enter". Choosing the chip opens the Console controls window. Room: ~50 characters besides the list.
+shell-chip-start-buttons = 本体のボタン: { $buttons }
+# Context: The same chip in a narrow window. Room: ~24 characters.
+shell-chip-start-buttons-short = 本体のボタン
+# Context: Description of that chip. "Console controls" is the window of console-panel-title. Room: two sentences.
+shell-chip-start-buttons-description = この本体は、本体のボタンでゲームを開始します。選択すると「本体のスイッチ」が開き、割り当てを確認したり、マウスで押したりできます。
 # Context: Status line chip while the game is paused. Room: ~10 characters.
 shell-chip-paused = 一時停止中
 # Context: Description of the Paused chip. Room: one sentence.
@@ -2342,8 +2348,12 @@ console-panel-off = オフ
 console-panel-center = 中央
 # Context: Console controls window, accessible name of "Center". $control is the knob. Read by screen readers only.
 console-panel-center-for = { $control }を中央に戻す
+# Context: One button in the list of shell-chip-start-buttons. $button is its name on the console, $key the key or controller button that presses it. Room: ~16 characters.
+console-panel-button-key = { $button }: { $key }
 # Context: Console controls window, help for players using a gamepad. South and East are button positions. Room: two lines.
 console-panel-pad-hint = 上下で選び、左右で変更します。下のボタンは切り替え、または中央に戻します。右のボタンで閉じます。
+# Context: Same help when the window has only buttons to press. Room: two lines.
+console-panel-pad-hint-buttons = 上下で選びます。下のボタンで押し、右のボタンで閉じます。
 # Context: Console controls window, while a recorded movie plays. Room: one line.
 console-panel-movie = 再生中の記録がこれらを操作しています。
 # Context: Joystick calibration, step 1. Room: two lines.

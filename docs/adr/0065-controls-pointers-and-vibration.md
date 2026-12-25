@@ -178,6 +178,7 @@ pub enum Rest {
 
 pub enum Hint {
     Pad(u8),                          // a libretro joypad id, 0 to 15
+    Starts(u8),                       // the same, on the case: needed to start a game
     SecondPad(Direction),
     Stick { index: u8, axis: Axis },  // the two axes of one index are a pair
     Trigger(Side),
@@ -634,6 +635,20 @@ Note of 2026-12-24, on step 4b:
   in a socket is in it since step 9.
 - The Controllers screen of the living room has no **Adjust**. The settings
   window has it.
+
+Note of 2026-12-25, on buttons of the case (#4456). Some consoles choose and
+start a game with momentary buttons on the case, as the Channel F does. Their
+rows have `Hint::Starts(id)`: the defaults of `Hint::Pad(id)`, and the fact that
+a player needs the button before a game runs. The desktop reads nothing else.
+When a row of the case has it, the Console controls window also has the
+momentary buttons of the case, each with what presses it on the host, if any,
+and `Command::SetControl` with a value other than 0 presses one for four fields.
+The event is that of any other press, so a movie holds it. A chip in the status
+bar names the start buttons from the start of a game until the player has
+pressed one and then moves a controller. It says what the console has, not that
+it waits for one, and nothing is drawn over the game. It is not in fullscreen or
+in the living room, which have no status bar: there the window is in the quick
+menu.
 
 Note of 2026-12-25, on the strength of vibration. The Controls page has a slider
 and a **Test** button in the section of a device with a motor, and in that of a

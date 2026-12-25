@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Two windows over the declared controls (ADR-0065 §11): the adjustments of
-//! one analog control, and the switches and knobs of the running machine.
+//! one analog control, and the controls on the case of the running machine. The
+//! status bar names the buttons there that start a game.
 //!
 //! The first edits the stored sources of the page that it was opened from. The
 //! second stores nothing: it moves the control in the machine.
@@ -20,12 +21,14 @@ use top_ui::{
     adjust::{Adjust, AdjustAction, AdjustModel},
     calibration::{Calibration, CalibrationAction, CalibrationModel},
     console_panel::{ConsoleAction, ConsoleLevel, ConsolePanel, ConsoleRow},
+    game_list::GameId,
     shell::ShellCommand,
 };
 
 use super::{
     ControlKind, Desktop, DeviceControls, DevicePath, HostSource, InputProvider, PortDecl, Scope,
-    Section, Side, control_name, edit, option_key, order, plugged, sources, stored, t,
+    Section, Side, at_desk, control_name, edit, names, option_key, order, plugged, sources, stored,
+    t,
 };
 
 /// How far a stick is from its rest when it is being moved. The interface
@@ -115,10 +118,52 @@ impl Adjusting {
     }
 }
 
-/// The switches and knobs that a panel shows, by port and then the console.
+/// What presses each control of the console, in declaration order.
+type Presses = Vec<Vec<HostSource>>;
+
+/// How far the player is with the buttons of the case that start a game. The
+/// status bar names them until the player has pressed one and then moves a
+/// controller: a console asks for several of them in a row.
+#[derive(Default)]
+pub(in crate::desktop) struct StartHint {
+    game: Option<GameId>,
+    pressed: bool,
+    played: bool,
+}
+
+impl StartHint {
+    /// Take the levels of a pass. `start` has the action bits of the buttons.
+    fn observe(&mut self, game: GameId, start: u32, ports: &PortStatus) {
+        if self.game != Some(game) {
+            *self = Self {
+                game: Some(game),
+                ..Self::default()
+            };
+        }
+        let console = ports.levels(DevicePath::CONSOLE);
+        self.pressed |= console.is_some_and(|levels| levels.actions & start != 0);
+        self.played |= self.pressed
+            && (0..)
+                .map_while(|port| ports.levels.get(port))
+                .flatten()
+                .any(|levels| levels.actions != 0);
+    }
+}
+
+/// Whether the case has buttons that a player needs before a game runs
+/// ([`Hint::Starts`]).
+fn starts(controls: &DeviceControls) -> bool {
+    let mut all = controls.controls.iter();
+    all.any(|control| matches!(control.hint, Hint::Starts(_)))
+}
+
+/// The controls that a panel shows, by port and then the console. Every
+/// momentary button of the case is there when one of them [`starts`] a game.
+/// `presses` has what presses each.
 pub(in crate::desktop) fn console_rows(
     ports: &'static [PortDecl],
     status: &PortStatus,
+    presses: &[Vec<HostSource>],
 ) -> Vec<ConsoleRow> {
     let mut places: Vec<_> = ports.iter().collect();
     places.sort_by_key(|port| order(port.path));
@@ -131,9 +176,22 @@ pub(in crate::desktop) fn console_rows(
         else {
             continue;
         };
-        for control in controls.controls {
+        for (place, control) in controls.controls.iter().enumerate() {
             let console = port.path == DevicePath::CONSOLE;
+            let mut sources = String::new();
             let (level, value) = match control.kind {
+                ControlKind::Action {
+                    bit,
+                    latching: false,
+                } if console && starts(controls) => {
+                    let way = edit::ways(control.kind)[0];
+                    let by = presses.get(place).and_then(|by| names(by, way, |_| true));
+                    sources = by.unwrap_or_default();
+                    (
+                        ConsoleLevel::Button,
+                        i32::from(levels.actions & (1 << bit) != 0),
+                    )
+                }
                 ControlKind::Action {
                     bit,
                     latching: true,
@@ -168,6 +226,7 @@ pub(in crate::desktop) fn console_rows(
                 },
                 level,
                 value,
+                sources,
             });
         }
     }
@@ -446,9 +505,64 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         else {
             return Vec::new();
         };
+        let presses = self.start_case().map(|(_, presses)| presses);
         top_i18n::with_locale(self.bridge.locale(), || {
-            console_rows(family.ports(), &game.core.runtime.status().ports)
+            let status = game.core.runtime.status().ports;
+            console_rows(family.ports(), &status, &presses.unwrap_or_default())
         })
+    }
+
+    /// The controls on the case of the running console and what presses them,
+    /// when some of them [`starts`] a game.
+    fn start_case(&self) -> Option<(&'static DeviceControls, Presses)> {
+        let game = self.game.as_ref().filter(|game| game.hosted.is_none())?;
+        let mut families = self.families.iter();
+        let (_, family) = families.find(|(family, _)| *family == game.family)?;
+        let mut ports = family.ports().iter();
+        let case = ports.find(|port| port.path == DevicePath::CONSOLE)?;
+        let mut devices = case.devices.iter().filter_map(|device| device.controls);
+        let controls = devices.find(|controls| starts(controls))?;
+        let mut sources = self.running_sources().into_iter();
+        let (_, presses) = sources.find(|(path, _)| *path == case.path)?;
+        Some((controls, presses))
+    }
+
+    /// The buttons of the case that start a game, each with the key that
+    /// presses it, or with the controller button when it has no key. `None`
+    /// once the player has used them, and on a console without such buttons.
+    pub(in crate::desktop) fn start_buttons(&mut self) -> Option<String> {
+        if self.movie_plays() {
+            return None;
+        }
+        let (controls, presses) = self.start_case()?;
+        let game = self.game.as_ref()?;
+        let mut buttons: Vec<_> = controls.controls.iter().zip(&presses).collect();
+        buttons.retain(|(control, _)| matches!(control.hint, Hint::Starts(_)));
+        let start = buttons.iter().fold(0, |bits, (control, _)| {
+            let ControlKind::Action { bit, .. } = control.kind else {
+                return bits;
+            };
+            bits | 1 << bit
+        });
+        let (id, ports) = (game.id, game.core.runtime.status().ports);
+        self.start_hint.observe(id, start, &ports);
+        if self.start_hint.played {
+            return None;
+        }
+        Some(top_i18n::with_locale(self.bridge.locale(), || {
+            let buttons: Vec<_> = buttons
+                .into_iter()
+                .map(|(control, by)| {
+                    let name = control_name(controls, control);
+                    let way = edit::ways(control.kind)[0];
+                    match names(by, way, at_desk).or_else(|| names(by, way, |_| true)) {
+                        Some(by) => t!("console-panel-button-key", button = name, key = by),
+                        None => name,
+                    }
+                })
+                .collect();
+            buttons.join(" · ")
+        }))
     }
 
     /// Whether a movie sets the controls.
@@ -480,5 +594,40 @@ pub(in crate::desktop) fn console_command(panel: &mut ConsolePanel, command: &Sh
         ShellCommand::ToggleConsolePanel => panel.open(false),
         ShellCommand::OpenConsolePanelForPad => panel.open(true),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use top_host_api::controls::DeviceInput;
+
+    use super::*;
+
+    #[test]
+    fn the_start_buttons_are_named_until_a_controller_plays() {
+        let on = |actions| {
+            Some(DeviceInput {
+                actions,
+                ..DeviceInput::default()
+            })
+        };
+        let mut hint = StartHint::default();
+        let mut pass = |game, console, hand| {
+            let mut ports = PortStatus {
+                console: on(console),
+                ..PortStatus::default()
+            };
+            ports.levels[1] = on(hand);
+            hint.observe(GameId(game), 0b110, &ports);
+            hint.played
+        };
+        assert!(!pass(1, 0, 1), "a controller starts nothing");
+        assert!(!pass(1, 1, 0), "another button of the case");
+        assert!(!pass(1, 0, 1));
+        assert!(!pass(1, 2, 0), "it may ask for another one");
+        assert!(!pass(1, 0, 0));
+        assert!(pass(1, 0, 1));
+        assert!(pass(1, 0, 0), "it stays away");
+        assert!(!pass(2, 0, 0), "another game asks again");
     }
 }

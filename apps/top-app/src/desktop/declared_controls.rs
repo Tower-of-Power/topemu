@@ -47,7 +47,7 @@ mod panels;
 mod vibration;
 #[cfg(test)]
 pub(super) use panels::{AdjustActions, console_rows};
-pub(super) use panels::{Adjusting, console_command};
+pub(super) use panels::{Adjusting, StartHint, console_command};
 
 /// The picker names its ports by reference.
 static SECTIONS: [usize; 8] = [0, 1, 2, 3, 4, 5, 6, 7];

@@ -883,7 +883,7 @@ fn the_console_panel_has_what_stays() {
     use top_ui::console_panel::ConsoleLevel;
     let mut status = top_runtime::PortStatus::default();
     let rows = |status: &top_runtime::PortStatus| {
-        declared_controls::console_rows(declared_double::PORTS, status)
+        declared_controls::console_rows(declared_double::PORTS, status, &[])
     };
     assert_eq!(rows(&status), [], "the machine reports no levels");
     let mut levels = DeviceInput::default();
