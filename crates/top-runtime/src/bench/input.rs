@@ -16,14 +16,14 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-use top_host_api::{GunInput, HostEvent, Time, TrackballInput};
+use top_host_api::{GunInput, HostEvent, Level, Time, TrackballInput};
 use top_workbench::{InputRouter, SeatIndex};
 
 use crate::{
     gba_sensors::GbaSensorSample,
     input::{
-        A8Observed, A7800Observed, Control, ControlChange, Declared, HOST_BUTTONS, Input,
-        InputProvider, Sticks, Triggers, apply_change,
+        A8Observed, A7800Observed, Control, ControlChange, Declared, HOST_BUTTONS, HostRumble,
+        Input, InputProvider, Sticks, Triggers, apply_change,
     },
 };
 
@@ -206,6 +206,19 @@ impl Controls {
         if let Some(input) = self.seats.get_mut(seat).and_then(|s| s.input.as_mut()) {
             update(input);
         }
+    }
+
+    /// The motors of the seat's machine on the controllers of its players.
+    pub(super) fn rumble(&self, seat: usize, levels: &[Level]) -> HostRumble {
+        let index = u8::try_from(seat).map(SeatIndex);
+        let input = self.seats.get(seat).and_then(|seat| seat.input.as_ref());
+        let (Ok(index), Some(input)) = (index, input) else {
+            return HostRumble::default();
+        };
+        let routes = self.router.sources(index);
+        input
+            .rumble(levels)
+            .routed(routes.map(|(player, port, _)| (player, port)))
     }
 
     /// The seat's machine jumped to another state.

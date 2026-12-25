@@ -187,6 +187,26 @@ pub enum HostSource {
     Axis(AxisBinding),
 }
 
+impl HostSource {
+    /// The host controller that it reads.
+    fn slot(self) -> Option<u8> {
+        match self {
+            Self::Control(control) => control.slot(),
+            Self::Axis(binding) => match binding.source {
+                AxisSource::Stick { slot, .. } | AxisSource::Trigger { slot, .. } => Some(slot),
+                AxisSource::Controls { low, high } => {
+                    [low, high].into_iter().flatten().find_map(Control::slot)
+                }
+                AxisSource::None
+                | AxisSource::Mouse(_)
+                | AxisSource::MouseButton(_)
+                | AxisSource::PointerLight
+                | AxisSource::PointerPress => None,
+            },
+        }
+    }
+}
+
 /// The settings name of one declared control.
 #[must_use]
 pub fn option_key(path: DevicePath, device: &str, control: &str) -> String {
@@ -849,6 +869,15 @@ impl Device {
             .collect();
     }
 
+    /// The host controller that plays the device: the first one that a control
+    /// has.
+    fn controller(&self) -> Option<u8> {
+        self.lines
+            .iter()
+            .flatten()
+            .find_map(|line| line.source.slot())
+    }
+
     /// Take the positions the machine holds.
     fn recall(&mut self, state: Option<DeviceInput>) {
         self.stale = false;
@@ -1110,6 +1139,19 @@ impl State {
     /// Whether a device has keys.
     pub(super) fn has_keys(&self) -> bool {
         !self.keys.is_empty()
+    }
+
+    /// The host controller of the device at `at`. A unit without controls has
+    /// the one of the device that holds it. `None` when no device there has
+    /// controls, and `Some(None)` when its player has no controller.
+    pub(super) fn controller(&self, at: DevicePath) -> Option<Option<u8>> {
+        std::iter::successors(Some(at), |&path| parent(path))
+            .find_map(|path| {
+                self.devices
+                    .iter()
+                    .find(|device| device.path == path && !device.lines.is_empty())
+            })
+            .map(Device::controller)
     }
 
     /// The machine moved without the player: read its positions again.
