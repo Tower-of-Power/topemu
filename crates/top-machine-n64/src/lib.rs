@@ -106,6 +106,7 @@ pub use top_n64::cartridge::SaveKind;
 pub use top_n64::clock::Standard;
 pub use top_n64::flash::Model as FlashModel;
 pub use top_n64::pif::Cic;
+pub use top_n64::save_table;
 pub use top_time::civil::CivilTime;
 
 /// Machine tag in saved states (ADR-0059 §3).

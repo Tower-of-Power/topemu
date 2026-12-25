@@ -8,7 +8,7 @@ use top_core::Play;
 use top_state::StateHash;
 
 use super::*;
-use crate::testing::{ANSWER, COPY, COUNTER, FRAME_BUFFER, ORANGE, Program, busy, video};
+use crate::testing::{ANSWER, COPY, COUNTER, FRAME_BUFFER, ORANGE, Program, SENT, busy, video};
 use crate::{Boot, CONNECTOR, Stopped, button};
 
 const PORT: DevicePath = DevicePath::port(0);
@@ -357,7 +357,7 @@ fn si_frame(program: &mut Program, sent: u32, answer: u32, frame: &[u8]) {
 
 #[test]
 fn cartridge_clock_reads_sets_and_survives_state_round_trip() {
-    use top_time::civil::Civil;
+    use top_time::civil::{Civil, CivilTime};
 
     let initial = CivilTime::from_civil(&Civil {
         year: 2024,

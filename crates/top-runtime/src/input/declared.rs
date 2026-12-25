@@ -187,6 +187,26 @@ pub enum HostSource {
     Axis(AxisBinding),
 }
 
+impl HostSource {
+    /// The host controller that it reads.
+    fn slot(self) -> Option<u8> {
+        match self {
+            Self::Control(control) => control.slot(),
+            Self::Axis(binding) => match binding.source {
+                AxisSource::Stick { slot, .. } | AxisSource::Trigger { slot, .. } => Some(slot),
+                AxisSource::Controls { low, high } => {
+                    [low, high].into_iter().flatten().find_map(Control::slot)
+                }
+                AxisSource::None
+                | AxisSource::Mouse(_)
+                | AxisSource::MouseButton(_)
+                | AxisSource::PointerLight
+                | AxisSource::PointerPress => None,
+            },
+        }
+    }
+}
+
 /// The settings name of one declared control.
 #[must_use]
 pub fn option_key(path: DevicePath, device: &str, control: &str) -> String {
@@ -674,6 +694,24 @@ struct Host<'a> {
     mouse: TrackballInput,
     probe: Probe,
     calibrations: &'a Calibrations,
+    controllers: Controllers,
+}
+
+/// The host controller in each slot. A route of the bench may put any
+/// controller in any slot, and the travel of a stick belongs to the controller.
+#[derive(Clone, Copy, Debug)]
+struct Controllers([u8; PADS]);
+
+impl Default for Controllers {
+    fn default() -> Self {
+        Self([0, 1, 2, 3])
+    }
+}
+
+impl Controllers {
+    fn of(self, slot: u8) -> u8 {
+        self.0.get(usize::from(slot)).copied().unwrap_or(slot)
+    }
 }
 
 impl Host<'_> {
@@ -708,7 +746,7 @@ impl Host<'_> {
                 };
                 let [x, y] = self
                     .calibrations
-                    .of(slot, stick)
+                    .of(self.controllers.of(slot), stick)
                     .shape(raw, binding.dead_zone);
                 let value = match axis {
                     Axis::X => x,
@@ -847,6 +885,15 @@ impl Device {
                     .collect()
             })
             .collect();
+    }
+
+    /// The host controller that plays the device: the first one that a control
+    /// has.
+    fn controller(&self) -> Option<u8> {
+        self.lines
+            .iter()
+            .flatten()
+            .find_map(|line| line.source.slot())
     }
 
     /// Take the positions the machine holds.
@@ -1088,6 +1135,7 @@ pub(super) struct State {
     bindings: DeclaredBindings,
     /// Set for one sample, when a device has a probe.
     probe: Option<Probe>,
+    controllers: Controllers,
 }
 
 impl State {
@@ -1110,6 +1158,19 @@ impl State {
     /// Whether a device has keys.
     pub(super) fn has_keys(&self) -> bool {
         !self.keys.is_empty()
+    }
+
+    /// The host controller of the device at `at`. A unit without controls has
+    /// the one of the device that holds it. `None` when no device is there, or
+    /// when its player has no controller.
+    pub(super) fn controller(&self, at: DevicePath) -> Option<u8> {
+        std::iter::successors(Some(at), |&path| parent(path))
+            .find_map(|path| {
+                self.devices
+                    .iter()
+                    .find(|device| device.path == path && !device.lines.is_empty())
+            })
+            .and_then(Device::controller)
     }
 
     /// The machine moved without the player: read its positions again.
@@ -1180,10 +1241,31 @@ impl State {
     }
 }
 
+/// Whether one of the devices measures the light of the picture.
+pub(crate) fn sees_picture(seen: &[Declared]) -> bool {
+    seen.iter()
+        .any(|device| device.controls.is_some_and(has_light_probe))
+}
+
 impl Input {
     /// The session's declared devices before the next sample.
     pub(crate) fn observe_declared(&mut self, seen: &[Declared]) {
         self.declared.observe(seen);
+    }
+
+    /// Name the host controller behind each slot that a route fills. The other
+    /// slots have the controller of their own number.
+    pub(crate) fn route_controllers(&mut self, routes: impl IntoIterator<Item = (usize, u8)>) {
+        let mut controllers = Controllers::default();
+        for (controller, slot) in routes {
+            if let (Some(place), Ok(controller)) = (
+                controllers.0.get_mut(usize::from(slot)),
+                u8::try_from(controller),
+            ) {
+                *place = controller;
+            }
+        }
+        self.declared.controllers = controllers;
     }
 
     /// Measure the light at the host pointer for the next sample, when a device
@@ -1243,6 +1325,7 @@ impl Input {
             mouse: self.provider.mouse(),
             probe: probe.unwrap_or_default(),
             calibrations: &self.declared.bindings.1,
+            controllers: self.declared.controllers,
         };
         let mut result = Ok(());
         for device in &mut self.declared.devices {
