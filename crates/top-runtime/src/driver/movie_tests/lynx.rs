@@ -28,18 +28,14 @@ use crate::launch::lynx::{
     from_link_movie, from_movie,
 };
 
-/// Polls `JOYSTICK` (`$FCB0`) and `SWITCHES` (`$FCB1`), folding both into DRAM
-/// `$80`/`$81` so `state_hash` depends on button values and timing.
+/// Latches the latest non-zero `JOYSTICK` (`$FCB0`) byte into `$80` so both
+/// dropped and reordered pad inputs persist in the final `state_hash` after
+/// the buttons are released.
 const PAD_READER: &[u8] = &[
     0xad, 0xb0, 0xfc, // LDA JOYSTICK ($FCB0)
-    0x18, // CLC
-    0x65, 0x80, // ADC $80
-    0x2a, // ROL A
+    0xf0, 0x02, // BEQ +2 (keep last non-zero)
     0x85, 0x80, // STA $80
-    0xad, 0xb1, 0xfc, // LDA SWITCHES ($FCB1)
-    0x45, 0x81, // EOR $81
-    0x85, 0x81, // STA $81
-    0x80, 0xee, // BRA $0200
+    0x80, 0xf7, // BRA $0200
 ];
 
 fn bll(code: &[u8]) -> Vec<u8> {
@@ -154,10 +150,13 @@ fn lynx_power_on_movie_roundtrips_and_checks_mutants() {
     );
     for order in [&[0, 2][..], &[1, 0, 2][..]] {
         let (event, _) = replay_standalone(&rewrite_with_order(&movie, order), &image, None);
-        assert!(matches!(
-            event,
-            MovieEvent::Diverged(divergence) if divergence.at.turns == movie.end
-        ));
+        assert!(
+            matches!(
+                &event,
+                MovieEvent::Diverged(divergence) if divergence.at.turns == movie.end
+            ),
+            "order {order:?} returned {event:?}"
+        );
     }
 }
 
@@ -315,15 +314,18 @@ fn lynx_link_eight_seat_movie_replays_checks_mutants_and_refuses_mismatch() {
     // Dropped seat-H record and swapped press/release on seat A both diverge.
     for order in [&[0, 1][..], &[1, 0, 2][..]] {
         let (event, _) = replay_link(&rewrite_with_order(&movie, order), &image, 8);
-        assert!(matches!(
-            event,
-            MovieEvent::Diverged(divergence) if divergence.at.turns == movie.end
-        ));
+        assert!(
+            matches!(
+                &event,
+                MovieEvent::Diverged(divergence) if divergence.at.turns == movie.end
+            ),
+            "order {order:?} returned {event:?}"
+        );
     }
 
-    // Wrong seat count, wrong anchor, and wrong cartridge are refused.
+    // Wrong seat count (different linked state schema), wrong anchor, and wrong cartridge are refused.
     for (count, anchor, cart, expected) in [
-        (7, LynxSeat::F, image.as_slice(), Mismatch::Consoles),
+        (7, LynxSeat::F, image.as_slice(), Mismatch::Schema),
         (
             8,
             LynxSeat::A,

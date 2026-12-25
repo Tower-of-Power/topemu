@@ -1398,23 +1398,41 @@ mod tests {
             Err(ReplayLaunchError::Mismatch(Mismatch::Medium(role))) if role == CARTRIDGE
         ));
 
-        let mut wrong_model = row;
-        let model = wrong_model.consoles[0]
+        let mut lynx_ii_row = row.clone();
+        let model = lynx_ii_row.consoles[0]
             .boot
             .iter_mut()
             .find(|(key, _)| key == MODEL)
             .unwrap();
         model.1 = vec![1];
+        let rebuilt_ii = from_manifest(
+            &lynx_ii_row,
+            LynxMedia {
+                cartridge: &image,
+                boot: None,
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(rebuilt_ii.manifest_data().config.model, LynxModel::LynxII);
+
+        let mut wrong_fill = row;
+        let fill = wrong_fill.consoles[0]
+            .boot
+            .iter_mut()
+            .find(|(key, _)| key == NVRAM_BLANK_FILL)
+            .unwrap();
+        fill.1[0] ^= 0xff;
         assert!(matches!(
             from_manifest(
-                &wrong_model,
+                &wrong_fill,
                 LynxMedia {
                     cartridge: &image,
                     boot: None,
                 },
                 None,
             ),
-            Err(ReplayLaunchError::Mismatch(Mismatch::Boot(key))) if key == MODEL
+            Err(ReplayLaunchError::Mismatch(Mismatch::Boot(key))) if key == NVRAM_BLANK_FILL
         ));
     }
 
