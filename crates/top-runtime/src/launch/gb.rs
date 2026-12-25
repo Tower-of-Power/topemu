@@ -1662,9 +1662,6 @@ impl CoreSession for GbDesktop {
 }
 
 impl RuntimeRewind for GbDesktop {
-    fn captures_itself(&self) -> bool {
-        true
-    }
     fn integrity_mode(&self) -> bool {
         self.session.integrity_mode()
     }

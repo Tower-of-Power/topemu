@@ -70,16 +70,16 @@ pub trait RuntimeRewind {
     fn rewind_by_default(&self) -> bool {
         true
     }
-    /// Whether the session keeps the cut of each field inside its own run, so
-    /// that [`Self::capture_rewind`] has nothing left to do. Such captures
-    /// cannot be spaced (ADR-0071 §5.3).
-    fn captures_itself(&self) -> bool {
-        false
-    }
     fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool;
     fn disable_rewind(&mut self);
     fn rewind_available(&self) -> usize;
     fn rewind_storage(&self) -> (usize, usize, bool);
+    /// Keep the present cut. The host calls this after each field that it wants
+    /// in the history, and measures and spaces the calls (ADR-0071 §5.3). So a
+    /// session does not keep the cut of a field that it returns to the host. It
+    /// may keep the cut of a load, and of a field that ends inside a debugger
+    /// run.
+    ///
     /// # Errors
     /// Reports an unavailable or invalid checkpoint.
     fn capture_rewind(&mut self) -> Result<Option<top_session::RewindCapture>, StateError>;
@@ -95,14 +95,11 @@ const fn no_integrity_gate<T>(_: &T) -> bool {
 }
 
 macro_rules! runtime_rewind {
-    ($session:ty, $integrity:expr $(, const $profile:ident: bool)? $(, itself: $own:literal)?) => {
+    ($session:ty, $integrity:expr $(, const $profile:ident: bool)?) => {
         impl $(<const $profile: bool>)? RuntimeRewind for $session {
             fn integrity_mode(&self) -> bool {
                 $integrity(self)
             }
-            $(fn captures_itself(&self) -> bool {
-                $own
-            })?
             fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
                 <$session>::configure_rewind(self, bytes, fields)
             }
@@ -168,8 +165,7 @@ runtime_rewind!(
 );
 runtime_rewind!(
     top_session::SnesSession,
-    top_session::SnesSession::integrity_mode,
-    itself: true
+    top_session::SnesSession::integrity_mode
 );
 
 runtime_rewind!(
@@ -178,9 +174,6 @@ runtime_rewind!(
 );
 
 impl RuntimeRewind for top_session::mld::MldSession {
-    fn captures_itself(&self) -> bool {
-        true
-    }
     fn integrity_mode(&self) -> bool {
         self.active_integrity_claim().is_some()
     }
@@ -1613,9 +1606,6 @@ impl RuntimeSession for top_session::A2600Session {
 }
 
 impl RuntimeRewind for top_session::A2600Session {
-    fn captures_itself(&self) -> bool {
-        true
-    }
     fn integrity_mode(&self) -> bool {
         self.active_integrity_claim().is_some()
     }
@@ -2582,10 +2572,6 @@ impl RuntimeSession for top_session::A5200Session {
 }
 
 impl RuntimeRewind for top_session::A5200Session {
-    fn captures_itself(&self) -> bool {
-        true
-    }
-
     fn integrity_mode(&self) -> bool {
         self.active_integrity_claim().is_some()
     }
@@ -2712,10 +2698,6 @@ impl RuntimeSession for top_session::A8Session {
 }
 
 impl RuntimeRewind for top_session::A8Session {
-    fn captures_itself(&self) -> bool {
-        true
-    }
-
     fn integrity_mode(&self) -> bool {
         self.active_integrity_claim().is_some()
     }
@@ -3360,9 +3342,6 @@ impl RuntimeSession for top_session::NesSession {
 }
 
 impl RuntimeRewind for top_session::NesSession {
-    fn captures_itself(&self) -> bool {
-        true
-    }
     fn integrity_mode(&self) -> bool {
         top_session::NesSession::integrity_mode(self)
     }

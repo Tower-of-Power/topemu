@@ -79,6 +79,11 @@ impl Fixture {
     }
 }
 
+/// A session that plays a disc and draws nothing.
+pub(crate) fn playing() -> MldSession {
+    Fixture::new().start(true, false).0
+}
+
 struct Pcm(Vec<[i16; 2]>);
 impl AudioSink for Pcm {
     fn push(&mut self, pcm: PcmBatch<'_>) {
