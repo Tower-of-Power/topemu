@@ -1370,6 +1370,7 @@ impl Driver<'_> {
                     .map(|image| Reply::State(image.to_vec()))
                     .ok_or(CommandError::State(StateError::Unsupported));
             }
+            Command::ReadClocks => return Ok(Reply::Clocks(self.session.clock_readings())),
             Command::KeepSave(id) => self.keep_save(id)?,
             Command::Palette(edit) => self.palette(edit)?,
             Command::CapturePalettePixels(enable) => self.capture_palette_pixels(enable)?,
@@ -4166,6 +4167,8 @@ mod tests {
 mod achievement_tests;
 #[cfg(test)]
 mod cheat_tests;
+#[cfg(test)]
+mod clock_tests;
 #[cfg(test)]
 mod history_bench;
 #[cfg(test)]

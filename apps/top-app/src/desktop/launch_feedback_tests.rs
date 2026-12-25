@@ -172,7 +172,12 @@ fn a_detached_save_says_why_and_the_game_goes_on() {
         app.event(detached_event(detached));
         let (message, until) = detached_message(&mut app, 100., false).unwrap();
         assert!(message.contains(why), "{message}");
-        assert!(message.contains("no longer written"), "{message}");
+        // A file that was left out was never written in this session.
+        let written = match detached {
+            DetachReason::Unfit => "are not written",
+            _ => "no longer written",
+        };
+        assert!(message.contains(written), "{message}");
         assert!(until >= 110., "time to read");
         assert!(detached_message(&mut app, until, false).is_none(), "it ends");
         assert!(app.game.is_some());

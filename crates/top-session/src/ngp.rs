@@ -113,7 +113,7 @@ use top_host_api::{
     PcmBatch, PixelFormat, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome,
     SessionCaps, SourceId, StateContext, StateError, StateSink, StateSource, StateToken,
     StopReason, Time, VideoOut, VideoStandard,
-    clock::{ClockAct, ClockChoice},
+    clock::{ClockAct, ClockChoice, ClockOrigin, ClockReading, ClockValue},
     controls::admit_path,
 };
 
@@ -507,6 +507,7 @@ pub struct NgpSession {
     digests: Option<FrameDigests>,
     next_index: u64,
     saves: Option<NgpSaves>,
+    clock_origin: Option<ClockOrigin>,
     anchor: u64,
     warnings: Vec<Warning>,
     confirmable: Option<Time>,
@@ -551,7 +552,7 @@ impl NgpSession {
             ClockChoice::Host(host) => host.utc,
             ClockChoice::Fixed(_) | ClockChoice::Entered(_) => 0,
         };
-        let (mut system, saves, warnings) = if let Some(loaded) = loaded {
+        let (mut system, saves, origin, warnings) = if let Some(loaded) = loaded {
             let opened = if factory {
                 open_factory(model, cartridge.as_ref(), loaded, clock)
             } else {
@@ -562,6 +563,7 @@ impl NgpSession {
                 start,
                 flash,
                 saves,
+                clock: origin,
                 warnings,
             } = opened;
             let system = if let Some(bios) = bios {
@@ -571,12 +573,10 @@ impl NgpSession {
                 System::ngp_boot_hle_saved(model, cartridge, &start, flash.as_ref(), instance)
             }
             .map_err(NgpBootError::Boot)?;
-            (system, Some(saves), warnings)
+            (system, Some(saves), origin, warnings)
         } else {
-            let start = Start {
-                rtc: boot_clock(clock, None),
-                profile: None,
-            };
+            let (rtc, origin) = boot_clock(clock, None);
+            let start = Start { rtc, profile: None };
             let system = if let Some(bios) = bios {
                 System::ngp_boot(model, bios, cartridge, &start, instance)
             } else {
@@ -584,7 +584,7 @@ impl NgpSession {
                 System::ngp_boot_hle(model, cartridge, &start, instance)
             }
             .map_err(NgpBootError::Boot)?;
-            (system, None, Vec::new())
+            (system, None, origin, Vec::new())
         };
         // Before the session captures anything, so that a cold-boot claim and
         // every state of this machine include the press.
@@ -601,6 +601,7 @@ impl NgpSession {
         }
         let mut session = Self::from_system(system);
         session.saves = saves;
+        session.clock_origin = Some(origin);
         session.anchor = anchor;
         session.warnings = warnings;
         Ok(session)
@@ -640,6 +641,7 @@ impl NgpSession {
             digests: None,
             next_index: 0,
             saves: None,
+            clock_origin: None,
             anchor: 0,
             warnings: Vec::new(),
             confirmable: None,
@@ -723,6 +725,19 @@ impl NgpSession {
     #[must_use]
     pub const fn replay_identity(&self) -> &NgpReplayIdentity {
         &self.identity
+    }
+
+    /// The clock of the console, for the player.
+    #[must_use]
+    pub fn clock_reading(&self) -> ClockReading {
+        let calendar = self.system.ngp_rtc_view().calendar;
+        let [year, month, day, hour, minute, second, _] =
+            calendar.map(|bcd| (bcd >> 4) * 10 + (bcd & 15));
+        ClockReading {
+            path: DevicePath::CONSOLE,
+            origin: self.clock_origin,
+            value: ClockValue::date(2000 + u16::from(year), month, day, [hour, minute, second]),
+        }
     }
 
     /// The board the session resolved.

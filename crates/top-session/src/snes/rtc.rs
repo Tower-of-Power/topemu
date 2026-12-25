@@ -6,8 +6,11 @@
 //! ([`SnesSession::keep_rtc`]) saves nothing of the clock.
 use core::num::NonZeroU64;
 
-use top_core::snes::{RtcDirtyState, RtcPersistRecord, SnesExt};
-use top_host_api::clock::ClockBase;
+use top_core::snes::{RtcDirtyState, RtcPersistRecord, SnesDebugExt as _, SnesExt};
+use top_host_api::{
+    DevicePath,
+    clock::{ClockBase, ClockOrigin, ClockReading, ClockValue, full_year},
+};
 use top_time::Time;
 
 use super::SnesSession;
@@ -34,6 +37,7 @@ pub(super) struct SavedRtc {
     confirmed: Option<Confirmed>,
     pending: Option<SnesRtcWrite>,
     base: Option<ClockBase>,
+    origin: Option<ClockOrigin>,
     /// A state of another session was loaded, so the base has to start anew.
     replaced: bool,
 }
@@ -49,6 +53,34 @@ pub struct SnesRtcWrite {
 }
 
 impl SnesSession {
+    /// Tell how the clock of the cartridge started, for [`Self::clock_reading`].
+    pub const fn set_clock_origin(&mut self, origin: ClockOrigin) {
+        self.rtc.origin = Some(origin);
+    }
+
+    /// The clock of the cartridge, for the player. `None` without one.
+    #[must_use]
+    pub fn clock_reading(&self) -> Option<ClockReading> {
+        let system = &self.debug.system;
+        if let Some((saves, cart)) = self.sgb_saves.as_ref().zip(system.snes_sgb_cart()) {
+            return saves.clock.reading(cart, DevicePath::CONSOLE);
+        }
+        let (record, _) = system.snes_rtc_persistence()?;
+        let value = record.civil().map_or(ClockValue::Date(None), |date| {
+            let year = u8::try_from(date.year)
+                .ok()
+                .filter(|two_digits| *two_digits < 100)
+                .map_or(date.year, full_year);
+            let time = [date.hour, date.minute, date.second];
+            ClockValue::date(year, date.month, date.day, time)
+        });
+        Some(ClockReading {
+            path: DevicePath::CONSOLE,
+            origin: self.rtc.origin,
+            value,
+        })
+    }
+
     /// Save the clock of the cartridge. `utc` is the host's time at the start,
     /// in seconds.
     pub fn keep_rtc(&mut self, utc: u64) {

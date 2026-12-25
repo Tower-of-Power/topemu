@@ -50,7 +50,7 @@ use top_host_api::{
     AudioSink, CoreSession, Effect, EffectKind, EffectSink, ExecutionPhase, FrameOutputs, Message,
     MessageLevel, MessageTarget, MessageType, PcmBatch, RunControl, SourceId, StateError, Time,
     VideoOut,
-    clock::{CivilTime, ClockChoice},
+    clock::{CivilTime, ClockChoice, ClockReading},
 };
 use top_session::{
     GuardError, IntegrityClaim, NgpBoot, NgpBootError, NgpEnd, NgpOpenError, NgpSession,
@@ -406,6 +406,10 @@ fn boot_error(error: NgpBootError) -> io::Error {
 }
 
 impl RuntimeSession for NgpDesktop {
+    fn clock_readings(&self) -> Vec<ClockReading> {
+        vec![self.session.clock_reading()]
+    }
+
     fn diagnostic_epoch(&self) -> Option<u32> {
         Some(self.session.replay_identity().behaviour_epoch)
     }

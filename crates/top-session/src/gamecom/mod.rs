@@ -36,7 +36,7 @@ use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::{fmt, num::NonZeroU64};
 
 use sha1::{Digest, Sha1};
-pub use top_core::gamecom::{Cartridge, CartridgeError, Firmware, Model};
+pub use top_core::gamecom::{Cartridge, CartridgeError, EXTENDED_RAM_LEN, Firmware, Model};
 use top_core::{
     Slot, System,
     gamecom::{

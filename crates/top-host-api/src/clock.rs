@@ -202,6 +202,78 @@ pub enum ClockNotice {
     NoStamp,
 }
 
+/// How one clock started. A session keeps it to tell the player.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ClockOrigin {
+    pub source: ClockSource,
+    /// The seconds the clock was away. `None` if no save had it.
+    pub away: Option<u64>,
+    pub notice: Option<ClockNotice>,
+}
+
+impl ClockOrigin {
+    /// The part of an answer of [`resolve`] for the clock of `role`.
+    #[must_use]
+    pub fn of(start: &ClockStart, notices: &[(String, ClockNotice)], role: &str) -> Self {
+        Self {
+            source: start.source,
+            away: start.away(role),
+            notice: notices
+                .iter()
+                .find(|(of, _)| of == role)
+                .map(|(_, notice)| *notice),
+        }
+    }
+}
+
+/// One clock of a running machine, for the player.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ClockReading {
+    /// The path that a [`HostEventKind::Clock`](crate::HostEventKind::Clock)
+    /// for this clock names.
+    pub path: DevicePath,
+    /// `None` if the start of the session named no clock.
+    pub origin: Option<ClockOrigin>,
+    pub value: ClockValue,
+}
+
+/// What a running clock shows. It also says what the player can do: only a
+/// [`Self::Date`] can be set to one.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClockValue {
+    /// `None` if the registers hold no possible date, as in a clock that no
+    /// game has set.
+    Date(Option<CivilTime>),
+    /// Seconds without a date.
+    Counter(u64),
+}
+
+impl ClockValue {
+    /// The date in the registers of a clock. `time` is the hour, the minute and
+    /// the second.
+    #[must_use]
+    pub fn date(year: u16, month: u8, day: u8, time: [u8; 3]) -> Self {
+        let [hour, minute, second] = time;
+        Self::Date(CivilTime::from_civil(&Civil {
+            year,
+            month,
+            day,
+            weekday: 0,
+            hour,
+            minute,
+            second,
+        }))
+    }
+}
+
+/// The year to show for a chip that keeps two digits and was sold before 2000:
+/// 1990 to 2089. The chip itself knows no century.
+#[must_use]
+pub const fn full_year(two_digits: u8) -> u16 {
+    let century = if two_digits < 90 { 2000 } else { 1900 };
+    century + two_digits as u16
+}
+
 /// Two saved clocks have this role.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RoleTwice(pub String);
@@ -573,5 +645,35 @@ mod tests {
             ..at(20)
         };
         assert!(base.follow(NOW + 30, other, 8));
+    }
+
+    #[test]
+    fn an_origin_is_the_answer_for_one_role() {
+        let kept = [("a", Some(NOW - 5)), ("b", Some(NOW + 5)), ("c", None)];
+        let (start, notices) = resolve(HOST, &kept).unwrap();
+        let of = |role| {
+            let origin = ClockOrigin::of(&start, &notices, role);
+            assert_eq!(origin.source, ClockSource::Host);
+            (origin.away, origin.notice)
+        };
+        assert_eq!(of("a"), (Some(5), None));
+        assert_eq!(of("b"), (Some(0), Some(ClockNotice::HostWentBack)));
+        assert_eq!(of("c"), (Some(0), Some(ClockNotice::NoStamp)));
+        assert_eq!(of("d"), (None, None));
+    }
+
+    #[test]
+    fn registers_without_a_possible_date_show_none() {
+        assert_eq!(
+            ClockValue::date(2000, 1, 1, [0; 3]),
+            ClockValue::Date(Some(CivilTime::Y2000))
+        );
+        for (month, day, time) in [(0, 0, [0; 3]), (2, 30, [0; 3]), (1, 1, [24, 0, 0])] {
+            assert_eq!(
+                ClockValue::date(2000, month, day, time),
+                ClockValue::Date(None)
+            );
+        }
+        assert_eq!([0, 89, 90, 99].map(full_year), [2000, 2089, 1990, 1999]);
     }
 }

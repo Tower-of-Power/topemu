@@ -121,14 +121,14 @@ impl Voice {
         module.board.write(speech, port1, address, data);
     }
 
-    pub(crate) fn sample(&mut self) {
+    pub(crate) fn sample(&mut self, cartridge: &[u8]) {
         let VoiceScalars { module, speech } = &mut self.scalars;
         module.level = module.board.sample(
             speech,
             VoiceRoms {
                 internal: &self.roms.internal[..],
                 module: &self.roms.rom[..],
-                cartridge: &[],
+                cartridge,
             },
         );
     }

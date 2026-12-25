@@ -37,7 +37,7 @@ use top_core::{
     },
     profile::{Callbacks, Hooks, SampleState, Stage},
 };
-use top_host_api::clock::{ClockAct, ClockSource};
+use top_host_api::clock::{ClockAct, ClockReading, ClockSource, ClockValue, full_year};
 use top_host_api::{
     AddressSpace, Aperture, AudioSink, AvInfo, ControlError, CoreInfo, CoreSession, DebugError,
     DeviceFault, DevicePath, Diagnostic, Effect, EffectKind, EnhancementClass, EventError,
@@ -940,6 +940,18 @@ impl NeoGeoSession {
     #[must_use]
     pub const fn rtc_seed(&self) -> Option<&RtcSeed> {
         self.identity.rtc_seed.as_ref()
+    }
+
+    /// The clock of the cabinet, for the player. `None` on a board without one.
+    #[must_use]
+    pub fn clock_reading(&self) -> Option<ClockReading> {
+        let now = self.system.neogeo_rtc()?.calendar();
+        let time = [now.hour, now.minute, now.second];
+        Some(ClockReading {
+            path: DevicePath::CONSOLE,
+            origin: self.saves.as_ref().and_then(NeoGeoSaves::clock_origin),
+            value: ClockValue::date(full_year(now.year), now.month, now.day, time),
+        })
     }
 
     #[must_use]

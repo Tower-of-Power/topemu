@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 extern crate std;
 
-use super::{BitOrder, NonZeroU32, Pod, S3511a};
+use super::{BitOrder, NonZeroU32, Options, Pod, S3511a, Seed};
 use std::vec::Vec;
 use top_state::Put;
 
@@ -15,6 +15,10 @@ impl Put for Wire {
 }
 
 const SECOND: u64 = 65_536;
+const RATE: NonZeroU32 = match NonZeroU32::new(65_536) {
+    Some(rate) => rate,
+    None => unreachable!(),
+};
 const MSB: BitOrder = BitOrder::MostSignificantFirst;
 const LSB: BitOrder = BitOrder::LeastSignificantFirst;
 
@@ -460,4 +464,166 @@ fn advance_seconds_matches_ticking_and_handles_large_jumps() {
     assert_eq!(read::<1>(&mut edge, 0x63), [0x82]);
     edge.advance(1);
     assert_eq!(read::<1>(&mut edge, 0x63), [0x02]);
+}
+
+#[test]
+fn from_seed_starts_running_with_power_clear() {
+    let seed = Seed {
+        year: 0,
+        month: 1,
+        day: 1,
+        weekday: 6,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        status: 0x40,
+        phase: 0,
+    };
+    let mut rtc = S3511a::from_seed(RATE, seed).unwrap();
+    assert!(rtc.valid());
+    assert_eq!(rtc.seed(), seed);
+    assert_eq!(rtc.status(), 0x40);
+    assert_eq!(rtc.int_register(), 0);
+    assert_eq!(rtc.next_int_edge(), None);
+    assert_eq!(read::<1>(&mut rtc, 0x63), [0x40]);
+    assert_eq!(read::<7>(&mut rtc, 0x65), [0x00, 0x01, 0x01, 0x06, 0, 0, 0]);
+    // Reset afterwards still follows the datasheet.
+    write(&mut rtc, 0x60, &[]);
+    assert_eq!(read::<1>(&mut rtc, 0x63), [0x00]);
+    assert_eq!(read::<7>(&mut rtc, 0x65), [0x00, 0x01, 0x01, 0x00, 0, 0, 0]);
+
+    // Invalid calendar, non-writable status bits or out-of-range phase fail.
+    assert!(
+        S3511a::from_seed(
+            RATE,
+            Seed {
+                status: 0x80,
+                ..seed
+            }
+        )
+        .is_none()
+    );
+    assert!(S3511a::from_seed(RATE, Seed { month: 13, ..seed }).is_none());
+    assert!(S3511a::from_seed(RATE, Seed { second: 60, ..seed }).is_none());
+    assert!(
+        S3511a::from_seed(
+            RATE,
+            Seed {
+                phase: SECOND,
+                ..seed
+            }
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn test_start_raises_force_irq_only_when_option_enabled() {
+    let send_command = |rtc: &mut S3511a, command: u8, options: Options| -> u32 {
+        rtc.set_pins_with_options(false, true, false, options);
+        rtc.set_pins_with_options(true, true, false, options);
+        let mut irqs = 0;
+        for shift in (0..8).rev() {
+            let sio = command >> shift & 1 != 0;
+            irqs += u32::from(rtc.set_pins_with_options(true, false, sio, options));
+            irqs += u32::from(rtc.set_pins_with_options(true, true, sio, options));
+        }
+        rtc.set_pins_with_options(false, true, false, options);
+        irqs
+    };
+
+    let mut default_chip = chip();
+    assert_eq!(send_command(&mut default_chip, 0x6c, Options::default()), 0);
+
+    let mut gba_chip = chip();
+    let gba = Options {
+        force_irq_on_test_start: true,
+    };
+    assert_eq!(send_command(&mut gba_chip, 0x6c, gba), 1);
+    assert_eq!(send_command(&mut gba_chip, 0x6e, gba), 0);
+}
+
+#[test]
+fn next_int_edge_matches_actual_transitions() {
+    // Disabled and zero-mask frequency report no deadline.
+    let mut rtc = chip();
+    write(&mut rtc, 0x60, &[]);
+    assert_eq!(rtc.next_int_edge(), None);
+    status(&mut rtc, 0x02);
+    assert_eq!(rtc.next_int_edge(), None);
+
+    // 1 Hz frequency transitions at half-second boundaries.
+    write(&mut rtc, 0x68, &[0x00, 0x80]);
+    assert!(rtc.int_low());
+    let to_high = rtc.next_int_edge().unwrap();
+    rtc.advance(to_high - 1);
+    assert!(rtc.int_low());
+    rtc.advance(1);
+    assert!(!rtc.int_low());
+    let to_low = rtc.next_int_edge().unwrap();
+    rtc.advance(to_low - 1);
+    assert!(!rtc.int_low());
+    rtc.advance(1);
+    assert!(rtc.int_low());
+
+    // Combined frequency mask (0x0005) steps through low and high accurately.
+    let mut combo = S3511a::new(NonZeroU32::new(65_536).unwrap());
+    write(&mut combo, 0x60, &[]);
+    status(&mut combo, 0x02);
+    write(&mut combo, 0x68, &[0x05, 0x00]);
+    for _ in 0..8 {
+        let before = combo.int_low();
+        let wait = combo.next_int_edge().unwrap();
+        assert!(wait >= 1);
+        combo.advance(wait - 1);
+        assert_eq!(combo.int_low(), before);
+        combo.advance(1);
+        assert_ne!(combo.int_low(), before);
+    }
+
+    // Minute steady: goes low on minute carry, high at second 30.
+    let mut steady = chip();
+    write(&mut steady, 0x60, &[]);
+    status(&mut steady, 0x0a);
+    time(&mut steady, 0, 0, 0x58);
+    assert!(!steady.int_low());
+    let carry = steady.next_int_edge().unwrap();
+    assert_eq!(carry, 2 * SECOND);
+    steady.advance(carry - 1);
+    assert!(!steady.int_low());
+    steady.advance(1);
+    assert!(steady.int_low());
+    let clear = steady.next_int_edge().unwrap();
+    assert_eq!(clear, 30 * SECOND);
+    steady.advance(clear - 1);
+    assert!(steady.int_low());
+    steady.advance(1);
+    assert!(!steady.int_low());
+
+    // Minute edge: fires once, then schedules nothing while latched.
+    let mut edge = chip();
+    write(&mut edge, 0x60, &[]);
+    status(&mut edge, 0x08);
+    time(&mut edge, 0, 0, 0x59);
+    let wait = edge.next_int_edge().unwrap();
+    assert_eq!(wait, SECOND);
+    edge.advance(wait);
+    assert!(edge.int_low());
+    assert_eq!(edge.next_int_edge(), None);
+
+    // Alarm: unreachable time yields None; reachable time fires on exact tick.
+    let mut alarm = chip();
+    write(&mut alarm, 0x60, &[]);
+    status(&mut alarm, 0x60); // 24h + alarm
+    write(&mut alarm, 0x68, &[0x80, 0x01]); // unreachable in 24h
+    assert_eq!(alarm.next_int_edge(), None);
+    write(&mut alarm, 0x68, &[0x93, 0x02]); // 13:02
+    time(&mut alarm, 0x13, 0x01, 0x58);
+    let wait = alarm.next_int_edge().unwrap();
+    assert_eq!(wait, 2 * SECOND);
+    alarm.advance(wait - 1);
+    assert!(!alarm.int_low());
+    alarm.advance(1);
+    assert!(alarm.int_low());
+    assert_eq!(alarm.next_int_edge(), None);
 }

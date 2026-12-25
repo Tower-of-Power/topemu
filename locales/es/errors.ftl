@@ -88,6 +88,8 @@ error-ambiguous-family = El cartucho podría ser de { $first } o de { $second }.
 error-unidentified = { -product-name } no pudo identificar este cartucho. Si sabes a qué sistema pertenece, elige su sistema de cartucho y vuelve a abrirlo.
 # Context: Launch-failure reason: the battery save file is the wrong size; $path is that file. Room: a paragraph.
 error-battery-size = La partida guardada en batería no encaja con este cartucho. Aparta { $path } para iniciar sin ella.
+# Context: Launch-failure reason: the game's save file is the wrong size; $path is that file. Button: error-action-start-without. Room: a paragraph.
+error-unfit-save = El archivo de guardado { $path } no tiene el tamaño de este juego, así que el juego no se inició. Sin él, el juego empieza sin partidas guardadas y el archivo queda como está.
 # Context: Launch-failure reason: the SVP internal ROM file chosen cannot be used; $path is that file. Room: a paragraph.
 error-svp-irom-file = No se pudo usar la ROM interna SVP de 2.048 bytes en { $path }. Elige su archivo en Ajustes → BIOS.
 
@@ -131,7 +133,7 @@ save-detached-locked = Otro juego en marcha usa este archivo de guardado, así q
 # Context: Message when the game's own saves stop reaching their file, because another program changed the save file during the game. Room: a paragraph.
 save-detached-replaced = Otro programa cambió el archivo de guardado, así que las partidas que guarda el propio juego ya no se escriben en él. Para escribir en el archivo las partidas de ahora, elige «Conservar estas partidas» en el menú Juego. Para usar el archivo cambiado, inicia el juego de nuevo.
 # Context: Message when the game's own saves stop reaching their file, because the game started without a save file of the wrong size or format. Room: a paragraph.
-save-detached-unfit = El archivo de guardado no tiene el tamaño o el formato de este juego, así que queda como estaba y las partidas que guarda el propio juego ya no se escriben en él. Guarda un estado para conservar el progreso nuevo.
+save-detached-unfit = El archivo de guardado no tiene el tamaño o el formato de este juego, así que queda como estaba y las partidas que guarda el propio juego no se escriben en él. Para escribir en el archivo las partidas de ahora, elige «Conservar estas partidas» en el menú Juego. Se guarda una copia del archivo anterior.
 # Context: Message after the player chose “Keep these saves” (shell-menu-keep-saves). Room: one line.
 save-keep-done = Las partidas del juego vuelven a escribirse en su archivo
 # Context: Message: “Keep these saves” (shell-menu-keep-saves) was not possible, for example while a movie plays. Room: a paragraph.

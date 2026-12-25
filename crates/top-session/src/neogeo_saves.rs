@@ -30,7 +30,7 @@ use top_core::{
         rtc::{Calendar, Upd4990a},
     },
 };
-use top_host_api::clock::{CivilTime, ClockBase, ClockChoice, ClockSource, resolve};
+use top_host_api::clock::{CivilTime, ClockBase, ClockChoice, ClockOrigin, ClockSource, resolve};
 
 use crate::neogeo_persist::{
     BiosChangeNotice, BiosChangePolicy, CabinetBody, CabinetId, Capture, CardBody, CardId,
@@ -65,32 +65,33 @@ impl RtcSeed {
     /// The start of a cabinet that has no saved clock.
     #[must_use]
     pub fn new(clock: ClockChoice) -> Self {
-        Self::resolve(clock, None)
+        Self::resolve(clock, None).0
     }
 
     /// `kept` is the saved chip with its stamp.
-    fn resolve(clock: ClockChoice, kept: Option<(u64, Upd4990a)>) -> Self {
+    fn resolve(clock: ClockChoice, kept: Option<(u64, Upd4990a)>) -> (Self, ClockOrigin) {
         // The stamp 0 says that no clock was saved.
         let row = kept
             .filter(|(stamp, _)| *stamp != 0)
             .map(|(stamp, _)| (CLOCK_ROLE, Some(stamp)));
-        // The player is told of a notice with step 10 of ADR-0069.
-        let Ok((start, _)) = resolve(clock, row.as_slice()) else {
+        let Ok((start, notices)) = resolve(clock, row.as_slice()) else {
             unreachable!("there is one role")
         };
         let mut rtc = kept.map_or_else(Upd4990a::inert, |(_, rtc)| rtc);
-        let away = start.away(CLOCK_ROLE);
+        let origin = ClockOrigin::of(&start, &notices, CLOCK_ROLE);
+        let away = origin.away;
         match (start.source, away) {
             (ClockSource::Host, Some(away)) => rtc.advance_off_seconds(away),
             _ => rtc.set_date(Calendar::new(start.now)),
         }
-        Self {
+        let seed = Self {
             source: start.source,
             start_calendar: rtc.calendar(),
             phase_ticks: rtc.phase_ticks(),
             applied_off_seconds: away.unwrap_or(0),
             rtc,
-        }
+        };
+        (seed, origin)
     }
 }
 
@@ -241,12 +242,18 @@ pub fn open(req: &OpenRequest<'_>) -> Result<NeoGeoStart, OpenError> {
     let mut baseline_cabinet = None;
     let mut bios_change = None;
 
-    let (active_cabinet_id, cabinet_boot, rtc_seed, saved_clock) = match req.board {
+    let (active_cabinet_id, cabinet_boot, rtc_seed, clock_origin, saved_clock) = match req.board {
         Board::Aes => {
             if req.cabinet_id.is_some() || req.loaded.cabinet.is_some() {
                 return Err(OpenError::CabinetOnAes);
             }
-            (None, CabinetBoot::default(), None, SavedClock::Runs(None))
+            (
+                None,
+                CabinetBoot::default(),
+                None,
+                None,
+                SavedClock::Runs(None),
+            )
         }
         Board::Mvs => {
             let requested_id = req.cabinet_id.ok_or(OpenError::MissingCabinetId)?;
@@ -309,7 +316,7 @@ pub fn open(req: &OpenRequest<'_>) -> Result<NeoGeoStart, OpenError> {
             let kept = retained.as_ref().and_then(|cabinet| {
                 Some((cabinet.anchor, Upd4990a::from_battery_bytes(&cabinet.rtc)?))
             });
-            let seed = RtcSeed::resolve(req.clock, kept);
+            let (seed, origin) = RtcSeed::resolve(req.clock, kept);
             let backup = retained.map(|cab| cab.backup);
             let boot = CabinetBoot {
                 fit: req.fit,
@@ -317,7 +324,7 @@ pub fn open(req: &OpenRequest<'_>) -> Result<NeoGeoStart, OpenError> {
                 rtc: seed.rtc,
                 backup,
             };
-            (Some(active_id), boot, Some(seed), saved_clock)
+            (Some(active_id), boot, Some(seed), Some(origin), saved_clock)
         }
     };
 
@@ -385,6 +392,7 @@ pub fn open(req: &OpenRequest<'_>) -> Result<NeoGeoStart, OpenError> {
             bios_sha256: req.bios_sha256,
             active_card: req.card_id,
             clock: saved_clock,
+            origin: clock_origin,
             date_writes: 0,
             writer,
         },
@@ -402,6 +410,7 @@ pub struct NeoGeoSaves {
     bios_sha256: [u8; 32],
     active_card: Option<CardId>,
     clock: SavedClock,
+    origin: Option<ClockOrigin>,
     /// The chip's count at the last look.
     date_writes: u64,
     writer: Writer,
@@ -411,6 +420,12 @@ impl NeoGeoSaves {
     /// Access the underlying generation-checked writer (e.g. to call `pump`).
     pub fn writer(&mut self) -> &mut Writer {
         &mut self.writer
+    }
+
+    /// How the clock of the cabinet started. `None` on a board without one.
+    #[must_use]
+    pub const fn clock_origin(&self) -> Option<ClockOrigin> {
+        self.origin
     }
 
     #[must_use]

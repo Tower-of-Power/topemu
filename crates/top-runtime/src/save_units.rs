@@ -29,7 +29,7 @@ use crate::{
     content_key::hex,
     family::UnitSlot,
     io_worker::{at_path, atomic_replace, read_optional},
-    save_media::FileSize,
+    save_media::{FileSize, StoredMedium},
     save_names::{Holder, NoName, SaveFiles, default_unit, new_unit, save_files, unit_tag},
 };
 
@@ -165,6 +165,15 @@ pub fn read(saves: &Path, unit: &Unit) -> io::Result<Option<Vec<u8>>> {
         .ok_or(io::ErrorKind::Unsupported)?;
     let path = saves.join(name);
     read_exactly(&path, unit.first.len() as u64).map_err(|error| at_path(&path, error))
+}
+
+/// The file of a unit that no machine has, for a change by the player. `None` for
+/// a new one, which has no file yet.
+///
+/// # Errors
+/// Those of [`StoredMedium::open`].
+pub fn open_stored(saves: &Path, unit: &Unit) -> io::Result<Option<StoredMedium>> {
+    StoredMedium::open(saves, &unit.files, unit.first.len() as u64)
 }
 
 fn read_exactly(path: &Path, expected: u64) -> io::Result<Option<Vec<u8>>> {

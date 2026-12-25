@@ -134,8 +134,8 @@ pub fn mul_l(src: u32, dst: u32, signed: bool, wide: bool, ccr: u16) -> (u32, u3
     (high, low, (ccr & CCR_X) | status)
 }
 
-/// Divide a 32-bit dividend by a 16-bit divisor. The caller packs the
-/// returned 16-bit remainder above the returned 16-bit quotient.
+/// Divide a 32-bit dividend by a 16-bit divisor. Use [`pack_div_w`] to pack
+/// the returned 16-bit remainder above the returned 16-bit quotient.
 #[must_use]
 pub fn div_w(dividend: u32, divisor: u16, signed: bool, ccr: u16) -> Div {
     let extend = ccr & CCR_X;
@@ -186,6 +186,13 @@ pub fn div_w(dividend: u32, divisor: u16, signed: bool, ccr: u16) -> Div {
         remainder: u32::from(result.1),
         ccr: extend | nz(u64::from(result.0), 1 << 15),
     }
+}
+
+/// Pack a word-divide remainder into the upper 16 bits and quotient into the
+/// lower 16 bits, matching the 32-bit `Dn` layout written by `DIVU.W`/`DIVS.W`.
+#[must_use]
+pub const fn pack_div_w(quotient: u32, remainder: u32) -> u32 {
+    ((remainder & 0xffff) << 16) | (quotient & 0xffff)
 }
 
 /// Divide a 32- or 64-bit dividend by a 32-bit divisor. A narrow dividend

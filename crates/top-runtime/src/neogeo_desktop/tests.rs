@@ -91,6 +91,20 @@ fn load(dir: &Path) -> Loaded {
 }
 
 fn boot(dir: &Path, cartridge: Cartridge) -> NeoGeoSession {
+    let clock = ClockChoice::Host(HostInstant {
+        utc: now_seconds(),
+        offset_seconds: 0,
+    });
+    boot_at(dir, cartridge, clock)
+}
+
+/// A new cabinet that keeps nothing, for the tests of its clock.
+pub(crate) fn cabinet(clock: ClockChoice) -> NeoGeoDesktop {
+    let dir = tempfile::tempdir().unwrap();
+    NeoGeoDesktop::new(boot_at(dir.path(), game(0), clock), None).unwrap()
+}
+
+fn boot_at(dir: &Path, cartridge: Cartridge, clock: ClockChoice) -> NeoGeoSession {
     let firmware = firmware();
     let start = neogeo_open_saves(&NeoGeoOpenRequest {
         board: Board::Mvs,
@@ -98,10 +112,7 @@ fn boot(dir: &Path, cartridge: Cartridge) -> NeoGeoSession {
         cabinet_id: Some(CABINET),
         card_id: Some(CARD),
         loaded: &load(dir),
-        clock: ClockChoice::Host(HostInstant {
-            utc: now_seconds(),
-            offset_seconds: 0,
-        }),
+        clock,
         bios_policy: BiosChangePolicy::Keep,
         fit: BoardVariant::Mv1.fit(),
         dips: 0xff,

@@ -69,9 +69,10 @@
 //! ## Not here yet
 //!
 //! Input between two cuts and the launch from the front end. The table from
-//! colour index to RGB is a profile of the host session. A cartridge with its
-//! own speech ROM for The Voice waits for two files per cartridge (ADR-0066,
-//! issue #4195); without that ROM its phrases read zeros.
+//! colour index to RGB is a profile of the host session. [`Cartridge`] accepts
+//! a cartridge's own speech ROM for The Voice and includes it in the launch
+//! identity; the catalogue entry and two-file launch (`top-content`,
+//! `top-runtime`) wait for ADR-0066 wiring (issue #4195).
 //!
 //! ## Known unknowns
 //!
@@ -106,7 +107,7 @@ mod tests;
 #[cfg(test)]
 mod voice_tests;
 
-pub use machine::{Cartridge, Firmware, LaunchError, Machine, Sink};
+pub use machine::{Cartridge, Firmware, LaunchError, Machine, Sink, SpeechRomLength};
 pub use output::FieldTarget;
 pub use run::{Odyssey2, Odyssey2Ext};
 pub use state::{Parameters, Scalars};
@@ -120,7 +121,10 @@ pub use top_odyssey2::{
     cartridge::Board,
     controls::{Key, stick},
     profile::{CHARACTER_ROM_SHA1, Model, VideoStandard},
-    voice::{VOICE_INTERNAL_LEN, VOICE_INTERNAL_SHA1, VOICE_ROM_LEN, VOICE_ROM_SHA1},
+    voice::{
+        CARTRIDGE_SPEECH_LEN, CARTRIDGE_SPEECH_MAX_LEN, VOICE_INTERNAL_LEN, VOICE_INTERNAL_SHA1,
+        VOICE_ROM_LEN, VOICE_ROM_SHA1,
+    },
 };
 pub use voice::{CartridgePort, VoiceModule};
 

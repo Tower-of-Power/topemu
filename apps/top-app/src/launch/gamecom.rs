@@ -17,14 +17,18 @@ use top_runtime::{
     attachment::{Attachment, Change, Placed, image_medium, read_image, slot_stem},
     config::Config,
     launch::gamecom::{self as rt, model},
+    save_media::SaveFolder,
 };
-use top_session::gamecom::{Cartridge, CartridgeError, Model};
+use top_session::gamecom::{Cartridge, CartridgeError, EXTENDED_RAM_LEN, Model};
 use top_session::{
     GAMECOM_MODEL_KEY, GAMECOM_PALETTE_KEY, GamecomFirmware, GamecomPalette, gamecom_option_schema,
 };
 use top_ui::settings::DataFolder;
 
-use super::{BoardStatus, Launch, Refusal, Staged};
+use super::{
+    BoardStatus, Launch, Refusal, Staged,
+    unfit_save::{self, UnfitSave},
+};
 use crate::{
     attached::{self, Slot},
     diagnostic_log::Firmware,
@@ -94,6 +98,7 @@ pub(crate) struct GamecomStart {
     paths: [PathBuf; 2],
     /// The cartridge the player put in the second slot.
     second: Option<Arc<[u8]>>,
+    pub(super) unfit: Option<UnfitSave>,
 }
 
 impl GamecomStart {
@@ -115,6 +120,7 @@ impl GamecomStart {
             firmware,
             paths,
             second,
+            unfit: None,
         })
     }
 
@@ -132,7 +138,7 @@ impl GamecomStart {
 
     /// Switches the console on. `saves` is the folder of save files. Without one
     /// its memory is new and nothing is saved.
-    fn boot(&self, bytes: &[u8], saves: Option<PathBuf>) -> io::Result<rt::Console> {
+    fn boot(&self, bytes: &[u8], saves: Option<SaveFolder>) -> io::Result<rt::Console> {
         let second = self.second.as_deref().map(Into::into);
         let media = self.firmware.clone().media([Some(bytes.into()), second]);
         let media = media.map_err(|error| io::Error::other(error.to_string()))?;
@@ -147,6 +153,7 @@ impl GamecomStart {
         bytes: Vec<u8>,
     ) -> io::Result<(Runtime, top_runtime::FrameReceiver)> {
         let start = self.clone();
+        let saves = saves.map(|path| unfit_save::folder(path, self.unfit.as_ref()));
         Runtime::spawn_with(clock, None, options, move |_| start.boot(&bytes, saves))
     }
 }
@@ -185,13 +192,16 @@ pub(super) fn stage(
     check_cartridge(&bytes).map_err(&refuse)?;
     let second = second_cartridge(config, &key).map_err(&refuse)?;
     let bios_dir = folders.path(DataFolder::Bios, config);
-    let start = GamecomStart::new(config, &key, &bios_dir, second).map_err(&refuse)?;
+    let mut start = GamecomStart::new(config, &key, &bios_dir, second).map_err(&refuse)?;
     // A trial boot, so that a refusal leaves the running game alone.
     start
         .boot(&bytes, None)
         .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
     folders
         .game(config, &key, Some(&source.title()))
+        .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
+
+    start.unfit = unfit_memory(&folders.path(DataFolder::Saves, config), start.model)
         .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
 
     let files = state_files(
@@ -225,6 +235,14 @@ pub(super) fn stage(
         save_enabled: true,
         bytes,
     })
+}
+
+/// The memory file of the console, if it does not fit.
+fn unfit_memory(saves: &Path, model: Model) -> io::Result<Option<UnfitSave>> {
+    let Some(name) = rt::memory_files(model)?.memory else {
+        return Ok(None);
+    };
+    UnfitSave::find(&saves.join(name), EXTENDED_RAM_LEN)
 }
 
 /// The stem of a game's states (ADR-0066 §3.3). `first` is its own cartridge.
@@ -348,6 +366,19 @@ mod tests {
             .expect("not a cartridge size");
         assert!(!refusal.problem.firmware);
         assert!(refusal.problem.summary.contains("32769"));
+    }
+
+    #[test]
+    fn only_the_memory_of_the_chosen_console_has_to_fit() {
+        let dir = tempfile::tempdir().unwrap();
+        let unfit = |model| unfit_memory(dir.path(), model).unwrap().is_some();
+        assert!(!unfit(Model::Original), "no file yet");
+        let file = dir.path().join("gamecom-extended-ram-original.sav");
+        std::fs::write(&file, [0; 12]).unwrap();
+        assert!(unfit(Model::Original));
+        assert!(!unfit(Model::PocketPro));
+        std::fs::write(&file, [0; EXTENDED_RAM_LEN]).unwrap();
+        assert!(!unfit(Model::Original));
     }
 
     /// Synthetic cartridges: the slots read no program here.

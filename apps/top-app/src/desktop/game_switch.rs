@@ -217,12 +217,25 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
+    /// "Start without it": the save file that does not fit stays as it is.
+    pub(super) fn start_without_save(&mut self, start: super::WithoutSave) {
+        let mut staged = *start.staged;
+        self.begin_launch();
+        self.opened_whole = start.opened_whole;
+        self.load_trace = crate::load_trace::Trace::start();
+        staged.trace = self.load_trace.clone();
+        staged.leave_unfit_save();
+        if let Err(error) = self.switch(staged, None, None) {
+            self.report(error);
+        }
+    }
+
     /// Hold the running game and start building `staged` in its place. The
     /// launch is pending on return: `poll_start` finishes it.
     #[allow(clippy::too_many_lines)] // Keep the hold and the runtime startup transactional.
     pub(super) fn switch(
         &mut self,
-        staged: launch::Staged,
+        mut staged: launch::Staged,
         attachment: Option<super::disc::Attachment>,
         notice: Option<String>,
     ) -> io::Result<()> {
@@ -232,6 +245,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let opened_whole = self.opened_whole.take();
         if let Err(error) = self.save_is_free(&staged.files.save) {
             self.refused(staged.refusal(&error));
+            return Ok(());
+        }
+        if let Some(problem) = staged.unfit_save() {
+            let key = Some(staged.key.clone());
+            self.refused(launch::Refusal::of(staged.locator.clone(), key, problem));
+            if let Some(dialog) = &mut self.dialog {
+                dialog.without_save = Some(super::WithoutSave {
+                    staged: Box::new(staged),
+                    opened_whole,
+                });
+            }
             return Ok(());
         }
         if self.bench().is_some() {
