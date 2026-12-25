@@ -72,14 +72,13 @@ impl GbPairSession {
     }
 
     /// Go back to an earlier retained cut on both seats. The battery images of
-    /// that cut become the ones to save. A recording in progress ends.
+    /// that cut become the ones to save.
     ///
     /// # Errors
     /// Refuses an unavailable cut or an invalid image.
     pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
         let history = self.rewind.as_mut().ok_or(StateError::Unsupported)?;
         history.rewind(&mut self.system, fields)?;
-        self.movie = None;
         self.restored();
         self.confirm_saves();
         Ok(())

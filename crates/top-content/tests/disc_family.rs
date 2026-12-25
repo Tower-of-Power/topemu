@@ -145,7 +145,8 @@ fn resolves_ipl_and_sega_evidence_from_admitted_track_one() {
     assert_eq!(probe(&sectors[..3]).identification, Identified(Sega));
 
     sectors[0].fill(0);
-    let short = probe(&sectors[..22]);
+    // Cut before the root directory.
+    let short = probe(&sectors[..boot_volume::ROOT]);
     assert_eq!(short.identification, Unidentified);
     assert_eq!(short.diagnostics, [IsoDiagnostic::InvalidVolume]);
     assert_eq!(probe(&sectors[..1]).identification, Unidentified);
@@ -1181,13 +1182,8 @@ fn pcfx_and_pc_engine_evidence_stay_ambiguous() {
     );
 }
 
-#[test]
-fn saturn_playstation_and_bridge_evidence_keep_every_matching_family() {
-    use DiscFamily::{Cdi, PlayStation, Saturn};
-    use DiscIdentification::{Ambiguous, Identified, Unidentified};
-
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("boot.iso");
+/// A volume whose root has only a `SYSTEM.CNF`.
+fn playstation_volume() -> Vec<[u8; BLOCK]> {
     let mut sectors = boot_volume();
     let name = b"SYSTEM.CNF;1";
     let config = b"BOOT = cdrom:\\TEST.EXE;1\r\n";
@@ -1204,6 +1200,58 @@ fn saturn_playstation_and_bridge_evidence_keep_every_matching_family() {
     record[33..33 + name.len()].copy_from_slice(name);
     sectors[boot_volume::ROOT][46..].fill(0);
     sectors[IPL][..config.len()].copy_from_slice(config);
+    sectors
+}
+
+/// The retail layout: a Mode 2 data track, then audio, and a volume that
+/// declares all of it.
+#[test]
+fn playstation_volume_may_reach_past_the_data_track() {
+    use top_disc::mode2;
+
+    let mut sectors = playstation_volume();
+    let audio = 300;
+    let size = u32::try_from(sectors.len() + audio).unwrap();
+    sectors[PVD][80..84].copy_from_slice(&size.to_le_bytes());
+    sectors[PVD][84..88].copy_from_slice(&size.to_be_bytes());
+    let raw: Vec<[u8; BIN]> = sectors
+        .iter()
+        .map(|user| {
+            let mut raw = [0; BIN];
+            raw[..12].copy_from_slice(&mode2::SYNC);
+            raw[15] = mode2::MODE;
+            raw[16..24].copy_from_slice(&[0, 0, 8, 0, 0, 0, 8, 0]);
+            raw[24..24 + BLOCK].copy_from_slice(user);
+            mode2::seal_form1(&mut raw);
+            raw
+        })
+        .collect();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("1.bin"), raw.as_flattened()).unwrap();
+    std::fs::write(dir.path().join("2.bin"), vec![0; audio * BIN]).unwrap();
+    let cue = dir.path().join("disc.cue");
+    std::fs::write(
+        &cue,
+        "FILE \"1.bin\" BINARY\nTRACK 01 MODE2/2352\nINDEX 01 00:00:00\n\
+         FILE \"2.bin\" BINARY\nTRACK 02 AUDIO\nINDEX 00 00:00:00\nINDEX 01 00:02:00\n",
+    )
+    .unwrap();
+    let (_, evidence) = open_and_scan_legacy(&cue);
+    assert_eq!(
+        evidence.identification,
+        DiscIdentification::Identified(DiscFamily::PlayStation)
+    );
+    assert!(!evidence.diagnostics.contains(&IsoDiagnostic::InvalidVolume));
+}
+
+#[test]
+fn saturn_playstation_and_bridge_evidence_keep_every_matching_family() {
+    use DiscFamily::{Cdi, PlayStation, Saturn};
+    use DiscIdentification::{Ambiguous, Identified, Unidentified};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("boot.iso");
+    let mut sectors = playstation_volume();
 
     let check = |sectors: &[[u8; BLOCK]], expected, bridge| {
         std::fs::write(&path, sectors.as_flattened()).unwrap();

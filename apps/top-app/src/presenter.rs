@@ -790,6 +790,7 @@ pub(crate) fn shell_status<'a>(
         pce_saves: [false; 3],
         ereader: false,
         memory_cards: false,
+        clock: false,
         saves_detached: false,
         recording_seconds: None,
         speed: (!status.paused).then_some(SpeedReading {

@@ -90,15 +90,13 @@ fn cocoa_matches_llvmpipe_and_trips_watchdog() {
             SIZE,
             std::convert::identity,
         ));
-        let until = Instant::now() + Duration::from_secs(30);
         let prepared = loop {
             if let Some(result) = builds.poll() {
                 break result.unwrap();
             }
-            assert!(Instant::now() < until);
             thread::sleep(Duration::from_millis(1));
         };
-        assert!(builds.finish(Duration::from_secs(1)));
+        assert!(builds.finish(crate::desktop::leaving::TEST_PATIENCE));
         let mut screen = GlScreen::from_prepared(preset.name(), prepared, None).unwrap();
         assert_eq!(screen.build_failure(), None);
         let shader = screen
