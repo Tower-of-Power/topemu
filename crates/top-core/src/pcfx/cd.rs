@@ -18,8 +18,9 @@ use top_scsi::{
     sense::{CONDITION_MET, Sense, fixed},
 };
 use top_scsi_cdrom::{
-    Audio, CdDrive, Cdb, Format, Page, Profile, Reply, SECTOR_CLOCKS as DRIVE_SECTOR_CLOCKS,
-    SectorRead, State as ScsiState, Timing, Unit, Window, standard,
+    Audio, AudioSample, CdDrive, Cdb, Format, Page, Profile, Reply,
+    SECTOR_CLOCKS as DRIVE_SECTOR_CLOCKS, SectorRead, State as ScsiState, Timing, Unit, Window,
+    standard,
 };
 use top_state::{MemBlock, MemId, Pod, StateError, file::Schema};
 
@@ -42,12 +43,16 @@ pub const BUFFER_ID: MemId = MemId {
 /// `16_934_400 / (236_250_000 / 11) = 2_464 / 3_125`.
 const DRIVE_NUM: u32 = 2_464;
 const DRIVE_DEN: u32 = 3_125;
+const DRIVE_DEN_U16: u16 = 3_125;
 /// Exact 2× data sector duration in drive clocks (`16_934_400 / 150`).
 const PCFX_DRIVE_SECTOR_CLOCKS: u32 = DRIVE_SECTOR_CLOCKS / 2;
 /// KING clocks from a `READ` command to its first 2× data sector deadline.
-pub const SECTOR_CLOCKS: u32 =
-    ((PCFX_DRIVE_SECTOR_CLOCKS as u64 * DRIVE_DEN as u64).div_ceil(DRIVE_NUM as u64)) as u32;
-const _: () = assert!(SECTOR_CLOCKS == 143_182);
+pub const SECTOR_CLOCKS: u32 = 143_182;
+const _: () = assert!(
+    (PCFX_DRIVE_SECTOR_CLOCKS as u64 * DRIVE_DEN as u64).div_ceil(DRIVE_NUM as u64)
+        == SECTOR_CLOCKS as u64
+);
+const _: () = assert!(top_scsi_cdrom::BUFFER_BYTES == 65_536);
 
 /// Denominator for PC-FX CD-DA sample pacing: `1232 * (100 + pitch) / 60_000_000`
 /// samples per KING clock (`44_100 Hz` at pitch 0).
@@ -139,7 +144,7 @@ pub(crate) static PROFILE: Profile = Profile {
             window: Window::Raw(12),
         },
     ],
-    buffer: top_scsi_cdrom::BUFFER_BYTES as u32,
+    buffer: 65_536,
     timing: Timing {
         command: 0,
         sector: PCFX_DRIVE_SECTOR_CLOCKS,
@@ -213,7 +218,7 @@ impl DriveState {
     /// Rejects inconsistent SCSI drive state or out-of-range clock accumulators.
     pub const fn validate(self) -> Result<(), StateError> {
         if !self.scsi.is_valid(&PROFILE)
-            || self.data_acc as u32 >= DRIVE_DEN
+            || self.data_acc >= DRIVE_DEN_U16
             || self.audio_acc >= SAMPLE_PERIOD
         {
             return Err(StateError::InvalidScalar);
@@ -419,8 +424,8 @@ impl Drive {
     pub fn coast(&mut self, clocks: u32) {
         if self.chip.clocks_to_job().is_some() {
             let total = u64::from(self.data_acc) + u64::from(clocks) * u64::from(DRIVE_NUM);
-            let drive_clocks = (total / u64::from(DRIVE_DEN)) as u32;
-            self.data_acc = (total % u64::from(DRIVE_DEN)) as u16;
+            let drive_clocks = u32::try_from(total / u64::from(DRIVE_DEN)).unwrap_or(u32::MAX);
+            self.data_acc = u16::try_from(total % u64::from(DRIVE_DEN)).unwrap_or_default();
             self.chip.coast_jobs(drive_clocks);
         } else {
             self.data_acc = 0;
@@ -445,7 +450,7 @@ impl Drive {
         if self.chip.clocks_to_job().is_some() {
             let total = u32::from(self.data_acc) + DRIVE_NUM;
             let drive_clocks = total / DRIVE_DEN;
-            let next_acc = (total % DRIVE_DEN) as u16;
+            let next_acc = u16::try_from(total % DRIVE_DEN).unwrap_or_default();
             let disc = self
                 .mounted
                 .and_then(|index| self.discs.get(usize::from(index)));
@@ -488,7 +493,12 @@ impl Drive {
         let disc = self
             .mounted
             .and_then(|index| self.discs.get(usize::from(index)));
-        let Some((_, raw_pcm, subcode)) = self.chip.step_audio_sample(disc, observe)? else {
+        let Some(AudioSample {
+            pcm: raw_pcm,
+            subcode,
+            ..
+        }) = self.chip.step_audio_sample(disc, observe)?
+        else {
             self.audio_acc = 0;
             self.mute_pending = false;
             return Ok(DriveOutput {
@@ -588,51 +598,10 @@ fn pcfx_vendor(unit: &mut Unit<'_>, cdb: &Cdb, list: Option<&[u8]>) -> Option<Re
             Some(Reply::Done)
         }
         (0x15, Some(bytes)) if cdb[1] & 16 == 0 && bytes.len() == 10 => {
-            let vendor = bytes[4];
-            let retries = bytes[9] & 15;
-            let format = match (vendor & 3, vendor & 0xC0) {
-                (2, _) => {
-                    if vendor & 0x80 == 0 {
-                        5
-                    } else {
-                        6
-                    }
-                }
-                (3, _) => {
-                    if vendor & 0x80 == 0 {
-                        7
-                    } else {
-                        8
-                    }
-                }
-                (_, 0x80) => 2,
-                (_, 0xC0) => 1,
-                _ => 0,
-            };
-            let _ = unit.set_format(format);
-            let stored = unit.vendor_bytes_mut();
-            stored[0] = vendor;
-            stored[1] = retries;
-            stored[2] = 1;
-            Some(Reply::Done)
+            Some(pcfx_legacy_mode_select(unit, bytes))
         }
         // MODE SENSE(6): page 0 returns the 10-byte NEC vendor block.
-        (0x1A, None) if cdb[2] & 0x3F == 0 => {
-            let allocation = usize::from(cdb[4]);
-            if allocation == 0 {
-                return Some(Reply::Done);
-            }
-            let dbd = cdb[1] & 8 != 0;
-            let control = cdb[2] >> 6;
-            if dbd || control != 0 {
-                return Some(Reply::Error(INVALID));
-            }
-            let stored = *unit.vendor_bytes();
-            let retries = if stored[2] != 0 { stored[1] } else { 15 };
-            let mut reply = Vec::from([9, 0, 0x80, 0, stored[0], 0, 0, 0, 0, retries]);
-            reply.truncate(allocation);
-            Some(Reply::Data(reply))
-        }
+        (0x1A, None) if cdb[2] & 0x3F == 0 => Some(pcfx_legacy_mode_sense(unit, cdb)),
         // START/STOP UNIT: PC-FX accepts without ejecting or spinning down.
         (0x1B, None) => Some(match unit.ready() {
             Ok(_) => Reply::Done,
@@ -687,6 +656,53 @@ fn pcfx_vendor(unit: &mut Unit<'_>, cdb: &Cdb, list: Option<&[u8]>) -> Option<Re
         (0xDE, None) => Some(pcfx_directory(unit, cdb)),
         _ => None,
     }
+}
+
+fn pcfx_legacy_mode_select(unit: &mut Unit<'_>, bytes: &[u8]) -> Reply {
+    let vendor = bytes[4];
+    let retries = bytes[9] & 15;
+    let format = match (vendor & 3, vendor & 0xC0) {
+        (2, _) => {
+            if vendor & 0x80 == 0 {
+                5
+            } else {
+                6
+            }
+        }
+        (3, _) => {
+            if vendor & 0x80 == 0 {
+                7
+            } else {
+                8
+            }
+        }
+        (_, 0x80) => 2,
+        (_, 0xC0) => 1,
+        _ => 0,
+    };
+    let _ = unit.set_format(format);
+    let stored = unit.vendor_bytes_mut();
+    stored[0] = vendor;
+    stored[1] = retries;
+    stored[2] = 1;
+    Reply::Done
+}
+
+fn pcfx_legacy_mode_sense(unit: &Unit<'_>, cdb: &Cdb) -> Reply {
+    let allocation = usize::from(cdb[4]);
+    if allocation == 0 {
+        return Reply::Done;
+    }
+    let dbd = cdb[1] & 8 != 0;
+    let control = cdb[2] >> 6;
+    if dbd || control != 0 {
+        return Reply::Error(INVALID);
+    }
+    let stored = *unit.vendor_bytes();
+    let retries = if stored[2] != 0 { stored[1] } else { 15 };
+    let mut reply = Vec::from([9, 0, 0x80, 0, stored[0], 0, 0, 0, 0, retries]);
+    reply.truncate(allocation);
+    Reply::Data(reply)
 }
 
 fn pcfx_capacity(unit: &mut Unit<'_>, cdb: &Cdb) -> Reply {

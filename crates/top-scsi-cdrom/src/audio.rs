@@ -24,9 +24,18 @@ use crate::{
 /// Bytes of a sector, four for each stereo sample.
 pub const SECTOR_BYTES: usize = 2352;
 const SAMPLES: u32 = 588;
+const SAMPLES_U16: u16 = 588;
 /// Drive clocks per 44.1 kHz stereo audio sample.
 pub const SAMPLE_CLOCKS: u32 = SECTOR_CLOCKS / SAMPLES;
 const _: () = assert!(SECTOR_BYTES == 4 * 588 && SAMPLE_CLOCKS * SAMPLES == SECTOR_CLOCKS);
+
+/// One stepped 44.1 kHz stereo audio sample and optional P–W subcode symbol.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AudioSample {
+    pub index: u16,
+    pub pcm: [i16; 2],
+    pub subcode: Option<u8>,
+}
 
 const SEQUENCE: Sense = [5, 0x2C, 0];
 
@@ -100,7 +109,7 @@ impl State {
             return 0;
         }
         if !self.audio_loaded {
-            return SAMPLES as u16;
+            return SAMPLES_U16;
         }
         let remaining = self.audio_timer.div_ceil(SAMPLE_CLOCKS);
         let clamped = if remaining == 0 {
@@ -110,7 +119,12 @@ impl State {
         } else {
             remaining
         };
-        (SAMPLES - clamped) as u16
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "SAMPLES - clamped is in 0..=588"
+        )]
+        let index = (SAMPLES - clamped) as u16;
+        index
     }
 
     pub(crate) fn cache_q(&mut self, pw: &[u8; SUBCODE_BYTES]) {
@@ -202,7 +216,7 @@ impl CdDrive {
             return [0; 2];
         }
         let sample = SAMPLES - state.audio_timer.div_ceil(SAMPLE_CLOCKS).clamp(1, SAMPLES);
-        let channels = self.raw_audio_sample(sample as u16);
+        let channels = self.raw_audio_sample(u16::try_from(sample).unwrap_or(SAMPLES_U16));
         let page = self.audio_page().filter(|page| page.len() > PORTS[1] + 1);
         let Some(page) = page else {
             return channels;
@@ -233,7 +247,7 @@ impl CdDrive {
         &mut self,
         disc: Option<&CdMedia>,
         observe: &mut impl FnMut(SectorRead),
-    ) -> Result<Option<(u16, [i16; 2], Option<u8>)>, MediaFault> {
+    ) -> Result<Option<AudioSample>, MediaFault> {
         if !self.state.audio_active() {
             return Ok(None);
         }
@@ -250,7 +264,7 @@ impl CdDrive {
                 .audio_timer
                 .div_ceil(SAMPLE_CLOCKS)
                 .clamp(1, SAMPLES);
-        let index = sample as u16;
+        let index = u16::try_from(sample).unwrap_or(SAMPLES_U16);
         let pcm = self.raw_audio_sample(index);
         let subcode = match index % 6 {
             0 => Some(match index / 6 {
@@ -261,7 +275,11 @@ impl CdDrive {
             _ => None,
         };
         self.state.audio_timer = self.state.audio_timer.saturating_sub(SAMPLE_CLOCKS);
-        Ok(Some((index, pcm, subcode)))
+        Ok(Some(AudioSample {
+            index,
+            pcm,
+            subcode,
+        }))
     }
 
     /// The sector under the head, on the disc.

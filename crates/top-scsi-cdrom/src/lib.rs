@@ -110,7 +110,7 @@ mod target;
 #[cfg(test)]
 mod tests;
 
-pub use audio::{SAMPLE_CLOCKS, SECTOR_BYTES};
+pub use audio::{AudioSample, SAMPLE_CLOCKS, SECTOR_BYTES};
 pub use profile::{Format, Page, Profile, Reply, Timing, Unit, Window, standard};
 
 /// Clocks per second: 384 for each sample of a CD.

@@ -281,7 +281,7 @@ impl Unit<'_> {
         let timing = &self.profile.timing;
         let seek = timing.seek(self.state.head, start);
         let spin = if self.state.spinning { 0 } else { timing.start };
-        let state = &mut self.state;
+        let state = &mut *self.state;
         state.end_audio(Audio::Stopped);
         state.spinning = true;
         state.head = start;
