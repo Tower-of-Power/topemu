@@ -1390,12 +1390,12 @@ fn resolve_board(inputs: &Inputs<'_>, input: &Parsed<'_>) -> Result<BoardProfile
         resolve_prg_memory(inputs, input, mapper.value, submapper.value, battery.value);
     let legacy_chr = if matches!(input.container, NesContainer::Ines1 | NesContainer::Unif)
         && (input.chips.chr_len() == 0
-            || matches!(mapper.value, 74 | 77 | 119 | 191 | 192 | 194 | 195))
+            || matches!(mapper.value, 74 | 77 | 119 | 165 | 191 | 192 | 194 | 195))
     {
         match mapper.value {
             13 => 16 * KIB,
             74 | 191 | 194 => 2 * KIB,
-            192 => 4 * KIB,
+            165 | 192 => 4 * KIB,
             224 | 268 => 256 * KIB,
             _ => 8 * KIB,
         }
@@ -1616,6 +1616,7 @@ fn tier2_legacy_memory(
         (224 | 268, _) if legacy => split_memory(8 * KIB, battery),
         (210, 1) if legacy => split_memory(2 * KIB, battery),
         (162 | 163, _) if legacy => split_memory(8 * KIB, battery),
+        (165, _) if legacy => split_memory(8 * KIB, battery),
         (178, _) if legacy => split_memory(32 * KIB, battery),
         (105, _) if input.container == NesContainer::Ines1 => split_memory(8 * KIB, battery),
         (118, _) if input.container == NesContainer::Ines1 => split_memory(8 * KIB, battery),
