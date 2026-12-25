@@ -111,7 +111,9 @@ pub(crate) struct Plugs {
     // `schemas/n64.lock`, and `standalone_ids/n64.rs` stay unchanged).
     pub transfer_mounted: [bool; PORTS],
     pub transfer_paks: [TransferPak; PORTS],
-    pub transfer_carts: [Option<GbCart>; PORTS],
+    // Boxed so four empty slots add only 32 bytes to `Plugs`/`Machine` instead
+    // of four full `GbCart` structs (which overflowed the test thread stack).
+    pub transfer_carts: [Option<Box<GbCart>>; PORTS],
 }
 
 /// Adapts a Game Boy [`GbCart`] to the Transfer Pak's 64 KiB cartridge bus.
@@ -287,7 +289,7 @@ impl Plugs {
         let _ = with_block(&mut self.pak_memory[port], |bytes| bytes.fill(0));
         self.transfer_mounted[port] = true;
         self.transfer_paks[port] = TransferPak::new();
-        self.transfer_carts[port] = cart;
+        self.transfer_carts[port] = cart.map(Box::new);
         Ok(())
     }
 
@@ -297,8 +299,8 @@ impl Plugs {
     }
 
     /// The Game Boy cartridge mounted inside the Transfer Pak in `port`, if any.
-    pub(crate) const fn transfer_pak_cartridge(&self, port: usize) -> Option<&GbCart> {
-        self.transfer_carts[port].as_ref()
+    pub(crate) fn transfer_pak_cartridge(&self, port: usize) -> Option<&GbCart> {
+        self.transfer_carts[port].as_deref()
     }
 
     /// Unmounts the Transfer Pak in `port` (if any) and returns its Game Boy
@@ -311,7 +313,7 @@ impl Plugs {
         controller.set_pak(false);
         self.transfer_mounted[port] = false;
         self.transfer_paks[port] = TransferPak::new();
-        Ok(self.transfer_carts[port].take())
+        Ok(self.transfer_carts[port].take().map(|cart| *cart))
     }
 
     /// Plugs in what another console has in its controller ports and keeps the
@@ -389,7 +391,7 @@ impl Plugs {
         let length = if self.transfer_mounted[channel] {
             let mut port = TransferPort {
                 pak: &mut self.transfer_paks[channel],
-                cart: self.transfer_carts[channel].as_mut(),
+                cart: self.transfer_carts[channel].as_deref_mut(),
             };
             controller.answer(sent, reply, &mut port)
         } else {
