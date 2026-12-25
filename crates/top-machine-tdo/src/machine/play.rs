@@ -41,10 +41,11 @@
 //! Rule 4 uses averages of the Exact schedule, not of hardware (U-1023).
 
 use super::{
-    CelPhase, Exec, Execution, FULL_LINE, Hooks, PixelCode, Stage, TURN, Tap, TdoArmBus,
-    TdoMachine, VideoOut, XBUS_DMA_MASTER_ID, raster_access::leaves_raster_alone,
+    CelPhase, Exec, Execution, FULL_LINE, Hooks, MADAM_CEL_MASTER_ID, PixelCode, Stage, TURN, Tap,
+    TdoArmBus, TdoMachine, VideoOut, XBUS_DMA_MASTER_ID, raster_access::leaves_raster_alone,
 };
-use top_bus::{Limit, Master};
+use top_bus::{Limit, Master, Observer};
+use top_madam::CelWindow;
 use top_time::TdoTimebase;
 
 /// Turn length in 25 MHz bus ticks.
@@ -57,6 +58,26 @@ const ARM_IDLE_SLOT: u32 = 5;
 pub(crate) const BEHAVIOUR_EPOCH: u32 = 1001;
 /// Names the epoch, the schedule version and [`TURN_TICKS`].
 pub(crate) const POLICY: &[u8] = b"tdo/play-1001/schedule-1/turn-64";
+
+/// Whether a CEL pause at `at` finds ARM60 off the bus. Scrambled, because the
+/// engine has a rhythm of a few ticks itself.
+fn arm_is_idle(at: u64, bus_period: u64) -> bool {
+    #[allow(clippy::cast_possible_truncation, reason = "only mixes low bits")]
+    let mix = ((at / bus_period) as u32).wrapping_mul(0x9E37_79B1) >> 16;
+    mix % ARM_IDLE_SLOT == 0
+}
+
+/// Whether nothing watches single CEL beats.
+/// Whatever starts to listen to `commit_cel_beat` or `arbitrate_cel` has to be
+/// listed here, or it hears nothing in Play.
+fn runs_alone<X: Exec, D: Tap>(run: &Execution<'_, X>) -> bool {
+    #[cfg(test)]
+    if crate::play_tests::steps_cel_beats() {
+        return false;
+    }
+    !(X::OBSERVED || X::Obs::DRAW_LIST || D::ENABLED || D::FAULTS || D::RAM_WRITES)
+        && run.policy().hooks().is_noop()
+}
 
 const fn turn_period(timebase: TdoTimebase) -> u64 {
     #[allow(clippy::cast_lossless, reason = "const integer widening")]
@@ -313,6 +334,9 @@ impl TdoMachine {
         if self.bus.madam.state().cel_phase() == CelPhase::Idle {
             return taken;
         }
+        if runs_alone::<X, D>(run) {
+            return self.run_cel_alone(run, cursor, end);
+        }
         while let Some(at) = self.next_cel_tick::<true>(cursor).filter(|&at| at < end) {
             // A DMA beat of another channel is a device deadline, so the
             // engine owns the bus or finds it free here.
@@ -328,18 +352,42 @@ impl TdoMachine {
         taken
     }
 
+    /// The same steps as the loop above, without a way back to the board after
+    /// each of them.
+    fn run_cel_alone<X: Exec>(&mut self, run: &mut Execution<'_, X>, from: u64, end: u64) -> u64 {
+        let madam = self.bus.madam.state();
+        let other_dma = madam.pbus_effect().max(madam.audio_effect());
+        let bus_period = self.bus.bus_period;
+        let window = CelWindow {
+            from,
+            end,
+            bus_free: other_dma.unwrap_or(0),
+            bus_period,
+            cpu_cycle: ARM_CYCLE_TICKS * bus_period,
+            fiq: self.bus.board.fiq_line,
+        };
+        #[cfg(test)]
+        let step = crate::play_tests::log_cel_step;
+        #[cfg(not(test))]
+        let step = |_, _, _| {};
+        let done = self.bus.madam.run_cel_alone(
+            window,
+            &mut self.bus.dram,
+            &mut self.bus.vram,
+            |at| arm_is_idle(at, bus_period),
+            step,
+        );
+        run.count(|c| c.masters[usize::from(MADAM_CEL_MASTER_ID)].cycles += done.beats);
+        done.taken
+    }
+
     /// Lets the engine wait as long as ARM60 makes it wait under Exact.
     #[inline]
     pub(super) fn yield_cel(&mut self, at: u64) {
         let period = self.bus.bus_period;
         self.bus
             .madam
-            .yield_cel_to_cpu(at, ARM_CYCLE_TICKS * period, || {
-                // Scrambled, because the engine has a rhythm of a few ticks itself.
-                #[allow(clippy::cast_possible_truncation, reason = "only mixes low bits")]
-                let mix = ((at / period) as u32).wrapping_mul(0x9E37_79B1) >> 16;
-                mix % ARM_IDLE_SLOT == 0
-            });
+            .yield_cel_to_cpu(at, ARM_CYCLE_TICKS * period, || arm_is_idle(at, period));
     }
 
     /// Bus time of the DMA beat granted at `at`, if it is not `before`.
