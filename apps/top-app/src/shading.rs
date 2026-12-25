@@ -911,21 +911,9 @@ impl DesktopOptions {
         ) = match system {
             System::Atari2600 => (&self.a2600, Layout::Atari2600, None, None, false),
             System::Atari7800 => (&self.a7800, Layout::Atari7800, None, None, false),
-            // The page declares its ports, so the layout is never read.
-            System::Atari5200 => (
-                &self.a5200,
-                crate::launch::coleco::stand_in_layout(),
-                None,
-                None,
-                false,
-            ),
-            System::Coleco => (
-                &self.plain,
-                crate::launch::coleco::stand_in_layout(),
-                None,
-                None,
-                false,
-            ),
+            // The page declares its ports, so the layout has no table.
+            System::Atari5200 => (&self.a5200, Layout::Declared, None, None, false),
+            System::Coleco => (&self.plain, Layout::Declared, None, None, false),
             System::Jaguar | System::JaguarCd => (
                 if system == System::JaguarCd {
                     &self.jaguar_cd
@@ -1001,26 +989,32 @@ impl DesktopOptions {
             ),
             System::GameBoyAdvance => (&self.gba, Layout::GameBoyAdvance, None, None, false),
             System::Lynx => (&self.lynx, Layout::Lynx, None, None, false),
-            System::Odyssey => (&self.odyssey, Layout::Gamecom, None, None, false),
+            System::Odyssey => (&self.odyssey, Layout::Declared, None, None, false),
             System::Odyssey2 => (&self.odyssey2, Layout::Odyssey2, None, None, false),
-            System::Intellivision => (&self.intv, Layout::Gamecom, None, None, false),
-            System::Psx => (&self.psx, Layout::Gamecom, None, None, false),
-            System::VirtualBoy => (&self.vb, Layout::Gamecom, None, None, false),
-            System::N64 => (&self.n64, Layout::Gamecom, None, None, false),
+            System::Intellivision => (&self.intv, Layout::Declared, None, None, false),
+            System::Psx => (&self.psx, Layout::Declared, None, None, false),
+            System::VirtualBoy => (&self.vb, Layout::Declared, None, None, false),
+            System::N64 => (&self.n64, Layout::Declared, None, None, false),
             System::PcEngine | System::SuperGrafx => {
                 (&self.pce, Layout::PcEngine, None, None, false)
             }
             System::PcEngineCd | System::PcEngineLd => {
                 (&self.pce_cd, Layout::PcEngine, None, None, false)
             }
-            System::Atari8Bit => (&self.a8, Layout::Gamecom, None, None, false),
+            System::Atari8Bit => (&self.a8, Layout::Declared, None, None, false),
             System::All => (&self.md, Layout::MegaDrive, None, None, false),
-            // The layout is borrowed, as in `input_layout`.
+            // A family without an older layout declares its ports and controls
+            // (ADR-0064 step 5, ADR-0065). Game.com keeps its older layout.
             _ => {
                 let mut declared = self.declared.iter();
                 let options = declared.find(|(row, _)| *row == system);
                 let options = options.map_or(&self.plain, |(_, options)| options);
-                (options, Layout::Gamecom, None, None, false)
+                let layout = if system == System::Gamecom {
+                    Layout::Gamecom
+                } else {
+                    Layout::Declared
+                };
+                (options, layout, None, None, false)
             }
         };
         (

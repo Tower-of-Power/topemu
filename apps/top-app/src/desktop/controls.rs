@@ -294,8 +294,8 @@ pub(super) fn input_layout_or_default(family: Option<top_content::Family>) -> La
 const fn input_layout(family: top_content::Family) -> Layout {
     match family {
         top_content::Family::S32x | top_content::Family::MegaDrive => Layout::MegaDrive,
-        top_content::Family::Coleco => crate::launch::coleco::stand_in_layout(),
         top_content::Family::Lynx => Layout::Lynx,
+        top_content::Family::Gamecom => Layout::Gamecom,
         top_content::Family::Odyssey2 => Layout::Odyssey2,
         top_content::Family::Jaguar => Layout::Jaguar,
         top_content::Family::GameBoy | top_content::Family::GameBoyColor => Layout::GameBoy,
@@ -315,9 +315,9 @@ const fn input_layout(family: top_content::Family) -> Layout {
         top_content::Family::Snes | top_content::Family::Tdo => Layout::Snes,
         top_content::Family::PcEngine | top_content::Family::SuperGrafx => Layout::PcEngine,
         top_content::Family::Nes | top_content::Family::Fds => Layout::Nes,
-        // Borrowed. A family without a layout here declares its ports, so its
-        // pages and bindings do not come from one.
-        _ => Layout::Gamecom,
+        // A family without an older layout declares its ports and controls
+        // (ADR-0064 step 5, ADR-0065).
+        _ => Layout::Declared,
     }
 }
 
@@ -1796,7 +1796,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let config = &mut self.config.settings;
         match game {
             None if config.bindings(layout) == bindings => return,
-            None => *config.bindings_mut(layout) = bindings,
+            None => {
+                let Some(table) = config.bindings_mut(layout) else {
+                    return;
+                };
+                *table = bindings;
+            }
             Some(game) => {
                 let previous = config
                     .game_bindings(layout)
@@ -1806,12 +1811,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 if rows == previous {
                     return;
                 }
+                let Some(table) = config.game_bindings_mut(layout) else {
+                    return;
+                };
                 if rows.is_empty() {
-                    config.game_bindings_mut(layout).remove(game);
+                    table.remove(game);
                 } else {
-                    config
-                        .game_bindings_mut(layout)
-                        .insert(game.to_owned(), rows);
+                    table.insert(game.to_owned(), rows);
                 }
             }
         }
@@ -1863,13 +1869,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     self.reset_device(profile, index, None);
                     return;
                 }
-                if let Some((port, _, rows)) = library::binding_section(layout, index) {
-                    input::reset_layout_rows(
-                        self.config.settings.bindings_mut(layout),
-                        layout,
-                        port,
-                        |button| rows.iter().any(|&(candidate, _)| candidate == button),
-                    );
+                if let Some((port, _, rows)) = library::binding_section(layout, index)
+                    && let Some(table) = self.config.settings.bindings_mut(layout)
+                {
+                    input::reset_layout_rows(table, layout, port, |button| {
+                        rows.iter().any(|&(candidate, _)| candidate == button)
+                    });
                     self.bindings_changed();
                 }
             }
@@ -1882,10 +1887,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     return;
                 }
                 let binding = target_binding(layout, target, self.pbc_md_pad(Some(&game)));
-                let games = self.config.settings.game_bindings_mut(layout);
-                if let (Some((port, button)), Some(rows)) = (binding, games.get_mut(&game)) {
+                if let (Some((port, button)), Some(rows)) = (
+                    binding,
+                    self.config
+                        .settings
+                        .game_bindings_mut(layout)
+                        .and_then(|games| games.get_mut(&game)),
+                ) {
                     rows.retain(|row| (row.port, row.button) != (port, button));
-                    if rows.is_empty() {
+                    if rows.is_empty()
+                        && let Some(games) = self.config.settings.game_bindings_mut(layout)
+                    {
                         games.remove(&game);
                     }
                     self.bindings_changed();
@@ -1996,7 +2008,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             library::reset_game_controls(&mut self.config.settings, game) || removed_sms
         } else {
             let config = &mut self.config.settings;
-            let mut changed = config.game_bindings_mut(layout).remove(game).is_some();
+            let mut changed = config
+                .game_bindings_mut(layout)
+                .is_some_and(|games| games.remove(game).is_some());
             if matches!(
                 layout,
                 Layout::MasterSystem
