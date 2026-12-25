@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! What a movie's manifest asks of a Mega Drive session (ADR-0042 §2.4).
 //! Everything here reads the machine and changes nothing.
+use alloc::vec::Vec;
 use sha2::{Digest as _, Sha256};
 use top_core::{
-    Board, Md,
+    Board, Md, MdMedium,
     cartridge::{Mapper, Save},
 };
 
@@ -54,6 +55,17 @@ impl NativeSession<Md> {
         self.staging.firmware
     }
 
+    /// Mounted media and firmware images in stable order: console-slot
+    /// cartridge, fitted pass-through cartridge, Power Base Converter card,
+    /// TMSS boot ROM, SVP internal ROM.
+    ///
+    /// Unlike [`Self::sole_cartridge`], this covers XBAND, lock-on and the
+    /// Power Base Converter as well as single cartridges.
+    #[must_use]
+    pub fn mounted_media(&self) -> Vec<MdMedium> {
+        self.system.mounted_media()
+    }
+
     /// The cartridge, if [`Self::firmware`] names everything else the machine
     /// was built from and [`Self::persisted_save`] is everything it keeps.
     /// `None` for:
@@ -94,5 +106,96 @@ impl NativeSession<Md> {
             sha256: self.system.content_hash(),
             bytes: self.system.debug_cart_rom()?.len() as u64,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::{boxed::Box, vec};
+    use core::num::NonZeroU64;
+    use sha2::Digest as _;
+    use top_core::{
+        MdMediumRole, MdOptions, PbcHost, PbcMedia, System,
+        cartridge::{Format, Image, LockOnMedia, sms},
+    };
+
+    use super::*;
+    use crate::MdSettings;
+
+    fn medium(role: MdMediumRole, bytes: &[u8]) -> MdMedium {
+        MdMedium {
+            role,
+            sha256: Sha256::digest(bytes).into(),
+            len: bytes.len() as u64,
+        }
+    }
+
+    #[test]
+    fn session_exposes_mounted_media_while_sole_cartridge_stays_narrow() {
+        let settings = MdSettings::new(Board::EARLY_NTSC, MdOptions::default());
+        let mut rom = vec![0; 0x800];
+        rom[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");
+        rom[0x1f0..0x1f3].copy_from_slice(b"JUE");
+        let single = settings
+            .load(&rom, Format::Raw, Box::new([]), &[], NonZeroU64::MIN)
+            .unwrap();
+        assert_eq!(
+            single.mounted_media(),
+            vec![medium(MdMediumRole::Cartridge, &rom)]
+        );
+        assert!(single.sole_cartridge().is_some());
+
+        let base = vec![0x71; 0x20_0000];
+        let top = vec![0x72; 0x400];
+        let unit =
+            LockOnMedia::new(Image::from_raw(base.clone().into_boxed_slice()), None).unwrap();
+        let lock_on_sys = System::load_lock_on(
+            Board::EARLY_NTSC,
+            unit,
+            Some(Image::from_raw(top.clone().into_boxed_slice())),
+            Box::new([]),
+            MdOptions::default(),
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        let lock_on = NativeSession::configured(lock_on_sys, settings.clone());
+        assert_eq!(
+            lock_on.mounted_media(),
+            vec![
+                medium(MdMediumRole::Cartridge, &base),
+                medium(MdMediumRole::FittedCartridge, &top),
+            ]
+        );
+        assert_eq!(lock_on.sole_cartridge(), None);
+
+        let sms_rom = vec![0x76; 0x400];
+        let sms_pcb = sms::Board::sega(sms::SegaWiring::Pages3, Some(sms::SramSize::KiB8));
+        let pbc_cart = settings
+            .load_pbc(
+                PbcHost::Md1,
+                false,
+                PbcMedia::cartridge(sms_rom.clone().into_boxed_slice(), sms_pcb),
+                NonZeroU64::MIN,
+            )
+            .unwrap();
+        assert_eq!(
+            pbc_cart.mounted_media(),
+            vec![medium(MdMediumRole::Cartridge, &sms_rom)]
+        );
+        assert_eq!(pbc_cart.sole_cartridge(), None);
+
+        let pbc_card = settings
+            .load_pbc(
+                PbcHost::Md1,
+                false,
+                PbcMedia::card(sms_rom.clone().into_boxed_slice()),
+                NonZeroU64::MIN,
+            )
+            .unwrap();
+        assert_eq!(
+            pbc_card.mounted_media(),
+            vec![medium(MdMediumRole::Card, &sms_rom)]
+        );
+        assert_eq!(pbc_card.sole_cartridge(), None);
     }
 }
