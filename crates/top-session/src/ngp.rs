@@ -1448,15 +1448,12 @@ impl CoreSession for NgpSession {
     ) -> RunOutcome {
         let retained = ctl.phase == ExecutionPhase::Retained;
         if retained {
-            self.checkpoint_rewind();
+            self.open_rewind();
         }
         let result = self.advance_field(ctl, out.audio);
         let done = result == RunOutcome::FrameDone && retained;
-        if done {
-            self.checkpoint_rewind();
-            if let Some(notice) = self.take_save_notice() {
-                out.effects.stage(notice);
-            }
+        if done && let Some(notice) = self.take_save_notice() {
+            out.effects.stage(notice);
         }
         let predicted = ctl.video
             && done

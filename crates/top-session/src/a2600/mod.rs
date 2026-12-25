@@ -1589,7 +1589,7 @@ impl CoreSession for A2600Session {
         let retained = ctl.phase == ExecutionPhase::Retained;
         // A stopped field has no canonical image to keep.
         if retained && self.partial.is_none() {
-            self.checkpoint_rewind();
+            self.open_rewind();
         }
         let result = if retained && self.debug_active() {
             self.advance_debug(ctl, out.audio)
@@ -1612,11 +1612,8 @@ impl CoreSession for A2600Session {
             RunOutcome::Stopped(reason) => reason.field_finalized,
         };
         let done = finished && retained;
-        if done {
-            self.checkpoint_rewind();
-            if let Some(notice) = self.take_eeprom_notice() {
-                out.effects.stage(notice);
-            }
+        if done && let Some(notice) = self.take_eeprom_notice() {
+            out.effects.stage(notice);
         }
         let predicted = ctl.video
             && result == RunOutcome::FrameDone

@@ -84,6 +84,7 @@ fn rewind_and_runahead_keep_the_retained_timeline() {
         let (hash, digests, pcm, info) = field(&mut straight);
         for session in [&mut rewind, &mut ahead] {
             let (other, other_digests, other_pcm, other_info) = field(session);
+            session.capture_rewind().unwrap();
             assert_eq!(
                 (other, other_digests, other_pcm.0, other_info),
                 (hash, digests, pcm.0.clone(), info)

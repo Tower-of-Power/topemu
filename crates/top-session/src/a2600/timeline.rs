@@ -58,12 +58,17 @@ impl A2600Session {
             .map_or((0, 0, false), History::usage)
     }
 
-    /// Capture the current cut unless the history already ends there. A refused
+    /// Keep the cut at which a run starts, if no cut is kept yet. A refused
     /// capture (a provisional cut) leaves the history as it was.
-    pub(super) fn checkpoint_rewind(&mut self) {
-        let _ = self.capture_rewind();
+    pub(super) fn open_rewind(&mut self) {
+        if self.states.rewind.as_ref().is_some_and(History::is_empty) {
+            let _ = self.capture_rewind();
+        }
     }
 
+    /// Keep the current cut. The host calls this after each field that it wants
+    /// in the history.
+    ///
     /// # Errors
     /// Refuses a provisional or invalid checkpoint.
     pub fn capture_rewind(&mut self) -> Result<Option<RewindCapture>, StateError> {
@@ -72,7 +77,7 @@ impl A2600Session {
             return Ok(None);
         };
         if history.ends_at(cut) {
-            // The field captured itself. The worker still wants its bytes.
+            // The worker still wants its bytes.
             return Ok(history.latest_capture());
         }
         let picture = self.retained_picture().and_then(|frame| {

@@ -406,10 +406,11 @@ the player changes a rewind setting or starts the game, not by itself, so it nev
 flips back and forth. The kept cuts depend on the host; the content of a cut does
 not.
 
-A session that captures inside its own run is not measured and not spaced: Atari
-2600, Atari 5200, XEGS, NES, SNES, Game Boy, Neo Geo Pocket and Mega LD. All but
-the last have a small state. The budget still holds for them. The exemption is
-not meant to stay: #4398 tracks it (Refs #4398).
+The driver makes the capture of every field that a run returns to it, so it can
+measure and space all of them (#4398). A session keeps a cut by itself in two
+cases only. One is a history that holds no cut, as after a load or a power
+cycle: it takes the cut at which the machine stands. The other is a field that
+ends inside a debugger run and does not return to the driver.
 
 **On a bench** the guard is to act for the whole bench: the seat with the slowest
 capture sets the spacing for all, as §5.2 does for memory. This is not built yet.
