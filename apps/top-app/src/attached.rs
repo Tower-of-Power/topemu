@@ -14,7 +14,7 @@ use top_runtime::{
 };
 
 use crate::{
-    launch::{Refusal, gamecom},
+    launch::{Refusal, gamecom, odyssey2},
     load_error::{Problem, ProblemKind},
 };
 
@@ -35,6 +35,7 @@ impl Slot {
     pub(crate) fn check(&self, image: &[u8]) -> Result<(), Problem> {
         match self.family {
             Family::Gamecom => gamecom::check_cartridge(image),
+            Family::Odyssey2 => odyssey2::check_speech(image),
             _ => Ok(()),
         }
     }
@@ -44,6 +45,7 @@ impl Slot {
 pub(crate) const fn slots(family: Option<Family>) -> &'static [Slot] {
     match family {
         Some(Family::Gamecom) => gamecom::SLOTS,
+        Some(Family::Odyssey2) => odyssey2::SLOTS,
         _ => &[],
     }
 }

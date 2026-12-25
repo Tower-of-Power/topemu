@@ -2,7 +2,7 @@
 //! Clocks of short programs. The programs and their clocks are the examples
 //! of the pipeline page (reference 4 of the crate header).
 
-use top_rsp::{Core, Interface, Memory, Step, Timing};
+use top_rsp::{Core, Interface, Memory, Program, Step, Timing};
 
 const NOP: u32 = 0;
 const ADDI: u32 = 8;
@@ -62,14 +62,20 @@ fn clocks(start: u32, program: &[u32], steps: usize) -> Vec<u64> {
         instructions[at..at + 4].copy_from_slice(&word.to_be_bytes());
     }
     let (mut core, mut timing) = (Core::default(), Timing::default());
+    let mut decoded = Program::default();
     core.set_pc(start);
     core.registers.set(1, 1);
     let mut total = 0;
     (0..steps)
         .map(|_| {
             let before = timing.clock;
-            let (step, spent) =
-                core.step_timed(&mut timing, &instructions, &mut data, &mut NoRegisters);
+            let (step, spent) = core.step_timed(
+                &mut timing,
+                &mut decoded,
+                &instructions,
+                &mut data,
+                &mut NoRegisters,
+            );
             assert_eq!(step, Step::Continue);
             assert_eq!(timing.clock - before, u64::from(spent));
             total += u64::from(spent);

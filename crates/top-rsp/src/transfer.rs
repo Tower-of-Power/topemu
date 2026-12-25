@@ -26,19 +26,42 @@ const BYTES: usize = 16;
 
 /// Reads `N` bytes from any address, wrapping at the end.
 pub fn read<const N: usize>(memory: &Memory, address: u32) -> [u8; N] {
-    core::array::from_fn(|index| memory[(address as usize + index) % MEMORY_BYTES])
+    let start = address as usize % MEMORY_BYTES;
+    memory[start..]
+        .first_chunk()
+        .copied()
+        .unwrap_or_else(|| core::array::from_fn(|index| memory[(start + index) % MEMORY_BYTES]))
 }
 
 /// Writes `N` bytes at any address, wrapping at the end.
 pub fn write<const N: usize>(memory: &mut Memory, address: u32, value: [u8; N]) {
+    let start = address as usize % MEMORY_BYTES;
+    if let Some(place) = memory[start..].first_chunk_mut() {
+        *place = value;
+        return;
+    }
     for (index, byte) in value.into_iter().enumerate() {
-        memory[(address as usize + index) % MEMORY_BYTES] = byte;
+        memory[(start + index) % MEMORY_BYTES] = byte;
     }
 }
 
 /// One byte of a vector register; `index` wraps at 16.
 fn byte(vector: &Vector, index: usize) -> u8 {
     vector[index / 2 % 8].to_be_bytes()[index % 2]
+}
+
+/// The bytes of a vector register in the order of [`byte`].
+fn bytes(vector: &Vector) -> [u8; BYTES] {
+    let mut bytes = [0; BYTES];
+    for (pair, element) in bytes.chunks_exact_mut(2).zip(vector) {
+        pair.copy_from_slice(&element.to_be_bytes());
+    }
+    bytes
+}
+
+/// The vector register with these bytes.
+fn elements(bytes: &[u8; BYTES]) -> Vector {
+    core::array::from_fn(|index| u16::from_be_bytes([bytes[2 * index], bytes[2 * index + 1]]))
 }
 
 /// Replaces one byte of a vector register; `index` is below 16.
@@ -95,7 +118,18 @@ pub fn load(unit: &mut VectorUnit, memory: &Memory, form: Form, word: u32, base:
     let register = &mut unit.registers[vt(word) as usize];
     // Bytes `first..` of the register from consecutive memory bytes.
     let mut run = |first: usize, from: usize, count: usize| {
-        for index in 0..count.min(BYTES.saturating_sub(first)) {
+        let count = count.min(BYTES.saturating_sub(first));
+        if count == 0 {
+            // `first` can be past the end.
+            return;
+        }
+        if let Some(source) = memory.get(from..from + count) {
+            let mut bytes = bytes(register);
+            bytes[first..first + count].copy_from_slice(source);
+            *register = elements(&bytes);
+            return;
+        }
+        for index in 0..count {
             set_byte(
                 register,
                 first + index,
@@ -173,6 +207,13 @@ pub fn store(unit: &VectorUnit, memory: &mut Memory, form: Form, word: u32, base
     let window = Window::new(address);
     let register = &unit.registers[vt(word) as usize];
     let mut run = |first: usize, to: usize, count: usize| {
+        if let (Some(target), Some(source)) = (
+            memory.get_mut(to..to + count),
+            bytes(register).get(first..first + count),
+        ) {
+            target.copy_from_slice(source);
+            return;
+        }
         for index in 0..count {
             memory[(to + index) % MEMORY_BYTES] = byte(register, first + index);
         }

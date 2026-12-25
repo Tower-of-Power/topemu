@@ -457,7 +457,7 @@ fn rewind_run_ahead_and_confirmed_sram_persistence_with_separate_save_key() {
         let (outcome, _) = step_field(&mut session, ExecutionPhase::Retained);
         assert_eq!(outcome, RunOutcome::FrameDone);
         hashes.push(session.state_hash().unwrap());
-        // The field has captured itself; the worker gets those bytes.
+        // The host keeps the field, and the worker gets those bytes.
         let capture = session.capture_rewind().unwrap().unwrap();
         if let Some(result) = capture.compress() {
             assert!(session.accept_rewind(result));
@@ -541,7 +541,7 @@ fn a_rewind_shows_the_picture_of_its_cut_and_leaves_the_machine_alone() {
                 pixels(&session),
                 session.last_presentation().unwrap(),
             ));
-            // The worker gets the picture although the field captured itself.
+            // The worker gets the picture too.
             // Half of the history stays raw, as with a busy worker.
             let job = session.capture_rewind().unwrap().unwrap();
             if field % 2 == 1 {
@@ -588,6 +588,7 @@ fn a_cut_without_a_drawn_field_does_not_keep_the_older_picture() {
     let mut session = boot_session(Board::Ntsc3Chip213, LOROM, rom, 0, false, false);
     assert!(session.enable_rewind(16 << 20));
     step_field(&mut session, ExecutionPhase::Retained);
+    session.capture_rewind().unwrap().unwrap();
     let mut out = FrameOutputs {
         video: VideoOut::None,
         audio: &mut CaptureAudio::default(),
@@ -600,7 +601,9 @@ fn a_cut_without_a_drawn_field_does_not_keep_the_older_picture() {
         phase: ExecutionPhase::Retained,
     };
     assert_eq!(session.run_frame(skipped, &mut out), RunOutcome::FrameDone);
+    session.capture_rewind().unwrap().unwrap();
     step_field(&mut session, ExecutionPhase::Retained);
+    session.capture_rewind().unwrap().unwrap();
     session.rewind(1).unwrap();
     assert!(session.retained_picture().is_none());
     session.rewind(1).unwrap();

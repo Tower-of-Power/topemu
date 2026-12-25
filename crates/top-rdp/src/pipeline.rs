@@ -11,7 +11,7 @@
 use crate::command::Opcode;
 use crate::cost;
 use crate::framebuffer::Dram;
-use crate::raster::Rasterizer;
+use crate::raster::{Prepared, Rasterizer};
 use crate::state::{Attributes, Tmem};
 use top_state::pod_struct;
 
@@ -95,8 +95,9 @@ impl Pipeline {
 
     /// Draws the next line of the primitive in work and returns its cost, or
     /// `None` when there is none.
-    pub fn line(&mut self, memory: &mut impl Dram) -> Option<u32> {
-        self.rasterizer.step(&self.attributes, &self.tmem, memory)
+    pub fn line(&mut self, memory: &mut impl Dram, prepared: &mut Prepared) -> Option<u32> {
+        self.rasterizer
+            .step(&self.attributes, &self.tmem, memory, prepared)
     }
 
     /// Runs a command list. An incomplete last command is ignored.
