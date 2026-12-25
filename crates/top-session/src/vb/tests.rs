@@ -471,6 +471,18 @@ fn a_pack_colours_the_picture_and_not_the_machine() {
     assert_eq!(classes(&painted), [EnhancementClass::InformedPresentation]);
     assert!(classes(&plain).is_empty());
 
+    // What the pack leaves has the chosen palette.
+    for session in [&mut plain, &mut painted] {
+        set(session, VB_TINT_KEY, "blue-pink-yellow").unwrap();
+    }
+    let [palette, both] = [dots(&plain), dots(&painted)];
+    assert_ne!(both[100], palette[100]);
+    let [_, r, _, b] = both[0].to_be_bytes();
+    assert!(b > r, "blue, and automatic colours would be red");
+    for session in [&mut plain, &mut painted] {
+        set(session, VB_TINT_KEY, "red").unwrap();
+    }
+
     // Another file is refused and the pack stays.
     written.rom = Some((1, 2));
     for (file, fault) in [

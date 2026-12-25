@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Each test pins rules of the module headers against the documentation.
 
-use alloc::{vec, vec::Vec};
+use alloc::{boxed::Box, vec, vec::Vec};
 
 use super::{
     origin::{Origin, OriginBlock, Placed},
@@ -667,6 +667,46 @@ fn origins_say_what_drew_each_dot() {
 
     // Nothing reaches the rest.
     assert_eq!(origin(200, 100), Origin::backdrop(2));
+}
+
+#[test]
+fn origins_follow_the_eye_the_wrap_and_what_lies_beneath() {
+    let mut vip = chip();
+    // World 31 is transparent everywhere: map 0 has character 0 only.
+    world(&mut vip, 31, &[BOTH, 0, 0, 0, 0, 0, 0, 383, 223]);
+    // World 30 starts at the last cell of map 1 and wraps to its first column.
+    // It lies 4 dots to the left for the left eye and to the right for the
+    // other one.
+    cell(&mut vip, 1, 63, 63, 0x8001);
+    let back = (-8_i16).cast_unsigned();
+    world(&mut vip, 30, &[BOTH | 1, 100, 4, 48, back, 0, back, 15, 7]);
+    // World 29 draws object 5, whose character has one opaque pixel, flipped
+    // both ways.
+    world(&mut vip, 29, &[BOTH | 0x3000]);
+    world(&mut vip, 28, &[END]);
+    vip.write(at(0x4e), 5);
+    vip.write(at(0x4c), 4);
+    object(&mut vip, 5, [20, BOTH, 48, 0x3002]);
+
+    let [left, right] = [false, true].map(|right| Box::new(vip.compose::<Origin>(6, right)));
+    for (rows, x) in [(&left, 96), (&right, 104)] {
+        let dot = rows[0][x];
+        assert_eq!(dot.placed(), Some(Placed::Map(8191)));
+        assert_eq!((dot.pixel(), dot.palette(), dot.world()), (0, 2, 30));
+        assert_eq!((rows[7][x + 7].pixel(), rows[7][x + 7].value()), (63, 1));
+    }
+    // Two transparent worlds: the farther one stays.
+    let dot = left[0][104];
+    assert_eq!(dot.placed(), Some(Placed::Map(6 * 64 + 13)));
+    assert_eq!((dot.value(), dot.world()), (0, 31));
+
+    // Pixel 0 of the object is its last dot. The others leave nothing.
+    let dot = left[7][27];
+    assert_eq!(dot.placed(), Some(Placed::Object(5)));
+    assert_eq!((dot.character(), dot.pixel(), dot.value()), (2, 0, 3));
+    let dot = left[0][20];
+    assert_eq!(dot.placed(), Some(Placed::Map(6 * 64 + 2)));
+    assert_eq!((dot.value(), dot.world()), (0, 31));
 }
 
 #[test]

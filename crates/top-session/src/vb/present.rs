@@ -331,17 +331,19 @@ impl Picture {
     /// Compose the frame in more than one colour. False if that is not asked
     /// for, or the run did not bring what it takes.
     fn show_coloured(&mut self) -> bool {
-        let automatic = self.wants_origins() && self.colours.traced();
-        let scheme = match &self.tint.2 {
-            Tint::Scheme(scheme) if self.colours.ready() => scheme,
-            _ if automatic => &PLAIN,
+        let traced = self.wants_origins() && self.colours.traced();
+        // What a pack leaves keeps a chosen palette, unless automatic colours
+        // are on. In one colour it would not match the pack.
+        let (scheme, automatic) = match &self.tint.2 {
+            _ if traced && self.automatic.2 => (&PLAIN, true),
+            Tint::Scheme(scheme) if self.colours.ready() => (scheme, false),
+            _ if traced => (&PLAIN, true),
             _ => return false,
         };
-        for (right, pixels) in [false, true].into_iter().zip(&mut self.painted) {
-            self.colours
-                .paint(right, scheme, automatic, &self.shades, pixels);
-        }
-        let [left, right] = &self.painted;
+        let [left, right] = &mut self.painted;
+        let (colours, shades) = (&self.colours, &self.shades);
+        colours.paint(None, scheme, automatic, shades, left);
+        colours.paint(Some(left.as_slice()), scheme, automatic, shades, right);
         join(
             [left, right],
             DOTS,

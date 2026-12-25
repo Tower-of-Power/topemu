@@ -24,12 +24,17 @@
 //!    does.
 //! 4. An origin counts only if its level is the one on the display: the
 //!    processor can draw over the picture, and a loaded state brings another
-//!    one. A dot without an origin takes a neutral ramp.
+//!    one. A dot of the left eye without an origin takes a ramp by its
+//!    disparity ([`super::depth`]), and a neutral one if it has none.
 //! 5. A frame that the debugger could stop in, and one that was drawn before
 //!    the option was on, has no origins. It is shown in the picture colour.
-//! 6. **Packs.** A pack ([`super::repaint`]) goes before the automatic colours
-//!    of a dot, which colour the rest. Its colours are meant for the light it
-//!    names, and behaviour 2 dims them against that.
+//! 6. **Packs.** A pack ([`super::repaint`]) goes before the palette or the
+//!    automatic colours, which colour the rest. Its colours are meant for the
+//!    light it names, and behaviour 2 dims them against that.
+//! 7. **Both eyes alike.** A dot of the right eye that has no origin, or that
+//!    comes from a world or an object of the right eye alone and has no colour
+//!    in the pack, takes the colour of the dot of the left eye that shows the
+//!    same thing.
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::array;
@@ -37,12 +42,12 @@ use core::array;
 use top_core::vb::{
     Eye, Tap,
     debug::vip::{
-        BLOCK_ROWS, DRAW_BLOCKS, Vip,
+        BLOCK_ROWS, DRAW_BLOCKS, OBJECTS, Vip,
         origin::{Origin, OriginBlock, Placed},
     },
 };
 
-use super::{HEIGHT, WIDTH, colour_pack::ColourPack, repaint::Repaint};
+use super::{HEIGHT, WIDTH, colour_pack::ColourPack, depth::Depth, repaint::Repaint};
 use crate::video::stereo::light::Shades;
 
 const DOTS: usize = WIDTH as usize;
@@ -63,13 +68,15 @@ const DEPTHS: [Ramp; 4] = [
     [0x42_4c1e, 0x9e_ae4a, 0xf0_f4b8], // moss
 ];
 /// Objects, by palette.
-const OBJECTS: [Ramp; 4] = [
+const FIGURES: [Ramp; 4] = [
     [0x8c_1e28, 0xf0_6438, 0xff_ea9a], // red to yellow
     [0x16_3e90, 0x42_94f0, 0xcc_ecff], // blue
     [0x16_6440, 0x4a_c874, 0xd8_fac0], // green
     [0x70_227a, 0xd8_62c8, 0xff_d8f6], // violet
 ];
-/// Dots without an origin.
+/// The disparity of the first and the last of [`DEPTHS`].
+const RANGE: i32 = 16;
+/// Dots without an origin and without a disparity.
 const NEUTRAL: Ramp = [0x46_4c60, 0x90_98ac, 0xe6_eaf2];
 const NIGHT: u32 = 0x06_070e;
 
@@ -123,6 +130,9 @@ struct Drawn {
     /// Every block since the pass started is here.
     whole: bool,
     eyes: [Vec<Origin>; 2],
+    /// Worlds and objects that only the right eye sees.
+    right_worlds: u32,
+    right_objects: Vec<bool>,
 }
 
 /// How large the picture of a world has lately been.
@@ -138,6 +148,20 @@ pub(super) struct Colours {
     seen: u32,
     extents: [Extent; WORLDS],
     pack: Option<Box<Repaint>>,
+    depth: Depth,
+}
+
+/// The ramp at `at`, in 256ths of the way from one of [`DEPTHS`] to the next.
+fn depth_ramp(at: usize) -> Ramp {
+    let first = (at / 256).min(DEPTHS.len() - 2);
+    let part = u32::try_from(at - first * 256).unwrap_or(256);
+    array::from_fn(|level| mix(DEPTHS[first][level], DEPTHS[first + 1][level], part))
+}
+
+/// The ramp for a disparity: the near side is below zero.
+fn disparity_ramp(disparity: i32) -> Ramp {
+    let near = usize::try_from(RANGE - disparity.clamp(-RANGE, RANGE)).unwrap_or(0);
+    depth_ramp(near * (DEPTHS.len() - 1) * 256 / 32)
 }
 
 impl Colours {
@@ -152,11 +176,14 @@ impl Colours {
             drawn: array::from_fn(|_| Drawn {
                 whole: false,
                 eyes: array::from_fn(|_| vec![Origin::default(); DOTS * ROWS]),
+                right_worlds: 0,
+                right_objects: vec![false; OBJECTS],
             }),
             full: 0,
             seen: 0,
             extents: [Extent::default(); WORLDS],
             pack: None,
+            depth: Depth::new(),
         }
     }
 
@@ -185,6 +212,7 @@ impl Colours {
         if let Some(pack) = &mut self.pack {
             pack.power_on();
         }
+        self.depth.forget();
     }
 
     /// Another frame starts.
@@ -255,6 +283,23 @@ impl Colours {
                 extent.0 = size.max(extent.0.saturating_sub(1));
             }
         }
+        if (0..2).any(|right| (0..DOTS * ROWS).any(|at| self.alone(right, at))) {
+            self.depth
+                .update(self.lit.each_ref().map(|lit| &*lit.levels));
+        }
+    }
+
+    /// Whether a dot has nothing that both eyes share (behaviour 7).
+    fn alone(&self, right: usize, at: usize) -> bool {
+        let drawn = &self.drawn[self.lit[right].pair];
+        let Some(origin) = self.held(right, at) else {
+            return self.lit[right].levels[at] != 0;
+        };
+        match origin.placed().filter(|_| origin.value() != 0) {
+            None => false,
+            Some(Placed::Map(_)) => drawn.right_worlds >> origin.world() & 1 != 0,
+            Some(Placed::Object(object)) => drawn.right_objects[usize::from(object)],
+        }
     }
 
     const fn figure(&self, world: usize) -> bool {
@@ -273,31 +318,32 @@ impl Colours {
             // In 256ths of the way from one ramp to the next.
             let at = far.saturating_sub(world).min(steps) * (DEPTHS.len() - 1) * 256 / steps;
             let at = if far > near { at } else { 384 };
-            let first = (at / 256).min(DEPTHS.len() - 2);
-            let part = u32::try_from(at - first * 256).unwrap_or(256);
-            array::from_fn(|level| mix(DEPTHS[first][level], DEPTHS[first + 1][level], part))
+            depth_ramp(at)
         })
     }
 
     /// Colour one eye. With `automatic`, by origin where there is one, and
-    /// first of all by the pack if there is one.
+    /// first of all by the pack if there is one. The right one takes the
+    /// `left` one, painted before it.
     pub(super) fn paint(
         &self,
-        right: bool,
+        left: Option<&[u32]>,
         scheme: &Scheme,
         automatic: bool,
         shades: &Shades,
         pixels: &mut Vec<u32>,
     ) {
+        let right = left.is_some();
         let eye = usize::from(right);
         let lit = &self.lit[eye];
+        let levels = self.lit.each_ref().map(|lit| &*lit.levels);
         let depths = self.depths();
         let background = if automatic {
             NIGHT
         } else {
             scheme.background()
         };
-        let pack = self.pack.as_deref().filter(|_| automatic);
+        let pack = self.pack.as_deref().filter(|_| self.traced());
         let full = pack.map_or(self.full.into(), Repaint::reference);
         let full = u32::from(shades.of(full)).max(1);
         let mut painted = pack.map(|pack| pack.eye(right, lit.pair));
@@ -322,13 +368,23 @@ impl Colours {
                 return background;
             };
             let drawn = usize::from(drawn);
+            if (automatic || pack.is_some())
+                && let Some(left) = left
+                && self.alone(eye, at)
+                && let Some(same) = self.depth.left_of(at, levels)
+            {
+                return left[same];
+            }
             let colour = if automatic {
                 match self.origin(eye, at) {
                     Some((origin, Placed::Map(_))) if !self.figure(origin.world().into()) => {
                         depths[usize::from(origin.world())][drawn]
                     }
-                    Some((origin, _)) => OBJECTS[usize::from(origin.palette())][drawn],
-                    None => NEUTRAL[drawn],
+                    Some((origin, _)) => FIGURES[usize::from(origin.palette())][drawn],
+                    None => match self.depth.at(at).filter(|_| !right && self.alone(eye, at)) {
+                        Some(disparity) => disparity_ramp(disparity)[drawn],
+                        None => NEUTRAL[drawn],
+                    },
                 }
             } else {
                 match scheme {
@@ -380,7 +436,16 @@ impl Tap for Origins<'_> {
 
     fn pass(&mut self, pair: u8, vip: &Vip) {
         let pair = usize::from(pair & 1);
-        self.0.drawn[pair].whole = true;
+        let drawn = &mut self.0.drawn[pair];
+        drawn.whole = true;
+        drawn.right_worlds = (0..32).fold(0, |only, index| {
+            let world = vip.world(index);
+            only | u32::from(world.right() && !world.left()) << index
+        });
+        for (index, only) in (0..).zip(&mut drawn.right_objects) {
+            let object = vip.object(index);
+            *only = object.right() && !object.left();
+        }
         if let Some(pack) = &mut self.0.pack {
             pack.pass(pair, vip);
         }
@@ -443,7 +508,7 @@ mod tests {
 
     fn painted(colours: &Colours, scheme: &Scheme, automatic: bool) -> Vec<u32> {
         let mut pixels = Vec::new();
-        colours.paint(false, scheme, automatic, &VB_LIGHT.shades(), &mut pixels);
+        colours.paint(None, scheme, automatic, &VB_LIGHT.shades(), &mut pixels);
         pixels
     }
 
@@ -495,12 +560,62 @@ mod tests {
         let pixels = painted(&colours, &scheme, true);
         assert_eq!(pixels[199 * DOTS], DEPTHS[0][0]);
         assert_eq!(pixels[149 * DOTS], DEPTHS[3][1]);
-        assert_eq!(pixels[0], OBJECTS[1][2]);
-        assert_eq!(pixels[8], OBJECTS[2][2], "a small world is a figure");
+        assert_eq!(pixels[0], FIGURES[1][2]);
+        assert_eq!(pixels[8], FIGURES[2][2], "a small world is a figure");
         assert_eq!(pixels[DOTS - 1], NIGHT);
         // The processor draws over the picture.
         colours.lit[0].levels[0] = 1;
         assert_eq!(painted(&colours, &scheme, true)[0], NEUTRAL[0]);
+    }
+
+    /// The right eye with automatic colours.
+    fn right_eye(colours: &Colours) -> [Vec<u32>; 2] {
+        let scheme = Scheme::Levels(BLUE);
+        let left = painted(colours, &scheme, true);
+        let mut pixels = Vec::new();
+        let shades = VB_LIGHT.shades();
+        colours.paint(Some(&left), &scheme, true, &shades, &mut pixels);
+        [left, pixels]
+    }
+
+    #[test]
+    fn dots_of_the_processor_go_by_their_distance() {
+        let mut colours = picture([0, 32, 64, 128]);
+        let at = 100 * DOTS + 160;
+        // Lines at two distances: 8 dots in front and 16 behind.
+        for (row, right) in [(at, at - 8), (at + 64 * DOTS, at + 64 * DOTS + 16)] {
+            for y in (0..32).map(|y| y * DOTS) {
+                for x in [0, 3, 10, 21] {
+                    colours.lit[0].levels[row + y + x] = 2;
+                    colours.lit[1].levels[right + y + x] = 2;
+                }
+            }
+        }
+        colours.survey();
+        let [left, right] = right_eye(&colours);
+        assert_eq!(left[at], disparity_ramp(-8)[1]);
+        assert_eq!(left[at + 64 * DOTS], DEPTHS[0][1]);
+        assert_eq!(right[at - 8], left[at]);
+        assert_eq!(right[at + 64 * DOTS + 16], left[at + 64 * DOTS]);
+    }
+
+    #[test]
+    fn a_world_for_the_right_eye_looks_like_that_of_the_left() {
+        let mut colours = picture([0, 32, 64, 128]);
+        draw(&mut colours, 0, 200, BACK, 2, 31, Placed::Map(0));
+        draw(&mut colours, 0, 180, BACK, 3, 20, Placed::Map(0));
+        // The right eye has world 19 there.
+        let nineteen = Origin::new(Cell(BACK), 0, 3, 3, 19, Placed::Map(0));
+        for y in 0..180 {
+            colours.drawn[0].eyes[1][y * DOTS..y * DOTS + 180].fill(nineteen);
+        }
+        colours.survey();
+        let [left, right] = right_eye(&colours);
+        assert_ne!(right[100], left[100]);
+        colours.drawn[0].right_worlds = 1 << 19;
+        colours.survey();
+        let [left, right] = right_eye(&colours);
+        assert_eq!(right[100], left[100]);
     }
 
     #[test]
