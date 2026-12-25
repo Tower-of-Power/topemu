@@ -3,9 +3,10 @@
 //!
 //! # Used in
 //!
-//! - NEC PC-FX and PC-FXGA. This profile targets the retail PC-FX; the board
-//!   supplies wiring, bus widths and waits. The Virtual Boy uses a related
-//!   profile with different identification and extra instructions.
+//! - NEC PC-FX and PC-FXGA, profile [`PcFx`]. The text below describes it.
+//! - Nintendo Virtual Boy, profile [`Nvc`]. "Profiles" lists its differences.
+//!
+//! The board supplies wiring, bus widths and waits.
 //!
 //! # Overview
 //!
@@ -137,8 +138,8 @@
 //! the six-bit subcode is unassigned. A long illegal FPP still fetches b.
 //! Displacement bit 0 is masked; neither odd offsets nor nonzero unused
 //! operand bits generate an alignment fault in the reference. Opcodes 16
-//! and 1e (Virtual Boy EI and DI), and FPP subcodes 08, 09, 0a and 0c
-//! (Virtual Boy XB, XH, REV and MPYHW), are illegal on this profile.
+//! and 1e, and FPP subcodes 08, 09, 0a and 0c, are illegal on the PC-FX and
+//! defined on the Virtual Boy (see "Profiles").
 //!
 //! | Condition (hex) | Branch | Predicate (bit flags) |
 //! |---:|---|---|
@@ -722,18 +723,56 @@
 //! to detect dropped or duplicate reads/writes. Keep retail observations and
 //! reference-derived expected values independently attributable.
 //!
+//! ## Profiles
+//!
+//! The core is generic over a [`Profile`], so a difference costs nothing at
+//! run time. The Virtual Boy's processor, NVC, differs from the text above
+//! in these points only (`doc-verified` \[13]):
+//!
+//! | Opcode (hex) | Mnemonic | Operation | Clocks |
+//! |---|---|---|---:|
+//! | p = 16 | CLI | PSW.ID = 0 | 12 |
+//! | p = 1e | SEI | PSW.ID = 1 | 12 |
+//! | p = 3e, `b[15:10]` = 08 | XB | swap the two low bytes of r[y] | 6 |
+//! | p = 3e, `b[15:10]` = 09 | XH | swap the halfwords of r[y] | 1 |
+//! | p = 3e, `b[15:10]` = 0a | REV | r[y] = r[x] with its 32 bits reversed | 22 |
+//! | p = 3e, `b[15:10]` = 0c | MPYHW | r[y] = r[y] × low 17 bits of r[x], signed, low word | 9 |
+//!
+//! 1. None of them changes Z, S, OV or CY. PIR reads `0x0000_5346` and
+//!    system register 30 reads 4.
+//! 2. CLI and SEI ignore x and y; XB and XH ignore x. Whether XB and XH need
+//!    r0 in x on hardware is open \[13].
+//! 3. Mednafen 1.32.1 charges 1 clock for CLI and SEI and 2 for XB, XH and
+//!    REV, and marks the last three as unknown. The documentation is used.
+//! 4. The four long forms count as `Long` for a following load, as every FPP
+//!    form does in \[4] (`single-source`).
+//! 5. An interrupt that arrives during one of the six is taken after it.
+//! 6. System register 29 holds 32 bits and 31 returns the absolute value of
+//!    the word written to it. Reset clears both (project choice, U-4122).
+//!    They are [`NvcRegisters`], outside the shared [`Snapshot`], and the
+//!    machine has to save them beside it.
+//! 7. A beat carries only the bytes of its width. The 16-bit bus of this
+//!    console drives both lanes on a byte store, and a device that takes them
+//!    reads [`Core::store_register`].
+//!
+//! A [`Snapshot`] does not record the profile; the machine that owns the core
+//! identifies it. [`Core::restore`] decodes with its own profile, so it
+//! refuses a state cut inside an instruction it does not have.
+//!
 //! ## Board integration
 //!
-//! The scheduler drives [`Cpu::advance`] at the next eligible edge, below
+//! The scheduler drives [`Core::advance`] at the next eligible edge, below
 //! its exclusive limit. [`Event::Clock`] consumes one CPU interval.
 //! [`Event::Request`] is a physical beat. The board may post it, then calls
-//! [`Cpu::grant`] at grant and [`Cpu::complete_bus`] when its single effect
+//! [`Core::grant`] at grant and [`Core::complete_bus`] when its single effect
 //! applies. Board waits and continued occupancy live on the board timeline.
 //! A requested beat retains its sequence during retries. A delivered result
 //! remains staged across a cut until the CPU consumes it.
 //!
 //! Persist [`Snapshot`] and the matching board receipt together. Validate
-//! both before replacing the live machine. The board assigns the File
+//! both before replacing the live machine. [`NvcCpu`] also has
+//! [`NvcCpu::own_registers`]; [`Core::restore`] clears them, so call
+//! [`NvcCpu::restore_own_registers`] after it. The board assigns the File
 //! chunk identity and timestamps, including the edge of a retirement or
 //! exception and the next eligible CPU edge.
 //!
@@ -810,13 +849,16 @@
 //! 12. `TopEmu` ADR-0003, ADR-0004 and ADR-0007 D1; generator examples in
 //!     `tools/tablegen/src/main.rs`, `validate.rs` and `locks.rs`, plus
 //!     compound opcode handling in `tools/tablegen/src/z80/validate.rs`.
+//! 13. Guy Perfect, *Virtual Boy Sacred Tech Scroll*,
+//!     <https://perfectkiosk.net/stsvb.html>, section "CPU" (system
+//!     registers, "Nintendo" and "Extended" instructions), read 2026-12-24.
 //!
 //! ## Clean-room provenance
 //!
 //! Research for S-FX-CPU #643 examined the NEC manuals and documentation,
 //! Mednafen's accurate PC-FX CPU source, and the pinned `PCFXemu` timing
 //! reports and code comments. The author of this header is exposed to
-//! those implementations and will not implement this CPU. Stage 2 uses
+//! those implementations and may also implement this CPU. Stage 2 uses
 //! this specification and its own fixtures. All tables and rules here
 //! express hardware facts or named reference behavior in original wording;
 //! no implementation source, vendor code, media or dumps are included.
@@ -850,17 +892,20 @@ mod decode;
 mod execute;
 mod float;
 mod leap;
+mod profile;
 pub mod psw;
 mod state;
 mod string;
 
 pub use bus::{Beat, Bus, BusResult, BusState, Grant, Lock, Space, Width, WordBus};
 pub use cpu::{
-    AccessError, Cpu, Event, Exception, ExceptionKind, Halt, InterruptLines, Retirement,
+    AccessError, Core, Cpu, Event, Exception, ExceptionKind, Halt, InterruptLines, NvcCpu,
+    Retirement,
 };
 pub use decode::{
     BEHAVIOUR_REV, BRANCH_NAMES, Class, Flags, Form, Format, Implicit, Instruction, Op, Path,
-    condition, decode, instruction_len,
+    condition, decode, decode_as, instruction_len,
 };
 pub use leap::{Leap, Memory};
+pub use profile::{Nvc, NvcRegisters, PcFx, Profile};
 pub use state::{Continuation, Phase, Snapshot};

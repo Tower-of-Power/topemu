@@ -500,9 +500,9 @@
 //! Research provenance (S-NGP-SYS, #321): read ares NGP and TLCS-900/H
 //! disassembler source, Mednafen NGP, MAME NGP/K1GE/K2GE, and RACE NGP
 //! source. Also consulted the SNK documents and Toshiba data sheet, and
-//! inspected the hash-identified firmware. This researcher is excluded from
-//! implementing the NGP system component, the TLCS-900/H CPU and the
-//! K1GE/K2GE video under the clean-room policy.
+//! inspected the hash-identified firmware. Under the clean-room policy this
+//! researcher may also implement the NGP system component, the TLCS-900/H CPU
+//! and the K1GE/K2GE video; no reference code is copied.
 //!
 //! Review note on $B8: MAME and Mednafen are reported to treat $B8 as a
 //! sound-chip enable ($55 on, $AA off) rather than the ares PSG/DAC path
@@ -561,11 +561,11 @@ use top_ngp::hle::{Hle, HleState};
 pub use top_ngp::persist;
 use top_ngp::persist::{Capture as SaveCapture, CartBody, ProfileBody};
 use top_ngp::rtc;
-pub use top_ngp::rtc::{Backup, Inputs, Policy, Rtc};
+pub use top_ngp::rtc::{Backup, Inputs, Policy, Rtc, calendar};
 pub use top_ngp::shutdown::Shutdown;
 use top_ngp::shutdown::{Off, OffState};
 use top_state::{MachineIdentity, MemBlock, Slot, StateError, Synced};
-use top_time::{DomainId, Time};
+use top_time::{DomainId, Time, civil::ClockAct};
 use top_tlcs900::{Cpu, Stop};
 pub use top_tlcs900::{DebugPokeError, DebugRegister};
 use top_z80::Z80;
@@ -580,7 +580,8 @@ pub const BIOS_LEN: usize = 0x1_0000;
 const CAPACITY: usize = 32;
 /// Epoch 9 took the inputs of one launch out of the identity (#2279). A launch
 /// or host reset with retained RAM also starts elsewhere since then (#2175).
-const EPOCH: u32 = 9;
+/// Epoch 10 ends a timed flash program that wants to raise a bit (#4286).
+const EPOCH: u32 = 10;
 const RESET_HOLD: u64 = 10 * top_tlcs900::period(4);
 static TABLE: ResourceTable =
     ResourceTable::exact::<2, { Resource::Global as usize + 1 }>(|seed| {
@@ -1299,6 +1300,12 @@ pub trait NgpExt: Sized {
     /// Refuses invalid, retroactive or excess events before changing the queue.
     fn submit_ngp(&mut self, at: Time, input: Input) -> Result<(), SubmitError>;
 
+    /// Change the clock at the present cut (ADR-0069 A5).
+    ///
+    /// # Errors
+    /// Refuses a machine inside an unfinished run.
+    fn ngp_change_clock(&mut self, act: ClockAct) -> Result<(), SubmitError>;
+
     /// Run the board and publish the indexed 48 kHz pairs of the retained interval.
     ///
     /// `first` is the index of the first pair on the power-on grid. Pairs of an
@@ -1506,6 +1513,18 @@ impl NgpExt for System<Ngp> {
 
     fn ngp_powered_on(&self) -> bool {
         self.machine().off.on()
+    }
+
+    fn ngp_change_clock(&mut self, act: ClockAct) -> Result<(), SubmitError> {
+        let cut = self.cut().edge;
+        self.access(&KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |m| {
+                m.rtc.change(act, cut);
+                m.mcu.pin(Source::Int0, m.rtc.line());
+                Ok(())
+            },
+        )
     }
 
     fn submit_ngp(&mut self, at: Time, input: Input) -> Result<(), SubmitError> {

@@ -87,6 +87,8 @@ error-ambiguous-family = The cartridge could be for { $first } or { $second }. C
 error-unidentified = { -product-name } could not identify this cartridge. If you know which system it is for, choose its cartridge system and open it again.
 # Context: Launch-failure reason: the battery save file is the wrong size; $path is that file. Room: a paragraph.
 error-battery-size = The battery save does not fit this cartridge. Move { $path } aside to start without it.
+# Context: Launch-failure reason: the game's save file is the wrong size; $path is that file. Button: error-action-start-without. Room: a paragraph.
+error-unfit-save = The save file { $path } has the wrong size for this game, so the game was not started. Without it, the game starts with no saves and the file stays as it is.
 # Context: Launch-failure reason: the SVP internal ROM file chosen cannot be used; $path is that file. Room: a paragraph.
 error-svp-irom-file = The 2,048-byte SVP internal ROM at { $path } could not be used. Choose its file in Settings → BIOS.
 
@@ -123,6 +125,18 @@ error-image-part-chain = This is one part of a split copier image. This build op
 error-image-allocation = There was not enough memory to load this file.
 # Context: Launch-failure reason: the saved game does not fit the cartridge's save memory; $path is the save file. Room: a paragraph.
 error-save-length = The saved game for this cartridge does not fit its save memory, so the game was not started. To start without it, move this file elsewhere: { $path }
+# Context: Message when the game's own saves stop reaching their file, because the player loaded a state with other save data. Room: a paragraph.
+save-detached-loaded = The loaded state has different save data, so the game's own saves are no longer written to its save file. The file keeps the saves made before the load. To write the saves you have now to the file, choose “Keep these saves” in the Game menu. To go back to the file, start the game again.
+# Context: Message when the game's own saves stop reaching their file, because another running game has the save file open. Room: a paragraph.
+save-detached-locked = Another running game uses this save file, so the game's own saves are no longer written to it. Save a state to keep new progress. To use the file, close the other game and start this one again.
+# Context: Message when the game's own saves stop reaching their file, because another program changed the save file during the game. Room: a paragraph.
+save-detached-replaced = Another program changed the save file, so the game's own saves are no longer written to it. To write the saves you have now to the file, choose “Keep these saves” in the Game menu. To use the changed file, start the game again.
+# Context: Message when the game's own saves stop reaching their file, because the game started without a save file of the wrong size or format. Room: a paragraph.
+save-detached-unfit = The save file has the wrong size or format for this game, so it stays as it was and the game's own saves are not written to it. To write the saves you have now to the file, choose “Keep these saves” in the Game menu. A copy of the old file is kept.
+# Context: Message after the player chose “Keep these saves” (shell-menu-keep-saves). Room: one line.
+save-keep-done = The game's saves go to their file again
+# Context: Message: “Keep these saves” (shell-menu-keep-saves) was not possible, for example while a movie plays. Room: a paragraph.
+save-keep-refused = These saves could not be kept in their file. Save a state to keep new progress.
 # Context: Launch-failure reason: the chosen board is too small; $bytes and $capacity are byte counts written as plain digits. Room: a paragraph.
 error-image-too-large = This cartridge has { $bytes } bytes, but the selected board can address only { $capacity } bytes. Choose a larger board in this game's settings.
 # Context: Launch-failure reason: the chosen board needs a header that declares SRAM. The quoted text is the board's name in the board menu. Room: a paragraph.
@@ -227,7 +241,7 @@ jaguar-mouse-amiga = Amiga mouse
 # Context: Jaguar controller port device list: Amiga computer mouse plugged into an Atari ST mouse adapter. Room: one line.
 jaguar-mouse-amiga-st-adapter = Amiga mouse on ST adapter
 # Context: Command-line usage printed when the Jaguar options are wrong. Keep every option name as it is.
-jaguar-launch-usage = topemu --jaguar --console FILE --wave FILE [--cart FILE] [--boot k|m|stub93|stub94|open] [--cd FILE] [--cd-eeprom FILE] [--memory-track atmel|amd] [--cd-boot retail|developer] [--region ntsc|pal] [--cd-speed native|1x|2x] [--clock-scale 1/1|5/4] [--idle-loop-skip off|on] [--execution-profile exact|play] [--sideload FILE --sideload-ready 0xPC]
+jaguar-launch-usage = topemu --jaguar --console FILE --wave FILE [--cart FILE] [--boot k|m|stub93|stub94|open|topemu] [--cd FILE] [--cd-eeprom FILE] [--memory-track atmel|amd] [--cd-boot retail|developer] [--region ntsc|pal] [--cd-speed native|1x|2x] [--clock-scale 1/1|5/4] [--idle-loop-skip off|on] [--execution-profile exact|play] [--sideload FILE --sideload-ready 0xPC]
 # Context: Launch error. $role is the file's purpose, $path its location and $error the system's reason.
 jaguar-launch-read = Could not read { $role } from { $path }. { $error }
 # Context: Launch error when the chosen console and expansion ROMs do not belong together. All three values are names.
@@ -358,6 +372,8 @@ error-a7800-conflict = The file's header and the cartridge database disagree abo
 error-a7800-signature-refused = The console's BIOS refused this cartridge and switched to Atari 2600 mode, so the game cannot run. The file may be damaged or unsigned; only the NTSC BIOS checks a signature.
 # Context: Error shown when a running Atari 7800 game switches the console to Atari 2600 video. Room: a paragraph.
 error-a7800-2600-video = The game switched the console to Atari 2600 video, so it cannot continue as an Atari 7800 game.
+# Context: Message when foreign code changed the floating-point mode and the session refused to go on. Room: a paragraph.
+error-float-mode = Another program or driver changed how this app calculates, so the game was stopped before it could go wrong. Rewind or load a saved state. If it happens again, restart { -product-name }.
 
 ## Atari 5200 (M-A52, ADR-0036 section 6).
 
@@ -448,3 +464,68 @@ jaguar-disc-ambiguous = This disc image's session layout can be read in more tha
 jaguar-disc-contradictory = This disc image's session layout contradicts its tracks. Use a verified dump of the disc.
 # Context: Appended to the launch failure of a disc that looks like a plain audio CD. Room: a paragraph.
 jaguar-disc-flattened-hint = If this is a Jaguar CD game, the image has lost its session layout (a flattened CHD); use the CUE/BIN dump instead.
+
+## Patches and ROM overlays (ADR-0043). A ROM overlay is a pack that changes
+## a cartridge image. Names between ` marks are keys of the pack's manifest.
+
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the file is not a patch of a known format. Room: one line.
+error-patch-format = The patch format is not supported.
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the file is not of the format it was listed as. Room: one line.
+error-patch-other-format = The patch does not match its listed format.
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the patch file is cut short. Room: one line.
+error-patch-incomplete = The patch is incomplete.
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: damaged data; $reason is a technical detail in English. Room: two lines.
+error-patch-invalid = The patch contains invalid data ({ $reason }).
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: $feature is a technical feature name in English. Room: two lines.
+error-patch-unsupported = The patch uses a feature that is not supported: { $feature }.
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the patch points outside the ROM. Room: one line.
+error-patch-offset = The patch refers to an invalid position.
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the result is over the size limit. Room: one line.
+error-patch-too-large = The patched ROM is too large.
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: out of memory. Room: one line.
+error-patch-memory = There is not enough memory to apply this patch.
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the ROM has another size than the patch expects. Room: one line.
+error-patch-size = The ROM size does not match the patch.
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the patch file is damaged; $algorithm is CRC32 or SHA-1, for example. Room: one line.
+error-patch-check-patch = The patch failed its { $algorithm } check.
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the player's ROM is not the one the patch was made for; $algorithm is CRC32 or SHA-1, for example. Room: one line.
+error-patch-check-base = Your ROM is not the one this patch needs ({ $algorithm } check).
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the result is wrong; $algorithm is CRC32 or SHA-1, for example. Room: one line.
+error-patch-check-result = The patched ROM failed its { $algorithm } check.
+# Context: ROM overlay failure, after the pack's name and a colon: it is a graphics pack. Room: one line.
+error-overlay-graphics = This is a graphics pack. It does not change the ROM.
+# Context: ROM overlay failure, after the pack's name and a colon: it changes a disc. Room: one line.
+error-overlay-needs-disc = This overlay is for a disc, not for a ROM.
+# Context: ROM overlay failure, after the pack's name and a colon: $found is the SHA-1 of the player's ROM, $listed the SHA-1s and titles it accepts, separated by commas. Room: a paragraph.
+error-overlay-other-rom = This overlay is for another ROM. Yours is { $found }. It lists: { $listed }.
+# Context: ROM overlay failure, after the pack's name and a colon: a change is past the end of the ROM. $path is a file, $line a line of pack.toml, $end and $length hexadecimal positions. Room: a paragraph.
+error-overlay-past-end = { $path } (line { $line }) ends at { $end }, past the end of the ROM ({ $length }). Set `grow = true` in `[overlay]` to make the ROM longer.
+# Context: ROM overlay failure, after the pack's name and a colon: one patch file of the pack failed. $path is the file, $reason one of the patch failures above. Room: a paragraph.
+error-overlay-patch = { $path } cannot be applied. { $reason }
+# Context: ROM overlay failure, after the pack's name and a colon: $system is a console's name. Room: two lines.
+error-overlay-not-mega-drive = `md-checksum` is for Mega Drive cartridges. This ROM starts as { $system }.
+# Context: ROM overlay failure, after the pack's name and a colon: the ROM file is in a format of a copier. Room: two lines.
+error-overlay-not-plain = `md-checksum` needs a plain ROM image. This one is interleaved, byte-swapped or has a copier header.
+# Context: ROM overlay failure, after the pack's name and a colon: $length is the size of the result in bytes. Room: two lines.
+error-overlay-no-checksum = `md-checksum` needs an even length and room for the cartridge header. The result has { $length } bytes.
+# Context: ROM overlay failure, after the pack's name and a colon: $expected and $found are SHA-1 checksums. Room: a paragraph.
+error-overlay-other-result = The result is not the one this overlay expects. The ROM or the pack's files have changed. Expected { $expected }, got { $found }.
+
+## Media attached to a game (ADR-0066).
+
+# Context: Launch-failure reason: media attached to this game were not found; $media lists them, each on its own line as error-attached-medium. Buttons: error-action-choose-attached and error-action-start-without. Room: a paragraph and the list.
+error-attached-missing =
+    This game was set up with media that are not in the library:
+    { $media }
+    Choose the file, or start without it. Starting without it empties the slot.
+# Context: One medium in error-attached-missing; $slot is the slot's name, $size a plain number, $digest hexadecimal, $scheme tells a SHA-256 of the whole file from a fingerprint of a disc. Room: two lines.
+error-attached-medium = { $slot }, { $size } bytes, { $scheme ->
+        [fingerprint] fingerprint
+       *[sha256] SHA-256
+    } { $digest }
+# Context: Launch-failure reason: the stored setting that says what is in this slot cannot be read; $slot is the slot's name. Room: a paragraph.
+error-attached-unreadable = The setting for “{ $slot }” cannot be read. Choose again what is in it on the game's page.
+# Context: Launch-failure dialog button: open a file dialog for the missing medium. Room: ~20 characters.
+error-action-choose-attached = Choose the file…
+# Context: Launch-failure dialog button: empty the slot and start the game. Room: ~20 characters.
+error-action-start-without = Start without it

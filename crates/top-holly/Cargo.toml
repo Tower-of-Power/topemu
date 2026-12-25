@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-holly"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Sega Dreamcast Holly system chip (PowerVR2 CORE, tile accelerator, system bus) for TopEmu"
+
+[lints]
+workspace = true
+
+[dependencies]
+top-pvr2-format = { path = "../top-pvr2-format" }
+top-state = { path = "../top-state" }
+
+[package.metadata.top-arch]
+layer = "chip"
+deps = ["top-pvr2-format"]

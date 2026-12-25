@@ -196,6 +196,8 @@ living-room-quick-states = All save states
 living-room-quick-rewind = Rewind
 # Context: Living-room quick menu action: restart the game, like the console's reset button. Room: ~24 characters.
 living-room-quick-reset = Reset
+# Context: Living-room quick menu action: shows the switches and knobs on the case of the emulated console. Room: ~24 characters.
+living-room-quick-console-panel = Console controls
 # Context: Living-room quick menu action and panel title: which controller each player uses. Room: ~24 characters.
 living-room-quick-controllers = Controllers
 # Context: Living-room quick menu action and panel title: picture options that change while playing. Room: ~24 characters.

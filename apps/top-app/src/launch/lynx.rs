@@ -212,13 +212,14 @@ pub(super) fn stage(
     resolution: top_content::FamilyResolution,
 ) -> Result<Staged, Refusal> {
     let refuse = |problem| Refusal {
-        source: Box::new(source.clone()),
+        locator: Box::new(source.clone().into()),
         key: Some(key.clone()),
         choose_system: false,
         disc_choice: None,
         lynx_geometry: None,
         libretro_choice: None,
         a5200_scheme: None,
+        a8_type: None,
         nes_board: None,
         pce_order: None,
         a7800_board: None,
@@ -236,7 +237,7 @@ pub(super) fn stage(
         Ok(resolved) => resolved,
         Err(ResolveError::AmbiguousRawGeometry(candidates)) => {
             return Err(Refusal {
-                source: Box::new(source),
+                locator: Box::new(source.into()),
                 key: Some(key.clone()),
                 choose_system: false,
                 disc_choice: None,
@@ -247,6 +248,7 @@ pub(super) fn stage(
                 })),
                 libretro_choice: None,
                 a5200_scheme: None,
+                a8_type: None,
                 nes_board: None,
                 pce_order: None,
                 a7800_board: None,
@@ -356,7 +358,8 @@ pub(super) fn stage(
         mdplus: None,
         mdplus_off: None,
         patch_title: None,
-        source,
+        content: Vec::new(),
+        locator: source.into(),
         key,
         files,
         board,

@@ -6,7 +6,8 @@
 
 use core::num::NonZeroU64;
 
-use top_core::gb::{GbConfig, GbDebugExt, GbExt, GbMemoryRegion, RtcSnapshot};
+use top_core::cartridge::gb::encode_mbc3_rtc;
+use top_core::gb::{GbConfig, GbDebugExt, GbExt, GbMemoryRegion};
 use top_host_api::{
     CdlConfig, CdlFlags, CoreSession, DebugError, ExecutionPhase, FrameOutputs, GB_CAMERA_PIXELS,
     GB_SM83_MASK, GbMapperRtcDebug, GbMapperSensorDebug, HostEvent, HostEventKind, LastWriter,
@@ -14,6 +15,7 @@ use top_host_api::{
     MemorySearchRefinement, MemorySearchRequest, MemorySearchSignedness, MemorySearchWidth, Probe,
     ProfileAddress, RegisterPoke, RunControl, RunOutcome, Time, TraceConfig, TraceCpuMask,
     VideoOut, WorkspaceCommand, WriterOrigin,
+    clock::{CivilTime, ClockChoice},
 };
 use top_session::{
     FrameDigests, GbSession,
@@ -188,6 +190,43 @@ fn banked_memory_viewer_reads_every_region_and_bank_without_side_effects() {
 
     // Side-effect-free banked reads leave state hash untouched.
     assert_eq!(session.state_hash().unwrap(), hash_before);
+}
+
+#[test]
+fn a_freeze_arms_the_probe_and_a_search_does_not() {
+    use top_host_api::{
+        MemorySearchEndian, MemorySearchFormat, MemorySearchInitial, MemorySearchRequest,
+        MemorySearchSignedness, MemorySearchWidth, Probe as _,
+    };
+
+    let rom = make_rom(2, 0x00, 0x00, 0x00, 0x00, &[0x18, 0xfe]);
+    let mut session =
+        GbSession::boot(GbConfig::dmg_handover(), rom.into_boxed_slice(), INSTANCE).unwrap();
+    session.attach_debugger().unwrap();
+    session.set_mutation_allowed(true).unwrap();
+    session.set_freeze_allowed(true).unwrap();
+    assert!(!session.armed());
+    let request = MemorySearchRequest {
+        space: GB_WRAM,
+        address: 0x10,
+        len: 32,
+        format: MemorySearchFormat {
+            width: MemorySearchWidth::Byte,
+            endian: MemorySearchEndian::Little,
+            signedness: MemorySearchSignedness::Unsigned,
+        },
+        initial: MemorySearchInitial::Unknown,
+    };
+    session.memory_search_start(request).unwrap();
+    assert!(session.memory_search_page(0, 1).is_ok());
+    assert!(!session.armed());
+
+    let id = session.add_freeze(GB_WRAM, 0x10, 1).unwrap();
+    assert!(session.armed());
+    assert_eq!(run_debug_frame(&mut session), RunOutcome::FrameDone);
+    assert!(session.armed());
+    session.remove_freeze(id).unwrap();
+    assert!(!session.armed());
 }
 
 #[test]
@@ -721,15 +760,10 @@ fn mapper_panel_gates_rom_only_and_mbc3_rtc_capabilities() {
         INSTANCE,
     )
     .unwrap();
+    let mut save = vec![0; 8192];
+    save.extend(encode_mbc3_rtc([12, 34, 5, 7, 0], [0; 5], 1_700_000_000));
     s_mbc3
-        .set_rtc_start(
-            RtcSnapshot {
-                live: [12, 34, 5, 7, 0],
-                latched: [0, 0, 0, 0, 0],
-                phase: 0,
-            },
-            None,
-        )
+        .import_save(&save, ClockChoice::Fixed(CivilTime::Y2000))
         .unwrap();
     s_mbc3.attach_debugger().unwrap();
     let before = s_mbc3.gb_mapper_view().unwrap();

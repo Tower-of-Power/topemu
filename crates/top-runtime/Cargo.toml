@@ -12,6 +12,8 @@ meganet-gateway = ["dep:base64", "dep:ureq"]
 
 [dependencies]
 top-probe = { path = "../top-probe" }
+encoding_rs = "0.8"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 toml = "0.9"
@@ -20,6 +22,7 @@ roxmltree = "0.21"
 sha1 = { version = "0.10", default-features = false }
 sha2 = { version = "0.10", default-features = false }
 getrandom = "0.4"
+rayon = "1.12"
 top-gfx = { path = "../top-gfx" }
 top-host-api = { path = "../top-host-api" }
 top-libretro-host = { path = "../top-libretro-host" }
@@ -35,12 +38,11 @@ top-workbench = { path = "../top-workbench" }
 top-music = { path = "../top-music" }
 top-mmi-synth = { path = "../top-mmi-synth" }
 tempfile = "3"
-flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 crc32fast = "1"
 top-io = { path = "../top-io" }
 top-bus = { path = "../top-bus" }
 top-cart = { path = "../top-cart" }
-top-session = { path = "../top-session", features = ["a7800-bench", "packet-allocation-count", "pac-test-fixtures"] }
+top-session = { path = "../top-session", features = ["a7800-bench", "packet-allocation-count", "pac-test-fixtures", "x32-bench"] }
 top-test-pattern = { path = "../top-test-pattern" }
 
 # Not `workspace = true`: the workspace forbids unsafe_code, and forbid cannot

@@ -29,7 +29,7 @@ use super::{
     av::AvCapture,
     board::{Board, DRAM_LEN},
     bus::{Arbiter, Beat, Port, ReadyPort, RiscPort, deadline},
-    cart::{Cartridge, CartridgeFormat},
+    cart::{Cartridge, CartridgeBoard, CartridgeFormat},
     debug::{Capture, DebugEvent, Variant, observe_field, observe_risc},
     device::{Device, Signals},
     firmware::Firmware,
@@ -979,7 +979,9 @@ impl System<Jag> {
         }
         if firmware.memory_track.is_some()
             && (firmware.expansion.is_none()
-                || cartridge.as_ref().is_none_or(Cartridge::is_skunkboard))
+                || cartridge
+                    .as_ref()
+                    .is_none_or(|cart| cart.board() != CartridgeBoard::Standard))
         {
             return Err(JagBootError::MemoryTrack);
         }
@@ -1067,6 +1069,8 @@ impl System<Jag> {
             blitter: board.blitter.stats.as_ref()?.totals,
             object_processor: counters.object_processor,
             cpu: counters.cpu,
+            edges: counters.edges,
+            stops: counters.stops,
         })
     }
 
@@ -1083,10 +1087,29 @@ impl System<Jag> {
         self.jag_play_fallback_stats().map(|stats| stats.blitter)
     }
 
+    /// Whether the machine started from the boot ROM that TopEmu carries.
+    #[must_use]
+    pub fn jag_uses_open_boot(&self) -> bool {
+        self.machine.sys.params.console == super::Console::TopEmu
+    }
+
     /// Whether this machine was started as a development sideload.
     #[must_use]
     pub fn jag_is_sideload(&self) -> bool {
         self.machine.sys.sideload.is_some()
+    }
+
+    /// The board of the fitted cartridge.
+    #[must_use]
+    pub fn jag_cartridge_board(&self) -> super::CartridgeBoard {
+        self.machine.sys.params.cart_board
+    }
+
+    /// Whether the cartridge hands text from the program to a connected
+    /// computer, through [`top_bus::av::FrameSink::debug_log`].
+    #[must_use]
+    pub fn jag_sends_text(&self) -> bool {
+        self.machine.sys.params.sends_text()
     }
 
     /// Whether the upload has replaced the console ROM's execution.

@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MPL-2.0
+[inspect_observers]
+NesSharedObserver = ["crates/top-session/src/debug/nes.rs", "crates/top-session/src/nes/debug.rs"]
+
+[single_view_sinks."crates/top-core/src/nes/scheduler.rs"]
+DiscardOutput = "discards everything"
+
+[single_view_sinks."crates/top-session/src/nes/host.rs"]
+NesOutput = "one television picture; shutter glasses alternate the eyes by field"

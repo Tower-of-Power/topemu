@@ -29,6 +29,7 @@
 //! Cartridge and its EEPROM      top-cart + cart              Cartridge bus, Jerry GPIO
 //! CD unit: Butch, drive, NVM    top-butch + cdunit, drive, nvm   Cartridge bus, Jerry serial
 //! Skunkboard cartridge          top-cart + cart              Cartridge bus
+//! GameDrive cartridge           top-cart + cart              Cartridge bus, Jerry GPIO
 //! Memory Track cartridge        nvm                          CD unit pass-through
 //! Controllers and adapters      ports                        Joystick ports
 //! Development upload            sideload                     Console board
@@ -316,6 +317,7 @@ mod machine;
 mod nvm;
 mod occupancy;
 mod op;
+mod open_boot;
 mod options;
 mod play;
 mod save;
@@ -324,17 +326,18 @@ mod stages;
 mod state;
 mod tom;
 
-pub use cart::{Cartridge, CartridgeFormat, CartridgeProfile};
+pub use cart::{Cartridge, CartridgeBoard, CartridgeFormat, CartridgeProfile};
 pub use firmware::{Board, BootError, Console, Expansion, Firmware, Profile, Role};
 pub use machine::{EPOCH as BEHAVIOUR_EPOCH, Jag, JagBootError, JagMachine};
 pub use nvm::MemoryTrack;
 pub use occupancy::{BUS_MASTERS, BusOccupancy, MasterOccupancy};
+pub use open_boot::OPEN_BOOT_SHA1;
 pub use options::{CdSpeed, ClockScale, ExecutionProfile, JagOptions};
 pub use play::PLAY_BEHAVIOUR_EPOCH;
 #[cfg(feature = "jag-play-stats")]
 pub use play::stats::{
-    BlitterFallbackCount, BlitterFallbackStats, CpuFallbackStats, OpFallbackStats,
-    PlayFallbackStats,
+    BatchStopStats, BlitterFallbackCount, BlitterFallbackStats, CpuFallbackStats, EdgeStats,
+    OpFallbackStats, PlayFallbackStats,
 };
 pub use ports::{Controller, Pad};
 pub use save::{SaveImage, SaveKind};

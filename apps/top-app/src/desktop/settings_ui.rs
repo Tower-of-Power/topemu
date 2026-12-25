@@ -20,6 +20,8 @@ use top_ui::{
 use super::{Desktop, Running, playback, recent_saves::ContinuePlaying};
 use crate::{launch, load_error, settings, shading};
 
+/// The board of a Mega Drive or Master System cartridge and the menu that
+/// overrides it. Any other family is left without a board.
 fn cartridge_board(
     page: &mut CartridgePage,
     family: Family,
@@ -61,7 +63,10 @@ fn cartridge_board(
             }
             Err(error) => (load_error::board_problem(error), true),
         };
-    } else {
+    } else if matches!(
+        family,
+        Family::MasterSystem | Family::GameGear | Family::Sg1000 | Family::Sc3000
+    ) {
         use top_session::SmsBoardChoice;
         let settings = match launch::sms_settings(family, config, key, bytes) {
             Ok(settings) => settings,
@@ -146,6 +151,23 @@ fn a5200_scheme(
     (page.in_use, page.problem) = launch::a5200::cartridge_status(config, key, bytes);
 }
 
+/// The Atari XEGS cartridge type: Auto, or one of the types of the file's
+/// size.
+fn a8_type(
+    page: &mut CartridgePage,
+    config: &top_runtime::config::Config,
+    key: &str,
+    bytes: &[u8],
+) {
+    page.a5200_cartridge = true;
+    page.choices = std::iter::once((AUTO_BOARD.to_owned(), "Auto".to_owned()))
+        .chain(launch::a8::type_choices(bytes))
+        .collect();
+    page.selected = launch::a8::chosen_type(config, key)
+        .map_or_else(|| AUTO_BOARD.to_owned(), |id| id.to_string());
+    (page.in_use, page.problem) = launch::a8::cartridge_status(config, key, bytes);
+}
+
 /// The interface language a config value asks for, resolved against the
 /// system locale when it is Auto (ADR-0023).
 pub(super) fn interface_locale(language: &str) -> top_i18n::LocaleSnapshot {
@@ -171,6 +193,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.options.localize_tdo(&locale);
         self.bridge.set_locale(locale);
         self.refresh_font_fallbacks();
+        // The rows of the build are named by catalogue messages.
+        if !self.library.built_in().is_empty() {
+            self.publish_library();
+        }
     }
 
     /// Install the CJK fallback faces for the interface locale: the system
@@ -361,6 +387,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             SettingsEdit::RewindSeconds(seconds) => {
                 self.playback_edit(playback::REWIND_SECONDS, seconds.to_string());
+            }
+            SettingsEdit::RewindMemory(mib) => {
+                self.playback_edit(playback::REWIND_MEMORY, mib.to_string());
             }
             SettingsEdit::FastForwardSpeed(cap) => {
                 self.playback_edit(
@@ -582,6 +611,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if launch::ngcd::game_key(&key)
             || launch::tdo::game_key(&key)
             || launch::pcfx::game_key(&key)
+            || launch::psx::game_key(&key)
+            || top_runtime::content_key::is_a8_console(&key)
             || launch::mld::is_game_key(&key)
             || launch::jag::cd_game_key(&key)
             || self
@@ -628,7 +659,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut page = launch_page(config, &key, launch_options);
         let mut family = None;
         self.cartridge_sms_board = None;
-        if path.member.is_none() && key.starts_with("neogeo-") {
+        if path.member.is_none() && top_runtime::content_key::is_neogeo_set(&key) {
             page.neogeo_board = true;
             page.choices = launch::neogeo::board_choices();
             page.selected = config
@@ -701,7 +732,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     let pbc = launch.pbc.then(|| launch::PbcStart::new(config, &key));
                     if resolution.family != Family::MegaDrive || system.is_some() {
                         page.system = Some(CartridgeSystemPage {
-                            choices: &CARTRIDGE_SYSTEMS,
+                            choices: CARTRIDGE_SYSTEMS,
                             selected: system.unwrap_or("auto").into(),
                             status: match &pbc {
                                 Some(Ok(pbc)) => pbc.status(),
@@ -721,6 +752,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         a2600_scheme(&mut page, config, &key, &bytes, &source);
                     } else if resolution.family == Family::Atari5200 {
                         a5200_scheme(&mut page, config, &key, &bytes);
+                    } else if resolution.family == Family::Atari8Bit {
+                        a8_type(&mut page, config, &key, &bytes);
                     } else if resolution.family.is_game_boy() {
                         (page.in_use, page.problem) =
                             launch::gb::cartridge_status(config, &key, &bytes, &source);
@@ -728,10 +761,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         launch::a7800::cartridge_page(&mut page, config, &key, &bytes);
                     } else if resolution.family == Family::Jaguar {
                         (page.in_use, page.problem) =
-                            launch::jag::cartridge_status(&bytes, &source);
+                            launch::jag::cartridge_status(config, &key, &bytes, &source);
+                    } else if resolution.family == Family::Coleco {
+                        (page.in_use, page.problem) = launch::coleco::cartridge_status(&bytes);
                     } else if resolution.family == Family::Lynx {
                         (page.in_use, page.problem) =
                             launch::lynx::cartridge_status(config, &key, &bytes);
+                    } else if resolution.family == Family::Odyssey2 {
+                        (page.in_use, page.problem) = launch::odyssey2::cartridge_status(&bytes);
                     } else if resolution.family == Family::GameBoyAdvance {
                         (page.in_use, page.problem) =
                             launch::gba::cartridge_status(config, &key, &bytes);
@@ -753,7 +790,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
                 Err(error) => {
                     page.system = Some(CartridgeSystemPage {
-                        choices: &CARTRIDGE_SYSTEMS,
+                        choices: CARTRIDGE_SYSTEMS,
                         selected: system.unwrap_or("auto").into(),
                         status: load_error::family_problem(error).summary,
                         problem: true,
@@ -796,11 +833,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let Some(game) = self.game.as_ref().filter(|game| game.key == key) else {
             return false;
         };
-        let Some(pair) = &game.xband else {
+        let Some((pair, modem)) = game.xband.as_ref().zip(game.locator.file()) else {
             return false;
         };
         let page = CartridgePage {
-            xband: Some((game.source.title(), pair.game.title())),
+            xband: Some((modem.title(), pair.game.title())),
             ..CartridgePage::default()
         };
         self.cartridge_page = Some((key.to_owned(), String::new(), page, Some(game.family)));
@@ -953,12 +990,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             &mut self.config.settings.options
         };
-        // `shader`, a system's `shader.<system id>` (#1223) and the dither
-        // rows are the desktop's own presentation choices.
+        // `shader`, a system's `shader.<system id>` (#1223), the dither rows
+        // and the 3DO and SNES interlace rows are the desktop's own presentation choices.
         let shader = shading::is_shader_key(&change.key)
             || matches!(
                 change.key.as_str(),
-                shading::DITHER_MD | shading::DITHER_SMS | shading::DITHER_32X | shading::DITHER_GG
+                shading::DITHER_MD
+                    | shading::DITHER_SMS
+                    | shading::DITHER_32X
+                    | shading::DITHER_GG
+                    | shading::INTERLACE_TDO
+                    | shading::INTERLACE_SNES
             );
         let ngcd_run_ahead = change.key == top_session::NGCD_RUN_AHEAD_KEY;
         let neogeo_crop = change.key == top_session::NEOGEO_CROP_304_KEY;
@@ -974,12 +1016,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let a7800_key = change.key.starts_with("a7800_");
         let gb_key = change.key.starts_with("gb.");
         let lynx_key = change.key.starts_with("lynx.");
+        let odyssey2_key = change.key.starts_with("odyssey2.");
         let advance_key = change.key.starts_with("gba.");
         let ngp_key = change.key.starts_with("ngp.");
         let snes_key = change.key.starts_with("snes.");
         let nes_key = change.key.starts_with("nes.");
         let pce_key = change.key.starts_with("pce.");
         let a5200_key = change.key.starts_with("a5200.");
+        let a8_key = change.key.starts_with("a8.");
         let md_port = top_session::PAD_KEYS.contains(&change.key.as_str());
         let sms_port = top_session::SMS_PORT_KEYS.contains(&change.key.as_str());
         let sms_3d = matches!(
@@ -1011,8 +1055,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let Some(jack) = a2600_jack {
             self.pair_keyboard_jacks(scope.as_deref(), jack);
         }
-        if cd_region_changed {
+        if cd_region_changed || super::names::follows(&changed_key) {
             self.publish_library();
+        }
+        if changed_key == top_session::INTERLACE_KEY {
+            // The session records the choice and the desktop draws it.
+            self.refresh_shader();
         }
         if shader {
             // The desktop draws it; the session has no such option. The
@@ -1112,17 +1160,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             return Ok(());
         }
-        // The controllers in an Atari 5200's jacks are read at start; how the
-        // host drives them applies now.
-        if changed_key.starts_with("a5200.port") {
-            if let Some(game) = &mut self.game
-                && game.family == Family::Atari5200
-                && scope.as_ref().is_none_or(|key| key == &game.key)
-            {
-                let sticks = launch::a5200::sticks(&self.config.settings, &game.key);
-                game.core.send(Command::A5200Sticks(sticks))?;
-            }
+        // The controllers in an Atari 5200's jacks are read at start.
+        if launch::a5200::PORT_KEYS.contains(&changed_key.as_str()) {
             return Ok(());
+        }
+        // What is plugged into the XEGS changes while it runs.
+        if launch::a8::PORT_KEYS.contains(&changed_key.as_str())
+            || changed_key == launch::a8::KEYBOARD_KEY
+        {
+            return self.apply_a8_devices(scope.as_deref(), &changed_key);
         }
         if let Some(port) = launch::pcfx::PORTS
             .iter()
@@ -1155,8 +1201,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             && (a2600_key == (game.hardware_family == Family::Atari2600))
             && (a7800_key == (game.hardware_family == Family::Atari7800))
             && (a5200_key == (game.family == Family::Atari5200))
+            && (a8_key == (game.family == Family::Atari8Bit))
             && (gb_key == game.family.is_game_boy())
             && (lynx_key == (game.family == Family::Lynx))
+            && (odyssey2_key == (game.family == Family::Odyssey2))
             && (advance_key == (game.family == Family::GameBoyAdvance))
             && (ngp_key == game.family.is_pocket())
             && (snes_key == (game.family == Family::Snes))
@@ -1328,6 +1376,8 @@ pub(super) fn running_system(game: &Running) -> System {
         System::Tdo
     } else if launch::pcfx::game_key(&game.key) {
         System::PcFx
+    } else if launch::psx::game_key(&game.key) {
+        System::Psx
     } else if launch::jag::cd_game_key(&game.key) {
         System::JaguarCd
     } else if game.ngcd {
@@ -1347,7 +1397,7 @@ pub(super) fn running_system(game: &Running) -> System {
     } else if game.is_pbc() {
         System::MegaDrive
     } else {
-        shading::system_for_family(game.family)
+        game.family.system()
     }
 }
 
@@ -1356,13 +1406,17 @@ pub(super) fn running_system(game: &Running) -> System {
 pub(super) fn listed_system(game: &Running) -> Option<System> {
     if game.hosted.is_some() || game.no_disc {
         None
-    } else if crate::library::disc_scan_path(&game.source.path) {
+    } else if game
+        .locator
+        .file()
+        .is_some_and(|file| crate::library::disc_scan_path(&file.path))
+    {
         Some(running_system(game))
     } else if game.is_pbc() {
         Some(System::MasterSystem)
     } else {
         // A cartridge paired with a disc is still that cartridge.
-        Some(shading::system_for_family(game.family))
+        Some(game.family.system())
     }
 }
 

@@ -2,9 +2,10 @@
 use super::{LISTING_ROWS, memory, memory_bounds, parse_address};
 use std::collections::HashMap;
 use top_host_api::{
-    AddressSpace, DebugCpu, DebugError, FieldInfo, LastWriter, ListingLine, Location, MdProbeExt,
-    NgpBiosLogView, NgpHardwareView, NgpProbeExt, NgpProfilerView, Probe, Register, RegisterFlag,
-    Rule, RuleId, RuleSelector, SourceId, SourceView, StepUnit, Time, TraceCpuMask, WriterOrigin,
+    AddressSpace, DebugCpu, DebugError, FieldInfo, GuestFaultsView, LastWriter, ListingLine,
+    Location, MdProbeExt, NgpBiosLogView, NgpHardwareView, NgpProbeExt, NgpProfilerView,
+    OdysseyProbeExt, OdysseySignalView, Probe, Register, RegisterFlag, Rule, RuleId, RuleSelector,
+    SourceId, SourceView, StepUnit, Time, TraceCpuMask, WriterOrigin,
 };
 
 /// An owned request for the debugger's visible data. Capture it on the core
@@ -20,6 +21,9 @@ pub struct ViewRequest {
     pub(super) vdp: Option<crate::vdp::Capture>,
     pub(super) windows: Vec<Option<memory::Request>>,
     pub(super) console: bool,
+    /// The storage, address and length of each RAM watch, while the list is
+    /// on screen.
+    pub(super) watches: Option<Vec<(AddressSpace, u64, usize)>>,
 }
 
 impl ViewRequest {
@@ -131,6 +135,7 @@ impl ViewRequest {
             vdp: Some(capture),
             windows: Vec::new(),
             console: false,
+            watches: None,
         }
     }
     #[must_use]
@@ -147,7 +152,7 @@ impl ViewRequest {
         }
         let console = self.console.then(|| probe.kdebug_console()).flatten();
         let pce_print_address = probe.pce_print_address();
-        if !self.cpus && self.windows.is_empty() {
+        if !self.cpus && self.windows.is_empty() && self.watches.is_none() {
             return View {
                 console,
                 pce_print_address,
@@ -165,6 +170,12 @@ impl ViewRequest {
             .filter_map(|cpu| Some((cpu.source, probe.io_space(cpu.source)?)))
             .collect();
         let mut memory = memory::Bytes::new();
+        for (space, start, len) in self.watches.into_iter().flatten() {
+            let mut bytes = vec![0; len];
+            if probe.peek(space, start, &mut bytes).is_ok() {
+                memory.extend((start..).zip(bytes).map(|(at, byte)| ((space, at), byte)));
+            }
+        }
         let mut addresses = HashMap::new();
         let writer_tracking = probe.last_writer_tracking();
         let mut writers = HashMap::new();
@@ -220,6 +231,7 @@ impl ViewRequest {
             a5200_video_tracking: probe.a5200_video_tracking(),
             fault_switch: super::tools::fault_switch(probe),
             editable: probe.editable_spaces(),
+            searchable: probe.searchable_spaces(),
             tools: self.tools.and_then(|request| request.capture(probe)),
             console,
             pce_print_address,
@@ -251,6 +263,11 @@ impl ViewRequest {
                 .or_else(|| probe.field_info()),
             md_raster_line: probe.md_ext().and_then(MdProbeExt::md_raster_line),
             iterations: probe.ngp_ext().and_then(NgpProbeExt::ngp_iterations),
+            odyssey: self
+                .cpus
+                .then(|| probe.odyssey_ext()?.odyssey_signals().ok())
+                .flatten(),
+            captured: true,
             steps_fields: probe.steps_fields(),
             trace_cpus: probe.trace_cpus(),
             trace_cpu_choices: probe.trace_cpu_choices(),
@@ -361,8 +378,10 @@ pub struct View {
     a5200_video_tracking: Option<bool>,
     /// See [`Self::fault_switch`].
     fault_switch: Option<fn(bool) -> top_host_api::WorkspaceCommand>,
-    /// The physical views that accept edits, freezes and a search.
+    /// The physical views that accept edits and freezes.
     editable: Vec<AddressSpace>,
+    /// The physical views that the memory search and the watch list read.
+    searchable: Vec<AddressSpace>,
     pub(super) console: Option<top_host_api::ConsoleView>,
     pub(super) pce_print_address: Option<top_host_api::PceCodeAddress>,
     cpus: Vec<DebugCpu>,
@@ -388,6 +407,9 @@ pub struct View {
     md_raster_line: Option<u16>,
     /// `Some` when the session can report each element of a block repeat, and whether that is on.
     iterations: Option<bool>,
+    odyssey: Option<OdysseySignalView>,
+    /// The session answered. A default view stands for one that has not.
+    pub(super) captured: bool,
     /// Whether Step field is a real command. Captured with the view the desktop paints.
     steps_fields: bool,
     /// CPUs the trace and coverage panels may record. The desktop paints this snapshot.
@@ -475,6 +497,10 @@ impl Probe for View {
         self.iterations.map(|_| self as &dyn NgpProbeExt)
     }
 
+    fn odyssey_ext(&self) -> Option<&dyn OdysseyProbeExt> {
+        self.odyssey.as_ref().map(|_| self as &dyn OdysseyProbeExt)
+    }
+
     fn a5200_video_tracking(&self) -> Option<bool> {
         self.a5200_video_tracking
     }
@@ -508,6 +534,9 @@ impl Probe for View {
     }
     fn editable_spaces(&self) -> Vec<AddressSpace> {
         self.editable.clone()
+    }
+    fn searchable_spaces(&self) -> Vec<AddressSpace> {
+        self.searchable.clone()
     }
     fn ram_write_watch(&self, source: SourceId) -> Option<(std::ops::RangeInclusive<u64>, u8)> {
         self.cpu(source).ok()?.ram_watch.clone()
@@ -656,6 +685,12 @@ impl MdProbeExt for View {
     }
 }
 
+impl OdysseyProbeExt for View {
+    fn odyssey_signals(&self) -> Result<OdysseySignalView, DebugError> {
+        self.odyssey.clone().ok_or(DebugError::Unavailable)
+    }
+}
+
 /// The controls read the block-repeat switch from a view. The tool panels carry the rest in
 /// [`super::tools::Data`].
 impl NgpProbeExt for View {
@@ -693,6 +728,18 @@ impl NgpProbeExt for View {
         Err(DebugError::Unsupported)
     }
     fn clear_ngp_bios_log(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    fn ngp_faults_tracking(&self) -> Option<bool> {
+        None
+    }
+    fn set_ngp_faults(&mut self, _: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    fn ngp_faults_view(&self) -> Result<GuestFaultsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    fn clear_ngp_faults(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 }

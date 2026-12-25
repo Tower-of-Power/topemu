@@ -9,24 +9,24 @@ The hardware recordings are measured. Confidence in using one specimen to
 represent its revision is `single-source` for every row. The [board mixer
 specification](../../../crates/top-audio/src/lib.rs) gives the generator, signal windows and VA3 fit.
 
-| Key | Profile | PSG % | FM/PSG | Recording in MDFourier 2020 archive | Confidence |
-|---|---|---:|---:|---|---|
-| model1_va3 | Model 1 VA3 (US headphones) | 100 | 1.181 | A-MD1UTVA3-M192.flac | single-source |
-| model1_va1 | Model 1 VA1 (Japan) | 99 | 1.195 | A-MD1JJVA1_M192.flac | single-source |
-| model1_va2 | Model 1 VA2 (US) | 91 | 1.300 | MJ-MD1UTVA2-LA.flac | single-source |
-| model1_va6_jp | Model 1 VA6 (Japan) | 94 | 1.252 | A-MD1JJVA6_M192.flac | single-source |
-| model1_va6_us | Model 1 VA6 (US, Japan-built) | 99 | 1.188 | A-MD1UJVA6-M192.flac | single-source |
-| model1_va65 | Model 1 VA6.5 (US) | 95 | 1.244 | MJ-MD1UJVA65-LA.flac | single-source |
-| model1_va7 | Model 1 VA7 (US) | 93 | 1.274 | MJ-MD1UJVA7-LA.flac | single-source |
-| model2_va0 | Model 2 VA0 | 79 | 1.488 | MJ-MD2UJVA0-LA.flac | single-source |
-| model2_va1 | Model 2 VA1 | 80 | 1.474 | MJ-MD2UTVA1-LA.flac | single-source |
-| model2_va18 | Model 2 VA1.8 | 88 | 1.349 | A-MD2UCVA18_M192.flac | single-source |
-| model2_va23 | Model 2 VA2.3 | 70 | 1.681 | MJ-MD2UHVA23-LA.flac | single-source |
-| model2_va3 | Model 2 VA3 | 79 | 1.494 | MJ-MD2UCVA3-LA.flac | single-source |
-| model2_va4 | Model 2 VA4 | 92 | 1.289 | MJ-MD2UCVA4-LA.flac | single-source |
-| nomad | Nomad (headphones) | 82 | 1.446 | A-NMUT_M192.flac | single-source |
-| xeye | JVC X'Eye (DIN) | 79 | 1.495 | SCD/JVC_XEye-DIN.flac | single-source |
-| cdx | Sega CDX (DIN) | 59 | 2.003 | SCD/Sega-CDX-DIN.flac | single-source |
+| Key | Profile | PSG % | FM/PSG | Output | Recording in MDFourier 2020 archive | Confidence |
+|---|---|---:|---:|---|---|---|
+| model1_va3 | Model 1 VA3 (US headphones) | 100 | 1.181 | Headphones | A-MD1UTVA3-M192.flac | single-source |
+| model1_va1 | Model 1 VA1 (Japan) | 99 | 1.195 | Headphones | A-MD1JJVA1_M192.flac | single-source |
+| model1_va2 | Model 1 VA2 (US) | 91 | 1.300 | Not stated | MJ-MD1UTVA2-LA.flac | single-source |
+| model1_va6_jp | Model 1 VA6 (Japan) | 94 | 1.252 | Headphones | A-MD1JJVA6_M192.flac | single-source |
+| model1_va6_us | Model 1 VA6 (US, Japan-built) | 99 | 1.188 | Headphones | A-MD1UJVA6-M192.flac | single-source |
+| model1_va65 | Model 1 VA6.5 (US) | 95 | 1.244 | Not stated | MJ-MD1UJVA65-LA.flac | single-source |
+| model1_va7 | Model 1 VA7 (US) | 93 | 1.274 | Not stated | MJ-MD1UJVA7-LA.flac | single-source |
+| model2_va0 | Model 2 VA0 | 79 | 1.488 | Not stated | MJ-MD2UJVA0-LA.flac | single-source |
+| model2_va1 | Model 2 VA1 | 80 | 1.474 | Not stated | MJ-MD2UTVA1-LA.flac | single-source |
+| model2_va18 | Model 2 VA1.8 | 88 | 1.349 | AV | A-MD2UCVA18_M192.flac | single-source |
+| model2_va23 | Model 2 VA2.3 | 70 | 1.681 | Not stated | MJ-MD2UHVA23-LA.flac | single-source |
+| model2_va3 | Model 2 VA3 | 79 | 1.494 | Not stated | MJ-MD2UCVA3-LA.flac | single-source |
+| model2_va4 | Model 2 VA4 | 92 | 1.289 | Not stated | MJ-MD2UCVA4-LA.flac | single-source |
+| nomad | Nomad (headphones) | 82 | 1.446 | Headphones | A-NMUT_M192.flac | single-source |
+| xeye | JVC X'Eye (DIN) | 79 | 1.495 | DIN | SCD/JVC_XEye-DIN.flac | single-source |
+| cdx | Sega CDX (DIN) | 59 | 2.003 | DIN | SCD/Sega-CDX-DIN.flac | single-source |
 
 [Published recordings, 14 June 2020](https://junkerhq.net/MDFourier/files/MDFourier-Genesis-SegaCD-Recordings-14062020.zip)
 and [hardware and recording notes](https://junkerhq.net/MDFourier/mdfourier.html).
@@ -35,8 +35,25 @@ recording gave 1.256. Model 3 VA1/VA2 recordings and the VA3 mono AV tap
 combine both panned patches and cannot supply a directly comparable
 single-patch stereo measurement.
 
+**Output** is the connector the recording was taken from, where this
+repository's spec states it. The [board mixer
+specification](../../../crates/top-audio/src/lib.rs) names the headphone
+output for the Model 1 VA1, VA3 and VA6 recordings and the AV output for
+Model 2 VA1.8 (its baseline table and board notes); the Nomad, X'Eye and CDX
+entries repeat the connector already given in their profile names. For the
+eight `MJ-*` recordings (Model 1 VA2, VA6.5 and VA7; Model 2 VA0, VA1, VA2.3,
+VA3 and VA4) the connector is **not stated** in this spec, and their file
+names carry no connector word, so the column does not guess one. Headphone,
+AV and line outputs of one board differ by more than a gain
+([U-0134](../../unknowns/U-0134-md-board-headphone-vs-av-gain.md)), so each
+of those eight percentages describes an unidentified stereo output of its
+specimen. Identifying it against the board and connector table of the
+hardware and recording notes linked above stays open under
+[U-0007](../../unknowns/U-0007-md-analog-audio-per-board.md), which already
+holds unit and connector variation.
+
 All presets apply relative levels only. Board-specific analogue filters are
-[specified](output-filter.md) but not implemented. Selectable chip ladder transfer and
+[specified](output-filter.md) and implemented, but no option selects one yet. Selectable chip ladder transfer and
 absolute DAC-to-jack calibration are future fields. Custom begins with the selected
 preset's gains. Source enables and gain choices are presentation settings.
 

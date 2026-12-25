@@ -11,6 +11,7 @@ use core::num::NonZeroU32;
 use top_state::Pod;
 
 const NTSC_GRID: NonZeroU32 = NonZeroU32::new(161_079_525).unwrap();
+#[cfg(test)]
 const HZ: u64 = NTSC_GRID.get() as u64;
 pub const RATE: u32 = 48_000;
 pub const PROFILE: u8 = 1;
@@ -105,6 +106,23 @@ impl Mixer {
         period: u64,
         clocks: u16,
         pin: i16,
+        emit: impl FnMut(u64, [i16; 2]),
+    ) {
+        self.clock_constant_at_rate(NTSC_GRID, first, period, clocks, pin, emit);
+    }
+
+    /// Clock a fixed pin level on the mixer's fixed machine grid.
+    /// Use the same grid rate for its entire lifetime, including after restore.
+    ///
+    /// # Panics
+    /// Call in timestamp order, with the final timestamp representable in `u64`.
+    pub fn clock_constant_at_rate(
+        &mut self,
+        grid: NonZeroU32,
+        first: u64,
+        period: u64,
+        clocks: u16,
+        pin: i16,
         mut emit: impl FnMut(u64, [i16; 2]),
     ) {
         let input = i32::from(pin) + i32::from(self.speaker) * SPEAKER_GAIN;
@@ -114,10 +132,11 @@ impl Mixer {
         let sign = if error < 0 { -1 } else { 1 };
         let mut magnitude = error * sign;
         let mut held = i64::from(self.held) * sign;
+        let hz = u64::from(grid.get());
         for offset in 0..clocks {
             let level = magnitude >> DC_SHIFT;
             if level != held {
-                self.advance(first + u64::from(offset) * period, true, &mut emit);
+                self.advance_at_rate(hz, first + u64::from(offset) * period, true, &mut emit);
                 held = level;
                 self.held = i32::try_from(level * sign).expect("bounded POKEY board excursion");
             }
@@ -141,11 +160,6 @@ impl Mixer {
     #[inline]
     pub fn finish_at_rate(&mut self, grid: NonZeroU32, cut: u64, emit: impl FnMut(u64, [i16; 2])) {
         self.advance_at_rate(u64::from(grid.get()), cut, false, emit);
-    }
-
-    #[inline]
-    fn advance(&mut self, to: u64, through: bool, emit: impl FnMut(u64, [i16; 2])) {
-        self.advance_at_rate(HZ, to, through, emit);
     }
 
     #[inline]
@@ -417,6 +431,47 @@ mod tests {
     }
 
     #[test]
+    fn constant_pin_batches_use_the_machine_grid_across_sample_edges_and_splits() {
+        for grid in [NTSC_GRID, NonZeroU32::new(159_610_272).unwrap()] {
+            let mut batch = Mixer::POWER_ON;
+            let mut fixed = batch;
+            let mut single = batch;
+            let mut batched_pcm = Vec::new();
+            let mut fixed_pcm = Vec::new();
+            let mut single_pcm = Vec::new();
+            let mut at = 0;
+            for (speaker, pin) in [(false, -21_000), (true, 0), (false, -4_000)] {
+                batch.set_speaker(speaker);
+                fixed.set_speaker(speaker);
+                single.set_speaker(speaker);
+                for clocks in [1, 73, 2, 77, 311, 7] {
+                    batch.clock_constant_at_rate(grid, at, 45, clocks, pin, |i, p| {
+                        batched_pcm.push((i, p));
+                    });
+                    if grid == NTSC_GRID {
+                        fixed.clock_constant(at, 45, clocks, pin, |i, p| fixed_pcm.push((i, p)));
+                    }
+                    for _ in 0..clocks {
+                        single.clock_at_rate(grid, at, pin, |i, p| single_pcm.push((i, p)));
+                        at += 45;
+                    }
+                }
+                batch.finish_at_rate(grid, at, |i, p| batched_pcm.push((i, p)));
+                single.finish_at_rate(grid, at, |i, p| single_pcm.push((i, p)));
+                assert_eq!(batched_pcm, single_pcm);
+                assert_eq!(
+                    (batch.dc, batch.held, batch.at, batch.index, batch.area),
+                    (single.dc, single.held, single.at, single.index, single.area)
+                );
+                if grid == NTSC_GRID {
+                    fixed.finish(at, |i, p| fixed_pcm.push((i, p)));
+                    assert_eq!(batched_pcm, fixed_pcm);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn rational_projection_keeps_the_fractional_tail_of_a_native_edge() {
         let mut mixer = Mixer {
             held: 20_000,
@@ -424,7 +479,7 @@ mod tests {
         };
         let mut frames = Vec::new();
         // One tick before floor(HZ / RATE), leave a negative step.
-        mixer.advance(3_354, true, |i, p| frames.push((i, p)));
+        mixer.advance_at_rate(HZ, 3_354, true, |i, p| frames.push((i, p)));
         mixer.held = -20_000;
         mixer.finish(3_355, |i, p| frames.push((i, p)));
         assert_eq!(frames, [(0, [0; 2])]);

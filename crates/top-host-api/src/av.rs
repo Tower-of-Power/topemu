@@ -39,6 +39,26 @@ pub struct FrameOutputs<'sink, 'frame> {
 #[derive(Debug, Eq, PartialEq)]
 pub enum VideoOut<'a> {
     None,
+    /// Show the last picture again (ADR-0063 §12.4).
+    ///
+    /// A session returns this only when the picture is the same by
+    /// construction: the machine made no picture since the last one that the
+    /// session handed out as [`Self::Software`]. It never compares pixels. A
+    /// picture that a prediction handed out counts, because that is the one
+    /// the host holds.
+    ///
+    /// After power-on, a reset, a state load, a rewind, or a change of an
+    /// option or a debugger layer that changes the picture, the next picture
+    /// is [`Self::Software`]. The rollback of run-ahead does not count as a
+    /// load if the session keeps its note of what it handed out. But a picture
+    /// made in the discarded part is one the host may hold and the machine no
+    /// longer has, so the next one is then [`Self::Software`] too.
+    ///
+    /// A machine that scans a raster makes a new picture in each field and
+    /// does not return this for a field that is shown. It may for a field that
+    /// an option leaves out, or that has no known picture.
+    ///
+    /// The note of what was handed out is not machine state and is not saved.
     Duplicate,
     Software(FrameRef<'a>),
     Hardware(HwFrame),
@@ -127,7 +147,9 @@ pub struct FieldInfo {
     pub aperture: Aperture,
 }
 
-pub use top_bus::av::{Aperture, FieldCut, Parity, PixelCode, SourceSpan as Span, VideoStandard};
+pub use top_bus::av::{
+    Aperture, FieldCut, FieldRate, Parity, PixelCode, SourceSpan as Span, VideoStandard,
+};
 
 pub trait AudioSink {
     fn push(&mut self, batch: PcmBatch<'_>);

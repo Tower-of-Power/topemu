@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MPL-2.0
+# Front-ends sit on the session layer, never on top-runtime.
+[crates.top-libretro]
+foundation = true
+deps = [
+    "top-cart",
+    "top-enhance",
+    "top-gfx",
+    "top-host-api",
+    "top-libretro-abi",
+    "top-media",
+    "top-probe",
+    "top-session",
+    "top-systems",
+]
+test_only_deps = ["top-test-pattern"]

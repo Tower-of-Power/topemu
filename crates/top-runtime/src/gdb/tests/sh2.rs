@@ -27,12 +27,16 @@ impl EffectSink for Silent {
 }
 
 fn session() -> Session {
+    session_with(fixture::firmware())
+}
+
+fn session_with(firmware: top_session::S32xFirmware) -> Session {
     MdSettings::default()
         .load_s32x(
             &fixture::cartridge(),
             Format::Raw,
             Box::default(),
-            fixture::firmware(),
+            firmware,
             std::num::NonZeroU64::MIN,
             None,
         )
@@ -95,7 +99,10 @@ fn serves_both_processors_in_the_order_of_gdb() {
 
 #[test]
 fn steps_the_slave() {
-    let mut session = session();
+    // The slave of the fixture sleeps. This one runs `NOP; BRA back; NOP`.
+    let mut firmware = fixture::firmware();
+    firmware.slave[8..14].copy_from_slice(&[0, 9, 0xaf, 0xfd, 0, 9]);
+    let mut session = session_with(firmware);
     let mut handler = Handler::new(GdbConfig::default());
     assert_eq!(reply(&mut handler, &mut session, "Hc2"), "OK");
     assert!(matches!(

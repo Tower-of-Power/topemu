@@ -12,6 +12,7 @@ use top_antic::{Antic, Beam, DmaKind};
 use top_audio::a5200::RATE;
 use top_bus::{
     CycleKind, Observer, ProbeEvent, Size,
+    a5200::{Detail, Interrupt, Owner},
     av::{
         Aperture, Field, FieldCut, FieldInfo, FieldWriter, FrameSink, Parity, PixelCode, Retain,
         VideoStandard as RasterStandard,
@@ -31,6 +32,7 @@ use top_time::{DomainId, Time};
 use crate::{
     Config, ConsoleInput, ControllerInput, InputError, KeyboardInput, LaunchError, Machine,
     RomImages, Scalars, VideoStandard,
+    debug::{Facts, dma_owner},
     input::PanelInput,
     machine::{COLOUR_TICKS, LINE_TICKS, MAX_CUT, SLOT_TICKS, changes_pins, grid, previous},
     state::SlotPhase,
@@ -154,7 +156,7 @@ impl Board for Machine {
     const CPU_MASTER: u8 = SALLY;
 
     type Select = crate::Region;
-    type Completion = (bool, bool);
+    type Completion = (Option<u16>, bool, bool, bool);
 
     #[inline]
     fn cpu(&mut self) -> &mut Cpu<Sally> {
@@ -178,6 +180,10 @@ impl Board for Machine {
 
     #[inline]
     fn lines(&self) -> Lines {
+        debug_assert!(
+            !self.publish_pins,
+            "sample CPU lines after publishing the pins"
+        );
         Lines {
             nmi_low: self.antic.nmi(),
             irq_low: self.board.irq_asserted(self.pokey.irq_asserted()),
@@ -292,21 +298,16 @@ impl Board for Machine {
     }
 
     #[inline]
-    fn begin_edge(&mut self, at: u64, output: &mut Output<'_, impl FrameSink + ?Sized>) {
-        if self.inputs.next() == at {
-            self.output
-                .audio
-                .finish_at_rate(grid(self.profile().video()), at, |index, pcm| {
-                    output.pcm(index, pcm);
-                });
-        }
-    }
-
-    #[inline]
     fn after_transfer(&mut self, _: u64, _: &mut Output<'_, impl FrameSink + ?Sized>) {
         if core::mem::take(&mut self.publish_pins) {
             self.publish_mapping();
         }
+    }
+
+    fn can_coalesce(&self) -> bool {
+        // The arbiter excludes host inputs and gun deadlines through phi2.
+        // Only opening-edge reset wiring can still require the split path.
+        !self.inputs.reset_pending && !self.bus.reset_held
     }
 
     #[inline]
@@ -326,6 +327,8 @@ impl Board for Machine {
 
     #[inline]
     fn cpu_select(&self, address: u16, _: Direction) -> Self::Select {
+        // The arbiter can settle GTIA and POKEY before using this select.
+        // Neither changes the published PORTB or cartridge claims.
         self.board.decode(address)
     }
 
@@ -352,21 +355,33 @@ impl Board for Machine {
     }
 
     #[inline]
-    fn cpu_bus(&mut self, at: u64, _: Self::Select, address: u16, direction: Direction) -> u8 {
-        self.cpu_transfer(at, address, direction)
+    fn cpu_bus(
+        &mut self,
+        at: u64,
+        selected: Self::Select,
+        address: u16,
+        direction: Direction,
+    ) -> u8 {
+        self.cpu_transfer(at, selected, address, direction)
     }
 
     fn observed_cpu_bus<X: Exec>(
         &mut self,
         run: &mut Execution<'_, X>,
         at: u64,
-        _: Beam,
+        beam: Beam,
         selected: Self::Select,
         request: Proposal,
     ) -> u8 {
+        // Cartridge strobes may change the map used by the next transfer.
+        let backing = if X::OBSERVED {
+            self.request_backing(request)
+        } else {
+            None
+        };
         let byte = self.cpu_bus(at, selected, request.pin_address, request.direction);
         if X::OBSERVED {
-            run.probe(&ProbeEvent::After {
+            let event = ProbeEvent::After {
                 master: SALLY,
                 addr: u32::from(request.pin_address),
                 size: Size::Byte,
@@ -374,7 +389,21 @@ impl Board for Machine {
                 data: u32::from(byte),
                 kind: cycle_kind(request),
                 at,
-            });
+            };
+            let ignored_write = match request.direction {
+                Direction::Read => None,
+                Direction::Write(_) => self.ignored_write(selected),
+            };
+            self.probe_request(run, &event, (at, beam), request, backing, ignored_write);
+            if let Direction::Write(value) = request.direction {
+                let address = request.pin_address;
+                let detail = Detail::Write {
+                    address,
+                    value,
+                    register: Self::chip_register(selected),
+                };
+                self.observe_event(run, at, beam, detail);
+            }
         }
         byte
     }
@@ -382,15 +411,23 @@ impl Board for Machine {
     #[inline]
     fn dma_read<X: Exec>(
         &mut self,
-        _: &mut Execution<'_, X>,
+        run: &mut Execution<'_, X>,
         at: u64,
-        _: Self::Select,
+        selected: Self::Select,
         address: u16,
-        _: Option<DmaKind>,
+        kind: Option<DmaKind>,
     ) {
-        let sample = self.read_bus(at, address);
-        self.bus.shared = sample.value;
-        if changes_pins(sample.region) {
+        let value = self.read_bus(at, selected, address);
+        self.bus.shared = value;
+        if X::OBSERVED {
+            let detail = Detail::Read {
+                owner: kind.map_or(Owner::Idle, dma_owner),
+                address,
+                value,
+            };
+            self.observe_event(run, at, self.antic.beam(), detail);
+        }
+        if changes_pins(selected) {
             if at % SLOT_TICKS == 0 {
                 // A P/M or display-list opening strobe belongs to this edge.
                 self.publish_mapping();
@@ -416,6 +453,12 @@ impl Board for Machine {
         self.pokey.clock_half(|code| self.keyboard.scan(code));
     }
 
+    fn can_defer_audio(&self) -> bool {
+        // POKEY's span ends before a keyboard tap. POT inputs change on
+        // settled scheduler edges and the external serial pins are fixed.
+        true
+    }
+
     fn audio_edge(&mut self, at: u64, output: &mut Output<'_, impl FrameSink + ?Sized>) {
         self.output.audio.clock_at_rate(
             grid(self.profile().video()),
@@ -431,11 +474,14 @@ impl Board for Machine {
         clocks: u16,
         output: &mut Output<'_, impl FrameSink + ?Sized>,
     ) {
-        // This board clocks the keyboard and serial pins eagerly. The batch
-        // path would receive a single constant POKEY pin level.
-        for half in 0..clocks {
-            self.audio_edge(first + u64::from(half) * COLOUR_TICKS, output);
-        }
+        self.output.audio.clock_constant_at_rate(
+            grid(self.profile().video()),
+            first,
+            COLOUR_TICKS,
+            clocks,
+            self.pokey.audio().mixed,
+            |index, pcm| output.pcm(index, pcm),
+        );
     }
 
     fn pack_colour(colour: ColourClock) -> PixelCode {
@@ -486,8 +532,10 @@ impl Board for Machine {
 
     fn before_cpu_complete(&self) -> Self::Completion {
         (
-            self.cpu.debug_interrupt_vector().is_some(),
+            self.cpu.debug_interrupt_vector(),
             self.cpu.debug_completing_instruction(),
+            self.cpu.debug_completing_return(),
+            self.cpu.debug_nmi_selected(),
         )
     }
 
@@ -495,72 +543,152 @@ impl Board for Machine {
         &mut self,
         run: &mut Execution<'_, X>,
         at: u64,
-        _: Beam,
-        (interrupt, instruction): Self::Completion,
+        beam: Beam,
+        (vector, instruction, returning, nmi_selected): Self::Completion,
     ) {
         if !X::OBSERVED {
             return;
         }
-        if interrupt && !self.inputs.reset_pending {
-            run.probe(&ProbeEvent::HandlerEntry {
+        if !nmi_selected && self.cpu.debug_nmi_selected() {
+            self.observe_event(run, at, beam, Detail::NmiAccepted);
+        }
+        if let Some(vector) = vector
+            && !self.inputs.reset_pending
+        {
+            let pc = self.cpu.registers().pc;
+            let event = ProbeEvent::HandlerEntry {
                 master: SALLY,
-                pc: u32::from(self.cpu.registers().pc),
+                pc: u32::from(pc),
                 at,
-            });
+            };
+            let source = if vector == 0xfffa {
+                Interrupt::Nmi
+            } else {
+                Interrupt::Pokey
+            };
+            let facts = Facts {
+                interrupt: Some(source),
+                ..Facts::default()
+            };
+            self.probe(run, &event, (at, beam), Some(pc), facts);
+            self.observe_event(run, at, beam, Detail::InterruptEntry { source, pc });
         } else if instruction && self.cpu.debug_at_dispatch() {
-            run.probe(&ProbeEvent::InsnEnd { master: SALLY, at });
+            let event = ProbeEvent::InsnEnd { master: SALLY, at };
+            let facts = Facts {
+                returning,
+                ..Facts::default()
+            };
+            self.probe(run, &event, (at, beam), None, facts);
         }
     }
 
     fn observe_timing<X: Exec>(&self, _: &mut Execution<'_, X>, _: u64, _: Beam, _: bool, _: bool) {
     }
-    fn observe_reset<X: Exec>(&self, _: &mut Execution<'_, X>, _: u64) {}
+
+    fn observe_reset<X: Exec>(&self, run: &mut Execution<'_, X>, at: u64) {
+        self.observe_event(run, at, self.antic.beam(), Detail::Reset);
+    }
+
     fn observe_opening<X: Exec>(
         &self,
-        _: &mut Execution<'_, X>,
-        _: u64,
-        _: Beam,
-        _: bool,
-        _: Option<DmaKind>,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        beam: Beam,
+        nmi: bool,
+        kind: Option<DmaKind>,
     ) {
+        if nmi {
+            let source = if beam.line == 248 {
+                Interrupt::Vbi
+            } else {
+                Interrupt::Dli
+            };
+            let already_pending = self.nmi_pending();
+            self.observe_event(
+                run,
+                at,
+                beam,
+                Detail::NmiEdge {
+                    source,
+                    already_pending,
+                },
+            );
+        }
+        if let Some(kind) = kind {
+            let owner = dma_owner(kind);
+            self.observe_event(run, at, beam, Detail::Slot { owner });
+        }
     }
-    fn observe_slot_owner<X: Exec>(&self, _: &mut Execution<'_, X>, _: u64, _: Beam) {}
-    fn observe_colour<X: Exec>(&self, _: &mut Execution<'_, X>, _: Beam, _: u8, _: u32) {}
-    fn observe_audio<X: Exec>(&self, _: &mut Execution<'_, X>, _: u64) {}
+
+    fn observe_slot_owner<X: Exec>(&self, run: &mut Execution<'_, X>, at: u64, beam: Beam) {
+        let owner = self.slot_owner();
+        self.observe_event(run, at, beam, Detail::Slot { owner });
+    }
+
+    fn observe_colour<X: Exec>(&self, run: &mut Execution<'_, X>, beam: Beam, x: u8, signals: u32) {
+        run.observe(|observer| Observer::a5200_colour_clock(observer, beam.line, x, signals));
+    }
+
+    fn observe_audio<X: Exec>(&self, run: &mut Execution<'_, X>, at: u64) {
+        run.observe(|observer| {
+            Observer::a5200_audio(
+                observer,
+                Time::md(at),
+                self.pokey.audio().stems,
+                self.output.audio.speaker(),
+            );
+        });
+    }
 
     fn observe_insn<X: Exec>(
         &self,
         run: &mut Execution<'_, X>,
         at: u64,
-        _: Beam,
+        beam: Beam,
         request: Proposal,
     ) {
         if !X::OBSERVED {
             return;
         }
-        run.probe(&ProbeEvent::Insn {
+        let event = ProbeEvent::Insn {
             master: SALLY,
             pc: u32::from(request.pin_address),
             at,
-        });
+        };
+        self.probe_request(
+            run,
+            &event,
+            (at, beam),
+            request,
+            self.request_backing(request),
+            None,
+        );
     }
 
     fn observe_before<X: Exec>(
         &self,
         run: &mut Execution<'_, X>,
         at: u64,
-        _: Beam,
+        beam: Beam,
         request: Proposal,
     ) {
         if !X::OBSERVED {
             return;
         }
-        run.probe(&ProbeEvent::Before {
+        let event = ProbeEvent::Before {
             master: SALLY,
             addr: u32::from(request.pin_address),
             kind: cycle_kind(request),
             at,
-        });
+        };
+        self.probe_request(
+            run,
+            &event,
+            (at, beam),
+            request,
+            self.request_backing(request),
+            None,
+        );
     }
 }
 

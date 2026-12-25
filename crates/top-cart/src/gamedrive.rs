@@ -17,12 +17,8 @@
 //! stores it in 4 KiB of its own DRAM and calls that code for everything else.
 //! The block comes from the cartridge's firmware and is not published, so
 //! what it writes to the hardware is unknown (`U-3772`). This module is the
-//! board: the link, the page map and the memory. The block is an input, and
-//! the page map and the write enable are set through [`GameDrive::set_page`]
-//! and [`GameDrive::enable_writes`] by whoever serves the block's functions.
-//!
-//! Whoever changes this module works from this header and not from the maker's
-//! sources or another emulator ([CLEAN-ROOM.md](../../../docs/process/CLEAN-ROOM.md)).
+//! board: the link, the page map and the memory. The block is an input.
+//! [`gdbios`] has one written for TopEmu, with the service port it uses.
 //!
 //! # Register / port map
 //!
@@ -100,8 +96,9 @@
 //! ```
 //!
 //! A caller compares the function number with +2, puts the block address in A6
-//! and calls the entry. D0, D1, A0 and A1 can change; other registers are
-//! preserved. A result is in D0. `official` \[1\]\[2\].
+//! and calls the address of the entry itself: an entry is code, not a pointer.
+//! A 16-bit argument leaves the other half of D0 undefined. D0, D1, A0 and A1
+//! can change; other registers are preserved. A result is in D0. `official` \[1\]\[2\].
 //!
 //! ```text
 //!  N     Function                 Input                            Result
@@ -110,7 +107,7 @@
 //!  2     Install the GPU read     A0: 224-byte block in GPU RAM;   -
 //!        handler                  D0: 0 keeps registers, 1 fast
 //!  3     GDBIOS version           -                                BCD word
-//!  4     Enable cartridge writes  D0: 0 or 1                       -
+//!  4     Enable cartridge writes  D0 word: 0 or 1                     -
 //!  5     Set one page             D0: page high word, bank low     -
 //!  6     Set all pages            D0: a bank per nibble, page 0    -
 //!                                 lowest; bits above ignored
@@ -191,8 +188,12 @@
 //! `src/core/jaggd.c` and `docs/jgd-interface-notes.md:197-234`, `:296-345`. `single-source` for
 //! page N on bank N and one write enable. Its private register at `$F16006` is its own invention.
 
+pub mod gdbios;
+
 use alloc::{boxed::Box, vec};
 use top_state::{MemBlock, MemId, Pod};
+
+use crate::host_text::HostText;
 
 const PAGE_LEN: usize = 0x10_0000;
 /// The board's SDRAM.
@@ -259,6 +260,9 @@ pub struct State {
     latch: u8,
     #[id(12)]
     full: bool,
+    /// Argument and result of [`gdbios`].
+    #[id(13)]
+    service: u32,
 }
 
 impl Default for State {
@@ -282,6 +286,7 @@ impl State {
         exchange_until: None,
         latch: 0,
         full: false,
+        service: 0,
     };
 
     /// Whether a restored state can exist at `at` on a grid of `rate` ticks
@@ -317,6 +322,8 @@ pub struct GameDrive {
     gdbios: Box<[u8]>,
     /// SDRAM, in console byte order. The image is its base.
     pub memory: MemBlock,
+    /// Text for the connected computer. No part of the saved state.
+    text: HostText,
 }
 
 impl GameDrive {
@@ -344,6 +351,7 @@ impl GameDrive {
             versions: [a, b, c, d],
             gdbios: gdbios.into(),
             memory: MemBlock::media_backed(memory, contents),
+            text: HostText::default(),
         })
     }
 
@@ -352,9 +360,15 @@ impl GameDrive {
         self.state
     }
 
+    /// Text since the last call, each byte with its edge.
+    pub fn take_text(&mut self) -> alloc::vec::Vec<(u64, u8)> {
+        self.text.take()
+    }
+
     /// Install a state the board has validated with [`State::valid_at`].
     pub fn restore(&mut self, state: State) {
         self.state = state;
+        self.text.take();
     }
 
     /// Show `bank` in `page`. The bank wraps at 16 and a page above 5 is
@@ -372,7 +386,7 @@ impl GameDrive {
     /// Offset into the memory of `offset` bytes from `$800000`.
     fn locate(&self, offset: u32) -> Option<usize> {
         let offset = offset as usize;
-        let bank = *self.state.pages.get(offset / PAGE_LEN)?;
+        let bank = *self.state.pages.as_slice().get(offset / PAGE_LEN)?;
         Some(usize::from(bank) * PAGE_LEN + offset % PAGE_LEN)
     }
 
@@ -420,11 +434,13 @@ impl GameDrive {
         let state = &self.state;
         match address {
             CONTROL => Some(
-                u16::from(state.line) * LINE
-                    | u16::from(state.full) * FULL
-                    | u16::from(state.exchange_until.is_some()) * BUSY,
+                (u16::from(state.line) * LINE)
+                    | (u16::from(state.full) * FULL)
+                    | (u16::from(state.exchange_until.is_some()) * BUSY),
             ),
             DATA => Some(u16::from(state.latch)),
+            gdbios::ARGUMENT_HIGH => u16::try_from(state.service >> 16).ok(),
+            gdbios::ARGUMENT_LOW => u16::try_from(state.service & 0xffff).ok(),
             _ => None,
         }
     }
@@ -454,6 +470,14 @@ impl GameDrive {
                 self.state.exchange_until =
                     Some(at.saturating_add(ticks(self.rate, EXCHANGE_MICROS)));
             }
+            gdbios::ARGUMENT_HIGH => {
+                self.state.service = self.state.service & 0xffff | u32::from(value) << 16;
+            }
+            gdbios::ARGUMENT_LOW => {
+                self.state.service = self.state.service & !0xffff | u32::from(value);
+            }
+            gdbios::CALL => self.call(value),
+            gdbios::TEXT => self.text.extend(at, &value.to_be_bytes()[1..]),
             _ => {}
         }
     }
@@ -507,11 +531,11 @@ impl GameDrive {
 
     fn response(&self, index: usize) -> Option<u8> {
         match self.state.command {
-            VERSION_COMMAND => self.versions.get(index).copied(),
+            VERSION_COMMAND => self.versions.as_slice().get(index).copied(),
             BLOCK_COMMAND => match index.checked_sub(2) {
                 None => {
                     let len = u16::try_from(self.gdbios.len()).ok()?;
-                    len.to_be_bytes().get(index).copied()
+                    len.to_be_bytes().as_slice().get(index).copied()
                 }
                 Some(at) => self.gdbios.get(at).copied(),
             },
@@ -664,7 +688,7 @@ mod tests {
         program.board.write_register(DATA, 0, program.at);
         program.wait(BUSY, false);
         assert_eq!(program.board.state().count, 3);
-        // Only the two registers answer.
+        // Nothing else answers in between.
         assert_eq!(program.board.read_register(0xf1_6000, program.at), None);
         assert_eq!(program.board.read_register(0xf1_6006, program.at), None);
     }
@@ -699,6 +723,36 @@ mod tests {
         board.write(0x20_0010, 0x99);
         assert_eq!(board.read(0x30_0010), 0x99);
         assert_eq!(board.memory.bytes()[7 * PAGE_LEN + 0x10], 0x99);
+    }
+
+    #[test]
+    fn the_service_port_runs_the_functions_of_the_block() {
+        let mut board = board(&[], &[]);
+        let mut call = |function, argument: u32| {
+            let [a, b, c, d] = argument.to_be_bytes();
+            board.write_register(gdbios::ARGUMENT_HIGH, u16::from_be_bytes([a, b]), 0);
+            board.write_register(gdbios::ARGUMENT_LOW, u16::from_be_bytes([c, d]), 0);
+            board.write_register(gdbios::CALL, function, 0);
+            let high = board.read_register(gdbios::ARGUMENT_HIGH, 0).unwrap();
+            let low = board.read_register(gdbios::ARGUMENT_LOW, 0).unwrap();
+            let result = u32::from(high) << 16 | u32::from(low);
+            (result, board.state().pages, board.state().writable)
+        };
+        let start = [0, 1, 2, 3, 4, 5];
+        assert_eq!(call(3, 7), (0x0100, start, false));
+        assert_eq!(call(5, 0x0002_000e), (0, [0, 1, 14, 3, 4, 5], false));
+        let pages = [6, 5, 4, 3, 2, 1];
+        assert_eq!(call(6, 0xff12_3456), (0, pages, false));
+        assert_eq!(call(4, 1), (0, pages, true));
+        // The caller sets only the low word.
+        assert_eq!(call(4, 0xdead_0000), (0, pages, false));
+        assert_eq!(call(9, 1).0, 0);
+        assert_eq!(call(10, 1).0, u32::MAX);
+        // Text leaves the state alone.
+        let state = board.state();
+        board.write_register(gdbios::TEXT, 0xff41, 7);
+        assert_eq!(board.take_text(), [(7, b'A')]);
+        assert_eq!((board.take_text(), board.state()), (vec![], state));
     }
 
     #[test]

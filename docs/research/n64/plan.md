@@ -2,7 +2,7 @@
 # Nintendo 64 and 64DD: family plan (slug `n64`)
 
 - **Date:** 2026-12-23
-- **Status:** plan for a new family, written after [hardware.md](hardware.md). No GitHub issues exist yet: the architecture guardian creates the epic and the tickets after reading this file.
+- **Status:** plan for a new family, written after [hardware.md](hardware.md). Epic: [#2822](https://github.com/Tower-of-Power/topemu/issues/2822). Its sub-issues cover the first milestone only, the chips that stand alone; later milestones stay a checklist in the epic.
 - **Unknown range:** U-5100..U-5199 (sub-ranges in hardware.md, section 8).
 - **Policy:** [CLEAN-ROOM.md](../../process/CLEAN-ROOM.md). Written from documentation only.
 
@@ -34,7 +34,7 @@ hardware.
 | D10 | **CIC chips are behavioural models**, selected by the checksum of the cartridge boot code; the 6105 challenge is implemented from documentation. | Asking the user for the CIC type. |
 | D11 | **Controllers, paks and the Game Boy cartridge are nested pluggable parts:** port → device → pak → cartridge. The Transfer Pak holds a cartridge object from `top-gb`. | A fixed "controller with pak enum" in the machine: blocks the composition the owner asked for. |
 | D12 | **Save type, clock and pak facts come from a database by content hash**, with the homebrew header honoured and a user override. | Probing heuristics (watch which hardware the game touches): wrong for games that probe several types. |
-| D13 | **Scheduling is block-timed.** One master tick of 187.5 MHz (processor cycle = 2 ticks, RCP cycle = 3 ticks) plus the video clock as a second rational domain. The processor runs to the next event; the RSP is interleaved at a quantum that is one instruction in Exact and a task slice in Play. | A common tick for both crystals: no small integer exists. Per-cycle interleaving in Play: the cost of the recompiler would be wasted on synchronisation. |
+| D13 | **Scheduling is block-timed.** One domain whose rate depends on the video standard holds the processor, the RCP and the video clock as whole ticks ([ADR-0059](../../adr/0059-nintendo-64-family.md) §2). Exact orders the accesses of processor, RSP and RDP by tick (§4); Play runs the same models in bigger pieces. | A second domain for the video clock, which this plan proposed first: every video and audio event would convert between domains. Per-cycle interleaving in Play: the cost of the recompiler would be wasted on synchronisation. |
 | D14 | **The 64DD is a part on the cartridge-bus expansion connector**, last phase, with its ROM by SHA-1. | Folding it into the console: the console exists without it for every cartridge title. |
 | D15 | **Crate split by silicon:** `top-vr4300`, `top-rsp`, `top-rdp` and `top-joybus` are chip crates; the interfaces of the RCP that are small (MI, VI, AI, PI, SI, RI) and the board live in the family crate `top-n64`. | One RCP crate: the RSP and RDP are each larger than most existing chips, and the RDP needs its own test harness. |
 | D16 | **Cartridge images are normalised to big-endian at load** (three dump layouts exist), and identity is the hash of the normalised image. | Keeping the file's byte order in memory. |
@@ -193,7 +193,7 @@ of one group with no "Needs" between them can run in parallel.
 | RSP-10 | Compares, clips and merge | M | RSP-09 |
 | RSP-11 | Logic and accumulator read | S | RSP-04 |
 | RSP-12 | Reciprocal and inverse square root with tables | M | RSP-04, U-5120 |
-| RSP-13 | Reserved opcodes and element edge cases | M | RSP-07, U-5121 |
+| RSP-13 | Reserved scalar opcodes | M | RSP-07, U-5121 |
 | RSP-14 | Timing: instruction rate, interleave quantum, DMA overlap | M | RSP-03 |
 | RSP-15 | Disassembler | S | S0-RSP |
 | RSP-16 | Conformance on the RSP test ROMs | L | RSP-01..13, CPU-25 |
@@ -341,7 +341,7 @@ pass their conformance; DD last.
 ## 8. Risks
 
 1. **Speed.** Exact will not reach real time; Play depends on two shared foundations (recompiler, GPU renderer) that do not exist. Until they do, the family is a reference machine that runs slowly. Mitigation: the software RDP on worker threads and a cached interpreter come first and already help.
-2. **RDP exactness is a large research task.** The pixel rules are documented by the community but spread over several sources, and the clean-room rule forbids learning them from the reference renderer's code in the implementing thread. Mitigation: R-SPEC-RDP-PIPE is done by a research thread that may read the reference and writes the spec; conformance dumps catch errors.
+2. **RDP exactness is a large research task.** The pixel rules are documented by the community but spread over several sources, and none covers them all. Mitigation: ticket R-SPEC-RDP-PIPE collects the rules, from the documents and by reading the reference, and writes them in our own words before the implementation; conformance dumps catch errors.
 3. **FPU and cycle-timing corner cases** (unimplemented operation, CP0 hazards) are where accurate emulators still differ. Mitigation: hardware-verified test ROMs decide; anything else is an unknown.
 4. **Play equal to Exact** is a promise that needs a harness before the first recompiled block ships, or divergence is found by players.
 5. **Firmware and media availability.** The firmware pool has no PIF image; the 64DD ROM and disks are rare. Mitigation: direct boot (D9); 64DD last.

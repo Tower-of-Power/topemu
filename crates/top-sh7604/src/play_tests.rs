@@ -656,13 +656,13 @@ const QUIET_LOOP: [u16; 16] = [
     0x330c, //       ADD R0,R3 (slot)
     0x2132, //       MOV.L R3,@R1 (leaves the run)
     0x5511, // over: MOV.L @(4,R1),R5
-    0x0009, //       NOP
+    0x231f, //       MULS.W R1,R3
+    0x061a, //       STS MACL,R6 (defers the interrupt)
     0xe707, //       MOV #7,R7
     0x4710, //       DT R7
     0x8bfd, //       BF to the DT
-    0xaff1, //       BRA loop
+    0xaff0, //       BRA loop
     0x3530, //       CMP/EQ R3,R5 (slot)
-    0x0009,
 ];
 
 /// One run of the quiet loop in turns of at most `cut`, optionally through a

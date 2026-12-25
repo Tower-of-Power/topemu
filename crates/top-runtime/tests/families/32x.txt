@@ -1,0 +1,92 @@
+family 32x "32X" frame-cut=1
+firmware 32x_68000 256
+firmware 32x_master 2048
+firmware 32x_slave 1024
+mark 32x 32768 256:53454741203332582020202020202020
+detect game.32x auto - | plain varied small md vectors tmr cart-a52 cart-a8 jag jag-program | 32x Extension
+detect game.32x auto - | 32x | 32x Header
+detect game.32x auto - | sms | refused Ambiguous { first: S32x, second: MasterSystem }
+detect game.32x auto - | gg | refused Ambiguous { first: S32x, second: GameGear }
+detect game.32x auto - | gb | gb Header conflict
+detect game.32x auto - | gbc | gbc Header conflict
+detect game.32x auto - | nes unif | nes Header conflict
+detect game.32x auto - | fds quick-disk | fds Header conflict
+detect game.32x auto - | lynx bll | lynx Header conflict
+detect game.32x auto - | a78 | a78 Header conflict
+detect game.32x auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.32x auto - | ngp | ngp Header
+detect game.32x auto - | ngpc | ngpc Header
+detect game.32x auto - | gamecom | gamecom Header conflict
+detect game.32x auto - | zip | refused Foreign(Archive("ZIP"))
+detect game.32x auto 32x | plain varied small tmr cart-a52 cart-a8 jag jag-program | 32x Declaration
+detect game.32x auto 32x | md vectors | 32x Extension
+detect game.32x auto 32x | 32x | 32x Header
+detect game.32x auto 32x | sms | refused Ambiguous { first: S32x, second: MasterSystem }
+detect game.32x auto 32x | gg | refused Ambiguous { first: S32x, second: GameGear }
+detect game.32x auto 32x | gb | refused Ambiguous { first: S32x, second: GameBoy }
+detect game.32x auto 32x | gbc | refused Ambiguous { first: S32x, second: GameBoyColor }
+detect game.32x auto 32x | nes unif | refused Ambiguous { first: S32x, second: Nes }
+detect game.32x auto 32x | fds quick-disk | refused Ambiguous { first: S32x, second: Fds }
+detect game.32x auto 32x | lynx bll | lynx Header conflict
+detect game.32x auto 32x | a78 | a78 Header conflict
+detect game.32x auto 32x | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.32x auto 32x | ngp | ngp Header
+detect game.32x auto 32x | ngpc | ngpc Header
+detect game.32x auto 32x | gamecom | gamecom Header conflict
+detect game.32x auto 32x | zip | refused Foreign(Archive("ZIP"))
+detect game.32x 32x - | plain varied small tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | 32x Explicit
+detect game.32x 32x - | md vectors | 32x Extension
+detect game.32x 32x - | 32x | 32x Header
+detect game.32x 32x - | sms gg a78 | 32x Explicit conflict
+detect game.32x 32x - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.32x 32x - | nes | refused Foreign(OtherSystem("NES"))
+detect game.32x 32x - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.32x 32x - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.32x 32x - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.32x 32x - | zip | refused Foreign(Archive("ZIP"))
+detect game.32x 32x 32x | plain varied small tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | 32x Explicit
+detect game.32x 32x 32x | md vectors | 32x Extension
+detect game.32x 32x 32x | 32x | 32x Header
+detect game.32x 32x 32x | sms gg a78 | 32x Explicit conflict
+detect game.32x 32x 32x | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.32x 32x 32x | nes | refused Foreign(OtherSystem("NES"))
+detect game.32x 32x 32x | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.32x 32x 32x | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.32x 32x 32x | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.32x 32x 32x | zip | refused Foreign(Archive("ZIP"))
+detect game.bin auto 32x | plain varied small tmr jag jag-program | 32x Declaration
+detect game.bin auto 32x | md vectors | refused Ambiguous { first: S32x, second: MegaDrive }
+detect game.bin auto 32x | 32x | 32x Header
+detect game.bin auto 32x | sms | refused Ambiguous { first: S32x, second: MasterSystem }
+detect game.bin auto 32x | gg | refused Ambiguous { first: S32x, second: GameGear }
+detect game.bin auto 32x | gb | refused Ambiguous { first: S32x, second: GameBoy }
+detect game.bin auto 32x | gbc | refused Ambiguous { first: S32x, second: GameBoyColor }
+detect game.bin auto 32x | nes unif | refused Ambiguous { first: S32x, second: Nes }
+detect game.bin auto 32x | fds quick-disk | refused Ambiguous { first: S32x, second: Fds }
+detect game.bin auto 32x | lynx bll | lynx Header conflict
+detect game.bin auto 32x | a78 | a78 Header conflict
+detect game.bin auto 32x | cart-a52 | refused Ambiguous { first: Atari5200, second: S32x }
+detect game.bin auto 32x | cart-a8 | refused Ambiguous { first: Atari8Bit, second: S32x }
+detect game.bin auto 32x | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin auto 32x | ngp | ngp Header
+detect game.bin auto 32x | ngpc | ngpc Header
+detect game.bin auto 32x | gamecom | gamecom Header conflict
+detect game.bin auto 32x | zip | refused Foreign(Archive("ZIP"))
+detect game.bin 32x - | plain varied small tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | 32x Explicit
+detect game.bin 32x - | md vectors sms gg a78 | 32x Explicit conflict
+detect game.bin 32x - | 32x | 32x Header
+detect game.bin 32x - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin 32x - | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin 32x - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin 32x - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin 32x - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin 32x - | zip | refused Foreign(Archive("ZIP"))
+detect game.bin 32x 32x | plain varied small tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | 32x Explicit
+detect game.bin 32x 32x | md vectors sms gg a78 | 32x Explicit conflict
+detect game.bin 32x 32x | 32x | 32x Header
+detect game.bin 32x 32x | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin 32x 32x | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin 32x 32x | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin 32x 32x | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin 32x 32x | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin 32x 32x | zip | refused Foreign(Archive("ZIP"))

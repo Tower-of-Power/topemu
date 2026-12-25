@@ -3,7 +3,7 @@ use std::{collections::VecDeque, time::Duration};
 
 use top_core::Time;
 pub use top_core::{DiagnosticEvent, Drive, DriveState, DriveStatus};
-use top_host_api::HostEventKind;
+use top_host_api::{DevicePath, HostEventKind};
 
 use crate::{AudioBand, AudioStatus, PictureActivity, RewindActivity, RuntimeSession};
 
@@ -18,30 +18,37 @@ pub struct Stamp {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputSource {
     Pad,
-    Tap { socket: u8, ea: bool },
-    Gun { secondary: bool },
+    Tap {
+        socket: u8,
+        ea: bool,
+    },
+    Gun {
+        secondary: bool,
+    },
     Mouse,
     Paddle,
     Trackball,
+    /// The console's own controls. The port means nothing.
+    Console,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Buttons {
     pub port: u32,
     pub source: InputSource,
-    pub mask: u16,
+    pub mask: u32,
 }
 
 impl Buttons {
     pub(crate) fn from_event(event: &HostEventKind) -> Option<Self> {
         let (port, source, mask) = match *event {
-            HostEventKind::Pad { port, buttons } => (port, InputSource::Pad, buttons),
+            HostEventKind::Pad { port, buttons } => (port, InputSource::Pad, buttons.into()),
             HostEventKind::TapPad {
                 port,
                 socket,
                 ea,
                 buttons,
-            } => (port, InputSource::Tap { socket, ea }, buttons),
+            } => (port, InputSource::Tap { socket, ea }, buttons.into()),
             HostEventKind::Gun {
                 port,
                 secondary,
@@ -49,17 +56,32 @@ impl Buttons {
             } => (
                 port,
                 InputSource::Gun { secondary },
-                u16::from(input.buttons),
+                u32::from(input.buttons),
             ),
             HostEventKind::Mouse { port, buttons, .. } => {
-                (port, InputSource::Mouse, u16::from(buttons))
+                (port, InputSource::Mouse, u32::from(buttons))
             }
             HostEventKind::Paddle { port, fire, .. } => {
-                (port, InputSource::Paddle, u16::from(fire))
+                (port, InputSource::Paddle, u32::from(fire))
             }
             HostEventKind::Trackball { port, input } => {
-                (port, InputSource::Trackball, u16::from(input.buttons))
+                (port, InputSource::Trackball, u32::from(input.buttons))
             }
+            HostEventKind::Device { path, input } if path == DevicePath::CONSOLE => {
+                (path.port, InputSource::Console, input.actions)
+            }
+            // Its low bits are the pad's.
+            HostEventKind::Device { path, input } => (
+                path.port,
+                match path.sockets[0] {
+                    0 => InputSource::Pad,
+                    socket => InputSource::Tap {
+                        socket: socket - 1,
+                        ea: false,
+                    },
+                },
+                input.actions,
+            ),
             _ => return None,
         };
         Some(Self { port, source, mask })
@@ -316,5 +338,27 @@ impl Capture {
             (self.sink)(stamp, Entry::Pictures(pictures));
         }
         self.costs.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use top_host_api::controls::DeviceInput;
+
+    use super::*;
+
+    #[test]
+    fn the_log_has_every_button_of_a_declared_device_and_of_the_console() {
+        let actions = 1 << 19 | 1 << 1;
+        let input = DeviceInput {
+            actions,
+            ..DeviceInput::default()
+        };
+        let seen = |path| {
+            let buttons = Buttons::from_event(&HostEventKind::Device { path, input }).unwrap();
+            (buttons.source, buttons.mask)
+        };
+        assert_eq!(seen(DevicePath::port(1)), (InputSource::Pad, actions));
+        assert_eq!(seen(DevicePath::CONSOLE), (InputSource::Console, actions));
     }
 }

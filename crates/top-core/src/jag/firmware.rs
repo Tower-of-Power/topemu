@@ -7,7 +7,7 @@ use sha2::Sha256;
 use top_state::file::Medium;
 use top_time::JagStandard;
 
-use super::MemoryTrack;
+use super::{MemoryTrack, OPEN_BOOT_SHA1, open_boot};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
@@ -40,7 +40,11 @@ pub enum Console {
     ModelM,
     Stubulator93,
     Stubulator94,
+    /// A user's own replacement image, or a project fixture.
     Open,
+    /// The boot ROM that TopEmu carries. The discriminant is part of the
+    /// machine identity, so new classes go at the end.
+    TopEmu,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -245,7 +249,8 @@ impl Firmware {
         firmware
     }
 
-    /// Resolve the explicitly selected image per socket. Callers with a
+    /// Resolve the explicitly selected image per socket. [`Console::TopEmu`]
+    /// needs no console bytes. Callers with a
     /// directory of candidates must identify a unique file for each role first.
     ///
     /// # Errors
@@ -261,7 +266,7 @@ impl Firmware {
     ) -> Result<Self, BootError> {
         let cd = profile.board == Board::Cd;
         let stubulator = matches!(console, Console::Stubulator93 | Console::Stubulator94);
-        if (cd && console == Console::Open)
+        if (cd && matches!(console, Console::Open | Console::TopEmu))
             || (cd && stubulator && expansion == Expansion::Retail)
             || (!cd && (expansion_bytes.is_some() || expansion != Expansion::Retail))
         {
@@ -283,17 +288,22 @@ impl Firmware {
                 Some("4f87982b6e16072e58a5653a3f763c8b4b3bffcc"),
             ),
             Console::Open => ("explicit open replacement", None),
+            Console::TopEmu => ("TopEmu open boot ROM, version 2", Some(OPEN_BOOT_SHA1)),
         };
+        let bundled =
+            (console == Console::TopEmu && console_bytes.is_none()).then(open_boot::image);
+        let console_bytes = console_bytes.or(bundled.as_deref());
         let console_rom =
             Image::resolve(profile, Role::Console, name, 0x2_0000, hash, console_bytes)?;
         if console == Console::Open {
-            // An explicit replacement must never misclassify a stock image.
+            // An explicit replacement must never misclassify a catalogued image.
             let hash = alloc::format!("{:x}", Sha1::digest(&console_rom.bytes));
             if [
                 "f8991b0c385f4e5002fa2a7e2f5e61e8c5213356",
                 "af643900fea84234e08b616a6d27f03f0a61db96",
                 "8377ff6c6527721e2e7f8458314d782925ce4590",
                 "4f87982b6e16072e58a5653a3f763c8b4b3bffcc",
+                OPEN_BOOT_SHA1,
             ]
             .contains(&hash.as_str())
             {

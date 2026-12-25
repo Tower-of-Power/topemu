@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Bounded field rewind and isolated video prediction (ADR-0035).
 
-use alloc::vec::Vec;
+use alloc::sync::Arc;
 use core::{mem, num::NonZeroU8};
 use top_core::{Slot, jag::JagMachine};
 use top_host_api::{
-    AudioSink, DebugError, ExecutionPhase, FrameRef, PcmBatch, RunControl, RunOutcome,
-    StateContext, StateError,
+    AudioSink, DebugError, ExecutionPhase, FrameRef, PcmBatch, RunControl, RunOutcome, StateError,
 };
 
-use super::{JagSession, presentation::Video};
-use crate::{RewindCapture, RewindResult, state::Buffer};
+use super::{JagSession, presentation::Video, state::Journal};
+use crate::{RewindCapture, RewindResult, history::History, hosted_rewind::SessionCut};
+
+pub(super) type Timeline = History<JagMachine, SessionCut<Journal>>;
 
 pub(super) struct Prediction {
     slot: Slot<JagMachine>,
@@ -89,25 +90,35 @@ impl JagSession {
         self.video.frame()
     }
 
-    /// Set the maximum bytes and number of fields kept in rewind history.
+    /// Set the maximum bytes and number of fields kept in rewind history, and
+    /// keep the history that fits. Refuses limits that cannot hold one state.
     pub fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
-        self.rewind_enabled = self.history.configure(bytes, fields);
-        self.rewind_enabled
+        if fields == 0 || self.system.jag_positional_len() >= bytes {
+            self.history = None;
+            return false;
+        }
+        if let Some(history) = &mut self.history {
+            history.set_limits(bytes, fields);
+        } else {
+            self.history = Some(History::new(&self.system, bytes, fields));
+        }
+        true
     }
 
     pub fn disable_rewind(&mut self) {
-        self.history.disable();
-        self.rewind_enabled = false;
+        self.history = None;
     }
 
     #[must_use]
     pub fn rewind_available(&self) -> usize {
-        self.history.available(self.cut())
+        let history = self.history.as_ref();
+        history.map_or(0, |history| history.available(self.cut()))
     }
 
     #[must_use]
     pub fn rewind_storage(&self) -> (usize, usize, bool) {
-        self.history.usage()
+        let history = self.history.as_ref();
+        history.map_or((0, 0, false), History::usage)
     }
 
     /// Capture a completed field, with an optional background compression job.
@@ -115,22 +126,22 @@ impl JagSession {
     /// # Errors
     /// The current cut could not be encoded.
     pub fn capture_rewind(&mut self) -> Result<Option<RewindCapture>, StateError> {
-        if !self.rewind_enabled
-            || !self.slot_ready()
-            || self.recording.is_some()
-            || self.playback.is_some()
-        {
+        if !self.slot_ready() || self.recording.is_some() || self.playback.is_some() {
             return Ok(None);
         }
-        let mut buffer = Buffer(Vec::new());
-        self.save_bytes(StateContext::SameBinary, &mut buffer)?;
-        Ok(self
-            .history
-            .capture(self.cut(), &buffer.0, self.video.picture()))
+        let journal = self.journal();
+        let cut = self.cut();
+        let history = self.history.as_mut();
+        let Some(history) = history.filter(|history| !history.ends_at(cut)) else {
+            return Ok(None);
+        };
+        let kept = SessionCut::new(journal, self.video.picture());
+        history.capture(&mut self.system, Some(Arc::new(kept)))
     }
 
     pub fn accept_rewind(&mut self, result: RewindResult) -> bool {
-        self.history.accept(result)
+        let history = self.history.as_mut();
+        history.is_some_and(|history| history.accept(result))
     }
 
     /// Restore a prior field and continue with private EEPROM and flash.
@@ -141,9 +152,11 @@ impl JagSession {
         if self.recording.is_some() || self.playback.is_some() {
             return Err(StateError::Refused);
         }
-        let (_, image, picture) = self.history.rewind(self.cut(), fields)?;
-        self.load_image(StateContext::SameBinary, &image, true, None)?;
-        self.video.restore_picture(picture);
+        let history = self.history.as_mut().ok_or(StateError::Invalid)?;
+        let kept = history.rewind(&mut self.system, fields)?;
+        let kept = kept.ok_or(StateError::Invalid)?;
+        self.follow(Journal::clone(&kept.state), true);
+        self.video.restore_picture(kept.picture());
         Ok(())
     }
 }

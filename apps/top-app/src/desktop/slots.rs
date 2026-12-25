@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
-use top_session::{Directory, SlotInfo, inspect_slot};
+use top_session::{Directory, SlotInfo, inspect_slot, slot_file};
 use top_ui::{
     save_thumbnails::LatestSave,
     shell::{SavedSlot, SlotNumber, SlotThumbnail},
@@ -16,27 +16,38 @@ pub(super) struct Slot {
     label: String,
     saved: Option<String>,
     field: u64,
+    /// Whether the file has a label and a picture. Without them nothing in it
+    /// says that it is a state.
+    pictured: bool,
     image: Vec<u8>,
 }
 
 impl Slot {
     pub fn read(path: &Path) -> io::Result<Option<Self>> {
-        let bytes = match fs::read(path) {
+        let bytes = match top_runtime::slot::read_front(path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
-        let mut directory = Directory::new(128);
-        let info = inspect_slot(&bytes, &mut directory)
+        // A plain file, from before every save had a label and a picture, is
+        // listed without them. A damaged envelope is an error.
+        slot_file(&bytes)
             .map_err(|error| io::Error::other(format!("{}: {error:?}", path.display())))?;
+        let mut directory = Directory::new(128);
+        let info = inspect_slot(&bytes, &mut directory).ok();
+        let (width, height) = SlotInfo::THUMBNAIL_SIZE;
         Ok(Some(Self {
-            label: info.label.into(),
+            label: info.as_ref().map_or("", |info| info.label).into(),
             saved: fs::metadata(path)
                 .and_then(|meta| meta.modified())
                 .ok()
                 .map(timestamp),
-            field: info.field,
-            image: info.thumbnail_rgb.to_vec(),
+            field: info.as_ref().map_or(0, |info| info.field),
+            pictured: info.is_some(),
+            image: info.map_or_else(
+                || vec![0; width * height * 3],
+                |info| info.thumbnail_rgb.to_vec(),
+            ),
         }))
     }
 
@@ -60,6 +71,7 @@ impl Slot {
                 .ok()
                 .map(timestamp),
             field: info.as_ref().map_or(file.turns, |info| info.field),
+            pictured: info.is_some(),
             image: info.map_or_else(
                 || vec![0; width * height * 3],
                 |info| info.thumbnail_rgb.to_vec(),
@@ -77,8 +89,8 @@ impl Slot {
         }
     }
 
-    /// The view model a recent-saves shelf shows. `None` if the stored
-    /// thumbnail does not have the size the format declares.
+    /// The view model a recent-saves shelf shows. `None` for a file without a
+    /// picture, or if the picture does not have the size the format declares.
     #[cfg_attr(
         not(test),
         allow(
@@ -88,7 +100,7 @@ impl Slot {
     )]
     pub fn latest(self, slot: SlotNumber, unix_seconds: Option<i64>) -> Option<LatestSave> {
         let (width, height) = SlotInfo::THUMBNAIL_SIZE;
-        if width == 0 || height == 0 || self.image.len() != width * height * 3 {
+        if !self.pictured || width == 0 || height == 0 || self.image.len() != width * height * 3 {
             return None;
         }
         Some(LatestSave {

@@ -2,12 +2,14 @@
 //! Construction, mutation and recovery at the machine ownership boundary.
 
 use top_bus::Observer;
-use top_state::{MemId, PageImportError, Slot, StateError, Synced};
+use top_state::{
+    Cursor, DeltaSink, MemId, PageImportError, Pending, Scratch, Slot, StateError, Synced,
+};
 use top_time::Time;
 
 use crate::{
     Composition, Exec, Execution, Inspect, ResourceTable, Rewind, RunFault, System,
-    exec::{DebugHistory, ReceiptUpdate, RunMark},
+    exec::{DebugHistory, JointReceipts, ReceiptUpdate, RunMark},
 };
 
 /// Opts a composition into privileged machine access.
@@ -108,6 +110,22 @@ impl<C: MachineOwner> System<C> {
     pub fn into_machine(self, _key: &C::Key) -> Result<C::Machine, StateError> {
         self.machine.canonical()?;
         Ok(self.machine.sys)
+    }
+}
+
+/// Why an edit with a failure of its own did not happen. Nothing was changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditError<E> {
+    /// The machine takes no edit now. [`StateError::Provisional`] means that it
+    /// is inside an unfinished run: try again once the run has ended.
+    State(StateError),
+    /// The edited part does not accept this value.
+    Rejected(E),
+}
+
+impl<E> From<StateError> for EditError<E> {
+    fn from(error: StateError) -> Self {
+        Self::State(error)
     }
 }
 
@@ -287,6 +305,35 @@ impl<C: MachineOwner> MachineAccess<'_, C> {
         self.system.machine.import_page(id, page, bytes)
     }
 
+    /// Offer the scalars and every page changed since `cursor` was last
+    /// acknowledged, or every page for a cursor of another history.
+    ///
+    /// The cursor does not move here. Pass the returned mark to
+    /// [`top_state::ack`] once the consumer holds the whole delta. Until then
+    /// the next call offers a superset of it.
+    ///
+    /// This reads the machine and advances only the write tracking of its
+    /// blocks. The debug epoch, the admission count, the receipts and the
+    /// published cut stay as they are.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine, before anything reaches the sink.
+    #[inline]
+    pub fn delta(
+        &mut self,
+        cursor: &Cursor,
+        sink: &mut impl DeltaSink<C::Machine>,
+        scratch: &mut Scratch<C::Machine>,
+    ) -> Result<Pending, StateError> {
+        self.canonical()?;
+        Ok(top_state::delta(
+            &mut self.system.machine,
+            cursor,
+            sink,
+            scratch,
+        ))
+    }
+
     /// Mark execution as provisional before lending the machine to a pass.
     /// The caller must start from a canonical cut or first restore recovery.
     #[inline]
@@ -315,10 +362,24 @@ impl<C: MachineOwner> MachineAccess<'_, C> {
     ///
     /// Returns `false` and changes nothing when the machine is provisional,
     /// when the update comes from another domain than the cut, or when the
-    /// composition keeps a second reference domain.
+    /// composition has a [`Composition::SECOND_DOMAIN`]. That one publishes
+    /// both histories with [`Self::accept_joint_receipts`].
     #[must_use]
     pub fn accept_receipts(&mut self, update: &ReceiptUpdate) -> bool {
         self.system.accept_receipts(update)
+    }
+
+    /// Publish receipts that a stoppable run took with
+    /// [`System::joint_receipts`] and brought to the published cut with
+    /// [`JointReceipts::accept`].
+    ///
+    /// Returns `false` and changes nothing when the machine is provisional,
+    /// when the composition has no [`Composition::SECOND_DOMAIN`], when the
+    /// receipts are of another debug epoch, or when they were accepted at
+    /// another instant than the published cut.
+    #[must_use]
+    pub fn accept_joint_receipts(&mut self, receipts: &JointReceipts) -> bool {
+        self.system.accept_joint_receipts(receipts)
     }
 
     /// Replay from `recovery` up to a fault that ended a pass, publish that

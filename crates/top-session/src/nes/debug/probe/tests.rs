@@ -597,6 +597,26 @@ fn a_search_alone_holds_the_debugger_until_it_is_cleared() {
 }
 
 #[test]
+fn a_freeze_arms_the_probe_and_a_search_does_not() {
+    let mut nes = session();
+    assert!(!Probe::armed(&nes));
+    let unknown = MemorySearchInitial::Unknown;
+    Probe::memory_search_start(&mut nes, search(0, 0x800, unknown)).unwrap();
+    assert!(nes.debugger.is_some());
+    assert!(!Probe::armed(&nes));
+
+    let id = Probe::add_freeze(&mut nes, WRAM, 0x10, 1).unwrap();
+    assert!(Probe::armed(&nes));
+    assert!(run(&mut nes).0.is_none());
+    assert!(Probe::armed(&nes));
+
+    // The search still holds the debugger after the freeze is gone.
+    Probe::remove_freeze(&mut nes, id).unwrap();
+    assert!(nes.debugger.is_some());
+    assert!(!Probe::armed(&nes));
+}
+
+#[test]
 fn the_edit_history_lists_an_edit_while_a_freeze_holds_the_debugger() {
     let mut nes = session();
     assert!(Probe::mutation_transcript(&nes).unwrap().entries.is_empty());
@@ -682,4 +702,25 @@ fn the_last_writer_names_the_instruction_or_the_debugger() {
     assert!(nes.debugger.is_none());
     assert_eq!(Probe::last_writer_tracking(&nes), Some(false));
     assert!(run(&mut nes).0.is_none());
+}
+
+#[test]
+fn a_search_survives_a_working_freeze_and_ends_at_a_reset() {
+    // $C000: INC $08, JMP $C000.
+    let mut nes = boot(&[0xe6, 0x08, 0x4c, 0x00, 0xc0]);
+    assert!(run(&mut nes).0.is_none());
+    // The program increments $08, so the freeze rewrites it at every field.
+    nes.add_freeze(WRAM, 8, 1).unwrap();
+    nes.memory_search_start(search(0, 0x10, MemorySearchInitial::Unknown))
+        .unwrap();
+    for _ in 0..3 {
+        assert!(run(&mut nes).0.is_none());
+    }
+    assert!(nes.nes_edit_log().unwrap().iter().any(|edit| edit.freeze));
+    assert!(Probe::memory_search_page(&nes, 0, 1).is_ok());
+    CoreSession::reset(&mut nes, top_host_api::ResetKind::Soft).unwrap();
+    assert!(matches!(
+        Probe::memory_search_page(&nes, 0, 1),
+        Err(DebugError::Unavailable)
+    ));
 }

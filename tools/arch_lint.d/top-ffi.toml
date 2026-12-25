@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
+[crates.top-ffi]
+foundation = true
+deps = ["top-enhance", "top-media", "top-probe", "top-runtime", "top-session", "top-systems"]

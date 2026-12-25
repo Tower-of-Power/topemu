@@ -10,14 +10,76 @@ use std::{
     path::{Path, PathBuf},
 };
 pub use top_content::{CartridgeLaunch, PBC_KEY, PBC_LABEL};
-use top_content::{Family, FamilyChoice, FamilyError};
+use top_content::{DeclaredSystem, Family, FamilyChoice, FamilyError, Foreign};
 pub use top_core::OPEN_TMSS_ROM;
 pub use top_session::Territories;
 use top_session::{GgPairBootError, GgSeat};
 
 pub const CARTRIDGE_SYSTEM: &str = "cartridge_system";
 pub const CARTRIDGE_SYSTEM_PREFIX: &str = "cartridge_system_prefix";
-pub const CARTRIDGE_SYSTEMS: [(&str, &str); 31] = [
+/// The system picker: the older rows as they were written, then each newer
+/// family by key (its file name, so the order of [`Family::ALL`]), then the
+/// console profiles.
+pub const CARTRIDGE_SYSTEMS: &[(&str, &str)] = &{
+    let mut rows = [("", ""); OLDER.len() + newer_families() + PROFILES.len()];
+    let (mut len, mut at) = (0, 0);
+    while at < OLDER.len() {
+        rows[len] = OLDER[at];
+        (len, at) = (len + 1, at + 1);
+    }
+    at = 0;
+    while at < Family::ALL.len() {
+        if is_newer(Family::ALL[at]) {
+            rows[len] = (Family::ALL[at].key(), Family::ALL[at].label());
+            len += 1;
+        }
+        at += 1;
+    }
+    at = 0;
+    while at < PROFILES.len() {
+        rows[len] = PROFILES[at];
+        (len, at) = (len + 1, at + 1);
+    }
+    rows
+};
+
+/// Whether the family joined after the picker's rows were written and has a
+/// row. Three older families of files have none of their own: no player chooses
+/// the 32X, and the SG-1000 and the SC-3000 are offered by console.
+const fn is_newer(family: Family) -> bool {
+    let mut at = 0;
+    while at < OLDER.len() {
+        if same(OLDER[at].0, family.key()) {
+            return false;
+        }
+        at += 1;
+    }
+    family.single_file() && !matches!(family, Family::S32x | Family::Sg1000 | Family::Sc3000)
+}
+
+const fn same(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let mut at = 0;
+    while at < a.len() && at < b.len() && a[at] == b[at] {
+        at += 1;
+    }
+    at == a.len() && at == b.len()
+}
+
+const fn newer_families() -> usize {
+    let (mut at, mut count) = (0, 0);
+    while at < Family::ALL.len() {
+        if is_newer(Family::ALL[at]) {
+            count += 1;
+        }
+        at += 1;
+    }
+    count
+}
+
+/// Rows whose order has no rule. Nothing is added: a new family joins by its
+/// declaration.
+const OLDER: &[(&str, &str)] = &[
     ("auto", "Auto"),
     ("md", "Mega Drive"),
     (PBC_KEY, PBC_LABEL),
@@ -27,6 +89,7 @@ pub const CARTRIDGE_SYSTEMS: [(&str, &str); 31] = [
     ("a78", Family::Atari7800.label()),
     ("lynx", Family::Lynx.label()),
     ("a52", Family::Atari5200.label()),
+    ("a8", Family::Atari8Bit.label()),
     ("gb", Family::GameBoy.label()),
     ("gbc", Family::GameBoyColor.label()),
     ("gba", Family::GameBoyAdvance.label()),
@@ -36,9 +99,18 @@ pub const CARTRIDGE_SYSTEMS: [(&str, &str); 31] = [
     ("pce", Family::PcEngine.label()),
     ("sgx", Family::SuperGrafx.label()),
     ("jag", Family::Jaguar.label()),
+    ("coleco", Family::Coleco.label()),
     ("neogeo", Family::NeoGeo.label()),
+    ("odyssey2", Family::Odyssey2.label()),
     ("ngp", Family::NeoGeoPocket.label()),
     ("ngpc", Family::NeoGeoPocketColor.label()),
+    ("gamecom", Family::Gamecom.label()),
+    ("intv", Family::Intellivision.label()),
+    ("vb", Family::VirtualBoy.label()),
+    ("channelf", Family::Channelf.label()),
+];
+
+const PROFILES: &[(&str, &str)] = &[
     profile(top_session::SmsBoard::Sms1ExportNtsc),
     profile(top_session::SmsBoard::Sms2ExportNtsc),
     profile(top_session::SmsBoard::SmsJapanNtsc),
@@ -56,41 +128,13 @@ const fn profile(board: top_session::SmsBoard) -> (&'static str, &'static str) {
 }
 
 #[must_use]
-pub const fn family_key(family: Family) -> &'static str {
-    match family {
-        Family::S32x => "32x",
-        Family::MegaDrive => "md",
-        Family::MasterSystem => "sms",
-        Family::GameGear => "gg",
-        Family::Sg1000 => "sg",
-        Family::Sc3000 => "sc",
-        Family::NeoGeoCd => "ngcd",
-        Family::Atari2600 => "a26",
-        Family::NeoGeoPocket => "ngp",
-        Family::NeoGeoPocketColor => "ngpc",
-        Family::NeoGeo => "neogeo",
-        Family::GameBoy => "gb",
-        Family::GameBoyColor => "gbc",
-        Family::Lynx => "lynx",
-        Family::Atari5200 => "a52",
-        Family::Atari8Bit => "a8",
-        Family::Snes => "snes",
-        Family::Nes => "nes",
-        Family::Fds => "fds",
-        Family::GameBoyAdvance => "gba",
-        Family::Atari7800 => "a78",
-        Family::PcEngine => "pce",
-        Family::SuperGrafx => "sgx",
-        Family::Jaguar => "jag",
-    }
-}
-
-#[must_use]
 pub const fn family_label(family: Family) -> &'static str {
     family.label()
 }
 
 /// Apply a persisted pre-load choice to the hints used by the desktop scanner.
+/// `declared` is what a file beside the cartridge says about it. It counts
+/// only when the cartridge does not say what it is.
 ///
 /// # Errors
 /// Returns typed ambiguity or the reason the cartridge is unsupported.
@@ -99,44 +143,39 @@ pub fn cartridge_system(
     prefix: &[u8],
     len: u64,
     choice: Option<&str>,
+    declared: Option<DeclaredSystem>,
 ) -> Result<CartridgeLaunch, FamilyError> {
-    top_content::identify_family(Some(path), prefix, len, None)?
-        .resolve_launch(family_choice(choice), choice == Some(PBC_KEY))
+    let resolve = |declared| {
+        top_content::identify_family(Some(path), prefix, len, declared)?
+            .resolve_launch(family_choice(choice), choice == Some(PBC_KEY))
+    };
+    match resolve(None) {
+        Err(
+            FamilyError::Foreign(Foreign::NotCartridge)
+            | FamilyError::Ambiguous { .. }
+            | FamilyError::AmbiguousAtari,
+        ) if declared.is_some() => resolve(declared),
+        resolved => resolved,
+    }
 }
 
 #[must_use]
 pub fn family_choice(choice: Option<&str>) -> FamilyChoice {
-    match choice {
-        Some("md") => FamilyChoice::Explicit(Family::MegaDrive),
-        Some("sms") => FamilyChoice::Explicit(Family::MasterSystem),
-        Some("gg") => FamilyChoice::Explicit(Family::GameGear),
-        Some("sg") => FamilyChoice::Explicit(Family::Sg1000),
-        Some("a26") => FamilyChoice::Explicit(Family::Atari2600),
-        Some("a78") => FamilyChoice::Explicit(Family::Atari7800),
-        Some("ngp") => FamilyChoice::Explicit(Family::NeoGeoPocket),
-        Some("ngpc") => FamilyChoice::Explicit(Family::NeoGeoPocketColor),
-        Some("neogeo") => FamilyChoice::Explicit(Family::NeoGeo),
-        Some("gb") => FamilyChoice::Explicit(Family::GameBoy),
-        Some("gbc") => FamilyChoice::Explicit(Family::GameBoyColor),
-        Some("gba") => FamilyChoice::Explicit(Family::GameBoyAdvance),
-        Some("lynx") => FamilyChoice::Explicit(Family::Lynx),
-        Some("a52") => FamilyChoice::Explicit(Family::Atari5200),
-        Some("a8") => FamilyChoice::Explicit(Family::Atari8Bit),
-        Some("snes") => FamilyChoice::Explicit(Family::Snes),
-        Some("pce") => FamilyChoice::Explicit(Family::PcEngine),
-        Some("sgx") => FamilyChoice::Explicit(Family::SuperGrafx),
-        Some("jag") => FamilyChoice::Explicit(Family::Jaguar),
-        Some("nes") => FamilyChoice::Explicit(Family::Nes),
-        Some("fds") => FamilyChoice::Explicit(Family::Fds),
-        Some("sc") => FamilyChoice::Explicit(Family::Sc3000),
-        Some(key) => top_session::SmsBoard::SMS_PROFILES
+    let Some(key) = choice else {
+        return FamilyChoice::Auto;
+    };
+    match Family::from_key(key) {
+        // The picker offers none of them: a cartridge file cannot be one.
+        Some(Family::S32x) => FamilyChoice::Auto,
+        Some(family) if !family.single_file() => FamilyChoice::Auto,
+        Some(family) => FamilyChoice::Explicit(family),
+        None => top_session::SmsBoard::SMS_PROFILES
             .into_iter()
             .chain(top_session::SmsBoard::SG_PROFILES)
             .find(|board| board.key() == key)
             .map_or(FamilyChoice::Auto, |board| {
                 FamilyChoice::Explicit(board.cartridge_system().into())
             }),
-        None => FamilyChoice::Auto,
     }
 }
 
@@ -427,7 +466,7 @@ fn is_media(path: &Path) -> bool {
         "a52", "car", "lnx", "lyx", "o", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "gba",
         "agb", "sfc", "smc", "swc", "fig", "nes", "unf", "unif", "fds", "qd", "neo", "iso", "cue",
         "chd", "zip", "7z", "wav", "flac", "ogg", "mp3", "m3u", "pce", "sgx", "atr", "xfd", "atx",
-        "cas", "xex", "obx", "exe", "com",
+        "cas", "xex", "obx", "exe", "com", "col",
     ];
     path.extension()
         .and_then(|ext| ext.to_str())

@@ -32,7 +32,7 @@ use top_content::{
 use top_i18n::t;
 use top_runtime::{
     CdBoard, CdUnit, FirmwareRole, GamesExpressHardwareError, PceBase, PceError, PceProfile,
-    PceRegion, PreparedPceCd, config::Config,
+    PceRegion, PreparedPceCd, config::Config, content_key,
 };
 use top_session::pce_symbols::ImageLayout;
 use top_ui::{
@@ -51,12 +51,12 @@ pub(crate) const PCE_SYSTEM_CARD_KEY: &str = "pce.system_card";
 
 /// Whether a library key names a PC Engine CD disc.
 pub(crate) fn game_key(key: &str) -> bool {
-    key.starts_with("pcecd-")
+    content_key::pcecd_digits(key).is_some()
 }
 
 /// The library key of a disc, from its catalogue identity.
 pub(crate) fn key_of(sha1: [u8; 20]) -> String {
-    format!("pcecd-{:x}", sha1::digest::Output::<sha1::Sha1>::from(sha1))
+    content_key::pcecd(sha1)
 }
 
 /// The library key of `disc`. The catalogue hash reads the whole disc, so it
@@ -85,7 +85,7 @@ pub(crate) fn disc_key(disc: &ResidentDisc, cache: Option<&Path>) -> Result<Stri
 
 fn cached_key(entry: &Path) -> Option<String> {
     let key = fs::read_to_string(entry).ok()?;
-    let hash = key.strip_prefix("pcecd-")?;
+    let hash = content_key::pcecd_digits(&key)?;
     (hash.len() == 40 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(key)
 }
 
@@ -750,7 +750,9 @@ pub(crate) fn stage(
     let folder = crate::bios::path(config, crate::bios::FOLDER).unwrap_or(&default);
     let machine = machine(config, folder, &key, source, choice.probe.evidence.pce_cd)
         .map_err(|problem| refuse(*problem))?;
-    let disc_sha1 = key.strip_prefix("pcecd-").unwrap_or_default().to_owned();
+    let disc_sha1 = content_key::pcecd_digits(&key)
+        .unwrap_or_default()
+        .to_owned();
     // Sidecars bind only where the disc's boot record places the program.
     let layout = choice
         .probe
@@ -805,7 +807,8 @@ pub(crate) fn stage(
         mdplus_off: None,
         mdplus: None,
         patch_title: None,
-        source: source.clone(),
+        content: Vec::new(),
+        locator: source.clone().into(),
         key,
         files,
         board,

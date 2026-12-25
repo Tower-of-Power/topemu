@@ -13,7 +13,7 @@
 //! only and notes where MAME's shared DSPP core carries Bulldog traits
 //! (official \[1]\[2]\[3]\[4], comparison \[5]\[6]).
 //!
-//! Provenance and clean-room separation: this specification was authored from
+//! Provenance and clean-room policy: this specification was authored from
 //! the 3DO DSPP architecture patent (`WO 94/16383`) \[1], period 3DO Opera
 //! hardware specifications \[2]\[3], and the Panasonic FZ-1 Technical Guide
 //! \[4], cross-checked against pinned Opera libretro \[5] and MAME \[6]
@@ -21,9 +21,9 @@
 //! libretro simplifies DSPP timing, ALU width, or FIFOs, period vendor
 //! documentation takes precedence. Every encoding table and behavioural
 //! contract is written in `TopEmu`'s own words without copying code, comments,
-//! or emulator-private identifiers. Per `docs/process/CLEAN-ROOM.md`, **the
-//! research author of this specification will NOT implement `top-clio` or
-//! `top-dspp`**.
+//! or emulator-private identifiers. Per `docs/process/CLEAN-ROOM.md`, the
+//! research author of this specification may also implement `top-clio` or
+//! `top-dspp`.
 //!
 //! # Overview
 //!

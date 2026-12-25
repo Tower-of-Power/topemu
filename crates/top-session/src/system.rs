@@ -139,6 +139,7 @@ pub struct MdStaging {
     pub(crate) states: crate::state::MdStates,
     pub(crate) saves: crate::persistence::SaveRam,
     pub(crate) xband_game_saves: Option<crate::persistence::SaveRam>,
+    pub(crate) firmware: crate::MdFirmwareIdentity,
     /// PBC SRAM before a retained field. A resumed field keeps its baseline
     /// across stops. A File load starts a new baseline from the restored cut.
     pub(crate) pbc_save_start: alloc::vec::Vec<u8>,
@@ -370,6 +371,7 @@ impl SessionSystem for System<Md> {
             states: crate::state::MdStates::new(self),
             saves: crate::persistence::SaveRam::new(self.export_save().unwrap_or_default()),
             xband_game_saves: self.xband_game_save().map(crate::persistence::SaveRam::new),
+            firmware: crate::MdFirmwareIdentity::default(),
             pbc_save_start: alloc::vec::Vec::with_capacity(
                 self.pbc_battery_save().map_or(0, |save| save.bytes.len()),
             ),
@@ -463,7 +465,8 @@ pub struct MdCdStaging {
     pub(crate) states: crate::state::CdStates,
     pub(crate) saves: crate::persistence::SaveRam,
     pub(crate) bram: crate::persistence::CdBramSave,
-    pub(crate) recovery: Slot<CdMachine>,
+    /// The recovery point of a run that cannot use the mirror of a history.
+    pub(crate) recovery: Option<alloc::boxed::Box<Slot<CdMachine>>>,
     pub(crate) output: MdOutput,
     pub(crate) fired_video_hacks: u16,
     pub(crate) media: MountedMedia,
@@ -544,7 +547,7 @@ impl SessionSystem for System<MdCd> {
                 self.cd_bram_generation(),
                 true,
             ),
-            recovery: self.slot(),
+            recovery: None,
             output: MdOutput::with_capacity(DOTS, DOTS, PCM),
             fired_video_hacks: 0,
             media: MountedMedia {
@@ -573,43 +576,67 @@ impl SessionSystem for System<MdCd> {
         video: &mut impl FrameSink,
         audio: &mut impl AudioSink,
     ) -> Result<(), StopReason> {
-        if let Some(debug) = &mut staging.debug {
-            if debug.active() {
-                let result = crate::mdcd::debug::play(self, target, staging, video, audio);
-                staging.note_firings(self.take_video_hack_firings());
-                return result;
-            }
-            debug.unobserved();
-        }
-        macro_rules! run {
-            ($exec:expr) => {
-                self.run_cd_with_output(
-                    $exec,
-                    target,
-                    &mut staging.recovery,
-                    &mut staging.output,
-                    video,
-                    audio,
-                )
-            };
-        }
-        let outcome = match (staging.hd.as_deref_mut(), staging.profiling) {
-            (Some(hd), Some(hooks)) => profile_hooks!(hooks, |hooks| {
-                run!(&mut top_core::Tapped {
-                    obs: hd.tap(),
-                    hooks,
-                })
-            }),
-            (Some(hd), None) => run!(&mut top_core::Tapped {
-                obs: hd.tap(),
-                hooks: (),
-            }),
-            (None, Some(hooks)) => profiled_play!(hooks, |exec| run!(exec)),
-            (None, None) => run!(&mut Play),
-        };
-        staging.note_firings(self.take_video_hack_firings());
-        cd_outcome(outcome, self.cut(), target, 3)
+        play_cd(self, target, staging, None, video, audio)
     }
+}
+
+/// Run to `target`. A stop inside an instruction starts again at `mirror`, or at
+/// the private slot of the staging without one (ADR-0071 §3.3).
+pub(crate) fn play_cd(
+    system: &mut System<MdCd>,
+    target: Time,
+    staging: &mut MdCdStaging,
+    mirror: Option<&mut Slot<CdMachine>>,
+    video: &mut impl FrameSink,
+    audio: &mut impl AudioSink,
+) -> Result<(), StopReason> {
+    let mut own = staging.recovery.take();
+    let recovery = match mirror {
+        Some(mirror) => mirror,
+        None => own.get_or_insert_with(|| alloc::boxed::Box::new(system.slot())),
+    };
+    let result = play_cd_from(system, target, staging, recovery, video, audio);
+    staging.recovery = own;
+    result
+}
+
+fn play_cd_from(
+    system: &mut System<MdCd>,
+    target: Time,
+    staging: &mut MdCdStaging,
+    recovery: &mut Slot<CdMachine>,
+    video: &mut impl FrameSink,
+    audio: &mut impl AudioSink,
+) -> Result<(), StopReason> {
+    if let Some(debug) = &mut staging.debug {
+        if debug.active() {
+            let result = crate::mdcd::debug::play(system, target, staging, recovery, video, audio);
+            staging.note_firings(system.take_video_hack_firings());
+            return result;
+        }
+        debug.unobserved();
+    }
+    macro_rules! run {
+        ($exec:expr) => {
+            system.run_cd_with_output($exec, target, recovery, &mut staging.output, video, audio)
+        };
+    }
+    let outcome = match (staging.hd.as_deref_mut(), staging.profiling) {
+        (Some(hd), Some(hooks)) => profile_hooks!(hooks, |hooks| {
+            run!(&mut top_core::Tapped {
+                obs: hd.tap(),
+                hooks,
+            })
+        }),
+        (Some(hd), None) => run!(&mut top_core::Tapped {
+            obs: hd.tap(),
+            hooks: (),
+        }),
+        (None, Some(hooks)) => profiled_play!(hooks, |exec| run!(exec)),
+        (None, None) => run!(&mut Play),
+    };
+    staging.note_firings(system.take_video_hack_firings());
+    cd_outcome(outcome, system.cut(), target, 3)
 }
 
 impl SessionSystem for System<top_core::S32xCd> {
@@ -663,7 +690,10 @@ impl SessionSystem for System<top_core::S32xCd> {
         video: &mut impl FrameSink,
         audio: &mut impl AudioSink,
     ) -> Result<(), StopReason> {
-        let outcome = crate::x32cd::run_to(self, target, &mut staging.recovery, video, audio);
+        let recovery = staging
+            .recovery
+            .get_or_insert_with(|| alloc::boxed::Box::new(self.slot()));
+        let outcome = crate::x32cd::run_to(self, target, recovery, video, audio);
         cd_outcome(outcome, self.cut(), target, Self::x32cd_cd_source())
     }
 }

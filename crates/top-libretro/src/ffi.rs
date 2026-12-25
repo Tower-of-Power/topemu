@@ -39,6 +39,7 @@ use top_cart::identify::{
 };
 use top_core::nes::prelude::*;
 use top_core::{Md, MdLoadError, cartridge::Format};
+use top_gfx::deinterlace::{Deinterlacer, Interlace};
 use top_host_api::{
     CoreSession, Effect, EffectSink, ExecutionPhase, FrameOutputs, OptionSet, PixelFormat,
     ResetKind, RunControl, VideoOut,
@@ -51,7 +52,6 @@ use top_session::{
 
 use audio::{Audio, Delivery};
 use memory::Mirrors;
-use video::{Interlace, Presenter};
 
 #[derive(Clone, Copy, Default)]
 struct Environment(Option<abi::Environment>);
@@ -165,7 +165,7 @@ struct Loaded {
     session: Session,
     av: abi::SystemAvInfo,
     format: PixelFormat,
-    presenter: Presenter,
+    presenter: Deinterlacer,
     dither: top_gfx::dither::Filter,
     packed: Vec<u16>,
     delivery: Option<Delivery>,
@@ -301,28 +301,6 @@ impl Core {
             Session::Md(Box::new(session))
         } else {
             match payload.family {
-                // Pocket, Neo Geo, Game Boy, Lynx, SNES, NES and PC Engine have separate libretro work (#314, #968, #275, #449, #866, #586).
-                Family::Atari2600
-                | Family::Atari5200
-                | Family::Atari8Bit
-                | Family::NeoGeoPocket
-                | Family::NeoGeoPocketColor
-                | Family::NeoGeo
-                | Family::GameBoy
-                | Family::GameBoyColor
-                | Family::Lynx
-                | Family::Snes
-                | Family::Nes
-                | Family::Fds
-                | Family::GameBoyAdvance
-                | Family::Atari7800
-                | Family::PcEngine
-                | Family::SuperGrafx
-                | Family::Jaguar => {
-                    let error = top_session::UnsupportedCartridgeFamily(payload.family.label());
-                    self.diagnostic(abi::LogLevel::Error, &error.to_string());
-                    return false;
-                }
                 Family::NeoGeoCd => return false,
                 Family::MegaDrive => {
                     let Some(session) = self.load_md(bytes) else {
@@ -349,6 +327,13 @@ impl Core {
                         return false;
                     }
                 },
+                // Pocket, Neo Geo, Game Boy, Lynx, SNES, NES and PC Engine have separate libretro work (#314, #968, #275, #449, #866, #586).
+                // A new family is not supported here until it has some.
+                family => {
+                    let error = top_session::UnsupportedCartridgeFamily(family.label());
+                    self.diagnostic(abi::LogLevel::Error, &error.to_string());
+                    return false;
+                }
             }
         };
         if !resolution.pbc && payload.conflicting_hints {
@@ -427,7 +412,7 @@ impl Core {
             av: video::av(session.as_core().av_info()),
             session,
             format: video::negotiate(self.environment),
-            presenter: Presenter::default(),
+            presenter: Deinterlacer::default(),
             dither: top_gfx::dither::Filter::default(),
             packed: Vec::new(),
             delivery: None,
@@ -892,6 +877,9 @@ impl Core {
         let dither_settings = loaded.session.dither_settings(self.environment);
         let pcfx_loaded = matches!(loaded.session, Session::Pcfx(_));
         let crop_304 = loaded.neogeo_crop_304 && matches!(loaded.session, Session::NeoGeo(_));
+        if let Session::NeoGeo(session) = &mut loaded.session {
+            neogeo::set_time(session);
+        }
         let _ = loaded.session.as_core_mut().run_frame(control, &mut out);
         if let VideoOut::Software(frame) = out.video {
             let frame = if crop_304 {
@@ -922,7 +910,7 @@ impl Core {
             }
             loaded.av = av;
             if let Some(refresh) = self.video {
-                Presenter::deliver(&mut loaded.packed, refresh, frame, loaded.format);
+                video::deliver(&mut loaded.packed, refresh, frame, loaded.format);
             }
         } else {
             loaded.presenter.invalidate();

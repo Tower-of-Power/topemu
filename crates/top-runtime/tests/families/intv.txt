@@ -1,0 +1,97 @@
+family intv "Intellivision" frame-cut=1
+picker intv "Intellivision"
+firmware intv-exec 8192
+firmware intv-exec-2 8704
+firmware intv-exec-sears 8192
+firmware intv-grom 2048
+mark intv 32768 0:a801fe505f
+detect game.int auto - | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | intv Extension
+detect game.int auto - | md sms gg unif ngp ngpc | intv Extension conflict
+detect game.int auto - | 32x | 32x Header
+detect game.int auto - | gb | gb Header conflict
+detect game.int auto - | gbc | gbc Header conflict
+detect game.int auto - | nes | nes Header conflict
+detect game.int auto - | fds quick-disk | fds Header conflict
+detect game.int auto - | lynx bll | lynx Header conflict
+detect game.int auto - | a78 | a78 Header conflict
+detect game.int auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.int auto - | gamecom | gamecom Header conflict
+detect game.int auto - | intv | intv Header
+detect game.int auto - | zip | refused Foreign(Archive("ZIP"))
+detect game.int auto intv | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | intv Extension
+detect game.int auto intv | md sms gg unif ngp ngpc | intv Extension conflict
+detect game.int auto intv | 32x | 32x Header
+detect game.int auto intv | gb | refused Ambiguous { first: Intellivision, second: GameBoy }
+detect game.int auto intv | gbc | refused Ambiguous { first: Intellivision, second: GameBoyColor }
+detect game.int auto intv | nes | refused Ambiguous { first: Intellivision, second: Nes }
+detect game.int auto intv | fds quick-disk | refused Ambiguous { first: Intellivision, second: Fds }
+detect game.int auto intv | lynx bll | lynx Header conflict
+detect game.int auto intv | a78 | a78 Header conflict
+detect game.int auto intv | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.int auto intv | gamecom | gamecom Header conflict
+detect game.int auto intv | intv | intv Header
+detect game.int auto intv | zip | refused Foreign(Archive("ZIP"))
+detect game.int intv - | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program intv | intv Explicit
+detect game.int intv - | md sms gg unif a78 ngp ngpc gamecom | intv Explicit conflict
+detect game.int intv - | 32x | refused Ambiguous { first: S32x, second: Intellivision }
+detect game.int intv - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.int intv - | nes | refused Foreign(OtherSystem("NES"))
+detect game.int intv - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.int intv - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.int intv - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.int intv - | zip | refused Foreign(Archive("ZIP"))
+detect game.int intv intv | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program intv | intv Explicit
+detect game.int intv intv | md sms gg unif a78 ngp ngpc gamecom | intv Explicit conflict
+detect game.int intv intv | 32x | refused Ambiguous { first: S32x, second: Intellivision }
+detect game.int intv intv | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.int intv intv | nes | refused Foreign(OtherSystem("NES"))
+detect game.int intv intv | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.int intv intv | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.int intv intv | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.int intv intv | zip | refused Foreign(Archive("ZIP"))
+detect game.itv auto - | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | intv Extension
+detect game.itv auto - | md sms gg unif ngp ngpc | intv Extension conflict
+detect game.itv auto - | 32x | 32x Header
+detect game.itv auto - | gb | gb Header conflict
+detect game.itv auto - | gbc | gbc Header conflict
+detect game.itv auto - | nes | nes Header conflict
+detect game.itv auto - | fds quick-disk | fds Header conflict
+detect game.itv auto - | lynx bll | lynx Header conflict
+detect game.itv auto - | a78 | a78 Header conflict
+detect game.itv auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.itv auto - | gamecom | gamecom Header conflict
+detect game.itv auto - | intv | intv Header
+detect game.itv auto - | zip | refused Foreign(Archive("ZIP"))
+detect game.bin auto intv | plain varied small vectors tmr jag jag-program | intv Declaration
+detect game.bin auto intv | md sms gg unif ngp ngpc | intv Declaration conflict
+detect game.bin auto intv | 32x | 32x Header
+detect game.bin auto intv | gb | refused Ambiguous { first: Intellivision, second: GameBoy }
+detect game.bin auto intv | gbc | refused Ambiguous { first: Intellivision, second: GameBoyColor }
+detect game.bin auto intv | nes | refused Ambiguous { first: Intellivision, second: Nes }
+detect game.bin auto intv | fds quick-disk | refused Ambiguous { first: Intellivision, second: Fds }
+detect game.bin auto intv | lynx bll | lynx Header conflict
+detect game.bin auto intv | a78 | a78 Header conflict
+detect game.bin auto intv | cart-a52 | refused Ambiguous { first: Atari5200, second: Intellivision }
+detect game.bin auto intv | cart-a8 | refused Ambiguous { first: Atari8Bit, second: Intellivision }
+detect game.bin auto intv | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin auto intv | gamecom | gamecom Header conflict
+detect game.bin auto intv | intv | intv Header
+detect game.bin auto intv | zip | refused Foreign(Archive("ZIP"))
+detect game.bin intv - | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program intv | intv Explicit
+detect game.bin intv - | md sms gg unif a78 ngp ngpc gamecom | intv Explicit conflict
+detect game.bin intv - | 32x | refused Ambiguous { first: S32x, second: Intellivision }
+detect game.bin intv - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin intv - | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin intv - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin intv - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin intv - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin intv - | zip | refused Foreign(Archive("ZIP"))
+detect game.bin intv intv | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program intv | intv Explicit
+detect game.bin intv intv | md sms gg unif a78 ngp ngpc gamecom | intv Explicit conflict
+detect game.bin intv intv | 32x | refused Ambiguous { first: S32x, second: Intellivision }
+detect game.bin intv intv | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin intv intv | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin intv intv | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin intv intv | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin intv intv | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin intv intv | zip | refused Foreign(Archive("ZIP"))

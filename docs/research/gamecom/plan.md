@@ -5,13 +5,14 @@
 - Slug: `gamecom`
 - Input: [the research note](README.md)
 - Unknown range: U-4420..U-4479
-- Status: proposed. No issue or epic exists yet; the architecture guardian creates them from §4.
+- Status: in progress. Epic: #2907, with 23 sub-issues for research, the processor, the
+  peripherals and the board. The current state is in §10.
 
 ## 1. Decisions
 
 | # | Decision | Rejected alternative |
 |---|---|---|
-| D1 | The reference emulator is MAME's driver for this console, adopted as `single-source (MAME)` wherever documents are silent. A research agent that does not implement reads it and writes the spec into the module headers. | Wait for the datasheet or for hardware. Policy says an unknown never blocks. |
+| D1 | The reference emulator is MAME's driver for this console, adopted as `single-source (MAME)` wherever documents are silent. A research ticket reads it and writes the spec into the module headers; the same agent may implement. | Wait for the datasheet or for hardware. Policy says an unknown never blocks. |
 | D2 | The processor core is its own chip crate, `top-sm85`. The on-chip peripherals are a second chip crate, `top-sm8521`. | One crate for the whole microcontroller. The core is common to a Sharp series and is testable alone; the peripherals are specific to this part. |
 | D3 | The general registers are not CPU state. The core reads and writes them through its bus, at `RP * 8 + n`, on every use. | A cached copy in the CPU with write-through. It goes stale when the program changes the register pointer or writes the same RAM by address, and both are normal on this core. |
 | D4 | The core runs one instruction per step and reports each memory access to the board in order, with the instruction's cycle count. | A per-cycle proposal machine as in `top-sm83`. No document gives bus-level timing inside an instruction, so there is nothing exact to model. Revisit if the DMA unit turns out to steal cycles mid-instruction (U-4433). |
@@ -42,8 +43,8 @@
 
 The pattern is the newest family: `top-a8` (family) and `top-machine-a8` (machine), with
 `[package.metadata.top-arch]` at the end of each `Cargo.toml` and consumers importing through
-`top-systems` (kernel public API plan, ADR-0041 for typed connectors). During the skeleton phase
-the crates stay out of the workspace `members` list. Integration (members, `DomainId`, schema
+`top-systems` (kernel public API plan, ADR-0041 for typed connectors). The three
+chip and family crates are workspace members. Integration (`DomainId`, schema
 lock, facade, locales, lint table) is one later ticket with numbers the guardian assigns.
 
 ## 3. Unknown numbers
@@ -69,7 +70,7 @@ the tickets that must be merged first.
 | Id | Ticket | Size | Needs |
 |---|---|---|---|
 | R-DS | Obtain the SM8521 datasheet and the SM8500 instruction manual; write the peripheral register map and the official opcode map into the two chip headers. | M | - |
-| R-REF | Reference read by a research agent: confirm the opcode map, cycle counts, flag rules and each peripheral against the reference; record divergences from the data book. | L | - |
+| R-REF | Reference reading: confirm the opcode map, cycle counts, flag rules and each peripheral against the reference; record divergences from the data book. | L | - |
 | R-BOARD | Board spec: key matrix, touch scan, slot select, banking, cartridge header and validation, battery RAM. | M | R-REF |
 | R-FW | Firmware entries by hash in the firmware pool manifest and the family firmware class. | S | - |
 
@@ -173,9 +174,9 @@ handhelds do.
 
 ## 8. Risks
 
-1. **The documents are missing.** The datasheet of the exact part and the instruction manual
-   were not obtained. The contract will be one emulator whose timing, sound and serial port are
-   reported as unresolved. A wrong cycle table gives wrong pitch on every title, because sound
+1. **The instruction manual is missing.** The data sheet of the exact part settles the
+   peripherals (2026-12-24), but not the opcode map or the cycle counts. Those come from one
+   emulator that calls its counts guesses. A wrong cycle table gives wrong pitch on every title, because sound
    is software-timed DAC output.
 2. **Nothing can measure correctness.** No test ROM exists. Without a hardware owner and a flash
    cartridge, the result is "matches the reference", not "matches the console".
@@ -187,3 +188,51 @@ handhelds do.
 
 The eleven measurements in §17 of the research note. The first three in value: the crystal
 (U-4420), instruction timing by a timer-based program (U-4421), and the LCD frame rate (U-4430).
+
+## 10. State (2026-12-24)
+
+Four crates are workspace members. Each one compiles and passes Clippy and its unit tests. The
+core runs synthetic programs through the board bus. No firmware or cartridge code has run yet.
+
+| Crate | Content | Missing |
+|---|---|---|
+| `top-sm85` | The whole instruction set except `2D` and `3D`, which stop with a diagnostic. Flags, cycle counts, interrupt entry, illegal-instruction entry, disassembler. | Generated tests (CPU7). |
+| `top-sm8521` | Everything in the data sheet: register file, clocks and standby, interrupts, timers, clock timer, watchdog, MMU, LCD controller, DMA copy, wave channels, D/A register, UART, ports. | The sound of the noise channel (U-4441), the port interrupt (U-4428), the duration of a copy (U-4433). |
+| `top-gamecom` | The bus with the core, peripherals and memories, cartridge slots, keys and touch on the ports, models, firmware by SHA-1. | Saving the extended RAM to the host. |
+| `top-machine-gamecom` | The console on the kernel: the time grid of ADR-0052, a picture and a sound stream, saved states. | Input at a chosen tick, debugger stops and bus events, 48 kHz sound, launch by digest. |
+
+
+### What the reference read (R-REF) settled
+
+The MAME driver was read at commit `43299ee947b34307404b8c726a19cefd1357d1ad`. Each fact taken
+from it is marked `single-source (MAME)` in the module headers.
+
+- U-4422, operand forms: the forms the homebrew notes left open are known, except `2D` and `3D`.
+- U-4423, flags and byte order: known. Where MAME and the Sharp data book differ, the header of
+  `top-sm85` lists the difference and the choice.
+- U-4421, cycle counts: **still open.** MAME has a count for every form but calls its counts
+  guesses and says that the system runs too slowly. The crate uses them as named tables.
+
+### What the data sheet settled
+
+Sharp's SM8521 data sheet was obtained on 2026-12-24. It replaced a reading taken from MAME in
+these places:
+
+- timers count the main oscillator, not the system clock;
+- a clock selection counts at the STOP instruction, not at the register write;
+- the LCD timing has a formula, which gives 83.5 Hz at the values software writes (U-4430);
+- the clock timer counts seconds, also in minute mode;
+- wave samples are signed, and four times as fast (U-4440, sources disagree);
+- ports have directions, and their latches are zero after reset;
+- a write to MMU0 replaces the internal ROM.
+
+### Unknown files
+
+Every number planned in §3 has a file, except U-4424: the illegal-instruction details are inside
+U-4425. U-4428 (port interrupt) and U-4429 (timer 1 output on P37) came from the data sheet.
+
+### The next steps
+
+1. Session, content identification and input mapping for `top-machine-gamecom`.
+2. R-DS: find the SM8500 series instruction manual. It would settle U-4421, U-4422 and U-4423.
+3. CPU7, the generated instruction tests.

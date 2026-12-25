@@ -565,6 +565,9 @@ impl Core {
             }
             DiscIdentification::Ambiguous { candidates }
                 if explicit
+                    && (!candidates.iter().any(|family| {
+                        family == DiscFamily::PlayStation || family.is_import_only()
+                    }) || candidates.contains(DiscFamily::NeoGeoCd))
                     && (!candidates.contains(DiscFamily::PceCd)
                         || candidates.contains(DiscFamily::NeoGeoCd)) =>
             {

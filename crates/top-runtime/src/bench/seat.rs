@@ -4,10 +4,10 @@ use std::{io, path::PathBuf, sync::Arc, time::Duration};
 
 use sha2::{Digest, Sha256};
 use top_host_api::{
-    EventError, FrameOutputs, HostEvent, Ratio, RunOutcome, StateContext, StateError, StateSource,
-    StopReason, Time, VideoOut,
+    EventError, FrameOutputs, HostEvent, Ratio, RunOutcome, StateError, StopReason, Time, VideoOut,
+    wire::Entry,
 };
-use top_session::{Directory, EffectJournal, GuardError, SealedField, guarded_load, inspect_slot};
+use top_session::{EffectJournal, GuardError, SealedField};
 use top_workbench::{
     Seat, SeatFault, SeatIdentity, SeatImage, SeatManifest, SeatSink, TurnBound, TurnOutcome,
 };
@@ -17,7 +17,10 @@ use crate::{
     CommandError, Event, RuntimeSession,
     driver::{self, Opened, RETAIN, SaveRam},
     events::EventSender,
-    session::{Inspected, save_file},
+    input::{declared_devices, sees_picture},
+    movie,
+    save_media::{self, SaveMedia},
+    session,
     video::Picture,
 };
 
@@ -25,10 +28,13 @@ pub(super) struct FieldSeat {
     pub(super) session: Box<dyn RuntimeSession>,
     identity: SeatIdentity,
     manifest: Option<SeatManifest>,
+    /// The host's rows of the active-entry list.
+    pub(super) content: Vec<Entry>,
     journal: EffectJournal,
     /// Fields run here, for the journal and the controls. Not machine state.
     field: u64,
     saves: Vec<SaveRam>,
+    media: Option<SaveMedia>,
     pce_dir: Option<PathBuf>,
     /// A buffer for the picture of the next field.
     pub(super) codes: Option<Arc<SealedField>>,
@@ -39,27 +45,6 @@ pub(super) struct FieldSeat {
     /// The session can no longer be trusted, or has switched itself off.
     retired: bool,
     closed: bool,
-}
-
-fn manifest(session: &mut dyn RuntimeSession, system: &str) -> Option<SeatManifest> {
-    let law = session.replay_law()?;
-    let consoles = session.manifest_consoles()?;
-    Some(SeatManifest {
-        system: system.to_owned(),
-        law,
-        entries: Inspected::of(session).entries,
-        consoles,
-    })
-}
-
-/// The digests of ADR-0042 §2.4.
-fn row_identity(row: &SeatManifest) -> SeatIdentity {
-    SeatIdentity {
-        system: row.system.clone(),
-        media: Sha256::digest(row.media_bytes()).into(),
-        options: Sha256::digest(row.options_bytes()).into(),
-        law: short(&Sha256::digest(row.law_bytes()).into()),
-    }
 }
 
 /// The law digest of a session that gives no manifest.
@@ -73,13 +58,7 @@ fn unrecorded_law(session: &mut dyn RuntimeSession) -> [u8; 16] {
         Some(epoch) => law.update(epoch.to_be_bytes()),
         None => law.update(&info.version),
     }
-    short(&law.finalize().into())
-}
-
-fn short(digest: &[u8; 32]) -> [u8; 16] {
-    let mut short = [0; 16];
-    short.copy_from_slice(&digest[..16]);
-    short
+    movie::short(&law.finalize().into())
 }
 
 impl FieldSeat {
@@ -96,10 +75,12 @@ impl FieldSeat {
             saves,
             pce_save_dir,
             refused,
+            content,
         } = opened;
-        let manifest = manifest(&mut *session, &system);
+        let media_files = SaveMedia::take(&mut *session)?;
+        let manifest = movie::seat_manifest(&mut *session, &system, &content);
         let identity = match &manifest {
-            Some(row) => row_identity(row),
+            Some(row) => movie::seat_identity(row),
             None => SeatIdentity {
                 system,
                 media,
@@ -111,9 +92,11 @@ impl FieldSeat {
             session,
             identity,
             manifest,
+            content,
             journal: EffectJournal::default(),
             field: 0,
             saves,
+            media: media_files,
             pce_dir: pce_save_dir,
             codes: None,
             native: None,
@@ -135,6 +118,12 @@ impl FieldSeat {
     pub(super) fn view(&mut self) -> View {
         let session = &mut *self.session;
         let devices = [session.port_one_device(), session.port_two_device()];
+        let declared = declared_devices(session.core().ports());
+        // The turn that needs the light may run while the session is busy, so
+        // the picture is copied. Few machines have a probe.
+        let picture = sees_picture(&declared)
+            .then(|| session.restored_picture().map(Into::into))
+            .flatten();
         View {
             field: self.field,
             cut: session.cut(),
@@ -142,6 +131,9 @@ impl FieldSeat {
             keys: driver::keyboard_capacity(session, devices),
             console: session.console_switches(),
             a7800: session.a7800_observed(),
+            a8: session.a8_observed(),
+            declared,
+            picture,
         }
     }
 
@@ -169,13 +161,22 @@ impl FieldSeat {
                 return Err(error);
             }
         }
+        if let Some(media) = &mut self.media
+            && let Err(error) = media.poll(now, &mut *self.session, events)
+        {
+            self.media = None;
+            return Err(error);
+        }
         self.publish_notices(events);
-        Ok(self.saves.iter().filter_map(SaveRam::deadline).min())
+        let media = self.media.as_ref().and_then(SaveMedia::deadline);
+        let saves = self.saves.iter().filter_map(SaveRam::deadline);
+        Ok(saves.chain(media).min())
     }
 
     pub(super) fn save_failures(&self) -> u64 {
         let failures = self.saves.iter().map(|save| save.failures);
-        failures.max().unwrap_or_default()
+        let media = self.media.as_ref().map(SaveMedia::failures);
+        failures.chain(media).max().unwrap_or_default()
     }
 
     /// Wait for the writes under way, before or after a jump of the machine.
@@ -184,11 +185,19 @@ impl FieldSeat {
             let result = save.wait_pending(&mut *self.session);
             save.report(result, now, events);
         }
+        if let Some(media) = &mut self.media {
+            media.settle(now, &mut *self.session, events);
+        }
         self.publish_notices(events);
     }
 
-    pub(super) fn commit(&mut self, events: &EventSender) -> io::Result<()> {
-        let result = driver::commit_saves(&mut *self.session, &mut self.saves);
+    pub(super) fn commit(&mut self, now: Duration, events: &EventSender) -> io::Result<()> {
+        let result = driver::commit_saves(
+            &mut *self.session,
+            &mut self.saves,
+            self.media.as_mut(),
+            now,
+        );
         self.publish_notices(events);
         result
     }
@@ -197,6 +206,7 @@ impl FieldSeat {
         while let Some(effect) = self.session.take_save_notice() {
             events.send(Event::Effect(effect));
         }
+        save_media::publish_notices(&mut *self.session, events);
     }
 
     /// Stop the save workers, once. With `commit`, write what is dirty first.
@@ -204,7 +214,8 @@ impl FieldSeat {
         if std::mem::replace(&mut self.closed, true) {
             return Ok(());
         }
-        driver::close_saves(&mut *self.session, &mut self.saves, commit)
+        let media = self.media.take();
+        driver::close_saves(&mut *self.session, &mut self.saves, media, commit)
     }
 
     /// Go back by this many captures of the session's own ring.
@@ -221,16 +232,7 @@ impl FieldSeat {
         if let Some(dir) = &self.pce_dir {
             return driver::load_pce_file(&mut *self.session, dir, image);
         }
-        let mut result = self.session.load_user(image);
-        // Some sessions want the label and picture that `checkpoint` had to
-        // leave out. A refused load has changed nothing.
-        if matches!(result, Err(GuardError::Load(StateError::Invalid)))
-            && inspect_slot(image, &mut Directory::new(128)).is_err()
-        {
-            let source = StateSource::Bytes(image);
-            result = guarded_load(self.session.core(), StateContext::File, source);
-        }
-        result.map_err(CommandError::Load)
+        session::restore(&mut *self.session, image).map_err(CommandError::Load)
     }
 }
 
@@ -290,14 +292,12 @@ impl Seat for FieldSeat {
             .session
             .run_field(&mut self.journal, self.field, RETAIN, &mut output);
         match output.video {
+            _ if driver::wrong_float_mode(&outcome) => {}
             VideoOut::None => self.native = driver::own_picture(&mut *self.session),
             VideoOut::Hardware(_) => return fail("the core draws with the GPU"),
             picture => out.video(picture),
         }
-        let finished = match &outcome {
-            RunOutcome::FrameDone => true,
-            RunOutcome::Stopped(reason) => reason.field_finalized,
-        };
+        let finished = driver::field_finished(&outcome);
         if finished {
             self.field = self.field.wrapping_add(1);
             self.session.finish_field();
@@ -313,14 +313,7 @@ impl Seat for FieldSeat {
     }
 
     fn checkpoint(&mut self) -> Result<SeatImage, StateError> {
-        // A user save holds a picture. A machine that has run no field since
-        // power-on or since a load has none.
-        if self.session.slot_ready() {
-            self.session.save_user("")
-        } else {
-            save_file(self.session.core())
-        }
-        .map(SeatImage)
+        session::checkpoint(&mut *self.session).map(SeatImage)
     }
 
     fn restore(&mut self, image: &SeatImage) -> Result<(), StateError> {
@@ -344,9 +337,9 @@ impl Seat for FieldSeat {
 mod tests {
     use std::num::NonZeroU64;
 
-    use top_host_api::CoreSession;
+    use top_host_api::{AudioSink, CoreSession, Effect, EffectSink, PcmBatch};
     use top_test_pattern::{EPOCH, SCHEMA, TestPatternSession};
-    use top_workbench::{Console, DigestScheme, Medium, ReplayLaw};
+    use top_workbench::{Console, DigestScheme, Medium, ReplayLaw, SeatOutputs};
 
     use super::*;
 
@@ -354,9 +347,22 @@ mod tests {
         core: TestPatternSession,
         /// The digest of its medium, for a session that can record.
         medium: Option<u8>,
+        /// What the next run reports in place of its own outcome.
+        spoiled: Option<StopReason>,
     }
 
     impl RuntimeSession for Pattern {
+        fn run_field<'frame>(
+            &'frame mut self,
+            journal: &mut EffectJournal,
+            index: u64,
+            control: top_host_api::RunControl,
+            out: &mut FrameOutputs<'_, 'frame>,
+        ) -> RunOutcome {
+            let spoiled = self.spoiled.take();
+            let outcome = journal.run_frame(index, &mut self.core, control, out);
+            spoiled.map_or(outcome, RunOutcome::Stopped)
+        }
         fn core(&mut self) -> &mut dyn CoreSession {
             &mut self.core
         }
@@ -394,14 +400,20 @@ mod tests {
     }
 
     fn seat(medium: Option<u8>) -> FieldSeat {
+        spoiled_seat(medium, None)
+    }
+
+    fn spoiled_seat(medium: Option<u8>, spoiled: Option<StopReason>) -> FieldSeat {
         let opened = Opened {
             session: Box::new(Pattern {
                 core: TestPatternSession::new(),
                 medium,
+                spoiled,
             }),
             saves: Vec::new(),
             pce_save_dir: None,
             refused: Vec::new(),
+            content: Vec::new(),
         };
         FieldSeat::open(opened, "pattern".into(), [1; 32], [2; 32])
             .unwrap()
@@ -448,5 +460,56 @@ mod tests {
         let image = SeatImage(5_u64.to_be_bytes().to_vec());
         seat.restore(&image).unwrap();
         assert_ne!(seat.digest(), Ok(start));
+    }
+
+    /// Counts the pictures that a seat shows.
+    #[derive(Default)]
+    struct Screen {
+        pictures: u32,
+        sound: Discard,
+        effects: Discard,
+    }
+
+    #[derive(Default)]
+    struct Discard;
+
+    impl AudioSink for Discard {
+        fn push(&mut self, _: PcmBatch<'_>) {}
+    }
+
+    impl EffectSink for Discard {
+        fn stage(&mut self, _: Effect) {}
+    }
+
+    impl SeatSink for Screen {
+        fn outputs(&mut self) -> SeatOutputs<'_> {
+            SeatOutputs {
+                audio: &mut self.sound,
+                effects: &mut self.effects,
+            }
+        }
+        fn video(&mut self, _: VideoOut<'_>) {
+            self.pictures += 1;
+        }
+        fn mark(&mut self) {}
+        fn take_back(&mut self) {}
+    }
+
+    /// ADR-0068 section 2.3, F3.
+    #[test]
+    fn a_turn_under_a_wrong_float_mode_shows_nothing_and_does_not_count() {
+        for finalized in [false, true] {
+            let stop = driver::wrong_float_mode_stop(finalized);
+            let mut seat = spoiled_seat(None, Some(stop.clone()));
+            let mut screen = Screen::default();
+            let turn = seat.turn(TurnBound::Field, &mut screen);
+            assert_eq!(turn, TurnOutcome::Stopped(stop));
+            assert_eq!((screen.pictures, seat.field), (0, 0));
+            assert!(seat.native.is_none());
+
+            let turn = seat.turn(TurnBound::Field, &mut screen);
+            assert_eq!(turn, TurnOutcome::Reached);
+            assert_eq!((screen.pictures, seat.field), (1, 1));
+        }
     }
 }

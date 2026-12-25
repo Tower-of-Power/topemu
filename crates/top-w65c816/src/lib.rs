@@ -744,7 +744,7 @@
 //!    model and SNES reset state.
 //! 8. `SNESdev` Wiki (`NESdev`), [65c816](https://snes.nesdev.org/wiki/65c816)
 //!    and [CPU](https://snes.nesdev.org/wiki/CPU).
-//! 9. `snes9x` (black-box observation only; compatibility tweaks excluded from
+//! 9. `snes9x` (may be read, no code copied; compatibility tweaks excluded from
 //!    contract per `CLEAN-ROOM.md`).
 //! 10. Tower of Power, [CLEAN-ROOM.md][clean-room], [ADR-0004][adr0004],
 //!     M-SNES epic #651 (decisions D1, D9, D10, D12), and issue #778.
@@ -758,9 +758,9 @@
 //! wholly in our own words with zero copied code or emulator-only identifiers.
 //! No vendor source was opened and no ROM, BIOS, firmware, or memory dump was
 //! inspected. Per `docs/process/CLEAN-ROOM.md`, the Stage 1 author
-//! (`gemini-4-neon`) **may NOT implement `#871`, `#876`, or `#878`**; those
-//! Stage 2 implementation issues must be executed by a separate clean-room
-//! agent working strictly from this specification and the test fixtures.
+//! (`gemini-4-neon`) may also implement `#871`, `#876`, or `#878`. Those
+//! Stage 2 implementations are written from this specification and the test
+//! fixtures, and copy no reference code.
 //!
 //! [adr0004]: ../../../docs/adr/0004-cpu-core-form.md
 //! [clean-room]: ../../../docs/process/CLEAN-ROOM.md

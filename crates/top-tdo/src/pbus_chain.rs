@@ -237,6 +237,13 @@ impl TdoPbusState {
         self.latched.iter().any(|slot| slot.gun.armed.is_some())
     }
 
+    /// Pending edge that latches the devices, the only one that can arm a gun.
+    /// It is known [`LOAD_CLOCKS`] ahead.
+    #[must_use]
+    pub fn pending_load(&self) -> Option<u64> {
+        self.next_edge.filter(|_| self.phase == Phase::Load)
+    }
+
     #[must_use]
     pub fn next_beam_edge(
         &self,
@@ -394,7 +401,7 @@ impl TdoPbusState {
     ///
     /// # Errors
     /// Returns `InvalidScalar` if the deadline falls outside the current phase window.
-    pub fn validate_cut(&self, cut: u64, clock: u64) -> Result<(), StateError> {
+    pub fn validate_cut(&self, serviced: u64, cut: u64, clock: u64) -> Result<(), StateError> {
         let window = if self.phase == Phase::Load {
             LOAD_CLOCKS
         } else {
@@ -402,7 +409,7 @@ impl TdoPbusState {
         };
         if self
             .next_edge
-            .is_some_and(|edge| edge < cut || edge - cut > clock * window)
+            .is_some_and(|edge| edge < serviced || edge.saturating_sub(cut) > clock * window)
         {
             return Err(StateError::InvalidScalar);
         }

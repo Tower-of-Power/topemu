@@ -92,7 +92,7 @@ fn jaguar_slot_and_continue_use_the_selected_profile() {
     let later = SlotNumber::new(4).unwrap();
     let files = |config: &top_runtime::config::Config| {
         super::library_details::save_files(
-            &folders, config, &key, Some(top_content::Family::Jaguar), false,
+            &folders, config, &key, Some(top_content::Family::Jaguar), false, None,
         ).unwrap()
     };
     let write = |path: &Path, bytes: &[u8], seconds| {
@@ -179,6 +179,61 @@ fn x32cd_desktop_slot_restores_the_selected_disc() {
     assert!(!game(&mut app).core.runtime.status().slot_ready);
     command(&mut game(&mut app).core, Command::UndoLoad);
     assert_eq!(game(&mut app).core.runtime.status().cd_tray.unwrap().state(), before);
+    app.close().unwrap();
+}
+
+/// A Channel F slot is written with a picture, listed again after a restart,
+/// and loaded. The firmware is a program of this project.
+#[test]
+fn a_channelf_slot_is_saved_listed_and_loaded() {
+    let scratch = Scratch::new("channelf-slot");
+    let mut app = desktop(&scratch.0.join("config"));
+    let cart = write(&scratch.0, "cart.chf", &[0x2b; 0x800]);
+    let open = |app: &mut Desktop| {
+        let staged = crate::launch::channelf::tests::stage_authored(
+            &app.config.settings,
+            &app.folders,
+            &cart,
+        );
+        app.finish_open(staged).unwrap();
+        assert!(app.dialog.is_none());
+        command(&mut game(app).core, Command::Pause);
+    };
+    open(&mut app);
+    assert_eq!(game(&mut app).family, top_content::Family::Channelf);
+    let slot = SlotNumber::default();
+    assert!(game(&mut app).slots[slot.index()].is_none());
+    let path = game(&mut app).slot_path(slot);
+    assert!(path.file_name().unwrap().to_str().unwrap().starts_with("channelf-"));
+    for _ in 0..2 {
+        command(&mut game(&mut app).core, Command::RunField);
+    }
+    let saved = game(&mut app).core.runtime.status();
+    assert!(saved.slot_ready);
+    app.game_command(ShellCommand::SaveSlot(slot)).unwrap();
+    wait_for("the Channel F slot", || {
+        let mut events = Vec::new();
+        game(&mut app).core.drain(&mut events);
+        for event in events {
+            app.event(event);
+        }
+        game(&mut app).slots[slot.index()].is_some()
+    });
+    assert!(path.is_file());
+
+    app.close().unwrap();
+    open(&mut app);
+    assert!(game(&mut app).slots[slot.index()].is_some(), "listed from its file");
+    let listed = super::slots::Slot::read(&path).unwrap().unwrap();
+    assert!(listed.latest(slot, None).is_some(), "with a picture");
+    for _ in 0..4 {
+        command(&mut game(&mut app).core, Command::RunField);
+    }
+    assert_ne!(game(&mut app).core.runtime.status().cut, saved.cut);
+    app.game_command(ShellCommand::LoadSlot(slot)).unwrap();
+    wait_for("the restored Channel F", || {
+        game(&mut app).core.runtime.status().cut == saved.cut
+    });
     app.close().unwrap();
 }
 
@@ -303,6 +358,45 @@ fn desktop_persists_wide_ssf_32x_sram_with_rv_clear() {
         expected[8191] = counter;
         assert_eq!(fs::read(save).unwrap(), expected);
     }
+}
+
+/// A save from before every file had a label and a picture (#4130).
+#[test]
+fn a_plain_state_is_listed_without_a_picture_and_a_damaged_envelope_is_not() {
+    use super::slots::Slot;
+
+    let scratch = Scratch::new("plain-slot");
+    let read = |name: &str, bytes: &[u8]| Slot::read(&write(&scratch.0, name, bytes));
+    let plain = read("plain.state", b"a session's own file");
+    let plain = plain.unwrap().unwrap();
+    let view = plain.view();
+    assert_eq!((view.label, view.field), ("", 0));
+    assert!(view.saved.is_some());
+    // The shelf of recent saves shows only what it knows to be a save.
+    assert!(plain.latest(SlotNumber::new(1).unwrap(), None).is_none());
+
+    let mut slot = top_session::wrap_slot(7, [0; 32], "Level 2", None, b"file").unwrap();
+    let view = read("slot.state", &slot).unwrap().unwrap();
+    assert_eq!((view.view().label, view.view().field), ("Level 2", 7));
+    *slot.last_mut().unwrap() ^= 1;
+    assert!(read("damaged.state", &slot).is_err());
+
+    // A long slot is packed on disk and listed the same.
+    let long = vec![0; 2 << 20];
+    let long = top_session::wrap_slot(9, [0; 32], "Level 3", None, &long).unwrap();
+    let path = scratch.0.join("long.state");
+    top_runtime::slot::write(&path, &long).unwrap();
+    assert!(fs::metadata(&path).unwrap().len() < 1 << 20);
+    let listed = Slot::read(&path).unwrap().unwrap();
+    assert_eq!(
+        (listed.view().label, listed.view().field),
+        ("Level 3", 9)
+    );
+    assert!(
+        listed
+            .latest(SlotNumber::new(1).unwrap(), None)
+            .is_some()
+    );
 }
 
 /// The recent-saves query (UX-C0) answers in the order asked, within its
@@ -512,5 +606,52 @@ fn a_developer_stop_inside_a_field_still_asks_for_advance_frame() {
         app.notice.as_ref().unwrap().0,
         "Slot 1 is saved when the game resumes."
     );
+    app.close().unwrap();
+}
+
+/// A console without a rewind history can still save a slot, find it again in a
+/// new start and show it among the latest saves.
+#[test]
+fn a_playstation_slot_is_saved_and_listed() {
+    let scratch = Scratch::new("psx-slot");
+    let mut app = desktop(&scratch.0.join("config"));
+    let staged = crate::launch::psx::tests::synthetic(&app.folders, &app.config.settings);
+    app.switch(staged, None, None).unwrap();
+    assert!(app.dialog.is_none());
+    let running = game(&mut app);
+    let kind = running.cd.as_ref().unwrap().reading.kind;
+    assert_eq!(kind, top_ui::shell::DiscKind::Psx);
+    assert!(!kind.supports_rewind());
+    let slot = SlotNumber::new(1).unwrap();
+    let path = running.slot_path(slot);
+    command(&mut game(&mut app).core, Command::Pause);
+    for _ in 0..2 {
+        command(&mut game(&mut app).core, Command::RunField);
+    }
+    let cut = game(&mut app).core.runtime.status().cut;
+    app.game_command(ShellCommand::SaveSlot(slot)).unwrap();
+    wait_for("PlayStation slot", || {
+        let mut events = Vec::new();
+        game(&mut app).core.drain(&mut events);
+        for event in events {
+            app.event(event);
+        }
+        game(&mut app).slots[slot.index()].is_some()
+    });
+    let slots = game(&mut app).files.slots.to_vec();
+    let listed = super::recent_saves::latest_save_thumbnails(&[(GameId(7), slots)], 1);
+    assert_eq!(listed[0].latest.as_ref().unwrap().slot, slot);
+    app.close().unwrap();
+    assert!(path.is_file());
+
+    let staged = crate::launch::psx::tests::synthetic(&app.folders, &app.config.settings);
+    app.switch(staged, None, None).unwrap();
+    command(&mut game(&mut app).core, Command::Pause);
+    assert!(game(&mut app).slots[slot.index()].is_some());
+    assert_ne!(game(&mut app).core.runtime.status().cut, cut);
+    app.game_command(ShellCommand::LoadSlot(slot)).unwrap();
+    wait_for("the saved moment", || {
+        game(&mut app).core.runtime.status().cut == cut
+    });
     app.close().unwrap();
 }

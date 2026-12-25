@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: MPL-2.0
+[crates.top-bus]
+deps = ["top-state", "top-time"]
+
+[dyn_allowlist]
+LineSink = "Target::change / Device::advance, once per line transition"
+AudioSink = "audio sink, called a few times per frame"
+EffectSink = "effect sink, called a few times per frame"
+FrameSink = "frame sink, called a few times per frame"
+VideoSink = "frame sink, called a few times per frame"
+Workers = "render jobs, called once for a batch (ADR-0068)"
+
+[dyn_sites."crates/top-bus/src/lib.rs"]
+Fn = "side-effect-free peeks given to an observer"
+[dyn_sites."crates/top-bus/src/telemetry.rs"]
+FnMut = "diagnostic drain, once per host poll"
+[dyn_sites."crates/top-bus/src/work.rs"]
+FnMut = "one render job of a batch (ADR-0068)"
+
+[single_view_sinks."crates/top-bus/src/av.rs"]
+FieldWriter = "arena of one view; ViewWriter holds one for each"
+"()" = "discards everything"
+
+[render_jobs]
+"crates/top-bus/src/work.rs" = "defines the trait and its two executors"

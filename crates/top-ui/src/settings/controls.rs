@@ -24,7 +24,7 @@ use super::controls_model::{
     Conflict, ConflictChoice, GuidedSetup, GuidedStep, HowToUse, PeripheralChoice, PlayerCard,
     glyph_family, player_title,
 };
-use super::{SettingsEdit, focus_ring, keep_in_view};
+use super::{SettingsEdit, Vibration, VibrationEdit, focus_ring, keep_in_view, vibration::Held};
 use crate::design::{self, Tone, text};
 
 /// One port's rows, as the shell names them.
@@ -39,6 +39,7 @@ pub struct PortBindings {
 }
 
 #[derive(Clone, Debug, Default)]
+#[allow(clippy::struct_excessive_bools)] // Independent facts of one row.
 pub struct BindingRow {
     /// The pad button's name: "Up", "A", "Start".
     pub action: String,
@@ -61,6 +62,10 @@ pub struct BindingRow {
     /// pad ("A", "×"), drawn as a badge. Visual only: the accessible text
     /// keeps [`Self::controller`]'s positional name.
     pub badge: Option<String>,
+    /// The row also takes the move of a stick or a trigger.
+    pub analog: bool,
+    /// The row offers the adjustments of its control.
+    pub adjust: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -74,6 +79,8 @@ pub struct ControlsPage {
     pub players: Vec<PlayerCard>,
     /// The last capture moved a control away from another row.
     pub conflict: Option<Conflict>,
+    /// The strength of the motors, for the sections that have some.
+    pub vibration: Vec<Vibration>,
 }
 
 /// The peripherals a player card can configure besides its port's own
@@ -104,6 +111,8 @@ pub enum BindingEdit {
     /// The player card of `port` configures the peripheral at this index in
     /// [`DeviceCatalog::choices`], or its port's own device (`None`).
     SelectPeripheral { port: usize, choice: Option<usize> },
+    /// Open the adjustments of this row's control.
+    Adjust(BindingTarget),
     /// Return the port at this index to its default bindings (global).
     Reset(usize),
     /// Drop one row's override for the game the window is open for.
@@ -114,11 +123,17 @@ pub enum BindingEdit {
     SwapPlayers(usize, usize),
     /// Settle [`ControlsPage::conflict`].
     ResolveConflict(ConflictChoice),
+    /// An edit of the row at this index of [`ControlsPage::vibration`].
+    Vibration(usize, VibrationEdit),
 }
 
 /// The note while a row waits for its key or controller button.
-fn prompt() -> String {
-    top_i18n::t!("controls-capture-prompt")
+fn prompt(analog: bool) -> String {
+    if analog {
+        top_i18n::t!("controls-capture-prompt-analog")
+    } else {
+        top_i18n::t!("controls-capture-prompt")
+    }
 }
 
 /// What a capture is for: a pad row, a hotkey by its index, the rewind
@@ -156,6 +171,7 @@ pub(crate) struct State {
     /// Test mode: every press lights the rows it presses and none moves
     /// the focus. The shell ends it on Escape.
     testing: bool,
+    pub(super) vibration: Held,
 }
 
 impl State {
@@ -617,7 +633,8 @@ impl State {
                     });
                 });
             }
-            let widths = columns(ui.available_width(), game);
+            let adjusts = bindings.rows.iter().any(|row| row.adjust);
+            let widths = columns(ui.available_width(), game, adjusts);
             header(ui, &widths, game);
             for (row, binding) in bindings.rows.iter().enumerate() {
                 let target = BindingTarget { port, row };
@@ -633,7 +650,7 @@ impl State {
                     {
                         top_i18n::t!("controls-capture-prompt-sc3000")
                     } else {
-                        prompt()
+                        prompt(binding.analog)
                     };
                     let target = top_i18n::t!(
                         "controls-capture-binding",
@@ -659,7 +676,7 @@ impl State {
         port: &str,
         binding: &BindingRow,
         target: BindingTarget,
-        widths: &[f32; 4],
+        widths: &[f32; 5],
         edits: &mut Vec<SettingsEdit>,
     ) -> egui::Response {
         let width: f32 = widths[..3].iter().sum();
@@ -703,6 +720,19 @@ impl State {
                     },
                 );
             }
+            if binding.adjust {
+                ui.add_space(6.);
+                let button = ui.button(top_i18n::t!("controls-adjust"));
+                let row = row_name(binding, port);
+                ui.ctx().accesskit_node_builder(button.id, |node| {
+                    node.set_label(top_i18n::t!("controls-adjust-for", row = row));
+                });
+                focus_ring(ui, &button);
+                if button.clicked() {
+                    self.leave();
+                    edits.push(SettingsEdit::Binding(BindingEdit::Adjust(target)));
+                }
+            }
         });
         response.expect("drawn")
     }
@@ -715,7 +745,7 @@ impl State {
         binding: &BindingRow,
         target: BindingTarget,
         width: f32,
-        widths: &[f32; 4],
+        widths: &[f32; 5],
     ) -> egui::Response {
         let (id, rect) = ui.allocate_space(vec2(width, 28.));
         let response = ui.interact(rect, id, Sense::click());
@@ -734,7 +764,7 @@ impl State {
         response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), &label));
         ui.ctx().accesskit_node_builder(id, |node| {
             node.set_description(if waiting {
-                prompt()
+                prompt(binding.analog)
             } else {
                 let mut text = top_i18n::t!(
                     "controls-row-description",
@@ -818,7 +848,11 @@ impl State {
             }
             _ => controller,
         };
-        let pressing = top_i18n::t!("controls-row-waiting");
+        let pressing = if binding.analog {
+            top_i18n::t!("controls-row-waiting-analog")
+        } else {
+            top_i18n::t!("controls-row-waiting")
+        };
         let cells: [(&str, Color32, f32); 3] = if waiting {
             [
                 (&binding.action, strong, widths[0]),
@@ -925,16 +959,17 @@ pub struct HotkeyRow {
     pub warning: Option<String>,
 }
 
-/// The button's name, the keys, the controller buttons, and in a game's
-/// settings where the row comes from.
-fn columns(width: f32, game: bool) -> [f32; 4] {
+/// The button's name, the keys, the controller buttons, in a game's settings
+/// where the row comes from, and the adjustments where a row has some.
+fn columns(width: f32, game: bool, adjusts: bool) -> [f32; 5] {
     let source = if game { 110. } else { 0. };
+    let adjust = if adjusts { 90. } else { 0. };
     let action = (width * 0.18).clamp(60., 100.);
-    let rest = (width - action - source).max(0.);
-    [action, rest * 0.45, rest * 0.55, source]
+    let rest = (width - action - source - adjust).max(0.);
+    [action, rest * 0.45, rest * 0.55, source, adjust]
 }
 
-fn header(ui: &mut Ui, widths: &[f32; 4], game: bool) {
+fn header(ui: &mut Ui, widths: &[f32; 5], game: bool) {
     // Painted at the rows' column edges, so each title sits over its column.
     let (_, rect) = ui.allocate_space(vec2(widths.iter().sum(), 20.));
     let titles = [

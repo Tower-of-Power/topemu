@@ -7,40 +7,36 @@
 //! port and wait control. Register map and evidence are in [`crate::map`].
 //!
 //! 1. Work RAM is zero at power-on here; hardware contents are U-4123.
-//! 2. Unused slots of the register block read zero and ignore writes
-//!    (`doc-recalled`).
-//! 3. The pad's key-input interrupt is held low (see [`crate::pad`]).
+//! 2. Unused slots of the register block ignore writes. Their value when
+//!    read is undefined \[1]; zero is the project choice.
+//!
+//! # References
+//!
+//! 1. Guy Perfect, *Virtual Boy Sacred Tech Scroll*, sections
+//!    "Miscellaneous Hardware" and "System Reset".
 
-use alloc::boxed::Box;
-use alloc::vec;
+use top_state::{MemBlock, MemClass, MemId};
 
 use crate::link::Link;
 use crate::map::{HardwareRegister, Interrupt, Requests, WORK_RAM_BYTES, WaitControl};
-use crate::pad::Pad;
+use crate::pad::{Pad, button};
 use crate::timer::Timer;
 
 /// The board units.
-#[derive(Clone, Debug)]
 pub struct Board {
-    ram: Box<[u8]>,
+    ram: MemBlock,
     pub timer: Timer,
     pub pad: Pad,
     pub link: Link,
     pub wait: WaitControl,
 }
 
-impl Default for Board {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Board {
-    /// Cold power.
+    /// Cold power, with the work RAM saved under `ram`.
     #[must_use]
-    pub fn new() -> Self {
+    pub fn new(ram: MemId) -> Self {
         Self {
-            ram: vec![0; WORK_RAM_BYTES].into_boxed_slice(),
+            ram: MemBlock::new(ram, MemClass::Volatile, WORK_RAM_BYTES),
             timer: Timer::RESET,
             pad: Pad::RESET,
             link: Link::RESET,
@@ -59,25 +55,26 @@ impl Board {
 
     /// Work RAM, for snapshots and the debugger.
     #[must_use]
-    pub fn ram(&self) -> &[u8] {
+    pub const fn ram(&self) -> &MemBlock {
         &self.ram
     }
 
     /// The same, writable.
     #[must_use]
-    pub fn ram_mut(&mut self) -> &mut [u8] {
+    pub const fn ram_mut(&mut self) -> &mut MemBlock {
         &mut self.ram
     }
 
     /// The work RAM byte at an offset inside its region.
     #[must_use]
     pub fn read_ram(&self, offset: u32) -> u8 {
-        self.ram[offset as usize % WORK_RAM_BYTES]
+        self.ram.bytes()[offset as usize % WORK_RAM_BYTES]
     }
 
     /// Write a work RAM byte at an offset inside its region.
     pub fn write_ram(&mut self, offset: u32, value: u8) {
-        self.ram[offset as usize % WORK_RAM_BYTES] = value;
+        let stored = self.ram.set(offset as usize % WORK_RAM_BYTES, value);
+        debug_assert!(stored);
     }
 
     /// Read a board register. `None` is an unused slot.
@@ -96,7 +93,7 @@ impl Board {
             HardwareRegister::Tlr => self.timer.read_low(),
             HardwareRegister::Thr => self.timer.read_high(),
             HardwareRegister::Tcr => self.timer.read_control(),
-            HardwareRegister::Wcr => self.wait.bits,
+            HardwareRegister::Wcr => self.wait.read(),
             HardwareRegister::Scr => self.pad.read_control(),
         }
     }
@@ -121,10 +118,11 @@ impl Board {
     }
 
     /// Advance the timer, the pad port and the link port by processor
-    /// clocks. `held` is the pad word of the buttons held now.
+    /// clocks. `held` is the pad word of the buttons held now; the
+    /// standard pad adds its signature bit.
     pub fn advance(&mut self, clocks: u32, held: u16) {
         self.timer.advance(clocks);
-        self.pad.advance(clocks, held);
+        self.pad.advance(clocks, held | button::SIGNATURE);
         self.link.advance(clocks);
     }
 
@@ -133,6 +131,7 @@ impl Board {
     #[must_use]
     pub fn requests(&self) -> Requests {
         let mut requests = Requests::default();
+        requests.set(Interrupt::Pad, self.pad.interrupt());
         requests.set(Interrupt::Timer, self.timer.interrupt());
         requests.set(Interrupt::Link, self.link.interrupt());
         requests

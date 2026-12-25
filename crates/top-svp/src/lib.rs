@@ -729,6 +729,17 @@ pub enum Event {
     Unresolved(u16),
 }
 
+/// What the composition needs to know about a [`Svp::run`] batch.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Batch {
+    /// Edges serviced, one per equivalent `clock` call.
+    pub edges: u64,
+    /// A RESET edge completed.
+    pub reset: bool,
+    /// Stopped at `next_edge` on an IROM word nobody supplies.
+    pub missing_irom: bool,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct InvalidIrom;
 

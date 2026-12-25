@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Guest diagnostics: a known homebrew mistake that real hardware rejects,
-//! with a ready-made prompt (frontend.md, "Guest diagnostics"). The core
-//! reports each kind once per session.
+//! with a ready-made prompt. The core reports each kind once per session.
 //!
 //! Nothing here pauses the game or opens a modal (UX-A1, plan r3 §2.5 D1):
-//! the shell shows the card as a toast in the Developer view and as a quiet
-//! note in the game's Details in every view.
+//! the shell lists the card as a quiet note in the game's Details in every
+//! view. The Developer view also shows it as a toast, but only for an image
+//! that looks like the player's own build ([`GuestImage::own_build`]).
 use top_host_api::{
     EnhancementClass, OptionDef, OptionValue,
     guest::{self, GuestCpu, GuestDiagnostic, PromptContext},
@@ -22,6 +22,34 @@ pub(super) struct GuestRom {
     sha1: String,
     symbols: top_session::Symbols,
     gba_symbols: Option<top_session::gba_symbols::GbaSymbols>,
+}
+
+/// What tells the player's own build from a released game.
+#[derive(Clone, Copy)]
+pub(super) struct GuestImage {
+    /// Symbols or source lines were loaded with the image.
+    pub symbols: bool,
+    /// Whether the image is a known release. `None` when its system has no
+    /// release catalogue.
+    pub release: Option<bool>,
+}
+
+impl GuestImage {
+    pub(super) fn of(staged: &crate::launch::Staged) -> Self {
+        Self {
+            symbols: staged.has_symbols(),
+            release: staged.catalogued_release(),
+        }
+    }
+
+    /// Whether advice for the author of the image belongs over the picture.
+    ///
+    /// A system without a release catalogue cannot tell a new build from a
+    /// released game, so there a build with no symbols beside it gets the
+    /// note in Details and the debugger's list, and no toast.
+    const fn own_build(self) -> bool {
+        self.symbols || matches!(self.release, Some(false))
+    }
 }
 
 impl<I: top_runtime::input::InputProvider + Clone + 'static> super::Desktop<I> {
@@ -51,7 +79,22 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> super::Desktop<I> {
                 rom.map(|rom| &rom.symbols),
             )
         };
-        self.shell.show_guest_diagnostic(game.id, card);
+        // A game the published database names is a release too. A game it
+        // does not name may be anything: it lists few games.
+        let mut image = game.guest_image;
+        if game
+            .cheat_sha1
+            .as_deref()
+            .and_then(super::cheats::sha1_key)
+            .is_some_and(|sha1| self.shell.library.database_by_sha1(sha1).is_some())
+        {
+            image.release = Some(true);
+        }
+        if image.own_build() {
+            self.shell.show_guest_diagnostic(game.id, card);
+        } else {
+            self.shell.note_guest_diagnostic(game.id, card);
+        }
     }
 }
 
@@ -131,7 +174,8 @@ fn label(symbols: Option<&top_session::Symbols>, cpu: GuestCpu, address: u32) ->
         | GuestCpu::JagGpu
         | GuestCpu::JagDsp
         | GuestCpu::JagOp
-        | GuestCpu::JagBlitter => return None,
+        | GuestCpu::JagBlitter
+        | GuestCpu::Tlcs900h => return None,
         GuestCpu::Z80 => top_session::SymbolCpu::Z80,
     };
     let (name, offset) = symbols?.resolve(cpu, address)?;
@@ -197,6 +241,19 @@ fn card_with_symbol(
 mod tests {
     use super::*;
     use top_host_api::guest::{GuestAccess, GuestCause, GuestDiagnosticKind};
+
+    #[test]
+    fn only_an_own_build_puts_advice_over_the_picture() {
+        let own = |symbols, release| GuestImage { symbols, release }.own_build();
+        // Known release, then unknown image, then a system with no catalogue.
+        assert!(!own(false, Some(true)));
+        assert!(own(false, Some(false)));
+        assert!(!own(false, None));
+        // Symbols beside the image always decide.
+        for release in [None, Some(false), Some(true)] {
+            assert!(own(true, release));
+        }
+    }
 
     #[test]
     fn the_card_resolves_sidecar_symbols_and_the_setting_defaults_on() {

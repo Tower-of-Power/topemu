@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: MPL-2.0
+# Single-step vector rig (ADR-0004 section 11): std, outside CORE_LAYER, drives
+# the chip crates through the foundation traits.
+[crates.top-vectors]
+foundation = true
+deps = []

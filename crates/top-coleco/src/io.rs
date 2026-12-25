@@ -11,9 +11,9 @@
 //! 2. The video chip takes A0 as its MODE input: even ports are data, odd
 //!    ports are control (write) or status (read).
 //! 3. A controller read looks at A1 only: clear is port 1, set is port 2.
-//! 4. The latch state after power-on is not documented. This module starts
-//!    in joystick mode (U-4008); the firmware sets the mode before each
-//!    read, so the choice is visible only to software that reads first.
+//! 4. The latch starts in keypad mode. Four emulators agree (`consensus`,
+//!    citations in U-4008); no hardware read confirms it. The firmware sets
+//!    the mode before each read, so only software that reads first sees it.
 
 use top_state::pod_enum;
 
@@ -43,9 +43,9 @@ impl ControllerPort {
 #[repr(u8)]
 pub enum ControllerMode {
     /// Pin 8 low: stick directions and the left fire button.
-    #[default]
     Joystick = 0,
     /// Pin 5 low: keypad code and the right fire button.
+    #[default]
     Keypad = 1,
 }
 
@@ -162,3 +162,54 @@ const _: () = {
         PortRead::Controller(ControllerPort::Two)
     ));
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_port_decodes_by_a7_a6_a5_only() {
+        for port in 0..=u8::MAX {
+            let write = decode_write(port);
+            let read = decode_read(port);
+            match port >> 5 {
+                0..=3 => {
+                    assert_eq!(write, PortWrite::Expansion);
+                    assert_eq!(read, PortRead::Expansion);
+                }
+                4 => {
+                    assert_eq!(write, PortWrite::KeypadStrobe);
+                    assert_eq!(read, PortRead::Unconnected);
+                }
+                5 => {
+                    let data = port & 1 == 0;
+                    let expected = if data {
+                        (PortWrite::VideoData, PortRead::VideoData)
+                    } else {
+                        (PortWrite::VideoControl, PortRead::VideoStatus)
+                    };
+                    assert_eq!((write, read), expected);
+                }
+                6 => {
+                    assert_eq!(write, PortWrite::JoystickStrobe);
+                    assert_eq!(read, PortRead::Unconnected);
+                }
+                _ => {
+                    assert_eq!(write, PortWrite::Sound);
+                    let connector = if port & 2 == 0 {
+                        ControllerPort::One
+                    } else {
+                        ControllerPort::Two
+                    };
+                    assert_eq!(read, PortRead::Controller(connector));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_latch_starts_in_keypad_mode() {
+        assert_eq!(ControllerMode::default(), ControllerMode::Keypad);
+        assert_eq!(ControllerPort::ALL.map(ControllerPort::index), [0, 1]);
+    }
+}

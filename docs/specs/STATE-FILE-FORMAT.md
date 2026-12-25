@@ -320,6 +320,11 @@ encoding), a body shorter or longer than its bitmap announces.
 `type "END "`, path 0, kind 0, version 1. The payload is one `u32`: the
 number of chunks before it, session chunks included. Nothing follows it.
 
+A slot on disk may be this file inside another one: with a label and a picture
+around it (`crates/top-session/src/state.rs`), and packed if it is longer than
+1 MiB (`crates/top-runtime/src/slot.rs`, ADR-0071 §8). A reader of slots opens
+those first. This format does not change with them.
+
 ## 8. What a reader does
 
 A load is validate, then commit (ADR-0003 §5.3). Everything below happens
@@ -504,6 +509,9 @@ LD and the Power Base Converter write v8. Revisions 6 and 7 load with the
 bypass and an unseeded history, report `Migrated`, and go on with the sound
 they were saved with. No behaviour epoch changes: the chunk revision and
 the Positional descriptor, which includes the timing layout, both move.
+The filter is output shaping for the host, so the state hash of every
+machine that contains the timing block reads field 16 as the unseeded
+bypass. Files, rollback slots and Positional images carry the real value.
 
 Mega CD's `mcd-cd-boot-nonstrict-v2` / `msu-md-physical-nonstrict-v2`
 reset and CDD contract advances its behaviour epoch to **15**, after the

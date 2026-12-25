@@ -44,6 +44,28 @@ hexadecimal. Undo and redo require a matching machine state at the same
 cut. See the [mutation rules](debug-mutation.md) for storage masks, register
 restrictions and the effect on session integrity.
 
+## Watch values while the game runs
+
+The **RAM watch** list sits below the search in the **Search** panel. A row is
+a physical space, a hexadecimal offset, a width, a byte order, a sign and a
+label of your choice. The list holds up to 64 rows.
+
+1. Choose **Watch** beside a search match to add it with the format of the
+   search. Or fill in **Watch storage**, **Watch hex offset** and the format
+   under the list and choose **Add watch**.
+2. Let the game run. Each row shows its value now, in decimal, and the value
+   it had before its last change. Reading a watch changes nothing in the
+   machine.
+3. Type in the first cell of a row to name it. **Remove** takes the row off
+   the list.
+4. Pause and choose **Freeze** in a row to hold its bytes as they are. It is
+   the same freeze as the one of a search match and is listed under
+   **Edit & freeze**.
+
+A row reads `not readable` when the session refuses the read. The list is
+kept for each game beside its savestates: it is read when the game starts
+and saved when the game closes, if it changed.
+
 ## Measure a run
 
 Start capture before the event of interest, then run or step and pause to
@@ -84,8 +106,10 @@ The V810 trace uses the words that retired, including cache hits. Code / data
 shows physical DRAM, BIOS and fitted backup storage. The profiler measures
 reference ticks from instruction issue to retirement, including the board
 waits in that interval, and follows observed calls and exception entries.
-The optional guest detector reports a fatal synchronous exception with
-PSW.NP set, as documented in the V810 specification.
+The optional guest detectors report a fatal synchronous exception with
+PSW.NP set, as documented in the V810 specification, and a data access that
+no device of the console answers. The areas of optional hardware (FX-BMP,
+FXGA and the SCSI adapter) are left out, because programs probe them.
 
 ### Neo Geo guest-fault detectors
 
@@ -93,21 +117,26 @@ On the Neo Geo family the probe also offers passive guest-fault detectors
 (`Probe::set_neo_faults`, `neo_faults_view`). They report where a program leans
 on behaviour the hardware does not promise: VRAM accesses closer than the SNK
 minimum, a watchdog left unkicked for most of its period, more than 96 sprites
-on a line, a Z80 command posted with the NMI disabled, and a byte write to the
-low half of an LSPC register, and a palette access while the picture is drawn. Each finding names the spec statement behind it,
+on a line, a Z80 command posted with the NMI disabled, a byte write to the
+low half of an LSPC register, a palette access while the picture is drawn, and a
+read of an address that nothing drives. Each finding names the spec statement behind it,
 and the 7/8 watchdog threshold is the debugger's own policy. They are opt-in and read-only. On the desktop, open **Guest faults**
 and select **Start detectors**, then run or step. Each rule keeps one finding
 with a count and its worst measurement. **Copy prompt** includes the spec
 statement.
 
-### NES, SNES and 3DO guest-fault detectors
+### NES, SNES, 3DO and Neo Geo Pocket guest-fault detectors
 
-On the NES, Famicom, SNES and 3DO, opening **Guest faults** starts the detectors,
+On the NES, Famicom, SNES, 3DO and Neo Geo Pocket, opening **Guest faults** starts the detectors,
 and leaving the page or closing the debugger stops them and drops the findings.
 There is no start button. They are off in a new session, because observing every
 access slows the game down. The uninitialised-memory rule of the NES and SNES
 needs the detectors to run from power-on, so it stays off when the page opens
 later; the page says so.
+
+The Neo Geo Pocket has one rule: the watchdog ran out because the program did not
+restart it in time. It needs a console BIOS, because the detector recognises the
+watchdog by the handlers that the BIOS names.
 
 ## Connect a local debugger
 
@@ -126,6 +155,8 @@ in the [Atari 2600 debugger guide](debug-atari-2600.md).
 See the [Game Boy and Game Boy Color debugger guide](debug-game-boy.md) for the SM83 workspace and homebrew workflows.
 
 See the [Atari 5200 debugger guide](debug-atari-5200.md) for SALLY, ANTIC, GTIA, POKEY, symbols and CDL export.
+
+See the [Atari XEGS debugger guide](debug-atari-xegs.md) for the SALLY workspace, physical bank coverage and MCP export.
 
 See the [Atari Lynx debugger guide](debug-atari-lynx.md) for the 65SC02, Suzy, Mikey, event viewer, audio, symbol and guest-fault workflows.
 
@@ -215,6 +246,22 @@ the ADPCM decoder reads. Pick a field, hide groups, and click a mark or a row
 to select it. When an instruction had started, **Show in listing** opens it.
 The capture keeps the last complete field and the open one, up to 32,768
 events each, and reads retained execution only.
+
+## NES and Famicom Disk System
+
+Memory searches and freezes take installed RAM: work RAM, cartridge RAM, CHR
+RAM, the nametables, the palette and OAM. A freeze is put back when a field
+opens between two instructions, so a frozen byte can show another value until
+then.
+
+**Edit & freeze** lists neighbouring frozen bytes as one freeze. A memory
+write needs the processor between instructions, so step one instruction
+first. Edits have no undo, and the registers cannot be written.
+
+**Track last writer** names the instruction that was running when a byte of
+RAM was written. A byte that the PPU or a DMA stored during that instruction
+is charged to it too. Coverage starts where tracking was switched on, and
+starts again after a state load, a rewind or a step back.
 
 ## Game Boy Advance
 

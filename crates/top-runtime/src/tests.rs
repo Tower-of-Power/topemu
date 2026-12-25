@@ -49,7 +49,11 @@ fn field_cost(field: u64, percent: u64) -> Duration {
 }
 
 pub(crate) struct ScriptedPattern {
+    /// The field rate is `fps / fps_divisor`.
     pub(crate) fps: u64,
+    pub(crate) fps_divisor: NonZeroU64,
+    /// Stereo frames of sound in each field, at most `FIELD`.
+    pub(crate) samples: u64,
     pub(crate) fixture: TestPatternSession,
     pub(crate) mark_audio: bool,
     pub(crate) pad_events: mpsc::Sender<(u64, HostEvent)>,
@@ -81,7 +85,14 @@ impl RuntimeSession for ScriptedPattern {
     }
 
     fn ticks_per_second(&self) -> NonZeroU64 {
-        NonZeroU64::new(self.fps * FIELD).unwrap()
+        NonZeroU64::new(self.fps * FIELD / self.fps_divisor).unwrap()
+    }
+
+    fn ticks_per_second_ratio(&self) -> Ratio {
+        Ratio {
+            numerator: self.fps * FIELD,
+            denominator: self.fps_divisor,
+        }
     }
 
     fn debugger_status(&mut self) -> (bool, bool) {
@@ -157,8 +168,11 @@ impl CoreSession for ScriptedPattern {
     }
     fn av_info(&self) -> AvInfo {
         let mut av = self.fixture.av_info();
-        av.fps.numerator = self.fps;
-        av.sample_rate.numerator = self.fps * FIELD;
+        av.fps = Ratio {
+            numerator: self.fps,
+            denominator: self.fps_divisor,
+        };
+        av.sample_rate.numerator = self.fps * self.samples / self.fps_divisor;
         av
     }
     fn options(&mut self) -> &mut dyn OptionSet {
@@ -228,6 +242,7 @@ impl CoreSession for ScriptedPattern {
             inner: out.audio,
             mark_audio: self.mark_audio,
             rate: self.av_info().sample_rate,
+            samples: self.samples,
             hash: DefaultHasher::new(),
         };
         let mut fixture_out = FrameOutputs {
@@ -251,20 +266,26 @@ struct DigestAudio<'a> {
     inner: &'a mut dyn AudioSink,
     mark_audio: bool,
     rate: Ratio,
+    samples: u64,
     hash: DefaultHasher,
 }
 
 impl AudioSink for DigestAudio<'_> {
     fn push(&mut self, batch: PcmBatch<'_>) {
+        let len = batch
+            .frames
+            .len()
+            .min(usize::try_from(self.samples).unwrap());
         let batch = PcmBatch {
+            first: batch.first / FIELD * self.samples,
             rate: self.rate,
-            ..batch
+            frames: &batch.frames[..len],
         };
         top_core::av::audio_digest(batch.first, batch.frames).hash(&mut self.hash);
         batch.rate.numerator.hash(&mut self.hash);
         batch.rate.denominator.hash(&mut self.hash);
         if self.mark_audio {
-            let code = i16::try_from(batch.first / FIELD + 1).unwrap();
+            let code = i16::try_from(batch.first / self.samples + 1).unwrap();
             let frames = vec![[code, -code]; batch.frames.len()];
             self.inner.push(PcmBatch {
                 frames: &frames,
@@ -324,6 +345,8 @@ impl Rig {
         let (runtime, frames) = Runtime::spawn_with(clock.clone(), None, options, move |_| {
             Ok(ScriptedPattern {
                 fps,
+                fps_divisor: NonZeroU64::MIN,
+                samples: FIELD,
                 fixture: TestPatternSession::new(),
                 mark_audio,
                 clock: fixture_clock,
@@ -518,7 +541,7 @@ fn commands_wait_for_the_run_and_the_mailbox_never_needs_a_consumer() {
     let Reply::State(bytes) = rig.reply(2) else {
         panic!("missing user state")
     };
-    assert_eq!(bytes, 1_u64.to_be_bytes());
+    assert_eq!(top_session::slot_file(&bytes).unwrap(), 1_u64.to_be_bytes());
 
     for field in 1..40 {
         rig.run(field, Duration::ZERO);
@@ -760,13 +783,18 @@ fn dropped_complete_fields_before_a_pause_keep_the_newest_missing_rows() {
                 panic!("missing picture")
             };
             let shown = frame.as_frame();
-            assert_eq!(shown, expected.frame(&canonical.info));
+            // The packet also knows the aspect of the raster it shows.
+            assert_eq!(shown, packet.resolve(&mut Surface::md()));
+            let expected = top_host_api::FrameRef {
+                aspect: shown.aspect,
+                ..expected.frame(&canonical.info)
+            };
+            assert_eq!(shown, expected);
             if index == 0 {
                 first_pixels = shown.pixels.to_vec();
             } else {
                 assert!(!canonical.info.complete && canonical.lines.len() < shown.height as usize);
                 assert_ne!(shown.pixels, first_pixels);
-                assert_eq!(shown, packet.resolve(&mut Surface::md()));
             }
             receiver.recycle(frame);
         }
@@ -813,6 +841,57 @@ fn deferred_fixture_fields(mode: u16) -> Vec<Arc<top_session::SealedField>> {
             session.sealed_video().unwrap()
         })
         .collect()
+}
+
+#[test]
+fn a_woven_picture_joins_consecutive_fields_and_keeps_its_buffer() {
+    use crate::video::{Picture, frames};
+    use top_gfx::deinterlace::{Deinterlacer, Interlace};
+    use top_session::Surface;
+
+    let fields = deferred_fixture_fields(0x8c87);
+    let (mut sender, mut receiver) = frames();
+    let mut show = |receiver: &mut crate::FrameReceiver, index: usize| {
+        sender.post(Picture::Native(fields[index].clone(), 224), None, None);
+        match receiver.take() {
+            Some(FramePacket::Software(frame)) => frame,
+            _ => panic!("missing field {index}"),
+        }
+    };
+    for mode in [Interlace::Bob, Interlace::Single] {
+        receiver.interlace = mode;
+        let shown = show(&mut receiver, 2);
+        assert_eq!(shown.as_frame(), fields[2].resolve(&mut Surface::md()));
+        assert_eq!(shown.row_step(), 1);
+        receiver.recycle(shown);
+    }
+
+    receiver.interlace = Interlace::Weave;
+    let mut plain = Deinterlacer::default();
+    // The largest picture so far and where its bytes are.
+    let mut buffer = (0, std::ptr::null());
+    // The gap before the last field leaves it alone.
+    for index in [1, 2, 3, 1] {
+        let mut surface = Surface::md();
+        let native = fields[index].resolve(&mut surface);
+        let height = native.height;
+        let expected = plain.deinterlace(native, Interlace::Weave);
+        let shown = show(&mut receiver, index);
+        assert_eq!(shown.as_frame(), expected);
+        assert_eq!(shown.as_frame().height, 2 * height);
+        assert_eq!((shown.row_step(), shown.integer_lines()), (2, 448));
+        let geometry = shown.gun_geometry.unwrap();
+        let native = fields[index].gun_geometry().unwrap();
+        assert_eq!(geometry.source[1], 2 * native.source[1]);
+        assert_eq!(geometry.active[3], 2 * native.active[3]);
+        assert_eq!(geometry.beam, native.beam);
+        let pixels = shown.as_frame().pixels;
+        if pixels.len() > buffer.0 {
+            buffer = (pixels.len(), pixels.as_ptr());
+        }
+        assert_eq!(buffer.1, pixels.as_ptr(), "a picture that fits allocated");
+        receiver.recycle(shown);
+    }
 }
 
 #[test]
@@ -1038,6 +1117,19 @@ fn existing_save_file_keeps_its_clean_pages_when_one_page_changes() {
     #[cfg(unix)]
     assert_eq!(mode, unix_metadata(&path));
     assert_eq!(std::fs::read(path).unwrap(), expected);
+}
+
+/// Enough of a session for a core thread that never runs a field.
+impl RuntimeSession for TestPatternSession {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+    fn cut(&self) -> Time {
+        Time::md(0)
+    }
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        HZ
+    }
 }
 
 struct PanicsOnPost(TestPatternSession);
@@ -2342,6 +2434,19 @@ fn inspect_hands_out_the_active_entry_list() {
     assert_eq!(refused_class(IntegrityClaim::Hardcore, &entries), None);
 }
 
+#[test]
+fn the_host_adds_the_patches_of_its_content() {
+    let patch = patch_entry(0, vec![[1; 32], [2; 32], [3; 32]]);
+    let options = RuntimeOptions {
+        content: vec![patch.clone()],
+        ..RuntimeOptions::default()
+    };
+    let (rt, _) =
+        Runtime::spawn_with(VirtualClock::default(), None, options, |_| Ok(native(None))).unwrap();
+    let inspected = rt.inspect(|_, inspected| inspected).unwrap();
+    assert!(inspected.recv().unwrap().entries.contains(&patch));
+}
+
 /// The PC Engine report is empty, so the list takes the depth from the
 /// session's option.
 #[test]
@@ -2350,7 +2455,7 @@ fn an_option_the_report_leaves_out_is_listed_with_its_live_value() {
     let profile = top_core::pce::PceProfile::default();
     let mut session = top_session::PceSession::boot(profile, &rom, NonZeroU64::MIN).unwrap();
     session.set_run_ahead(NonZeroU8::new(1));
-    let Inspected { report, entries } = Inspected::of(&mut session);
+    let Inspected { report, entries } = Inspected::of(&mut session, &[]);
     assert!(report.options.is_empty());
     let key = top_session::PCE_RUN_AHEAD_KEY;
     let row = entries.iter().find(|row| row.id == key).unwrap();
@@ -2372,7 +2477,7 @@ fn enabled_cheats_are_rows_of_the_list() {
         let row = entries.iter().find(|row| row.id == id)?;
         Some((row.kind, row.value.clone()))
     };
-    let entries = Inspected::of(&mut session).entries;
+    let entries = Inspected::of(&mut session, &[]).entries;
     let cheat = |value: &str| Some((EntryKind::Cheat, value.to_owned()));
     assert_eq!(row(&entries, "cheat:0"), cheat("ram:FF0010:05"));
     assert_eq!(row(&entries, "cheat:1"), cheat("ram:FF0011:05"));
@@ -2380,7 +2485,7 @@ fn enabled_cheats_are_rows_of_the_list() {
 
     // A run that had cheats keeps the class after they are off.
     session.set_cheats(Patches::new());
-    let entries = Inspected::of(&mut session).entries;
+    let entries = Inspected::of(&mut session, &[]).entries;
     assert_eq!(row(&entries, "cheat:0"), None);
     assert!(row(&entries, "unlisted:machine-altering").is_some());
 }

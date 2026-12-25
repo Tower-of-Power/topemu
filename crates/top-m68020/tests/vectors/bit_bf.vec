@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: MPL-2.0
+# Synthetic C-10 (#3504) single-bit and bit-field vectors.
+# All entries are project-authored; no external vector data is included.
+
+case bit_btst_reg_zero
+group bit-bf
+confidence official
+note M68000PM p.4-62: BTST bit 3 (mod 32) of 0 sets Z, preserves XNVC
+kernel bit_reg test 00000000 23 001B 00000000 001F
+
+case bit_btst_reg_one
+group bit-bf
+confidence official
+note M68000PM p.4-62: BTST bit 35 (mod 32 = 3) of 8 clears Z, preserves XNVC
+kernel bit_reg test 00000008 23 001F 00000008 001B
+
+case bit_bchg_reg_flip
+group bit-bf
+confidence official
+note M68000PM p.4-27: BCHG bit 31 flips MSB and sets Z when old bit was 0
+kernel bit_reg change 00000000 1F 0010 80000000 0014
+
+case bit_bclr_reg_clear
+group bit-bf
+confidence official
+note M68000PM p.4-31: BCLR bit 0 clears LSB and clears Z when old bit was 1
+kernel bit_reg clear 00000001 20 0014 00000000 0010
+
+case bit_bset_reg_set
+group bit-bf
+confidence official
+note M68000PM p.4-25: BSET bit 7 sets bit 7 and sets Z when old bit was 0
+kernel bit_reg set 00000000 07 000A 00000080 000E
+
+case bit_btst_mem_wrap
+group bit-bf
+confidence official
+note M68000PM p.4-62: BTST bit 11 (mod 8 = 3) on byte 0x08 clears Z
+kernel bit_mem test 08 0B 001F 08 001B
+
+case bit_bchg_mem_wrap
+group bit-bf
+confidence official
+note M68000PM p.4-27: BCHG bit 9 (mod 8 = 1) on byte 0x00 sets bit 1 and Z
+kernel bit_mem change 00 09 0011 02 0015
+
+case bit_bclr_mem_wrap
+group bit-bf
+confidence official
+note M68000PM p.4-31: BCLR bit 15 (mod 8 = 7) on byte 0x81 clears MSB and Z
+kernel bit_mem clear 81 0F 0014 01 0010
+
+case bit_bset_mem_wrap
+group bit-bf
+confidence official
+note M68000PM p.4-25: BSET bit 8 (mod 8 = 0) on byte 0xFE sets LSB and Z
+kernel bit_mem set FE 08 000C FF 000C

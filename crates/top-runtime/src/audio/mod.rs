@@ -23,7 +23,9 @@
 //!    `1 / TREND_STEP` fields, is above `FOLLOW_TREND` (rule 1 is saturated and
 //!    the queue is still falling), or at once when one field leaves the queue
 //!    below `LOW_FILL` of the target. A queue that is still priming is not
-//!    read. One late field meets neither condition: the pacer recovers it and
+//!    read, and neither is a field submitted without an observation of its
+//!    host time: a single step waits for the user, not for the machine. One
+//!    late field meets neither condition: the pacer recovers it and
 //!    the queue absorbs it.
 //! 3. **The slowdown is learned from the queue.** While following, the output
 //!    is stretched by `1 + slowdown`. Each field adds
@@ -40,8 +42,13 @@
 //!    the pace over the last `PACE_FIELDS` fields (emulated seconds submitted
 //!    per host second between submissions) is below
 //!    [`AudioConfig::dynamic_threshold`], the slowdown is raised to
-//!    `1 / pace - 1`. The pace is never used above `LOW_FILL`: over a few
-//!    fields it carries the jitter of single fields.
+//!    `1 / pace - 1`. Above `LOW_FILL` this pace is not used: over a few
+//!    fields it carries the jitter of single fields. The one exception is a
+//!    slow start. The queue starts with no more than its target, which a
+//!    machine at half speed plays out in three fields, too few to learn from.
+//!    So at the first field after priming, when every field interval so far
+//!    was slower than `START_PACE`, the slowdown is raised at once to what
+//!    the fastest of them needs. One late field while priming does nothing.
 //! 5. **The pitch change is bounded.** The slowdown stays in
 //!    `0..=MAX_SLOWDOWN`. Fill control while following is stronger
 //!    (`SLOW_FILL_GAIN`, `SLOW_MAX_CORRECTION`, `SLOW_CORRECTION_STEP`), so
@@ -62,6 +69,18 @@
 //! 8. **The machine never waits for the device.** `submit` does not block.
 //!    Frames that do not fit in the queue are dropped as a last resort, and
 //!    counted in [`AudioStatus::dropped`].
+//!
+//! # What the status reports
+//!
+//! [`AudioStatus::band`] says what a player can hear, not what the law does.
+//! The law can follow a slowdown that is far too small to notice.
+//! `PitchChanging` and `Recovering` are reported while the playback pitch is
+//! off by more than [`AUDIBLE`], which is what fill control alone may do at
+//! any time without a report. After that, the report ends once the pitch has
+//! stayed within [`INAUDIBLE`] for [`AudioConfig::hold`]. `Recovering` also
+//! covers a law that is back to `Dynamic` while the rest of its stronger
+//! correction still glides back (rule 6). A machine that is
+//! really slow passes `AUDIBLE` with the first field that is stretched for it.
 //!
 //! The constants were chosen on a model of this loop and are not yet backed
 //! by a listening test (see `SLOW_MAX_CORRECTION`). Known weak point: rule 2
@@ -351,7 +370,7 @@ pub enum AudioBand {
     #[default]
     Dynamic,
     PitchChanging,
-    /// Full-speed cadence has returned and the recovery hold is still running.
+    /// Full-speed cadence has returned and the pitch is still settling.
     Recovering,
     SpeedingUp,
     /// Playback is suspended by the runtime.
@@ -503,6 +522,12 @@ impl Default for AudioStatus {
 const FILL_GAIN: f64 = 0.012;
 /// Largest fill correction. Half a percent is about 9 cents of pitch.
 const MAX_CORRECTION: f64 = 0.005;
+/// Pitch deviation above which the status reports a pitch change: the largest
+/// one that fill control applies unreported ([`MAX_CORRECTION`]).
+const AUDIBLE: f64 = MAX_CORRECTION;
+/// Pitch deviation below which the report ends. A choice, not a measurement:
+/// far enough below `AUDIBLE` that a steady correction does not blink.
+const INAUDIBLE: f64 = 0.003;
 /// Part of the distance to the wanted correction covered in one field.
 const CORRECTION_STEP: f64 = 0.125;
 /// `FILL_GAIN` while following a slow game: a tenth more output at half the
@@ -558,6 +583,10 @@ const RESIDUE_LEAK: f64 = 0.0002;
 const PACE_FIELDS: usize = 8;
 /// Fewest field intervals that give a pace.
 const PACE_INTERVALS: usize = 2;
+/// Pace that every field interval of a start has to stay below for the
+/// machine to be followed from the first field after priming. Closer to real
+/// time the queue lasts long enough for rules 2 and 3.
+const START_PACE: f64 = 0.9;
 /// Lowest pace taken at its word.
 const MIN_PACE: f64 = 0.001;
 /// Fraction of the target below which a slow game is followed at once. At
@@ -647,6 +676,8 @@ pub(crate) struct Audio {
     fields: VecDeque<(Duration, f64)>,
     emulated: f64,
     observed: Option<Duration>,
+    /// The last observed field was written to a queue still priming.
+    starting: bool,
     dropped: u64,
     target: usize,
     priming: usize,
@@ -662,6 +693,11 @@ pub(crate) struct Audio {
     clean_since: Option<Duration>,
     resampler: Resampler,
     correction: f64,
+    /// Host time of the last observed field.
+    clock: Duration,
+    /// The pitch deviation is reported, and since when it has been small.
+    audible: bool,
+    quiet_since: Option<Duration>,
 }
 
 impl Audio {
@@ -692,6 +728,7 @@ impl Audio {
             fields: VecDeque::with_capacity(PACE_FIELDS + 2),
             emulated: 0.0,
             observed: None,
+            starting: false,
             dropped: 0,
             target,
             priming: target,
@@ -707,6 +744,9 @@ impl Audio {
             clean_since: None,
             resampler: Resampler::default(),
             correction: 0.0,
+            clock: Duration::ZERO,
+            audible: false,
+            quiet_since: None,
         }
     }
 
@@ -792,7 +832,7 @@ impl Audio {
     pub(crate) fn status(&self) -> AudioStatus {
         AudioStatus {
             device_rate: self.rate.get(),
-            band: self.band,
+            band: self.heard(),
             fill: self.ring.fill(),
             target: self.target,
             capacity: self.capacity,
@@ -803,6 +843,38 @@ impl Audio {
             effective_target_ms: self.effective_target.ms(),
             fallback: self.fallback,
             device_buffer_frames: self.device_buffer_frames,
+        }
+    }
+
+    /// The band as a player hears it (see "What the status reports").
+    const fn heard(&self) -> AudioBand {
+        match self.band {
+            AudioBand::Dynamic | AudioBand::PitchChanging | AudioBand::Recovering
+                if !self.audible =>
+            {
+                AudioBand::Dynamic
+            }
+            // What is left of the stronger correction is still gliding back.
+            AudioBand::Dynamic => AudioBand::Recovering,
+            band => band,
+        }
+    }
+
+    /// Note the source step per output sample of the field being written.
+    fn note_pitch(&mut self, step: f64) {
+        // Output frames per source frame, which is what the limits are about.
+        let deviation = (1.0 / step - 1.0).abs();
+        // The margin keeps rounding at the limit of fill control silent.
+        if deviation > AUDIBLE + 1e-9 {
+            self.audible = true;
+            self.quiet_since = None;
+        } else if self.audible {
+            if deviation >= INAUDIBLE {
+                self.quiet_since = None;
+            } else {
+                let since = *self.quiet_since.get_or_insert(self.clock);
+                self.audible = self.clock.saturating_sub(since) < self.config.hold;
+            }
         }
     }
 
@@ -851,6 +923,8 @@ impl Audio {
         self.ring.flush(if suspended { QUIET } else { PRIMING });
         self.resampler = Resampler::default();
         self.correction = 0.0;
+        self.audible = false;
+        self.quiet_since = None;
         // Keep the safer effective target across a discontinuity.
         self.reset_target_recovery();
     }
@@ -866,6 +940,7 @@ impl Audio {
     ) {
         let previous = self.band;
         self.observed = Some(now);
+        self.clock = now;
         self.update_band(now, speed, fast_forward);
         if previous != AudioBand::Dynamic && self.band == AudioBand::Dynamic {
             // Pulls before this transition belonged to the previous band.
@@ -924,12 +999,9 @@ impl Audio {
         self.observed = None;
     }
 
-    /// Record the field about to be submitted at the last observed host time.
-    fn note_pace(&mut self, pcm: &PcmQueue) {
+    /// Record the observed field about to be submitted.
+    fn note_pace(&mut self, now: Duration, pcm: &PcmQueue) {
         self.emulated += pcm.seconds();
-        let Some(now) = self.observed else {
-            return;
-        };
         if let Some(last) = self.fields.back_mut().filter(|last| last.0 == now) {
             last.1 = self.emulated;
         } else {
@@ -950,11 +1022,41 @@ impl Audio {
         (host > 0.0).then(|| (after - before) / host)
     }
 
+    /// The fastest pace of a single field interval among the last fields.
+    fn fastest_pace(&self) -> Option<f64> {
+        if self.fields.len() <= PACE_INTERVALS {
+            return None;
+        }
+        self.fields
+            .iter()
+            .zip(self.fields.iter().skip(1))
+            .map(|(&(start, before), &(end, after))| {
+                (after - before) / end.saturating_sub(start).as_secs_f64()
+            })
+            .reduce(f64::max)
+    }
+
     /// Rules 2 to 5: the source step per output sample that the learned
     /// slowdown asks for, before fill control.
     fn follow(&mut self, pcm: &PcmQueue, priming: bool) -> f64 {
-        self.note_pace(pcm);
         let target = frames_as_f64(self.target);
+        // A field submitted without an observation of its host time, as a
+        // single step is, teaches nothing: the time between steps is the
+        // user's, not the machine's.
+        if let Some(now) = self.observed.take() {
+            self.note_pace(now, pcm);
+            self.learn(pcm, priming, target);
+        }
+        if !self.following() {
+            return 1.0;
+        }
+        let base = 1.0 / (1.0 + self.slowdown);
+        let excess = self.average_fill(pcm, base) / target - 1.0;
+        base + (1.0 - base) * (excess / OVERFILL).clamp(0.0, 1.0)
+    }
+
+    /// Rules 2 to 4: read the queue before one observed field is written.
+    fn learn(&mut self, pcm: &PcmQueue, priming: bool, target: f64) {
         // A queue that is still priming says nothing about the machine.
         let error = if priming {
             0.0
@@ -967,8 +1069,16 @@ impl Audio {
             self.band = AudioBand::PitchChanging;
             self.full_speed_since = None;
         }
+        if std::mem::replace(&mut self.starting, priming)
+            && !priming
+            && let Some(pace) = self.fastest_pace().filter(|&pace| pace < START_PACE)
+        {
+            self.band = AudioBand::PitchChanging;
+            self.full_speed_since = None;
+            self.slowdown = self.slowdown.max(1.0 / pace.max(MIN_PACE) - 1.0);
+        }
         if !self.following() {
-            return 1.0;
+            return;
         }
         if danger
             && let Some(pace) = self
@@ -988,9 +1098,6 @@ impl Audio {
             self.slowdown -= RESIDUE_LEAK;
         }
         self.slowdown = self.slowdown.clamp(0.0, MAX_SLOWDOWN);
-        let base = 1.0 / (1.0 + self.slowdown);
-        let excess = self.average_fill(pcm, base) / target - 1.0;
-        base + (1.0 - base) * (excess / OVERFILL).clamp(0.0, 1.0)
     }
 
     /// Average fill across the field about to be submitted, if it were
@@ -1025,6 +1132,11 @@ impl Audio {
         // This is the source step per output sample. Increasing the output
         // rate when the ring runs low therefore means a smaller step.
         let adjustment = (base / (1.0 + self.correction)).max(1.0 / f64::from(1 << 24));
+        self.note_pitch(if self.band == AudioBand::SpeedingUp {
+            1.0
+        } else {
+            adjustment
+        });
         {
             let mut writer = self.ring.writer();
             for (rate, frames) in pcm.batches() {

@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Magnavox Odyssey², Philips Videopac G7000 and C52, and Brazilian
+//! Philips Odyssey: the assembled console.
+//!
+//! **Used in** the four models of [`top_odyssey2::profile::Model`].
+//!
+//! ## Overview
+//!
+//! [`Machine`] wires an 8048 ([`top_mcs48`]) to an 8244 or 8245
+//! ([`top_i8244`]) through the board units of [`top_odyssey2`]. One crystal
+//! clocks both chips. Time is counted in ticks of the family grid
+//! (ADR-0048), from power-on.
+//!
+//! ## Behaviour
+//!
+//! 1. **Order inside a machine cycle.** The processor drives. Before each
+//!    access the video chip runs to the position of that access in the
+//!    cycle, and at the end of the cycle it runs to the end. The positions
+//!    are those of the processor's manual (`top-mcs48` note 13): the pins
+//!    are sampled after two states, `MOVX` acts at the end of its strobe,
+//!    and port changes come at their state. A state is 12 ticks on NTSC and
+//!    18 on PAL. A `MOVX` strobe that ends on the tick of the pin sample
+//!    comes first, so the pins show its effect. A half dot that starts on the
+//!    tick of an access is drawn before the access (U-4191).
+//! 2. **Undriven lines.** T0 is low without The Voice (`top-odyssey2`
+//!    note 11). An external read that nothing answers gives `$FF`.
+//! 3. **Luminance.** Port 1 b7 low makes every colour bright, from the
+//!    half dot after the change (`top-odyssey2` note 7).
+//! 4. **RESET.** The key resets the processor only. The video chip, the RAM
+//!    and the bank latch keep their contents.
+//! 5. **Power-on.** Both RAMs and the video chip start at zero, so that a
+//!    run is reproducible.
+//!
+//! 6. **Kernel and state.** [`Odyssey2`] runs the machine on the kernel. The
+//!    processor runs whole machine cycles, so a cut is the first cycle start
+//!    at or after the tick the host asks for. Both cycles of an instruction
+//!    can be cut apart. The unit paths are those of ADR-0048 section 3 and
+//!    the layouts are registered in `schemas/odyssey2.lock` and
+//!    `schemas/shared.lock`. The port levels on the board, the position of
+//!    the video chip in time and the last output levels follow from the
+//!    chips and are not saved.
+//! 7. **Picture.** One native code per half dot, blanking included: the tag
+//!    of `SourceId::I8244` and either the colour index (b0 red, b1 green, b2
+//!    blue, b3 bright) or `PixelCode::SOURCE_BLANK`. The unit is a half dot
+//!    because a sprite can be shifted by half a dot and an NTSC line has an
+//!    odd number of them. A line has 455 codes with an 8244 and 456 with an
+//!    8245. The index is what reaches the colour encoder, with the
+//!    luminance line of note 3; it is not a host colour. A field runs from
+//!    the line after the last picture line to the same line of the next one.
+//!    That boundary is inside vertical blank, so rounding it up to a machine
+//!    cycle never divides a picture. Up to 19 blank codes of that line then
+//!    close a field instead of opening the next.
+//! 8. **Sound.** The chip's level is held and averaged over each interval of
+//!    the 48 kHz grid that starts at power-on, by the mixer of
+//!    [`top_audio::a2600`]. A volume step is 1,024 (U-4204). The stream is
+//!    unipolar and the host removes the offset. The open interval is saved.
+//! 9. **The Voice.** [`CartridgePort`] decides at power-on whether the
+//!    module is there; a cartridge then sits in the module and gets the
+//!    program bus and the bank lines of port 1, but no data access, so its
+//!    bank latch and data window do not work (reference, `top-odyssey2`
+//!    note 11). The speech processor makes 10,000 samples a second from its
+//!    own crystal. Sample n is made n periods after power-on, on the next
+//!    whole tick, before anything else on that tick; its position therefore
+//!    follows from the time and is not saved. A converter step is 64, added
+//!    to the chip's level with converter zero at 8,192 (U-4196). RESET does
+//!    not reach the module. Its state, its ROMs and its wiring are in a
+//!    state only when the module is there.
+//!
+//! ## Not here yet
+//!
+//! Input between two cuts and the launch from the front end. The table from
+//! colour index to RGB is a profile of the host session. [`Cartridge`] accepts
+//! a cartridge's own speech ROM for The Voice and includes it in the launch
+//! identity; the catalogue entry and two-file launch (`top-content`,
+//! `top-runtime`) wait for ADR-0066 wiring (issue #4195).
+//!
+//! ## Known unknowns
+//!
+//! - U-4191 — latency of a video register write.
+//! - U-4196 — crystal, ROM map and mix level of The Voice.
+//! - U-4203 — sample point of T1 and length of interrupt entry.
+//! - U-4204 — level and coupling of the sound output.
+//!
+//! ## References
+//!
+//! 1. `docs/adr/0048-odyssey2-family.md`, sections 2 to 5.
+//! 2. The specifications of the three crates named above, with their
+//!    citations.
+#![no_std]
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+
+pub mod debug;
+mod machine;
+mod output;
+mod run;
+mod state;
+mod voice;
+
+#[cfg(test)]
+mod debug_tests;
+#[cfg(test)]
+mod run_tests;
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod voice_tests;
+
+pub use machine::{Cartridge, Firmware, LaunchError, Machine, Sink, SpeechRomLength};
+pub use output::FieldTarget;
+pub use run::{Odyssey2, Odyssey2Ext};
+pub use state::{Parameters, Scalars};
+/// The video and sound chip, for a debugger that reads its registers.
+pub use top_i8244 as video;
+pub use top_i8244::{CHARACTER_ROM_LEN, CharacterRom, HBLANK_START, LAST_PICTURE_LINE};
+/// The processor, for a debugger that reads its registers.
+pub use top_mcs48 as cpu;
+pub use top_odyssey2::{
+    FIRMWARE_LEN, MACHINE_TAG,
+    cartridge::Board,
+    controls::{Key, stick},
+    profile::{CHARACTER_ROM_SHA1, Model, VideoStandard},
+    voice::{
+        CARTRIDGE_SPEECH_LEN, CARTRIDGE_SPEECH_MAX_LEN, VOICE_INTERNAL_LEN, VOICE_INTERNAL_SHA1,
+        VOICE_ROM_LEN, VOICE_ROM_SHA1,
+    },
+};
+pub use voice::{CartridgePort, VoiceModule};
+
+/// First behaviour profile of the board (ADR-0048 section 3).
+pub const BEHAVIOUR_EPOCH: u16 = 1;

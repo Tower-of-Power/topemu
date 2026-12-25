@@ -83,6 +83,10 @@ pub trait A5200Ext: Sized {
     #[must_use]
     fn a5200_device(&self, port: u8) -> Device;
 
+    /// The levels of a jack at the cut, with the reports that wait for it.
+    #[must_use]
+    fn a5200_controller(&self, port: u8) -> Controller;
+
     /// A side-effect-free inspect read using the CPU bus retain latch.
     /// The execution pass settles all pending chip clocks before returning.
     #[must_use]

@@ -7,9 +7,10 @@ use alloc::{
 
 use top_core::jag::debug::{Disassembly, RiscCpu, Variant, decode, disassemble};
 use top_host_api::{
-    AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugCpu, DebugError, JagAudioView,
-    JagBusView, JagCdView, JagDeviceCapture, JagLoadView, JagPortsView, JagProbeExt, JagSaveDevice,
-    JagSaveView, JagVideoRequest, JagVideoView, LastWriter, ListingLine, Location, Probe,
+    AccessKind, AccessPhase, AccessSpace, AddressSpace, ConsoleView, DebugCpu, DebugError,
+    JagAudioView, JagBusView, JagCdView, JagDeviceCapture, JagLoadView, JagPortsView, JagProbeExt,
+    JagSaveDevice, JagSaveView, JagVideoRequest, JagVideoView, LastWriter, ListingLine, Location,
+    MemorySearchPage, MemorySearchRefinement, MemorySearchRequest, MemorySearchSummary, Probe,
     ProfilerView, Register, Rule, RuleAction, RuleId, RuleSelector, RuleTrigger, SourceId,
     StepUnit, Time,
 };
@@ -21,7 +22,10 @@ use super::{
     stops::{Step, covers},
     video_debug::Recorder,
 };
-use crate::{M68K, M68K_SPACE, debug::m68k_registers};
+use crate::{
+    M68K, M68K_SPACE,
+    debug::{byte_console::ByteConsole, m68k_registers, memory_search::Search},
+};
 
 /// Timing observation requires relaunching the Jaguar in Exact.
 pub const TIMING_DEBUGGER_REQUIRES_EXACT: &str =
@@ -169,6 +173,29 @@ impl Probe for JagSession {
         self.debug.active()
     }
 
+    fn kdebug_console(&self) -> Option<ConsoleView> {
+        self.system.jag_sends_text().then(|| {
+            self.console
+                .as_ref()
+                .map_or_else(ConsoleView::default, ByteConsole::view)
+        })
+    }
+
+    fn set_kdebug_console(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if !self.system.jag_sends_text() {
+            return Err(DebugError::Unavailable);
+        }
+        if self.console.is_some() != enabled {
+            self.console = enabled.then(ByteConsole::default);
+        }
+        Ok(())
+    }
+
+    fn clear_kdebug_console(&mut self) -> Result<(), DebugError> {
+        *self.console.as_mut().ok_or(DebugError::Unavailable)? = ByteConsole::default();
+        Ok(())
+    }
+
     fn rules(&self) -> Vec<(RuleId, Rule)> {
         self.debug.rules.clone()
     }
@@ -216,6 +243,46 @@ impl Probe for JagSession {
 
     fn editable_spaces(&self) -> Vec<AddressSpace> {
         Vec::new()
+    }
+
+    fn searchable_spaces(&self) -> Vec<AddressSpace> {
+        alloc::vec![DRAM]
+    }
+
+    fn memory_search_start(
+        &mut self,
+        request: MemorySearchRequest,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        if request.space != DRAM {
+            return Err(DebugError::InvalidTarget);
+        }
+        let search = Search::start(request, self.cut(), self.system.jag_dram())?;
+        let summary = search.summary();
+        self.debug.search = Some(search);
+        Ok(summary)
+    }
+
+    fn memory_search_refine(
+        &mut self,
+        refinement: MemorySearchRefinement,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        let cut = self.cut();
+        let search = self.debug.search.as_mut().ok_or(DebugError::Unavailable)?;
+        search.refine(refinement, cut, self.system.jag_dram())
+    }
+
+    fn memory_search_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<MemorySearchPage, DebugError> {
+        let search = self.debug.search.as_ref();
+        search.ok_or(DebugError::Unavailable)?.page(offset, limit)
+    }
+
+    fn memory_search_clear(&mut self) -> Result<(), DebugError> {
+        self.debug.search = None;
+        Ok(())
     }
 
     fn pause(&mut self) -> Result<Time, DebugError> {

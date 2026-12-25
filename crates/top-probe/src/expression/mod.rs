@@ -2,6 +2,7 @@
 //! Compile a debugger expression once and evaluate it against an immutable observation or cut.
 //! Language reference: `docs/debug-expressions.md`.
 pub mod a5200;
+pub mod a8;
 mod context;
 pub mod gb;
 pub mod lynx;
@@ -57,6 +58,7 @@ pub enum Selector {
     Snes(SnesCpu),
     Nes,
     A5200,
+    A8,
     A7800,
     Pcfx,
     Gba,
@@ -111,6 +113,7 @@ enum Op {
     SnesRegister(SnesCpu, &'static str),
     NesOperand(NesOperand),
     A5200Operand(a5200::Operand),
+    A8Operand(a8::Operand),
     PceOperand(pce::Operand),
     PcfxOperand(pcfx::Operand),
     GbaRegister(usize),
@@ -139,6 +142,7 @@ enum PeekSpace {
     Snes(SnesSpace),
     Nes(NesMemory),
     A5200,
+    A8,
     A7800(A7800Device),
     Pcfx { io: bool },
     Pce { physical: bool },
@@ -150,7 +154,7 @@ impl PeekSpace {
         match self {
             Self::Md(cpu) => cpu.mask(),
             Self::Snes(space) => space.mask(),
-            Self::A5200 => 0xffff,
+            Self::A5200 | Self::A8 => 0xffff,
             Self::Nes(_) | Self::A7800(_) | Self::Pcfx { .. } | Self::Pce { .. } | Self::Gba => {
                 u32::MAX
             }
@@ -258,6 +262,7 @@ impl Expression {
         self.eval(self.nodes.len() - 1, context, &mut budget)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn eval(
         &self,
         index: usize,
@@ -279,6 +284,12 @@ impl Expression {
             Op::SnesRegister(source, name) => ctx.snes_register(source, name).map_err(error),
             Op::A5200Operand(operand) => match ctx {
                 Context::A5200(ctx) => operand
+                    .read(*ctx)
+                    .ok_or_else(|| error(Unavailable::NotCaptured)),
+                _ => Err(error(Unavailable::WrongCpu)),
+            },
+            Op::A8Operand(operand) => match ctx {
+                Context::A8(ctx) => operand
                     .read(*ctx)
                     .ok_or_else(|| error(Unavailable::NotCaptured)),
                 _ => Err(error(Unavailable::WrongCpu)),
@@ -333,6 +344,12 @@ impl Expression {
                             Context::A5200(ctx) => {
                                 Ok((ctx.peek)(u16::try_from(address).map_err(|_| invalid())?))
                             }
+                            _ => Err(Unavailable::WrongCpu),
+                        },
+                        PeekSpace::A8 => match ctx {
+                            Context::A8(ctx) => Ok((ctx.sally.peek)(
+                                u16::try_from(address).map_err(|_| invalid())?,
+                            )),
                             _ => Err(Unavailable::WrongCpu),
                         },
                         PeekSpace::Pce { physical } => match ctx {

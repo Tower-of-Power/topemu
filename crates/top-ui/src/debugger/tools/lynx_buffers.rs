@@ -4,7 +4,10 @@
 //! and Mikey's palette. The snapshots come from the probe; this module only
 //! paints them.
 use egui::{Color32, ColorImage, ScrollArea, Sense, TextureHandle, TextureOptions, Ui};
-use top_host_api::{LYNX_BUF_HEIGHT, LYNX_BUF_WIDTH, LynxBufferView, LynxTrackedBuffer};
+use top_host_api::{
+    FamilyCommand, LYNX_BUF_HEIGHT, LYNX_BUF_WIDTH, LynxBufferFlipLog, LynxBufferView, LynxCommand,
+    LynxTrackedBuffer, WorkspaceCommand,
+};
 
 /// Screen pixels per buffer pixel.
 const ZOOM: f32 = 2.;
@@ -22,9 +25,73 @@ struct Slot {
     texture: Option<TextureHandle>,
 }
 
+const fn register(buffer: LynxTrackedBuffer) -> &'static str {
+    match buffer {
+        LynxTrackedBuffer::DispAdr => "DISPADR",
+        LynxTrackedBuffer::VidBas => "VIDBAS",
+        LynxTrackedBuffer::CollBas => "COLLBAS",
+    }
+}
+
+fn track(on: bool) -> WorkspaceCommand {
+    WorkspaceCommand::Family(FamilyCommand::Lynx(LynxCommand::BufferFlips(on)))
+}
+
+fn address(base: Option<u16>) -> String {
+    base.map_or_else(|| "----".to_owned(), |base| format!("${base:04X}"))
+}
+
+/// The kept moves of the three base registers, newest first.
+fn moves(ui: &mut Ui, log: &LynxBufferFlipLog) {
+    ui.add_space(6.);
+    ui.strong("Buffer moves");
+    for buffer in LynxTrackedBuffer::ALL {
+        let state = log.state_for(buffer);
+        ui.monospace(format!(
+            "{:<8} now {}  before {}  {} moves{}",
+            register(buffer),
+            address(state.current_base),
+            address(state.previous_base),
+            state.flip_count,
+            if state.flipped_last_frame {
+                "  moved on the last frame"
+            } else {
+                ""
+            }
+        ));
+    }
+    if log.dropped != 0 {
+        ui.weak(format!("{} older moves were not kept.", log.dropped));
+    }
+    for event in log.events.iter().rev().take(32) {
+        ui.monospace(format!(
+            "frame {:>8}  {:<8} ${:04X} -> ${:04X}",
+            event.frame,
+            register(event.buffer),
+            event.previous_base,
+            event.new_base
+        ));
+    }
+}
+
 impl Buffers {
-    /// `views` is in the order of [`LynxTrackedBuffer::ALL`].
-    pub(super) fn show(&mut self, ui: &mut Ui, views: &[Option<LynxBufferView>; 3]) {
+    /// `views` is in the order of [`LynxTrackedBuffer::ALL`]. `tracking` is
+    /// whether the base moves are tracked, where the probe can track them.
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        views: &[Option<LynxBufferView>; 3],
+        tracking: Option<bool>,
+        flips: Option<&LynxBufferFlipLog>,
+    ) -> Option<WorkspaceCommand> {
+        let command = tracking.and_then(|on| {
+            super::tracking(
+                ui,
+                on,
+                track,
+                WorkspaceCommand::Family(FamilyCommand::Lynx(LynxCommand::ClearBufferFlips)),
+            )
+        });
         ui.weak(
             "The three buffers at the current cut. Point at a pixel for its pen or collision number.",
         );
@@ -42,7 +109,11 @@ impl Buffers {
                 if let Some(view) = views.iter().flatten().find(|view| !view.is_collision) {
                     palette(ui, view);
                 }
+                if let Some(log) = flips {
+                    moves(ui, log);
+                }
             });
+        command
     }
 }
 

@@ -103,6 +103,36 @@ fn begin(rig: &Rig, field: u64) {
     assert_eq!(rig.entered.recv_timeout(TIMEOUT).unwrap(), field);
 }
 
+/// Run fields until one waits for its present, at `cost(field)` each. A field
+/// that makes up for a missed refresh runs without a picture. Returns the
+/// number of the first field that has not run.
+fn next_present(
+    rig: &mut Rig,
+    mut field: u64,
+    cost: &dyn Fn(u64) -> Duration,
+) -> (FramePacket, u64, u64) {
+    let started = std::time::Instant::now();
+    rig.script.send(cost(field)).unwrap();
+    field += 1;
+    loop {
+        if let Some((frame, Some(ticket))) = rig.frames.take_for_present() {
+            // The sound of the field is queued before the display moves on.
+            barrier(&rig.runtime);
+            return (frame, ticket, field);
+        }
+        if let Ok(entered) = rig.entered.try_recv() {
+            assert_eq!(entered, field);
+            rig.script.send(cost(field)).unwrap();
+            field += 1;
+        }
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "no present after field {field}"
+        );
+        std::thread::yield_now();
+    }
+}
+
 #[test]
 fn virtual_display_cadence_keeps_canonical_output_and_audio() {
     let mut baseline_60 = None;
@@ -206,8 +236,10 @@ fn virtual_display_cadence_keeps_canonical_output_and_audio() {
 }
 
 #[test]
-fn synchronized_misses_repeat_video_and_degrade_device_audio() {
-    for (skip_every, speed) in [(24, 0.94..0.98), (1, 0.49..0.51)] {
+fn a_host_too_slow_for_every_refresh_repeats_video_and_degrades_device_audio() {
+    // One field in 24 is late, but two of the others do not fit in one
+    // refresh. Or every field is late.
+    for (skip_every, other, speed) in [(24, 9, 0.94..0.98), (1, 2, 0.49..0.51)] {
         let mut rig = Rig::new();
         let refresh = ratio(60, 1);
         let mut display = Display {
@@ -225,7 +257,7 @@ fn synchronized_misses_repeat_video_and_degrade_device_audio() {
             let cost = if field % skip_every == 0 {
                 Duration::from_millis(18)
             } else {
-                EMULATE
+                Duration::from_millis(other)
             };
             rig.script.send(cost).unwrap();
             barrier(&rig.runtime);
@@ -243,6 +275,7 @@ fn synchronized_misses_repeat_video_and_degrade_device_audio() {
         assert_eq!(status.audio.band, AudioBand::PitchChanging, "{status:?}");
         assert!(status.audio.primed);
         assert!(speed.contains(&status.speed), "{status:?}");
+        assert_eq!(status.pictures.refresh.made_up, 0, "{status:?}");
         assert_eq!(display.shown, FIELDS);
         assert_eq!(display.blank, FIELDS + FIELDS.div_ceil(skip_every));
         assert_eq!(display.repeated, (FIELDS - 1) / skip_every);
@@ -272,26 +305,25 @@ fn a_late_present_leaves_the_audio_band_alone_at_both_device_rates() {
         rig.runtime.set_vsync(Some(refresh)).unwrap();
         rig.command(Command::Resume);
         begin(&rig, 0);
-        for field in 0..FIELDS {
-            let start = rig.clock.now();
-            let cost = if field == 75 {
-                Duration::from_millis(18)
-            } else {
-                EMULATE
-            };
-            rig.script.send(cost).unwrap();
-            barrier(&rig.runtime);
+        let cost = |field| Duration::from_millis(if field == 75 { 18 } else { 2 });
+        let mut field = 0;
+        while field < FIELDS {
+            let (frame, ticket, next) = next_present(&mut rig, field, &cost);
             let status = rig.runtime.status();
             assert_eq!(status.audio.band, AudioBand::Dynamic, "{status:?}");
-            let (frame, ticket) = rig.frames.take_for_present().unwrap();
+            let done = rig.clock.now() + COMPOSE;
             rig.clock
-                .wait_until(display.present(start + cost + COMPOSE, interval, &frame));
+                .wait_until(display.present(done, interval, &frame));
             rig.runtime
-                .presented(ticket.unwrap(), PresentFeedback::default())
+                .presented(ticket, PresentFeedback::default())
                 .unwrap();
-            begin(&rig, field + 1);
+            field = next;
+            begin(&rig, field);
         }
         let status = rig.runtime.status();
+        // At 120 Hz the late field missed half a field, which is not paid.
+        let refresh = status.pictures.refresh;
+        assert_eq!((refresh.missed, refresh.made_up), (1, u64::from(hz == 60)));
         assert!(status.audio.primed);
         assert_eq!(status.audio.underruns, 0);
     }
@@ -630,9 +662,10 @@ impl Stamped {
             false,
         );
         if measured {
-            rig.runtime
-                .set_diagnostic_sink(Some(Box::new(|_, _| {})))
-                .unwrap();
+            // Not a diagnostic sink: a parked driver wakes for its health
+            // report, and the virtual clock would jump to that deadline.
+            let sink = crate::performance::recording::Sink::discarding();
+            rig.command(Command::RecordPerformance(Some(sink)));
         }
         rig
     }
@@ -766,4 +799,254 @@ fn a_change_from_before_a_game_started_is_never_its_input() {
     }
     assert!(rig.frames.take_for_present().is_some());
     assert_eq!(rig.frames.input.unwrap().change.unwrap().sequence, 2);
+}
+
+#[test]
+fn a_change_read_before_a_pause_or_a_load_is_never_reported_after_it() {
+    let host = Stamped::default();
+    let mut rig = host.rig(true);
+    rig.command(Command::Resume);
+    begin(&rig, 0);
+
+    // Read while the last field before the pause runs, so none latched it.
+    let now = rig.clock.now();
+    host.publish(1, now, now);
+    rig.runtime.send(2, Command::Pause).unwrap();
+    rig.script.send(EMULATE).unwrap();
+    rig.reply(2);
+    rig.clock.advance(Duration::from_secs(10));
+    rig.command(Command::Resume);
+    begin(&rig, 1);
+    rig.script.send(EMULATE).unwrap();
+    begin(&rig, 2);
+    assert!(rig.frames.take_for_present().is_some());
+    let shown = rig.frames.input.unwrap();
+    assert_eq!((shown.publication, shown.change), (1, None));
+
+    let now = rig.clock.now();
+    host.publish(2, now, now);
+    for field in 2..4 {
+        rig.script.send(EMULATE).unwrap();
+        begin(&rig, field + 1);
+    }
+    assert!(rig.frames.take_for_present().is_some());
+    let shown = rig.frames.input.unwrap();
+    assert_eq!(shown.change.unwrap().sequence, 2, "playback goes on");
+
+    let now = rig.clock.now();
+    host.publish(3, now, now);
+    rig.runtime
+        .send(3, Command::Load(2_u64.to_be_bytes().to_vec()))
+        .unwrap();
+    rig.script.send(EMULATE).unwrap();
+    rig.reply(3);
+    begin(&rig, 2);
+    rig.script.send(EMULATE).unwrap();
+    begin(&rig, 3);
+    assert!(rig.frames.take_for_present().is_some());
+    let shown = rig.frames.input.unwrap();
+    assert_eq!((shown.publication, shown.change), (3, None));
+}
+
+/// A device that pulls 1024 frames at a time, as the reference Mac does, at
+/// `rate` frames per second against a nominal 48 kHz.
+struct Pulls {
+    rate: u64,
+    output: Option<AudioOutput>,
+    pulled: u64,
+}
+
+impl AudioDevice for Pulls {
+    fn sample_rate(&self) -> std::num::NonZeroU32 {
+        48_000.try_into().unwrap()
+    }
+    fn buffer_frames(&self) -> Option<u32> {
+        Some(1024)
+    }
+    fn start(&mut self, output: AudioOutput) {
+        self.output = Some(output);
+    }
+    fn poll(&mut self, now: Duration) {
+        let due = now.as_nanos() * u128::from(self.rate) / 1_000_000_000;
+        while u128::from(self.pulled) + 1024 <= due {
+            self.pulled += 1024;
+            if let Some(output) = &mut self.output {
+                output.pull(&mut [[0; 2]; 1024]);
+            }
+        }
+    }
+}
+
+/// What a run on a virtual display that misses refreshes gave.
+struct Played {
+    status: Status,
+    blanks: u64,
+    fields: u64,
+    /// Presents at which the status reported a pitch change.
+    reported: u64,
+    digests: Vec<u64>,
+}
+
+/// Play `presents` pictures at 60 fields per second on a display of `refresh`.
+/// After the picture of each `(present, count)` that `miss` gives, `count`
+/// refreshes go by unused.
+fn play(
+    refresh: Ratio,
+    device_rate: u64,
+    presents: u64,
+    cost: Duration,
+    miss: &dyn Fn(u64) -> u64,
+) -> Played {
+    let mut rig = Rig::with(
+        RuntimeOptions {
+            audio_device: Box::new(Pulls {
+                rate: device_rate,
+                output: None,
+                pulled: 0,
+            }),
+            ..RuntimeOptions::default()
+        },
+        false,
+    );
+    rig.runtime.set_vsync(Some(refresh)).unwrap();
+    rig.command(Command::Resume);
+    begin(&rig, 0);
+    let interval = vsync_interval(CAPS, refresh, ratio(60, 1), false).unwrap();
+    let (mut field, mut blanks, mut reported) = (0, 0, 0);
+    for present in 0..presents {
+        let (_, ticket, next) = next_present(&mut rig, field, &|_| cost);
+        field = next;
+        blanks += u64::from(interval.get()) + miss(present);
+        let at = blanks * 1_000_000_000 * refresh.denominator.get() / refresh.numerator;
+        rig.clock.wait_until(Duration::from_nanos(at));
+        reported += u64::from(rig.runtime.status().audio.band != AudioBand::Dynamic);
+        rig.runtime
+            .presented(ticket, PresentFeedback::default())
+            .unwrap();
+        begin(&rig, field);
+    }
+    let digests = rig.digests.lock().unwrap().clone();
+    Played {
+        status: rig.runtime.status(),
+        blanks,
+        fields: field,
+        reported,
+        digests,
+    }
+}
+
+/// Once every `every` presents, one refresh is missed.
+fn one_in(every: u64) -> impl Fn(u64) -> u64 {
+    move |present| u64::from(present % every == every / 2)
+}
+
+/// Issue #4284: a console at 60.0988 fields per second on a 60 Hz display that
+/// misses a refresh now and then. The ratio of the two rates is kept here with
+/// a slower display, and the second one stands for a console at 59.92.
+#[test]
+fn missed_refreshes_are_made_up_and_the_pitch_stays() {
+    for refresh in [ratio(59_901, 1000), ratio(60_078, 1000)] {
+        for every in [600, 120] {
+            let run = play(refresh, 48_000, 3600, EMULATE, &one_in(every));
+            let status = &run.status;
+            let shown = status.pictures.refresh;
+            assert_eq!(shown.missed, 3600 / every, "{status:?}");
+            assert_eq!(shown.dropped, 0, "{status:?}");
+            assert_eq!(shown.made_up, shown.missed, "{status:?}");
+            assert_eq!(run.fields, run.blanks, "{status:?}");
+            assert_eq!(run.reported, 0, "{refresh:?}, one in {every}: {status:?}");
+            assert_eq!(status.audio.underruns, 0, "{status:?}");
+            assert_eq!(status.pacing, PacingMode::Vsync);
+            // The guest runs the same fields as without a miss.
+            let fields = run.digests.len();
+            let steady = play(refresh, 48_000, run.fields, EMULATE, &|_| 0);
+            assert_eq!(steady.status.pictures.refresh.made_up, 0);
+            assert_eq!(run.digests, steady.digests[..fields]);
+        }
+    }
+}
+
+#[test]
+fn a_host_that_cannot_run_two_fields_in_a_refresh_does_not_try() {
+    let cost = Duration::from_millis(9);
+    let run = play(ratio(59_901, 1000), 48_000, 3600, cost, &one_in(120));
+    let shown = run.status.pictures.refresh;
+    assert_eq!((shown.missed, shown.made_up), (30, 0));
+    assert_eq!(run.fields, 3600);
+    assert!(run.reported > 0, "the audio follows the loss");
+}
+
+#[test]
+fn a_stall_is_given_up_and_never_becomes_a_burst() {
+    // Three fields are still made up, one per present. Four are not.
+    for (stall, made_up, dropped) in [(3, 3, 0), (4, 0, 4), (200, 0, 200)] {
+        let miss = move |present| if present == 300 { stall } else { 0 };
+        let run = play(ratio(60, 1), 48_000, 600, EMULATE, &miss);
+        let shown = run.status.pictures.refresh;
+        assert_eq!(
+            (shown.missed, shown.made_up, shown.dropped),
+            (stall, made_up, dropped)
+        );
+        assert_eq!(run.fields, 600 + made_up);
+        assert_eq!(run.status.pacing, PacingMode::Vsync);
+    }
+}
+
+#[test]
+fn at_two_refreshes_per_field_the_debt_is_counted_in_fields() {
+    let run = play(ratio(120, 1), 48_000, 1200, EMULATE, &one_in(100));
+    let shown = run.status.pictures.refresh;
+    assert_eq!(shown.missed, 12);
+    assert_eq!(shown.made_up, 6, "{shown:?}");
+    assert_eq!(run.reported, 0);
+}
+
+#[test]
+fn a_pause_forgets_the_debt() {
+    let mut rig = Rig::new();
+    rig.runtime.set_vsync(Some(ratio(60, 1))).unwrap();
+    rig.command(Command::Resume);
+    begin(&rig, 0);
+    let period = Duration::from_nanos(1_000_000_000 / 60);
+    for field in 0..20 {
+        let (_, ticket, next) = next_present(&mut rig, field, &|_| EMULATE);
+        assert_eq!(next, field + 1);
+        // The last present misses a refresh, and the pause is already sent.
+        let refreshes = if field == 19 { 2 } else { 1 };
+        rig.clock.advance(
+            (period * refreshes)
+                .checked_sub(EMULATE)
+                .expect("a field is longer than its emulation"),
+        );
+        if field == 19 {
+            rig.runtime.send(2, Command::Pause).unwrap();
+            rig.reply(2);
+        }
+        rig.runtime
+            .presented(ticket, PresentFeedback::default())
+            .unwrap();
+        if field < 19 {
+            begin(&rig, field + 1);
+        }
+    }
+    rig.command(Command::Resume);
+    begin(&rig, 20);
+    let (_, _, next) = next_present(&mut rig, 20, &|_| EMULATE);
+    assert_eq!(next, 21, "no field was made up");
+    assert_eq!(rig.runtime.status().pictures.refresh.made_up, 0);
+}
+
+/// A device clock that is 0.3 % fast, issue #4284. No refresh is missed, so
+/// nothing is made up, and no device period runs dry. The queue still drains
+/// far enough for the law to follow the device now and then, so the status
+/// does report a pitch change for part of the time. That is a limit of the
+/// audio law, kept here on record and not a wish.
+#[test]
+fn a_fast_device_clock_never_runs_dry_but_is_reported_part_of_the_time() {
+    let run = play(ratio(59_901, 1000), 48_144, 3600, EMULATE, &|_| 0);
+    println!("reported at {} of 3600 presents", run.reported);
+    assert_eq!(run.status.pictures.refresh.missed, 0);
+    assert_eq!(run.status.pictures.refresh.made_up, 0);
+    assert_eq!(run.status.audio.underruns, 0);
+    assert!((1..3600).contains(&run.reported), "{}", run.reported);
 }

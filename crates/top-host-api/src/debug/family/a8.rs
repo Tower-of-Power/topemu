@@ -1,27 +1,159 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Debugger extension of the Atari XEGS.
 
-use crate::{DebugError, Probe};
+use alloc::vec::Vec;
+
+use crate::{DebugError, LastWriter, Probe, Time};
 
 /// Debugger methods of the Atari XEGS.
-pub trait A8ProbeExt: Probe {}
+pub trait A8ProbeExt: Probe {
+    /// The PIA and the memory map at the current cut. Reading it acknowledges
+    /// no interrupt and strobes no mapper.
+    ///
+    /// # Errors
+    /// `Refused` while the debugger is not admitted.
+    fn a8_system(&self) -> Result<A8SystemView, DebugError>;
+
+    /// Whether guest-fault tracking is enabled.
+    fn a8_faults_tracking(&self) -> bool;
+
+    /// Start or stop tracking. Stopping drops the findings.
+    ///
+    /// # Errors
+    /// `Refused` while the debugger is not admitted.
+    fn set_a8_faults(&mut self, enabled: bool) -> Result<(), DebugError>;
+
+    /// The findings since tracking started or the list was cleared.
+    ///
+    /// # Errors
+    /// `Refused` while the debugger is not admitted. `Unavailable` while tracking is off.
+    fn a8_faults_view(&self) -> Result<A8FaultsView, DebugError>;
+
+    /// Clear the findings and continue tracking.
+    ///
+    /// # Errors
+    /// `Refused` while the debugger is not admitted. `Unavailable` while tracking is off.
+    fn clear_a8_faults(&mut self) -> Result<(), DebugError>;
+}
+
+/// A guest-fault rule of the Atari XEGS.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum A8FaultKind {
+    FirmwareRomWrite,
+    EmptyCartridgeWrite,
+    Jam,
+}
+
+impl A8FaultKind {
+    /// Stable identifier for a copied diagnostic.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::FirmwareRomWrite => "a8-firmware-rom-write",
+            Self::EmptyCartridgeWrite => "a8-empty-cartridge-write",
+            Self::Jam => "a8-jam",
+        }
+    }
+}
+
+/// One rule's finding, keeping the details of its first occurrence.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct A8Finding {
+    pub kind: A8FaultKind,
+    pub first: Time,
+    pub last: Time,
+    pub count: u64,
+    pub pc: Option<u16>,
+    pub address: u16,
+    pub value: u8,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct A8FaultsView {
+    pub found: Vec<A8Finding>,
+}
+
+/// The PIA and the memory map PORTB and the cartridge select.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct A8SystemView {
+    /// Port A, then port B.
+    pub pia: [A8PiaPort; 2],
+    /// PORTB as the memory mapper senses it. An input pin reads high.
+    pub mapping: u8,
+    /// The last write to `$D301`, whether it reached the output latch or the
+    /// direction register. `None` while last-writer tracking is off.
+    pub portb_writer: Option<LastWriter>,
+    /// The whole address space in order. SALLY and ANTIC share this map.
+    pub ranges: Vec<A8MapRange>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct A8PiaPort {
+    /// What a read of the port address returns now. Bit 2 of `control` clear
+    /// selects the direction register instead of the pins.
+    pub read: u8,
+    /// The output latch.
+    pub output: u8,
+    /// Data direction. A set bit is an output.
+    pub direction: u8,
+    pub control: u8,
+    pub irq: bool,
+}
+
+/// Contiguous addresses that reach one storage.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct A8MapRange {
+    pub first: u16,
+    pub last: u16,
+    pub storage: A8Storage,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum A8Storage {
+    Ram,
+    Os,
+    SelfTest,
+    Basic,
+    Game,
+    /// Cartridge ROM. No bank when the unit drives no single byte of its ROM.
+    Cartridge {
+        bank: Option<u8>,
+    },
+    /// The mapper strobes at `$D500–D5FF`.
+    CartridgeControl,
+    Gtia,
+    Pokey,
+    Pia,
+    Antic,
+    Expansion,
+}
 
 /// Debugger commands of the Atari XEGS.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum A8Command {}
+pub enum A8Command {
+    /// Start or stop guest-fault tracking.
+    Faults(bool),
+    /// Clear the current findings.
+    ClearFaults,
+}
 
 impl A8Command {
     /// Whether the command is admitted only at a stable pause.
     #[must_use]
     pub const fn requires_pause(&self) -> bool {
-        match *self {}
+        match self {
+            Self::Faults(_) | Self::ClearFaults => false,
+        }
     }
 
     /// Apply the command to a session that implements the extension.
     ///
     /// # Errors
     /// Forwards the session's debugger admission errors.
-    pub fn apply(self, _probe: &mut dyn A8ProbeExt) -> Result<(), DebugError> {
-        match self {}
+    pub fn apply(self, probe: &mut dyn A8ProbeExt) -> Result<(), DebugError> {
+        match self {
+            Self::Faults(enabled) => probe.set_a8_faults(enabled),
+            Self::ClearFaults => probe.clear_a8_faults(),
+        }
     }
 }

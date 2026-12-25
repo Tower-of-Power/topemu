@@ -149,7 +149,7 @@
 //!           23:16 reserved, 15:6 row count minus 1, 5 reserved,
 //!           4 LINEAR (uncoded), 3 REP8, 2:0 BPP.
 //! BPP       001 1bpp, 010 2bpp, 011 4bpp, 100 6bpp, 101 8bpp, 110 16bpp.
-//!           000 and 111 reserved. LINEAR is defined for 8 and 16.
+//!           000 decodes as 1bpp (note 6). 111 reserved. LINEAR is defined for 8 and 16.
 //! PRE1      31:24 word stride minus 2 for 1/2/4/6bpp, or 25:16 for 8/16.
 //!           Zero unused stride bits. 15 reserved, 14 NOSWAP, 13:12 TLLSB
 //!           (same encoding as IPNLSB), 11 LRFORM, 10:0 width minus 1.
@@ -441,7 +441,14 @@
 //!    for 1/2/4/6-or-more bpp. Opera loads 2/4/16/32 halfwords at
 //!    palette index zero, always replicates linear 8 components and
 //!    uses AMV code 1 for formats without AMV. Confirm the low-depth
-//!    load span and reserved encodings under U-1030. \[2]\[4]\[7]
+//!    load span and reserved encodings under U-1030.
+//!    Depth code 0 is not a no-op (`medium`). The manual lists it as
+//!    reserved, but the patent loads the same four palette words for
+//!    codes 0, 1 and 2 \[19], and Opera decodes it as 1 bpp. A retail
+//!    title (track SHA-1 `4ed5d08eada0daed27c631fb75227eaf1918444d`)
+//!    clears its screens with one code 0 sample stretched to 320 x 240. MAME calls the code illegal and draws nothing
+//!    (`3do_madam.cpp:1202,1810–1811`), so that title keeps leftovers
+//!    under that reading. Do not restore the no-op. \[2]\[4]\[7]\[8]
 //!
 //! 7. **PIXC math (official normal modes).** POVER selects the control
 //!    half using the rules in the table. Each color channel uses 1S and
@@ -1200,7 +1207,7 @@
 //!    `src/mame/misc/3do.cpp:154–167,364–405,428–475,538–540,577–607`,
 //!    `src/mame/misc/3do_m.cpp:144–214` (SVF/SPORT, CBR 169–171,211–212),
 //!    `src/mame/misc/3do_madam.h:40–42,110–145`,
-//!    `src/mame/misc/3do_madam.cpp:62–63,123–456,468–595,605–733,744–785,789–1369,2359–2477` (CEL 789–1369, matrix 2362–2477),
+//!    `src/mame/misc/3do_madam.cpp:62–63,123–456,468–595,605–733,744–785,789–1369,1808–1826,2359–2477` (CEL 789–1369, format table 1808–1826, matrix 2362–2477),
 //!    and `src/mame/misc/3do_amy.cpp:39–167`.
 //! 9. Opera at the same pin, `libopera/opera_vdlp.c:27–201,254–400,646–795,826–895`,
 //!    `libopera/opera_region.c:6–68`, `libopera/opera_timing.h:4–8`,
@@ -1253,8 +1260,12 @@
 //!     `src/libs/operamath/OperamathRelease.doc`,
 //!     `src/libs/operamath/includes/operamath.h:96–105`,
 //!     and `src/dipir/dipirutils.c:43–83`. Official vendor source.
+//! 19. The 3DO Company, [WO1994010642A1, spryte engine and its control
+//!     blocks](https://patents.google.com/patent/WO1994010642A1/en), the
+//!     description of the PIP load ("four PIP words will be loaded for
+//!     BPP = 0, 1 or 2"). Patent describes design intent.
 //!
-//! **Provenance and separation.** Research consulted public copies of
+//! **Provenance.** Research consulted public copies of
 //! vendor manuals, SDK documentation, patents, Portfolio vendor sources,
 //! and the pinned Opera and MAME source listed above. Source inspection
 //! only, with no emulator runs or console measurements. FreeDO/4DO and
@@ -1263,7 +1274,7 @@
 //! cold-boot POST update, the `U-1039` SPORT/SVF/`ABORT`/`PRIV` update,
 //! the `U-1070` PBUS channel-8 timing/DMA update, and the Need for Speed
 //! Matrix/CEL audit) read pinned Opera, MAME, and Portfolio
-//! source and will **not implement** MADAM, board memory decode, PBUS DMA,
+//! source. They may also implement the MADAM, board memory decode, PBUS DMA,
 //! CEL, matrix, or VDLP behaviour covered here. Implementation proceeds
 //! from this spec and project tests under the clean-room policy.
 
@@ -1294,9 +1305,9 @@ pub use cel::{
     CEL_PACKED_TRANSPARENT_PKT_B_TICKS, CEL_PIXEL_READ_B_TICKS, CEL_PIXEL_WRITE_B_TICKS,
     CEL_TRANSPARENT_B_TICKS, CelCommitOutcome, CelCornerEngineMode, CelDraw, CelEndRecord,
     CelFbRead, CelFetchRecord, CelFetchWord, CelPacketMode, CelPhase, CelPixelCommit, CelRmwState,
-    CelSnapshot, CelTimingPolicy, FAST_CEL_CCB_FETCH_B_TICKS, FAST_CEL_PIXEL_READ_B_TICKS,
-    MAX_CEL_DELAY_B_TICKS, MAX_CEL_FETCH_WORDS, PRIV_CEL_ARITH, PRIV_CEL_RANGE, ccb_flags,
-    cel_corner_engine_mode, cel_ctl0, cel_status, decode_regctl0_width,
+    CelRun, CelSnapshot, CelTimingPolicy, CelWindow, FAST_CEL_CCB_FETCH_B_TICKS,
+    FAST_CEL_PIXEL_READ_B_TICKS, MAX_CEL_DELAY_B_TICKS, MAX_CEL_FETCH_WORDS, PRIV_CEL_ARITH,
+    PRIV_CEL_RANGE, ccb_flags, cel_corner_engine_mode, cel_ctl0, cel_status, decode_regctl0_width,
 };
 pub use matrix::{
     MATRIX_BIGNUM_NEG, MATRIX_BIGNUM_POS, MAX_MATRIX_DELAY_B_TICKS, MatrixPhase, MatrixSnapshot,
@@ -1331,6 +1342,10 @@ pub const WINDOW_SIZE: u32 = 0x800;
 pub struct Madam {
     state: MadamState,
     cel_timing: CelTimingPolicy,
+    /// Whether the CEL shape may have changed since the engine took up its
+    /// current quad. Only saves work, so no state holds it: a loaded machine
+    /// starts with `true`.
+    shape_moved: bool,
 }
 
 impl Madam {
@@ -1349,6 +1364,7 @@ impl Madam {
         Self {
             state: MadamState::power_on(revision),
             cel_timing,
+            shape_moved: false,
         }
     }
 
@@ -1383,7 +1399,11 @@ impl Madam {
         cel_timing: CelTimingPolicy,
     ) -> Result<Self, StateError> {
         state.validate()?;
-        Ok(Self { state, cel_timing })
+        Ok(Self {
+            state,
+            cel_timing,
+            shape_moved: true,
+        })
     }
 
     /// Replaces the chip state after validation.
@@ -1394,6 +1414,7 @@ impl Madam {
     pub fn load_state(&mut self, state: MadamState) -> Result<(), StateError> {
         state.validate()?;
         self.state = state;
+        self.shape_moved = true;
         Ok(())
     }
 

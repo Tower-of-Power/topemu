@@ -2273,6 +2273,12 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
         debug_assert_eq!(PBC, board.pbc);
         // Restores/policy changes and explicitly invalidated out-of-runtime
         // writes may require repair. Ordinary effects retain their grant class.
+        if cold {
+            // The class says which object answers a pending cycle, and that
+            // depends on the attached devices: only the fast Mega CD path
+            // reads the BIOS as a linear ROM.
+            board.grant_classes = [None; N];
+        }
         if cold || board.schedule_dirty != 0 {
             // Older images can carry a board wait after the CPU has already
             // left reset (reference 251). Preserve the image at load and repair it
@@ -2283,7 +2289,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
             if board.state.awaiting_release[1] && !island.sound.held_in_reset() {
                 board.state.awaiting_release[1] = false;
             }
-            // A state restore clears the derived classes. Rebuild only the
+            // A restore or policy change clears the derived classes. Rebuild the
             // live CPU grants; ordinary run cuts keep the original class.
             let responses = DeviceResponses::<_, N, PBC>(&mut *extension);
             for i in 0..2 {

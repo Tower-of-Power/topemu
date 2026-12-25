@@ -52,7 +52,10 @@ use top_sm83::{Completion, Dormant, Effect, Inputs, Kind, Proposal, Registers, S
 use top_state::{
     MachineIdentity, MemBlock, MemClass, MemId, Slot, StateError, Stateful, Synced, file::PowerOn,
 };
-use top_time::{DomainId, GbTimebase, Time};
+use top_time::{
+    DomainId, GbTimebase, Time,
+    civil::{CivilTime, ClockAct},
+};
 
 use crate::{
     Composition, Exec, Execution, Inspect, MachineOwner, Play, Resource, ResourceTable, Rewind,
@@ -813,15 +816,11 @@ impl GbExt for System<Gb> {
         )
     }
 
-    fn gb_import_durable(
-        &mut self,
-        data: &[u8],
-        host_epoch: Option<u64>,
-    ) -> Result<DurableImport, CartError> {
+    fn gb_import_durable(&mut self, data: &[u8]) -> Result<DurableImport, CartError> {
         if self.cut() != Time::gb(0) || self.state().canonical().is_err() {
             return Err(CartError::InvalidImportCut);
         }
-        seed_cart(self, |cart| cart.import_durable(data, host_epoch))
+        seed_cart(self, |cart| cart.import_durable(data))
     }
 
     fn gb_import_sram(&mut self, data: &[u8]) -> Result<SramImport, CartError> {
@@ -829,6 +828,14 @@ impl GbExt for System<Gb> {
             return Err(CartError::InvalidImportCut);
         }
         Ok(seed_cart(self, |cart| cart.import_sram(data)))
+    }
+
+    fn gb_set_rtc_date(&mut self, date: CivilTime) -> Result<(), CartError> {
+        if self.cut() != Time::gb(0) || self.state().canonical().is_err() {
+            return Err(CartError::InvalidRtcCut);
+        }
+        seed_cart(self, |cart| cart.set_rtc_date(date));
+        Ok(())
     }
 
     fn gb_set_rtc_start(&mut self, start: RtcSnapshot) -> Result<(), CartError> {
@@ -847,6 +854,18 @@ impl GbExt for System<Gb> {
         }
         seed_cart(self, |cart| cart.advance_rtc_offline(elapsed_seconds));
         Ok(())
+    }
+
+    fn gb_change_clock(&mut self, act: ClockAct) -> Result<(), SubmitError> {
+        self.access(&KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |m| {
+                m.cart
+                    .change_clock(act)
+                    .then_some(())
+                    .ok_or(SubmitError::Invalid)
+            },
+        )
     }
 
     fn gb_confirm_saved(&mut self, generation: u64) -> bool {
@@ -1460,6 +1479,16 @@ impl<S: FrameSink> FrameSink for StandaloneOutput<'_, S> {
         self.0.span(span, codes);
     }
 
+    fn view_span(
+        &mut self,
+        view: top_bus::av::ViewId,
+        origin: u64,
+        span: top_bus::av::Span,
+        codes: &[top_bus::av::PixelCode],
+    ) {
+        self.0.view_span(view, origin, span, codes);
+    }
+
     fn pcm(&mut self, batch: PcmBatch<'_>) {
         self.0.pcm(batch);
     }
@@ -1543,6 +1572,17 @@ impl<O: GbOutput> FrameSink for PixelBatcher<'_, O> {
         self.buf[self.len] = c[0];
         self.len += 1;
         self.next_at = s.start.saturating_add(4);
+    }
+
+    fn view_span(
+        &mut self,
+        view: top_bus::av::ViewId,
+        origin: u64,
+        span: top_bus::av::Span,
+        codes: &[top_bus::av::PixelCode],
+    ) {
+        self.flush();
+        self.inner.view_span(view, origin, span, codes);
     }
 
     #[inline]

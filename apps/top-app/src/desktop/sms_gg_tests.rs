@@ -62,7 +62,7 @@ fn opening_an_archive_of_several_games_names_the_one_that_started() {
     sms_zip(&single, &[("only.sms", &first)]);
 
     app.open(&pack).unwrap();
-    let source = game(&mut app).source.clone();
+    let source = game(&mut app).locator.file().unwrap().clone();
     let notice = top_i18n::t!("shell-notice-archive-first", title = source.title());
     let shown = app.notice.take().map(|(text, _)| text);
     assert_eq!(shown.as_ref(), Some(&notice));
@@ -71,7 +71,7 @@ fn opening_an_archive_of_several_games_names_the_one_that_started() {
     app.open_source(&source).unwrap();
     assert_ne!(app.notice.take().map(|(text, _)| text), Some(notice));
     app.open(&single).unwrap();
-    let title = game(&mut app).source.title();
+    let title = game(&mut app).locator.file().unwrap().title();
     let notice = top_i18n::t!("shell-notice-archive-first", title = title);
     assert_ne!(app.notice.take().map(|(text, _)| text), Some(notice));
     app.close().unwrap();
@@ -145,19 +145,26 @@ fn eight_bit_archive_scan_and_open_keep_the_member_and_system() {
         .0
         .clone();
     app.open_source(&source).unwrap();
-    assert_eq!(game(&mut app).source, source);
+    assert_eq!(game(&mut app).locator.file(), Some(&source));
     assert_eq!(game(&mut app).key, game_key(&gg));
     assert_eq!(game(&mut app).family, Family::GameGear);
     app.open(&pack).unwrap();
     assert_eq!(
-        game(&mut app).source.member.as_ref().unwrap().name(),
+        game(&mut app)
+            .locator
+            .file()
+            .unwrap()
+            .member
+            .as_ref()
+            .unwrap()
+            .name(),
         "first.sms"
     );
     assert_eq!(game(&mut app).key, game_key(&sms));
     assert_eq!(game(&mut app).family, Family::MasterSystem);
     let source = &listed.iter().find(|(_, family)| *family == Some(Family::Sc3000)).unwrap().0;
     app.open_source(source).unwrap();
-    assert_eq!(game(&mut app).source, *source);
+    assert_eq!(game(&mut app).locator.file(), Some(source));
     assert_eq!(game(&mut app).key, game_key(&sc));
     assert_eq!(game(&mut app).family, Family::Sc3000);
     app.close().unwrap();
@@ -833,6 +840,37 @@ fn native_debugger_and_vdp_panes_refresh_without_touching_the_machine() {
 }
 
 #[test]
+fn handheld_link_actions_are_inside_the_game_menu() {
+    let scratch = Scratch::new("handheld-link-menu");
+    let mut app = desktop(&scratch.0);
+    let mut time = app.clock.now().as_secs_f64();
+    let tree = sms_ui(&mut app, &mut time, vec![], None);
+    assert!(!tree.nodes.iter().any(|(_, node)| {
+        [node.label(), node.value()]
+            .into_iter()
+            .flatten()
+            .any(|text| {
+                matches!(
+                    text,
+                    "Link Game Boys…" | "Link Atari Lynxes…" | "Link Game Boy Advances…"
+                )
+            })
+    }));
+    sms_ui(&mut app, &mut time, sms_ui_click(&tree, "Game"), None);
+    let tree = sms_ui(&mut app, &mut time, vec![], None);
+    sms_ui(
+        &mut app,
+        &mut time,
+        sms_ui_click(&tree, "Link consoles"),
+        None,
+    );
+    let tree = sms_ui(&mut app, &mut time, vec![], None);
+    for console in ["Game Boy", "Atari Lynx", "Game Boy Advance"] {
+        sms_ui_click(&tree, console);
+    }
+}
+
+#[test]
 fn gg_link_picker_cancels_and_refuses_without_replacing_the_running_game() {
     let scratch = Scratch::new("gg-link-picker");
     let mut app = desktop(&scratch.0.join("config"));
@@ -846,6 +884,13 @@ fn gg_link_picker_cancels_and_refuses_without_replacing_the_running_game() {
     let mut time = app.clock.now().as_secs_f64();
     let tree = sms_ui(&mut app, &mut time, vec![], None);
     sms_ui(&mut app, &mut time, sms_ui_click(&tree, "Game"), None);
+    let tree = sms_ui(&mut app, &mut time, vec![], None);
+    sms_ui(
+        &mut app,
+        &mut time,
+        sms_ui_click(&tree, "Link consoles"),
+        None,
+    );
     let tree = sms_ui(&mut app, &mut time, vec![], None);
     let (_, output, _) = app.layout(
         top_ui::UiInput {

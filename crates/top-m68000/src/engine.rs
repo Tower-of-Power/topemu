@@ -249,6 +249,8 @@
 //! [U-0091]: archived source
 #![allow(clippy::cast_possible_truncation)]
 
+use core::marker::PhantomData;
+
 use top_bus::{
     Access, Bus, CycleKind, CycleReq, CycleStatus, Finish, InputKind, Limit, Master, ProbeEvent,
     Received, SampleAt, SampleState, Sampled, Size as BusSize, Stop,
@@ -256,13 +258,13 @@ use top_bus::{
 use top_state::{MemBlock, StateError, Stateful};
 use top_time::Time;
 
+use crate::profile::Condition;
 use crate::state::{
     Completed, INACTIVE_COND, Position, RunState, SR_MASK, SUPERVISOR, Store, TRACE,
 };
 use crate::{
-    Act, BusErrorTarget, Cond, Config, DECODE, EDGE_LIST, ENTRIES, EXCEPTIONS, Entry, Exit,
-    FunctionCode, Inputs, Kind, MICRO_OPS, NODE_EDGES, Registers, Scalars, Span, Target,
-    TransferSize, Uop, UopFlags,
+    Act, BusErrorTarget, Config, Entry, Exit, FunctionCode, Inputs, Kind, MICRO_OPS, Mc68000,
+    Profile, Registers, Scalars, Span, Target, TransferSize, Uop, UopFlags,
 };
 
 /// One architectural register a debugger poke may name (§4.1). `Ird`,
@@ -293,7 +295,7 @@ pub enum DebugPokeError {
 }
 
 #[derive(Clone, Copy)]
-enum AddrSource {
+pub enum AddrSource {
     Latch,
     Au,
     Target,
@@ -301,7 +303,7 @@ enum AddrSource {
 }
 
 #[derive(Clone, Copy)]
-struct RequestTemplate {
+pub struct RequestTemplate {
     kind: CycleKind,
     size: BusSize,
     fc: [u8; 2],
@@ -310,7 +312,7 @@ struct RequestTemplate {
 }
 
 impl RequestTemplate {
-    const fn new(uop: Uop) -> Option<Self> {
+    pub(crate) const fn new<A: Copy>(uop: Uop<A>) -> Option<Self> {
         if uop.kind.is_pin() {
             return Some(Self {
                 kind: CycleKind::Pin,
@@ -398,7 +400,7 @@ impl RequestTemplate {
 
 // Derived from the sealed micro-program. This table carries only request
 // fields that are independent of the current registers and continuation.
-static REQUESTS: [Option<RequestTemplate>; MICRO_OPS.len()] = {
+pub(crate) static REQUESTS: [Option<RequestTemplate>; MICRO_OPS.len()] = {
     let mut list = [None; MICRO_OPS.len()];
     let mut i = 0;
     while i < list.len() {
@@ -417,24 +419,28 @@ pub struct CompletionCoverage {
     pub first_edges: u64,
 }
 
-/// One MC68000, independent of the bus composition.
-pub struct M68000 {
+/// One processor of the family, independent of the bus composition.
+pub struct Cpu<P: Profile> {
     pub(crate) st: Scalars,
-    cfg: Config,
+    pub(crate) cfg: Config,
+    profile: PhantomData<P>,
     #[cfg(feature = "fold-coverage")]
     folded_starts: u64,
     #[cfg(feature = "fold-coverage")]
     completion_coverage: CompletionCoverage,
 }
 
+/// One MC68000.
+pub type M68000 = Cpu<Mc68000>;
+
 // tablegen: selector
 #[derive(Clone, Copy)]
-enum ResetPulseAction {
+pub enum ResetPulseAction {
     Asserted,
     Fetch,
 }
 
-fn reset_pulse_action(act: Act) -> Option<ResetPulseAction> {
+pub(crate) fn reset_pulse_action(act: Act) -> Option<ResetPulseAction> {
     [
         (Act::ResetWaitIdle, ResetPulseAction::Asserted),
         (Act::ResetStep64Pin, ResetPulseAction::Asserted),
@@ -444,7 +450,7 @@ fn reset_pulse_action(act: Act) -> Option<ResetPulseAction> {
     .find_map(|(key, phase)| (key.raw() == act.raw()).then_some(phase))
 }
 
-impl M68000 {
+impl<P: Profile> Cpu<P> {
     /// Clock after a dormant span, without materializing the CPU state.
     /// Uses the same arithmetic and eligibility as `Master::skip_to`.
     #[must_use]
@@ -482,6 +488,7 @@ impl M68000 {
         Self {
             st: Scalars::new(regs, now),
             cfg,
+            profile: PhantomData,
             #[cfg(feature = "fold-coverage")]
             folded_starts: 0,
             #[cfg(feature = "fold-coverage")]
@@ -512,7 +519,7 @@ impl M68000 {
     #[must_use]
     pub fn power_on(cfg: Config, regs: Registers, now: u64) -> Self {
         let mut cpu = Self::from_registers(cfg, regs, now);
-        cpu.enter(EXCEPTIONS.reset);
+        cpu.enter(P::EXCEPTIONS.reset);
         cpu
     }
 
@@ -533,7 +540,9 @@ impl M68000 {
     pub const fn debug_location(&self, retirement_owed: bool) -> Option<u32> {
         if retirement_owed {
             Some(self.st.instr_pc)
-        } else if self.held_in_reset() || (self.st.exception && self.st.entry == EXCEPTIONS.reset) {
+        } else if self.held_in_reset()
+            || (self.st.exception && self.st.entry == P::EXCEPTIONS.reset)
+        {
             None
         } else {
             Some(self.debug_pc())
@@ -553,7 +562,7 @@ impl M68000 {
     #[must_use]
     pub const fn debug_instruction_pc(&self) -> Option<u32> {
         if self.st.retiring {
-            Some(self.st.instr_pc & 0xff_ffff)
+            Some(self.st.instr_pc & P::ADDRESS_MASK)
         } else {
             None
         }
@@ -562,7 +571,7 @@ impl M68000 {
     /// True during the asynchronous interrupt microprogram.
     #[must_use]
     pub const fn debug_interrupt_pending(&self) -> bool {
-        self.st.exception && self.st.entry == EXCEPTIONS.interrupt
+        self.st.exception && self.st.entry == P::EXCEPTIONS.interrupt
     }
 
     /// The running boundary PC (`au - 4`, 24-bit) when the engine stands
@@ -573,7 +582,7 @@ impl M68000 {
         if matches!(self.st.pos, Position::Boundary)
             && matches!(self.st.run_state, RunState::Running)
         {
-            Some(self.st.au.wrapping_sub(4) & 0x00ff_ffff)
+            Some(self.st.au.wrapping_sub(4) & P::ADDRESS_MASK)
         } else {
             None
         }
@@ -608,7 +617,7 @@ impl M68000 {
         let Some(next) = at.checked_add(self.cfg.clock.period.get()) else {
             return false;
         };
-        let pc = s.au.wrapping_sub(4) & 0x00ff_ffff;
+        let pc = s.au.wrapping_sub(4) & P::ADDRESS_MASK;
         if next == u64::MAX || pc & 1 != 0 || !immutable_branch(pc) {
             return false;
         }
@@ -754,26 +763,26 @@ impl M68000 {
     #[must_use]
     pub const fn exception_vector(&self) -> Option<u8> {
         let s = &self.st;
-        if !s.exception || s.entry == EXCEPTIONS.interrupt || s.entry == EXCEPTIONS.reset {
+        if !s.exception || s.entry == P::EXCEPTIONS.interrupt || s.entry == P::EXCEPTIONS.reset {
             return None;
         }
         // An odd access can charge clocks before the first frame action
         // latches its vector. The selected exception entry is already known.
-        Some(if s.entry == EXCEPTIONS.address_error {
+        Some(if s.entry == P::EXCEPTIONS.address_error {
             3
-        } else if s.entry == EXCEPTIONS.bus_error {
+        } else if s.entry == P::EXCEPTIONS.bus_error {
             2
-        } else if s.entry == EXCEPTIONS.privilege {
+        } else if s.entry == P::EXCEPTIONS.privilege {
             8
-        } else if s.entry == EXCEPTIONS.trace {
+        } else if s.entry == P::EXCEPTIONS.trace {
             9
         } else {
             s.vector
         })
     }
 
-    fn entry(&self) -> &'static Entry {
-        &ENTRIES[usize::from(self.st.entry)]
+    fn entry(&self) -> &'static Entry<P::Act> {
+        P::entry(self.st.entry)
     }
 
     fn allowed(&self, bus: &impl Bus, limit: Limit) -> bool {
@@ -803,7 +812,7 @@ impl M68000 {
         } else {
             s.au.wrapping_sub(4)
         };
-        self.enter(EXCEPTIONS.interrupt);
+        self.enter(P::EXCEPTIONS.interrupt);
         bus.interrupt_accepted(self.st.now, self.st.inl);
         if B::OBSERVED {
             bus.probe(&ProbeEvent::Accept {
@@ -821,7 +830,7 @@ impl M68000 {
         }
         let mut now = self.now();
         if self.st.pos == Position::Finish
-            && MICRO_OPS[usize::from(self.st.upc)].kind.is_pin()
+            && P::uop(self.st.upc).kind.is_pin()
             && let Some(effect) = self.st.finish_at
         {
             if reset.since >= effect {
@@ -861,7 +870,7 @@ impl M68000 {
 
     fn after_reset_pulse(&self) -> bool {
         self.st.pos == Position::Pre
-            && match reset_pulse_action(MICRO_OPS[usize::from(self.st.upc)].act) {
+            && match P::reset_pulse(P::uop(self.st.upc).act) {
                 Some(ResetPulseAction::Fetch) => true,
                 Some(ResetPulseAction::Asserted) | None => false,
             }
@@ -869,17 +878,17 @@ impl M68000 {
 
     fn request(&self) -> Option<CycleReq> {
         let s = &self.st;
-        let t = (*REQUESTS.get(usize::from(s.upc))?)?;
+        let t = (*P::request(s.upc)?)?;
         let addr = match t.addr {
-            AddrSource::Au => s.au & 0xff_ffff,
-            AddrSource::Target => s.target & 0xff_ffff,
-            AddrSource::Latch => s.addr & 0xff_ffff,
+            AddrSource::Au => s.au & P::ADDRESS_MASK,
+            AddrSource::Target => s.target & P::ADDRESS_MASK,
+            AddrSource::Latch => s.addr & P::ADDRESS_MASK,
             AddrSource::Pin => crate::RESET_PIN,
         };
         let (data, extra_clocks) = if t.kind == CycleKind::Pin {
             (s.out, Kind::Pin.clocks())
         } else {
-            (s.out & u32::from(t.data_mask), 0)
+            (s.out & u32::from(t.data_mask), P::extra_clocks(s.upc))
         };
         Some(CycleReq {
             master: self.cfg.master,
@@ -941,9 +950,9 @@ impl M68000 {
         self.st.trace = false;
         self.st.exception = true;
         self.st.group0 = [
-            EXCEPTIONS.reset,
-            EXCEPTIONS.bus_error,
-            EXCEPTIONS.address_error,
+            P::EXCEPTIONS.reset,
+            P::EXCEPTIONS.bus_error,
+            P::EXCEPTIONS.address_error,
         ]
         .contains(&entry);
         self.begin(entry);
@@ -959,8 +968,9 @@ impl M68000 {
             }
             self.st.seg += 1;
         }
-        let cond = entry.select.map_or(Cond::Next, |act| {
-            self.st.dispatch(
+        let cond = entry.select.map_or(INACTIVE_COND, |act| {
+            P::dispatch(
+                &mut self.st,
                 act,
                 entry,
                 Uop {
@@ -969,15 +979,16 @@ impl M68000 {
                     act,
                 },
             )
+            .raw()
         });
         self.follow(entry.execute, cond);
     }
 
-    fn follow(&mut self, span: Span, cond: Cond) -> Option<Exit> {
+    fn follow(&mut self, span: Span, cond: u8) -> Option<Exit> {
         let start = usize::from(span.start);
-        let target = EDGE_LIST[start..start + usize::from(span.len)]
+        let target = P::edges()[start..start + usize::from(span.len)]
             .iter()
-            .find(|edge| edge.cond.raw() == cond.raw())
+            .find(|edge| edge.cond.raw() == cond)
             .map_or(Target::Exit(Exit::Halt), |edge| edge.target);
         match target {
             Target::Pc(pc) => {
@@ -1000,13 +1011,17 @@ impl M68000 {
         let flow = if s.exception {
             let supervisor = s.frame_sr & SUPERVISOR != 0;
             let sp = if supervisor {
-                level.sp.wrapping_add(if s.group0 { 14 } else { 6 })
+                level.sp.wrapping_add(if s.group0 {
+                    P::GROUP0_FRAME_BYTES
+                } else {
+                    P::FRAME_BYTES
+                })
             } else {
                 s.inactive_sp
             };
-            let return_pc = s.frame_pc & 0xff_ffff;
+            let return_pc = s.frame_pc & P::ADDRESS_MASK;
             let caller = StackLevel { sp, supervisor };
-            if s.entry == EXCEPTIONS.interrupt {
+            if s.entry == P::EXCEPTIONS.interrupt {
                 interrupt_frame = Some((return_pc, caller));
                 StackFlow::Interrupt
             } else {
@@ -1025,7 +1040,7 @@ impl M68000 {
                     .wrapping_add(2 + 2 * u32::from(Scalars::ext_count(self.entry().ea)))
             };
             StackFlow::Call {
-                return_pc: return_pc & 0xff_ffff,
+                return_pc: return_pc & P::ADDRESS_MASK,
                 caller: StackLevel {
                     sp: level.sp.wrapping_add(4),
                     ..level
@@ -1046,7 +1061,7 @@ impl M68000 {
         };
         StackBoundary {
             at: s.now,
-            pc: s.au.wrapping_sub(4) & 0xff_ffff,
+            pc: s.au.wrapping_sub(4) & P::ADDRESS_MASK,
             level,
             flow,
             interrupt_frame,
@@ -1061,7 +1076,7 @@ impl M68000 {
             } else {
                 self.st.au.wrapping_sub(4)
             };
-            self.enter(EXCEPTIONS.trace);
+            self.enter(P::EXCEPTIONS.trace);
             return;
         }
         if self.st.pending != 0 {
@@ -1073,7 +1088,7 @@ impl M68000 {
             self.st.announced = true;
             if B::OBSERVED {
                 if B::RULE_REGISTERS && bus.wants_pc_registers(self.cfg.master, pc) {
-                    bus.pc_registers(self.registers().sample(Some(pc & 0x00ff_ffff)));
+                    bus.pc_registers(self.registers().sample(Some(pc & P::ADDRESS_MASK)));
                 }
                 bus.probe(&ProbeEvent::Insn {
                     master: self.cfg.master,
@@ -1092,18 +1107,25 @@ impl M68000 {
         st.retiring = true;
         st.instr_pc = pc;
         st.trace = st.sr & TRACE != 0;
-        let entry = DECODE[usize::from(st.ir)];
-        if st.sr & SUPERVISOR == 0 && ENTRIES[usize::from(entry)].privileged {
+        let entry = P::decode(st.ir);
+        if st.sr & SUPERVISOR == 0 && P::entry(entry).privileged {
             st.ird = st.ir;
-            self.enter(EXCEPTIONS.privilege);
+            self.enter(P::EXCEPTIONS.privilege);
         } else {
             self.begin(entry);
         }
     }
 
-    fn fault<B: Bus>(&mut self, bus: &mut B, entry: u16, req: CycleReq, uop: Uop) {
+    fn fault<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        entry: u16,
+        req: CycleReq,
+        uop: Uop<P::Act>,
+        data: u32,
+    ) {
         let s = &mut self.st;
-        if entry == EXCEPTIONS.halt {
+        if entry == P::EXCEPTIONS.halt {
             self.halt(bus);
             return;
         }
@@ -1114,7 +1136,7 @@ impl M68000 {
         } else {
             s.addr
         };
-        s.capture_fault(req, uop, entry == EXCEPTIONS.address_error);
+        P::capture_fault(s, req, uop, entry == P::EXCEPTIONS.address_error, data);
         self.enter(entry);
     }
 
@@ -1157,7 +1179,7 @@ impl M68000 {
         self.st.inside.state == SampleState::Due && self.st.sample_edge_known
     }
 
-    fn access<B: Bus>(&mut self, bus: &mut B, req: CycleReq, uop: Uop) -> bool {
+    fn access<B: Bus>(&mut self, bus: &mut B, req: CycleReq, uop: Uop<P::Act>) -> bool {
         match bus.cycle(&req) {
             Access::Posted => false,
             Access::Granted(timing) => {
@@ -1193,7 +1215,7 @@ impl M68000 {
         }
     }
 
-    fn finish<B: Bus>(&mut self, bus: &mut B, uop: Uop) -> bool {
+    fn finish<B: Bus>(&mut self, bus: &mut B, uop: Uop<P::Act>) -> bool {
         let Some(req) = self.request() else {
             return false;
         };
@@ -1207,7 +1229,13 @@ impl M68000 {
         true
     }
 
-    fn take_result<B: Bus>(&mut self, bus: &mut B, uop: Uop, req: CycleReq, cycle: top_bus::Cycle) {
+    fn take_result<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        uop: Uop<P::Act>,
+        req: CycleReq,
+        cycle: top_bus::Cycle,
+    ) {
         if B::ACCESS_PROBES {
             let event = ProbeEvent::After {
                 master: self.cfg.master,
@@ -1250,7 +1278,13 @@ impl M68000 {
         }
     }
 
-    fn complete<B: Bus>(&mut self, bus: &mut B, uop: Uop, req: CycleReq, result: Completed) {
+    fn complete<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        uop: Uop<P::Act>,
+        req: CycleReq,
+        result: Completed,
+    ) {
         let commit = if B::OBSERVED {
             result.effect.max(self.st.inside.edge)
         } else {
@@ -1267,8 +1301,8 @@ impl M68000 {
             }
             // A Pin has no decode and no /BERR (ADR-0007 §7.3 b). Halting on
             // one would leave the pulse mask set and the core unresettable.
-            match NODE_EDGES[usize::from(self.st.upc)].fault.bus_error() {
-                Some(BusErrorTarget::Entry(entry)) => self.fault(bus, entry, req, uop),
+            match P::node(self.st.upc).fault.bus_error(&P::EXCEPTIONS) {
+                Some(BusErrorTarget::Entry(entry)) => self.fault(bus, entry, req, uop, result.data),
                 Some(BusErrorTarget::SpuriousVector24) => {
                     self.st.vector = 24;
                     self.advance(bus, commit);
@@ -1286,7 +1320,7 @@ impl M68000 {
         }
     }
 
-    fn commit(&mut self, uop: Uop, data: u32) {
+    fn commit(&mut self, uop: Uop<P::Act>, data: u32) {
         let s = &mut self.st;
         if uop.kind.bus().is_some() {
             s.data = data;
@@ -1294,7 +1328,7 @@ impl M68000 {
         self.commit_latches(uop, data, uop.kind.is_iack());
     }
 
-    fn commit_latches(&mut self, uop: Uop, data: u32, iack: bool) {
+    fn commit_latches(&mut self, uop: Uop<P::Act>, data: u32, iack: bool) {
         let s = &mut self.st;
         if uop.flags.contains(UopFlags::SHIFT) {
             s.ir = s.irc;
@@ -1355,11 +1389,11 @@ impl M68000 {
         if B::OBSERVED {
             bus.committed(commit);
         }
-        let span = NODE_EDGES[usize::from(self.st.upc)].success;
+        let span = P::node(self.st.upc).success;
         self.st.pos = Position::Pre;
         let exit = if ((!B::OBSERVED && !B::COUNT_STEPS) || bus.fold_start())
             && span.len != 0
-            && let Some(first) = EDGE_LIST.get(usize::from(span.start))
+            && let Some(first) = P::edges().get(usize::from(span.start))
             && first.cond.raw() == self.st.cond
         {
             #[cfg(feature = "fold-coverage")]
@@ -1374,8 +1408,8 @@ impl M68000 {
                 Target::Exit(exit) => Some(exit),
             }
         } else {
-            match Cond::from_raw(self.st.cond) {
-                Some(cond) => self.follow(span, cond),
+            match P::Cond::from_raw(self.st.cond) {
+                Some(cond) => self.follow(span, cond.raw()),
                 None => Some(Exit::Halt),
             }
         };
@@ -1395,7 +1429,7 @@ impl M68000 {
                     self.st.set_sr(sr);
                 }
                 self.st.pos = Position::Boundary;
-                if B::STACK_BOUNDARIES && self.st.entry != EXCEPTIONS.reset {
+                if B::STACK_BOUNDARIES && self.st.entry != P::EXCEPTIONS.reset {
                     bus.stack_boundary(self.stack_boundary());
                 }
                 self.st.group0 = false;
@@ -1408,7 +1442,7 @@ impl M68000 {
                 if retired && (B::OBSERVED || self.st.now > bus.boundary_horizon()) {
                     bus.boundary(self.cfg.master, self.st.now, None, commit);
                 }
-                if self.st.entry == EXCEPTIONS.interrupt
+                if self.st.entry == P::EXCEPTIONS.interrupt
                     && (B::OBSERVED || self.st.now > bus.boundary_horizon())
                 {
                     bus.boundary(
@@ -1434,10 +1468,14 @@ impl M68000 {
         }
     }
 
-    fn start<B: Bus>(&mut self, bus: &mut B, limit: Limit, uop: Uop) -> Stop {
+    fn start<B: Bus>(&mut self, bus: &mut B, limit: Limit, uop: Uop<P::Act>) -> Stop {
         let Some(req) = self.request() else {
             let commit = if B::OBSERVED { self.st.now } else { 0 };
-            self.charge(bus, uop.kind.clocks());
+            let clocks = P::clocks(self.st.upc, uop);
+            // A bus makes at least one clock of any charge.
+            if !P::UNTIMED_IDLES || clocks != 0 {
+                self.charge(bus, clocks);
+            }
             self.commit(uop, 0);
             self.advance(bus, commit);
             return Stop::Bound;
@@ -1448,17 +1486,17 @@ impl M68000 {
         }
         if req.size == BusSize::Word
             && req.addr & 1 != 0
-            && let Some(entry) = NODE_EDGES[usize::from(self.st.upc)].fault.address_error()
+            && let Some(entry) = P::node(self.st.upc).fault.address_error(&P::EXCEPTIONS)
         {
             // An aborted read has no returned bus value.
             if B::ACCESS_PROBES {
                 bus.probe(&ProbeEvent::AddressError {
                     attempted: req,
-                    clocks: uop.kind.clocks(),
+                    clocks: P::clocks(self.st.upc, uop),
                 });
             }
-            self.charge(bus, uop.kind.clocks());
-            self.fault(bus, entry, req, uop);
+            self.charge(bus, P::clocks(self.st.upc, uop));
+            self.fault(bus, entry, req, uop, 0);
             return Stop::Bound;
         }
         if !self.st.announced {
@@ -1501,7 +1539,7 @@ impl M68000 {
                         at: exit,
                     });
                 }
-                self.enter(EXCEPTIONS.reset);
+                self.enter(P::EXCEPTIONS.reset);
                 true
             }
             RunState::Stopped => {
@@ -1522,7 +1560,7 @@ impl M68000 {
     }
 }
 
-impl M68000 {
+impl<P: Profile> Cpu<P> {
     /// Run a Play budget with stable inputs. A repeated backward boundary
     /// with the same CPU state and bus stamp can retire whole iterations.
     /// Reads must be side-effect-free while a stamp is available. The stamp
@@ -1561,7 +1599,7 @@ impl M68000 {
                         && self.st.finish_at.is_none()
                         && self.st.completed.is_none())
                 {
-                    let uop = MICRO_OPS[usize::from(self.st.upc)];
+                    let uop = *P::uop(self.st.upc);
                     if let Some(req) = self.request() {
                         self.access(bus, req, uop);
                         if awaiting_grant || self.st.finish_at.is_some() {
@@ -1645,7 +1683,7 @@ impl M68000 {
                 }
                 continue;
             }
-            let uop = MICRO_OPS[usize::from(self.st.upc)];
+            let uop = *P::uop(self.st.upc);
             match self.st.pos {
                 Position::Boundary => {}
                 Position::Pre | Position::Start => {
@@ -1678,7 +1716,8 @@ impl M68000 {
                                 &self.st.irc.to_be_bytes(),
                             );
                         }
-                        self.st.cond = self.st.dispatch(uop.act, self.entry(), uop).raw();
+                        let entry = self.entry();
+                        self.st.cond = P::dispatch(&mut self.st, uop.act, entry, uop).raw();
                         self.st.pos = Position::Start;
                         // The action neither calls the bus nor moves time. Start has
                         // the same bound and inputs. A pending reset must still
@@ -1737,7 +1776,7 @@ impl M68000 {
     }
 }
 
-impl Master for M68000 {
+impl<P: Profile> Master for Cpu<P> {
     type Inputs = Inputs;
 
     fn now(&self) -> u64 {
@@ -1783,10 +1822,19 @@ impl Stateful for M68000 {
     }
 
     fn validate(s: &Scalars, cfg: &Config) -> Result<(), StateError> {
+        Self::validate_scalars(s, cfg)
+    }
+
+    fn blocks<F: FnMut(&MemBlock)>(&self, _f: F) {}
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, _f: F) {}
+}
+
+impl<P: Profile> Cpu<P> {
+    /// The checks of `Stateful::validate` that every profile shares.
+    pub(crate) fn validate_scalars(s: &Scalars, cfg: &Config) -> Result<(), StateError> {
         let form_valid = if s.has_selected_form() {
             match s.run_state {
-                RunState::Running => ENTRIES
-                    .get(usize::from(s.entry))
+                RunState::Running => P::find_entry(s.entry)
                     .and_then(|entry| entry.segments.get(usize::from(s.seg)))
                     .is_some_and(|span| span.step(s.upc).is_some()),
                 RunState::Stopped | RunState::Halted | RunState::InReset => false,
@@ -1794,7 +1842,8 @@ impl Stateful for M68000 {
         } else {
             (s.entry, s.upc, s.seg, s.cond) == (0, 0, 0, INACTIVE_COND)
         };
-        if !form_valid || Store::from_raw(s.store).is_none() || Cond::from_raw(s.cond).is_none() {
+        if !form_valid || Store::from_raw(s.store).is_none() || P::Cond::from_raw(s.cond).is_none()
+        {
             return Err(StateError::InvalidScalar);
         }
         if s.sr & !SR_MASK != 0
@@ -1815,11 +1864,6 @@ impl Stateful for M68000 {
         Ok(())
     }
 
-    fn blocks<F: FnMut(&MemBlock)>(&self, _f: F) {}
-    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, _f: F) {}
-}
-
-impl M68000 {
     /// Check the composition's receipt against an already decoded continuation.
     /// `decided` is the reset capture the composition last settled with this
     /// CPU. The CPU records a capture as seen in the step that calls
@@ -1843,6 +1887,7 @@ impl M68000 {
         let cpu = Self {
             st: *s,
             cfg,
+            profile: PhantomData,
             #[cfg(feature = "fold-coverage")]
             folded_starts: 0,
             #[cfg(feature = "fold-coverage")]
@@ -1889,7 +1934,7 @@ impl M68000 {
         if s.run_state != RunState::Running || s.pos == Position::Boundary {
             return false;
         }
-        let Some(uop) = MICRO_OPS.get(usize::from(s.upc)) else {
+        let Some(uop) = P::find_uop(s.upc) else {
             return false;
         };
         let granted = if record.phase() != RecordPhase::Idle && !record.is_abandoned() {
@@ -1912,11 +1957,9 @@ impl M68000 {
     fn in_reset_pulse(s: &Scalars) -> bool {
         s.run_state == RunState::Running
             && s.pos != Position::Boundary
-            && MICRO_OPS.get(usize::from(s.upc)).is_some_and(|uop| {
-                match reset_pulse_action(uop.act) {
-                    Some(ResetPulseAction::Asserted) => true,
-                    Some(ResetPulseAction::Fetch) | None => false,
-                }
+            && P::find_uop(s.upc).is_some_and(|uop| match P::reset_pulse(uop.act) {
+                Some(ResetPulseAction::Asserted) => true,
+                Some(ResetPulseAction::Fetch) | None => false,
             })
     }
 }
@@ -1926,6 +1969,14 @@ impl crate::Scalars {
     #[must_use]
     pub const fn in_reset(&self) -> bool {
         matches!(self.run_state, RunState::InReset)
+    }
+
+    /// Whether the CPU executes instructions. While it does not (after `STOP`,
+    /// halted by a double fault, or held in reset) its next step may lie
+    /// before the cut: only an input or `skip_to` moves it.
+    #[must_use]
+    pub const fn is_running(&self) -> bool {
+        matches!(self.run_state, RunState::Running)
     }
 
     /// Restore a resolved address in the File decoder's scratch image.
@@ -1942,8 +1993,8 @@ mod tests {
     use top_state::Stateful;
     use top_time::{ClockDef, DomainId, Ratio};
 
-    use super::{Act, DECODE, M68000, MICRO_OPS, Position};
-    use crate::{Config, Registers};
+    use super::{Act, M68000, MICRO_OPS, Position};
+    use crate::{Config, DECODE, Registers};
 
     fn fixture() -> (Config, Registers) {
         let cfg = Config {

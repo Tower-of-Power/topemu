@@ -46,9 +46,9 @@
 //! | EXT port | The same `top_io` port model; no EXT-only unit is implemented | `top_io::PortId::Ext` |
 //!
 //! The `Md` composition covers the console with a native cartridge or the
-//! Power Base Converter. The add-ons are separate hand-written compositions,
-//! `S32x`, `MdCd` and `S32xCd`. Their machine is a `tower::Tower`: an
-//! [`MdMachine`] with the unit of each edge.
+//! Power Base Converter. `S32x`, `MdCd` and `S32xCd` add the units. All four
+//! are a `tower::TowerOf` a unit per edge, and each has its own `tower::Shape`.
+//! The machine of the last three is a `tower::Tower`.
 
 mod adapter;
 mod attached;
@@ -60,16 +60,17 @@ mod tower;
 pub(crate) use adapter::AdapterWindow;
 pub(crate) use attached::{ConsoleSlot, NoExpansion};
 pub(crate) use cd_adapter::CdPort;
-pub(crate) use tower::Tower;
+pub(crate) use tower::KEY as OWNER_KEY;
+pub(crate) use tower::{ExpansionSide, Shape, SlotSide, Tower, TowerOf};
 mod board;
 mod chips;
 pub(crate) use crate::cpu_identity::{continuation_identity, initial_main};
 mod debugger;
-pub(crate) use debugger::M68kPhaseRegisters;
 pub use debugger::{
     DebugMemoryChange, DebugMemorySpace, DebugMemoryWrite, DebugRegisterChange, DebugRegisterId,
     DebugRegisterPoke, DebugRegisterPokeError, DebugWriteMemoryError, PeekError,
 };
+pub(crate) use debugger::{M68kPhaseRegisters, announce_handlers};
 mod decode;
 
 pub(crate) const VDP_FAULT_SOURCE: top_bus::SourceId =
@@ -93,9 +94,10 @@ mod guest;
 mod machine;
 mod pbc;
 pub use machine::{
-    FieldInterval, HackId, MdFileTools, MdLoadError, MdMachine, MdMemoryRegion, MdOptions,
-    MdOutput, MdScalars, RamImport, RamImportError, RenderError, SvpClockMultiplier,
-    VideoHackDefaults, VideoHackFirings, VideoHacks, VideoObservations, cartridge_ticks_per_ms,
+    FieldInterval, HackId, MdFileTools, MdLoadError, MdMachine, MdMedium, MdMediumRole,
+    MdMemoryRegion, MdOptions, MdOutput, MdScalars, RamImport, RamImportError, RenderError,
+    SvpClockMultiplier, VideoHackDefaults, VideoHackFirings, VideoHacks, VideoObservations,
+    cartridge_ticks_per_ms,
 };
 pub use pbc::{PBC_VIDEO_ACCURACY, PbcHost, PbcLoadError, PbcMedia};
 mod scheduler;
@@ -114,7 +116,7 @@ use top_state::{MemBlock, Pod, Put, StateError, Stateful};
 use top_time::{ClockDef, DomainId, DomainTimebase, Epoch, M68000_TICKS, Ratio, Time, Z80_TICKS};
 use top_z80::{Silicon, Z80, Z80Config};
 
-use crate::exec::{Composition, Execution, SubmitError, System, TableKind, static_table};
+use crate::exec::{Execution, SubmitError, System, TableKind, static_table};
 use crate::{MasterSlot, Resource, ResourceTable};
 
 use board::BoardState;
@@ -272,11 +274,14 @@ pub(crate) fn route_requirements() -> Result<[u8; Resource::COUNT], StateError> 
 }
 
 /// Plain Mega Drive composition.
-pub struct Md;
+pub type Md = TowerOf<ConsoleSlot, NoExpansion>;
 
-impl Composition for Md {
+impl Shape for (ConsoleSlot, NoExpansion) {
     type Machine = MdMachine;
-    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
+
+    fn console(machine: &MdMachine) -> &MdMachine {
+        machine
+    }
 
     fn table(kind: TableKind) -> &'static ResourceTable {
         match kind {
@@ -286,19 +291,16 @@ impl Composition for Md {
         }
     }
 
-    fn master_rank(machine: &Self::Machine, master: u8) -> u8 {
-        rank(master, machine.island.board.config.reverse_priority)
-    }
-
     fn scalar_seed(machine: &Self::Machine) -> MdScalars {
         machine.seed()
     }
 
-    fn device_can_stop(_machine: &Self::Machine) -> bool {
-        true
-    }
-
-    fn run<X: crate::Exec>(machine: &mut Self::Machine, exec: &mut Execution<'_, X>, from: u64) {
+    fn enter<X: crate::Exec>(
+        machine: &mut Self::Machine,
+        exec: &mut Execution<'_, X>,
+        from: u64,
+        _target: Time,
+    ) -> Result<(), (Time, crate::RunFault)> {
         machine.settle_guest_diagnostics(from);
         if exec.exact() && machine.video_hacks_at().used(HackId::SvpClockMultiplier) {
             exec.stop_device(
@@ -308,7 +310,7 @@ impl Composition for Md {
                     VideoHacks::STRICT.with(HackId::SvpClockMultiplier, true),
                 ),
             );
-            return;
+            return Ok(());
         }
         machine.chips.console.observation = 0;
         if machine.island.board.pbc {
@@ -325,6 +327,7 @@ impl Composition for Md {
         if let Some((at, error)) = machine.device_error() {
             exec.stop_device(at, VDP_FAULT_SOURCE, error);
         }
+        Ok(())
     }
 }
 
@@ -430,42 +433,41 @@ impl<const N: usize> MdIsland<N> {
 impl System<Md> {
     #[must_use]
     pub fn work_ram(&self) -> &[u8] {
-        self.machine.sys.island.board.work.bytes()
+        self.machine().island.board.work.bytes()
     }
 
     #[must_use]
     pub fn sound_ram(&self) -> &[u8] {
-        self.machine.sys.island.board.sound.bytes()
+        self.machine().island.board.sound.bytes()
     }
 
     #[must_use]
     pub fn main_registers(&self) -> Registers {
-        self.machine.sys.island.main.registers()
+        self.machine().island.main.registers()
     }
 
     #[cfg(feature = "m68000-fold-coverage")]
     #[must_use]
     pub fn main_folded_starts(&self) -> u64 {
-        self.machine.sys.island.main.folded_starts()
+        self.machine().island.main.folded_starts()
     }
 
     #[cfg(feature = "m68000-fold-coverage")]
     #[must_use]
     pub fn main_completion_coverage(&self) -> top_m68000::CompletionCoverage {
-        self.machine.sys.island.main.completion_coverage()
+        self.machine().island.main.completion_coverage()
     }
 
     #[must_use]
     pub fn sound_registers(&self) -> top_z80::Registers {
-        self.machine.sys.island.sound.state().regs
+        self.machine().island.sound.state().regs
     }
 
     /// Queued soft-reset assert edges in host-queue order (time-ordered,
     /// stable for equal times), mirroring the board host queue. Read-only:
     /// a session rebuilding its reset mirror after a load calls this.
     pub fn queued_reset_edges(&self) -> impl Iterator<Item = Time> + '_ {
-        self.machine
-            .sys
+        self.machine()
             .island
             .board
             .state
@@ -490,14 +492,17 @@ impl System<Md> {
         if at.edge < self.cut().edge {
             return Err(SubmitError::Past);
         }
-        let queue = &mut self.machine.sys.island.board.state;
-        if queue.host[queue.host.len() - 2].at != u64::MAX {
-            return Err(SubmitError::Full);
-        }
-        queue.queue_reset(at.edge, true)?;
-        queue.queue_reset(release, false)?;
-        self.debug_admissions = self.debug_admissions.wrapping_add(2);
-        Ok(())
+        self.access(&OWNER_KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |m| {
+                let queue = &mut m.island.board.state;
+                if queue.host[queue.host.len() - 2].at != u64::MAX {
+                    return Err(SubmitError::Full);
+                }
+                queue.queue_reset(at.edge, true)?;
+                queue.queue_reset(release, false)
+            },
+        )
     }
 
     /// Submits a front-panel reset pin change as a host event at `at`
@@ -511,17 +516,13 @@ impl System<Md> {
         if at.domain != DomainId::Md {
             return Err(SubmitError::Invalid);
         }
-        if at.edge < self.machine.cut().edge {
+        if at.edge < self.cut().edge {
             return Err(SubmitError::Past);
         }
-        self.machine
-            .sys
-            .island
-            .board
-            .state
-            .queue_reset(at.edge, asserted)?;
-        self.debug_admissions = self.debug_admissions.wrapping_add(1);
-        Ok(())
+        self.access(&OWNER_KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |m| m.island.board.state.queue_reset(at.edge, asserted),
+        )
     }
 }
 

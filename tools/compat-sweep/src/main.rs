@@ -21,7 +21,7 @@ use top_cart::{
 
 const USAGE: &str = "usage:
   compat-sweep run --output DIR [--fields N] [--stuck-fields N] [--black-fields N]
-                   [--silent-below N] [--script FILE] [--family auto|md|32x|sms|gg|sg|sc|a26|a52|a78|gb|gbc|lynx]
+                   [--silent-below N] [--script FILE] [--family auto|md|32x|sms|gg|sg|sc|a26|a52|a78|gb|gbc|lynx|odyssey2]
                    [--sg-manifest FILE]
                    [--boot direct|bios] [--pal] [--japan]
                    [--32x-bios M68000 MASTER SLAVE] [--svp-irom FILE]
@@ -137,11 +137,12 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Options
                         Some("nes") => FamilyChoice::Explicit(Family::Nes),
                         Some("lynx") => FamilyChoice::Explicit(Family::Lynx),
                         Some("a52") => FamilyChoice::Explicit(Family::Atari5200),
+                        Some("odyssey2") => FamilyChoice::Explicit(Family::Odyssey2),
                         Some("sc") => FamilyChoice::Explicit(Family::Sc3000),
                         Some("pce") => FamilyChoice::Explicit(Family::PcEngine),
                         Some("sgx") => FamilyChoice::Explicit(Family::SuperGrafx),
                         _ => return Err(
-                            "expected family auto, md, 32x, sms, gg, sg, sc, a26, a52, a78, gb, gbc, snes, nes, lynx, pce or sgx"
+                            "expected family auto, md, 32x, sms, gg, sg, sc, a26, a52, a78, gb, gbc, snes, nes, lynx, odyssey2, pce or sgx"
                                 .into(),
                         ),
                     };
@@ -511,35 +512,6 @@ enum Route {
     Unsupported(Family),
 }
 
-const fn name(family: Family) -> &'static str {
-    match family {
-        Family::S32x => "32x",
-        Family::MegaDrive => "md",
-        Family::MasterSystem => "sms",
-        Family::GameGear => "gg",
-        Family::Sg1000 => "sg",
-        Family::Sc3000 => "sc",
-        Family::Atari2600 => "a26",
-        Family::NeoGeo => "neogeo",
-        Family::NeoGeoCd => "ngcd",
-        Family::NeoGeoPocket => "ngp",
-        Family::NeoGeoPocketColor => "ngpc",
-        Family::GameBoy => "gb",
-        Family::GameBoyColor => "gbc",
-        Family::Snes => "snes",
-        Family::Nes => "nes",
-        Family::Fds => "fds",
-        Family::GameBoyAdvance => "gba",
-        Family::Atari7800 => "a78",
-        Family::Lynx => "lynx",
-        Family::Atari5200 => "a52",
-        Family::Atari8Bit => "a8",
-        Family::Jaguar => "jag",
-        Family::PcEngine => "pce",
-        Family::SuperGrafx => "sgx",
-    }
-}
-
 fn route(path: &Path, image: &[u8], choice: FamilyChoice, pal: bool) -> (Route, bool) {
     let filename = FileName {
         base: path.file_name().and_then(|name| name.to_str()),
@@ -570,12 +542,6 @@ fn route(path: &Path, image: &[u8], choice: FamilyChoice, pal: bool) -> (Route, 
                 Family::S32x => Route::S32x,
                 Family::Sg1000 => Route::Sms(run::SmsProfile::Sg1000Ntsc),
                 Family::Sc3000 => Route::Sms(sc),
-                family @ (Family::Atari2600
-                | Family::Lynx
-                | Family::Atari5200
-                | Family::Atari8Bit
-                | Family::Atari7800
-                | Family::Jaguar) => Route::Unsupported(family),
                 Family::NeoGeo
                 | Family::NeoGeoCd
                 | Family::NeoGeoPocket
@@ -588,11 +554,12 @@ fn route(path: &Path, image: &[u8], choice: FamilyChoice, pal: bool) -> (Route, 
                 | Family::GameBoyAdvance
                 | Family::PcEngine
                 | Family::SuperGrafx => Route::LegacyLoadError,
+                family => Route::Unsupported(family),
             };
             return (route, result.conflicting_hints);
         }
         Err(FamilyError::Ambiguous { first, second }) => {
-            Route::Ambiguous([name(first), name(second)])
+            Route::Ambiguous([first.key(), second.key()])
         }
         Err(FamilyError::AmbiguousAtari) => Route::AmbiguousAtari,
         Err(FamilyError::Foreign(reason)) => {
@@ -743,7 +710,7 @@ fn identify_run(
         Route::Unsupported(family) => {
             sha256 = format!("{:x}", Sha256::digest(bytes));
             (
-                name(family),
+                family.key(),
                 FamilyDetails::Unavailable {
                     status: run::Status::UnsupportedFamily,
                 },

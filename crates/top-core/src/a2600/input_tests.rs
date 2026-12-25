@@ -939,6 +939,18 @@ fn a2600_earlier_file_loads_after_eeprom_is_persisted() {
 }
 
 #[test]
+fn a2600_refuses_a_standard_without_a_console_profile() {
+    let config = Config {
+        standard: VideoStandard::PalM,
+        ..Config::default()
+    };
+    assert!(matches!(
+        System::a2600_power_on(config, program(&[0x02]).as_slice().into(), NonZeroU64::MIN),
+        Err(PowerOnError::Standard(VideoStandard::PalM))
+    ));
+}
+
+#[test]
 fn a2600_rejects_invalid_port_configuration_and_input_bits() {
     let rom = program(&[0x02]);
     assert!(matches!(

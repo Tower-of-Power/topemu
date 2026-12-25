@@ -20,6 +20,9 @@ fn compared(scratch: &Scratch) -> Desktop {
     app
 }
 
+/// One field of an NTSC Mega Drive, in thirds of its master clock.
+const FIELD_TICKS: u64 = 3 * 3420 * 262;
+
 fn locked_command(app: &mut Desktop, command: top_ui::shell::CompareCommand) {
     app.bench_command(command, SlotNumber::default()).unwrap();
 }
@@ -68,6 +71,13 @@ fn locked_time_controls_reach_both_games() {
     let mut app = compared(&scratch);
     locked_command(&mut app, C::LockTime(true));
     let locked = |app: &Desktop| app.compare_model().unwrap().locked.unwrap();
+    // The bench starts paused, with both games at their power-on.
+    wait_for("both games to go on", || {
+        pump_compare(&mut app);
+        let model = app.compare_model().unwrap();
+        !model.locked.unwrap().paused
+            && model.sides.iter().all(|side| side.clock.unwrap() > Duration::from_millis(100))
+    });
 
     locked_command(&mut app, C::TogglePauseBoth);
     wait_for("the pause", || {
@@ -89,6 +99,8 @@ fn locked_time_controls_reach_both_games() {
         pump_compare(&mut app);
         cuts(&mut app).0 != one
     });
+    let ran = |cut: top_host_api::Time, from: top_host_api::Time| cut.edge - from.edge;
+    assert_eq!(ran(cuts(&mut app).0, one), FIELD_TICKS, "exactly one field");
     assert_eq!(cuts(&mut app).1, two, "screen 2 stood still");
     // Advance frame goes on with whoever does not wait.
     let (one, two) = cuts(&mut app);
@@ -103,6 +115,7 @@ fn locked_time_controls_reach_both_games() {
         pump_compare(&mut app);
         cuts(&mut app).1 != two
     });
+    assert_eq!(ran(cuts(&mut app).1, two), FIELD_TICKS, "exactly one field");
     assert_eq!(cuts(&mut app).0, one, "screen 1 stood still");
     locked_command(&mut app, C::SaveBoth);
     wait_for("the slot of both games", || {
@@ -119,6 +132,104 @@ fn locked_time_controls_reach_both_games() {
     assert!(app.compare.is_none());
     assert!(app.dialog.is_none());
     assert!(app.game.is_some());
+    app.close().unwrap();
+}
+
+/// What the player asks as soon as time is locked reaches the games where they
+/// were, or nothing. It never reaches them as they were powered on.
+#[test]
+fn the_first_commands_after_the_lock_do_not_reach_the_power_on() {
+    use top_ui::shell::CompareCommand as C;
+    use top_ui::shell::Screen;
+    let scratch = Scratch::new("locked-first-commands");
+    let mut app = compared(&scratch);
+    let cuts = |app: &mut Desktop| {
+        let one = game(app).core.runtime.status().cut;
+        (one, app.compare.as_ref().unwrap().running().core.runtime.status().cut)
+    };
+    let pause = top_runtime::Command::UserPause;
+    game(&mut app).send_pause(pause, true).unwrap();
+    let pause = top_runtime::Command::UserPause;
+    app.compare.as_mut().unwrap().running_mut().send_pause(pause, true).unwrap();
+    wait_for("both games to pause", || {
+        pump_compare(&mut app);
+        app.compare_model().unwrap().sides.iter().all(|side| side.paused)
+    });
+    let kept = cuts(&mut app);
+    let (first, later) = (SlotNumber::new(2).unwrap(), SlotNumber::new(3).unwrap());
+
+    // Keep the bench busy with screen 2, so that neither load is answered.
+    let (go, stay) = std::sync::mpsc::channel::<()>();
+    app.before_rejoin_loads = Some(Box::new(move |runtime| {
+        let (stopped, busy) = std::sync::mpsc::channel();
+        drop(runtime.inspect(move |_, _| {
+            stopped.send(()).unwrap();
+            let _ = stay.recv();
+        }));
+        busy.recv().unwrap();
+    }));
+    locked_command(&mut app, C::LockTime(true));
+    wait_for("the bench", || {
+        pump_compare(&mut app);
+        app.bench().is_some()
+    });
+    let held = super::playback::Holds {
+        rewind: true,
+        fast_forward: false,
+    };
+    app.bench_command(C::SaveBoth, first).unwrap();
+    app.compare_holds(held, None).unwrap();
+    app.compare.as_mut().unwrap().active = Screen::Two;
+    app.apply_compare_focus();
+    pump_compare(&mut app);
+    let bench = app.bench().unwrap();
+    assert!(bench.state().rejoining && bench.route_waits);
+    assert!(!bench.playback.shell.rewind);
+    go.send(()).unwrap();
+    wait_for("the loads", || {
+        pump_compare(&mut app);
+        !app.compare_model().unwrap().locked.unwrap().rejoining && cuts(&mut app) == kept
+    });
+    pump_compare(&mut app);
+    assert!(!app.bench().unwrap().route_waits);
+    // The key is still down.
+    app.compare_holds(held, None).unwrap();
+    wait_for("the held Rewind", || {
+        pump_compare(&mut app);
+        app.bench().unwrap().state().rewinding
+    });
+    app.compare_holds(super::playback::Holds::default(), None).unwrap();
+    wait_for("the end of Rewind", || {
+        pump_compare(&mut app);
+        !app.bench().unwrap().state().rewinding
+    });
+    assert_eq!(cuts(&mut app), kept);
+    app.bench_command(C::SaveBoth, later).unwrap();
+    wait_for("the later save", || {
+        pump_compare(&mut app);
+        app.bench().unwrap().slots()[later.index()].is_some()
+    });
+    let field = |app: &mut Desktop| {
+        let (one, two) = cuts(app);
+        locked_command(app, C::AdvanceOnly(Screen::One));
+        wait_for("a field of screen 1", || {
+            pump_compare(app);
+            cuts(app).0 != one
+        });
+        assert_eq!(cuts(app).1, two);
+        assert_eq!(cuts(app).0.edge - one.edge, FIELD_TICKS);
+    };
+    // The bench answers in order, so the first save would be there by now.
+    assert!(app.bench().unwrap().slots()[first.index()].is_none());
+    field(&mut app);
+    let moved = cuts(&mut app);
+    app.bench_command(C::LoadBoth, later).unwrap();
+    wait_for("the slot", || {
+        pump_compare(&mut app);
+        cuts(&mut app) != moved
+    });
+    assert_eq!(cuts(&mut app), kept);
+    app.leave_compare().unwrap();
     app.close().unwrap();
 }
 
@@ -146,5 +257,94 @@ fn a_launch_while_locked_waits_for_both_games_to_go_on() {
     assert_eq!(app.compare.as_ref().unwrap().running().title, "second");
     assert!(app.bench().is_none());
     app.leave_compare().unwrap();
+    app.close().unwrap();
+}
+
+/// What the status bar of each screen says, in one pass of the window.
+fn status_bars(app: &mut Desktop) -> [Vec<String>; 2] {
+    use top_ui::accesskit::Role;
+    const WIDTH: u32 = 1800;
+    let input = top_ui::UiInput {
+        time: app.clock.now().as_secs_f64(),
+        size: [WIDTH, 800],
+        scale: 1.,
+        focused: true,
+    };
+    let (mut frame, _, _) = app.layout(input, false, Vec::new());
+    frame.textures.clear();
+    let tree = frame.accessibility.expect("a tree");
+    let mut bars = [Vec::new(), Vec::new()];
+    for (_, node) in &tree.nodes {
+        let (Some(bounds), Some(text)) = (node.bounds(), node.value().or(node.label())) else {
+            continue;
+        };
+        if node.role() == Role::Label && bounds.y0 > 700. {
+            bars[usize::from(bounds.x0 > f64::from(WIDTH / 2))].push(text.to_owned());
+        }
+    }
+    bars
+}
+
+/// Each machine answers for its own bar, on its own and on a shared timeline.
+#[test]
+fn the_status_bar_of_each_screen_reads_its_own_game() {
+    use top_ui::shell::CompareCommand as C;
+    use top_ui::shell::Screen;
+    let scratch = Scratch::new("status-bars");
+    let mut app = compared(&scratch);
+    app.audience = top_ui::shell::Audience::Developer;
+    let says = |bar: &[String], text: &str| bar.iter().any(|chip| chip.starts_with(text));
+
+    let pause = top_runtime::Command::UserPause;
+    app.compare.as_mut().unwrap().running_mut().send_pause(pause, true).unwrap();
+    wait_for("screen 2 to pause", || {
+        pump_compare(&mut app);
+        app.compare_model().unwrap().sides[1].paused
+    });
+    status_bars(&mut app);
+    let [one, two] = status_bars(&mut app);
+    assert!(!says(&one, "Paused") && says(&one, "Speed"), "{one:?}");
+    assert!(says(&two, "Paused") && !says(&two, "Speed"), "{two:?}");
+    for bar in [&one, &two] {
+        for chip in ["Video", "Audio", "Slot 1", "Board"] {
+            assert!(says(bar, chip), "{chip}: {bar:?}");
+        }
+    }
+
+    locked_command(&mut app, C::LockTime(true));
+    locked_command(&mut app, C::Wait(Screen::Two, true));
+    wait_for("screen 2 to wait and screen 1 to run", || {
+        pump_compare(&mut app);
+        let model = app.compare_model().unwrap();
+        let locked = model.locked.unwrap();
+        if !locked.rejoining && !model.sides[1].waiting {
+            locked_command(&mut app, C::Wait(Screen::Two, true));
+        }
+        if !locked.rejoining && locked.paused {
+            locked_command(&mut app, C::TogglePauseBoth);
+        }
+        model.sides[1].waiting && !locked.paused && locked.can_rewind
+    });
+    status_bars(&mut app);
+    let [one, two] = status_bars(&mut app);
+    assert!(!says(&one, "Waiting"), "{one:?}");
+    assert!(says(&two, "Waiting") && !says(&two, "Speed"), "{two:?}");
+    // The history of a shared timeline is one: both can go back as far.
+    assert!(says(&one, "Rewind ") && says(&two, "Rewind "), "{one:?} {two:?}");
+
+    let held = super::playback::Holds {
+        rewind: true,
+        fast_forward: false,
+    };
+    app.compare_holds(held, None).unwrap();
+    wait_for("both screens to rewind", || {
+        pump_compare(&mut app);
+        app.compare_model().unwrap().sides.iter().all(|side| side.rewinding)
+    });
+    let [one, two] = status_bars(&mut app);
+    assert!(says(&one, "Rewinding ") && says(&two, "Rewinding "), "{one:?} {two:?}");
+    app.compare_holds(super::playback::Holds::default(), None).unwrap();
+
+    app.close_screen_two().unwrap();
     app.close().unwrap();
 }

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0018 — Music editor
 
-- Status: accepted in the reviewed M14 plan
+- Status: accepted in the reviewed M14 plan; clean-room note of 2026-12-24 under D9
 - Date: 2026-12-13
 - Decider: orchestrator under the owner's delegation, after review
 - Inputs: [M14 epic](https://github.com/Tower-of-Power/topemu/issues/5), [approved M14 plan](https://plans.paulo.dev/p/m14-editor-de-musicas-do-topemu-8f660133), [ADR-0002](0002-timebase-and-scheduling.md)
@@ -95,6 +95,8 @@ Implement from TopEmu's own specs and tests. Exports contain no third-party
 driver binaries. Later third-party formats carry data only. Keep authored
 fixture source and digests in Git and generated ROMs in build output.
 [Repository clean-room policy](../process/CLEAN-ROOM.md)
+
+> **Note (2026-12-24).** The sentence "Keep tracker and driver source out of research and implementation" is replaced by the repository rule in the [clean-room policy](../process/CLEAN-ROOM.md): read freely, copy nothing. The rest of D9 stands unchanged.
 
 ### D10 — Atari 2600 target
 

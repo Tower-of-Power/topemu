@@ -1152,7 +1152,7 @@ fn load_rejects_crossing_state_the_driver_cannot_produce() {
 
     let cases: [(&str, Damage); 10] = [
         ("lost retry token", |sys| {
-            sys.slot.harness.port.blocked[0] = None
+            sys.slot.harness.port.blocked[0] = None;
         }),
         ("foreign retry token", |sys| {
             sys.slot.harness.port.blocked[0] = Some(999);
@@ -1246,7 +1246,7 @@ fn load_rejects_slot_and_record_state_outside_the_protocol() {
     let cases: [(&str, Damage); 13] = [
         ("well-formed follow-up", |sys| follow(sys, |_| {})),
         ("lost retry token on X", |sys| {
-            sys.slot.island.port.blocked[1] = None
+            sys.slot.island.port.blocked[1] = None;
         }),
         ("request queued in another master's slot", |sys| {
             sys.slot.harness.port.queued[1] = sys.slot.harness.port.queued[2].take();
@@ -1593,10 +1593,10 @@ fn the_state_image_and_hash_cover_slots_follow_ups_and_records() {
         ("X latch", |sys| sys.slot.island.port.latch ^= 1),
         ("SDRAM", |sys| sys.slot.island.sdram_fixture ^= 1),
         ("M follow-up", |sys| {
-            sys.slot.harness.port.follow_up[0] = None
+            sys.slot.harness.port.follow_up[0] = None;
         }),
         ("X follow-up", |sys| {
-            sys.slot.island.port.follow_up[1] = None
+            sys.slot.island.port.follow_up[1] = None;
         }),
         ("transfer record", |sys| {
             sys.slot.harness.transfers.records[0] = top_bus::Transaction::default();
@@ -1906,10 +1906,10 @@ fn boot_comm_grant_and_tied_start() {
         run(&mut system, &mut audit, g);
         let before = &system.machine.sys;
         if g == 1512 {
-            assert_eq!(before.x.pair.comm.bytes[7], 0);
+            assert_eq!(before.slot.island.pair.comm.bytes[7], 0);
         }
         if !x_grant {
-            assert_eq!(before.comm_cycle.phase(), RecordPhase::Idle);
+            assert_eq!(before.slot.link.comm_cycle.phase(), RecordPhase::Idle);
         }
         // The exclusive grant cut can hold an older occupied cycle and a
         // Posted waiter. Reload on both sides of the arbitration edge.

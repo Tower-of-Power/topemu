@@ -301,10 +301,10 @@
 //!   `$A1300B`), and `top-cart` already models that 64 KiB SPI EEPROM inside
 //!   `Mapper::PierSolar` (`crates/top-cart/src/pier_spi.rs`). No separate `Save`
 //!   enum variant is missing.
-//! - **Loader policy:** Keep `Selection::NeedsProfile` for `T-5740` (`unknown`):
-//!   `Mapper::PierSolar { boot_offset }` requires each revision's verified
-//!   `boot_offset`, and the physical SPI part/wiring and retail protection
-//!   handshake remain open in
+//! - **Loader policy:** The hash of each of the five releases selects
+//!   `Mapper::PierSolar { boot_offset: 0 }` (`crate::profiles`, "*Pier Solar*").
+//!   Any other image with a `T-5740` code returns `Selection::NeedsProfile`. The
+//!   physical SPI part/wiring and the retail protection handshake remain open in
 //!   [U-0168] and
 //!   [U-0263].
 //!
@@ -972,7 +972,7 @@ pub enum Selection {
 /// Which declaration still needs a board profile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProfileReason {
-    /// A product code in the `T-5740` family whose SPI wiring needs a profile.
+    /// A `T-5740` product code on an image that is not a known release.
     SerialEeprom,
     /// An extended mapper marker with an image larger than the board supports.
     ExtendedMapper,

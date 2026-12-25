@@ -22,7 +22,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use top_content::Family;
+use top_content::{Family, Source};
 use top_runtime::input::InputProvider;
 use top_ui::{
     game_list::GameId,
@@ -50,6 +50,7 @@ struct Owner {
     key: Option<Arc<str>>,
     family: Option<Family>,
     pbc: bool,
+    source: Option<Source>,
 }
 
 impl<I: InputProvider + Clone + 'static> Desktop<I> {
@@ -102,6 +103,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     key: self.library_data.local(game).map(|local| local.save_key),
                     family: listed.and_then(|listed| listed.family),
                     pbc: listed.is_some_and(|listed| listed.pbc),
+                    source: listed.map(|listed| listed.source.clone()),
                 }
             })
             .collect();
@@ -118,7 +120,14 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                         let slots = owner
                             .key
                             .and_then(|key| {
-                                save_files(&folders, &config, &key, owner.family, owner.pbc)
+                                save_files(
+                                    &folders,
+                                    &config,
+                                    &key,
+                                    owner.family,
+                                    owner.pbc,
+                                    owner.source.as_ref(),
+                                )
                             })
                             .map(|files| files.slots.to_vec())
                             .unwrap_or_default();

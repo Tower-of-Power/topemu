@@ -12,6 +12,25 @@
 //! read of a write-only address does not return the written value. What
 //! such a read returns on this board is `U-4907`.
 //!
+//! Every row was compared with its sources: the original and enhanced
+//! registers with \[1] appendix B, and all rows with the lists by address
+//! and by name in \[2]. Obvious misprints in \[2] are not followed. The rows
+//! where the sources disagree or say little:
+//!
+//! ```text
+//! $02C  VHPOSW    [1] and the list by name of [2]: Alice. The list by
+//!                 address of [2] adds Lisa. Alice is used.
+//! $07A  BPLHDAT   not compared: [2] has the name with question marks
+//! $08E  DIWSTRT   [1]: Alice. [2]: both chips, used here ($090 also)
+//! $096  DMACON    all three chips in [1] and the list by name of [2]
+//! $0F8-$0FE       BPL7PTx and BPL8PTx: [2] does not mark them as new, but
+//!                 no earlier chip fetches those planes
+//! $1C4  HBSTRT    [1]: Alice. [2]: both chips by address, Lisa alone by
+//!                 name. Both are used here ($1C6 also)
+//! $1D0-$1DA       reserved in [1]; the names are from [2] ($1E6-$1EE also)
+//! $1FE  no-op     an address without a register in both
+//! ```
+//!
 //! The owner, direction and first chipset revision of each register are
 //! data in [`Reg::info`]. Bit fields of individual registers live with the
 //! unit that implements them.
@@ -802,7 +821,7 @@ static MAP: [Info; 256] = [
     Info::new("BLTBDAT", Access::Write, Owners::ALICE, Revision::Ocs),
     Info::new("BLTADAT", Access::Write, Owners::ALICE, Revision::Ocs),
     Info::RESERVED,
-    Info::new("SPRHDAT", Access::Write, Owners::NONE, Revision::Ecs),
+    Info::new("SPRHDAT", Access::Write, Owners::ALICE, Revision::Ecs),
     Info::new("BPLHDAT", Access::Write, Owners::NONE, Revision::Aga),
     Info::new("LISAID", Access::Read, Owners::LISA, Revision::Ecs),
     Info::new("DSKSYNC", Access::Write, Owners::PAULA, Revision::Ocs),
@@ -968,8 +987,8 @@ static MAP: [Info; 256] = [
     Info::new("COLOR31", Access::Write, Owners::LISA, Revision::Ocs),
     Info::new("HTOTAL", Access::Write, Owners::ALICE, Revision::Ecs),
     Info::new("HSSTOP", Access::Write, Owners::ALICE, Revision::Ecs),
-    Info::new("HBSTRT", Access::Write, Owners::ALICE, Revision::Ecs),
-    Info::new("HBSTOP", Access::Write, Owners::ALICE, Revision::Ecs),
+    Info::new("HBSTRT", Access::Write, Owners::ALICE_LISA, Revision::Ecs),
+    Info::new("HBSTOP", Access::Write, Owners::ALICE_LISA, Revision::Ecs),
     Info::new("VTOTAL", Access::Write, Owners::ALICE, Revision::Ecs),
     Info::new("VSSTOP", Access::Write, Owners::ALICE, Revision::Ecs),
     Info::new("VBSTRT", Access::Write, Owners::ALICE, Revision::Ecs),

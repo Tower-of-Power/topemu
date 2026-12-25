@@ -673,6 +673,7 @@ impl System<Jag> {
         }
         self.machine.set_cut(cut);
         self.machine.sys.av.publish(video, audio);
+        self.machine.sys.board.cart.publish_text(video);
         Ok(cut)
     }
 }

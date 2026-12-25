@@ -392,11 +392,12 @@ fn settings_pages_are_built_only_for_an_open_window() {
         assert_eq!(app.settings_page_builds.get(), 0);
         assert_eq!(frame.repaint_after, Duration::ZERO);
         app.config.settings.vsync = vsync;
-        assert!(dialog(&pass(&mut app, Vec::new()).0));
+        // egui measures a new window on this pass and shows it on the next.
+        pass(&mut app, Vec::new());
         assert_eq!(app.settings_page_builds.get(), 1);
         assert_eq!(app.settings_pages().video.vsync, vsync);
         app.settings_page_builds.set(0);
-        pass(&mut app, Vec::new());
+        assert!(dialog(&pass(&mut app, Vec::new()).0));
         assert_eq!(app.settings_page_builds.get(), 1, "rows stay live");
 
         pass(&mut app, escape());
@@ -412,4 +413,90 @@ fn settings_pages_are_built_only_for_an_open_window() {
         );
         assert_eq!(app.settings_page_builds.get(), 0);
     }
+}
+
+/// A healthy file of each family, or why none stands here.
+fn healthy_cartridge(family: top_content::Family) -> Option<(String, Vec<u8>)> {
+    use crate::launch::identity_tests as cart;
+    use top_content::Family;
+
+    let (name, bytes) = match family {
+        Family::MegaDrive => ("a.md", synthetic_cartridge()),
+        Family::S32x => {
+            let mut rom = synthetic_cartridge();
+            rom[0x100..0x110].copy_from_slice(b"SEGA 32X        ");
+            ("a.32x", rom)
+        }
+        Family::MasterSystem => ("a.sms", cart::sega_8bit(4)),
+        Family::GameGear => ("a.gg", cart::sega_8bit(6)),
+        Family::Atari7800 => ("a.a78", cart::atari_7800()),
+        Family::Lynx => ("a.o", cart::lynx()),
+        Family::GameBoy => ("a.gb", cart::game_boy(0)),
+        Family::GameBoyColor => ("a.gbc", cart::game_boy(0xc0)),
+        Family::Nes => ("a.nes", cart::nes()),
+        Family::Snes => ("a.sfc", cart::snes()),
+        Family::NeoGeoPocket => ("a.ngp", cart::neo_geo_pocket()),
+        Family::NeoGeoPocketColor => {
+            let mut rom = cart::neo_geo_pocket();
+            rom[0x23] = 0x10;
+            ("a.ngc", rom)
+        }
+        // Sets and discs have pages of their own, an XEGS cartridge is chosen
+        // on a page of its own, and the NES tests open a disk's page. An
+        // Odyssey card has no file.
+        Family::NeoGeo
+        | Family::NeoGeoCd
+        | Family::Psx
+        | Family::Atari8Bit
+        | Family::Fds
+        | Family::Odyssey => {
+            return None;
+        }
+        _ => return Some(sample(family)),
+    };
+    Some((name.to_owned(), bytes))
+}
+
+/// The cartridge that the family's snapshot file describes.
+fn sample(family: top_content::Family) -> (String, Vec<u8>) {
+    let key = family.key();
+    let lines = super::family_tables_tests::recorded("sample");
+    let line = lines
+        .iter()
+        .find_map(|line| line.strip_prefix(&format!("sample {key} ")))
+        .unwrap_or_else(|| panic!("tests/families/{key}.txt has no `sample` line"));
+    let fields: Vec<_> = line.split(' ').collect();
+    let (&[name, len, fill], head) = fields.split_first_chunk().expect("name, bytes, fill");
+    let hex = |byte: &str| u8::from_str_radix(byte, 16).expect("a hex byte");
+    let mut bytes = vec![hex(fill); len.parse().expect("a number of bytes")];
+    let head = head.concat();
+    for (at, slot) in (0..head.len()).step_by(2).zip(&mut bytes) {
+        *slot = hex(&head[at..at + 2]);
+    }
+    (name.to_owned(), bytes)
+}
+
+#[test]
+fn a_healthy_cartridge_of_any_family_shows_no_problem_in_its_settings() {
+    let scratch = Scratch::new("healthy-cartridge-pages");
+    let mut app = desktop(&scratch.0.join("config"));
+    let mut wrong = Vec::new();
+    for &family in top_content::Family::ALL {
+        let Some((name, bytes)) = healthy_cartridge(family) else {
+            continue;
+        };
+        let key = game_key(&bytes);
+        let path = write(&scratch.0, &name, &bytes);
+        app.known
+            .insert(key.clone(), top_content::Source::file(&path));
+        open_sms_game_settings(&mut app, &key);
+        app.cartridge_page = None;
+        app.refresh_cartridge_page();
+        let (_, _, page, found) = app.cartridge_page.as_ref().expect("a page");
+        let system = page.system.as_ref().is_some_and(|system| system.problem);
+        if page.problem || system || *found != Some(family) {
+            wrong.push(format!("{name}: {found:?}: {}", page.in_use));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

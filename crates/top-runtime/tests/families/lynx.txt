@@ -1,0 +1,113 @@
+family lynx "Atari Lynx" frame-cut=1
+picker lynx "Atari Lynx"
+firmware lynx-boot 512
+layout lynx_bindings game_lynx_bindings ports=1
+default lynx_bindings 00 {"control":{"Gamepad":[0,"Up"]},"port":"One","button":"Up"}
+default lynx_bindings 01 {"control":{"Key":82},"port":"One","button":"Up"}
+default lynx_bindings 02 {"control":{"Gamepad":[0,"Down"]},"port":"One","button":"Down"}
+default lynx_bindings 03 {"control":{"Key":81},"port":"One","button":"Down"}
+default lynx_bindings 04 {"control":{"Gamepad":[0,"Left"]},"port":"One","button":"Left"}
+default lynx_bindings 05 {"control":{"Key":80},"port":"One","button":"Left"}
+default lynx_bindings 06 {"control":{"Gamepad":[0,"Right"]},"port":"One","button":"Right"}
+default lynx_bindings 07 {"control":{"Key":79},"port":"One","button":"Right"}
+default lynx_bindings 08 {"control":{"Gamepad":[0,"B"]},"port":"One","button":"B"}
+default lynx_bindings 09 {"control":{"Key":4},"port":"One","button":"B"}
+default lynx_bindings 10 {"control":{"Gamepad":[0,"A"]},"port":"One","button":"A"}
+default lynx_bindings 11 {"control":{"Key":22},"port":"One","button":"A"}
+default lynx_bindings 12 {"control":{"Gamepad":[0,"L"]},"port":"One","button":"L"}
+default lynx_bindings 13 {"control":{"Key":20},"port":"One","button":"L"}
+default lynx_bindings 14 {"control":{"Gamepad":[0,"R"]},"port":"One","button":"R"}
+default lynx_bindings 15 {"control":{"Key":8},"port":"One","button":"R"}
+default lynx_bindings 16 {"control":{"Gamepad":[0,"Start"]},"port":"One","button":"Start"}
+default lynx_bindings 17 {"control":{"Key":40},"port":"One","button":"Start"}
+mark lynx 32768 0:4c594e58
+mark bll 32768 0:8008 6:42533933
+detect game.lnx auto - | plain varied small vectors unif cart-a52 cart-a8 jag jag-program gamecom | lynx Extension
+detect game.lnx auto - | md | md Header
+detect game.lnx auto - | 32x | 32x Header
+detect game.lnx auto - | sms | sms Header
+detect game.lnx auto - | gg | gg Header
+detect game.lnx auto - | tmr | refused Foreign(NotCartridge)
+detect game.lnx auto - | gb | gb Header
+detect game.lnx auto - | gbc | gbc Header
+detect game.lnx auto - | nes | nes Header
+detect game.lnx auto - | fds quick-disk | fds Header
+detect game.lnx auto - | lynx bll | lynx Header
+detect game.lnx auto - | a78 | a78 Header conflict
+detect game.lnx auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.lnx auto - | ngp | ngp Header
+detect game.lnx auto - | ngpc | ngpc Header
+detect game.lnx auto - | zip | refused Foreign(Archive("ZIP"))
+detect game.lnx auto lynx | plain varied small vectors unif cart-a52 cart-a8 jag jag-program gamecom | lynx Extension
+detect game.lnx auto lynx | md sms gg tmr ngp ngpc | lynx Declaration
+detect game.lnx auto lynx | 32x | 32x Header
+detect game.lnx auto lynx | gb | refused Ambiguous { first: Lynx, second: GameBoy }
+detect game.lnx auto lynx | gbc | refused Ambiguous { first: Lynx, second: GameBoyColor }
+detect game.lnx auto lynx | nes | refused Ambiguous { first: Lynx, second: Nes }
+detect game.lnx auto lynx | fds quick-disk | refused Ambiguous { first: Lynx, second: Fds }
+detect game.lnx auto lynx | lynx bll | lynx Header
+detect game.lnx auto lynx | a78 | a78 Header conflict
+detect game.lnx auto lynx | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.lnx auto lynx | zip | refused Foreign(Archive("ZIP"))
+detect game.lnx lynx - | plain varied small md vectors sms gg tmr unif lynx bll cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | lynx Explicit
+detect game.lnx lynx - | 32x | refused Ambiguous { first: S32x, second: Lynx }
+detect game.lnx lynx - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.lnx lynx - | nes | refused Foreign(OtherSystem("NES"))
+detect game.lnx lynx - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.lnx lynx - | a78 | lynx Explicit conflict
+detect game.lnx lynx - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.lnx lynx - | zip | refused Foreign(Archive("ZIP"))
+detect game.lnx lynx lynx | plain varied small md vectors sms gg tmr unif lynx bll cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | lynx Explicit
+detect game.lnx lynx lynx | 32x | refused Ambiguous { first: S32x, second: Lynx }
+detect game.lnx lynx lynx | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.lnx lynx lynx | nes | refused Foreign(OtherSystem("NES"))
+detect game.lnx lynx lynx | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.lnx lynx lynx | a78 | lynx Explicit conflict
+detect game.lnx lynx lynx | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.lnx lynx lynx | zip | refused Foreign(Archive("ZIP"))
+detect game.lyx auto - | plain varied small vectors unif cart-a52 cart-a8 jag jag-program gamecom | lynx Extension
+detect game.lyx auto - | md | md Header
+detect game.lyx auto - | 32x | 32x Header
+detect game.lyx auto - | sms | sms Header
+detect game.lyx auto - | gg | gg Header
+detect game.lyx auto - | tmr | refused Foreign(NotCartridge)
+detect game.lyx auto - | gb | gb Header
+detect game.lyx auto - | gbc | gbc Header
+detect game.lyx auto - | nes | nes Header
+detect game.lyx auto - | fds quick-disk | fds Header
+detect game.lyx auto - | lynx bll | lynx Header
+detect game.lyx auto - | a78 | a78 Header conflict
+detect game.lyx auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.lyx auto - | ngp | ngp Header
+detect game.lyx auto - | ngpc | ngpc Header
+detect game.lyx auto - | zip | refused Foreign(Archive("ZIP"))
+detect game.o auto - | plain varied small md vectors 32x sms gg tmr gb gbc nes unif fds quick-disk lynx a78 cart-a52 cart-a8 gba ngp ngpc jag jag-program gamecom zip | refused Foreign(NotCartridge)
+detect game.o auto - | bll | lynx Header
+detect game.bin auto lynx | plain varied small md vectors sms gg tmr unif ngp ngpc jag jag-program gamecom | lynx Declaration
+detect game.bin auto lynx | 32x | 32x Header
+detect game.bin auto lynx | gb | refused Ambiguous { first: Lynx, second: GameBoy }
+detect game.bin auto lynx | gbc | refused Ambiguous { first: Lynx, second: GameBoyColor }
+detect game.bin auto lynx | nes | refused Ambiguous { first: Lynx, second: Nes }
+detect game.bin auto lynx | fds quick-disk | refused Ambiguous { first: Lynx, second: Fds }
+detect game.bin auto lynx | lynx bll | lynx Header
+detect game.bin auto lynx | a78 | a78 Header conflict
+detect game.bin auto lynx | cart-a52 | refused Ambiguous { first: Atari5200, second: Lynx }
+detect game.bin auto lynx | cart-a8 | refused Ambiguous { first: Atari8Bit, second: Lynx }
+detect game.bin auto lynx | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin auto lynx | zip | refused Foreign(Archive("ZIP"))
+detect game.bin lynx - | plain varied small md vectors sms gg tmr unif lynx bll cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | lynx Explicit
+detect game.bin lynx - | 32x | refused Ambiguous { first: S32x, second: Lynx }
+detect game.bin lynx - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin lynx - | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin lynx - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin lynx - | a78 | lynx Explicit conflict
+detect game.bin lynx - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin lynx - | zip | refused Foreign(Archive("ZIP"))
+detect game.bin lynx lynx | plain varied small md vectors sms gg tmr unif lynx bll cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | lynx Explicit
+detect game.bin lynx lynx | 32x | refused Ambiguous { first: S32x, second: Lynx }
+detect game.bin lynx lynx | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin lynx lynx | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin lynx lynx | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin lynx lynx | a78 | lynx Explicit conflict
+detect game.bin lynx lynx | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin lynx lynx | zip | refused Foreign(Archive("ZIP"))

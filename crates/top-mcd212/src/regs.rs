@@ -31,12 +31,15 @@
 //!    text). The `CSR2R` bit text states the opposite sense for `DI`; this
 //!    crate follows §3.8 and records the conflict in [U-4623].
 //! 5. **Status.** `DA` is high during the active lines of the field, not per
-//!    line. `PA` is 1 during the odd field. The exact edges are [U-4620].
+//!    line. `PA` is 1 during the odd field. Both follow the counters in
+//!    [`beam`](crate::beam); the exact edges are [U-4620].
 //! 6. **`CSR1W` system bits.** `ST` selects the standard (360-pixel class)
 //!    window. `TD` changes the DRAM bank decode. `DD` with `DD1`,`DD2` selects
 //!    a shorter ROM acknowledge delay. `BE` enables the bus-error timer.
 //!    The delay table is owned by `timing`.
 //! 7. **Reset.** The control bits are cleared. Official \[1] §3.1.
+//! 8. **Byte writes.** A byte write changes its own half of the register.
+//!    Single source \[2]; the datasheet describes word writes only.
 //!
 //! # Known unknowns
 //!
@@ -47,6 +50,8 @@
 //!
 //! - \[1] Motorola, *MCD212 Video Decoder and System Controller*, MCD212/D
 //!   rev 0, 1995, §3.1, §3.8, §9.
+//! - \[2] MAME at commit `6d6de13e5f388ada44a7a1aa39e3ea1d6876563a`,
+//!   `src/mame/philips/mcd212.cpp:848-918`. Behaviour read; no code taken.
 //!
 //! [U-4620]: ../../../docs/unknowns/U-4620-cdi-mcd212-fetch-positions.md
 //! [U-4623]: ../../../docs/unknowns/U-4623-cdi-mcd212-interrupt-disable-polarity.md
@@ -162,7 +167,7 @@ impl Channel {
 }
 
 /// The write-only registers of one channel, as last written.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ChannelRegisters {
     pub csrw: u16,
     pub dcr: u16,
@@ -179,19 +184,40 @@ pod_struct!(ChannelRegisters {
     5 => dcp: u16,
 });
 
+impl Default for ChannelRegisters {
+    fn default() -> Self {
+        Self::CLEARED
+    }
+}
+
 impl ChannelRegisters {
+    /// Every register bit clear, the state the reset pin leaves.
+    pub const CLEARED: Self = Self {
+        csrw: 0,
+        dcr: 0,
+        vsr: 0,
+        ddr: 0,
+        dcp: 0,
+    };
+
     /// Stores a word written at `offset` (0, 2, 4, 8 or 10) of `channel`.
     /// Returns false for an offset with no register.
     pub const fn write_word(&mut self, channel: Channel, offset: u32, value: u16) -> bool {
+        self.write(channel, offset, value, 0xffff)
+    }
+
+    /// The same for the byte lanes set in `lanes` (quirk 8).
+    pub const fn write(&mut self, channel: Channel, offset: u32, value: u16, lanes: u16) -> bool {
         let one = matches!(channel, Channel::One);
-        match offset {
-            CSR => self.csrw = value & if one { CSR1W_MASK } else { CSR2W_MASK },
-            DCR => self.dcr = value & if one { DCR1_MASK } else { DCR2_MASK },
-            VSR => self.vsr = value,
-            DDR => self.ddr = value & DDR_MASK,
-            DCP => self.dcp = value & DCP_MASK,
+        let (register, mask) = match offset {
+            CSR => (&mut self.csrw, if one { CSR1W_MASK } else { CSR2W_MASK }),
+            DCR => (&mut self.dcr, if one { DCR1_MASK } else { DCR2_MASK }),
+            VSR => (&mut self.vsr, 0xffff),
+            DDR => (&mut self.ddr, DDR_MASK),
+            DCP => (&mut self.dcp, DCP_MASK),
             _ => return false,
-        }
+        };
+        *register = ((*register & !lanes) | (value & lanes)) & mask;
         true
     }
 

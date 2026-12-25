@@ -90,6 +90,28 @@ pub enum DomainId {
     Pcfx = 16,
     /// Atari 7800 profile-local board grid (ADR-0038).
     A7800 = 17,
+    /// Odyssey² and Videopac grid with a rate selected by model (ADR-0048).
+    Odyssey2 = 18,
+    /// Tiger Game.com half-main-oscillator grid (ADR-0052): 22,118,400 Hz
+    /// ticks.
+    Gamecom = 19,
+    /// `PlayStation` grid with a rate selected by model (ADR-0053).
+    Psx = 20,
+    /// Philips CD-i board grid (ADR-0054): 423,360,000,000 Hz ticks.
+    Cdi = 21,
+    /// Sega Saturn grid with a rate selected by video standard (ADR-0056).
+    Saturn = 22,
+    /// Sega Dreamcast grid (ADR-0060).
+    Dc = 23,
+    /// Amiga CD32 grid with one rate for both video standards (ADR-0057):
+    /// 401.31 GHz ticks.
+    Cd32 = 24,
+    /// Nintendo 64 grid with one rate per video standard (ADR-0059).
+    N64 = 25,
+    /// Apple Pippin grid (ADR-0058): 9,702,000,000 Hz ticks.
+    Pippin = 26,
+    /// FM Towns Marty grid (ADR-0055).
+    Marty = 27,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -99,18 +121,37 @@ pub struct Time {
 }
 
 mod a7800;
+mod cd32;
+mod cdi;
+pub mod civil;
+mod dc;
 pub mod gba;
 mod jag;
+mod marty;
+mod n64;
 mod nes;
+mod odyssey2;
 mod pce;
 mod pcfx;
+mod pippin;
+mod psx;
+mod saturn;
 mod snes;
 pub use a7800::{A7800Timebase, A7800TimingProfile};
+pub use cd32::{Cd32Standard, Cd32Timebase};
+pub use cdi::{CdiStandard, CdiTimebase};
+pub use dc::DcTimebase;
 pub use gba::{GbaCut, GbaTimebase};
 pub use jag::{JagStandard, JagTimebase};
+pub use marty::MartyTimebase;
+pub use n64::{N64Standard, N64Timebase};
 pub use nes::{NesTimebase, NesTimingProfile};
+pub use odyssey2::{Odyssey2Timebase, Odyssey2TimingProfile};
 pub use pce::{PceTimeError, PceTimebase};
 pub use pcfx::PcfxTimebase;
+pub use pippin::PippinTimebase;
+pub use psx::{PsxTimebase, PsxTimingProfile};
+pub use saturn::{SaturnClock, SaturnStandard, SaturnTimebase};
 pub use snes::SnesTimebase;
 
 impl Time {
@@ -123,9 +164,89 @@ impl Time {
     }
 
     #[must_use]
+    pub const fn psx(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Psx,
+            edge,
+        }
+    }
+
+    #[must_use]
+    pub const fn cdi(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Cdi,
+            edge,
+        }
+    }
+
+    #[must_use]
+    pub const fn saturn(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Saturn,
+            edge,
+        }
+    }
+
+    #[must_use]
+    pub const fn n64(edge: u64) -> Self {
+        Self {
+            domain: DomainId::N64,
+            edge,
+        }
+    }
+
+    #[must_use]
+    pub const fn marty(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Marty,
+            edge,
+        }
+    }
+
+    #[must_use]
+    pub const fn dc(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Dc,
+            edge,
+        }
+    }
+
+    #[must_use]
+    pub const fn cd32(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Cd32,
+            edge,
+        }
+    }
+
+    #[must_use]
+    pub const fn pippin(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Pippin,
+            edge,
+        }
+    }
+
+    #[must_use]
+    pub const fn odyssey2(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Odyssey2,
+            edge,
+        }
+    }
+
+    #[must_use]
     pub const fn a7800(edge: u64) -> Self {
         Self {
             domain: DomainId::A7800,
+            edge,
+        }
+    }
+
+    #[must_use]
+    pub const fn gamecom(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Gamecom,
             edge,
         }
     }
@@ -2051,6 +2172,16 @@ mod ngcd_tests {
             DomainId::Gba,
             DomainId::Jag,
             DomainId::A7800,
+            DomainId::Odyssey2,
+            DomainId::Gamecom,
+            DomainId::Psx,
+            DomainId::Cdi,
+            DomainId::Saturn,
+            DomainId::Dc,
+            DomainId::Cd32,
+            DomainId::N64,
+            DomainId::Pippin,
+            DomainId::Marty,
         ];
         for (grid, own) in [
             (NeoGeoTimebase::MVS, DomainId::NgMvs),

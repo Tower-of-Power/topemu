@@ -18,3 +18,5 @@
 4e53444e 1 2fd628e8e281b868
 # Neo Geo Pocket optional HLE BIOS state (NHLE v1, epoch 8, issue #309)
 4e484c45 1 3ab18893eaeae787
+# Neo Geo Pocket battery calendar with a count of date writes (ADR-0069 K3)
+4e525443 3 6c7cba7f0e88d907

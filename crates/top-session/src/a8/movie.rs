@@ -55,13 +55,16 @@ impl A8GuestEvent {
         let mut bytes = self.wire.as_slice();
         let event = wire::decode_event(&mut bytes).map_err(|_| A8MovieError::Invalid)?;
         if !bytes.is_empty()
-            || !matches!(
-                event.kind,
-                HostEventKind::Atari8Bit(_) | HostEventKind::Reset(_)
-            )
             || !event
                 .at
                 .is_some_and(|at| at.domain == Time::md(0).domain && at.edge >= self.accepted.tick)
+        {
+            return Err(A8MovieError::Invalid);
+        }
+        if matches!(
+            event.kind,
+            HostEventKind::Device { .. } | HostEventKind::Gun { .. }
+        ) && event.at != Some(Time::md(self.accepted.tick))
         {
             return Err(A8MovieError::Invalid);
         }
@@ -143,6 +146,7 @@ impl A8Session {
     /// Requires a clean cold boot and an available journal.
     pub fn begin_movie(&mut self) -> Result<(), A8MovieError> {
         self.check_movie_entry()?;
+        self.staging.memory.freezes.clear();
         self.staging.recording = Some(A8Movie {
             version: VERSION,
             identity: *self.boot_identity(),
@@ -184,7 +188,8 @@ impl A8Session {
             return Err(A8MovieError::Identity);
         }
         movie.validate()?;
-        self.staging.rewind.clear();
+        self.forget_rewind();
+        self.staging.memory.freezes.clear();
         self.staging.playback = Some(Playback { movie, cursor: 0 });
         if verify {
             self.integrity_gate.enter(IntegrityClaim::Verify);

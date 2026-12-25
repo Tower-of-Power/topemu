@@ -13,6 +13,8 @@
 //!   running DPC+, CDF, CDFJ and CDFJ+ drivers (M-A26 phase 6, epic #317).
 //! - Game Boy Advance (ARM7TDMI, `ARMv4T`) when M-GBA lands (epic #458).
 //! - 3DO (ARM60, `ARMv3`, big-endian) and the SNES ST018 as later variants (epics #422, #353).
+//! - The sound chip of the Sega Dreamcast (ARM7DI, `ARMv3`, little-endian; epic #2829): the
+//!   configuration in [`arm7di`].
 //!
 //! # Crate name and sharing (read first)
 //!
@@ -30,11 +32,15 @@
 //! module     scope                                              owner / extends
 //! armv3      ARM60 (ARMv3, big-endian): ISA delta, 2-bit Booth   shared. 3DO S-ARM60 #436;
 //!            MUL/MLA, bus timing, board strapping, BE lane map   SNES ST018 reuses LE variant
+//! arm7di     ARM7DI: the armv3 core as the Dreamcast AICA has it  shared
 //! armv4t     ARM7TDMI-S: ARM + Thumb ISA, cycle timing, bus      shared. M-GBA S-GBA-CPU #464
 //!            cycle contract, exceptions                           appends GBA-specific sections
 //! cpu, arm,  the implementation of armv4t: state, banking,       shared; no cartridge knowledge
 //! thumb,     exceptions, table-generated ARM decode, Thumb
 //! alu, bus   formats, shifter and adder, the Bus trait
+//! level,     architecture levels of `cpu` and the coprocessor    shared (ADR-0072)
+//! coprocessor port
+//! v6         the ARMv5TE and ARMv6 additions: rows, functions, text  shared (ADR-0072)
 //! lpc2103    NXP LPC2103 SoC: flash, MAM, SRAM, timers            A2600-specific (Harmony/Melody)
 //! harmony    Harmony/Melody board: 6507 <-> ARM exchange and      A2600-specific
 //!            the accounting of ARM time on the 6507 timeline
@@ -66,9 +72,9 @@
 //! (`d3b63f664e7a9ea77f19bd7d568ac2fef88d0137`), Gopher2600
 //! (`ad4c8d52bc797dff10d2a2c8e95a0de679235fa2`), MAME (`c94e98df8fa5e863db1cd7eca379200a96936d6a`,
 //! `harmony_melody.cpp` and `lpc210x.cpp` only) and the NXP LPC2103 errata sheet. Their
-//! source was read for behaviour only; nothing was copied. **The author of this
-//! specification must not implement the components it describes.** Implementers (I-ARM1
-//! #418 and I-ARMCART #420) work from these headers and the tests, and never open another
+//! source was read for behaviour only; nothing was copied. Whoever read it may also
+//! implement the components described here. The implementations (I-ARM1 #418 and
+//! I-ARMCART #420) are written from these headers and the tests, and never copy another
 //! emulator's source.
 //!
 //! The ARM manuals (ARM7TDMI-S TRM, ARM Architecture Reference Manual) and the NXP LPC2103
@@ -97,19 +103,25 @@
 
 mod alu;
 mod arm;
+pub mod arm7di;
 pub mod armv3;
 pub mod armv4t;
 pub mod bus;
+mod coprocessor;
 mod cpu;
 pub mod disasm;
 pub mod drivers;
 pub mod gba;
 pub mod harmony;
+mod level;
 pub mod lpc2103;
 mod thumb;
+pub mod v6;
 
 pub use bus::{Bus, Cycle, Dir, Kind, Size};
-pub use cpu::{Cpu, Lines, Mode, State};
+pub use coprocessor::CoprocessorCall;
+pub use cpu::{ArmCore, Cpu, Lines, Mode, State};
+pub use level::{Arch, Level, V4T, V6};
 
 #[cfg(test)]
 mod tests;

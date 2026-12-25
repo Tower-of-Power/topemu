@@ -27,11 +27,25 @@ library-rom-hacks-title = ROM ハック
 
 # Context: Game details sidebar, Details tab: fold header over the code, header name, file path, CRC32, SHA-1, board and Copy hashes. Closed in the Player view. Room: ~16 characters.
 library-details-technical = 技術情報
+# Context: Game details sidebar, Details tab: heading over what the original package of a title of the build held, such as cards, dice and a screen sheet. Room: ~24 characters.
+library-details-box = 箱の中身
+# Context: Game details sidebar, Details tab: heading over the names a game had in other regions, and its file name. Room: ~24 characters.
+library-details-names = ほかの名前
+# Context: Game details sidebar, Details tab, Other names: the region of one name. Room: ~14 characters.
+library-name-region = { $region ->
+       [usa] アメリカ
+       [europe] ヨーロッパ
+       [france] フランス
+       [brazil] ブラジル
+       [japan] 日本
+       [korea] 韓国
+       [asia] アジア
+      *[world] 全世界
+    }
 # Context: Systems sidebar entry under All Games that lists the games played most recently. Also its accessible name. Room: ~20 characters.
 library-recently-played = 最近遊んだゲーム
-# Context: Library controls, icon-only button that rescans every library folder: its accessible name. Read by screen readers.
-library-refresh-library = ライブラリを更新
-    .tooltip = ライブラリのフォルダーを再スキャン
+# Context: Icon-only Library toolbar button that rescans folders and clears the search and filters. Also its tooltip and accessible name.
+library-refresh-library = ライブラリを更新して検索をクリア
 
 ## Continue playing shelf at the top of All Games in the Grid. Added in UX-C2.
 
@@ -511,3 +525,16 @@ library-cheats-help = チートはプレイ中に「表示」→「チート」�
 library-badge-sgb-enhanced = SGB Enhanced
 # Context: Library row accessible description appended for an SGB Enhanced cartridge. Read by screen readers only.
 library-row-sgb-enhanced = スーパーゲームボーイ対応。
+
+## Media attached to a game (ADR-0066): cartridges in other slots.
+
+# Context: Game details, Details tab: heading over one menu for each further slot of the console. Room: ~24 characters.
+library-attached = 接続中のメディア
+# Context: Game details, Attached menu: the slot is empty. Room: ~24 characters.
+library-attached-nothing = なし
+# Context: Game details, Attached menu, last entry: opens a file dialog. Room: ~24 characters.
+library-attached-file = ファイルを選択…
+# Context: Game details, help under the Attached menus. Room: two lines.
+library-attached-help = 変更は次にゲームを起動したときに有効になります。
+# Context: Game details, Attached menu: the stored setting of this slot cannot be read. Room: ~24 characters.
+library-attached-unknown = 設定を読み取れません

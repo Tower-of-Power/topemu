@@ -65,6 +65,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .filter(|game| game.hosted.is_none())
             .map(super::settings_ui::running_system);
         let choice = shading::chosen(&self.config.settings, game, system);
+        self.presenter.interlace = shading::interlace_chosen(&self.config.settings, game, system);
         if choice != self.shader {
             self.shader = choice;
             self.shader_off = None;
@@ -296,6 +297,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         screen.presenter.dither_system = self.presenter.dither_system;
         screen.presenter.dither_geometry =
             self.presenter.picture.as_ref().and_then(|p| p.gun_geometry);
+        screen.presenter.dither_row_step = self
+            .presenter
+            .picture
+            .as_ref()
+            .map(top_gfx::OwnedFrame::row_step);
         screen.presenter.mars_view = self.presenter.mars_view;
         screen.presenter.video_rotation = self.presenter.video_rotation;
         screen.presenter.compare_rotation = self.presenter.compare_rotation;
@@ -306,6 +312,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         screen.presenter.timing_enabled = self.performance.is_some() || self.recording.is_some();
         screen.presenter.compare_active = self.presenter.compare_active;
         screen.presenter.compare_rect = self.presenter.compare_rect;
+        screen.presenter.sheets.clone_from(&self.presenter.sheets);
         std::mem::swap(&mut screen.presenter.compare, &mut self.presenter.compare);
         let drawn = screen.draw(size, rect, frame, Some(&self.clock), source, field);
         std::mem::swap(&mut screen.presenter.compare, &mut self.presenter.compare);
@@ -341,6 +348,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         vsync: Vsync,
         ticket: Option<u64>,
     ) -> io::Result<bool> {
+        self.present_screen_overlays();
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if self.gl.is_some() {
             return Ok(self.draw_gl(window, size, rect, frame, vsync, ticket));

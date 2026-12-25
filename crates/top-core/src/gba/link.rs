@@ -14,7 +14,7 @@ use top_bus::{
 };
 use top_gba::link_cable::{BAUD, Cable, FRAME_BITS, Round};
 use top_state::{MachineIdentity, MemBlock, Pod, StateError, Stateful, Synced, file};
-use top_time::{DomainId, Time};
+use top_time::{DomainId, Time, civil::ClockAct};
 
 use super::{
     GBA_BEHAVIOR_EPOCH, GbaConfig, GbaConfigError, GbaCut, GbaIdentity, GbaInputEvent, GbaLinkExt,
@@ -307,7 +307,11 @@ impl GbaLinkMachine {
         for i in indices::<REVERSE>(self.seats.len()) {
             let seat = &mut self.seats[i];
             let shift = shift && seat.sio_running(edge);
-            signals[i] = seat.devices.sio.receive(pins[i], shift);
+            signals[i] = seat.devices.sio.receive(
+                top_time::gba::MasterCycle(seat.board.tick),
+                pins[i],
+                shift,
+            );
         }
         signals
     }
@@ -644,7 +648,24 @@ impl GbaLinkExt for System<GbaLink> {
 
     fn gba_link_rtc(&self, seat: SeatId) -> Option<super::cart::RtcSeed> {
         let board = self.machine().seats.get(usize::from(seat.0))?;
-        board.devices.cart.0.as_ref()?.rtc_at(self.gba_link_cut())
+        board.devices.cart.rtc_at(self.gba_link_cut())
+    }
+
+    fn gba_link_change_clock(&mut self, seat: SeatId, act: ClockAct) -> Result<(), InputError> {
+        let cut = self.gba_link_cut();
+        self.access(&OWNER).admit_with(
+            |_| InputError::OutsideTimeline,
+            |m| {
+                let board = m.seats.get_mut(usize::from(seat.0));
+                let board = board.ok_or(InputError::WrongSeat)?;
+                board
+                    .devices
+                    .cart
+                    .change_clock(cut, act)
+                    .then_some(())
+                    .ok_or(InputError::UnsupportedInput)
+            },
+        )
     }
 
     fn gba_link_peek(&self, seat: SeatId, addr: u32, width: Size) -> Option<u32> {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari XEGS native session (ADR-0039 §§6–8).
 
-use alloc::{boxed::Box, collections::VecDeque, vec};
+use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU16, NonZeroU64};
 use sha2::{Digest, Sha256};
 use top_core::{
@@ -14,34 +14,59 @@ use top_core::{
     cartridge::a8::Resolution,
 };
 use top_host_api::{
-    AvInfo, ControlError, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs,
-    FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl,
-    MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, PcmBatch, PortDevice,
-    PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext,
-    StateError, StateSink, StateSource, StateToken, StopReason, Time, VideoOut, a8,
+    AvInfo, ControlError, CoreInfo, CoreSession, DebugStop, EventError, ExecutionPhase,
+    FrameOutputs, FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
+    MediaControl, MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, PcmBatch,
+    PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps,
+    StateContext, StateError, StateSink, StateSource, StateToken, StopDetail, StopReason, Time,
+    VideoOut, a8,
 };
 use top_state::file::{DEFAULT_SEED, FillProfile};
 
 use crate::{
     Capture, FrameDigests, NativeSession, SessionSystem, Surface,
+    a5200::rules::{Goal, PendingStep},
+    debug::a2600_collect::Collected,
     system::{SAMPLE_RATE, stopped},
 };
 
 mod cheats;
+mod chips;
 mod claims;
+mod collect;
+mod controls;
+mod debug;
+mod faults;
 mod input;
+mod memory;
 mod movie;
+mod mutation;
 mod observe;
 mod palette;
 mod present;
 mod state;
+mod symbols;
 
 pub use claims::{A8Operation, A8Refusal, A8RefusalReason};
+pub use controls::{
+    A8_EMPTY, A8_GUN_BEAM, A8_JOYSTICK, A8_LIGHT_GUN, A8_OPTION_BIT, A8_PADDLES, A8_SELECT_BIT,
+    A8_START_BIT, CONSOLE, JOYSTICK, LIGHT_GUN, PADDLES,
+};
 pub use input::A8EventError;
 pub use movie::{A8GuestEvent, A8Movie, A8MovieError, A8MoviePosition};
 pub use palette::a8_pal_colour;
 pub use present::{A8Crop, A8NtscPicture, A8PalPicture};
 pub use state::A8Checkpoint;
+pub use top_core::a8::ConsoleContact;
+
+/// The part of the raster shown: `active` or `full`. Live.
+pub const A8_CROP_KEY: &str = "a8.crop";
+/// The picture's shape: `television` or `square`. Live.
+pub const A8_ASPECT_KEY: &str = "a8.aspect";
+/// Run-ahead depth in fields: `0`, `1` or `2`. Live.
+pub const A8_RUN_AHEAD_KEY: &str = "a8.run_ahead";
+
+pub use top_probe::a8::Symbols as A8Symbols;
 
 pub type A8Session = NativeSession<A8>;
 
@@ -110,7 +135,7 @@ pub struct A8Identity {
 }
 
 const CAPS: SessionCaps = SessionCaps {
-    probe: false,
+    probe: true,
     layers: false,
     timestamped_input: true,
     managed_states: false,
@@ -121,6 +146,19 @@ const CAPS: SessionCaps = SessionCaps {
 #[derive(Default)]
 pub struct A8Settings {
     crop: A8Crop,
+    square_pixels: bool,
+}
+
+impl A8Settings {
+    fn shaped<'a>(&self, frame: FrameRef<'a>) -> FrameRef<'a> {
+        if !self.square_pixels {
+            return frame;
+        }
+        FrameRef {
+            aspect: ratio(u64::from(frame.width), u64::from(frame.height.max(1))),
+            ..frame
+        }
+    }
 }
 
 impl OptionSet for A8Settings {
@@ -155,7 +193,7 @@ impl Picture {
             av::VideoStandard::Pal => {
                 self.pal.render(field, crop);
             }
-            av::VideoStandard::Secam => {}
+            av::VideoStandard::Secam | av::VideoStandard::PalM => {}
         }
     }
 
@@ -171,6 +209,13 @@ pub struct A8Staging {
     recovery: Slot<Machine>,
     equality: Slot<Machine>,
     inspect: Option<top_core::Inspect<observe::A8Observer>>,
+    debug_serial: u64,
+    collected: Collected,
+    symbols: A8Symbols,
+    symbol_diagnostics: Vec<String>,
+    memory: mutation::Memory,
+    /// The debugger's address spaces, fixed by the fitted ROMs.
+    spaces: Vec<(top_host_api::AddressSpace, &'static str)>,
     partial: Option<(FieldTarget, av::FieldPrefix)>,
     picture: Picture,
     ahead: Option<Prediction>,
@@ -179,8 +224,8 @@ pub struct A8Staging {
     generation: u64,
     recording: Option<A8Movie>,
     playback: Option<movie::Playback>,
-    rewind: VecDeque<(Time, Slot<Machine>)>,
-    rewind_capacity: usize,
+    /// Bounded by its fields alone.
+    rewind: Option<crate::history::History<Machine>>,
 }
 
 struct Prediction {
@@ -229,6 +274,12 @@ impl SessionSystem for System<A8> {
             recovery: self.slot(),
             equality: self.slot(),
             inspect: None,
+            debug_serial: 0,
+            collected: Collected::default(),
+            symbols: A8Symbols::default(),
+            symbol_diagnostics: Vec::new(),
+            memory: mutation::Memory::default(),
+            spaces: memory::spaces(self.machine()),
             partial: None,
             picture: Picture::default(),
             ahead: None,
@@ -246,8 +297,7 @@ impl SessionSystem for System<A8> {
             generation: 0,
             recording: None,
             playback: None,
-            rewind: VecDeque::new(),
-            rewind_capacity: 0,
+            rewind: None,
         }
     }
 
@@ -398,7 +448,54 @@ impl A8Session {
 
     #[must_use]
     pub fn retained_picture(&self) -> Option<FrameRef<'_>> {
-        self.staging.picture.frame(self.staging.identity.video)
+        let frame = self.staging.picture.frame(self.staging.identity.video)?;
+        Some(self.settings.shaped(frame))
+    }
+
+    /// Where the light gun can aim in the presented picture.
+    /// `CoreSession::push_event` adds what the crop hides on the left.
+    #[must_use]
+    pub fn gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
+        let picture = self.retained_picture()?;
+        let source = [picture.width, picture.height];
+        Some(controls::gun_geometry(self.settings.crop, source))
+    }
+
+    /// Whether the keyboard peripheral is attached.
+    #[must_use]
+    pub fn keyboard_connected(&self) -> bool {
+        self.system.a8_keyboard_connected()
+    }
+
+    /// Start, Select and Option at the present cut.
+    #[must_use]
+    pub fn console_contacts(&self) -> [ConsoleContact; 3] {
+        self.system.a8_console_contacts()
+    }
+
+    /// Apply one of the live options. `None` when the key is not one.
+    fn set_live_option(&mut self, key: &str, value: &str) -> Option<Result<(), EventError>> {
+        let unsupported = Err(EventError::Unsupported);
+        Some(match (key, value) {
+            (A8_CROP_KEY, "active" | "full") => {
+                self.set_crop(if value == "full" {
+                    A8Crop::Overscan
+                } else {
+                    A8Crop::Active
+                });
+                Ok(())
+            }
+            (A8_ASPECT_KEY, "television" | "square") => {
+                self.settings.square_pixels = value == "square";
+                Ok(())
+            }
+            (A8_RUN_AHEAD_KEY, "0" | "1" | "2") => {
+                let depth = value.parse().ok().and_then(NonZeroU8::new);
+                self.set_run_ahead(depth).map_err(|_| EventError::Refused)
+            }
+            (A8_CROP_KEY | A8_ASPECT_KEY | A8_RUN_AHEAD_KEY, _) => unsupported,
+            _ => return None,
+        })
     }
 
     pub fn set_crop(&mut self, crop: A8Crop) {
@@ -414,7 +511,7 @@ impl A8Session {
     pub fn set_run_ahead(&mut self, depth: Option<NonZeroU8>) -> Result<(), A8Refusal> {
         if depth.is_some() {
             self.check_operation(A8Operation::Predict)?;
-            if self.staging.inspect.is_some() {
+            if self.staging.inspect.is_some() || !self.staging.memory.freezes.is_empty() {
                 return Err(A8Refusal {
                     claim: self.active_integrity_claim(),
                     reason: A8RefusalReason::DebugAttachment,
@@ -438,17 +535,20 @@ impl A8Session {
     }
 
     fn play_to(&mut self, field: FieldTarget, target: Time) -> Result<(), StopReason> {
-        let staged = &mut *self.staging;
-        let previous = staged.partial.map(|(_, prefix)| prefix);
+        let previous = self.staging.partial.map(|(_, prefix)| prefix);
         if previous.is_none() {
             cheats::apply_ram(&mut self.system, &self.cheats)
                 .map_err(|_| stopped(self.system.cut(), field.target))?;
+            self.apply_freezes();
+        }
+        let staged = &mut *self.staging;
+        if previous.is_none() {
             self.capture.view = None;
             self.field_info = None;
             self.digests = None;
             staged.picture.clear();
             if let Some(inspect) = &mut staged.inspect {
-                inspect.obs.journal.clear();
+                inspect.obs.clear_field();
             }
             self.capture.pcm.first = self.system.audio_position();
             self.capture.pcm.frames.clear();
@@ -462,15 +562,87 @@ impl A8Session {
         if let Some(prefix) = previous {
             writer.resume(prefix);
         }
+        // A step to a known tick shortens the run instead of observing it.
+        let timed = staged
+            .inspect
+            .as_ref()
+            .and_then(|inspect| inspect.obs.step)
+            .and_then(|step| match step.goal {
+                Goal::Timing(at) if at.edge <= target.edge => Some((step, at)),
+                _ => None,
+            });
+        if let Some(monitor) = staged
+            .inspect
+            .as_mut()
+            .and_then(|inspect| inspect.obs.monitor.as_mut())
+        {
+            monitor.seed(self.system.machine().mixer());
+        }
         let result = observe::play(
             &mut self.system,
             staged,
-            target,
+            timed.map_or(target, |(_, at)| at),
             &mut writer,
             &mut self.capture.pcm,
         );
         staged.partial = Some((field, writer.prefix()));
-        result
+        if let Some(monitor) = staged
+            .inspect
+            .as_mut()
+            .and_then(|inspect| inspect.obs.monitor.as_mut())
+        {
+            monitor.finish(self.system.cut().edge);
+        }
+        let mut reason = result.err();
+        if let Some((step, at)) = timed
+            && self.cut() == at
+        {
+            let stop = reason.get_or_insert_with(|| stopped(at, field.target));
+            stop.stops
+                .push(step_stop(&step, at, StopDetail::Step(step.unit)));
+            stop.step_pending = false;
+            if let Some(inspect) = &mut self.staging.inspect {
+                inspect.obs.step = None;
+            }
+        }
+        self.detach_idle_observer();
+        reason.map_or(Ok(()), |mut reason| {
+            for stop in &mut reason.stops {
+                stop.location = match stop.detail {
+                    StopDetail::Instruction { pc } => {
+                        u16::try_from(pc).ok().map(|pc| self.debug_location(pc))
+                    }
+                    StopDetail::Step(_) => Some(self.current_location()),
+                    _ => None,
+                };
+            }
+            Err(reason)
+        })
+    }
+
+    /// A step that finds no goal ends after a bounded number of fields.
+    #[allow(clippy::similar_names)]
+    fn expire_step(&mut self, field: FieldTarget, stop: &mut Option<StopReason>) {
+        let Some(inspect) = &mut self.staging.inspect else {
+            return;
+        };
+        let Some(step) = &mut inspect.obs.step else {
+            return;
+        };
+        step.fields = step.fields.saturating_add(1);
+        if step.fields < crate::debug::STEP_FIELDS {
+            return;
+        }
+        let detail = StopDetail::StepLimit {
+            unit: step.unit,
+            fields: step.fields,
+        };
+        let expired = step_stop(step, field.target, detail);
+        inspect.obs.step = None;
+        let reason = stop.get_or_insert_with(|| stopped(field.target, field.target));
+        reason.step_pending = false;
+        reason.stops.push(expired);
+        self.detach_idle_observer();
     }
 
     fn finish_field(&mut self, field: FieldTarget, video: bool) {
@@ -486,6 +658,14 @@ impl A8Session {
         let Some(captured) = self.system.a8_finish_field(field, writer) else {
             return;
         };
+        if let Some(render) = self
+            .staging
+            .inspect
+            .as_mut()
+            .and_then(|inspect| inspect.obs.render.as_mut())
+        {
+            render.field_done();
+        }
         self.capture.projected.clear();
         let info = crate::project(&captured, &mut self.capture.projected);
         self.capture.view = Some((info, captured.spans.len(), captured.codes.len()));
@@ -550,19 +730,23 @@ impl A8Session {
         out: &mut FrameOutputs<'_, 'frame>,
     ) -> RunOutcome {
         out.video = VideoOut::None;
-        let (field, stop) = match self.run_to_cut(limit, ctl.phase) {
+        let (field, mut stop) = match self.run_to_cut(limit, ctl.phase) {
             Ok(completed) => completed,
             Err(reason) => return RunOutcome::Stopped(reason),
         };
+        self.expire_step(field, &mut stop);
         self.finish_field(field, ctl.video);
-        if ctl.phase == ExecutionPhase::Retained {
-            self.remember_rewind();
-        }
         if ctl.audio && ctl.phase != ExecutionPhase::Speculative && self.capture.pcm.complete {
             out.audio.push(PcmBatch {
                 first: self.capture.pcm.first,
                 rate: ratio(u64::from(SAMPLE_RATE), 1),
-                frames: &self.capture.pcm.frames,
+                // Mute and solo replace host playback only.
+                frames: self
+                    .monitor()
+                    .and_then(|monitor| {
+                        monitor.remixed(self.capture.pcm.first, self.capture.pcm.frames.len())
+                    })
+                    .unwrap_or(&self.capture.pcm.frames),
             });
         }
         if ctl.video && ctl.phase != ExecutionPhase::Speculative {
@@ -571,6 +755,7 @@ impl A8Session {
                     .ahead
                     .as_ref()
                     .and_then(|ahead| ahead.picture.frame(self.staging.identity.video))
+                    .map(|frame| self.settings.shaped(frame))
             } else {
                 self.retained_picture()
             };
@@ -657,6 +842,11 @@ impl CoreSession for A8Session {
             VideoStandard::Pal => av::VideoStandard::Pal,
         };
         let (width, height, aspect) = present::geometry(self.settings.crop, raster_standard);
+        let aspect = if self.settings.square_pixels {
+            ratio(u64::from(width), u64::from(height))
+        } else {
+            aspect
+        };
         let (max_width, max_height, _) = present::geometry(A8Crop::FullRaster, raster_standard);
         AvInfo {
             width,
@@ -684,12 +874,24 @@ impl CoreSession for A8Session {
         Some(&[])
     }
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        self.admit_debug().is_ok().then_some(self)
     }
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
         None
     }
-    fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
+    fn push_event(&mut self, mut event: HostEvent) -> Result<(), EventError> {
+        // Presentation options never reach the machine or a recording.
+        if let HostEventKind::Option { key, value } = &event.kind
+            && let Some(result) = self.set_live_option(key, value)
+        {
+            return result;
+        }
+        // The machine and a recording get the aim without the crop.
+        if let HostEventKind::Gun { input, .. } = &mut event.kind {
+            input.x = input
+                .x
+                .saturating_add(controls::gun_crop(self.settings.crop));
+        }
         let cut = self.cut();
         let at = event.at.unwrap_or(cut);
         self.push_events(&[event])
@@ -757,6 +959,17 @@ impl MemoryMap for A8Session {
 }
 
 impl PortSet for A8Session {
+    fn controls(
+        &self,
+        path: top_host_api::DevicePath,
+    ) -> Option<&'static top_host_api::DeviceControls> {
+        controls::declaration(self, path)
+    }
+
+    fn device_state(&self, path: top_host_api::DevicePath) -> Option<top_host_api::DeviceInput> {
+        controls::state(self, path)
+    }
+
     fn devices(&self, port: u32) -> &[PortDevice] {
         if port < 2 { &self.staging.ports } else { &[] }
     }
@@ -785,6 +998,19 @@ impl PortSet for A8Session {
             EventError::Refused => ControlError::Refused,
             _ => ControlError::Invalid,
         })
+    }
+}
+
+fn step_stop(step: &PendingStep, at: Time, detail: StopDetail) -> DebugStop {
+    DebugStop {
+        source: debug::SALLY,
+        at,
+        occurrence: 0,
+        rule_id: step.id,
+        pending: false,
+        detail,
+        location: None,
+        activity: None,
     }
 }
 

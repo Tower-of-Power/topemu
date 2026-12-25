@@ -28,9 +28,10 @@ mod device;
 use device::{Device, Texture};
 use sdl3::render::WindowCanvas;
 use sdl3_sys::everything::{
-    SDL_BLENDMODE_BLEND_PREMULTIPLIED, SDL_BLENDMODE_NONE, SDL_FColor, SDL_FPoint, SDL_FRect,
-    SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_RGBA32, SDL_PIXELFORMAT_XRGB1555,
-    SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STATIC, SDL_TEXTUREACCESS_TARGET, SDL_Vertex,
+    SDL_BLENDMODE_BLEND_PREMULTIPLIED, SDL_BLENDMODE_MUL, SDL_BLENDMODE_NONE, SDL_FColor,
+    SDL_FPoint, SDL_FRect, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_RGBA32,
+    SDL_PIXELFORMAT_XRGB1555, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STATIC,
+    SDL_TEXTUREACCESS_TARGET, SDL_Vertex,
 };
 use std::{collections::HashMap, rc::Rc};
 use top_gfx::{
@@ -69,7 +70,6 @@ impl Atlas {
             (self.desc.size, self.pixels.as_slice())
         };
         let tex = device.texture(size, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC)?;
-        tex.blend(SDL_BLENDMODE_BLEND_PREMULTIPLIED)?;
         tex.upload(full(size), pixels.as_flattened(), pitch(size[0], 4)?)?;
         Ok(tex)
     }
@@ -551,7 +551,7 @@ impl GfxBackend for SdlBackend {
         verts: &[Vertex2D],
         indices: &[u32],
         clip: Rect,
-        _: Blend,
+        blend: Blend,
     ) -> Result<(), GfxError> {
         let device = self.device.as_ref().ok_or(GfxError::InvalidFrame)?;
         let atlas = self.textures.get_mut(&id).ok_or(GfxError::UnknownTexture)?;
@@ -569,6 +569,10 @@ impl GfxBackend for SdlBackend {
             atlas.uploaded = Some(atlas.upload(device)?);
         }
         let tex = atlas.uploaded.as_ref().unwrap();
+        tex.blend(match blend {
+            Blend::Premultiplied => SDL_BLENDMODE_BLEND_PREMULTIPLIED,
+            Blend::Multiply => SDL_BLENDMODE_MUL,
+        })?;
         let sampler = atlas.desc.sampler;
         let uv_scale = if sampler.wrap == Wrap::Mirror {
             0.5
@@ -778,6 +782,25 @@ mod timing_tests {
 mod source_reuse_tests {
     use super::*;
     use top_gfx::Picture;
+
+    /// A surface in memory has no display to wait for. No interval is
+    /// granted and a presentation reports no swap plan, so a shell
+    /// validates no cadence from it and keeps its timer (issue 1011).
+    #[test]
+    fn a_surface_in_memory_reports_no_swap_plan() {
+        let mut backend = SdlBackend::default();
+        backend
+            .configure_surface(&SurfaceConfig { size: [2, 2] })
+            .unwrap();
+        assert!(!backend.caps().vsync.contains(&Vsync::On));
+        assert!(!backend.prepare_vsync(1));
+        assert_eq!(backend.synced_present(), None);
+        let frame = backend.begin_frame().unwrap();
+        backend
+            .end_frame(frame, PresentRequest { vsync: Vsync::Off })
+            .unwrap();
+        assert_eq!(backend.synced_present(), None);
+    }
 
     #[test]
     fn same_format_frames_share_the_source_texture_until_surface_retirement() {

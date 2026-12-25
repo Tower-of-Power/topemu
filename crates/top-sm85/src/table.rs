@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! First-byte decode table (crate header, quirk 5).
 //!
-//! The mnemonics are the data book's list \[1]. The byte values and the
-//! operand layouts are the homebrew notes \[2], `single-source`. Nothing
-//! here is a manufacturer encoding table: that document was not found.
+//! The mnemonics are the data sheets' list \[1]\[3]\[6]. The byte values
+//! and the operand layouts are the homebrew notes \[2], `single-source`.
+//! Nothing here is a manufacturer encoding table: the SM8500 series
+//! instruction manual was not found. What the notes leave open is filled
+//! from \[5], `single-source (MAME)`.
 
 /// An instruction name from the data book \[1], plus two markers.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -53,6 +55,7 @@ pub enum Mnemonic {
     Btst,
     Bclr,
     Bset,
+    Bmov,
     Bbc,
     Bbs,
     Dbnz,
@@ -70,9 +73,9 @@ pub enum Mnemonic {
     Ei,
     Di,
     Nop,
-    /// The second byte selects the instruction and the notes do not give
-    /// the selection (U-4422). Covers BAND, BCMP, BMOV, BOR, BXOR and the
-    /// one-operand forms through a register.
+    /// The second byte selects the instruction: one of [`UNARY`] for
+    /// [`Shape::UnaryIndirect`]; BCMP, BAND, BOR or BXOR for
+    /// [`Shape::BitFile`].
     Group,
     /// No instruction: the core takes the illegal-instruction trap.
     Illegal,
@@ -101,10 +104,25 @@ pub enum Shape {
     RegPairMemory { store: bool },
     /// Word move between a pair and memory through a pair (`3A`, `3B`).
     PairPairMemory { store: bool },
-    /// One byte with two pair fields (`3C`).
+    /// One byte with two pair fields: destination, then source (`3C`).
     PairPair,
-    /// One byte `00rrrbbb` and a displacement: a bit in `n(r)`.
+    /// One byte `00rrrbbb` and a displacement: a bit in `n(r)`, or at
+    /// `FF00h + n` when the register field is zero.
     IndexBit,
+    /// As [`Shape::IndexBit`], then a relative offset.
+    IndexBitRelative,
+    /// One byte `00rrrooo`: operation `o` of the opcode's half of
+    /// [`UNARY`] on the memory register `r` points at.
+    UnaryIndirect,
+    /// One byte `oo---bbb`, then a file address: flag B and a file bit.
+    BitFile,
+    /// One byte `tt---mmm`, a displacement in the indexed mode, then an
+    /// immediate: memory through register `m` and a constant.
+    MemoryImm,
+    /// One byte: `00---ppp` names a pair that holds the target;
+    /// `01rrr---` and a 16-bit address name a word that holds it, at that
+    /// address plus register `r` unless the field is zero.
+    Indirect,
     /// Source file address, then destination file address.
     FileFile,
     /// Immediate byte, then destination file address.
@@ -184,9 +202,12 @@ impl Mode {
 pub enum Evidence {
     /// Opcode and operand layout from the notes \[2], `single-source`.
     Notes,
-    /// The notes list it as unfinished or contradict themselves (U-4422).
+    /// The notes leave it unfinished; layout from \[5],
+    /// `single-source (MAME)`.
+    Reference,
+    /// No source establishes it (U-4422).
     Open,
-    /// The notes list no instruction for this byte.
+    /// No source lists an instruction for this byte.
     Unassigned,
 }
 
@@ -199,9 +220,6 @@ pub struct Entry {
     /// displacement. Zero when the layout is not established.
     pub length: u8,
     pub evidence: Evidence,
-    /// System-clock cycles. `None` for every entry: no cycle table was
-    /// found (U-4421).
-    pub cycles: Option<u8>,
 }
 
 /// The eight byte operations that share operand shapes, in opcode order.
@@ -264,7 +282,15 @@ const fn row(mnemonic: Mnemonic, shape: Shape, length: u8) -> Entry {
         shape,
         length,
         evidence: Evidence::Notes,
-        cycles: None,
+    }
+}
+
+const fn reference(mnemonic: Mnemonic, shape: Shape, length: u8) -> Entry {
+    Entry {
+        mnemonic,
+        shape,
+        length,
+        evidence: Evidence::Reference,
     }
 }
 
@@ -274,7 +300,6 @@ const fn open(mnemonic: Mnemonic, shape: Shape, length: u8) -> Entry {
         shape,
         length,
         evidence: Evidence::Open,
-        cycles: None,
     }
 }
 
@@ -283,7 +308,6 @@ const ILLEGAL: Entry = Entry {
     shape: Shape::Implied,
     length: 1,
     evidence: Evidence::Unassigned,
-    cycles: None,
 };
 
 /// The entry for a first byte.
@@ -301,7 +325,7 @@ pub const fn entry(opcode: u8) -> Entry {
         0x10..=0x17 => row(ALU[low3], S::RegReg, 2),
         0x18 => row(M::Incw, S::FilePair, 2),
         0x19 => row(M::Decw, S::FilePair, 2),
-        0x1a | 0x1b | 0x4e | 0x4f => open(M::Group, S::Open, 0),
+        0x1a | 0x1b => reference(M::Group, S::UnaryIndirect, 2),
         0x1c => row(M::Bclr, S::IndexBit, 3),
         0x1d => row(M::Bset, S::IndexBit, 3),
         0x1e => row(M::Pushw, S::FilePair, 2),
@@ -309,8 +333,8 @@ pub const fn entry(opcode: u8) -> Entry {
         0x20..=0x27 => row(ALU[low3], S::RegMemory { store: false }, 2),
         0x28 => row(M::Mov, S::RegMemory { store: false }, 2),
         0x29 => row(M::Mov, S::RegMemory { store: true }, 2),
-        0x2a => open(M::Bbc, S::Open, 4),
-        0x2b => open(M::Bbs, S::Open, 4),
+        0x2a => reference(M::Bbc, S::IndexBitRelative, 4),
+        0x2b => reference(M::Bbs, S::IndexBitRelative, 4),
         0x2c => row(M::Exts, S::FilePair, 2),
         // The notes print an unexplained name for 2D and 3D.
         0x2d | 0x3d => open(M::Group, S::Open, 2),
@@ -322,8 +346,8 @@ pub const fn entry(opcode: u8) -> Entry {
         0x3a => row(M::Movw, S::PairPairMemory { store: false }, 2),
         0x3b => row(M::Movw, S::PairPairMemory { store: true }, 2),
         0x3c => row(M::Movw, S::PairPair, 2),
-        0x3e => open(M::Jmp, S::Open, 0),
-        0x3f => open(M::Call, S::Open, 0),
+        0x3e => reference(M::Jmp, S::Indirect, 2),
+        0x3f => reference(M::Call, S::Indirect, 2),
         0x40..=0x47 => row(ALU[low3], S::FileFile, 3),
         0x48 => row(M::Mov, S::FileFile, 3),
         0x49 => row(M::Call, S::Absolute, 3),
@@ -331,23 +355,27 @@ pub const fn entry(opcode: u8) -> Entry {
         0x4b => row(M::Movw, S::FilePairImm16, 4),
         0x4c => row(M::Mult, S::FileIntoPair, 3),
         0x4d => row(M::Mult, S::ImmIntoPair, 3),
+        0x4e => reference(M::Bmov, S::BitFile, 3),
+        0x4f => reference(M::Group, S::BitFile, 3),
         0x50..=0x57 => row(ALU[low3], S::ImmFile, 3),
         0x58 => row(M::Mov, S::ImmFile, 3),
+        0x5a => reference(M::Cmp, S::MemoryImm, 3),
+        0x5b => reference(M::Mov, S::MemoryImm, 3),
         0x5c => row(M::Div, S::FilePairPair, 3),
         0x5d => row(M::Div, S::ImmIntoPair, 3),
         0x5e => row(M::Movm, S::Masked { immediate: false }, 4),
         0x5f => row(M::Movm, S::Masked { immediate: true }, 4),
         0x60..=0x67 => row(ALU_WORD[low3], S::FilePairPair, 3),
         // The notes name the register byte inconsistently in this row.
-        0x68..=0x6f => open(ALU_WORD[low3], S::FilePairImm16, 4),
+        0x68..=0x6f => reference(ALU_WORD[low3], S::FilePairImm16, 4),
         0x70..=0x77 => row(M::Dbnz, S::RegRelative, 2),
         0x78..=0x7f => row(M::Movw, S::PairImm16, 3),
-        0x80..=0x87 => open(M::Bbc, S::FileBitRelative, 3),
-        0x88..=0x8f => open(M::Bbs, S::FileBitRelative, 3),
+        0x80..=0x87 => reference(M::Bbc, S::FileBitRelative, 3),
+        0x88..=0x8f => reference(M::Bbs, S::FileBitRelative, 3),
         0x90..=0x9f => row(M::Jmp, S::ConditionAbsolute, 3),
         0xa0..=0xa7 => row(M::Bclr, S::FileBit, 2),
         // The notes print A8 and A9 as BCLR with bits 8 and 9.
-        0xa8 | 0xa9 => open(M::Bset, S::FileBit, 2),
+        0xa8 | 0xa9 => reference(M::Bset, S::FileBit, 2),
         0xaa..=0xaf => row(M::Bset, S::FileBit, 2),
         0xb0..=0xb7 => row(M::Mov, S::RegFile { store: false }, 2),
         0xb8..=0xbf => row(M::Mov, S::RegFile { store: true }, 2),
@@ -365,7 +393,7 @@ pub const fn entry(opcode: u8) -> Entry {
         0xfd => row(M::Ei, S::Implied, 1),
         0xfe => row(M::Di, S::Implied, 1),
         0xff => row(M::Nop, S::Implied, 1),
-        0x59..=0x5b | 0xf2..=0xf7 => ILLEGAL,
+        0x59 | 0xf2..=0xf7 => ILLEGAL,
     }
 }
 

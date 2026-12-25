@@ -22,11 +22,11 @@ use crate::{
     md::event_error,
     persistence::SaveRam,
     system::{SAMPLE_RATE, stopped},
-    video::anaglyph::EyeHistory,
+    video::stereo::EyeHistory,
 };
 
 mod rewind;
-pub(crate) use rewind::SmsRing;
+pub(crate) use rewind::SmsHistory;
 
 /// Native Master System or Game Gear session.
 ///
@@ -844,10 +844,11 @@ impl SmsSession {
             .filter(|_| history && info.complete);
         let monocular = eye.filter(|_| history && info.complete && self.settings.monocular());
         if history && (eye.is_none() || aperture.is_none()) {
-            self.staging.eyes.clear();
+            self.staging.eyes.forget_pair();
         }
+        let chosen = self.settings.shows_eye(eye);
         if (ctl.video || stereo.is_some() || monocular.is_some())
-            && self.settings.shows_eye(eye)
+            && (chosen || !self.staging.eyes.can_repeat(info.index))
             && let Some(aperture) = aperture
         {
             self.surface.clear();
@@ -894,9 +895,21 @@ impl SmsSession {
                     .present_monocular(&mut self.surface, info.index, eye);
             }
             if ctl.video {
+                if chosen {
+                    self.staging.eyes.note_shown(info.index);
+                }
                 out.video = VideoOut::Software(self.surface.frame(self.field_info.insert(info)));
             }
+        } else if ctl.video && aperture.is_none() && !self.staging.eyes.has_shown() {
+            // The LCD has no known picture here (U-0402) and the host holds
+            // none of this timeline. Blank its screen once. This says nothing
+            // about what the LCD shows.
+            self.surface.clear();
+            self.staging.eyes.note_shown(info.index);
+            out.video = VideoOut::Software(self.surface.frame(self.field_info.insert(info)));
         } else if ctl.video {
+            // The one-eye view leaves this field out, or the LCD has no known
+            // picture. The host holds a picture of this timeline.
             out.video = VideoOut::Duplicate;
         }
         if ctl.audio && pcm.complete && !pcm.frames.is_empty() {
@@ -963,6 +976,7 @@ pub(crate) fn pad_bits(mask: u16) -> u16 {
 #[cfg(test)]
 mod tests {
     mod anaglyph;
+    mod guest_faults;
     mod rewind;
 
     use alloc::{boxed::Box, vec::Vec};
@@ -1198,18 +1212,20 @@ mod tests {
     }
 
     #[test]
-    fn segascope_filters_only_video_and_only_when_enabled() {
+    fn segascope_options_change_only_video_and_always_give_a_picture() {
+        // The program stays on the right eye. The host holds no picture of the
+        // left eye after a change, so a left view shows the field it has.
         let mut session = boot(SMS, &[0x3e, 0, 0x32, 0xf8, 0xff, 0x76], 1);
         let fields = [
-            (Some((SMS_3D_KEY, "left")), true),
-            (None, true),
-            (Some((SMS_GLASSES_KEY, "on")), false),
-            (Some((SMS_3D_KEY, "right")), true),
-            (Some((SMS_3D_KEY, "both")), true),
-            (Some((SMS_3D_KEY, "left")), false),
-            (Some((SMS_GLASSES_KEY, "off")), true),
+            Some((SMS_3D_KEY, "left")),
+            None,
+            Some((SMS_GLASSES_KEY, "on")),
+            Some((SMS_3D_KEY, "right")),
+            Some((SMS_3D_KEY, "both")),
+            Some((SMS_3D_KEY, "left")),
+            Some((SMS_GLASSES_KEY, "off")),
         ];
-        for (index, (option, shown)) in (1_u64..).zip(fields) {
+        for (index, option) in (1_u64..).zip(fields) {
             if let Some((key, value)) = option {
                 session
                     .push_event(HostEvent {
@@ -1234,7 +1250,7 @@ mod tests {
                 phase: ExecutionPhase::Retained,
             };
             assert_eq!(session.run_frame(ctl, &mut out), RunOutcome::FrameDone);
-            assert_eq!(matches!(out.video, VideoOut::Software(_)), shown);
+            assert!(matches!(out.video, VideoOut::Software(_)), "field {index}");
             assert!(!pcm.0.is_empty());
             assert_eq!(session.shutter_eye(), Some(ShutterEye::Right));
             assert_eq!(session.cut().edge, index * FIELD_TICKS);
@@ -1569,6 +1585,28 @@ mod tests {
         session.edit_palette(PaletteEdit::ResetLocks).unwrap();
         capture(&mut session, ExecutionPhase::Retained);
         assert_eq!(session.sms_vdp().unwrap().cram[0], original);
+    }
+
+    #[test]
+    fn a_palette_lock_arms_the_probe_until_it_is_released() {
+        use crate::PaletteEdit;
+        let mut session = boot(SMS, &[0x76], 1);
+        let edit = |locked| PaletteEdit::Set {
+            index: 0,
+            word: 3,
+            locked,
+        };
+        assert!(!session.probe().unwrap().armed());
+        // An edit that is not locked holds nothing.
+        session.edit_palette(edit(false)).unwrap();
+        assert!(!session.probe().unwrap().armed());
+
+        session.edit_palette(edit(true)).unwrap();
+        assert!(session.probe().unwrap().armed());
+        capture(&mut session, ExecutionPhase::Retained);
+        assert!(session.probe().unwrap().armed());
+        session.edit_palette(PaletteEdit::ResetLocks).unwrap();
+        assert!(!session.probe().unwrap().armed());
     }
 
     #[test]
@@ -2287,6 +2325,63 @@ mod tests {
             )
             .unwrap();
         assert_eq!(session.battery_ram().unwrap().bytes[0], 0x44);
+    }
+
+    #[test]
+    fn memory_search_finds_a_stored_byte_and_ends_with_the_timeline() {
+        use top_host_api::{
+            AddressSpace, DebugError, MemorySearchEndian, MemorySearchFormat, MemorySearchInitial,
+            MemorySearchRefinement, MemorySearchRequest, MemorySearchSignedness, MemorySearchWidth,
+            Probe,
+        };
+        const WRAM: AddressSpace = AddressSpace(4);
+
+        // Store $2A at $C007, then halt.
+        let mut session = boot(SMS, &[0x3e, 0x2a, 0x32, 0x07, 0xc0, 0x76], 1);
+        let request = MemorySearchRequest {
+            space: WRAM,
+            address: 0,
+            len: 0x10,
+            format: MemorySearchFormat {
+                width: MemorySearchWidth::Byte,
+                endian: MemorySearchEndian::Little,
+                signedness: MemorySearchSignedness::Unsigned,
+            },
+            initial: MemorySearchInitial::Unknown,
+        };
+        assert_eq!(session.memory_search_start(request).unwrap().total, 16);
+        let outcome = session.run_frame(
+            RunControl {
+                video: false,
+                audio: false,
+                audio_never_needed: false,
+                phase: ExecutionPhase::Retained,
+            },
+            &mut FrameOutputs {
+                video: VideoOut::None,
+                audio: &mut Pcm::default(),
+                effects: &mut Effects,
+            },
+        );
+        assert!(matches!(outcome, RunOutcome::FrameDone));
+        let summary = session
+            .memory_search_refine(MemorySearchRefinement::Changed)
+            .unwrap();
+        assert_eq!(summary.total, 1);
+        let page = session.memory_search_page(0, 8).unwrap();
+        assert_eq!((page.rows[0].address, page.rows[0].value), (7, 0x2a));
+
+        session.memory_search_clear().unwrap();
+        assert_eq!(
+            session.memory_search_refine(MemorySearchRefinement::Changed),
+            Err(DebugError::Unavailable)
+        );
+        session.memory_search_start(request).unwrap();
+        session.reset(ResetKind::Soft).unwrap();
+        assert_eq!(
+            session.memory_search_page(0, 1),
+            Err(DebugError::Unavailable)
+        );
     }
 }
 

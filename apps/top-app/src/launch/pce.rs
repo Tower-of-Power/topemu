@@ -652,7 +652,7 @@ pub(crate) fn stage(
                     "HuCardError::AmbiguousEncoding",
                 ),
             );
-            refusal.pce_order = Some(key);
+            refusal.pce_order = Some(key.into());
             return Err(refusal);
         }
         Err(error) => {
@@ -676,7 +676,8 @@ pub(crate) fn stage(
         mdplus_off: None,
         mdplus: None,
         patch_title: None,
-        source,
+        content: Vec::new(),
+        locator: source.into(),
         key,
         files,
         board,

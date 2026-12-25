@@ -4,10 +4,16 @@
 error-not-jaguar = This file is not for the Jaguar. { -product-name } expected a cartridge image (.j64, .jag or .rom) or an ABS, COFF or JagServer executable. If you know it is a Jaguar cartridge, choose its cartridge system and open it again.
 # Context: Game details and settings, cartridge line, for an image without its first 8 KiB; $size is in megabytes. Room: ~40 characters.
 jaguar-headerless-size = { $size } MB cartridge, no boot header
+# Context: Library table, list, grid and details badge: a cartridge image without its first 8 KiB, beside a whole image with the same title. Room: ~16 characters.
+library-badge-no-boot-header = No boot header
+# Context: Library row, a sentence for screen readers only.
+library-row-no-boot-header = No boot header.
 # Context: Game details and settings, cartridge line, for a program file; $format is ABS, COFF or JagServer. Room: ~32 characters.
 jaguar-executable = { $format } executable
-# Context: Launch-failure reason: an executable or headerless image without a development boot ROM. $newer and $older each name a boot ROM and the start of its SHA-1, $folder is a path. Room: a paragraph.
-jaguar-need-development-boot = This file only starts from a Jaguar development boot ROM, and none was found. Put { $newer } or { $older } in the BIOS folder: { $folder }. The normal console boot ROM cannot start it.
+# Context: Notice when a game starts, shown for a few seconds. Room: ~100 characters.
+shell-notice-jag-open-boot = This cartridge file has no boot header, so the TopEmu boot ROM started it.
+# Context: Launch-failure reason: a program file (ABS, COFF or JagServer) without a development boot ROM. $newer and $older each name a boot ROM and the start of its SHA-1, $folder is a path. Room: a paragraph.
+jaguar-need-development-boot = This is a Jaguar program file, not a cartridge. It only starts from a development console's boot ROM, and none was found. Put { $newer } or { $older } in the BIOS folder: { $folder }. The boot ROM of a normal console cannot start it.
 
 # Context: Jaguar General tab (advanced), the execution profile. Room: ~24 characters.
 option-jag-execution-profile = Execution profile
@@ -70,3 +76,29 @@ debug-jag-bios-at-once = return at once
 debug-jag-bios-wait = wait
 # Context: CD BIOS call argument: move to the position without storing data.
 debug-jag-bios-seek = seek only
+
+# Context: Jaguar General tab, the circuit board the cartridge image is put on. Room: ~24 characters.
+option-jag-cartridge-board = Cartridge board
+    .help = Skunkboard and GameDrive are for homebrew. Skunkboard needs its firmware in Settings → BIOS: on its green screen, press Up to start the game, or A and Up when it is larger than 4 MB. GameDrive takes images up to 16 MB and has no memory card. Text from the program appears in the debugger's text console: always with GameDrive, and with Skunkboard when you choose its text console, which has no files and no keyboard. Not available in Hardcore mode.
+# Context: Cartridge board choice: the board games were sold on.
+option-jag-cartridge-board-standard = Standard
+# Context: Cartridge board choice: Skunkboard is a product name.
+option-jag-cartridge-board-skunkboard = Skunkboard
+# Context: Cartridge board choice: the Skunkboard, connected to a computer that shows the program's text. Room: ~32 characters.
+option-jag-cartridge-board-skunkboard-console = Skunkboard with text console
+# Context: Cartridge board choice: GameDrive is a product name.
+option-jag-cartridge-board-gamedrive = GameDrive
+# Context: Debugger button and window title: text a program sends through its development cartridge. Room: ~24 characters.
+debug-jag-console = Text console
+# Context: Debugger text console, checkbox that turns the console on.
+debug-jag-console-capture = Capture text from the program
+# Context: Debugger text console with no text yet.
+debug-jag-console-waiting = Waiting for text from the program.
+# Context: Launch-failure reason: a development board is chosen and Hardcore is on. $board is Skunkboard or GameDrive. Room: a paragraph.
+jaguar-board-hardcore = A { $board } cartridge cannot run in RetroAchievements Hardcore mode. Turn Hardcore off or choose the Standard cartridge board.
+# Context: BIOS settings row and launch-failure text: the Skunkboard development cartridge's own program. Room: ~32 characters.
+settings-bios-slot-jag-skunkboard = Skunkboard firmware
+# Context: BIOS settings row, description of the Skunkboard firmware. Room: one line.
+jaguar-bios-skunkboard-detail = The program in the Skunkboard's flash. Optional, used by games set to that board.
+# Context: Launch-failure reason: the Skunkboard is chosen without its firmware. $folder is a path. Room: a paragraph.
+jaguar-need-skunkboard = This game is set to the Skunkboard, and no Skunkboard firmware was found. Choose it in Settings → BIOS or put it in the BIOS folder: { $folder }. You can also choose the Standard cartridge board.

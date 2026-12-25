@@ -1107,40 +1107,52 @@ impl Machine {
     }
 
     pub(super) fn mount(config: GbaConfig, fingerprint: [u8; 16]) -> Result<Self, GbaConfigError> {
-        let (pak, multiboot) = match config.identity.content {
-            GbaContent::Cartridge(_) => (
-                Some(
-                    Cartridge::new(
-                        config.rom,
-                        CartWiring {
-                            save: config.identity.save_hardware,
-                            mirroring: config.cartridge.mirroring,
-                            gpio: config.cartridge.gpio,
-                            video_pak: config.cartridge.video_pak,
-                            tilt: config.cartridge.tilt,
-                            ereader: config.cartridge.ereader,
-                        },
-                        CartCold {
-                            save: config.cartridge.save.as_deref(),
-                            rtc: config.cartridge.rtc,
-                        },
-                        MemId {
-                            path: if config.cartridge.ereader.is_some() {
-                                super::state::READER
-                            } else {
-                                *b"GBAC"
-                            },
-                            key: 1,
-                        },
+        let (pak, rtc, multiboot) = match config.identity.content {
+            GbaContent::Cartridge(_) => {
+                let rtc = if config.cartridge.gpio.is_some_and(|gpio| gpio.rtc) {
+                    Some(
+                        super::rtc::GbaRtc::new(config.cartridge.rtc)
+                            .map_err(GbaConfigError::Cartridge)?,
                     )
-                    .map_err(GbaConfigError::Cartridge)?,
-                ),
-                None,
-            ),
-            GbaContent::NoPak => (None, None),
+                } else {
+                    None
+                };
+                (
+                    Some(
+                        Cartridge::new(
+                            config.rom,
+                            CartWiring {
+                                save: config.identity.save_hardware,
+                                mirroring: config.cartridge.mirroring,
+                                gpio: config.cartridge.gpio,
+                                video_pak: config.cartridge.video_pak,
+                                tilt: config.cartridge.tilt,
+                                ereader: config.cartridge.ereader,
+                            },
+                            CartCold {
+                                save: config.cartridge.save.as_deref(),
+                                rtc: config.cartridge.rtc,
+                            },
+                            MemId {
+                                path: if config.cartridge.ereader.is_some() {
+                                    super::state::READER
+                                } else {
+                                    *b"GBAC"
+                                },
+                                key: 1,
+                            },
+                        )
+                        .map_err(GbaConfigError::Cartridge)?,
+                    ),
+                    rtc,
+                    None,
+                )
+            }
+            GbaContent::NoPak => (None, None, None),
             // Only the direct preset holds the image; a cable receiver gets
             // it over the wire.
             GbaContent::Multiboot(_) => (
+                None,
                 None,
                 matches!(config.identity.boot, GbaBoot::DirectMultiboot { .. })
                     .then_some(config.rom),
@@ -1159,7 +1171,7 @@ impl Machine {
             bios: config.bios,
             firmware,
             multiboot,
-            devices: Devices::new(pak),
+            devices: Devices::new(pak, rtc),
             dma: Dma::COLD,
             timers: Timers::RESET,
             mutation_admitted: false,
@@ -1295,7 +1307,10 @@ impl Machine {
     ) {
         let (mut serial, cart_irq) = self.begin_edge(edge, out, true);
         let shift = self.stage_sio_clock(edge);
-        let wire = self.devices.sio.resolve_detached(shift);
+        let wire = self
+            .devices
+            .sio
+            .resolve_detached(MasterCycle(self.board.tick), shift);
         serial.serial_irq |= wire.serial_irq;
         serial.gpio_si_wake |= wire.gpio_si_wake;
         if !freezes.is_empty()
@@ -1305,7 +1320,10 @@ impl Machine {
             self.apply_debug_freezes(edge, freezes, &mut trace);
         }
         let phase = self.bus_phase(edge, out, serial, cart_irq, &mut trace, pwm);
-        let wire = self.devices.sio.resolve_detached(false);
+        let wire = self
+            .devices
+            .sio
+            .resolve_detached(MasterCycle(self.board.tick), false);
         self.post_sio(edge, wire, phase.oscillator);
         self.finish_edge(&phase, &mut trace);
     }
@@ -1581,7 +1599,10 @@ impl Machine {
                     self.devices.sio.external(pins);
                     if detached {
                         let shift = self.sio_running(edge);
-                        let signal = self.devices.sio.resolve_detached(shift);
+                        let signal = self
+                            .devices
+                            .sio
+                            .resolve_detached(MasterCycle(self.board.tick), shift);
                         serial.serial_irq |= signal.serial_irq;
                         serial.gpio_si_wake |= signal.gpio_si_wake;
                     }

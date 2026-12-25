@@ -24,9 +24,11 @@
 //! `X / 4`, high-resolution pixel `X / 2`, super-high-resolution pixel
 //! `X`. (Official \[1].)
 //!
-//! This crate is a skeleton: it holds the register map, the Copper
-//! instruction model and the beam and slot constants. The engines are
-//! tickets A-3 to A-22 and L-1 to L-16 of the plan.
+//! The crate is not complete. It holds the register map, the beam counters,
+//! the owner of each DMA slot, the Copper, the bit-plane and sprite DMA, the
+//! Blitter, and the parts of Lisa from the shifters to the colours. [`alice`]
+//! and [`lisa::chip`] put the parts of a chip together. The rest is in the open
+//! tickets of rows A and L of the plan.
 //!
 //! # Register map
 //!
@@ -70,39 +72,71 @@
 //!    eight banks and, with `LOCT`, the low half. (Official \[2].)
 //! 4. `FMODE` widens the bit-plane and sprite fetches to 32 or 64 bits.
 //!    The register semantics are official \[2]; the slot pattern each
-//!    mode produces is not in an official document (`U-4901`).
+//!    mode produces is a consensus of emulators, see [`slot`] (`U-4901`).
 //! 5. The delay between a register write and its first visible pixel
-//!    differs per register and is not in an official document
-//!    (`U-4902`).
+//!    differs per register and is not in an official document;
+//!    [`lisa`] has the table of one emulator (`U-4902`).
 //!
 //! # Known unknowns
 //!
-//! - `U-4901`: fetch slot patterns of `FMODE` 1 to 3.
-//! - `U-4902`: Lisa's register-to-pixel delays (file not yet written; it
-//!   comes with the first Lisa ticket).
+//! - `U-4901`: hardware evidence for the fetch slots of `FMODE` 1 to 3.
+//! - `U-4902`: hardware evidence for Lisa's register-to-pixel delays.
 //! - `U-4907`: the value read from a write-only or reserved register
-//!   (file not yet written; it comes with the bus decode).
-//! - `U-4909`: Copper comparator offset, wake-up cost and blocked slots.
+//! - `U-4909`: hardware evidence for the Copper's slots.
+//! - `U-4962`: details of the Blitter's B shifter, texture and fill bits.
+//! - `U-4967`: a bit-plane fetch interrupted and started again in a line.
+//! - `U-4968`: writes next to the DMA slot that uses the register, and the
+//!   lines of the vertical blank strobes.
+//! - `U-4993`: corner cases of the colour modes.
+//! - `U-4994`: corner cases of sprites, collisions and the border.
 //!
 //! # References
 //!
 //! - \[1] Commodore-Amiga, *Amiga Hardware Reference Manual*, 3rd edition
 //!   (Addison-Wesley, 1991): chapters 2, 3, 4, 6 and 7, appendices A
 //!   and B.
-//! - \[2] Commodore, *AGA.guide*, the AA chip set register specification.
+//! - \[2] Commodore, specification of the advanced Amiga (AA) chip set, as
+//!   retyped text dated 1993-08-24, SHA-256
+//!   `c0580803da5437b7556c47874cbc6333603105195998242a71ed5cedc2ea2c8a`.
+//!   It has typing errors; a claim that rests on one line of it was checked
+//!   against a second place.
 //! - \[6] Wikipedia, "Amiga Advanced Graphics Architecture" and "Amiga
 //!   CD32".
 //! - \[8] English Amiga Board forum threads documenting DMA slot,
 //!   Copper and Blitter cycle diagrams measured on hardware.
+//! - \[9] `WinUAE` at `07491870b61a20a4b6febf977dacbc2bec25437e`,
+//!   `custom.cpp:2489-2715`, `11384-11454`. Behaviour read; no code taken.
+//! - \[10] vAmiga at `6691bdd8687f3762bad7cab25feca662964dfb01`,
+//!   `Core/Components/Agnus/Beam.cpp:228-268`, `AgnusRegs.cpp:141-275`.
+//!   Behaviour read; no code taken.
+//! - \[11] Minimig-AGA for `MiSTer` at
+//!   `375e34427c1076298454fb553680e5c1afa62f77`, `rtl/agnus.v`,
+//!   `rtl/agnus_bitplanedma.v`, `rtl/agnus_spritedma.v`, `rtl/denise.v`.
+//!   Behaviour read; no code taken.
 //!
-//! The numbers match the reference table of the research note
-//! `docs/research/cd32/README.md`. Research provenance: documentation
-//! only; no emulator source, vendor source or firmware disassembly was
-//! consulted for this crate.
+//! Numbers 1 to 8 match the reference table of the research note
+//! `docs/research/cd32/README.md`.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+pub mod access;
+pub mod alice;
 pub mod beam;
+pub mod blit;
+pub mod blitter;
 pub mod copper;
+pub mod counter;
+pub mod dma;
+pub mod interrupts;
+pub mod joy;
+pub mod late;
+pub mod light_pen;
+pub mod lisa;
+pub mod planes;
 pub mod regs;
+pub mod slot;
+pub mod sprites;
+
+#[cfg(test)]
+mod tests;

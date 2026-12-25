@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Headless entry to the production Atari 5200 session.
 
-use std::{ffi::OsString, num::NonZeroU64, path::PathBuf};
+use std::{
+    ffi::OsString,
+    num::NonZeroU64,
+    path::{Path, PathBuf},
+};
 
 use top_content::{Family, FamilyChoice, Source};
 use top_core::{
@@ -13,10 +17,12 @@ use top_host_api::{
     StateContext, StateSource, TrackballInput, VideoOut,
 };
 use top_runtime::{
+    Command, CommandError, Event, MonotonicClock, NullAudioDevice, Reply, Runtime, RuntimeOptions,
     atomic_replace,
-    launch::a5200::{boot_session, fresh_seed},
+    launch::a5200::{A5200Media, boot_session, fresh_seed, from_movie, movie_firmware_role},
+    movie::{BenchMovie, MovieCommand, MovieEvent, Outcome, Verification},
 };
-use top_session::{A5200Movie, A5200Seed, A5200Session, IntegrityClaim};
+use top_session::{A5200Seed, A5200Session, IntegrityClaim};
 
 pub(super) const USAGE: &str = "top-run --a5200 IMAGE FIELDS [--bios FILE | --open-bios | --testboot FILE] [--cart-type ID] [--model 4port|2port|original] [--trackball] [--motion FIELD:DX:DY:FIRE]... [--seed default|DECIMAL] [--hardcore | --verify] [--state-in FILE | --movie-in FILE] [--state-out FILE | --movie-out FILE] [--ram-cheat ADDRESS:VALUE]... [--rom-cheat BANK:ADDRESS:VALUE]...";
 
@@ -24,7 +30,7 @@ pub(super) const USAGE: &str = "top-run --a5200 IMAGE FIELDS [--bios FILE | --op
 struct Launch {
     bios: Option<(FirmwareRole, Option<PathBuf>)>,
     scheme: Option<Scheme>,
-    model: Model,
+    model: Option<Model>,
     trackball: bool,
     motion: Vec<(u64, TrackballInput)>,
     seed: Option<A5200Seed>,
@@ -58,13 +64,13 @@ impl Launch {
                 Some("--open-bios") if launch.bios.is_none() => {
                     launch.bios = Some((FirmwareRole::Open, None));
                 }
-                Some("--model") => {
-                    launch.model = match text(&mut args)?.as_str() {
+                Some("--model") if launch.model.is_none() => {
+                    launch.model = Some(match text(&mut args)?.as_str() {
                         "original" => Model::OriginalFourPort,
                         "4port" => Model::UniversalFourPort,
                         "2port" => Model::UniversalTwoPort,
                         _ => return Err(USAGE.into()),
-                    }
+                    });
                 }
                 Some("--trackball") => launch.trackball = true,
                 Some("--motion") => launch.motion.push(parse_motion(&text(&mut args)?)?),
@@ -108,40 +114,64 @@ impl Launch {
                 _ => return Err(USAGE.into()),
             }
         }
-        if !launch.motion.is_empty()
-            && (!launch.trackball
-                || launch.claim.is_some()
-                || launch.load.as_ref().is_some_and(|(movie, _)| *movie))
-        {
+        launch.validate()?;
+        launch.motion.sort_by_key(|&(field, _)| field);
+        Ok(launch)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        let movie_in = self.load.as_ref().is_some_and(|(movie, _)| *movie);
+        let movie_out = self.save.as_ref().is_some_and(|(movie, _)| *movie);
+        if self.claim == Some(IntegrityClaim::Verify) && !movie_in {
+            return Err("--verify requires --movie-in".into());
+        }
+        if self.claim == Some(IntegrityClaim::Hardcore) && (movie_in || movie_out) {
+            return Err("--hardcore cannot be combined with movie playback or recording.".into());
+        }
+        if movie_in && movie_out {
+            return Err("--movie-in and --movie-out cannot be combined.".into());
+        }
+        if movie_in && self.save.as_ref().is_some_and(|(movie, _)| !*movie) {
+            return Err("--movie-in and --state-out cannot be combined.".into());
+        }
+        if movie_in && (self.model.is_some() || self.trackball || self.scheme.is_some()) {
+            return Err(
+                "The movie manifest supplies --model, --trackball, and --cart-type.".into(),
+            );
+        }
+        if (movie_in || movie_out) && !self.patches.is_empty() {
+            return Err("Cheats cannot be combined with movie playback or recording.".into());
+        }
+        if !self.motion.is_empty() && (!self.trackball || self.claim.is_some() || movie_in) {
             return Err(
                 "--motion requires --trackball with a local, unclaimed input source.".into(),
             );
         }
-        launch.motion.sort_by_key(|&(field, _)| field);
-        Ok(launch)
+        Ok(())
     }
 
     fn start(self, image: &[u8]) -> Result<A5200Session, String> {
         let loaded = self
             .load
             .as_ref()
-            .map(|(movie, path)| super::read(path).map(|bytes| (*movie, bytes)))
+            .map(|(movie, path)| {
+                let read = if *movie {
+                    super::read
+                } else {
+                    super::state_file
+                };
+                read(path).map(|bytes| (*movie, bytes))
+            })
             .transpose()?;
-        let movie = match &loaded {
-            Some((true, bytes)) => Some(A5200Movie::decode(bytes).map_err(state_error)?),
-            _ => None,
-        };
-        if self.claim == Some(IntegrityClaim::Verify) && movie.is_none() {
-            return Err("--verify requires --movie-in".into());
+        if loaded.as_ref().is_some_and(|(movie, _)| *movie) {
+            return Err("Movies launch through the common movie container.".into());
         }
-        let seed = match (self.seed, &movie) {
-            (Some(_), Some(_)) => return Err("The movie supplies its power-on seed.".into()),
-            (None, Some(movie)) => movie.identity().seed,
-            (Some(seed), None) => seed,
-            (None, None) if loaded.is_some() => {
+        let seed = match self.seed {
+            Some(seed) => seed,
+            None if loaded.is_some() => {
                 return Err("Supply the saved power-on seed with --seed for --state-in.".into());
             }
-            (None, None) => fresh_seed().map_err(|error| format!("Atari 5200 seed: {error}"))?,
+            None => fresh_seed().map_err(|error| format!("Atari 5200 seed: {error}"))?,
         };
         let (role, firmware) = if let Some((role, path)) = self.bios {
             (role, path.as_deref().map(super::read).transpose()?)
@@ -149,7 +179,7 @@ impl Launch {
             (FirmwareRole::Stock, None)
         };
         let mut config = Config {
-            model: self.model,
+            model: self.model.unwrap_or_default(),
             ..Config::default()
         };
         if self.trackball {
@@ -170,11 +200,7 @@ impl Launch {
                 .enter_integrity_claim(IntegrityClaim::Hardcore, None)
                 .map_err(|error| format!("Atari 5200 claim: {error:?}"))?;
         }
-        if let Some(movie) = movie {
-            session
-                .start_movie(movie, self.claim == Some(IntegrityClaim::Verify))
-                .map_err(state_error)?;
-        } else if let Some((false, bytes)) = loaded {
+        if let Some((false, bytes)) = loaded {
             session
                 .load_state(StateContext::File, StateSource::Bytes(&bytes))
                 .map_err(state_error)?;
@@ -186,6 +212,222 @@ impl Launch {
         }
         Ok(session)
     }
+
+    fn play_movie(self, image: &[u8], count: u64, path: &Path) -> Result<(), String> {
+        if self.seed.is_some() {
+            return Err("The movie supplies its power-on seed.".into());
+        }
+        let bytes = super::read(path)?;
+        let movie =
+            BenchMovie::decode(&bytes).map_err(|error| format!("Atari 5200 movie: {error:?}"))?;
+        let verify = self.claim == Some(IntegrityClaim::Verify);
+        let role = movie_firmware_role(&movie);
+        if let Some((chosen_role, _)) = &self.bios
+            && role != Some(*chosen_role)
+        {
+            return Err("The chosen firmware role does not match the movie manifest.".into());
+        }
+        let firmware = self
+            .bios
+            .as_ref()
+            .and_then(|(_, path)| path.as_deref())
+            .map(super::read)
+            .transpose()?;
+        let rom = image.to_vec();
+        let recipe = movie.clone();
+        let mut machine = Machine::start(move || {
+            from_movie(
+                &recipe,
+                A5200Media {
+                    cartridge: &rom,
+                    firmware: firmware.as_deref(),
+                },
+            )
+            .map_err(|error| std::io::Error::other(error.to_string()))
+        })?;
+        let turns = movie.end.saturating_sub(movie.start.turns());
+        let movie = Box::new(movie);
+        machine.send(Command::Movie(if verify {
+            MovieCommand::Verify { movie }
+        } else {
+            MovieCommand::Play {
+                movie,
+                unchecked: false,
+            }
+        }))?;
+        for _ in 0..count.min(turns) {
+            machine.send(Command::RunField)?;
+            if let Some(event) = machine.paused.take() {
+                let verified = machine.verified();
+                machine.shutdown()?;
+                return judge_movie(&event, verify, verified);
+            }
+        }
+        if turns <= count {
+            // Process Cue::End without executing an extra guest field.
+            machine.send(Command::RunField)?;
+            if let Some(event) = machine.paused.take() {
+                let verified = machine.verified();
+                machine.shutdown()?;
+                return judge_movie(&event, verify, verified);
+            }
+        }
+        machine.shutdown()?;
+        if verify {
+            return Err("Atari 5200 movie did not finish within the requested fields.".into());
+        }
+        Ok(())
+    }
+
+    fn record_movie(mut self, image: &[u8], count: u64, out_path: &Path) -> Result<(), String> {
+        let from_here = self.load.as_ref().is_some_and(|(movie, _)| !*movie);
+        let motion = std::mem::take(&mut self.motion);
+        let session = self.start(image)?;
+        println!("a5200 power-on seed={}", session.power_on_seed().value());
+        let mut machine = Machine::start(move || Ok(session))?;
+        let command = if from_here {
+            MovieCommand::RecordFromHere {
+                system: "a5200".into(),
+            }
+        } else {
+            MovieCommand::RecordFromPowerOn {
+                system: "a5200".into(),
+            }
+        };
+        machine.send(Command::Movie(command))?;
+        let mut motion = motion.into_iter().peekable();
+        let mut previous = TrackballInput::default();
+        for field in 0..count {
+            let mut reported = false;
+            while motion.peek().is_some_and(|&(at, _)| at == field) {
+                let (_, input) = motion.next().ok_or("Missing Trak-Ball report")?;
+                machine.send(Command::Input(HostEvent {
+                    at: None,
+                    kind: HostEventKind::Trackball { port: 0, input },
+                }))?;
+                previous = input;
+                reported = true;
+            }
+            if !reported && previous.delta != [0; 2] {
+                previous.delta = [0; 2];
+                machine.send(Command::Input(HostEvent {
+                    at: None,
+                    kind: HostEventKind::Trackball {
+                        port: 0,
+                        input: previous,
+                    },
+                }))?;
+            }
+            machine.send(Command::RunField)?;
+        }
+        let reply = machine.send(Command::Movie(MovieCommand::Stop))?;
+        machine.shutdown()?;
+        let Reply::Movie(movie) = reply else {
+            return Err("No Atari 5200 recording".into());
+        };
+        let bytes = movie
+            .encode()
+            .map_err(|error| format!("Atari 5200 movie: {error:?}"))?;
+        atomic_replace(out_path, &bytes)
+            .map_err(|error| format!("{}: {error}", out_path.display()))?;
+        println!("movie: recorded {count} fields");
+        Ok(())
+    }
+}
+
+/// `verified`: the runtime held the claim to the end of the movie.
+fn judge_movie(event: &MovieEvent, verify: bool, verified: bool) -> Result<(), String> {
+    match event {
+        MovieEvent::Ended(Outcome::Reproduced) if verify && !verified => {
+            Err("Atari 5200 movie: the claim did not hold to the end".into())
+        }
+        MovieEvent::Ended(Outcome::Reproduced) if verify => {
+            println!("movie: verified");
+            Ok(())
+        }
+        MovieEvent::Ended(Outcome::Reproduced) => {
+            println!("movie: reproduced");
+            Ok(())
+        }
+        MovieEvent::Ended(Outcome::Unchecked) => {
+            println!("movie: unchecked");
+            if verify {
+                Err("Atari 5200 movie: nothing confirms the whole movie".into())
+            } else {
+                Ok(())
+            }
+        }
+        MovieEvent::Ended(Outcome::Diverged { turn }) => {
+            Err(format!("Atari 5200 movie diverged at turn {turn}"))
+        }
+        MovieEvent::Diverged(divergence) => Err(format!(
+            "Atari 5200 movie diverged at turn {}: {divergence:?}",
+            divergence.at.turns
+        )),
+        MovieEvent::Refused { turn, error } => Err(format!(
+            "Atari 5200 movie refused input at turn {turn}: {error:?}"
+        )),
+    }
+}
+
+struct Machine {
+    runtime: Runtime,
+    tag: u64,
+    paused: Option<MovieEvent>,
+}
+
+impl Machine {
+    fn start(
+        build: impl FnOnce() -> std::io::Result<A5200Session> + Send + 'static,
+    ) -> Result<Self, String> {
+        let options = RuntimeOptions {
+            audio_device: Box::<NullAudioDevice>::default(),
+            ..RuntimeOptions::default()
+        };
+        let (runtime, _) =
+            Runtime::spawn_with(MonotonicClock::default(), None, options, move |_| build())
+                .map_err(|error| format!("Atari 5200 runtime: {error}"))?;
+        Ok(Self {
+            runtime,
+            tag: 0,
+            paused: None,
+        })
+    }
+
+    fn send(&mut self, command: Command) -> Result<Reply, String> {
+        self.tag += 1;
+        self.runtime
+            .send(self.tag, command)
+            .map_err(|error| format!("Atari 5200 runtime: {error}"))?;
+        loop {
+            match self
+                .runtime
+                .events()
+                .recv()
+                .map_err(|error| format!("Atari 5200 runtime: {error}"))?
+            {
+                Event::Command { tag, result } if tag == self.tag => {
+                    return result.map_err(|error| match error {
+                        CommandError::Movie(refusal) => format!("Atari 5200 movie: {refusal}"),
+                        error => format!("Atari 5200 runtime: {error:?}"),
+                    });
+                }
+                Event::Movie(event) => self.paused = Some(event),
+                _ => {}
+            }
+        }
+    }
+
+    fn verified(&self) -> bool {
+        let movie = self.runtime.status().movie;
+        movie.is_some_and(|movie| movie.verification == Some(Verification::Verified))
+    }
+
+    fn shutdown(self) -> Result<(), String> {
+        self.runtime
+            .shutdown()
+            .map_err(|error| format!("Atari 5200 runtime: {error}"))
+    }
 }
 
 pub(super) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
@@ -196,19 +438,26 @@ pub(super) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), S
         .filter(|&count| count > 0)
         .ok_or(USAGE)?;
     let mut launch = Launch::parse(args)?;
-    let motion = std::mem::take(&mut launch.motion);
-    if motion.last().is_some_and(|&(field, _)| field >= count) {
+    if launch
+        .motion
+        .last()
+        .is_some_and(|&(field, _)| field >= count)
+    {
         return Err("Trak-Ball input field is outside the requested run.".into());
     }
-    let save = launch.save.clone();
     let (bytes, _, _) = Source::file(&image)
         .read_family(FamilyChoice::Explicit(Family::Atari5200), None)
         .map_err(|error| format!("{}: {error}", image.display()))?;
+    if let Some((true, path)) = launch.load.clone() {
+        return launch.play_movie(&bytes, count, &path);
+    }
+    if let Some((true, path)) = launch.save.clone() {
+        return launch.record_movie(&bytes, count, &path);
+    }
+    let motion = std::mem::take(&mut launch.motion);
+    let save = launch.save.clone();
     let mut session = launch.start(&bytes)?;
     println!("a5200 power-on seed={}", session.power_on_seed().value());
-    if save.as_ref().is_some_and(|(movie, _)| *movie) {
-        session.begin_movie().map_err(state_error)?;
-    }
     let control = RunControl {
         video: false,
         audio: false,
@@ -251,21 +500,12 @@ pub(super) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), S
             println!("a5200 field={field} cut={cut} state={hash:016x} incomplete");
         }
     }
-    if let Some((movie, path)) = save {
-        let bytes = if movie {
-            session
-                .finish_movie()
-                .map_err(state_error)?
-                .ok_or("No Atari 5200 recording")?
-                .encode()
-        } else {
-            let mut sink = SinkBytes::default();
-            session
-                .save_state(StateContext::File, &mut sink)
-                .map_err(state_error)?;
-            sink.0
-        };
-        atomic_replace(&path, &bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+    if let Some((false, path)) = save {
+        let mut sink = SinkBytes::default();
+        session
+            .save_state(StateContext::File, &mut sink)
+            .map_err(state_error)?;
+        atomic_replace(&path, &sink.0).map_err(|error| format!("{}: {error}", path.display()))?;
     }
     Ok(())
 }
@@ -379,5 +619,37 @@ mod tests {
             ))
         );
         assert!(parse_motion("0:0:0:4").is_err());
+    }
+
+    #[test]
+    fn a5200_movie_flags_reject_incompatible_combinations() {
+        for flags in [
+            &["--verify"][..],
+            &["--hardcore", "--movie-in", "a"][..],
+            &["--hardcore", "--movie-out", "a"][..],
+            &["--movie-in", "a", "--movie-out", "b"][..],
+            &["--movie-in", "a", "--state-out", "b"][..],
+            &["--movie-in", "a", "--model", "2port"][..],
+            &["--movie-in", "a", "--trackball"][..],
+            &["--movie-in", "a", "--cart-type", "16"][..],
+            &["--movie-in", "a", "--ram-cheat", "0000:01"][..],
+            &["--movie-out", "a", "--ram-cheat", "0000:01"][..],
+        ] {
+            assert!(
+                Launch::parse(flags.iter().copied().map(OsString::from)).is_err(),
+                "{flags:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_reproduced_movie_is_verified_only_under_the_claim() {
+        let reproduced = MovieEvent::Ended(Outcome::Reproduced);
+        assert!(judge_movie(&reproduced, false, false).is_ok());
+        assert!(judge_movie(&reproduced, true, true).is_ok());
+        assert!(judge_movie(&reproduced, true, false).is_err());
+        let unchecked = MovieEvent::Ended(Outcome::Unchecked);
+        assert!(judge_movie(&unchecked, false, false).is_ok());
+        assert!(judge_movie(&unchecked, true, false).is_err());
     }
 }

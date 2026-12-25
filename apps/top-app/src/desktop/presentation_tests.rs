@@ -256,6 +256,123 @@ fn dither_settings_are_per_system_and_game_and_never_reach_the_core() {
     app.close().unwrap();
 }
 
+/// The two fields of a still 3DO screen hold different rows: one the lines of
+/// the source, the other each line blended with the one above it. Shown one at
+/// a time in the same place, the screen shakes. In the wrong order, the rows of
+/// a smooth picture go up and down.
+#[test]
+fn a_still_3do_screen_is_one_steady_and_smooth_picture_by_default() {
+    const SOURCE: [u8; 6] = [10, 20, 60, 100, 80, 30];
+    use top_gfx::deinterlace::Deinterlacer;
+    use top_host_api::{Aperture, FieldInfo, Parity, Time, VideoStandard};
+    const PITCH: u32 = 8;
+    let mode = crate::shading::interlace_chosen(
+        &top_runtime::config::Config::default(),
+        None,
+        Some(top_ui::game_list::System::Tdo),
+    );
+    let offered = crate::launch::tdo::options()
+        .into_iter()
+        .find(|option| option.key == crate::shading::INTERLACE_TDO)
+        .unwrap();
+    assert_eq!(
+        top_gfx::deinterlace::Interlace::from(Some(offered.default.as_str())),
+        mode
+    );
+
+    let mut deinterlacer = Deinterlacer::default();
+    let mut show = |index: u64| {
+        // `top-session` reports the blended field as the upper one (U-1043).
+        let blended = index % 2 == 1;
+        let info = FieldInfo {
+            index,
+            start: Time::tdo(index),
+            end: Time::tdo(index + 1),
+            parity: if blended { Parity::Even } else { Parity::Odd },
+            aligned: true,
+            start_cut: None,
+            complete: true,
+            standard: VideoStandard::Ntsc,
+            aperture: Aperture::FullRaster,
+        };
+        let rows: Vec<u8> = (0..SOURCE.len())
+            .map(|row| {
+                let above = SOURCE[row.saturating_sub(1)];
+                if blended {
+                    above.midpoint(SOURCE[row])
+                } else {
+                    SOURCE[row]
+                }
+            })
+            .flat_map(|level| [level; PITCH as usize])
+            .collect();
+        let field = top_gfx::FrameRef {
+            pixels: &rows,
+            width: PITCH / 4,
+            height: 6,
+            pitch: PITCH,
+            format: top_gfx::PixelFormat::Xrgb8888,
+            aspect: top_gfx::Ratio {
+                numerator: 4,
+                denominator: std::num::NonZeroU64::new(3).unwrap(),
+            },
+            field: Some(&info),
+        };
+        deinterlacer.deinterlace(field, mode).pixels.to_vec()
+    };
+    show(0);
+    let still = show(1);
+    for index in 2..6 {
+        assert_eq!(show(index), still, "field {index}");
+    }
+    // The sum of the steps between neighbouring rows: the added rows lie
+    // between the lines of the source, so they add nothing to it.
+    let steps = |rows: &[u8]| -> u32 {
+        rows.windows(2)
+            .map(|pair| u32::from(pair[0].abs_diff(pair[1])))
+            .sum()
+    };
+    let woven: Vec<u8> = still.chunks(PITCH as usize).map(|row| row[0]).collect();
+    assert_eq!(woven.len(), 2 * SOURCE.len());
+    assert_eq!(steps(&woven), steps(&SOURCE), "{woven:?}");
+}
+
+#[test]
+fn interlace_follows_the_running_system_and_changes_live() {
+    use crate::shading::{INTERLACE_SNES, INTERLACE_TDO, interlace_chosen};
+    use top_gfx::deinterlace::Interlace;
+    use top_ui::game_list::System;
+    let scratch = Scratch::new("desktop-interlace");
+    let cart = counter(b'I');
+    let rom = write(&scratch.0, "test.bin", &cart);
+    let mut app = desktop(&scratch.0.join("config"));
+    app.open(&rom).unwrap();
+    assert_eq!(app.presenter.interlace, Interlace::Bob);
+    app.apply(SettingsChange {
+        game: Some(game_key(&cart)),
+        key: top_session::INTERLACE_KEY.into(),
+        value: Some("weave".into()),
+        apply: ApplySetting::Stored,
+    })
+    .unwrap();
+    assert_eq!(app.presenter.interlace_shown(), Interlace::Weave);
+    app.presenter.compare_active = true;
+    assert_eq!(app.presenter.interlace_shown(), Interlace::Single);
+
+    let config = &mut app.config.settings;
+    let chosen = |config: &_, system| interlace_chosen(config, None, Some(system));
+    assert_eq!(chosen(config, System::Tdo), Interlace::Weave);
+    assert_eq!(chosen(config, System::Snes), Interlace::Weave);
+    config.options.insert(INTERLACE_TDO.into(), "bob".into());
+    assert_eq!(chosen(config, System::Tdo), Interlace::Bob);
+    config
+        .options
+        .insert(INTERLACE_SNES.into(), "single".into());
+    assert_eq!(chosen(config, System::Snes), Interlace::Single);
+    assert_eq!(chosen(config, System::MegaCd), Interlace::Bob);
+    app.close().unwrap();
+}
+
 #[test]
 fn game_only_defers_desktop_dialogs_without_capturing_input() {
     use top_ui::accesskit::{Action, ActionRequest, TreeId};

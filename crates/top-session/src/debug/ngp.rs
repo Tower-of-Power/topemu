@@ -149,6 +149,8 @@
 //!   hook to the core. Each call is decoded with the system-call table in
 //!   `top-core::ngp` quirk 8, with its arguments at the call and its results at the matching
 //!   return, and survives a rewound pass as the call history does.
+//! - **Guest-fault detectors** (`ngp_faults`). Off by default, and withdrawn with a rewound
+//!   pass. While they are on, every run takes the stoppable path.
 //! - **Code/Data Logger and profiler** (`ngp_cdl`, `ngp_profiler`). Both are off by
 //!   default. While either is on, every run takes the observed path. Their records are
 //!   withdrawn with a rewound pass and kept when the pass is retained.
@@ -171,8 +173,8 @@ use top_core::{
 use top_host_api::observe::{StackBoundary, StackFlow, StackLevel};
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, CallHistory, CdlConfig, CdlSummary,
-    DebugCpu, DebugError, DebugStop, FreezeEntry, LastWriter, ListingLine, Location,
-    MAX_TRACE_BYTES, MemorySearchPage, MemorySearchRefinement, MemorySearchRequest,
+    DebugCpu, DebugError, DebugStop, FreezeEntry, GuestFaultsView, LastWriter, ListingLine,
+    Location, MAX_TRACE_BYTES, MemorySearchPage, MemorySearchRefinement, MemorySearchRequest,
     MemorySearchRevision, MemorySearchSummary, NgpBiosLogView, NgpHardwareView, NgpProbeExt,
     NgpProfilerView, Probe, Register, RegisterPoke, Rule, RuleAction, RuleHit, RuleHitCategory,
     RuleId, RuleSelector, RuleStatus, RuleTrigger, SourceId, StepUnit, StopDetail, StopReason,
@@ -183,6 +185,7 @@ use top_probe::ngp::{Cpu as NameCpu, NgpSymbols};
 use super::ngp_bios::{self as bios, BiosLog};
 use super::ngp_cdl::{self, Cdl};
 use super::ngp_condition::{self as condition, Condition};
+use super::ngp_faults::Faults;
 use super::ngp_profiler::{self as profile, Profiler};
 use super::ngp_views;
 use super::trace::TraceBuffer;
@@ -377,6 +380,7 @@ impl NgpDebugSession {
             || self.trace.is_some()
             || self.profiler.is_some()
             || self.exec.obs.bios.is_some()
+            || self.exec.obs.faults.is_some()
             || self.exec.obs.writes.is_some()
     }
 
@@ -389,6 +393,9 @@ impl NgpDebugSession {
         if let Some(profiler) = &mut self.profiler {
             profiler.gap();
         }
+        if let Some(faults) = &mut self.exec.obs.faults {
+            faults.restart();
+        }
     }
 
     /// The BIOS routine each system-call slot names, read with the side-effect-free peek.
@@ -399,6 +406,14 @@ impl NgpDebugSession {
                 self.system.ngp_peek(at + u32::try_from(i).unwrap_or(0))
             }))
         })
+    }
+
+    /// The handler an entry of the interrupt table names, read with the same peek.
+    fn vector(&self, offset: u32) -> u32 {
+        BiosLog::target(core::array::from_fn(|i| {
+            self.system
+                .ngp_peek(0xff_ff00 + offset + u32::try_from(i).unwrap_or(0))
+        }))
     }
 
     /// Whether a rule or a step makes the next run take the stoppable path.
@@ -469,7 +484,7 @@ impl NgpDebugSession {
     #[allow(clippy::too_many_lines)] // The fast, traced and stoppable runs share one pass.
     fn run_pass(&mut self, target: Time, capture: bool) -> NgpRun {
         let armed = self.armed_rules();
-        let logging = self.exec.obs.cdl.is_some();
+        let logging = self.exec.obs.cdl.is_some() || self.exec.obs.faults.is_some();
         self.stop_pc = None;
         self.stop_sound_pc = None;
         if !armed
@@ -499,7 +514,10 @@ impl NgpDebugSession {
             self.exec.obs.z80.clear();
         }
         self.exec.obs.begin_pass(self.trace.as_ref());
-        // The stoppable path also delivers the data accesses the logger needs.
+        if let Some(faults) = &mut self.exec.obs.faults {
+            faults.begin(&self.system.ngp_mcu_view());
+        }
+        // The stoppable path also delivers the data accesses the logger and the detectors need.
         let outcome = if armed || logging {
             self.exec.stopping = true;
             let outcome = if capture {
@@ -1206,8 +1224,10 @@ impl Probe for NgpDebugSession {
         Ok(())
     }
 
+    /// A held freeze counts because it changes the machine. A memory search does
+    /// not, because it only reads.
     fn armed(&self) -> bool {
-        self.armed_rules()
+        self.armed_rules() || self.has_freezes_impl()
     }
 
     fn rules(&self) -> Vec<(RuleId, Rule)> {
@@ -1572,6 +1592,40 @@ impl NgpProbeExt for NgpDebugSession {
         self.bios_epoch = epoch;
         Ok(())
     }
+
+    fn ngp_faults_tracking(&self) -> Option<bool> {
+        Some(self.exec.obs.faults.is_some())
+    }
+
+    fn set_ngp_faults(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled {
+            if self.exec.obs.faults.is_none() {
+                self.exec.obs.faults = Some(Faults::new(self.vector(0), self.vector(0x24)));
+            }
+        } else {
+            self.exec.obs.faults = None;
+        }
+        Ok(())
+    }
+
+    fn ngp_faults_view(&self) -> Result<GuestFaultsView, DebugError> {
+        self.exec
+            .obs
+            .faults
+            .as_ref()
+            .map(Faults::view)
+            .ok_or(DebugError::Unavailable)
+    }
+
+    fn clear_ngp_faults(&mut self) -> Result<(), DebugError> {
+        self.exec
+            .obs
+            .faults
+            .as_mut()
+            .ok_or(DebugError::Unavailable)?
+            .clear();
+        Ok(())
+    }
 }
 
 /// Change the stop reason of an outcome that cannot carry stops.
@@ -1703,6 +1757,7 @@ struct Snapshot {
     /// Staged profile records, and the count and ticks of the ones dropped for want of room.
     staged: Option<[(usize, u64, u64); 2]>,
     bios: Option<BiosLog>,
+    faults: Option<Faults>,
 }
 
 /// Matches rules against the instruction stream and keeps the retained call history.
@@ -1724,6 +1779,8 @@ struct NgpObserver {
     stage: Option<profile::Stages>,
     /// The BIOS system-call log, present only while it is on.
     bios: Option<BiosLog>,
+    /// The guest-fault detectors, present only while they are on.
+    faults: Option<Faults>,
     /// Whether every element of a block repeat is an instruction event.
     iterations: bool,
 }
@@ -1915,6 +1972,9 @@ impl Observer for NgpObserver {
             return self.probe_sound(event, resumed);
         }
         self.log_access(event);
+        if let Some(faults) = &mut self.faults {
+            faults.access(event);
+        }
         if self.rules.is_empty() && self.conds.is_empty() && self.step.is_none() {
             return Flow::Continue;
         }
@@ -2022,6 +2082,7 @@ impl Rewind for NgpObserver {
             cdl: self.cdl.as_ref().map(Cdl::mark),
             staged: self.stage.as_ref().map(profile::Stages::mark),
             bios: self.bios.clone(),
+            faults: self.faults,
         }
     }
 
@@ -2047,6 +2108,7 @@ impl Rewind for NgpObserver {
         if let (Some(log), Some(saved)) = (self.bios.as_mut(), mark.bios.as_ref()) {
             log.clone_from(saved);
         }
+        self.faults = mark.faults;
     }
 }
 
@@ -2099,6 +2161,9 @@ impl TraceObserver for NgpObserver {
             );
         }
         if event.offset == 0 {
+            if let Some(faults) = &mut self.faults {
+                faults.arrive(event.pc, event.at.edge, self.current.map(|c| c.pc));
+            }
             self.retire(event.pc, event.at.edge);
             self.current = Some(Current {
                 pc: event.pc,

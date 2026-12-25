@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: MPL-2.0
+# Lockstep harness (ADR-0004 section 6.3): a std test crate outside CORE_LAYER,
+# the only crate that may name both the fold and its stage reference.
+[crates.top-sh2-lockstep]
+foundation = true
+deps = ["top-sh2-reference", "top-sh7604"]

@@ -27,6 +27,22 @@ pub struct SaveWrite {
     backup: bool,
 }
 
+type BramRefusal = top_core::EditError<top_core::CdBramError>;
+
+fn bram_error(error: BramRefusal) -> top_host_api::DebugError {
+    match error {
+        BramRefusal::State(_) => top_host_api::DebugError::Unavailable,
+        BramRefusal::Rejected(_) => top_host_api::DebugError::InvalidTarget,
+    }
+}
+
+fn bram_load_error(error: BramRefusal) -> top_host_api::StateError {
+    match error {
+        BramRefusal::State(_) => top_host_api::StateError::Refused,
+        BramRefusal::Rejected(_) => top_host_api::StateError::Invalid,
+    }
+}
+
 impl SaveWrite {
     /// Preserve a differing regional file before publishing this restored image.
     #[must_use]
@@ -89,6 +105,10 @@ impl SaveRam {
         self.confirmed.copy_from_slice(image);
         self.create_pending |= self.create_on_confirmation;
         self.create_on_confirmation = false;
+    }
+
+    pub(crate) fn reset_to_persisted(&mut self) {
+        self.confirmed.copy_from_slice(&self.persisted);
     }
 
     pub(crate) fn offer(&mut self) -> Option<&SaveWrite> {
@@ -235,9 +255,7 @@ impl NativeSession<MdCd> {
         if self.next_index != 0 || self.cut() != top_core::Time::md(0) {
             return Err(top_host_api::StateError::Refused);
         }
-        self.system
-            .import_cd_bram(bytes)
-            .map_err(|_| top_host_api::StateError::Invalid)?;
+        self.system.import_cd_bram(bytes).map_err(bram_load_error)?;
         self.staging.bram = CdBramSave::new(bytes, self.system.cd_bram_generation(), false);
         Ok(())
     }
@@ -251,9 +269,7 @@ impl NativeSession<MdCd> {
                 "Backup RAM import is unavailable in integrity mode.",
             )
         })?;
-        self.system
-            .import_cd_bram(bytes)
-            .map_err(|_| top_host_api::DebugError::InvalidTarget)?;
+        self.system.import_cd_bram(bytes).map_err(bram_error)?;
         self.integrity_gate.record_outside_write();
         self.staging
             .bram
@@ -277,10 +293,16 @@ impl NativeSession<MdCd> {
     /// Replace the cartridge's persistent image, whole.
     /// # Errors
     /// Refuses integrity mode after the initial load, or an image whose
-    /// length is not the save device's.
-    pub fn import_save(&mut self, bytes: &[u8]) -> Result<(), top_core::cartridge::CartError> {
+    /// length is not the save device's. A machine inside an
+    /// unfinished run answers `EditError::State`; import again after the run.
+    pub fn import_save(
+        &mut self,
+        bytes: &[u8],
+    ) -> Result<(), top_core::EditError<top_core::cartridge::CartError>> {
         if self.integrity_gate.forced && self.next_index != 0 {
-            return Err(top_core::cartridge::CartError::NoNativeInterface);
+            return Err(top_core::EditError::Rejected(
+                top_core::cartridge::CartError::NoNativeInterface,
+            ));
         }
         self.system.import_save(bytes)?;
         if self.next_index != 0 {
@@ -520,9 +542,7 @@ impl NativeSession<top_core::S32xCd> {
         if self.cut() != top_core::Time::md(0) {
             return Err(top_host_api::StateError::Refused);
         }
-        self.system
-            .import_cd_bram(bytes)
-            .map_err(|_| top_host_api::StateError::Invalid)?;
+        self.system.import_cd_bram(bytes).map_err(bram_load_error)?;
         self.staging.bram = CdBramSave::new(bytes, self.system.cd_bram_generation(), false);
         Ok(())
     }
@@ -538,9 +558,7 @@ impl NativeSession<top_core::S32xCd> {
         self.integrity_gate
             .check()
             .map_err(|_| top_host_api::DebugError::Refused)?;
-        self.system
-            .import_cd_bram(bytes)
-            .map_err(|_| top_host_api::DebugError::InvalidTarget)?;
+        self.system.import_cd_bram(bytes).map_err(bram_error)?;
         self.integrity_gate.record_outside_write();
         self.staging
             .bram
@@ -577,13 +595,16 @@ impl NativeSession<Md> {
     }
 
     /// # Errors
-    /// Refuses a missing game battery device or the wrong byte count.
+    /// Refuses a missing game battery device or the wrong byte count. A machine inside an
+    /// unfinished run answers `EditError::State`; import again after the run.
     pub fn import_xband_game_save(
         &mut self,
         bytes: &[u8],
-    ) -> Result<(), top_core::cartridge::CartError> {
+    ) -> Result<(), top_core::EditError<top_core::cartridge::CartError>> {
         if self.integrity_gate.forced && self.next_index != 0 {
-            return Err(top_core::cartridge::CartError::NoNativeInterface);
+            return Err(top_core::EditError::Rejected(
+                top_core::cartridge::CartError::NoNativeInterface,
+            ));
         }
         self.system.import_xband_game_save(bytes)?;
         if self.next_index != 0 {
@@ -833,10 +854,16 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
     /// Replace the cartridge's persistent image, whole.
     /// # Errors
     /// Refuses integrity mode after the initial load, or an image whose
-    /// length is not the save device's.
-    pub fn import_save(&mut self, bytes: &[u8]) -> Result<(), top_core::cartridge::CartError> {
+    /// length is not the save device's. A machine inside an
+    /// unfinished run answers `EditError::State`; import again after the run.
+    pub fn import_save(
+        &mut self,
+        bytes: &[u8],
+    ) -> Result<(), top_core::EditError<top_core::cartridge::CartError>> {
         if self.integrity_gate.forced && self.next_index != 0 {
-            return Err(top_core::cartridge::CartError::NoNativeInterface);
+            return Err(top_core::EditError::Rejected(
+                top_core::cartridge::CartError::NoNativeInterface,
+            ));
         }
         self.system.import_save(bytes)?;
         if self.next_index != 0 {
@@ -912,6 +939,15 @@ impl LynxSaves {
             && self.stores[1].confirmed.as_slice() == system.lynx_nvram_bytes().as_ref()
     }
 
+    /// After a rewind inside one launch, align the host's images with the
+    /// restored cartridge state and keep saves attached.
+    pub(crate) fn confirm_restored(&mut self, system: &mut top_core::System<top_core::lynx::Lynx>) {
+        self.stores[0].confirm(system.lynx_eeprom_bytes().unwrap_or_default());
+        self.stores[1].confirm(&system.lynx_nvram_bytes());
+        self.staged_generation = system.lynx_dirty_generation();
+        self.confirm_flushed(system);
+    }
+
     fn confirm_flushed(&mut self, system: &mut top_core::System<top_core::lynx::Lynx>) {
         if let Some(generation) = self.staged_generation
             && self
@@ -938,7 +974,7 @@ impl crate::LynxSession {
     }
 
     /// Acknowledge one file independently. Failed offers remain retryable even
-    /// after a rewind or external state load detaches the live cartridge.
+    /// after an external state load detaches the live cartridge.
     pub fn acknowledge_save(&mut self, store: LynxSaveStore, id: u64, ack: WriteAck) -> bool {
         let accepted = self.saves.stores[store.index()].acknowledge(id, ack);
         if accepted && !self.detached && !self.speculative {

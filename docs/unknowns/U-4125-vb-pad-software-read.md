@@ -13,8 +13,8 @@ filed_from: "[Virtual Boy research note](../research/vb/README.md)"
 
 **Why it matters** — Homebrew that reads the pad by software.
 
-**What the references say** — Sacred Tech Scroll, game pad section (doc-recalled, disputed in the text).
+**What the references say** — Sacred Tech Scroll, game pad section, read in full on 2026-12-24 (doc-verified): the pad needs a 0 followed by a 1 for each button, "for a total of 33 writes"; the paragraph before says 16.
 
 **How it could be settled** — A test program on a console.
 
-**Current implementation choice** — One bit per falling Soft-Ck edge, 16 bits in all.
+**Current implementation choice** — One bit each time Soft-Ck goes from 1 to 0, 16 bits in all. A first write that only sets the idle level makes 33.

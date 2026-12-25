@@ -14,20 +14,23 @@ use top_core::{
         },
     },
 };
-use top_host_api::{FrameRef, StateError};
+use top_host_api::{
+    EventError, FrameRef, StateError,
+    clock::{ClockAct, ClockValue},
+};
 use top_state::{HashCache, Scratch};
 
 use super::{
     GbaCartInputs, GbaFirmware, GbaGamePak, GbaRunError, gba_keys_from_host_buttons, launch_config,
 };
-use crate::{rewind::Ring, state::file_error};
+use crate::{history::History, state::file_error};
 
 mod movie;
 mod netplay;
 mod output;
 mod state;
 
-pub use movie::{GbaLinkMovie, GbaLinkMovieEvent, GbaLinkMovieManifest};
+pub use movie::{GbaLinkMovie, GbaLinkMovieEvent, GbaLinkMovieManifest, GbaLinkMutation};
 pub use netplay::{
     GBA_LINK_NETPLAY_VERSION, GbaLinkConfirmedSlice, GbaLinkFrontier, GbaLinkNetplay,
     GbaLinkNetplayError, GbaLinkNetplayInput, GbaLinkNetplayMode, GbaLinkNetplaySave,
@@ -101,10 +104,13 @@ pub struct GbaLinkSession {
     recovery: GbaLinkSlot,
     capture: Capture,
     confirmed: Option<GbaLinkSliceOutput>,
-    history: Option<Ring<VideoState>>,
+    retained_cut: Option<GbaCut>,
+    history: Option<History<GbaLinkMachine, VideoState>>,
     recording: Option<GbaLinkMovie>,
     replay: Option<Playback>,
     saves_detached: bool,
+    /// The player was told that a save is detached.
+    detach_told: bool,
 }
 
 impl GbaLinkSession {
@@ -186,10 +192,12 @@ impl GbaLinkSession {
             seats,
             capture,
             confirmed: None,
+            retained_cut: None,
             history: None,
             recording: None,
             replay: None,
             saves_detached: false,
+            detach_told: false,
         })
     }
 
@@ -230,13 +238,31 @@ impl GbaLinkSession {
     /// Whole-composition confirmation gates every seat's durable output.
     #[must_use]
     pub fn confirmed_save(&self, seat: SeatId) -> Option<GbaLinkSave<'_>> {
-        if self.saves_detached
-            || self.replay.is_some()
-            || self.confirmed.as_ref()?.end != self.cut()
-        {
+        if self.saves_detached || self.replay.is_some() || self.retained_cut != Some(self.cut()) {
             return None;
         }
         self.save_at_cut(seat)
+    }
+
+    /// The notice that battery writes stopped, once per session.
+    pub fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        if self.detach_told
+            || !self.saves_detached
+            || !(0u8..)
+                .take(self.seats.len())
+                .any(|seat| self.save_at_cut(SeatId(seat)).is_some())
+        {
+            return None;
+        }
+        self.detach_told = true;
+        Some(crate::save_notice::detached(self.cut().into()))
+    }
+
+    /// The clock of a seat's cartridge, for the player. `None` without one.
+    #[must_use]
+    pub fn clock_value(&self, seat: SeatId) -> Option<ClockValue> {
+        let clock = self.system.gba_link_rtc(seat);
+        clock.as_ref().map(super::saves::clock_value)
     }
 
     fn save_at_cut(&self, seat: SeatId) -> Option<GbaLinkSave<'_>> {
@@ -253,13 +279,34 @@ impl GbaLinkSession {
             return Err(InputError::UnsupportedInput);
         }
         self.system.queue_gba_link_input(input)?;
+        self.record(GbaLinkMutation::Input(input));
+        Ok(())
+    }
+
+    /// Change the clock of one console's Game Pak at the current cut.
+    ///
+    /// # Errors
+    /// Refuses a seat that is not there, a pak without a clock, and a live
+    /// change during playback.
+    pub fn change_clock(&mut self, seat: SeatId, act: ClockAct) -> Result<(), EventError> {
+        if self.replay.is_some() {
+            return Err(EventError::Refused);
+        }
+        self.system
+            .gba_link_change_clock(seat, act)
+            .map_err(|_| EventError::Unsupported)?;
+        self.record(GbaLinkMutation::Clock(seat, act));
+        Ok(())
+    }
+
+    fn record(&mut self, mutation: GbaLinkMutation) {
         let admitted_at = self.cut();
         if let Some(recording) = &mut self.recording {
-            recording
-                .events
-                .push(GbaLinkMovieEvent { admitted_at, input });
+            recording.events.push(GbaLinkMovieEvent {
+                admitted_at,
+                mutation,
+            });
         }
-        Ok(())
     }
 
     /// Stamp a typed input using the next sequence on this seat.
@@ -322,6 +369,7 @@ impl GbaLinkSession {
             return Ok(None);
         };
         self.confirmed = Some(output);
+        self.retained_cut = Some(self.cut());
         Ok(self.confirmed.as_ref())
     }
 
@@ -345,7 +393,7 @@ impl GbaLinkSession {
 
     fn clear_rewind(&mut self) {
         if let Some(history) = &mut self.history {
-            history.clear();
+            history.forget();
         }
     }
 }

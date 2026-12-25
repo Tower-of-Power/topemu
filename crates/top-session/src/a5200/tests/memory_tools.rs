@@ -150,6 +150,38 @@ fn sally_register_edits_validate_the_whole_batch() {
 }
 
 #[test]
+fn a_freeze_arms_the_probe_and_a_search_does_not() {
+    use top_host_api::{
+        MemorySearchEndian, MemorySearchFormat, MemorySearchInitial, MemorySearchRequest,
+        MemorySearchSignedness, MemorySearchWidth, Probe as _,
+    };
+
+    let mut session = fixture();
+    assert!(!session.armed());
+    let request = MemorySearchRequest {
+        space: DRAM,
+        address: 0x80,
+        len: 32,
+        format: MemorySearchFormat {
+            width: MemorySearchWidth::Byte,
+            endian: MemorySearchEndian::Little,
+            signedness: MemorySearchSignedness::Unsigned,
+        },
+        initial: MemorySearchInitial::Unknown,
+    };
+    session.memory_search_start(request).unwrap();
+    assert!(session.memory_search_page(0, 1).is_ok());
+    assert!(!session.armed());
+
+    let id = session.add_freeze(DRAM, 0x80, 1).unwrap();
+    assert!(session.armed());
+    field(&mut session);
+    assert!(session.armed());
+    session.remove_freeze(id).unwrap();
+    assert!(!session.armed());
+}
+
+#[test]
 fn search_freeze_and_guest_shadow_follow_retained_cuts() {
     let mut session = fixture();
     let request = MemorySearchRequest {

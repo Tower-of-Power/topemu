@@ -171,7 +171,7 @@
 //!
 //! Research provenance for S-NGP-SOUND (#323). The research author read
 //! the cited ares, Mednafen, MAME and RACE sound-chip and board-audio source.
-//! A separate clean-room author implements this audio path from the specs.
+//! This audio path is implemented from the specs; no reference code is copied.
 //!
 //! [psg]: ../../top-psg/src/t6w28.rs
 //! [canonical]: ../../../docs/adr/0005-presentation-enhancement-integrity.md#4-canonical-audio

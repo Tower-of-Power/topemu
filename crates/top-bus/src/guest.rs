@@ -303,9 +303,14 @@ pub enum GuestDiagnosticKind {
     NesOamWriteWhileRendering = 120,
     /// Rendering turned off while the PPU evaluated sprites.
     NesRenderingOffInEvaluation = 121,
+    /// The TMP95C061 watchdog ran out because the program did not restart it.
+    NgpWatchdogExpired = 122,
+    /// The V810 read or wrote an address that no device of the PC-FX answers
+    /// (PC-FX board spec, memory and I/O maps).
+    PcfxUnansweredAccess = 123,
 }
 
-const _: () = assert!((GuestDiagnosticKind::NesRenderingOffInEvaluation as u32) < u128::BITS);
+const _: () = assert!((GuestDiagnosticKind::PcfxUnansweredAccess as u32) < u128::BITS);
 
 impl GuestDiagnosticKind {
     /// Whether this rule belongs to the Jaguar detector set.
@@ -445,6 +450,18 @@ impl GuestDiagnosticKind {
                 | Self::NesOamWriteWhileRendering
                 | Self::NesRenderingOffInEvaluation
         )
+    }
+
+    /// Whether this rule applies to the PC-FX.
+    #[must_use]
+    pub const fn is_pcfx(self) -> bool {
+        matches!(self, Self::PcfxFatalException | Self::PcfxUnansweredAccess)
+    }
+
+    /// Whether this rule applies to the Neo Geo Pocket family.
+    #[must_use]
+    pub const fn is_ngp(self) -> bool {
+        matches!(self, Self::NgpWatchdogExpired)
     }
 
     /// Whether this rule applies to the 3DO family.
@@ -596,6 +613,8 @@ impl GuestDiagnosticKind {
             Self::SnesDmaForbidden => "snes-dma-forbidden",
             Self::NesOamWriteWhileRendering => "nes-oam-write-while-rendering",
             Self::NesRenderingOffInEvaluation => "nes-rendering-off-in-evaluation",
+            Self::NgpWatchdogExpired => "ngp-watchdog-expired",
+            Self::PcfxUnansweredAccess => "pcfx-unanswered-access",
         }
     }
 
@@ -630,6 +649,7 @@ pub enum GuestCpu {
     JagDsp = 18,
     JagOp = 19,
     JagBlitter = 20,
+    Tlcs900h = 21,
 }
 
 impl GuestCpu {
@@ -657,6 +677,7 @@ impl GuestCpu {
             Self::JagDsp => "Jaguar DSP",
             Self::JagOp => "Jaguar Object Processor",
             Self::JagBlitter => "Jaguar Blitter",
+            Self::Tlcs900h => "TLCS-900/H",
         }
     }
 }
@@ -828,6 +849,9 @@ pub enum GuestDetail {
     },
     /// ECR cause of a fatal V810 exception.
     PcfxFatal { code: u16 },
+    /// The instruction of a PC-FX access that no device answered, and whether
+    /// `address` is an I/O port.
+    PcfxUnanswered { pc: Option<u32>, io: bool },
     /// Atari Lynx observation and the instruction responsible, when available.
     Lynx {
         pc: Option<u16>,
@@ -875,6 +899,9 @@ pub enum GuestDetail {
     TdoArm { pc: Option<u32>, value: u32 },
     /// Address of the Jaguar instruction, when known.
     Jag { pc: Option<u32> },
+    /// The Neo Geo Pocket instruction that was running, and whether the watchdog also
+    /// reset the console.
+    Ngp { pc: Option<u32>, reset: bool },
     /// NES bus evidence at the original access, including for delayed rules.
     Nes {
         pc: Option<u16>,

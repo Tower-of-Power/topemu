@@ -353,7 +353,7 @@
 //! Clean-room provenance for issue #322. The researcher read emulator source
 //! from ares, MAME, Mednafen and RACE, plus the `NeoPop` memory-map document.
 //! The review follow-up also consulted the pinned ares KGE source.
-//! The researcher is excluded from implementing K1GE/K2GE.
+//! The researcher may also implement K1GE/K2GE.
 
 #![no_std]
 #![forbid(unsafe_code)]

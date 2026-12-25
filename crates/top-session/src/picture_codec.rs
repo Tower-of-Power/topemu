@@ -40,18 +40,17 @@ const LONGEST_RUN: u8 = 62;
 /// Colour codes as the four-byte pixels that [`pack`] takes.
 pub(crate) fn code_pixels(codes: &[PixelCode]) -> Vec<u8> {
     let mut pixels = vec![0; codes.len() * 4];
-    for (pixel, code) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(codes) {
-        *pixel = code.0.to_le_bytes();
+    for (pixel, code) in pixels.chunks_exact_mut(4).zip(codes) {
+        pixel.copy_from_slice(&code.0.to_le_bytes());
     }
     pixels
 }
 
 /// The colour codes that [`code_pixels`] wrote.
 pub(crate) fn pixel_codes(pixels: &[u8]) -> Vec<PixelCode> {
-    let (pixels, _) = pixels.as_chunks::<4>();
     pixels
-        .iter()
-        .map(|&pixel| PixelCode(u32::from_le_bytes(pixel)))
+        .chunks_exact(4)
+        .map(|pixel| PixelCode(u32::from_le_bytes(pixel.try_into().expect("four bytes"))))
         .collect()
 }
 

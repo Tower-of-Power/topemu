@@ -3,11 +3,11 @@
 //!
 //! The render is an observation layer: it keeps the priority inputs of every
 //! colour clock and repaints them in fixed colours. It never changes the chip,
-//! the picture or the recorded output.
+//! the picture or the recorded output. The Atari XEGS session shares it.
 
 use alloc::{vec, vec::Vec};
 use top_core::a5200::{
-    chips::{Layer, Signals, size_factor},
+    chips::{GtiaInspection, Layer, Signals, size_factor},
     prelude::*,
 };
 use top_host_api::{
@@ -16,74 +16,75 @@ use top_host_api::{
 };
 
 use super::{A5200Session, present};
+use crate::atari_picture::{VISIBLE_CLOCKS, VISIBLE_LINES};
 
 const _: () = assert!(Layer::COUNT == GTIA_LAYERS);
 
 const WIDTH: usize = 228;
-const HEIGHT: usize = 262;
-const CLOCKS: usize = WIDTH * HEIGHT;
+/// Lines of an NTSC field.
+pub(super) const HEIGHT: usize = 262;
 const UNSEEN: u32 = u32::MAX;
-/// The picture window: the displayable colour clocks and lines.
-const WINDOW_X: core::ops::Range<usize> = 34..222;
-const WINDOW_Y: core::ops::Range<usize> = 8..248;
 
 /// The open field's clocks and the last completed field.
-pub(super) struct Render {
-    pub(super) options: GtiaRenderOptions,
+pub(crate) struct Render {
+    pub(crate) options: GtiaRenderOptions,
+    height: usize,
     log: Vec<(u32, u32)>,
     last: Option<Vec<u32>>,
 }
 
 impl Render {
-    pub(super) const fn new(options: GtiaRenderOptions) -> Self {
+    /// `height` is the number of lines of a field.
+    pub(crate) const fn new(options: GtiaRenderOptions, height: usize) -> Self {
         Self {
             options,
+            height,
             log: Vec::new(),
             last: None,
         }
     }
 
-    pub(super) fn record(&mut self, line: u16, x: u8, signals: u32) {
+    pub(crate) fn record(&mut self, line: u16, x: u8, signals: u32) {
         let (line, x) = (usize::from(line), usize::from(x));
-        if line < HEIGHT
+        if line < self.height
             && x < WIDTH
-            && self.log.len() < CLOCKS
+            && self.log.len() < WIDTH * self.height
             && let Ok(index) = u32::try_from(line * WIDTH + x)
         {
             self.log.push((index, signals));
         }
     }
 
-    pub(super) fn mark(&self) -> usize {
+    pub(crate) fn mark(&self) -> usize {
         self.log.len()
     }
 
-    pub(super) fn rewind(&mut self, mark: usize) {
+    pub(crate) fn rewind(&mut self, mark: usize) {
         self.log.truncate(mark);
     }
 
     fn grid(&self) -> Vec<u32> {
-        let mut grid = vec![UNSEEN; CLOCKS];
+        let mut grid = vec![UNSEEN; WIDTH * self.height];
         for &(index, signals) in &self.log {
             grid[index as usize] = signals;
         }
         grid
     }
 
-    pub(super) fn field_done(&mut self) {
+    pub(crate) fn field_done(&mut self) {
         self.last = Some(self.grid());
     }
 
-    pub(super) fn clear_field(&mut self) {
+    pub(crate) fn clear_field(&mut self) {
         self.log.clear();
     }
 
-    pub(super) fn clear_history(&mut self) {
+    pub(crate) fn clear_history(&mut self) {
         self.log.clear();
         self.last = None;
     }
 
-    fn frame(&self) -> Option<GtiaRenderFrame> {
+    pub(crate) fn frame(&self) -> Option<GtiaRenderFrame> {
         let open;
         let grid = if let Some(last) = &self.last {
             last
@@ -94,9 +95,9 @@ impl Render {
             &open
         };
         let (columns, lines) = if self.options.raw {
-            (0..WIDTH, 0..HEIGHT)
+            (0..WIDTH, 0..self.height)
         } else {
-            (WINDOW_X, WINDOW_Y)
+            (VISIBLE_CLOCKS, VISIBLE_LINES)
         };
         let mut pixels = Vec::with_capacity(columns.len() * lines.len());
         for line in lines.clone() {
@@ -128,41 +129,47 @@ fn paint(word: u32, visible: [bool; GTIA_LAYERS]) -> [u8; 3] {
         })
 }
 
+/// The inspector data of one chip. `rgb` is the session's palette.
+pub(crate) fn view(chip: &GtiaInspection, rgb: impl Fn(u8) -> u32) -> GtiaView {
+    let colours = core::array::from_fn(|i| {
+        let value = match i {
+            0..4 => chip.player_colours[i],
+            4..8 => chip.playfield_colours[i - 4],
+            _ => chip.background,
+        };
+        GtiaColour {
+            value,
+            rgb: rgb(value),
+        }
+    });
+    GtiaView {
+        colours,
+        player_x: chip.player_x,
+        missile_x: chip.missile_x,
+        player_width: chip.player_size.map(size_factor),
+        missile_width: core::array::from_fn(|n| size_factor(chip.missile_sizes >> (2 * n))),
+        player_graphics: chip.player_graphics,
+        missile_graphics: chip.missile_graphics,
+        prior: chip.prior,
+        vdelay: chip.vdelay,
+        gractl: chip.gractl,
+        missile_playfield: chip.missile_playfield,
+        player_playfield: chip.player_playfield,
+        missile_player: chip.missile_player,
+        player_player: chip.player_player,
+        triggers: chip.triggers,
+        console_latch: chip.console_latch,
+        console_lines: chip.console_lines,
+    }
+}
+
 impl A5200Session {
     pub(super) fn gtia_snapshot(&self) -> Result<GtiaView, DebugError> {
         self.admit_debug()?;
-        let chip = self.system.a5200_gtia().inspect();
         let palette = &self.settings.0.palette;
-        let colours = core::array::from_fn(|i| {
-            let value = match i {
-                0..4 => chip.player_colours[i],
-                4..8 => chip.playfield_colours[i - 4],
-                _ => chip.background,
-            };
-            GtiaColour {
-                value,
-                rgb: present::colour(palette, usize::from(value)),
-            }
-        });
-        Ok(GtiaView {
-            colours,
-            player_x: chip.player_x,
-            missile_x: chip.missile_x,
-            player_width: chip.player_size.map(size_factor),
-            missile_width: core::array::from_fn(|n| size_factor(chip.missile_sizes >> (2 * n))),
-            player_graphics: chip.player_graphics,
-            missile_graphics: chip.missile_graphics,
-            prior: chip.prior,
-            vdelay: chip.vdelay,
-            gractl: chip.gractl,
-            missile_playfield: chip.missile_playfield,
-            player_playfield: chip.player_playfield,
-            missile_player: chip.missile_player,
-            player_player: chip.player_player,
-            triggers: chip.triggers,
-            console_latch: chip.console_latch,
-            console_lines: chip.console_lines,
-        })
+        Ok(view(&self.system.a5200_gtia().inspect(), |code| {
+            present::colour(palette, usize::from(code))
+        }))
     }
 
     pub(super) fn gtia_render_options(&self) -> GtiaRenderOptions {
@@ -181,7 +188,7 @@ impl A5200Session {
         if options.enabled {
             match &mut self.debugger().obs.render {
                 Some(render) => render.options = options,
-                none => *none = Some(Render::new(options)),
+                none => *none = Some(Render::new(options, HEIGHT)),
             }
         } else if let Some(inspect) = &mut self.staging.inspect {
             inspect.obs.render = None;

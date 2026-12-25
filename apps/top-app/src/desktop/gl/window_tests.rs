@@ -40,19 +40,20 @@ pub(crate) fn empty_ui(bridge: &mut UiBridge, size: [u32; 2]) -> UiFrame {
 /// share one test.
 #[test]
 fn gl_presenter_on_an_offscreen_window() {
-    const SIZE: [u32; 2] = [64, 48];
-    let _sdl_guard = crate::SDL_TEST_LOCK.lock().unwrap();
-    let (_sdl, _video, window) = match offscreen(SIZE) {
-        Ok(sdl) => sdl,
-        Err(error) => {
-            eprintln!("skipped: {error}");
-            return;
-        }
-    };
-    scanlines_on_the_window(&window, SIZE);
-    the_window_goes_from_sdl_to_gl_and_back(&window, SIZE);
-    a_refused_swap_stops_the_presenter(&window, SIZE);
-    every_way_a_build_ends_releases_gl(&window, SIZE);
+    crate::sdl_tests::on_sdl_thread(|| {
+        const SIZE: [u32; 2] = [64, 48];
+        let (_sdl, _video, window) = match offscreen(SIZE) {
+            Ok(sdl) => sdl,
+            Err(error) => {
+                eprintln!("skipped: {error}");
+                return;
+            }
+        };
+        scanlines_on_the_window(&window, SIZE);
+        the_window_goes_from_sdl_to_gl_and_back(&window, SIZE);
+        a_refused_swap_stops_the_presenter(&window, SIZE);
+        every_way_a_build_ends_releases_gl(&window, SIZE);
+    });
 }
 
 /// The window's real context, with injected failures and a count of

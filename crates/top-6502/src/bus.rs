@@ -426,7 +426,9 @@ impl Cpu<Sally> {
     /// # Panics
     /// Panics if the previous occupied cycle has no effect byte or line sample.
     #[must_use]
-    #[inline]
+    #[allow(clippy::inline_always)]
+    // Two boards instantiate the arbiter loop. A separate copy raised the 5200's cost per field.
+    #[inline(always)]
     pub fn begin_granted_slot(&mut self, at: u64) -> (u16, Direction) {
         if let Some(receipt) = &self.state.receipt {
             debug_assert_eq!(receipt.timing.end, Some(at));

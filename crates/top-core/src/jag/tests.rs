@@ -6,13 +6,15 @@ use top_bus::{Apply, CycleKind, Event, Flow, Observer, ProbeEvent};
 use top_time::Time;
 
 use super::{
-    Board, Console, Executable, Expansion, Firmware, Jag, Profile, Sideload, SideloadError,
+    Board, BootError, Cartridge, CartridgeFormat, Console, Executable, Expansion, Firmware, Jag,
+    OPEN_BOOT_SHA1, Profile, Sideload, SideloadError,
     board::Board as FittedBoard,
     bus::{Arbiter, Beat, Target, arbiter::Request},
     debug::{DebugEvent, Variant},
     device::Signals,
     firmware::Image,
     machine::{BLITTER, CPU, DSP, GPU, OP, REFRESH},
+    open_boot,
 };
 use crate::{
     Exec, Inspect, Play, ProfiledPlay, Rewind, RunOutcome, System, TableKind,
@@ -521,7 +523,7 @@ fn headerless_upload() -> Vec<u8> {
     image
 }
 
-fn headerless_system() -> System<Jag> {
+fn headerless_system_with(execution: super::ExecutionProfile) -> System<Jag> {
     let firmware = firmware(Profile::default());
     let executable = Executable::headerless(&headerless_upload()).unwrap();
     let sideload = Sideload::new(&firmware, executable, 0x00e0_0120).unwrap();
@@ -530,9 +532,46 @@ fn headerless_system() -> System<Jag> {
         sideload,
         0,
         NonZeroU64::MIN,
-        super::JagOptions::default(),
+        super::JagOptions {
+            execution,
+            ..Default::default()
+        },
     )
     .unwrap()
+}
+
+fn headerless_system() -> System<Jag> {
+    headerless_system_with(super::ExecutionProfile::Exact)
+}
+
+#[test]
+fn an_upload_in_the_window_starts_again_after_a_reset() {
+    use super::{ExecutionProfile, SaveKind};
+
+    for execution in [ExecutionProfile::Exact, ExecutionProfile::Play] {
+        let mut sys = headerless_system_with(execution);
+        let mut saved = vec![0; 128];
+        saved[..2].copy_from_slice(&[0xbe, 0xef]);
+        assert!(sys.jag_seed_save(SaveKind::Cartridge, &saved));
+        let s = sys.jag_timebase().system_period().get();
+        let cut = |sys: &System<Jag>, ticks: u64| sys.jag_turn_cut(Time::jag(ticks * s)).unwrap();
+
+        let end = cut(&sys, 2000).edge;
+        run(&mut sys, &mut Play, end);
+        assert!(sys.jag_sideload_applied());
+        assert_eq!(&sys.jag_dram()[0x2000..0x2002], &[0x12, 0x34]);
+
+        let reset = cut(&sys, 2100);
+        assert!(sys.jag_schedule_reset(reset));
+        let end = cut(&sys, 2120).edge;
+        run(&mut sys, &mut Play, end);
+        assert!(!sys.jag_sideload_applied(), "the boot ROM runs first");
+        let end = cut(&sys, 4100).edge;
+        run(&mut sys, &mut Play, end);
+        assert!(sys.jag_sideload_applied());
+        let save = sys.jag_save_image(SaveKind::Cartridge).unwrap();
+        assert_eq!(save.bytes, saved);
+    }
 }
 
 #[test]
@@ -551,7 +590,7 @@ fn a_headerless_image_runs_from_the_cartridge_window_and_keeps_an_eeprom() {
     run(&mut plain, &mut Play, end);
     let mut expected = plain.jag_dram().to_vec();
     expected[0x2000..0x2002].copy_from_slice(&[0x12, 0x34]);
-    assert!(dense.jag_dram() == expected);
+    assert_eq!(dense.jag_dram(), expected);
 
     let split = 300 * s + 1;
     let mut sliced = headerless_system();
@@ -702,7 +741,7 @@ fn a_skunkboard_is_another_machine_and_starts_from_its_saved_flash() {
     assert!(!board.jag_seed_save(super::SaveKind::Cartridge, &flash[1..]));
     assert!(board.jag_seed_save(super::SaveKind::Cartridge, &flash));
     let save = board.jag_save_image(super::SaveKind::Cartridge).unwrap();
-    assert!(save.bytes == flash);
+    assert_eq!(save.bytes, flash);
 
     // Memory Track is a cartridge of its own.
     firmware = self::firmware(Profile {
@@ -712,6 +751,222 @@ fn a_skunkboard_is_another_machine_and_starts_from_its_saved_flash() {
     assert!(start(&firmware).is_ok());
     firmware.memory_track = Some(super::MemoryTrack::Am29f010);
     assert!(start(&firmware).is_err());
+}
+
+/// A program that waits for the host, sends a text and asks for a line.
+#[test]
+fn a_connected_computer_gets_the_text_once_and_answers() {
+    use super::ExecutionProfile;
+
+    #[derive(Default)]
+    struct Text(Vec<u8>);
+    impl top_bus::av::FrameSink for Text {
+        fn span(&mut self, _: top_bus::av::Span, _: &[top_bus::av::PixelCode]) {}
+        fn debug_log(&mut self, _: u64, _: Option<u8>, text: &[u8]) {
+            self.0.extend_from_slice(text);
+        }
+    }
+    struct Silent;
+    impl top_bus::av::AudioSink for Silent {
+        fn push(&mut self, _: top_bus::av::PcmBatch<'_>) {}
+    }
+
+    let mut code = Vec::new();
+    let store = |code: &mut Vec<u8>, writes: &[(u32, u16)]| {
+        for (addr, value) in writes {
+            code.extend_from_slice(&[0x33, 0xfc]);
+            code.extend_from_slice(&value.to_be_bytes());
+            code.extend_from_slice(&addr.to_be_bytes());
+        }
+    };
+    // Set the address and read the word there until it has this value.
+    let wait = |code: &mut Vec<u8>, addr: u16, value: u16| {
+        store(code, &[(0x00c0_0000, addr)]);
+        code.extend_from_slice(&[0x0c, 0x79]); // CMPI.W #value,$800000
+        code.extend_from_slice(&value.to_be_bytes());
+        code.extend_from_slice(&0x0080_0000_u32.to_be_bytes());
+        code.extend_from_slice(&[0x66, 0xee]); // BNE to the address write
+    };
+    store(
+        &mut code,
+        &[
+            (0x00f0_0000, 0x001b),
+            (0x00f0_0002, 0x100c),
+            (0x00c0_0000, 0x7bad),
+            (0x00c0_0000, 0x4004),
+        ],
+    );
+    wait(&mut code, 0x27ea, 0xffff);
+    store(
+        &mut code,
+        &[
+            (0x00c0_0000, 0x1800),
+            (0x0080_0000, 0x4869),
+            (0x0080_0000, 0x0000),
+            (0x00c0_0000, 0x27ea),
+            (0x0080_0000, 3),
+        ],
+    );
+    wait(&mut code, 0x27ea, 0xffff);
+    store(
+        &mut code,
+        &[
+            (0x00c0_0000, 0x1800),
+            (0x0080_0000, 0xffff),
+            (0x0080_0000, 2),
+            (0x00c0_0000, 0x27ea),
+            (0x0080_0000, 4),
+        ],
+    );
+    wait(&mut code, 0x37ea, 1);
+    store(&mut code, &[(0x0000_1000, 0x600d)]);
+    code.extend_from_slice(&[0x60, 0xfe]);
+
+    let mut firmware = firmware(Profile::default());
+    let mut rom = firmware.console.bytes.to_vec();
+    rom[0x100..0x100 + code.len()].copy_from_slice(&code);
+    firmware.console = Image::new(&rom);
+    let board = super::Cartridge::skunkboard(&[0; 0x2000]).unwrap();
+    let start = |host: bool, execution| {
+        let board = board.clone();
+        let board = if host {
+            board.with_host_console()
+        } else {
+            board
+        };
+        power_on_with_profile(firmware.clone(), Some(board), execution)
+    };
+    for execution in [ExecutionProfile::Exact, ExecutionProfile::Play] {
+        let mut plain = start(false, execution);
+        let mut system = start(true, execution);
+        assert_ne!(plain.jag_state_identity().0, system.jag_state_identity().0);
+        // Ten of the host's polls.
+        let end = system.jag_timebase().ticks_per_second() / 100;
+        let mut text = Text::default();
+        for sys in [&mut plain, &mut system] {
+            let mut slot = sys.slot();
+            while sys.cut().edge < end {
+                let next = sys.cut().edge + end / 16;
+                let next = sys.jag_turn_cut(Time::jag(next)).unwrap();
+                sys.jag_run_until_av(&mut Play, next, &mut slot, &mut text, &mut Silent);
+            }
+        }
+        assert_eq!(plain.jag_dram()[0x1000..0x1002], [0, 0]);
+        assert_eq!(system.jag_dram()[0x1000..0x1002], [0x60, 0x0d]);
+        assert_eq!(text.0, b"Hi");
+
+        let file = file_image(&system);
+        let mut fresh = start(true, execution);
+        let mut tools = fresh.jag_file_tools().unwrap();
+        fresh.jag_load_file(&file, &mut tools).unwrap();
+        assert_eq!(position(&fresh), position(&system));
+        assert!(plain.jag_load_file(&file, &mut tools).is_err());
+    }
+}
+
+/// Code that asks a GameDrive for its versions, then uses its paging and write
+/// enable through the block at `$E01000`.
+fn gamedrive_system(execution: super::ExecutionProfile) -> System<Jag> {
+    const NOP: [u8; 2] = [0x4e, 0x71];
+    let store = |code: &mut Vec<u8>, addr: u32, value: u16| {
+        code.extend_from_slice(&[0x33, 0xfc]);
+        code.extend_from_slice(&value.to_be_bytes());
+        code.extend_from_slice(&addr.to_be_bytes());
+    };
+    let copy = |code: &mut Vec<u8>, from: u32, to: u32| {
+        code.extend_from_slice(&[0x33, 0xf9]);
+        code.extend_from_slice(&from.to_be_bytes());
+        code.extend_from_slice(&to.to_be_bytes());
+    };
+    let call = |code: &mut Vec<u8>, function: u32, argument: u32| {
+        code.extend_from_slice(&[0x20, 0x3c]); // MOVE.L #argument,D0
+        code.extend_from_slice(&argument.to_be_bytes());
+        code.extend_from_slice(&[0x4e, 0xb9]); // JSR
+        code.extend_from_slice(&(0x00e0_1000 + 4 * function).to_be_bytes());
+    };
+    let handshake = |code: &mut Vec<u8>| {
+        store(code, 0x00f1_6002, 0x0010);
+        store(code, 0x00f1_6002, 0x0011);
+        code.extend_from_slice(&NOP.repeat(64));
+    };
+
+    let mut code = Vec::new();
+    store(&mut code, 0x00f0_0000, 0x001b); // ROMHI and a 16-bit cartridge
+    store(&mut code, 0x00f0_0002, 0x100c);
+    handshake(&mut code);
+    for byte in [12, 0, 0, 0] {
+        store(&mut code, 0x00f1_6004, byte);
+        code.extend_from_slice(&NOP.repeat(16));
+    }
+    handshake(&mut code);
+    for index in 0..4 {
+        store(&mut code, 0x00f1_6004, 0);
+        code.extend_from_slice(&NOP.repeat(16));
+        copy(&mut code, 0x00f1_6004, 0x1000 + 2 * index);
+    }
+    store(&mut code, 0x00f1_6002, 0);
+    call(&mut code, 5, 0x0001_000f);
+    copy(&mut code, 0x0090_0000, 0x1008);
+    store(&mut code, 0x0090_0000, 0x4242);
+    copy(&mut code, 0x0090_0000, 0x100a);
+    call(&mut code, 4, 1);
+    store(&mut code, 0x0090_0000, 0x4242);
+    copy(&mut code, 0x0090_0000, 0x100c);
+    call(&mut code, 3, 0);
+    code.extend_from_slice(&[0x23, 0xc0, 0x00, 0x00, 0x10, 0x10]); // MOVE.L D0,$1010
+    code.extend_from_slice(&[0x60, 0xfe]);
+
+    let mut firmware = firmware(Profile::default());
+    let mut rom = firmware.console.bytes.to_vec();
+    rom[0x100..0x100 + code.len()].copy_from_slice(&code);
+    let block = top_cart::gamedrive::gdbios::block();
+    rom[0x1000..0x1000 + block.len()].copy_from_slice(&block);
+    firmware.console = Image::new(&rom);
+    let mut image = vec![0; 0x100_0000];
+    image[0x0f0_0000..0x0f0_0002].copy_from_slice(&[0xfa, 0xce]);
+    let board = super::Cartridge::gamedrive(&image).unwrap();
+    power_on_with_profile(firmware, Some(board), execution)
+}
+
+#[test]
+fn a_gamedrive_answers_its_link_and_shows_every_bank() {
+    use super::{ExecutionProfile, SaveKind};
+
+    for execution in [ExecutionProfile::Exact, ExecutionProfile::Play] {
+        let mut dense = gamedrive_system(execution);
+        let s = dense.jag_timebase().system_period().get();
+        let split = dense.jag_turn_cut(Time::jag(3000 * s)).unwrap().edge;
+        let end = dense.jag_turn_cut(Time::jag(40_000 * s)).unwrap().edge;
+        run(&mut dense, &mut Play, end);
+        assert_eq!(
+            &dense.jag_dram()[0x1000..0x1008],
+            &[0x00, 0x01, 0x00, 0x11, 0x00, 0x01, 0x00, 0x00]
+        );
+        assert_eq!(
+            &dense.jag_dram()[0x1008..0x100e],
+            &[0xfa, 0xce, 0xfa, 0xce, 0x42, 0x42]
+        );
+        assert_eq!(&dense.jag_dram()[0x1010..0x1014], &[0, 0, 1, 0]);
+        // The save is the ordinary EEPROM.
+        let save = dense.jag_save_image(SaveKind::Cartridge).unwrap();
+        assert_eq!(save.bytes.len(), 128);
+
+        // The split falls inside the packet.
+        let mut sliced = gamedrive_system(execution);
+        run(&mut sliced, &mut Play, split);
+        let mut slot = sliced.slot();
+        sliced.save(&mut slot).unwrap();
+        run(&mut sliced, &mut Play, end);
+        sliced.load(&mut slot).unwrap();
+        run(&mut sliced, &mut Play, end);
+        assert_eq!(position(&sliced), position(&dense));
+
+        let file = file_image(&dense);
+        let mut fresh = gamedrive_system(execution);
+        let mut tools = fresh.jag_file_tools().unwrap();
+        fresh.jag_load_file(&file, &mut tools).unwrap();
+        assert_eq!(position(&fresh), position(&dense));
+    }
 }
 
 #[test]
@@ -1625,7 +1880,7 @@ fn measured_stages_change_nothing_and_count_the_work_of_each_component() {
                 start(&mut sys);
                 sys
             };
-            let [mut plain, mut measured] = [boot(), boot()];
+            let (mut plain, mut measured) = (boot(), boot());
             let end = 8192 * plain.jag_timebase().system_period().get();
             run(&mut plain, &mut Play, end);
             let cells = core::array::from_fn(|_| core::cell::Cell::default());
@@ -1738,6 +1993,169 @@ fn firmware_missing_role_diagnostic_names_selection() {
     .err()
     .unwrap();
     assert!(alloc::format!("{err}").contains("jag-console-boot (Model M, 131072 bytes"));
+}
+
+/// The role that stops a resolution without a wave image, or the refusal.
+fn console_verdict(board: Board, console: Console, bytes: Option<&[u8]>) -> BootError {
+    let profile = Profile {
+        board,
+        ..Profile::default()
+    };
+    Firmware::resolve(profile, console, Expansion::Retail, bytes, None, None)
+        .err()
+        .unwrap()
+}
+
+#[test]
+fn the_topemu_boot_rom_is_bundled_and_only_matches_its_own_class() {
+    let image = open_boot::image();
+    let pinned = include_str!("../../../../firmware/jag-open/sha256");
+    let digest = alloc::format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(&image));
+    assert_eq!(pinned.split_whitespace().next(), Some(digest.as_str()));
+    assert_eq!(
+        alloc::format!("{:x}", <sha1::Sha1 as sha1::Digest>::digest(&image)),
+        OPEN_BOOT_SHA1
+    );
+
+    let accepted = |error: BootError| {
+        matches!(
+            error,
+            BootError::Image {
+                role: super::Role::Wave,
+                ..
+            }
+        )
+    };
+    let refused = |error: BootError, wanted: super::Role| matches!(error, BootError::Image { role, found: Some(_), .. } if role == wanted);
+    let cart = Board::Cart;
+    assert!(accepted(console_verdict(cart, Console::TopEmu, None)));
+    assert!(accepted(console_verdict(
+        cart,
+        Console::TopEmu,
+        Some(&image)
+    )));
+    let other = vec![0xff; image.len()];
+    assert!(refused(
+        console_verdict(cart, Console::TopEmu, Some(&other)),
+        super::Role::Console
+    ));
+    assert!(accepted(console_verdict(cart, Console::Open, Some(&other))));
+    for (board, console, bytes) in [
+        (cart, Console::Open, Some(image.as_slice())),
+        (Board::Cd, Console::TopEmu, None),
+        (Board::Cd, Console::Open, Some(other.as_slice())),
+    ] {
+        assert!(matches!(
+            console_verdict(board, console, bytes),
+            BootError::Pairing { .. }
+        ));
+    }
+}
+
+#[test]
+fn boot_rom_classes_keep_their_identity_numbers() {
+    let classes = [
+        Console::SeriesK,
+        Console::ModelM,
+        Console::Stubulator93,
+        Console::Stubulator94,
+        Console::Open,
+        Console::TopEmu,
+    ];
+    assert_eq!(classes.map(|class| class as u8), [0, 1, 2, 3, 4, 5]);
+    assert!(!super::sideload::development(Console::TopEmu));
+}
+
+/// Run until the program at the entry has written its last word at `$10000C`,
+/// for at most `quarters` of an emulated second. The ROM needs about one second
+/// to clear the memory, and one and a half more for its start screen.
+fn starts_within(system: &mut System<Jag>, quarters: u64) -> bool {
+    let quarter = 26_590_906 / 4 * system.jag_timebase().system_period().get();
+    (1..=quarters).any(|n| {
+        run(system, &mut Play, n * quarter);
+        system.jag_dram()[0x10_000c..0x10_0010] != [0; 4]
+    })
+}
+
+#[test]
+#[ignore = "runs about one emulated second"]
+fn the_topemu_boot_rom_starts_a_cartridge() {
+    // Stores SR, SSP and the vector at $100, then a marker. All bytes authored
+    // for this test. The header asks for a 32-bit bus and a short start.
+    let code = [
+        0x23, 0xc8, 0x00, 0x10, 0x00, 0x00, // MOVE.L A0,$100000
+        0x40, 0xf9, 0x00, 0x10, 0x00, 0x04, // MOVE.W SR,$100004
+        0x23, 0xcf, 0x00, 0x10, 0x00, 0x08, // MOVE.L SP,$100008
+        0x33, 0xfc, 0x58, 0x07, 0x00, 0x10, 0x00, 0x0c, // MOVE.W #$5807,$10000c
+        0x60, 0xfe,
+    ];
+    let mut image = vec![0xff; 0x10_0000];
+    image[0x400..0x404].fill(4);
+    image[0x404..0x408].copy_from_slice(&0x0080_2000_u32.to_be_bytes());
+    image[0x408..0x40c].copy_from_slice(&1_u32.to_be_bytes());
+    image[0x2000..0x2000 + code.len()].copy_from_slice(&code);
+
+    let mut firmware = firmware(Profile::default());
+    firmware.console = Image::new(&open_boot::image());
+    firmware.console_class = Console::TopEmu;
+    let cartridge = Cartridge::parse(&image, CartridgeFormat::J64).unwrap();
+    let mut system =
+        System::jag_power_on_cartridge(firmware, Some(cartridge), 0, NonZeroU64::MIN).unwrap();
+    assert!(system.jag_uses_open_boot());
+    assert!(starts_within(&mut system, 8));
+
+    let result = &system.jag_dram()[0x10_0000..0x10_000e];
+    assert_eq!(result[..4], 0x0080_2000_u32.to_be_bytes());
+    assert_eq!(result[4..6], [0x20, 0x00]);
+    assert_eq!(result[8..12], 0x4000_u32.to_be_bytes());
+    assert_eq!(result[12..], [0x58, 0x07]);
+}
+
+#[test]
+#[ignore = "runs about three emulated seconds"]
+fn the_topemu_boot_rom_starts_an_image_without_its_boot_header() {
+    let start = |image: &[u8], quarters: u64| {
+        let mut firmware = firmware(Profile::default());
+        firmware.console = Image::new(&open_boot::image());
+        firmware.console_class = Console::TopEmu;
+        let cartridge = Executable::headerless(image).unwrap().cartridge().unwrap();
+        assert!(cartridge.bytes()[..0x2000].iter().all(|&byte| byte == 0xff));
+        let mut system =
+            System::jag_power_on_cartridge(firmware, Some(cartridge), 0, NonZeroU64::MIN).unwrap();
+        let started = starts_within(&mut system, quarters);
+        assert!(!system.jag_is_sideload());
+        (
+            started,
+            system.jag_dram()[0x10_0000..0x10_0010].to_vec(),
+            system.machine.sys.bus.state.memcon1,
+        )
+    };
+
+    // Stores the entry address and a long of its own image, which reads back
+    // whole only at the image's width.
+    let code = [
+        0x23, 0xc8, 0x00, 0x10, 0x00, 0x00, // MOVE.L A0,$100000
+        0x23, 0xf9, 0x00, 0x80, 0x20, 0x20, 0x00, 0x10, 0x00, 0x04, // MOVE.L $802020,$100004
+        0x40, 0xf9, 0x00, 0x10, 0x00, 0x08, // MOVE.W SR,$100008
+        0x23, 0xcf, 0x00, 0x10, 0x00, 0x0c, // MOVE.L SP,$10000c
+        0x60, 0xfe,
+    ];
+    let mut image = vec![0xff; 0x10_0000 - 0x2000];
+    image[..code.len()].copy_from_slice(&code);
+    image[0x20..0x24].copy_from_slice(&[0x58, 0x07, 0xa5, 0xc3]);
+    let (started, result, memcon1) = start(&image, 14);
+    assert!(started);
+    assert_eq!(memcon1, 0x1865);
+    assert_eq!(result[..4], 0x0080_2000_u32.to_be_bytes());
+    assert_eq!(result[4..8], [0x58, 0x07, 0xa5, 0xc3]);
+    assert_eq!(result[8..10], [0x20, 0x00]);
+    assert_eq!(result[12..], 0x4000_u32.to_be_bytes());
+
+    // An image with no program in it stays on the ROM's own screen.
+    let (started, result, memcon1) = start(&vec![0xff; 0x10_0000 - 0x2000], 6);
+    assert!(!started);
+    assert_eq!(memcon1, 0x1861);
+    assert_eq!(result, [0; 16]);
 }
 
 #[test]

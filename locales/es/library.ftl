@@ -27,11 +27,25 @@ library-rom-hacks-title = Hacks de ROM
 
 # Context: Game details sidebar, Details tab: fold header over the code, header name, file path, CRC32, SHA-1, board and Copy hashes. Closed in the Player view. Room: ~16 characters.
 library-details-technical = Técnico
+# Context: Game details sidebar, Details tab: heading over what the original package of a title of the build held, such as cards, dice and a screen sheet. Room: ~24 characters.
+library-details-box = En la caja
+# Context: Game details sidebar, Details tab: heading over the names a game had in other regions, and its file name. Room: ~24 characters.
+library-details-names = Otros nombres
+# Context: Game details sidebar, Details tab, Other names: the region of one name. Room: ~14 characters.
+library-name-region = { $region ->
+       [usa] EE. UU.
+       [europe] Europa
+       [france] Francia
+       [brazil] Brasil
+       [japan] Japón
+       [korea] Corea
+       [asia] Asia
+      *[world] Mundo
+    }
 # Context: Systems sidebar entry under All Games that lists the games played most recently. Also its accessible name. Room: ~20 characters.
 library-recently-played = Jugados recientemente
-# Context: Library controls, icon-only button that rescans every library folder: its accessible name. Read by screen readers.
-library-refresh-library = Actualizar biblioteca
-    .tooltip = Volver a explorar las carpetas de la biblioteca
+# Context: Icon-only Library toolbar button that rescans folders and clears the search and filters. Also its tooltip and accessible name.
+library-refresh-library = Actualizar la biblioteca y borrar la búsqueda
 
 ## Continue playing shelf at the top of All Games in the Grid. Added in UX-C2.
 
@@ -515,3 +529,16 @@ library-cheats-help = Activa los trucos durante la partida desde Ver y luego Tru
 library-badge-sgb-enhanced = SGB Enhanced
 # Context: Library row accessible description appended for an SGB Enhanced cartridge. Read by screen readers only.
 library-row-sgb-enhanced = Mejorado para Super Game Boy.
+
+## Media attached to a game (ADR-0066): cartridges in other slots.
+
+# Context: Game details, Details tab: heading over one menu for each further slot of the console. Room: ~24 characters.
+library-attached = Conectado
+# Context: Game details, Attached menu: the slot is empty. Room: ~24 characters.
+library-attached-nothing = Nada
+# Context: Game details, Attached menu, last entry: opens a file dialog. Room: ~24 characters.
+library-attached-file = Elegir un archivo…
+# Context: Game details, help under the Attached menus. Room: two lines.
+library-attached-help = Los cambios se aplican la próxima vez que se inicie el juego.
+# Context: Game details, Attached menu: the stored setting of this slot cannot be read. Room: ~24 characters.
+library-attached-unknown = Ajuste ilegible

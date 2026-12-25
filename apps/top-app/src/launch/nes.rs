@@ -343,13 +343,14 @@ pub(crate) fn stage(
 
     if let Some(ambiguity) = detect_ambiguity(&cart, settings.board_choice) {
         return Err(Refusal {
-            source: Box::new(source),
+            locator: Box::new(source.into()),
             key: Some(key.clone()),
             choose_system: false,
             disc_choice: None,
             lynx_geometry: None,
             libretro_choice: None,
             a5200_scheme: None,
+            a8_type: None,
             nes_board: Some(Box::new(BoardChoicePrompt {
                 key,
                 ambiguity,
@@ -443,7 +444,8 @@ pub(crate) fn stage(
         mdplus_off: None,
         mdplus: None,
         patch_title: None,
-        source,
+        content: Vec::new(),
+        locator: source.into(),
         key,
         files,
         board,
@@ -599,7 +601,8 @@ fn stage_fds_with_expected(
         mdplus_off: None,
         mdplus: None,
         patch_title: None,
-        source,
+        content: Vec::new(),
+        locator: source.into(),
         key,
         files,
         board,

@@ -1,0 +1,9 @@
+family gg sega.gg layout=GameGear recording=gg disc=gg
+files gg data/Saves/gg-<key>.srm data/States/gg-<key>.slot1.state
+files-pbc gg data/Saves/pbc-<key>.srm data/States/pbc-<key>.slot1.state
+system sega.gg "Sega - Game Gear" "Game Gear" GG 9b7bf0 catalog
+page sega.gg shader.sega.gg layout=GameGear console=- controls=- enhanced-psg=true
+options sega.gg shader=off gg_dither_blending=off
+bios sega.gg top-gg.bin
+bios-row top-gg.bin "Game Gear export NTSC"
+play gg cheats=Some(MasterSystem) advance=debugger

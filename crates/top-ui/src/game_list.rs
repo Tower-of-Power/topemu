@@ -6,6 +6,7 @@ mod database;
 mod filters;
 mod grid;
 mod media;
+mod names;
 mod presentation;
 mod shelf;
 mod sidebar;
@@ -22,6 +23,7 @@ pub use media::{
     BackdropChoice, ImageVariant, MediaEffect, MediaGame, MediaKey, MediaPlan, MediaRequest,
     MediaSlot,
 };
+pub use names::{NameRegion, RegionName};
 pub use sidebar::{
     AddedPack, RefusedPack, SidebarData, SidebarFacts, SidebarSlot, SidebarVariant, VariantLink,
 };
@@ -29,7 +31,7 @@ pub use soundtrack::{
     AudioTrack, NOW_PLAYING_HEIGHT, SECTORS_PER_SECOND, Soundtrack, SoundtrackCommand, Transport,
     album_time, track_time,
 };
-pub use systems::{System, SystemInfo};
+pub use systems::{System, system_color};
 pub(crate) use tv::{TvPictures, system_gradient};
 pub use view::{Column, ColumnStyle, LibraryView, Sort, TileSize, ViewMode};
 
@@ -118,11 +120,29 @@ impl NeoGeoEntry {
 pub struct CartridgeDetails {
     pub xband: bool,
     pub sgb_enhanced: bool,
+    /// A Jaguar cartridge image without its boot header. The same game often
+    /// has a whole image beside it, with the same title.
+    pub no_boot_header: bool,
     pub recent_only: bool,
     pub missing: bool,
+    /// The title is in the build and has no file (ADR-0066 rule B2). The
+    /// commands that need a file are absent: "More game actions" holds only
+    /// Game settings, and the row has no context menu.
+    pub built_in: bool,
+    /// What the original package of a title of the build held, one line for
+    /// each game, in the player's language.
+    pub box_contents: Option<String>,
+    /// The regions whose name counts for this game, the first one first. The
+    /// game's family reads them from its settings.
+    pub name_regions: &'static [NameRegion],
+    /// The regional names of a title of the build. Those of a file are in its
+    /// database record.
+    pub names: Vec<RegionName>,
     pub disc: Option<DiscBadge>,
     /// The stored "Disc system" choice of a Sega disc game. `None` hides it.
     pub disc_target: Option<DiscTargetChoice>,
+    /// The slots that take a second medium, in the order of the machine.
+    pub attached: Vec<AttachedSlot>,
     /// Console form-factor badge shown alongside the system chip (e.g.
     /// `"NES-001"`, `"Famicom"`, `"Dendy"` on `"NES / Famicom"`, ADR-0029 §1.3).
     pub console_badge: Option<String>,
@@ -133,6 +153,40 @@ pub struct CartridgeDetails {
     pub publisher: Option<String>,
     pub year: Option<u16>,
     pub neogeo: Option<NeoGeoEntry>,
+}
+
+impl CartridgeDetails {
+    /// The badge for what sets this image apart from others of its system.
+    #[must_use]
+    pub fn flag_badge(&self) -> Option<String> {
+        if self.sgb_enhanced {
+            Some(t!("library-badge-sgb-enhanced"))
+        } else if self.no_boot_header {
+            Some(t!("library-badge-no-boot-header"))
+        } else {
+            None
+        }
+    }
+}
+
+/// A slot of the machine that takes a medium beside the game (ADR-0066 rule
+/// B5).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AttachedSlot {
+    /// The catalogue message that names the slot.
+    pub label: &'static str,
+    /// The name of what is in it.
+    pub current: Option<String>,
+}
+
+/// What the player puts in an [`AttachedSlot`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AttachChoice {
+    Nothing,
+    /// A game of the library.
+    Game(GameId),
+    /// A file from the file dialog.
+    File,
 }
 
 #[derive(Clone, Debug)]
@@ -161,7 +215,7 @@ pub struct Game {
 
 impl Game {
     pub(crate) fn supports_game_gear_link(&self) -> bool {
-        self.catalogue_system == System::GameGear
+        self.catalogue_system == System::GameGear && !self.details.built_in
     }
 
     pub(crate) fn has_mega_cd_pairing(&self) -> bool {
@@ -172,6 +226,9 @@ impl Game {
     }
 
     fn supports_companion_disc(&self) -> bool {
+        if self.details.built_in {
+            return false;
+        }
         self.has_mega_cd_pairing()
             || self.catalogue_system == System::S32x
             || (self.catalogue_system == System::MegaDrive
@@ -193,12 +250,18 @@ pub enum GameListCommand {
     /// Choose a local patch file for this game.
     ApplyPatchFile(GameId),
     GameSettings(GameId),
+    /// Change or copy a card of [`SidebarFacts::memory_cards`].
+    MemoryCard(GameId, crate::memory_cards::Action),
+    /// Factory reset of an entry of [`SidebarFacts::console_memories`].
+    ResetMemory(GameId, usize),
     Reveal(GameId),
     LinkGameGears(GameId),
     Launch(GameId),
     RemoveFromRecents(GameId),
     Disc(GameId, DiscChoice),
     DiscTarget(GameId, DiscTargetChoice),
+    /// Put something in an entry of [`CartridgeDetails::attached`].
+    Attach(GameId, usize, AttachChoice),
     /// The first-run prompt's button: show the folder picker.
     AddFolder,
     /// The first-run prompt's Language picker (ADR-0023).
@@ -224,16 +287,20 @@ pub enum ConsoleBoot {
     NeoGeoCd,
     Tdo,
     PcFx,
+    XegsGame,
+    XegsBasic,
 }
 
 impl ConsoleBoot {
     /// Every one, in the order the menus list them.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::MegaLdUsa,
         Self::MegaLdJapan,
         Self::NeoGeoCd,
         Self::Tdo,
         Self::PcFx,
+        Self::XegsGame,
+        Self::XegsBasic,
     ];
 
     /// The catalogue message that names the item (`shell.ftl`).
@@ -245,6 +312,8 @@ impl ConsoleBoot {
             Self::NeoGeoCd => "shell-menu-console-neo-geo-cd",
             Self::Tdo => "tdo-start-console",
             Self::PcFx => "pcfx-start-console",
+            Self::XegsGame => "a8-menu-start-game",
+            Self::XegsBasic => "a8-menu-start-basic",
         }
     }
 }
@@ -292,7 +361,12 @@ impl Sort {
 
 struct Entry {
     header_name: Option<String>,
+    /// The title the host gave: of the file, its header or the catalogue.
     source_title: String,
+    /// The region whose name the row shows.
+    name_region: Option<NameRegion>,
+    /// Every other text the title search finds, in lower case.
+    other_titles: Vec<String>,
     game: Game,
     title: String,
     system: Option<String>,
@@ -311,6 +385,8 @@ impl From<Game> for Entry {
         Self {
             title: game.title.to_lowercase(),
             source_title: game.title.clone(),
+            name_region: None,
+            other_titles: Vec::new(),
             header_name: game.details.header_name.as_ref().map(|s| s.to_lowercase()),
             system: game.system.as_ref().map(|s| s.to_lowercase()),
             region: game.region.as_ref().map(|s| s.to_lowercase()),
@@ -333,21 +409,58 @@ impl Entry {
         }
     }
 
-    fn update_jaguar_title(&mut self, database: &Database) {
-        if matches!(
-            self.game.catalogue_system,
-            System::Jaguar | System::JaguarCd
-        ) {
-            let title = self
-                .database(database)
-                .and_then(|record| record.title.as_deref())
-                .unwrap_or(&self.source_title);
-            if self.game.title != title {
-                let title = title.to_owned();
-                self.title = title.to_lowercase();
-                self.game.title = title;
-            }
+    /// The regional names of the game: its own, or those of its record.
+    fn names<'a>(&'a self, database: &'a Database) -> &'a [RegionName] {
+        if self.game.details.names.is_empty() {
+            self.database(database)
+                .map_or(&[], |record| record.names.as_slice())
+        } else {
+            &self.game.details.names
         }
+    }
+
+    /// Work out the title the row shows (ADR-0066 §2.14): the name for the
+    /// first of the game's regions that has one, else the title without
+    /// regional names.
+    fn update_title(&mut self, database: &Database, use_names: bool) {
+        let names = self.names(database);
+        let shown = names::first(names, self.game.details.name_regions).filter(|_| use_names);
+        let record_title = matches!(
+            self.game.catalogue_system,
+            System::Tdo | System::Jaguar | System::JaguarCd
+        );
+        let title = if let Some(shown) = shown {
+            &shown.name
+        } else {
+            self.database(database)
+                .filter(|_| record_title)
+                .and_then(|record| record.title.as_ref())
+                .unwrap_or(&self.source_title)
+        };
+        let name_region = shown.map(|name| name.region);
+        let other_titles = if names.is_empty() {
+            Vec::new()
+        } else {
+            names
+                .iter()
+                .map(|name| &name.name)
+                .chain([&self.source_title])
+                .map(|name| name.to_lowercase())
+                .collect()
+        };
+        let title = (self.game.title != *title).then(|| title.clone());
+        self.name_region = name_region;
+        self.other_titles = other_titles;
+        if let Some(title) = title {
+            self.title = title.to_lowercase();
+            self.game.title = title;
+        }
+    }
+
+    /// Whether the title, or another name of the game, contains `text`, which
+    /// is in lower case.
+    fn title_contains(&self, text: &str) -> bool {
+        self.title.contains(text) || self.other_titles.iter().any(|title| title.contains(text))
     }
 
     fn compatibility(&self, database: &Database) -> Option<Compat> {
@@ -364,7 +477,7 @@ impl Entry {
 
     fn matches(&self, query: &str) -> bool {
         query.split_whitespace().all(|word| {
-            self.title.contains(word)
+            self.title_contains(word)
                 || self.header_name.as_ref().is_some_and(|s| s.contains(word))
                 || self.system.as_ref().is_some_and(|s| s.contains(word))
                 || self.region.as_ref().is_some_and(|s| s.contains(word))
@@ -496,6 +609,8 @@ pub struct GameList {
     grid_wheel: grid::WheelZoom,
     pub view: LibraryView,
     database: Database,
+    /// The option "Use database names" is off: a row shows its own title.
+    own_titles: bool,
     regions: BTreeSet<String>,
     visible_games: Vec<GameId>,
     focus: ListFocus<GameId>,
@@ -627,6 +742,13 @@ impl GameList {
         self.tv_revision = self.tv_revision.wrapping_add(1);
     }
 
+    /// Clear the search and filter choices for a manual refresh.
+    pub fn clear_filters(&mut self) {
+        self.filter.text.clear();
+        self.filter.facets = filters::Filters::default();
+        self.changed = true;
+    }
+
     pub(crate) fn select_initial_game(&mut self) {
         if self.focus.row().is_none() {
             self.refresh();
@@ -677,6 +799,23 @@ impl GameList {
     ) {
         self.database.insert(system, records);
         self.changed = true;
+    }
+
+    /// The option "Use database names": show the name a game has in the region
+    /// its family gives. A game without regional names is not changed.
+    pub fn set_database_names(&mut self, enabled: bool) {
+        self.changed |= self.own_titles == enabled;
+        self.own_titles = !enabled;
+    }
+
+    /// The regions whose name counts for one listed game, the first one first.
+    pub fn set_name_regions(&mut self, id: GameId, regions: &'static [NameRegion]) {
+        if let Some(entry) = self.entries.get_mut(&id)
+            && entry.game.details.name_regions != regions
+        {
+            entry.game.details.name_regions = regions;
+            self.changed = true;
+        }
     }
 
     /// Apply a background hash result to a cartridge that is still listed.
@@ -914,6 +1053,7 @@ impl GameList {
     }
 
     pub fn set_status(&mut self, status: LibraryStatus) {
+        self.changed |= (status.folders == 0) != (self.status.folders == 0);
         self.status = status;
     }
 
@@ -1300,11 +1440,15 @@ impl GameList {
             }
         }
         let versions = self.version_choices(selected);
+        let attachable = self.attachable(&entry.game);
         let model = sidebar::Model {
             report_log: self.report_logs.get(&selected).map(String::as_str),
             game: &entry.game,
             state: entry.compatibility(&self.database),
             database: entry.database(&self.database),
+            names: entry.names(&self.database),
+            name_region: entry.name_region,
+            source_title: &entry.source_title,
             hashes: entry.hashes,
             facts: self
                 .details_facts
@@ -1328,6 +1472,7 @@ impl GameList {
             }),
             can_set_backdrop: media_game.is_some(),
             versions: &versions,
+            attachable: &attachable,
             developer_notes: self
                 .developer_notes
                 .get(&selected)
@@ -1409,6 +1554,26 @@ impl GameList {
             (!a.is_parent, a.label.as_str(), a.id).cmp(&(!b.is_parent, b.label.as_str(), b.id))
         });
         versions
+    }
+
+    /// The entries of the game's own system, for the slots beside its own.
+    fn attachable(&self, game: &Game) -> Vec<(GameId, String)> {
+        if game.details.attached.is_empty() {
+            return Vec::new();
+        }
+        let mut titles: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|&(&id, entry)| {
+                let details = &entry.game.details;
+                id != game.id
+                    && entry.game.catalogue_system == game.catalogue_system
+                    && !(details.missing || details.built_in || details.recent_only)
+            })
+            .map(|(&id, entry)| (id, entry.game.title.clone()))
+            .collect();
+        titles.sort_by(|(a, first), (b, second)| (first, a).cmp(&(second, b)));
+        titles
     }
 
     fn navigate_collection(&mut self, ui: &Ui, sidebar_id: egui::Id, has_focus: bool) {
@@ -1675,13 +1840,24 @@ impl GameList {
         command.or(refresh)
     }
 
-    fn empty_collection(&mut self, ui: &mut Ui) -> Option<GameListCommand> {
-        let empty = ui.make_persistent_id("empty library collection");
-        if self.counts.present[System::All as usize] == 0
-            && self.status.folders == 0
+    /// All Games asks for a folder while none is set. Titles of the build need
+    /// no folder, so they do not answer the question: they are listed under
+    /// their system, by a search and in Recently played, and in All Games once
+    /// there is a folder. This is the only place that decides it.
+    fn asks_for_folder(&self) -> bool {
+        self.status.folders == 0
+            && self.filter.system == System::All
             && self.filter.text.trim().is_empty()
             && !self.filter.recently_played
-        {
+            && self.entries.values().all(|entry| {
+                let details = &entry.game.details;
+                details.built_in || details.recent_only
+            })
+    }
+
+    fn empty_collection(&mut self, ui: &mut Ui) -> Option<GameListCommand> {
+        let empty = ui.make_persistent_id("empty library collection");
+        if self.asks_for_folder() {
             return draw_first_run(ui, &mut self.focus, &mut self.empty_widget, self.audience);
         }
         let response = ui.interact(
@@ -1778,6 +1954,9 @@ impl GameList {
             }
             if self.launching == Some(*id) {
                 draw_launching(ui, &response, &game.title);
+            }
+            if game.details.built_in {
+                return response;
             }
             design::context_menu(&response, |ui| {
                 if removable && remove_recent_button(ui) {
@@ -2100,7 +2279,7 @@ impl GameList {
     fn game_count_label(&self) -> String {
         let shown = self.rows.len();
         let total = self.counts.present[System::All as usize];
-        if shown == total {
+        if shown == total || self.asks_for_folder() {
             t!("library-game-count", total = total)
         } else {
             t!("library-game-count-shown", shown = shown, total = total)
@@ -2232,7 +2411,7 @@ impl GameList {
         design::focus_ring(ui, &response);
         let response = match reason {
             Some(reason) => response.on_disabled_hover_text(reason),
-            None => response.on_hover_text(t!("library-refresh-library.tooltip")),
+            None => response.on_hover_text(name),
         };
         response.clicked().then_some(GameListCommand::Refresh)
     }
@@ -2279,7 +2458,7 @@ impl GameList {
         let filters_changed = std::mem::take(&mut self.changed);
         if filters_changed {
             for entry in self.entries.values_mut() {
-                entry.update_jaguar_title(&self.database);
+                entry.update_title(&self.database, !self.own_titles);
             }
         }
         let recently_played = self.filter.recently_played;
@@ -2352,11 +2531,13 @@ impl GameList {
         self.filter.system = selected;
         let query = self.filter.text.to_lowercase();
         self.rows.clear();
+        let asks_for_folder = self.asks_for_folder();
         let mut grouped: BTreeMap<String, Vec<GameId>> = BTreeMap::new();
         let mut ungrouped = Vec::new();
         for (&id, entry) in &self.entries {
-            if !((selected == System::All || selected == entry.game.catalogue_system)
-                && matches_filters(entry, &query))
+            if asks_for_folder
+                || !((selected == System::All || selected == entry.game.catalogue_system)
+                    && matches_filters(entry, &query))
             {
                 continue;
             }
@@ -2948,6 +3129,10 @@ fn describe_row(
             description.push(' ');
             description.push_str(&t!("library-row-sgb-enhanced"));
         }
+        if game.details.no_boot_header {
+            description.push(' ');
+            description.push_str(&t!("library-row-no-boot-header"));
+        }
         for (label, value) in [
             ("library-field-header-name", distinct_header_name(game)),
             ("library-field-archive", game.details.archive.as_deref()),
@@ -3030,16 +3215,13 @@ fn paint_cells(
             _ => {}
         }
         let mut cell = cell;
-        let sgb_badge = game
-            .details
-            .sgb_enhanced
-            .then(|| t!("library-badge-sgb-enhanced"));
+        let flag = game.details.flag_badge();
         let badge = if game.details.xband {
             Some(("XBAND", Tone::Neutral))
         } else if let Some(disc) = &game.details.disc {
             Some((disc.label, Tone::Accent))
         } else {
-            sgb_badge.as_deref().map(|label| (label, Tone::Accent))
+            flag.as_deref().map(|label| (label, Tone::Accent))
         };
         if column == Column::Title
             && let Some((label, tone)) = badge
@@ -3164,6 +3346,111 @@ mod tests {
         list.set_database_system("jagcd", HashMap::new());
         list.refresh();
         assert_eq!(list.entries[&id].game.title, "Game 1");
+    }
+
+    #[test]
+    fn tdo_database_title_preserves_the_volume_label() {
+        let mut game = played(1, System::Tdo, None);
+        game.details.header_name = Some("CD-ROM".into());
+        game.sha1 = Some([7; 20]);
+        let id = game.id;
+        let mut list = GameList::default();
+        list.set_games([game]);
+        list.set_database_system(
+            "tdo",
+            [(
+                [7; 20],
+                DatabaseGame {
+                    title: Some("Catalogued title".into()),
+                    ..DatabaseGame::default()
+                },
+            )]
+            .into(),
+        );
+        list.refresh();
+        let entry = &list.entries[&id];
+        assert_eq!(entry.game.title, "Catalogued title");
+        assert_eq!(entry.game.details.header_name.as_deref(), Some("CD-ROM"));
+        list.set_database_system("tdo", HashMap::new());
+        list.refresh();
+        assert_eq!(list.entries[&id].game.title, "Game 1");
+    }
+
+    /// ADR-0066 step 11: one digest with three names.
+    #[test]
+    fn the_name_shown_follows_the_regions_of_the_game() {
+        use NameRegion::{Brazil, Europe, France, Usa};
+        const FRANCE: &[NameRegion] = &[France, Europe, Usa];
+        const USA: &[NameRegion] = &[Usa, Europe];
+        const BRAZIL: &[NameRegion] = &[Brazil, Usa, Europe];
+        const NONE: &[NameRegion] = &[France];
+
+        let mut game = played(1, System::Odyssey2, None);
+        game.sha1 = Some([7; 20]);
+        let mut plain = played(2, System::Odyssey2, None);
+        plain.sha1 = Some([8; 20]);
+        let (id, other) = (game.id, plain.id);
+        let name = |region, name: &str| RegionName {
+            region,
+            name: name.into(),
+        };
+        let record = DatabaseGame {
+            title: Some("Record title".into()),
+            names: vec![
+                name(Brazil, "Nome Um"),
+                name(Europe, "Name Two"),
+                name(Usa, "Name Three"),
+            ],
+            ..DatabaseGame::default()
+        };
+        let without = DatabaseGame {
+            title: Some("Record title".into()),
+            ..DatabaseGame::default()
+        };
+        let mut list = GameList::default();
+        list.set_games([game, plain]);
+        list.set_database_system("odyssey2", [([7; 20], record), ([8; 20], without)].into());
+        list.refresh();
+        let title = |list: &GameList| list.tv_game(id).unwrap().title.clone();
+        assert_eq!(title(&list), "Game 1", "a family that gives no region");
+
+        for (regions, shown) in [
+            (USA, "Name Three"),
+            (BRAZIL, "Nome Um"),
+            (FRANCE, "Name Two"),
+            (NONE, "Game 1"),
+        ] {
+            list.set_name_regions(id, regions);
+            list.set_name_regions(other, regions);
+            list.refresh();
+            assert_eq!(title(&list), shown);
+            assert_eq!(list.tv_game(other).unwrap().title, "Game 2");
+            for query in ["nome um", "name two", "THREE", "game 1"] {
+                let query = query.to_lowercase();
+                assert!(list.entries[&id].matches(&query), "{query}");
+                assert!(!list.entries[&other].matches(&query), "{query}");
+            }
+        }
+
+        list.set_name_regions(id, USA);
+        list.set_database_names(false);
+        list.refresh();
+        assert_eq!(title(&list), "Game 1");
+        assert_eq!(list.entries[&id].name_region, None);
+        assert!(list.entries[&id].matches("nome um"));
+        list.set_database_names(true);
+        list.refresh();
+        assert_eq!(title(&list), "Name Three");
+        assert_eq!(list.entries[&id].name_region, Some(Usa));
+
+        // A title of the build brings its names with it.
+        let mut card = played(3, System::Odyssey, None);
+        card.details.built_in = true;
+        card.details.name_regions = BRAZIL;
+        card.details.names = vec![name(Usa, "Card"), name(Brazil, "Cartão")];
+        list.set_games([card]);
+        list.refresh();
+        assert_eq!(list.tv_game(GameId(3)).unwrap().title, "Cartão");
     }
 
     fn grid_list(games: impl IntoIterator<Item = Game>) -> GameList {

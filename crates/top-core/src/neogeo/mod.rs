@@ -96,7 +96,7 @@ pub use top_neogeo::protection::{
     Kof98Overlay, Kof98OverlayState, MSLUGX_WORKRAM_HACK, MslugxSerial, ProCt0, ProtectionState,
     PvcDevice, PvcTrigger, SmaDevice,
 };
-pub use top_neogeo::rtc::{Calendar, RtcPolicy, Upd4990a};
+pub use top_neogeo::rtc::{Calendar, Upd4990a};
 pub use top_neogeo::slots;
 pub use top_neogeo::sound_player::{SoundPlayer, SoundPlayerBackend};
 pub use top_neogeo::variant::{
@@ -115,8 +115,8 @@ pub use debugger::{
 pub use ext::{NeoGeoDebugExt, NeoGeoExt, NeoGeoStateExt};
 pub use state::NeoGeoScalars;
 pub use top_lspc::{
-    Beam, Controls as LspcControls, Fetch, HEIGHT as VIDEO_HEIGHT, Pixel, Signal, Surface,
-    WIDTH as VIDEO_WIDTH,
+    Beam, Controls as LspcControls, Fetch, HEIGHT as VIDEO_HEIGHT, PAL_HEIGHT as VIDEO_PAL_HEIGHT,
+    Pixel, Signal, Surface, WIDTH as VIDEO_WIDTH,
 };
 pub use top_opnb::{OpnbSnapshot, StemMask};
 pub use top_time::NeoGeoTimebase;
@@ -147,7 +147,7 @@ use top_state::{
     file::{self, Directory, Error, LoadReport, MediaPolicy},
     pod_enum, pod_struct,
 };
-use top_time::{ClockDef, DomainId, Ratio, Time, Timebase};
+use top_time::{ClockDef, DomainId, Ratio, Time, Timebase, civil::ClockAct};
 use top_z80::{Silicon, Z80, Z80Config, Z80Inputs};
 
 const MAIN: u8 = 0;
@@ -167,8 +167,9 @@ const HOST_CAPACITY: usize = 32;
 /// splitter, Pop 'n Bounce dial; I-NG-PAD2 #931) in `NGCT` v5; epoch 9 adds
 /// multi-slot MVS cabinets, `SlotDisplays` (LEDs and EL marquee),
 /// `z80_m1_override` and per-slot `NCS0..NCS5` state (I-NG-SLOTS1 #927) in
-/// `NGCT` v6 and `NGMV` v2.
-const BEHAVIOUR_EPOCH: u32 = 9;
+/// `NGCT` v6 and `NGMV` v2; epoch 10 bumps `LSPC` to v2 (`REG_TIMERSTOP` latch,
+/// `top-lspc` §9.7, #975).
+const BEHAVIOUR_EPOCH: u32 = 10;
 /// NG tie revision 1 (ADR-0021 "What happens at one tick").
 const TIE_REVISION: u8 = 1;
 
@@ -188,6 +189,7 @@ pub struct NeoGeo;
 /// ordered cartridge slots and the digests that identify them.
 pub struct NeoGeoConfig {
     board: Board,
+    tv: TvStandard,
     variant: Option<BoardVariant>,
     controller: ControllerKind,
     firmware: Firmware,
@@ -214,8 +216,6 @@ pub struct CabinetBoot {
     /// The DIP byte at boot, active low. The boot-class bits keep this value
     /// for the whole session; only freeze and free play (bits 7 and 6) change live.
     pub dips: u8,
-    /// How the frontend resolved the start time.
-    pub rtc_policy: RtcPolicy,
     /// The chip's start state: the sealed RTC seed.
     pub rtc: Upd4990a,
     /// The initial 64 KiB backup image, zeros when absent.
@@ -227,7 +227,6 @@ impl Default for CabinetBoot {
         Self {
             fit: Fit::default(),
             dips: 0xff,
-            rtc_policy: RtcPolicy::Fixed,
             rtc: Upd4990a::inert(),
             backup: None,
         }
@@ -257,7 +256,6 @@ impl CabinetBoot {
 pub struct CabinetSeal {
     pub fit: Fit,
     pub dips: u8,
-    pub rtc_policy: RtcPolicy,
     pub rtc: Upd4990a,
     /// SHA-256 of the initial backup image.
     pub backup_sha256: [u8; 32],
@@ -372,7 +370,6 @@ impl CardConfig {
 struct CabinetConfig {
     fit: Fit,
     dips: u8,
-    policy: RtcPolicy,
     seed: Upd4990a,
     backup_digest: [u8; 32],
 }
@@ -383,7 +380,6 @@ impl CabinetConfig {
         Self {
             fit: Fit::JAMMA_NO_LOCKOUT,
             dips: 0xff,
-            policy: RtcPolicy::Fixed,
             seed: Upd4990a::inert(),
             backup_digest: [0; 32],
         }
@@ -397,7 +393,6 @@ impl CabinetConfig {
             return if boot.backup.is_none()
                 && boot.dips == default.dips
                 && boot.rtc == default.rtc
-                && boot.rtc_policy == default.rtc_policy
                 && boot.fit == default.fit
             {
                 Ok(Self::none())
@@ -421,19 +416,26 @@ impl CabinetConfig {
         Ok(Self {
             fit: boot.fit,
             dips: boot.dips,
-            policy: boot.rtc_policy,
             seed: boot.rtc,
             backup_digest,
         })
     }
 
     /// The bytes that enter the identity of a machine: wiring, boot-class DIPs
-    /// and the RTC policy. The seed and the initial backup are boot inputs.
-    fn identity(&self) -> [u8; 3] {
+    /// and a constant. The seed and the initial backup are boot inputs.
+    ///
+    /// The third byte used to say how the start time was chosen. It is now 2 on
+    /// the MVS, which was a kept cabinet, and 0 on the AES, so the states of
+    /// those sessions still load (ADR-0069 §7.2). Drop it with the next
+    /// behaviour epoch.
+    fn identity(&self, board: Board) -> [u8; 3] {
         [
             self.fit.identity_byte(),
             self.dips & !mvs::DIP_LIVE_MASK,
-            self.policy as u8,
+            match board {
+                Board::Mvs => 2,
+                Board::Aes => 0,
+            },
         ]
     }
 }
@@ -442,6 +444,12 @@ impl NeoGeoConfig {
     #[must_use]
     pub const fn board(&self) -> Board {
         self.board
+    }
+
+    /// Broadcast timing standard of the LSPC (`top-lspc` §9.7).
+    #[must_use]
+    pub const fn tv_standard(&self) -> TvStandard {
+        self.tv
     }
 
     /// Explicit board variant when booted through [`NeoGeo::boot_variant`].
@@ -1478,6 +1486,7 @@ impl NeoGeo {
         Self::assemble(
             Some(variant),
             board,
+            TvStandard::Ntsc,
             variant.spec().slots,
             controller,
             firmware,
@@ -1534,6 +1543,7 @@ impl NeoGeo {
         Self::assemble(
             Some(variant),
             board,
+            TvStandard::Ntsc,
             slot_count,
             ControllerKind::Standard,
             firmware,
@@ -1569,6 +1579,7 @@ impl NeoGeo {
         Self::assemble(
             None,
             board,
+            TvStandard::Ntsc,
             1,
             ControllerKind::Standard,
             firmware,
@@ -1605,7 +1616,59 @@ impl NeoGeo {
         let cart_rams: [CartRamBoot; memory::MAX_SLOTS] =
             core::array::from_fn(|_| CartRamBoot::default());
         Self::assemble(
-            None, board, 1, controller, firmware, cartridges, cabinet, card, &cart_rams, instance,
+            None,
+            board,
+            TvStandard::Ntsc,
+            1,
+            controller,
+            firmware,
+            cartridges,
+            cabinet,
+            card,
+            &cart_rams,
+            instance,
+        )
+    }
+
+    /// Boot one board with an explicit broadcast timing standard (`top-lspc` §9.7).
+    ///
+    /// This path builds PAL AES machines directly while `BoardVariant::AesPal`
+    /// remains unavailable at variant resolution (follow-up for #975). MVS has
+    /// no PAL board row and rejects [`TvStandard::Pal`] with
+    /// [`BootError::VariantMismatch`].
+    ///
+    /// # Errors
+    /// [`BootError::VariantMismatch`] for PAL MVS, or the same errors as
+    /// [`Self::boot_with`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn boot_with_tv(
+        board: Board,
+        tv: TvStandard,
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        cabinet: &CabinetBoot,
+        card: &CardBoot,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, BootError> {
+        if board == Board::Mvs && tv == TvStandard::Pal {
+            return Err(BootError::VariantMismatch);
+        }
+        let mut cartridges: [Option<Cartridge>; memory::MAX_SLOTS] = core::array::from_fn(|_| None);
+        cartridges[0] = cartridge;
+        let cart_rams: [CartRamBoot; memory::MAX_SLOTS] =
+            core::array::from_fn(|_| CartRamBoot::default());
+        Self::assemble(
+            None,
+            board,
+            tv,
+            1,
+            ControllerKind::Standard,
+            firmware,
+            cartridges,
+            cabinet,
+            card,
+            &cart_rams,
+            instance,
         )
     }
 
@@ -1614,6 +1677,7 @@ impl NeoGeo {
     fn assemble(
         variant: Option<BoardVariant>,
         board: Board,
+        tv: TvStandard,
         slot_count: u8,
         controller: ControllerKind,
         firmware: Firmware,
@@ -1663,7 +1727,7 @@ impl NeoGeo {
         fingerprint.update(top_opnb::CartOpnb::VERSION.to_le_bytes());
         fingerprint.update(top_audio::NeoGeoMixer::VERSION.to_le_bytes());
         fingerprint.update(u8::from(slot0.is_some()).to_le_bytes());
-        fingerprint.update(cabinet_config.identity());
+        fingerprint.update(cabinet_config.identity(board));
         for digest in firmware_digest.iter().chain(&region_digests[0]) {
             fingerprint.update(digest);
         }
@@ -1732,6 +1796,11 @@ impl NeoGeo {
         if controller != ControllerKind::Standard {
             fingerprint.update([b'K', controller as u8]);
         }
+        // Broadcast timing enters identity for PAL so NTSC and PAL states cannot
+        // cross-load. NTSC adds nothing, preserving every 60 Hz golden digest.
+        if tv != TvStandard::Ntsc {
+            fingerprint.update([b'T', tv as u8]);
+        }
         let fingerprint = {
             let mut out = [0; 16];
             out.copy_from_slice(&fingerprint.finalize()[..16]);
@@ -1746,6 +1815,7 @@ impl NeoGeo {
             core::array::from_fn(|i| cart_rams[i].image.as_deref());
         let config = NeoGeoConfig {
             board,
+            tv,
             variant,
             controller,
             firmware,
@@ -1759,6 +1829,7 @@ impl NeoGeo {
         };
         let mut memory = Memory::new(
             board,
+            tv,
             cart_ram_profiles,
             cabinet.backup.as_deref(),
             card.image.as_deref(),
@@ -1894,8 +1965,38 @@ impl NeoGeoExt for System<NeoGeo> {
         )
     }
 
+    fn neogeo_boot_with_tv(
+        board: Board,
+        tv: TvStandard,
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        cabinet: &CabinetBoot,
+        card: &CardBoot,
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError> {
+        NeoGeo::boot_with_tv(board, tv, firmware, cartridge, cabinet, card, instance)
+    }
+
     fn neogeo_board(&self) -> Board {
         self.machine().config.board
+    }
+
+    fn neogeo_tv_standard(&self) -> TvStandard {
+        self.machine().config.tv
+    }
+
+    fn neogeo_field_ticks(&self) -> u64 {
+        self.machine()
+            .config
+            .board
+            .field_ticks_for(self.machine().config.tv)
+    }
+
+    fn neogeo_field_rate(&self) -> (u32, u32) {
+        self.machine()
+            .config
+            .board
+            .field_rate_for(self.machine().config.tv)
     }
 
     fn neogeo_variant(&self) -> Option<BoardVariant> {
@@ -1935,7 +2036,6 @@ impl NeoGeoExt for System<NeoGeo> {
         (config.board == Board::Mvs).then_some(CabinetSeal {
             fit: config.cabinet.fit,
             dips: config.cabinet.dips,
-            rtc_policy: config.cabinet.policy,
             rtc: config.cabinet.seed,
             backup_sha256: config.cabinet.backup_digest,
         })
@@ -1947,6 +2047,20 @@ impl NeoGeoExt for System<NeoGeo> {
 
     fn neogeo_rtc(&self) -> Option<Upd4990a> {
         (self.neogeo_board() == Board::Mvs).then_some(self.machine().controls.rtc)
+    }
+
+    fn neogeo_change_clock(&mut self, act: ClockAct) -> Result<(), SubmitError> {
+        if self.neogeo_board() != Board::Mvs {
+            return Err(SubmitError::Invalid);
+        }
+        let cut = self.cut().edge;
+        self.access(&owner::KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |machine| {
+                machine.controls.rtc.change(act, cut);
+                Ok(())
+            },
+        )
     }
 
     fn neogeo_active_slot(&self) -> u8 {

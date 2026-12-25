@@ -15,8 +15,37 @@
 //! Each running minute carry compares the selected fields with the live
 //! calendar after rollover. A match while armed raises [`Rtc::line`] until the
 //! next disarm. `top-core::ngp` routes that line to INT0.
+//!
+//! Each guest write to `$91–97` counts in [`Rtc::date_writes`], whatever its
+//! value. The session compares the count to see that the guest set its date
+//! (ADR-0069 K3). The guest cannot read it.
 use crate::TICKS_PER_SECOND;
 use top_state::{MemBlock, Pod, StateError, Stateful};
+use top_time::civil::{CivilTime, ClockAct};
+
+/// The calendar of `date` in `$91–97` layout: BCD year, month, day, hour,
+/// minute and second, then the leap counter over the weekday. The console keeps
+/// two digits of the year. A date before 2000 gives [`FIXED`].
+#[must_use]
+pub fn calendar(date: CivilTime) -> [u8; 7] {
+    let date = date.max(CivilTime::Y2000).civil();
+    // Below 100.
+    let year = u8::try_from(date.year % 100).unwrap_or(0);
+    [
+        to_bcd(year),
+        to_bcd(date.month),
+        to_bcd(date.day),
+        to_bcd(date.hour),
+        to_bcd(date.minute),
+        to_bcd(date.second),
+        ((year % 4) << 4) | date.weekday,
+    ]
+}
+
+const DAY: u64 = 86_400;
+/// The calendar repeats after 100 years of two digits, 25 of them leap years.
+/// With the weekday it repeats after seven times as long.
+const CYCLE: u64 = 7 * 36_525 * DAY;
 
 /// The BOOTIO1 fixed seed is Saturday, 2000-01-01. No host clock in the board.
 pub const FIXED: [u8; 7] = [0, 1, 1, 0, 0, 0, 6];
@@ -40,6 +69,53 @@ pub struct Rtc {
     /// The INT0 level held by a latched match (U-1322).
     #[id(6)]
     line: bool,
+    /// Guest writes to the calendar bytes since power-on.
+    #[id(7)]
+    date_writes: u64,
+}
+
+/// `NRTC` v2, before the count of date writes. Files only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+pub struct RtcV2 {
+    #[id(1)]
+    control: u8,
+    #[id(2)]
+    fields: [u8; 7],
+    #[id(3)]
+    next: u64,
+    #[id(4)]
+    alarm: [u8; 4],
+    #[id(5)]
+    selected: u8,
+    #[id(6)]
+    line: bool,
+}
+
+impl From<Rtc> for RtcV2 {
+    fn from(rtc: Rtc) -> Self {
+        Self {
+            control: rtc.control,
+            fields: rtc.fields,
+            next: rtc.next,
+            alarm: rtc.alarm,
+            selected: rtc.selected,
+            line: rtc.line,
+        }
+    }
+}
+
+impl From<RtcV2> for Rtc {
+    fn from(old: RtcV2) -> Self {
+        Self {
+            control: old.control,
+            fields: old.fields,
+            next: old.next,
+            alarm: old.alarm,
+            selected: old.selected,
+            line: old.line,
+            date_writes: 0,
+        }
+    }
 }
 
 impl Rtc {
@@ -52,6 +128,7 @@ impl Rtc {
             alarm: [0; 4],
             selected: 0,
             line: false,
+            date_writes: 0,
         }
     }
     /// Rebuild the device from battery contents. The deadline counts from cut zero.
@@ -66,6 +143,7 @@ impl Rtc {
             alarm: backup.alarm,
             selected: backup.selected,
             line: backup.line,
+            date_writes: 0,
         }
     }
     /// The battery contents at the exclusive cut: everything the profile
@@ -111,6 +189,11 @@ impl Rtc {
     pub const fn calendar(&self) -> [u8; 7] {
         self.fields
     }
+    /// How many times the guest wrote a calendar byte since power-on.
+    #[must_use]
+    pub const fn date_writes(&self) -> u64 {
+        self.date_writes
+    }
     #[must_use]
     pub fn read(self, addr: u8) -> u8 {
         match addr {
@@ -130,7 +213,10 @@ impl Rtc {
                     self.line = false;
                 }
             }
-            0x91..=0x97 => self.fields[usize::from(addr - 0x91)] = value,
+            0x91..=0x97 => {
+                self.fields[usize::from(addr - 0x91)] = value;
+                self.date_writes = self.date_writes.wrapping_add(1);
+            }
             0x98..=0x9b => {
                 let field = usize::from(addr - 0x98);
                 self.alarm[field] = value;
@@ -148,7 +234,17 @@ impl Rtc {
     /// had run while the machine was off. The run gate, the carries and the
     /// alarm comparison are the ones of [`Self::second`]. The deadline stays.
     pub fn elapse(&mut self, mut seconds: u64) {
+        if seconds >= 3 * CYCLE {
+            // The first cycle takes any raw guest bytes into the calendar, and
+            // the second one passes every date at which the alarm can match.
+            seconds = seconds % CYCLE + 2 * CYCLE;
+        }
         while seconds > 0 && self.control & 1 != 0 {
+            if seconds >= DAY && self.quiet_day() {
+                self.day();
+                seconds -= DAY;
+                continue;
+            }
             let Some(value) = bcd(self.fields[5]).filter(|&v| v < 60) else {
                 // A raw guest byte: take the carries one second at a time.
                 self.tick();
@@ -167,6 +263,18 @@ impl Rtc {
             self.minute();
         }
     }
+    /// Change the calendar at `cut`, as the player asked for it. The control
+    /// and the alarm stay. A second set begins now.
+    pub fn change(&mut self, act: ClockAct, cut: u64) {
+        match act {
+            ClockAct::Set(date) => {
+                self.fields = calendar(date);
+                self.next = cut.saturating_add(TICKS_PER_SECOND);
+                self.date_writes = self.date_writes.wrapping_add(1);
+            }
+            ClockAct::Advance(seconds) => self.elapse(seconds),
+        }
+    }
     fn tick(&mut self) {
         if self.control & 1 != 0 && carry(&mut self.fields[5], 0x59, 0) {
             self.minute();
@@ -174,17 +282,45 @@ impl Rtc {
     }
     // The seconds field has just rolled over to zero.
     fn minute(&mut self) {
-        let [year, month, day, hour, minute, _, phase] = &mut self.fields;
+        let [_, _, _, hour, minute, _, _] = &mut self.fields;
         if carry(minute, 0x59, 0) && carry(hour, 0x23, 0) {
-            *phase = (*phase & 0xf0) | (((*phase & 15) + 1) % 7);
-            let last = month_end(*month, *phase);
-            if carry(day, last, 1) && carry(month, 0x12, 1) {
-                carry(year, 0x99, 0);
-                // Bits 7..6 are not part of the leap counter. Keep them (U-1321).
-                *phase = (*phase & 0xcf) | (phase.wrapping_add(16) & 0x30);
-            }
+            self.day();
         }
         self.compare();
+    }
+    // The hour has just rolled over to zero, or a whole day has passed.
+    fn day(&mut self) {
+        let [year, month, day, _, _, _, phase] = &mut self.fields;
+        *phase = (*phase & 0xf0) | (((*phase & 15) + 1) % 7);
+        let last = month_end(*month, *phase);
+        if carry(day, last, 1) && carry(month, 0x12, 1) {
+            carry(year, 0x99, 0);
+            // Bits 7..6 are not part of the leap counter. Keep them (U-1321).
+            *phase = (*phase & 0xcf) | (phase.wrapping_add(16) & 0x30);
+        }
+    }
+    // Whether the next 24 hours change the date alone: the time of day comes
+    // back to itself and the alarm cannot match on the way.
+    fn quiet_day(&self) -> bool {
+        let within = |byte, last| bcd(byte).is_some() && byte <= last;
+        let [_, _, day, hour, minute, second, phase] = self.fields;
+        if !(within(hour, 0x23) && within(minute, 0x59) && within(second, 0x59)) {
+            return false;
+        }
+        let selected = |i: usize| (self.selected >> i) & 1 != 0;
+        if !self.armed()
+            || self.line
+            || (selected(1) && !within(self.alarm[1], 0x23))
+            || (selected(2) && !within(self.alarm[2], 0x59))
+        {
+            return true;
+        }
+        let due = |day, phase| {
+            (!selected(0) || self.alarm[0] == day) && (!selected(3) || self.alarm[3] == phase & 15)
+        };
+        let mut next = *self;
+        next.day();
+        !due(day, phase) && !due(next.fields[2], next.fields[6])
     }
     // Every selected field must equal the live one. An empty selection always
     // matches and a raw $FF is data (U-1322).
@@ -426,7 +562,7 @@ impl Stateful for Rtc {
     type Scalars = Self;
     type Config = ();
     const CHUNK: [u8; 4] = *b"NRTC";
-    const VERSION: u16 = 2;
+    const VERSION: u16 = 3;
     fn config(&self) -> &() {
         &()
     }
@@ -449,6 +585,45 @@ impl Stateful for Rtc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_calendar_is_bcd_with_the_leap_counter_over_the_weekday() {
+        let at = |seconds| calendar(CivilTime::new(seconds).unwrap());
+        // Saturday 2026-12-19 08:05:09: 26 % 4 = 2, weekday 6.
+        assert_eq!(
+            at(1_797_667_509),
+            [0x26, 0x12, 0x19, 0x08, 0x05, 0x09, 0x26]
+        );
+        // Thursday 2024-02-29 23:59:59: a leap year has counter zero.
+        assert_eq!(
+            at(1_709_251_199),
+            [0x24, 0x02, 0x29, 0x23, 0x59, 0x59, 0x04]
+        );
+        assert_eq!(calendar(CivilTime::Y2000), FIXED);
+        // The console cannot say a year before 2000, and says 2100 as 00.
+        assert_eq!(calendar(CivilTime::MIN), FIXED);
+        assert_eq!(at(4_102_444_800), [0, 1, 1, 0, 0, 0, 5]);
+        for date in [CivilTime::MIN, CivilTime::MAX] {
+            assert!(valid_seed(calendar(date)));
+        }
+    }
+
+    #[test]
+    fn only_a_guest_write_of_the_calendar_counts() {
+        let mut rtc = Rtc::new(FIXED);
+        for addr in [0x90, 0x98, 0x9b] {
+            rtc.write(addr, 3);
+        }
+        rtc.second();
+        rtc.elapse(100_000);
+        assert_eq!(rtc.date_writes(), 0);
+        // The same value again is a write too.
+        let year = rtc.read(0x91);
+        rtc.write(0x91, year);
+        rtc.write(0x97, 0);
+        assert_eq!(rtc.date_writes(), 2);
+        assert_eq!(Rtc::restore(&rtc.backup(0)).date_writes(), 0);
+    }
 
     #[test]
     fn seed_validation_checks_each_field() {
@@ -670,6 +845,51 @@ mod tests {
     }
 
     #[test]
+    fn whole_days_and_cycles_match_the_count_by_minutes() {
+        let starts = [
+            FIXED,
+            [0x99, 0x12, 0x30, 0x23, 0x59, 0x59, 0x16],
+            [0x24, 2, 0x27, 0x10, 0x31, 0x07, 0x42],
+            // Raw guest bytes.
+            [0x9a, 0x1f, 0x3c, 0x2b, 0x6a, 0x30, 0xff],
+        ];
+        let alarms: [&[(u8, u8)]; 7] = [
+            &[],
+            &[(0x99, 0x10), (0x9a, 0x30)],
+            &[(0x98, 0x29), (0x99, 0x10), (0x9a, 0x30)],
+            &[(0x98, 0x13), (0x9b, 5), (0x9a, 0x59)],
+            &[(0x98, 0x32)],
+            &[(0x99, 0x24)],
+            &[(0x9a, 0xff), (0x9b, 1)],
+        ];
+        for fields in starts {
+            for alarm in alarms {
+                let mut start = Rtc::new(fields);
+                arm(&mut start, alarm);
+                let (mut slow, mut minutes) = (start, 0);
+                for days in [1, 2, 31, 800] {
+                    // Seven minutes past each whole day.
+                    while minutes < days * 1_440 + 7 {
+                        slow.minute();
+                        minutes += 1;
+                    }
+                    let mut fast = start;
+                    fast.elapse(minutes * 60);
+                    assert_eq!(fast, slow, "{fields:x?} {alarm:x?} {days}");
+                }
+                // Two parts are too short to be reduced.
+                let mut parts = start;
+                parts.elapse(2 * CYCLE);
+                parts.elapse(2 * CYCLE + 12_345_678);
+                let mut whole = start;
+                whole.elapse(4 * CYCLE + 12_345_678);
+                assert_eq!(whole, parts, "{fields:x?} {alarm:x?}");
+                whole.elapse(u64::MAX);
+            }
+        }
+    }
+
+    #[test]
     fn elapsed_time_latches_an_alarm_for_firmware() {
         let mut rtc = Rtc::new([0x24, 6, 0x15, 0x10, 0x00, 0x00, 3]);
         arm(&mut rtc, &[(0x99, 0x10), (0x9a, 0x30)]);
@@ -761,5 +981,29 @@ mod tests {
         let mut bad = rtc;
         bad.control = 1;
         assert_eq!(Rtc::validate(&bad, &()), Err(StateError::InvalidScalar));
+    }
+
+    #[test]
+    fn the_player_sets_the_date_or_advances_over_the_alarm() {
+        let mut rtc = Rtc::new(FIXED);
+        // Every day at 00:01.
+        rtc.write(0x99, 0);
+        rtc.write(0x9a, 1);
+        rtc.write(0x90, 3);
+        let date = CivilTime::new(1_709_251_199).unwrap();
+        rtc.change(ClockAct::Set(date), 1_000);
+        assert_eq!(
+            (rtc.calendar(), rtc.next, rtc.date_writes()),
+            (calendar(date), 1_000 + TICKS_PER_SECOND, 1)
+        );
+        assert_eq!((rtc.armed(), rtc.line()), (true, false));
+        rtc.change(ClockAct::Advance(61), 1_000);
+        assert_eq!(rtc.calendar(), [0x24, 0x03, 0x01, 0, 0x01, 0, 0x05]);
+        assert_eq!((rtc.line(), rtc.date_writes()), (true, 1));
+        // A stopped calendar stands.
+        rtc.write(0x90, 0);
+        let stopped = rtc;
+        rtc.change(ClockAct::Advance(100), 1_000);
+        assert_eq!(rtc, stopped);
     }
 }

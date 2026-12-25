@@ -178,6 +178,60 @@ fn claims_refuse_each_machine_option_and_unqualified_stock() {
     }
 }
 
+#[test]
+fn a_development_cartridge_is_reported_and_refused_for_claims() {
+    for (cartridge, name, sends_text) in [
+        (Cartridge::skunkboard(&[0; 0x2000]), "skunkboard", false),
+        (Cartridge::gamedrive(&[0; 0x2000]), "gamedrive", true),
+        (
+            Cartridge::skunkboard(&[0; 0x2000]).map(Cartridge::with_host_console),
+            "skunkboard",
+            true,
+        ),
+    ] {
+        let mut session = JagSession::boot_cartridge(
+            Firmware::synthetic(&[0, 0x20, 0, 0, 0, 0xe0, 0, 8, 0x60, 0xfe, 0x4e, 0x71]),
+            Some(cartridge.unwrap()),
+            0,
+            NonZeroU64::MIN,
+            "Jaguar",
+            &Default::default(),
+        )
+        .unwrap();
+        // Predicted text is dropped, and retained text is shown once.
+        session.video.text.push((5, b'x'));
+        session.collect_text(ExecutionPhase::Speculative);
+        session.video.text.extend([(6, b'o'), (7, b'k'), (8, 0x0c)]);
+        session.collect_text(ExecutionPhase::Retained);
+        let view = session.kdebug_console();
+        assert_eq!(view.is_some(), sends_text);
+        if let Some(view) = view {
+            assert_eq!(view.lines.len(), 1);
+            assert_eq!(view.lines[0].text.as_ref(), "ok");
+            session.clear_kdebug_console().unwrap();
+            assert!(session.kdebug_console().unwrap().lines.is_empty());
+        }
+
+        let report = session.integrity();
+        assert!(
+            report
+                .options
+                .contains(&(CARTRIDGE_BOARD_KEY.into(), name.into()))
+        );
+        assert!(
+            report
+                .enhancements
+                .contains(&EnhancementClass::MachineAltering)
+        );
+        assert_eq!(
+            session.enter_integrity_claim(IntegrityClaim::Hardcore),
+            Err(top_host_api::DebugError::IntegrityOption(
+                DEVELOPMENT_BOARD_CLAIM_REFUSAL
+            ))
+        );
+    }
+}
+
 struct Discard;
 impl top_host_api::AudioSink for Discard {
     fn push(&mut self, _: top_host_api::PcmBatch<'_>) {}
@@ -732,5 +786,65 @@ fn cd_bios_trace_needs_a_cd_unit_and_the_exact_profile() {
     assert_eq!(
         play.set_jag_device_capture(page),
         Err(DebugError::RefusedBecause(TIMING_DEBUGGER_REQUIRES_EXACT))
+    );
+}
+
+#[test]
+fn memory_search_reads_dram_and_ends_with_the_timeline() {
+    use top_host_api::{
+        DebugError, MemorySearchEndian, MemorySearchFormat, MemorySearchInitial,
+        MemorySearchRefinement, MemorySearchRequest, MemorySearchSignedness, MemorySearchWidth,
+        Probe,
+    };
+
+    let request = MemorySearchRequest {
+        space: debug::DRAM,
+        address: 0x100,
+        len: 0x10,
+        format: MemorySearchFormat {
+            width: MemorySearchWidth::Word,
+            endian: MemorySearchEndian::Big,
+            signedness: MemorySearchSignedness::Unsigned,
+        },
+        initial: MemorySearchInitial::Unknown,
+    };
+    let mut session = boot(JagOptions::default());
+    assert_eq!(session.searchable_spaces(), [debug::DRAM]);
+    assert!(session.editable_spaces().is_empty());
+    assert_eq!(
+        session.memory_search_page(0, 1),
+        Err(DebugError::Unavailable)
+    );
+    assert_eq!(
+        session.memory_search_start(MemorySearchRequest {
+            space: GPU_SPACE,
+            ..request
+        }),
+        Err(DebugError::InvalidTarget)
+    );
+
+    assert_eq!(session.memory_search_start(request).unwrap().total, 15);
+    // A search only reads, so it does not arm the debugger.
+    assert!(!session.debug.active());
+    let unchanged = session.memory_search_refine(MemorySearchRefinement::Unchanged);
+    assert_eq!(unchanged.unwrap().total, 15);
+    assert_eq!(
+        session.memory_search_page(14, 8).unwrap().rows[0].address,
+        0x10e
+    );
+    push(&mut session, HostEventKind::Reset(ResetKind::Soft));
+    assert_eq!(
+        session.memory_search_page(0, 1),
+        Err(DebugError::Unavailable)
+    );
+
+    session.memory_search_start(request).unwrap();
+    let state = image(&mut session, StateContext::SameInstance);
+    session
+        .load_state(StateContext::SameInstance, StateSource::Bytes(&state))
+        .unwrap();
+    assert_eq!(
+        session.memory_search_page(0, 1),
+        Err(DebugError::Unavailable)
     );
 }
