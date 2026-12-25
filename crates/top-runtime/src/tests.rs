@@ -206,6 +206,9 @@ impl CoreSession for ScriptedPattern {
         self.fixture.integrity()
     }
     fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
+        if matches!(ev.kind, HostEventKind::Clock { .. }) {
+            return Err(EventError::Unsupported);
+        }
         let _ = self.pad_events.send((self.fields(), ev.clone()));
         self.fixture.push_event(ev)
     }
