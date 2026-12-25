@@ -5,7 +5,7 @@ use top_host_api::{DeviceControls, DevicePath, a5200::Profile, controls::Control
 use top_session::{A5200_KEYPAD, A5200_MASTERPLAY, A5200_STICK, A5200_TRAKBALL};
 
 use super::{DeviceDecl, FamilyRuntime, PortDecl};
-use crate::input::{HostSource, a5200};
+use crate::input::{Binding, HostSource, a5200};
 
 pub(super) struct Atari5200;
 
@@ -64,6 +64,7 @@ impl FamilyRuntime for Atari5200 {
         device: &DeviceControls,
         control: &ControlSpec,
         first_of_kind: bool,
+        _older: &[Binding],
     ) -> Option<Vec<HostSource>> {
         a5200::defaults(path, device, control, first_of_kind)
     }

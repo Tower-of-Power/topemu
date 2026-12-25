@@ -22,7 +22,7 @@
 use std::collections::BTreeSet;
 
 use super::{
-    Axis, AxisBinding, AxisSource, Button, Control, ControlKind, Controllers, Declared,
+    Axis, AxisBinding, AxisSource, Binding, Button, Control, ControlKind, Controllers, Declared,
     DeclaredBindings, DeviceControls, DevicePath, Host, HostSource, Probe, Reading, Rest, Side,
     Sticks, Triggers, defaults, first_of_kind, players,
 };
@@ -136,11 +136,13 @@ pub fn default_key_sources(
 }
 
 /// The default sources of each control of the device at `path`, when `plugged`
-/// are the devices of the machine. Empty for a path that declares no controls.
+/// are the devices of the machine and `older` is the family's older binding
+/// table. Empty for a path that declares no controls.
 #[must_use]
 pub fn default_sources(
     plugged: &[(DevicePath, &DeviceDecl)],
     path: DevicePath,
+    older: &[Binding],
 ) -> Vec<Vec<HostSource>> {
     let devices = found(plugged);
     devices
@@ -154,6 +156,7 @@ pub fn default_sources(
                 device.keys,
                 player,
                 first_of_kind(&devices, device),
+                older,
             ))
         })
         .unwrap_or_default()

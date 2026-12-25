@@ -6,7 +6,7 @@ use top_host_api::{
     ControlError, DeviceInput, PortDevice, PortSet, TrackballInput,
     controls::{Axis, ControlKind, ControlSpec, DeviceControls, Hint, Rest},
 };
-use top_session::{A2600_JOYSTICK, A2600_PADDLES, A2600_TRACKBALL};
+use top_session::{A2600_DRIVING, A2600_JOYSTICK, A2600_TRACKBALL};
 
 use super::super::{
     Button, Control, ControlChange, Declares, InputProvider, Layout, ProfileBindings, Sticks,
@@ -280,7 +280,7 @@ fn the_console_comes_first() {
             colour_wired: true,
         }));
     rig.press(Control::Gamepad(0, Button::Start), true);
-    let events = rig.field([KNOB_ID, A2600_PADDLES], None);
+    let events = rig.field([KNOB_ID, A2600_DRIVING], None);
     assert_eq!(ports(&events), [None, Some(0), Some(1)]);
     assert!(matches!(
         events[0],
