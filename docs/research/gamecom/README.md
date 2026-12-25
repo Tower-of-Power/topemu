@@ -147,7 +147,7 @@ the plan carries the crystal as one named constant.
 | Pages | A frame is 8,000 bytes, so 16 KiB fits two. | `inferred` |
 | Lines, fields, refresh | **not known.** There is no NTSC or PAL: one panel, one rate. | U-4430 |
 | Byte order, orientation, bit order | **not known.** | U-4431 |
-| How grey is made (stable levels or frame modulation), contrast wheel | **not known.** | U-4432 |
+| How grey is made (stable levels or frame modulation), `GRAD`/`NORWH` polarity, contrast wheel | **not known.** Data sheet p. 37 (`official` \[11]) and MAME (`single-source (MAME)`) disagree on pixel polarity and `NORWH`; steady levels kept. | U-4432 (issue #4346) |
 | DMA modes | **not known.** | U-4433 |
 
 ## 4. Audio
