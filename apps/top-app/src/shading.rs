@@ -261,7 +261,8 @@ pub(crate) struct DesktopOptions {
     gb: VideoOptions,
     gba: VideoOptions,
     lynx: VideoOptions,
-    gamecom: VideoOptions,
+    /// The families that start through `top_runtime::family`.
+    declared: Vec<(System, VideoOptions)>,
     odyssey: VideoOptions,
     odyssey2: VideoOptions,
     intv: VideoOptions,
@@ -357,7 +358,7 @@ impl Default for DesktopOptions {
         let gb = gb_options(&shader);
         let gba = gba_options(&shader);
         let lynx = lynx_options(&shader);
-        let gamecom = gamecom_options(&shader, video_category.clone());
+        let declared = declared_options(&shader, &video_category);
         let odyssey = odyssey_options(&shader, video_category.clone());
         let odyssey2 = odyssey2_options(&shader, video_category.clone());
         let intv = intv_options(&shader, video_category.clone());
@@ -437,7 +438,7 @@ impl Default for DesktopOptions {
             gb,
             gba,
             lynx,
-            gamecom,
+            declared,
             odyssey,
             odyssey2,
             intv,
@@ -565,16 +566,26 @@ fn lynx_options(shader: &OptionDef) -> VideoOptions {
     }
 }
 
-/// Game.com settings: the console model, the panel's colours and the shader.
-fn gamecom_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
-    let (mut categories, mut rows) = crate::launch::gamecom::options();
-    categories.push(video_category);
-    rows.push(shader.clone());
-    VideoOptions {
-        rows,
-        categories,
-        shader_context: None,
-    }
+/// The settings of the declared families that have any, with the shader.
+fn declared_options(
+    shader: &OptionDef,
+    video_category: &OptionCategory,
+) -> Vec<(System, VideoOptions)> {
+    top_runtime::family::FAMILIES
+        .iter()
+        .filter(|(_, runtime)| !runtime.options().is_empty())
+        .map(|&(family, _)| {
+            let (mut categories, mut rows) = crate::family::options(family);
+            categories.push(video_category.clone());
+            rows.push(shader.clone());
+            let options = VideoOptions {
+                rows,
+                categories,
+                shader_context: None,
+            };
+            (family.system(), options)
+        })
+        .collect()
 }
 
 /// Odyssey² settings: the console, the joystick exchange and the shader.
@@ -700,7 +711,7 @@ fn neogeo_options(shader: &OptionDef) -> VideoOptions {
 /// Super Nintendo / Super Famicom settings: region, console board row,
 /// S-SMP IPL firmware, Port-2 device, run-ahead, shader preset, and interlace.
 fn snes_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
-    let (mut categories, mut rows) = top_session::snes_option_schema();
+    let (mut categories, mut rows) = top_runtime::snes::option_schema();
     if !categories.iter().any(|category| category.key == "video") {
         categories.push(video_category);
     }
@@ -972,7 +983,7 @@ impl DesktopOptions {
             ),
             System::Snes => (&self.snes, Layout::Snes, None, None, false),
             System::Tdo => (&self.tdo, Layout::Snes, None, None, false),
-            System::PcFx => (&self.pcfx, Layout::PcFx, None, None, false),
+            System::Pcfx => (&self.pcfx, Layout::PcFx, None, None, false),
             System::NeoGeoCd => (&self.ngcd, Layout::NeoGeoCd, None, None, false),
             System::NeoGeoPocket | System::NeoGeoPocketColor => (
                 &self.ngp,
@@ -990,7 +1001,6 @@ impl DesktopOptions {
             ),
             System::GameBoyAdvance => (&self.gba, Layout::GameBoyAdvance, None, None, false),
             System::Lynx => (&self.lynx, Layout::Lynx, None, None, false),
-            System::Gamecom => (&self.gamecom, Layout::Gamecom, None, None, false),
             System::Odyssey => (&self.odyssey, Layout::Gamecom, None, None, false),
             System::Odyssey2 => (&self.odyssey2, Layout::Odyssey2, None, None, false),
             System::Intellivision => (&self.intv, Layout::Gamecom, None, None, false),
@@ -1006,7 +1016,12 @@ impl DesktopOptions {
             System::Atari8Bit => (&self.a8, Layout::Gamecom, None, None, false),
             System::All => (&self.md, Layout::MegaDrive, None, None, false),
             // The layout is borrowed, as in `input_layout`.
-            _ => (&self.plain, Layout::Gamecom, None, None, false),
+            _ => {
+                let mut declared = self.declared.iter();
+                let options = declared.find(|(row, _)| *row == system);
+                let options = options.map_or(&self.plain, |(_, options)| options);
+                (options, Layout::Gamecom, None, None, false)
+            }
         };
         (
             options,
@@ -1235,7 +1250,7 @@ mod tests {
             ("Atari 2600", top_session::a2600_option_schema(true).1),
             ("Neo Geo", top_session::neogeo_option_schema().1),
             ("Neo Geo Pocket", top_session::ngp_option_schema().1),
-            ("SNES", top_session::snes_option_schema().1),
+            ("SNES", top_runtime::snes::option_schema().1),
             ("NES", top_session::nes_option_schema().1),
             ("Atari 5200", crate::launch::a5200::option_schema().1),
             ("Atari XEGS", crate::launch::a8::option_schema().1),
@@ -1249,7 +1264,10 @@ mod tests {
                 top_runtime::launch::gba::gba_option_schema().1,
             ),
             ("Lynx", top_runtime::launch::lynx::lynx_option_schema().1),
-            ("Game.com", crate::launch::gamecom::options().1),
+            (
+                "Game.com",
+                crate::family::options(top_content::Family::Gamecom).1,
+            ),
             (
                 "Odyssey²",
                 top_runtime::launch::odyssey2::odyssey2_option_schema().1,
@@ -1466,7 +1484,8 @@ mod tests {
     fn both_game_boy_rows_share_one_settings_page_with_boot_and_live_rows() {
         use top_runtime::launch::gb::{
             GB_BLEND_KEY, GB_BOOT_MODE_KEY, GB_CORRECTION_KEY, GB_MODEL_KEY, GB_ON_GBA_KEY,
-            GB_PALETTE_KEY, GB_POWER_ON_RANDOM_KEY, GB_PREFER_CGB_KEY, GB_RUN_AHEAD_KEY,
+            GB_PALETTE_KEY, GB_POWER_ON_RANDOM_KEY, GB_PREFER_CGB_KEY, GB_RTC_KEY,
+            GB_RUN_AHEAD_KEY,
         };
 
         let desktop = DesktopOptions::default();
@@ -1485,6 +1504,7 @@ mod tests {
                 GB_PREFER_CGB_KEY,
                 GB_BOOT_MODE_KEY,
                 GB_POWER_ON_RANDOM_KEY,
+                GB_RTC_KEY,
             ] {
                 assert!(row(key).takes_effect_on_load, "{key}");
                 assert_eq!(row(key).category.as_deref(), Some("general"), "{key}");

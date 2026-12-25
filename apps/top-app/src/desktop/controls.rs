@@ -305,13 +305,14 @@ const fn input_layout(family: top_content::Family) -> Layout {
         | top_content::Family::Sc3000 => Layout::MasterSystem,
         top_content::Family::GameGear => Layout::GameGear,
         top_content::Family::NeoGeoCd => Layout::NeoGeoCd,
+        top_content::Family::Pcfx => Layout::PcFx,
         top_content::Family::NeoGeo => Layout::NeoGeo,
         top_content::Family::Atari2600 => Layout::Atari2600,
         top_content::Family::Atari7800 => Layout::Atari7800,
         top_content::Family::NeoGeoPocket | top_content::Family::NeoGeoPocketColor => {
             Layout::NeoGeoPocket
         }
-        top_content::Family::Snes => Layout::Snes,
+        top_content::Family::Snes | top_content::Family::Tdo => Layout::Snes,
         top_content::Family::PcEngine | top_content::Family::SuperGrafx => Layout::PcEngine,
         top_content::Family::Nes | top_content::Family::Fds => Layout::Nes,
         // Borrowed. A family without a layout here declares its ports, so its
@@ -506,6 +507,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         (self.game.is_some() && self.session.front() != super::session_flow::Front::Game)
             || self.settings_window.is_open()
             || self.tdo_nvram.is_open()
+            || self.jag_saves.is_open()
             || self.vdp_viewers.editing_palette()
             || self.import.is_some()
             || self.disc_search.is_some()
@@ -531,6 +533,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn host_overlay_open(&self) -> bool {
         self.settings_window.is_open()
             || self.tdo_nvram.is_open()
+            || self.jag_saves.is_open()
+            || self.memory_cards.window.is_open()
+            || self.hack_browser.is_some()
             || self.vdp_viewers.editing_palette()
             || self.import.is_some()
             || self.disc_search.is_some()
@@ -1068,7 +1073,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return Some(System::JaguarCd);
         }
         if crate::launch::pcfx::game_key(key) {
-            return Some(System::PcFx);
+            return Some(System::Pcfx);
         }
         if crate::launch::psx::game_key(key) {
             return Some(System::Psx);

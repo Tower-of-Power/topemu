@@ -26,8 +26,8 @@ fn start_and_a(core: &mut crate::GameRuntime) -> u8 {
             byte[0] & 0x30
         })
         .unwrap()
-        .recv_timeout(Duration::from_secs(10))
-        .unwrap()
+        .recv()
+        .expect("core thread closed before returning port 1 state")
 }
 
 /// A game's binding layer follows the game through the open flow

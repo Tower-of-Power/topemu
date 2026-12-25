@@ -46,6 +46,7 @@ const RATE: Ratio = Ratio {
 };
 const SEATS: usize = LynxSeat::ALL.len();
 const GRID_BG: u32 = 0x0010_1418;
+const CLAIM_CHEATS: &str = "Cheats are machine-altering and refused under Atari Lynx claims.";
 
 /// Option key selecting which `ComLynx` seat drives stereo audio output.
 /// Accepts `"a"`..=`"h"` or `"next"` to cycle to the next active seat.
@@ -618,14 +619,13 @@ impl LynxLinkSession {
     }
 
     /// # Errors
-    /// Requires a qualified cold boot on every seat.
+    /// Refuses active cheats or requires a qualified cold boot on every seat.
     pub fn enter_integrity_claim(&mut self, claim: IntegrityClaim) -> Result<(), DebugError> {
+        if self.seats.iter().any(|seat| !seat.patches.is_empty()) {
+            return Err(DebugError::IntegrityOption(CLAIM_CHEATS));
+        }
         self.gate.check_entry(self.cut().edge)?;
-        if self
-            .seats
-            .iter()
-            .any(|seat| !seat.stock || seat.informed || !seat.patches.is_empty())
-        {
+        if self.seats.iter().any(|seat| !seat.stock || seat.informed) {
             return Err(DebugError::Refused);
         }
         self.gate.enter(claim);
@@ -1990,5 +1990,62 @@ mod tests {
         assert_eq!(baseline.digests, cycled.digests);
         assert_eq!(sink_a.0, baseline.digests(LynxSeat::A).unwrap().aud1);
         assert_eq!(sink_c.0, cycled.digests(LynxSeat::C).unwrap().aud1);
+    }
+
+    #[test]
+    fn lynx_link_claims_refuse_active_cheats_on_entry_and_while_held() {
+        let image = fixture();
+        let sha256 = Sha256::digest(&image).into();
+        let cart = resolve(&image, ResolveOptions::default()).unwrap();
+        let make = || {
+            let boots = (0..2).map(|_| LynxLinkSeatBoot {
+                cart: &cart,
+                image_sha256: sha256,
+                config: LynxConfig::default(),
+                boot: None,
+                initial: LynxInitialSaves::default(),
+            });
+            LynxLinkSession::boot(boots, LynxSeat::A, None, NonZeroU64::MIN).unwrap()
+        };
+        let patch = top_cheats::Patch::RamByte {
+            address: 0xfe00,
+            value: 1,
+        };
+        for claim in [
+            IntegrityClaim::Hardcore,
+            IntegrityClaim::Ranked,
+            IntegrityClaim::Verify,
+        ] {
+            // Active cheat on any seat refuses entry with the named IntegrityOption.
+            let mut cheated = make();
+            cheated
+                .set_patches(LynxSeat::B, top_cheats::Patches::from_patches([patch]))
+                .unwrap();
+            assert_eq!(
+                cheated.enter_integrity_claim(claim),
+                Err(DebugError::IntegrityOption(CLAIM_CHEATS))
+            );
+            assert_eq!(cheated.active_integrity_claim(), None);
+
+            // Clearing the cheat leaves the timeline tainted and refuses entry.
+            cheated
+                .set_patches(LynxSeat::B, top_cheats::Patches::new())
+                .unwrap();
+            assert_eq!(
+                cheated.enter_integrity_claim(claim),
+                Err(DebugError::IntegrityRequiresColdBoot)
+            );
+            assert_eq!(cheated.active_integrity_claim(), None);
+
+            // Enabling a cheat while the claim is held is refused without dropping the claim.
+            let mut held = make();
+            held.gate.enter(claim);
+            assert_eq!(
+                held.set_patches(LynxSeat::B, top_cheats::Patches::from_patches([patch])),
+                Err(DebugError::Refused)
+            );
+            assert!(held.seats[LynxSeat::B.index()].patches.is_empty());
+            assert_eq!(held.active_integrity_claim(), Some(claim));
+        }
     }
 }

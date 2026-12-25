@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Starting a console of a declared family (ADR-0064 §2.5).
+//!
+//! A host resolves an entry of its library to [`Content`] and asks the family
+//! to prepare it. The family reads its settings and its firmware, checks
+//! everything, and gives back a [`FamilyStart`] that starts any number of
+//! times. What fails goes up as a typed [`StartError`]: the words for a player
+//! are the host's.
+//!
+//! No text here has a path of the player's.
+
+use std::{
+    error::Error,
+    fmt, io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use top_content::{
+    ContentId, Family, MediumId, Profile,
+    firmware::{Folder, Slot},
+};
+use top_host_api::CoreSession;
+
+use crate::{
+    BoxClock, FrameReceiver, Runtime, RuntimeOptions, config::Config, save_media::SaveFolder,
+};
+
+pub struct StartRequest<'a> {
+    pub config: &'a Config,
+    /// The settings key of the entry (ADR-0066 §2.4).
+    pub key: &'a str,
+    pub content: &'a Content,
+    /// Folder of the firmware files. A choice of the player is in `config`.
+    pub firmware: &'a Path,
+}
+
+/// What the entry and its settings resolved to (ADR-0066).
+#[derive(Clone, Debug)]
+pub struct Content {
+    pub id: ContentId,
+    /// One for each `id.media`, in that order. May be empty.
+    pub media: Vec<Medium>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Medium {
+    /// One run of bytes, such as a cartridge.
+    Bytes(Arc<[u8]>),
+}
+
+impl Content {
+    #[must_use]
+    pub fn new(profile: Profile, media: impl IntoIterator<Item = (MediumId, Medium)>) -> Self {
+        let (ids, media) = media.into_iter().unzip();
+        let id = ContentId {
+            profile,
+            media: ids,
+        };
+        Self { id, media }
+    }
+
+    /// The medium in the place `role` of the machine.
+    #[must_use]
+    pub fn medium(&self, role: &str) -> Option<&Medium> {
+        let place = self.id.media.iter().position(|medium| medium.role == role);
+        self.media.get(place?)
+    }
+}
+
+/// A console ready to start, any number of times.
+pub trait FamilyStart: Send + Sync {
+    /// The session alone: a trial start, a tool, a test.
+    ///
+    /// # Errors
+    /// Reports what the machine refuses.
+    fn session(&self) -> io::Result<Box<dyn CoreSession>>;
+
+    /// Start the runtime, paused.
+    ///
+    /// # Errors
+    /// Reports what [`Self::session`] does, and the errors of
+    /// [`Runtime::spawn_with`].
+    fn spawn(
+        &self,
+        clock: BoxClock,
+        saves: Option<SaveFolder>,
+        options: RuntimeOptions,
+    ) -> io::Result<(Runtime, FrameReceiver)>;
+
+    /// A fixed-size save file in the saves folder whose length should be
+    /// checked before starting (ADR-0070 B4).
+    ///
+    /// # Errors
+    /// Reports an error computing the file name.
+    fn expected_save(&self) -> io::Result<Option<(String, usize)>> {
+        Ok(None)
+    }
+
+    /// For logs and the status line.
+    fn facts(&self) -> StartFacts;
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct StartFacts {
+    /// The console the player chose, when the family has more than one.
+    pub model: Option<&'static str>,
+    /// The firmware in use, with the file of each slot.
+    pub firmware: Vec<(Slot, PathBuf)>,
+}
+
+/// Why a family does not start its content.
+#[derive(Debug)]
+pub enum StartError {
+    Firmware(FirmwareError),
+    /// The console has no place for the medium in this role.
+    NoSlot {
+        role: String,
+    },
+    /// A typed error of the family about its content.
+    Content(Box<dyn Error + Send + Sync>),
+    Start(io::Error),
+}
+
+impl fmt::Display for StartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Firmware(error) => error.fmt(f),
+            Self::NoSlot { role } => write!(f, "The console has no slot {role}"),
+            Self::Content(error) => error.fmt(f),
+            Self::Start(error) => error.fmt(f),
+        }
+    }
+}
+
+// The text has the cause, so `source` does not repeat it.
+impl Error for StartError {}
+
+/// One firmware image a console needs. It is named by its slot, its length and
+/// its digest, and never by a file.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Image {
+    pub slot: Slot,
+    pub len: u64,
+    pub sha1: &'static str,
+}
+
+impl fmt::Display for Image {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (slot, len, sha1) = (self.slot.key(), self.len, self.sha1);
+        write!(f, "{slot} ({len} bytes, SHA-1 {sha1})")
+    }
+}
+
+/// Why a family has not the firmware it needs.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FirmwareError {
+    pub family: Family,
+    pub fault: FirmwareFault,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FirmwareFault {
+    /// These images were not found.
+    Missing(Vec<Image>),
+    /// The file chosen for a slot is not its image, or cannot be read.
+    Unusable { image: Image, detail: String },
+}
+
+impl fmt::Display for FirmwareError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let family = self.family.label();
+        match &self.fault {
+            FirmwareFault::Missing(images) => {
+                write!(f, "Missing {family} firmware:")?;
+                images.iter().try_for_each(|image| write!(f, " {image}"))
+            }
+            FirmwareFault::Unusable { image, detail } => {
+                write!(f, "Unusable {family} firmware: {image}: {detail}")
+            }
+        }
+    }
+}
+
+impl Error for FirmwareError {}
+
+impl From<FirmwareError> for StartError {
+    fn from(error: FirmwareError) -> Self {
+        Self::Firmware(error)
+    }
+}
+
+impl StartRequest<'_> {
+    /// A setting: the game's own value before the value for all games.
+    #[must_use]
+    pub fn option(&self, name: &str) -> Option<&str> {
+        self.config
+            .game_options
+            .get(self.key)
+            .and_then(|game| game.get(name))
+            .or_else(|| self.config.options.get(name))
+            .map(String::as_str)
+    }
+
+    /// Read the images a console needs, in their order: the file the player
+    /// chose for a slot, or else the one in the firmware folder.
+    ///
+    /// # Errors
+    /// Lists every image that is missing, or says why a chosen file is refused.
+    pub fn read_firmware(
+        &self,
+        family: Family,
+        images: &[Image],
+    ) -> Result<Vec<(Vec<u8>, PathBuf)>, FirmwareError> {
+        let refuse = |fault| FirmwareError { family, fault };
+        let folder = Folder::scan(self.firmware).unwrap_or_default();
+        let mut missing = Vec::new();
+        let mut found = Vec::new();
+        for &image in images {
+            let Some(path) = chosen(self.config, image.slot)
+                .or_else(|| folder.detected(image.slot).map(|dump| dump.path.clone()))
+            else {
+                missing.push(image);
+                continue;
+            };
+            let bytes = image.slot.read(&path).map_err(|error| {
+                refuse(FirmwareFault::Unusable {
+                    image,
+                    detail: error.to_string(),
+                })
+            })?;
+            found.push((bytes, path));
+        }
+        if missing.is_empty() {
+            Ok(found)
+        } else {
+            Err(refuse(FirmwareFault::Missing(missing)))
+        }
+    }
+}
+
+/// The file the player chose for a slot.
+fn chosen(config: &Config, slot: Slot) -> Option<PathBuf> {
+    let path = config.bios.get(slot.key())?.as_str()?;
+    (!path.is_empty()).then(|| path.into())
+}

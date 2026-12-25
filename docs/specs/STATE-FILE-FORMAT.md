@@ -609,11 +609,18 @@ bit 6 and DL from bit 5. Positional 32X images bind epochs **42** (legacy),
 32X CD advances to `0x3243_440a`. No migration is supplied for this
 pre-release change.
 
+SH2 v7 adds field 59 (`left_power_on_reset`), recording whether the chip has
+left its power-on reset so `warm_restart_vectors` selects vectors 8 and 12 on
+subsequent external resets without relying on power-on reset being edge 1.
+Positional 32X images bind epochs **47** (legacy), **48** (grid), **49**
+(peer), **50** (cooperative) and **51** (PRO cart), and 32X CD advances to
+`0x3243_440b`. No migration is supplied for this pre-release change.
+
 Z80 and VDP DMA reads of the 32X PWM registers (`$A15130–$A15139`) now cross
 to the PWM device in serial mode instead of returning zero. Field layouts are
-unchanged. Positional 32X images advance to epochs **47** (legacy), **48**
-(grid), **49** (peer), **50** (cooperative) and **51** (PRO cart), and 32X CD
-advances to `0x3243_440b`.
+unchanged. Positional 32X images advance to epochs **52** (legacy), **53**
+(grid), **54** (peer), **55** (cooperative) and **56** (PRO cart), and 32X CD
+advances to `0x3243_440c`.
 
 Front-panel media inputs are admitted only at the current exclusive cut.
 `CdSwapMovie` records admitted tray and disc-index events in cut/order with

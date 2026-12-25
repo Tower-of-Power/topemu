@@ -237,6 +237,48 @@ fn lynx_claim_refuses_cheats_and_debug_write() {
 }
 
 #[test]
+fn lynx_claims_refuse_active_cheats_on_entry_and_while_held() {
+    let patch = top_cheats::Patch::RamByte {
+        address: 0xfe00,
+        value: 1,
+    };
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        // Active cheat refuses entry with the named IntegrityOption before cold-boot taint.
+        let mut cheated = session(TIMER_PROGRAM);
+        cheated
+            .set_patches(top_cheats::Patches::from_patches([patch]))
+            .unwrap();
+        assert_eq!(
+            cheated.enter_integrity_claim(claim),
+            Err(DebugError::IntegrityOption(CLAIM_CHEATS))
+        );
+        assert_eq!(cheated.active_integrity_claim(), None);
+
+        // Clearing the cheat leaves the timeline tainted and refuses entry.
+        cheated.set_patches(top_cheats::Patches::new()).unwrap();
+        assert_eq!(
+            cheated.enter_integrity_claim(claim),
+            Err(DebugError::IntegrityRequiresColdBoot)
+        );
+        assert_eq!(cheated.active_integrity_claim(), None);
+
+        // Enabling a cheat while the claim is held is refused without dropping the claim.
+        let mut held = session(TIMER_PROGRAM);
+        held.gate.enter(claim);
+        assert_eq!(
+            held.set_patches(top_cheats::Patches::from_patches([patch])),
+            Err(DebugError::Refused)
+        );
+        assert!(held.cheats().is_empty());
+        assert_eq!(held.active_integrity_claim(), Some(claim));
+    }
+}
+
+#[test]
 fn lynx_claim_refuses_user_load_and_rewind() {
     let mut session = claimed();
     let saved = session.save_bytes(StateContext::File).unwrap();

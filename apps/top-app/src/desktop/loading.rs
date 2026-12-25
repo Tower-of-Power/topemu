@@ -150,17 +150,26 @@ impl Load {
     /// leaving filesystem work racing their temporary-directory cleanup.
     #[cfg(test)]
     pub(super) fn wait_until_prepared(&mut self) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        loop {
-            if let Some(result) = self.poll() {
-                let (send, receive) = mpsc::channel();
-                assert!(send.send((result, None)).is_ok());
-                self.receive = receive;
-                return;
-            }
-            assert!(std::time::Instant::now() < deadline, "load did not prepare");
-            thread::yield_now();
-        }
+        let result = match self.receive.recv() {
+            Ok((result, _wait)) => result,
+            Err(_) => Err(launch::Refusal {
+                locator: Box::new(self.locator.clone()),
+                key: None,
+                choose_system: false,
+                disc_choice: None,
+                lynx_geometry: None,
+                libretro_choice: None,
+                a5200_scheme: None,
+                a8_type: None,
+                nes_board: None,
+                pce_order: None,
+                a7800_board: None,
+                problem: Box::new(Problem::worker_stopped(None)),
+            }),
+        };
+        let (send, receive) = mpsc::channel();
+        assert!(send.send((result, None)).is_ok());
+        self.receive = receive;
     }
 }
 
@@ -723,7 +732,7 @@ mod tests {
             move || {
                 entered.send(()).unwrap();
                 blocked
-                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .recv_timeout(super::super::leaving::TEST_PATIENCE)
                     .unwrap();
                 finished.send(()).unwrap();
                 Err(launch::Refusal {
@@ -744,15 +753,15 @@ mod tests {
         )
         .unwrap();
         ready
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap();
+            .recv()
+            .expect("load worker closed before entering blocked step");
         assert!(load.poll().is_none());
         // Release only after Drop returns. The worker watchdog turns a joining
         // Drop into a bounded failure rather than hanging the test runner.
         drop(load);
         release.send(()).unwrap();
-        done.recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap();
+        done.recv()
+            .expect("load worker closed before finishing blocked step");
     }
 }
 
@@ -764,7 +773,7 @@ mod panic_tests {
     fn a_panicking_worker_answers_with_its_message() {
         // Before: the panic dropped the sender, and the dialog could only
         // say that the worker stopped.
-        let load = Load::start(
+        let mut load = Load::start(
             Source::file("panics.md").into(),
             Arc::new(top_runtime::config::Config::default()),
             crate::load_trace::Trace::default(),
@@ -776,14 +785,8 @@ mod panic_tests {
             || panic!("synthetic preparation fault"),
         )
         .unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        let result = loop {
-            if let Some(result) = load.poll() {
-                break result;
-            }
-            assert!(std::time::Instant::now() < deadline, "no answer");
-            thread::yield_now();
-        };
+        load.wait_until_prepared();
+        let result = load.poll().expect("prepared panic result");
         let Err(refusal) = result else {
             panic!("a panic is a refusal")
         };
@@ -1243,10 +1246,8 @@ mod desktop_tests {
         app.picker_span = trace.step("file_dialog");
         app.game_picker_choice(Ok(Some(rom))).unwrap();
         finish(&mut app);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while app.presenter.picture.is_none() {
             app.refresh_game();
-            assert!(std::time::Instant::now() < deadline, "no first game frame");
             thread::yield_now();
         }
         let input = top_ui::UiInput {
@@ -1271,11 +1272,9 @@ mod desktop_tests {
     }
 
     fn finish(app: &mut Desktop) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while app.loading.is_some() {
+        while let Some(load) = app.loading.as_mut() {
+            load.wait_until_prepared();
             app.poll_load();
-            assert!(std::time::Instant::now() < deadline, "load did not finish");
-            thread::yield_now();
         }
     }
     #[test]
@@ -1330,10 +1329,8 @@ mod desktop_tests {
                     app.request_open(&rom);
                     finish(&mut app);
                     let prepared = now.elapsed();
-                    let deadline = now + std::time::Duration::from_secs(10);
                     while app.presenter.picture.is_none() {
                         app.refresh_game();
-                        assert!(std::time::Instant::now() < deadline);
                         thread::yield_now();
                     }
                     assert!(

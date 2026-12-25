@@ -14,6 +14,7 @@ use top_core::{
 use top_host_api::{
     HostEvent, HostEventKind, Time,
     clock::{ClockChoice, ClockSource, ClockStart, HostInstant},
+    gb::{ServiceAnswer, ServiceData, ServiceEvent},
 };
 use top_session::{
     gb::CartClock,
@@ -29,7 +30,10 @@ use crate::{
     gb_quad::{LinkedGbQuad, desk_input},
     launch::gb::{
         BOOT_ROM, CARTRIDGE, GbMedia, ReplayLaunchError, SAVE,
-        link::{AMBIENT_LIGHT, DMG07, INFRARED, SERIAL, from_pair_movie, from_quad_movie},
+        link::{
+            AMBIENT_LIGHT, DMG07, INFRARED, MOBILE_MEMORY, SERIAL, from_pair_movie,
+            from_quad_movie, holds_service_data,
+        },
     },
     session::linked_gb,
 };
@@ -205,6 +209,8 @@ fn gb_pair_movie_replays_both_consoles_and_checks_mutants() {
     let whole = rebuild_movie(&movie, &[0, 1, 2, 3, 4, 5]);
     assert_eq!(replay_pair(&whole, files).0, REPRODUCED);
 
+    assert!(!holds_service_data(&movie.manifest));
+
     // Another link and another save are named.
     let apart = GbPairOptions {
         serial: SerialTopology::Disconnected,
@@ -327,17 +333,134 @@ fn gb_pair_refuses_a_movie_that_would_miss_something() {
     let seats = [&plain, &battery].map(|rom| handover(rom));
     let pair = couple(seats, GbPairOptions::default());
     assert_eq!(refused(pair), MovieRefusal::CannotRecord);
-    // No event holds what the service of the adapter answers.
-    let options = GbPairOptions {
-        serial: SerialTopology::MobileAdapter(GbSeat::A),
-        mobile: Fitting {
-            adapter: Adapter::Blue,
-            phone: Phone::NoService,
-        },
-        ..GbPairOptions::default()
-    };
-    let pair = couple([&plain, &plain].map(|rom| handover(rom)), options);
+    // No event holds the words of a telephone line.
+    let mut pair = couple([&plain, &plain].map(|rom| handover(rom)), ONLINE);
+    pair.connect_line().unwrap();
     assert_eq!(refused(pair), MovieRefusal::CannotRecord);
+}
+
+const ONLINE: GbPairOptions = GbPairOptions {
+    serial: SerialTopology::MobileAdapter(GbSeat::A),
+    infrared: IrRoute::Disconnected,
+    ambient_light: false,
+    mobile: Fitting {
+        adapter: Adapter::Yellow,
+        phone: Phone::Service,
+    },
+};
+
+/// Open a session with the adapter, dial, log in, connect to a server and send
+/// `hi`. Every byte that comes back and is not idle goes to `$C000` and up.
+fn online_program() -> Vec<u8> {
+    let login = [2, b'm', b'e', 3, b'k', b'e', b'y', 0, 0, 0, 0, 0, 0, 0, 0];
+    let mut script = Vec::new();
+    for (command, data) in [
+        (0x10, &b"NINTENDO"[..]),
+        (0x12, b"\0#9677"),
+        (0x21, &login),
+        (0x23, &[192, 0, 2, 6, 0, 80]),
+        (0x15, b"\0hi"),
+    ] {
+        let body = [&[command, 0, 0, u8::try_from(data.len()).unwrap()], data].concat();
+        let sum = body.iter().map(|&byte| u16::from(byte)).sum::<u16>();
+        script.extend([0x99, 0x66]);
+        script.extend(body);
+        script.extend(sum.to_be_bytes());
+        script.extend([0x80, 0]);
+        script.extend([0x4b; 700]); // Idle while the service thinks.
+    }
+    let [low, high] = u16::try_from(script.len()).unwrap().to_le_bytes();
+    let mut program = vec![
+        0x21, 0x00, 0xc0, // LD HL,$C000
+        0x11, 0x00, 0x02, // LD DE,$0200
+        0x01, low, high, // LD BC,length
+        0x1a, 0x13, // LD A,(DE); INC DE
+        0xe0, 0x01, 0x3e, 0x83, 0xe0, 0x02, // Send A at the fast rate.
+        0xf0, 0x02, 0xcb, 0x7f, 0x20, 0xfa, // Until the end.
+        0xf0, 0x01, 0xfe, 0xd2, // LDH A,(SB); CP $D2
+        0x28, 0x01, 0x22, // JR Z past LD (HL+),A
+        0x0b, 0x78, 0xb1, // DEC BC; LD A,B; OR C
+        0x20, 0xe6, // JR NZ to LD A,(DE)
+        0x18, 0xfe,
+    ];
+    program.resize(0x200 - 0x150, 0);
+    program.extend(script);
+    program
+}
+
+#[test]
+fn gb_pair_movie_replays_the_answers_of_a_phone_service() {
+    let first = rom(0, 0, 0x80, &online_program());
+    let second = rom(0, 0, 0, &[0x18, 0xfe]);
+    let files = [media(&first), media(&second)];
+    let open = |memory| {
+        let config = GbConfig::cgb_handover();
+        let console = System::gb_power_on(config, first[..].into(), None, NonZeroU64::MIN);
+        let seats = [console.unwrap(), handover(&second)];
+        let mut system =
+            System::<GbPair>::gb_pair_from_seats(seats, ONLINE, NonZeroU64::MIN).unwrap();
+        system.gb_pair_load_mobile_memory([memory; 256]).unwrap();
+        linked_gb(GbPairSession::from_gb_pair_system(system))
+    };
+    let tell = |seat, ticket, answer| HostEvent {
+        at: None,
+        kind: HostEventKind::GbMobileService {
+            seat,
+            event: ServiceEvent::Answer { ticket, answer },
+        },
+    };
+    let clock = VirtualClock::default();
+    let record = |heard: &[u8]| {
+        let mut recorder = rig(&clock, open(7), None);
+        recorder.record();
+        let answers = [
+            ServiceAnswer::Connected,
+            ServiceAnswer::LoggedIn {
+                address: [10, 0, 0, 7],
+                dns: [[10, 0, 0, 1], [10, 0, 0, 2]],
+            },
+            ServiceAnswer::Connected,
+            ServiceAnswer::Data(ServiceData::new(heard).unwrap()),
+        ];
+        for (ticket, answer) in (1..).zip(answers) {
+            // The adapter refuses an answer that it does not wait for yet.
+            let asked = (0..20).any(|_| {
+                recorder.run(1);
+                let wrong = Command::Input(tell(1, ticket, answer.clone()));
+                assert!(recorder.driver.command(wrong).is_err());
+                let event = Command::Input(tell(0, ticket, answer.clone()));
+                recorder.driver.command(event).is_ok()
+            });
+            assert!(asked, "no request {ticket}");
+        }
+        recorder.run(5);
+        (state(&mut recorder), recorder.stop())
+    };
+    let (end, movie) = record(b"ok");
+    assert_eq!(movie.log.records().len(), 4);
+    assert_ne!(record(b"no").0, end);
+
+    assert!(holds_service_data(&movie.manifest));
+    let [a, b] = consoles(&movie) else {
+        panic!("a pair has two consoles");
+    };
+    assert_eq!(a.durable[0].role, MOBILE_MEMORY);
+    assert_eq!(a.durable[0].bytes, [7; 256]);
+    assert!(b.durable.is_empty());
+
+    assert_eq!(replay_pair(&movie, files), (REPRODUCED, end));
+    for order in dropped(&movie) {
+        let (event, _) = replay_pair(&rebuild_movie(&movie, &order), files);
+        assert!(
+            matches!(event, MovieEvent::Refused { .. } | MovieEvent::Diverged(_)),
+            "{order:?}: {event:?}"
+        );
+    }
+    let mut other = rig(&clock, open(8), None);
+    assert_eq!(
+        refusal(other.play(&movie)),
+        MovieRefusal::Mismatch(Mismatch::Durable(MOBILE_MEMORY.into()))
+    );
 }
 
 /// Consoles in the first and third place, the third with a battery save.

@@ -196,6 +196,15 @@ impl Raster {
         self.buffers[pass.bank as usize].get(word).copied()
     }
 
+    /// The palette and the line buffer that `pass` draws into, for several
+    /// writes at one edge. [`Self::write_pass`] has the rules for the token.
+    pub(crate) fn pass_line(&mut self, pass: Pass, at: u64) -> Option<(&[u16; 256], &mut [u16])> {
+        if self.pass() != Some(pass) || at < pass.start {
+            return None;
+        }
+        Some((&self.clut, &mut self.buffers[pass.bank as usize]))
+    }
+
     /// Commit an OP write at its effect edge after calling `tick` for every
     /// due VCLK edge. The next HDB revokes the old token before tied effects.
     /// The caller can supply one native word or an RGB24 pair. A pair that

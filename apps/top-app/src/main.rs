@@ -6,6 +6,7 @@ mod bios;
 mod desktop;
 mod diagnostic_log;
 mod disc_target;
+mod family;
 mod folders;
 mod games_index;
 mod headless;

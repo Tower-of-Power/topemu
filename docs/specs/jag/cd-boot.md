@@ -11,7 +11,7 @@ Behaviour spec written under the clean-room policy
 expansion ROM, what a disc finds installed, and the machine state in which its boot track is entered.
 
 - System / chip: `jag` / CD expansion ROM, 68000 side
-- Status: draft
+- Status: J7 and J8 are implemented in [firmware/jag-open-cd](../../../firmware/jag-open-cd/README.md) and embedded in `crates/top-core/src/jag/open_cd.rs` (issue #2338). Host firmware-class selection (`Expansion`) is a separate follow-up.
 - Provenance: the author read original vendor source \[2\] \[3\] \[4\], one emulator \[5\], and a short part
   of the installed CD boot code as disassembly. Whoever read them may also write
   the CD ROM, and copies nothing from \[2\] to \[5\]. The implementer needs this file, the
