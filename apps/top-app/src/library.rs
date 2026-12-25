@@ -136,10 +136,8 @@ pub(crate) fn is_music_path(path: &Path) -> bool {
 
 impl Listed {
     pub fn title(&self) -> String {
-        if (matches!(
-            self.disc,
-            Some(ListedDisc::MegaLd | ListedDisc::PceLd | ListedDisc::Tdo)
-        ) || is_music_path(&self.source.path))
+        if (matches!(self.disc, Some(ListedDisc::MegaLd | ListedDisc::PceLd))
+            || is_music_path(&self.source.path))
             && let Some(title) = &self.details.header_name
         {
             return title.clone();
@@ -361,7 +359,7 @@ fn inspect_disc(
             game.candidate = candidates.iter().find_map(disc_system);
         }
         if game.disc == Some(ListedDisc::Tdo) {
-            game.details.header_name = crate::launch::tdo::opera_title(evidence);
+            game.details.header_name = crate::launch::tdo::opera_volume_name(evidence);
         }
         if game.disc != Some(ListedDisc::MegaCd) {
             return Ok(game.disc.map(|_| game));
