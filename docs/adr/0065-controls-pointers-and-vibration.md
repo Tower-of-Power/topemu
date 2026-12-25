@@ -797,8 +797,8 @@ Nothing here depends on their order except where the list above says so.
   | Family | What it waits for |
   | --- | --- |
   | Atari 5200 | Nothing: done |
-  | Atari 2600, for the paddles | Step 10 of ADR-0042, the port device as a host event. Its container row is done |
-  | 3DO | Step 10 of ADR-0042 and its profile tag on main, then its row of step 12 there |
+  | Atari 2600, for the paddles | Nothing. The port device is a host event since step 10 of ADR-0042, and a movie with paddles plugged in during play replays. Its paddles are not on the declared controls yet |
+  | 3DO | Its profile tag on main, then its row of step 12 of ADR-0042 |
 
 - **Left from step 9:** the recorded movie where a pak goes out and in is one of a
   test machine. A Nintendo 64 movie waits until that family is on the container.
