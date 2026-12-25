@@ -10,7 +10,7 @@ use crate::{
 };
 use std::cell::Cell;
 use top_cheats::{Patch, Patches, Support};
-use top_host_api::{Time, WorkspaceCommand};
+use top_host_api::{StateContext, StateSink, StateSource, Time, WorkspaceCommand};
 
 fn game_boy() -> GbDesktop {
     let rom = synthetic_rom("REWINDTEST", 0x80, false, 0x03, 0x02);
@@ -262,6 +262,15 @@ fn a_game_boy_with_slow_captures_keeps_every_second_field() {
     assert_eq!(driver.status.rewind_storage.0, 243);
 }
 
+struct Bytes(Vec<u8>);
+
+impl StateSink for Bytes {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+        self.0.extend_from_slice(bytes);
+        Ok(())
+    }
+}
+
 fn cut_and_state(driver: &mut Driver<'_>) -> (Time, u64) {
     let state = match driver.session.mld() {
         Some(mld) => mld.checkpoint().unwrap().state,
@@ -307,12 +316,15 @@ fn assert_leads_back<S: RuntimeSession + 'static>(create: fn() -> S) {
 
     // The same after a load in the middle of the history.
     driver.command(Command::RunField).unwrap();
-    let label = "slot".into();
-    let Reply::State(slot) = driver.command(Command::Save { label }).unwrap() else {
-        panic!("a save did not return bytes")
-    };
+    let mut saved = Bytes(Vec::new());
+    let core = driver.session.core();
+    core.save_state(StateContext::File, &mut saved).unwrap();
     run_fields(&mut driver);
-    driver.command(Command::Load(slot)).unwrap();
+    // The slot of a player is refused for the Mega LD, so load without one.
+    let source = StateSource::Bytes(&saved.0);
+    let core = driver.session.core();
+    core.load_state(StateContext::File, source).unwrap();
+    driver.after_load();
     assert_eq!(cut_and_state(&mut driver), seen[6]);
     assert_eq!(driver.status.rewind_fields, 0);
     driver.command(Command::RunField).unwrap();
