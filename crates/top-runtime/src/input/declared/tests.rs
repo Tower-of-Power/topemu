@@ -742,6 +742,9 @@ fn other_settings_are_not_declared_rows() {
         ("input.plain.0.vibration", "101"),
         ("input.plain.0.vibration", "-1"),
         ("input.plain.0.vibration", r#"{"Key":4}"#),
+        ("input.plain.0.layout", "other"),
+        ("input.plain.0.typing", "other"),
+        ("input.plain.0.picker", "not-json"),
         ("input.plain.0.fire", "nonsense"),
         ("input.plain.0.fire", r#"{"Later":1}"#),
         ("audio.plain.0.fire", r#"{"Key":4}"#),
@@ -749,6 +752,32 @@ fn other_settings_are_not_declared_rows() {
         assert!(!bindings.read(key, value), "{key} = {value}");
     }
     assert_eq!(bindings, DeclaredBindings::default());
+}
+
+#[test]
+fn key_settings_read_back_and_stay_out_of_control_rows() {
+    let mut bindings = DeclaredBindings::default();
+    let console = DevicePath::CONSOLE;
+    assert_eq!(layout_key(console, "kbd"), "input.kbd.console.layout");
+    assert_eq!(typing_key(console, "kbd"), "input.kbd.console.typing");
+    assert_eq!(picker_key(PORT, "pad"), "input.pad.0.picker");
+    assert!(bindings.read(&layout_key(console, "kbd"), "character"));
+    assert!(bindings.read(&typing_key(console, "kbd"), "start"));
+    assert!(bindings.read(&picker_key(PORT, "pad"), r#"{"Gamepad":[0,"R3"]}"#));
+    assert!(bindings.read(&picker_key(DevicePath::port(1), "pad"), "null"));
+    assert_eq!(bindings.key_layout(console, "kbd"), KeyLayout::Character);
+    assert_eq!(bindings.key_layout(PORT, "pad"), KeyLayout::Position);
+    assert_eq!(bindings.typing_start(console, "kbd"), TypingStart::Start);
+    assert_eq!(bindings.typing_start(PORT, "pad"), TypingStart::Menu);
+    assert_eq!(
+        bindings.picker(PORT, "pad"),
+        Some(Some(Control::Gamepad(0, Button::R3)))
+    );
+    assert_eq!(bindings.picker(DevicePath::port(1), "pad"), Some(None));
+    assert_eq!(bindings.picker(DevicePath::port(2), "pad"), None);
+    assert_eq!(bindings.row(console, "kbd", "layout"), None);
+    assert_eq!(bindings.row(console, "kbd", "typing"), None);
+    assert_eq!(bindings.row(PORT, "pad", "picker"), None);
 }
 
 #[test]
@@ -981,7 +1010,7 @@ fn a_recorded_travel_belongs_to_one_stick() {
     assert!(bindings.read(&calibration_key(1, Side::Left), record));
     assert!(!bindings.read(&calibration_key(1, Side::Right), "junk"));
     assert!(!bindings.read("stick.9.left.calibration", record));
-    let shape = |slot, stick| bindings.1.of(slot, stick).shape([16_000, 0], 0)[0];
+    let shape = |slot, stick| bindings.calibrations.of(slot, stick).shape([16_000, 0], 0)[0];
     assert!((shape(1, Side::Left) - 1.0).abs() < 1e-3);
     assert!(shape(1, Side::Right) < 0.5 && shape(0, Side::Left) < 0.5);
 }

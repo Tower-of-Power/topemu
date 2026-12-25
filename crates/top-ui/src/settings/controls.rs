@@ -14,18 +14,20 @@
 //! lights the row of the last control pressed. The cards' model lives in
 //! [`controls_model`](super::controls_model), shared with the living room.
 use egui::{
-    Align, Align2, Button, Color32, CornerRadius, Event, FontId, Layout, RichText, Role, Sense,
-    Stroke, StrokeKind, TextWrapMode, Ui, WidgetInfo, WidgetText, accesskit, accesskit::Live, pos2,
-    vec2,
+    Align, Align2, Button, Color32, CornerRadius, Event, FontId, Layout, Rect, RichText, Role,
+    ScrollArea, Sense, Stroke, StrokeKind, TextWrapMode, Ui, WidgetInfo, WidgetText, accesskit,
+    accesskit::Live, pos2, vec2,
 };
 use std::fmt::Write as _;
+use top_host_api::{DeviceKeys, keys::KeySize};
 
 use super::controls_model::{
     Conflict, ConflictChoice, GuidedSetup, GuidedStep, HowToUse, PeripheralChoice, PlayerCard,
     glyph_family, player_title,
 };
 use super::{SettingsEdit, Vibration, VibrationEdit, focus_ring, keep_in_view, vibration::Held};
-use crate::design::{self, Tone, text};
+use crate::design::{self, Tone, radius, space, text};
+use crate::keypad;
 
 /// One port's rows, as the shell names them.
 #[derive(Clone, Debug)]
@@ -68,6 +70,21 @@ pub struct BindingRow {
     pub adjust: bool,
 }
 
+/// One device's declared keys on the Controls page: a clickable panel above a
+/// list of all its keys for screen readers and search (ADR-0067 §7).
+#[derive(Clone, Debug)]
+pub struct KeySection {
+    /// Index into [`ControlsPage::ports`], or [`PROFILE_BINDINGS`] for
+    /// [`DeviceCatalog::selected`].
+    pub port: usize,
+    /// The declaration, used to draw the clickable panel above the list.
+    pub device: &'static DeviceKeys,
+    /// One row per key in `device.keys`, in declaration order.
+    pub rows: Vec<BindingRow>,
+    /// Row index in `BindingTarget { port, row }` where `rows[0]` begins.
+    pub row_offset: usize,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ControlsPage {
     pub catalog: DeviceCatalog,
@@ -81,6 +98,9 @@ pub struct ControlsPage {
     pub conflict: Option<Conflict>,
     /// The strength of the motors, for the sections that have some.
     pub vibration: Vec<Vibration>,
+    /// Declared keypads and keyboards of the page, one per device with keys
+    /// (ADR-0067 §7).
+    pub keys: Vec<KeySection>,
 }
 
 /// The peripherals a player card can configure besides its port's own
@@ -612,62 +632,199 @@ impl State {
     ) {
         ui.push_id(("port", port), |ui| {
             if !game {
+                self.reset_button(ui, port, &bindings.title, edits);
+            }
+            self.rows_table(ui, port, &bindings.title, &bindings.rows, 0, game, edits);
+        });
+    }
+
+    /// A device's declared keys: a clickable panel at the top where a click on
+    /// a cap starts capture, and a list of every key below (ADR-0067 §7).
+    pub(super) fn keys_section(
+        &mut self,
+        ui: &mut Ui,
+        port_title: &str,
+        section: &KeySection,
+        (game, has_controls): (bool, bool),
+        edits: &mut Vec<SettingsEdit>,
+    ) {
+        ui.push_id(("keys", section.port, section.device.key), |ui| {
+            if !has_controls && !game {
+                self.reset_button(ui, section.port, port_title, edits);
+            }
+            if has_controls {
+                ui.add_space(space::SM);
+                ui.label(text::label(keypad::title(section.device)));
+            }
+            self.key_panel(ui, port_title, section);
+            ui.add_space(space::XS);
+            self.rows_table(
+                ui,
+                section.port,
+                port_title,
+                &section.rows,
+                section.row_offset,
+                game,
+                edits,
+            );
+        });
+    }
+
+    fn reset_button(
+        &mut self,
+        ui: &mut Ui,
+        port: usize,
+        port_title: &str,
+        edits: &mut Vec<SettingsEdit>,
+    ) {
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let reset = ui.button(top_i18n::t!("controls-reset"));
+                ui.ctx().accesskit_node_builder(reset.id, |node| {
+                    node.set_label(top_i18n::t!("controls-reset-for", port = port_title));
+                });
+                focus_ring(ui, &reset);
+                if reset.clicked() {
+                    self.leave();
+                    self.note = Some(top_i18n::t!("controls-reset-done", port = port_title));
+                    edits.push(SettingsEdit::Binding(BindingEdit::Reset(port)));
+                }
+            });
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn rows_table(
+        &mut self,
+        ui: &mut Ui,
+        port: usize,
+        port_title: &str,
+        rows: &[BindingRow],
+        row_offset: usize,
+        game: bool,
+        edits: &mut Vec<SettingsEdit>,
+    ) {
+        let adjusts = rows.iter().any(|row| row.adjust);
+        let widths = columns(ui.available_width(), game, adjusts);
+        header(ui, &widths, game);
+        for (index, binding) in rows.iter().enumerate() {
+            let target = BindingTarget {
+                port,
+                row: row_offset + index,
+            };
+            let response = self.row(ui, port_title, binding, target, &widths, edits);
+            if response.clicked() {
+                self.begin_capture(ui, target, port_title, binding);
+            }
+            if let Some(warning) = &binding.warning {
                 ui.horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let reset = ui.button(top_i18n::t!("controls-reset"));
-                        ui.ctx().accesskit_node_builder(reset.id, |node| {
-                            node.set_label(top_i18n::t!(
-                                "controls-reset-for",
-                                port = bindings.title.as_str()
-                            ));
-                        });
-                        focus_ring(ui, &reset);
-                        if reset.clicked() {
-                            self.leave();
-                            self.note = Some(top_i18n::t!(
-                                "controls-reset-done",
-                                port = bindings.title.as_str()
-                            ));
-                            edits.push(SettingsEdit::Binding(BindingEdit::Reset(port)));
-                        }
-                    });
+                    ui.add_space(widths[0]);
+                    ui.label(RichText::new(warning).color(ui.visuals().warn_fg_color));
                 });
             }
-            let adjusts = bindings.rows.iter().any(|row| row.adjust);
-            let widths = columns(ui.available_width(), game, adjusts);
-            header(ui, &widths, game);
-            for (row, binding) in bindings.rows.iter().enumerate() {
-                let target = BindingTarget { port, row };
-                let response = self.row(ui, &bindings.title, binding, target, &widths, edits);
-                if response.clicked() {
-                    self.guided = None;
-                    self.testing = false;
-                    self.capture = Some(Capture::Row(target));
-                    // The host names these rows; the comparison is on its words.
-                    let prompt = if port == PROFILE_BINDINGS
-                        && bindings.title == "SC-3000 keyboard"
-                        && binding.action == "Reset"
-                    {
-                        top_i18n::t!("controls-capture-prompt-sc3000")
-                    } else {
-                        prompt(binding.analog)
-                    };
-                    let target = top_i18n::t!(
-                        "controls-capture-binding",
-                        action = binding.action.as_str(),
-                        port = bindings.title.to_lowercase()
-                    );
-                    self.note = Some(format!("{prompt} {target}"));
-                    ui.ctx().request_repaint();
-                }
-                if let Some(warning) = &binding.warning {
-                    ui.horizontal(|ui| {
-                        ui.add_space(widths[0]);
-                        ui.label(RichText::new(warning).color(ui.visuals().warn_fg_color));
-                    });
+        }
+    }
+
+    fn begin_capture(
+        &mut self,
+        ui: &Ui,
+        target: BindingTarget,
+        port_title: &str,
+        binding: &BindingRow,
+    ) {
+        self.guided = None;
+        self.testing = false;
+        self.capture = Some(Capture::Row(target));
+        // The host names these rows; the comparison is on its words.
+        let prompt = if target.port == PROFILE_BINDINGS
+            && port_title == "SC-3000 keyboard"
+            && binding.action == "Reset"
+        {
+            top_i18n::t!("controls-capture-prompt-sc3000")
+        } else {
+            prompt(binding.analog)
+        };
+        let label = top_i18n::t!(
+            "controls-capture-binding",
+            action = binding.action.as_str(),
+            port = port_title.to_lowercase()
+        );
+        self.note = Some(format!("{prompt} {label}"));
+        ui.ctx().request_repaint();
+    }
+
+    /// Clickable key panel above the key list: clicking any cap starts capture
+    /// for that key (ADR-0067 §7).
+    fn key_panel(&mut self, ui: &mut Ui, port_title: &str, section: &KeySection) {
+        const PAD_CAP: egui::Vec2 = vec2(72., 44.);
+        const WIDE_CAP: egui::Vec2 = vec2(50., 38.);
+        const MIN_CAP: f32 = 44.;
+        const GAP: f32 = space::XS;
+        let device = section.device;
+        match device.size {
+            KeySize::Pad => self.draw_key_caps(ui, port_title, section, PAD_CAP, GAP),
+            KeySize::Wide => {
+                let room = ui.available_width().max(MIN_CAP);
+                let across = f32::from(keypad::quarters(device).max(1)) / 4.;
+                let fits = (room + GAP) / across - GAP;
+                let cap = vec2(fits.clamp(MIN_CAP, WIDE_CAP.x), WIDE_CAP.y);
+                if fits < MIN_CAP {
+                    ScrollArea::horizontal()
+                        .id_salt(("key panel", section.port, device.key))
+                        .max_width(room)
+                        .show(ui, |ui| {
+                            self.draw_key_caps(ui, port_title, section, cap, GAP);
+                        });
+                } else {
+                    self.draw_key_caps(ui, port_title, section, cap, GAP);
                 }
             }
-        });
+        }
+    }
+
+    fn draw_key_caps(
+        &mut self,
+        ui: &mut Ui,
+        port_title: &str,
+        section: &KeySection,
+        cap: egui::Vec2,
+        gap: f32,
+    ) {
+        let device = section.device;
+        #[allow(clippy::cast_precision_loss)] // A handful of rows.
+        let top = |row: usize| row as f32 * (cap.y + gap);
+        let total = vec2(
+            keypad::width(keypad::quarters(device), cap.x),
+            (top(device.rows.len()) - gap).max(0.),
+        );
+        let (_, all) = ui.allocate_space(total);
+        for place in keypad::places(device) {
+            let Some(key_index) = device.keys.iter().position(|key| key.code == place.code) else {
+                continue;
+            };
+            let Some(binding) = section.rows.get(key_index) else {
+                continue;
+            };
+            let target = BindingTarget {
+                port: section.port,
+                row: section.row_offset + key_index,
+            };
+            let rect = Rect::from_min_size(
+                all.min + vec2(f32::from(place.left) / 4. * (cap.x + gap), top(place.row)),
+                vec2(keypad::width(place.width, cap.x), cap.y),
+            );
+            let response = ui.interact(
+                rect,
+                ui.scope_id().with((place.row, place.column)),
+                Sense::click(),
+            );
+            let waiting = self.capture == Some(Capture::Row(target));
+            let mark = keypad::legend(device, place);
+            paint_key_cap(ui, &response, port_title, &mark, binding, waiting);
+            if response.clicked() {
+                self.begin_capture(ui, target, port_title, binding);
+            }
+        }
     }
 
     fn row(
@@ -937,6 +1094,78 @@ impl State {
                 ui.label(RichText::new(warning).color(ui.visuals().warn_fg_color));
             }
         }
+    }
+}
+
+/// Paint one clickable cap on the Controls page's key panel.
+fn paint_key_cap(
+    ui: &Ui,
+    response: &egui::Response,
+    port_title: &str,
+    mark: &str,
+    binding: &BindingRow,
+    waiting: bool,
+) {
+    let spoken = top_i18n::t!(
+        "controls-key-cap",
+        key = mark,
+        port = port_title.to_lowercase()
+    );
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), &spoken));
+    let rect = response.rect;
+    let visuals = ui.visuals();
+    let active = waiting || binding.pressed;
+    let (fill, stroke, ink) = if active {
+        (
+            visuals.selection.bg_fill,
+            Stroke::new(1.5, visuals.selection.stroke.color),
+            visuals.selection.stroke.color,
+        )
+    } else {
+        let widget = ui.style().interact(response);
+        (widget.weak_bg_fill, widget.bg_stroke, widget.text_color())
+    };
+    let painter = ui.painter();
+    painter.rect(rect, radius::MD, fill, stroke, StrokeKind::Inside);
+    focus_ring(ui, response);
+    let sub = if waiting {
+        Some("…")
+    } else {
+        binding
+            .keyboard
+            .as_deref()
+            .or(binding.controller.as_deref())
+    };
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    if let Some(sub) = sub {
+        painter.text(
+            rect.center_top() + vec2(0., space::XXS),
+            Align2::CENTER_TOP,
+            mark,
+            font,
+            ink,
+        );
+        let small = egui::TextStyle::Small.resolve(ui.style());
+        let galley = WidgetText::from(RichText::new(sub)).into_galley(
+            ui,
+            Some(TextWrapMode::Truncate),
+            (rect.width() - space::XS).max(0.),
+            small,
+        );
+        let at = Align2::CENTER_BOTTOM
+            .anchor_size(
+                pos2(rect.center().x, rect.bottom() - space::XXS),
+                galley.size(),
+            )
+            .min;
+        let sub_ink = if active {
+            ink
+        } else {
+            visuals.weak_text_color()
+        };
+        painter.galley(at, galley, sub_ink);
+    } else {
+        painter.text(rect.center(), Align2::CENTER_CENTER, mark, font, ink);
     }
 }
 

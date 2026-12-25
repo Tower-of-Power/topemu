@@ -27,15 +27,15 @@ use top_runtime::{
     input::{
         Binding, Button, Control, DeclaredBindings, HostSource, InputProvider,
         edit::{self, HostMove, MoveWatch, Way},
-        has_light_probe, option_key,
+        has_light_probe, layout_key, option_key, picker_key, typing_key,
     },
 };
 use top_ui::{
     PadGlyphSet,
     game_list::System,
     settings::{
-        BindingEdit, BindingRow, BindingTarget, ControlsPage, DeviceCatalog, PROFILE_BINDINGS,
-        PeripheralChoice, PlayerCard, PortBindings,
+        BindingEdit, BindingRow, BindingTarget, ControlsPage, DeviceCatalog, KeySection,
+        PROFILE_BINDINGS, PeripheralChoice, PlayerCard, PortBindings,
         controls_model::{assign_slot, control_badge, player_title, swap_slots},
     },
 };
@@ -103,8 +103,32 @@ impl Section {
         controls.chain(keys).collect()
     }
 
+    /// Every key declared by this device, in declaration order (ADR-0067 §7).
+    fn key_lines(&self) -> Vec<Line> {
+        self.device()
+            .keys
+            .into_iter()
+            .flat_map(|device| {
+                device
+                    .keys
+                    .iter()
+                    .enumerate()
+                    .map(move |(place, key)| Line::Key { device, place, key })
+            })
+            .collect()
+    }
+
+    /// The control or key row targeted by `row` on the Controls page.
+    fn line_at(&self, row: usize) -> Option<Line> {
+        let controls = self.lines();
+        if let Some(&line) = controls.get(row) {
+            return Some(line);
+        }
+        self.key_lines().get(row - controls.len()).copied()
+    }
+
     fn declared(&self) -> bool {
-        self.device().controls.is_some()
+        self.device().controls.is_some() || self.device().keys.is_some()
     }
 
     /// A port of the console, which a player has.
@@ -580,9 +604,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .iter()
             .filter(|port| {
                 // A unit with only a motor has nothing to map.
-                let mut controls = port.devices.iter().filter_map(|device| device.controls);
-                port.path.port <= last
-                    && (scope.mixed || controls.any(|device| !device.controls.is_empty()))
+                let has_any = port.devices.iter().any(|device| {
+                    device.controls.is_some_and(|c| !c.controls.is_empty()) || device.keys.is_some()
+                });
+                port.path.port <= last && (scope.mixed || has_any)
             })
             .map(|port| Section {
                 port,
@@ -642,6 +667,35 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         sections: &[Section],
         section: Section,
     ) -> Vec<BindingRow> {
+        self.rows_for_lines(scope, sections, section, section.lines())
+    }
+
+    fn declared_key_section(
+        &self,
+        scope: &Scope,
+        sections: &[Section],
+        section: Section,
+        port: usize,
+        row_offset: usize,
+    ) -> Option<KeySection> {
+        let device = section.device().keys?;
+        let rows = self.rows_for_lines(scope, sections, section, section.key_lines());
+        Some(KeySection {
+            port,
+            device,
+            rows,
+            row_offset,
+        })
+    }
+
+    #[allow(clippy::too_many_lines)] // Builds rows with warnings, badges, overrides, and test state.
+    fn rows_for_lines(
+        &self,
+        scope: &Scope,
+        sections: &[Section],
+        section: Section,
+        raw_lines: Vec<Line>,
+    ) -> Vec<BindingRow> {
         let path = section.port.path;
         let config = &self.config.settings;
         let [every, older] = &scope.older;
@@ -652,8 +706,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .game
             .as_deref()
             .map(|game| (game, stored(config, Some(game))));
-        let lines: Vec<_> = section
-            .lines()
+        let lines: Vec<_> = raw_lines
             .into_iter()
             .map(|of| {
                 let rows = own.as_ref().map_or(&global, |(_, rows)| rows);
@@ -724,7 +777,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     }),
                     pressed,
                     badge,
-                    analog: true,
+                    analog: matches!(of, Line::Control { .. }),
                     adjust: !matches!(
                         of.kind(),
                         ControlKind::Action { .. } | ControlKind::Pointer { .. }
@@ -741,12 +794,26 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         sections
             .iter()
             .map(|&section| {
-                let controls = section.device().controls.filter(|_| section.seat())?;
-                let defaults = Self::declared_defaults(&scope.older[1], sections, section);
-                sources(&rows, section.port.path, controls, &defaults)
-                    .iter()
-                    .flatten()
-                    .find_map(HostSource::pad)
+                if !section.seat() {
+                    return None;
+                }
+                if let Some(controls) = section.device().controls {
+                    let defaults = Self::declared_defaults(&scope.older[1], sections, section);
+                    if let Some(pad) = sources(&rows, section.port.path, controls, &defaults)
+                        .iter()
+                        .flatten()
+                        .find_map(HostSource::pad)
+                    {
+                        return Some(pad);
+                    }
+                }
+                let defaults = Self::line_defaults(&scope.older[1], sections, section);
+                section.key_lines().into_iter().find_map(|line| {
+                    defaults
+                        .sources(&rows, section.port.path, line)
+                        .iter()
+                        .find_map(HostSource::pad)
+                })
             })
             .collect()
     }
@@ -781,7 +848,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     .devices
                     .iter()
                     .enumerate()
-                    .filter(|&(device, decl)| device != section.device && decl.controls.is_some())
+                    .filter(|&(device, decl)| {
+                        device != section.device && (decl.controls.is_some() || decl.keys.is_some())
+                    })
                     .map(move |(device, _)| (index, device))
             })
             .collect()
@@ -808,11 +877,26 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 if section.declared() {
                     shown.title = section.port.label.into();
                     shown.rows = self.declared_rows(&scope, &sections, section);
+                    if let Some(keys) = self.declared_key_section(
+                        &scope,
+                        &sections,
+                        section,
+                        usize::try_from(index).unwrap_or(0),
+                        shown.rows.len(),
+                    ) {
+                        page.keys.push(keys);
+                    }
                 }
             }
             for mut card in self.declared_cards(&scope, &sections) {
                 let rows = page.ports.get(card.port).map(|port| &port.rows);
-                card.active = rows.is_some_and(|rows| rows.iter().any(|row| row.pressed));
+                let keys_pressed = page
+                    .keys
+                    .iter()
+                    .find(|keys| keys.port == card.port)
+                    .is_some_and(|keys| keys.rows.iter().any(|row| row.pressed));
+                card.active =
+                    rows.is_some_and(|rows| rows.iter().any(|row| row.pressed)) || keys_pressed;
                 replace_card(&mut page.players, card);
             }
             page.vibration = self.vibration_rows(&scope);
@@ -822,13 +906,22 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     fn declared_sections_page(&self, scope: &Scope) -> ControlsPage {
         let sections = self.declared_sections(scope);
         let (port_keys, options) = port_options(scope.system);
+        let mut keys = Vec::new();
         let ports: Vec<_> = sections
             .iter()
             .enumerate()
-            .map(|(index, &section)| PortBindings {
-                title: section.port.label.into(),
-                device: port_keys.get(index).map(ToString::to_string),
-                rows: self.declared_rows(scope, &sections, section),
+            .map(|(index, &section)| {
+                let rows = self.declared_rows(scope, &sections, section);
+                if let Some(key_section) =
+                    self.declared_key_section(scope, &sections, section, index, rows.len())
+                {
+                    keys.push(key_section);
+                }
+                PortBindings {
+                    title: section.port.label.into(),
+                    device: port_keys.get(index).map(ToString::to_string),
+                    rows,
+                }
             })
             .collect();
         let selected = self.declared_peripheral(scope, &sections);
@@ -842,20 +935,38 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     ports: std::slice::from_ref(&SECTIONS[index]),
                 })
                 .collect(),
-            selected: selected.map(|(_, section)| PortBindings {
-                title: section.device().label.into(),
-                device: None,
-                rows: self.declared_rows(scope, &sections, section),
+            selected: selected.map(|(_, section)| {
+                let rows = self.declared_rows(scope, &sections, section);
+                if let Some(key_section) = self.declared_key_section(
+                    scope,
+                    &sections,
+                    section,
+                    PROFILE_BINDINGS,
+                    rows.len(),
+                ) {
+                    keys.push(key_section);
+                }
+                PortBindings {
+                    title: section.device().label.into(),
+                    device: None,
+                    rows,
+                }
             }),
         };
         let mut players = self.declared_cards(scope, &sections);
         for card in &mut players {
-            let shown = catalog
+            let (shown, keys_port) = catalog
                 .selected
                 .as_ref()
                 .filter(|_| catalog.port == card.port)
-                .unwrap_or(&ports[card.port]);
-            card.active = shown.rows.iter().any(|row| row.pressed);
+                .map_or((&ports[card.port], card.port), |selected| {
+                    (selected, PROFILE_BINDINGS)
+                });
+            let keys_pressed = keys
+                .iter()
+                .find(|section| section.port == keys_port)
+                .is_some_and(|section| section.rows.iter().any(|row| row.pressed));
+            card.active = shown.rows.iter().any(|row| row.pressed) || keys_pressed;
         }
         ControlsPage {
             vibration: self.vibration_rows(scope),
@@ -863,6 +974,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             ports,
             players,
             options,
+            keys,
             ..ControlsPage::default()
         }
     }
@@ -927,7 +1039,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     fn declared_answer(&mut self, scope: &Scope, target: BindingTarget, by: HostMove) -> String {
         let found = self
             .declared_section(scope, target.port)
-            .and_then(|section| Some((section, *section.lines().get(target.row)?)));
+            .and_then(|section| Some((section, section.line_at(target.row)?)));
         let Some((section, line)) = found else {
             return t!("controls-row-gone");
         };
@@ -1039,19 +1151,30 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let Some(section) = self.declared_section(scope, port) else {
             return;
         };
-        let keys: Vec<_> = section
-            .lines()
-            .into_iter()
-            .enumerate()
-            .filter(|(line, _)| row.is_none_or(|row| row == *line))
-            .map(|(_, line)| line.option(section.port.path))
-            .chain(
-                row.is_none()
-                    .then(|| vibration::keys(scope, section))
-                    .into_iter()
-                    .flatten(),
-            )
-            .collect();
+        let path = section.port.path;
+        let keys: Vec<_> = if let Some(row) = row {
+            section
+                .line_at(row)
+                .map(|line| line.option(path))
+                .into_iter()
+                .collect()
+        } else {
+            let key_meta = section.device().keys.into_iter().flat_map(|device| {
+                [
+                    layout_key(path, device.key),
+                    typing_key(path, device.key),
+                    picker_key(path, device.key),
+                ]
+            });
+            section
+                .lines()
+                .into_iter()
+                .chain(section.key_lines())
+                .map(|line| line.option(path))
+                .chain(key_meta)
+                .chain(vibration::keys(scope, section))
+                .collect()
+        };
         self.forget_options(scope, &keys);
     }
 
@@ -1156,14 +1279,19 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             for device in 0..section.port.devices.len() {
                 let section = Section { device, ..*section };
                 let defaults = Self::line_defaults(&scope.older[1], &sections, section);
-                for line in section.lines() {
+                let mut seen = std::collections::BTreeSet::new();
+                for line in section.lines().into_iter().chain(section.key_lines()) {
+                    let option = line.option(path);
+                    if !seen.insert(option.clone()) {
+                        continue;
+                    }
                     let old = defaults.sources(&rows, path, line);
                     let mut new = old.clone();
                     for source in &mut new {
                         source.move_pad(*from, *to);
                     }
                     if new != old {
-                        moved.push((line.option(path), new));
+                        moved.push((option, new));
                     }
                 }
             }

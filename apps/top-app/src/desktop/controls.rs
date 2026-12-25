@@ -1249,6 +1249,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             catalog: self.device_catalog(),
             players: Vec::new(),
             vibration: Vec::new(),
+            keys: Vec::new(),
             conflict: self
                 .controls_conflict
                 .as_ref()
