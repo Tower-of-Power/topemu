@@ -484,9 +484,10 @@ impl Machine {
                             end = at;
                         }
                     }
-                    let count = end.saturating_sub(now) / turn;
+                    let count = u32::try_from(end.saturating_sub(now) / turn).unwrap_or(turns);
                     if count != 0 {
-                        self.cpu.skip_idle(count as u32);
+                        self.cpu.skip_idle(count);
+                        let count = u64::from(count);
                         let next = now + count * turn;
                         self.schedule.set(Unit::Processor, next);
                         each(self, Unit::Processor, next - clock, 2 * count);
