@@ -3928,7 +3928,7 @@ fn neogeo_system_sample(is_mvs: bool) -> top_host_api::NeoSystemDebug {
         NeoBackupDebug, NeoBackupSlotDebug, NeoBanksDebug, NeoCabinetDebug, NeoCardDebug,
         NeoCardNghGroup, NeoCardSaveEntry, NeoDebugDipsDebug, NeoDipClass, NeoDipSwitch,
         NeoDipsDebug, NeoLatchIrqDebug, NeoProtectionDebug, NeoProtectionField,
-        NeoProtectionFieldKind, NeoRtcDebug, NeoRtcPolicy, NeoSystemDebug, Time,
+        NeoProtectionFieldKind, NeoRtcDebug, NeoSystemDebug, Time,
     };
     let switches = [
         NeoDipSwitch {
@@ -4076,7 +4076,6 @@ fn neogeo_system_sample(is_mvs: bool) -> top_host_api::NeoSystemDebug {
             ],
         }),
         rtc: is_mvs.then_some(NeoRtcDebug {
-            policy: NeoRtcPolicy::Retained,
             year: 26,
             month: 12,
             day: 19,
