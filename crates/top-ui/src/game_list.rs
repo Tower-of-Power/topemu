@@ -3306,6 +3306,8 @@ mod tests {
         list.set_database_system("tdo", HashMap::new());
         list.refresh();
         assert_eq!(list.entries[&id].game.title, "Game 1");
+    }
+
     /// ADR-0066 step 11: one digest with three names.
     #[test]
     fn the_name_shown_follows_the_regions_of_the_game() {
