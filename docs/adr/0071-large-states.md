@@ -547,7 +547,7 @@ percentile on both hosts.
 - **Z5.** Movie anchors keep hashing the File image (`xxh64` in
   `driver/movie.rs`), before it is sealed and after it is opened.
 - **Z6. Who writes and who reads.** There is no constant for each family. The
-  writer seals when the File image is longer than 1 MiB, for every family, and
+  writer seals when the slot is longer than 1 MiB, for every family, and
   writes plain `TOPS` otherwise. So the Neo Geo CD gets small slots too. One
   function in `top-runtime` opens both, by the first four bytes, and every reader
   goes through it: the load command, the slot list of the desktop, the load of a
