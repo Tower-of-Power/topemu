@@ -3653,17 +3653,13 @@ fn a_game_with_a_second_slot_shows_and_changes_what_is_in_it() {
     let plain = script.frame(model, []);
     assert!(plain.find(Role::Label, "Attached").is_none());
 
-    let click = |script: &mut UiScript, target_node| {
-        script.frame(
-            model,
-            [UiEvent::Accessibility(ActionRequest {
-                action: Action::Click,
-                target_node,
-                target_tree: TreeId::ROOT,
-                data: None,
-            })],
-        );
-        script.frame(model, [])
+    let click = |target_node| {
+        UiEvent::Accessibility(ActionRequest {
+            action: Action::Click,
+            target_node,
+            target_tree: TreeId::ROOT,
+            data: None,
+        })
     };
     for (current, shown, choose, choice) in [
         (None, "Nothing", "Beta", AttachChoice::Game(GameId(10))),
@@ -3680,8 +3676,17 @@ fn a_game_with_a_second_slot_shows_and_changes_what_is_in_it() {
         closed.node(Role::Label, "Attached");
         closed.node(Role::Label, "Second cartridge slot");
         let combo = closed.node(Role::ComboBox, shown).0;
-        let open = click(&mut script, combo);
-        let chosen = script.frame(model, [open.click(choose)]);
+        script.frame(model, [click(combo)]);
+        let open = script.frame(model, []);
+        // The library has a row of the same name, so take the button that
+        // came with the menu.
+        let entry = open.tree.nodes.iter().find(|(id, node)| {
+            node.role() == Role::Button
+                && node.label() == Some(choose)
+                && closed.tree.nodes.iter().all(|(known, _)| known != id)
+        });
+        let entry = entry.unwrap_or_else(|| panic!("no entry {choose:?}")).0;
+        let chosen = script.frame(model, [click(entry)]);
         let command = ShellCommand::Attach(GameId(9), 0, choice);
         assert!(chosen.output.commands.contains(&command), "{choose}");
         script.frame(model, []);
