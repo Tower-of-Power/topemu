@@ -565,7 +565,8 @@ impl GbSession {
                 ));
                 if !self.unconfirmed {
                     self.confirm_save();
-                    self.checkpoint_rewind();
+                    // The host does not see this field end.
+                    let _ = self.capture_rewind();
                     self.refresh_levels(true);
                 }
                 self.debug.apu.frame_done();
@@ -609,7 +610,7 @@ impl GbSession {
     fn prepare_frame_open(&mut self, phase: ExecutionPhase, target: Time) {
         if self.capture.start.is_complete() && self.capture.start.start_edge() == self.cut().edge {
             if phase == ExecutionPhase::Retained {
-                self.checkpoint_rewind();
+                self.open_rewind();
             }
             if target.domain == self.cut().domain && target.edge > self.cut().edge {
                 apply_cheats(&mut self.system, &self.cheats);
@@ -686,7 +687,6 @@ impl GbSession {
             ));
             if !self.unconfirmed {
                 self.confirm_save();
-                self.checkpoint_rewind();
                 self.refresh_levels(true);
             }
         }

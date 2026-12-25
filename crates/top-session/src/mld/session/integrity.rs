@@ -585,6 +585,8 @@ mod tests {
                 assert_eq!(s.cd.staging.recovery.is_some(), !rewind || ahead > 1);
                 let slot = s.prediction.as_ref().map(|state| state.slot.is_some());
                 assert_eq!(slot, (ahead > 0).then_some(!rewind || ahead > 1));
+                // After the hidden fields, as the driver does it.
+                assert_eq!(s.capture_rewind().unwrap().is_some(), rewind);
                 hashes.push(s.state_hash().unwrap());
             }
             let RunOutcome::Stopped(reason) = run(&mut s) else {

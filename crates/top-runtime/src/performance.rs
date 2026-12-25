@@ -472,6 +472,51 @@ pub(crate) struct Live {
     pub closed: Option<crate::diagnostics::FieldParts>,
 }
 
+/// Keeps the stage split from slowing down what the player hears.
+///
+/// A sampled field should cost about what the fields around it do. If two
+/// sampled fields in a row do not fit in a field period and take more than
+/// twice the longest ordinary field before them, the session cannot be sampled
+/// cheaply and gets no more hooks. The panel then keeps the field times and the
+/// last splits. Two are needed because the host can delay any one field.
+#[derive(Default)]
+pub(crate) struct SampleGuard {
+    /// The longest ordinary field since the last sampled one.
+    ordinary: Duration,
+    dear: u8,
+}
+
+impl SampleGuard {
+    const DEAR: u8 = 2;
+
+    pub fn allows(&self) -> bool {
+        self.dear < Self::DEAR
+    }
+
+    /// A pause, a step or a load: the fields before it say nothing about the
+    /// ones after it. A verdict stands.
+    pub fn interrupt(&mut self) {
+        self.ordinary = Duration::ZERO;
+        if self.allows() {
+            self.dear = 0;
+        }
+    }
+
+    pub fn note(&mut self, sampled: bool, cost: Duration, period: Duration) {
+        if !sampled {
+            self.ordinary = self.ordinary.max(cost);
+            return;
+        }
+        let ordinary = std::mem::take(&mut self.ordinary);
+        // The first field after a start or an interruption has none to
+        // compare with.
+        if ordinary > Duration::ZERO {
+            let dear = cost > period && cost > 2 * ordinary;
+            self.dear = if dear { self.dear + 1 } else { 0 };
+        }
+    }
+}
+
 /// Timing attached to the exact mailbox picture, never a coalesced event.
 #[derive(Clone, Copy, Debug)]
 pub struct FieldTiming {
@@ -496,6 +541,56 @@ mod tests {
         assert_eq!(wall[Stage::M68000 as usize], Duration::from_millis(2));
         assert_eq!(wall[Stage::Scheduler as usize], Duration::from_millis(8));
         assert_eq!(wall.iter().sum::<Duration>(), Duration::from_millis(10));
+    }
+
+    #[test]
+    fn only_a_session_that_is_dear_to_sample_loses_its_hooks() {
+        let ms = Duration::from_millis;
+        // The sampled costs of one session with ordinary fields of 8 ms, and
+        // one of them that the host delayed.
+        let judge = |costs: &[u64], longest| {
+            let mut guard = SampleGuard::default();
+            guard.note(true, ms(60), ms(17));
+            for &cost in costs {
+                assert!(guard.allows());
+                for ordinary in [8, longest, 8] {
+                    guard.note(false, ms(ordinary), ms(17));
+                }
+                guard.note(true, ms(cost), ms(17));
+            }
+            guard.allows()
+        };
+        assert!(!judge(&[63, 63], 12));
+        assert!(judge(&[63], 12), "one delayed field");
+        assert!(judge(&[63, 9, 63, 9], 12), "delays apart");
+        assert!(judge(&[9, 10, 9], 12));
+        assert!(judge(&[40, 40], 25), "a machine that is slow anyway");
+        // Dear, but it still fits in the field.
+        assert!(judge(&[16, 16], 8));
+
+        // Single steps: every field is a sampled one after an interruption.
+        let mut guard = SampleGuard::default();
+        for _ in 0..4 {
+            guard.note(false, ms(8), ms(17));
+            guard.interrupt();
+            guard.note(true, ms(63), ms(17));
+        }
+        assert!(guard.allows());
+        // Dear on both sides of a load is not twice in a row.
+        for _ in 0..2 {
+            guard.note(false, ms(8), ms(17));
+            guard.note(true, ms(63), ms(17));
+            assert!(guard.allows());
+            guard.interrupt();
+        }
+        for _ in 0..2 {
+            guard.note(false, ms(8), ms(17));
+            guard.note(true, ms(63), ms(17));
+        }
+        assert!(!guard.allows());
+        guard.interrupt();
+        guard.note(false, ms(8), ms(17));
+        assert!(!guard.allows(), "the verdict stands");
     }
 
     #[test]

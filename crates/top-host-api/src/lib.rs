@@ -13,6 +13,7 @@ pub mod clock;
 pub mod controls;
 mod debug;
 mod entries;
+pub mod gb;
 pub mod guest;
 pub mod keyboard;
 pub mod keys;
@@ -656,6 +657,18 @@ pub enum HostEventKind {
         port: u32,
         socket: u8,
         rows: [u8; 4],
+    },
+    /// One card swiped through the Barcode Boy on the console `seat`. Refused
+    /// without a reader there.
+    GbBarcodeSwipe {
+        seat: u8,
+        digits: gb::BarcodeDigits,
+    },
+    /// The water column under the Pocket Sonar in the console `seat`, for its
+    /// pings from here on. Refused for another cartridge.
+    GbSonarProfile {
+        seat: u8,
+        samples: gb::SonarSamples,
     },
 }
 
