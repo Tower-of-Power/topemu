@@ -111,6 +111,8 @@ fn run(session: &mut MldSession, video: bool) -> Sample {
         },
     );
     assert_eq!(outcome, RunOutcome::FrameDone);
+    // The driver does this after each field.
+    session.capture_rewind().unwrap();
     Sample {
         checkpoint: session.checkpoint().unwrap(),
         pcm: pcm.0,
@@ -264,7 +266,7 @@ fn t2c_prediction_and_rewind_match_the_retained_field_and_discard_future() {
     run(&mut session, true);
     let next = run(&mut straight, true);
     assert_eq!(run(&mut session, true).checkpoint, next.checkpoint);
-    let compressed_future = session.take_rewind_capture().unwrap().compress();
+    let compressed_future = session.capture_rewind().unwrap().unwrap().compress();
     session.begin_swap_movie();
     session.set_ejected(true).unwrap();
     session.set_image_index(1).unwrap();

@@ -197,7 +197,7 @@ impl RuntimeRewind for top_session::mld::MldSession {
         self.rewind_storage()
     }
     fn capture_rewind(&mut self) -> Result<Option<top_session::RewindCapture>, StateError> {
-        Ok(self.take_rewind_capture())
+        self.capture_rewind()
     }
     fn accept_rewind(&mut self, result: top_session::RewindResult) -> bool {
         self.accept_rewind(result)
