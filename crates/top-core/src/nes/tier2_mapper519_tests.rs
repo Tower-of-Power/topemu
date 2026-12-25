@@ -61,7 +61,8 @@ fn mapper_519_banking_lock_dip_mirroring_reset_and_state() {
         // NROM-256 with bank 11 (bit 0 ignored -> 10/11), Horizontal mirroring, CHR = 12 (0x0C).
         assert_eq!(cart.write_cpu(0x800b, 0x8c, 0), None);
         assert_eq!(cart.mirroring(), Mirroring::Horizontal);
-        assert_eq!(cart.peek_cpu(0x8000, 0), CpuReadResult::Driven(10));
+        assert_eq!(cart.peek_cpu(0x8000, 0), CpuReadResult::Driven(0xa0));
+        assert_eq!(cart.peek_cpu(0x8010, 0), CpuReadResult::Driven(10));
         assert_eq!(cart.peek_cpu(0xc000, 0), CpuReadResult::Driven(11));
         assert_eq!(cart.peek_ppu(0x0000, &CIRAM), 12);
 
@@ -72,7 +73,8 @@ fn mapper_519_banking_lock_dip_mirroring_reset_and_state() {
         // only inner CHR bits 1..0 change (12 | 3 = 15); PRG and mirroring stay locked.
         assert_eq!(cart.write_cpu(0x81c3, 0x03, 0), None);
         assert_eq!(cart.mirroring(), Mirroring::Horizontal);
-        assert_eq!(cart.peek_cpu(0x8000, 0), CpuReadResult::Driven(10));
+        assert_eq!(cart.peek_cpu(0x8000, 0), CpuReadResult::Driven(0xa0));
+        assert_eq!(cart.peek_cpu(0x8010, 0), CpuReadResult::Driven(10));
         assert_eq!(cart.peek_cpu(0xc000, 0), CpuReadResult::Driven(11));
         assert_eq!(cart.peek_ppu(0x0000, &CIRAM), 15);
 
