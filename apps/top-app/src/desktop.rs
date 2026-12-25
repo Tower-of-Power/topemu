@@ -441,6 +441,7 @@ fn event_loop(
     let mut previous_input = None;
     let mut previous_mouse_capture = false;
     let mut previous_overlay = false;
+    let mut window_title = String::from(env!("TOP_APP_VERSION"));
     let mut redraw_state = redraw::RedrawCoalescer::new();
     redraw_state.request_immediate();
     let mut ui_events = Vec::new();
@@ -620,6 +621,15 @@ fn event_loop(
         let (changed, ticket) = app.refresh_game();
         let changed = app.refresh_compare() || changed;
         app.sync_presenter(window);
+        let title = app
+            .game
+            .as_ref()
+            .filter(|game| game.is_tdo() && !game.no_disc)
+            .map_or(env!("TOP_APP_VERSION"), |game| game.title.as_str());
+        if title != window_title {
+            let _ = window.set_title(title);
+            title.clone_into(&mut window_title);
+        }
         app.sync_window_orientation(window, fullscreen);
         app.select_pacing(window, drawable)?;
         let (synced, awaiting_field) = app.vsync_state();
