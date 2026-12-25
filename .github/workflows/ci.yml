@@ -491,6 +491,49 @@ jobs:
                 (.key | startswith("tests-") and (ltrimstr("tests-") | tonumber) > $shards))))
           ' <<<"$RESULTS"
 
+  # TEMPORARY, removed before the merge: both builds and the top-ui tests on one runner.
+  measure:
+    name: measure (temporary)
+    needs: prepare
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          nextest: "true"
+      - run: cargo fetch --locked
+      - name: Measure
+        env:
+          SDL_VIDEO_DRIVER: dummy
+          SDL_AUDIO_DRIVER: dummy
+        run: |
+          mkdir -p "$HOME/.cache" "$RUNNER_TEMP/measure"
+          for kind in before after; do
+            build=$TEST_BUILD
+            [[ $kind == after ]] || build=${build/--config tools\/ci\/test-build.toml /}
+            echo "== $kind: $build"
+            rm -rf target; mkdir -p target/tmp
+            t=$SECONDS; cargo nextest archive $build --archive-file "$RUNNER_TEMP/a.tar.zst" 2>&1 | tail -n 3
+            echo "RESULT $kind cold build $((SECONDS - t)) s"
+            t=$SECONDS; tar --zstd -cf "$RUNNER_TEMP/c.tar.zst" --exclude=target/debug/incremental target
+            echo "RESULT $kind cache $(stat -c %s "$RUNNER_TEMP/c.tar.zst") bytes, packed in $((SECONDS - t)) s"
+            rm "$RUNNER_TEMP/c.tar.zst" "$RUNNER_TEMP/a.tar.zst"
+            touch crates/top-core/src/lib.rs
+            t=$SECONDS; cargo nextest archive $build --archive-file "$RUNNER_TEMP/a.tar.zst" 2>&1 | tail -n 3
+            echo "RESULT $kind build after a change of top-core $((SECONDS - t)) s"
+            rm "$RUNNER_TEMP/a.tar.zst"
+            t=$SECONDS; cargo nextest run $build --profile ci -E 'package(=top-ui)' 2>&1 | tail -n 15 || true
+            echo "RESULT $kind top-ui tests $((SECONDS - t)) s"
+            cp target/nextest/ci/junit.xml "$RUNNER_TEMP/measure/$kind.xml"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: measure
+          path: ${{ runner.temp }}/measure
+
   # Releases only: the owner's rule is one platform, Linux x86-64, for a pull request.
   # serial-measurement changes the code that runs, not only counters, so it
   # needs a build of its own.
