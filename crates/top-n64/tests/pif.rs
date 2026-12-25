@@ -133,6 +133,46 @@ fn the_reset_button() {
 }
 
 #[test]
+fn warm_boot_checked_completes_handshake_and_preserves_ram() {
+    let mut pif = running(Cic::Nus6102);
+    // Calling outside `Phase::Lockout` does nothing.
+    assert!(!pif.warm_boot_checked());
+    assert_eq!(pif.phase(), Phase::Running);
+
+    pif.ram[0x00] = 0xab;
+    pif.ram[0x24..0x28].copy_from_slice(&[0x11, 0x22, 0x33, 0x44]);
+    pif.ram[0x32..0x38].copy_from_slice(&[0x55; 6]);
+    pif.ram[0x3e] = 0xcd;
+
+    pif.press();
+    assert!(!pif.release());
+    assert!(pif.pass(RESET_CYCLES));
+    assert_eq!(pif.phase(), Phase::Lockout);
+    assert_eq!(pif.ram[0x24..0x28], [0x11, 0x26, 0x3f, 0x3f]);
+
+    assert!(pif.warm_boot_checked());
+    assert_eq!(pif.phase(), Phase::Program);
+    assert_eq!(pif.next_event(), Some(BOOT_CYCLES));
+    assert!(!pif.boot_rom_visible());
+    assert_eq!(pif.ram[0x00], 0xab);
+    assert_eq!(pif.ram[0x24..0x28], [0x11, 0x22, 0x33, 0x44]);
+    assert_eq!(pif.ram[0x32..0x38], [0x55; 6]);
+    assert_eq!(pif.ram[0x3e], 0xcd);
+    assert_eq!(pif.ram[0x3f], 0);
+
+    // A second warm reset still reports reset and preserves the bytes.
+    command(&mut pif, 0x08);
+    pif.press();
+    assert!(!pif.release());
+    assert!(pif.pass(RESET_CYCLES));
+    assert!(pif.warm_boot_checked());
+    assert_eq!(pif.phase(), Phase::Program);
+    assert_eq!(pif.ram[0x24..0x28], [0x11, 0x22, 0x33, 0x44]);
+    assert_eq!(pif.ram[0x32..0x38], [0x55; 6]);
+    assert_eq!(pif.ram[0x3f], 0);
+}
+
+#[test]
 fn a_frame_runs_at_each_block_read() {
     let mut board = Board::new(false);
     // Without this the main memory does not answer.

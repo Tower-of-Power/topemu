@@ -33,6 +33,8 @@
 //!    threshold, one for two pixels. On a 4-bit image nothing passes, and
 //!    without the comparison zeros are written.
 
+use core::cell::Cell;
+
 use crate::blend;
 use crate::combine::{self, Color, adjust, clamp9, slot};
 use crate::command::{CycleType, Image, other_modes as mode, primitive_color, primitive_depth};
@@ -331,6 +333,9 @@ struct Span<'a> {
     last: i32,
     /// Pixels from the edge to the end, without the first one.
     length: i32,
+    /// Coordinates of the last pixels asked for, by the low bits of their
+    /// numbers. The level of detail needs those of a pixel up to three times.
+    seen: [Cell<(i32, Pair)>; 4],
 }
 
 /// Texels of a pixel and its level-of-detail fraction.
@@ -358,6 +363,7 @@ impl<'a> Span<'a> {
             values,
             last,
             length: last + skipped,
+            seen: [const { Cell::new((i32::MIN, [0; 2])) }; 4],
         }
     }
 
@@ -379,7 +385,14 @@ impl<'a> Span<'a> {
 
     /// Coordinates of a pixel of this line.
     fn here(&self, number: i32) -> Pair {
-        self.project(&self.at(number), 0)
+        let seen = &self.seen[(number & 3) as usize];
+        let (kept, pair) = seen.get();
+        if kept == number {
+            return pair;
+        }
+        let pair = self.project(&self.at(number), 0);
+        seen.set((number, pair));
+        pair
     }
 
     /// Coordinates of a pixel of the next line, from its edge on.
@@ -411,7 +424,8 @@ impl<'a> Span<'a> {
         let setup = self.setup;
         let at = match self.next {
             Some(next) if number > self.last && self.length > 7 => self.there(next, 0),
-            _ => self.here(number),
+            _ if setup.leveled => self.here(number),
+            _ => self.project(&self.at(number), 0),
         };
         let (tile, level) = if setup.leveled {
             let [near, far] = self.following(number);
@@ -434,7 +448,11 @@ impl<'a> Span<'a> {
             setup.samplers[tile].sample(&setup.texture, tmem, at, first)
         };
         let values = self.at(number);
-        let at = self.project(&values, 0);
+        let at = if setup.leveled {
+            self.here(number)
+        } else {
+            self.project(&values, 0)
+        };
         let rules = &setup.levels;
         if let Some(next) = self.next.filter(|_| number > self.last && self.length > 2) {
             // The second texel comes from the next line, and so does the

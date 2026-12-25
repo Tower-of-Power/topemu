@@ -581,6 +581,29 @@ impl Dram for Rdram {
         (value, (self.ninth_from(index) >> 6) as u8)
     }
 
+    fn read_halves(&mut self, address: u32, halves: &mut [(u16, u8)]) -> bool {
+        let address = address & !1;
+        let length = 2 * halves.len();
+        // The addresses of one module follow each other in the store, and so
+        // do all that are below its end while the channel is direct.
+        let there = address < ri::OVER_RANGE && (self.direct || length <= Self::left(address));
+        let Some((index, true)) = self.find(address).filter(|_| there) else {
+            return false;
+        };
+        let Some(bytes) = self.bytes.bytes().get(index..index + length) else {
+            return false;
+        };
+        for ((half, bytes), at) in halves
+            .iter_mut()
+            .zip(bytes.chunks_exact(2))
+            .zip((index..).step_by(2))
+        {
+            let value = u16::from_be_bytes([bytes[0], bytes[1]]);
+            *half = (value, (self.ninth_from(at) >> 6) as u8);
+        }
+        true
+    }
+
     fn write_half(&mut self, address: u32, value: u16, hidden: u8) {
         if let Some((index, _)) = self.request(address & !1) {
             self.put(index, &value.to_be_bytes());

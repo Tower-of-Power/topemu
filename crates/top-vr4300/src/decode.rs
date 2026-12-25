@@ -188,6 +188,137 @@ pub enum Op {
     Cop2,
 }
 
+/// The part of the processor that executes an operation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub(crate) enum Unit {
+    Branch,
+    Arithmetic,
+    Logic,
+    Shift,
+    Multiply,
+    Trap,
+    Load,
+    Store,
+    /// Loads and stores of floating-point registers.
+    FloatAccess,
+    /// The floating-point unit under coprocessor 1, else system control and
+    /// the instructions that only raise an exception.
+    Other,
+}
+
+impl Unit {
+    pub(crate) const fn of(op: Op) -> Self {
+        match op {
+            O::J
+            | O::Jal
+            | O::Jr
+            | O::Jalr
+            | O::Beq
+            | O::Bne
+            | O::Blez
+            | O::Bgtz
+            | O::Beql
+            | O::Bnel
+            | O::Blezl
+            | O::Bgtzl
+            | O::Bltz
+            | O::Bgez
+            | O::Bltzl
+            | O::Bgezl
+            | O::Bltzal
+            | O::Bgezal
+            | O::Bltzall
+            | O::Bgezall
+            | O::Bc1f
+            | O::Bc1t
+            | O::Bc1fl
+            | O::Bc1tl => Self::Branch,
+            O::Add
+            | O::Addu
+            | O::Sub
+            | O::Subu
+            | O::Addi
+            | O::Addiu
+            | O::Dadd
+            | O::Daddu
+            | O::Dsub
+            | O::Dsubu
+            | O::Daddi
+            | O::Daddiu => Self::Arithmetic,
+            O::And
+            | O::Or
+            | O::Xor
+            | O::Nor
+            | O::Andi
+            | O::Ori
+            | O::Xori
+            | O::Lui
+            | O::Slt
+            | O::Sltu
+            | O::Slti
+            | O::Sltiu => Self::Logic,
+            O::Sll
+            | O::Srl
+            | O::Sra
+            | O::Sllv
+            | O::Srlv
+            | O::Srav
+            | O::Dsll
+            | O::Dsrl
+            | O::Dsra
+            | O::Dsll32
+            | O::Dsrl32
+            | O::Dsra32
+            | O::Dsllv
+            | O::Dsrlv
+            | O::Dsrav => Self::Shift,
+            O::Mfhi
+            | O::Mthi
+            | O::Mflo
+            | O::Mtlo
+            | O::Mult
+            | O::Multu
+            | O::Div
+            | O::Divu
+            | O::Dmult
+            | O::Dmultu
+            | O::Ddiv
+            | O::Ddivu => Self::Multiply,
+            O::Tge
+            | O::Tgeu
+            | O::Tlt
+            | O::Tltu
+            | O::Teq
+            | O::Tne
+            | O::Tgei
+            | O::Tgeiu
+            | O::Tlti
+            | O::Tltiu
+            | O::Teqi
+            | O::Tnei => Self::Trap,
+            O::Lb
+            | O::Lbu
+            | O::Lh
+            | O::Lhu
+            | O::Lw
+            | O::Lwu
+            | O::Ld
+            | O::Ll
+            | O::Lld
+            | O::Lwl
+            | O::Lwr
+            | O::Ldl
+            | O::Ldr => Self::Load,
+            O::Sb | O::Sh | O::Sw | O::Sd | O::Sc | O::Scd | O::Swl | O::Swr | O::Sdl | O::Sdr => {
+                Self::Store
+            }
+            O::Lwc1 | O::Ldc1 | O::Swc1 | O::Sdc1 => Self::FloatAccess,
+            _ => Self::Other,
+        }
+    }
+}
+
 /// Operand format of a coprocessor 1 arithmetic instruction (bits 25..21).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
@@ -360,6 +491,7 @@ const fn decode_cop1(word: u32) -> Op {
 }
 
 /// Decodes one instruction word.
+#[inline]
 #[must_use]
 pub const fn decode(word: u32) -> Op {
     match opcode(word) {

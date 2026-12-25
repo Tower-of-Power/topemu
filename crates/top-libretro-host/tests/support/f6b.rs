@@ -163,7 +163,7 @@ fn image(bytes: &[u8], positional: usize) -> (StateContext, &[u8]) {
 
 /// Item 10b's oracle: load exported bytes into a native session and hash.
 fn hash_of(rom: &[u8], pal: bool, bytes: &[u8]) -> u64 {
-    let mut check = native(rom, pal, false);
+    let mut check = native(rom, pal, true);
     let (context, image) = image(bytes, check.positional_len());
     check
         .load_state(context, StateSource::Bytes(image))
@@ -371,7 +371,7 @@ fn refused_loads(rom: &[u8], pal: bool, decline: bool) {
         },
     )
     .unwrap();
-    let mut reference = native(rom, pal, false);
+    let mut reference = native(rom, pal, true);
     play(&mut core, &input, 0..50);
     play(&mut reference, &input, 0..50);
     let file = serialize(&mut core, StateContext::File);
@@ -445,7 +445,7 @@ fn refused_loads(rom: &[u8], pal: bool, decline: bool) {
         envelope,
         StateContext::SameBinary,
     ));
-    let mut foreign = native(rom, !pal, false);
+    let mut foreign = native(rom, !pal, true);
     let foreign_positional = native_state(&mut foreign, StateContext::SameInstance);
     forged.push((
         "positional of another board",
@@ -454,7 +454,7 @@ fn refused_loads(rom: &[u8], pal: bool, decline: bool) {
     ));
     let foreign_file = native_state(&mut foreign, StateContext::File);
     forged.push(("file of another board", foreign_file, StateContext::File));
-    let mut cartridge = native(&program(0x81), pal, false);
+    let mut cartridge = native(&program(0x81), pal, true);
     let cartridge_file = native_state(&mut cartridge, StateContext::File);
     forged.push((
         "file of another cartridge",
@@ -574,7 +574,7 @@ fn refused_loads(rom: &[u8], pal: bool, decline: bool) {
 fn run_ahead(rom: &[u8], n: u64) {
     const ITERATIONS: u64 = 40;
     let mut core = hosted(rom, HostConfig::default()).unwrap();
-    let mut reference = native(rom, false, false);
+    let mut reference = native(rom, false, true);
     let mut input = InputScript::default();
     for iteration in 0..ITERATIONS {
         input.set_pad(iteration, 0, u16::from(iteration % 2 == 1));
@@ -601,7 +601,7 @@ fn run_ahead(rom: &[u8], n: u64) {
             "retained state stream"
         );
 
-        let mut predicted = native(rom, false, false);
+        let mut predicted = native(rom, false, true);
         load_native(&mut predicted, &expected);
         let mut presented = VideoDigest::None;
         let mut oracle = VideoDigest::None;
@@ -706,7 +706,7 @@ fn rewind(rom: &[u8], pal: bool) {
         // a field: the 264-tick rest after its H40 write. The native
         // session does the same with the same bytes, which is what the
         // adapter owes.
-        let mut shadow = native(rom, pal, false);
+        let mut shadow = native(rom, pal, true);
         load_native(&mut shadow, state);
         let native_again = play(&mut shadow, &input, field..field + 1);
         assert_eq!(
@@ -736,7 +736,7 @@ fn rewind(rom: &[u8], pal: bool) {
     core.load_state(StateContext::File, StateSource::Bytes(&states[at]))
         .unwrap();
     let branched = play(&mut core, &branch, BRANCH..BRANCH + 60);
-    let mut straight = native(rom, pal, false);
+    let mut straight = native(rom, pal, true);
     let reference = play(&mut straight, &branch, 0..BRANCH + 60);
     assert_same(&reference[at..], &branched, "branch");
 }
@@ -747,7 +747,7 @@ fn rewind(rom: &[u8], pal: bool) {
 fn memory() {
     let rom = memory_program();
     let mut core = hosted(&rom, HostConfig::default()).unwrap();
-    let mut reference = native(&rom, false, false);
+    let mut reference = native(&rom, false, true);
 
     let map = core.memory_map().expect("SET_MEMORY_MAPS at load");
     let work = &map[0];
@@ -1038,7 +1038,7 @@ fn extension_and_messages() {
     let rom = memory_program();
     let input = script(7);
     let mut core = hosted(&rom, HostConfig::default()).unwrap();
-    let mut reference = native(&rom, false, false);
+    let mut reference = native(&rom, false, true);
     let ext = Ext::new(&core);
     assert!(
         ext.table(c"top_probe", 1).is_null(),
@@ -1216,7 +1216,7 @@ pub fn l1_state() {
 pub fn l2_streams(rom: &[u8], pal: bool) {
     let input = script(8);
     let mut core = hosted(rom, config(pal)).unwrap();
-    let mut reference = native(rom, pal, false);
+    let mut reference = native(rom, pal, true);
     assert_av(reference.av_info(), core.av_info());
     let mut size = None;
     for field in 0..FIELDS {

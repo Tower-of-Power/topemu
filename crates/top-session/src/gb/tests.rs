@@ -116,6 +116,7 @@ fn run_ahead_and_rewind_leave_retained_evidence_unchanged() {
     for _ in 0..4 {
         run(&mut reference, ExecutionPhase::Retained);
         run(&mut ahead, ExecutionPhase::Retained);
+        assert!(ahead.capture_rewind().unwrap().is_some());
         let sample = evidence(&mut reference);
         assert_eq!(evidence(&mut ahead), sample);
         digests.push(sample);
@@ -657,7 +658,6 @@ fn barcode_and_sonar_peripheral_validation_and_state_round_trip() {
     ]);
 
     let mut record = boot_sonar_program(&sonar_program);
-    assert!(record.has_unrecordable_peripheral());
     // Invalid length (>256) and wrong seat are rejected atomically.
     assert_eq!(
         record.submit_sonar_profile(None, 0, &[0x07; 257]),
@@ -680,14 +680,12 @@ fn barcode_and_sonar_peripheral_validation_and_state_round_trip() {
     // Barcode Boy session attach, timestamp resolution, checkpoint,
     // save_bytes/load_bytes, and rewind preservation.
     let mut bc = boot(0, 0, false);
-    assert!(!bc.has_unrecordable_peripheral());
     assert_eq!(
         bc.submit_barcode_swipe(None, 0, b"4907892052024"),
         Err(EventError::Unsupported)
     );
     bc.attach_barcode_boy().unwrap();
     assert!(bc.barcode_boy_attached());
-    assert!(bc.has_unrecordable_peripheral());
     assert!(bc.configure_rewind(2_000_000, 8));
     let future = Time::gb(100_000);
     assert_eq!(
@@ -703,15 +701,16 @@ fn barcode_and_sonar_peripheral_validation_and_state_round_trip() {
     let saved = bc.save_bytes(StateContext::File).unwrap();
     let mut checkpoint = bc.checkpoint().unwrap();
     run(&mut bc, ExecutionPhase::Retained);
+    bc.capture_rewind().unwrap().unwrap();
     assert_eq!(bc.system().gb_barcode_boy().pending_swipes(), 0);
     run(&mut bc, ExecutionPhase::Retained);
+    bc.capture_rewind().unwrap().unwrap();
     bc.rewind(2).unwrap();
     assert!(bc.barcode_boy_attached());
     assert_eq!(bc.system().gb_barcode_boy().pending_swipes(), 1);
 
     bc.detach_barcode_boy().unwrap();
     assert!(!bc.barcode_boy_attached());
-    assert!(!bc.has_unrecordable_peripheral());
     bc.load_bytes(StateContext::File, &saved).unwrap();
     assert!(bc.barcode_boy_attached());
     assert_eq!(bc.system().gb_barcode_boy().pending_swipes(), 1);
@@ -720,6 +719,53 @@ fn barcode_and_sonar_peripheral_validation_and_state_round_trip() {
     bc.restore_checkpoint(&mut checkpoint).unwrap();
     assert!(bc.barcode_boy_attached());
     assert_eq!(bc.system().gb_barcode_boy().pending_swipes(), 1);
+}
+
+/// Without a reader the hash is that of the machine alone, as it was before
+/// the reader was part of it.
+#[test]
+fn the_state_hash_covers_the_barcode_boy_only_while_it_is_attached() {
+    let machine = |session: &mut GbSession| {
+        let (mut scratch, mut cache) = session.system.hash_tools();
+        session.system.state_hash(&mut scratch, &mut cache).unwrap()
+    };
+    let mut plain = boot(0, 0, false);
+    let mut reader = boot(0, 0, false);
+    reader.attach_barcode_boy().unwrap();
+    for _ in 0..3 {
+        assert_eq!(plain.state_hash().unwrap(), machine(&mut plain));
+        assert_ne!(reader.state_hash().unwrap(), machine(&mut reader));
+        run(&mut plain, ExecutionPhase::Retained);
+        run(&mut reader, ExecutionPhase::Retained);
+    }
+
+    // This program never talks to the reader, so a card changes nothing else.
+    let (before, inside) = (reader.state_hash().unwrap(), machine(&mut reader));
+    reader
+        .submit_barcode_swipe(None, 0, b"4907892052024")
+        .unwrap();
+    assert_eq!(machine(&mut reader), inside);
+    let queued = reader.state_hash().unwrap();
+    assert_ne!(queued, before);
+
+    // The card that waits comes back with a rewind, a checkpoint and a file.
+    assert!(reader.configure_rewind(16 << 20, 8));
+    assert!(reader.capture_rewind().unwrap().is_some());
+    let mut checkpoint = reader.checkpoint().unwrap();
+    let file = reader.save_bytes(StateContext::File).unwrap();
+    run(&mut reader, ExecutionPhase::Retained);
+    assert_ne!(reader.state_hash().unwrap(), queued);
+    reader.rewind(1).unwrap();
+    assert_eq!(reader.state_hash().unwrap(), queued);
+    run(&mut reader, ExecutionPhase::Retained);
+    reader.restore_checkpoint(&mut checkpoint).unwrap();
+    assert_eq!(reader.state_hash().unwrap(), queued);
+    run(&mut reader, ExecutionPhase::Retained);
+    reader.load_bytes(StateContext::File, &file).unwrap();
+    assert_eq!(reader.state_hash().unwrap(), queued);
+
+    reader.detach_barcode_boy().unwrap();
+    assert_eq!(reader.state_hash().unwrap(), machine(&mut reader));
 }
 
 #[test]
@@ -966,6 +1012,7 @@ fn a_prediction_and_a_rewind_do_not_write_a_clock_that_ticked() {
     session.set_run_ahead(1).unwrap();
     for _ in 0..70 {
         run(&mut session, ExecutionPhase::Retained);
+        session.capture_rewind().unwrap().unwrap();
     }
     assert_eq!(
         session.system().gb_cart().rtc_snapshot().unwrap().live[0],
@@ -974,6 +1021,26 @@ fn a_prediction_and_a_rewind_do_not_write_a_clock_that_ticked() {
     session.rewind(5).unwrap();
     run(&mut session, ExecutionPhase::Retained);
     assert!(session.take_save_write().is_none());
+}
+
+#[test]
+fn a_debugger_run_keeps_the_fields_that_end_inside_it() {
+    let mut plain = boot(0, 0, false);
+    let mut cuts = vec![(plain.cut(), plain.state_hash().unwrap())];
+    for _ in 0..4 {
+        run(&mut plain, ExecutionPhase::Retained);
+        cuts.push((plain.cut(), plain.state_hash().unwrap()));
+    }
+    let mut session = boot(0, 0, false);
+    assert!(session.configure_rewind(2_000_000, 10));
+    session.attach_debugger().unwrap();
+    let inside = Time::gb(plain.cut().edge + 1_000);
+    assert!(session.debug_run_until(inside).unwrap().is_none());
+    assert_eq!(session.rewind_available(), cuts.len());
+    for &cut in cuts.iter().rev() {
+        session.rewind(1).unwrap();
+        assert_eq!((session.cut(), session.state_hash().unwrap()), cut);
+    }
 }
 
 #[test]

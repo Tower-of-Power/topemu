@@ -173,3 +173,83 @@ fn a_reset_drops_the_rest_of_the_instruction() {
 fn the_layout_is_registered() {
     assert_locked_layout(CPU_CHUNK, CPU_VERSION, layout::<Cpu>());
 }
+
+/// A branch to itself with an empty slot, both in the cache.
+fn idle(branch: u32) -> (Cpu, Ram) {
+    let (mut cpu, mut ram) = machine(CACHED, &[branch, 0]);
+    cpu.cp0.write(top_vr4300::cp0::Register::Compare, 0x1000);
+    // The second turn has no request.
+    for _ in 0..3 {
+        let _ = cpu.step(&mut ram);
+    }
+    (cpu, ram)
+}
+
+const LOOPS: [u32; 3] = [
+    // BEQ r0, r0, itself; J itself; BLEZ r0, itself
+    imm(4, 0, 0, 0xffff),
+    2 << 26,
+    imm(6, 0, 0, 0xffff),
+];
+
+/// Turns left out give the state of turns that run.
+#[test]
+fn an_idle_loop_can_be_left_out() {
+    for branch in LOOPS {
+        for (random, wired, reset) in [(31, 0, 0), (7, 3, 0), (2, 5, 0), (40, 0, 2), (9, 40, 1)] {
+            let (mut cpu, mut ram) = idle(branch);
+            (cpu.cp0.random, cpu.cp0.wired, cpu.cp0.random_reset) = (random, wired, reset);
+            let turns = cpu.idle_turns();
+            assert!(turns > 0xf00 && turns < 0x1000, "{turns:#x}");
+            for skipped in [1, 2, 31, 32, 100, turns] {
+                let (mut left_out, mut runs) = (cpu, cpu);
+                left_out.skip_idle(skipped);
+                for _ in 0..2 * skipped {
+                    assert_eq!(runs.part(&mut ram), Part::End(Step::Done(1)));
+                }
+                assert_eq!(left_out, runs, "{branch:#x} {skipped}");
+            }
+        }
+    }
+}
+
+/// The timer interrupt still comes at its instruction.
+#[test]
+fn an_idle_loop_ends_before_the_timer() {
+    let (mut cpu, mut ram) = idle(LOOPS[0]);
+    cpu.cp0.status = status::IE | 1 << 15;
+    let mut plain = cpu;
+    let (mut skipped, mut clocks) = (0, 0);
+    while cpu.cp0.cause & 1 << 15 == 0 {
+        let turns = cpu.idle_turns();
+        cpu.skip_idle(turns);
+        skipped += turns;
+        clocks += 2 * turns;
+        let _ = cpu.step(&mut ram);
+        clocks += 1;
+    }
+    assert!(skipped > 0xf00);
+    for _ in 0..clocks {
+        assert_eq!(plain.step(&mut ram), Step::Done(1));
+    }
+    assert_eq!(cpu, plain);
+    assert_eq!(cpu.idle_turns(), 0);
+    assert_eq!(cpu.step(&mut ram), Step::Exception(Exception::Interrupt));
+}
+
+/// Loops that do something, or that are not in the cache, always run.
+#[test]
+fn other_loops_are_not_idle() {
+    // BGEZAL r0, itself writes the link register.
+    assert_eq!(idle(1 << 26 | 17 << 16 | 0xffff).0.idle_turns(), 0);
+    let (mut cpu, mut ram) = machine(CACHED, &[LOOPS[0], imm(9, 1, 1, 1)]);
+    for _ in 0..3 {
+        let _ = cpu.step(&mut ram);
+        assert_eq!(cpu.idle_turns(), 0);
+    }
+    let (mut cpu, mut ram) = machine(UNCACHED, &[LOOPS[0], 0]);
+    for _ in 0..3 {
+        let _ = cpu.step(&mut ram);
+        assert_eq!(cpu.idle_turns(), 0);
+    }
+}

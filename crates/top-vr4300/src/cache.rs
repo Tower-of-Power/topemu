@@ -116,15 +116,25 @@ impl InstructionCache {
         self.tags[line] = place.page() | VALID;
     }
 
+    /// The word at `place` if the cache holds it.
+    pub(crate) fn peek(&self, place: Place) -> Option<u32> {
+        let line = Self::line(place);
+        hits(self.tags[line], place).then(|| self.word(line, place))
+    }
+
+    const fn word(&self, line: usize, place: Place) -> u32 {
+        let word = place.physical % INSTRUCTION_LINE / 4;
+        let pair = self.data[line * INSTRUCTION_WORDS + word as usize / 2];
+        (pair >> (32 * (!word & 1))) as u32
+    }
+
     /// The instruction word at `place`.
     pub(crate) fn fetch(&mut self, port: &mut Port<'_, impl Bus>, place: Place) -> u32 {
         let line = Self::line(place);
         if !hits(self.tags[line], place) {
             self.fill(port, place);
         }
-        let word = place.physical % INSTRUCTION_LINE / 4;
-        let pair = self.data[line * INSTRUCTION_WORDS + word as usize / 2];
-        (pair >> (32 * (!word & 1))) as u32
+        self.word(line, place)
     }
 
     /// One `CACHE` operation, bits 20..18 of the instruction.
