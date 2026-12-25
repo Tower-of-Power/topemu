@@ -543,59 +543,68 @@ fn a_sampled_pcfx_field_runs_the_play_loop_with_few_boundaries() {
 
 #[test]
 fn a_sampled_jaguar_field_runs_the_play_loop_with_few_boundaries() {
-    use crate::launch::jag::{Cartridge, CartridgeFormat, Firmware, JagLaunch, JagOptions};
-    let scratch = tempfile::tempdir().unwrap();
-    let make = || {
-        let mut console = vec![0xff; 0x100];
-        console[..4].copy_from_slice(&0x20_0000_u32.to_be_bytes());
-        console[4..8].copy_from_slice(&0xe0_0100_u32.to_be_bytes());
-        let move_word = |code: &mut Vec<u8>, addr: u32, data: u16| {
-            code.extend_from_slice(&[0x33, 0xfc]);
-            code.extend_from_slice(&data.to_be_bytes());
-            code.extend_from_slice(&addr.to_be_bytes());
-        };
-        for (addr, data) in [
-            (0xf0_0000, 0x001b), // ROMHI, 16-bit ROM1
-            (0xf0_0002, 0x100c), // big endian
-            (0xf0_002e, 844),    // HDB1 / field timing
-            (0xf0_003e, 523),    // VDB
-            (0xf0_0028, 1),      // VMODE
-            (0xdf_ff00, 0),      // release CD ROM
-        ] {
-            move_word(&mut console, addr, data);
-        }
-        // JMP $800000
-        console.extend_from_slice(&[0x4e, 0xf9, 0, 0x80, 0, 0]);
-        let mut cart = vec![0xff; 0x8_0000];
-        cart[0..2].copy_from_slice(&[0x60, 0xfe]); // BRA.S *
-        let launch = JagLaunch {
-            firmware: Firmware::synthetic_cd(&console, &[]),
-            machine_options: JagOptions::default(),
-            cartridge: Some(Cartridge::parse(&cart, CartridgeFormat::Raw).unwrap()),
-            sideload: None,
-            save_paths: ["cart.srm", "cd-eeprom.srm", "track.srm"]
-                .map(|name| scratch.path().join(name)),
-            label: "Synthetic Jaguar".into(),
-            device_labels: Default::default(),
-            ports: [1, 1],
-            run_ahead: 0,
-        };
-        launch.open_with_discs(Arc::from([])).unwrap()
-    };
-    let (mut plain, mut sampled) = (make(), make());
-    check_boundaries(
-        &mut plain,
-        &mut sampled,
-        &BoundaryExpectation {
-            fields: 2,
-            expect_digests: false,
-            segments: &[Stage::M68000],
-            work: &[Stage::M68000],
-            max_per_field: 100_000,
-        },
-    );
-    plain.close_stores();
-    sampled.close_stores();
+    // Match the runtime core thread's 8 MiB stack so two unoptimized Jaguar
+    // sessions do not overflow the 2 MiB default test thread stack.
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            use crate::launch::jag::{Cartridge, CartridgeFormat, Firmware, JagLaunch, JagOptions};
+            let scratch = tempfile::tempdir().unwrap();
+            let make = || {
+                let mut console = vec![0xff; 0x100];
+                console[..4].copy_from_slice(&0x20_0000_u32.to_be_bytes());
+                console[4..8].copy_from_slice(&0xe0_0100_u32.to_be_bytes());
+                let move_word = |code: &mut Vec<u8>, addr: u32, data: u16| {
+                    code.extend_from_slice(&[0x33, 0xfc]);
+                    code.extend_from_slice(&data.to_be_bytes());
+                    code.extend_from_slice(&addr.to_be_bytes());
+                };
+                for (addr, data) in [
+                    (0xf0_0000, 0x001b), // ROMHI, 16-bit ROM1
+                    (0xf0_0002, 0x100c), // big endian
+                    (0xf0_002e, 844),    // HDB1 / field timing
+                    (0xf0_003e, 523),    // VDB
+                    (0xf0_0028, 1),      // VMODE
+                    (0xdf_ff00, 0),      // release CD ROM
+                ] {
+                    move_word(&mut console, addr, data);
+                }
+                // JMP $800000
+                console.extend_from_slice(&[0x4e, 0xf9, 0, 0x80, 0, 0]);
+                let mut cart = vec![0xff; 0x8_0000];
+                cart[0..2].copy_from_slice(&[0x60, 0xfe]); // BRA.S *
+                let launch = JagLaunch {
+                    firmware: Firmware::synthetic_cd(&console, &[]),
+                    machine_options: JagOptions::default(),
+                    cartridge: Some(Cartridge::parse(&cart, CartridgeFormat::Raw).unwrap()),
+                    sideload: None,
+                    save_paths: ["cart.srm", "cd-eeprom.srm", "track.srm"]
+                        .map(|name| scratch.path().join(name)),
+                    label: "Synthetic Jaguar".into(),
+                    device_labels: Default::default(),
+                    ports: [1, 1],
+                    run_ahead: 0,
+                };
+                Box::new(launch.open_with_discs(Arc::from([])).unwrap())
+            };
+            let (mut plain, mut sampled) = (make(), make());
+            check_boundaries(
+                &mut *plain,
+                &mut *sampled,
+                &BoundaryExpectation {
+                    fields: 2,
+                    expect_digests: false,
+                    segments: &[Stage::M68000],
+                    work: &[Stage::M68000],
+                    max_per_field: 100_000,
+                },
+            );
+            plain.close_stores();
+            sampled.close_stores();
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 #[test]
