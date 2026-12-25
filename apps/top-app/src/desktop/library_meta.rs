@@ -57,6 +57,29 @@ struct Stored {
     builtin: BTreeMap<String, Record>,
 }
 
+impl Stored {
+    /// Old XEGS starts wrote these exact path keys under `games`.
+    fn migrate_xegs(&mut self) -> bool {
+        use crate::launch::a8::{BASIC_ID, BUILT_IN_GAME_ID};
+
+        let mut changed = false;
+        for (old_key, id) in [
+            ("Atari XEGS (built-in game)", BUILT_IN_GAME_ID),
+            ("Atari XEGS (BASIC)", BASIC_ID),
+        ] {
+            let Some(old) = self.games.remove(old_key) else {
+                continue;
+            };
+            let record = self.builtin.entry(id.as_str().to_owned()).or_default();
+            record.added = record.added.into_iter().chain(old.added).min();
+            record.played = record.played.max(old.played);
+            record.favourite |= old.favourite;
+            changed = true;
+        }
+        changed
+    }
+}
+
 #[derive(Serialize)]
 struct Storing<'a> {
     games: &'a BTreeMap<String, Record>,
@@ -84,15 +107,19 @@ impl LibraryMeta {
     pub(super) fn load(path: PathBuf) -> (Self, Option<io::Error>) {
         match std::fs::read_to_string(&path) {
             Ok(text) => match parse(&text) {
-                Ok(stored) => (
-                    Self {
-                        path: Some(path),
-                        games: stored.games,
-                        builtin: stored.builtin,
-                        ..Self::default()
-                    },
-                    None,
-                ),
+                Ok(mut stored) => {
+                    let dirty = stored.migrate_xegs();
+                    (
+                        Self {
+                            path: Some(path),
+                            games: stored.games,
+                            builtin: stored.builtin,
+                            dirty,
+                            ..Self::default()
+                        },
+                        None,
+                    )
+                }
                 Err(error) => (Self::default(), Some(error)),
             },
             Err(error) if error.kind() == io::ErrorKind::NotFound => (

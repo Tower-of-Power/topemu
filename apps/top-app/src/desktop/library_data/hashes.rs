@@ -482,6 +482,13 @@ impl<'a> Saves<'a> {
                 .contains(&(family.key().to_owned(), key.to_owned())),
             // Its cards are in the build and are never hashed.
             Some(Family::Odyssey) => false,
+            // The name of its save file holds the kind of memory.
+            Some(Family::N64) => {
+                self.states.contains(&("n64".to_owned(), key.to_owned()))
+                    || crate::launch::n64::save_files(self.folders, self.config, key)
+                        .save
+                        .is_file()
+            }
             Some(Family::PcEngine | Family::SuperGrafx) => {
                 self.states.contains(&("pce".to_owned(), key.to_owned()))
             }

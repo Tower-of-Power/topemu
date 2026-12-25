@@ -7,14 +7,18 @@ use top_core::a8::{
     ControllerKind, Direction, GuestInput, InputError, Joystick, KeyboardInput, KeyboardModifier,
     MatrixKey, Paddle, PowerOnError, Xg1Levels,
 };
-use top_host_api::{EventError, HostEvent, HostEventKind, ResetKind, Time, a8};
+use top_host_api::{
+    DeviceInput, DevicePath, EventError, HostEvent, HostEventKind, ResetKind, Time, a8,
+    controls::admit_device,
+};
 
-use super::{A8Operation, A8Refusal, A8Session};
+use super::{A8Operation, A8Refusal, A8Session, controls};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum A8EventError {
     Refused(A8Refusal),
     Timestamp,
+    Declared(EventError),
     Unsupported,
     Machine(InputError),
     Power(PowerOnError),
@@ -23,6 +27,7 @@ pub enum A8EventError {
 impl A8EventError {
     pub(super) const fn host(self, cut: Time, at: Time) -> EventError {
         match self {
+            Self::Declared(error) => error,
             Self::Timestamp | Self::Machine(InputError::Time) if at.edge < cut.edge => {
                 EventError::Past
             }
@@ -52,7 +57,13 @@ pub(super) fn check_shape(kind: &HostEventKind) -> Result<(), A8EventError> {
             }
             Ok(())
         }
-        HostEventKind::Reset(_) => Ok(()),
+        HostEventKind::Device { path, .. } if path.is_valid() => Ok(()),
+        HostEventKind::Gun {
+            port: 0..=1,
+            secondary: false,
+            ..
+        }
+        | HostEventKind::Reset(_) => Ok(()),
         _ => Err(A8EventError::Unsupported),
     }
 }
@@ -145,7 +156,11 @@ impl A8Session {
         let mut events = events.to_vec();
         for event in &mut events {
             let at = *event.at.get_or_insert(cut);
-            if at.domain != cut.domain || at.edge < cut.edge {
+            if !matches!(
+                event.kind,
+                HostEventKind::Device { .. } | HostEventKind::Gun { .. }
+            ) && (at.domain != cut.domain || at.edge < cut.edge)
+            {
                 return Err(A8EventError::Timestamp);
             }
         }
@@ -170,10 +185,31 @@ impl A8Session {
             self.after_power_cycle();
         } else {
             let mut inputs = Vec::with_capacity(events.len());
+            let mut levels = Vec::new();
             for event in &events {
                 let at = event.at.unwrap_or(cut);
                 match event.kind {
                     HostEventKind::Atari8Bit(event) => inputs.push((at, input(event)?)),
+                    HostEventKind::Device { path, input } => {
+                        let declaration = admit_device(self, cut, event.at, path, &input)
+                            .map_err(A8EventError::Declared)?;
+                        controls::levels(declaration, path, input, &mut levels)
+                            .map_err(A8EventError::Declared)?;
+                    }
+                    HostEventKind::Gun {
+                        port,
+                        secondary: false,
+                        input,
+                    } => {
+                        let path = DevicePath::port(port);
+                        let declaration =
+                            admit_device(self, cut, event.at, path, &DeviceInput::default())
+                                .map_err(A8EventError::Declared)?;
+                        if declaration.key != controls::LIGHT_GUN.key {
+                            return Err(A8EventError::Unsupported);
+                        }
+                        levels.push(controls::gun(port, input).map_err(A8EventError::Declared)?);
+                    }
                     HostEventKind::Reset(ResetKind::Soft) => {
                         for pressed in [true, false] {
                             inputs.push((
@@ -188,11 +224,11 @@ impl A8Session {
                     _ => return Err(A8EventError::Unsupported),
                 }
             }
-            if inputs.is_empty() {
+            if inputs.is_empty() && levels.is_empty() {
                 return Ok(());
             }
             self.system
-                .a8_admit_batch(&inputs)
+                .a8_admit_batch(&inputs, &levels)
                 .map_err(A8EventError::Machine)?;
         }
         if !sealed {

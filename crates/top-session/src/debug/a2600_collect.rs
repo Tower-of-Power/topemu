@@ -193,6 +193,52 @@ impl Collector {
         }
     }
 
+    pub(crate) fn sally_probe<P>(
+        &mut self,
+        event: &top_core::ProbeEvent,
+        ctx: &top_core::a5200::debug_bus::Context<P>,
+    ) {
+        use top_core::{ProbeEvent, a5200::debug_bus::AccessRole};
+
+        match *event {
+            ProbeEvent::Insn { pc, at, .. } => {
+                self.registers(ctx.registers);
+                self.insn(pc, at);
+            }
+            ProbeEvent::InsnEnd { at, .. } => self.instruction_end(at),
+            ProbeEvent::After {
+                addr,
+                kind,
+                data,
+                at,
+                ..
+            } => {
+                let Some(role) = ctx.access_role else { return };
+                let role = match role {
+                    AccessRole::Opcode => CycleRole::Opcode,
+                    AccessRole::Operand => CycleRole::Operand,
+                    AccessRole::Dummy => CycleRole::Dummy,
+                    AccessRole::Data
+                    | AccessRole::StackPush
+                    | AccessRole::StackPull
+                    | AccessRole::Vector => CycleRole::Data,
+                };
+                // Logging can begin after the opcode grant but before its transfer.
+                if role == CycleRole::Opcode
+                    && self
+                        .open
+                        .is_none_or(|open| open.pc != addr || open.opcode.is_some())
+                {
+                    self.registers(ctx.registers);
+                    self.insn(addr, at);
+                }
+                self.note(role, ctx.backing);
+                self.cycle(kind, data.to_le_bytes()[0]);
+            }
+            _ => {}
+        }
+    }
+
     fn opcode(&mut self, byte: u8, backing: Option<CycleBacking>) {
         let Some(open) = self.open.as_mut().filter(|open| open.opcode.is_none()) else {
             return;
