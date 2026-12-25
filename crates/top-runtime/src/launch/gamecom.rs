@@ -18,8 +18,8 @@ use top_session::{
 use crate::{
     config::Config,
     family::GAMECOM_SAVES,
-    save_media::{Attached, FileSize, SaveStore},
-    save_names::{Holder, save_files},
+    save_media::{Attached, FileSize, SaveFolder, SaveStore},
+    save_names::{Holder, SaveFiles, save_files},
 };
 
 /// Why the firmware could not be read. The text names an image by its length
@@ -129,6 +129,17 @@ pub const fn console(model: Model) -> &'static str {
     }
 }
 
+/// The names of the files of a console's memory.
+///
+/// # Errors
+/// None for the declared memory.
+pub fn memory_files(model: Model) -> io::Result<SaveFiles> {
+    let holder = Holder::Console(console(model));
+    let row = usize::from(EXTENDED_RAM.decl);
+    save_files("gamecom", GAMECOM_SAVES, row, holder)
+        .map_err(|error| io::Error::other(format!("Save file name: {error:?}")))
+}
+
 /// A console and the file of its memory, until the driver takes it.
 pub struct Console {
     pub session: GamecomSession,
@@ -146,20 +157,13 @@ pub fn open(
     model: Model,
     media: Media,
     palette: GamecomPalette,
-    saves: Option<PathBuf>,
+    saves: Option<SaveFolder>,
 ) -> io::Result<Console> {
     let mut files = saves.map(SaveStore::open).transpose()?;
     let found = match &mut files {
         Some(store) => {
-            let holder = Holder::Console(console(model));
-            let row = usize::from(EXTENDED_RAM.decl);
-            let names = save_files("gamecom", GAMECOM_SAVES, row, holder)
-                .map_err(|error| io::Error::other(format!("Save file name: {error:?}")))?;
-            store.attach(
-                EXTENDED_RAM,
-                &names,
-                FileSize::Exactly(EXTENDED_RAM_LEN as u64),
-            )?
+            let size = FileSize::Exactly(EXTENDED_RAM_LEN as u64);
+            store.attach(EXTENDED_RAM, &memory_files(model)?, size)?
         }
         None => Attached::default(),
     };
@@ -197,7 +201,7 @@ pub(crate) mod tests {
     }
 
     fn start(model: Model, dir: Option<&Path>) -> Console {
-        let dir = dir.map(Path::to_owned);
+        let dir = dir.map(|dir| dir.to_owned().into());
         open(model, media(), GamecomPalette::Grey, dir).unwrap()
     }
 
@@ -250,8 +254,7 @@ pub(crate) mod tests {
         assert_eq!(console.session.extended_ram(), [1; 0x2000]);
         off(console);
 
-        let holder = Holder::Console(super::console(Model::Original));
-        let files = save_files("gamecom", GAMECOM_SAVES, 0, holder).unwrap();
+        let files = memory_files(Model::Original).unwrap();
         assert!(save_media::reset(&dir.0, &files).unwrap());
         let console = start(Model::Original, Some(&dir.0));
         assert_eq!(console.session.extended_ram(), [0; 0x2000], "as new");
@@ -266,7 +269,7 @@ pub(crate) mod tests {
             Model::PocketPro,
             media(),
             GamecomPalette::Grey,
-            Some(dir.0.clone()),
+            Some(dir.0.clone().into()),
         );
         let refused = refused.err().unwrap().to_string();
         assert!(refused.contains("12 bytes"), "{refused}");

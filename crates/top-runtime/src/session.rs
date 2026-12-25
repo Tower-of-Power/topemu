@@ -6,6 +6,7 @@ use std::{
 };
 
 use sha2::{Digest as _, Sha256};
+use top_host_api::clock::ClockReading;
 use top_host_api::{
     CoreSession, IntegrityReport, OptionDef, StateContext, StateError, StateSink, StateSource,
     StateToken, Time, cheat_entry, entry_list_with, wire::Entry,
@@ -470,6 +471,11 @@ pub trait RuntimeSession {
 
     /// Queue card strips on the cartridge reader at the current cut.
     ///
+    /// Every clock of the machine, for the player (ADR-0069 §8).
+    fn clock_readings(&self) -> Vec<ClockReading> {
+        Vec::new()
+    }
+
     /// # Errors
     /// Refuses a machine without a reader, a full queue and a session whose
     /// inputs are claimed.
@@ -771,6 +777,10 @@ pub trait RuntimeSession {
 }
 
 impl RuntimeSession for top_session::SnesSession {
+    fn clock_readings(&self) -> Vec<ClockReading> {
+        self.clock_reading().into_iter().collect()
+    }
+
     fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
         self.gun_geometry()
     }
@@ -1903,6 +1913,10 @@ impl RuntimeSession for top_session::NgcdSession {
 }
 
 impl RuntimeSession for NeoGeoDesktop {
+    fn clock_readings(&self) -> Vec<ClockReading> {
+        self.session.clock_reading().into_iter().collect()
+    }
+
     fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
         Some(self.session.cheats())
     }
@@ -2409,6 +2423,10 @@ runtime_rewind!(
 );
 
 impl RuntimeSession for top_session::GbSession {
+    fn clock_readings(&self) -> Vec<ClockReading> {
+        self.clock_reading().into_iter().collect()
+    }
+
     fn core(&mut self) -> &mut dyn CoreSession {
         self
     }
@@ -2748,6 +2766,22 @@ impl RuntimeSession for top_session::LynxSession {
 
     fn ticks_per_second(&self) -> NonZeroU64 {
         top_session::LynxSession::ticks_per_second()
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        top_session::LynxSession::state_hash(self)
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(crate::launch::lynx::replay_law(self))
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        Some(vec![crate::launch::lynx::console_row(
+            self.manifest_data(),
+            Vec::new(),
+            None,
+        )])
     }
 
     fn slot_ready(&self) -> bool {
@@ -3408,6 +3442,10 @@ impl crate::Runtime {
 }
 
 impl RuntimeSession for LinkedGbSession {
+    fn clock_readings(&self) -> Vec<ClockReading> {
+        self.pair.clock_readings()
+    }
+
     fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
         Some(&mut self.pair)
     }
@@ -3500,9 +3538,22 @@ const fn gb_seat(seat: GgSeat) -> top_core::gb::pair::GbSeat {
     }
 }
 
-struct LinkedLynxSession {
+pub(crate) struct LinkedLynxSession {
     link: top_session::LynxLinkSession,
     saves: Vec<(top_session::LynxSeat, top_session::LynxSaveStore, PathBuf)>,
+}
+
+impl LinkedLynxSession {
+    pub(crate) fn into_link(self) -> top_session::LynxLinkSession {
+        self.link
+    }
+}
+
+pub(crate) fn linked_lynx(link: top_session::LynxLinkSession) -> LinkedLynxSession {
+    LinkedLynxSession {
+        link,
+        saves: Vec::new(),
+    }
 }
 
 impl crate::Runtime {
@@ -3543,6 +3594,18 @@ impl RuntimeSession for LinkedLynxSession {
 
     fn ticks_per_second(&self) -> NonZeroU64 {
         top_session::LynxLinkSession::ticks_per_second()
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        self.link.state_hash()
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(crate::launch::lynx::link_replay_law(&self.link))
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        Some(crate::launch::lynx::link_manifest_consoles(&self.link))
     }
 
     fn port_one_device(&self) -> Option<u32> {

@@ -24,7 +24,7 @@ use top_host_api::{
     LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap, OptionDef, OptionSet, OptionValue,
     PixelFormat, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps,
     StateContext, StateError, StateSink, StateSource, StateToken, Time, VideoOut,
-    controls::admit_path,
+    clock::ClockReading, controls::admit_path,
 };
 use top_state::Scratch;
 
@@ -224,6 +224,16 @@ impl GbQuadSession {
             clock.follow(cart, self.system.cut());
         }
         self.clocks[seat as usize] = clock;
+    }
+
+    /// The clock of each cartridge that has one, for the player.
+    #[must_use]
+    pub fn clock_readings(&self) -> Vec<ClockReading> {
+        let read = |seat: GbQuadSeat| {
+            let path = DevicePath::port(seat as u32);
+            self.clocks[seat as usize].reading(self.system.gb_quad_cart(seat)?, path)
+        };
+        GbQuadSeat::ALL.into_iter().filter_map(read).collect()
     }
 
     /// Tell the host's time now, in UTC seconds. It is for the stamps of the

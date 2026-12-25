@@ -71,6 +71,7 @@ mod settings_key;
 pub(crate) mod snes;
 mod source;
 pub(crate) mod tdo;
+mod unfit_save;
 pub(crate) mod vb;
 pub(crate) mod xband;
 
@@ -3521,7 +3522,7 @@ impl Staged {
                 .map(GameRuntime::new)
                 .map_err(|error| {
                     let file = self.locator.file().map_or(Path::new(""), |file| &file.path);
-                    let problem = vb::refused(&error, &self.files.save, file);
+                    let problem = vb::refused(&error, file);
                     Refusal::of(self.locator.clone(), Some(self.key.clone()), problem)
                 });
         }

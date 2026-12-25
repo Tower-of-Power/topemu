@@ -364,6 +364,56 @@ fn keep_these_saves_writes_the_saves_of_a_loaded_state() {
     let _ = app.close();
 }
 
+/// ADR-0070 B4: a save file of a wrong size is named, and the running game goes
+/// on. The player can start without it, and it stays until they keep the new
+/// saves.
+#[test]
+fn a_game_starts_without_a_save_that_does_not_fit() {
+    let scratch = Scratch::new("desktop-unfit-save");
+    let mut app = desktop(&scratch.0.join("config"));
+    let before = write(&scratch.0, "before.vb", &[0; 0x400]);
+    app.open(&before).unwrap();
+    let running = game(&mut app).id;
+    let cartridge = counting_cartridge(&scratch.0);
+    let source = top_content::Source::file(&cartridge);
+    let save = app.stage(source).unwrap().files.save.clone();
+    fs::create_dir_all(save.parent().unwrap()).unwrap();
+    fs::write(&save, [7; 12]).unwrap();
+
+    app.open(&cartridge).unwrap();
+    let dialog = app.dialog.take().expect("the refusal");
+    assert!(dialog.lines.concat().contains(save.to_str().unwrap()));
+    assert_eq!(game(&mut app).id, running, "the running game goes on");
+
+    app.start_without_save(dialog.without_save.expect("the offer"));
+    assert!(app.dialog.is_none());
+    let pump = |app: &mut Desktop| {
+        let mut events = Vec::new();
+        game(app).core.drain(&mut events);
+        for event in events {
+            app.event(event);
+        }
+    };
+    wait_for("the notice", || {
+        pump(&mut app);
+        !app.active_kept_apart().1.is_empty()
+    });
+    assert_eq!(game(&mut app).files.save, save);
+    assert_eq!(fs::read(&save).unwrap(), [7; 12]);
+
+    app.keep_saves().unwrap();
+    wait_for("the kept save", || {
+        pump(&mut app);
+        fs::read(&save).is_ok_and(|bytes| bytes.len() == 0x2000)
+    });
+    let backups = fs::read_dir(save.with_file_name("backups")).unwrap();
+    let copies: Vec<_> = backups
+        .map(|entry| fs::read(entry.unwrap().path()).unwrap())
+        .collect();
+    assert_eq!(copies, [[7; 12]]);
+    let _ = app.close();
+}
+
 /// Hold the running game's core at a command boundary until the
 /// returned sender is dropped or sent to, as a busy core would be. The
 /// core gives up after a while, so a switch that never lets it go fails

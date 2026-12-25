@@ -35,7 +35,7 @@ use top_host_api::{
     AudioSink, CoreSession, Effect, EffectSink, ExecutionPhase, FrameOutputs, HostEvent,
     HostEventKind, PcmBatch, RunControl, RunOutcome, StateContext, StateError, StateSink,
     StateSource, Time, VideoOut,
-    clock::{CivilTime, ClockChoice, HostInstant},
+    clock::{CivilTime, ClockChoice, ClockValue, HostInstant},
 };
 
 use top_session::{FrameDigests, SnesSession, SnesSgbBoot, WriteAck};
@@ -1173,6 +1173,11 @@ fn sgb_durable_save_round_trip_mbc3_rtc_camera_and_mbc6() {
         .import_sgb_save(&mbc3_save, host(1_700_003_661))
         .expect("import MBC3+RTC save");
     assert_eq!(report.stamp, Some(1_700_000_000));
+    let clock = mbc3
+        .clock_reading()
+        .expect("the Game Boy cartridge's clock");
+    assert_eq!(clock.value, ClockValue::Counter(3661));
+    assert_eq!(clock.origin.unwrap().away, Some(3661));
     mbc3.set_sgb_save_epoch(Some(1_700_003_700));
     for _ in 0..4 {
         let (outcome, _, _) = step_field(&mut mbc3, ExecutionPhase::Retained);

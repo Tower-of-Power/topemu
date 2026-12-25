@@ -24,6 +24,7 @@ mod a7800;
 mod attach;
 mod gb;
 pub(crate) mod light;
+mod lynx;
 mod odyssey;
 mod pce;
 

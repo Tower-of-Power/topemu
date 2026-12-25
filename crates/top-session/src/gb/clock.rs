@@ -19,12 +19,18 @@ use core::num::NonZeroU64;
 
 use top_core::{
     System,
-    gb::{CartError, DurableImport, DurableSnapshot, Gb, GbCart, GbExt, cart::RtcWarning},
+    gb::{
+        CartError, DurableImport, DurableSnapshot, Gb, GbCart, GbExt,
+        cart::{CartInspect as _, CartRtcInspect, RtcWarning},
+    },
     snes::{Snes, SnesDebugExt},
 };
 use top_host_api::{
-    Time,
-    clock::{CivilTime, ClockBase, ClockChoice, ClockNotice, ClockSource, ClockStart, resolve},
+    DevicePath, Time,
+    clock::{
+        CivilTime, ClockBase, ClockChoice, ClockNotice, ClockOrigin, ClockReading, ClockSource,
+        ClockStart, ClockValue, full_year, resolve,
+    },
 };
 
 /// The role of the clock in the start record (ADR-0070 M1).
@@ -85,6 +91,7 @@ impl CartSeat for System<Snes> {
 #[derive(Clone, Debug, Default)]
 pub struct CartClock {
     start: Option<ClockStart>,
+    notice: Option<ClockNotice>,
     /// A fixed date: the clock part of the file as it was.
     kept: Option<Box<[u8]>>,
     base: Option<ClockBase>,
@@ -124,11 +131,9 @@ impl CartClock {
         let Ok((start, notices)) = resolve(choice, kept.as_slice()) else {
             unreachable!("there is one role")
         };
-        // The player is told of a notice with step 10 of ADR-0069.
+        let notice = ClockOrigin::of(&start, &notices, CLOCK_ROLE).notice;
         if let Some(import) = import
-            && notices
-                .iter()
-                .any(|(_, notice)| *notice == ClockNotice::HostWentBack)
+            && notice == Some(ClockNotice::HostWentBack)
         {
             import.warning = Some(RtcWarning::ClockRegression);
         }
@@ -139,6 +144,7 @@ impl CartClock {
         }
         let mut clock = Self {
             start: Some(start),
+            notice,
             ..Self::default()
         };
         match choice {
@@ -189,6 +195,42 @@ impl CartClock {
     #[must_use]
     pub const fn record(&self) -> Option<&ClockStart> {
         self.start.as_ref()
+    }
+
+    /// The clock of `cart` as it is now, for the player. `None` without one.
+    #[must_use]
+    pub fn reading(&self, cart: &GbCart, path: DevicePath) -> Option<ClockReading> {
+        let value = match cart.rtc_inspect()? {
+            CartRtcInspect::Mbc3(clock) => {
+                let [second, minute, hour, day, high] = clock.live.map(u64::from);
+                let days = (high & 1) << 8 | day;
+                ClockValue::Counter(((days * 24 + hour) * 60 + minute) * 60 + second)
+            }
+            CartRtcInspect::Huc3 {
+                live_minutes,
+                live_days,
+                ..
+            } => ClockValue::Counter((u64::from(live_days) * 1440 + u64::from(live_minutes)) * 60),
+            CartRtcInspect::Tama5 {
+                second,
+                minute,
+                hour,
+                day,
+                month,
+                year,
+                ..
+            } => ClockValue::date(full_year(year), month, day, [hour, minute, second]),
+        };
+        let origin = self.start.as_ref().map(|start| ClockOrigin {
+            source: start.source,
+            away: start.away(CLOCK_ROLE),
+            notice: self.notice,
+        });
+        Some(ClockReading {
+            path,
+            origin,
+            value,
+        })
     }
 
     /// The player typed the date of this start.

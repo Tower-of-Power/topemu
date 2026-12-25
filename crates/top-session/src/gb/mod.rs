@@ -41,7 +41,8 @@ use top_core::{
 };
 use top_host_api::{
     CoreInfo, DebugError, DevicePath, EventError, ExecutionPhase, HostEventKind, Level, PortDevice,
-    StateError, Time, clock::ClockStart,
+    StateError, Time,
+    clock::{ClockReading, ClockStart},
 };
 
 use crate::{FrameDigests, IntegrityClaim, IntegrityGate, debug::gb_apu::ApuTap};
@@ -321,6 +322,13 @@ impl GbSession {
     #[must_use]
     pub const fn cheats(&self) -> &top_cheats::Patches {
         &self.cheats
+    }
+
+    /// The clock of the cartridge, for the player. `None` without one.
+    #[must_use]
+    pub fn clock_reading(&self) -> Option<ClockReading> {
+        self.clock
+            .reading(self.system.gb_cart(), DevicePath::CONSOLE)
     }
 
     /// Where the clock of the cartridge started. `None` without a clock.

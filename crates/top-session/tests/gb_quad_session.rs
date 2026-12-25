@@ -12,7 +12,7 @@ use top_host_api::{
     AudioSink, CoreSession, DevicePath, Effect, EffectSink, EventError, ExecutionPhase,
     FrameOutputs, HostEvent, HostEventKind, PcmBatch, RunControl, RunOutcome, StateContext,
     StateError, Time, VideoOut,
-    clock::{CivilTime, ClockAct},
+    clock::{CivilTime, ClockAct, ClockValue},
 };
 use top_session::{
     WriteAck,
@@ -445,6 +445,18 @@ fn a_clock_change_belongs_to_one_console_and_replays() {
         cart.rtc_snapshot().unwrap().live[1]
     };
     assert_eq!((minutes(GbQuadSeat::A), minutes(GbQuadSeat::C)), (0, 1));
+    let readings = linked.clock_readings();
+    let shown: Vec<_> = readings
+        .iter()
+        .map(|clock| (clock.path, clock.value))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (DevicePath::port(0), ClockValue::Counter(0)),
+            (DevicePath::port(2), ClockValue::Counter(60)),
+        ]
+    );
     slice(&mut linked, ExecutionPhase::Retained);
     let movie = linked.finish_movie().unwrap();
     assert_eq!(movie.entries().len(), 1);
