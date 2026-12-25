@@ -17,6 +17,8 @@
 //!    stored coverage decides whether a pixel wraps, that is, whether the
 //!    primitives drawn so far fill it.
 
+use core::ops::Range;
+
 use crate::edge::{Line, ROWS};
 
 /// Coverage of one pixel.
@@ -31,9 +33,48 @@ pub(crate) struct Coverage {
     pub y: i32,
 }
 
+impl Coverage {
+    /// All samples are covered.
+    const FULL: Self = Self {
+        count: 8,
+        corner: true,
+        x: 0,
+        y: 0,
+    };
+}
+
 impl Line {
+    /// The pixels that are covered in full, without those at the edges.
+    pub(crate) fn inside(&self, left_major: bool) -> Range<i32> {
+        if self.dead.contains(&true) {
+            return 0..0;
+        }
+        let (left, right) = if left_major {
+            (&self.major, &self.minor)
+        } else {
+            (&self.minor, &self.major)
+        };
+        // The samples of a pixel are in its four quarters.
+        let from = left
+            .iter()
+            .fold(i32::MIN, |from, edge| from.max(edge + 1 >> 1));
+        let to = right
+            .iter()
+            .fold(i32::MAX, |to, edge| to.min(edge + 1 >> 1));
+        from + 3 >> 2..to >> 2
+    }
+
+    /// Coverage of pixel `x`, where `inside` comes from [`Line::inside`].
+    pub(crate) fn covered(&self, inside: &Range<i32>, x: i32, left_major: bool) -> Coverage {
+        if inside.contains(&x) {
+            Coverage::FULL
+        } else {
+            self.coverage(x, left_major)
+        }
+    }
+
     /// Coverage of pixel `x`.
-    pub(crate) fn coverage(&self, x: i32, left_major: bool) -> Coverage {
+    fn coverage(&self, x: i32, left_major: bool) -> Coverage {
         let (left, right) = if left_major {
             (&self.major, &self.minor)
         } else {
@@ -76,5 +117,41 @@ pub(crate) const fn stored(mode: u32, blended: bool, count: i32, memory: i32) ->
         2 => 7,
         // Keep.
         _ => memory,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Coverage, Line};
+
+    /// Pixels inside are those that the samples say are covered.
+    #[test]
+    fn inside_is_full() {
+        for left_major in [false, true] {
+            for shift in 0..64 {
+                let mut line = Line {
+                    major: [40, 40 + shift, 41, 43],
+                    minor: [130, 131, 130 - shift, 135],
+                    ..Line::default()
+                };
+                if !left_major {
+                    core::mem::swap(&mut line.major, &mut line.minor);
+                }
+                let inside = line.inside(left_major);
+                let mut full = 0;
+                for x in 0..24 {
+                    let coverage = line.coverage(x, left_major);
+                    assert_eq!(
+                        line.covered(&inside, x, left_major),
+                        coverage,
+                        "{shift} {x}"
+                    );
+                    full += i32::from(coverage == Coverage::FULL);
+                }
+                assert!((full - inside.len() as i32).abs() <= 1, "{shift}");
+                line.dead[2] = true;
+                assert!(line.inside(left_major).is_empty());
+            }
+        }
     }
 }

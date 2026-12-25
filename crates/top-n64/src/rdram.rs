@@ -408,9 +408,29 @@ impl Rdram {
         debug_assert!(written, "a found address is inside the store");
     }
 
+    /// Sets the ninth bits of a halfword, bit 1 for its first byte.
+    fn set_ninths(&mut self, index: usize, bits: u8) {
+        let shift = 6 - (index % 8 & 6);
+        let byte = self.ninth.bytes()[index / 8];
+        let value = byte & !(3 << shift) | (bits & 3) << shift;
+        let written = value == byte || self.ninth.set(index / 8, value);
+        debug_assert!(written, "a found address is inside the store");
+    }
+
     /// Stores bytes with the ninth bits of rule 8.
     fn store(&mut self, start: usize, bytes: &[u8]) {
         self.put(start, bytes);
+        if start % 8 == 0 && bytes.len() % 8 == 0 {
+            // Whole halfwords: both bits are the lowest bit of the second byte.
+            for (index, bytes) in (start / 8..).zip(bytes.chunks_exact(8)) {
+                let value = [1, 3, 5, 7]
+                    .into_iter()
+                    .fold(0, |value, at| value << 2 | 3 * (bytes[at] & 1));
+                let written = value == self.ninth.bytes()[index] || self.ninth.set(index, value);
+                debug_assert!(written, "a found address is inside the store");
+            }
+            return;
+        }
         for (index, value) in (start..).zip(bytes) {
             let bit = value & 1 != 0;
             if index % 2 == 0 {
@@ -547,8 +567,7 @@ impl Dram for Rdram {
     fn write_half(&mut self, address: u32, value: u16, hidden: u8) {
         if let Some((index, _)) = self.request(address & !1) {
             self.put(index, &value.to_be_bytes());
-            self.set_ninth(index, hidden & 2 != 0);
-            self.set_ninth(index + 1, hidden & 1 != 0);
+            self.set_ninths(index, hidden);
         }
     }
 
