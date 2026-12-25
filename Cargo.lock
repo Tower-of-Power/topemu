@@ -4902,6 +4902,7 @@ name = "top-s3511a"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -5399,6 +5400,7 @@ dependencies = [
 name = "top-wswan"
 version = "0.1.0"
 dependencies = [
+ "top-s3511a",
  "top-state",
 ]
 
