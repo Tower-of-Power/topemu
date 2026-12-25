@@ -57,12 +57,25 @@ impl From<PathError> for HostError {
 
 impl N64 {
     /// Switches a console on at tick zero, with nothing plugged into the
-    /// controller ports.
+    /// controller ports and single-bank (32 KiB) Controller Pak slots.
     ///
     /// # Errors
     /// Returns why the console does not start with this cartridge.
     pub fn power_on(launch: Launch, instance: NonZeroU64) -> Result<System<Self>, LaunchError> {
         Self::start(Machine::new(launch)?, instance)
+    }
+
+    /// Switches a console on at tick zero with the given number of 32 KiB
+    /// banks allocated for each port's Controller Pak.
+    ///
+    /// # Errors
+    /// Returns why the console does not start with this cartridge.
+    pub fn power_on_with_pak_banks(
+        launch: Launch,
+        pak_banks: [u8; 4],
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, LaunchError> {
+        Self::start(Machine::new_with_pak_banks(launch, pak_banks)?, instance)
     }
 
     /// Switches the console off and on, with everything left plugged in.
@@ -74,7 +87,7 @@ impl N64 {
         instance: NonZeroU64,
     ) -> Result<System<Self>, LaunchError> {
         let before = system.machine();
-        let mut machine = Machine::new(before.launch())?;
+        let mut machine = Machine::new_with_pak_banks(before.launch(), before.pak_banks())?;
         machine.keep_plugs(before);
         Self::start(machine, instance)
     }

@@ -50,12 +50,12 @@ use top_core::{
     gb::{BootSource, GbPowerOnError},
     snes::{
         Board, BootError, BootMode, DebugRequest, IplIdentity, IplRequest, Machine, Memory,
-        Msu1Source, RtcBootPolicy, RtcDirtyState, RtcPersistRecord, SNES_MAX_INTERLACED_HEIGHT,
-        SNES_PRESENT_WIDTH, ST018_SRAM_BYTES, SgbBiosInput, SgbBiosSpec, SgbBootError,
-        SgbComposition, Snes, SnesAvPrefix, SnesAvStage, SnesDebugExt, SnesExt, SnesField,
-        SnesInputExt, SnesLogicalTarget, SnesMemoryWrite, SnesPresentBuffer, SnesPresentationInfo,
-        SnesStateExt, St018FirmwareInput, StopOutcome, XBAND_KEYBOARD_QUEUE_CAP,
-        XbandFirmwareInput, XbandFirmwareSpec, board::PowerOnPolicy, cart::Mapper,
+        Msu1Source, RtcBootPolicy, SNES_MAX_INTERLACED_HEIGHT, SNES_PRESENT_WIDTH,
+        ST018_SRAM_BYTES, SgbBiosInput, SgbBiosSpec, SgbBootError, SgbComposition, Snes,
+        SnesAvPrefix, SnesAvStage, SnesDebugExt, SnesExt, SnesField, SnesInputExt,
+        SnesLogicalTarget, SnesMemoryWrite, SnesPresentBuffer, SnesPresentationInfo, SnesStateExt,
+        St018FirmwareInput, StopOutcome, XBAND_KEYBOARD_QUEUE_CAP, XbandFirmwareInput,
+        XbandFirmwareSpec, board::PowerOnPolicy, cart::Mapper,
     },
 };
 use top_host_api::{
@@ -75,6 +75,7 @@ use crate::{
 
 mod movie;
 mod netplay;
+mod rtc;
 mod saves;
 mod state;
 #[cfg(test)]
@@ -85,6 +86,7 @@ pub use netplay::{
     SnesNetplayError, SnesNetplayInput, SnesNetplayMismatch, SnesNetplayOutcome, SnesNetplayPolicy,
     SnesNetplaySession, SnesPeerIdentity, SnesPort1Input, SnesPort2Input, SnesResyncReason,
 };
+pub use rtc::SnesRtcWrite;
 pub use saves::SnesSaveKey;
 pub use top_core::snes::{SnesGunInput, SnesMouseInput, SnesPeripheral};
 
@@ -478,8 +480,7 @@ pub struct SnesSession {
     saves: Option<saves::SnesSaves>,
     sgb_saves: Option<saves::SgbSaves>,
     xband_saves: Option<saves::SnesSaves>,
-    confirmed_rtc: Option<(RtcPersistRecord, RtcDirtyState)>,
-    pending_rtc: Option<(RtcPersistRecord, u64)>,
+    rtc: rtc::SavedRtc,
     initial_sram_sha256: [u8; 32],
     identity: SnesReplayIdentity,
     movie: Option<SnesMovie>,
@@ -806,46 +807,6 @@ impl SnesSession {
         Ok(session)
     }
 
-    /// Capture the last retained RTC image for an asynchronous write.
-    /// A forced capture also keeps elapsed fractional time at shutdown.
-    #[must_use]
-    pub fn rtc_write(&mut self, force: bool) -> Option<(RtcPersistRecord, u64)> {
-        let (record, dirty) = self.confirmed_rtc?;
-        if !dirty.dirty && !force {
-            return None;
-        }
-        let write = (record, dirty.generation);
-        self.pending_rtc = Some(write);
-        Some(write)
-    }
-
-    /// Acknowledge a successful durable write of the captured generation.
-    pub fn confirm_rtc_flushed(&mut self, generation: u64) {
-        let Some((written, pending)) = self.pending_rtc else {
-            return;
-        };
-        if generation != pending {
-            return;
-        }
-        self.pending_rtc = None;
-        if let Some((record, dirty)) = &mut self.confirmed_rtc
-            && record.nibbles == written.nibbles
-            && dirty.generation == generation
-        {
-            dirty.dirty = false;
-        }
-        // State loading and rewind can restore an older generation on a new
-        // timeline. Only acknowledge the live clock if its registers agree.
-        if self
-            .debug
-            .system
-            .snes_rtc_persistence()
-            .is_some_and(|(record, _)| record.nibbles == written.nibbles)
-        {
-            self.debug.system.snes_confirm_rtc_flushed(generation);
-        }
-    }
-
     /// Wrap an already constructed `System<Snes>` in a native session.
     #[must_use]
     pub fn from_system(system: System<Snes>, battery_backed: bool) -> Self {
@@ -889,7 +850,6 @@ impl SnesSession {
                 saves::SnesSaves::new(key, bytes)
             });
         let identity = build_identity(&system, initial_sram_sha256, false, false);
-        let confirmed_rtc = system.snes_rtc_persistence();
         let (option_categories, option_defs) = snes_option_schema();
         let mut devices: Vec<_> = port_devices().collect();
         if system.snes_has_xband() {
@@ -913,8 +873,7 @@ impl SnesSession {
             saves,
             sgb_saves,
             xband_saves,
-            confirmed_rtc,
-            pending_rtc: None,
+            rtc: rtc::SavedRtc::default(),
             initial_sram_sha256,
             identity,
             movie: None,
@@ -1145,6 +1104,7 @@ impl SnesSession {
             firmware: SnesFirmwareClass::from_ipl(ipl),
             normalized_media_sha256: self.debug.system.snes_media_digest(),
             initial_sram_sha256: self.initial_sram_sha256,
+            rtc_boot: self.identity.rtc_boot,
             multitap_port2: self.debug.system.snes_multitap_enabled(),
             peripherals: self.identity.peripherals,
             ranked,
@@ -1662,6 +1622,7 @@ impl SnesSession {
         self.picture.clear();
         self.prediction = None;
         self.movie = None;
+        self.restored_rtc(true);
         let _ = self.stage.on_external_file_restore(&self.debug.system);
         self.refresh_identity();
     }
@@ -1673,6 +1634,7 @@ impl SnesSession {
         self.picture.clear();
         self.prediction = None;
         self.movie = None;
+        self.restored_rtc(false);
         self.stage.discard_prefix();
         self.refresh_identity();
     }
@@ -1782,7 +1744,7 @@ impl SnesSession {
 
         if retained && self.digests.is_some() {
             self.confirm_retained_sram();
-            self.confirmed_rtc = self.debug.system.snes_rtc_persistence();
+            self.confirm_rtc();
         }
         stop.map_or(RunOutcome::FrameDone, RunOutcome::Stopped)
     }

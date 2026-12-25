@@ -16,7 +16,10 @@ use top_session::{
 };
 use top_workbench::{Console, DigestScheme, DurableImage, Medium, ReplayLaw};
 
-use crate::launch::{a7800, md, odyssey};
+use crate::{
+    launch::{a7800, md, odyssey},
+    neogeo_desktop::NeoGeoDesktop,
+};
 
 /// What a session says about its own settings, read at one command boundary.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -869,10 +872,10 @@ impl RuntimeSession for top_session::SnesSession {
     }
 
     fn snes_rtc_write(&mut self, force: bool) -> Option<(u64, Vec<u8>)> {
-        let (record, generation) = self.rtc_write(force)?;
+        let write = self.rtc_write(crate::snes::rtc_host_epoch(), force)?;
         Some((
-            generation,
-            crate::snes::rtc_image(record, crate::snes::rtc_host_epoch()),
+            write.generation,
+            crate::snes::rtc_image(write.record, write.stamp),
         ))
     }
 
@@ -915,12 +918,60 @@ pub(crate) fn listable(
     label: &str,
     file: Vec<u8>,
 ) -> Result<Vec<u8>, StateError> {
+    listable_with_thumb(session, label, file, None)
+}
+
+/// [`listable`], using a loaded slot's RGB8 thumbnail when the session has no
+/// picture of its own yet (for example, right after loading a slot).
+pub(crate) fn listable_with_thumb(
+    session: &mut dyn RuntimeSession,
+    label: &str,
+    file: Vec<u8>,
+    fallback_rgb: Option<&[u8]>,
+) -> Result<Vec<u8>, StateError> {
     if inspect_slot(&file, &mut Directory::new(128)).is_ok() {
         return Ok(file);
     }
     let field = pictured_field(session);
     let content = content_digest(session.manifest_consoles().as_deref().unwrap_or_default());
-    wrap_slot(field, content, label, session.restored_picture(), &file)
+    let pixels = match session.restored_picture() {
+        Some(picture) => return wrap_slot(field, content, label, Some(picture), &file),
+        None => fallback_rgb.and_then(thumb_xrgb),
+    };
+    let picture = pixels.as_deref().and_then(|pixels| {
+        let (width, height) = top_session::SlotInfo::THUMBNAIL_SIZE;
+        let width = u32::try_from(width).ok()?;
+        let height = u32::try_from(height).ok()?;
+        Some(top_host_api::FrameRef {
+            pixels,
+            width,
+            height,
+            pitch: width * 4,
+            format: top_host_api::PixelFormat::Xrgb8888,
+            aspect: top_host_api::Ratio {
+                numerator: 1,
+                denominator: NonZeroU64::MIN,
+            },
+            field: None,
+        })
+    });
+    wrap_slot(field, content, label, picture, &file)
+}
+
+/// Expand a `96 * 72 * 3` RGB8 slot thumbnail into tightly packed XRGB8888 so
+/// [`wrap_slot`] samples each pixel back unchanged.
+fn thumb_xrgb(rgb: &[u8]) -> Option<Vec<u8>> {
+    let (width, height) = top_session::SlotInfo::THUMBNAIL_SIZE;
+    if rgb.len() != width * height * 3 {
+        return None;
+    }
+    let mut pixels = Vec::with_capacity(width * height * 4);
+    for chunk in rgb.chunks_exact(3) {
+        pixels.extend_from_slice(
+            &u32::from_be_bytes([0, chunk[0], chunk[1], chunk[2]]).to_ne_bytes(),
+        );
+    }
+    Some(pixels)
 }
 
 /// The number of the field that ended at the cut, by the machine's own clock. A
@@ -1828,50 +1879,51 @@ impl RuntimeSession for top_session::NgcdSession {
     }
 }
 
-impl RuntimeSession for top_session::NeoGeoSession {
+impl RuntimeSession for NeoGeoDesktop {
     fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
-        Some(self.cheats())
+        Some(self.session.cheats())
     }
 
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         // `RuntimeSession::set_cheats` is infallible; map gate refusals to `NONE`.
-        top_session::NeoGeoSession::set_cheats(self, patches).unwrap_or(top_cheats::Support::NONE)
+        top_session::NeoGeoSession::set_cheats(&mut self.session, patches)
+            .unwrap_or(top_cheats::Support::NONE)
     }
 
     fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
-        Some(self)
+        Some(&mut self.session)
     }
 
     fn diagnostic_epoch(&self) -> Option<u32> {
-        Some(self.replay_identity().behaviour_epoch)
+        Some(self.session.replay_identity().behaviour_epoch)
     }
 
     fn set_profiling(&mut self, hooks: Option<crate::performance::Callbacks>) {
-        top_session::NeoGeoSession::set_profiling(self, hooks);
+        top_session::NeoGeoSession::set_profiling(&mut self.session, hooks);
     }
 
     fn core(&mut self) -> &mut dyn CoreSession {
-        self
+        &mut self.session
     }
 
     fn cut(&self) -> Time {
-        self.cut()
+        self.session.cut()
     }
 
     fn ticks_per_second(&self) -> NonZeroU64 {
-        self.ticks_per_second()
+        self.session.ticks_per_second()
     }
 
     fn slot_ready(&self) -> bool {
-        self.slot_ready()
+        self.session.slot_ready()
     }
 
     fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
-        Some(self)
+        Some(&mut self.session)
     }
 
     fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
-        self.retained_picture()
+        self.session.retained_picture()
     }
 
     fn video_accuracy_label(&self) -> Option<&'static str> {
@@ -1879,56 +1931,74 @@ impl RuntimeSession for top_session::NeoGeoSession {
     }
 
     fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
-        top_session::NeoGeoSession::set_integrity_mode(self, enabled)
+        top_session::NeoGeoSession::set_integrity_mode(&mut self.session, enabled)
     }
 
     fn debugger_status(&mut self) -> (bool, bool) {
-        (self.integrity_mode(), false)
+        (self.session.integrity_mode(), false)
     }
 
     fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
-        self.digests()
+        self.session.digests()
     }
 
     fn port_one_device(&self) -> Option<u32> {
-        top_host_api::PortSet::device(self, 0)
+        top_host_api::PortSet::device(&self.session, 0)
     }
 
     fn port_two_device(&self) -> Option<u32> {
-        top_host_api::PortSet::device(self, 1)
+        top_host_api::PortSet::device(&self.session, 1)
     }
 
     fn save_user(&mut self, label: &str) -> Result<Vec<u8>, StateError> {
-        self.save_named_slot(label)
+        self.session.save_named_slot(label)
     }
 
     fn load_user(&mut self, bytes: &[u8]) -> Result<(), GuardError> {
-        self.load_named_slot(bytes).map_err(GuardError::Load)
+        self.session
+            .load_named_slot(bytes)
+            .map_err(GuardError::Load)
     }
 
     fn detach_save_card(&mut self) {
-        self.detach_saves();
+        self.session.detach_saves();
     }
 
     fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
-        self.take_save_notice()
+        self.session
+            .take_save_notice()
+            .or_else(|| self.take_notice())
+    }
+
+    fn poll_durable(&mut self) {
+        self.pump();
+    }
+
+    fn commit_durable(&mut self) -> io::Result<()> {
+        self.flush()
+    }
+
+    fn finish_console(&mut self) -> io::Result<()> {
+        self.close()
     }
 
     fn neogeo_status(&self) -> Option<crate::NeoGeoStatus> {
-        let displays = self.slot_displays();
-        let slot_count = self.slot_count();
+        let displays = self.session.slot_displays();
+        let slot_count = self.session.slot_count();
         Some(crate::NeoGeoStatus {
-            is_mvs: self.board() == top_session::NeoGeoBoard::Mvs,
-            has_card_slot: self.has_card_slot(),
-            card_inserted: self.card_inserted(),
-            card_write_protected: self.card_write_protected(),
-            saves_detached: self.saves_detached(),
-            dips: self.current_dips(),
+            is_mvs: self.session.board() == top_session::NeoGeoBoard::Mvs,
+            has_card_slot: self.session.has_card_slot(),
+            card_inserted: self.session.card_inserted(),
+            card_write_protected: self.session.card_write_protected(),
+            saves_detached: self.session.saves_detached(),
+            dips: self.session.current_dips(),
             active_card_id: self
+                .session
                 .saves()
                 .and_then(top_session::NeoGeoSaves::active_card)
                 .map(|id| id.0),
             active_cabinet_id: self
+                .session
                 .saves()
                 .and_then(top_session::NeoGeoSaves::cabinet_id)
                 .map(|id| id.0),
@@ -1947,73 +2017,90 @@ impl RuntimeSession for top_session::NeoGeoSession {
     ) -> Result<crate::Reply, crate::CommandError> {
         use crate::{CommandError, NeoGeoCabinetAction, Reply};
         use top_session::NeoGeoInput;
-        let at = self.cut();
-        let grid = self.grid();
+        let at = self.session.cut();
+        let grid = self.session.grid();
         let release_at = top_host_api::Time {
             domain: at.domain,
             edge: at.edge.saturating_add(grid.field().saturating_mul(2)),
         };
         match action {
             NeoGeoCabinetAction::Coin1 => {
-                self.submit_input(at, NeoGeoInput::Coins(0x01))
+                self.session
+                    .submit_input(at, NeoGeoInput::Coins(0x01))
                     .map_err(CommandError::Input)?;
-                self.submit_input(release_at, NeoGeoInput::Coins(0x00))
+                self.session
+                    .submit_input(release_at, NeoGeoInput::Coins(0x00))
                     .map_err(CommandError::Input)?;
                 Ok(Reply::Done)
             }
             NeoGeoCabinetAction::Coin2 => {
-                self.submit_input(at, NeoGeoInput::Coins(0x02))
+                self.session
+                    .submit_input(at, NeoGeoInput::Coins(0x02))
                     .map_err(CommandError::Input)?;
-                self.submit_input(release_at, NeoGeoInput::Coins(0x00))
+                self.session
+                    .submit_input(release_at, NeoGeoInput::Coins(0x00))
                     .map_err(CommandError::Input)?;
                 Ok(Reply::Done)
             }
             NeoGeoCabinetAction::Coin3 => {
-                self.submit_input(at, NeoGeoInput::Coins(0x04))
+                self.session
+                    .submit_input(at, NeoGeoInput::Coins(0x04))
                     .map_err(CommandError::Input)?;
-                self.submit_input(release_at, NeoGeoInput::Coins(0x00))
+                self.session
+                    .submit_input(release_at, NeoGeoInput::Coins(0x00))
                     .map_err(CommandError::Input)?;
                 Ok(Reply::Done)
             }
             NeoGeoCabinetAction::Coin4 => {
-                self.submit_input(at, NeoGeoInput::Coins(0x08))
+                self.session
+                    .submit_input(at, NeoGeoInput::Coins(0x08))
                     .map_err(CommandError::Input)?;
-                self.submit_input(release_at, NeoGeoInput::Coins(0x00))
+                self.session
+                    .submit_input(release_at, NeoGeoInput::Coins(0x00))
                     .map_err(CommandError::Input)?;
                 Ok(Reply::Done)
             }
             NeoGeoCabinetAction::NextGame => {
                 // S-NG-MVS slots: status B bit 1 (0x02) = next game button.
-                self.submit_input(at, NeoGeoInput::StartSelect(0x02))
+                self.session
+                    .submit_input(at, NeoGeoInput::StartSelect(0x02))
                     .map_err(CommandError::Input)?;
-                self.submit_input(release_at, NeoGeoInput::StartSelect(0x00))
+                self.session
+                    .submit_input(release_at, NeoGeoInput::StartSelect(0x00))
                     .map_err(CommandError::Input)?;
                 Ok(Reply::Done)
             }
             NeoGeoCabinetAction::PrevGame => {
                 // S-NG-MVS slots: status B bit 3 (0x08) = previous game button.
-                self.submit_input(at, NeoGeoInput::StartSelect(0x08))
+                self.session
+                    .submit_input(at, NeoGeoInput::StartSelect(0x08))
                     .map_err(CommandError::Input)?;
-                self.submit_input(release_at, NeoGeoInput::StartSelect(0x00))
+                self.session
+                    .submit_input(release_at, NeoGeoInput::StartSelect(0x00))
                     .map_err(CommandError::Input)?;
                 Ok(Reply::Done)
             }
             NeoGeoCabinetAction::Test => {
-                self.submit_input(at, NeoGeoInput::Test(true))
+                self.session
+                    .submit_input(at, NeoGeoInput::Test(true))
                     .map_err(CommandError::Input)?;
-                self.submit_input(release_at, NeoGeoInput::Test(false))
+                self.session
+                    .submit_input(release_at, NeoGeoInput::Test(false))
                     .map_err(CommandError::Input)?;
                 Ok(Reply::Done)
             }
             NeoGeoCabinetAction::Service => {
-                self.submit_input(at, NeoGeoInput::Service(true))
+                self.session
+                    .submit_input(at, NeoGeoInput::Service(true))
                     .map_err(CommandError::Input)?;
-                self.submit_input(release_at, NeoGeoInput::Service(false))
+                self.session
+                    .submit_input(release_at, NeoGeoInput::Service(false))
                     .map_err(CommandError::Input)?;
                 Ok(Reply::Done)
             }
             NeoGeoCabinetAction::SetLiveDip { bit, on } => {
-                self.set_live_dip_bit(bit, on)
+                self.session
+                    .set_live_dip_bit(bit, on)
                     .map_err(CommandError::Input)?;
                 Ok(Reply::Done)
             }
@@ -2023,11 +2110,12 @@ impl RuntimeSession for top_session::NeoGeoSession {
                 expected_head,
                 write_protected,
             } => {
-                if !self.has_card_slot() {
+                if !self.session.has_card_slot() {
                     return Err(CommandError::Input(top_host_api::EventError::Unsupported));
                 }
                 let card_id = top_session::neogeo_persist::CardId(id);
                 let result = self
+                    .session
                     .insert_card_at(
                         at,
                         card_id,
@@ -2044,24 +2132,29 @@ impl RuntimeSession for top_session::NeoGeoSession {
                 Ok(Reply::Done)
             }
             NeoGeoCabinetAction::EjectCard => {
-                if self.saves().is_some() {
+                if self.session.saves().is_some() {
                     let _ = self
+                        .session
                         .eject_card(at)
                         .map_err(|_| CommandError::Input(top_host_api::EventError::Unsupported))?;
                 } else {
-                    self.submit_input(at, NeoGeoInput::CardInserted(false))
+                    self.session
+                        .submit_input(at, NeoGeoInput::CardInserted(false))
                         .map_err(CommandError::Input)?;
                 }
                 Ok(Reply::Done)
             }
             NeoGeoCabinetAction::SetCardWriteProtect(wp) => {
-                self.set_card_write_protect(at, wp)
+                self.session
+                    .set_card_write_protect(at, wp)
                     .map_err(|_| CommandError::Input(top_host_api::EventError::Unsupported))?;
                 Ok(Reply::Done)
             }
-            NeoGeoCabinetAction::ExportCard => Ok(Reply::State(self.export_card().to_vec())),
+            NeoGeoCabinetAction::ExportCard => {
+                Ok(Reply::State(self.session.export_card().to_vec()))
+            }
             NeoGeoCabinetAction::DetachSaves => {
-                self.detach_saves();
+                self.session.detach_saves();
                 Ok(Reply::Done)
             }
         }
@@ -2772,6 +2865,56 @@ impl RuntimeSession for top_session::GamecomSession {
 
     fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
         Some(self)
+    }
+}
+
+impl RuntimeSession for crate::launch::gamecom::Console {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        &mut self.session
+    }
+
+    fn cut(&self) -> Time {
+        self.session.cut()
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        top_session::GamecomSession::ticks_per_second()
+    }
+
+    fn slot_ready(&self) -> bool {
+        self.session.slot_ready()
+    }
+
+    fn pause_handle(&mut self) -> Option<PauseHandle> {
+        Some(self.session.pause_handle())
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.session.av_info().height)
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(&self.session, 0)
+    }
+
+    fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
+        Some(top_session::GamecomSession::gun_geometry())
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        Some(self.session.retained_picture())
+    }
+
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(&mut self.session)
+    }
+
+    fn saves(&mut self) -> Option<&mut top_session::save_set::SaveSet> {
+        Some(self.session.saves())
+    }
+
+    fn take_save_store(&mut self) -> Option<crate::save_media::SaveStore> {
+        self.files.take()
     }
 }
 

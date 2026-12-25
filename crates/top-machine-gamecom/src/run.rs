@@ -43,7 +43,7 @@ pub enum PowerOnError {
 }
 
 impl Gamecom {
-    /// Powers a console on at tick zero.
+    /// Powers a new console on at tick zero, with an empty extended RAM.
     ///
     /// # Errors
     /// Refuses media the console cannot take, or a state layout the kernel
@@ -53,7 +53,26 @@ impl Gamecom {
         media: Media,
         instance: NonZeroU64,
     ) -> Result<System<Self>, PowerOnError> {
-        let machine = Machine::new(model, media).map_err(PowerOnError::Launch)?;
+        Self::power_on_kept(model, media, None, instance)
+    }
+
+    /// Powers a console on with what its extended RAM has kept since it was
+    /// switched off. The contents are no part of the machine's identity: a state
+    /// fits a console of the same model whatever it keeps.
+    ///
+    /// # Errors
+    /// Those of [`Self::power_on`], and contents of a wrong length.
+    pub fn power_on_kept(
+        model: Model,
+        media: Media,
+        extended_ram: Option<&[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, PowerOnError> {
+        let mut machine = Machine::new(model, media).map_err(PowerOnError::Launch)?;
+        if let Some(kept) = extended_ram {
+            let filled = machine.fill_extended_ram(kept);
+            filled.map_err(PowerOnError::Launch)?;
+        }
         let identity = machine.identity();
         let mut synced = Synced::new(machine, instance, &identity).map_err(PowerOnError::State)?;
         synced.set_cut(Time::gamecom(0));

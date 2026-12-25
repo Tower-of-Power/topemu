@@ -363,7 +363,7 @@ impl Machine {
                 reg,
                 self.state.master,
                 self.board,
-                bsx.clock_seed(),
+                bsx.clock_start(),
                 self.state.mdr,
             ))
         } else {
@@ -374,7 +374,7 @@ impl Machine {
     fn read_bsx_receiver(&mut self, reg: u16, now: u64) -> Option<u8> {
         let bsx = self.bsx.as_ref()?;
         let receiver = self.state.bsx.as_mut()?.receiver.as_mut()?;
-        Some(receiver.read(reg, now, self.board, bsx.clock_seed(), self.state.mdr))
+        Some(receiver.read(reg, now, self.board, bsx.clock_start(), self.state.mdr))
     }
 
     fn peek_gsu(&self, address: u32) -> Option<u8> {
