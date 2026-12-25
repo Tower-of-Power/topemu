@@ -38,6 +38,13 @@ impl HostRumble {
     }
 }
 
+/// A share of `strength`, in percent.
+#[must_use]
+pub fn scaled(strength: u16, percent: u8) -> u16 {
+    let share = u32::from(strength) * u32::from(percent) / 100;
+    u16::try_from(share).unwrap_or(u16::MAX)
+}
+
 impl Input {
     /// The levels of the session on the controllers that play its devices.
     pub(crate) fn rumble(&self, levels: &[Level]) -> HostRumble {
@@ -50,7 +57,7 @@ impl Input {
             } = *level
                 && let Some(slot) = self.controller(at)
             {
-                host.raise(slot, motor, strength);
+                host.raise(slot, motor, scaled(strength, self.declared.vibration(at)));
             }
         }
         host

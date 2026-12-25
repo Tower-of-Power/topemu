@@ -679,3 +679,47 @@ fn only_a_plugged_light_probe_takes_the_pointer() {
         );
     }
 }
+
+#[test]
+fn a_pak_with_a_motor_has_its_strength_on_the_page_of_its_controller() {
+    use top_ui::{
+        game_list::System,
+        settings::{Vibration, VibrationEdit},
+    };
+    let scratch = Scratch::new("declared-vibration");
+    let mut app = desktop(&scratch.0.join("config"));
+    let id = app.library.insert(listed_row(System::N64).unwrap());
+    let game = "0".repeat(64);
+    let rows = |app: &Desktop| app.controls_page().vibration;
+    let row = |port, strength, overrides| Vibration {
+        port,
+        unit: Some("Rumble Pak".into()),
+        strength,
+        overrides,
+        testable: true,
+    };
+    open_system_controls(&mut app, System::N64);
+    let every: Vec<_> = (0..4).map(|port| row(port, 100, None)).collect();
+    assert_eq!(rows(&app), every);
+
+    let key = "input.n64-rumble-pak.1-1.vibration";
+    let set = |strength| BindingEdit::Vibration(1, VibrationEdit::Strength(strength));
+    app.binding_edit(set(40));
+    assert_eq!(app.config.settings.options[key], "40");
+    assert_eq!(rows(&app)[1], row(1, 40, None));
+
+    // A game has its own strength until it follows the global one again.
+    open_listed_settings(&mut app, id, &game);
+    app.binding_edit(set(70));
+    assert_eq!(app.config.settings.game_options[&game][key], "70");
+    assert_eq!(rows(&app)[1], row(1, 70, Some(40)));
+    app.binding_edit(BindingEdit::Vibration(1, VibrationEdit::UseGlobal));
+    assert_eq!(rows(&app)[1], row(1, 40, None));
+    assert!(!app.config.settings.game_options.contains_key(&game));
+
+    // The defaults of a port have the strength too.
+    open_system_controls(&mut app, System::N64);
+    app.binding_edit(BindingEdit::Reset(1));
+    assert_eq!(rows(&app), every);
+    assert!(!app.config.settings.options.contains_key(key));
+}

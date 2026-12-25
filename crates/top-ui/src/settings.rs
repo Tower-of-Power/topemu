@@ -11,6 +11,7 @@ pub mod controls_model;
 mod library;
 mod libretro;
 pub mod option_text;
+mod vibration;
 
 use std::collections::BTreeMap;
 
@@ -33,6 +34,7 @@ pub use libretro::{
 };
 pub(crate) use libretro::{core_label, format_extensions};
 pub use option_text::ApplyTiming;
+pub use vibration::{Vibration, VibrationEdit};
 
 use crate::design::{self, Tone, size, space, text};
 use crate::game_list::System;
@@ -2036,6 +2038,14 @@ impl OpenSettings {
                 self.controls
                     .peripheral_picker(ui, index, &page.catalog, edits);
             }
+            vibration::show(
+                ui,
+                (index, &port.title),
+                &page.vibration,
+                game,
+                &mut self.controls.vibration,
+                edits,
+            );
             if let Some(selected) = peripheral {
                 controls::how_to_use(
                     ui,

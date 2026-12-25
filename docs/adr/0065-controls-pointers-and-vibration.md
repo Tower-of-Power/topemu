@@ -494,7 +494,7 @@ pad that holds it. A player without a controller feels nothing, except the first
 player of a system with an older layout: that one keeps controller 0 while
 nobody else plays with it. On a bench the router says which host player
 holds each controller slot of a seat, and a seat that waits drives none. Only the game on screen 1 vibrates, as before. The
-strength setting of §11 with its test is not in step 5.
+strength setting of §11 with its test came later (note in §11).
 
 ### 9. Where this ends and #3341 begins
 
@@ -606,6 +606,16 @@ Note of 2026-12-24, on step 4b:
   in a socket is in it since step 9.
 - The Controllers screen of the living room has no **Adjust**. The settings
   window has it.
+
+Note of 2026-12-25, on the strength of vibration. The Controls page has a slider
+and a **Test** button in the section of a device with a motor, and in that of a
+device whose socket takes a unit with one. The key names the unit and its place:
+`input.n64-rumble-pak.0-1.vibration`. The runtime scales the level of each motor
+before it takes the strongest one. A family lists such a socket in
+`FamilyRuntime::ports`, although it has nothing to map. A system with an older
+layout has no device key, so the vibration of a Game Boy or Game Boy Advance
+cartridge has no strength setting until its pad is declared. The living room has
+none either.
 
 ### 12. The systems, written out
 
@@ -779,8 +789,17 @@ Note of 2026-12-25, on what is next. Steps 1 to 9 are done, in the
 order 1 to 4, 7, 6, 5, 8 and 9. The other steps have not started, and nothing here
 depends on their order except where the list above says so.
 
-- **Step 10 is next:** the older families, one at a time, each only after it is
-  on the ADR-0042 container.
+- **The strength of vibration (§11) is done too**, with its test.
+- **Step 10 is all that is left, and it waits for ADR-0042.** Today only the
+  Mega Drive and the Odyssey record in the container. Each family of step 10
+  waits for its own row in the table of ADR-0042 §2.13:
+
+  | Family | What it waits for in ADR-0042 |
+  | --- | --- |
+  | Atari 5200 | Its row of step 12, which replaces its private recording |
+  | Atari 2600, for the paddles | Step 10 (the port device as a host event), then its row of step 12 |
+  | 3DO | Step 10 and its profile tag on main, then its row of step 12 |
+
 - **Left from step 9:** the recorded movie where a pak goes out and in is one of a
   test machine. A Nintendo 64 movie waits until that family is on the container.
 

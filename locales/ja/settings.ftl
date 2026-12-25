@@ -735,6 +735,14 @@ controls-row-bound = { $control }を{ $row }に割り当てました。
 controls-adjust = 調整
 # Context: Controls tab, accessible name of "Adjust". $row is the row's name. Read by screen readers only.
 controls-adjust-for = { $row }を調整
+# Context: Controls tab, slider in percent: how strongly a controller vibrates for the device in the port. Room: ~20 characters.
+controls-vibration = 振動
+# Context: Controls tab, slider in percent: how strongly a controller vibrates for a unit plugged into the device. $unit is the unit's name. Room: ~32 characters.
+controls-vibration-unit = 振動（{ $unit }）
+# Context: Controls tab, button beside the vibration slider: the player's controller vibrates for a moment. Room: ~12 characters.
+controls-vibration-test = テスト
+# Context: Controls tab, accessible name of "Test". $row is the name of the slider and its port. Read by screen readers only.
+controls-vibration-test-for = { $row }をテスト
 # Context: Controls tab, button that restores a port's default bindings. Room: ~20 characters.
 controls-reset = 既定に戻す
 # Context: Controls tab, accessible name of "Reset to defaults". $port is the port's name. Read by screen readers only.
