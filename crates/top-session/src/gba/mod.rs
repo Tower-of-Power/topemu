@@ -17,7 +17,9 @@ use top_core::{
     },
 };
 use top_host_api::{
-    FieldInfo, FrameLayout, FrameRef, Level, PixelFormat, PortDevice, Ratio, RumbleMotor, Time,
+    DevicePath, EventError, FieldInfo, FrameLayout, FrameRef, Level, PixelFormat, PortDevice,
+    Ratio, RumbleMotor, Time,
+    clock::{ClockAct, ClockValue},
 };
 
 pub mod cards;
@@ -330,6 +332,12 @@ impl GbaSession {
         .then(|| (self.system.gba_backup_bytes(), self.system.gba_rtc()))
     }
 
+    /// The clock of the cartridge, for the player. `None` without one.
+    #[must_use]
+    pub fn clock_value(&self) -> Option<ClockValue> {
+        self.system.gba_rtc().as_ref().map(saves::clock_value)
+    }
+
     /// The notice that battery writes stopped, once per session. A cartridge
     /// with neither a save chip nor a clock gives none.
     pub fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
@@ -369,6 +377,23 @@ impl GbaSession {
             seq: self.next_seq()?,
             input,
         })
+    }
+
+    /// Change the clock of the Game Pak at the current cut and record it.
+    ///
+    /// # Errors
+    /// Refuses a claimed or replaying session. `Unsupported` without a clock.
+    pub fn change_clock(&mut self, act: ClockAct) -> Result<(), EventError> {
+        self.gate.check()?;
+        if self.replay.is_some() {
+            return Err(EventError::Refused);
+        }
+        self.system
+            .gba_change_clock(act)
+            .map_err(|_| EventError::Unsupported)?;
+        self.gate.invalidate_cold_boot();
+        self.record(GbaMutation::Clock(act));
+        Ok(())
     }
 
     fn next_seq(&self) -> Result<u64, InputError> {
@@ -468,7 +493,7 @@ impl GbaSession {
     fn set_rumble_level(&mut self, strength: Option<u16>) {
         self.levels.clear();
         self.levels.extend(strength.map(|strength| Level::Rumble {
-            port: 0,
+            at: DevicePath::port(0),
             motor: RumbleMotor::Strong,
             strength,
         }));

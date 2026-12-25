@@ -209,7 +209,7 @@ impl Host {
             None,
             RuntimeOptions {
                 playback: PlaybackConfig {
-                    rewind_enabled: false,
+                    rewind_enabled: Some(false),
                     ..PlaybackConfig::default()
                 },
                 ..RuntimeOptions::default()
@@ -298,7 +298,7 @@ impl Opener for Host {
                 MonotonicClock::default(),
                 RuntimeOptions {
                     playback: PlaybackConfig {
-                        rewind_enabled: false,
+                        rewind_enabled: Some(false),
                         ..PlaybackConfig::default()
                     },
                     ..RuntimeOptions::default()

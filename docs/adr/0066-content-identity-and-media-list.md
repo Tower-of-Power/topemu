@@ -578,9 +578,11 @@ three names (KERNEL-GAP 3 of `docs/research/odyssey2/plan.md`). The library
 shows the name for the region of the model that the entry is set to.
 
 - N1. **The names live in the published game database**, in the record it has for
-  a digest: an optional list `names`, each item one region and one name. They
+  a digest: an optional list `names`, each item one region, one name and the
+  source it was read from, which the library does not show. They
   are presentation data (L5) and are never in an identity, a key, a state or a
-  movie. Regions are a closed list of words, and Brazil is a region of its own.
+  movie. Regions are a closed list of words. Brazil and France are regions
+  of their own.
 - N2. **The family says which region counts**, with one function from its
   settings to an ordered list of regions. The model or region of an entry is a
   setting (I3), so changing it changes the name and nothing else: key, saves and
@@ -842,20 +844,41 @@ The guardian answered on 2026-12-24.
 - Steps 1 to 4 and 10a are built (4 in `apps/top-app/src/library/built_in.rs`,
   10a in `crates/top-content/src/floppy.rs`). Of step 5 the shared part is
   built: a prepared and a running game hold a `Locator`, and an entry has the
-  start that its family declares. It is proved with a family that exists only in
-  tests. No family declares an entry yet: the Odyssey's cards are the rest of
-  step 5.
-- Step 6 is built as a library, in `crates/top-runtime/src/attachment.rs`: the
-  stored form, the check of a cartridge file, the refusal as data and the stem. The host
-  gives the search its candidates. No family uses it yet, so the text of B7, the
-  "Attached" group and the lookup in the hash index come with step 7, their first
-  user. Steps 7 to 9 and 10b are not built.
+  start that its family declares. The Odyssey's cards are the first
+  entries (`apps/top-app/src/launch/odyssey.rs`).
+- Step 6 is built in `crates/top-runtime/src/attachment.rs`: the stored form, the
+  check of a cartridge file, the refusal as data and the stem. The host gives the
+  search its candidates.
+- Step 7 is built. The Game.com is the first user: its slots are in
+  `apps/top-app/src/launch/gamecom.rs`, and what any slot needs is in
+  `apps/top-app/src/attached.rs` and `apps/top-app/src/desktop/attached.rs`. A
+  start reads the place in the hint. Only a start that fails there looks in the
+  library: files with the digest, and files of the same size whose hash is not
+  known yet. "Start without it" empties the slot, as "Nothing" on the page does,
+  so the game does not ask again. The mark for a game with saves in the library
+  looks at the plain stem only.
+- Step 8 is built, in `crates/top-content/src/intv.rs` and
+  `apps/top-app/src/library.rs`. A description counts as evidence when its
+  `[mapping]` has at least one range and fits the image, and only if the image does
+  not say itself which system it is for. The row stamps the place of the `.cfg`
+  also while there is none, so a `.cfg` added later is seen.
+- Steps 9 and 10b are not built.
+- What the open steps wait for (2026-12-24). Step 9 is the options that hold a
+  path (`companion_cue`, `x32cd_mode1_v1`, the modem's game) read as
+  attachments, and waits for the assembly of ADR-0041 step 8; its proof is that
+  old settings files start the same machine under the same stems. Step 10b waits
+  for steps 7 and 9 of ADR-0070 and for a session of the FM Towns Marty. Step 11
+  needs neither.
 - The vectors of step 1 corrected three rows of the first version of this
   document: the XEGS (it has a key and does not start), a cartridge with a disc
   in the Mega CD, and MD+ (both have a folder of their own for states, not the
   stem of the cartridge).
-- That a released build ignores the field `names` (§2.14). The code reads the
-  records without refusing unknown fields, but refuses a file whose
-  `schema_version` is not 1 (`apps/top-app/src/games_index.rs`, `index`), so the
-  version has to stay 1. Step 11 proves it with a test.
+- Step 11 is built: the field in the `games` repository, the names and the
+  search in `crates/top-ui/src/game_list/names.rs` and `game_list.rs`, the
+  option and the family function in `apps/top-app/src/desktop/names.rs`. The
+  Odyssey² is the only family with a function, and no title of the build has
+  regional names yet. The published database has no record with `names`, so this
+  is proved with synthetic records only. The field is additive: a reader without
+  it reads the same record, and a file whose `schema_version` is not 1 is
+  refused, so the version stays 1.
 - That the Zeebo family needs only one package per title (§3.4).

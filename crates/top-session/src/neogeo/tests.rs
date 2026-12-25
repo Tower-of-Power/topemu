@@ -15,29 +15,16 @@
 
 use super::*;
 use crate::neogeo_persist::{BiosChangePolicy, CabinetId, CardId, MemFiles, Store};
-use crate::{NeoGeoOpenRequest, NeoGeoRtcChoice, neogeo_open_saves};
+use crate::{NeoGeoOpenRequest, neogeo_open_saves};
 use sha2::{Digest, Sha256};
-use top_core::neogeo::{Cartridge, Firmware, Fit, Input, rtc::Calendar};
+use top_core::neogeo::{Cartridge, Firmware, Fit, Input};
+use top_host_api::clock::{CivilTime, ClockChoice, HostInstant};
 use top_host_api::{EffectSink, PcmBatch, Ym2610MixControl, Ym2610MixSource};
 
-pub(super) const BASE_CAL: Calendar = Calendar {
-    year: 26,
-    month: 12,
-    weekday: 5,
-    day: 18,
-    hour: 12,
-    minute: 0,
-    second: 0,
-};
-const OTHER_CAL: Calendar = Calendar {
-    year: 27,
-    month: 1,
-    weekday: 1,
-    day: 4,
-    hour: 6,
-    minute: 30,
-    second: 0,
-};
+/// 2026-12-18 12:00:00.
+pub(super) const BASE_CAL: CivilTime = CivilTime::new(1_797_595_200).unwrap();
+/// 2027-01-04 06:30:00.
+const OTHER_CAL: CivilTime = CivilTime::new(1_799_044_200).unwrap();
 const CAB_1: CabinetId = CabinetId([0x11; 16]);
 const CARD_1: CardId = CardId([0xaa; 16]);
 
@@ -129,10 +116,7 @@ pub(super) fn synthetic_firmware_exec(board: Board) -> Firmware {
     .unwrap()
 }
 
-pub(super) fn boot_mvs_with_saves(
-    calendar: Calendar,
-    rtc_origin: NeoGeoRtcOrigin,
-) -> NeoGeoSession {
+pub(super) fn boot_mvs_with_saves(clock: ClockChoice) -> NeoGeoSession {
     let fw = synthetic_firmware_exec(Board::Mvs);
     let bios_sha256: [u8; 32] = Sha256::digest(fw.bios()).into();
     let mut store = Store::new(MemFiles::default());
@@ -143,13 +127,13 @@ pub(super) fn boot_mvs_with_saves(
         cabinet_id: Some(CAB_1),
         card_id: Some(CARD_1),
         loaded: &loaded,
-        rtc: NeoGeoRtcChoice::Fixed(calendar),
+        clock,
         bios_policy: BiosChangePolicy::Keep,
         fit: Fit::JAMMA_NO_LOCKOUT,
         dips: 0xff,
     })
     .unwrap();
-    let settings = ResolvedNeoGeoSettings::new(Board::Mvs, NeoGeoFirmwareClass::Stock, rtc_origin);
+    let settings = ResolvedNeoGeoSettings::new(Board::Mvs, NeoGeoFirmwareClass::Stock);
     NeoGeoSession::boot_with_saves(Board::Mvs, fw, Some(synthetic_cartridge()), start, settings)
         .unwrap()
 }
@@ -207,12 +191,12 @@ pub(super) fn run_one_field(session: &mut NeoGeoSession) -> (RunOutcome, Vec<Eff
 fn continuity_loopback_and_savestate_round_trip_on_both_boards() {
     for board in [Board::Mvs, Board::Aes] {
         let mut straight = if board == Board::Mvs {
-            boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default)
+            boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL))
         } else {
             boot_aes()
         };
         let mut split = if board == Board::Mvs {
-            boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default)
+            boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL))
         } else {
             boot_aes()
         };
@@ -275,7 +259,7 @@ fn continuity_loopback_and_savestate_round_trip_on_both_boards() {
 
 #[test]
 fn rewind_restores_exact_state_and_refuses_under_integrity_claim() {
-    let mut session = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    let mut session = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
     let budget = session.positional_len() * 8;
     assert!(session.configure_rewind(budget, 8));
 
@@ -296,7 +280,7 @@ fn rewind_restores_exact_state_and_refuses_under_integrity_claim() {
     assert_eq!(session.state_hash().unwrap(), hash_after_1);
 
     // Private slot rollback retains confirmation on a clean session.
-    let mut fresh = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    let mut fresh = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
     let mut slot = fresh.new_slot();
     assert_eq!(run_one_field(&mut fresh).0, RunOutcome::FrameDone);
     fresh.save_slot(&mut slot).unwrap();
@@ -305,7 +289,7 @@ fn rewind_restores_exact_state_and_refuses_under_integrity_claim() {
     assert!(!fresh.saves_detached());
 
     // Integrity claim refuses rewind and reconfiguration.
-    let mut claimed = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    let mut claimed = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
     assert!(claimed.configure_rewind(budget, 8));
     claimed
         .enter_integrity_claim(IntegrityClaim::Hardcore)
@@ -334,7 +318,7 @@ fn image(session: &mut NeoGeoSession) -> Vec<u8> {
 fn history_reaches_the_saved_states() {
     for board in [Board::Mvs, Board::Aes] {
         let mut session = match board {
-            Board::Mvs => boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default),
+            Board::Mvs => boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL)),
             Board::Aes => boot_aes(),
         };
         let len = session.positional_len();
@@ -376,8 +360,8 @@ fn history_reaches_the_saved_states() {
 
 #[test]
 fn run_ahead_preserves_retained_state_and_digests() {
-    let mut base = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
-    let mut ahead = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    let mut base = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
+    let mut ahead = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
     ahead.set_run_ahead(NonZeroU8::new(2));
 
     for _ in 0..3 {
@@ -389,8 +373,39 @@ fn run_ahead_preserves_retained_state_and_digests() {
 }
 
 #[test]
+fn a_session_stamps_the_cabinet_with_the_time_of_its_host() {
+    let utc = 1_800_000_000;
+    let mut session = boot_mvs_with_saves(ClockChoice::Host(HostInstant {
+        utc,
+        offset_seconds: 0,
+    }));
+    session.set_save_anchor(utc + 7_200);
+    assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+    let saves = session.saves_mut().unwrap();
+    // One field ran, so the two hours were a pause.
+    assert_eq!(saves.writer().newest_cabinet().unwrap().anchor, utc);
+    assert!(
+        session
+            .integrity()
+            .options
+            .contains(&(NEOGEO_RTC_KEY.into(), "host".into()))
+    );
+}
+
+#[test]
+fn a_pause_before_the_first_field_of_an_entered_date_is_made_up_for() {
+    let utc = 1_800_000_000;
+    let mut session = boot_mvs_with_saves(ClockChoice::Entered(BASE_CAL));
+    session.set_save_anchor(utc);
+    session.set_save_anchor(utc + 7_200);
+    assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+    let saves = session.saves_mut().unwrap();
+    assert_eq!(saves.writer().newest_cabinet().unwrap().anchor, utc);
+}
+
+#[test]
 fn movie_replay_with_sealed_rtc_seed_is_identical_and_rejects_mismatch() {
-    let mut recorder = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    let mut recorder = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
     assert_eq!(run_one_field(&mut recorder).0, RunOutcome::FrameDone);
     recorder.begin_movie().unwrap();
 
@@ -419,7 +434,7 @@ fn movie_replay_with_sealed_rtc_seed_is_identical_and_rejects_mismatch() {
     assert!(movie.rtc_seed.is_some());
 
     // Replay on a fresh session with matching RTC seed.
-    let mut replay = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    let mut replay = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
     movie.restore_start(&mut replay).unwrap();
     let mut cursor = 0;
     for _ in 0..3 {
@@ -431,7 +446,7 @@ fn movie_replay_with_sealed_rtc_seed_is_identical_and_rejects_mismatch() {
     assert_eq!(replay.state_hash().unwrap(), expected_hash);
 
     // Mismatched RTC seed is refused before loading checkpoint.
-    let mut wrong_rtc = boot_mvs_with_saves(OTHER_CAL, NeoGeoRtcOrigin::Default);
+    let mut wrong_rtc = boot_mvs_with_saves(ClockChoice::Fixed(OTHER_CAL));
     assert_eq!(
         movie.restore_start(&mut wrong_rtc),
         Err(StateError::Incompatible)
@@ -440,7 +455,7 @@ fn movie_replay_with_sealed_rtc_seed_is_identical_and_rejects_mismatch() {
 
 #[test]
 fn session_gate_refuses_probes_mutation_cheats_debug_dips_and_sound_commands() {
-    let mut session = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    let mut session = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
 
     // With probe open before claim, set hold_68000 and preview mix.
     {
@@ -452,7 +467,7 @@ fn session_gate_refuses_probes_mutation_cheats_debug_dips_and_sound_commands() {
     }
 
     // Fresh cold session admits Hardcore and clears hold_68000 + preview mix.
-    let mut claimed = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    let mut claimed = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
     claimed
         .enter_integrity_claim(IntegrityClaim::Hardcore)
         .unwrap();
@@ -492,7 +507,7 @@ fn session_gate_refuses_probes_mutation_cheats_debug_dips_and_sound_commands() {
     );
 
     // User-entered RTC seed refused by Hardcore/Ranked, admitted by Verify.
-    let mut user_rtc = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::UserEntered);
+    let mut user_rtc = boot_mvs_with_saves(ClockChoice::Entered(BASE_CAL));
     assert!(matches!(
         user_rtc.enter_integrity_claim(IntegrityClaim::Hardcore),
         Err(DebugError::IntegrityOption(_))
@@ -513,7 +528,7 @@ fn session_gate_refuses_probes_mutation_cheats_debug_dips_and_sound_commands() {
         NeoGeoFirmwareClass::DiagnosticOverride,
         NeoGeoFirmwareClass::Unqualified,
     ] {
-        let settings = ResolvedNeoGeoSettings::new(Board::Aes, class, NeoGeoRtcOrigin::Default);
+        let settings = ResolvedNeoGeoSettings::new(Board::Aes, class);
         let mut s = NeoGeoSession::boot_with_options(
             Board::Aes,
             synthetic_firmware_exec(Board::Aes),
@@ -546,7 +561,7 @@ fn a_freeze_arms_the_probe_and_a_search_does_not() {
 
     // "Work RAM" in the list of debugger spaces.
     const WORK_RAM: top_host_api::AddressSpace = top_host_api::AddressSpace(2);
-    let mut session = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    let mut session = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
     assert!(!session.probe().unwrap().armed());
     let request = MemorySearchRequest {
         space: WORK_RAM,
@@ -581,7 +596,7 @@ fn a_freeze_arms_the_probe_and_a_search_does_not() {
 
 #[test]
 fn a_held_68000_arms_the_probe_until_it_is_released() {
-    let mut session = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    let mut session = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
     assert!(!session.probe().unwrap().armed());
     let probe = session.probe().unwrap();
     probe.ym2610_set_hold_68000(true).unwrap();
@@ -595,7 +610,7 @@ fn a_held_68000_arms_the_probe_until_it_is_released() {
 
 #[test]
 fn probe_wires_dbg3_dbg5_and_dbg6_panels() {
-    let mut mvs = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    let mut mvs = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
     assert_eq!(run_one_field(&mut mvs).0, RunOutcome::FrameDone);
 
     // DBG3: LSPC viewer.
@@ -662,7 +677,7 @@ fn ram_codes_apply_through_the_session_gate_and_preserve_identity() {
         Err(top_cheats::AdmitError::HashMismatch)
     );
 
-    let mut session = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    let mut session = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
     let identity_before = session.replay_identity().clone();
     let state_id_before = session.system.neogeo_state_identity();
 
@@ -753,7 +768,7 @@ fn ram_codes_apply_through_the_session_gate_and_preserve_identity() {
     ));
 
     // Patch gate refuses claims and reports patched metadata.
-    let mut patched = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    let mut patched = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
     assert!(!patched.cartridge_patched());
     patched.mark_cartridge_patched().unwrap();
     assert!(patched.cartridge_patched());
@@ -781,7 +796,7 @@ fn ram_codes_apply_through_the_session_gate_and_preserve_identity() {
     }
 
     // Active claims refuse both set_cheats and mark_cartridge_patched.
-    let mut claimed = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    let mut claimed = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
     claimed
         .enter_integrity_claim(IntegrityClaim::Hardcore)
         .unwrap();
@@ -952,4 +967,112 @@ fn special_controller_ports_and_push_events_route_to_core_mux() {
     })
     .unwrap();
     assert_eq!(dial.dial_prev, [None, Some(52)]);
+}
+
+#[test]
+fn a_clock_event_is_admitted_recorded_and_replayed() {
+    let event = |at, path, act| HostEvent {
+        at,
+        kind: HostEventKind::Clock { path, act },
+    };
+    let here = DevicePath::CONSOLE;
+    let day = ClockAct::Advance(86_400);
+    let mut recorder = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
+    recorder.begin_movie().unwrap();
+    run_one_field(&mut recorder);
+    recorder
+        .push_event(event(None, here, ClockAct::Set(OTHER_CAL)))
+        .unwrap();
+    recorder.push_event(event(None, here, day)).unwrap();
+    let rtc = recorder.system.neogeo_rtc().unwrap();
+    let calendar = rtc.calendar();
+    assert_eq!(
+        (calendar.month, calendar.day, calendar.hour, calendar.minute),
+        (1, 5, 6, 30)
+    );
+    assert_eq!(rtc.date_writes(), 1);
+    let cut = recorder.cut();
+    let at = |edge| Some(Time { edge, ..cut });
+    for (at, path, error) in [
+        (at(cut.edge - 1), here, EventError::Past),
+        (at(cut.edge + 1), here, EventError::Refused),
+        (None, DevicePath::port(0), EventError::Unsupported),
+    ] {
+        assert_eq!(recorder.push_event(event(at, path, day)), Err(error));
+    }
+    run_one_field(&mut recorder);
+    let movie = recorder.finish_movie().unwrap();
+    assert_eq!(movie.entries.len(), 2);
+
+    let mut replay = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
+    movie.restore_start(&mut replay).unwrap();
+    let mut cursor = 0;
+    for _ in 0..2 {
+        movie.replay_due(&mut replay, &mut cursor).unwrap();
+        run_one_field(&mut replay);
+    }
+    assert_eq!(cursor, 2);
+    assert_eq!(replay.state_hash().unwrap(), recorder.state_hash().unwrap());
+
+    let mut changed = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
+    changed.push_event(event(None, here, day)).unwrap();
+    assert!(changed.cold_boot_invalidated);
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        let mut claimed = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
+        claimed.integrity_claim = Some(claim);
+        assert_eq!(
+            claimed.push_event(event(None, here, day)),
+            Err(EventError::Refused)
+        );
+    }
+}
+
+#[test]
+fn pal_aes_session_reports_320x256_pal_and_exact_rational_rate() {
+    let pal_sys = System::neogeo_boot_with_tv(
+        Board::Aes,
+        TvStandard::Pal,
+        synthetic_firmware_exec(Board::Aes),
+        Some(synthetic_cartridge()),
+        &CabinetBoot::default(),
+        &CardBoot::default(),
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let mut pal = NeoGeoSession::from_neogeo_system(pal_sys);
+    assert_eq!(pal.tv_standard(), TvStandard::Pal);
+    assert_eq!(pal.field_ticks(), 7_667_712_000);
+    assert_eq!(pal.field_rate(), (8_055_943, 159_744));
+
+    let av = pal.av_info();
+    assert_eq!((av.width, av.height), (320, 256));
+    assert_eq!(av.fps, ratio(8_055_943, 159_744));
+    assert_eq!(av.sample_rate, ratio(48_000, 1));
+    assert_eq!(pal.grid().output_pair(), 8_055_943);
+
+    assert_eq!(run_one_field(&mut pal).0, RunOutcome::FrameDone);
+    assert_eq!(pal.cut().edge, 7_667_712_000);
+    let frame = pal.retained_picture().unwrap();
+    assert_eq!((frame.width, frame.height), (320, 256));
+    assert_eq!(frame.pixels.len(), 320 * 256 * 4);
+    assert_eq!(frame.field.unwrap().standard, VideoStandard::Pal);
+
+    // NTSC AES session stays unchanged at 320x224 and 8_055_943 / 135_168 Hz.
+    let ntsc_sys = System::neogeo_boot(
+        Board::Aes,
+        synthetic_firmware_exec(Board::Aes),
+        Some(synthetic_cartridge()),
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let ntsc = NeoGeoSession::from_neogeo_system(ntsc_sys);
+    let ntsc_av = ntsc.av_info();
+    assert_eq!((ntsc_av.width, ntsc_av.height), (320, 224));
+    assert_eq!(ntsc_av.fps, ratio(8_055_943, 135_168));
+    assert_eq!(ntsc_av.sample_rate, ratio(48_000, 1));
+    assert_eq!(ntsc.grid().output_pair(), pal.grid().output_pair());
 }

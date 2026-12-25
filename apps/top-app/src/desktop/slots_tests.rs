@@ -92,7 +92,7 @@ fn jaguar_slot_and_continue_use_the_selected_profile() {
     let later = SlotNumber::new(4).unwrap();
     let files = |config: &top_runtime::config::Config| {
         super::library_details::save_files(
-            &folders, config, &key, Some(top_content::Family::Jaguar), false,
+            &folders, config, &key, Some(top_content::Family::Jaguar), false, None,
         ).unwrap()
     };
     let write = |path: &Path, bytes: &[u8], seconds| {
@@ -380,6 +380,23 @@ fn a_plain_state_is_listed_without_a_picture_and_a_damaged_envelope_is_not() {
     assert_eq!((view.view().label, view.view().field), ("Level 2", 7));
     *slot.last_mut().unwrap() ^= 1;
     assert!(read("damaged.state", &slot).is_err());
+
+    // A long slot is packed on disk and listed the same.
+    let long = vec![0; 2 << 20];
+    let long = top_session::wrap_slot(9, [0; 32], "Level 3", None, &long).unwrap();
+    let path = scratch.0.join("long.state");
+    top_runtime::slot::write(&path, &long).unwrap();
+    assert!(fs::metadata(&path).unwrap().len() < 1 << 20);
+    let listed = Slot::read(&path).unwrap().unwrap();
+    assert_eq!(
+        (listed.view().label, listed.view().field),
+        ("Level 3", 9)
+    );
+    assert!(
+        listed
+            .latest(SlotNumber::new(1).unwrap(), None)
+            .is_some()
+    );
 }
 
 /// The recent-saves query (UX-C0) answers in the order asked, within its

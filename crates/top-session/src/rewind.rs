@@ -68,6 +68,7 @@ pub struct RewindCapture {
     counters: RewindCounters,
     pack: Pack,
     leap: Option<LeapJob>,
+    every_cut: bool,
 }
 
 /// Packs bytes, or returns `None` when that saves no space.
@@ -125,11 +126,21 @@ impl RewindCapture {
             counters,
             pack,
             leap: None,
+            every_cut: false,
         }
     }
 
     pub(crate) fn with_leap(mut self, leap: Option<LeapJob>) -> Self {
         self.leap = leap;
+        self
+    }
+
+    /// Never give up the cuts up to this one for those further back, for an
+    /// embedder that counts them. Without this call a history that is short of
+    /// memory keeps only every fourth of its old cuts (ADR-0071 §5.2).
+    #[must_use]
+    pub const fn keep_every_cut(mut self) -> Self {
+        self.every_cut = true;
         self
     }
 
@@ -160,7 +171,9 @@ impl RewindCapture {
     pub fn compress(self) -> Option<RewindResult> {
         let packed = (self.pack)(&self.raw);
         let picture = self.picture.as_ref().and_then(RawPicture::pack);
-        let leaps = self.leap.map_or_else(Vec::new, LeapJob::run);
+        let leaps = self
+            .leap
+            .map_or_else(Vec::new, |job| job.run(!self.every_cut));
         let useful = packed.is_some() || picture.is_some() || !leaps.is_empty();
         useful.then_some(RewindResult {
             tag: self.tag,

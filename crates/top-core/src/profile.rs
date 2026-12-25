@@ -12,8 +12,9 @@ pub trait Hooks: Copy {
     /// Play instantiates `()` hooks, so every call site is erased.
     const VDP_DMA_FIFO: bool = false;
     /// Whether this hook type performs no profiling, observation, or work counting.
-    /// Only `()` overrides this to `true`, allowing Play fast paths without altering
-    /// instrumented or calibrated runs.
+    /// Only `()` overrides this to `true`. It may skip bookkeeping for the hooks.
+    /// It must not choose another loop: the panel would then measure, and make the
+    /// player wait for, code that Play does not run.
     fn is_noop(self) -> bool {
         false
     }

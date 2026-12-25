@@ -3,13 +3,14 @@ use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::fmt::Write as _;
 use sha2::{Digest, Sha256};
 use top_core::gb::{
-    CartError, CartInspect, DurableExtra, DurableImport, DurableSnapshot, GbCart, GbExt,
-    MBC6_FLASH_BYTES, MBC6_HIDDEN_BYTES, MapperKind, cart::RtcWarning, decode_huc3_rtc,
-    decode_mbc3_rtc, decode_mbc6_save, decode_tama5_rtc,
+    CartError, DurableImport, DurableSnapshot, GbCart, GbExt, MBC6_FLASH_BYTES, MapperKind,
 };
-use top_host_api::Effect;
+use top_host_api::{
+    Effect,
+    clock::{CivilTime, ClockChoice, ClockStart},
+};
 
-use super::{GbSession, RtcInputs};
+use super::{GbSession, clock::CartClock, video::NATIVE_HZ};
 use crate::WriteAck;
 
 /// An immutable save captured at a confirmed cut. The host writes it with
@@ -43,19 +44,19 @@ impl GbSaveWrite {
 
 #[derive(Default)]
 pub(super) struct Saves {
-    baseline: Option<DurableSnapshot>,
+    opened: bool,
+    initial: Option<Box<[u8]>>,
     queued: Option<GbSaveWrite>,
     flight: Option<GbSaveWrite>,
     next_id: u64,
     detached: bool,
     /// The player was told that the save is detached.
     detach_told: bool,
-    needs_anchor_write: bool,
 }
 
 impl Saves {
-    pub(super) const fn rtc_seeded(&mut self, epoch: Option<u64>) {
-        self.needs_anchor_write = epoch.is_some();
+    pub(super) fn initial(&self) -> Option<&[u8]> {
+        self.initial.as_deref()
     }
 
     pub(super) fn detach(&mut self) {
@@ -69,7 +70,6 @@ impl Saves {
         };
         self.next_id = self.next_id.wrapping_add(1);
         self.queued = Some(write);
-        self.needs_anchor_write = false;
     }
 
     fn acknowledge(&mut self, id: u64, ack: WriteAck) -> bool {
@@ -91,8 +91,20 @@ impl GbSession {
         self.save_key.as_deref()
     }
 
-    /// Seed battery data at open. The codecs validate and normalize footer
-    /// registers. Apply the normalized elapsed-time event separately, once.
+    /// Start the clock of a cartridge that has no save yet.
+    ///
+    /// # Errors
+    /// Refuses a running, locked or previously seeded session.
+    pub fn start_clock(&mut self, choice: ClockChoice) -> Result<(), CartError> {
+        self.check_open()?;
+        self.clock = CartClock::open(&mut self.system, None, choice)?.1;
+        self.clock.follow(self.system.gb_cart(), self.system.cut());
+        self.saves.opened = true;
+        self.rewind = None;
+        Ok(())
+    }
+
+    /// Seed battery data at open, and start the clock of the cartridge.
     ///
     /// # Errors
     /// Refuses a running, locked or previously seeded session, batteryless
@@ -100,9 +112,16 @@ impl GbSession {
     pub fn import_save(
         &mut self,
         bytes: &[u8],
-        host_epoch: Option<u64>,
+        choice: ClockChoice,
     ) -> Result<DurableImport, CartError> {
-        self.import_save_ordered(bytes, host_epoch, GbEepromOrder::Little)
+        self.import_save_ordered(bytes, choice, GbEepromOrder::Little)
+    }
+
+    fn check_open(&self) -> Result<(), CartError> {
+        if self.cut().edge != 0 || self.gate.forced || self.saves.detached || self.saves.opened {
+            return Err(CartError::InvalidImportCut);
+        }
+        Ok(())
     }
 
     /// Seed MBC7 EEPROM from a native container or raw words in the selected order.
@@ -117,26 +136,20 @@ impl GbSession {
         if self.system.gb_cart().config().mapper.eeprom_bytes() == 0 {
             return Err(CartError::InvalidDurableSave);
         }
-        self.import_save_ordered(bytes, None, raw_order)
+        self.import_save_ordered(bytes, HEADLESS_CLOCK, raw_order)
     }
 
     fn import_save_ordered(
         &mut self,
         bytes: &[u8],
-        host_epoch: Option<u64>,
+        choice: ClockChoice,
         raw_order: GbEepromOrder,
     ) -> Result<DurableImport, CartError> {
-        if self.cut().edge != 0
-            || self.gate.forced
-            || self.movie.is_some()
-            || self.rtc != RtcInputs::default()
-            || self.saves.detached
-            || self.saves.baseline.is_some()
-            || !self.system.gb_cart().config().battery
-        {
+        self.check_open()?;
+        let config = self.system.gb_cart().config();
+        if !config.battery {
             return Err(CartError::InvalidImportCut);
         }
-        let config = self.system.gb_cart().config();
         let eeprom;
         let bytes = if config.mapper.eeprom_bytes() == 0 {
             bytes
@@ -144,22 +157,46 @@ impl GbSession {
             eeprom = gb_eeprom_decode(bytes, raw_order)?;
             eeprom.as_slice()
         };
-        let footer = &bytes[bytes.len().min(config.ram_bytes)..];
-        let (start, reopen, warning) = normalize(config.mapper, footer, host_epoch);
-        let mut report = self.system.gb_import_durable(bytes, None)?;
-        self.saves.baseline = initial_snapshot(self.system.gb_cart(), Some(bytes));
-        if let Some((elapsed, anchor)) = reopen {
-            self.system.gb_advance_rtc_offline(elapsed)?;
-            self.rtc = RtcInputs {
-                start: Some(start.unwrap_or(0)),
-                reopen: Some((elapsed, anchor)),
-            };
-            self.saves.needs_anchor_write = host_epoch.is_some();
-            report.anchor = (anchor != 0).then_some(anchor);
-            report.warning = warning;
-        }
+        let mut report = self.system.gb_import_durable(bytes)?;
+        self.clock = CartClock::start(&mut self.system, Some(bytes), Some(&mut report), choice)?;
+        self.clock.follow(self.system.gb_cart(), self.system.cut());
+        self.saves.opened = true;
+        self.saves.initial = Some(bytes.into());
         self.rewind = None;
         Ok(report)
+    }
+
+    /// Import durable save bytes (if any) and start the clock directly from a
+    /// recorded [`ClockStart`] without calling `resolve` (ADR-0069 K7).
+    ///
+    /// # Errors
+    /// Refuses a running, locked or previously seeded session, batteryless
+    /// media when `bytes` is `Some`, and malformed save data.
+    pub fn restore_clock_start(
+        &mut self,
+        bytes: Option<&[u8]>,
+        start: ClockStart,
+    ) -> Result<(), CartError> {
+        self.check_open()?;
+        if let Some(bytes) = bytes {
+            let config = self.system.gb_cart().config();
+            if !config.battery {
+                return Err(CartError::InvalidImportCut);
+            }
+            let eeprom;
+            let bytes = if config.mapper.eeprom_bytes() == 0 {
+                bytes
+            } else {
+                eeprom = gb_eeprom_decode(bytes, GbEepromOrder::Little)?;
+                eeprom.as_slice()
+            };
+            self.system.gb_import_durable(bytes)?;
+            self.saves.initial = Some(bytes.into());
+        }
+        self.clock = CartClock::from_record(&mut self.system, start)?;
+        self.saves.opened = true;
+        self.rewind = None;
+        Ok(())
     }
 
     /// Join the documented split MBC6 SRAM and flash interchange files.
@@ -182,18 +219,26 @@ impl GbSession {
         let mut joined = Vec::with_capacity(ram.len() + flash.len());
         joined.extend_from_slice(ram);
         joined.extend_from_slice(flash);
-        self.import_save(&joined, None)
+        self.import_save(&joined, HEADLESS_CLOCK)
     }
 
     /// Export the current branch's durable data without giving it writer
-    /// authority. The caller chooses the epoch for the exported RTC footer.
+    /// authority. `epoch` is the host time to put beside a clock, in UTC
+    /// seconds. Without it the clock part is that of the writer.
     ///
     /// # Errors
     /// Rejects inconsistent flash or EEPROM geometry.
-    pub fn export_save(&self, epoch: u64) -> Result<Option<Vec<u8>>, CartError> {
-        self.snapshot()
-            .map(|snapshot| self.encode_save(&snapshot, epoch))
-            .transpose()
+    pub fn export_save(&self, epoch: Option<u64>) -> Result<Option<Vec<u8>>, CartError> {
+        let cart = self.system.gb_cart();
+        if !cart.config().battery {
+            return Ok(None);
+        }
+        let snapshot = cart.durable_now();
+        match epoch {
+            Some(epoch) => encode_save(cart, &snapshot, epoch),
+            None => self.encode_save(&snapshot),
+        }
+        .map(Some)
     }
 
     /// Export raw MBC7 EEPROM words in the requested byte order.
@@ -204,15 +249,15 @@ impl GbSession {
         if self.system.gb_cart().config().mapper.eeprom_bytes() == 0 {
             return Err(CartError::InvalidDurableSave);
         }
-        let snapshot = self.snapshot().ok_or(CartError::InvalidDurableSave)?;
-        gb_eeprom_interchange(&snapshot.sram, order)
+        gb_eeprom_interchange(&self.system.gb_cart().durable_now().sram, order)
     }
 
-    fn encode_save(&self, snapshot: &DurableSnapshot, epoch: u64) -> Result<Vec<u8>, CartError> {
-        if self.system.gb_cart().config().mapper.eeprom_bytes() != 0 {
-            gb_eeprom_encode(&snapshot.sram, GbEepromOrder::Little)
+    fn encode_save(&self, snapshot: &DurableSnapshot) -> Result<Vec<u8>, CartError> {
+        let cart = self.system.gb_cart();
+        if cart.config().mapper.eeprom_bytes() != 0 {
+            encode_save(cart, snapshot, 0)
         } else {
-            snapshot.encode(epoch)
+            self.clock.encode(cart, snapshot, self.cut(), NATIVE_HZ)
         }
     }
 
@@ -232,16 +277,6 @@ impl GbSession {
         self.saves.acknowledge(id, ack)
     }
 
-    fn snapshot(&self) -> Option<DurableSnapshot> {
-        let cart = self.system.gb_cart();
-        if !cart.config().battery {
-            return None;
-        }
-        cart.durable_snapshot()
-            .or_else(|| self.saves.baseline.clone())
-            .or_else(|| initial_snapshot(cart, None))
-    }
-
     /// The notice that battery writes stopped, once per session. A cartridge
     /// without a battery has nothing to lose and gives none.
     pub fn take_save_notice(&mut self) -> Option<Effect> {
@@ -254,33 +289,58 @@ impl GbSession {
     }
 
     pub(super) fn confirm_save(&mut self) {
-        if self.saves.detached {
-            return;
-        }
-        let dirty = self.system.gb_cart().dirty_generation();
-        if dirty.is_none() && !self.saves.needs_anchor_write {
-            return;
-        }
-        if let Some(snapshot) = self.snapshot()
-            && let Ok(image) = self.encode_save(
-                &snapshot,
-                self.writer_epoch.unwrap_or_else(|| self.rtc.anchor()),
-            )
-        {
-            self.saves.queue(image);
-            // The immutable session queue now owns the exact image and retries
-            // it until publication, even if the core's token changes later.
-            if let Some(generation) = dirty {
-                let _ = self.system.gb_confirm_saved(generation);
-            }
-            self.saves.baseline = Some(snapshot);
+        self.write_save(false);
+    }
+
+    /// The session ends: write a clock that only ticked since the last write.
+    /// A cut that was only predicted is not written.
+    pub fn save_clock(&mut self) {
+        if !self.unconfirmed && self.clock.runs() {
+            self.write_save(true);
         }
     }
 
-    /// Supply the host epoch for subsequent *confirmed* writes. This affects
-    /// footer metadata only. Emulation uses the recorded reopening event.
+    fn write_save(&mut self, force: bool) {
+        let cart = self.system.gb_cart();
+        if self.saves.detached || !cart.config().battery {
+            return;
+        }
+        self.clock.follow(cart, self.system.cut());
+        if !force && !cart.battery_dirty() {
+            return;
+        }
+        let snapshot = cart.durable_now();
+        if let Ok(image) = self.encode_save(&snapshot) {
+            self.saves.queue(image);
+            // The immutable session queue now owns the exact image and retries
+            // it until publication, even if the core's token changes later.
+            let _ = self.system.gb_confirm_saved(snapshot.generation);
+        }
+    }
+
+    /// Tell the host's time now, in UTC seconds. It is for the stamp of the
+    /// next save only.
     pub const fn set_save_epoch(&mut self, epoch: Option<u64>) {
-        self.writer_epoch = epoch;
+        if let Some(utc) = epoch {
+            self.clock.set_host_time(utc);
+        }
+    }
+}
+
+/// The start of a clock for a program that does not say which: the same at
+/// each start.
+const HEADLESS_CLOCK: ClockChoice = ClockChoice::Fixed(CivilTime::Y2000);
+
+/// The save file of a cartridge, with the host time beside its clock.
+pub(crate) fn encode_save(
+    cart: &GbCart,
+    snapshot: &DurableSnapshot,
+    epoch: u64,
+) -> Result<Vec<u8>, CartError> {
+    if cart.config().mapper.eeprom_bytes() != 0 {
+        gb_eeprom_encode(&snapshot.sram, GbEepromOrder::Little)
+    } else {
+        snapshot.encode(epoch)
     }
 }
 
@@ -299,85 +359,6 @@ pub(super) fn filename(system: &top_core::System<top_core::gb::Gb>) -> Option<St
     let ram = config.ram_bytes;
     let _ = write!(stem, "-{profile:02x}-{mapper:02x}-{ram:x}.sav");
     Some(stem)
-}
-
-pub(crate) type NormalizedRtc = (Option<u64>, Option<(u64, u64)>, Option<RtcWarning>);
-
-pub(crate) fn normalize(mapper: MapperKind, footer: &[u8], epoch: Option<u64>) -> NormalizedRtc {
-    let (elapsed, anchor, warning, old) = match mapper {
-        MapperKind::Huc3 => {
-            let decoded = decode_huc3_rtc(footer, epoch);
-            (
-                decoded.elapsed_seconds,
-                decoded.anchor,
-                decoded.warning,
-                decode_huc3_rtc(footer, None).anchor,
-            )
-        }
-        MapperKind::Tama5 => {
-            let decoded = decode_tama5_rtc(footer, epoch, tama5_default());
-            (
-                decoded.elapsed_seconds,
-                decoded.anchor,
-                decoded.warning,
-                decode_tama5_rtc(footer, None, tama5_default()).anchor,
-            )
-        }
-        mapper if mapper.has_mbc3_clock() => {
-            let decoded = decode_mbc3_rtc(footer, epoch);
-            (
-                decoded.elapsed_seconds,
-                decoded.anchor,
-                decoded.warning,
-                decode_mbc3_rtc(footer, None).anchor,
-            )
-        }
-        _ => return (None, None, None),
-    };
-    (old, Some((elapsed, anchor.unwrap_or(0))), warning)
-}
-
-fn tama5_default() -> [u8; 64] {
-    let mut pages = [0; 64];
-    pages[7] = 1;
-    pages[9] = 1;
-    pages[0x1a] = 1;
-    pages
-}
-
-pub(crate) fn initial_snapshot(cart: &GbCart, imported: Option<&[u8]>) -> Option<DurableSnapshot> {
-    let config = cart.config();
-    if !config.battery {
-        return None;
-    }
-    let bytes = imported.unwrap_or_default();
-    let footer = &bytes[bytes.len().min(config.ram_bytes)..];
-    let extra = match config.mapper {
-        MapperKind::Huc3 => DurableExtra::Huc3(Box::new(decode_huc3_rtc(footer, None).registers)),
-        MapperKind::Tama5 => {
-            DurableExtra::Tama5(decode_tama5_rtc(footer, None, tama5_default()).registers)
-        }
-        MapperKind::Mbc6 => {
-            let storage = cart.ram_block()?.bytes().get(config.ram_bytes..)?;
-            debug_assert_eq!(storage.len(), MBC6_FLASH_BYTES + MBC6_HIDDEN_BYTES);
-            DurableExtra::Mbc6 {
-                flash_and_hidden: Box::from(storage),
-                protected: decode_mbc6_save(bytes).is_some_and(|save| save.sector_zero_protected),
-            }
-        }
-        _ => DurableExtra::None,
-    };
-    let sram = if config.mapper == MapperKind::Mbc2 {
-        cart.ram_bytes().iter().map(|byte| byte & 15).collect()
-    } else {
-        Box::from(cart.ram_bytes())
-    };
-    Some(DurableSnapshot {
-        generation: 0,
-        sram,
-        rtc: cart.rtc_snapshot(),
-        extra,
-    })
 }
 
 /// Word order for raw MBC7 EEPROM interchange (R-CART quirk 5).

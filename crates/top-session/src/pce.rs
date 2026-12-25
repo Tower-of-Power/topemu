@@ -3,6 +3,7 @@
 
 use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
+use sha2::{Digest, Sha256};
 use top_cheats::{DecodeError, Memory, Patches, apply_ram, pce_wram_offset};
 use top_core::{
     Inspect, Observer, Play, ProfiledPlay, Rewind, RuleMatch, Slot, System,
@@ -29,7 +30,6 @@ use crate::{
 use video::{Capture, Picture};
 
 mod debug;
-mod movie;
 mod save;
 mod state;
 #[cfg(test)]
@@ -37,7 +37,6 @@ mod tests;
 mod video;
 mod video_debug;
 
-pub use movie::{PceMovie, PceMovieEntry};
 pub use save::{PceSaveDetach, PceSaveDetachReason, pce_ld_bram_filename, pce_save_filename};
 pub use state::PceCheckpoint;
 pub use top_core::pce::PceSaveStore;
@@ -139,6 +138,8 @@ pub struct PceSession {
     lineage: Arc<()>,
     states: state::States,
     saves: [Option<save::Store>; 3],
+    initial_saves: [Option<Vec<u8>>; 3],
+    rom: Option<([u8; 32], u64)>,
     save_confirmable: Option<Time>,
     capture: Option<Capture>,
     inspection_slots: Option<Box<[Slot<Machine>; 2]>>,
@@ -147,7 +148,6 @@ pub struct PceSession {
     field_ticks: u64,
     cadence: Option<(u64, bool)>,
     prediction: Option<(NonZeroU8, Slot<Machine>)>,
-    movie: Option<PceMovie>,
     pause: PauseHandle,
     profiling: Option<Callbacks>,
     viewport: PceViewport,
@@ -184,7 +184,9 @@ impl PceSession {
         accessories: PceAccessories,
         instance: NonZeroU64,
     ) -> Result<Self, PceError> {
-        System::new_pce_with_accessories(profile, rom, accessories, instance).map(Self::from_system)
+        System::new_pce_with_accessories(profile, rom, accessories, instance).map(|system| {
+            Self::from_system(system, Some((Sha256::digest(rom).into(), rom.len() as u64)))
+        })
     }
 
     /// Boot a CD-capable machine with its resolved firmware and disc manifest.
@@ -198,7 +200,7 @@ impl PceSession {
         instance: NonZeroU64,
     ) -> Result<Self, PceError> {
         System::new_pce_cd_with_accessories(profile, boot, accessories, instance)
-            .map(Self::from_system)
+            .map(|system| Self::from_system(system, None))
     }
 
     /// Boot a `LaserActive` NEC PAC with an optional host LD picture decoder.
@@ -211,12 +213,12 @@ impl PceSession {
         instance: NonZeroU64,
         video: Option<PceLdVideo>,
     ) -> Result<Self, PceError> {
-        let mut session = Self::from_system(System::new_pce_ld(boot, accessories, instance)?);
+        let mut session = Self::from_system(System::new_pce_ld(boot, accessories, instance)?, None);
         session.ld_video = video;
         Ok(session)
     }
 
-    fn from_system(system: System<Pce>) -> Self {
+    fn from_system(system: System<Pce>, rom: Option<([u8; 32], u64)>) -> Self {
         let saves =
             PceSaveStore::ALL.map(|store| system.pce_save_image(store).map(save::Store::new));
         let states = state::States::new(&system);
@@ -226,6 +228,8 @@ impl PceSession {
             system,
             ld_video: None,
             saves,
+            initial_saves: [None, None, None],
+            rom,
             save_confirmable: None,
             lineage: Arc::new(()),
             states,
@@ -236,7 +240,6 @@ impl PceSession {
             field_ticks: Grid::FIELD,
             cadence: None,
             prediction: None,
-            movie: None,
             pause: PauseHandle::default(),
             profiling: None,
             viewport: PceViewport::default(),
@@ -275,6 +278,52 @@ impl PceSession {
     #[must_use]
     pub const fn profile(&self) -> PceProfile {
         self.system.machine().profile()
+    }
+
+    /// Compatibility epoch of the underlying machine state.
+    #[must_use]
+    pub const fn behaviour_epoch(&self) -> u32 {
+        self.system.behaviour_epoch()
+    }
+
+    /// State schema digest of the underlying machine.
+    #[must_use]
+    pub fn schema_digest(&self) -> u64 {
+        self.system.pce_schema_digest()
+    }
+
+    /// Installed physical accessories.
+    #[must_use]
+    pub fn accessories(&self) -> PceAccessories {
+        self.system.pce_accessories()
+    }
+
+    /// Whether a CD or `LaserActive` NEC PAC expansion is fitted.
+    #[must_use]
+    pub fn is_cd(&self) -> bool {
+        self.system.pce_cd_board().is_some()
+    }
+
+    /// SHA-256 digest and byte length of the `HuCard` image passed to boot.
+    #[must_use]
+    pub const fn rom_identity(&self) -> Option<([u8; 32], u64)> {
+        self.rom
+    }
+
+    /// Cold-start save images supplied via [`Self::load_initial_save`].
+    #[must_use]
+    pub fn initial_saves(&self) -> [Option<&[u8]>; 3] {
+        [
+            self.initial_saves[0].as_deref(),
+            self.initial_saves[1].as_deref(),
+            self.initial_saves[2].as_deref(),
+        ]
+    }
+
+    /// Current physical switch positions of the fitted pads.
+    #[must_use]
+    pub const fn pad_switches(&self) -> PcePadSwitches {
+        self.switches
     }
 
     #[must_use]
@@ -317,8 +366,8 @@ impl PceSession {
         self.prediction = depth.map(|depth| (depth, self.system.slot()));
     }
 
-    /// Move the fitted pads' switches. Movies record each change. The digital
-    /// pad has none.
+    /// Move the fitted pads' switches. Each change goes through the event
+    /// queue. The digital pad has none.
     ///
     /// # Errors
     /// Refuses a full queue.
@@ -450,7 +499,7 @@ impl PceSession {
     }
 
     /// Admit a typed core input, such as a change to the device in a tap slot,
-    /// at `at` or at the current cut. Movies record it like any pad event.
+    /// at `at` or at the current cut.
     ///
     /// # Errors
     /// Refuses past times, a full queue and inputs the fitted device does not
@@ -458,6 +507,22 @@ impl PceSession {
     pub fn push_input(&mut self, at: Option<Time>, input: PceHostInput) -> Result<(), EventError> {
         let at = at.unwrap_or_else(|| self.cut());
         self.submit(at, input)
+    }
+
+    fn submit(&mut self, at: Time, input: PceHostInput) -> Result<(), EventError> {
+        let accepted_at = self.cut();
+        let _ordinal = self
+            .system
+            .pce_input(Some(at), input)
+            .map_err(|error| match error {
+                PceError::Past => EventError::Past,
+                PceError::QueueFull => EventError::Full,
+                _ => EventError::Unsupported,
+            })?;
+        if matches!(input, PceHostInput::Reset) {
+            self.debugger.timeline_changed(accepted_at);
+        }
+        Ok(())
     }
 
     /// Advance to an admission cut inside the current field, retaining its A/V

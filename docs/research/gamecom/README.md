@@ -33,12 +33,18 @@ listing \[10].
 
 **Not read, and they matter most:**
 
-- The **Sharp SM8521 data sheet** was obtained after this note was written, on 2026-12-24
-  \[11]. The register map and the behaviour of the peripherals are in the header of
+- The **Sharp SM8521 data sheet** (56 pages, SHA-1
+  `ddc2db232633a036daf5c2937f2ec6a848435a94`) \[11] and the sibling **Sharp SM8504/SM8506 data
+  sheet** (76 pages, SHA-1 `1b5948e0e4a1fcc40839332567b98bd7c2f0ab18`) \[12] were read in full.
+  The register map and the behaviour of the peripherals are in the header of
   `crates/top-sm8521/src/lib.rs`, with page numbers, and take precedence over this note.
-- The **Sharp SM8500 series instruction manual** (the document with the official opcode map and
-  cycle counts). Not found. The data book \[1] gives the instruction list and the addressing
-  modes, not the encodings.
+- The **Sharp SM8500 series instruction manual** (and any standalone **SM8521 User's Manual**,
+  issued December 1996) with the official opcode map and cycle counts. Not found. Both data
+  sheets \[11]\[12] and the data book \[1] give the instruction list and the addressing modes,
+  not the encodings or cycle counts. On 2026-12-25 web searches in English and Japanese and
+  direct checks of `jp.sharp/ic/datasheet/micon/pdf/` found only \[11] and \[12] (the sibling
+  part PDFs `sm8501`..`sm8523` returned 404). `perfectkiosk.net` and `git.kodewerx.org` were
+  not reachable from the research environment.
 - The 2006 community hardware notes for this console. The site is offline.
 - The owner manual and the manuals of the two serial kits.
 
@@ -50,7 +56,7 @@ register map comes from the reference emulator's behaviour, as the project polic
 **Part.** Sharp SM8521, an 8-bit single-chip microcomputer with the SM85CPU core. The chip holds
 ROM, RAM, an MMU, an LCD controller, a DMA unit, a sound generator, timers, a UART and parallel
 ports, and it has an external address bus with chip-enable lines for ROM, flash and SRAM.
-`official` \[11] (snippet only).
+`official` \[11] pp. 2..5.
 
 **Core.** `official (family)` \[1] pp. 75..85, unless marked.
 
@@ -66,16 +72,16 @@ ports, and it has an external address bus with chip-enable lines for ROM, flash 
 | Address space | 64 KiB. Register file `0000h..007Fh`; RAM follows; ROM area starts at `1000h`. |
 | Data types | Bit, 4-bit BCD, byte, word. Word data in the register file must be at an even address. |
 | Instructions | 67 mnemonics in 7 groups (the text says 68, the table totals 67). |
-| Addressing modes | 23: `r`, `rr`, `@r`, `(r)+`, `-(r)`, `@rr`, `(rr)+`, `-(rr)`, `n(r)`, `nn(rr)`, `R`, `RR`, `p` (ports `0010h..0017h`), `DA`, `DAs` (`1000h..1FFFh`), `DAp` (`FF00h..FFFFh`), `@nn(r)`, `@DA`, `RA` (PC-128..PC+127), `b`, `IM`, `IML`, implied. |
+| Addressing modes | 23: `r`, `rr`, `@r`, `(r)+`, `-(r)`, `@rr`, `(rr)+`, `-(rr)`, `n(r)`, `nn(rr)`, `R`, `RR`, `p` (ports `0010h..0017h`), `DA`, `DAs` (`1000h..1FFFh`), `DAp` (`FF00h..FFFFh`), `@nn(r)`, `@DA`, `RA` (PC-128..PC+127), `b`, `IM`, `IML`, implied. Whether `n(r)` wraps to `0000h..00FFh` (`official` \[11] pp. 9, 54) or may reach `0100h..01FEh` (`single-source (MAME)`) is recorded in U-4423 (issue #4347). |
 | Non-maskable | Two sources on the family parts: watchdog and illegal-instruction trap. |
 | Reset state | R0..R15, SP, PS0 and PS1 (except I) undefined. I = 0. IE0 and IE1 cleared. Peripherals stopped. |
 | Standby | HALT and STOP instructions. |
 
-**Core registers in the register file** `official (family)` \[1] memory map: IE0 `0010h`, IE1
-`0011h`, interrupt flags `0012h` and `0013h`, SYS `0019h`, clock register `001Ah`, SPH `001Ch`,
-SPL `001Dh`, PS0 `001Eh`. PS1 is expected at `001Fh`; its row was not legible. The same chapter
-gives the port addressing mode `0010h..0017h`, which overlaps these rows: the two statements
-are not reconciled, and the SM8521 map may differ (U-4426).
+**Core registers in the register file** `official` \[11] pp. 20..21 (matching \[1] and \[12] p. 26):
+IE0 `0010h`, IE1 `0011h`, interrupt flags IR0 `0012h` and IR1 `0013h`, P0..P3 `0014h..0017h`,
+SYS `0019h`, clock register CKC `001Ah`, SPH `001Ch`, SPL `001Dh`, PS0 `001Eh`, PS1 `001Fh`.
+The port addressing mode `p` covers `0010h..0017h`, which spans `IE0..IR1` and `P0..P3` on the
+SM8521 \[11] pp. 9, 21. Write-only and reserved register readback remains open (U-4426).
 
 **Interrupt entry** `official (family)` \[1] pp. 79, 135: the core pushes PC (two bytes) and
 then PS1, so PS1 is on top of the stack. PS0 is not saved. IRET pops PS1 and then PC. The stack
@@ -141,7 +147,7 @@ the plan carries the crystal as one named constant.
 | Pages | A frame is 8,000 bytes, so 16 KiB fits two. | `inferred` |
 | Lines, fields, refresh | **not known.** There is no NTSC or PAL: one panel, one rate. | U-4430 |
 | Byte order, orientation, bit order | **not known.** | U-4431 |
-| How grey is made (stable levels or frame modulation), contrast wheel | **not known.** | U-4432 |
+| How grey is made (stable levels or frame modulation), `GRAD`/`NORWH` polarity, contrast wheel | **not known.** Data sheet p. 37 (`official` \[11]) and MAME (`single-source (MAME)`) disagree on pixel polarity and `NORWH`; steady levels kept. | U-4432 (issue #4346) |
 | DMA modes | **not known.** | U-4433 |
 
 ## 4. Audio
@@ -159,12 +165,12 @@ an analogue volume control \[7].
 
 | Range | Content | Confidence |
 |---|---|---|
-| `0000h..007Fh` | Register file: general-register window, control and peripheral registers. | `official (family)` \[1] |
-| `0080h..` | Internal RAM. Size in this part not read. | U-4426 |
-| `1000h..1FFFh` | Internal mask ROM, 4,096 bytes. Reset enters at `1020h`. | `official` \[11] for the size, `official (family)` \[1] for the addresses |
-| `2000h..9FFFh` | Four 8 KiB windows, each banked by its own MMU register onto the external ROM or a cartridge. | `second-hand` \[9] |
-| `A000h..DFFFh` | Video RAM. | `second-hand` \[9] |
-| `E000h..FFFFh` | Extended RAM and I/O. | `second-hand` \[9] |
+| `0000h..007Fh` | Register file: general-register window, control and peripheral registers. | `official` \[11] pp. 20..22 |
+| `0080h..03FFh` | Internal RAM (1,024 bytes total, overlapping `0000h..007Fh`). `0400h..0FFFh` reserved. | `official` \[11] pp. 2, 20 |
+| `1000h..1FFFh` | Internal mask ROM, 4,096 bytes. Reset enters at `1020h`. | `official` \[11] pp. 2, 20, 23 |
+| `2000h..9FFFh` | Four 8 KiB windows, each banked by its own MMU register onto the external bus. | `official` \[11] pp. 20, 45..46 |
+| `A000h..DFFFh` | Video RAM, 16 KiB (write only during CPU access). | `official` \[11] pp. 20, 34 |
+| `E000h..FFFFh` | Extended I/O and RAM (example system shows up to 8 KiB SRAM). | `official` \[11] pp. 20, 46, 55 |
 
 ## 6. Interrupts
 
@@ -315,5 +321,7 @@ had an internal emulator that was never released. The reference is therefore MAM
 10. Retrobios firmware listing, <https://abdess.github.io/retrobios/emulators/mame-files-2/>.
 11. Sharp, *SM8521 8-Bit Single-Chip Microcomputer* data sheet, 56 pages, 1997,
     <https://jp.sharp/ic/datasheet/micon/pdf/sm8521.pdf>. SHA-1
-    `ddc2db232633a036daf5c2937f2ec6a848435a94`. When this note was written, only a search
-    snippet of it had been seen.
+    `ddc2db232633a036daf5c2937f2ec6a848435a94`.
+12. Sharp, *SM8504/SM8506 8-Bit Single-Chip Microcomputers* data sheet, 76 pages,
+    <https://jp.sharp/ic/datasheet/micon/pdf/sm8500.pdf>. SHA-1
+    `1b5948e0e4a1fcc40839332567b98bd7c2f0ab18`.

@@ -1788,6 +1788,57 @@ fn a_declared_fault_stops_where_the_run_began() {
     system.save(&mut slot).unwrap();
 }
 
+/// Declares `device_can_stop == false` yet calls `Execution::stop_device`.
+struct UndeclaredDeviceStop;
+
+impl Composition for UndeclaredDeviceStop {
+    type Machine = Machine;
+    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
+
+    fn table(kind: TableKind) -> &'static ResourceTable {
+        Synthetic::table(kind)
+    }
+
+    fn device_can_stop(_: &Machine) -> bool {
+        false
+    }
+
+    fn scalar_seed(machine: &Machine) -> Scalars {
+        machine.scalars
+    }
+
+    fn run<X: Exec>(machine: &mut Machine, run: &mut Execution<'_, X>, _: u64) {
+        machine.scalars.value += 1;
+        run.stop_device(5, SourceId::Device(1), DeviceError::Slot);
+    }
+}
+
+#[test]
+fn an_undeclared_device_stop_keeps_the_stop_at_its_cut() {
+    let machine = system(4).into_machine(&KEY).unwrap();
+    let identity = MachineIdentity {
+        fingerprint: FINGERPRINT,
+        behaviour_epoch: 7,
+        tables: UndeclaredDeviceStop::table(TableKind::Exact).fingerprint(),
+        continuations: &[],
+        host_event_capacity: 1,
+    };
+    let synced = Synced::new(machine, NonZeroU64::new(4).unwrap(), &identity).unwrap();
+    let mut system = System::<UndeclaredDeviceStop>::from_synced(synced);
+    let mut slot = system.slot();
+    assert_eq!(
+        system.run_until(&mut Play, time(10), &mut slot),
+        RunOutcome::DeviceStopped {
+            cut: time(5),
+            errors: vec![(SourceId::Device(1), DeviceError::Slot)],
+            stops: Vec::new(),
+        }
+    );
+    assert_eq!(system.cut(), time(5));
+    assert_eq!(system.machine().scalars.value, 1);
+    system.save(&mut slot).unwrap();
+}
+
 /// A board that draws in jobs: each job fills one band of the block from the
 /// edge it draws at.
 struct Banded;

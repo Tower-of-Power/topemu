@@ -71,6 +71,7 @@ mod settings_key;
 pub(crate) mod snes;
 mod source;
 pub(crate) mod tdo;
+mod unfit_save;
 pub(crate) mod vb;
 pub(crate) mod xband;
 
@@ -691,6 +692,7 @@ pub(crate) fn resolve(
         bytes,
         bytes.len() as u64,
         system_choice(config, key),
+        top_content::intv::declared(source, bytes.len() as u64),
     )
 }
 
@@ -1734,6 +1736,7 @@ pub(crate) fn stage_pce_patched(
         &bytes,
         bytes.len() as u64,
         Some(family.key()),
+        None,
     )
     .map_err(|error| {
         Refusal::new(
@@ -2971,14 +2974,8 @@ impl Staged {
         }
     }
 
-    /// The Atari 5200 jacks and how the host drives them, for the input
-    /// sampler of this start.
-    pub(crate) fn a5200_jacks(
-        &self,
-    ) -> Option<(
-        [top_host_api::a5200::Profile; top_runtime::input::A5200_JACKS],
-        [top_runtime::input::A5200Stick; top_runtime::input::A5200_JACKS],
-    )> {
+    /// The controllers in the Atari 5200 jacks of this start.
+    pub(crate) fn a5200_jacks(&self) -> Option<[top_host_api::a5200::Profile; a5200::JACKS]> {
         match &self.launch {
             Launch::A5200(start) => Some(start.jacks()),
             _ => None,
@@ -3236,6 +3233,14 @@ impl Staged {
         }
     }
 
+    /// Why a colour pack for a Virtual Boy game was left out.
+    pub(crate) fn vb_pack_notice(&self) -> Option<String> {
+        match &self.launch {
+            Launch::Vb(start) => start.pack_notice(),
+            _ => None,
+        }
+    }
+
     /// Sidecar discovery diagnostics for an Atari 2600, 7800 or XEGS launch.
     pub fn atari_symbol_diagnostics(&self) -> Option<&[String]> {
         match &self.launch {
@@ -3449,8 +3454,9 @@ impl Staged {
                     "A Game.com cartridge cannot start with a companion disc.",
                 )));
             }
+            let saves = save_path.and_then(|file| Some(file.parent()?.to_owned()));
             return start
-                .spawn(clock, options, bytes)
+                .spawn(clock, saves, options, bytes)
                 .map(GameRuntime::new)
                 .map_err(|error| self.refusal(&error));
         }
@@ -3510,7 +3516,7 @@ impl Staged {
                 .map(GameRuntime::new)
                 .map_err(|error| {
                     let file = self.locator.file().map_or(Path::new(""), |file| &file.path);
-                    let problem = vb::refused(&error, &self.files.save, file);
+                    let problem = vb::refused(&error, file);
                     Refusal::of(self.locator.clone(), Some(self.key.clone()), problem)
                 });
         }

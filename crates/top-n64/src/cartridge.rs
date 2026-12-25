@@ -15,7 +15,9 @@
 
 #![allow(clippy::cast_possible_truncation, reason = "the constants fit")]
 
-use top_joybus::{Answer, EEPROM_4K_BYTES, EEPROM_16K_BYTES, Eeprom, Reply, Request};
+use top_joybus::{
+    Answer, Clock, Command, EEPROM_4K_BYTES, EEPROM_16K_BYTES, Eeprom, Reply, Request,
+};
 use top_state::pod_struct;
 
 use crate::clock::RCP_HZ;
@@ -133,19 +135,36 @@ pub struct Slot<'a> {
     /// The medium, of [`SaveKind::bytes`] bytes.
     pub save: &'a mut [u8],
     pub chips: &'a mut Chips,
+    /// Optional battery-backed real-time clock on joybus channel 4
+    /// (commands `0x06` to `0x08`).
+    pub clock: Option<&'a mut Clock>,
 }
 
 impl Slot<'_> {
     /// Answers on the joybus channel of the cartridge.
     pub fn answer(&mut self, request: Request<'_>, reply: &mut Reply) -> Answer {
-        if !matches!(self.kind, SaveKind::Eeprom4k | SaveKind::Eeprom16k) {
+        let has_eeprom = matches!(self.kind, SaveKind::Eeprom4k | SaveKind::Eeprom16k);
+        if !has_eeprom && self.clock.is_none() {
             return Answer::NoDevice;
         }
         let Request::Command(sent) = request else {
-            // What the reset signal does to the chip is not documented. It
+            // What the reset signal does to the chips is not documented. It
             // does nothing here.
             return Answer::Silent;
         };
+        if matches!(
+            sent.first().copied().and_then(Command::decode),
+            Some(Command::ClockInfo | Command::ReadClock | Command::WriteClock)
+        ) {
+            // Wait on U-5199 for whether an absent clock replies zeroes or stays silent.
+            return match self.clock.as_deref_mut() {
+                Some(clock) => clock.answer(sent, reply).into(),
+                None => Answer::Silent,
+            };
+        }
+        if !has_eeprom {
+            return Answer::NoDevice;
+        }
         let was_busy = self.chips.eeprom.busy;
         let length = self.chips.eeprom.answer(sent, reply, self.save);
         if self.chips.eeprom.busy && !was_busy {

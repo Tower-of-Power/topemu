@@ -26,3 +26,7 @@ option-psx-region-japan = Japan
 option-psx-region-usa = North America
 # Context: PlayStation console region choice: Europe, with a 50 Hz picture. Room: ~28 characters.
 option-psx-region-europe = Europe
+# Context: PlayStation: name of a memory card slot on the console. Room: ~28 characters.
+memory-card-slot-psx-1 = Memory card slot 1
+# Context: PlayStation: name of a memory card slot on the console. Room: ~28 characters.
+memory-card-slot-psx-2 = Memory card slot 2

@@ -10,10 +10,12 @@ use std::{
 
 #[cfg(test)]
 use top_content::identify;
-use top_content::{FamilyError, Foreign};
+use top_content::{Family, FamilyError, Foreign, MediumId, MediumScheme};
 use top_i18n::{LocaleSnapshot, t};
-use top_runtime::content::family_label;
+use top_runtime::{attachment::Missing, content::family_label};
 use top_session::{CartError, ImageError, MdLoadError, ProfileReason};
+
+use crate::attached::{Slot, slots};
 
 /// Why the Atari 5200 BIOS cannot be used.
 #[derive(Debug, Eq, PartialEq)]
@@ -52,6 +54,13 @@ pub(crate) enum ProblemKind {
     LynxFirmware(top_runtime::launch::lynx::LynxFirmwareError),
     GamecomFirmware(top_runtime::launch::gamecom::FirmwareError),
     GamecomCartridge(top_session::gamecom::CartridgeError),
+    /// Media the player attached to the game, with the slot of each, that are
+    /// neither where they were nor in the library (ADR-0066 rule B7).
+    AttachedMissing(Vec<(&'static Slot, MediumId)>),
+    /// The setting of this slot does not say which medium it is.
+    AttachedUnreadable(&'static Slot),
+    /// The console the player chose does not have this slot.
+    GamecomNoSlot(&'static Slot),
     Odyssey2Firmware(top_runtime::launch::odyssey2::Odyssey2FirmwareError),
     IntvFirmware(top_runtime::launch::intv::FirmwareError),
     IntvCartridge(top_content::intv::ContentError),
@@ -101,6 +110,11 @@ pub(crate) enum ProblemKind {
     OtherSystem(&'static str),
     /// A Jaguar extension over contents that are not for the Jaguar.
     NotJaguar,
+    /// The save file at `save` does not fit, and the start can go on without
+    /// it.
+    UnfitSave {
+        save: PathBuf,
+    },
     /// The battery save at `save` does not fit the cartridge.
     BatterySize {
         save: PathBuf,
@@ -271,6 +285,13 @@ impl ProblemKind {
             Self::LynxFirmware(error) => lynx_firmware_text(locale, error),
             Self::GamecomFirmware(error) => gamecom_firmware_text(locale, error),
             Self::GamecomCartridge(error) => crate::launch::gamecom::cartridge_text(locale, *error),
+            Self::AttachedMissing(media) => attached_missing_text(locale, media),
+            Self::AttachedUnreadable(slot) => {
+                t!(locale => "error-attached-unreadable", slot = locale.t(slot.label))
+            }
+            Self::GamecomNoSlot(slot) => {
+                t!(locale => "error-gamecom-no-slot", slot = locale.t(slot.label))
+            }
             Self::Odyssey2Firmware(error) => odyssey2_firmware_text(locale, error),
             Self::IntvFirmware(error) => intv_firmware_text(locale, error),
             Self::PsxFirmware(error) => psx_firmware_text(locale, error),
@@ -322,6 +343,9 @@ impl ProblemKind {
             Self::Needs32x => t!(locale => "error-needs-32x"),
             Self::OtherSystem(system) => t!(locale => "error-other-system", system = *system),
             Self::NotJaguar => t!(locale => "error-not-jaguar"),
+            Self::UnfitSave { save } => {
+                t!(locale => "error-unfit-save", path = path_text(save))
+            }
             Self::BatterySize { save } => {
                 t!(locale => "error-battery-size", path = path_text(save))
             }
@@ -505,6 +529,26 @@ fn gamecom_firmware_text(
             detail = detail.as_str()
         ),
     }
+}
+
+/// Each medium is named by its slot, size and content, never by a file.
+fn attached_missing_text(locale: &LocaleSnapshot, media: &[(&'static Slot, MediumId)]) -> String {
+    let media: Vec<_> = media
+        .iter()
+        .map(|(slot, medium)| {
+            t!(
+                locale => "error-attached-medium",
+                slot = locale.t(slot.label),
+                size = medium.size.to_string(),
+                scheme = match medium.scheme {
+                    MediumScheme::Sha256 => "sha256",
+                    MediumScheme::Fingerprint => "fingerprint",
+                },
+                digest = top_runtime::attachment::digest_text(medium)
+            )
+        })
+        .collect();
+    t!(locale => "error-attached-missing", media = media.join("\n"))
 }
 
 /// The ROM is named by its length and content, never by a file.
@@ -1045,6 +1089,44 @@ impl Problem {
         )
     }
 
+    /// A game does not start without the media the player attached to it: it
+    /// would show other states.
+    pub(crate) fn attached_missing(family: Family, missing: &Missing) -> Self {
+        let slot = |role: &str| slots(Some(family)).iter().find(|slot| slot.role == role);
+        let media = missing
+            .media
+            .iter()
+            .filter_map(|medium| Some((slot(&medium.role)?, medium.clone())))
+            .collect();
+        Self::typed(ProblemKind::AttachedMissing(media), "", missing.to_string())
+    }
+
+    pub(crate) fn attached_unreadable(slot: &'static Slot) -> Self {
+        let detail = format!("The setting of the slot {} is not readable", slot.role);
+        Self::typed(ProblemKind::AttachedUnreadable(slot), "", detail)
+    }
+
+    pub(crate) fn gamecom_no_slot(slot: &'static Slot) -> Self {
+        let detail = format!("The console has no slot {}", slot.role);
+        Self::typed(ProblemKind::GamecomNoSlot(slot), "", detail)
+    }
+
+    /// The slots that keep the game from starting. Without their media it can
+    /// start.
+    pub(crate) fn attached_slots(&self) -> Vec<&'static Slot> {
+        match &self.kind {
+            ProblemKind::AttachedMissing(media) => media.iter().map(|(slot, _)| *slot).collect(),
+            ProblemKind::AttachedUnreadable(slot) | ProblemKind::GamecomNoSlot(slot) => vec![*slot],
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether another file in the slot can help. A console without the slot
+    /// takes none.
+    pub(crate) fn attached_file_helps(&self) -> bool {
+        !matches!(self.kind, ProblemKind::GamecomNoSlot(_))
+    }
+
     pub(crate) fn odyssey2_firmware(
         error: top_runtime::launch::odyssey2::Odyssey2FirmwareError,
     ) -> Self {
@@ -1298,6 +1380,9 @@ impl Problem {
             ProblemKind::UnsupportedFamily => "unsupported_family".into(),
             ProblemKind::Other => "general".into(),
             ProblemKind::MissingFile => "missing_file".into(),
+            ProblemKind::AttachedMissing(_) => "attached_missing".into(),
+            ProblemKind::AttachedUnreadable(_) => "attached_unreadable".into(),
+            ProblemKind::GamecomNoSlot(_) => "gamecom_no_slot".into(),
             ProblemKind::NotInLibrary => "not_in_library".into(),
             ProblemKind::QueueFailed => "queue_failed".into(),
             ProblemKind::WorkerStopped => "worker_stopped".into(),
@@ -1313,6 +1398,7 @@ impl Problem {
             ProblemKind::Needs32x => "needs_32x".into(),
             ProblemKind::OtherSystem(_) => "other_system".into(),
             ProblemKind::NotJaguar => "not_jaguar".into(),
+            ProblemKind::UnfitSave { .. } => "unfit_save".into(),
             ProblemKind::BatterySize { .. } => "battery_size".into(),
             ProblemKind::AmbiguousFamily { .. } => "ambiguous_family".into(),
             ProblemKind::Unidentified => "unidentified".into(),
@@ -1446,6 +1532,17 @@ pub(crate) fn battery_size(path: &Path, actual: usize, expected: usize) -> Probl
         },
         "",
         format!("Expected {expected} bytes of battery SRAM, found {actual}."),
+    )
+}
+
+/// The player can start without `path` (ADR-0070 B4).
+pub(crate) fn unfit_save(path: &Path, actual: usize, expected: usize) -> Problem {
+    Problem::typed(
+        ProblemKind::UnfitSave {
+            save: path.to_owned(),
+        },
+        "",
+        format!("Expected {expected} bytes in the save file, found {actual}."),
     )
 }
 
@@ -2279,6 +2376,8 @@ pub(crate) mod tests {
             ProblemKind::IntvCartridge(top_content::intv::ContentError::JlpBoard),
             ProblemKind::PsxNoDisc,
             ProblemKind::VbCartridge(1025),
+            ProblemKind::AttachedUnreadable(&crate::launch::gamecom::SLOTS[0]),
+            ProblemKind::GamecomNoSlot(&crate::launch::gamecom::SLOTS[0]),
             ProblemKind::ChannelfCartridge(top_content::channelf::ImageError::Empty),
             ProblemKind::ChannelfCartridge(top_content::channelf::ImageError::TooLong),
             ProblemKind::ChannelfCartridge(top_content::channelf::ImageError::Truncated),

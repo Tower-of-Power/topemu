@@ -130,13 +130,13 @@ fn key_at(target: Target) -> Option<Key> {
     keys(row).get(index).copied()
 }
 
-/// The games whose titles contain `query`, ignoring case, by title.
+/// The games with `query` in the title or in another of their names, ignoring
+/// case, by title.
 fn results(library: &GameList, query: &str) -> Vec<GameId> {
     let needle = query.trim().to_lowercase();
     let mut games: Vec<(String, GameId)> = library
-        .tv_games()
+        .tv_titled(&needle)
         .map(|game| (game.title.to_lowercase(), game.id))
-        .filter(|(title, _)| title.contains(&needle))
         .collect();
     games.sort();
     games.into_iter().map(|(_, id)| id).collect()

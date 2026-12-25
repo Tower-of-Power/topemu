@@ -46,6 +46,7 @@ mod ext;
 mod frame;
 pub mod link;
 pub mod multiboot;
+mod rtc;
 pub mod state;
 
 pub use top_cart::gba::{cart, ports::InputError};
@@ -87,7 +88,7 @@ use alloc::vec::Vec;
 use top_bus::ProbeEvent;
 use top_bus::av::FrameSink;
 use top_state::{MachineIdentity, StateError, Synced};
-use top_time::{DomainId, Time};
+use top_time::{DomainId, Time, civil::ClockAct};
 
 use crate::{
     Composition, Exec, Execution, HistoryStamp, MachineOwner, Resource, ResourceTable, System,
@@ -105,8 +106,8 @@ pub use ext::{
 };
 pub use state::{
     GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, GbaSlot, GbaStateScratch, gba_ereader_layout,
-    gba_file_layouts, gba_log_ports_layout, gba_multiboot_layout, gba_sensor_layout,
-    gba_video_pak_layout, layout_identity,
+    gba_file_layouts, gba_log_ports_layout, gba_multiboot_layout, gba_rtc_layout,
+    gba_sensor_layout, gba_video_pak_layout, layout_identity,
 };
 
 static TABLE: &ResourceTable = static_table!(ResourceTable::exact::<
@@ -331,8 +332,21 @@ impl GbaExt for System<Gba> {
     }
 
     fn gba_rtc(&self) -> Option<cart::RtcSeed> {
-        let pak = self.machine().devices.cart.0.as_ref()?;
-        pak.rtc_at(self.gba_cut())
+        self.machine().devices.cart.rtc_at(self.gba_cut())
+    }
+
+    fn gba_change_clock(&mut self, act: ClockAct) -> Result<(), InputError> {
+        let cut = self.gba_cut();
+        self.access(&OWNER).admit_with(
+            |_| InputError::OutsideTimeline,
+            |m| {
+                m.devices
+                    .cart
+                    .change_clock(cut, act)
+                    .then_some(())
+                    .ok_or(InputError::UnsupportedInput)
+            },
+        )
     }
 
     fn next_frame_cut(&self) -> Time {

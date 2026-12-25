@@ -3,9 +3,9 @@
 //! Canonical pixels and PCM are retained across exact stops. The presenter
 //! and confirmed battery writer consume independent copies of retained output.
 
+mod clock;
 mod debug;
 mod host;
-mod movie;
 mod peripherals;
 mod saves;
 mod state;
@@ -14,20 +14,19 @@ mod video;
 #[cfg(test)]
 mod tests;
 
+/// ADR-0025 logical frame convention used by Game Boy savestates and movies.
+pub const GB_FRAME_CONVENTION: u8 = 3;
+
 pub use crate::debug::gb::{
     BUS as GB_BUS, GbBankedRule, HRAM as GB_HRAM, IE as GB_IE, IO as GB_IO, OAM as GB_OAM,
     PPU as GB_PPU, ROM as GB_ROM, SM83 as GB_SM83, SRAM as GB_SRAM, VRAM as GB_VRAM,
     WRAM as GB_WRAM, format_gb_banked_address,
 };
-pub use movie::{GB_FRAME_CONVENTION, GbMovie, GbMovieEntry};
-pub use peripherals::{
-    GB_MOVIE_TAG_BARCODE_SWIPE, GB_MOVIE_TAG_SONAR_PROFILE, GbPeripheralEventKind,
-    GbPeripheralMovieEntry,
-};
+pub use clock::{CartClock, CartSeat};
+pub(crate) use saves::encode_save;
 pub use saves::{
     GbEepromOrder, GbSaveWrite, gb_eeprom_decode, gb_eeprom_encode, gb_eeprom_interchange,
 };
-pub(crate) use saves::{initial_snapshot, normalize};
 pub use state::GbCheckpoint;
 pub use video::{GbLcdCorrection, GbPalette, GbPresentation, GbScreen};
 
@@ -41,12 +40,24 @@ use top_core::{
     },
 };
 use top_host_api::{
-    CoreInfo, DebugError, EventError, ExecutionPhase, HostEventKind, Level, PortDevice, StateError,
-    Time,
+    CoreInfo, DebugError, DevicePath, EventError, ExecutionPhase, HostEventKind, Level, PortDevice,
+    StateError, Time,
+    clock::{ClockReading, ClockStart},
 };
 
 use crate::{FrameDigests, IntegrityClaim, IntegrityGate, debug::gb_apu::ApuTap};
 use video::{Capture, Display, Picture};
+
+/// Identity of the boot ROM supplied at launch (ADR-0042 §2.4).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GbBootFirmware {
+    /// Built via `from_system` without boot ROM bytes; cannot produce a manifest.
+    Unknown,
+    /// Deterministic handover: no boot ROM image was executed.
+    None,
+    /// SHA-256 digest and byte length of the boot ROM image.
+    Image { sha256: [u8; 32], bytes: u64 },
+}
 
 /// Standalone Game Boy family execution, including canonical A/V prefix.
 pub struct GbSession {
@@ -67,10 +78,10 @@ pub struct GbSession {
     prediction: Option<Box<Prediction>>,
     rewind: Option<crate::history::History<top_core::gb::Machine>>,
     barcode_rewind: Vec<(Time, top_core::gb::BarcodeBoyState)>,
-    movie: Option<GbMovie>,
-    rtc: RtcInputs,
+    /// Identity of the boot ROM supplied at launch (ADR-0042 §2.4).
+    boot_firmware: GbBootFirmware,
+    clock: CartClock,
     saves: saves::Saves,
-    writer_epoch: Option<u64>,
     save_key: Option<alloc::string::String>,
     cheats: top_cheats::Patches,
     gate: IntegrityGate,
@@ -87,19 +98,6 @@ struct Prediction {
     picture: Picture,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-struct RtcInputs {
-    start: Option<u64>,
-    reopen: Option<(u64, u64)>,
-}
-
-impl RtcInputs {
-    fn anchor(self) -> u64 {
-        self.reopen
-            .map_or_else(|| self.start.unwrap_or(0), |(_, anchor)| anchor)
-    }
-}
-
 impl GbSession {
     /// Mount immutable cartridge data and power on. The firmware and silicon
     /// profile must already have been chosen by the launcher.
@@ -111,7 +109,69 @@ impl GbSession {
         rom: Box<[u8]>,
         instance: NonZeroU64,
     ) -> Result<Self, GbPowerOnError> {
-        System::gb_power_on(config, rom, None, instance).map(Self::from_system)
+        let boot_firmware = Self::boot_firmware_of(&config.boot);
+        System::gb_power_on(config, rom, None, instance).map(|system| {
+            let mut session = Self::from_system(system);
+            session.boot_firmware = boot_firmware;
+            session
+        })
+    }
+
+    /// SHA-256 digest and byte length of the boot ROM image in `boot`, or
+    /// [`GbBootFirmware::None`] for deterministic handover.
+    #[must_use]
+    pub fn boot_firmware_of(boot: &top_core::gb::BootSource) -> GbBootFirmware {
+        use sha2::Digest as _;
+        let bytes = match boot {
+            top_core::gb::BootSource::Official(bytes)
+            | top_core::gb::BootSource::Open(bytes)
+            | top_core::gb::BootSource::TestStub(bytes) => bytes,
+            top_core::gb::BootSource::DeterministicHandover => return GbBootFirmware::None,
+        };
+        GbBootFirmware::Image {
+            sha256: sha2::Sha256::digest(bytes).into(),
+            bytes: bytes.len() as u64,
+        }
+    }
+
+    /// Record the boot ROM image identity for a session built via
+    /// [`Self::from_system`], enabling replay manifests for non-handover boots.
+    pub fn record_boot_firmware(&mut self, firmware: GbBootFirmware) {
+        self.boot_firmware = firmware;
+    }
+
+    /// Boot ROM identity if known.
+    #[must_use]
+    pub const fn boot_firmware(&self) -> GbBootFirmware {
+        self.boot_firmware
+    }
+
+    /// Compatibility epoch of the machine's saved state (ADR-0003 §6.3).
+    #[must_use]
+    pub const fn behaviour_epoch(&self) -> u32 {
+        self.system.behaviour_epoch()
+    }
+
+    /// Digest of the machine's state schema (ADR-0042 §2.4).
+    #[must_use]
+    pub const fn schema_digest(&self) -> u64 {
+        self.system.state().schema_digest()
+    }
+
+    /// Initial imported save bytes (before clock catch-up), or encoded current
+    /// battery bytes when modified without an import; `None` for batteryless
+    /// or pristine cartridges.
+    #[must_use]
+    pub fn manifest_durable_bytes(&self) -> Option<Vec<u8>> {
+        let cart = self.system.gb_cart();
+        if !cart.config().battery {
+            return None;
+        }
+        if let Some(initial) = self.saves.initial() {
+            return Some(initial.to_vec());
+        }
+        cart.durable_snapshot()?;
+        self.export_save(Some(0)).ok().flatten()
     }
 
     /// Take ownership of an already powered standalone GB machine.
@@ -125,6 +185,11 @@ impl GbSession {
             GbPalette::Green
         };
         let save_key = saves::filename(&system);
+        let boot_firmware = if system.gb_firmware().1 == BootClass::DeterministicHandover {
+            GbBootFirmware::None
+        } else {
+            GbBootFirmware::Unknown
+        };
         Self {
             system,
             states,
@@ -143,10 +208,9 @@ impl GbSession {
             prediction: None,
             rewind: None,
             barcode_rewind: Vec::new(),
-            movie: None,
-            rtc: RtcInputs::default(),
+            boot_firmware,
+            clock: CartClock::default(),
             saves: saves::Saves::default(),
-            writer_epoch: None,
             save_key,
             cheats: top_cheats::Patches::new(),
             gate: IntegrityGate::default(),
@@ -235,9 +299,6 @@ impl GbSession {
     /// Refuses unrecognized patch addresses, recording and integrity mode.
     pub fn set_patches(&mut self, patches: top_cheats::Patches) -> Result<(), EventError> {
         self.gate.check()?;
-        if self.movie.is_some() {
-            return Err(EventError::Refused);
-        }
         patches
             .validate_for(top_cheats::System::GameBoy)
             .map_err(|_| EventError::Unsupported)?;
@@ -255,41 +316,26 @@ impl GbSession {
         &self.cheats
     }
 
-    /// The epoch retained by the normalized RTC input timeline.
+    /// The clock of the cartridge, for the player. `None` without one.
     #[must_use]
-    pub fn rtc_anchor(&self) -> Option<u64> {
-        let anchor = self.rtc.anchor();
-        (anchor != 0).then_some(anchor)
+    pub fn clock_reading(&self) -> Option<ClockReading> {
+        self.clock
+            .reading(self.system.gb_cart(), DevicePath::CONSOLE)
     }
 
-    /// Apply a caller-supplied normalized initial MBC3/MBC30 RTC seed.
-    ///
-    /// # Errors
-    /// Refuses invalid clock registers, noninitial cuts and locked sessions.
-    pub fn set_rtc_start(
-        &mut self,
-        start: top_core::gb::RtcSnapshot,
-        epoch: Option<u64>,
-    ) -> Result<(), EventError> {
-        self.gate.check()?;
-        if self.cut().edge != 0 || self.rtc.start.is_some() || self.movie.is_some() {
-            return Err(EventError::Refused);
-        }
-        self.system
-            .gb_set_rtc_start(start)
-            .map_err(|_| EventError::Unsupported)?;
-        self.rtc.start = Some(epoch.unwrap_or(0));
-        self.saves.rtc_seeded(epoch);
-        self.rewind = None;
-        Ok(())
+    /// Where the clock of the cartridge started. `None` without a clock.
+    #[must_use]
+    pub const fn clock_start(&self) -> Option<&ClockStart> {
+        self.clock.record()
     }
 
     /// Mark a fresh official-firmware boot as operating under the supplied
     /// ADR-0005 integrity claim (`Hardcore`, `Ranked`, or `Verify`).
     ///
     /// # Errors
-    /// Refuses unqualified firmware, active cheats, run-ahead, custom RTC
-    /// start, or a tainted launch.
+    /// Refuses unqualified firmware, active cheats, run-ahead, a tainted
+    /// launch, and a clock that the player set by hand, which only `Verify`
+    /// admits (ADR-0069 I2).
     pub fn enter_integrity_claim(&mut self, claim: IntegrityClaim) -> Result<(), DebugError> {
         if self.debug.attached() {
             return Err(DebugError::IntegrityRequiresColdBoot);
@@ -300,9 +346,8 @@ impl GbSession {
             class,
             !self.cheats.is_empty(),
             self.run_ahead.is_some(),
-            self.rtc.start.is_some(),
+            self.clock.entered() && claim != IntegrityClaim::Verify,
         )?;
-        self.movie = None;
         self.debug.apu = crate::debug::gb_apu::ApuMonitor::default();
         self.gate.enter(claim);
         Ok(())
@@ -319,7 +364,6 @@ impl GbSession {
                 self.cheats = top_cheats::Patches::new();
                 self.system.gb_set_rom_cheats(self.cheats.clone());
                 self.run_ahead = None;
-                self.movie = None;
                 self.gate.force_without_claim();
             }
         } else if !enabled {
@@ -408,6 +452,27 @@ impl GbSession {
                 self.system.gb_set_camera_frame(pixels);
                 return Ok(());
             }
+            HostEventKind::GbBarcodeSwipe { seat, digits } => {
+                self.gate.check()?;
+                self.system
+                    .gb_submit_barcode_swipe(at, seat, digits.ascii())
+            }
+            HostEventKind::GbSonarProfile { seat, ref samples } => {
+                self.gate.check()?;
+                self.system
+                    .gb_submit_sonar_profile(at, seat, samples.as_slice())
+            }
+            // The movie of a verification brings its own.
+            HostEventKind::Clock {
+                path: DevicePath::CONSOLE,
+                act,
+            } => {
+                let changed = self.system.gb_change_clock(act);
+                if changed.is_ok() {
+                    self.gate.invalidate_cold_boot();
+                }
+                changed
+            }
             _ => return Err(EventError::Unsupported),
         };
         submitted.map_err(|error| match error {
@@ -436,7 +501,7 @@ impl GbSession {
         self.unconfirmed |= phase == ExecutionPhase::Speculative;
         if self.capture.start.is_complete() && self.capture.start.start_edge() == self.cut().edge {
             if phase == ExecutionPhase::Retained {
-                self.checkpoint_rewind();
+                self.open_rewind();
             }
             if horizon.domain == self.cut().domain && horizon.edge > self.cut().edge {
                 apply_cheats(&mut self.system, &self.cheats);
@@ -468,7 +533,6 @@ impl GbSession {
                 ));
                 if !self.unconfirmed {
                     self.confirm_save();
-                    self.checkpoint_rewind();
                     self.refresh_levels(true);
                 }
             }
@@ -539,11 +603,12 @@ impl GbSession {
         self.levels.extend(level);
     }
 
-    fn checkpoint_rewind(&mut self) {
+    /// Keep the cut at which a run starts, if no cut is kept yet.
+    fn open_rewind(&mut self) {
         if self
             .rewind
             .as_ref()
-            .is_some_and(|history| !history.ends_at(self.cut()))
+            .is_some_and(crate::history::History::is_empty)
         {
             let _ = self.capture_rewind();
         }
@@ -659,14 +724,14 @@ const fn check_claim_eligibility(
     class: BootClass,
     has_cheats: bool,
     has_run_ahead: bool,
-    has_rtc_start: bool,
+    has_entered_clock: bool,
 ) -> Result<(), DebugError> {
     if !class.claim_eligible() {
         return Err(DebugError::IntegrityOption(
             "Game Boy integrity claims require an official boot ROM.",
         ));
     }
-    if has_cheats || has_run_ahead || has_rtc_start {
+    if has_cheats || has_run_ahead || has_entered_clock {
         return Err(DebugError::IntegrityOption(
             "Game Boy claim requires stock launch inputs.",
         ));

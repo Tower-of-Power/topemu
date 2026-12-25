@@ -25,7 +25,7 @@ use super::{
     Board, BusPhase, CYCLE, Context, Dma, Machine, PakWindow, PixelOutput, Power, Region, Slot,
     Transfer, WAIT_PREFETCH, aligned, pak_wait, prefetch_beat, ram_access, read_bios,
 };
-use crate::gba::{GbaConsole, GbaCut, cart::CartScalars, prefetch::Prefetch};
+use crate::gba::{GbaConsole, GbaCut, cart::CartScalars, prefetch::Prefetch, rtc::GbaRtc};
 
 /// Where a linked seat was before it ran ahead of the others, with the RAM
 /// it has overwritten since. Buses and devices the lead cannot touch are
@@ -42,6 +42,7 @@ pub(in crate::gba) struct Lead {
     protected: u32,
     dma: Dma,
     cart: CartScalars,
+    rtc: Option<GbaRtc>,
 }
 
 /// One RAM word before the CPU stored to it.
@@ -66,6 +67,7 @@ impl Machine {
             protected: self.firmware.protected_word,
             dma: self.dma,
             cart: self.devices.cart.scalars(),
+            rtc: self.devices.cart.rtc().copied(),
         }
     }
 
@@ -91,6 +93,7 @@ impl Machine {
         self.firmware.protected_word = lead.protected;
         self.dma = lead.dma;
         self.devices.cart.load_scalars(&lead.cart);
+        self.devices.cart.load_rtc(lead.rtc);
         while self.board.tick < end {
             if !self.advance_alone(end, undo) {
                 // The first half of a split access, or a prefetched halfword.
@@ -152,7 +155,10 @@ impl Machine {
             let (phase, io_write) = self.quiet_bus(out);
             if io_write {
                 let edge = self.firmware.power.edge(self.board.tick);
-                let wire = self.devices.sio.resolve_detached(false);
+                let wire = self
+                    .devices
+                    .sio
+                    .resolve_detached(MasterCycle(self.board.tick), false);
                 self.post_sio(edge, wire, phase.oscillator);
             }
             self.finish_edge(&phase, &mut None);

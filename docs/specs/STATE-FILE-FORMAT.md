@@ -320,6 +320,11 @@ encoding), a body shorter or longer than its bitmap announces.
 `type "END "`, path 0, kind 0, version 1. The payload is one `u32`: the
 number of chunks before it, session chunks included. Nothing follows it.
 
+A slot on disk may be this file inside another one: with a label and a picture
+around it (`crates/top-session/src/state.rs`), and packed if it is longer than
+1 MiB (`crates/top-runtime/src/slot.rs`, ADR-0071 §8). A reader of slots opens
+those first. This format does not change with them.
+
 ## 8. What a reader does
 
 A load is validate, then commit (ADR-0003 §5.3). Everything below happens
