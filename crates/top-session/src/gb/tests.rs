@@ -657,7 +657,6 @@ fn barcode_and_sonar_peripheral_validation_and_state_round_trip() {
     ]);
 
     let mut record = boot_sonar_program(&sonar_program);
-    assert!(record.has_unrecordable_peripheral());
     // Invalid length (>256) and wrong seat are rejected atomically.
     assert_eq!(
         record.submit_sonar_profile(None, 0, &[0x07; 257]),
@@ -680,14 +679,12 @@ fn barcode_and_sonar_peripheral_validation_and_state_round_trip() {
     // Barcode Boy session attach, timestamp resolution, checkpoint,
     // save_bytes/load_bytes, and rewind preservation.
     let mut bc = boot(0, 0, false);
-    assert!(!bc.has_unrecordable_peripheral());
     assert_eq!(
         bc.submit_barcode_swipe(None, 0, b"4907892052024"),
         Err(EventError::Unsupported)
     );
     bc.attach_barcode_boy().unwrap();
     assert!(bc.barcode_boy_attached());
-    assert!(bc.has_unrecordable_peripheral());
     assert!(bc.configure_rewind(2_000_000, 8));
     let future = Time::gb(100_000);
     assert_eq!(
@@ -711,7 +708,6 @@ fn barcode_and_sonar_peripheral_validation_and_state_round_trip() {
 
     bc.detach_barcode_boy().unwrap();
     assert!(!bc.barcode_boy_attached());
-    assert!(!bc.has_unrecordable_peripheral());
     bc.load_bytes(StateContext::File, &saved).unwrap();
     assert!(bc.barcode_boy_attached());
     assert_eq!(bc.system().gb_barcode_boy().pending_swipes(), 1);
@@ -720,6 +716,36 @@ fn barcode_and_sonar_peripheral_validation_and_state_round_trip() {
     bc.restore_checkpoint(&mut checkpoint).unwrap();
     assert!(bc.barcode_boy_attached());
     assert_eq!(bc.system().gb_barcode_boy().pending_swipes(), 1);
+}
+
+/// Without a reader the hash is that of the machine alone, as it was before
+/// the reader was part of it.
+#[test]
+fn the_state_hash_covers_the_barcode_boy_only_while_it_is_attached() {
+    let machine = |session: &mut GbSession| {
+        let (mut scratch, mut cache) = session.system.hash_tools();
+        session.system.state_hash(&mut scratch, &mut cache).unwrap()
+    };
+    let mut plain = boot(0, 0, false);
+    let mut reader = boot(0, 0, false);
+    reader.attach_barcode_boy().unwrap();
+    for _ in 0..3 {
+        assert_eq!(plain.state_hash().unwrap(), machine(&mut plain));
+        assert_ne!(reader.state_hash().unwrap(), machine(&mut reader));
+        run(&mut plain, ExecutionPhase::Retained);
+        run(&mut reader, ExecutionPhase::Retained);
+    }
+
+    // This program never talks to the reader, so a card changes nothing else.
+    let (before, inside) = (reader.state_hash().unwrap(), machine(&mut reader));
+    reader
+        .submit_barcode_swipe(None, 0, b"4907892052024")
+        .unwrap();
+    assert_eq!(machine(&mut reader), inside);
+    assert_ne!(reader.state_hash().unwrap(), before);
+
+    reader.detach_barcode_boy().unwrap();
+    assert_eq!(reader.state_hash().unwrap(), machine(&mut reader));
 }
 
 #[test]

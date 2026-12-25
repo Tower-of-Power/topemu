@@ -158,14 +158,6 @@ impl GbSession {
         self.system.state().schema_digest()
     }
 
-    /// Whether a peripheral without a `HostEventKind` wire tag is active
-    /// (Barcode Boy or Pocket Sonar; follow-up #4417).
-    #[must_use]
-    pub fn has_unrecordable_peripheral(&self) -> bool {
-        self.barcode_boy_attached()
-            || self.system.gb_cart().config().mapper == top_core::gb::MapperKind::PocketSonar
-    }
-
     /// Initial imported save bytes (before clock catch-up), or encoded current
     /// battery bytes when modified without an import; `None` for batteryless
     /// or pristine cartridges.
@@ -459,6 +451,16 @@ impl GbSession {
                 }
                 self.system.gb_set_camera_frame(pixels);
                 return Ok(());
+            }
+            HostEventKind::GbBarcodeSwipe { seat, digits } => {
+                self.gate.check()?;
+                self.system
+                    .gb_submit_barcode_swipe(at, seat, digits.ascii())
+            }
+            HostEventKind::GbSonarProfile { seat, ref samples } => {
+                self.gate.check()?;
+                self.system
+                    .gb_submit_sonar_profile(at, seat, samples.as_slice())
             }
             // The movie of a verification brings its own.
             HostEventKind::Clock {
