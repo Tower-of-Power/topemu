@@ -36,9 +36,6 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_DEV_STRIP: debuginfo
-  # Unoptimized, a machine runs several times slower and overflows a test's stack.
-  # Debug assertions and overflow checks stay on.
-  CARGO_PROFILE_DEV_OPT_LEVEL: "1"
   # Every test runs from one build. These features only add counters that some
   # tests read, so the build carries all of them. A cargo call with other
   # features or packages would compile the shared crates again.
@@ -47,6 +44,8 @@ env:
     top-core/span-coverage,top-core/m68000-fold-coverage,top-core/psg-coverage,top-core/opn2-coverage,top-sh7604/fold-coverage
   SAVE_CACHE: ${{ github.ref == 'refs/heads/main' }}
 
+# The tests stay unoptimized: opt-level 1 took the build from 9 to 27 minutes,
+# more than the shards win back.
 jobs:
   prepare:
     name: prepare
@@ -186,10 +185,10 @@ jobs:
             !target/debug/incremental
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
-          key: clippy-v1-${{ needs.prepare.outputs.week }}-${{ github.sha }}
+          key: clippy-v2-${{ needs.prepare.outputs.week }}-${{ github.sha }}
           restore-keys: |
-            clippy-v1-${{ needs.prepare.outputs.week }}-
-            ${{ github.ref != 'refs/heads/main' && 'clippy-v1-' || '' }}
+            clippy-v2-${{ needs.prepare.outputs.week }}-
+            ${{ github.ref != 'refs/heads/main' && 'clippy-v2-' || '' }}
       - run: tools/ci/target-times.sh restore
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Measure the build
@@ -208,7 +207,7 @@ jobs:
             !target/debug/incremental
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
-          key: clippy-v1-${{ needs.prepare.outputs.week }}-${{ github.sha }}
+          key: clippy-v2-${{ needs.prepare.outputs.week }}-${{ github.sha }}
 
   build-tests:
     name: build the tests
@@ -229,10 +228,10 @@ jobs:
             !target/debug/incremental
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
-          key: tests-v2-${{ needs.prepare.outputs.week }}-${{ github.sha }}
+          key: tests-v3-${{ needs.prepare.outputs.week }}-${{ github.sha }}
           restore-keys: |
-            tests-v2-${{ needs.prepare.outputs.week }}-
-            ${{ github.ref != 'refs/heads/main' && 'tests-v2-' || '' }}
+            tests-v3-${{ needs.prepare.outputs.week }}-
+            ${{ github.ref != 'refs/heads/main' && 'tests-v3-' || '' }}
       - run: tools/ci/target-times.sh restore
       - name: Build every test once
         run: cargo nextest archive $TEST_BUILD --archive-file "$RUNNER_TEMP/tests.tar.zst"
@@ -265,16 +264,16 @@ jobs:
             !target/debug/incremental
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
-          key: tests-v2-${{ needs.prepare.outputs.week }}-${{ github.sha }}
+          key: tests-v3-${{ needs.prepare.outputs.week }}-${{ github.sha }}
 
   tests-1:
-    name: tests 1/3
+    name: tests 1/6
     needs: [prepare, build-tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       SELECT: blocking
-      PARTITION: slice:1/3
+      PARTITION: slice:1/6
     steps: &test-steps
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
@@ -290,7 +289,7 @@ jobs:
           SDL_VIDEO_DRIVER: dummy
           SDL_AUDIO_DRIVER: dummy
         run: |
-          mkdir -p "$HOME/.cache" # some tests write their scratch files there
+          mkdir -p "$HOME/.cache" target/tmp # some tests write their scratch files there
           status=0
           cargo-nextest nextest run --archive-file "$RUNNER_TEMP/tests.tar.zst" --extract-to . --extract-overwrite \
             --profile ci --no-tests pass --partition "$PARTITION" \
@@ -306,23 +305,53 @@ jobs:
           exit "$status"
 
   tests-2:
-    name: tests 2/3
+    name: tests 2/6
     needs: [prepare, build-tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       SELECT: blocking
-      PARTITION: slice:2/3
+      PARTITION: slice:2/6
     steps: *test-steps
 
   tests-3:
-    name: tests 3/3
+    name: tests 3/6
     needs: [prepare, build-tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       SELECT: blocking
-      PARTITION: slice:3/3
+      PARTITION: slice:3/6
+    steps: *test-steps
+
+  tests-4:
+    name: tests 4/6
+    needs: [prepare, build-tests]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      SELECT: blocking
+      PARTITION: slice:4/6
+    steps: *test-steps
+
+  tests-5:
+    name: tests 5/6
+    needs: [prepare, build-tests]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      SELECT: blocking
+      PARTITION: slice:5/6
+    steps: *test-steps
+
+  tests-6:
+    name: tests 6/6
+    needs: [prepare, build-tests]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      SELECT: blocking
+      PARTITION: slice:6/6
     steps: *test-steps
 
   quarantine:
@@ -385,7 +414,7 @@ jobs:
 
   gate:
     name: gate
-    needs: [prepare, fast, clippy, build-tests, tests-1, tests-2, tests-3, programs]
+    needs: [prepare, fast, clippy, build-tests, tests-1, tests-2, tests-3, tests-4, tests-5, tests-6, programs]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

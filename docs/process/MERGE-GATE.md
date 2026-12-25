@@ -13,7 +13,7 @@ Nobody has to build or test the workspace on their own machine for the gate.
 | `format, lints and locks` | `cargo fmt`, the architecture and hack-registry lint, translations, the unknowns ledger, spec extracts, generated tables, CPU action revisions and savestate schemas against `main`, and the tests of the tools. |
 | `clippy, workspace (Linux)` | `cargo clippy --workspace --all-targets`, warnings denied. |
 | `build the tests` | Compiles every test once, with the counters that some tests read. Every test job below runs from this build. It also runs the tests that cargo-nextest cannot list and the documentation tests. |
-| `tests n/3` | Every other test of the workspace, split over the shards. |
+| `tests n/6` | Every other test of the workspace, split over the shards. |
 | `tests with assembled programs` | The tests that need a program built from `testroms/`: 32X boot, the desktop app without a display, the OpenGL shaders in software. |
 | `tests, quarantine (does not block)` | The tests of `tools/ci/quarantine.txt`. |
 | `gate` | Fails unless every check above, except the quarantine, passed or had nothing to do. |
