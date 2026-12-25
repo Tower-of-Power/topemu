@@ -40,6 +40,18 @@ impl HostInstant {
     }
 }
 
+/// A change of a clock while the machine runs, as the player asked for it
+/// (ADR-0069 A5). It is the payload of
+/// [`HostEventKind::Clock`](crate::HostEventKind::Clock).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClockAct {
+    /// Set the date. The other registers stay. A counter without a date
+    /// refuses it.
+    Set(CivilTime),
+    /// Go on as if this many seconds had passed with the power off.
+    Advance(u64),
+}
+
 /// Where the date of a start came from. The numbers are the movie's.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
