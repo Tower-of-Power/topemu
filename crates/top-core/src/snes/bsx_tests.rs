@@ -1036,8 +1036,8 @@ fn bsx_snapshot_identity_rejects_composition_changes() {
     }
 
     // Without the receiver a machine has no block for the date.
-    let mut bare = boot_synth(&base, SynthOpts::default()).unwrap();
-    assert!(bare.with_machine(|m| m.bsx.as_ref().unwrap().clock.is_none()));
+    let mut without = boot_synth(&base, SynthOpts::default()).unwrap();
+    assert!(without.with_machine(|m| m.bsx.as_ref().unwrap().clock.is_none()));
 
     // The date of the start is no identity, and the state brings its own.
     let mut later = boot_synth(
