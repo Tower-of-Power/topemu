@@ -30,13 +30,21 @@ fn game_boy() -> GbDesktop {
 }
 
 fn driver(clock: &dyn Clock, playback: PlaybackConfig) -> Driver<'_> {
+    driver_of(clock, playback, game_boy)
+}
+
+fn driver_of<S: RuntimeSession + 'static>(
+    clock: &dyn Clock,
+    playback: PlaybackConfig,
+    create: fn() -> S,
+) -> Driver<'_> {
     let (_commands, inbox) = mpsc::channel();
     let (outbox, _events) = crate::events::channel();
     let (video, _frames) = crate::video::frames();
     let (driver, _) = setup(
         clock,
         Ok(None),
-        |_| Ok(game_boy()),
+        |_| Ok(create()),
         Endpoints {
             input: None,
             inbox,
@@ -157,6 +165,50 @@ fn rewind_memory_applies_while_the_game_runs() {
     driver.command(Command::SetPlayback(wide)).unwrap();
     assert_eq!(driver.status.rewind_state, RewindState::On);
     assert_rewinds(&mut driver);
+}
+
+/// This session keeps its cuts inside its own run.
+#[test]
+fn an_atari_5200_without_room_for_one_second_stops_rewind() {
+    use top_core::{a5200::A5200Seed, cartridge::a5200::Scheme};
+    use top_session::a5200::{Config, FirmwareRole};
+
+    let clock = VirtualClock::default();
+    let wide = PlaybackConfig::default();
+    let mut driver = driver_of(&clock, wide, || {
+        let mut image = [0; 4096];
+        // SEI; INC $80; JMP to the INC.
+        image[..6].copy_from_slice(&[0x78, 0xe6, 0x80, 0x4c, 0x01, 0xb0]);
+        let mut bios = [0; 2048];
+        bios[0x7fa..].copy_from_slice(&[0, 0xb0, 0, 0xb0, 0, 0xb0]);
+        crate::launch::a5200::boot_session(
+            &image,
+            None::<Scheme>,
+            Config::default(),
+            FirmwareRole::Testboot,
+            Some(&bios),
+            A5200Seed::Default,
+            std::num::NonZeroU64::MIN,
+        )
+        .unwrap()
+    });
+    run_fields(&mut driver);
+    run_fields(&mut driver);
+    let (cuts, bytes) = driver.status.rewind_storage;
+    assert!(cuts > 4);
+
+    // Room for some cuts, but not for a second.
+    let narrow = PlaybackConfig {
+        rewind_bytes: bytes - 1,
+        ..wide
+    };
+    driver.command(Command::SetPlayback(narrow)).unwrap();
+    assert!(driver.status.rewind_storage.0 > 1);
+    for _ in 0..4 {
+        run_fields(&mut driver);
+    }
+    assert_eq!(driver.status.rewind_state, RewindState::StoppedForMemory);
+    assert_eq!(driver.status.rewind_storage, (0, 0));
 }
 
 /// A clock on which everything between two looks takes five milliseconds.

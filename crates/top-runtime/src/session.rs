@@ -66,6 +66,11 @@ pub trait RuntimeRewind {
     fn rewind_by_default(&self) -> bool {
         true
     }
+    /// Whether the session keeps the cut of each field inside its own run, so
+    /// that [`Self::capture_rewind`] has nothing left to do.
+    fn captures_itself(&self) -> bool {
+        false
+    }
     fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool;
     fn disable_rewind(&mut self);
     fn rewind_available(&self) -> usize;
@@ -2398,6 +2403,10 @@ impl RuntimeSession for top_session::A5200Session {
 }
 
 impl RuntimeRewind for top_session::A5200Session {
+    fn captures_itself(&self) -> bool {
+        true
+    }
+
     fn integrity_mode(&self) -> bool {
         self.active_integrity_claim().is_some()
     }
@@ -2536,6 +2545,10 @@ impl RuntimeSession for top_session::A8Session {
 }
 
 impl RuntimeRewind for top_session::A8Session {
+    fn captures_itself(&self) -> bool {
+        true
+    }
+
     fn integrity_mode(&self) -> bool {
         self.active_integrity_claim().is_some()
     }

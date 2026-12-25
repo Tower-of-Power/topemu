@@ -290,6 +290,9 @@ impl HostedRewindRing {
         self.hidden = self.hidden.saturating_sub(increase);
         self.field_limit = fields;
         self.trim_length();
+        if bytes > self.byte_limit {
+            self.memory_limited = false;
+        }
         self.byte_limit = bytes;
         while self.bytes > self.byte_limit {
             self.evict_for_memory();

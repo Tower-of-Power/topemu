@@ -2438,10 +2438,22 @@ impl Driver<'_> {
         // A new cut that adds none has pushed out others: the history is full.
         // Fewer cuts after a rewind say nothing about the memory.
         let (cuts, _) = self.status.rewind_storage;
-        let new = self.status.rewind_activity.captured_since(&activity);
-        let full = cuts == 0 || new.is_some() && cuts <= before;
+        let new = self
+            .status
+            .rewind_activity
+            .captured_since(&activity)
+            .is_some();
+        let own = self
+            .session
+            .rewind_session()
+            .is_some_and(|native| native.captures_itself());
+        let full = cuts == 0 || (new || own) && cuts <= before;
         if self.status.rewind_memory_limited && full && cuts < self.rewind_cuts(1) {
             return self.stop_rewind(RewindState::StoppedForMemory);
+        }
+        if own {
+            // Its capture is a part of the field and was not measured.
+            return;
         }
         match self.rewind_guard.captured(spent, self.field_period) {
             Verdict::Keep => {}
