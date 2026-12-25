@@ -24,6 +24,7 @@ use std::{
 
 use sha2::{Digest as _, Sha256};
 use top_content::Locator;
+use top_host_api::clock::is_start_key;
 use top_i18n::t;
 use top_platform_sdl::SdlAudio;
 use top_runtime::{
@@ -103,11 +104,14 @@ impl Forming {
     /// that changes the machine is checked by the state of the machine when it
     /// is loaded, as in the slots of a single game. The bench uses these names
     /// only for a machine that gives no manifest.
+    ///
+    /// A state holds its running clock, so the start of the clock is no part of
+    /// the name (ADR-0069 M2).
     pub(super) fn place(&self, config: &Config, staged: &launch::Staged) -> Option<Place> {
         let mut options = Sha256::new();
         let chosen = config.game_options.get(&staged.key).into_iter().flatten();
         let board = config.game_boards.get(&staged.key);
-        for (name, value) in chosen {
+        for (name, value) in chosen.filter(|(name, _)| !is_start_key(name)) {
             for text in [name, value] {
                 options.update(text);
                 options.update([0]);
@@ -243,7 +247,11 @@ impl Bench {
     }
 
     fn close(self) -> io::Result<()> {
-        self.runtime.shutdown_within(leaving::PATIENCE)
+        #[cfg(test)]
+        let limit = leaving::TEST_PATIENCE;
+        #[cfg(not(test))]
+        let limit = leaving::PATIENCE;
+        self.runtime.shutdown_within(limit)
     }
 }
 
@@ -374,7 +382,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         &mut self,
         mut answer: impl FnMut(&mut [Vec<Event>; 2]) -> Option<io::Result<T>>,
     ) -> io::Result<T> {
-        let deadline = Instant::now() + PATIENCE;
+        #[cfg(test)]
+        let deadline = self.patience.map(|_| Instant::now() + PATIENCE);
+        #[cfg(not(test))]
+        let deadline = Some(Instant::now() + PATIENCE);
         let mut events = [Vec::new(), Vec::new()];
         let result = loop {
             for (screen, events) in Screen::BOTH.into_iter().zip(&mut events) {
@@ -385,7 +396,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             if let Some(result) = answer(&mut events) {
                 break result;
             }
-            if Instant::now() > deadline {
+            if deadline.is_some_and(|until| Instant::now() > until) {
                 break Err(io::ErrorKind::TimedOut.into());
             }
             thread::sleep(Duration::from_millis(1));
@@ -772,7 +783,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// End a bench that was forming for a start that is given up.
     pub(super) fn abandon_bench(&mut self) {
         if let Some(Forming { bench, .. }) = self.forming.take() {
-            let _ = bench.shutdown_within(leaving::PATIENCE);
+            #[cfg(test)]
+            let limit = leaving::TEST_PATIENCE;
+            #[cfg(not(test))]
+            let limit = leaving::PATIENCE;
+            let _ = bench.shutdown_within(limit);
         }
     }
 

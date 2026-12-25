@@ -670,6 +670,13 @@ pub enum HostEventKind {
         seat: u8,
         samples: gb::SonarSamples,
     },
+    /// The outside service of the Mobile Adapter GB on the console `seat`.
+    /// Refused without an adapter there, and when the adapter does not wait for
+    /// it.
+    GbMobileService {
+        seat: u8,
+        event: gb::ServiceEvent,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

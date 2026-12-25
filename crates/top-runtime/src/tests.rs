@@ -67,6 +67,8 @@ pub(crate) struct ScriptedPattern {
     pub(crate) locked: bool,
     /// The captured fields of a session that can rewind.
     pub(crate) ring: Option<Vec<u64>>,
+    /// Host time of one capture.
+    pub(crate) capture_cost: Duration,
 }
 
 impl ScriptedPattern {
@@ -139,6 +141,7 @@ impl session::RuntimeRewind for ScriptedPattern {
     }
     fn capture_rewind(&mut self) -> Result<Option<top_session::RewindCapture>, StateError> {
         let field = self.fields();
+        self.clock.advance(self.capture_cost);
         if let Some(ring) = &mut self.ring {
             ring.push(field);
         }
@@ -357,6 +360,7 @@ impl Rig {
                 cadence: reported,
                 locked: false,
                 ring: None,
+                capture_cost: Duration::ZERO,
             })
         })
         .unwrap();

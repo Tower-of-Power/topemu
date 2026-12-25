@@ -509,6 +509,12 @@ impl BootRom {
         self.rom.is_some()
     }
 
+    /// The bytes of the image. `None` for a deterministic handover.
+    #[must_use]
+    pub fn image(&self) -> Option<&[u8]> {
+        self.rom.as_deref()
+    }
+
     /// Whether this bound firmware provenance is eligible for ADR-0005 claims
     /// without separate gate qualification.
     #[must_use]

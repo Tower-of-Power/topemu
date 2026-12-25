@@ -2,7 +2,7 @@ family gbc nintendo.gbc layout=GameBoy recording=gbc disc=gbc
 files gbc data/Saves/gb-<key>.sav data/States/gb-<key>.slot1.state
 system nintendo.gbc "Nintendo - Game Boy Color" "Game Boy Color" GBC 8e7ed4 catalog
 page nintendo.gbc shader.nintendo.gbc layout=GameBoy console=Shared_with_Game_Boy_and_Game_Boy_Color. controls=Shared_with_Game_Boy_and_Game_Boy_Color. enhanced-psg=false
-options nintendo.gbc gb.model=auto gb.on_gba=off gb.prefer_cgb=off gb.boot_mode=auto gb.power_on_random=off gb.run_ahead=0 gb.palette=auto gb.lcd.correction=off gb.lcd.blend=off shader=off
+options nintendo.gbc gb.model=auto gb.on_gba=off gb.prefer_cgb=off gb.boot_mode=auto gb.power_on_random=off gb.rtc=host gb.run_ahead=0 gb.palette=auto gb.lcd.correction=off gb.lcd.blend=off shader=off
 bios nintendo.gbc snes-sgb-bios snes-sgb2-bios gb-cgb gb-agb gb-cgb0 gb-sgb gb-sgb2
 bios-row gb-cgb "Game Boy Color (CGB) boot ROM"
 bios-row gb-cgb0 "Game Boy Color (CGB-0) boot ROM"

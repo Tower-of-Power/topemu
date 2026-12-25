@@ -3,7 +3,8 @@
 //!
 //! A value of these types is always one that the peripheral can take, so the
 //! wire decoder and a live sender refuse the same payloads. What the payloads
-//! mean is specified in `top-core`, in `gb/barcode.rs` and `gb/cart/sonar.rs`.
+//! mean is specified in `top-core`, in `gb/barcode.rs` and `gb/cart/sonar.rs`, and
+//! in the header of `top-mobile-adapter`.
 
 use alloc::boxed::Box;
 
@@ -50,6 +51,60 @@ impl SonarSamples {
     #[must_use]
     pub fn new(samples: &[u8]) -> Option<Self> {
         (samples.len() <= Self::MAX).then(|| Self(samples.into()))
+    }
+
+    #[must_use]
+    pub const fn as_slice(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+/// What the outside service of a Mobile Adapter GB tells it.
+///
+/// It is what a server or another player sent, so a movie or a file that holds
+/// one can hold personal data.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ServiceEvent {
+    /// Another phone calls this one.
+    Ringing,
+    /// The line dropped, with everything on it.
+    LineLost,
+    /// The answer to the request that `ticket` names.
+    Answer { ticket: u32, answer: ServiceAnswer },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ServiceAnswer {
+    /// The call or connection is open.
+    Connected,
+    /// The number called is busy.
+    Busy,
+    Failed,
+    LoggedIn {
+        address: [u8; 4],
+        dns: [[u8; 4]; 2],
+    },
+    /// The address of a host name.
+    Address([u8; 4]),
+    /// Data that arrived.
+    Data(ServiceData),
+    /// The server closed the connection and all its data was read.
+    Closed,
+}
+
+/// The data of one transfer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ServiceData(Box<[u8]>);
+
+impl ServiceData {
+    /// A packet of the adapter has at most 255 bytes, and the first one names
+    /// the connection (`top-mobile-adapter`, command `$15`).
+    pub const MAX: usize = 254;
+
+    /// `None` for more than [`Self::MAX`] bytes.
+    #[must_use]
+    pub fn new(bytes: &[u8]) -> Option<Self> {
+        (bytes.len() <= Self::MAX).then(|| Self(bytes.into()))
     }
 
     #[must_use]

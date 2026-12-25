@@ -1374,10 +1374,8 @@ pub(super) fn per_game_options<'a>(
 pub(super) fn running_system(game: &Running) -> System {
     if game.hosted.is_some() {
         System::MegaDrive
-    } else if launch::tdo::game_key(&game.key) {
-        System::Tdo
-    } else if launch::pcfx::game_key(&game.key) {
-        System::PcFx
+    } else if matches!(game.family, Family::Tdo | Family::Pcfx) {
+        game.family.system()
     } else if launch::psx::game_key(&game.key) {
         System::Psx
     } else if launch::jag::cd_game_key(&game.key) {

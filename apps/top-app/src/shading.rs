@@ -696,7 +696,7 @@ fn neogeo_options(shader: &OptionDef) -> VideoOptions {
 /// Super Nintendo / Super Famicom settings: region, console board row,
 /// S-SMP IPL firmware, Port-2 device, run-ahead, shader preset, and interlace.
 fn snes_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
-    let (mut categories, mut rows) = top_session::snes_option_schema();
+    let (mut categories, mut rows) = top_runtime::snes::option_schema();
     if !categories.iter().any(|category| category.key == "video") {
         categories.push(video_category);
     }
@@ -968,7 +968,7 @@ impl DesktopOptions {
             ),
             System::Snes => (&self.snes, Layout::Snes, None, None, false),
             System::Tdo => (&self.tdo, Layout::Snes, None, None, false),
-            System::PcFx => (&self.pcfx, Layout::PcFx, None, None, false),
+            System::Pcfx => (&self.pcfx, Layout::PcFx, None, None, false),
             System::NeoGeoCd => (&self.ngcd, Layout::NeoGeoCd, None, None, false),
             System::NeoGeoPocket | System::NeoGeoPocketColor => (
                 &self.ngp,
@@ -1238,7 +1238,7 @@ mod tests {
             ("Atari 2600", top_session::a2600_option_schema(true).1),
             ("Neo Geo", top_session::neogeo_option_schema().1),
             ("Neo Geo Pocket", top_session::ngp_option_schema().1),
-            ("SNES", top_session::snes_option_schema().1),
+            ("SNES", top_runtime::snes::option_schema().1),
             ("NES", top_session::nes_option_schema().1),
             ("Atari 5200", crate::launch::a5200::option_schema().1),
             ("Atari XEGS", crate::launch::a8::option_schema().1),
@@ -1472,7 +1472,8 @@ mod tests {
     fn both_game_boy_rows_share_one_settings_page_with_boot_and_live_rows() {
         use top_runtime::launch::gb::{
             GB_BLEND_KEY, GB_BOOT_MODE_KEY, GB_CORRECTION_KEY, GB_MODEL_KEY, GB_ON_GBA_KEY,
-            GB_PALETTE_KEY, GB_POWER_ON_RANDOM_KEY, GB_PREFER_CGB_KEY, GB_RUN_AHEAD_KEY,
+            GB_PALETTE_KEY, GB_POWER_ON_RANDOM_KEY, GB_PREFER_CGB_KEY, GB_RTC_KEY,
+            GB_RUN_AHEAD_KEY,
         };
 
         let desktop = DesktopOptions::default();
@@ -1491,6 +1492,7 @@ mod tests {
                 GB_PREFER_CGB_KEY,
                 GB_BOOT_MODE_KEY,
                 GB_POWER_ON_RANDOM_KEY,
+                GB_RTC_KEY,
             ] {
                 assert!(row(key).takes_effect_on_load, "{key}");
                 assert_eq!(row(key).category.as_deref(), Some("general"), "{key}");

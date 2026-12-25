@@ -61,7 +61,7 @@ use crate::{
     DeviceInput, DevicePath, DomainId, EnhancementClass, GunInput, HostEvent, HostEventKind,
     KeySet, ResetKind, TapeKey, Time, TrackballInput, a8, a5200,
     clock::{CivilTime, ClockAct},
-    gb::{BarcodeDigits, SonarSamples},
+    gb::{BarcodeDigits, ServiceAnswer, ServiceData, ServiceEvent, SonarSamples},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -281,13 +281,99 @@ impl Wire for SonarSamples {
     }
 
     fn get(from: &mut &[u8]) -> Result<Self, WireError> {
-        let count = usize::try_from(u64::get(from)?)
-            .ok()
-            .filter(|&count| count <= Self::MAX)
-            .ok_or(WireError::Malformed)?;
-        let (samples, rest) = from.split_at_checked(count).ok_or(WireError::Truncated)?;
-        *from = rest;
-        Self::new(samples).ok_or(WireError::Malformed)
+        Self::new(counted(from, Self::MAX)?).ok_or(WireError::Malformed)
+    }
+}
+
+/// Read a `u64` count of at most `max` and that many bytes.
+fn counted<'a>(from: &mut &'a [u8], max: usize) -> Result<&'a [u8], WireError> {
+    let count = usize::try_from(u64::get(from)?)
+        .ok()
+        .filter(|&count| count <= max)
+        .ok_or(WireError::Malformed)?;
+    let (bytes, rest) = from.split_at_checked(count).ok_or(WireError::Truncated)?;
+    *from = rest;
+    Ok(bytes)
+}
+
+/// A `u64` count and the bytes.
+impl Wire for ServiceData {
+    fn put(&self, out: &mut Vec<u8>) {
+        (self.as_slice().len() as u64).put(out);
+        out.extend(self.as_slice());
+    }
+
+    fn get(from: &mut &[u8]) -> Result<Self, WireError> {
+        Self::new(counted(from, Self::MAX)?).ok_or(WireError::Malformed)
+    }
+}
+
+/// A `u16` tag and its fields. The list is closed: another tag is damage, not
+/// something of a later build. A new event of the service gets a new event tag.
+impl Wire for ServiceEvent {
+    fn put(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Ringing => 1u16.put(out),
+            Self::LineLost => 2u16.put(out),
+            Self::Answer { ticket, answer } => {
+                3u16.put(out);
+                ticket.put(out);
+                answer.put(out);
+            }
+        }
+    }
+
+    fn get(from: &mut &[u8]) -> Result<Self, WireError> {
+        Ok(match u16::get(from)? {
+            1 => Self::Ringing,
+            2 => Self::LineLost,
+            3 => Self::Answer {
+                ticket: Wire::get(from)?,
+                answer: Wire::get(from)?,
+            },
+            _ => return Err(WireError::Malformed),
+        })
+    }
+}
+
+/// Closed like [`ServiceEvent`].
+impl Wire for ServiceAnswer {
+    fn put(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Connected => 1u16.put(out),
+            Self::Busy => 2u16.put(out),
+            Self::Failed => 3u16.put(out),
+            Self::LoggedIn { address, dns } => {
+                4u16.put(out);
+                address.put(out);
+                dns.put(out);
+            }
+            Self::Address(address) => {
+                5u16.put(out);
+                address.put(out);
+            }
+            Self::Data(data) => {
+                6u16.put(out);
+                data.put(out);
+            }
+            Self::Closed => 7u16.put(out),
+        }
+    }
+
+    fn get(from: &mut &[u8]) -> Result<Self, WireError> {
+        Ok(match u16::get(from)? {
+            1 => Self::Connected,
+            2 => Self::Busy,
+            3 => Self::Failed,
+            4 => Self::LoggedIn {
+                address: Wire::get(from)?,
+                dns: Wire::get(from)?,
+            },
+            5 => Self::Address(Wire::get(from)?),
+            6 => Self::Data(Wire::get(from)?),
+            7 => Self::Closed,
+            _ => return Err(WireError::Malformed),
+        })
     }
 }
 
@@ -510,6 +596,7 @@ tagged!(HostEventKind {
     46 Insert { path, device, medium, image, protected, away };
     47 GbBarcodeSwipe { seat, digits };
     48 GbSonarProfile { seat, samples };
+    49 GbMobileService { seat, event };
 });
 
 tagged!(TapeKey {

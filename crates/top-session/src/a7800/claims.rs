@@ -72,7 +72,7 @@ const CHEATS: &str = "Cheats are machine-altering and refused under Atari 7800 c
 const BUSY: &str = "Stop prediction and debugging before entering an Atari 7800 claim.";
 const APPROVAL: &str = "No Atari 7800 build, title and configuration is approved for Hardcore.";
 const PEER: &str = "An Atari 7800 Ranked claim requires a peer with identical cold inputs.";
-const VERIFY: &str = "Atari 7800 Verify replays a movie through the common runtime.";
+const NO_PEER: &str = "An Atari 7800 Verify claim has no peer.";
 
 impl A7800Session {
     #[must_use]
@@ -128,12 +128,14 @@ impl A7800Session {
         self.integrity_gate.enter(claim);
     }
 
-    /// Enter `Hardcore`, or `Ranked` with the identity agreed with the peer.
+    /// Enter `Hardcore`, `Verify`, or `Ranked` with the identity agreed with the
+    /// peer. A movie enters `Verify` by [`crate::VerifyGate`], which also gives
+    /// it the right to feed the session.
     ///
     /// # Errors
-    /// Refuses `Verify`, a machine-altering option, unqualified content, a
-    /// timeline that is not an untouched cold boot, a foreign ranked peer and
-    /// an unapproved Hardcore profile.
+    /// Refuses a machine-altering option, unqualified content, a timeline that
+    /// is not an untouched cold boot, a foreign ranked peer and an unapproved
+    /// Hardcore profile.
     pub fn enter_integrity_claim(
         &mut self,
         claim: IntegrityClaim,
@@ -150,11 +152,12 @@ impl A7800Session {
         peer: Option<A7800ClaimIdentity>,
         approvals: &[HardcoreApproval],
     ) -> Result<(), DebugError> {
-        if claim == IntegrityClaim::Verify {
-            return Err(DebugError::IntegrityOption(VERIFY));
-        }
         self.check_claim_entry()?;
-        if claim == IntegrityClaim::Ranked {
+        if claim == IntegrityClaim::Verify {
+            if peer.is_some() {
+                return Err(DebugError::IntegrityOption(NO_PEER));
+            }
+        } else if claim == IntegrityClaim::Ranked {
             if peer != Some(self.claim_identity()) {
                 return Err(DebugError::IntegrityOption(PEER));
             }

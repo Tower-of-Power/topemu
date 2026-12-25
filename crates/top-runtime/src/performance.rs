@@ -9,6 +9,8 @@ pub use top_session::profile::{Callbacks, Hooks, Stage};
 
 pub mod latency;
 pub mod recording;
+#[cfg(test)]
+mod sampled_field_tests;
 
 pub const STAGES: usize = Stage::ALL.len();
 

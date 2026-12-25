@@ -384,6 +384,17 @@ impl Rdram {
 
     /// Finds an address and reports the errors of rule 7.
     fn request(&mut self, address: u32) -> Option<(usize, bool)> {
+        // No error can come from an address inside the fitted modules.
+        const { assert!(RDRAM_EXPANDED_BYTES <= ri::OVER_RANGE as usize) };
+        if self.direct && (address as usize) < self.bytes.len() {
+            return Some((address as usize, true));
+        }
+        self.request_mapped(address)
+    }
+
+    /// The same with the places of the modules and the errors.
+    #[cold]
+    fn request_mapped(&mut self, address: u32) -> Option<(usize, bool)> {
         let found = self.find(address);
         if address >= ri::OVER_RANGE {
             self.channel.ri.report(ri::error::OVER_RANGE);
@@ -539,6 +550,12 @@ impl Ram for Rdram {
 
 impl TextureSource for Rdram {
     fn read(&mut self, address: u32) -> [u8; 8] {
+        if self.direct {
+            let from = self.bytes.bytes().get(address as usize..);
+            if let Some(bytes) = from.and_then(|bytes| bytes.first_chunk()) {
+                return *bytes;
+            }
+        }
         let mut bytes = [0; 8];
         Ram::read(self, address, &mut bytes);
         bytes
@@ -562,6 +579,29 @@ impl Dram for Rdram {
         };
         let value = u16::from_be_bytes([self.bytes.bytes()[index], self.bytes.bytes()[index + 1]]);
         (value, (self.ninth_from(index) >> 6) as u8)
+    }
+
+    fn read_halves(&mut self, address: u32, halves: &mut [(u16, u8)]) -> bool {
+        let address = address & !1;
+        let length = 2 * halves.len();
+        // The addresses of one module follow each other in the store, and so
+        // do all that are below its end while the channel is direct.
+        let there = address < ri::OVER_RANGE && (self.direct || length <= Self::left(address));
+        let Some((index, true)) = self.find(address).filter(|_| there) else {
+            return false;
+        };
+        let Some(bytes) = self.bytes.bytes().get(index..index + length) else {
+            return false;
+        };
+        for ((half, bytes), at) in halves
+            .iter_mut()
+            .zip(bytes.chunks_exact(2))
+            .zip((index..).step_by(2))
+        {
+            let value = u16::from_be_bytes([bytes[0], bytes[1]]);
+            *half = (value, (self.ninth_from(at) >> 6) as u8);
+        }
+        true
     }
 
     fn write_half(&mut self, address: u32, value: u16, hidden: u8) {

@@ -54,14 +54,25 @@ const fn point(index: i32) -> i32 {
     if index == 6 { rounded - 1 } else { rounded }
 }
 
+/// The points of rule 2, each with the difference to the next one.
+const POINTS: [[i32; 2]; 64] = {
+    let mut points = [[0; 2]; 64];
+    let mut index = 0;
+    while index < points.len() {
+        let here = point(index as i32);
+        points[index] = [here, point(index as i32 + 1) - here];
+        index += 1;
+    }
+    points
+};
+
 /// Reciprocal of the lower 15 bits of W, and the shift that goes with it.
 fn reciprocal(w: i32) -> (i32, u32) {
     let w = w & 0x7fff;
     let shift = ((w << 17) as u32).leading_zeros().min(14);
     let mantissa = w << shift & 0x3fff;
-    let index = mantissa >> 8;
-    let slope = point(index + 1) - point(index);
-    let value = ((slope * ((mantissa & 0xff) << 2)) >> 10) + point(index);
+    let [point, slope] = POINTS[(mantissa >> 8) as usize % POINTS.len()];
+    let value = ((slope * ((mantissa & 0xff) << 2)) >> 10) + point;
     (value & 0x7fff, shift)
 }
 
@@ -232,6 +243,7 @@ impl LevelRules {
 /// One axis of a tile, read from its descriptor and size words.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Axis {
+    /// Asked for by the tile, or needed because it has no mask.
     clamp: bool,
     mirror: bool,
     mask: u32,
@@ -239,6 +251,10 @@ pub(crate) struct Axis {
     /// Bounds in quarter texels.
     low: i32,
     high: i32,
+    /// Index of a texel beyond the upper bound.
+    last: i32,
+    /// The bits of an index that the mask keeps.
+    bits: i32,
 }
 
 /// Position of a texel and its neighbour on one axis.
@@ -260,13 +276,16 @@ impl Axis {
         } else {
             (tile.s_wrap(), corners.xh, corners.xl)
         };
+        let (low, high, mask) = (i32::from(low), i32::from(high), wrap >> 4 & 15);
         Self {
-            clamp: wrap >> 9 & 1 != 0,
+            clamp: wrap >> 9 & 1 != 0 || mask == 0,
             mirror: wrap >> 8 & 1 != 0,
-            mask: wrap >> 4 & 15,
+            mask,
             shift: wrap & 15,
-            low: i32::from(low),
-            high: i32::from(high),
+            low,
+            high,
+            last: ((high >> 2) - (low >> 2)) & 0x3ff,
+            bits: 0xffff >> (16 - mask) & 0x3ff,
         }
     }
 
@@ -280,10 +299,6 @@ impl Axis {
         }
     }
 
-    const fn mask_bits(&self) -> i32 {
-        0xffff >> (16 - self.mask) & 0x3ff
-    }
-
     /// Mirror and wrap. Tells whether the texel is in a mirrored copy.
     const fn wrapped(&self, index: i32) -> (i32, bool) {
         if self.mask == 0 {
@@ -292,7 +307,7 @@ impl Axis {
         let threshold = if self.mask < 10 { self.mask } else { 10 };
         let mirrored = self.mirror && index >> threshold & 1 != 0;
         let index = if mirrored { !index } else { index };
-        (index & self.mask_bits(), mirrored)
+        (index & self.bits, mirrored)
     }
 
     /// Rules 8 and 9 for a coordinate of 16 bits.
@@ -301,26 +316,25 @@ impl Axis {
         let beyond = value >> 3 >= self.high;
         let relative = value - (self.low << 3);
         let (mut index, mut fraction) = (relative >> 5, relative & 31);
-        if self.clamp || self.mask == 0 {
+        if self.clamp {
             if beyond {
-                (index, fraction) = (((self.high >> 2) - (self.low >> 2)) & 0x3ff, 0);
+                (index, fraction) = (self.last, 0);
             } else if relative & 0x1_0000 != 0 {
                 (index, fraction) = (0, 0);
             }
         }
         let (index, mirrored) = self.wrapped(index);
-        let bits = self.mask_bits();
         let next = if self.mask == 0 {
             1
         } else if self.mirror {
             // The mirror line is after the last texel of a plain copy and
             // before the first texel of a mirrored one.
             match (mirrored, index) {
-                (false, index) if index == bits => 0,
+                (false, index) if index == self.bits => 0,
                 (true, 0) => 0,
                 (mirrored, _) => 1 - 2 * i32::from(mirrored),
             }
-        } else if index == bits {
+        } else if index == self.bits {
             -index
         } else {
             1
