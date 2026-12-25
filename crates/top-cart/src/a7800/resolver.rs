@@ -219,6 +219,12 @@ fn known_digest(len: u64, digest: &[u8; 20]) -> Option<(MediaRole, Facts)> {
     decode_recipe(recipe)
 }
 
+/// Whether the facts table lists a payload of this length and SHA-1.
+#[cfg(feature = "identify")]
+pub(crate) fn is_known(len: u64, digest: &[u8; 20]) -> bool {
+    known_digest(len, digest).is_some()
+}
+
 fn decode_recipe(recipe: &str) -> Option<(MediaRole, Facts)> {
     let mut fields = recipe.split('\t').skip(4);
     let role = match fields.next()? {

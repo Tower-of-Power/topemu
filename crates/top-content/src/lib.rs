@@ -104,7 +104,7 @@ pub use identify::{
 };
 pub use locator::{BuiltInId, Locator};
 pub use region::{cartridge_region, preferred_region};
-pub use top_cart::{a8, jaguar, lynx::has_bll_signature};
+pub use top_cart::{a8, jaguar, lynx::has_bll_signature, releases::is_catalogued_release};
 /// Nintendo Sound Format (`NSF` / `NSF2` / `NSFe`) parser re-export for host callers.
 pub use top_music::nsf;
 

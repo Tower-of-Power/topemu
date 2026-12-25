@@ -20,6 +20,10 @@ pub(crate) struct PcfxSidecars {
 }
 
 impl PcfxSidecars {
+    pub(crate) fn has_symbols(&self) -> bool {
+        self.symbols.entries().next().is_some() || self.symbols.source().has_data()
+    }
+
     /// Load the sidecars beside `disc`. A missing file is no problem.
     pub(crate) fn discover(disc: &Path) -> Self {
         let paths: Vec<_> = SIDECAR_EXTENSIONS
