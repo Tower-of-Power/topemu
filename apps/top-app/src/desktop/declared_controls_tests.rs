@@ -298,6 +298,14 @@ fn a_mixed_page_edits_the_rows_of_each_port() {
     };
     assert_eq!(slots(&app), [(0, Some(0)), (1, Some(1))]);
 
+    let first = app.config.settings.options.clone();
+    let stored = |app: &Desktop| -> Vec<String> {
+        let keys = app.config.settings.options.keys();
+        keys.filter(|key| !first.contains_key(*key))
+            .cloned()
+            .collect()
+    };
+
     // A stick moves a declared row, and no older one.
     let at = |port, row| BindingTarget { port, row };
     let push = HostMove::Stick {
@@ -309,7 +317,7 @@ fn a_mixed_page_edits_the_rows_of_each_port() {
     assert!(!app.capture_declared(at(0, 0), push));
     assert!(app.capture_declared(at(1, 2), push));
     let tilt = "input.double-hand.1.tilt";
-    assert!(app.config.settings.options.contains_key(tilt));
+    assert_eq!(stored(&app), [tilt]);
 
     // A button on an older row stays in the older table.
     let older = |app: &Desktop| app.config.settings.bindings(Layout::Atari2600).to_vec();
@@ -317,11 +325,11 @@ fn a_mixed_page_edits_the_rows_of_each_port() {
     app.capture(at(0, 0), Control::Gamepad(0, input::Button::X));
     let changed = older(&app);
     assert_ne!(changed, untouched);
-    assert_eq!(app.config.settings.options.len(), 1);
+    assert_eq!(stored(&app), [tilt]);
 
     // Each reset reaches one of the two.
     app.binding_edit(BindingEdit::Reset(1));
-    assert!(app.config.settings.options.is_empty());
+    assert_eq!(stored(&app), Vec::<String>::new());
     assert_eq!(older(&app), changed);
     app.binding_edit(BindingEdit::Reset(0));
     assert_eq!(older(&app), untouched);
