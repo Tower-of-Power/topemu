@@ -330,9 +330,11 @@ mod tests {
         let (mut idle, _) = boot(Workload::Idle).unwrap();
         let (mut typical, _) = boot(Workload::Typical).unwrap();
         let (mut heavy, _) = boot(Workload::Heavy).unwrap();
-        fields(&mut idle, 2, false).unwrap();
-        fields(&mut typical, 2, false).unwrap();
-        fields(&mut heavy, 2, false).unwrap();
+        // Frame 0 enables VIP after phase 0, frame 1 draws into the hidden pair,
+        // and frame 2 displays the drawn picture; video=true populates `vid2`.
+        fields(&mut idle, 3, true).unwrap();
+        fields(&mut typical, 3, true).unwrap();
+        fields(&mut heavy, 3, true).unwrap();
         let d_idle = idle.digests().unwrap();
         let d_typical = typical.digests().unwrap();
         let d_heavy = heavy.digests().unwrap();
