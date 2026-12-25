@@ -44,12 +44,13 @@ env:
   # tests read, so the build carries all of them. A cargo call with other
   # features or packages would compile the shared crates again.
   TEST_BUILD: >-
-    --locked --workspace --features
+    --config tools/ci/test-build.toml --locked --workspace --features
     top-core/span-coverage,top-core/m68000-fold-coverage,top-core/psg-coverage,top-core/opn2-coverage,top-sh7604/fold-coverage
   SAVE_CACHE: ${{ github.ref == 'refs/heads/main' }}
 
-# The tests stay unoptimized: opt-level 1 took the build from 9 to 27 minutes,
-# more than the shards win back.
+# The crates of the workspace stay unoptimized: opt-level 1 took the build from
+# 9 to 27 minutes, more than the shards win back. Those from outside are
+# optimized, see tools/ci/test-build.toml.
 jobs:
   prepare:
     name: prepare
@@ -248,10 +249,10 @@ jobs:
             !target/debug/incremental
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
-          key: tests-v3-${{ needs.prepare.outputs.week }}-${{ github.sha }}
+          key: tests-v4-${{ needs.prepare.outputs.week }}-${{ github.sha }}
           restore-keys: |
-            tests-v3-${{ needs.prepare.outputs.week }}-
-            ${{ github.ref != 'refs/heads/main' && 'tests-v3-' || '' }}
+            tests-v4-${{ needs.prepare.outputs.week }}-
+            ${{ github.ref != 'refs/heads/main' && 'tests-v4-' || '' }}
       - run: tools/ci/target-times.sh restore
       - name: Build every test once
         run: cargo nextest archive $TEST_BUILD --archive-file "$RUNNER_TEMP/tests.tar.zst"
@@ -277,7 +278,7 @@ jobs:
         run: cargo test $TEST_BUILD --test conformance --test dummy -- --release-drivers
       # The only crate with a documentation test that compiles.
       - name: Documentation tests
-        run: cargo test --locked -p top-state --doc
+        run: cargo test --config tools/ci/test-build.toml --locked -p top-state --doc
       - name: Measure the build
         if: always()
         run: |
@@ -294,7 +295,7 @@ jobs:
             !target/debug/incremental
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
-          key: tests-v3-${{ needs.prepare.outputs.week }}-${{ github.sha }}
+          key: tests-v4-${{ needs.prepare.outputs.week }}-${{ github.sha }}
 
   tests-1:
     name: tests 1

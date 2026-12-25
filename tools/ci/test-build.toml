@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MPL-2.0
+# Cargo configuration of the test build in .github/workflows/ci.yml, passed with
+# `--config`. It is not in Cargo.toml because there it would apply to every build.
+#
+# The crates from outside the workspace compile once and then come from the
+# cache. The interface tests spend much of their time in them. The crates of the
+# workspace stay unoptimized: they change in every pull request.
+[profile.dev.package."*"]
+opt-level = 2
