@@ -256,9 +256,8 @@ impl A7800Session {
         self.last_field = None;
         self.last_stop = None;
         self.digests = None;
-        if core::mem::take(&mut self.speculative) {
-            self.picture = Picture::default();
-        }
+        self.speculative = false;
+        self.picture = Picture::default();
         self.predicted = None;
         self.capture.clear();
         self.capture.reset_listening_cut();
