@@ -221,6 +221,8 @@ pub enum DiscKind {
     },
     /// `PlayStation`.
     Psx,
+    /// Sega Dreamcast.
+    Dc,
     Fds,
 }
 
@@ -238,7 +240,7 @@ impl DiscKind {
             | Self::Tdo
             | Self::PcFx { .. }
             | Self::Fds => true,
-            Self::Psx => false,
+            Self::Psx | Self::Dc => false,
         }
     }
 
@@ -248,7 +250,7 @@ impl DiscKind {
             Self::X32Cd { exact: true } => "shell-debugger-notice-32x-cd",
             Self::X32Cd { exact: false } => "shell-debugger-notice-32x-cd-exact",
             Self::MegaLd => "shell-debugger-notice-mega-ld",
-            Self::NeoGeoCd | Self::Tdo | Self::PcFx { .. } | Self::Psx | Self::Fds => {
+            Self::NeoGeoCd | Self::Tdo | Self::PcFx { .. } | Self::Psx | Self::Dc | Self::Fds => {
                 return None;
             }
         };

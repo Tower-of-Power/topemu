@@ -95,6 +95,8 @@ pub(crate) enum ProblemKind {
     IntvCartridge(top_content::intv::ContentError),
     PsxFirmware(top_runtime::launch::psx::FirmwareError),
     PsxNoDisc,
+    DcFirmware(top_runtime::launch::dc::FirmwareError),
+    DcNoDisc,
     ChannelfFirmware(top_runtime::launch::channelf::FirmwareError),
     ChannelfCartridge(top_content::channelf::ImageError),
     N64Firmware(top_runtime::launch::n64::FirmwareError),
@@ -327,6 +329,8 @@ impl ProblemKind {
             Self::IntvFirmware(error) => intv_firmware_text(locale, error),
             Self::PsxFirmware(error) => psx_firmware_text(locale, error),
             Self::PsxNoDisc => t!(locale => "error-psx-no-disc"),
+            Self::DcFirmware(error) => dc_firmware_text(locale, error),
+            Self::DcNoDisc => t!(locale => "error-dc-no-disc"),
             Self::IntvCartridge(error) => crate::launch::intv::cartridge_text(locale, *error),
             Self::ChannelfFirmware(error) => channelf_firmware_text(locale, error),
             Self::ChannelfCartridge(error) => {
@@ -624,6 +628,31 @@ fn psx_firmware_text(
         ),
         FirmwareError::Unusable { detail, .. } => t!(
             locale => "error-psx-firmware-unusable",
+            slot = name.as_str(),
+            size = size.as_str(),
+            sha1 = sha1.as_str(),
+            detail = detail.as_str()
+        ),
+    }
+}
+
+fn dc_firmware_text(
+    locale: &LocaleSnapshot,
+    error: &top_runtime::launch::dc::FirmwareError,
+) -> String {
+    use top_runtime::{firmware::Slot, firmware::dc::digests, launch::dc::FirmwareError};
+    let slot = Slot::DcBoot;
+    let name = slot_name(locale, slot);
+    let (size, sha1) = (slot.size().to_string(), digests().join(", "));
+    match error {
+        FirmwareError::Missing => t!(
+            locale => "error-dc-firmware-missing",
+            slot = name.as_str(),
+            size = size.as_str(),
+            sha1 = sha1.as_str()
+        ),
+        FirmwareError::Unusable { detail } => t!(
+            locale => "error-dc-firmware-unusable",
             slot = name.as_str(),
             size = size.as_str(),
             sha1 = sha1.as_str(),
@@ -1225,6 +1254,19 @@ impl Problem {
 
     pub(crate) fn psx_no_disc() -> Self {
         Self::typed(ProblemKind::PsxNoDisc, "", "PlayStation without a disc")
+    }
+
+    pub(crate) fn dc_firmware(error: top_runtime::launch::dc::FirmwareError) -> Self {
+        let detail = error.to_string();
+        Self {
+            firmware: true,
+            firmware_system: Some(top_ui::game_list::System::Dc),
+            ..Self::typed(ProblemKind::DcFirmware(error), "", detail)
+        }
+    }
+
+    pub(crate) fn dc_no_disc() -> Self {
+        Self::typed(ProblemKind::DcNoDisc, "", "Dreamcast without a disc")
     }
 
     pub(crate) fn intv_cartridge(error: top_content::intv::ContentError) -> Self {
@@ -2418,6 +2460,8 @@ pub(crate) mod tests {
             ))),
             ProblemKind::IntvCartridge(top_content::intv::ContentError::JlpBoard),
             ProblemKind::PsxNoDisc,
+            ProblemKind::DcFirmware(top_runtime::launch::dc::FirmwareError::Missing),
+            ProblemKind::DcNoDisc,
             ProblemKind::VbCartridge(1025),
             ProblemKind::Odyssey2SpeechSize(1),
             ProblemKind::AttachedUnreadable(&slots(Some(Family::Gamecom))[0]),

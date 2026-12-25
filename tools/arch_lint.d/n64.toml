@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MPL-2.0
+[render_jobs]
+"crates/top-rdp/src/batch.rs" = "divides queued lines into horizontal band jobs"
+"crates/top-rdp/src/pipeline.rs" = "forwards the executor to the display command queue and line batch"
+"crates/top-rdp/src/raster.rs" = "queues eligible lines and settles the batch through the executor"
+"crates/top-n64/src/board.rs" = "settles queued display lines through the executor on bus and DMA accesses"
+"crates/top-machine-n64/src/machine.rs" = "passes the executor of a run to the board and settles at the end"
+"crates/top-machine-n64/src/run.rs" = "gives the machine the executor of the policy"
+"crates/top-session/src/n64/mod.rs" = "gives the executor of the host to the runs of the session"

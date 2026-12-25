@@ -116,12 +116,26 @@ impl Sound {
         self.mixer
     }
 
-    /// The sound chip drove `mix`, the sum of its channels, up to `tick`.
-    /// An interval that ends on that tick is complete.
-    pub(crate) fn hold_until(&mut self, tick: u64, mix: u32, output: &mut impl BoardSink) {
+    /// The sound chip drove `mix`, the sum of its channels, up to `tick`,
+    /// with an optional signed offset from attached peripherals. An interval
+    /// that ends on that tick is complete.
+    pub(crate) fn hold_until(
+        &mut self,
+        tick: u64,
+        mix: u32,
+        voice_delta: i32,
+        output: &mut impl BoardSink,
+    ) {
         // The three outputs share one node. A third of their sum is at most
         // a full channel.
-        let level = i16::try_from(mix / 3).unwrap_or(i16::MAX);
+        let psg = i16::try_from(mix / 3).unwrap_or(i16::MAX);
+        let level = if voice_delta == 0 {
+            psg
+        } else {
+            let limit = i32::from(LEVEL_LIMIT);
+            i16::try_from((i32::from(psg) + voice_delta).clamp(-limit, limit))
+                .expect("clamped within LEVEL_LIMIT")
+        };
         while self.next <= tick {
             self.mixer.hold_until(self.next, [level; 2]);
             let index = self.mixer.index();

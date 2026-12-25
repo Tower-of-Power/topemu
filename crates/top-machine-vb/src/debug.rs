@@ -49,9 +49,13 @@ use top_vb::map::{Region, WORK_RAM_BYTES, decode};
 use top_vip::{Target, origin::OriginBlock};
 
 pub use top_v810::{Nvc, NvcCpu};
+/// The board units (timer, game pad, link port, wait control), for the debugger.
+pub use top_vb as board;
 pub use top_vb::map::ADDRESS_MASK;
 /// The video chip, for a view of its memory and registers.
 pub use top_vip as vip;
+/// The sound chip, for a view of its channels and tables.
+pub use top_vsu as vsu;
 
 use crate::{
     VirtualBoy,

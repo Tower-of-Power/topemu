@@ -21,7 +21,7 @@ use top_core::intv::{
 };
 use top_host_api::{
     DebugError, INTV_COLUMNS, INTV_FIRST_RAM_CARD, INTV_ROWS, IntvCell, IntvCellView,
-    IntvFrameView, IntvObjectView, IntvProbeExt, IntvSticView, IntvSticWindow,
+    IntvFrameView, IntvObjectView, IntvProbeExt, IntvSoundView, IntvSticView, IntvSticWindow,
 };
 
 use super::IntvSession;
@@ -190,6 +190,10 @@ fn view(board: &Board) -> IntvSticView {
 impl IntvProbeExt for IntvSession {
     fn intv_stic(&self) -> Result<IntvSticView, DebugError> {
         Ok(view(self.machine().board()))
+    }
+
+    fn intv_sound(&self) -> Result<IntvSoundView, DebugError> {
+        Ok(super::sound_view::view(self.machine().board()))
     }
 }
 

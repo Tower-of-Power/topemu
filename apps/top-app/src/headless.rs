@@ -856,9 +856,10 @@ impl<B: GfxBackend> Runner<'_, B> {
             &crate::load_trace::Trace::default(),
         )
         .map_err(|refusal| io::Error::other(refusal.problem.summary))?;
-        if staged.pcfx().is_none() && staged.psx_titles().is_none() {
+        if staged.pcfx().is_none() && staged.psx_titles().is_none() && staged.dc_titles().is_none()
+        {
             return Err(io::Error::other(
-                "open takes a cartridge, a PC-FX or PlayStation disc or a HuEXE program.",
+                "open takes a cartridge, a PC-FX, PlayStation or Dreamcast disc or a HuEXE program.",
             ));
         }
         if let Some(symbols) = symbols {
@@ -1963,6 +1964,7 @@ impl<B: GfxBackend> Runner<'_, B> {
     }
 
     fn screenshot(&mut self, path: &Path) -> io::Result<()> {
+        const MAX_UI_PASSES: usize = 3;
         let game = self
             .game
             .as_ref()
@@ -1997,18 +1999,51 @@ impl<B: GfxBackend> Runner<'_, B> {
             },
             ..ShellModel::default()
         };
-        let mut rect = None;
-        let mut paint = |ui: &mut _| rect = self.shell.show(ui, model).video_rect;
-        let ui = self.bridge.run(
-            UiInput {
-                size,
-                scale: 1.,
-                time: 0.,
-                focused: true,
-            },
-            [],
-            &mut paint,
-        );
+        // Settle the interface layout on the same machine frame before
+        // drawing: on the first pass, `Panel::top` clips to its default
+        // height until egui persists the measured bar heights. Repeat
+        // interface passes only (never stepping the machine, reading new
+        // input, or advancing time) until the layout stops changing and no
+        // immediate repaint is requested, up to three passes.
+        let mut textures = top_ui::TexturesDelta::default();
+        let mut previous = None;
+        let mut pass = 0;
+        let (rect, mut ui) = loop {
+            pass += 1;
+            let mut rect = None;
+            let mut game_rect = None;
+            let mut paint = |ui: &mut _| {
+                let output = self.shell.show(ui, model);
+                rect = output.video_rect;
+                game_rect = output.game_rect;
+            };
+            let mut ui = self.bridge.run(
+                UiInput {
+                    size,
+                    scale: 1.,
+                    time: 0.,
+                    focused: true,
+                },
+                [],
+                &mut paint,
+            );
+            textures.append(std::mem::take(&mut ui.textures));
+            let layout = (
+                rect,
+                game_rect,
+                ui.meshes
+                    .iter()
+                    .map(|primitive| primitive.clip_rect)
+                    .collect::<Vec<_>>(),
+            );
+            if pass >= MAX_UI_PASSES
+                || (ui.repaint_after > Duration::ZERO && previous.as_ref() == Some(&layout))
+            {
+                break (rect, ui);
+            }
+            previous = Some(layout);
+        };
+        ui.textures = textures;
         self.presenter
             .draw(size, rect, ui, top_gfx::Vsync::Off, None, None)?;
         let ppm = self.presenter.screenshot()?;

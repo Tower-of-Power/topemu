@@ -5,7 +5,8 @@
   the class of an option's value. Notes of 2026-12-24 in §2.4: what `DiscIndex`
   counts, and the clock keys, amended by [ADR-0069](0069-session-clock.md).
   Amended 2026-12-24 in §2.4 by [ADR-0070](0070-save-media.md): what the seat
-  digests take of save data
+  digests take of save data. Note of 2026-12-25 in §2.4: Mega Drive
+  composition role names, order, and lock-on patch chip representation
 - Date: 2026-12-23
 - Deciders: owner, delegated to the architecture guardian, who approved the
   direction, named seven points (revision 2) and accepted revision 3 on
@@ -448,6 +449,25 @@ entry    := id:text kind:u8 class:u8 value:text default:u8 digests:list(32)
   block, ADR-0003 §5.2, such as cartridge flash) the bytes are the XOR patch
   of that section, never the contents: no byte of a base image enters a
   movie. `sha256` is of the bytes as stored here.
+
+  *Note, 2026-12-25 (Mega Drive compositions, #2381):* a Mega Drive console
+  emits its media and firmware in the canonical order of
+  `System<Md>::mounted_media()`, with no wire tag or container change:
+  - `media`: `cartridge` (console-slot cartridge: single cartridge, XBAND
+    modem, lock-on unit, or Power Base Converter SMS cartridge),
+    `fitted_cartridge` (cartridge fitted to the pass-through edge on XBAND
+    or lock-on), `card` (Sega Card in the Power Base Converter card slot).
+  - `firmware`: `tmss` (console TMSS boot ROM), `svp` (SVP internal ROM).
+  - `durable`: `save` (console-slot cartridge battery image), `fitted_save`
+    (pass-through cartridge battery image on XBAND or lock-on).
+
+  A lock-on unit keeps one combined `cartridge` entry holding the same bytes
+  the savestate identity hashes (the 2 MiB base chip alone, or the 2 MiB base
+  chip followed by the 256 KiB patch chip) so one physical unit keeps one
+  identity. Single cartridges keep the `cartridge_board` and `straps` boot
+  pairs; compositions record `composition` (`pbc`, `xband`, or `lock_on`),
+  `pbc_board` (the two-byte SMS cartridge board identity on the Power Base
+  Converter), and `straps`.
 - `boot` is the family's boot record: the seed and its policy, the clock
   seed, seals, the jack profile. Keys are chosen and documented by the
   family; the bench stores and compares them. A value drawn from the host
@@ -925,7 +945,9 @@ driver later becomes a bench of one (ADR-0040 §2.11) does not change the file.
   allowed (ADR-0005 §10.2). `top_runtime::movie` has one command for it. It
   checks the conditions of V6 before the first field, each with its own
   refusal, and enters the claim on the session last. A movie that turns
-  cheats on is refused with them. The claim gives the player a value, the
+  cheats on is refused with them. A movie of zero turns is refused as well
+  (`nothing to verify`); it still plays outside the claim. The claim gives
+  the player a value, the
   only right to feed the session; the session refuses live input, a port
   change, a reset and a state load from everyone else, and the player refuses
   a seek and a take-over. The claim ends when the playback stops or goes

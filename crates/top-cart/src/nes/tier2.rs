@@ -1339,6 +1339,7 @@ mod latch_boards;
 mod licensed;
 mod mapper112;
 mod mapper165;
+mod mapper216;
 mod mapper519;
 mod maxi15;
 mod mmc3_boards;
@@ -1518,6 +1519,7 @@ impl Registers {
                         || self.mirroring == Mirroring::Vertical as u8)
             }
             185 => self.only_latches(0, [3, 0]),
+            216 => self.only_latches(1, [7, 0]),
             519 => simple && mapper519::registers_valid(&self),
             80 | 207 => {
                 self.rom_timer == 0
@@ -2028,6 +2030,7 @@ impl Tier2Board {
             89 => [false, false, true, true],
             97 => [true, true, false, false],
             185 => [true, true, true, true],
+            216 => [false, false, false, false],
             519 => [false, false, false, false],
             87 | 184 => [true, true, true, true],
             118 | 119 | 165 => {
@@ -2381,6 +2384,7 @@ impl NesBoardTrait for Tier2Board {
             95 => self.write_namco_tengen(addr, value),
             177 | 240 | 241 => self.write_data_latch(addr, value),
             227 | 242 => self.write_address_latch(addr),
+            216 => self.write_mapper216(addr),
             234 => self.latch_maxi15(addr, value),
             519 => self.write_mapper519(addr, value),
             _ => self.write_discrete(addr, value),
@@ -2541,6 +2545,9 @@ impl NesBoardTrait for Tier2Board {
             return CpuReadResult::Partial { value, mask: value };
         }
         if let Some(read) = self.unlicensed_read(addr) {
+            return read;
+        }
+        if let Some(read) = self.mapper216_read(addr) {
             return read;
         }
         if let Some(value) = self.waixing_feedback(addr) {

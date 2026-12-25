@@ -37,6 +37,16 @@ option-intv-model-intellivision = Intellivision
 option-intv-model-sears = Sears Super Video Arcade
 # Context: Intellivision console choice: the smaller, later model. Its name. Room: ~28 characters.
 option-intv-model-intellivision-2 = Intellivision II
+# Context: Controls page: horizontal axis of the Intellivision hand controller's 16-direction disc. Room: ~28 characters.
+control-intv-hand-disc-x = Disco, esquerda e direita
+# Context: Controls page: vertical axis of the Intellivision hand controller's 16-direction disc. Room: ~28 characters.
+control-intv-hand-disc-y = Disco, cima e baixo
+# Context: Controls page: the two upper side action buttons on the Intellivision hand controller (wired as one contact). Room: ~28 characters.
+control-intv-hand-top = Botões superiores
+# Context: Controls page: the lower left side action button on the Intellivision hand controller. Room: ~28 characters.
+control-intv-hand-bottom-left = Botão inferior esquerdo
+# Context: Controls page: the lower right side action button on the Intellivision hand controller. Room: ~28 characters.
+control-intv-hand-bottom-right = Botão inferior direito
 
 ## The debugger.
 
@@ -120,3 +130,59 @@ debug-intv-rows = Última linha desenhada: { $row } · Próxima linha da tabela:
 debug-intv-late = Linhas que a imagem desceu porque o barramento chegou tarde: { $rows }
 # Context: Intellivision debugger, frame page, heading over the background words of the row of cards drawn last. Room: ~32 characters.
 debug-intv-words = Palavras da última linha
+# Context: Intellivision debugger, tab with the AY-3-8914 sound chip. Room: ~16 characters.
+debug-intv-sound = Som
+# Context: Intellivision debugger, sound page, shown when there is no data yet. Room: a line.
+debug-intv-sound-none = O chip de som não está disponível neste ponto.
+# Context: Intellivision debugger, sound page, heading for the main console sound chip. Room: ~28 characters.
+debug-intv-sound-main = AY-3-8914 do console
+# Context: Intellivision debugger, sound page, input clock in Hz and combined channel sum. Room: a line.
+debug-intv-sound-clock = Clock: { $clock } Hz · Soma da mixagem: { $mix }
+# Context: Intellivision debugger, sound page, table column header for channels A, B, C. Room: ~12 characters.
+debug-intv-sound-channel = Canal
+# Context: Intellivision debugger, sound page, table column header for raw and effective tone period. Room: ~16 characters.
+debug-intv-sound-period = Período
+# Context: Intellivision debugger, sound page, table column header for frequency and note name. Room: ~16 characters.
+debug-intv-sound-pitch = Tom
+# Context: Intellivision debugger, sound page, table column header for tone and noise mixer gates. Room: ~16 characters.
+debug-intv-sound-gates = Portas
+# Context: Intellivision debugger, sound page, table column header for volume or envelope mode. Room: ~16 characters.
+debug-intv-sound-level = Nível
+# Context: Intellivision debugger, sound page, table column header for current DAC output. Room: ~12 characters.
+debug-intv-sound-output = Saída
+# Context: Intellivision debugger, sound page, tone mixer gate enabled with square wave high. Room: ~12 characters.
+debug-intv-sound-tone-high = Tom (alto)
+# Context: Intellivision debugger, sound page, tone mixer gate enabled with square wave low. Room: ~12 characters.
+debug-intv-sound-tone-low = Tom (baixo)
+# Context: Intellivision debugger, sound page, noise mixer gate enabled. Room: ~12 characters.
+debug-intv-sound-noise-gate = Ruído
+# Context: Intellivision debugger, sound page, channel using a fixed volume level (0 to 15) and its raw hex register. Room: ~20 characters.
+debug-intv-sound-level-fixed = Fixo { $level } ({ $raw })
+# Context: Intellivision debugger, sound page, channel driven by the envelope at full scale and its raw hex register. Room: ~20 characters.
+debug-intv-sound-level-env = Env ({ $raw })
+# Context: Intellivision debugger, sound page, channel driven by an attenuated envelope (divided by 2 or 4) and its raw hex register. Room: ~20 characters.
+debug-intv-sound-level-env-shift = Env ÷{ $divisor } ({ $raw })
+# Context: Intellivision debugger, sound page, section heading for the noise generator. Room: ~20 characters.
+debug-intv-sound-noise = Gerador de ruído
+# Context: Intellivision debugger, sound page, noise generator raw period, effective period and LFSR hex value. Room: a line.
+debug-intv-sound-noise-state = Período: { $raw } (efetivo { $period }) · LFSR: { $lfsr }
+# Context: Intellivision debugger, sound page, section heading for the envelope generator. Room: ~20 characters.
+debug-intv-sound-envelope = Gerador de envelope
+# Context: Intellivision debugger, sound page, envelope period, shape flags, current level and state. Room: a line.
+debug-intv-sound-envelope-state = Período: { $period } · Forma: { $shape } · Nível: { $level } · { $state }
+# Context: Intellivision debugger, sound page, envelope generator is ascending. Room: ~12 characters.
+debug-intv-sound-env-rising = Subindo
+# Context: Intellivision debugger, sound page, envelope generator is descending. Room: ~12 characters.
+debug-intv-sound-env-falling = Descendo
+# Context: Intellivision debugger, sound page, envelope generator is held. Room: ~12 characters.
+debug-intv-sound-env-held = Mantido
+# Context: Intellivision debugger, sound page, section heading for the two controller I/O ports. Room: ~20 characters.
+debug-intv-sound-ports = Portas de E/S
+# Context: Intellivision debugger, sound page, I/O port configured as input. Room: ~10 characters.
+debug-intv-sound-port-in = Entrada
+# Context: Intellivision debugger, sound page, I/O port configured as output. Room: ~10 characters.
+debug-intv-sound-port-out = Saída
+# Context: Intellivision debugger, sound page, one I/O port line with port letter, bus address, direction and hex byte. Room: a line.
+debug-intv-sound-port-row = Porta { $port } ({ $address }): { $direction } · { $value }
+# Context: Intellivision debugger, sound page, section heading for raw registers in machine bus address order. Room: ~32 characters.
+debug-intv-sound-registers = Registradores (ordem de barramento)

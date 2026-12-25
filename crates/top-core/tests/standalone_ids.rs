@@ -310,17 +310,17 @@ fn x32_tables_files_and_probes() {
             (
                 0x72f2_5029_e69a_66bf,
                 0xd54d_55ba_4d20_ced2,
-                0xa449_fbd9_4adb_e4ef
+                0x0502_16a0_ea66_566f
             ),
             (
                 0x59bd_f495_5a2e_436a,
                 0x783f_04b1_ee27_a7f0,
-                0xa573_e8a3_d0b7_a579
+                0xba21_dc0b_a6c7_e486
             ),
             (
                 0x205b_3351_ba5a_037b,
                 0xbf0c_a322_812b_9a42,
-                0xa573_e8a3_d0b7_a579
+                0xba21_dc0b_a6c7_e486
             ),
         ]
     );
@@ -519,12 +519,12 @@ fn x32cd_tables_files_and_probes() {
             "table Fast 9e1944662546a976",
             "table Exact 8d08b01a9ad96f51",
             "table Audit 28c84f018b44d60e",
-            "mode1 Exact identity=b4d382dffaee7147a9711c5bc5e29d3d trace=10fbc5c9c9b93da9 file=4fa91f7ede9de76b",
-            "mode1 Play identity=60bcbf5876a2227486e84376698a0e37 trace=unobserved file=842bd3d45cd3c2e4",
-            "disc Exact identity=ac2931b326a68bcc4d7c072030abb1c4 trace=37cac6b0aa9562b7 file=05b3f0f28d2eace3",
-            "disc Play identity=276a94f21f5f6e3966de039ddd9c6958 trace=unobserved file=778f031892e27496",
-            "disc+pcb Exact identity=13e491e547389a98500e91b5928077df trace=37cac6b0aa9562b7 file=e6211eaac16a6146",
-            "disc+pcb Play identity=211c1cdd0f15f83f3de46e9ad68eb48f trace=unobserved file=3e06317e6f1f9b67",
+            "mode1 Exact identity=b4d382dffaee7147a9711c5bc5e29d3d trace=10fbc5c9c9b93da9 file=bf1b7c25bf41501b",
+            "mode1 Play identity=60bcbf5876a2227486e84376698a0e37 trace=unobserved file=eefe0f6667fac84c",
+            "disc Exact identity=ac2931b326a68bcc4d7c072030abb1c4 trace=37cac6b0aa9562b7 file=47137b7127201f50",
+            "disc Play identity=276a94f21f5f6e3966de039ddd9c6958 trace=unobserved file=15ea914c639f0c0f",
+            "disc+pcb Exact identity=13e491e547389a98500e91b5928077df trace=37cac6b0aa9562b7 file=5b6fdea653c06114",
+            "disc+pcb Play identity=211c1cdd0f15f83f3de46e9ad68eb48f trace=unobserved file=e5ffd7699e364355",
         ],
     );
 }
@@ -651,7 +651,7 @@ fn x32cd_file_epoch_and_chunk_layouts() {
             "XSH0 SH2  v7 1dc865632d15bd61",
             "XSH1 SH2  v7 1dc865632d15bd61",
             "XBUS XBUS v1 faa88e2b95463ef5",
-            "X32  SERX v20 8408ccc90c75d6a9",
+            "X32  SERX v24 e97fc1db9c2259c4",
             "CSUB M68K v4 686ee6c06b079e5d",
             "MCD  MCD  v18 e636d7fac62ae76a",
             "XCDL XCDL v3 3454a3a1452993c7",

@@ -109,6 +109,7 @@ pub mod controller;
 pub mod memory;
 pub mod profile;
 pub mod psg;
+pub mod voice;
 
 /// Launch identity tag of the family (ADR-0050 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"INTV";

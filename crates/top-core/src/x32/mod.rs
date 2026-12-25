@@ -1117,13 +1117,13 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> Stateful
     type Config = S32xConfig;
     const CHUNK: [u8; 4] = *b"SERX";
     const VERSION: u16 = if PEER {
-        17
+        22
     } else if GRID {
-        // Cart SERX includes the endpoint harness. Skip 20 on the next
-        // bump, reserved for the combined board (file::CD_BOARD_VERSION).
-        19
+        // Cart SERX includes the endpoint harness. Version 24 is reserved
+        // for the combined 32X CD board (file::CD_BOARD_VERSION).
+        23
     } else {
-        14
+        21
     };
 
     fn config(&self) -> &Self::Config {

@@ -67,10 +67,26 @@ none.
   for each eye, small parts of the right eye can have other colors than the left
   one.
 
+## Cheats, achievements, and debugger
+
+- **Cheats.** RAM cheats (`ADDRESS:VALUE`, byte or little-endian 16-bit word)
+  target Work RAM (`05000000`–`0500FFFF`) and Cartridge RAM
+  (`06000000`–`0600FFFF`, clamped to mounted save RAM). Applied at display-frame
+  start and kept out of save states.
+- **RetroAchievements.** Console ID `28` (`RC_CONSOLE_VIRTUAL_BOY`): Work RAM
+  at `$000000`–`$00FFFF` and Cartridge RAM at `$010000`–`$01FFFF`.
+- **Debugger.** Processor and memory views, VIP viewers (worlds, objects,
+  character tables, background maps, frame buffers, column table, brightness),
+  VSU sound-chip view (six channels, wave/modulation tables, sweep, noise),
+  and board hardware view (timer, game pad with low-battery toggle, link port,
+  wait control, and interrupt lines).
+
 ## Known limits
 
 - The link port behaves as if no cable were connected.
-- There is no cheat engine or achievement support for this console.
+- Speed was measured on synthetic Exact-profile workloads (`top-bench`:
+  8.89× real time idle, 2.42× typical, 2.55× heavy, 1.39× heavy with
+  automatic colors on `x86_64-linux`); no Play profile is planned.
 - The [open questions](../unknowns/README.md) about the hardware are `U-4120` to
   `U-4135`.
 

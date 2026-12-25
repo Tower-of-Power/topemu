@@ -16,6 +16,8 @@ const EXACT: &str = "exact";
 pub enum VerifyRefusal {
     /// It starts from a state, and no state of a movie is loaded here.
     Start,
+    /// The movie has zero turns: nothing ran to verify.
+    Empty,
     /// Its first anchor is not at the start.
     FirstAnchor,
     /// The log says that something it does not hold changed the machine.
@@ -38,6 +40,7 @@ impl fmt::Display for VerifyRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Start => "a verification starts at power-on",
+            Self::Empty => "nothing to verify",
             Self::FirstAnchor => "the movie has no anchor at its start",
             Self::Taint => "the movie is tainted",
             Self::Import => "the movie loads a state",
@@ -65,6 +68,9 @@ impl std::error::Error for VerifyRefusal {}
 pub(crate) fn preconditions(movie: &BenchMovie) -> Result<(), VerifyRefusal> {
     if !matches!(movie.start, MovieStart::PowerOn { .. }) {
         return Err(VerifyRefusal::Start);
+    }
+    if movie.end <= movie.start.turns() {
+        return Err(VerifyRefusal::Empty);
     }
     let start = Position {
         turns: 0,

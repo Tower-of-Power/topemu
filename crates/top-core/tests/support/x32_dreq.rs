@@ -120,20 +120,40 @@ fn sram_crcs_follow_from_the_numbered_words() {
     assert_eq!(crc32(&image(4)), ABORT_CRC);
 }
 
-/// Strict reports other than pin samples: U-0203 for each count read
-/// inside a partial block (prefixes 1-3 and 5-7) and, after the consumer
-/// abort, for the forced 68S clear that discards the queued second block.
+/// Strict reports other than pin samples: U-0205 (`DreqReset`) for the
+/// receiver's pre-write polls of destination metadata `$2000400E` before the
+/// 68000 writes `$A1510E`, U-0203 (`DreqCount`) for each count read inside a
+/// partial block (prefixes 1-3 and 5-7), and after the consumer abort for the
+/// forced 68S clear that discards the queued second block.
 fn assert_strict_reports(trace: &Trace, abort: bool) {
     use top_bus::AdapterObservation::{DreqCount, DreqMask, DreqReset, DreqSignal, DreqStatus};
+    let meta_write = trace
+        .applies
+        .iter()
+        .find_map(|(_, a)| {
+            (a.addr == 0x00a1_510e && a.class == top_bus::Class::Change).then_some(a.at.edge)
+        })
+        .expect("MD writes the destination metadata register");
+    let resets: Vec<_> = trace
+        .adapter
+        .iter()
+        .filter(|a| a.1 == DreqReset)
+        .map(|&(_, _, addr, at)| (addr, at))
+        .collect();
+    assert!(
+        !resets.is_empty(),
+        "receiver polls $2000400E before the MD writes $A1510E"
+    );
+    assert!(
+        resets
+            .iter()
+            .all(|&(addr, at)| addr == 0x2000_400e && at <= meta_write),
+        "unexpected U-0205 report: {resets:?} (meta write at {meta_write})"
+    );
     let reports: Vec<_> = trace
         .adapter
         .iter()
-        .filter(|a| {
-            matches!(
-                a.1,
-                DreqReset | DreqMask | DreqStatus | DreqCount | DreqSignal
-            )
-        })
+        .filter(|a| matches!(a.1, DreqMask | DreqStatus | DreqCount | DreqSignal))
         .map(|&(_, ob, addr, _)| (ob, addr))
         .collect();
     let mut expected = vec![(DreqCount, COUNT); 6];

@@ -154,6 +154,24 @@ impl Pad {
         self.request
     }
 
+    /// The 16-bit button word currently latched in SDHR:SDLR, for the debugger.
+    #[must_use]
+    pub const fn data(self) -> u16 {
+        self.data
+    }
+
+    /// The 16-bit word latched for a software read, for the debugger.
+    #[must_use]
+    pub const fn latched(self) -> u16 {
+        self.latched
+    }
+
+    /// Bits clocked since the software latch (0..16), for the debugger.
+    #[must_use]
+    pub const fn shifted(self) -> u8 {
+        self.shifted
+    }
+
     /// A write to SCR (behaviours 1 to 4).
     pub fn write_control(&mut self, value: u8) {
         let falls = self.control & SOFT_CLOCK != 0 && value & SOFT_CLOCK == 0;

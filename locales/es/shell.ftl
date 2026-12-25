@@ -1107,6 +1107,14 @@ shell-compare-advance = Pantalla { $screen }: avanzar solo esta un fotograma
 shell-compare-needs-pause = Primero pon la pausa.
 # Context: Tooltip of a disabled button, and a short notice, in the moment after time is locked while both games return to where they were. Room: one line.
 shell-compare-rejoining = Ambos juegos aún están volviendo a donde estaban.
+# Context: Name and tooltip of the Same clock button while it is on. Both games have a clock of their own, as in a cartridge. Room: one line.
+shell-compare-clock-on = Mismo reloj: un cambio en el reloj de un juego vale para ambos
+# Context: Name and tooltip of the Same clock button while it is off. Turning it on sets both clocks. Room: one line.
+shell-compare-clock-off = Mismo reloj: poner los relojes de ambos juegos a la hora de este equipo
+# Context: Tooltip of the disabled Same clock button, and a short notice when a clock could not be changed, while one screen waits. Room: one line.
+shell-compare-clock-waits = Una pantalla está en espera. Primero deja que siga, para que puedan cambiar los dos relojes.
+# Context: Message while two games run beside each other with the Same clock button on: one game took a change of the clock and the other did not, so the button went off; $screen is 1 or 2. Room: a paragraph.
+shell-compare-clock-apart = El reloj de la pantalla { $screen } no aceptó el cambio, así que los dos juegos ya no comparten el mismo reloj.
 # Context: Name and tooltip of the pause button for both games while time is locked. Room: one line.
 shell-compare-both-pause = Ambas pantallas: pausa
 # Context: Name and tooltip of the pause button for both games while they are paused. Room: one line.
@@ -2323,6 +2331,18 @@ keypad-pad-hint = Muévete con la cruceta. El botón inferior pulsa la tecla y c
 keypad-picture-unreadable = No se puede mostrar esta imagen. Elige un archivo PNG.
 # Context: Shown when the chosen keypad picture has a file name that cannot be stored. Room: one or two sentences.
 keypad-picture-name = Este nombre de archivo no se puede guardar. Cambia el nombre y vuelve a elegirlo.
+# Context: Keypad window checkbox: puts key outlines directly on the chosen card picture instead of below it. Room: ~24 characters.
+keypad-keys-on-picture = Teclas sobre la imagen
+# Context: Keypad window button: shows or hides the four inset sliders for Keys on the picture. Room: ~16 characters.
+keypad-key-area = Área de teclas
+# Context: Keypad window slider: left inset of the key area on the card picture, in percent of width. Room: ~14 characters.
+keypad-area-left = Izquierda
+# Context: Keypad window slider: top inset of the key area on the card picture, in percent of height. Room: ~14 characters.
+keypad-area-top = Arriba
+# Context: Keypad window slider: right inset of the key area on the card picture, in percent of width. Room: ~14 characters.
+keypad-area-right = Derecha
+# Context: Keypad window slider: bottom inset of the key area on the card picture, in percent of height. Room: ~14 characters.
+keypad-area-bottom = Abajo
 # Context: Title of the window with the player's own image over the picture of the game. Room: ~24 characters.
 screen-overlay-title = Lámina de pantalla
 # Context: Screen overlay window: checkbox that shows the image over the picture. Room: ~16 characters.

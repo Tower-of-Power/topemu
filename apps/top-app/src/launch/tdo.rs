@@ -2,6 +2,7 @@
 //! Desktop admission and construction settings for the native 3DO session.
 
 use std::{
+    collections::HashMap,
     fmt::Write as _,
     io,
     num::NonZeroU64,
@@ -42,7 +43,7 @@ use crate::{
 pub(crate) const NAME: &str = "3DO";
 pub(crate) const PLAYER: &str = "3DO (no disc)";
 pub(crate) const MODEL: &str = "tdo.model";
-const CLOCK: &str = "tdo.clock";
+pub(crate) const CLOCK: &str = "tdo.clock";
 pub(crate) const FIRMWARE: &str = "tdo.firmware";
 const FAULTS: &str = "tdo.guest_faults";
 /// The profile of a game with no choice of its own (ADR-0026, "Becoming the
@@ -105,6 +106,15 @@ pub(crate) fn disc_key(disc: &ResidentDisc) -> String {
     content_key::tdo_disc(disc.fingerprint())
 }
 
+fn valid_disc_key(key: &str) -> bool {
+    content_key::tdo_disc_digits(key).is_some_and(|digits| {
+        digits.len() == 64
+            && digits
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    })
+}
+
 /// The stem of the state files. The execution profile is not part of it: the
 /// files of Play have a folder of their own (`slot_profile`), so the names of
 /// Exact stay as they were before Play could be selected.
@@ -159,6 +169,183 @@ fn game_files(
         notice: None,
     }
     .with_slot_profile(&states, state_key, slot_profile(machine.execution))
+}
+
+fn save_files_with(
+    folders: &Folders,
+    config: &Config,
+    key: &str,
+    machine: &TdoConfig,
+    system: [u8; 32],
+    kanji: Option<[u8; 32]>,
+) -> io::Result<GameFiles> {
+    let stem = state_key(key, machine, system, kanji);
+    game_files(folders, config, machine, &stem)
+}
+
+type FirmwareDigests = ([u8; 32], Option<[u8; 32]>);
+
+#[derive(Clone, Copy)]
+enum InspectedSystem {
+    Unchecked,
+    Missing,
+    Found(TdoEntry),
+}
+
+impl InspectedSystem {
+    const fn entry(self) -> Option<TdoEntry> {
+        match self {
+            Self::Found(entry) => Some(entry),
+            Self::Unchecked | Self::Missing => None,
+        }
+    }
+}
+
+/// Resolves 3DO slot paths for the library using the same helpers as a launch,
+/// caching the BIOS folder scan and firmware digests so scanning N discs does
+/// not reread firmware once per game. Call off the UI thread.
+pub(crate) struct SlotLookup {
+    folder: PathBuf,
+    scanned: Option<Vec<(TdoEntry, PathBuf)>>,
+    inspected_system: InspectedSystem,
+    digests: HashMap<(TdoModel, Option<PathBuf>, Option<PathBuf>), Option<FirmwareDigests>>,
+}
+
+impl SlotLookup {
+    pub(crate) fn new(config: &Config, folders: &Folders) -> Self {
+        let default = folders.default_bios();
+        let folder = bios::path(config, bios::FOLDER)
+            .unwrap_or(&default)
+            .to_owned();
+        Self {
+            folder,
+            scanned: None,
+            inspected_system: InspectedSystem::Unchecked,
+            digests: HashMap::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_firmware_digests(
+        model: TdoModel,
+        system: [u8; 32],
+        kanji: Option<[u8; 32]>,
+    ) -> Self {
+        let mut digests = HashMap::new();
+        digests.insert((model, None, None), Some((system, kanji)));
+        Self {
+            folder: PathBuf::new(),
+            scanned: Some(Vec::new()),
+            inspected_system: InspectedSystem::Missing,
+            digests,
+        }
+    }
+
+    fn scanned(&mut self) -> &[(TdoEntry, PathBuf)] {
+        self.scanned.get_or_insert_with(|| scan(&self.folder))
+    }
+
+    fn profile(&mut self, config: &Config, game: &str) -> (&'static str, TdoModel, TdoProfile) {
+        let inspected = &mut self.inspected_system;
+        profile_with(config, game, |path| {
+            if matches!(*inspected, InspectedSystem::Unchecked) {
+                *inspected = inspect(path)
+                    .ok()
+                    .flatten()
+                    .map_or(InspectedSystem::Missing, InspectedSystem::Found);
+            }
+            inspected.entry()
+        })
+    }
+
+    fn firmware_digests(
+        &mut self,
+        config: &Config,
+        model: TdoModel,
+        game: &str,
+    ) -> Option<FirmwareDigests> {
+        let role_path = |this: &mut Self, slot: Slot| -> Option<PathBuf> {
+            if !model.roles().contains(&slot.role()) {
+                return None;
+            }
+            if option(config, game, FIRMWARE) != Some("folder")
+                && let Some(path) = bios::path(config, slot.key())
+            {
+                return Some(path.to_owned());
+            }
+            slot.path(config, this.scanned(), model, game)
+        };
+        let system = role_path(self, Slot::System);
+        let kanji = role_path(self, Slot::Kanji);
+        let cache_key = (model, system, kanji);
+        if let Some(&cached) = self.digests.get(&cache_key) {
+            return cached;
+        }
+        let resolved = load(
+            TdoRequest::stock(model),
+            TdoPaths {
+                system: cache_key.1.as_deref(),
+                kanji: cache_key.2.as_deref(),
+            },
+        )
+        .ok()
+        .map(|resolved| {
+            (
+                resolved.identity.system_guest_sha256,
+                resolved.identity.kanji_guest_sha256,
+            )
+        });
+        self.digests.insert(cache_key, resolved);
+        resolved
+    }
+
+    pub(crate) fn save_files(
+        &mut self,
+        folders: &Folders,
+        config: &Config,
+        key: &str,
+    ) -> Option<GameFiles> {
+        if !valid_disc_key(key) {
+            return None;
+        }
+        let (_, model, profile) = self.profile(config, key);
+        let (system, kanji) = self.firmware_digests(config, model, key)?;
+        let machine = machine_config(config, key, profile);
+        save_files_with(folders, config, key, &machine, system, kanji).ok()
+    }
+
+    /// True when the active profile has at least one state slot for `key`.
+    /// Console NVRAM is shared across discs and never counts as a disc's own save.
+    pub(crate) fn has_slot(&mut self, folders: &Folders, config: &Config, key: &str) -> bool {
+        self.save_files(folders, config, key)
+            .is_some_and(|files| files.slots.iter().any(|path| path.is_file()))
+    }
+}
+
+/// Resolve the same slots for library thumbnails, Continue and the Saves tab
+/// as a launch does. Call off the UI thread because it reads firmware.
+pub(crate) fn library_save_files(
+    folders: &Folders,
+    config: &Config,
+    key: &str,
+) -> Option<GameFiles> {
+    SlotLookup::new(config, folders).save_files(folders, config, key)
+}
+
+#[cfg(test)]
+pub(crate) fn library_save_files_for_tests(
+    folders: &Folders,
+    config: &Config,
+    key: &str,
+    system: [u8; 32],
+    kanji: Option<[u8; 32]>,
+) -> Option<GameFiles> {
+    if !valid_disc_key(key) {
+        return None;
+    }
+    let (_, _, profile) = profile(config, key);
+    let machine = machine_config(config, key, profile);
+    save_files_with(folders, config, key, &machine, system, kanji).ok()
 }
 
 pub(crate) fn category() -> OptionCategory {
@@ -453,7 +640,11 @@ fn accepted_names(model: TdoModel, role: TdoRole) -> String {
         .join(", ")
 }
 
-fn profile(config: &Config, game: &str) -> (&'static str, TdoModel, TdoProfile) {
+fn profile_with(
+    config: &Config,
+    game: &str,
+    inspect_system: impl FnOnce(&Path) -> Option<TdoEntry>,
+) -> (&'static str, TdoModel, TdoProfile) {
     let selected = option(config, game, MODEL);
     if let Some(profile) = PROFILES
         .into_iter()
@@ -465,12 +656,16 @@ fn profile(config: &Config, game: &str) -> (&'static str, TdoModel, TdoProfile) 
         return PROFILES[0];
     }
     let entry = bios::path(config, Slot::System.key())
-        .and_then(|path| inspect(path).ok().flatten())
+        .and_then(inspect_system)
         .filter(|entry| entry.is_stock() && entry.role == TdoRole::System);
     PROFILES
         .into_iter()
         .find(|&(_, model, _)| entry.is_some_and(|entry| entry.accepted_by(model)))
         .unwrap_or(PROFILES[0])
+}
+
+fn profile(config: &Config, game: &str) -> (&'static str, TdoModel, TdoProfile) {
+    profile_with(config, game, |path| inspect(path).ok().flatten())
 }
 
 pub(crate) fn selected_profile(config: &Config, game: &str) -> TdoProfile {
@@ -680,14 +875,15 @@ pub(crate) fn stage(
     } else {
         None
     };
-    let state_key = state_key(
+    let files = save_files_with(
+        folders,
+        config,
         &key,
         &machine,
         firmware.rom1_sha256(),
         firmware.rom2_sha256(),
-    );
-    let files = game_files(folders, config, &machine, &state_key)
-        .map_err(|error| refuse(Problem::new(error.to_string(), NAME)))?;
+    )
+    .map_err(|error| refuse(Problem::new(error.to_string(), NAME)))?;
     let ports = ports(config, &key);
     let guest_faults = option(config, &key, FAULTS) == Some("on");
     let board = BoardStatus {
@@ -841,6 +1037,76 @@ mod tests {
         boot(TdoExecutionProfile::Exact)
             .load_state(StateContext::File, StateSource::Bytes(&loaded))
             .unwrap();
+    }
+
+    #[test]
+    fn library_slot_lookup_rejects_invalid_keys_and_matches_launch_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = Folders::legacy(dir.path().to_owned());
+        let mut config = Config::default();
+        let key = content_key::tdo_disc([0x1a; 32]);
+        assert!(valid_disc_key(&key));
+        assert!(!valid_disc_key("tdo-disc-../invalid"));
+        assert!(!valid_disc_key("tdo-disc-1234"));
+        assert!(!valid_disc_key(&format!("tdo-disc-{}", "1A".repeat(32))));
+        assert!(!valid_disc_key(content_key::TDO_EMPTY));
+
+        let unused = SlotLookup::new(&config, &folders);
+        assert!(unused.scanned.is_none());
+        assert!(matches!(
+            unused.inspected_system,
+            InspectedSystem::Unchecked
+        ));
+
+        let mut lookup =
+            SlotLookup::with_firmware_digests(TdoModel::PanasonicFz1Usa, [0x11; 32], None);
+        assert!(
+            lookup
+                .save_files(&folders, &config, "tdo-disc-../invalid")
+                .is_none()
+        );
+        assert!(
+            lookup
+                .save_files(&folders, &config, content_key::TDO_EMPTY)
+                .is_none()
+        );
+        assert!(!lookup.has_slot(&folders, &config, "tdo-disc-../invalid"));
+
+        for choice in ["play", "exact"] {
+            config.options.insert(EXECUTION.into(), choice.into());
+            let machine = machine_config(&config, &key, TdoProfile::Fz1Usa);
+            let expected =
+                save_files_with(&folders, &config, &key, &machine, [0x11; 32], None).unwrap();
+            let resolved = lookup.save_files(&folders, &config, &key).unwrap();
+            assert_eq!(resolved.save, expected.save);
+            assert_eq!(resolved.slots, expected.slots);
+        }
+
+        // Per-game override wins over the global choice.
+        config.options.insert(EXECUTION.into(), "play".into());
+        config
+            .game_options
+            .entry(key.clone())
+            .or_default()
+            .insert(EXECUTION.into(), "exact".into());
+        let exact_files = lookup.save_files(&folders, &config, &key).unwrap();
+        assert_ne!(
+            exact_files.slots[0].parent().unwrap().file_name().unwrap(),
+            "tdo-play"
+        );
+        std::fs::create_dir_all(exact_files.save.parent().unwrap()).unwrap();
+        std::fs::write(&exact_files.save, b"console nvram").unwrap();
+        assert!(!lookup.has_slot(&folders, &config, &key));
+        std::fs::create_dir_all(exact_files.slots[1].parent().unwrap()).unwrap();
+        std::fs::write(&exact_files.slots[1], b"exact slot").unwrap();
+        assert!(lookup.has_slot(&folders, &config, &key));
+
+        config
+            .game_options
+            .get_mut(&key)
+            .unwrap()
+            .insert(EXECUTION.into(), "play".into());
+        assert!(!lookup.has_slot(&folders, &config, &key));
     }
 
     #[test]

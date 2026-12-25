@@ -632,3 +632,10 @@ The SH timer acknowledgement change advances cartridge 32X behaviour epochs
 from 24/25/26 to **27/28/29** for legacy, grid and development peer boards,
 respectively. The existing WDT read-history byte now also records a read of
 RSTCSR.WOVF in bit 0. Earlier writers left that bit zero.
+
+`SERX` v21 (legacy non-grid), v22 (peer), v23 (cartridge 32X) and v24 (32X CD)
+add field 11 (`metadata_written: u8`) to the DREQ0 FIFO to track which of the
+four metadata registers the 68000 has written for strict U-0205 reporting. No
+emulated value changes, so no behaviour epoch moves. Pre-release v14–v20 Files
+are refused; `BoardStateV13` keeps the ten-field `LegacyFifo` layout for its
+existing v13 migration.
