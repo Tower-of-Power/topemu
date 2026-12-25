@@ -176,7 +176,7 @@ fn a_rewind_cut_keeps_the_picture_as_packed_codes() {
 
 #[test]
 fn a_non_speculative_load_clears_the_pre_load_picture() {
-    use super::debug::mutation::BASE_RAM;
+    use super::debug::mutation::RIOT_RAM;
     use top_host_api::{RegisterPoke, Rule, RuleSelector, SourceId};
 
     let slot_thumb = |picture: Option<top_host_api::FrameRef<'_>>| {
@@ -189,7 +189,9 @@ fn a_non_speculative_load_clears_the_pre_load_picture() {
     };
 
     // Run a copy of the synthetic fixture with P0C1 set to $84 instead of $3f
-    // so its picture differs from the default live session's frame.
+    // so its picture differs from the default live session's frame. Place it
+    // in RIOT RAM at $0480, which stays mapped both before and after INPTCTRL
+    // enables MARIA (unlike $1800 SRAM, which is open bus while MARIA is off).
     let alt_program = [
         0xa9, 0x02, 0x85, 0x08, // Enable MARIA.
         0xa9, 0x07, 0x85, 0x08, // Lock MARIA and select the cartridge.
@@ -209,7 +211,7 @@ fn a_non_speculative_load_clears_the_pre_load_picture() {
             selector: RuleSelector::Instruction { pc: 0xf000 },
         })
         .unwrap();
-    target.edit_memory(BASE_RAM, 0, &alt_program).unwrap();
+    target.edit_memory(RIOT_RAM, 0, &alt_program).unwrap();
     let RunOutcome::Stopped(stop) = run_debug_frame(&mut target) else {
         panic!("no stop at the first opcode");
     };
@@ -219,12 +221,9 @@ fn a_non_speculative_load_clears_the_pre_load_picture() {
         .poke_registers(&[RegisterPoke {
             master: cpu,
             name: "PC",
-            value: 0x1800,
+            value: 0x0480,
         }])
         .unwrap();
-    // Field 1 mixes TIA at reset with MARIA after INPTCTRL is written, so
-    // Capture::finish returns no picture; run field 2 for a full MARIA frame.
-    run(&mut target);
     run(&mut target);
     let target_thumb = slot_thumb(target.retained_picture());
     assert!(
@@ -236,7 +235,6 @@ fn a_non_speculative_load_clears_the_pre_load_picture() {
     for context in [StateContext::File, StateContext::SameBinary] {
         let saved = target.save_bytes(context).unwrap();
         let mut live = fixture(|_| {});
-        run(&mut live);
         run(&mut live);
         let before_thumb = slot_thumb(live.retained_picture());
         assert!(
