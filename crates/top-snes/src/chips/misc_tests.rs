@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use super::{
-    CRYSTAL_HZ, Rtc4513, RtcBootPolicy, RtcChipKind, RtcPersistRecord, SharpRtc, clock_ratio,
+    CRYSTAL_HZ, Civil, CivilTime, Rtc4513, RtcBootPolicy, RtcChipKind, RtcPersistRecord, SharpRtc,
+    clock_ratio,
 };
 use crate::Board;
 
@@ -327,4 +328,100 @@ fn rtc_spans_match_single_edges() {
             assert_eq!((epson[0].busy, epson[0].adjust), (0, 0));
         }
     }
+}
+
+fn civil(year: u16, month: u8, day: u8, hour: u8, minute: u8, second: u8) -> CivilTime {
+    CivilTime::from_civil(&Civil {
+        year,
+        month,
+        day,
+        weekday: 0,
+        hour,
+        minute,
+        second,
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_date_goes_into_the_cells_of_each_clock() {
+    let (epson, sharp) = (RtcChipKind::EpsonRtc4513, RtcChipKind::SharpSrtc);
+    for chip in [epson, sharp] {
+        let (fixed, _) = RtcBootPolicy::FixedEpoch.image(chip);
+        assert_eq!(
+            RtcPersistRecord::set_to(chip, CivilTime::Y2000),
+            fixed.record(chip)
+        );
+    }
+    // A Friday.
+    let friday = civil(2024, 3, 1, 23, 34, 56);
+    let set = RtcPersistRecord::set_to(sharp, friday);
+    assert_eq!(
+        set.nibbles,
+        [6, 5, 4, 3, 3, 2, 1, 0, 3, 4, 2, 10, 5, 0, 0, 0]
+    );
+    let late = RtcPersistRecord::set_to(sharp, civil(3000, 1, 1, 0, 0, 0));
+    assert_eq!(
+        late.nibbles,
+        [9, 5, 9, 5, 3, 2, 1, 3, 12, 9, 9, 15, 2, 0, 0, 0]
+    );
+    assert!(late.valid_for(sharp));
+    // The chip counts on, and finds the same weekday by itself.
+    let policy = seed_policy(sharp, late.nibbles, 0, 0);
+    assert_eq!(SharpRtc::new(policy).weekday(), 2);
+
+    let mut kept = RtcPersistRecord::set_to(epson, friday);
+    assert_eq!(
+        kept.nibbles,
+        [6, 5, 4, 3, 3, 2, 1, 0, 3, 0, 4, 2, 5, 2, 0, 4]
+    );
+    // 12-hour mode, no calendar, an interrupt setting and `LOST` with a phase.
+    kept.nibbles[1] |= 8;
+    kept.nibbles[6..].copy_from_slice(&[9, 8, 7, 6, 5, 4, 3, 0, 9, 0]);
+    kept.subsecond_ticks = 77;
+    for (hour, cells) in [(0, [2, 1]), (9, [9, 0]), (12, [2, 5]), (23, [1, 5])] {
+        let set = kept.with_date(civil(2024, 3, 1, hour, 34, 56));
+        assert_eq!(set.nibbles[4..6], cells, "{hour}");
+        assert_eq!(set.nibbles[..4], [6, 5, 4, 3]);
+        assert_eq!(set.nibbles[6..], [9, 8, 7, 6, 5, 4, 3, 0, 9, 0]);
+        assert_eq!(set.subsecond_ticks, 0);
+        assert!(set.valid_for(epson));
+    }
+}
+
+#[test]
+fn only_date_writes_count_and_only_changes_are_dirty() {
+    let board = Board::default();
+    let mut epson = Rtc4513::new(RtcBootPolicy::FixedEpoch);
+    let mut write = |index: u8, data: u8| {
+        epson.index = index;
+        epson.write_register(board, data);
+        let dirty = epson.battery.dirty();
+        epson.battery.confirm(dirty.generation);
+        (dirty.dirty, dirty.generation)
+    };
+    // `HOLD` on and off, the same interrupt setting, then another one.
+    assert_eq!(write(13, 3), (false, 0));
+    assert_eq!(write(13, 2), (false, 0));
+    assert_eq!(write(14, 0), (false, 0));
+    assert_eq!(write(14, 4), (true, 0));
+    assert_eq!(write(14, 4), (false, 0));
+    // The second that it already shows, the weekday, `STOP` and `RESET`.
+    assert_eq!(write(0, 0), (true, 1));
+    assert_eq!(write(12, 3), (true, 2));
+    assert_eq!(write(15, 6), (true, 2));
+    assert_eq!(write(15, 7), (true, 3));
+    // 20 hours do not fit the 12-hour mode.
+    assert_eq!(write(5, 2), (true, 4));
+    assert_eq!(write(15, 0), (true, 5));
+    assert_eq!(write(15, 4), (true, 5));
+
+    let mut sharp = SharpRtc::new(RtcBootPolicy::FixedEpoch);
+    sharp.advance_edges(board, 22_000_000);
+    assert_eq!(sharp.battery.nibbles[0], 1);
+    assert_eq!((sharp.battery.dirty, sharp.battery.generation), (false, 0));
+    for value in [14, 0, 5, 13] {
+        sharp.write(value);
+    }
+    assert_eq!((sharp.battery.dirty, sharp.battery.generation), (true, 1));
 }

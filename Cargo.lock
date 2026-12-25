@@ -3242,7 +3242,7 @@ dependencies = [
 
 [[package]]
 name = "top-app"
-version = "0.0.45-dev"
+version = "0.0.47-dev"
 dependencies = [
  "crc32fast",
  "embed-resource",
@@ -3949,7 +3949,7 @@ dependencies = [
 
 [[package]]
 name = "top-libretro"
-version = "0.0.45-dev"
+version = "0.0.47-dev"
 dependencies = [
  "sha1",
  "sha2 0.10.9",
@@ -4903,6 +4903,7 @@ name = "top-s3511a"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -5400,6 +5401,7 @@ dependencies = [
 name = "top-wswan"
 version = "0.1.0"
 dependencies = [
+ "top-s3511a",
  "top-state",
 ]
 

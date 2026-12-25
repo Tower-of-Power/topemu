@@ -16,3 +16,5 @@
 5753464c 1 1d8b708bee006e1c
 # Board with the end of the field before the last one (ADR-0063 §12.1).
 57534244 2 33c0d7dca356625b
+# Cartridge clock moved onto top-s3511a (issue #3992).
+57535254 2 6cadea917f1bd22e

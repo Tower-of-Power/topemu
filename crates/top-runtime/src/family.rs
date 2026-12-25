@@ -25,7 +25,7 @@ use top_host_api::{
     saves::{SaveForm, SaveOwner},
 };
 
-use crate::{input::HostSource, save_names};
+use crate::{config::Config, input::HostSource, save_names};
 
 mod a8;
 mod channelf;
@@ -37,6 +37,7 @@ mod odyssey;
 mod psx;
 mod vb;
 
+pub(crate) use gamecom::SAVES as GAMECOM_SAVES;
 pub(crate) use psx::{CARD as PSX_CARD, SAVES as PSX_SAVES, SLOTS as PSX_SLOTS};
 pub(crate) use vb::SAVES as VB_SAVES;
 
@@ -73,6 +74,12 @@ pub trait FamilyRuntime: Sync {
     /// of one role has a file name of its own form, so a new row goes behind.
     fn saves(&self) -> &'static [SaveDecl] {
         &[]
+    }
+
+    /// Which physical console these settings describe, for the files of the media
+    /// that belong to the console: "swan", "eu-pal". `key` names the game.
+    fn console(&self, _config: &Config, _key: &str) -> &'static str {
+        ""
     }
 
     /// Every place that takes a unit of [`Self::saves`], such as the slot for a

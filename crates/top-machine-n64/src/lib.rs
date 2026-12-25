@@ -99,7 +99,8 @@ pub use plugs::{CONNECTOR, Pak};
 pub use run::{HostError, N64, N64Ext};
 pub use state::{Parameters, Scalars};
 pub use top_joybus::{
-    CLOCK_BLOCK_BYTES, CLOCK_BLOCKS, CONTROLLER_PAK_BYTES, Clock, Controller, button,
+    CLOCK_BLOCK_BYTES, CLOCK_BLOCKS, CONTROLLER_PAK_BYTES, Clock, Controller, ControllerPak,
+    MAX_CONTROLLER_PAK_BANKS, MAX_CONTROLLER_PAK_BYTES, button,
 };
 pub use top_n64::boot::Refusal;
 pub use top_n64::cartridge::SaveKind;

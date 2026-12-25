@@ -134,11 +134,20 @@ pub struct Machine {
 }
 
 impl Machine {
-    /// Switches a console on.
+    /// Switches a console on with 32 KiB (single-bank) Controller Pak slots.
     ///
     /// # Errors
     /// Returns why the console does not start with this cartridge.
     pub fn new(launch: Launch) -> Result<Self, LaunchError> {
+        Self::new_with_pak_banks(launch, [1; 4])
+    }
+
+    /// Switches a console on with the given number of 32 KiB banks (clamped to
+    /// `1..=MAX_CONTROLLER_PAK_BANKS`) allocated for each port's Controller Pak.
+    ///
+    /// # Errors
+    /// Returns why the console does not start with this cartridge.
+    pub fn new_with_pak_banks(launch: Launch, pak_banks: [u8; 4]) -> Result<Self, LaunchError> {
         let Launch {
             standard,
             expansion_pak,
@@ -190,7 +199,7 @@ impl Machine {
             cpu,
             board,
             boot_rom,
-            plugs: Plugs::new(cartridge, save, clock, clock_start, clock_away),
+            plugs: Plugs::new(cartridge, save, pak_banks, clock, clock_start, clock_away),
             schedule: Schedule::new(),
             sync_full: false,
             display_time: 0,
@@ -320,6 +329,12 @@ impl Machine {
         pak: Option<Pak<'_>>,
     ) -> Result<(), PathError> {
         self.plugs.set_pak(Plugs::connector(path)?, pak)
+    }
+
+    /// Number of 32 KiB banks allocated for each port's Controller Pak.
+    #[must_use]
+    pub fn pak_banks(&self) -> [u8; 4] {
+        self.plugs.pak_banks()
     }
 
     /// The contents of a Controller Pak, if there is one at the path.

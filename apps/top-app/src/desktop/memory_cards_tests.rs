@@ -128,6 +128,19 @@ fn a_card_changes_in_the_running_game_without_a_pause() {
         let options = app.config.settings.game_options.get(&key);
         options.and_then(|options| options.get(name).cloned())
     };
+    let first = game(&mut app).core.runtime.status().cut;
+    wait_for("a field", || {
+        game(&mut app).core.runtime.status().cut != first
+    });
+    let slot = SlotNumber::new(1).unwrap();
+    app.game_command(ShellCommand::SaveSlot(slot)).unwrap();
+    wait_for("the state", || {
+        events(&mut app);
+        game(&mut app).slots[slot.index()].is_some()
+    });
+
+    app.toggle_memory_cards();
+    assert_eq!(app.memory_cards.rows.len(), 2);
     let file = write(&scratch.0, "Racing.mcr", &card());
     app.import_card(&place, 0, &file).unwrap();
     assert_eq!(
@@ -138,7 +151,10 @@ fn a_card_changes_in_the_running_game_without_a_pause() {
     app.choose_card(&place, 1, Pick::Empty).unwrap();
     wait_for("the cards", || {
         events(&mut app);
-        chosen(&app, "unit.card@3").as_deref() == Some("none")
+        let rows = &app.memory_cards.rows;
+        rows[0].contents == listed()
+            && rows[1].contents == Contents::Empty
+            && chosen(&app, "unit.card@3").as_deref() == Some("none")
     });
     assert!(chosen(&app, "unit.card@2").is_some_and(|id| id.len() == 32));
     assert!(!game(&mut app).core.runtime.status().paused);
@@ -161,5 +177,28 @@ fn a_card_changes_in_the_running_game_without_a_pause() {
     let message = app.notice.as_ref().unwrap().0.clone();
     assert!(message.contains("no card to export"), "{message}");
     assert!(!none.exists());
+
+    // The state needs the cards that were in the console.
+    app.notice = None;
+    app.game_command(ShellCommand::LoadSlot(slot)).unwrap();
+    wait_for("the refusal", || {
+        events(&mut app);
+        app.notice.is_some()
+    });
+    let message = app.notice.as_ref().unwrap().0.clone();
+    assert!(message.contains("“Shared card”"), "{message}");
+    assert!(message.contains("Memory card slot 1"), "{message}");
+    app.toggle_memory_cards();
+    app.close().unwrap();
+
+    // The next start has the same cards.
+    let staged = crate::launch::psx::tests::synthetic(&app.folders, &app.config.settings);
+    app.switch(staged, None, None).unwrap();
+    app.toggle_memory_cards();
+    wait_for("the same cards", || {
+        events(&mut app);
+        let rows = &app.memory_cards.rows;
+        rows[0].contents == listed() && rows[1].contents == Contents::Empty
+    });
     app.close().unwrap();
 }

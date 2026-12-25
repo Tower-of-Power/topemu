@@ -520,6 +520,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             if let Some(model) = &neogeo_model {
                 neogeo_action = self.neogeo_manager.show(ui.ctx(), model);
             }
+            let cards = &mut self.memory_cards;
+            if let Some(action) = cards.window.show(ui.ctx(), &cards.rows) {
+                output.commands.push(ShellCommand::MemoryCard(None, action));
+            }
             if let Some(model) = &a5200_model {
                 a5200_actions = Some(self.a5200.show(ui, model));
             }
@@ -1292,6 +1296,9 @@ fn status_bar<'a>(
                 std::array::from_fn(|i| files[i].is_some())
             });
         model.ereader = game.is_some_and(|game| game.ereader);
+        model.memory_cards = game.is_some_and(|game| {
+            game.hosted.is_none() && super::memory_cards::has_slots(game.family)
+        });
         model.mdplus = game
             .and_then(|g| g.mdplus.as_ref())
             .map(|m| (&m.reading, m.warning));

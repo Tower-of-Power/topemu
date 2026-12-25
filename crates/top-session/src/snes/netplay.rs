@@ -5,7 +5,7 @@
 //! (ADR-0028 §8, issue #892).
 
 use alloc::{collections::BTreeMap, vec::Vec};
-use top_core::snes::{Board, IplIdentity, cart::Mapper};
+use top_core::snes::{Board, IplIdentity, RtcBootPolicy, cart::Mapper};
 use top_host_api::{
     AudioSink, CoreSession, Effect, EffectSink, ExecutionPhase, FrameOutputs, PcmBatch, RunControl,
     RunOutcome, StateContext, StateError, StateSource, VideoOut,
@@ -42,6 +42,8 @@ pub struct SnesPeerIdentity {
     pub firmware: SnesFirmwareClass,
     pub normalized_media_sha256: [u8; 32],
     pub initial_sram_sha256: [u8; 32],
+    /// How the clock of the cartridge started.
+    pub rtc_boot: Option<RtcBootPolicy>,
     pub multitap_port2: bool,
     pub peripherals: [SnesPeripheral; 2],
     pub ranked: bool,
@@ -59,6 +61,8 @@ pub enum SnesNetplayMismatch {
     Ipl,
     Media,
     InitialSram,
+    /// The cartridge clocks do not start alike.
+    Clock,
     Multitap,
     Peripherals,
     MachineFingerprint,
@@ -115,6 +119,9 @@ impl SnesPeerIdentity {
         }
         if self.initial_sram_sha256 != peer.initial_sram_sha256 {
             return Err(SnesNetplayMismatch::InitialSram);
+        }
+        if self.rtc_boot != peer.rtc_boot {
+            return Err(SnesNetplayMismatch::Clock);
         }
         if self.multitap_port2 != peer.multitap_port2 {
             return Err(SnesNetplayMismatch::Multitap);

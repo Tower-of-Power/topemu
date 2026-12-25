@@ -142,7 +142,8 @@ impl History {
                     lane.captures += 1;
                     lane.current = true;
                     if let (Some(capture), Some(worker)) = (capture, &mut lane.worker) {
-                        worker.offer(capture);
+                        // The entries count the captures of each machine.
+                        worker.offer(capture.keep_every_cut());
                     }
                 }
                 Err(error) => {
