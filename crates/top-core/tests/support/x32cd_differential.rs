@@ -66,7 +66,9 @@ impl TraceGuard {
     }
 
     fn take(self) -> Trace {
-        TRACE.take().unwrap()
+        let trace = TRACE.take().unwrap();
+        core::mem::forget(self);
+        trace
     }
 }
 
