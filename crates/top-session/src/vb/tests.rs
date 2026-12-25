@@ -501,7 +501,11 @@ fn a_pack_colours_the_picture_and_not_the_machine() {
         assert_eq!(painted.use_colour_pack(Some(&file)), Err(fault));
         assert_eq!(dots(&painted), colours);
     }
-    painted.use_colour_pack(None).unwrap();
+    set(&mut painted, VB_PACKS_KEY, "off").unwrap();
     assert_eq!(dots(&painted), red);
     assert!(classes(&painted).is_empty());
+    set(&mut painted, VB_PACKS_KEY, "on").unwrap();
+    assert_eq!(dots(&painted), colours);
+    painted.use_colour_pack(None).unwrap();
+    assert_eq!(dots(&painted), red);
 }

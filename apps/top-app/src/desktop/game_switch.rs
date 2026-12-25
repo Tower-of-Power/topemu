@@ -794,6 +794,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.debugger.symbol_diagnostics = messages.to_vec();
             }
         }
+        if let Some(message) = staged.vb_pack_notice() {
+            self.notify(message, 9.);
+        }
         let _publish = staged.trace.step("publish_library");
         self.publish_library();
     }
