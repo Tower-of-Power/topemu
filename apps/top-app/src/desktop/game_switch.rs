@@ -1237,6 +1237,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.a8_type_prompt = None;
         self.a8 = super::a8::A8Desk::default();
         self.console_panel.close();
+        self.start_hint = super::declared_controls::StartHint::default();
         self.drop_card_rows();
         self.nes_board_prompt = None;
         self.pce_order_prompt = None;
