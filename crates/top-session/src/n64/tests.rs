@@ -324,8 +324,8 @@ fn a_controller_takes_its_buttons_and_the_stick() {
         ),
         (device(SOCKET, 0, [0; 2]), EventError::Unsupported),
         (
-            device(DevicePath::CONSOLE, 0, [0; 2]),
-            EventError::Unsupported,
+            device(DevicePath::CONSOLE, 1 << 17, [0; 2]),
+            EventError::Refused,
         ),
     ] {
         assert_eq!(event(&mut session, kind), Err(error));
@@ -738,9 +738,20 @@ fn a_state_continues_the_run_it_was_saved_in() {
 
 /// The boot ROM is a program of our own.
 #[test]
-fn only_a_console_with_a_boot_rom_has_a_reset_button() {
+fn both_boot_paths_have_a_reset_button() {
     let mut without = session();
-    assert_eq!(without.reset(ResetKind::Soft), Err(EventError::Refused));
+    assert_eq!(without.controls(DevicePath::CONSOLE), Some(&CONSOLE));
+    let press = device(DevicePath::CONSOLE, 1 << 16, [0; 2]);
+    event(&mut without, press).unwrap();
+    assert_eq!(
+        without.device_state(DevicePath::CONSOLE).unwrap().actions,
+        1 << 16
+    );
+    without.reset(ResetKind::Soft).unwrap();
+    assert_eq!(
+        without.device_state(DevicePath::CONSOLE).unwrap().actions,
+        0
+    );
     run(&mut without);
     without.reset(ResetKind::PowerOn).unwrap();
     assert_eq!(without.cut().edge, 0);

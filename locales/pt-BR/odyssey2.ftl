@@ -158,3 +158,14 @@ debug-odyssey2-write-value = Valor
 debug-odyssey2-write-from = Instrução
 # Context: Odyssey² debugger, page of the picture and the writes to the video chip, after a write that had no effect, because the chip locks the registers of what it is showing. Room: ~32 characters.
 debug-odyssey2-write-ignored = Ignorada: objeto exibido é travado
+
+## Cartridge speech ROM.
+
+# Context: Name of the slot for a cartridge's own serial speech ROM on the game's page (group library-attached) and inside launch-failure text. Room: ~24 characters.
+library-slot-odyssey2-speech = ROM de voz
+# Context: Launch-failure reason: a cartridge with The Voice enabled needs its own speech ROM, which is not attached. $slot names the slot, $role is its technical role id, $bytes is the expected length, $sha1 the expected digest. Room: a paragraph.
+error-odyssey2-speech-missing = Este cartucho precisa de uma { $slot } ({ $role }) de { $bytes } bytes com SHA-1 { $sha1 } quando The Voice está ativado. Escolha-a na página do jogo ou desative The Voice.
+# Context: Launch-failure reason: the speech ROM attached to an Odyssey² cartridge does not match the expected image. $slot names the slot, $role is its technical role id, $bytes and $sha1 are the expected length and digest, $found and $found_sha1 those of the attached file. Room: a paragraph.
+error-odyssey2-speech-wrong = O arquivo anexado para { $slot } ({ $role }) tem { $found } bytes e SHA-1 { $found_sha1 }. São necessários { $bytes } bytes com SHA-1 { $sha1 }. Escolha a imagem correta na página do jogo.
+# Context: Launch-failure reason: the chosen speech ROM file is empty or larger than the 32 KiB serial speech window; $size is the size in bytes as plain digits. Room: a paragraph.
+error-odyssey2-speech-size = Este arquivo tem { $size } bytes, que não é um tamanho válido para uma ROM de voz de cartucho de Odyssey².
