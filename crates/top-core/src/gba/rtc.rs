@@ -35,7 +35,7 @@ const GBA_OPTIONS: Options = Options {
 };
 
 /// The `GBAK 1` scalar record of an RTC-fitted Game Pak.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
 pub struct GbaRtc {
     #[id(1)]
     chip: S3511a,
@@ -48,17 +48,6 @@ pub struct GbaRtc {
     /// Whether CS is currently driven high (SIO reads low when deselected).
     #[id(4)]
     cs_high: bool,
-}
-
-impl Default for GbaRtc {
-    fn default() -> Self {
-        Self {
-            chip: S3511a::default(),
-            last_edge: 0,
-            int_low: false,
-            cs_high: false,
-        }
-    }
 }
 
 impl GbaRtc {
