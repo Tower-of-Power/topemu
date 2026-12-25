@@ -37,9 +37,6 @@ use super::a2600::{CART_RAM, RAM, ROM};
 
 /// The spaces in table order.
 const SPACES: [AddressSpace; 3] = [RAM, ROM, CART_RAM];
-const RAM_TABLE: usize = 0;
-const ROM_TABLE: usize = 1;
-const CART_RAM_TABLE: usize = 2;
 
 /// A position in the journal, to return to on a rewind.
 #[derive(Clone, Copy, Debug, Default)]
@@ -51,8 +48,7 @@ pub(crate) struct Mark {
 pub(crate) struct Cdl {
     config: CdlConfig,
     epoch: u64,
-    tables: [Vec<CdlFlags>; 3],
-    spaces: [AddressSpace; 3],
+    tables: Vec<(u8, AddressSpace, Vec<CdlFlags>)>,
     ram_code_writes: u64,
     committed_writes: u64,
     /// Table, offset and previous flags of every byte changed since the last commit.
@@ -71,11 +67,29 @@ impl Cdl {
         lengths: [usize; 3],
         epoch: u64,
     ) -> Self {
+        Self::with_backings(
+            config,
+            [BACKING_RIOT_RAM, BACKING_ROM, BACKING_CART_RAM]
+                .into_iter()
+                .zip(spaces)
+                .zip(lengths)
+                .map(|((backing, space), len)| (backing, space, len)),
+            epoch,
+        )
+    }
+
+    pub(crate) fn with_backings(
+        config: CdlConfig,
+        spaces: impl IntoIterator<Item = (u8, AddressSpace, usize)>,
+        epoch: u64,
+    ) -> Self {
         Self {
             config,
             epoch,
-            tables: lengths.map(|len| vec![CdlFlags::NONE; len]),
-            spaces,
+            tables: spaces
+                .into_iter()
+                .map(|(backing, space, len)| (backing, space, vec![CdlFlags::NONE; len]))
+                .collect(),
             ram_code_writes: 0,
             committed_writes: 0,
             journal: Vec::new(),
@@ -94,7 +108,7 @@ impl Cdl {
 
     /// Drop every flag and start a new epoch.
     pub(crate) fn clear(&mut self, epoch: u64) {
-        for table in &mut self.tables {
+        for (_, _, table) in &mut self.tables {
             table.fill(CdlFlags::NONE);
         }
         self.ram_code_writes = 0;
@@ -114,7 +128,7 @@ impl Cdl {
     pub(crate) fn rewind(&mut self, mark: Mark) {
         while self.journal.len() > mark.journal {
             let (table, offset, old) = self.journal.pop().expect("journal is longer than the mark");
-            self.tables[usize::from(table)][offset as usize] = old;
+            self.tables[usize::from(table)].2[offset as usize] = old;
         }
         self.ram_code_writes = mark.ram_code_writes;
     }
@@ -135,24 +149,22 @@ impl Cdl {
 
     /// The table and offset of a byte, if the logger covers it.
     fn place(&self, backing: CycleBacking) -> Option<(usize, usize)> {
-        let table = match backing.space {
-            BACKING_RIOT_RAM => RAM_TABLE,
-            BACKING_ROM => ROM_TABLE,
-            BACKING_CART_RAM => CART_RAM_TABLE,
-            _ => return None,
-        };
+        let table = self
+            .tables
+            .iter()
+            .position(|&(id, _, _)| id == backing.space)?;
         let offset = usize::try_from(backing.offset).ok()?;
-        (offset < self.tables[table].len()).then_some((table, offset))
+        (offset < self.tables[table].2.len()).then_some((table, offset))
     }
 
     fn set(&mut self, table: usize, offset: usize, flags: CdlFlags) {
-        let slot = &mut self.tables[table][offset];
+        let slot = &mut self.tables[table].2[offset];
         let old = *slot;
         let new = old | flags;
         if new != old {
             *slot = new;
             self.journal.push((
-                u8::try_from(table).expect("three tables"),
+                u8::try_from(table).expect("backing IDs fit in a byte"),
                 u32::try_from(offset).expect("table offsets fit in 32 bits"),
                 old,
             ));
@@ -184,8 +196,8 @@ impl Cdl {
             return;
         }
         let mut flags = CdlFlags::DATA_WRITE;
-        if table != ROM_TABLE
-            && self.tables[table][offset].intersects(CdlFlags::CODE | CdlFlags::OPERAND)
+        if backing.is_some_and(|backing| backing.space != BACKING_ROM)
+            && self.tables[table].2[offset].intersects(CdlFlags::CODE | CdlFlags::OPERAND)
         {
             flags |= CdlFlags::MODIFIED_CODE;
             self.ram_code_writes = self.ram_code_writes.saturating_add(1);
@@ -199,14 +211,14 @@ impl Cdl {
         offset: u64,
         len: usize,
     ) -> Result<Vec<CdlFlags>, DebugError> {
-        let index = self
-            .spaces
+        let (_, _, bytes) = self
+            .tables
             .iter()
-            .position(|&s| s == space)
+            .find(|&&(_, id, _)| id == space)
             .ok_or(DebugError::InvalidTarget)?;
         let start = usize::try_from(offset).map_err(|_| DebugError::InvalidTarget)?;
         let end = start.checked_add(len).ok_or(DebugError::InvalidTarget)?;
-        self.tables[index]
+        bytes
             .get(start..end)
             .map(<[CdlFlags]>::to_vec)
             .ok_or(DebugError::InvalidTarget)
@@ -218,11 +230,10 @@ impl Cdl {
             epoch: self.epoch,
             ram_code_writes: self.ram_code_writes,
             spaces: self
-                .spaces
+                .tables
                 .iter()
-                .zip(&self.tables)
-                .filter(|(_, table)| !table.is_empty())
-                .map(|(&space, table)| summarize(space, table))
+                .filter(|(_, _, table)| !table.is_empty())
+                .map(|(_, space, table)| summarize(*space, table))
                 .collect(),
         }
     }

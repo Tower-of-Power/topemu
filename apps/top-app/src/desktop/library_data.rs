@@ -322,6 +322,35 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
+    pub(super) fn refresh_tdo_title(&mut self) {
+        let Some(game) = self
+            .game
+            .as_mut()
+            .filter(|game| game.is_tdo() && !game.no_disc)
+        else {
+            return;
+        };
+        let Some(source) = game.locator.file() else {
+            return;
+        };
+        let title = game
+            .diagnostic_media
+            .content_sha1_bytes()
+            .and_then(|sha1| {
+                self.shell
+                    .library
+                    .database_by_system_sha1(games_index::TDO, sha1)
+            })
+            .and_then(|record| record.title.clone())
+            .unwrap_or_else(|| source.title());
+        if let Some(disc) = &mut game.cd
+            && let Some(label) = disc.reading.titles.first_mut()
+        {
+            label.clone_from(&title);
+        }
+        game.title = title;
+    }
+
     pub(super) fn poll_library_data(&mut self) -> bool {
         if std::mem::take(&mut self.library_data.pending) {
             self.library_data.hashes = None;
@@ -392,6 +421,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             self.publish_library();
         }
         if root_changed || indexes_changed {
+            self.refresh_tdo_title();
             self.refresh_tdo_index_cheats();
         }
         root_changed || indexes_changed || hashes_changed

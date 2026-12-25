@@ -32,6 +32,30 @@ option-gamecom-palette = Cores da tela
 option-gamecom-palette-lcd = Como a tela real
 # Context: Game.com screen colors: plain grays without a tint. Room: ~28 characters.
 option-gamecom-palette-grey = Cinza
+# Context: Name of a control of the Game.com: the direction pad, up. Room: ~28 characters.
+control-gamecom-up = Cima
+# Context: Name of a control of the Game.com: the direction pad, down. Room: ~28 characters.
+control-gamecom-down = Baixo
+# Context: Name of a control of the Game.com: the direction pad, left. Room: ~28 characters.
+control-gamecom-left = Esquerda
+# Context: Name of a control of the Game.com: the direction pad, right. Room: ~28 characters.
+control-gamecom-right = Direita
+# Context: Name of a control of the Game.com: the A button; keep the letter. Room: ~28 characters.
+control-gamecom-a = A
+# Context: Name of a control of the Game.com: the B button; keep the letter. Room: ~28 characters.
+control-gamecom-b = B
+# Context: Name of a control of the Game.com: the C button; keep the letter. Room: ~28 characters.
+control-gamecom-c = C
+# Context: Name of a control of the Game.com: the D button; keep the letter. Room: ~28 characters.
+control-gamecom-d = D
+# Context: Name of a control of the Game.com: the key printed Menu. Room: ~28 characters.
+control-gamecom-menu = Menu
+# Context: Name of a control of the Game.com: the key printed Pause. Room: ~28 characters.
+control-gamecom-pause = Pausa
+# Context: Name of a control of the Game.com: the key printed Sound, which sets the volume. Room: ~28 characters.
+control-gamecom-sound = Som
+# Context: Name of a control of the Game.com: the key printed Power. Room: ~28 characters.
+control-gamecom-power = Liga/desliga
 
 ## Second cartridge slot.
 
