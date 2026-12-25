@@ -174,6 +174,31 @@ fn a_restored_run_is_the_same_run() {
     }
 }
 
+/// The turns of an idle loop that a run leaves out change nothing: runs that
+/// are too short to leave one out come to the same state.
+#[test]
+fn an_idle_loop_ends_in_the_same_state() {
+    let mut program = Program::default();
+    program.wait_for_the_timer();
+    // From a clock in the loop, over several interrupts.
+    let (start, clock, clocks) = (MILLISECOND, 2_856, 3_000);
+    let mut whole = system(&program);
+    run_to(&mut whole, start);
+    let mut cut = system(&program);
+    run_to(&mut cut, start);
+    let compare = |system: &System<N64>| system.machine().cpu().cp0.compare;
+    let before = compare(&whole);
+    let mut waits = false;
+    for step in 1..=clocks {
+        run_to(&mut cut, start + step * clock);
+        waits |= cut.machine().cpu().idle_turns() != 0;
+    }
+    assert!(waits, "the processor never comes to the loop");
+    run_to(&mut whole, start + clocks * clock);
+    assert!(compare(&whole).wrapping_sub(before) >= 4 * 251);
+    assert_eq!(hash(&mut whole), hash(&mut cut));
+}
+
 /// Runs a field and checks its form.
 fn run_field(system: &mut System<N64>, lines: usize, length: u64) {
     let start = system.cut();

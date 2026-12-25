@@ -104,12 +104,13 @@ impl N64 {
 fn execute<X: Exec>(machine: &mut Machine, exec: &mut Execution<'_, X>, sink: &mut impl FrameSink) {
     let target = exec.target();
     machine.picture.wanted = sink.wants_pixels();
-    machine.run(target, |machine, unit, tick| {
-        if unit == Unit::Processor {
-            exec.count(|counters| counters.masters[usize::from(CPU)].steps += 1);
+    machine.run(target, |machine, unit, tick, parts| match unit {
+        Unit::Processor => {
+            exec.count(|counters| counters.masters[usize::from(CPU)].steps += parts);
             exec.note_commit(CPU, tick);
         }
-        machine.picture.deliver(sink);
+        Unit::Video | Unit::Audio => machine.picture.deliver(sink),
+        _ => {}
     });
     machine.picture.deliver(sink);
     machine.picture.wanted = false;
