@@ -872,10 +872,10 @@ impl RuntimeSession for top_session::SnesSession {
     }
 
     fn snes_rtc_write(&mut self, force: bool) -> Option<(u64, Vec<u8>)> {
-        let (record, generation) = self.rtc_write(force)?;
+        let write = self.rtc_write(crate::snes::rtc_host_epoch(), force)?;
         Some((
-            generation,
-            crate::snes::rtc_image(record, crate::snes::rtc_host_epoch()),
+            write.generation,
+            crate::snes::rtc_image(write.record, write.stamp),
         ))
     }
 

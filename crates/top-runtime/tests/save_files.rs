@@ -308,7 +308,8 @@ fn the_clock_file_of_the_game_boy_advance_reads_back() {
 #[test]
 fn the_clock_files_of_the_super_nintendo_read_back() {
     use top_core::snes::RtcPersistRecord;
-    use top_runtime::snes::{RtcBootPolicy, RtcChipKind, persisted_rtc_boot};
+    use top_host_api::clock::{ClockChoice, HostInstant};
+    use top_runtime::snes::{RtcBootPolicy, RtcChipKind, start_rtc};
 
     for (chip, tag) in [(RtcChipKind::EpsonRtc4513, 0), (RtcChipKind::SharpSrtc, 1)] {
         let mut nibbles = [0; 16];
@@ -318,7 +319,11 @@ fn the_clock_files_of_the_super_nintendo_read_back() {
         file.extend_from_slice(&nibbles);
         file.extend_from_slice(&0x1234_u16.to_be_bytes());
         file.extend_from_slice(&1_700_000_000_u64.to_be_bytes());
-        let boot = persisted_rtc_boot(chip, Some(&file), 1_700_000_060).unwrap();
+        let now = ClockChoice::Host(HostInstant {
+            utc: 1_700_000_060,
+            offset_seconds: 0,
+        });
+        let start = start_rtc(chip, Some(&file), now).unwrap();
         let expected = RtcBootPolicy::ExplicitSeed {
             record: RtcPersistRecord {
                 version: 1,
@@ -328,7 +333,7 @@ fn the_clock_files_of_the_super_nintendo_read_back() {
             },
             offline_elapsed_secs: 60,
         };
-        assert_eq!(boot, expected);
+        assert_eq!(start.boot, expected);
     }
 }
 

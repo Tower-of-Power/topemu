@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Synthetic integration fixtures for `crates/top-snes/src/chips/bsx_st.rs`
 //! §Fixture list (BS-X MCC latch & priority, PSRAM & Town SRAM, Type 1 flash
-//! modes & erase, offline receiver & UTC clock, irregular cuts, boot selection
+//! modes & erase, offline receiver & clock, irregular cuts, boot selection
 //! & broadcast catalog, and composition identity / rejection). Zero retail ROM
 //! or firmware bytes.
 
@@ -12,12 +12,15 @@ use sha2::{Digest, Sha256};
 use top_cart::snes::{
     BSX_BASE_JP_REV1, BSX_BASE_JP_REV1_ROLE_ID, BSX_FLASH_BLOCK_BYTES, BSX_FLASH_BYTES,
     BSX_PSRAM_BYTES, BSX_REQ_ZELDA_AST, BSX_TOWN_SRAM_BYTES, BsxBaseRomError, BsxBaseRomInput,
-    BsxBootProfile, BsxBroadcastStatus, BsxCatalogEntry, BsxClockSeed, BsxDirectEntry,
-    BsxDurableFlash, BsxExecutionTarget, BsxPackInput, BsxPackKind, BsxPackMapMode, Mapper,
-    SlotMediaRole, parse_bsx_pack_header, slot_media_role,
+    BsxBootProfile, BsxBroadcastStatus, BsxCatalogEntry, BsxDirectEntry, BsxDurableFlash,
+    BsxExecutionTarget, BsxPackInput, BsxPackKind, BsxPackMapMode, Mapper, SlotMediaRole,
+    parse_bsx_pack_header, slot_media_role,
 };
 use top_state::file::Directory;
-use top_time::Time;
+use top_time::{
+    Time,
+    civil::{Civil, CivilTime},
+};
 
 use crate::{
     System,
@@ -37,7 +40,7 @@ struct SynthOpts<'a> {
     pack: BsxPackInput<'a>,
     receiver: bool,
     boot: BsxBootProfile,
-    seed: BsxClockSeed,
+    now: CivilTime,
     catalog: &'a [BsxCatalogEntry],
     power: PowerOnPolicy,
 }
@@ -49,15 +52,28 @@ impl Default for SynthOpts<'_> {
             pack: BsxPackInput::Empty,
             receiver: false,
             boot: BsxBootProfile::Town,
-            seed: fixed_seed(),
+            now: fixed_date(),
             catalog: &[],
             power: PowerOnPolicy::Zeroed,
         }
     }
 }
 
-fn fixed_seed() -> BsxClockSeed {
-    BsxClockSeed::from_utc(1995, 4, 23, 18, 30, 45).unwrap()
+fn date(year: u16, month: u8, day: u8, hour: u8, minute: u8, second: u8) -> CivilTime {
+    CivilTime::from_civil(&Civil {
+        year,
+        month,
+        day,
+        weekday: 0,
+        hour,
+        minute,
+        second,
+    })
+    .unwrap()
+}
+
+fn fixed_date() -> CivilTime {
+    date(1995, 4, 23, 18, 30, 45)
 }
 
 fn make_synth_pack(
@@ -115,7 +131,7 @@ fn boot_synth(base_bytes: &[u8], opts: SynthOpts<'_>) -> Result<System<Snes>, Bo
             pack: opts.pack,
             receiver: opts.receiver,
             boot: opts.boot,
-            clock_seed: opts.seed,
+            now: opts.now,
             catalog: opts.catalog,
         },
         opts.power,
@@ -626,12 +642,12 @@ fn bsx_receiver_expansion_port_shared_regs_and_absent_channel() {
 #[test]
 fn bsx_receiver_clock_rollover_and_mid_reply_restore() {
     let base = snes_bsx_synthetic_base_rom(&[0xDB], 0x8000, 0xA4);
-    let rollover_seed = BsxClockSeed::from_utc(2000, 2, 28, 23, 59, 59).unwrap();
+    let rollover = date(2000, 2, 28, 23, 59, 59);
     let mut sys = boot_synth(
         &base,
         SynthOpts {
             receiver: true,
-            seed: rollover_seed,
+            now: rollover,
             ..SynthOpts::default()
         },
     )
@@ -676,19 +692,14 @@ fn bsx_receiver_clock_rollover_and_mid_reply_restore() {
     let mut packet = [0u8; 22];
     packet[..11].copy_from_slice(&first);
     packet[11..].copy_from_slice(&direct_tail);
-    assert_eq!(
-        packet,
-        snes_bsx_format_clock_packet(rollover_seed, tick, false)
-    );
+    assert_eq!(packet, snes_bsx_format_clock_packet(rollover, tick, false));
     assert_eq!(&packet[..10], &[0, 0, 0, 0, 0x10, 1, 1, 0, 0, 0]);
     assert_eq!(&packet[10..18], &[59, 59, 23, 2, 28, 2, 0xD0, 0x07]);
     assert_eq!(&packet[18..22], &[0; 4]);
 
-    let leap_day = snes_bsx_format_clock_packet(rollover_seed, 21_477_273, false);
+    let leap_day = snes_bsx_format_clock_packet(rollover, 21_477_273, false);
     assert_eq!(&leap_day[10..18], &[0, 0, 0, 3, 29, 2, 0xD0, 0x07]);
-    let march_1 = BsxClockSeed {
-        utc_seconds: rollover_seed.utc_seconds + 86_401,
-    };
+    let march_1 = CivilTime::new(rollover.seconds() + 86_401).unwrap();
     assert_eq!(
         &snes_bsx_format_clock_packet(march_1, 0, false)[10..18],
         &[0, 0, 0, 4, 1, 3, 0xD0, 0x07]
@@ -721,7 +732,7 @@ fn bsx_irregular_cuts_match_uninterrupted_execution() {
             &base,
             SynthOpts {
                 receiver: true,
-                seed: fixed_seed(),
+                now: fixed_date(),
                 ..SynthOpts::default()
             },
         )
@@ -761,7 +772,7 @@ fn bsx_irregular_cuts_match_uninterrupted_execution() {
     assert_eq!(uninterrupted.snes_memory(Memory::Wram)[0x0100], 0x90);
     assert_eq!(
         &uninterrupted.snes_memory(Memory::Wram)[0x0101..0x0117],
-        &snes_bsx_format_clock_packet(fixed_seed(), 22_000, false)
+        &snes_bsx_format_clock_packet(fixed_date(), 22_000, false)
     );
     assert_eq!(uninterrupted.snes_bsx_town_sram().unwrap()[0], 0x33);
     assert_eq!(uninterrupted.snes_bsx_scalars(), cut_run.snes_bsx_scalars());
@@ -1007,8 +1018,6 @@ fn bsx_snapshot_identity_rejects_composition_changes() {
                 source: &flash_pack,
                 durable: None,
             },
-            receiver: true,
-            seed: BsxClockSeed::from_utc(1996, 1, 1, 0, 0, 0).unwrap(),
             ..SynthOpts::default()
         },
     ] {
@@ -1025,4 +1034,30 @@ fn bsx_snapshot_identity_rejects_composition_changes() {
         );
         assert_eq!(other.cut(), initial_cut);
     }
+
+    // Without the receiver a machine has no block for the date.
+    let mut without = boot_synth(&base, SynthOpts::default()).unwrap();
+    assert!(without.with_machine(|m| m.bsx.as_ref().unwrap().clock.is_none()));
+
+    // The date of the start is no identity, and the state brings its own.
+    let mut later = boot_synth(
+        &base,
+        SynthOpts {
+            pack: BsxPackInput::FlashType1 {
+                source: &flash_pack,
+                durable: None,
+            },
+            receiver: true,
+            now: date(1996, 1, 1, 0, 0, 0),
+            ..SynthOpts::default()
+        },
+    )
+    .unwrap();
+    let start =
+        |sys: &mut System<Snes>| sys.with_machine(|m| m.bsx.as_ref().unwrap().clock_start());
+    assert_ne!(start(&mut later), fixed_date());
+    later
+        .load_snes_file(&file[..len], &mut scratch, &mut Directory::new(entries))
+        .unwrap();
+    assert_eq!(start(&mut later), fixed_date());
 }

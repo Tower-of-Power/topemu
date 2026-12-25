@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: MPL-2.0
+# Project-authored synthetic data-movement vectors (C-5, #3278).
+
+case dm_move_byte_neg
+group data-move
+confidence official
+note M68000PM p.4-116
+kernel move AABBCCDD 00000080 b 001F AABBCC80 0018
+
+case dm_move_word_zero
+group data-move
+confidence official
+note M68000PM p.4-116
+kernel move AABBCCDD 00000000 w 000F AABB0000 0004
+
+case dm_move_long_pos
+group data-move
+confidence official
+note M68000PM p.4-116
+kernel move 11112222 12345678 l 001F 12345678 0010
+
+case dm_movea_word_sign_ext
+group data-move
+confidence official
+note M68000PM p.4-114
+kernel movea 00008000 w FFFF8000
+
+case dm_moveq_neg
+group data-move
+confidence official
+note M68000PM p.4-131
+kernel moveq FF 0007 FFFFFFFF 0008
+
+case dm_clr_word
+group data-move
+confidence official
+note M68000PM p.4-69
+kernel clr DEADBEEF w 001F DEAD0000 0014
+
+case dm_swap_neg
+group data-move
+confidence official
+note M68000PM p.4-184
+kernel swap 12348000 0017 80001234 0018
+
+case dm_ext_w_neg
+group data-move
+confidence official
+note M68000PM p.4-103
+kernel ext_w ABCD0080 0017 ABCDFF80 0018
+
+case dm_ext_l_pos
+group data-move
+confidence official
+note M68000PM p.4-103
+kernel ext_l FFFF7FFF 000F 00007FFF 0000
+
+case dm_extb_l_neg
+group data-move
+confidence official
+note M68000PM p.4-104
+kernel extb_l 12345680 0017 FFFFFF80 0018
