@@ -78,9 +78,7 @@ use core::num::{NonZeroU8, NonZeroU64};
 use top_core::nes::prelude::*;
 use top_core::{
     Inspect, Observer, Play, Rewind, RuleMatch, RunOutcome, System,
-    nes::{
-        Nes, NesConfig, NesFaultProbe, NesFrameRun, NesFrameSteps, NesMachine, NesPowerOnError,
-    },
+    nes::{Nes, NesConfig, NesFaultProbe, NesFrameRun, NesFrameSteps, NesMachine, NesPowerOnError},
 };
 use top_host_api::{DebugError, EventError, FieldInfo, RuleId, StateError, Time};
 
