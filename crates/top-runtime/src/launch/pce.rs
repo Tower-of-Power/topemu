@@ -1,17 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The row of a PC Engine `HuCard` or CD-ROM² console in the manifest of a
-//! movie, and the console built from it (ADR-0042 §2.4, "The manifest is also
-//! the recipe").
-//!
-//! `LaserActive` NEC PAC sessions return `None` from [`replay_law`] and
-//! [`console`] until `LaserDisc` side metadata and host video decoding are
-//! specified in the manifest.
+//! The row of a PC Engine `HuCard`, CD-ROM² or `LaserActive` NEC PAC console
+//! in the manifest of a movie, and the console built from it (ADR-0042 §2.4,
+//! "The manifest is also the recipe").
 //!
 //! | Part | Content |
 //! | --- | --- |
-//! | `media` `hucard` | `HuCard`: CPU-order headerless ROM, by SHA-256 and byte length |
-//! | `media` `disc` | CD-ROM²: ordered discs in tray-slot order, by fingerprint and normalized length |
-//! | `firmware` `firmware` | CD-ROM²: CPU-order headerless boot firmware, by SHA-256 and byte length |
+//! | `media` `hucard` | `HuCard`, or optional slot `HuCard` on NEC PAC: CPU-order headerless ROM, by SHA-256 and byte length |
+//! | `media` `disc` | CD-ROM² (and NEC PAC booting CD media): ordered discs in tray-slot order, by fingerprint and normalized length |
+//! | `media` `ld_side` | NEC PAC booting `LaserDisc` media: ordered sides from [`crate::launch::ld`] (shared with Mega LD) |
+//! | `firmware` `firmware` | CD-ROM² / NEC PAC: CPU-order headerless boot firmware, by SHA-256 and byte length |
 //! | `durable` `bram` | optional cold-start Tennokoe 2 or CD backup RAM image |
 //! | `durable` `tennokoe_bank` | optional cold-start Tennokoe Bank RAM image |
 //! | `durable` `memory_base` | optional cold-start Memory Base 128 image |
@@ -23,32 +20,37 @@
 //! | `boot` `accessories` | 1 byte bitfield: bit 0 Tennokoe 2, bit 1 Memory Base 128 |
 //! | `boot` `boot_seed` | big-endian `u64` |
 //! | `boot` `switches` | absent at default, else `[turbo_i, turbo_ii, avenue3, avenue6]` |
-//! | `boot` `cd_unit` | CD-ROM² only, 1 byte: `1` IFU-30, `2` `TurboGrafx`-CD, `3` Super CD, `4` Duo |
-//! | `boot` `cd_firmware_role` | CD-ROM² only, 1 byte: `FirmwareRole` discriminant (`1..=12`) |
+//! | `boot` `cd_unit` | CD-ROM² / NEC PAC, 1 byte: `1` IFU-30, `2` `TurboGrafx`-CD, `3` Super CD, `4` Duo |
+//! | `boot` `cd_firmware_role` | CD-ROM² / NEC PAC, 1 byte: `FirmwareRole` discriminant (`1..=12` CD-ROM², `13` NEC PAC) |
+//! | `boot` `ld_video` | NEC PAC only, 1 byte: `0` video decoder absent, `1` video decoder present |
 //!
 //! Presentation options (`pce.viewport`, `pce.run_ahead`, `pce.lcd`) are
 //! listed as non-binding entries and do not constrain replay.
-use std::{fmt, num::NonZeroU64};
+use std::{fmt, num::NonZeroU64, sync::Arc};
 
 use sha2::{Digest as _, Sha256};
+use top_content::mmi::{self, LdSystem, MmiSet};
 use top_core::{
     CdMedia,
     pce::{
         PceAccessories, PceBase, PceController, PceDevice, PceError, PceMapper, PcePad3Switch,
         PcePad6Mode, PceProfile, PceRegion, PceRevision, PceSaveStore, PceTurbo,
         cd::{CdBoard, CdBoot, CdUnit, FirmwareRole},
+        ld::{LdBoot, LdBootMedia},
     },
 };
-use top_session::{PcePadSwitches, PceSession};
+use top_session::{PcePadSwitches, PceSession, pce::PceLdVideo};
 use top_workbench::{
     BenchMovie, Console as Row, DigestScheme, DurableImage, Manifest, Medium, ReplayLaw,
     SeatManifest,
 };
 
+use super::ld;
+pub use super::ld::LD_SIDE;
 use crate::movie::{self, BadManifest, Mismatch};
 
-/// Names in the manifest of a PC Engine `HuCard` or CD-ROM². They are part of
-/// the movie format.
+/// Names in the manifest of a PC Engine `HuCard`, CD-ROM² or `LaserActive` NEC
+/// PAC. They are part of the movie format.
 pub const HUCARD: &str = "hucard";
 pub const DISC: &str = "disc";
 pub const FIRMWARE: &str = "firmware";
@@ -65,6 +67,7 @@ pub const BOOT_SEED: &str = "boot_seed";
 pub const SWITCHES: &str = "switches";
 pub const CD_UNIT: &str = "cd_unit";
 pub const CD_FIRMWARE_ROLE: &str = "cd_firmware_role";
+pub const LD_VIDEO: &str = "ld_video";
 
 const BRAM_LEN: usize = PceSaveStore::Bram.byte_len();
 
@@ -82,6 +85,21 @@ pub struct PceCdMedia<'a> {
     pub firmware: &'a [u8],
     /// The discs in tray-slot order.
     pub discs: &'a [CdMedia],
+}
+
+/// The files the host supplies to replay a `LaserActive` NEC PAC movie.
+///
+/// The decoded [`MmiSet`] is required so the sides and the composite video
+/// decoder come from one source. Bare `LdBootMedia` without video is not
+/// accepted for replay.
+#[derive(Clone)]
+pub struct PceLdMedia<'a> {
+    /// The headerless NEC PAC boot firmware image.
+    pub firmware: &'a [u8],
+    /// The admitted MMI set supplying both `LaserDisc` sides and video frames.
+    pub mmi: Arc<MmiSet>,
+    /// Optional CPU-order linear `HuCard` in the PAC's slot.
+    pub hucard: Option<&'a [u8]>,
 }
 
 #[derive(Debug)]
@@ -111,9 +129,6 @@ impl fmt::Display for ReplayLaunchError {
 impl std::error::Error for ReplayLaunchError {}
 
 pub(crate) fn replay_law(session: &PceSession) -> Option<ReplayLaw> {
-    if session.is_ld() {
-        return None;
-    }
     Some(ReplayLaw {
         core: "pce".into(),
         profile: "exact".into(),
@@ -123,10 +138,20 @@ pub(crate) fn replay_law(session: &PceSession) -> Option<ReplayLaw> {
     })
 }
 
+fn cd_disc_media(discs: &[([u8; 32], u64)]) -> Vec<Medium> {
+    discs
+        .iter()
+        .copied()
+        .map(|(digest, size)| Medium {
+            role: DISC.into(),
+            scheme: DigestScheme::Fingerprint,
+            digest,
+            size,
+        })
+        .collect()
+}
+
 pub(crate) fn console(session: &PceSession) -> Option<Row> {
-    if session.is_ld() {
-        return None;
-    }
     let profile = session.profile();
     let accessories = session.accessories();
     let switches = session.pad_switches();
@@ -150,17 +175,24 @@ pub(crate) fn console(session: &PceSession) -> Option<Row> {
             CD_FIRMWARE_ROLE.into(),
             vec![encode_cd_firmware_role(board.firmware)],
         ));
-        let media = session
-            .cd_discs()
-            .iter()
-            .copied()
-            .map(|(digest, size)| Medium {
-                role: DISC.into(),
-                scheme: DigestScheme::Fingerprint,
+        let mut media = if session.is_ld() {
+            boot.push((LD_VIDEO.into(), vec![u8::from(session.ld_has_video())]));
+            if session.ld_sides().is_empty() {
+                cd_disc_media(session.cd_discs())
+            } else {
+                ld::side_media(session.ld_sides())
+            }
+        } else {
+            cd_disc_media(session.cd_discs())
+        };
+        if let Some((digest, size)) = session.ld_hucard_identity() {
+            media.push(Medium {
+                role: HUCARD.into(),
+                scheme: DigestScheme::Sha256,
                 digest,
                 size,
-            })
-            .collect();
+            });
+        }
         let firmware = vec![Medium {
             role: FIRMWARE.into(),
             scheme: DigestScheme::Sha256,
@@ -589,6 +621,19 @@ pub fn from_cd_movie(
     from_cd_manifest(single_seat(movie)?, media)
 }
 
+/// Power on the `LaserActive` NEC PAC console that `movie` was made on, once
+/// its manifest agrees with itself. See [`from_ld_manifest`].
+///
+/// # Errors
+/// Refuses a movie without a manifest or of several machines, a damaged
+/// manifest, and whatever [`from_ld_manifest`] refuses.
+pub fn from_ld_movie(
+    movie: &BenchMovie,
+    media: PceLdMedia<'_>,
+) -> Result<PceSession, ReplayLaunchError> {
+    from_ld_manifest(single_seat(movie)?, media)
+}
+
 /// Power on the `HuCard` console that `row` describes.
 ///
 /// The caller has checked the row with [`movie::check_digests`].
@@ -605,6 +650,7 @@ pub fn from_manifest(
     };
     if boot_entry(console, CD_UNIT).is_some()
         || boot_entry(console, CD_FIRMWARE_ROLE).is_some()
+        || boot_entry(console, LD_VIDEO).is_some()
         || !console.firmware.is_empty()
     {
         return Err(ReplayLaunchError::Unsupported);
@@ -632,6 +678,9 @@ pub fn from_cd_manifest(
     let [console] = &row.consoles[..] else {
         return Err(ReplayLaunchError::Unsupported);
     };
+    if boot_entry(console, LD_VIDEO).is_some() {
+        return Err(ReplayLaunchError::Unsupported);
+    }
     let unit = boot_entry(console, CD_UNIT)
         .and_then(decode_cd_unit)
         .ok_or(ReplayLaunchError::Unsupported)?;
@@ -661,6 +710,96 @@ pub fn from_cd_manifest(
     )
     .map_err(ReplayLaunchError::Start)?;
     finish_launch(session, row, images, bram.is_some(), switches)
+}
+
+/// Power on the `LaserActive` NEC PAC console that `row` describes from an
+/// admitted [`MmiSet`].
+///
+/// The caller has checked the row with [`movie::check_digests`].
+///
+/// # Errors
+/// Refuses rows of another shape, rows recorded without video (when
+/// `ld_video` is `0`), CD-only rows (no bare `LdBootMedia` replay without
+/// video), mismatched MMI sets, media or saves the console refuses, and a
+/// console that is not the movie's in the end, naming the first difference.
+pub fn from_ld_manifest(
+    row: &SeatManifest,
+    media: PceLdMedia<'_>,
+) -> Result<PceSession, ReplayLaunchError> {
+    ld_manifest_with(row, media, PceSession::boot_ld)
+}
+
+#[cfg(test)]
+pub(crate) fn from_ld_movie_authored(
+    region: top_core::pce::ld::NecPacRegion,
+    movie: &BenchMovie,
+    media: PceLdMedia<'_>,
+) -> Result<PceSession, ReplayLaunchError> {
+    let row = single_seat(movie)?;
+    ld_manifest_with(row, media, |boot, accessories, instance, video| {
+        PceSession::from_authored_ld(region, boot, accessories, instance, video)
+    })
+}
+
+fn ld_manifest_with(
+    row: &SeatManifest,
+    media: PceLdMedia<'_>,
+    boot_session: impl FnOnce(
+        LdBoot<'_>,
+        PceAccessories,
+        NonZeroU64,
+        Option<PceLdVideo>,
+    ) -> Result<PceSession, PceError>,
+) -> Result<PceSession, ReplayLaunchError> {
+    let [console] = &row.consoles[..] else {
+        return Err(ReplayLaunchError::Unsupported);
+    };
+    if boot_entry(console, CD_UNIT) != Some(&[encode_cd_unit(CdUnit::Duo)])
+        || boot_entry(console, CD_FIRMWARE_ROLE)
+            != Some(&[encode_cd_firmware_role(FirmwareRole::NecPac)])
+    {
+        return Err(ReplayLaunchError::Unsupported);
+    }
+    match boot_entry(console, LD_VIDEO) {
+        Some([1]) => {}
+        Some([0]) => {
+            return Err(ReplayLaunchError::Mismatch(Mismatch::Boot(LD_VIDEO.into())));
+        }
+        _ => return Err(ReplayLaunchError::Unsupported),
+    }
+    let has_side = console.media.iter().any(|medium| medium.role == LD_SIDE);
+    let has_disc = console.media.iter().any(|medium| medium.role == DISC);
+    if !has_side || has_disc {
+        return Err(ReplayLaunchError::Unsupported);
+    }
+    if media.mmi.system == LdSystem::MegaLd
+        || media
+            .mmi
+            .sides()
+            .iter()
+            .any(|side| side.video.dimensions() != (910, 525))
+    {
+        return Err(ReplayLaunchError::Start(PceError::LdMediaInvalid));
+    }
+    let (_profile, accessories, switches) = decode_console_common(console)?;
+    let images = decode_durable_images(console)?;
+    let video = Arc::clone(&media.mmi);
+    let video: PceLdVideo = Arc::new(move |slot, index| {
+        let side = video.sides().get(usize::from(slot))?;
+        Some(mmi::decode(side, index).ok()?.pixels.into())
+    });
+    let session = boot_session(
+        LdBoot {
+            firmware: Some(media.firmware),
+            hucard: media.hucard,
+            media: LdBootMedia::LaserDisc(ld::sides_from_mmi(&media.mmi).into_boxed_slice()),
+        },
+        accessories,
+        NonZeroU64::MIN,
+        Some(video),
+    )
+    .map_err(ReplayLaunchError::Start)?;
+    finish_launch(session, row, images, false, switches)
 }
 
 #[cfg(test)]
@@ -939,24 +1078,117 @@ mod tests {
         ));
     }
 
+    fn synth_mmi(system: &str) -> (tempfile::TempDir, Arc<MmiSet>) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nec-pac-manifest.mmi");
+        let mut spec = top_mmi_synth::MmiSpec::two_side_reversed_cav_clv();
+        system.clone_into(&mut spec.system);
+        top_mmi_synth::write_mmi_to_path(&path, &spec).unwrap();
+        let set = Arc::new(MmiSet::open(&path, dir.path()).unwrap());
+        (dir, set)
+    }
+
+    fn ld_manifest_stub(has_video: bool, with_disc: bool) -> SeatManifest {
+        let bytes = rom(0);
+        let mut hucard = PceSession::boot(PceProfile::default(), &bytes, NonZeroU64::MIN).unwrap();
+        let mut stub = row(&mut hucard);
+        let console = &mut stub.consoles[0];
+        console.media = if with_disc {
+            vec![Medium {
+                role: DISC.into(),
+                scheme: DigestScheme::Fingerprint,
+                digest: [1; 32],
+                size: 100,
+            }]
+        } else {
+            vec![Medium {
+                role: LD_SIDE.into(),
+                scheme: DigestScheme::Fingerprint,
+                digest: [2; 32],
+                size: 200,
+            }]
+        };
+        console.firmware = vec![Medium {
+            role: FIRMWARE.into(),
+            scheme: DigestScheme::Sha256,
+            digest: [3; 32],
+            size: top_core::pce::ld::NEC_PAC_BIOS_LEN as u64,
+        }];
+        console
+            .boot
+            .push((CD_UNIT.into(), vec![encode_cd_unit(CdUnit::Duo)]));
+        console.boot.push((
+            CD_FIRMWARE_ROLE.into(),
+            vec![encode_cd_firmware_role(FirmwareRole::NecPac)],
+        ));
+        console
+            .boot
+            .push((LD_VIDEO.into(), vec![u8::from(has_video)]));
+        stub
+    }
+
     #[test]
-    fn ld_session_reports_no_manifest() {
+    fn ld_manifest_rejects_missing_video_cd_rows_and_cross_launch() {
         let firmware = vec![0; top_core::pce::ld::NEC_PAC_BIOS_LEN];
-        let ld = PceSession::boot_ld(
-            top_core::pce::ld::LdBoot {
-                firmware: Some(&firmware),
-                hucard: None,
-                media: top_core::pce::ld::LdBootMedia::Cd(Box::new([synthetic_disc(1)])),
-            },
-            PceAccessories::default(),
-            NonZeroU64::MIN,
-            None,
-        );
-        // Synthetic zeroed firmware is rejected by identify_nec_pac; verify
-        // NecPac role rejection in the manifest decoder directly.
-        assert!(ld.is_err());
+        let (_dir, ldrom2) = synth_mmi("LDROM2");
+        let media = PceLdMedia {
+            firmware: &firmware,
+            mmi: ldrom2,
+            hucard: None,
+        };
+
+        // CD launcher refuses NecPac role discriminant (13) and ld_video rows.
         assert!(
             decode_cd_firmware_role(&[encode_cd_firmware_role(FirmwareRole::NecPac)]).is_none()
         );
+        let ld_row = ld_manifest_stub(true, false);
+        assert!(matches!(
+            from_cd_manifest(
+                &ld_row,
+                PceCdMedia {
+                    firmware: &firmware,
+                    discs: &[synthetic_disc(1)],
+                },
+            ),
+            Err(ReplayLaunchError::Unsupported)
+        ));
+        assert!(matches!(
+            from_manifest(&ld_row, PceMedia { rom: &firmware }),
+            Err(ReplayLaunchError::Unsupported)
+        ));
+
+        // LD launcher refuses a recording made without video when given an MmiSet.
+        let no_video = ld_manifest_stub(false, false);
+        assert!(matches!(
+            from_ld_manifest(&no_video, media.clone()),
+            Err(ReplayLaunchError::Mismatch(Mismatch::Boot(key))) if key == LD_VIDEO
+        ));
+
+        // LD launcher refuses CD-only rows (no bare LdBootMedia replay without video).
+        let cd_row = ld_manifest_stub(true, true);
+        assert!(matches!(
+            from_ld_manifest(&cd_row, media.clone()),
+            Err(ReplayLaunchError::Unsupported)
+        ));
+
+        // Mega LD MMI sets are rejected for the NEC PAC.
+        let (_mega_dir, mega_ld) = synth_mmi("MegaLD");
+        assert!(matches!(
+            from_ld_manifest(
+                &ld_row,
+                PceLdMedia {
+                    firmware: &firmware,
+                    mmi: mega_ld,
+                    hucard: None,
+                },
+            ),
+            Err(ReplayLaunchError::Start(PceError::LdMediaInvalid))
+        ));
+
+        // Synthetic zeroed firmware is rejected by identify_nec_pac.
+        assert!(matches!(
+            from_ld_manifest(&ld_row, media),
+            Err(ReplayLaunchError::Start(PceError::LdFirmwareInvalid))
+        ));
     }
 }

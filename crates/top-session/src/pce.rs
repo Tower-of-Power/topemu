@@ -21,11 +21,13 @@ use core::num::{NonZeroU8, NonZeroU64};
 use sha2::{Digest, Sha256};
 use top_cheats::{DecodeError, Memory, Patches, apply_ram, pce_wram_offset};
 use top_core::{
-    CdMedia, Inspect, Observer, Play, ProfiledPlay, Rewind, RuleMatch, Slot, System,
+    CdMedia, FrameSource as _, Inspect, LdFormat, LdSide, Observer, Play, ProfiledPlay, Rewind,
+    RuleMatch, Slot, System,
     pce::{
         Machine, Pce, PceAccessories, PceButtons, PceController, PceDevice, PceDeviceInput,
         PceError, PceHostInput, PcePad3Switch, PcePad6Mode, PceProfile, PceTurbo,
         cd::{CdBoard, CdBoot, FirmwareRole},
+        ld::LdBootMedia,
         prelude::*,
     },
 };
@@ -158,6 +160,9 @@ pub struct PceSession {
     rom: Option<([u8; 32], u64)>,
     cd_firmware: Option<([u8; 32], u64)>,
     cd_discs: Vec<([u8; 32], u64)>,
+    ld_sides: Vec<([u8; 32], u64)>,
+    ld_hucard: Option<([u8; 32], u64)>,
+    ld_has_video: bool,
     pending_tray: Option<(Time, bool, Option<u8>)>,
     save_confirmable: Option<Time>,
     capture: Option<Capture>,
@@ -248,9 +253,40 @@ impl PceSession {
         instance: NonZeroU64,
         video: Option<PceLdVideo>,
     ) -> Result<Self, PceError> {
-        let mut session = Self::from_system(System::new_pce_ld(boot, accessories, instance)?, None);
+        let meta = LdMeta::of(&boot, video.is_some());
+        let system = System::new_pce_ld(boot, accessories, instance)?;
+        Ok(Self::finish_ld(system, meta, video))
+    }
+
+    /// Construct a `LaserActive` NEC PAC session with synthetic firmware for
+    /// tests. Retail construction via [`Self::boot_ld`] always requires a
+    /// recognized NEC PAC firmware digest.
+    ///
+    /// # Errors
+    /// Refuses missing firmware, invalid media, or incompatible hardware.
+    #[cfg(feature = "pac-test-fixtures")]
+    #[doc(hidden)]
+    pub fn from_authored_ld(
+        region: top_core::pce::ld::NecPacRegion,
+        boot: top_core::pce::ld::LdBoot<'_>,
+        accessories: PceAccessories,
+        instance: NonZeroU64,
+        video: Option<PceLdVideo>,
+    ) -> Result<Self, PceError> {
+        let meta = LdMeta::of(&boot, video.is_some());
+        let system = System::new_pce_ld_authored(region, boot, accessories, instance)?;
+        Ok(Self::finish_ld(system, meta, video))
+    }
+
+    fn finish_ld(system: System<Pce>, meta: LdMeta, video: Option<PceLdVideo>) -> Self {
+        let mut session = Self::from_system(system, None);
+        session.cd_firmware = meta.firmware;
+        session.cd_discs = meta.cd_discs;
+        session.ld_sides = meta.ld_sides;
+        session.ld_hucard = meta.hucard;
+        session.ld_has_video = meta.has_video;
         session.ld_video = video;
-        Ok(session)
+        session
     }
 
     fn from_system(system: System<Pce>, rom: Option<([u8; 32], u64)>) -> Self {
@@ -267,6 +303,9 @@ impl PceSession {
             rom,
             cd_firmware: None,
             cd_discs: Vec::new(),
+            ld_sides: Vec::new(),
+            ld_hucard: None,
+            ld_has_video: false,
             pending_tray: None,
             save_confirmable: None,
             lineage: Arc::new(()),
@@ -367,6 +406,26 @@ impl PceSession {
     #[must_use]
     pub fn cd_discs(&self) -> &[([u8; 32], u64)] {
         &self.cd_discs
+    }
+
+    /// Ordered `(digest, byte_len)` pairs of the `LaserDisc` sides passed to
+    /// `boot_ld`, in boot order.
+    #[must_use]
+    pub fn ld_sides(&self) -> &[([u8; 32], u64)] {
+        &self.ld_sides
+    }
+
+    /// SHA-256 digest and byte length of an optional `HuCard` fitted in the
+    /// `LaserActive` NEC PAC slot.
+    #[must_use]
+    pub const fn ld_hucard_identity(&self) -> Option<([u8; 32], u64)> {
+        self.ld_hucard
+    }
+
+    /// Whether a host `LaserDisc` video decoder was supplied to `boot_ld`.
+    #[must_use]
+    pub const fn ld_has_video(&self) -> bool {
+        self.ld_has_video
     }
 
     /// SHA-256 digest and byte length of the `HuCard` image passed to boot.
@@ -1251,7 +1310,12 @@ impl MediaControl for PceSession {
     }
 
     fn image_count(&self) -> u32 {
-        u32::try_from(self.cd_discs.len()).unwrap_or(u32::MAX)
+        let count = if self.ld_sides.is_empty() {
+            self.cd_discs.len()
+        } else {
+            self.ld_sides.len()
+        };
+        u32::try_from(count).unwrap_or(u32::MAX)
     }
 
     fn image_index(&self) -> u32 {
@@ -1328,6 +1392,72 @@ fn cd_medium_identity(media: &CdMedia) -> Option<([u8; 32], u64)> {
         h.finalize().into()
     });
     Some((hash, u64::from(lead_out) * (2352 + 96)))
+}
+
+struct LdMeta {
+    firmware: Option<([u8; 32], u64)>,
+    hucard: Option<([u8; 32], u64)>,
+    ld_sides: Vec<([u8; 32], u64)>,
+    cd_discs: Vec<([u8; 32], u64)>,
+    has_video: bool,
+}
+
+impl LdMeta {
+    fn of(boot: &top_core::pce::ld::LdBoot<'_>, has_video: bool) -> Self {
+        let firmware = boot
+            .firmware
+            .map(|fw| (Sha256::digest(fw).into(), fw.len() as u64));
+        let hucard = boot
+            .hucard
+            .map(|rom| (Sha256::digest(rom).into(), rom.len() as u64));
+        let (ld_sides, cd_discs) = match &boot.media {
+            LdBootMedia::LaserDisc(sides) => {
+                (sides.iter().map(ld_side_identity).collect(), Vec::new())
+            }
+            LdBootMedia::Cd(discs) => (
+                Vec::new(),
+                discs
+                    .iter()
+                    .map(cd_medium_identity)
+                    .collect::<Option<Vec<_>>>()
+                    .unwrap_or_default(),
+            ),
+        };
+        Self {
+            firmware,
+            hucard,
+            ld_sides,
+            cd_discs,
+            has_video,
+        }
+    }
+}
+
+/// Single-side identity matching `top_laseractive::manifest_digest(&[side])`
+/// and `Parameters::install_ld` without reaching past `top-core`'s re-exports.
+fn ld_side_identity(side: &LdSide) -> ([u8; 32], u64) {
+    let mut hash = Sha256::new();
+    let mut field = |bytes: &[u8]| {
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+    };
+    field(b"mld-manifest-v1");
+    field(&1u64.to_le_bytes());
+    field(&side.sequence.to_le_bytes());
+    field(&side.side.to_le_bytes());
+    field(&[u8::from(side.format == LdFormat::Clv)]);
+    field(&side.regions.lead_in.to_le_bytes());
+    field(&side.regions.active.to_le_bytes());
+    field(&side.regions.lead_out.to_le_bytes());
+    field(&side.identity);
+    field(&side.digital.identity());
+    field(&side.digital.media_digest());
+    field(&side.analog.identity());
+    field(&side.analog.media_digest());
+    field(&side.video_identity);
+    field(&side.vbi.digest());
+    let size = u64::from(side.digital.lead_out()) * (2352 + 96);
+    (hash.finalize().into(), size)
 }
 
 impl MemoryMap for PceSession {
