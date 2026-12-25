@@ -1177,7 +1177,7 @@ fn sensor_events_reach_a_rumble_board_and_report_a_level() {
         session.levels(),
         Some(
             &[Level::Rumble {
-                port: 0,
+                at: DevicePath::port(0),
                 motor: RumbleMotor::Strong,
                 strength: 0,
             }][..]
