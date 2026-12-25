@@ -17,7 +17,7 @@ use top_content::{
     },
     odyssey2,
 };
-pub use top_core::odyssey2::{Board, Key, Model};
+pub use top_core::odyssey2::{Board, CARTRIDGE_SPEECH_LEN, CARTRIDGE_SPEECH_MAX_LEN, Key, Model};
 use top_core::odyssey2::{Cartridge, LaunchError, SpeechRomLength};
 use top_host_api::{
     CoreSession, EnhancementClass, HostEvent, HostEventKind, OptionCategory, OptionDef, OptionValue,

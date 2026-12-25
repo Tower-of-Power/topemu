@@ -25,6 +25,7 @@ use format::{Group, parse_vectors};
 
 const CORE_VECTORS: &str = include_str!("vectors/core.vec");
 const ARITH_VECTORS: &str = include_str!("vectors/arith.vec");
+const BCD_VECTORS: &str = include_str!("vectors/bcd.vec");
 const BIT_BF_VECTORS: &str = include_str!("vectors/bit_bf.vec");
 const DATA_MOVE_VECTORS: &str = include_str!("vectors/data_move.vec");
 const LOGIC_VECTORS: &str = include_str!("vectors/logic.vec");
@@ -134,6 +135,16 @@ fn bcd_and_bitfield_kernel_vectors_pass() {
     assert!(!bcd_cases.is_empty());
     assert!(!bf_cases.is_empty());
     for case in bcd_cases.iter().chain(&bf_cases) {
+        runner::run_kernel_case(case);
+    }
+}
+
+#[test]
+fn bcd_edge_vectors_pass() {
+    let cases = parse_vectors(BCD_VECTORS).expect("bcd.vec must parse cleanly");
+    assert!(!cases.is_empty());
+    for case in &cases {
+        assert_eq!(case.group, Group::Bcd);
         runner::run_kernel_case(case);
     }
 }
