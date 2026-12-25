@@ -4,9 +4,12 @@
 
 use std::{fmt, num::NonZeroU64, path::Path};
 
-use top_content::snes::{
-    SnesContentError, SnesLoadOptions, SnesLoaderKind, SnesResolvedContent, resolve_snes_bytes,
-    resolve_snes_file,
+use top_content::{
+    Family,
+    snes::{
+        SnesContentError, SnesLoadOptions, SnesLoaderKind, SnesResolvedContent, resolve_snes_bytes,
+        resolve_snes_file,
+    },
 };
 pub use top_core::snes::{
     Board, BootMode, IplRequest, RtcBootPolicy, RtcChipKind, SGB1_BIOS_V10, SGB1_BIOS_V11,
@@ -18,10 +21,26 @@ use top_core::{
     gb::BootSource,
     snes::{RtcPersistRecord, cart::Mapper},
 };
-use top_host_api::clock::{CivilTime, ClockChoice, ClockOrigin, resolve};
+use top_host_api::{
+    OptionCategory, OptionDef,
+    clock::{CivilTime, ClockChoice, ClockOrigin, resolve},
+};
 use top_session::{
     SnesBoot, SnesBootError, SnesPeripheral, SnesSession, SnesSgbBoot, SnesXbandBoot,
 };
+
+use crate::family::clock_start_option;
+
+/// How the clock of the cartridge starts (`host`, `fixed`).
+pub const SNES_RTC_KEY: &str = "snes.rtc";
+
+/// The settings of the session, and the start of the clock.
+#[must_use]
+pub fn option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
+    let (categories, mut rows) = top_session::snes_option_schema();
+    rows.push(clock_start_option(SNES_RTC_KEY, Family::Snes));
+    (categories, rows)
+}
 
 /// Parameters for launching a resolved SNES cartridge into a [`SnesSession`].
 #[derive(Clone, Debug)]

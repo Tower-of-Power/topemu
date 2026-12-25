@@ -117,14 +117,20 @@ fn cli_play_matches_exact_at_seeded_cuts() {
                 }
                 for frame in report["frames"].as_array().unwrap() {
                     for window in frame["windows"].as_array().unwrap() {
-                        // With the SH pair held, only cartridge arbitration
-                        // can publish a finite X floor.
-                        let causes = if window["x"].is_null() {
-                            0
-                        } else {
+                        // With the SH pair held, only cartridge arbitration and
+                        // the 32X VDP / receiver raster calendar publish a
+                        // finite X floor.
+                        let allowed = u64::from(
                             top_core::measurement::Bound::CART
-                        };
-                        assert_eq!(window["x_causes"], causes);
+                                | top_core::measurement::Bound::DEVICE,
+                        );
+                        let causes = window["x_causes"].as_u64().unwrap();
+                        if window["x"].is_null() {
+                            assert_eq!(causes, 0);
+                        } else {
+                            assert_ne!(causes, 0);
+                            assert_eq!(causes & !allowed, 0, "x_causes={causes:#x}");
+                        }
                     }
                 }
             }

@@ -681,6 +681,9 @@ impl CoreSession for NativeSession<MdCd> {
             HostEventKind::Reset(ResetKind::Soft) => {
                 self.system.submit_soft_reset(at).map_err(event_error)?;
                 self.staging.swap_movie = None;
+                if let Some(debug) = &mut self.staging.debug {
+                    debug.clear_search();
+                }
                 Ok(())
             }
             HostEventKind::Option { key, value }

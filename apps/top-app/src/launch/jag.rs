@@ -396,7 +396,20 @@ fn direct_files(
     })
 }
 
-fn board_status(name: &str, detail: &str, profile: ExecutionProfile) -> BoardStatus {
+fn cartridge_board_source(config: &Config, key: &str, resolution: FamilyResolution) -> BoardSource {
+    if option(config, key, CARTRIDGE_BOARD_KEY).is_some() {
+        BoardSource::Explicit
+    } else {
+        super::system_status(resolution).source
+    }
+}
+
+fn board_status(
+    name: &str,
+    detail: &str,
+    profile: ExecutionProfile,
+    source: BoardSource,
+) -> BoardStatus {
     let execution = match profile {
         ExecutionProfile::Exact => t!("option-jag-execution-profile-exact"),
         ExecutionProfile::Play => t!("option-jag-execution-profile-play"),
@@ -404,7 +417,7 @@ fn board_status(name: &str, detail: &str, profile: ExecutionProfile) -> BoardSta
     BoardStatus {
         short: format!("{name} · {execution}"),
         full: format!("{detail} · {execution}"),
-        source: BoardSource::Explicit,
+        source,
         sms_profile: None,
     }
 }
@@ -1078,6 +1091,7 @@ struct Staging {
     sideload: Option<Sideload>,
     save_paths: [PathBuf; 3],
     discs: Arc<[CdMedia]>,
+    board_source: BoardSource,
 }
 
 fn staged(config: &Config, folders: &Folders, staging: Staging) -> Result<Staged, Refusal> {
@@ -1091,6 +1105,7 @@ fn staged(config: &Config, folders: &Folders, staging: Staging) -> Result<Staged
         sideload,
         save_paths,
         discs,
+        board_source,
     } = staging;
     let standard = region(config, &key);
     let full = t!(
@@ -1130,7 +1145,7 @@ fn staged(config: &Config, folders: &Folders, staging: Staging) -> Result<Staged
         locator: source.into(),
         key,
         files,
-        board: board_status(&name, &full, machine_options.execution),
+        board: board_status(&name, &full, machine_options.execution, board_source),
         svp_cartridge_boot: false,
         family: top_content::Family::Jaguar,
         disc_targets: Vec::new(),
@@ -1250,6 +1265,7 @@ pub(super) fn stage_cartridge(
         saves.join("jag-cd-butch2-memory-track-absent.srm"),
     ];
     debug_assert_eq!(resolution.family, top_content::Family::Jaguar);
+    let board_source = cartridge_board_source(config, &key, resolution);
     staged(
         config,
         folders,
@@ -1263,6 +1279,7 @@ pub(super) fn stage_cartridge(
             sideload,
             save_paths,
             discs: Arc::from([]),
+            board_source,
         },
     )
 }
@@ -1310,6 +1327,7 @@ pub(super) fn stage_disc(
             sideload: None,
             save_paths,
             discs,
+            board_source: BoardSource::Detected,
         },
     )
 }
@@ -1528,6 +1546,7 @@ impl Args {
                 &name,
                 &format!("{name} · {}", region.to_ascii_uppercase()),
                 self.machine_options.execution,
+                BoardSource::Explicit,
             ),
             svp_cartridge_boot: false,
             family: top_content::Family::Jaguar,
@@ -1974,6 +1993,62 @@ mod tests {
             )
         );
         assert_eq!(status("demo.j64", &vec![0; 0x10_0000]).1, Some(128));
+    }
+
+    #[test]
+    fn board_source_follows_how_the_board_was_resolved() {
+        let header = FamilyResolution {
+            family: top_content::Family::Jaguar,
+            provenance: top_content::FamilyProvenance::Header,
+            conflicting_hints: false,
+        };
+        let explicit = FamilyResolution {
+            family: top_content::Family::Jaguar,
+            provenance: top_content::FamilyProvenance::Explicit,
+            conflicting_hints: false,
+        };
+        let mut config = Config::default();
+        assert_eq!(
+            cartridge_board_source(&config, "game", header),
+            BoardSource::Header
+        );
+        assert_eq!(
+            cartridge_board_source(&config, "game", explicit),
+            BoardSource::Explicit
+        );
+        config
+            .game_options
+            .entry("game".into())
+            .or_default()
+            .insert(CARTRIDGE_BOARD_KEY.into(), "gamedrive".into());
+        assert_eq!(
+            cartridge_board_source(&config, "game", header),
+            BoardSource::Explicit
+        );
+        assert_eq!(
+            cartridge_board_source(&config, "other", header),
+            BoardSource::Header
+        );
+        assert_eq!(
+            board_status(
+                "Jaguar",
+                "Jaguar",
+                ExecutionProfile::Exact,
+                BoardSource::Detected
+            )
+            .source,
+            BoardSource::Detected
+        );
+        assert_eq!(
+            board_status(
+                "Jaguar",
+                "Jaguar",
+                ExecutionProfile::Exact,
+                BoardSource::Explicit
+            )
+            .source,
+            BoardSource::Explicit
+        );
     }
 
     #[test]

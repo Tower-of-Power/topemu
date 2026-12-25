@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-//! What a declared family tells the desktop without a session (ADR-0064 §2.5).
+//! What a declared family tells a host, and how it starts (ADR-0064 §2.5).
+//!
+//! One file for each family holds its answers, its start, and what the core
+//! thread needs from its session. `crate::start` has the types of a start.
 //!
 //! The mapping page for all games reads [`FamilyRuntime::ports`], because no
 //! session is open there to ask (ADR-0065 §11, ADR-0067 K9). The page of saves
@@ -15,13 +18,16 @@
 //!    page then shows its declared controls.
 //! 4. A family with save media calls [`check_saves`] on its list in a test, and
 //!    [`check_unit_slots`] if units go in and out.
+//! 5. A family that answers [`FamilyRuntime::prepare`] has no launch code in a
+//!    host. The older ones here are still started by the desktop itself.
 
-use std::{collections::BTreeSet, ptr};
+use std::{collections::BTreeSet, io, ptr};
 
 use top_content::Family;
 use top_host_api::{
-    DeviceControls, DeviceKeys, DevicePath, PortSet, SaveDecl, SaveId,
-    clock::{ClockChoice, ClockDecl, ClockKind},
+    DeviceControls, DeviceKeys, DevicePath, EnhancementClass, OptionDef, OptionValue, PortSet,
+    SaveDecl, SaveId,
+    clock::{CivilTime, ClockChoice, ClockDecl, ClockKind},
     controls::ControlSpec,
     saves::{SaveForm, SaveOwner},
 };
@@ -33,6 +39,7 @@ use crate::{
     input::{Declares, HostSource},
     launch::{gb, gba},
     ngp_desktop, save_names, snes,
+    start::{FamilyStart, Medium, StartError, StartRequest},
 };
 
 mod a5200;
@@ -46,11 +53,10 @@ mod odyssey;
 mod psx;
 mod vb;
 
-pub(crate) use gamecom::SAVES as GAMECOM_SAVES;
 pub(crate) use psx::{CARD as PSX_CARD, SAVES as PSX_SAVES, SLOTS as PSX_SLOTS};
 pub(crate) use vb::SAVES as VB_SAVES;
 
-/// The families that answer here. The others keep the mapping page they have.
+/// The families that answer here.
 pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[
     (Family::Atari5200, &a5200::Atari5200),
     (Family::Atari8Bit, &a8::Atari8Bit),
@@ -64,8 +70,22 @@ pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[
     (Family::VirtualBoy, &vb::VirtualBoy),
 ];
 
+/// The answers of a family, if it has any.
+#[must_use]
+pub fn of(family: Family) -> Option<&'static dyn FamilyRuntime> {
+    let row = FAMILIES.iter().find(|(row, _)| *row == family);
+    row.map(|(_, runtime)| *runtime)
+}
+
+/// The family's answers when it starts through [`FamilyRuntime::prepare`].
+#[must_use]
+pub fn starting(family: Family) -> Option<&'static dyn FamilyRuntime> {
+    of(family).filter(|runtime| runtime.starts())
+}
+
 pub trait FamilyRuntime: Sync {
-    /// The devices each port takes, the console's own controls included.
+    /// The devices each port takes, the console's own controls included. An
+    /// empty list is a family with a mapping page from before this trait.
     fn ports(&self) -> &'static [PortDecl];
 
     /// Every clock that its machines can have (ADR-0069 §8). A clock that some
@@ -139,6 +159,35 @@ pub trait FamilyRuntime: Sync {
         Err(UnitFileError::Unsupported)
     }
 
+    /// Settings of the family, in English and without a page.
+    fn options(&self) -> Vec<OptionDef> {
+        Vec::new()
+    }
+
+    /// Whether the family answers [`Self::prepare`]. The rest of the list is
+    /// here for its ports, and the desktop starts it with code of its own.
+    fn starts(&self) -> bool {
+        false
+    }
+
+    /// Whether a medium can go in the place `role` of some model. It reads the
+    /// medium alone, so a host can ask before it starts anything.
+    ///
+    /// # Errors
+    /// Says what is wrong with the medium.
+    fn check_medium(&self, _role: &str, _medium: &Medium) -> Result<(), StartError> {
+        Ok(())
+    }
+
+    /// Read the settings, the firmware and the content, and check them. Starts
+    /// nothing.
+    ///
+    /// # Errors
+    /// Says what keeps the content from starting.
+    fn prepare(&self, _start: &StartRequest<'_>) -> Result<Box<dyn FamilyStart>, StartError> {
+        Err(StartError::Start(io::ErrorKind::Unsupported.into()))
+    }
+
     /// Some of its devices have no declaration yet, and their ports keep the
     /// controls from before (ADR-0065 §5).
     fn keeps_older_controls(&self) -> bool {
@@ -150,7 +199,9 @@ impl dyn FamilyRuntime {
     /// How the input of its games is read.
     #[must_use]
     pub fn declares(&self) -> Declares {
-        if self.keeps_older_controls() {
+        if self.ports().is_empty() {
+            Declares::Nothing
+        } else if self.keeps_older_controls() {
             Declares::Mixed
         } else {
             Declares::Everything
@@ -161,8 +212,7 @@ impl dyn FamilyRuntime {
 /// The entry of a family in [`FAMILIES`].
 #[must_use]
 pub fn runtime(family: Family) -> Option<&'static dyn FamilyRuntime> {
-    let (_, runtime) = FAMILIES.iter().find(|(listed, _)| *listed == family)?;
-    Some(*runtime)
+    of(family)
 }
 
 /// The clocks of a family. Every caller comes through here, whether the family
@@ -176,6 +226,45 @@ pub fn clocks(family: Family) -> &'static [ClockDecl] {
         .iter()
         .find(|(listed, _)| *listed == family)
         .map_or(&[], |(_, clocks)| clocks)
+}
+
+/// The date where the option "fixed" starts the clock of a family.
+#[must_use]
+pub fn fixed_clock(family: Family) -> Option<CivilTime> {
+    clocks(family).iter().find_map(|clock| match clock.kind {
+        ClockKind::Date { fixed } => Some(fixed),
+        ClockKind::Counter => None,
+    })
+}
+
+/// The option under `key` that says how the clock of a family starts, for its
+/// list of options. It acts at the next start (ADR-0069 §8).
+///
+/// # Panics
+/// Panics for a family whose clock has no date to start from.
+#[must_use]
+pub fn clock_start_option(key: &str, family: Family) -> OptionDef {
+    let fixed = fixed_clock(family).expect("a clock with a date").civil();
+    let value = |key: &str, label: String| OptionValue {
+        key: key.into(),
+        label,
+    };
+    OptionDef {
+        key: key.into(),
+        label: "Clock start time".into(),
+        description: "Host time continues the saved clock by the time that passed. Fixed starts on the same date every time and stores nothing.".into(),
+        category: Some("general".into()),
+        values: vec![
+            value("host", "Host time".into()),
+            value(
+                "fixed",
+                format!("Fixed ({:04}-{:02}-{:02})", fixed.year, fixed.month, fixed.day),
+            ),
+        ],
+        default: "host".into(),
+        takes_effect_on_load: true,
+        enhancement: Some(EnhancementClass::Configuration),
+    }
 }
 
 /// The clocks of the families that have no row in [`FAMILIES`] yet. A family

@@ -1119,13 +1119,13 @@ option-gba-clock-auto = Automático
 option-gba-clock-on = Presente
 # Context: Game Boy Advance cartridge clock choice: the cartridge has no clock. Room: ~24 characters.
 option-gba-clock-off = Ausente
-# Context: Game Boy Advance General tab, the time the cartridge clock starts from. Room: ~24 characters.
-option-gba-rtc = Hora inicial del reloj
+# Context: General tab of a system with a clock, the time its clock starts from. Room: ~24 characters.
+option-clock-start = Hora inicial del reloj
     .help = La hora del equipo adelanta el reloj guardado según el tiempo transcurrido. Fija empieza siempre en la misma fecha y no guarda nada.
-# Context: Game Boy Advance clock start choice: the computer's time. Room: ~28 characters.
-option-gba-rtc-host = Hora del equipo
-# Context: Game Boy Advance clock start choice: a fixed date. Room: ~28 characters.
-option-gba-rtc-fixed = Fija (2000-01-01)
+# Context: Clock start choice: the computer's time. Room: ~28 characters.
+option-clock-start-host = Hora del equipo
+# Context: Clock start choice: a fixed date; $date is that date, such as 2000-01-01. Room: ~28 characters.
+option-clock-start-fixed = Fija ({ $date })
 # Context: Game Boy Advance General tab, emulator log ports for homebrew developers. Room: ~24 characters.
 option-gba-log-ports = Registro de depuración
     .help = Añade los puertos de registro de mGBA y no$gba, que la consola no tiene; los mensajes aparecen en la consola del depurador. El juego debe reiniciarse para usarlo.
