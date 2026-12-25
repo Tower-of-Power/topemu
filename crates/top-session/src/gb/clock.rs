@@ -161,6 +161,36 @@ impl CartClock {
         Ok(clock)
     }
 
+    /// Start the clock of a cartridge from a recorded [`ClockStart`] without
+    /// calling [`resolve`] (playback, ADR-0069 K7).
+    ///
+    /// # Errors
+    /// Refuses a machine that has run or a cartridge whose clock rejects the
+    /// start.
+    pub(crate) fn from_record(
+        seat: &mut impl CartSeat,
+        start: ClockStart,
+    ) -> Result<Self, CartError> {
+        let config = seat.cart().ok_or(CartError::InvalidImportCut)?.config();
+        if !config.mapper.has_rtc_clock() {
+            return Ok(Self::default());
+        }
+        if start.source != ClockSource::Host {
+            seat.set_date(start.now)?;
+            if start.source == ClockSource::Fixed
+                && let Some(generation) = seat.cart().and_then(GbCart::dirty_generation)
+            {
+                seat.confirm(generation);
+            }
+        } else if let Some(away) = start.away(CLOCK_ROLE) {
+            seat.advance(away)?;
+        }
+        Ok(Self {
+            start: Some(start),
+            ..Self::default()
+        })
+    }
+
     /// The start record. `None` for a cartridge without a clock.
     #[must_use]
     pub const fn record(&self) -> Option<&ClockStart> {

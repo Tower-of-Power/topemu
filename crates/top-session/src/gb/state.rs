@@ -213,7 +213,6 @@ impl GbSession {
         self.saves.detach();
         self.rewind = None;
         self.barcode_rewind.clear();
-        self.movie = None;
         self.gate.invalidate_cold_boot();
         self.restored();
     }
@@ -301,7 +300,6 @@ impl GbSession {
                 .gb_restore_barcode_boy(&state)
                 .map_err(positional_error)?;
         }
-        self.movie = None;
         self.gate.invalidate_cold_boot();
         self.restored();
         // The restored cart compares its battery data with the last queued image.

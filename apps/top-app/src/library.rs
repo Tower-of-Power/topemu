@@ -1259,19 +1259,6 @@ const A78_CONSOLE: [(Button, &str); 3] = [
     (Button::X, "Reset"),
 ];
 
-/// An Atari 5200 port: the stick, its two fire buttons, Start and Pause. The
-/// rest of the keypad has fixed keys and the on-screen keypad.
-const A52_ROWS: [(Button, &str); 8] = [
-    SMS_ROWS[0],
-    SMS_ROWS[1],
-    SMS_ROWS[2],
-    SMS_ROWS[3],
-    (Button::B, "Lower fire"),
-    (Button::A, "Upper fire"),
-    (Button::Start, "Start"),
-    (Button::Select, "Pause"),
-];
-
 /// A Jaguar port: the D-pad, the three fire buttons as they sit on the pad,
 /// Option and Pause. The twelve keypad keys are on the keypad device rows.
 const JAG_ROWS: [(Button, &str); 9] = [
@@ -1421,7 +1408,6 @@ pub(crate) fn binding_section(
         Layout::NeoGeoCd | Layout::NeoGeo => NGCD_ROWS.as_slice(),
         Layout::Atari2600 => A26_ROWS.as_slice(),
         Layout::Atari7800 => A78_ROWS.as_slice(),
-        Layout::Atari5200 => A52_ROWS.as_slice(),
         Layout::Jaguar => JAG_ROWS.as_slice(),
         Layout::NeoGeoPocket => NGP_ROWS.as_slice(),
         Layout::GameBoy => GB_ROWS.as_slice(),
@@ -1488,7 +1474,6 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
             | Layout::Snes
             | Layout::Libretro
             | Layout::Nes
-            | Layout::Atari5200
             | Layout::Jaguar
             | Layout::Odyssey2
             | Layout::PcFx,
@@ -1499,7 +1484,6 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
             | Layout::Snes
             | Layout::Libretro
             | Layout::Nes
-            | Layout::Atari5200
             | Layout::Jaguar
             | Layout::Odyssey2
             | Layout::PcFx,
@@ -1685,7 +1669,6 @@ where
                     .get(index)
                     .map(|key| (*key).into()),
                 Layout::GameGear
-                | Layout::Atari5200
                 | Layout::NeoGeoCd
                 | Layout::NeoGeo
                 | Layout::NeoGeoPocket

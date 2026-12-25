@@ -10,7 +10,7 @@ use top_host_api::controls::{Hint, Rest};
 use top_runtime::{
     Command, PortStatus,
     input::{
-        StickCalibration, Sticks, calibration_key,
+        AxisSource, StickCalibration, Sticks, calibration_key,
         edit::{Adjustment, adjust, adjustment, has_analog, middle, reading, reverse, stick},
         stays,
     },
@@ -400,24 +400,82 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
+    /// The first stick that plays a port of the running game, or the left one of
+    /// the controller with the port's number.
+    pub(in crate::desktop) fn port_stick(&self, path: DevicePath) -> (u8, Side) {
+        self.running_sources()
+            .into_iter()
+            .filter(|(at, _)| *at == path)
+            .find_map(|(_, rows)| rows.iter().find_map(|row| stick(row)))
+            .unwrap_or((u8::try_from(path.port).unwrap_or(0), Side::Left))
+    }
+
+    /// Where a stick is now, as the controller says it.
+    pub(in crate::desktop) fn raw_stick(&self, stick: (u8, Side)) -> [i16; 2] {
+        raw(&self.input.clone().raw_sticks(), stick)
+    }
+
+    /// Whether the mouse moves a control of the running game.
+    pub(in crate::desktop) fn declared_mouse(&self) -> bool {
+        self.running_sources()
+            .iter()
+            .flat_map(|(_, rows)| rows.iter().flatten())
+            .any(|source| {
+                matches!(source, HostSource::Axis(binding)
+                    if matches!(binding.source, AxisSource::Mouse(_)))
+            })
+    }
+
+    /// The sources of every control of the devices in the running game.
+    fn running_sources(&self) -> Vec<(DevicePath, Vec<Vec<HostSource>>)> {
+        let Some(scope) = self.declared_running() else {
+            return Vec::new();
+        };
+        let game = self.game.as_ref().map(|game| game.key.as_str());
+        let rows = stored(&self.config.settings, game);
+        let sections = self.declared_sections(&scope);
+        sections
+            .iter()
+            .filter_map(|&section| {
+                let controls = section.device().controls?;
+                let defaults = Self::declared_defaults(&sections, section);
+                let path = section.port.path;
+                Some((path, sources(&rows, path, controls, &defaults)))
+            })
+            .collect()
+    }
+
     /// The travel belongs to the player's controller, so it is stored for
-    /// every game.
-    fn store_stick(&mut self, (slot, side): (u8, Side), action: CalibrationAction) {
-        let key = calibration_key(slot, side);
-        let options = &mut self.config.settings.options;
-        match action {
+    /// every game. One that the running game has of its own, from an older
+    /// settings file, would hide it and goes.
+    pub(in crate::desktop) fn store_stick(
+        &mut self,
+        (slot, side): (u8, Side),
+        action: CalibrationAction,
+    ) {
+        let travel = match action {
             CalibrationAction::Cancel => return,
-            CalibrationAction::UseDefaults => {
-                options.remove(&key);
+            CalibrationAction::UseDefaults => None,
+            CalibrationAction::Save(travel) => Some(StickCalibration {
+                centre: travel.centre,
+                min: travel.min,
+                max: travel.max,
+            }),
+        };
+        let key = calibration_key(slot, side);
+        let settings = &mut self.config.settings;
+        if let Some(game) = &self.game
+            && let Some(own) = settings.game_options.get_mut(&game.key)
+        {
+            own.remove(&key);
+            if own.is_empty() {
+                settings.game_options.remove(&game.key);
             }
-            CalibrationAction::Save(travel) => {
-                let record = StickCalibration {
-                    centre: travel.centre,
-                    min: travel.min,
-                    max: travel.max,
-                };
-                options.insert(key, record.to_setting());
-            }
+        }
+        if let Some(travel) = travel {
+            settings.options.insert(key, travel.to_setting());
+        } else {
+            settings.options.remove(&key);
         }
         self.bindings_changed();
     }

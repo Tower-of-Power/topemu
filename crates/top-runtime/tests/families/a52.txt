@@ -1,37 +1,6 @@
 family a52 "Atari 5200" frame-cut=1
 picker a52 "Atari 5200"
 firmware a5200-stock-bios 2048
-layout a52_bindings game_a52_bindings ports=2
-default a52_bindings 00 {"control":{"Gamepad":[0,"Up"]},"port":"One","button":"Up"}
-default a52_bindings 01 {"control":{"Key":82},"port":"One","button":"Up"}
-default a52_bindings 02 {"control":{"Gamepad":[0,"Down"]},"port":"One","button":"Down"}
-default a52_bindings 03 {"control":{"Key":81},"port":"One","button":"Down"}
-default a52_bindings 04 {"control":{"Gamepad":[0,"Left"]},"port":"One","button":"Left"}
-default a52_bindings 05 {"control":{"Key":80},"port":"One","button":"Left"}
-default a52_bindings 06 {"control":{"Gamepad":[0,"Right"]},"port":"One","button":"Right"}
-default a52_bindings 07 {"control":{"Key":79},"port":"One","button":"Right"}
-default a52_bindings 08 {"control":{"Gamepad":[0,"B"]},"port":"One","button":"B"}
-default a52_bindings 09 {"control":{"Key":4},"port":"One","button":"B"}
-default a52_bindings 10 {"control":{"Gamepad":[0,"A"]},"port":"One","button":"A"}
-default a52_bindings 11 {"control":{"Key":22},"port":"One","button":"A"}
-default a52_bindings 12 {"control":{"Gamepad":[0,"Start"]},"port":"One","button":"Start"}
-default a52_bindings 13 {"control":{"Gamepad":[0,"Select"]},"port":"One","button":"Select"}
-default a52_bindings 14 {"control":{"Gamepad":[1,"Up"]},"port":"Two","button":"Up"}
-default a52_bindings 15 {"control":{"Key":12},"port":"Two","button":"Up"}
-default a52_bindings 16 {"control":{"Gamepad":[1,"Down"]},"port":"Two","button":"Down"}
-default a52_bindings 17 {"control":{"Key":14},"port":"Two","button":"Down"}
-default a52_bindings 18 {"control":{"Gamepad":[1,"Left"]},"port":"Two","button":"Left"}
-default a52_bindings 19 {"control":{"Key":13},"port":"Two","button":"Left"}
-default a52_bindings 20 {"control":{"Gamepad":[1,"Right"]},"port":"Two","button":"Right"}
-default a52_bindings 21 {"control":{"Key":15},"port":"Two","button":"Right"}
-default a52_bindings 22 {"control":{"Gamepad":[1,"B"]},"port":"Two","button":"B"}
-default a52_bindings 23 {"control":{"Key":17},"port":"Two","button":"B"}
-default a52_bindings 24 {"control":{"Gamepad":[1,"A"]},"port":"Two","button":"A"}
-default a52_bindings 25 {"control":{"Key":16},"port":"Two","button":"A"}
-default a52_bindings 26 {"control":{"Gamepad":[1,"Start"]},"port":"Two","button":"Start"}
-default a52_bindings 27 {"control":{"Gamepad":[1,"Select"]},"port":"Two","button":"Select"}
-default a52_bindings 28 {"control":{"Key":40},"port":"One","button":"Start"}
-default a52_bindings 29 {"control":{"Key":19},"port":"One","button":"Select"}
 mark cart-a52 8208 0:4341525400000013
 detect game.a52 auto - | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | a52 Extension
 detect game.a52 auto - | md | refused Ambiguous { first: Atari5200, second: MegaDrive }
