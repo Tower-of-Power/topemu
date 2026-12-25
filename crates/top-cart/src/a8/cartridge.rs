@@ -382,6 +382,35 @@ impl Cartridge {
     }
 }
 
+impl Scheme {
+    /// Canonical CPU origin for a physical ROM bank, independent of the latch.
+    ///
+    /// The fixed window wins for banks that also have a switched alias.
+    /// The mirrored 4 KiB one-shot image uses its upper alias.
+    #[must_use]
+    pub fn rom_bank_origin(self, bank: usize) -> Option<u16> {
+        let geometry = self.geometry();
+        if bank >= geometry.banks {
+            return None;
+        }
+        let origin = match Board::power_on(self, Slot::Empty) {
+            Board::Fixed { lower: true, .. }
+            | Board::OneShot { lower: true, .. }
+            | Board::Mega { .. } => 0x8000,
+            Board::Fixed { pad, .. } => 0xa000 + u16::try_from(pad).ok()?,
+            Board::Xegs { .. } if bank + 1 < geometry.banks => 0x8000,
+            Board::Oss(oss) if bank == oss.fixed_page() => 0xb000,
+            Board::OneShot { mirror: true, .. } => 0xb000,
+            Board::Xegs { .. }
+            | Board::Upper { .. }
+            | Board::OneShot { .. }
+            | Board::Oss(_)
+            | Board::Sparta(_) => 0xa000,
+        };
+        Some(origin)
+    }
+}
+
 impl Board {
     fn power_on(scheme: Scheme, downstream: Slot) -> Self {
         use Scheme::{

@@ -134,6 +134,10 @@ impl Controllers {
         self.queue.copy_within(1..len, 0);
         self.queue[len - 1] = Stamped::EMPTY;
         self.len -= 1;
+        self.apply(ControllerInput { port, change });
+    }
+
+    pub(super) fn apply(&mut self, ControllerInput { port, change }: ControllerInput) {
         let jack = &mut self.jacks[usize::from(port)];
         let sensor = &mut self.sensors[usize::from(port)];
         let aim = jack.gun_aim();
@@ -357,10 +361,14 @@ impl Machine {
     pub(super) fn apply_controller(&mut self) -> bool {
         let pots = self.ports.map(ControllerDevice::pot_drives);
         self.controllers.step();
+        self.publish_controllers();
+        pots != self.ports.map(ControllerDevice::pot_drives)
+    }
+
+    pub(super) fn publish_controllers(&mut self) {
         self.ports = self.controllers.devices();
         self.publish_triggers();
         self.schedule_guns(self.bus.next_half);
-        pots != self.ports.map(ControllerDevice::pot_drives)
     }
 }
 
