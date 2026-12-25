@@ -5,6 +5,7 @@ use alloc::boxed::Box;
 use alloc::vec;
 use core::fmt;
 
+use top_aica::clock::Clock;
 use top_bus::av::FrameSink;
 use top_bus::work::{Serial, Workers};
 use top_dc::board::Board;
@@ -66,11 +67,12 @@ pub struct Setup {
     /// The boot ROM, 2 MiB. The caller has identified it.
     pub boot: Box<[u8]>,
     /// The flash ROM of an earlier session, 128 KiB. Without one the console
-    /// gets a new flash ROM for its profile.
+    /// gets a new flash ROM for its profile. The copy of the date in it is
+    /// brought up to `date` ([`flash_image::keep_clock`], ADR-0069 S12).
     pub flash: Option<Box<[u8]>>,
     /// The discs of the title. The first one is in the drive.
     pub discs: DiscSet,
-    /// The date in the console's clock.
+    /// The date at which the console's clock starts.
     pub date: CivilTime,
     /// What the memories hold before anything is written.
     pub power: PowerOn,
@@ -145,6 +147,31 @@ impl Machine {
     /// # Errors
     /// Refuses a ROM of the wrong size.
     pub fn new(setup: Setup) -> Result<Self, BuildError> {
+        let mut clock = Clock::default();
+        clock.set(setup.date);
+        let now = clock.seconds();
+        let mut flash = setup.flash.unwrap_or_else(|| {
+            let mut image = vec![0; flash_image::SIZE].into_boxed_slice();
+            if let Ok(image) = <&mut [u8; flash_image::SIZE]>::try_from(&mut image[..]) {
+                let settings = Settings {
+                    clock_set: now,
+                    ..Settings::default()
+                };
+                flash_image::write_image(setup.profile, settings, image);
+            }
+            image
+        });
+        if let Ok(image) = <&mut [u8; flash_image::SIZE]>::try_from(&mut flash[..]) {
+            flash_image::keep_clock(now, image);
+        }
+        Self::assembled(Setup {
+            flash: Some(flash),
+            ..setup
+        })
+    }
+
+    /// The console with its flash ROM as it is.
+    fn assembled(setup: Setup) -> Result<Self, BuildError> {
         let Setup {
             profile,
             boot,
@@ -156,13 +183,7 @@ impl Machine {
         if boot.len() != map::BOOT_ROM_LEN as usize {
             return Err(BuildError::BootSize(boot.len()));
         }
-        let flash = flash.unwrap_or_else(|| {
-            let mut image = vec![0; flash_image::SIZE].into_boxed_slice();
-            if let Ok(image) = <&mut [u8; flash_image::SIZE]>::try_from(&mut image[..]) {
-                flash_image::write_image(profile, Settings::default(), image);
-            }
-            image
-        });
+        let flash = flash.unwrap_or_default();
         if flash.len() != map::FLASH_LEN as usize {
             return Err(BuildError::FlashSize(flash.len()));
         }
@@ -240,7 +261,7 @@ impl Machine {
     /// The same console after its switch was off for a moment. What is plugged
     /// in, the flash ROM and the date stay.
     pub(crate) fn switched_on(&self) -> Result<Self, BuildError> {
-        let mut machine = Self::new(Setup {
+        let mut machine = Self::assembled(Setup {
             profile: self.console.profile,
             boot: self.console.memory.boot.clone(),
             flash: Some(self.flash().into()),

@@ -59,7 +59,19 @@
 //!
 //! 1. The serial number, the machine identifier and all fields of the factory
 //!    tool are zeros here. No real console's data is copied.
-//! 2. Consoles also have a list of names and filler bytes in the factory
+//! 2. The boot ROM asks for the date when the clock is earlier than the time in
+//!    the settings block, or more than 30 days later. From 23 days on it writes
+//!    the block again with the present time, so a console in use never asks.
+//!    (\[3], confidence high)
+//! 3. When the settings block cannot be read, the boot ROM takes the date in the
+//!    factory record in place of the time in the block. (\[3], confidence
+//!    medium)
+//! 4. The time in the block is a stored witness of the clock (ADR-0069 S12). At
+//!    every start [`keep_clock`] brings it up to the date at which the clock
+//!    starts, so a player never meets the question of quirk 2, however long the
+//!    console was off. It depends on nothing but the image and that date. An
+//!    option "as the hardware" would leave the block alone.
+//! 5. Consoles also have a list of names and filler bytes in the factory
 //!    partition. They are `FF` here. (U-5282)
 //!
 //! ## Known unknowns
@@ -72,6 +84,8 @@
 //!    `include/dc/flashrom.h` and `net/net_crc.c`.
 //!    <https://github.com/KallistiOS/KallistiOS>
 //! 2. MAME, `src/mame/sega/dccons.cpp`, notes on the flash ROM.
+//! 3. Observation of boot ROM 1.01d ([`crate::firmware`]) in this machine,
+//!    2026-12-25.
 
 use crate::profile::ConsoleProfile;
 
@@ -98,6 +112,13 @@ const RECORD: usize = 160;
 const BOARD_VERSION: usize = 0x176;
 /// Logical number of the settings block.
 const SETTINGS_BLOCK: u8 = 5;
+
+/// Offset of the bitmap of the settings partition, and how many blocks lie
+/// between its header and its bitmap.
+const BITMAP: usize = SIZE - BLOCK;
+const SETTINGS_BLOCKS: usize = (BITMAP - SETTINGS) / BLOCK - 1;
+/// Seconds after which the boot ROM renews the time in the settings block.
+const RENEWAL: u32 = 23 * 86_400;
 
 /// What the player sets in the menu of the boot ROM.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -129,7 +150,37 @@ pub fn write_image(profile: ConsoleProfile, settings: Settings, image: &mut [u8;
     image[SETTINGS + BLOCK..SETTINGS + 2 * BLOCK].copy_from_slice(&console);
     image[SETTINGS + 2 * BLOCK..SETTINGS + 3 * BLOCK].copy_from_slice(&settings);
     // Two blocks in use. The bitmap of 16 KiB takes one block.
-    image[SIZE - BLOCK] = 0x3F;
+    image[BITMAP] = 0x3F;
+}
+
+/// Adds a copy of the newest settings block with the time `now`, in seconds from
+/// 1950, unless the newest one is recent enough for the boot ROM (quirk 4). Only
+/// the time and the check value differ.
+///
+/// Does nothing to an image without a valid settings block, which is for the
+/// boot ROM to repair, or without room for another one.
+pub fn keep_clock(now: u32, image: &mut [u8; SIZE]) {
+    if image[SETTINGS..SETTINGS + 16] != *MARK {
+        return;
+    }
+    let used = (0..SETTINGS_BLOCKS)
+        .take_while(|bit| image[BITMAP + bit / 8] & (0x80 >> (bit % 8)) == 0)
+        .count();
+    let at = |index: usize| SETTINGS + (index + 1) * BLOCK;
+    let Some(mut block) = (0..used).rev().find_map(|index| {
+        let block: [u8; BLOCK] = image[at(index)..at(index + 1)].try_into().ok()?;
+        (block[..2] == [SETTINGS_BLOCK, 0] && seal(block) == block).then_some(block)
+    }) else {
+        return;
+    };
+    let set = u32::from_le_bytes([block[2], block[3], block[4], block[5]]);
+    let recent = now.checked_sub(set).is_some_and(|age| age < RENEWAL);
+    if recent || used == SETTINGS_BLOCKS {
+        return;
+    }
+    block[2..6].copy_from_slice(&now.to_le_bytes());
+    image[at(used)..at(used + 1)].copy_from_slice(&seal(block));
+    image[BITMAP + used / 8] &= !(0x80 >> (used % 8));
 }
 
 fn factory_record(profile: ConsoleProfile) -> [u8; RECORD] {

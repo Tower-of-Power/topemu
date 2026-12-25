@@ -87,6 +87,16 @@ fn the_clock_of_the_sound_chip_keeps_the_time() {
     assert_eq!(machine.now(), Time::dc(SECOND + CORE));
     let clock = &machine.board().clock;
     assert_eq!(clock.date(), CivilTime::new(1_000_000_001));
+    // The settings hold the time of power on, so the boot ROM asks for no date.
+    let set = clock.seconds() - 1;
+    let settings = [0x1_C080, 0x1_C0C0]
+        .map(|at| &machine.flash()[at..at + 6])
+        .into_iter()
+        .rfind(|block| block[..2] == [5, 0]);
+    assert_eq!(
+        settings.map(|block| &block[2..]),
+        Some(&set.to_le_bytes()[..])
+    );
 }
 
 /// The time of a loop: one clock for DT, two for a taken BF.
