@@ -486,7 +486,7 @@ impl Keypad {
         }
         close |= ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
         let mut open = true;
-        let mut presses = KeyPresses::default();
+        let mut pointer = KeyPresses::default();
         let original_area = model.card_area.map(CardArea::clamped);
         let mut edited_area = original_area;
         if let Some(area) = edited_area {
@@ -501,32 +501,15 @@ impl Keypad {
             .resizable(false)
             .anchor(align, offset)
             .show(ctx, |ui| {
-                design::comfortable(ui);
-                if model.devices.len() > 1 {
-                    self.device_row(ui, model.devices, &mut actions);
-                }
-                if let Some(picture) = model.picture {
-                    if let Some(area) = edited_area {
-                        self.caps_on_picture(ui, keys, picture, area, model.labels, &mut presses);
-                    } else {
-                        ui.add(
-                            egui::Image::new(picture)
-                                .max_size(PICTURE)
-                                .alt_text(t!("keypad-picture-alt")),
-                        );
-                        self.keys(ui, keys, model.labels, &mut presses);
-                    }
-                    self.area_controls(ui, &mut edited_area, &mut dragged);
-                } else {
-                    self.keys(ui, keys, model.labels, &mut presses);
-                }
-                if let Some(problem) = model.picture_problem {
-                    ui.label(text::help(problem));
-                }
-                self.footer(ui, model, &mut actions);
-                if self.takes_pad {
-                    ui.label(text::help(t!("keypad-pad-hint")));
-                }
+                self.window_body(
+                    ui,
+                    keys,
+                    model,
+                    &mut pointer,
+                    &mut edited_area,
+                    &mut dragged,
+                    &mut actions,
+                );
             });
         // A pointer press on the window means the player is using the mouse.
         if let Some(shown) = shown
@@ -541,13 +524,13 @@ impl Keypad {
             self.takes_pad = false;
         }
         if let Some(code) = pressed {
-            presses.tapped = presses.tapped.with(code);
+            pointer.tapped = pointer.tapped.with(code);
             close |= !spec(keys, code).is_some_and(|key| key.modifier);
         }
         let closing = close || !open;
         // Another device was selected in this pass: its keys start up.
         if self.path == path {
-            self.report(keys, presses.down, presses.tapped, &mut actions);
+            self.report(keys, pointer.down, pointer.tapped, &mut actions);
             if model.picture.is_some() {
                 let dragged = dragged && !closing;
                 let settling = std::mem::replace(&mut self.area.moving, dragged) && !dragged;
@@ -567,6 +550,45 @@ impl Keypad {
             actions.push(KeypadAction::Close);
         }
         actions
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn window_body(
+        &mut self,
+        ui: &mut Ui,
+        keys: &'static DeviceKeys,
+        model: &KeypadModel<'_>,
+        pointer: &mut KeyPresses,
+        edited_area: &mut Option<CardArea>,
+        dragged: &mut bool,
+        actions: &mut Vec<KeypadAction>,
+    ) {
+        design::comfortable(ui);
+        if model.devices.len() > 1 {
+            self.device_row(ui, model.devices, actions);
+        }
+        if let Some(picture) = model.picture {
+            if let Some(area) = *edited_area {
+                self.caps_on_picture(ui, keys, picture, area, model.labels, pointer);
+            } else {
+                ui.add(
+                    egui::Image::new(picture)
+                        .max_size(PICTURE)
+                        .alt_text(t!("keypad-picture-alt")),
+                );
+                self.keys(ui, keys, model.labels, pointer);
+            }
+            self.area_controls(ui, edited_area, dragged);
+        } else {
+            self.keys(ui, keys, model.labels, pointer);
+        }
+        if let Some(problem) = model.picture_problem {
+            ui.label(text::help(problem));
+        }
+        self.footer(ui, model, actions);
+        if self.takes_pad {
+            ui.label(text::help(t!("keypad-pad-hint")));
+        }
     }
 
     /// Let go of every key.
