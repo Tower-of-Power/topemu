@@ -222,10 +222,11 @@ The CD-i is not in the list: its banks are 512 KiB each. Save memory, which is
 - **H7. Joining** two neighbouring records: pages in both are combined by
   exclusive-or, and the others are kept. The result goes from the newer end to
   the older end in one step.
-  - Every 16th cut also gets one joined record for the 16 cuts before it, and
-    every 128th one for the 128 cuts before it. Going back uses the longest that
-    does not lead too far, so the number of records does not grow with every cut
-    of the distance. The single records stay, so each cut can still be reached.
+  - Every 4th cut also gets one joined record for the 4 cuts before it, every
+    16th one for 16 and every 64th one for 64. Going back uses the longest that
+    does not lead too far, so no jump of up to 600 cuts takes more than 25
+    records once the worker has joined them. The single records stay, so each cut
+    can still be reached.
   - The worker joins them in the job that packs the cut. When that job is lost,
     going back uses the shorter records.
 - **H8. Packing** runs on the worker as today, and a late or lost result changes
@@ -659,6 +660,12 @@ missed it and were accepted by the guardian: a capture costs 0.341 % more, and
 going back 200 cuts 14.9 % more. The table is in pull request #4092. The
 follow-up drops one copy of each changed page and joins records at closer
 distances; its bar is the original one.
+
+The follow-up (#4254) met it. On the program that writes many pages a capture
+costs 0.18 % of a field more than the old ring's (0.24 % against the ring's lower
+mean of the run before), and on the one that writes few it costs less than the
+ring's. Going back 1, 60, 200 and 600 cuts is cheaper than the ring in every row.
+The history holds 2.4 and 5.9 MB, 1.3 and 1.2 times what #4092 held.
 
 ## 11. What changes for families on main
 

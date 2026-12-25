@@ -45,8 +45,11 @@ impl Entry {
 }
 
 /// The families that declare entries.
-const FAMILIES: &[fn() -> Vec<Entry>] =
-    &[crate::launch::odyssey::entries, crate::launch::a8::entries];
+const FAMILIES: &[fn() -> Vec<Entry>] = &[
+    crate::launch::channelf::entries,
+    crate::launch::odyssey::entries,
+    crate::launch::a8::entries,
+];
 
 /// Every entry of the build, in the order the families declare them.
 pub(crate) fn entries() -> Vec<Entry> {

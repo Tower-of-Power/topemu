@@ -13,7 +13,7 @@ use top_host_api::{
     ControlError, DebugError, Effect, EffectSink, EventError, ExecutionPhase, FrameOutputs,
     HostEvent, HostEventKind, Level, Probe, RunControl, RunOutcome, StateError, VideoOut,
 };
-use top_session::{EffectJournal, GgSeat, GuardError, PauseHandle, WriteAck};
+use top_session::{EffectJournal, GgSeat, GuardError, PauseHandle, WriteAck, save_set::SaveKey};
 
 use crate::{
     AudioConfig, AudioDevice, Clock, Command, CommandError, Discontinuity, Event, FastForwardSpeed,
@@ -27,7 +27,8 @@ use crate::{
     performance::latency::{FieldInput, InputTrace},
     performance::recording::{Field as FieldRow, Row},
     rewind_worker::RewindWorker,
-    save_media::{self, SaveMedia},
+    save_media::{self, Attached, SaveMedia},
+    save_units::Unit,
     video::FrameSender,
 };
 
@@ -1117,6 +1118,48 @@ impl Driver<'_> {
             .map_err(CommandError::Debug)
     }
 
+    /// Puts a unit in with the bytes of its file, or those that this session
+    /// still has of it (ADR-0070 U8 and U10).
+    fn insert_unit(&mut self, unit: &Unit) -> Result<(), CommandError> {
+        let unsupported = || CommandError::Input(EventError::Unsupported);
+        self.set_rewinding(false);
+        let now = self.clock.now();
+        let found = match &mut self.media {
+            Some(media) => media
+                .open_unit(unit, now, &mut *self.session, &self.io.outbox)
+                .map_err(CommandError::Io)?,
+            // A session without files keeps what left it on the shelf only.
+            None => Attached::default(),
+        };
+        let key = SaveKey::Unit(unit.tag);
+        let set = self.session.saves().ok_or_else(unsupported)?;
+        let image = found
+            .memory
+            .or_else(|| set.image(key).map(<[u8]>::to_vec))
+            .unwrap_or_else(|| unit.first.clone());
+        let image = set.shelve(image.into());
+        let result = self.input(HostEvent {
+            at: None,
+            kind: HostEventKind::Insert {
+                path: unit.at.at,
+                device: unit.device,
+                medium: unit.tag,
+                image,
+                protected: unit.protected,
+                away: 0,
+            },
+        });
+        if result.is_ok() {
+            if let (Some(why), Some(set)) = (found.detached, self.session.saves()) {
+                set.detach(key, why);
+            }
+        } else if let Some(media) = &mut self.media {
+            // Only a save thread that is gone fails here, and the next poll says so.
+            let _ = media.refused(unit.tag, &mut *self.session);
+        }
+        result
+    }
+
     fn capture_palette_pixels(&mut self, enable: bool) -> Result<(), CommandError> {
         self.session
             .presenter_session()
@@ -1284,6 +1327,7 @@ impl Driver<'_> {
             }
             Command::SetGbaCheats(program) => self.set_gba_cheats(program)?,
             Command::SwipeGbaCards(cards) => self.swipe_gba_cards(&cards)?,
+            Command::InsertUnit(unit) => self.insert_unit(&unit)?,
             Command::Palette(edit) => self.palette(edit)?,
             Command::CapturePalettePixels(enable) => self.capture_palette_pixels(enable)?,
             Command::CapturePcfxAudioCd(enable) => self
@@ -1658,8 +1702,18 @@ impl Driver<'_> {
             .diagnostics
             .as_ref()
             .and_then(|_| Buttons::from_event(&event.kind));
+        let unit_change = match event.kind {
+            HostEventKind::Insert { .. } => true,
+            HostEventKind::Attach { path, .. } => {
+                self.session.saves().is_some_and(|set| set.has_unit(path))
+            }
+            _ => false,
+        };
         let before = self.session.cut();
         self.session.core().push_event(event)?;
+        if unit_change {
+            self.end_rewind_history();
+        }
         if self.session.cut().edge < before.edge {
             // A power switch that starts the time again. The cuts of the
             // movie before it would be taken for those after it.
@@ -2389,6 +2443,16 @@ impl Driver<'_> {
             }
             self.set_rewinding(false);
             self.rewind_status();
+        }
+    }
+
+    /// A unit that left can be in another machine a moment later, so no rewind
+    /// goes back over the change (ADR-0070 U13).
+    fn end_rewind_history(&mut self) {
+        self.set_rewinding(false);
+        if let Some(native) = self.session.rewind_session() {
+            native.disable_rewind();
+            self.configure_rewind();
         }
     }
 

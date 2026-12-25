@@ -17,6 +17,7 @@
 //! | `set_cheats` | `SetCheats` | recorded | the log only |
 //! | `set_gba_cheats` | `SetGbaCheats` | refused | refused |
 //! | `swipe_gba_cards` | `SwipeGbaCards` | refused | refused |
+//! | `core().push_event` with `Insert` | `InsertUnit` | refused until step 13 of ADR-0070 | refused |
 //! | `edit_palette` | `Palette` | refused | refused |
 //! | `neogeo_cabinet` | `NeoGeoCabinet` | refused | refused |
 //! | `import_cd_bram`, `pce_session().replace_save` | `ImportCdBram`, `ImportPceSave` | refused | refused |
@@ -208,6 +209,7 @@ pub(crate) const fn door(command: &Command) -> Door {
         Command::Workspace(action) if writes(action) => Door::Write,
         Command::SetGbaCheats(_)
         | Command::SwipeGbaCards(_)
+        | Command::InsertUnit(_)
         | Command::Palette(_)
         | Command::NeoGeoCabinet(_)
         | Command::ImportCdBram(_)

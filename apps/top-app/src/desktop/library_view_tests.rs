@@ -1426,6 +1426,77 @@ fn a_card_starts_with_its_knobs_on_screen_and_its_rifle() {
     }
 }
 
+/// The games in the firmware of the Channel F start from the library with an
+/// empty slot. Their states are not those of a cartridge.
+#[test]
+fn the_channel_f_starts_from_the_library_with_an_empty_slot() {
+    use crate::launch::channelf;
+    use top_content::{Family, Locator};
+    use top_ui::game_list::System;
+
+    let scratch = Scratch::new("library-channelf");
+    let mut app = desktop(&scratch.0.join("config"));
+    let mut entries = channelf::entries();
+    entries[0].start = channelf::tests::start_authored;
+    app.library.add_built_in(entries);
+    app.publish_library();
+    assert_eq!(app.library.built_in().len(), 1);
+    let (row, entry) = app.library.built_in()[0].clone();
+    let listed = app.shell.library.tv_game(row).unwrap();
+    assert_eq!(listed.catalogue_system, System::Channelf);
+    assert_eq!(listed.title, app.bridge.locale().t(entry.name));
+    let start = |app: &mut Desktop| {
+        app.launch(row);
+        wait_for("the Channel F", || {
+            app.poll_load();
+            app.loading.is_none()
+        });
+        assert!(app.dialog.is_none());
+        let running = game(app);
+        assert_eq!(running.locator, Locator::BuiltIn(entry.id));
+        assert_eq!(running.family, Family::Channelf);
+        assert_eq!(running.key, entry.key);
+        command(&mut running.core, Command::Pause);
+        command(&mut running.core, Command::RunField);
+    };
+    start(&mut app);
+    let slot = SlotNumber::default();
+    let path = game(&mut app).slot_path(slot);
+    assert_eq!(path.file_name().unwrap(), "channelf-empty.slot1.state");
+    let saved = game(&mut app).core.runtime.status().cut;
+    app.game_command(ShellCommand::SaveSlot(slot)).unwrap();
+    wait_for("the saved slot", || {
+        pump(&mut app);
+        game(&mut app).slots[slot.index()].is_some()
+    });
+    app.close().unwrap();
+    assert_eq!(app.game_system(&entry.key), Some(System::Channelf));
+
+    // A cartridge has slots of its own and refuses a state of the empty slot.
+    let cart = write(&scratch.0, "cart.chf", &[0x2b; 0x800]);
+    let staged = channelf::tests::stage_authored(&app.config.settings, &app.folders, &cart);
+    app.finish_open(staged).unwrap();
+    let other = game(&mut app).slot_path(slot);
+    assert_ne!(other, path);
+    fs::copy(&path, &other).unwrap();
+    let before = settle(&mut app);
+    app.game_command(ShellCommand::LoadSlot(slot)).unwrap();
+    pump(&mut app);
+    assert_eq!(state(&mut game(&mut app).core), before.0);
+    app.close().unwrap();
+
+    start(&mut app);
+    for _ in 0..2 {
+        command(&mut game(&mut app).core, Command::RunField);
+    }
+    assert_ne!(game(&mut app).core.runtime.status().cut, saved);
+    app.game_command(ShellCommand::LoadSlot(slot)).unwrap();
+    wait_for("the loaded state", || {
+        game(&mut app).core.runtime.status().cut == saved
+    });
+    app.close().unwrap();
+}
+
 /// A card has no file to read, so its settings open before it ever ran.
 #[test]
 fn the_settings_of_a_card_open_from_the_library() {

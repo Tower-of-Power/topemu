@@ -12,6 +12,8 @@ use crate::mdcd::cd_region_key;
 
 pub const A8_BUILT_IN_GAME: &str = "a8-empty";
 pub const A8_BASIC: &str = "a8-basic";
+/// A Channel F with an empty slot: its firmware's own games.
+pub const CHANNELF_EMPTY: &str = "channelf-empty";
 pub const NGCD_EMPTY: &str = "ngcd-player";
 pub const PCFX_EMPTY: &str = "pcfx-empty";
 pub const TDO_EMPTY: &str = "tdo-empty";
