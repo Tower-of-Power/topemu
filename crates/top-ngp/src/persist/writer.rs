@@ -152,8 +152,8 @@ pub enum Lineage {
     /// speculation is discarded and ordinary confirmation continues from
     /// `cut`.
     Retained { cut: u64 },
-    /// An old File, a rewind onto a divergent timeline, a replay or a state
-    /// of uncertain provenance, even when its bytes happen to match.
+    /// An old File, a replay or a state of uncertain provenance, even when its
+    /// bytes happen to match.
     Foreign,
 }
 
@@ -411,6 +411,43 @@ impl Writer {
             return Confirm::Skipped(Skipped::Clean);
         }
         // The newest image supersedes a queued one: every image is complete.
+        self.queued = Some(Queued {
+            capture,
+            terminal: false,
+        });
+        Confirm::Queued
+    }
+
+    /// After a rewind inside one launch, stay attached, drop any queued future
+    /// image, and queue the restored cut's images at once if they differ from
+    /// the latest in-flight or durable image.
+    pub fn confirm_restored(&mut self, cut: u64, capture: Capture) -> Confirm {
+        if self.detached {
+            return Confirm::Skipped(Skipped::Detached);
+        }
+        self.last_cut = cut;
+        self.ended = false;
+        self.fence.rolled_back(cut);
+        if !self.fence.publishes(cut) {
+            if self.queued.as_ref().is_some_and(|q| q.terminal) {
+                self.queued = None;
+            }
+            return Confirm::Skipped(Skipped::Fenced);
+        }
+        let prev_queued = self.queued.take();
+        if self
+            .newest()
+            .is_some_and(|newest| newest.same_content(&capture))
+        {
+            return Confirm::Skipped(Skipped::Clean);
+        }
+        if let Some(prev) = prev_queued
+            && !prev.terminal
+            && prev.capture.same_content(&capture)
+        {
+            self.queued = Some(prev);
+            return Confirm::Skipped(Skipped::Clean);
+        }
         self.queued = Some(Queued {
             capture,
             terminal: false,
@@ -980,5 +1017,63 @@ mod tests {
         );
         assert_eq!(refused.pump(&mut store), Ok(Pumped::Detached));
         assert_eq!(refused.take_notice(), Some(Notice::Refused));
+    }
+
+    #[test]
+    fn confirm_restored_handles_queued_future_in_flight_and_matching_cuts() {
+        // 1. Queued future save replaced when rewinding to durable or an earlier image.
+        let mut w = writer();
+        assert_eq!(w.confirm(10, cap(1)), Confirm::Queued);
+        let id = w.next_job().unwrap().id;
+        done(&mut w, id);
+        assert_eq!(w.confirm(20, cap(2)), Confirm::Queued);
+        assert_eq!(
+            w.confirm_restored(10, cap(1)),
+            Confirm::Skipped(Skipped::Clean)
+        );
+        assert!(w.next_job().is_none());
+
+        assert_eq!(w.confirm(20, cap(2)), Confirm::Queued);
+        assert_eq!(w.confirm_restored(15, cap(3)), Confirm::Queued);
+        let job = w.next_job().unwrap();
+        assert_eq!(job.capture.profile.work[0], 3);
+        let id = job.id;
+        done(&mut w, id);
+        assert!(w.next_job().is_none());
+
+        // 2. Rewind to a cut equal to the queued image does not write twice.
+        assert_eq!(w.confirm(30, cap(4)), Confirm::Queued);
+        assert_eq!(
+            w.confirm_restored(30, cap(4)),
+            Confirm::Skipped(Skipped::Clean)
+        );
+        let job = w.next_job().unwrap();
+        assert_eq!(job.capture.profile.work[0], 4);
+        let id = job.id;
+        done(&mut w, id);
+        assert!(w.next_job().is_none());
+
+        // 3. In-flight offer stays in flight; restored image queues behind it.
+        assert_eq!(w.confirm(40, cap(5)), Confirm::Queued);
+        let flight_id = w.next_job().unwrap().id;
+        assert_eq!(w.confirm_restored(30, cap(4)), Confirm::Queued);
+        // Same in-flight offer keeps its id until acknowledged.
+        assert_eq!(w.next_job().unwrap().id, flight_id);
+        done(&mut w, flight_id);
+        let restored = w.next_job().unwrap();
+        assert_eq!(restored.capture.profile.work[0], 4);
+        let restored_id = restored.id;
+        done(&mut w, restored_id);
+        assert!(w.next_job().is_none());
+
+        // Rewinding to the same image already in flight queues nothing extra.
+        assert_eq!(w.confirm(50, cap(6)), Confirm::Queued);
+        let flight_id = w.next_job().unwrap().id;
+        assert_eq!(
+            w.confirm_restored(50, cap(6)),
+            Confirm::Skipped(Skipped::Clean)
+        );
+        done(&mut w, flight_id);
+        assert!(w.next_job().is_none());
     }
 }

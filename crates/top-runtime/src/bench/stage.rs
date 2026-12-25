@@ -28,7 +28,7 @@ use super::{
 };
 use crate::{
     AudioFamily, AudioMonitor, Balance, Clock, Command, CommandError, ConsoleOff, Discontinuity,
-    Event, FastForwardSpeed, Message, PacingMode, Reply,
+    Event, FastForwardSpeed, Message, PacingMode, Reply, RewindState,
     audio::{Audio, Mixer},
     events::EventCloser,
     pacing::{Pacer, SpeedMeter},
@@ -540,6 +540,7 @@ impl<'a> Stage<'a> {
             stations,
             mixer,
             history,
+            clock,
             ..
         } = self
         else {
@@ -595,7 +596,7 @@ impl<'a> Stage<'a> {
             drop(bench.take_log());
         }
         let at = bench.next_turn().map_or(0, |(_, at)| nanoseconds(at));
-        let failures = history.record(bench, &members, at);
+        let failures = history.record(bench, &members, at, *clock);
         self.report_captures(failures);
         self.report_refused(report.refused);
         match report.end {
@@ -773,7 +774,7 @@ impl<'a> Stage<'a> {
         }
         if let Some(bench) = &mut self.machines.bench {
             let at = bench.next_turn().map_or(0, |(_, at)| nanoseconds(at));
-            let failures = self.history.restart(bench, at);
+            let failures = self.history.restart(bench, at, self.clock);
             self.report_captures(failures);
         }
     }
@@ -823,13 +824,14 @@ impl<'a> Stage<'a> {
     }
 
     fn rewind_tick(&mut self, now: Duration) {
-        let at = self.edge.saturating_sub(REWIND_TICK);
-        if self.go_back(at).is_err() {
+        let from = self.edge;
+        if self.go_back(from.saturating_sub(REWIND_TICK)).is_err() {
             self.rewinding = false;
             self.pause(false);
             return;
         }
-        let tick = Duration::from_nanos(REWIND_TICK);
+        // Spaced cuts are further apart than a tick. The speed stays the same.
+        let tick = Duration::from_nanos(from.saturating_sub(self.edge).max(REWIND_TICK));
         let due = self.deadline.unwrap_or(now).saturating_add(tick);
         self.deadline = Some(if due > now { due } else { now + tick });
     }
@@ -1729,6 +1731,12 @@ impl<'a> Stage<'a> {
             port.shown.audio = audio;
             port.shown.rewinding = self.rewinding;
             port.shown.rewind_fields = rewind.unwrap_or(0);
+            port.shown.rewind_spacing = self.history.spacing();
+            port.shown.rewind_state = if self.history.stopped_for_time() {
+                RewindState::StoppedForTime
+            } else {
+                RewindState::Off
+            };
             port.shown.pacing = if self.fast_forward == Some(FastForwardSpeed::Unlimited) {
                 PacingMode::Unpaced
             } else {

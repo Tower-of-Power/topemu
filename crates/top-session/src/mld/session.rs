@@ -618,6 +618,7 @@ impl MldSession {
         };
         if self.cd.system.save(slot).is_ok() {
             let index = self.cd.next_index;
+            let field_info = self.cd.field_info;
             mem::swap(&mut self.cd.capture, &mut state.capture);
             mem::swap(&mut self.cd.staging.output, &mut state.output);
             // The MD driver can suspend diagnostics and stop on a debugger
@@ -644,6 +645,7 @@ impl MldSession {
             let restored = self.cd.system.load(confirmed);
             restored.expect("retained PAC Slot");
             self.cd.next_index = index;
+            self.cd.field_info = field_info;
             self.cd.staging.partial = None;
             self.journal.discard();
             mem::swap(&mut self.cd.capture, &mut state.capture);
