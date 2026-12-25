@@ -755,7 +755,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let Some(scope) = self.declared_scope().filter(|scope| scope.mixed) else {
             return;
         };
-        top_i18n::with_locale(self.bridge.locale(), || {
+        let () = top_i18n::with_locale(self.bridge.locale(), || {
             let sections = self.declared_sections(&scope);
             for (index, (shown, &section)) in (0..).zip(page.ports.iter_mut().zip(&sections)) {
                 debug_assert_eq!(section.port.path.port, index, "a section is at its port");
