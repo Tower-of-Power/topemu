@@ -32,7 +32,7 @@ pub(super) const USAGE: &str = "top-run --a5200 IMAGE FIELDS [--bios FILE | --op
 struct Launch {
     bios: Option<(FirmwareRole, Option<PathBuf>)>,
     scheme: Option<Scheme>,
-    model: Model,
+    model: Option<Model>,
     trackball: bool,
     motion: Vec<(u64, TrackballInput)>,
     seed: Option<A5200Seed>,
@@ -66,13 +66,13 @@ impl Launch {
                 Some("--open-bios") if launch.bios.is_none() => {
                     launch.bios = Some((FirmwareRole::Open, None));
                 }
-                Some("--model") => {
-                    launch.model = match text(&mut args)?.as_str() {
+                Some("--model") if launch.model.is_none() => {
+                    launch.model = Some(match text(&mut args)?.as_str() {
                         "original" => Model::OriginalFourPort,
                         "4port" => Model::UniversalFourPort,
                         "2port" => Model::UniversalTwoPort,
                         _ => return Err(USAGE.into()),
-                    }
+                    });
                 }
                 Some("--trackball") => launch.trackball = true,
                 Some("--motion") => launch.motion.push(parse_motion(&text(&mut args)?)?),
@@ -127,8 +127,16 @@ impl Launch {
         if movie_in && movie_out {
             return Err("--movie-in and --movie-out cannot be combined.".into());
         }
-        if movie_in && !launch.patches.is_empty() {
-            return Err("Cheats cannot be combined with --movie-in.".into());
+        if movie_in && launch.save.as_ref().is_some_and(|(movie, _)| !*movie) {
+            return Err("--movie-in and --state-out cannot be combined.".into());
+        }
+        if movie_in && (launch.model.is_some() || launch.trackball || launch.scheme.is_some()) {
+            return Err(
+                "The movie manifest supplies --model, --trackball, and --cart-type.".into(),
+            );
+        }
+        if (movie_in || movie_out) && !launch.patches.is_empty() {
+            return Err("Cheats cannot be combined with movie playback or recording.".into());
         }
         if !launch.motion.is_empty() && (!launch.trackball || launch.claim.is_some() || movie_in) {
             return Err(
@@ -161,7 +169,7 @@ impl Launch {
             (FirmwareRole::Stock, None)
         };
         let mut config = Config {
-            model: self.model,
+            model: self.model.unwrap_or_default(),
             ..Config::default()
         };
         if self.trackball {
@@ -209,15 +217,17 @@ impl Launch {
             check_verify_movie(&movie).map_err(|error| format!("Atari 5200 verify: {error}"))?;
         }
         let role = movie_firmware_role(&movie);
-        let firmware = match self.bios {
-            Some((_, Some(bios_path))) => {
-                if role == Some(FirmwareRole::Open) {
-                    return Err("An open-BIOS movie does not accept --bios or --testboot.".into());
-                }
-                Some(super::read(&bios_path)?)
-            }
-            Some((_, None)) | None => None,
-        };
+        if let Some((chosen_role, _)) = &self.bios
+            && role != Some(*chosen_role)
+        {
+            return Err("The chosen firmware role does not match the movie manifest.".into());
+        }
+        let firmware = self
+            .bios
+            .as_ref()
+            .and_then(|(_, path)| path.as_deref())
+            .map(super::read)
+            .transpose()?;
         let rom = image.to_vec();
         let recipe = movie.clone();
         let mut machine = Machine::start(move || {
@@ -230,11 +240,20 @@ impl Launch {
             )
             .map_err(|error| std::io::Error::other(error.to_string()))
         })?;
+        let turns = movie.end.saturating_sub(movie.start.turns());
         machine.send(Command::Movie(MovieCommand::Play {
             movie: Box::new(movie),
             unchecked: false,
         }))?;
-        for _ in 0..=count {
+        for _ in 0..count.min(turns) {
+            machine.send(Command::RunField)?;
+            if let Some(event) = machine.paused.take() {
+                machine.shutdown()?;
+                return judge_movie(&event, verify);
+            }
+        }
+        if turns <= count {
+            // Process Cue::End without executing an extra guest field.
             machine.send(Command::RunField)?;
             if let Some(event) = machine.paused.take() {
                 machine.shutdown()?;
@@ -588,7 +607,12 @@ mod tests {
             &["--hardcore", "--movie-in", "a"][..],
             &["--hardcore", "--movie-out", "a"][..],
             &["--movie-in", "a", "--movie-out", "b"][..],
+            &["--movie-in", "a", "--state-out", "b"][..],
+            &["--movie-in", "a", "--model", "2port"][..],
+            &["--movie-in", "a", "--trackball"][..],
+            &["--movie-in", "a", "--cart-type", "16"][..],
             &["--movie-in", "a", "--ram-cheat", "0000:01"][..],
+            &["--movie-out", "a", "--ram-cheat", "0000:01"][..],
         ] {
             assert!(
                 Launch::parse(flags.iter().copied().map(OsString::from)).is_err(),
