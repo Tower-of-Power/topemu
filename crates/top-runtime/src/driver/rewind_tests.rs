@@ -170,8 +170,8 @@ fn rewind_memory_applies_while_the_game_runs() {
 /// This session keeps its cuts inside its own run.
 #[test]
 fn an_atari_5200_without_room_for_one_second_stops_rewind() {
-    use top_core::{a5200::A5200Seed, cartridge::a5200::Scheme};
-    use top_session::a5200::{Config, FirmwareRole};
+    use top_core::a5200::{Config, FirmwareRole};
+    use top_session::A5200Seed;
 
     let clock = VirtualClock::default();
     let wide = PlaybackConfig::default();
@@ -183,7 +183,7 @@ fn an_atari_5200_without_room_for_one_second_stops_rewind() {
         bios[0x7fa..].copy_from_slice(&[0, 0xb0, 0, 0xb0, 0, 0xb0]);
         crate::launch::a5200::boot_session(
             &image,
-            None::<Scheme>,
+            None,
             Config::default(),
             FirmwareRole::Testboot,
             Some(&bios),
