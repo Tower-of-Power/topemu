@@ -16,36 +16,39 @@ pub fn execute_vector(unit: &mut VectorUnit, word: u32) {
     let input = source[(selector & 7) as usize];
 
     // The multiplies differ in the product and in the slice they return.
-    let mut mul = |next: fn(u16, u16, i64) -> i64, slice: fn(&Acc, usize) -> u16| {
-        multiply::accumulate(unit, a, b, next, slice)
-    };
+    // A macro and not a closure, so that each gets a loop of its own.
+    macro_rules! mul {
+        ($next:expr, $slice:expr $(,)?) => {
+            multiply::accumulate(unit, a, b, $next, $slice)
+        };
+    }
     let result = match decode_vector(word) {
-        V::Vmulf => mul(
+        V::Vmulf => mul!(
             |a, b, _| multiply::fraction(a, b) + 0x8000,
             Acc::clamp_signed,
         ),
-        V::Vmulu => mul(
+        V::Vmulu => mul!(
             |a, b, _| multiply::fraction(a, b) + 0x8000,
             Acc::clamp_unsigned,
         ),
-        V::Vmulq => mul(|a, b, _| multiply::quantised(a, b), Acc::clamp_quantised),
-        V::Vmudl => mul(|a, b, _| multiply::low(a, b), Acc::clamp_low),
-        V::Vmudm => mul(|a, b, _| multiply::middle(a, b), Acc::clamp_signed),
-        V::Vmudn => mul(|a, b, _| multiply::mixed(a, b), Acc::clamp_low),
-        V::Vmudh => mul(|a, b, _| multiply::high(a, b), Acc::clamp_signed),
-        V::Vmacf => mul(
+        V::Vmulq => mul!(|a, b, _| multiply::quantised(a, b), Acc::clamp_quantised),
+        V::Vmudl => mul!(|a, b, _| multiply::low(a, b), Acc::clamp_low),
+        V::Vmudm => mul!(|a, b, _| multiply::middle(a, b), Acc::clamp_signed),
+        V::Vmudn => mul!(|a, b, _| multiply::mixed(a, b), Acc::clamp_low),
+        V::Vmudh => mul!(|a, b, _| multiply::high(a, b), Acc::clamp_signed),
+        V::Vmacf => mul!(
             |a, b, old| old + multiply::fraction(a, b),
             Acc::clamp_signed,
         ),
-        V::Vmacu => mul(
+        V::Vmacu => mul!(
             |a, b, old| old + multiply::fraction(a, b),
             Acc::clamp_unsigned,
         ),
-        V::Vmacq => mul(|_, _, old| multiply::oddify(old), Acc::clamp_quantised),
-        V::Vmadl => mul(|a, b, old| old + multiply::low(a, b), Acc::clamp_low),
-        V::Vmadm => mul(|a, b, old| old + multiply::middle(a, b), Acc::clamp_signed),
-        V::Vmadn => mul(|a, b, old| old + multiply::mixed(a, b), Acc::clamp_low),
-        V::Vmadh => mul(|a, b, old| old + multiply::high(a, b), Acc::clamp_signed),
+        V::Vmacq => mul!(|_, _, old| multiply::oddify(old), Acc::clamp_quantised),
+        V::Vmadl => mul!(|a, b, old| old + multiply::low(a, b), Acc::clamp_low),
+        V::Vmadm => mul!(|a, b, old| old + multiply::middle(a, b), Acc::clamp_signed),
+        V::Vmadn => mul!(|a, b, old| old + multiply::mixed(a, b), Acc::clamp_low),
+        V::Vmadh => mul!(|a, b, old| old + multiply::high(a, b), Acc::clamp_signed),
         op @ (V::Vrndp | V::Vrndn) => multiply::accumulate(
             unit,
             a,

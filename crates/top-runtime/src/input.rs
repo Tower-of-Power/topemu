@@ -12,6 +12,7 @@ mod atari;
 mod calibration;
 mod declared;
 mod jaguar;
+mod mixed;
 mod odyssey2;
 mod profiles;
 mod rumble;
@@ -223,6 +224,12 @@ impl Layout {
             | Self::PcEngine => 1,
             _ => 2,
         }
+    }
+
+    /// Whether the mouse drives this device. A layout answers for its devices
+    /// once a family uses it beside declared ones ([`mixed`]).
+    const fn takes_mouse(self, device: u32) -> bool {
+        matches!(self, Self::Atari2600) && atari::takes_mouse(device)
     }
 
     pub(crate) const fn config_keys(self) -> (&'static str, &'static str) {
@@ -1202,6 +1209,20 @@ impl InputProvider for ScriptedInput {
 struct Host {
     provider: Box<dyn InputProvider>,
     changes: Vec<ControlChange>,
+    shared: Option<Shared>,
+}
+
+/// The pointers of one field that two latches read ([`mixed`]). A provider
+/// gives each sample once.
+#[derive(Default)]
+struct Shared {
+    gun: Option<GunInput>,
+    /// The provider gave its gun, which may be none.
+    aimed: bool,
+    mouse: Option<TrackballInput>,
+    trackball: Option<TrackballInput>,
+    /// The other latch has the mouse.
+    hidden: bool,
 }
 
 impl Host {
@@ -1209,6 +1230,56 @@ impl Host {
         Self {
             provider: Box::new(provider),
             changes: Vec::new(),
+            shared: None,
+        }
+    }
+
+    /// Keep the pointers of this field. `aim` is a sample already taken.
+    fn share(&mut self, aim: Option<GunInput>) {
+        self.shared = Some(Shared {
+            gun: aim,
+            aimed: aim.is_some(),
+            ..Shared::default()
+        });
+    }
+
+    fn unshare(&mut self) {
+        self.shared = None;
+    }
+
+    fn hide_mouse(&mut self, hidden: bool) {
+        if let Some(shared) = &mut self.shared {
+            shared.hidden = hidden;
+        }
+    }
+
+    fn gun(&mut self) -> Option<GunInput> {
+        match &mut self.shared {
+            Some(shared) => {
+                if !std::mem::replace(&mut shared.aimed, true) {
+                    shared.gun = self.provider.gun();
+                }
+                shared.gun
+            }
+            None => self.provider.gun(),
+        }
+    }
+
+    fn mouse(&mut self) -> TrackballInput {
+        match &mut self.shared {
+            Some(shared) if shared.hidden => TrackballInput::default(),
+            Some(shared) => *shared.mouse.get_or_insert_with(|| self.provider.mouse()),
+            None => self.provider.mouse(),
+        }
+    }
+
+    fn trackball(&mut self) -> TrackballInput {
+        match &mut self.shared {
+            Some(shared) if shared.hidden => TrackballInput::default(),
+            Some(shared) => *shared
+                .trackball
+                .get_or_insert_with(|| self.provider.trackball()),
+            None => self.provider.trackball(),
         }
     }
 
@@ -1262,9 +1333,20 @@ pub struct Input {
     a8: a8::State,
     odyssey2: odyssey2::State,
     declared: declared::State,
-    /// The family declares its devices: a session that has none plugged in
-    /// gets no older layout.
-    declares: bool,
+    declares: Declares,
+}
+
+/// Which devices of a game's family have declared controls
+/// ([`crate::family::FAMILIES`]).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Declares {
+    /// The family has only its older layout.
+    #[default]
+    Nothing,
+    /// All of them: while every port is empty, nothing is sent.
+    Everything,
+    /// Some: a port with one of the others keeps the older layout ([`mixed`]).
+    Mixed,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1275,10 +1357,8 @@ enum InputBoard {
 }
 
 impl Input {
-    /// The game's family declares its ports ([`crate::family::FAMILIES`]).
-    /// While every port is empty, nothing is sent.
     #[must_use]
-    pub const fn declares(mut self, declares: bool) -> Self {
+    pub const fn declares(mut self, declares: Declares) -> Self {
         self.declares = declares;
         self
     }
@@ -1320,7 +1400,7 @@ impl Input {
             a8: a8::State::default(),
             odyssey2: odyssey2::State::default(),
             declared: declared::State::default(),
-            declares: false,
+            declares: Declares::Nothing,
         }
     }
 
@@ -1418,13 +1498,18 @@ impl Input {
     pub(crate) fn loaded(&mut self) {
         self.clear_gun_pulses();
         self.adapter_keys.clear();
+        self.forget_older();
+        self.a8.loaded();
+        self.declared.loaded();
+        self.last_field = None;
+    }
+
+    /// Forget what the older layouts last sent, so that they send it again.
+    fn forget_older(&mut self) {
         self.atari.loaded();
         self.a7800.loaded();
         self.jaguar.release();
-        self.a8.loaded();
         self.odyssey2.release();
-        self.declared.loaded();
-        self.last_field = None;
     }
 
     pub(crate) fn observe_devices(&mut self, devices: [Option<u32>; 2]) {
@@ -1454,7 +1539,6 @@ impl Input {
         result.and(self.latch_keys(held, &changes, cut, push))
     }
 
-    #[allow(clippy::too_many_lines)] // Keep the frame sample and its event ordering together.
     fn latch_layout(
         &mut self,
         field: u64,
@@ -1463,6 +1547,9 @@ impl Input {
         mut push: impl FnMut(HostEvent) -> Result<(), EventError>,
     ) -> Result<(), EventError> {
         self.observe_devices(devices);
+        if self.declares == Declares::Mixed && !self.declared.is_empty() {
+            return self.latch_mixed(field, cut, devices, push);
+        }
         if !self.declared.is_empty() {
             let console = self.sample_a8_keyboard(cut, &mut push)?;
             return self.latch_declared(field, cut, push, |path, sample, changed| {
@@ -1471,12 +1558,24 @@ impl Input {
                     .map_or(changed, |console| console.sample(sample))
             });
         }
-        if self.declares {
+        if self.declares == Declares::Everything {
             self.provider.poll(field, &mut |change| {
                 apply_change(&mut self.pressed, change);
             });
             return Ok(());
         }
+        self.latch_older(field, cut, devices, push)
+    }
+
+    /// The sample of a layout from before the declared controls.
+    #[allow(clippy::too_many_lines)] // Keep the frame sample and its event ordering together.
+    fn latch_older(
+        &mut self,
+        field: u64,
+        cut: Time,
+        devices: [Option<u32>; 2],
+        mut push: impl FnMut(HostEvent) -> Result<(), EventError>,
+    ) -> Result<(), EventError> {
         if let Some((seats, seat_bindings)) = &self.seat_bindings {
             let count = usize::from(*seats).min(8);
             let seat_masks = |pressed: &BTreeSet<Control>| {
@@ -2762,7 +2861,41 @@ mod host_button_tests {
                 pad_masks(&bindings, &all, false),
                 "{layout:?}"
             );
+            // Nor do they see the latch for ports with declared devices, while
+            // no device declares anything.
+            let [alone, beside] =
+                [Declares::Nothing, Declares::Mixed].map(|declares| latched(*layout, declares));
+            assert!(!alone.is_empty(), "{layout:?}");
+            assert_eq!(alone, beside, "{layout:?}");
         }
+    }
+
+    /// The events of a layout for a set of devices, while the player presses
+    /// one button after the other.
+    fn latched(layout: Layout, declares: Declares) -> Vec<HostEvent> {
+        let mut events = Vec::new();
+        for device in (0..16).map(Some).chain([None]) {
+            let mut script = ScriptedInput::default();
+            for (field, control) in (0..).zip(
+                [0, 1]
+                    .into_iter()
+                    .flat_map(|slot| BUTTONS.map(|button| Control::Gamepad(slot, button))),
+            ) {
+                for (field, pressed) in [(field, true), (field + 2, false)] {
+                    script.push(field, ControlChange { control, pressed });
+                }
+            }
+            let mut input = Input::for_layout(script, layout.defaults(), layout).declares(declares);
+            for field in 0..30 {
+                input
+                    .latch(field, Time::md(field), [device; 2], |event| {
+                        events.push(event);
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+        events
     }
 }
 

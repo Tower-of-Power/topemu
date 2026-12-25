@@ -338,6 +338,30 @@ impl Cp0 {
         };
     }
 
+    /// [`Cp0::step_random`] for many instructions.
+    pub(crate) fn skip_random(&mut self, mut instructions: u32) {
+        // Outside the plain cycle from 31 down to `Wired` it goes step by
+        // step. It comes there in at most 64, or `Wired` is above 31.
+        while instructions != 0
+            && (self.random_reset != 0 || !(self.wired..=RANDOM_TOP).contains(&self.random))
+        {
+            self.step_random();
+            instructions -= 1;
+        }
+        if instructions != 0 {
+            let length = RANDOM_TOP + 1 - self.wired;
+            let place = RANDOM_TOP - self.random + instructions % length;
+            self.random = RANDOM_TOP - place % length;
+        }
+    }
+
+    /// Clocks that can surely pass before the timer interrupt, at most 2^30.
+    pub(crate) fn quiet_clocks(&self) -> u32 {
+        // The timer has just fired when the two are equal.
+        let steps = self.compare.wrapping_sub(self.count).wrapping_sub(1);
+        steps.saturating_sub(1).min(1 << 29) * 2
+    }
+
     /// Base address of the exception vectors (quirk 8).
     #[must_use]
     pub const fn vector_base(&self) -> u64 {

@@ -3,7 +3,7 @@
 //!
 //! The owner of the session carries the words of the line, each with its tick.
 //! A word enters the machine at the cut that stands at its tick, as a service
-//! event, so a movie of the session records it and its replay needs no line.
+//! event.
 //!
 //! The words under way are not part of the pair snapshot. Loading one empties
 //! the line, and [`GbPairSession::load_with_line`] brings both back.
@@ -44,7 +44,7 @@ impl GbPairSession {
         let Some(event) = handset.receive(adapter, word) else {
             return Ok(());
         };
-        if self.push_service_event(event.clone()).is_err()
+        if self.push_service_event(&event).is_err()
             && let Some(handset) = &mut self.handset
         {
             handset.refused(&event, at);
