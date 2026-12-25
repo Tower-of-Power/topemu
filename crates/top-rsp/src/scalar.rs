@@ -24,7 +24,9 @@
 use top_state::pod_struct;
 
 use crate::transfer::{self, Memory};
-use crate::{Op, PC_MASK, Registers, Timing, VectorUnit, decode, execute_vector, move_element};
+use crate::{
+    Op, PC_MASK, Program, Registers, Timing, VectorUnit, decode, execute_vector, move_element,
+};
 
 /// The interface registers as coprocessor 0 of the core sees them. The board
 /// implements it: registers 0 to 7 belong to the RSP, 8 to 15 to the display
@@ -88,69 +90,6 @@ const fn immediate(word: u32) -> u32 {
     word as i16 as u32
 }
 
-/// Result of the register-to-register operations.
-const fn register_result(op: Op, word: u32, s: u32, t: u32) -> Option<u32> {
-    let shift = (word >> 6) & 31;
-    Some(match op {
-        Op::Sll => t << shift,
-        Op::Srl => t >> shift,
-        Op::Sra => ((t as i32) >> shift) as u32,
-        Op::Sllv => t << (s & 31),
-        Op::Srlv => t >> (s & 31),
-        Op::Srav => ((t as i32) >> (s & 31)) as u32,
-        Op::Add | Op::Addu => s.wrapping_add(t),
-        Op::Sub | Op::Subu => s.wrapping_sub(t),
-        Op::And => s & t,
-        Op::Or => s | t,
-        Op::Xor => s ^ t,
-        Op::Nor => !(s | t),
-        Op::Slt => ((s as i32) < (t as i32)) as u32,
-        Op::Sltu => (s < t) as u32,
-        _ => return None,
-    })
-}
-
-/// Result of the operations with an immediate.
-const fn immediate_result(op: Op, word: u32, s: u32) -> Option<u32> {
-    let signed = immediate(word);
-    let unsigned = word & 0xffff;
-    Some(match op {
-        Op::Addi | Op::Addiu => s.wrapping_add(signed),
-        Op::Slti => ((s as i32) < (signed as i32)) as u32,
-        Op::Sltiu => (s < signed) as u32,
-        Op::Andi => s & unsigned,
-        Op::Ori => s | unsigned,
-        Op::Xori => s ^ unsigned,
-        Op::Lui => unsigned << 16,
-        _ => return None,
-    })
-}
-
-/// Whether a conditional branch is taken.
-const fn branch_taken(op: Op, s: u32, t: u32) -> Option<bool> {
-    Some(match op {
-        Op::Beq => s == t,
-        Op::Bne => s != t,
-        Op::Blez => s as i32 <= 0,
-        Op::Bgtz => s as i32 > 0,
-        Op::Bltz | Op::Bltzal => (s as i32) < 0,
-        Op::Bgez | Op::Bgezal => s as i32 >= 0,
-        _ => return None,
-    })
-}
-
-/// Value of a scalar load.
-fn load_result(op: Op, data: &Memory, address: u32) -> Option<u32> {
-    Some(match op {
-        Op::Lb => i8::from_be_bytes(transfer::read(data, address)) as u32,
-        Op::Lbu => u32::from(u8::from_be_bytes(transfer::read(data, address))),
-        Op::Lh => i16::from_be_bytes(transfer::read(data, address)) as u32,
-        Op::Lhu => u32::from(u16::from_be_bytes(transfer::read(data, address))),
-        Op::Lw | Op::Lwu => u32::from_be_bytes(transfer::read(data, address)),
-        _ => return None,
-    })
-}
-
 impl Core {
     /// Sets the program counter, as a write to `SP_PC` does.
     pub fn set_pc(&mut self, pc: u32) {
@@ -165,108 +104,178 @@ impl Core {
         data: &mut Memory,
         interface: &mut impl Interface,
     ) -> Step {
-        let pc = self.registers.pc;
-        let word = u32::from_be_bytes(transfer::read(instructions, pc));
-        self.registers.pc = self.registers.next_pc;
-        self.registers.next_pc = (self.registers.pc + 4) & PC_MASK;
-
-        // From here `pc` is the delay slot of a jump and `next_pc` its return
-        // address.
-        let op = decode(word);
-        let s = self.registers.get(rs(word));
-        let t = self.registers.get(rt(word));
-        let address = s.wrapping_add(immediate(word));
-        if let Some(value) = register_result(op, word, s, t) {
-            self.registers.set(rd(word), value);
-        } else if let Some(value) = immediate_result(op, word, s) {
-            self.registers.set(rt(word), value);
-        } else if let Some(value) = load_result(op, data, address) {
-            self.registers.set(rt(word), value);
-        } else if let Some(taken) = branch_taken(op, s, t) {
-            if matches!(op, Op::Bltzal | Op::Bgezal) {
-                self.registers.set(31, self.registers.next_pc);
-            }
-            if taken {
-                self.jump(pc.wrapping_add(4).wrapping_add(immediate(word) << 2));
-            }
-        } else {
-            return self.step_rest(op, word, data, interface);
-        }
-        Step::Continue
+        let word = self.word(instructions);
+        self.execute(decode(word), word, data, interface)
     }
 
     /// [`Core::step`], with the clocks since the instruction before it. The
-    /// second instruction of a pair takes 0 clocks.
+    /// second instruction of a pair takes 0 clocks. `program` keeps the
+    /// decoded instructions between calls.
     pub fn step_timed(
         &mut self,
         timing: &mut Timing,
+        program: &mut Program,
         instructions: &Memory,
         data: &mut Memory,
         interface: &mut impl Interface,
     ) -> (Step, u32) {
         let pc = self.registers.pc;
-        let word = u32::from_be_bytes(transfer::read(instructions, pc));
-        let step = self.step(instructions, data, interface);
+        let word = self.word(instructions);
+        let instruction = program.at(pc, word);
+        let step = self.execute(instruction.op, word, data, interface);
         let jumps = self.registers.next_pc != (self.registers.pc + 4) & PC_MASK;
-        (step, timing.count(pc, word, jumps))
+        (step, timing.count(program, pc, &instruction, jumps))
     }
 
-    /// Jumps, stores, coprocessor moves and the vector unit.
-    fn step_rest(
+    /// The instruction word at the program counter.
+    fn word(&self, instructions: &Memory) -> u32 {
+        u32::from_be_bytes(transfer::read(instructions, self.registers.pc))
+    }
+
+    fn execute(
         &mut self,
         op: Op,
         word: u32,
         data: &mut Memory,
         interface: &mut impl Interface,
     ) -> Step {
+        let pc = self.registers.pc;
+        self.registers.pc = self.registers.next_pc;
+        self.registers.next_pc = (self.registers.pc + 4) & PC_MASK;
+
+        // From here `pc` is the delay slot of a jump and `next_pc` its return
+        // address.
         let s = self.registers.get(rs(word));
         let t = self.registers.get(rt(word));
-        let address = s.wrapping_add(immediate(word));
+        let shift = (word >> 6) & 31;
+        let (signed, unsigned) = (immediate(word), word & 0xffff);
+        let address = s.wrapping_add(signed);
         let register = rd(word);
         let e = move_element(word) as usize;
-        match op {
-            Op::Break => return Step::Break,
-            Op::J => self.jump(word << 2),
+        // The result and its register, or a return.
+        let (target, value) = match op {
+            Op::Sll => (register, t << shift),
+            Op::Srl => (register, t >> shift),
+            Op::Sra => (register, ((t as i32) >> shift) as u32),
+            Op::Sllv => (register, t << (s & 31)),
+            Op::Srlv => (register, t >> (s & 31)),
+            Op::Srav => (register, ((t as i32) >> (s & 31)) as u32),
+            Op::Add | Op::Addu => (register, s.wrapping_add(t)),
+            Op::Sub | Op::Subu => (register, s.wrapping_sub(t)),
+            Op::And => (register, s & t),
+            Op::Or => (register, s | t),
+            Op::Xor => (register, s ^ t),
+            Op::Nor => (register, !(s | t)),
+            Op::Slt => (register, u32::from((s as i32) < (t as i32))),
+            Op::Sltu => (register, u32::from(s < t)),
+            Op::Addi | Op::Addiu => (rt(word), address),
+            Op::Slti => (rt(word), u32::from((s as i32) < (signed as i32))),
+            Op::Sltiu => (rt(word), u32::from(s < signed)),
+            Op::Andi => (rt(word), s & unsigned),
+            Op::Ori => (rt(word), s | unsigned),
+            Op::Xori => (rt(word), s ^ unsigned),
+            Op::Lui => (rt(word), unsigned << 16),
+            Op::Lb => (
+                rt(word),
+                i8::from_be_bytes(transfer::read(data, address)) as u32,
+            ),
+            Op::Lbu => (
+                rt(word),
+                u8::from_be_bytes(transfer::read(data, address)).into(),
+            ),
+            Op::Lh => (
+                rt(word),
+                i16::from_be_bytes(transfer::read(data, address)) as u32,
+            ),
+            Op::Lhu => (
+                rt(word),
+                u16::from_be_bytes(transfer::read(data, address)).into(),
+            ),
+            Op::Lw | Op::Lwu => (rt(word), u32::from_be_bytes(transfer::read(data, address))),
+            Op::Mfc0 => (rt(word), interface.read(register & 15)),
+            Op::Mfc2 => (
+                rt(word),
+                transfer::move_from(&self.vector.registers[register as usize], e),
+            ),
+            Op::Cfc2 => (rt(word), self.vector.read_control(register)),
+            Op::Beq => return self.branch(pc, word, s == t),
+            Op::Bne => return self.branch(pc, word, s != t),
+            Op::Blez => return self.branch(pc, word, s as i32 <= 0),
+            Op::Bgtz => return self.branch(pc, word, s as i32 > 0),
+            Op::Bltz => return self.branch(pc, word, (s as i32) < 0),
+            Op::Bgez => return self.branch(pc, word, s as i32 >= 0),
+            Op::Bltzal => {
+                self.registers.set(31, self.registers.next_pc);
+                return self.branch(pc, word, (s as i32) < 0);
+            }
+            Op::Bgezal => {
+                self.registers.set(31, self.registers.next_pc);
+                return self.branch(pc, word, s as i32 >= 0);
+            }
+            Op::J => return self.jump(word << 2),
             Op::Jal => {
                 self.registers.set(31, self.registers.next_pc);
-                self.jump(word << 2);
+                return self.jump(word << 2);
             }
-            Op::Jr => self.jump(s),
+            Op::Jr => return self.jump(s),
             Op::Jalr => {
                 self.registers.set(register, self.registers.next_pc);
-                self.jump(s);
+                return self.jump(s);
             }
-            Op::Sb => transfer::write(data, address, [t as u8]),
-            Op::Sh => transfer::write(data, address, (t as u16).to_be_bytes()),
-            Op::Sw => transfer::write(data, address, t.to_be_bytes()),
-            Op::Mfc0 => {
-                let value = interface.read(register & 15);
-                self.registers.set(rt(word), value);
+            Op::Break => return Step::Break,
+            Op::Sb => {
+                transfer::write(data, address, [t as u8]);
+                return Step::Continue;
             }
-            Op::Mtc0 => interface.write(register & 15, t),
-            Op::Mfc2 => {
-                let value = transfer::move_from(&self.vector.registers[register as usize], e);
-                self.registers.set(rt(word), value);
+            Op::Sh => {
+                transfer::write(data, address, (t as u16).to_be_bytes());
+                return Step::Continue;
+            }
+            Op::Sw => {
+                transfer::write(data, address, t.to_be_bytes());
+                return Step::Continue;
+            }
+            Op::Mtc0 => {
+                interface.write(register & 15, t);
+                return Step::Continue;
             }
             Op::Mtc2 => {
                 transfer::move_to(&mut self.vector.registers[register as usize], e, t);
+                return Step::Continue;
             }
-            Op::Cfc2 => {
-                let value = self.vector.read_control(register);
-                self.registers.set(rt(word), value);
+            Op::Ctc2 => {
+                self.vector.write_control(register, t);
+                return Step::Continue;
             }
-            Op::Ctc2 => self.vector.write_control(register, t),
-            Op::Vector(_) => execute_vector(&mut self.vector, word),
-            Op::Load(form) => transfer::load(&mut self.vector, data, form, word, s),
-            Op::Store(form) => transfer::store(&self.vector, data, form, word, s),
-            // `Rsvd`; the other operations were handled by the caller.
-            _ => {}
+            Op::Vector(_) => {
+                execute_vector(&mut self.vector, word);
+                return Step::Continue;
+            }
+            Op::Load(form) => {
+                transfer::load(&mut self.vector, data, form, word, s);
+                return Step::Continue;
+            }
+            Op::Store(form) => {
+                transfer::store(&self.vector, data, form, word, s);
+                return Step::Continue;
+            }
+            Op::Rsvd => return Step::Continue,
+        };
+        self.registers.set(target, value);
+        Step::Continue
+    }
+
+    /// The end of the branch at `pc`.
+    const fn branch(&mut self, pc: u32, word: u32, taken: bool) -> Step {
+        if taken {
+            return self.jump(pc.wrapping_add(4).wrapping_add(immediate(word) << 2));
         }
         Step::Continue
     }
 
     /// Schedules a jump after the delay slot.
-    const fn jump(&mut self, target: u32) {
+    const fn jump(&mut self, target: u32) -> Step {
         self.registers.next_pc = target & PC_MASK;
+        Step::Continue
     }
 }
