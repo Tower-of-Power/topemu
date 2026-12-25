@@ -28,8 +28,8 @@
 //!    disparity ([`super::depth`]), and a neutral one if it has none.
 //! 5. A frame that the debugger could stop in, and one that was drawn before
 //!    the option was on, has no origins. It is shown in the picture colour.
-//! 6. **Packs.** A pack ([`super::repaint`]) goes before the automatic colours
-//!    of a dot, which colour the rest. Its colours are meant for the light it
+//! 6. **Packs.** A pack ([`super::repaint`]) goes before the palette or the
+//!    automatic colours, which colour the rest. Its colours are meant for the light it
 //!    names, and behaviour 2 dims them against that.
 //! 7. **Both eyes alike.** A dot of the right eye that has no origin, or that
 //!    comes from a world or an object of the right eye alone and has no colour
@@ -343,7 +343,7 @@ impl Colours {
         } else {
             scheme.background()
         };
-        let pack = self.pack.as_deref().filter(|_| automatic);
+        let pack = self.pack.as_deref().filter(|_| self.traced());
         let full = pack.map_or(self.full.into(), Repaint::reference);
         let full = u32::from(shades.of(full)).max(1);
         let mut painted = pack.map(|pack| pack.eye(right, lit.pair));

@@ -39,7 +39,7 @@
 //! | `VBGOCTX1` | contexts: count of groups `u32`, for each its marker count `u32` and hashes; then a count `u32` of hash, group `u32` and paint |
 //! | `VBGOCTXL` or `VBGOCTXW` | one bit for each group, in 64 or 256 bits: its markers count only in the world that draws them. Only after `VBGOCTX1` |
 //! | `VBGOAMB1` | count `u32` of hashes: ambiguous characters |
-//! | `VBGOEYT1` | count `u32` of hash and mask `u64`: pixels painted for the right eye |
+//! | `VBGOEYT1` | count `u32` of hash and mask `u64`: pixels painted for the right eye. Read and not used: here a paint counts for both eyes |
 //!
 //! `VBGOROM1`, the CRC-32 of the ROM and its size as `u32` are the last 16
 //! bytes of a file that names its game.
@@ -53,7 +53,8 @@
 //! 3. A cell's *bare* pixels have no colour on purpose there.
 //! 4. Every count is checked against the bytes that are left before room is
 //!    made for it. A file that ends early or has a number out of its range is
-//!    refused whole. If a name occurs twice, the last one counts.
+//!    refused whole. So is one with more than 256 groups or 2^20 markers. If a
+//!    name occurs twice, the last one counts.
 //! 5. An unknown block ends the reading, as the format asks of older readers.
 //!
 //! # References
@@ -74,6 +75,8 @@ pub const MAX_PACK_BYTES: usize = 64 << 20;
 
 /// Groups of contexts a file can have.
 const MAX_GROUPS: usize = 256;
+/// Markers of all groups.
+const MAX_MARKERS: usize = 1 << 20;
 
 /// Why a pack is not used.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -188,8 +191,6 @@ pub struct ColourPack {
     /// Groups whose markers count only in their own world.
     pub(super) bound: Groups,
     pub(super) ambiguous: Table<u32, ()>,
-    /// Pixels painted for the right eye.
-    pub(super) right: Table<u32, u64>,
     /// 1 to 63 (behaviour 2).
     pub(super) reference: u8,
     /// CRC-32 and size of the ROM.
@@ -247,10 +248,20 @@ impl<'a> Reader<'a> {
     fn rows<T>(
         &mut self,
         size: usize,
+        row: impl FnMut(&mut Self) -> Result<T, PackFault>,
+    ) -> Result<Vec<T>, PackFault> {
+        self.rows_up_to(usize::MAX, size, row)
+    }
+
+    /// The same, for tables that take more room here than in the file.
+    fn rows_up_to<T>(
+        &mut self,
+        most: usize,
+        size: usize,
         mut row: impl FnMut(&mut Self) -> Result<T, PackFault>,
     ) -> Result<Vec<T>, PackFault> {
         let count = usize::try_from(self.word()?).map_err(|_| PackFault::Damaged)?;
-        if count > self.0.len() / size {
+        if count > most.min(self.0.len() / size) {
             return Err(PackFault::Damaged);
         }
         (0..count).map(|_| row(self)).collect()
@@ -305,7 +316,7 @@ impl ColourPack {
             reader.rows(12, |r| r.take(12).map(|_| ()))?;
         }
         let mut contexts = Contexts::default();
-        let (mut ambiguous, mut right) = (Vec::new(), Vec::new());
+        let mut ambiguous = Vec::new();
         if version >= 3 {
             palettes = reader.rows(8 + PAINT, |r| Ok(((r.word()?, r.below(4)?), r.paint()?)))?;
             cells = reader.rows(16 + PAINT, |r| {
@@ -330,7 +341,7 @@ impl ColourPack {
                 ambiguous = reader.rows(4, |r| Ok((r.word()?, ())))?;
             }
             if reader.block(*b"VBGOEYT1") {
-                right = reader.rows(12, |r| Ok((r.word()?, r.double()?)))?;
+                reader.rows(12, |r| Ok((r.word()?, r.double()?)))?;
             }
         }
         Ok(Self {
@@ -342,7 +353,6 @@ impl ColourPack {
             markers: contexts.markers,
             bound: contexts.bound,
             ambiguous: Table::new(ambiguous),
-            right: Table::new(right),
             reference,
             rom,
         })
@@ -391,10 +401,12 @@ impl Default for Contexts {
 
 impl Contexts {
     fn read(reader: &mut Reader<'_>) -> Result<Self, PackFault> {
-        let groups = reader.rows(4, |r| r.rows(4, Reader::word))?;
-        if groups.len() > MAX_GROUPS {
-            return Err(PackFault::Damaged);
-        }
+        let mut left = MAX_MARKERS;
+        let groups = reader.rows_up_to(MAX_GROUPS, 4, |r| {
+            let group = r.rows_up_to(left, 4, Reader::word)?;
+            left -= group.len();
+            Ok(group)
+        })?;
         let mut markers: Vec<(u32, Groups)> = Vec::new();
         let mut hashes: Vec<(u32, usize)> = groups
             .iter()
@@ -620,7 +632,6 @@ pub(super) mod tests {
         assert_eq!(pack.markers.get(5).unwrap().0[0], 0b01);
         assert!(pack.bound.has(1) && !pack.bound.has(0));
         assert!(pack.ambiguous.get(9).is_some());
-        assert_eq!(pack.right.get(5), Some(&3));
         assert_eq!(pack.reference, 63);
         // The check value of CRC-32.
         assert_eq!(pack.is_for(b"123456789"), Some(true));
@@ -683,6 +694,10 @@ pub(super) mod tests {
             },
             Written {
                 groups: vec![Vec::new(); 257],
+                ..Written::default()
+            },
+            Written {
+                groups: vec![vec![5; 1 << 19], vec![5; (1 << 19) + 1]],
                 ..Written::default()
             },
         ] {
