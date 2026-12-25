@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use alloc::{string::String, vec, vec::Vec};
+use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::fmt::Write as _;
 use sha2::{Digest, Sha256};
 use top_core::gb::{
@@ -7,7 +7,7 @@ use top_core::gb::{
 };
 use top_host_api::{
     Effect,
-    clock::{CivilTime, ClockChoice},
+    clock::{CivilTime, ClockChoice, ClockStart},
 };
 
 use super::{GbSession, clock::CartClock, video::NATIVE_HZ};
@@ -45,7 +45,7 @@ impl GbSaveWrite {
 #[derive(Default)]
 pub(super) struct Saves {
     opened: bool,
-    imported: bool,
+    initial: Option<Box<[u8]>>,
     queued: Option<GbSaveWrite>,
     flight: Option<GbSaveWrite>,
     next_id: u64,
@@ -55,8 +55,8 @@ pub(super) struct Saves {
 }
 
 impl Saves {
-    pub(super) const fn has_baseline(&self) -> bool {
-        self.imported
+    pub(super) fn initial(&self) -> Option<&[u8]> {
+        self.initial.as_deref()
     }
 
     pub(super) fn detach(&mut self) {
@@ -161,9 +161,42 @@ impl GbSession {
         self.clock = CartClock::start(&mut self.system, Some(bytes), Some(&mut report), choice)?;
         self.clock.follow(self.system.gb_cart(), self.system.cut());
         self.saves.opened = true;
-        self.saves.imported = true;
+        self.saves.initial = Some(bytes.into());
         self.rewind = None;
         Ok(report)
+    }
+
+    /// Import durable save bytes (if any) and start the clock directly from a
+    /// recorded [`ClockStart`] without calling `resolve` (ADR-0069 K7).
+    ///
+    /// # Errors
+    /// Refuses a running, locked or previously seeded session, batteryless
+    /// media when `bytes` is `Some`, and malformed save data.
+    pub fn restore_clock_start(
+        &mut self,
+        bytes: Option<&[u8]>,
+        start: ClockStart,
+    ) -> Result<(), CartError> {
+        self.check_open()?;
+        if let Some(bytes) = bytes {
+            let config = self.system.gb_cart().config();
+            if !config.battery {
+                return Err(CartError::InvalidImportCut);
+            }
+            let eeprom;
+            let bytes = if config.mapper.eeprom_bytes() == 0 {
+                bytes
+            } else {
+                eeprom = gb_eeprom_decode(bytes, GbEepromOrder::Little)?;
+                eeprom.as_slice()
+            };
+            self.system.gb_import_durable(bytes)?;
+            self.saves.initial = Some(bytes.into());
+        }
+        self.clock = CartClock::from_record(&mut self.system, start)?;
+        self.saves.opened = true;
+        self.rewind = None;
+        Ok(())
     }
 
     /// Join the documented split MBC6 SRAM and flash interchange files.

@@ -10,7 +10,7 @@ use top_core::{
 };
 use top_host_api::{
     GB_CAMERA_PIXELS, HostEvent, HostEventKind, Time,
-    clock::{ClockChoice, HostInstant},
+    clock::{BOOT_AWAY, BOOT_START, ClockChoice, ClockSource, ClockStart, HostInstant},
 };
 use top_session::GbSession;
 use top_workbench::DigestScheme;
@@ -412,29 +412,32 @@ fn boot_rom_sha256_and_from_system_manifest_gate() {
 }
 
 #[test]
-fn rtc_inputs_refuse_recording() {
-    let bytes = rom(0x10, 2, 0, &[0x18, 0xfe]);
-    let clock = VirtualClock::default();
-
-    let mut seeded = boot_dmg(&bytes);
-    seeded.start_clock(FIXED_CLOCK).unwrap();
-    assert!(seeded.manifest_consoles().is_none());
-    let mut rig_seeded = rig(&clock, seeded, None);
-    assert_eq!(
-        refusal(rig_seeded.movie(MovieCommand::RecordFromPowerOn {
-            system: "gb".into(),
-        })),
-        MovieRefusal::CannotRecord
-    );
-
-    let mut reopened = boot_dmg(&bytes);
+fn rtc_cartridge_replays_same_digest_with_different_host_start() {
+    // Enable SRAM, latch RTC, copy seconds and minutes into WRAM so the hash
+    // depends on the starting clock.
+    let mut program = Vec::new();
+    guest_write(&mut program, 0x0000, 0x0a);
+    guest_write(&mut program, 0x6000, 0x00);
+    guest_write(&mut program, 0x6000, 0x01);
+    guest_write(&mut program, 0x4000, 0x08);
+    program.extend([0xfa, 0x00, 0xa0, 0xea, 0x00, 0xc0]);
+    guest_write(&mut program, 0x4000, 0x09);
+    program.extend([0xfa, 0x00, 0xa0, 0xea, 0x01, 0xc0, 0x18, 0xfe]);
+    let bytes = rom(0x10, 2, 0, &program);
+    let media = GbMedia {
+        cartridge: &bytes,
+        boot: &[],
+    };
     let mut save = vec![0xff; 0x2000];
     let mut footer = vec![0; 48];
     footer[0] = 50;
     footer[20] = 12;
     footer[40..48].copy_from_slice(&EPOCH.to_le_bytes());
     save.extend(footer);
-    reopened
+
+    let clock = VirtualClock::default();
+    let mut session = boot_dmg(&bytes);
+    session
         .import_save(
             &save,
             ClockChoice::Host(HostInstant {
@@ -443,7 +446,56 @@ fn rtc_inputs_refuse_recording() {
             }),
         )
         .unwrap();
-    assert!(reopened.manifest_consoles().is_none());
+    let mut recorder = rig(&clock, session, None);
+    record_gb(&mut recorder);
+    recorder.run(3);
+    let end = state(&mut recorder);
+    let movie = recorder.stop();
+    let Manifest::Bound { seats, .. } = &movie.manifest else {
+        panic!("expected bound manifest");
+    };
+    let recorded_clock = ClockStart::from_boot(&seats[0].consoles[0].boot)
+        .unwrap()
+        .unwrap();
+    assert_eq!(recorded_clock.source, ClockSource::Host);
+    assert_eq!(recorded_clock.away("cartridge"), Some(70));
+    let away_key = format!("{BOOT_AWAY}cartridge");
+    assert!(
+        seats[0].consoles[0]
+            .boot
+            .iter()
+            .any(|(key, _)| *key == away_key)
+    );
+
+    // Playback rebuilds from the manifest's clock record and ignores any host clock.
+    assert_eq!(replay_gb(&movie, media), (REPRODUCED, end));
+
+    // A live session started with another host clock is refused by `clock.start`.
+    let mut other = boot_dmg(&bytes);
+    other
+        .import_save(
+            &save,
+            ClockChoice::Host(HostInstant {
+                utc: EPOCH + 5_000,
+                offset_seconds: 0,
+            }),
+        )
+        .unwrap();
+    let mut wrong = rig(&clock, other, None);
+    assert_eq!(
+        refusal(wrong.play(&movie)),
+        MovieRefusal::Mismatch(Mismatch::Boot(BOOT_START.into()))
+    );
+
+    // Starting a fresh clock with FIXED_CLOCK also records and replays cleanly.
+    let mut fresh = boot_dmg(&bytes);
+    fresh.start_clock(FIXED_CLOCK).unwrap();
+    let mut fresh_rec = rig(&clock, fresh, None);
+    record_gb(&mut fresh_rec);
+    fresh_rec.run(2);
+    let fresh_end = state(&mut fresh_rec);
+    let fresh_movie = fresh_rec.stop();
+    assert_eq!(replay_gb(&fresh_movie, media), (REPRODUCED, fresh_end));
 }
 
 #[test]

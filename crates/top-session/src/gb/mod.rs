@@ -157,13 +157,6 @@ impl GbSession {
         self.system.state().schema_digest()
     }
 
-    /// Whether the session has RTC start or reopen inputs. Until ADR-0069 §6
-    /// M1 and steps 8–9 land, such sessions cannot produce a replay manifest.
-    #[must_use]
-    pub const fn has_rtc_inputs(&self) -> bool {
-        self.clock.record().is_some()
-    }
-
     /// Whether a peripheral without a `HostEventKind` wire tag is active
     /// (Barcode Boy or Pocket Sonar; follow-up #4417).
     #[must_use]
@@ -172,17 +165,19 @@ impl GbSession {
             || self.system.gb_cart().config().mapper == top_core::gb::MapperKind::PocketSonar
     }
 
-    /// Encoded battery save bytes when the cartridge holds imported or modified
-    /// durable data; `None` for batteryless or pristine cartridges.
+    /// Initial imported save bytes (before clock catch-up), or encoded current
+    /// battery bytes when modified without an import; `None` for batteryless
+    /// or pristine cartridges.
     #[must_use]
     pub fn manifest_durable_bytes(&self) -> Option<Vec<u8>> {
         let cart = self.system.gb_cart();
         if !cart.config().battery {
             return None;
         }
-        if cart.durable_snapshot().is_none() && !self.saves.has_baseline() {
-            return None;
+        if let Some(initial) = self.saves.initial() {
+            return Some(initial.to_vec());
         }
+        cart.durable_snapshot()?;
         self.export_save(Some(0)).ok().flatten()
     }
 

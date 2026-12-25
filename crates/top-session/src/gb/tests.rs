@@ -212,7 +212,6 @@ fn rtc_reopen_records_consumed_delta_and_advances_once() {
     bytes.extend(mbc3_footer(48, EPOCH));
     session.import_save(&bytes, host(EPOCH + 70)).unwrap();
     let clock = session.clock_start().unwrap();
-    assert!(session.has_rtc_inputs());
     assert_eq!(clock.source, ClockSource::Host);
     assert_eq!(clock.away("cartridge"), Some(70));
     let rtc = session.system().gb_cart().rtc_snapshot().unwrap();

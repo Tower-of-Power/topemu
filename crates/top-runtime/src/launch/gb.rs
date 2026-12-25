@@ -14,14 +14,12 @@
 //! | `boot` `seed` | cold-boot RAM seed (big-endian `u64`, 8 bytes) |
 //! | `boot` `boot_class` | [`BootClass`] discriminant (1 byte) |
 //! | `boot` `cart_config` | resolved `GbCartConfig` (10 bytes: mapper, BE `rom_banks`, BE `ram_bytes`, flags, `cgb_flag`, `header_checksum`) |
+//! | `boot` `clock.*` | [`ClockStart::to_boot`] pairs when the cartridge has a clock (ADR-0069 §6 M1) |
 //!
 //! Sessions built via `GbSession::from_system` without boot ROM bytes for a
 //! non-handover boot return `None` from `manifest_consoles`.
 //!
-//! Real-time clock start keys (`clock.start`, `clock.away.<role>`) are not
-//! emitted yet: they wait on ADR-0069 §6 M1 and steps 7–9. Until then,
-//! `manifest_consoles` returns `None` when `rtc.start` or `rtc.reopen` is set.
-//! Recording is also refused while a Barcode Boy is attached or a Pocket Sonar
+//! Recording is refused while a Barcode Boy is attached or a Pocket Sonar
 //! cartridge is loaded (reserved wire tags 47 and 48; follow-up issue #4417).
 
 use std::{
@@ -51,7 +49,7 @@ use top_host_api::{
     HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryMap,
     OptionCategory, OptionDef, OptionSet, OptionValue, PortSet, Probe, ResetKind, RunControl,
     RunOutcome, SessionCaps, StateContext, StateError, StateSink, StateSource, StateToken, Time,
-    clock::{CivilTime, ClockChoice},
+    clock::{CivilTime, ClockChoice, ClockStart},
 };
 use top_session::{
     WriteAck,
@@ -128,7 +126,7 @@ pub(crate) fn replay_law(session: &GbSession) -> ReplayLaw {
 }
 
 pub(crate) fn console(session: &GbSession) -> Option<Console> {
-    if session.has_rtc_inputs() || session.has_unrecordable_peripheral() {
+    if session.has_unrecordable_peripheral() {
         return None;
     }
     let firmware = match session.boot_firmware() {
@@ -159,12 +157,15 @@ pub(crate) fn console(session: &GbSession) -> Option<Console> {
         })
         .collect();
     let (_, boot_class, _) = session.system().gb_firmware();
-    let boot = vec![
+    let mut boot = vec![
         (PROFILE.into(), vec![session.system().gb_profile() as u8]),
         (SEED.into(), session.system().gb_seed().to_be_bytes().into()),
         (BOOT_CLASS.into(), vec![boot_class as u8]),
         (CART_CONFIG.into(), encode_cart_config(cart.config())),
     ];
+    if let Some(clock) = session.clock_start() {
+        boot.extend(clock.to_boot());
+    }
     Some(Console {
         name: "gb".into(),
         media,
@@ -252,12 +253,20 @@ pub fn from_manifest(
         NonZeroU64::MIN,
     )
     .map_err(ReplayLaunchError::PowerOn)?;
+    let clock_start = ClockStart::from_boot(&console.boot)
+        .map_err(|bad| ReplayLaunchError::Mismatch(Mismatch::Boot(bad.0)))?;
     let mut session = GbSession::from_system(system);
     session.record_boot_firmware(boot_firmware);
-    if let Some(save) = save {
-        session
-            .import_save(save, FIXED_CLOCK)
-            .map_err(ReplayLaunchError::SaveImport)?;
+    match (clock_start, save) {
+        (Some(start), save) => session
+            .restore_clock_start(save, start)
+            .map_err(ReplayLaunchError::SaveImport)?,
+        (None, Some(save)) => {
+            session
+                .import_save(save, FIXED_CLOCK)
+                .map_err(ReplayLaunchError::SaveImport)?;
+        }
+        (None, None) => {}
     }
     let live = movie::seat_manifest(&mut session, &row.system, &[])
         .ok_or(ReplayLaunchError::Unsupported)?;
