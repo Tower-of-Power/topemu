@@ -16,3 +16,4 @@ workspace = true
 
 [package.metadata.top-arch]
 layer = "chip"
+deps = ["top-softfloat"]
