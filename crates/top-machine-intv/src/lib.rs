@@ -106,6 +106,7 @@ pub use top_intv::{
     profile::{
         BoardProfile, FIRMWARE, FirmwareIdentity, FirmwareRole, LaunchError, Model, VideoStandard,
     },
+    psg,
 };
 pub use top_stic as stic;
 
