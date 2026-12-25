@@ -879,6 +879,12 @@ mod tests {
         rom
     }
 
+    fn push_write_word(program: &mut alloc::vec::Vec<u8>, addr: u32, data: u16) {
+        program.extend([0x33, 0xfc]);
+        program.extend(data.to_be_bytes());
+        program.extend(addr.to_be_bytes());
+    }
+
     #[test]
     fn profiled_sh_work_excludes_turns_rolled_back_by_recovery_rewind() {
         use crate::{Play, ProfiledPlay, RunOutcome, Time};
@@ -898,18 +904,13 @@ mod tests {
         )
         .unwrap();
         let mut main = alloc::vec::Vec::new();
-        let mut push_write = |addr: u32, data: u16| {
-            main.extend([0x33, 0xfc]);
-            main.extend(data.to_be_bytes());
-            main.extend(addr.to_be_bytes());
-        };
         // Release both SH-2s (ADEN=1, RES=1), delay across several lines, then
         // trigger a VDP debug-register device stop that forces a recovery rewind.
-        push_write(0xa1_5100, 3);
+        push_write_word(&mut main, 0xa1_5100, 3);
         main.extend([0x30, 0x3c, 0x01, 0x2c]); // MOVE.W #300,D0
         main.extend([0x4e, 0x71, 0x51, 0xc8, 0xff, 0xfc]); // NOP; DBRA D0,-4
-        push_write(0xc0_0018, 0x0100);
-        push_write(0xc0_001c, 0x0001);
+        push_write_word(&mut main, 0xc0_0018, 0x0100);
+        push_write_word(&mut main, 0xc0_001c, 0x0001);
         main.extend([0x60, 0xfe, 0x4e, 0x71]); // BRA .; NOP
         system
             .machine
