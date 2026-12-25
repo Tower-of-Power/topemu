@@ -194,6 +194,7 @@ impl Tier2Board {
         let regs = &self.state.regs;
         match self.config.mapper {
             118 | 119 => self.state.mmc3.prg_bank(slot, count),
+            165 => self.state.mmc3.prg_bank(slot, count),
             37 => self.multicart37_prg_bank(slot),
             47 => self.multicart47_prg_bank(slot),
             45 | 74 | 114 | 115 | 189 | 192 | 215 | 250 => self.mmc3_clone_prg_bank(slot, count),

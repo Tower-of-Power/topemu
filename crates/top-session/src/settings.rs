@@ -1941,6 +1941,18 @@ where
     }
 
     fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
+        crate::verify::check_live_port(self.integrity_gate.active_claim())?;
+        self.plug(port, device)
+    }
+}
+
+#[allow(private_bounds)] // Nothing here is public.
+impl<C: top_core::Composition> NativeSession<C>
+where
+    System<C>: ControllerPorts + crate::SessionSystem<Settings = MdSettings>,
+{
+    /// Plug a device in, for the player or for a movie.
+    pub(crate) fn plug(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
         let id = md_port(port).map_err(|_| ControlError::Invalid)?;
         if let Some(key) = self.settings.index(PbcLaunch::PAD) {
             // The converter reads two pad kinds. A plain libretro JOYPAD
@@ -2043,7 +2055,7 @@ pub fn md_port_choice(key: &str, value: &str) -> Option<(u32, u32)> {
 /// Plug the chosen pad into both converter sockets at the session cut. Each
 /// socket is one recorded port change, so a recording replays the swap.
 pub(crate) fn swap_converter_pad(
-    session: &mut impl PortSet,
+    session: &mut NativeSession<top_core::Md>,
     value: &str,
 ) -> Result<(), EventError> {
     let index = PBC_PADS
@@ -2051,7 +2063,9 @@ pub(crate) fn swap_converter_pad(
         .position(|&(key, _)| key == value)
         .ok_or(EventError::Unsupported)?;
     for port in [0, 1] {
-        apply_port_option(session, Some((port, PBC_PAD_DEVICES[index])))?;
+        session
+            .plug(port, PBC_PAD_DEVICES[index])
+            .map_err(port_option_error)?;
     }
     Ok(())
 }
@@ -2061,12 +2075,15 @@ pub(crate) fn apply_port_option(
     choice: Option<(u32, u32)>,
 ) -> Result<(), EventError> {
     let (port, device) = choice.ok_or(EventError::Unsupported)?;
-    session
-        .set_device(port, device)
-        .map_err(|error| match error {
-            ControlError::Refused => EventError::Full,
-            _ => EventError::Unsupported,
-        })
+    session.set_device(port, device).map_err(port_option_error)
+}
+
+/// How a controller option reports what the port refused.
+pub(crate) fn port_option_error(error: ControlError) -> EventError {
+    match error {
+        ControlError::Refused => EventError::Full,
+        _ => EventError::Unsupported,
+    }
 }
 
 fn port_option(port: usize) -> OptionDef {
