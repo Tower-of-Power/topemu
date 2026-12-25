@@ -1444,7 +1444,7 @@ pub struct Controls {
     pub mode_read: u16,
     pub beam: Beam,
 }
-use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, pod_struct};
+use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, file, pod_struct};
 #[cfg(test)]
 use top_time::NgcdTimebase as Grid;
 
@@ -1594,14 +1594,84 @@ pub struct Scalars {
     sprite_disabled: bool,
     fix_disabled: bool,
     selected: bool,
+    timer_stop: bool,
 }
 
 pod_struct!(Scalars {
     1 => raster: Raster, 2 => address: u16, 3 => modulo: u16, 4 => last_address: Option<u64>,
     5 => last_write: Option<u64>, 6 => bank: bool, 7 => shadow: bool,
     8 => video_enabled: bool, 9 => sprite_disabled: bool, 10 => fix_disabled: bool,
+    11 => selected: bool, 12 => timer_stop: bool,
+});
+
+/// `LSPC` v1, before `REG_TIMERSTOP` (`$3C000E` bit 0) was stored.
+#[derive(Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)] // Matches the v1 wire layout.
+pub struct ScalarsV1 {
+    raster: Raster,
+    address: u16,
+    modulo: u16,
+    last_address: Option<u64>,
+    last_write: Option<u64>,
+    bank: bool,
+    shadow: bool,
+    video_enabled: bool,
+    sprite_disabled: bool,
+    fix_disabled: bool,
+    selected: bool,
+}
+
+pod_struct!(ScalarsV1 {
+    1 => raster: Raster, 2 => address: u16, 3 => modulo: u16, 4 => last_address: Option<u64>,
+    5 => last_write: Option<u64>, 6 => bank: bool, 7 => shadow: bool,
+    8 => video_enabled: bool, 9 => sprite_disabled: bool, 10 => fix_disabled: bool,
     11 => selected: bool,
 });
+
+const V1_FILE_SCHEMA: file::Schema<ScalarsV1> = file::Schema {
+    tag: Lspc::CHUNK,
+    version: 1,
+    previous: None,
+};
+
+fn upgrade_scalars_v1(prior: file::Prior<'_>, out: &mut Scalars) -> Result<(), file::Error> {
+    let mut old = ScalarsV1 {
+        raster: out.raster,
+        address: out.address,
+        modulo: out.modulo,
+        last_address: out.last_address,
+        last_write: out.last_write,
+        bank: out.bank,
+        shadow: out.shadow,
+        video_enabled: out.video_enabled,
+        sprite_disabled: out.sprite_disabled,
+        fix_disabled: out.fix_disabled,
+        selected: out.selected,
+    };
+    prior.decode(&V1_FILE_SCHEMA, &mut old)?;
+    *out = Scalars {
+        raster: old.raster,
+        address: old.address,
+        modulo: old.modulo,
+        last_address: old.last_address,
+        last_write: old.last_write,
+        bank: old.bank,
+        shadow: old.shadow,
+        video_enabled: old.video_enabled,
+        sprite_disabled: old.sprite_disabled,
+        fix_disabled: old.fix_disabled,
+        selected: old.selected,
+        timer_stop: false,
+    };
+    Ok(())
+}
+
+/// File chunk schema for `LSPC` v2 with automatic migration from v1 (`timer_stop = false`).
+pub const FILE_SCHEMA: file::Schema<Scalars> = file::Schema {
+    tag: Lspc::CHUNK,
+    version: Lspc::VERSION,
+    previous: Some(upgrade_scalars_v1),
+};
 
 impl Scalars {
     const fn timer_deadline_on_grid(&self, grid: BoardGrid) -> bool {
@@ -1749,6 +1819,12 @@ impl Lspc {
         self.state.bank
     }
 
+    /// Latched `REG_TIMERSTOP` (`$3C000E` bit 0). Stored on both standards; acts only in PAL.
+    #[must_use]
+    pub const fn timer_stop(&self) -> bool {
+        self.state.timer_stop
+    }
+
     pub fn enable_video(&mut self, enabled: bool) {
         self.state.video_enabled = enabled;
     }
@@ -1854,10 +1930,26 @@ impl Lspc {
                 self.state.last_write = Some(at);
             }
             4 => self.state.modulo = value,
-            6 => self.state.raster.mode_write(self.grid, at, value),
+            6 => {
+                self.state
+                    .raster
+                    .mode_write_with_stop(self.grid, at, value, self.state.timer_stop)
+            }
             8 => self.state.raster.timer_high(value),
-            10 => self.state.raster.timer_low(self.grid, at, value),
+            10 => {
+                self.state
+                    .raster
+                    .timer_low_with_stop(self.grid, at, value, self.state.timer_stop)
+            }
             12 => return value,
+            14 => {
+                let next = value & 1 != 0;
+                let prev = self.state.timer_stop;
+                self.state.timer_stop = next;
+                self.state
+                    .raster
+                    .timer_stop_changed(self.grid, at, prev, next);
+            }
             _ => {}
         }
         0
@@ -1888,8 +1980,10 @@ impl Lspc {
         render_scope: impl FnOnce() -> R,
     ) -> Events {
         let grid = self.grid;
+        let timer_stop = self.state.timer_stop;
         let raster = &mut self.state.raster;
-        let events = grid.specialized(|grid| raster.service(grid, at, timing_scope));
+        let events =
+            grid.specialized(|grid| raster.service_with_stop(grid, at, timer_stop, timing_scope));
         let render_line = if self.state.video_enabled {
             grid.specialized(|grid| {
                 (at % grid.line() == grid.line_sample()).then(|| raster::line(grid, at))
@@ -1926,6 +2020,7 @@ fn reset_scalars(grid: BoardGrid, at: u64) -> Scalars {
         sprite_disabled: false,
         fix_disabled: false,
         selected: false,
+        timer_stop: false,
     }
 }
 
@@ -1937,7 +2032,7 @@ impl Stateful for Lspc {
     type Scalars = Scalars;
     type Config = BoardGrid;
     const CHUNK: [u8; 4] = *b"LSPC";
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
 
     fn config(&self) -> &BoardGrid {
         &self.grid

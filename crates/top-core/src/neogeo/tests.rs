@@ -4305,3 +4305,56 @@ fn pal_and_ntsc_synthetic_program_reads_raster_counter_and_counts_lines() {
         pal.neogeo_state_identity().0
     );
 }
+
+#[test]
+fn pal_timer_stop_register_survives_file_round_trip() {
+    let mut p = vec![0; 0x10_0000];
+    // Write $3C000E = 1 (enable PAL timer stop), then spin.
+    words(
+        &mut p,
+        0x100,
+        &[
+            0x46fc, 0x2700, // MOVE #$2700,SR
+            0x33fc, 0x0001, 0x003c, 0x000e, // MOVE.W #1,$3C000E.l
+            0x60fe, // BRA.S .
+        ],
+    );
+    let cart = Cartridge {
+        p: p.into_boxed_slice(),
+        m1: z80_program().into_boxed_slice(),
+        ..Cartridge::default()
+    };
+    let boot = || {
+        System::neogeo_boot_with_tv(
+            Board::Aes,
+            TvStandard::Pal,
+            firmware(Board::Aes),
+            Some(cart.clone()),
+            &CabinetBoot::default(),
+            &CardBoot::default(),
+            NonZeroU64::MIN,
+        )
+        .unwrap()
+    };
+    let mut sys = boot();
+    let field = sys.neogeo_field_ticks();
+    run(&mut sys, field);
+    assert!(tamper(&mut sys, |m| m.memory.video.timer_stop()));
+
+    let mut scratch = sys.state_scratch();
+    let (size, _) = sys.neogeo_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; size];
+    let len = sys.save_neogeo_file(&mut file, &mut scratch).unwrap();
+
+    let mut restored = boot();
+    assert!(!tamper(&mut restored, |m| m.memory.video.timer_stop()));
+    restored
+        .load_neogeo_file(
+            &file[..len],
+            &mut scratch,
+            &mut top_state::file::Directory::new(64),
+        )
+        .unwrap();
+    assert!(tamper(&mut restored, |m| m.memory.video.timer_stop()));
+    assert_eq!(hash(&mut restored), hash(&mut sys));
+}

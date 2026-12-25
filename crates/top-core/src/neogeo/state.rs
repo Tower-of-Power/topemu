@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! State chunks of the cartridge family (ADR-0021 "State identity and compatibility").
 //!
-//! Tags, behaviour epoch 9, tie revision 1, Positional schema revision 1 (`NGCT`
+//! Tags, behaviour epoch 10, tie revision 1, Positional schema revision 1 (`NGCT`
 //! File chunk version 6, `NGCR` version 5, `NGMV` version 2, `NGRT` version 2,
-//! `OPNB` version 2,
+//! `LSPC` version 2, `OPNB` version 2,
 //! the others version 1):
 //!
 //! | File instance | Tag | Contents |
@@ -207,11 +207,7 @@ const SLOT_FILE: Schema<SlotFile> = Schema {
     version: 5,
     previous: None,
 };
-const VIDEO_FILE: Schema<top_lspc::Scalars> = Schema {
-    tag: top_lspc::Lspc::CHUNK,
-    version: top_lspc::Lspc::VERSION,
-    previous: None,
-};
+const VIDEO_FILE: Schema<top_lspc::Scalars> = top_lspc::FILE_SCHEMA;
 const CHIP_FILE: Schema<CartOpnb> = Schema {
     tag: CartOpnb::CHUNK,
     version: CartOpnb::VERSION,

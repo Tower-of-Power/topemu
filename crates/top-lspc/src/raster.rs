@@ -78,10 +78,6 @@ impl Raster {
         self.expiry = deadline_with_stop(grid, at, dots, timer_stop);
     }
 
-    pub(crate) fn mode_write(&mut self, grid: BoardGrid, at: u64, mode: u16) {
-        self.mode_write_with_stop(grid, at, mode, false);
-    }
-
     pub(crate) fn mode_write_with_stop(
         &mut self,
         grid: BoardGrid,
@@ -102,7 +98,6 @@ impl Raster {
 
     /// Re-project the live timer deadline when PAL `REG_TIMERSTOP` (`$3C000E` bit 0)
     /// changes while a countdown is in flight.
-    #[cfg(test)]
     pub(crate) fn timer_stop_changed(
         &mut self,
         grid: BoardGrid,
@@ -130,10 +125,6 @@ impl Raster {
 
     pub(crate) fn timer_high(&mut self, value: u16) {
         self.reload = (self.reload & 0xffff) | (u32::from(value) << 16);
-    }
-
-    pub(crate) fn timer_low(&mut self, grid: BoardGrid, at: u64, value: u16) {
-        self.timer_low_with_stop(grid, at, value, false);
     }
 
     pub(crate) fn timer_low_with_stop(
@@ -168,15 +159,6 @@ impl Raster {
             next = next.min(render);
         }
         next
-    }
-
-    pub(crate) fn service<T>(
-        &mut self,
-        grid: BoardGrid,
-        at: u64,
-        timing_scope: impl FnOnce() -> T,
-    ) -> Events {
-        self.service_with_stop(grid, at, false, timing_scope)
     }
 
     pub(crate) fn service_with_stop<T>(
@@ -274,7 +256,6 @@ fn advance_active_dots(grid: BoardGrid, start_dot: u64, dots: u64) -> u64 {
 }
 
 /// Counts active decrements in `[start_dot, end_dot)` under `timer_stop`.
-#[cfg(test)]
 fn remaining_active_dots(grid: BoardGrid, at: u64, expiry: u64, timer_stop: bool) -> u64 {
     let start_dot = at / grid.dot();
     let end_dot = expiry / grid.dot();
@@ -287,7 +268,6 @@ fn remaining_active_dots(grid: BoardGrid, at: u64, expiry: u64, timer_stop: bool
     active_dots_before(grid, end_dot) - active_dots_before(grid, start_dot)
 }
 
-#[cfg(test)]
 fn active_dots_before(grid: BoardGrid, dot: u64) -> u64 {
     let pause_start = grid.timer_stop_start_dot();
     let pause_end = grid.timer_stop_end_dot();

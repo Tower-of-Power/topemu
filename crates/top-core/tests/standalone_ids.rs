@@ -936,22 +936,22 @@ fn ngcd_state_identity_per_profile() {
         [
             (
                 0x7d7c_a9b4_c366_a797_de72_4555_9b84_9cd8,
-                12,
+                13,
                 0xda91_7104_c40f_ff86
             ),
             (
                 0x7a00_9fa5_86bc_e9df_ce22_972f_d060_4c42,
-                12,
+                13,
                 0xda91_7104_c40f_ff86
             ),
             (
                 0x6ffd_7d2f_8daa_70d6_6ccd_9528_1d08_8f9a,
-                12,
+                13,
                 0xda91_7104_c40f_ff86
             ),
             (
                 0xbb19_9fd6_bfa7_5e4a_3389_b86b_6417_4551,
-                12,
+                13,
                 0xda91_7104_c40f_ff86
             ),
         ]
@@ -1148,7 +1148,7 @@ fn neogeo_cartridge_chunk_and_run_identity() {
     for board in [Board::Mvs, Board::Aes] {
         let runs = KINDS.map(|kind| {
             let mut system = neogeo_fixture(board);
-            assert_eq!(system.behaviour_epoch(), 9);
+            assert_eq!(system.behaviour_epoch(), 10);
             let mut trace = Inspect::trace(Trace::default(), kind);
             let at = Time {
                 domain: board.domain(),
@@ -1183,7 +1183,7 @@ fn neogeo_cartridge_chunk_and_run_identity() {
         neogeo_fixture(Board::Aes).neogeo_state_identity(),
     );
     assert_ne!(mvs.0, aes.0);
-    assert_eq!((mvs.1, aes.1), (9, 9));
+    assert_eq!((mvs.1, aes.1), (10, 10));
     let boot_files = [Board::Mvs, Board::Aes].map(neogeo_boot_file);
     let runs: Vec<_> = run_identity
         .iter()

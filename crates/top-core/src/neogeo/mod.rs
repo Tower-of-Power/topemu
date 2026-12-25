@@ -167,8 +167,9 @@ const HOST_CAPACITY: usize = 32;
 /// splitter, Pop 'n Bounce dial; I-NG-PAD2 #931) in `NGCT` v5; epoch 9 adds
 /// multi-slot MVS cabinets, `SlotDisplays` (LEDs and EL marquee),
 /// `z80_m1_override` and per-slot `NCS0..NCS5` state (I-NG-SLOTS1 #927) in
-/// `NGCT` v6 and `NGMV` v2.
-const BEHAVIOUR_EPOCH: u32 = 9;
+/// `NGCT` v6 and `NGMV` v2; epoch 10 bumps `LSPC` to v2 (`REG_TIMERSTOP` latch,
+/// `top-lspc` §9.7, #975).
+const BEHAVIOUR_EPOCH: u32 = 10;
 /// NG tie revision 1 (ADR-0021 "What happens at one tick").
 const TIE_REVISION: u8 = 1;
 

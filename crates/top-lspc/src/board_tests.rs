@@ -677,3 +677,38 @@ fn pal_state_validates_on_pal_grid_and_rejects_foreign_dot() {
     );
     assert_eq!(Lspc::with_grid(pal).config(), &pal);
 }
+
+#[test]
+fn lspc_chunk_layouts_are_locked() {
+    top_state::file::assert_locked_layout(*b"LSPC", 1, top_state::file::layout::<ScalarsV1>());
+    top_state::file::assert_locked_layout(*b"LSPC", 2, top_state::file::layout::<Scalars>());
+}
+
+#[test]
+fn port_14_timer_stop_pauses_pal_and_is_inert_on_ntsc() {
+    // PAL stores bit 0 and shifts an active countdown across the 48-line pause.
+    let pal = BoardGrid::new_pal(DomainId::NgAes, 16_000);
+    let mut pal_chip = Lspc::with_grid(pal);
+    assert!(!pal_chip.timer_stop());
+    pal_chip.port_write(6, 0x30, 0);
+    pal_chip.port_write(8, 0, 0);
+    pal_chip.port_write(10, 400, 7 * pal.line());
+    let unpaused = pal_chip.timer_deadline();
+    assert_eq!(unpaused, 7 * pal.line() + 400 * pal.dot());
+    assert_eq!(pal_chip.port_write(14, 1, 7 * pal.line()), 0);
+    assert!(pal_chip.timer_stop());
+    assert_eq!(pal_chip.timer_deadline(), unpaused + 48 * pal.line());
+    pal_chip.reset(0);
+    assert!(!pal_chip.timer_stop());
+
+    // NTSC stores bit 0 as well, with zero effect on timer deadlines.
+    let ntsc = BoardGrid::new(DomainId::NgAes, 16_000);
+    let mut ntsc_chip = Lspc::with_grid(ntsc);
+    ntsc_chip.port_write(6, 0x30, 0);
+    ntsc_chip.port_write(8, 0, 0);
+    ntsc_chip.port_write(10, 400, 0);
+    let deadline = ntsc_chip.timer_deadline();
+    assert_eq!(ntsc_chip.port_write(14, 1, 0), 0);
+    assert!(ntsc_chip.timer_stop());
+    assert_eq!(ntsc_chip.timer_deadline(), deadline);
+}

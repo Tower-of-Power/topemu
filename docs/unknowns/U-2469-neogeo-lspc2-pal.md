@@ -38,4 +38,4 @@ A hardware capture on a PAL AES confirming: (1) whether `REG_TIMERSTOP` pauses f
 
 ## Current implementation choice
 
-Implemented behind `BoardGrid::new_pal` / `TvStandard::Pal` using the die-traced LSPC2-A2 model (`$0C8..=$1FF` = 312 lines, 320×256 active `$100..=$1FF`, `LSPCMODE` bit 3 = `1`, `REG_TIMERSTOP` 48-line window `$0D0..=$0FF`, field cut at `$0C8`). `BoardVariant::AesPal` remains unavailable at variant resolution until the desktop follow-up for #975. `REG_TIMERSTOP` register persistence (`LSPC` v2 in `schemas/shared.lock`) follows #4316.
+Implemented behind `BoardGrid::new_pal` / `TvStandard::Pal` using the die-traced LSPC2-A2 model (`$0C8..=$1FF` = 312 lines, 320×256 active `$100..=$1FF`, `LSPCMODE` bit 3 = `1`, `REG_TIMERSTOP` 48-line window `$0D0..=$0FF`, field cut at `$0C8`). `REG_TIMERSTOP` bit 0 is saved on both standards in `LSPC` v2 (`schemas/shared.lock`) with automatic migration from v1 (`timer_stop = false`). `BoardVariant::AesPal` remains unavailable at variant resolution until the desktop follow-up for #975.
