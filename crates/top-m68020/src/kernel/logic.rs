@@ -85,19 +85,19 @@ pub const fn tst(value: u32, size: Size, ccr: u16) -> u16 {
 /// `ANDI #imm, CCR`.
 #[must_use]
 pub const fn andi_ccr(sr: u16, imm: u8) -> u16 {
-    (sr & 0xFFE0) | ((sr & 0x001F) & (imm as u16))
+    (sr & 0xFFE0) | ((sr & (imm as u16)) & 0x001F)
 }
 
 /// `ORI #imm, CCR`.
 #[must_use]
 pub const fn ori_ccr(sr: u16, imm: u8) -> u16 {
-    (sr & 0xFFE0) | ((sr & 0x001F) | (imm as u16))
+    (sr & 0xFFE0) | ((sr | (imm as u16)) & 0x001F)
 }
 
 /// `EORI #imm, CCR`.
 #[must_use]
 pub const fn eori_ccr(sr: u16, imm: u8) -> u16 {
-    (sr & 0xFFE0) | ((sr & 0x001F) ^ (imm as u16))
+    (sr & 0xFFE0) | ((sr ^ (imm as u16)) & 0x001F)
 }
 
 /// `ANDI #imm, SR`.
