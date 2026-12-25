@@ -827,7 +827,12 @@ mod tests {
             let fields = (0..1024_u32).map(move |code| row | code << 16);
             functions.chain(fields)
         });
-        for word in words {
+        // The coprocessor rows use both parts of the word at once.
+        let coprocessors = (0..1_u32 << 18).map(|code| {
+            let (row, field, function) = (16 | code >> 16, code >> 6 & 0x3ff, code & 63);
+            row << 26 | field << 16 | function
+        });
+        for word in words.chain(coprocessors) {
             let op = decode(word);
             let mut registers = Registers::blank();
             let known = [
@@ -849,6 +854,20 @@ mod tests {
             ];
             for (unit, known) in known {
                 assert_eq!(Unit::of(op) == unit, known, "{op:?} in {unit:?}");
+            }
+            let row = opcode(word);
+            let access = match row {
+                26 | 27 | 32..=39 | 48 | 52 | 55 => Some(Unit::Load),
+                40..=46 | 56 | 60 | 63 => Some(Unit::Store),
+                49 | 53 | 57 | 61 => Some(Unit::FloatAccess),
+                _ => None,
+            };
+            for unit in [Unit::Load, Unit::Store, Unit::FloatAccess] {
+                assert_eq!(Unit::of(op) == unit, access == Some(unit), "{op:?}");
+            }
+            if Unit::of(op) == Unit::Other && row == 17 {
+                let known = fpu::execute(&mut registers, true, op, word) != Ok(false);
+                assert!(known, "{op:?} in the floating-point unit");
             }
         }
     }
