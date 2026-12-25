@@ -7,8 +7,10 @@ use top_host_api::{
     ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
     MediaControl, MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, OptionValue,
     PortDevice, PortSet, Probe, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext,
-    StateError, StateSink, StateSource, StateToken, clock::ClockSource, controls::admit_path,
+    StateError, StateSink, StateSource, StateToken, clock::ClockSource,
 };
+
+use crate::verify::check_live_event;
 
 use super::{
     GbLcdCorrection, GbPalette, GbSession,
@@ -72,25 +74,8 @@ impl CoreSession for GbSession {
     }
 
     fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
-        let accepted_at = self.cut();
-        let at = event.at.unwrap_or(accepted_at);
-        if let HostEventKind::Option { key, value } = &event.kind {
-            if at != accepted_at {
-                return Err(EventError::Unsupported);
-            }
-            return self.set_option(key, value);
-        }
-        if matches!(event.kind, HostEventKind::GbCameraFrame { .. })
-            && self.system.gb_cart().config().mapper != top_core::gb::MapperKind::Camera
-        {
-            return Err(EventError::Unsupported);
-        }
-        if let HostEventKind::Clock { path, .. } = event.kind {
-            admit_path(accepted_at, event.at, path)?;
-            self.gate.check()?;
-        }
-        self.dispatch(at, &event.kind)?;
-        Ok(())
+        check_live_event(self.active_integrity_claim(), &event.kind, &[])?;
+        self.accept_event(&event, false)
     }
 
     fn run_frame<'frame>(
@@ -178,7 +163,7 @@ impl CoreSession for GbSession {
 }
 
 impl GbSession {
-    fn set_option(&mut self, key: &str, value: &str) -> Result<(), EventError> {
+    pub(super) fn set_option(&mut self, key: &str, value: &str) -> Result<(), EventError> {
         let mut settings = self.presentation;
         match (key, value) {
             (PALETTE, "green") => settings.palette = GbPalette::Green,

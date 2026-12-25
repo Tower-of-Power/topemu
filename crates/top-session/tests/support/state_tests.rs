@@ -2217,6 +2217,43 @@ fn a5_dense_marks_retain_order_across_batches() {
 }
 
 #[test]
+fn verify_takes_its_input_from_the_movie_only() {
+    use crate::VerifyGate as _;
+
+    let mut s = native();
+    let hold = s.enter_verify().unwrap();
+    assert_eq!(s.sample_pad(0, 1), Err(EventError::Refused));
+    assert_eq!(
+        s.sample_converter_pause(s.cut(), true),
+        Err(EventError::Refused)
+    );
+    let option = |key: &str, value: &str| HostEvent {
+        at: None,
+        kind: HostEventKind::Option {
+            key: key.into(),
+            value: value.into(),
+        },
+    };
+    let plug = option(crate::PAD_KEYS[1], "none");
+    assert_eq!(s.push_event(plug), Err(EventError::Refused));
+    let input = HostEventKind::Pad {
+        port: 0,
+        buttons: 1,
+    };
+    crate::verify::proof::only_the_movie_reaches(&mut s, hold, &input, true);
+
+    // A hold is worth nothing once its claim is over.
+    let mut s = native();
+    let hold = s.enter_verify().unwrap();
+    s.leave_integrity_claim();
+    let input = HostEvent {
+        at: None,
+        kind: input,
+    };
+    assert_eq!(s.feed_verified(&hold, input), Err(EventError::Refused));
+}
+
+#[test]
 #[allow(clippy::too_many_lines)] // One replay fixture covers all of the gate checks.
 fn gate_p_conformance_md() {
     use crate::{IntegrityClaim, PaletteEdit};
