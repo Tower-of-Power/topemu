@@ -57,105 +57,101 @@ fn xband_file_identity_binds_both_images_and_offline_policy() {
     same.load_file(&file[..len], &mut tools).unwrap();
 }
 
-#[test]
-fn mounted_media_lists_every_composition_in_stable_order() {
+fn medium(role: MdMediumRole, bytes: &[u8]) -> MdMedium {
     use sha2::{Digest as _, Sha256};
-
-    fn medium(role: MdMediumRole, bytes: &[u8]) -> MdMedium {
-        MdMedium {
-            role,
-            sha256: Sha256::digest(bytes).into(),
-            len: bytes.len() as u64,
-        }
+    MdMedium {
+        role,
+        sha256: Sha256::digest(bytes).into(),
+        len: bytes.len() as u64,
     }
+}
 
-    fn tmss_board() -> Board {
-        Board {
-            tmss: true,
-            boot_tmss: true,
-            ..Board::EARLY_NTSC
-        }
+fn tmss_board() -> Board {
+    Board {
+        tmss: true,
+        boot_tmss: true,
+        ..Board::EARLY_NTSC
     }
+}
 
-    fn xband_board() -> top_cart::Board {
-        use top_cart::{Lane, Mapper, ParallelKind, ParallelSave, Save, SaveGate};
-        top_cart::Board {
-            mapper: Mapper::Xband,
-            save: Save::Parallel(ParallelSave {
-                start: 0x20_0000,
-                end: 0x20_ffff,
-                bytes: 0x1_0000,
-                lane: Lane::Both,
-                kind: ParallelKind::Sram,
-                gate: SaveGate::Always,
-                retained: true,
-                other_lane_rom: false,
-            }),
-            ..top_cart::Board::linear(cartridge_ticks_per_ms(false))
-        }
+fn xband_board() -> top_cart::Board {
+    use top_cart::{Lane, Mapper, ParallelKind, ParallelSave, Save, SaveGate};
+    top_cart::Board {
+        mapper: Mapper::Xband,
+        save: Save::Parallel(ParallelSave {
+            start: 0x20_0000,
+            end: 0x20_ffff,
+            bytes: 0x1_0000,
+            lane: Lane::Both,
+            kind: ParallelKind::Sram,
+            gate: SaveGate::Always,
+            retained: true,
+            other_lane_rom: false,
+        }),
+        ..top_cart::Board::linear(cartridge_ticks_per_ms(false))
     }
+}
 
-    fn build_single(
-        board: Board,
-        cart_board: top_cart::Board,
-        rom: &[u8],
-        tmss: &[u8],
-        irom: &[u8],
-    ) -> System<Md> {
-        let (machine, identity) = MdMachine::build_configured(
-            board,
-            Image::from_raw(rom.to_vec().into_boxed_slice()),
-            tmss.to_vec().into_boxed_slice(),
-            irom,
-            MdOptions {
-                cartridge_board: Some(cart_board),
-                ..MdOptions::default()
-            },
-            false,
-            Fitted::None,
-        )
-        .unwrap();
-        System::sync_machine(machine, identity, NonZeroU64::MIN).unwrap()
-    }
+fn build_single(
+    board: Board,
+    cart_board: top_cart::Board,
+    rom: &[u8],
+    tmss: &[u8],
+    irom: &[u8],
+) -> System<Md> {
+    let (machine, identity) = MdMachine::build_configured(
+        board,
+        Image::from_raw(rom.to_vec().into_boxed_slice()),
+        tmss.to_vec().into_boxed_slice(),
+        irom,
+        MdOptions {
+            cartridge_board: Some(cart_board),
+            ..MdOptions::default()
+        },
+        false,
+        Fitted::None,
+    )
+    .unwrap();
+    System::sync_machine(machine, identity, NonZeroU64::MIN).unwrap()
+}
 
-    fn build_xband(modem: &[u8], game: &[u8], tmss: &[u8]) -> System<Md> {
-        let (machine, identity) = MdMachine::build_configured(
-            tmss_board(),
-            Image::from_raw(modem.to_vec().into_boxed_slice()),
-            tmss.to_vec().into_boxed_slice(),
-            &[],
-            MdOptions {
-                cartridge_board: Some(xband_board()),
-                ..MdOptions::default()
-            },
-            false,
-            Fitted::XbandGame(Image::from_raw(game.to_vec().into_boxed_slice())),
-        )
-        .unwrap();
-        System::sync_machine(machine, identity, NonZeroU64::MIN).unwrap()
-    }
+fn build_xband(modem: &[u8], game: &[u8], tmss: &[u8]) -> System<Md> {
+    let (machine, identity) = MdMachine::build_configured(
+        tmss_board(),
+        Image::from_raw(modem.to_vec().into_boxed_slice()),
+        tmss.to_vec().into_boxed_slice(),
+        &[],
+        MdOptions {
+            cartridge_board: Some(xband_board()),
+            ..MdOptions::default()
+        },
+        false,
+        Fitted::XbandGame(Image::from_raw(game.to_vec().into_boxed_slice())),
+    )
+    .unwrap();
+    System::sync_machine(machine, identity, NonZeroU64::MIN).unwrap()
+}
 
-    fn build_lock_on(
-        base: &[u8],
-        patch: Option<&[u8]>,
-        top: Option<&[u8]>,
-        tmss: &[u8],
-    ) -> System<Md> {
-        let unit = top_cart::LockOnMedia::new(
-            Image::from_raw(base.to_vec().into_boxed_slice()),
-            patch.map(|bytes| Image::from_raw(bytes.to_vec().into_boxed_slice())),
-        )
-        .unwrap();
-        System::load_lock_on(
-            tmss_board(),
-            unit,
-            top.map(|bytes| Image::from_raw(bytes.to_vec().into_boxed_slice())),
-            tmss.to_vec().into_boxed_slice(),
-            MdOptions::default(),
-            NonZeroU64::MIN,
-        )
-        .unwrap()
-    }
+fn build_lock_on(base: &[u8], patch: Option<&[u8]>, top: Option<&[u8]>, tmss: &[u8]) -> System<Md> {
+    let unit = top_cart::LockOnMedia::new(
+        Image::from_raw(base.to_vec().into_boxed_slice()),
+        patch.map(|bytes| Image::from_raw(bytes.to_vec().into_boxed_slice())),
+    )
+    .unwrap();
+    System::load_lock_on(
+        tmss_board(),
+        unit,
+        top.map(|bytes| Image::from_raw(bytes.to_vec().into_boxed_slice())),
+        tmss.to_vec().into_boxed_slice(),
+        MdOptions::default(),
+        NonZeroU64::MIN,
+    )
+    .unwrap()
+}
+
+#[test]
+fn mounted_media_single_and_svp_order() {
+    use sha2::{Digest as _, Sha256};
 
     let linear = top_cart::Board::linear(cartridge_ticks_per_ms(false));
     let svp_board = top_cart::Board {
@@ -166,10 +162,9 @@ fn mounted_media_lists_every_composition_in_stable_order() {
     let rom_b = alloc::vec![0x22; 0x400];
     let tmss_a = alloc::vec![0x33; 2048];
     let tmss_b = alloc::vec![0x44; 2048];
-    let irom_a = alloc::vec![0x55; top_svp::IROM_BYTES];
-    let irom_b = alloc::vec![0x66; top_svp::IROM_BYTES];
+    let dsp_a = alloc::vec![0x55; top_svp::IROM_BYTES];
+    let dsp_b = alloc::vec![0x66; top_svp::IROM_BYTES];
 
-    // Single cartridge, with and without TMSS and SVP firmware.
     let single = build_single(Board::EARLY_NTSC, linear, &rom_a, &[], &[]);
     assert_eq!(
         single.mounted_media(),
@@ -180,104 +175,129 @@ fn mounted_media_lists_every_composition_in_stable_order() {
         <[u8; 32]>::from(Sha256::digest(&rom_a))
     );
 
-    let svp = build_single(tmss_board(), svp_board, &rom_a, &tmss_a, &irom_a);
-    let svp_media = svp.mounted_media();
+    let svp = build_single(tmss_board(), svp_board, &rom_a, &tmss_a, &dsp_a);
+    let media = svp.mounted_media();
     assert_eq!(
-        svp_media,
+        media,
         alloc::vec![
             medium(MdMediumRole::Cartridge, &rom_a),
             medium(MdMediumRole::Tmss, &tmss_a),
-            medium(MdMediumRole::Svp, &irom_a),
+            medium(MdMediumRole::Svp, &dsp_a),
         ]
     );
-    let svp_changed_rom = build_single(tmss_board(), svp_board, &rom_b, &tmss_a, &irom_a);
-    let svp_changed_tmss = build_single(tmss_board(), svp_board, &rom_a, &tmss_b, &irom_a);
-    let svp_changed_irom = build_single(tmss_board(), svp_board, &rom_a, &tmss_a, &irom_b);
-    assert_ne!(svp_changed_rom.mounted_media()[0], svp_media[0]);
-    assert_eq!(svp_changed_rom.mounted_media()[1..], svp_media[1..]);
-    assert_eq!(svp_changed_tmss.mounted_media()[0], svp_media[0]);
-    assert_ne!(svp_changed_tmss.mounted_media()[1], svp_media[1]);
-    assert_eq!(svp_changed_tmss.mounted_media()[2], svp_media[2]);
-    assert_eq!(svp_changed_irom.mounted_media()[..2], svp_media[..2]);
-    assert_ne!(svp_changed_irom.mounted_media()[2], svp_media[2]);
+    let other_cart = build_single(tmss_board(), svp_board, &rom_b, &tmss_a, &dsp_a).mounted_media();
+    let other_tmss = build_single(tmss_board(), svp_board, &rom_a, &tmss_b, &dsp_a).mounted_media();
+    let other_dsp = build_single(tmss_board(), svp_board, &rom_a, &tmss_a, &dsp_b).mounted_media();
+    assert_ne!(other_cart[0], media[0]);
+    assert_eq!(other_cart[1..], media[1..]);
+    assert_eq!(other_tmss[0], media[0]);
+    assert_ne!(other_tmss[1], media[1]);
+    assert_eq!(other_tmss[2], media[2]);
+    assert_eq!(other_dsp[..2], media[..2]);
+    assert_ne!(other_dsp[2], media[2]);
+}
 
-    // XBAND with game cartridge and TMSS: fitted cartridge precedes TMSS.
-    let xband = build_xband(&rom_a, &rom_b, &tmss_a);
-    let xband_media = xband.mounted_media();
+#[test]
+fn mounted_media_xband_pair_order() {
+    use sha2::{Digest as _, Sha256};
+
+    let modem_a = alloc::vec![0x11; 0x400];
+    let modem_b = alloc::vec![0x22; 0x400];
+    let game_a = alloc::vec![0x23; 0x400];
+    let game_b = alloc::vec![0x24; 0x400];
+    let tmss_a = alloc::vec![0x33; 2048];
+    let tmss_b = alloc::vec![0x44; 2048];
+
+    // Fitted cartridge precedes TMSS in the canonical order.
+    let pair = build_xband(&modem_a, &game_a, &tmss_a);
+    let media = pair.mounted_media();
     assert_eq!(
-        xband_media,
+        media,
         alloc::vec![
-            medium(MdMediumRole::Cartridge, &rom_a),
-            medium(MdMediumRole::FittedCartridge, &rom_b),
+            medium(MdMediumRole::Cartridge, &modem_a),
+            medium(MdMediumRole::FittedCartridge, &game_a),
             medium(MdMediumRole::Tmss, &tmss_a),
         ]
     );
-    // `content_hash()` keeps its legacy pair digest.
-    let expected_xband_hash: [u8; 32] = Sha256::new()
+    let expected_hash: [u8; 32] = Sha256::new()
         .chain_update(b"MD/XBAND pair")
-        .chain_update(Sha256::digest(&rom_a))
-        .chain_update(Sha256::digest(&rom_b))
+        .chain_update(Sha256::digest(&modem_a))
+        .chain_update(Sha256::digest(&game_a))
         .finalize()
         .into();
-    assert_eq!(xband.content_hash(), expected_xband_hash);
-    let xband_modem = build_xband(&rom_b, &rom_b, &tmss_a).mounted_media();
-    let xband_game = build_xband(&rom_a, &rom_a, &tmss_a).mounted_media();
-    let xband_tmss = build_xband(&rom_a, &rom_b, &tmss_b).mounted_media();
-    assert_ne!(xband_modem[0], xband_media[0]);
-    assert_eq!(xband_modem[1..], xband_media[1..]);
-    assert_eq!(xband_game[0], xband_media[0]);
-    assert_ne!(xband_game[1], xband_media[1]);
-    assert_eq!(xband_game[2], xband_media[2]);
-    assert_eq!(xband_tmss[..2], xband_media[..2]);
-    assert_ne!(xband_tmss[2], xband_media[2]);
+    assert_eq!(pair.content_hash(), expected_hash);
 
-    // Lock-on pair (base + optional patch, top cartridge, TMSS).
-    let base_a = alloc::vec![0x71; 0x20_0000];
-    let patch_a = alloc::vec![0x72; 0x4_0000];
-    let mut unit_a = base_a.clone();
-    unit_a.extend_from_slice(&patch_a);
-    let lock_on = build_lock_on(&base_a, Some(&patch_a), Some(&rom_a), &tmss_a);
-    let lock_on_media = lock_on.mounted_media();
+    let other_modem = build_xband(&modem_b, &game_a, &tmss_a).mounted_media();
+    let other_game = build_xband(&modem_a, &game_b, &tmss_a).mounted_media();
+    let other_tmss = build_xband(&modem_a, &game_a, &tmss_b).mounted_media();
+    assert_ne!(other_modem[0], media[0]);
+    assert_eq!(other_modem[1..], media[1..]);
+    assert_eq!(other_game[0], media[0]);
+    assert_ne!(other_game[1], media[1]);
+    assert_eq!(other_game[2], media[2]);
+    assert_eq!(other_tmss[..2], media[..2]);
+    assert_ne!(other_tmss[2], media[2]);
+}
+
+#[test]
+fn mounted_media_lock_on_order() {
+    use sha2::{Digest as _, Sha256};
+
+    let base = alloc::vec![0x71; 0x20_0000];
+    let patch = alloc::vec![0x72; 0x4_0000];
+    let mut combined = base.clone();
+    combined.extend_from_slice(&patch);
+    let top_a = alloc::vec![0x11; 0x400];
+    let top_b = alloc::vec![0x22; 0x400];
+    let tmss_a = alloc::vec![0x33; 2048];
+    let tmss_b = alloc::vec![0x44; 2048];
+
+    let pair = build_lock_on(&base, Some(&patch), Some(&top_a), &tmss_a);
+    let media = pair.mounted_media();
     assert_eq!(
-        lock_on_media,
+        media,
         alloc::vec![
-            medium(MdMediumRole::Cartridge, &unit_a),
-            medium(MdMediumRole::FittedCartridge, &rom_a),
+            medium(MdMediumRole::Cartridge, &combined),
+            medium(MdMediumRole::FittedCartridge, &top_a),
             medium(MdMediumRole::Tmss, &tmss_a),
         ]
     );
-    let expected_lock_on_hash: [u8; 32] = Sha256::new()
+    let expected_hash: [u8; 32] = Sha256::new()
         .chain_update(b"MD/lock-on pair")
-        .chain_update(Sha256::digest(&unit_a))
-        .chain_update(Sha256::digest(&rom_a))
+        .chain_update(Sha256::digest(&combined))
+        .chain_update(Sha256::digest(&top_a))
         .finalize()
         .into();
-    assert_eq!(lock_on.content_hash(), expected_lock_on_hash);
-    let lock_on_no_patch = build_lock_on(&base_a, None, Some(&rom_a), &tmss_a).mounted_media();
-    let lock_on_top = build_lock_on(&base_a, Some(&patch_a), Some(&rom_b), &tmss_a).mounted_media();
-    let lock_on_tmss =
-        build_lock_on(&base_a, Some(&patch_a), Some(&rom_a), &tmss_b).mounted_media();
-    assert_ne!(lock_on_no_patch[0], lock_on_media[0]);
-    assert_eq!(lock_on_no_patch[1..], lock_on_media[1..]);
-    assert_eq!(lock_on_top[0], lock_on_media[0]);
-    assert_ne!(lock_on_top[1], lock_on_media[1]);
-    assert_eq!(lock_on_top[2], lock_on_media[2]);
-    assert_eq!(lock_on_tmss[..2], lock_on_media[..2]);
-    assert_ne!(lock_on_tmss[2], lock_on_media[2]);
+    assert_eq!(pair.content_hash(), expected_hash);
+
+    let without_patch = build_lock_on(&base, None, Some(&top_a), &tmss_a).mounted_media();
+    let other_top = build_lock_on(&base, Some(&patch), Some(&top_b), &tmss_a).mounted_media();
+    let other_tmss = build_lock_on(&base, Some(&patch), Some(&top_a), &tmss_b).mounted_media();
+    assert_ne!(without_patch[0], media[0]);
+    assert_eq!(without_patch[1..], media[1..]);
+    assert_eq!(other_top[0], media[0]);
+    assert_ne!(other_top[1], media[1]);
+    assert_eq!(other_top[2], media[2]);
+    assert_eq!(other_tmss[..2], media[..2]);
+    assert_ne!(other_tmss[2], media[2]);
     assert_eq!(
-        build_lock_on(&base_a, None, None, &tmss_a).mounted_media(),
+        build_lock_on(&base, None, None, &tmss_a).mounted_media(),
         alloc::vec![
-            medium(MdMediumRole::Cartridge, &base_a),
+            medium(MdMediumRole::Cartridge, &base),
             medium(MdMediumRole::Tmss, &tmss_a),
         ]
     );
+}
 
-    // Power Base Converter: SMS cartridge and Sega Card.
+#[test]
+fn mounted_media_converter_cartridge_and_card() {
+    let rom_a = alloc::vec![0x11; 0x400];
+    let rom_b = alloc::vec![0x22; 0x400];
     let sms_pcb = top_cart::sms::Board::sega(
         top_cart::sms::SegaWiring::Pages3,
         Some(top_cart::sms::SramSize::KiB8),
     );
-    let pbc_cart = System::load_pbc(
+    let sms_cartridge = System::load_pbc(
         pbc::PbcHost::Md1,
         false,
         false,
@@ -286,7 +306,7 @@ fn mounted_media_lists_every_composition_in_stable_order() {
         NonZeroU64::MIN,
     )
     .unwrap();
-    let pbc_cart_other = System::load_pbc(
+    let other_cartridge = System::load_pbc(
         pbc::PbcHost::Md1,
         false,
         false,
@@ -296,11 +316,15 @@ fn mounted_media_lists_every_composition_in_stable_order() {
     )
     .unwrap();
     assert_eq!(
-        pbc_cart.mounted_media(),
+        sms_cartridge.mounted_media(),
         alloc::vec![medium(MdMediumRole::Cartridge, &rom_a)]
     );
-    assert_ne!(pbc_cart_other.mounted_media(), pbc_cart.mounted_media());
-    let pbc_card = System::load_pbc(
+    assert_ne!(
+        other_cartridge.mounted_media(),
+        sms_cartridge.mounted_media()
+    );
+
+    let sega_card = System::load_pbc(
         pbc::PbcHost::Md1,
         false,
         false,
@@ -309,8 +333,18 @@ fn mounted_media_lists_every_composition_in_stable_order() {
         NonZeroU64::MIN,
     )
     .unwrap();
+    let other_card = System::load_pbc(
+        pbc::PbcHost::Md1,
+        false,
+        false,
+        pbc::PbcMedia::card(rom_b.into_boxed_slice()),
+        MdOptions::default(),
+        NonZeroU64::MIN,
+    )
+    .unwrap();
     assert_eq!(
-        pbc_card.mounted_media(),
+        sega_card.mounted_media(),
         alloc::vec![medium(MdMediumRole::Card, &rom_a)]
     );
+    assert_ne!(other_card.mounted_media(), sega_card.mounted_media());
 }

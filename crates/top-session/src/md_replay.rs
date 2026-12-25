@@ -113,7 +113,6 @@ impl NativeSession<Md> {
 mod tests {
     use alloc::{boxed::Box, vec};
     use core::num::NonZeroU64;
-    use sha2::Digest as _;
     use top_core::{
         MdMediumRole, MdOptions, PbcHost, PbcMedia, System,
         cartridge::{Format, Image, LockOnMedia, sms},
@@ -170,7 +169,7 @@ mod tests {
 
         let sms_rom = vec![0x76; 0x400];
         let sms_pcb = sms::Board::sega(sms::SegaWiring::Pages3, Some(sms::SramSize::KiB8));
-        let pbc_cart = settings
+        let sms_cartridge = settings
             .load_pbc(
                 PbcHost::Md1,
                 false,
@@ -179,12 +178,12 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            pbc_cart.mounted_media(),
+            sms_cartridge.mounted_media(),
             vec![medium(MdMediumRole::Cartridge, &sms_rom)]
         );
-        assert_eq!(pbc_cart.sole_cartridge(), None);
+        assert_eq!(sms_cartridge.sole_cartridge(), None);
 
-        let pbc_card = settings
+        let sega_card = settings
             .load_pbc(
                 PbcHost::Md1,
                 false,
@@ -193,9 +192,9 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            pbc_card.mounted_media(),
+            sega_card.mounted_media(),
             vec![medium(MdMediumRole::Card, &sms_rom)]
         );
-        assert_eq!(pbc_card.sole_cartridge(), None);
+        assert_eq!(sega_card.sole_cartridge(), None);
     }
 }
