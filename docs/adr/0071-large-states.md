@@ -588,7 +588,8 @@ Each step is one pull request, except 5 and 10, and leaves main green.
 | 6 | Budget, defaults, time guard, setting, the sentence | `top-runtime`, `top-app`, `top-ui`, locales. Needs the desktop turn | tests with an injected clock and small budgets; each setting applied during play |
 | 7 | Fault recovery and run-ahead use the mirror. Neo Geo CD first, then Mega CD, 32X CD and Mega LD; the other drives when their sessions have a history | `top-state`, `top-session` | run-ahead hashes unchanged; a disc fault in a hidden frame |
 | 8 | The envelope, for every slot above 1 MiB | `top-runtime`, slot reading in `top-app`, the format document | round trip, hostile input, plain files still load, both sides of 1 MiB |
-| 9 | Coarser steps (the joined records of H7 come with step 4), anchors | `top-session` | a joined history reaches the same states; needed before step 14 of ADR-0068 |
+| 9a | Coarser steps (the joined records of H7 come with step 4) | `top-session` | a joined history reaches the same states |
+| 9b | Anchors. They land with the pull request that opens step 14 of ADR-0068, their first user, and §6 is the contract | `top-session` | acceptance test 11 |
 | 10 | One row of §5.5 for each large family | the family thread | the row |
 
 The order at the start is 2, 0, 1, 3: step 2 depends on nothing and the new

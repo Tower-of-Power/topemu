@@ -295,7 +295,7 @@ fn a_held_rewind_keeps_its_speed_over_joined_cuts() {
         let step = before - driver.status.rewind_fields;
         let due = driver.status.deadline.unwrap();
         assert_eq!(
-            due - now,
+            due.checked_sub(now).unwrap(),
             driver.field_period * u32::try_from(step).unwrap()
         );
         clock.wait_until(due);
