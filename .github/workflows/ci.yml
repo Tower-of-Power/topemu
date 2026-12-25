@@ -47,6 +47,8 @@ env:
     --config tools/ci/test-build.toml --locked --workspace --features
     top-core/span-coverage,top-core/m68000-fold-coverage,top-core/psg-coverage,top-core/opn2-coverage,top-sh7604/fold-coverage
   SAVE_CACHE: ${{ github.ref == 'refs/heads/main' }}
+  # Unpacked size of the test build. A new build is about 9.
+  CACHE_LIMIT_GB: 15
 
 # The tests stay unoptimized: opt-level 1 took the build from 9 to 27 minutes,
 # more than the shards win back. The one exception is in tools/ci/test-build.toml.
@@ -203,19 +205,24 @@ jobs:
             !target/debug/incremental
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
-          key: clippy-v2-${{ needs.prepare.outputs.week }}-${{ github.sha }}
+          key: clippy-v3-${{ needs.prepare.outputs.week }}-${{ github.sha }}
           restore-keys: |
-            clippy-v2-${{ needs.prepare.outputs.week }}-
-            ${{ github.ref != 'refs/heads/main' && 'clippy-v2-' || '' }}
-      - run: tools/ci/target-times.sh restore
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+            clippy-v3-${{ needs.prepare.outputs.week }}-
+            ${{ github.ref != 'refs/heads/main' && 'clippy-v3-' || '' }}
+      - run: tools/ci/target_times.py restore
+      - name: Clippy
+        run: |
+          set -o pipefail
+          cargo clippy --locked --workspace --all-targets -- -D warnings 2>&1 | tee "$RUNNER_TEMP/build.log"
+      - name: What had to compile did compile
+        run: tools/ci/target_times.py check "$RUNNER_TEMP/build.log"
       - name: Measure the build
         if: always()
         run: |
           df -h . ; du -sh target target/* target/debug/* | sort -h
       - name: Record the build
         if: env.SAVE_CACHE == 'true'
-        run: tools/ci/target-times.sh save
+        run: tools/ci/target_times.py save
       - name: Save the build
         if: env.SAVE_CACHE == 'true'
         uses: actions/cache/save@v4
@@ -225,7 +232,7 @@ jobs:
             !target/debug/incremental
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
-          key: clippy-v2-${{ needs.prepare.outputs.week }}-${{ github.sha }}
+          key: clippy-v3-${{ needs.prepare.outputs.week }}-${{ github.sha }}
 
   build-tests:
     name: build the tests
@@ -248,13 +255,29 @@ jobs:
             !target/debug/incremental
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
-          key: tests-v3-${{ needs.prepare.outputs.week }}-${{ github.sha }}
+          key: tests-v4-${{ needs.prepare.outputs.week }}-${{ github.sha }}
           restore-keys: |
-            tests-v3-${{ needs.prepare.outputs.week }}-
-            ${{ github.ref != 'refs/heads/main' && 'tests-v3-' || '' }}
-      - run: tools/ci/target-times.sh restore
+            tests-v4-${{ needs.prepare.outputs.week }}-
+            ${{ github.ref != 'refs/heads/main' && 'tests-v4-' || '' }}
+      # Each run adds the crates it compiled and nothing removes the old ones. GitHub
+      # keeps 10 GB of caches for the repository: docs/process/MERGE-GATE.md.
+      - name: Limit the cache
+        if: env.SAVE_CACHE == 'true'
+        run: |
+          size=0
+          if [[ -d target ]]; then size=$(du -s --block-size=1G target | cut -f1); fi
+          if (( size > CACHE_LIMIT_GB )); then
+            rm -rf target
+            echo "cache dropped at $size GB, cold build" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+      - run: tools/ci/target_times.py restore
+      # The build script of top-app and top-libretro watches this file. While it is
+      # missing, each cargo call compiles the two again.
+      - run: git pack-refs
       - name: Build every test once
-        run: cargo nextest archive $TEST_BUILD --archive-file "$RUNNER_TEMP/tests.tar.zst"
+        run: |
+          set -o pipefail
+          cargo nextest archive $TEST_BUILD --archive-file "$RUNNER_TEMP/tests.tar.zst" 2>&1 | tee "$RUNNER_TEMP/build.log"
       - run: ls -lh "$RUNNER_TEMP/tests.tar.zst"
       - uses: actions/upload-artifact@v4
         with:
@@ -278,13 +301,16 @@ jobs:
       # The only crate with a documentation test that compiles.
       - name: Documentation tests
         run: cargo test --locked -p top-state --doc
+      # After the last cargo call, so that it sees every build script that ran.
+      - name: What had to compile did compile
+        run: tools/ci/target_times.py check "$RUNNER_TEMP/build.log"
       - name: Measure the build
         if: always()
         run: |
           df -h . ; du -sh target target/* target/debug/* | sort -h
       - name: Record the build
         if: env.SAVE_CACHE == 'true'
-        run: tools/ci/target-times.sh save
+        run: tools/ci/target_times.py save
       - name: Save the build
         if: env.SAVE_CACHE == 'true'
         uses: actions/cache/save@v4
@@ -294,7 +320,7 @@ jobs:
             !target/debug/incremental
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
-          key: tests-v3-${{ needs.prepare.outputs.week }}-${{ github.sha }}
+          key: tests-v4-${{ needs.prepare.outputs.week }}-${{ github.sha }}
 
   tests-1:
     name: tests 1
@@ -467,7 +493,13 @@ jobs:
   gate:
     name: ${{ github.event.pull_request.draft && 'draft, tests not run' || 'gate' }}
     needs: [prepare, fast, clippy, build-tests, tests-1, tests-2, tests-3, tests-4, tests-5, tests-6, programs]
-    if: always() && github.event.action != 'closed'
+    # Not `always()`: that also runs in a cancelled run, which then waits for a
+    # runner and keeps the newer run of the pull request waiting. A draft with a
+    # failed job has nothing to add. GitHub shows a skipped job under the text of
+    # `name`, not its value, so a skip never counts as a passed `gate`.
+    if: >-
+      ${{ !cancelled() && github.event.action != 'closed' &&
+          !(github.event.pull_request.draft && failure()) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
