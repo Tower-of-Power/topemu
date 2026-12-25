@@ -312,7 +312,7 @@ fn decode_board(bytes: &[u8], region: Region) -> Option<BoardConfig> {
     let bytes: &[u8; 15] = bytes.try_into().ok()?;
     let mapper = byte_mapper(bytes[0])?;
     let window = match bytes[1] {
-        0 | 1 | 2 => {
+        0..=2 => {
             if bytes[2..8] != [0; 6] {
                 return None;
             }
@@ -486,12 +486,16 @@ pub fn from_manifest(
         return Err(ReplayLaunchError::Unsupported);
     };
     let parsed = parse_manifest_boot(console)?;
-    let (battery, hsc, eeprom) = parse_durable(console)?;
+    let durable = parse_durable(console)?;
     let hsc_rom = check_manifest_firmware(console, media)?;
     let bupchip = check_manifest_bupchip(console, media.bupchip)?;
 
     let mut session = if let Some(scheme) = parsed.compat_scheme {
-        if battery.is_some() || hsc.is_some() || hsc_rom.is_some() || bupchip.is_some() {
+        if durable.battery.is_some()
+            || durable.hsc.is_some()
+            || hsc_rom.is_some()
+            || bupchip.is_some()
+        {
             return Err(ReplayLaunchError::Unsupported);
         }
         let settings = compat_settings(
@@ -506,7 +510,7 @@ pub fn from_manifest(
             settings,
             media.cartridge,
             media.bios,
-            eeprom,
+            durable.eeprom,
             false,
             NonZeroU64::MIN,
         )
@@ -526,13 +530,13 @@ pub fn from_manifest(
                 difficulty_a: parsed.difficulty_a,
             },
             (!media.bios.is_empty()).then_some(media.bios),
-            battery,
+            durable.battery,
             SaveMedia {
                 hsc: HscMedia {
                     rom: hsc_rom,
-                    sram: hsc,
+                    sram: durable.hsc,
                 },
-                eeprom,
+                eeprom: durable.eeprom,
                 bupchip,
             },
             top_cheats::Patches::new(),
@@ -606,15 +610,20 @@ fn parse_manifest_boot(console: &Row) -> Result<ManifestBoot, ReplayLaunchError>
     })
 }
 
-fn parse_durable(
-    console: &Row,
-) -> Result<(Option<&[u8]>, Option<&[u8]>, Option<&[u8]>), ReplayLaunchError> {
-    let (mut battery, mut hsc, mut eeprom) = (None, None, None);
+#[derive(Default)]
+struct ManifestDurable<'a> {
+    battery: Option<&'a [u8]>,
+    hsc: Option<&'a [u8]>,
+    eeprom: Option<&'a [u8]>,
+}
+
+fn parse_durable(console: &Row) -> Result<ManifestDurable<'_>, ReplayLaunchError> {
+    let mut durable = ManifestDurable::default();
     for image in &console.durable {
         let slot = match image.role.as_str() {
-            BATTERY => &mut battery,
-            HSC => &mut hsc,
-            EEPROM => &mut eeprom,
+            BATTERY => &mut durable.battery,
+            HSC => &mut durable.hsc,
+            EEPROM => &mut durable.eeprom,
             _ => return Err(ReplayLaunchError::Unsupported),
         };
         if slot.is_some() {
@@ -622,7 +631,7 @@ fn parse_durable(
         }
         *slot = Some(image.bytes.as_slice());
     }
-    Ok((battery, hsc, eeprom))
+    Ok(durable)
 }
 
 fn check_manifest_firmware<'a>(
