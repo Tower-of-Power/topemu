@@ -306,7 +306,7 @@ fn latest(ready: &[u64; 32], mask: u32) -> u64 {
         return 0;
     }
     let first = mask.trailing_zeros();
-    let last = 31 - mask.leading_zeros();
+    let last = mask.ilog2();
     if mask == 1 << first | 1 << last {
         return ready[first as usize].max(ready[last as usize]);
     }
