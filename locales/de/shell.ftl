@@ -2277,6 +2277,18 @@ keypad-pad-hint = Mit dem Steuerkreuz bewegen. Die untere Taste drückt das Feld
 keypad-picture-unreadable = Dieses Bild kann nicht angezeigt werden. Wähle eine PNG-Datei.
 # Context: Shown when the chosen keypad picture has a file name that cannot be stored. Room: one or two sentences.
 keypad-picture-name = Dieser Dateiname kann nicht gespeichert werden. Benenne die Datei um und wähle sie erneut.
+# Context: Keypad window checkbox: puts key outlines directly on the chosen card picture instead of below it. Room: ~24 characters.
+keypad-keys-on-picture = Tasten auf dem Bild
+# Context: Keypad window button: shows or hides the four inset sliders for Keys on the picture. Room: ~16 characters.
+keypad-key-area = Tastenbereich
+# Context: Keypad window slider: left inset of the key area on the card picture, in percent of width. Room: ~14 characters.
+keypad-area-left = Links
+# Context: Keypad window slider: top inset of the key area on the card picture, in percent of height. Room: ~14 characters.
+keypad-area-top = Oben
+# Context: Keypad window slider: right inset of the key area on the card picture, in percent of width. Room: ~14 characters.
+keypad-area-right = Rechts
+# Context: Keypad window slider: bottom inset of the key area on the card picture, in percent of height. Room: ~14 characters.
+keypad-area-bottom = Unten
 # Context: Title of the window with the player's own image over the picture of the game. Room: ~24 characters.
 screen-overlay-title = Bildschirmfolie
 # Context: Screen overlay window: checkbox that shows the image over the picture. Room: ~16 characters.

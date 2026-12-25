@@ -5851,6 +5851,7 @@ fn the_keypad_shows_the_games_key_names_and_sends_a_key() {
         labels: Some("*=Level|0=Joystick/Keypad|#=1-2 Players"),
         picture: None,
         picture_problem: None,
+        card_area: None,
         calibrate: true,
     };
     let mut actions = Vec::new();
@@ -5897,6 +5898,7 @@ fn a_controller_presses_one_key_and_closes_the_keypad() {
         labels: None,
         picture: None,
         picture_problem: None,
+        card_area: None,
         calibrate: true,
     };
     let mut actions = Vec::new();
@@ -7049,6 +7051,7 @@ impl Panel {
                     labels: None,
                     picture: None,
                     picture_problem: None,
+                    card_area: None,
                     calibrate: false,
                 },
             ));
@@ -7214,6 +7217,7 @@ fn a_device_that_leaves_lets_its_keys_go() {
                 labels: None,
                 picture: None,
                 picture_problem: None,
+                card_area: None,
                 calibrate: false,
             },
         ));
@@ -7240,6 +7244,7 @@ fn the_window_offers_the_keys_of_the_chosen_device() {
         labels: None,
         picture: None,
         picture_problem: None,
+        card_area: None,
         calibrate: false,
     };
     let mut actions = Vec::new();
@@ -7308,6 +7313,7 @@ fn the_jaguar_keypad_is_neutral_or_carries_the_players_picture() {
                     labels: None,
                     picture: picture.as_ref(),
                     picture_problem: problem,
+                    card_area: None,
                     calibrate: false,
                 },
             ));
@@ -7319,6 +7325,82 @@ fn the_jaguar_keypad_is_neutral_or_carries_the_players_picture() {
         }
         shown.dump(scene);
     }
+}
+
+/// Turning on **Keys on the picture** puts clickable key outlines inside the
+/// insets on the card picture and reveals the four inset sliders (ADR-0067 C5).
+#[test]
+fn keys_on_the_picture_places_clickable_outlines_on_the_card() {
+    use top_host_api::{DevicePath, KeySet};
+    use top_ui::keypad::{CardArea, Keypad, KeypadAction, KeypadModel};
+
+    let mut gallery = gallery();
+    let mut keypad = Keypad::default();
+    keypad.open(false);
+    let mut picture = None;
+    let mut card_area = None;
+    let mut actions = Vec::new();
+    let mut pass = |events: Vec<UiEvent>, area: Option<CardArea>| {
+        let mut draw = |ui: &mut egui::Ui| {
+            if picture.is_none() {
+                picture = Some(ui.ctx().load_texture(
+                    "synthetic card",
+                    egui::ColorImage::filled([200, 320], egui::Color32::from_rgb(40, 60, 90)),
+                    egui::TextureOptions::LINEAR,
+                ));
+            }
+            actions.extend(keypad.show(
+                ui.ctx(),
+                &KeypadModel {
+                    devices: &[(DevicePath::port(0), &top_session::jag::KEYPAD)],
+                    labels: Some("5=Jump"),
+                    picture: picture.as_ref(),
+                    picture_problem: None,
+                    card_area: area,
+                    calibrate: false,
+                },
+            ));
+        };
+        gallery.page(events, &mut draw)
+    };
+    pass(vec![], card_area);
+    let shown = pass(vec![], card_area);
+    let toggle = shown.click(Role::CheckBox, "Keys on the picture");
+    pass(vec![toggle], card_area);
+    assert_eq!(
+        std::mem::take(&mut actions),
+        [KeypadAction::SetCardArea {
+            path: DevicePath::port(0),
+            area: Some(CardArea::default()),
+            settled: true,
+        }]
+    );
+    card_area = Some(CardArea {
+        left: 100,
+        top: 250,
+        right: 100,
+        bottom: 50,
+    });
+    pass(vec![], card_area);
+    let shown = pass(vec![], card_area);
+    for slider in ["Left", "Top", "Right", "Bottom"] {
+        shown.node(Role::Slider, slider);
+    }
+    let click = shown.click(Role::Button, "5: Jump");
+    pass(vec![click], card_area);
+    assert_eq!(
+        std::mem::take(&mut actions),
+        [
+            KeypadAction::Keys {
+                path: DevicePath::port(0),
+                keys: KeySet::EMPTY.with(4),
+            },
+            KeypadAction::Keys {
+                path: DevicePath::port(0),
+                keys: KeySet::EMPTY,
+            },
+        ]
+    );
 }
 
 /// The save manager with no game, a cartridge save, the CD unit's saves held

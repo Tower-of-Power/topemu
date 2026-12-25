@@ -2274,6 +2274,18 @@ keypad-pad-hint = 十字キーで移動。下のボタンはキーを押して�
 keypad-picture-unreadable = この画像は表示できません。PNG ファイルを選んでください。
 # Context: Shown when the chosen keypad picture has a file name that cannot be stored. Room: one or two sentences.
 keypad-picture-name = このファイル名は保存できません。ファイル名を変えて、もう一度選んでください。
+# Context: Keypad window checkbox: puts key outlines directly on the chosen card picture instead of below it. Room: ~24 characters.
+keypad-keys-on-picture = 画像の上にキーを置く
+# Context: Keypad window button: shows or hides the four inset sliders for Keys on the picture. Room: ~16 characters.
+keypad-key-area = キーの範囲
+# Context: Keypad window slider: left inset of the key area on the card picture, in percent of width. Room: ~14 characters.
+keypad-area-left = 左
+# Context: Keypad window slider: top inset of the key area on the card picture, in percent of height. Room: ~14 characters.
+keypad-area-top = 上
+# Context: Keypad window slider: right inset of the key area on the card picture, in percent of width. Room: ~14 characters.
+keypad-area-right = 右
+# Context: Keypad window slider: bottom inset of the key area on the card picture, in percent of height. Room: ~14 characters.
+keypad-area-bottom = 下
 # Context: Title of the window with the player's own image over the picture of the game. Room: ~24 characters.
 screen-overlay-title = 画面オーバーレイ
 # Context: Screen overlay window: checkbox that shows the image over the picture. Room: ~16 characters.
