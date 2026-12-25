@@ -384,6 +384,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             },
         }))?;
         if let Some(unit) = unit {
+            game.pending.insert(tag, Pending::MemoryCardOut);
             tag = game.core.send(Command::InsertUnit(Box::new(unit)))?;
         }
         game.pending.insert(tag, Pending::MemoryCard(index, choice));
@@ -445,7 +446,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         path: &Path,
     ) -> io::Result<()> {
         let folder = path.parent().and_then(|folder| folder.canonicalize().ok());
-        if folder.is_some() && folder == place.saves.canonicalize().ok() {
+        let saves = place.saves.canonicalize().ok();
+        if folder
+            .zip(saves)
+            .is_some_and(|(folder, saves)| folder.starts_with(saves))
+        {
             return Err(io::Error::other(t!("memory-cards-export-live")));
         }
         let slot = &place.slots()[index];
@@ -458,8 +463,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return Ok(());
         }
         let choice = place.choice(&self.config.settings, slot)?;
-        let id = place.id(choice, slot).ok_or(io::ErrorKind::NotFound)?;
-        let image = place.read(slot, id)?.ok_or(io::ErrorKind::NotFound)?;
+        let image = match place.id(choice, slot) {
+            Some(id) => place.read(slot, id)?,
+            None => None,
+        };
+        let image = image.ok_or_else(|| io::Error::other(t!("memory-cards-export-empty")))?;
         self.write_card(path, &image);
         Ok(())
     }

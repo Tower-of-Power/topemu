@@ -394,6 +394,8 @@ memory-cards-import-other = Este arquivo não é um cartão de memória para est
 memory-cards-exported = Cartão de memória exportado
 # Context: Memory cards of a game (Saves tab and the window over the game): message, the copy cannot go into the folder of the program's own saves. Room: a paragraph.
 memory-cards-export-live = Escolha uma pasta diferente da de saves. O TopEmu guarda nela os cartões em uso.
+# Context: Memory cards of a game (Saves tab and the window over the game): message, a copy was asked for a slot without a card, or with a card that has no file yet. Room: a paragraph.
+memory-cards-export-empty = Não há cartão para exportar neste slot, ou ainda não há nada salvo nele.
 # Context: Game menu item, PC-FX only: writes the external backup card to a file; FX-BMP is its product name. Room: ~24 characters.
 shell-menu-export-pcfx-card = Exportar FX-BMP…
 # Context: Help menu check item that switches between the Player and the Developer view. Room: ~24 characters.

@@ -530,6 +530,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     (Some(Pending::ExportMemoryCard(path)), Ok(Reply::State(bytes))) => {
                         self.write_card(&path, &bytes);
                     }
+                    (Some(Pending::ExportMemoryCard(_)), Err(_)) => {
+                        self.report(t!("memory-cards-export-empty"));
+                    }
+                    (Some(Pending::MemoryCardOut), _) => {}
                     (Some(Pending::ExportPceSave(path)), Ok(Reply::State(bytes))) => {
                         match atomic_replace(&path, &bytes) {
                             Ok(()) => self.notify(t!("pce-save-exported"), 2.),

@@ -858,6 +858,8 @@ enum Pending {
     ImportPceSave,
     /// What the running console was given for the slot with this place.
     MemoryCard(usize, top_runtime::save_units::Choice),
+    /// The card that was in the slot before. The answer to the new one counts.
+    MemoryCardOut,
     ExportMemoryCard(PathBuf),
     /// Card strips sent to the e-Reader.
     SwipeCard(usize),
