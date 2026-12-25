@@ -9,7 +9,9 @@ use top_session::odyssey::{
 
 use super::{DeviceDecl, FamilyRuntime, PortDecl};
 
-pub(super) struct Odyssey;
+pub static RUNTIME: &dyn FamilyRuntime = &Odyssey;
+
+struct Odyssey;
 
 const UNITS: &[DeviceDecl] = &[DeviceDecl {
     id: PLAYER_UNIT,

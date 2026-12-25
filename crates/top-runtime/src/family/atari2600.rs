@@ -39,7 +39,9 @@ const MOUSE: u16 = 531;
 const SAVE_KEY: u32 = 8;
 const ATARI_VOX: u32 = 9;
 
-pub(super) struct Atari2600;
+pub static RUNTIME: &dyn FamilyRuntime = &Atari2600;
+
+struct Atari2600;
 
 const fn device(id: u32, label: &'static str) -> DeviceDecl {
     DeviceDecl {

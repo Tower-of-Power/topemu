@@ -13,7 +13,9 @@ use crate::input::{AxisBinding, AxisSource, Binding, Button, Control, HOST_BUTTO
 
 use super::{DeviceDecl, FamilyRuntime, PortDecl};
 
-pub(super) struct Atari8Bit;
+pub static RUNTIME: &dyn FamilyRuntime = &Atari8Bit;
+
+struct Atari8Bit;
 
 const fn device(
     id: u32,

@@ -12,7 +12,9 @@ use top_session::coleco::{
 
 use super::{DeviceDecl, FamilyRuntime, PortDecl};
 
-pub(super) struct ColecoVision;
+pub static RUNTIME: &dyn FamilyRuntime = &ColecoVision;
+
+struct ColecoVision;
 
 impl FamilyRuntime for ColecoVision {
     fn ports(&self) -> &'static [PortDecl] {

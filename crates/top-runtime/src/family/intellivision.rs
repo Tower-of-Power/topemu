@@ -6,7 +6,9 @@ use top_session::intv::{HAND, INTV_HAND, KEYS};
 
 use super::{DeviceDecl, FamilyRuntime, PortDecl};
 
-pub(super) struct Intellivision;
+pub static RUNTIME: &dyn FamilyRuntime = &Intellivision;
+
+struct Intellivision;
 
 const DEVICES: &[DeviceDecl] = &[DeviceDecl {
     id: INTV_HAND,

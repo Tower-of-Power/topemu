@@ -1020,14 +1020,10 @@ pub(crate) fn shown_page(
     system: Option<top_ui::game_list::System>,
     config: &Config,
 ) -> BiosPage {
-    let voice = crate::launch::odyssey2::voice_in_use(config);
-    let voice_slot = |key: &str| {
-        top_content::firmware::odyssey2::VOICE_SLOTS
-            .iter()
-            .any(|slot| slot.key() == key)
-    };
+    let unused = crate::family::unused_firmware(config);
     filtered(full, |key| {
-        system.is_none_or(|system| bios_row_belongs_to(system, key)) && (voice || !voice_slot(key))
+        system.is_none_or(|system| bios_row_belongs_to(system, key))
+            && !unused.iter().any(|slot| slot.key() == key)
     })
 }
 

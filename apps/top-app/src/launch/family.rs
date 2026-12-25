@@ -54,6 +54,18 @@ fn profile(family: Family) -> Profile {
     Profile::from_key(family.system().info().key).expect("a system of the library")
 }
 
+/// The line about a game's own cartridge, and whether it states a problem.
+pub(crate) fn medium_line(
+    config: &Config,
+    key: &str,
+    family: Family,
+    bytes: &[u8],
+) -> Option<(String, bool)> {
+    top_runtime::family::starting(family)?;
+    let content = top_runtime::tool::cartridge(family, bytes);
+    crate::family::of(family).medium_line(config, key, &content)
+}
+
 /// Stage a cartridge before touching any running game.
 pub(super) fn stage(
     config: &Config,
@@ -93,15 +105,24 @@ pub(super) fn stage(
         None => None,
     };
 
-    let files = state_files(folders, config, &stem(family, &key, content.id.media));
     let mut board = super::system_status(resolution);
-    if let Some(model) = start.facts().model {
+    let facts = start.facts();
+    let line = crate::family::of(family).medium_line(config, &key, &content);
+    let line = line.map(|(line, _)| line);
+    let full: Vec<_> = facts
+        .model
+        .into_iter()
+        .chain(facts.modules)
+        .chain(line.as_deref())
+        .collect();
+    if let Some(&console) = full.first() {
         board = BoardStatus {
-            short: model.into(),
-            full: model.into(),
+            short: line.as_deref().unwrap_or(console).into(),
+            full: full.join(" · "),
             ..board
         };
     }
+    let files = state_files(folders, config, &stem(family, &key, content.id.media));
     Ok(Staged {
         trace: crate::load_trace::Trace::default(),
         discovery: None,

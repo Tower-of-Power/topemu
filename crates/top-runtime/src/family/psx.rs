@@ -13,7 +13,9 @@ use super::{
     DeviceDecl, FamilyRuntime, PortDecl, UnitFile, UnitFileError, UnitFileId, UnitFiles, UnitSlot,
 };
 
-pub(super) struct PlayStation;
+pub static RUNTIME: &dyn FamilyRuntime = &PlayStation;
+
+struct PlayStation;
 
 const PADS: &[DeviceDecl] = &[DeviceDecl {
     id: DIGITAL_PAD,

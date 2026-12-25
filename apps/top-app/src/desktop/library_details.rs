@@ -240,9 +240,6 @@ pub(super) fn save_files(
         Some(Family::Lynx) => Some(crate::launch::lynx::save_files(folders, config, key)),
         Some(Family::Psx) => Some(crate::launch::psx::save_files(folders, config, key)),
         Some(Family::Dc) => Some(crate::launch::dc::save_files(folders, config, key)),
-        Some(Family::Odyssey2) => Some(crate::launch::odyssey2::library_files(
-            folders, config, key, source,
-        )),
         Some(Family::Odyssey) => Some(crate::launch::odyssey::save_files(folders, config, key)),
         Some(Family::Channelf) => Some(crate::launch::channelf::save_files(folders, config, key)),
         Some(Family::N64) => Some(crate::launch::n64::save_files(folders, config, key)),
@@ -292,7 +289,9 @@ fn read_board(config: &Config, key: &str, family: Family, source: &Source) -> Op
         }
         Family::Coleco => Some(crate::launch::coleco::cartridge_status(&bytes).0),
         Family::Lynx => Some(crate::launch::lynx::cartridge_status(config, key, &bytes).0),
-        Family::Odyssey2 => Some(crate::launch::odyssey2::cartridge_status(&bytes).0),
+        Family::Odyssey2 => {
+            Some(crate::launch::family::medium_line(config, key, family, &bytes)?.0)
+        }
         Family::Jaguar => Some(crate::launch::jag::cartridge_status(config, key, &bytes, source).0),
         Family::Atari7800 => crate::launch::a7800::describe_board_short(config, key, &bytes),
         Family::GameBoyAdvance => {

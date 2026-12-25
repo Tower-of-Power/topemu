@@ -1,37 +1,44 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Starting an Odyssey² family console: which of the four models, its ROMs,
-//! The Voice and its cartridge (ADR-0048).
+//! The Odyssey² family outside a session: which of the four consoles, its ROMs,
+//! The Voice, its cartridge and optional serial speech ROM (ADR-0048).
 //!
-//! A ROM is taken by content. A refusal names the ROM that is missing by its
-//! length and SHA-1 and never names a file, because the file is the player's
-//! own choice and the ROM is what they have to find.
+//! A ROM is taken by content. A refusal names the first ROM that is missing by
+//! its length and SHA-1 and never names a file, because the file is the
+//! player's own choice and the ROM is what they have to find.
 
 use std::{fmt, io, num::NonZeroU64, path::Path};
 
 use sha1::{Digest as _, Sha1};
 use top_content::{
-    Profile,
+    Family,
     firmware::{
         Folder, Slot, images,
-        odyssey2::{self as firmware, firmware_slot},
+        odyssey2::{self as firmware, VOICE_SLOTS, firmware_slot},
     },
     odyssey2,
 };
-pub use top_core::odyssey2::{Board, CARTRIDGE_SPEECH_LEN, CARTRIDGE_SPEECH_MAX_LEN, Key, Model};
+pub use top_core::odyssey2::{Board, CARTRIDGE_SPEECH_LEN, CARTRIDGE_SPEECH_MAX_LEN, Model};
 use top_core::odyssey2::{Cartridge, LaunchError, SpeechRomLength};
 use top_host_api::{
-    CoreSession, EnhancementClass, HostEvent, HostEventKind, OptionCategory, OptionDef, OptionValue,
+    AchievementMemory, CoreSession, EnhancementClass, FrameRef, HostEvent, HostEventKind,
+    OptionDef, OptionValue, PortSet, StateError, Time,
 };
 use top_session::{
-    Odyssey2Session,
+    FrameDigests, Odyssey2Session,
     odyssey2::{
         ODYSSEY2_SWAP_JOYSTICKS_KEY, Odyssey2Boot, Odyssey2Rom, Odyssey2RomError, option_schema,
     },
 };
 
+use super::{FamilyRuntime, PortDecl};
 use crate::{
-    attachment::{self, Attachment, Change, Placed, image_medium},
-    config::Config,
+    BoxClock, FrameReceiver, Runtime, RuntimeOptions,
+    save_media::SaveFolder,
+    session::RuntimeSession,
+    start::{
+        FamilyStart, FirmwareError, FirmwareFault, Image, Medium, StartError, StartFacts,
+        StartRequest,
+    },
 };
 
 /// Which console runs the cartridges.
@@ -54,227 +61,21 @@ const MODELS: [(Model, &str, &str); 4] = [
     ),
 ];
 
-/// The model an option value names; the Odyssey² without one.
-#[must_use]
-pub fn model(value: Option<&str>) -> Model {
-    MODELS
-        .into_iter()
-        .find(|&(_, key, _)| value == Some(key))
-        .map_or(Model::Odyssey2, |(model, ..)| model)
-}
+pub static RUNTIME: &dyn FamilyRuntime = &Odyssey2;
 
-/// The full name of a model.
-#[must_use]
-pub fn model_name(model: Model) -> &'static str {
-    MODELS
-        .into_iter()
-        .find(|&(other, ..)| other == model)
-        .map_or("", |(.., name)| name)
-}
+struct Odyssey2;
 
-/// The rows of the settings page.
-#[must_use]
-pub fn odyssey2_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
-    let general = OptionCategory {
-        key: "general".into(),
-        label: "General".into(),
-        description: String::new(),
-    };
-    let mut rows = vec![OptionDef {
-        key: ODYSSEY2_MODEL_KEY.into(),
-        label: "Console".into(),
-        description: "The console that runs the cartridge. The C52 has its own firmware.".into(),
-        category: None,
-        values: MODELS
-            .into_iter()
-            .map(|(_, key, label)| OptionValue {
-                key: key.into(),
-                label: label.into(),
-            })
-            .collect(),
-        default: "odyssey2".into(),
-        takes_effect_on_load: true,
-        enhancement: Some(EnhancementClass::Configuration),
-    }];
-    rows.push(OptionDef {
-        key: ODYSSEY2_VOICE_KEY.into(),
-        label: "The Voice".into(),
-        description: "The speech module between the console and the cartridge. A change needs a new power-on. The module needs its two ROMs.".into(),
-        category: None,
-        values: [("off", "Off"), ("on", "On")]
-            .map(|(key, label)| OptionValue {
-                key: key.into(),
-                label: label.into(),
-            })
-            .into(),
-        default: "off".into(),
-        takes_effect_on_load: true,
-        enhancement: Some(EnhancementClass::Configuration),
-    });
-    rows.extend(option_schema());
-    for row in &mut rows {
-        row.category = Some("general".into());
-    }
-    (vec![general], rows)
-}
+/// The bytes of a file no Odyssey² cartridge speech ROM can have.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SpeechSizeError(pub usize);
 
-/// Why a console ROM cannot be used.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum RomProblem {
-    Missing,
-    /// Length and SHA-1 of the image chosen instead.
-    Wrong {
-        found: u64,
-        sha1: String,
-    },
-    Unreadable(io::ErrorKind),
-}
-
-/// A ROM that a launch needs and does not have.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Odyssey2FirmwareError {
-    pub slot: Slot,
-    pub problem: RomProblem,
-}
-
-impl Odyssey2FirmwareError {
-    /// SHA-1 of the ROM the slot needs.
-    #[must_use]
-    pub fn sha1(&self) -> &'static str {
-        firmware::sha1(self.slot).unwrap_or("")
-    }
-}
-
-impl fmt::Display for Odyssey2FirmwareError {
+impl fmt::Display for SpeechSizeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} needs {} bytes with SHA-1 {}: ",
-            self.slot.key(),
-            self.slot.size(),
-            self.sha1()
-        )?;
-        match &self.problem {
-            RomProblem::Missing => f.write_str("not found"),
-            RomProblem::Wrong { found, sha1 } => {
-                write!(f, "the chosen image has {found} bytes, SHA-1 {sha1}")
-            }
-            RomProblem::Unreadable(kind) => write!(f, "the chosen image cannot be read ({kind})"),
-        }
+        write!(f, "No Odyssey² cartridge speech ROM has {} bytes.", self.0)
     }
 }
 
-impl std::error::Error for Odyssey2FirmwareError {}
-
-/// A console with its ROMs, ready to take a cartridge.
-#[derive(Clone)]
-pub struct Odyssey2Launch {
-    boot: Odyssey2Boot,
-    swap_joysticks: bool,
-}
-
-impl Odyssey2Launch {
-    /// Find the ROMs of `model`, and those of The Voice if it is plugged in.
-    /// `chosen` gives the image the player set for
-    /// a slot; without one the BIOS folder is searched.
-    ///
-    /// # Errors
-    /// Names the first ROM that is missing, unreadable or another one.
-    pub fn new<'a>(
-        model: Model,
-        swap_joysticks: bool,
-        voice: bool,
-        chosen: impl Fn(Slot) -> Option<&'a Path>,
-        bios_dir: &Path,
-    ) -> Result<Self, Odyssey2FirmwareError> {
-        let folder = Folder::scan(bios_dir).unwrap_or_default();
-        let processor = firmware_slot(model);
-        let read = |slot| rom(slot, &folder, chosen(slot));
-        let mut boot = Odyssey2Boot::original(
-            model,
-            read(processor)?.as_deref(),
-            read(Slot::Odyssey2Characters)?.as_deref(),
-            None,
-        )
-        .map_err(|error| firmware_error(processor, &error))?;
-        if voice {
-            boot = boot
-                .with_voice(
-                    read(Slot::VoiceInternal)?.as_deref(),
-                    read(Slot::VoiceSpeech)?.as_deref(),
-                )
-                .map_err(|error| firmware_error(processor, &error))?;
-        }
-        Ok(Self {
-            boot,
-            swap_joysticks,
-        })
-    }
-
-    #[must_use]
-    pub const fn model(&self) -> Model {
-        self.boot.model
-    }
-
-    /// Whether The Voice is plugged in.
-    #[must_use]
-    pub const fn has_voice(&self) -> bool {
-        self.boot.voice.is_some()
-    }
-
-    /// Switch the console on with `dump` in its slot.
-    ///
-    /// # Errors
-    /// Refuses a dump no cartridge board explains.
-    pub fn boot(&self, dump: &[u8]) -> io::Result<Odyssey2Session> {
-        self.boot_cartridge(cartridge(dump)?)
-    }
-
-    /// Switch the console on with `dump` in its slot and an optional serial
-    /// speech ROM belonging to the cartridge.
-    ///
-    /// # Errors
-    /// Refuses a dump no board explains, a missing required speech ROM when The
-    /// Voice is plugged in, or a mismatching speech ROM.
-    pub fn boot_with_speech(
-        &self,
-        dump: &[u8],
-        speech: Option<&[u8]>,
-    ) -> io::Result<Odyssey2Session> {
-        let cartridge =
-            cartridge_with_speech(dump, speech, self.has_voice()).map_err(|error| match error {
-                Odyssey2CartridgeError::Cartridge(error) => error,
-                Odyssey2CartridgeError::Speech(error) => {
-                    let kind = if error.found.is_none() {
-                        io::ErrorKind::NotFound
-                    } else {
-                        io::ErrorKind::InvalidData
-                    };
-                    io::Error::new(kind, error)
-                }
-            })?;
-        self.boot_cartridge(cartridge)
-    }
-
-    fn boot_cartridge(&self, cartridge: Cartridge) -> io::Result<Odyssey2Session> {
-        let mut boot = self.boot.clone();
-        boot.cartridge = Some(cartridge);
-        let mut session = Odyssey2Session::boot(boot, NonZeroU64::MIN)
-            .map_err(|error| io::Error::other(format!("Odyssey² power-on: {error:?}")))?;
-        if self.swap_joysticks {
-            session
-                .push_event(HostEvent {
-                    at: None,
-                    kind: HostEventKind::Option {
-                        key: ODYSSEY2_SWAP_JOYSTICKS_KEY.into(),
-                        value: "on".into(),
-                    },
-                })
-                .map_err(|error| io::Error::other(format!("Odyssey² joysticks: {error:?}")))?;
-        }
-        Ok(session)
-    }
-}
+impl std::error::Error for SpeechSizeError {}
 
 /// Why a cartridge's serial speech ROM could not be used. Carries no path and
 /// no file name.
@@ -338,41 +139,112 @@ impl std::error::Error for Odyssey2CartridgeError {
     }
 }
 
-/// The state-slot stem of an Odyssey² cartridge (ADR-0066 §2.9 S4).
-///
-/// Without an attached `speech` medium, the stem stays `odyssey2-{key}`.
-/// With one attached, it becomes `odyssey2-set-<K3>` over `[cartridge, speech]`.
+impl FamilyRuntime for Odyssey2 {
+    fn ports(&self) -> &'static [PortDecl] {
+        &[]
+    }
+
+    fn options(&self) -> Vec<OptionDef> {
+        let mut rows = vec![OptionDef {
+            key: ODYSSEY2_MODEL_KEY.into(),
+            label: "Console".into(),
+            description: "The console that runs the cartridge. The C52 has its own firmware."
+                .into(),
+            category: None,
+            values: MODELS
+                .into_iter()
+                .map(|(_, key, label)| OptionValue {
+                    key: key.into(),
+                    label: label.into(),
+                })
+                .collect(),
+            default: "odyssey2".into(),
+            takes_effect_on_load: true,
+            enhancement: Some(EnhancementClass::Configuration),
+        }];
+        rows.push(OptionDef {
+            key: ODYSSEY2_VOICE_KEY.into(),
+            label: "The Voice".into(),
+            description: "The speech module between the console and the cartridge. A change needs a new power-on. The module needs its two ROMs.".into(),
+            category: None,
+            values: [("off", "Off"), ("on", "On")]
+                .map(|(key, label)| OptionValue {
+                    key: key.into(),
+                    label: label.into(),
+                })
+                .into(),
+            default: "off".into(),
+            takes_effect_on_load: true,
+            enhancement: Some(EnhancementClass::Configuration),
+        });
+        rows.extend(option_schema());
+        rows
+    }
+
+    fn starts(&self) -> bool {
+        true
+    }
+
+    fn check_medium(&self, role: &str, Medium::Bytes(dump): &Medium) -> Result<(), StartError> {
+        if role == odyssey2::SPEECH_ROLE {
+            if dump.is_empty() || dump.len() > CARTRIDGE_SPEECH_MAX_LEN {
+                return Err(StartError::Content(Box::new(SpeechSizeError(dump.len()))));
+            }
+            return Ok(());
+        }
+        plug_in(dump).map(drop)
+    }
+
+    fn prepare(&self, start: &StartRequest<'_>) -> Result<Box<dyn FamilyStart>, StartError> {
+        let on = |key| start.option(key) == Some("on");
+        let voice = on(ODYSSEY2_VOICE_KEY);
+        let speech = start.content.medium(odyssey2::SPEECH_ROLE);
+        if let Some(speech) = speech {
+            self.check_medium(odyssey2::SPEECH_ROLE, speech)?;
+        }
+        let speech = speech.map(|Medium::Bytes(bytes)| bytes.as_ref());
+        // A dump that fits no board, or a missing/mismatching speech ROM, is
+        // refused before the console ROMs are asked for: they would not help.
+        let cartridge = start
+            .content
+            .medium("cartridge")
+            .map(|Medium::Bytes(dump)| {
+                cartridge_with_speech(dump, speech, voice)
+                    .map_err(|error| StartError::Content(Box::new(error)))
+            })
+            .transpose()?;
+        let mut boot = console(start, model(start.option(ODYSSEY2_MODEL_KEY)), voice)?;
+        boot.cartridge = cartridge;
+        Ok(Box::new(Start {
+            boot,
+            swap_joysticks: on(ODYSSEY2_SWAP_JOYSTICKS_KEY),
+        }))
+    }
+}
+
+fn plug_in(dump: &[u8]) -> Result<Cartridge, StartError> {
+    cartridge(dump).map_err(|error| StartError::Content(Box::new(error)))
+}
+
+/// The model an option value names; the Odyssey² without one.
 #[must_use]
-pub fn slot_stem(config: &Config, key: &str, program: &[u8]) -> String {
-    let plain = format!("odyssey2-{key}");
-    let Ok(Some(speech)) = Attachment::stored(config, key, odyssey2::SPEECH_ROLE) else {
-        return plain;
-    };
-    let Some(profile) = Profile::from_key("magnavox.odyssey2") else {
-        return plain;
-    };
-    let media = [
-        Placed {
-            medium: image_medium("cartridge", program),
-            attached: None,
-        },
-        Placed {
-            medium: speech.medium,
-            attached: Some(Change::PowerOn),
-        },
-    ];
-    attachment::slot_stem(plain, "odyssey2", profile, &media)
+pub fn model(value: Option<&str>) -> Model {
+    MODELS
+        .into_iter()
+        .find(|&(_, key, _)| value == Some(key))
+        .map_or(Model::Odyssey2, |(model, ..)| model)
+}
+
+/// The full name of a model.
+fn model_name(model: Model) -> &'static str {
+    MODELS
+        .into_iter()
+        .find(|&(other, ..)| other == model)
+        .map_or("", |(.., name)| name)
 }
 
 /// Build a cartridge together with its optional serial speech ROM for The
 /// Voice.
-///
-/// When `require_speech` is `true` (The Voice is plugged in) and the catalogue
-/// lists a speech ROM for `dump`, a missing or mismatching `speech` is refused
-/// with [`SpeechRomError`]. When `require_speech` is `false`, a missing
-/// `speech` is allowed so the cartridge still runs without The Voice, but a
-/// supplied `speech` that does not match the catalogue entry is still refused
-/// so a wrong file never joins the identity.
 ///
 /// # Errors
 /// Refuses an invalid program dump, a missing required speech ROM, or a
@@ -470,11 +342,38 @@ fn with_record(dump: &[u8], record: Option<odyssey2::Cartridge>) -> io::Result<C
     })
 }
 
+/// The console with its ROMs, and with those of The Voice if it is plugged in.
+fn console(
+    start: &StartRequest<'_>,
+    model: Model,
+    voice: bool,
+) -> Result<Odyssey2Boot, FirmwareError> {
+    let folder = Folder::scan(start.firmware).unwrap_or_default();
+    let processor = firmware_slot(model);
+    let read = |slot| rom(slot, &folder, start.chosen_firmware(slot).as_deref());
+    let mut boot = Odyssey2Boot::original(
+        model,
+        read(processor)?.as_deref(),
+        read(Slot::Odyssey2Characters)?.as_deref(),
+        None,
+    )
+    .map_err(|error| firmware_error(processor, &error))?;
+    if voice {
+        boot = boot
+            .with_voice(
+                read(Slot::VoiceInternal)?.as_deref(),
+                read(Slot::VoiceSpeech)?.as_deref(),
+            )
+            .map_err(|error| firmware_error(processor, &error))?;
+    }
+    Ok(boot)
+}
+
 fn rom(
     slot: Slot,
     folder: &Folder,
     chosen: Option<&Path>,
-) -> Result<Option<Vec<u8>>, Odyssey2FirmwareError> {
+) -> Result<Option<Vec<u8>>, FirmwareError> {
     let Some(path) = folder.resolve(slot, chosen, None) else {
         return Ok(None);
     };
@@ -482,59 +381,208 @@ fn rom(
     match images::read(&path, slot.size() * 8) {
         Ok((bytes, _)) => Ok(Some(bytes)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(Odyssey2FirmwareError {
-            slot,
-            problem: RomProblem::Unreadable(error.kind()),
-        }),
+        Err(error) => Err(refuse(FirmwareFault::Unusable {
+            image: image(slot),
+            detail: error.kind().to_string(),
+        })),
     }
 }
 
-fn firmware_error(processor: Slot, error: &Odyssey2RomError) -> Odyssey2FirmwareError {
-    Odyssey2FirmwareError {
-        slot: match error.rom {
-            Odyssey2Rom::Firmware => processor,
-            Odyssey2Rom::Characters => Slot::Odyssey2Characters,
-            Odyssey2Rom::VoiceInternal => Slot::VoiceInternal,
-            Odyssey2Rom::VoiceSpeech => Slot::VoiceSpeech,
+fn image(slot: Slot) -> Image {
+    Image {
+        slot,
+        len: slot.size(),
+        sha1: firmware::sha1(slot).unwrap_or(""),
+    }
+}
+
+const fn refuse(fault: FirmwareFault) -> FirmwareError {
+    FirmwareError {
+        family: Family::Odyssey2,
+        fault,
+    }
+}
+
+fn firmware_error(processor: Slot, error: &Odyssey2RomError) -> FirmwareError {
+    let image = image(match error.rom {
+        Odyssey2Rom::Firmware => processor,
+        Odyssey2Rom::Characters => Slot::Odyssey2Characters,
+        Odyssey2Rom::VoiceInternal => Slot::VoiceInternal,
+        Odyssey2Rom::VoiceSpeech => Slot::VoiceSpeech,
+    });
+    refuse(match error.found {
+        None => FirmwareFault::Missing(vec![image]),
+        Some((found, sha1)) => FirmwareFault::Wrong {
+            image,
+            found: found as u64,
+            sha1: top_content::neogeo::qualify::hex_lower(&sha1),
         },
-        problem: match error.found {
-            None => RomProblem::Missing,
-            Some((found, sha1)) => RomProblem::Wrong {
-                found: found as u64,
-                sha1: top_content::neogeo::qualify::hex_lower(&sha1),
-            },
-        },
+    })
+}
+
+/// A console with its ROMs and its cartridge.
+#[derive(Clone)]
+struct Start {
+    boot: Odyssey2Boot,
+    swap_joysticks: bool,
+}
+
+impl Start {
+    fn boot(&self) -> io::Result<Odyssey2Session> {
+        let mut session = Odyssey2Session::boot(self.boot.clone(), NonZeroU64::MIN)
+            .map_err(|error| io::Error::other(format!("Odyssey² power-on: {error:?}")))?;
+        if self.swap_joysticks {
+            session
+                .push_event(HostEvent {
+                    at: None,
+                    kind: HostEventKind::Option {
+                        key: ODYSSEY2_SWAP_JOYSTICKS_KEY.into(),
+                        value: "on".into(),
+                    },
+                })
+                .map_err(|error| io::Error::other(format!("Odyssey² joysticks: {error:?}")))?;
+        }
+        Ok(session)
+    }
+}
+
+impl FamilyStart for Start {
+    fn session(&self) -> io::Result<Box<dyn CoreSession>> {
+        Ok(Box::new(self.boot()?))
+    }
+
+    fn spawn(
+        &self,
+        clock: BoxClock,
+        _saves: Option<SaveFolder>,
+        options: RuntimeOptions,
+    ) -> io::Result<(Runtime, FrameReceiver)> {
+        let start = self.clone();
+        Runtime::spawn_with(clock, None, options, move |_| start.boot())
+    }
+
+    fn facts(&self) -> StartFacts {
+        let voice = self.boot.voice.is_some();
+        let console = [firmware_slot(self.boot.model), Slot::Odyssey2Characters];
+        let module = VOICE_SLOTS.into_iter().filter(|_| voice);
+        StartFacts {
+            model: Some(model_name(self.boot.model)),
+            modules: voice.then_some("The Voice").into_iter().collect(),
+            // The ROMs are taken by content, so a log names them the same way.
+            firmware: console
+                .into_iter()
+                .chain(module)
+                .map(|slot| (image(slot), None))
+                .collect(),
+        }
+    }
+}
+
+impl RuntimeSession for Odyssey2Session {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+
+    fn cut(&self) -> Time {
+        Odyssey2Session::cut(self)
+    }
+
+    fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
+        Some(self.cheats())
+    }
+
+    fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
+        if self.set_patches(patches).is_ok() {
+            top_cheats::Support::FULL
+        } else {
+            top_cheats::Support::NONE
+        }
+    }
+
+    fn achievement_memory(&self) -> Option<&dyn AchievementMemory> {
+        Some(self)
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        Odyssey2Session::ticks_per_second(self)
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        Odyssey2Session::state_hash(self)
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.av_info().height)
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        PortSet::device(self, 0)
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        PortSet::device(self, 1)
+    }
+
+    fn restored_picture(&self) -> Option<FrameRef<'_>> {
+        self.retained_picture()
+    }
+
+    fn frame_digests(&mut self) -> Option<FrameDigests> {
+        self.digests()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use top_content::Profile;
 
-    fn launch(model: Model, chosen: Option<&Path>, dir: &Path) -> Odyssey2FirmwareError {
-        Odyssey2Launch::new(
-            model,
-            false,
-            true,
-            |slot| chosen.filter(|_| slot != Slot::Odyssey2Characters),
-            dir,
-        )
-        .err()
-        .expect("no console ROM here")
+    use super::*;
+    use crate::{attachment::image_medium, config::Config, start::Content};
+
+    /// Why a console with The Voice does not start here.
+    fn refused(model: &str, chosen: Option<&Path>, dir: &Path) -> FirmwareError {
+        let mut config = Config::default();
+        let mut set = |key: &str, value: &str| config.options.insert(key.into(), value.into());
+        set(ODYSSEY2_MODEL_KEY, model);
+        set(ODYSSEY2_VOICE_KEY, "on");
+        if let Some(path) = chosen {
+            for slot in [Slot::Odyssey2Firmware, Slot::C52Firmware] {
+                let path = path.to_str().unwrap();
+                config.bios.insert(slot.key().into(), path.into());
+            }
+        }
+        let dump = [0; 2048];
+        let medium = (
+            image_medium("cartridge", &dump),
+            Medium::Bytes(dump.as_slice().into()),
+        );
+        let content = Content::new(Profile::from_key("magnavox.odyssey2").unwrap(), [medium]);
+        let request = StartRequest {
+            config: &config,
+            key: "game",
+            content: &content,
+            firmware: dir,
+        };
+        let error = Odyssey2.prepare(&request).err();
+        let Some(StartError::Firmware(error)) = error else {
+            panic!("no console ROM is here");
+        };
+        error
     }
 
     #[test]
     fn a_missing_rom_is_named_by_length_and_content() {
         let dir = tempfile::tempdir().unwrap();
-        for (model, slot) in [
-            (Model::Odyssey2, Slot::Odyssey2Firmware),
-            (Model::OdysseyBrazil, Slot::Odyssey2Firmware),
-            (Model::PhilipsC52, Slot::C52Firmware),
+        for (key, slot) in [
+            ("odyssey2", Slot::Odyssey2Firmware),
+            ("brazil", Slot::Odyssey2Firmware),
+            ("c52", Slot::C52Firmware),
         ] {
-            let error = launch(model, None, dir.path());
-            assert_eq!((error.slot, &error.problem), (slot, &RomProblem::Missing));
+            let error = refused(key, None, dir.path());
+            assert_eq!(error.fault, FirmwareFault::Missing(vec![image(slot)]));
             let text = error.to_string();
-            assert!(text.contains("1024 bytes") && text.contains(model.firmware().sha1()));
+            let sha1 = model(Some(key)).firmware().sha1();
+            assert!(text.contains("1024 bytes") && text.contains(sha1), "{text}");
         }
     }
 
@@ -553,7 +601,7 @@ mod tests {
             };
             assert!(refusal.to_string().starts_with("The Voice needs"));
             let error = firmware_error(Slot::Odyssey2Firmware, &refusal);
-            assert_eq!((error.slot, &error.problem), (slot, &RomProblem::Missing));
+            assert_eq!(error.fault, FirmwareFault::Missing(vec![image(slot)]));
             let text = error.to_string();
             assert!(text.contains(&format!("{len} bytes")) && text.contains(sha1));
         }
@@ -564,23 +612,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("my-rom.img");
         std::fs::write(&path, [0; 1024]).unwrap();
-        let error = launch(Model::VideopacG7000, Some(&path), dir.path());
+        let error = refused("g7000", Some(&path), dir.path());
         assert!(matches!(
-            error.problem,
-            RomProblem::Wrong { found: 1024, .. }
+            error.fault,
+            FirmwareFault::Wrong { found: 1024, .. }
         ));
         assert!(!error.to_string().contains("my-rom"));
         // A file that is gone is a missing ROM.
         std::fs::remove_file(&path).unwrap();
-        let error = launch(Model::VideopacG7000, Some(&path), dir.path());
-        assert_eq!(error.problem, RomProblem::Missing);
+        let error = refused("g7000", Some(&path), dir.path());
+        assert!(matches!(error.fault, FirmwareFault::Missing(_)));
     }
 
     #[test]
     fn the_options_name_the_models_and_the_voice() {
         assert_eq!(model(None), Model::Odyssey2);
         assert_eq!(model(Some("newer")), Model::Odyssey2);
-        let (_, rows) = odyssey2_option_schema();
+        let rows = Odyssey2.options();
         for value in &rows[0].values {
             assert_eq!(model_name(model(Some(&value.key))), value.label);
         }
@@ -724,23 +772,28 @@ mod tests {
     }
 
     #[test]
-    fn slot_stem_changes_only_when_a_speech_rom_is_attached() {
-        let program = b"synthetic-program";
-        let key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-        let mut config = Config::default();
-        assert_eq!(slot_stem(&config, key, program), format!("odyssey2-{key}"));
-
-        let speech = image_medium(odyssey2::SPEECH_ROLE, SYNTHETIC_SPEECH);
-        let attachment = Attachment {
-            medium: speech.clone(),
-            hint: None,
+    fn check_speech_rejects_empty_and_oversized_files() {
+        let err = |bytes: &[u8]| {
+            let StartError::Content(error) = Odyssey2
+                .check_medium(odyssey2::SPEECH_ROLE, &Medium::Bytes(bytes.into()))
+                .unwrap_err()
+            else {
+                panic!("expected content error");
+            };
+            *error.downcast::<SpeechSizeError>().unwrap()
         };
-        assert!(attachment.store(&mut config, key));
-        let expected = top_content::ContentId {
-            profile: Profile::from_key("magnavox.odyssey2").unwrap(),
-            media: vec![image_medium("cartridge", program), speech],
-        }
-        .set_key("odyssey2");
-        assert_eq!(slot_stem(&config, key, program), expected);
+        assert_eq!(err(&[]), SpeechSizeError(0));
+        assert_eq!(
+            err(&vec![0; CARTRIDGE_SPEECH_MAX_LEN + 1]),
+            SpeechSizeError(CARTRIDGE_SPEECH_MAX_LEN + 1)
+        );
+        assert!(
+            Odyssey2
+                .check_medium(
+                    odyssey2::SPEECH_ROLE,
+                    &Medium::Bytes(vec![0; CARTRIDGE_SPEECH_LEN].into()),
+                )
+                .is_ok()
+        );
     }
 }

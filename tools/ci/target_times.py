@@ -22,10 +22,12 @@ import sys
 #: Folders that a build script watches. Cargo looks at the time of the folder too,
 #: and a checkout always renews it. Listed in docs/process/MERGE-GATE.md.
 WATCHED = {
+    "top-app": ["apps/top-app/src/family"],
     "top-families": ["crates/top-families/src/family", "crates/top-families/src/listed"],
     "top-i18n": ["locales"],
     "top-music": ["firmware/md-sound", "firmware/ngcd-sound", "firmware/sms-sound"],
     "top-rcheevos": ["crates/top-rcheevos/vendor/rcheevos"],
+    "top-runtime": ["crates/top-runtime/src/family"],
     "top-state": ["schemas"],
 }
 RECORD = Path("target/ci-tree")
