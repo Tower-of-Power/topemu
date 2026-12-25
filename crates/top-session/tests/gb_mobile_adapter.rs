@@ -15,9 +15,7 @@ use top_host_api::{
     HostEventKind, PcmBatch, RunControl, RunOutcome, StateContext, Time, VideoOut,
 };
 use top_session::WriteAck;
-use top_session::gb_pair::{
-    GbPairInput, GbPairSession, ServiceAnswer, ServiceEvent, mobile_save_filename,
-};
+use top_session::gb_pair::{GbPairSession, ServiceAnswer, ServiceEvent, mobile_save_filename};
 
 const BLUE: Fitting = Fitting {
     adapter: Adapter::Blue,
@@ -359,6 +357,8 @@ struct Service {
     table: std::vec::IntoIter<Served>,
     pending: Option<(u32, Served)>,
     last: u32,
+    /// Each answer, with the cut that took it.
+    given: Vec<(Time, ServiceEvent)>,
 }
 
 impl Service {
@@ -388,6 +388,7 @@ impl Service {
             table: table.into_iter(),
             pending: None,
             last: 0,
+            given: Vec::new(),
         }
     }
 
@@ -411,9 +412,9 @@ impl Service {
             return;
         }
         if let Some((ticket, Served { answer, .. })) = self.pending.take() {
-            session
-                .push_service_event(ServiceEvent::Answer { ticket, answer })
-                .unwrap();
+            let event = ServiceEvent::Answer { ticket, answer };
+            session.push_service_event(&event).unwrap();
+            self.given.push((session.cut(), event));
         }
     }
 }
@@ -479,17 +480,19 @@ const CUTS: usize = 60;
 #[test]
 fn a_console_uses_the_internet_through_a_scripted_service() {
     let mut session = online_session();
+    let start = session.save_bytes().unwrap();
     let mut service = Service::new();
-    session.begin_movie().unwrap();
-    for buttons in 0..CUTS {
-        run_retained(&mut session);
-        service.poll(&mut session);
-        // The movie keeps the order of both kinds of input at one cut.
+    let press = |session: &mut GbPairSession, buttons: usize| {
         let kind = HostEventKind::Pad {
             port: 0,
             buttons: u16::try_from(buttons).unwrap(),
         };
         session.push_event(HostEvent { at: None, kind }).unwrap();
+    };
+    for buttons in 0..CUTS {
+        run_retained(&mut session);
+        service.poll(&mut session);
+        press(&mut session, buttons);
     }
     assert!(service.table.next().is_none());
     let expected = transcript();
@@ -497,15 +500,19 @@ fn a_console_uses_the_internet_through_a_scripted_service() {
     assert_eq!(seen[..expected.len()], expected);
     assert_eq!(seen[expected.len()], 0xd2);
 
-    // The movie holds the answers, so the replay runs without the service.
-    let end = session.cut();
+    // The same answers at the same cuts repeat the play without the service.
     let state = session.save_bytes().unwrap();
-    let movie = session.finish_movie().unwrap();
-    let events = movie.entries().iter();
-    let answers = events.filter(|entry| matches!(entry.input, GbPairInput::Service(_)));
-    assert_eq!(answers.count(), 8);
-    movie.restore_start(&mut session).unwrap();
-    movie.replay_to(&mut session, &mut 0, end).unwrap();
+    assert_eq!(service.given.len(), 8);
+    session.load_bytes(StateContext::File, &start).unwrap();
+    let mut answers = service.given.iter().peekable();
+    for buttons in 0..CUTS {
+        run_retained(&mut session);
+        while let Some((_, event)) = answers.next_if(|(cut, _)| *cut == session.cut()) {
+            session.push_service_event(event).unwrap();
+        }
+        press(&mut session, buttons);
+    }
+    assert!(answers.next().is_none());
     assert_eq!(session.save_bytes().unwrap(), state);
 }
 
@@ -544,17 +551,15 @@ fn a_pair_refuses_service_events_that_it_does_not_wait_for() {
     };
     let mut session = online_session();
     let before = session.save_bytes().unwrap();
-    session.begin_movie().unwrap();
     for event in [answer(0), answer(1), ServiceEvent::LineLost] {
-        assert!(session.push_service_event(event).is_err());
+        assert!(session.push_service_event(&event).is_err());
     }
     // The console has not opened a session, so no call can ring.
-    assert!(session.push_service_event(ServiceEvent::Ringing).is_err());
+    assert!(session.push_service_event(&ServiceEvent::Ringing).is_err());
     assert_eq!(session.save_bytes().unwrap(), before);
-    assert!(session.finish_movie().unwrap().entries().is_empty());
     let bare = pair(&[0], SerialTopology::PeerConsole, ONLINE);
     let mut bare = GbPairSession::from_gb_pair_system(bare);
-    assert!(bare.push_service_event(answer(0)).is_err());
+    assert!(bare.push_service_event(&answer(0)).is_err());
 }
 
 #[test]

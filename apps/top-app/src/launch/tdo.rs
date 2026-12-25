@@ -690,8 +690,35 @@ pub(crate) fn stage(
         .map_err(|error| refuse(Problem::new(error.to_string(), NAME)))?;
     let ports = ports(config, &key);
     let guest_faults = option(config, &key, FAULTS) == Some("on");
-    let source_kind = board_source(config, &key);
-    Ok(Staged {
+    let board = BoardStatus {
+        short: model,
+        full: detail,
+        source: board_source(config, &key),
+        sms_profile: None,
+    };
+    let media = Media {
+        launch: TdoLaunch {
+            config: machine,
+            firmware,
+            disc,
+            instance: NonZeroU64::MIN,
+        },
+        ports,
+        guest_faults,
+        titles,
+    };
+    Ok(staged(source, key, files, board, media, trace))
+}
+
+fn staged(
+    source: &Source,
+    key: String,
+    files: GameFiles,
+    board: BoardStatus,
+    media: Media,
+    trace: &Trace,
+) -> Staged {
+    Staged {
         trace: trace.clone(),
         discovery: None,
         mdplus_off: None,
@@ -701,31 +728,15 @@ pub(crate) fn stage(
         locator: source.clone().into(),
         key,
         files,
-        board: BoardStatus {
-            short: model,
-            full: detail,
-            source: source_kind,
-            sms_profile: None,
-        },
+        board,
         svp_cartridge_boot: false,
-        // The cartridge-family enum predates native 3DO. Desktop dispatch uses Launch::Tdo.
-        family: top_content::Family::NeoGeoCd,
+        family: top_content::Family::Tdo,
         disc_targets: Vec::new(),
         machine_key: None,
-        launch: Launch::Tdo(Box::new(Media {
-            launch: TdoLaunch {
-                config: machine,
-                firmware,
-                disc,
-                instance: NonZeroU64::MIN,
-            },
-            ports,
-            guest_faults,
-            titles,
-        })),
+        launch: Launch::Tdo(Box::new(media)),
         save_enabled: false,
         bytes: Vec::new(),
-    })
+    }
 }
 
 #[cfg(test)]
@@ -1012,5 +1023,67 @@ mod tests {
             .insert(MODEL.into(), "sanyo-try-japan".into());
         assert_eq!(board_source(&config, "game"), BoardSource::Explicit);
         assert_eq!(board_source(&config, "other"), BoardSource::Detected);
+    }
+
+    #[test]
+    fn staged_game_carries_tdo_family_and_keeps_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = Folders::load(dir.path().join("data"), dir.path().join("old")).unwrap();
+        let config = Config::default();
+        let machine = TdoConfig::default();
+        let firmware = TdoFirmware::synthetic(vec![0; 1_048_576].into_boxed_slice(), None).unwrap();
+        let key = content_key::TDO_EMPTY.to_owned();
+        let state_key = state_key(
+            &key,
+            &machine,
+            firmware.rom1_sha256(),
+            firmware.rom2_sha256(),
+        );
+        let state_dir = folders.path(DataFolder::States, &config);
+        let nvram = top_session::tdo_nvram_filename(machine.profile);
+        let files = GameFiles {
+            save: folders.path(DataFolder::Saves, &config).join(&nvram),
+            slots: std::array::from_fn(|i| {
+                state_dir.join(format!("{state_key}.slot{}.state", i + 1))
+            }),
+            notice: None,
+        };
+        let media = Media {
+            launch: TdoLaunch {
+                config: machine,
+                firmware,
+                disc: None,
+                instance: NonZeroU64::MIN,
+            },
+            ports: [1, 0],
+            guest_faults: false,
+            titles: Vec::new(),
+        };
+        let source = Source::file(dir.path().join("tdo"));
+        let board = BoardStatus {
+            short: "FZ-1".into(),
+            full: "3DO · FZ-1".into(),
+            source: super::super::BoardSource::Detected,
+            sms_profile: None,
+        };
+        let game = staged(&source, key, files, board, media, &Trace::default());
+        assert_eq!(game.family, top_content::Family::Tdo);
+        assert_eq!(game.hardware_family(), top_content::Family::Tdo);
+        assert_eq!(game.key, content_key::TDO_EMPTY);
+        assert_eq!(game.system_label(), NAME);
+        assert_eq!(
+            game.diagnostic_media(None).system,
+            top_content::Family::Tdo.label()
+        );
+        assert_eq!(
+            game.files.save.file_name().and_then(|name| name.to_str()),
+            Some(nvram.as_str())
+        );
+        assert!(
+            game.files.slots[0]
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("tdo-") && name.ends_with(".slot1.state"))
+        );
     }
 }

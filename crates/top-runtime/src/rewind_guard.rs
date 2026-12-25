@@ -62,6 +62,14 @@ impl Default for CaptureGuard {
 }
 
 impl CaptureGuard {
+    /// A guard that already captures one field for so many.
+    pub(crate) fn spaced(every: u32) -> Self {
+        Self {
+            every,
+            ..Self::default()
+        }
+    }
+
     const WINDOW: u32 = 120;
     /// Two of 120 put the 99th percentile above the limit.
     const SLOW: u32 = 2;
@@ -81,6 +89,11 @@ impl CaptureGuard {
     /// A field has ended. Returns whether to capture its cut.
     pub(crate) fn field(&mut self) -> bool {
         self.passed += 1;
+        self.due()
+    }
+
+    /// Whether a capture is due, without another field.
+    pub(crate) const fn due(&self) -> bool {
         self.passed >= self.every
     }
 

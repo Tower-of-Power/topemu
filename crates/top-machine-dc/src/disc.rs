@@ -95,7 +95,7 @@ impl Disc {
 
     /// The drive after power on, with what is in it.
     pub fn drive(&self, discs: &DiscSet) -> GdRom {
-        let mut drive = GdRom::new(Identity::BLANK, self.under_lid(discs));
+        let mut drive = GdRom::new(Identity::RETAIL, self.under_lid(discs));
         if self.open {
             drive.open_lid();
         }

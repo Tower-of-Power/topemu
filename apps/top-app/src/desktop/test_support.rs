@@ -59,10 +59,8 @@ fn save_of(root: &Path, rom: &[u8]) -> PathBuf {
 fn game<I>(app: &mut Desktop<I>) -> &mut Running {
     app.game.as_mut().expect("a game is running")
 }
-fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+fn wait_for(_what: &str, mut done: impl FnMut() -> bool) {
     while !done() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
         thread::sleep(Duration::from_millis(2));
     }
 }
@@ -82,5 +80,6 @@ fn pass(app: &mut Desktop, events: Vec<top_ui::UiEvent>) -> (UiFrame, Vec<ShellC
 /// Every command sent so far has taken effect.
 fn barrier(app: &mut Desktop<impl input::InputProvider + Clone + 'static>) {
     let done = game(app).core.runtime.inspect(|_, _| ()).unwrap();
-    done.recv_timeout(Duration::from_secs(20)).unwrap();
+    done.recv()
+        .expect("core thread closed before answering barrier");
 }

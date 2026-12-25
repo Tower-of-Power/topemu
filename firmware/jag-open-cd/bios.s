@@ -13,7 +13,7 @@
         .equ    STATUS,    0xdfff02     | high byte of BUTCH's low word
         .equ    TX_EMPTY,  4            | bit numbers in that byte
         .equ    RX_FULL,   5
-        .equ    ENABLES,   0xdfff02
+        .equ    BUTCH,     0xdfff00
         .equ    DSCNTRL,   0xdfff04
         .equ    DS_DATA,   0xdfff0a
         .equ    I2CNTRL,   0xdfff12
@@ -72,7 +72,7 @@ cd_initf:
 
 cd_setup:
         movem.l %d0-%d1,-(%sp)
-        clr.w   ENABLES                 | the high word selects the ROM: keep it
+        move.l  #0x180000,BUTCH         | no interrupts, the unit's ROM off the bus
         move.l  #0x10000,DSCNTRL
         move.w  #SERIAL_ON,I2CNTRL
         clr.w   pending
@@ -99,9 +99,11 @@ cd_mode:
 
 cd_osamp:
         movem.l %d0-%d1,-(%sp)
-        tst.w   %d0
-        bne.s   unsupported             | no known $70nn value (U-3897)
-        move.w  #0x7001,%d0
+        moveq   #2,%d1
+        cmp.w   %d1,%d0
+        bls.s   1f
+        move.w  %d1,%d0                 | the drive has three formats
+1:      addi.w  #0x7001,%d0
         moveq   #0x70,%d1
 
 command_and_wait:
@@ -111,7 +113,7 @@ command_and_wait:
         rts
 
 unsupported:
-        move.l  #-1,err_flag
+        clr.w   err_flag
         movem.l (%sp)+,%d0-%d1
         rts
 
@@ -163,21 +165,20 @@ cd_ack:
         beq.s   1f
         clr.w   pending
         bsr.w   await
-        bcs.s   2f
-1:      clr.l   err_flag
-        movem.l (%sp)+,%d0-%d1
-        rts
-| The width of err_flag is open (U-3895). Repeating the reply makes the byte,
-| the word and the longword at its address all nonzero.
-2:      move.w  %d0,err_flag
-        move.w  %d0,err_flag+2
-        movem.l (%sp)+,%d0-%d1
+        clr.w   err_flag                | revision 4.05: 0 for a $04xx reply
+        cmpi.w  #0x0500,%d0
+        bcc.s   1f
+        cmpi.w  #0x0400,%d0
+        bcc.s   2f
+1:      move.w  #1,err_flag
+2:      movem.l (%sp)+,%d0-%d1
         rts
 
 cd_jeri:
         move.w  %d1,-(%sp)
         move.w  I2CNTRL,%d1
-        andi.w  #SERIAL_ON+FIFO_FEED+8,%d1
+        andi.w  #SERIAL_ON+8,%d1
+        ori.w   #FIFO_FEED,%d1
         tst.w   %d0
         beq.s   1f
         ori.w   #TO_JERRY,%d1
@@ -209,7 +210,6 @@ cd_read:
 
 cd_uread:
         andi.w  #SERIAL_ON+TO_JERRY+8,I2CNTRL
-        clr.l   err_flag
         rts
 
 cd_ptr:
@@ -376,7 +376,6 @@ present:
 | Send D0 as a command whose reply has tag D1, for CD_ack.
 start:  bsr.w   drain
         move.w  %d1,pending
-        clr.l   err_flag
 
 send:   btst    #TX_EMPTY,STATUS
         beq.s   send

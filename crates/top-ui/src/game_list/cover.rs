@@ -102,7 +102,7 @@ fn system_of(system: &str) -> Option<System> {
         "3DO" => System::Tdo,
         "Jaguar" | "Atari - Jaguar" => System::Jaguar,
         "Jaguar CD" | "Atari - Jaguar CD" => System::JaguarCd,
-        "PC-FX" => System::PcFx,
+        "PC-FX" => System::Pcfx,
         "PlayStation" | "Sony - PlayStation" => System::Psx,
         "Neo Geo CD" => System::NeoGeoCd,
         "Neo Geo Pocket" | "Pocket" => System::NeoGeoPocket,

@@ -354,7 +354,7 @@ fn admitted(
 fn firmware_problem(summary: String, detail: String) -> Problem {
     let mut problem = Problem::new(summary, detail);
     problem.firmware = true;
-    problem.firmware_system = Some(System::PcFx);
+    problem.firmware_system = Some(System::Pcfx);
     problem
 }
 
@@ -676,8 +676,7 @@ fn staged(
             sms_profile: None,
         },
         svp_cartridge_boot: false,
-        // The cartridge-family enum predates native PC-FX. Desktop dispatch uses Launch::Pcfx.
-        family: top_content::Family::NeoGeoCd,
+        family: top_content::Family::Pcfx,
         disc_targets: Vec::new(),
         machine_key: None,
         launch: Launch::Pcfx(Box::new(media)),
@@ -847,5 +846,40 @@ mod tests {
             assert!(status.cd_tray.is_none());
             core.runtime.shutdown().unwrap();
         }
+    }
+
+    #[test]
+    fn staged_game_carries_pcfx_family_and_keeps_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = Folders::load(dir.path().join("data"), dir.path().join("old")).unwrap();
+        let config = Config::default();
+        let source = Source::file(dir.path().join("pcfx"));
+        let game = staged(
+            &config,
+            &folders,
+            &source,
+            content_key::PCFX_EMPTY.into(),
+            fixture([PCFX_PAD, 0], false),
+            Vec::new(),
+            &Trace::default(),
+        );
+        assert_eq!(game.family, top_content::Family::Pcfx);
+        assert_eq!(game.hardware_family(), top_content::Family::Pcfx);
+        assert_eq!(game.key, content_key::PCFX_EMPTY);
+        assert_eq!(game.system_label(), NAME);
+        assert_eq!(
+            game.diagnostic_media(None).system,
+            top_content::Family::Pcfx.label()
+        );
+        assert_eq!(
+            game.files.save.file_name().and_then(|name| name.to_str()),
+            Some(pcfx_backup_filename(PcfxSaveStore::Internal))
+        );
+        assert!(
+            game.files.slots[0]
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("pcfx-") && name.ends_with(".slot1.state"))
+        );
     }
 }
