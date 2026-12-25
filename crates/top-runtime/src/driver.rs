@@ -636,7 +636,7 @@ enum Cheats {
 struct Driver<'a> {
     recording: Option<crate::performance::recording::Sink>,
     performance: Option<crate::performance::Live>,
-    /// Outlives the panel: what a session costs to sample does not change.
+    /// Outlives the panel, so that opening it again does not slow the game again.
     sample_guard: crate::performance::SampleGuard,
     diagnostics: Option<Box<Capture>>,
     account: FieldAccount,
@@ -2046,6 +2046,7 @@ impl Driver<'_> {
         if let Some(live) = &mut self.performance {
             *live = crate::performance::Live::default();
         }
+        self.sample_guard.interrupt();
         self.speed.reset(now, cut.edge);
         self.status.cut = cut;
         self.status.deadline = None;

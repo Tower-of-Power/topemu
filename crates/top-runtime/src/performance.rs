@@ -477,8 +477,8 @@ pub(crate) struct Live {
 /// A sampled field should cost about what the fields around it do. If two
 /// sampled fields in a row do not fit in a field period and take more than
 /// twice the longest ordinary field before them, the session cannot be sampled
-/// cheaply and gets no more hooks. The panel then keeps its field totals. Two
-/// are needed because the host can delay any one field.
+/// cheaply and gets no more hooks. The panel then keeps the field times and the
+/// last splits. Two are needed because the host can delay any one field.
 #[derive(Default)]
 pub(crate) struct SampleGuard {
     /// The longest ordinary field since the last sampled one.
@@ -493,13 +493,23 @@ impl SampleGuard {
         self.dear < Self::DEAR
     }
 
+    /// A pause, a step or a load: the fields before it say nothing about the
+    /// ones after it. A verdict stands.
+    pub fn interrupt(&mut self) {
+        self.ordinary = Duration::ZERO;
+        if self.allows() {
+            self.dear = 0;
+        }
+    }
+
     pub fn note(&mut self, sampled: bool, cost: Duration, period: Duration) {
         if !sampled {
             self.ordinary = self.ordinary.max(cost);
             return;
         }
         let ordinary = std::mem::take(&mut self.ordinary);
-        // The first field of a session has none to compare with.
+        // The first field after a start or an interruption has none to
+        // compare with.
         if ordinary > Duration::ZERO {
             let dear = cost > period && cost > 2 * ordinary;
             self.dear = if dear { self.dear + 1 } else { 0 };
@@ -534,7 +544,7 @@ mod tests {
     }
 
     #[test]
-    fn a_session_that_is_dear_to_sample_keeps_only_its_totals() {
+    fn only_a_session_that_is_dear_to_sample_loses_its_hooks() {
         let ms = Duration::from_millis;
         // The sampled costs of one session with ordinary fields of 8 ms, and
         // one of them that the host delayed.
@@ -557,6 +567,30 @@ mod tests {
         assert!(judge(&[40, 40], 25), "a machine that is slow anyway");
         // Dear, but it still fits in the field.
         assert!(judge(&[16, 16], 8));
+
+        // Single steps: every field is a sampled one after an interruption.
+        let mut guard = SampleGuard::default();
+        for _ in 0..4 {
+            guard.note(false, ms(8), ms(17));
+            guard.interrupt();
+            guard.note(true, ms(63), ms(17));
+        }
+        assert!(guard.allows());
+        // Dear on both sides of a load is not twice in a row.
+        for _ in 0..2 {
+            guard.note(false, ms(8), ms(17));
+            guard.note(true, ms(63), ms(17));
+            assert!(guard.allows());
+            guard.interrupt();
+        }
+        for _ in 0..2 {
+            guard.note(false, ms(8), ms(17));
+            guard.note(true, ms(63), ms(17));
+        }
+        assert!(!guard.allows());
+        guard.interrupt();
+        guard.note(false, ms(8), ms(17));
+        assert!(!guard.allows(), "the verdict stands");
     }
 
     #[test]
