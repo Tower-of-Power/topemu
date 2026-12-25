@@ -18,7 +18,8 @@ use top_core::{
 };
 use top_host_api::{
     DevicePath, EventError, FieldInfo, FrameLayout, FrameRef, Level, PixelFormat, PortDevice,
-    Ratio, RumbleMotor, Time, clock::ClockAct,
+    Ratio, RumbleMotor, Time,
+    clock::{ClockAct, ClockValue},
 };
 
 pub mod cards;
@@ -329,6 +330,12 @@ impl GbaSession {
             && self.capture.field.is_none()
             && self.replay.is_none())
         .then(|| (self.system.gba_backup_bytes(), self.system.gba_rtc()))
+    }
+
+    /// The clock of the cartridge, for the player. `None` without one.
+    #[must_use]
+    pub fn clock_value(&self) -> Option<ClockValue> {
+        self.system.gba_rtc().as_ref().map(saves::clock_value)
     }
 
     /// The notice that battery writes stopped, once per session. A cartridge

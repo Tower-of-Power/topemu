@@ -6,6 +6,7 @@ use std::{
 };
 
 use sha2::{Digest as _, Sha256};
+use top_host_api::clock::ClockReading;
 use top_host_api::{
     CoreSession, IntegrityReport, OptionDef, StateContext, StateError, StateSink, StateSource,
     StateToken, Time, cheat_entry, entry_list_with, wire::Entry,
@@ -470,6 +471,11 @@ pub trait RuntimeSession {
 
     /// Queue card strips on the cartridge reader at the current cut.
     ///
+    /// Every clock of the machine, for the player (ADR-0069 §8).
+    fn clock_readings(&self) -> Vec<ClockReading> {
+        Vec::new()
+    }
+
     /// # Errors
     /// Refuses a machine without a reader, a full queue and a session whose
     /// inputs are claimed.
@@ -771,6 +777,10 @@ pub trait RuntimeSession {
 }
 
 impl RuntimeSession for top_session::SnesSession {
+    fn clock_readings(&self) -> Vec<ClockReading> {
+        self.clock_reading().into_iter().collect()
+    }
+
     fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
         self.gun_geometry()
     }
@@ -1903,6 +1913,10 @@ impl RuntimeSession for top_session::NgcdSession {
 }
 
 impl RuntimeSession for NeoGeoDesktop {
+    fn clock_readings(&self) -> Vec<ClockReading> {
+        self.session.clock_reading().into_iter().collect()
+    }
+
     fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
         Some(self.session.cheats())
     }
@@ -2409,6 +2423,10 @@ runtime_rewind!(
 );
 
 impl RuntimeSession for top_session::GbSession {
+    fn clock_readings(&self) -> Vec<ClockReading> {
+        self.clock_reading().into_iter().collect()
+    }
+
     fn core(&mut self) -> &mut dyn CoreSession {
         self
     }

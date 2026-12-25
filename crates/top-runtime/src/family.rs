@@ -21,11 +21,19 @@ use std::{collections::BTreeSet, ptr};
 use top_content::Family;
 use top_host_api::{
     DeviceControls, DeviceKeys, DevicePath, PortSet, SaveDecl, SaveId,
+    clock::{ClockChoice, ClockDecl, ClockKind},
     controls::ControlSpec,
     saves::{SaveForm, SaveOwner},
 };
 
-use crate::{config::Config, input::HostSource, save_names};
+use top_session::NEOGEO_FIXED_CLOCK;
+
+use crate::{
+    config::Config,
+    input::HostSource,
+    launch::{gb, gba},
+    ngp_desktop, save_names, snes,
+};
 
 mod a8;
 mod channelf;
@@ -82,6 +90,14 @@ pub trait FamilyRuntime: Sync {
         ""
     }
 
+    /// Every clock that its machines can have (ADR-0069 §8). A clock that some
+    /// cartridges have as a counter and others with a date is one row with a
+    /// date. [`ClockReading`](top_host_api::clock::ClockReading) says what the
+    /// running machine has.
+    fn clocks(&self) -> &'static [ClockDecl] {
+        &[]
+    }
+
     /// Every place that takes a unit of [`Self::saves`], such as the slot for a
     /// memory card. The page of memory cards has one row for each.
     fn unit_slots(&self) -> &'static [UnitSlot] {
@@ -100,6 +116,60 @@ pub trait FamilyRuntime: Sync {
 pub fn runtime(family: Family) -> Option<&'static dyn FamilyRuntime> {
     let (_, runtime) = FAMILIES.iter().find(|(listed, _)| *listed == family)?;
     Some(*runtime)
+}
+
+/// The clocks of a family. Every caller comes through here, whether the family
+/// has its row in [`FAMILIES`] or not.
+#[must_use]
+pub fn clocks(family: Family) -> &'static [ClockDecl] {
+    if let Some(runtime) = runtime(family) {
+        return runtime.clocks();
+    }
+    CLOCKS_WITHOUT_A_ROW
+        .iter()
+        .find(|(listed, _)| *listed == family)
+        .map_or(&[], |(_, clocks)| clocks)
+}
+
+/// The clocks of the families that have no row in [`FAMILIES`] yet. A family
+/// leaves this table when it gets its row, and then its file answers
+/// [`FamilyRuntime::clocks`]. Nothing but clocks may be added here.
+static CLOCKS_WITHOUT_A_ROW: &[(Family, &[ClockDecl])] = &[
+    (Family::GameBoy, &[cartridge_clock(gb::FIXED_CLOCK)]),
+    (Family::GameBoyColor, &[cartridge_clock(gb::FIXED_CLOCK)]),
+    (
+        Family::GameBoyAdvance,
+        &[cartridge_clock(gba::GBA_FIXED_CLOCK)],
+    ),
+    (Family::NeoGeo, &[console_clock(NEOGEO_FIXED_CLOCK)]),
+    (
+        Family::NeoGeoPocket,
+        &[console_clock(ngp_desktop::FIXED_CLOCK)],
+    ),
+    (
+        Family::NeoGeoPocketColor,
+        &[console_clock(ngp_desktop::FIXED_CLOCK)],
+    ),
+    (Family::Snes, &[cartridge_clock(snes::FIXED_CLOCK)]),
+];
+
+const fn cartridge_clock(fixed: ClockChoice) -> ClockDecl {
+    clock("cartridge", fixed)
+}
+
+const fn console_clock(fixed: ClockChoice) -> ClockDecl {
+    clock("console", fixed)
+}
+
+const fn clock(role: &'static str, fixed: ClockChoice) -> ClockDecl {
+    let ClockChoice::Fixed(fixed) = fixed else {
+        panic!("the start of a fixed clock");
+    };
+    ClockDecl {
+        path: DevicePath::CONSOLE,
+        role,
+        kind: ClockKind::Date { fixed },
+    }
 }
 
 /// One place that takes a unit (ADR-0070 §2.4).
@@ -321,6 +391,9 @@ fn same<T: PartialEq>(one: Option<&T>, other: Option<&T>) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+pub(crate) mod clock_tests;
 
 #[cfg(test)]
 mod tests {
