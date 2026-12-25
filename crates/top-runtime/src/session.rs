@@ -3620,6 +3620,18 @@ impl RuntimeSession for top_session::PceSession {
     fn ticks_per_second(&self) -> NonZeroU64 {
         top_session::PceSession::ticks_per_second()
     }
+    fn diagnostic_epoch(&self) -> Option<u32> {
+        Some(self.behaviour_epoch())
+    }
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        top_session::PceSession::state_hash(self)
+    }
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        crate::launch::pce::replay_law(self)
+    }
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        crate::launch::pce::console(self).map(|console| vec![console])
+    }
     fn slot_ready(&self) -> bool {
         top_session::PceSession::slot_ready(self)
     }

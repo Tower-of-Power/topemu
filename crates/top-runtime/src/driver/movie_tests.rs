@@ -21,6 +21,7 @@ use crate::{
 mod attach;
 pub(crate) mod light;
 mod odyssey;
+mod pce;
 
 struct Rig<'a> {
     driver: Driver<'a>,
