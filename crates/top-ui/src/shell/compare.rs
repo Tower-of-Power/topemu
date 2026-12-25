@@ -195,6 +195,14 @@ enum Icon {
     Leave,
 }
 
+/// A clock face with two hands.
+fn paint_clock(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.6, color);
+    painter.circle_stroke(center, 7., stroke);
+    painter.line_segment([center, center + vec2(0., -4.5)], stroke);
+    painter.line_segment([center, center + vec2(3.2, 1.8)], stroke);
+}
+
 impl Icon {
     fn paint(self, ui: &Ui, center: Pos2, color: Color32) {
         let painter = ui.painter();
@@ -286,12 +294,7 @@ impl Icon {
                     ));
                 }
             }
-            Self::Clock => {
-                let stroke = Stroke::new(1.6, color);
-                painter.circle_stroke(center, 7., stroke);
-                painter.line_segment([center, center + vec2(0., -4.5)], stroke);
-                painter.line_segment([center, center + vec2(3.2, 1.8)], stroke);
-            }
+            Self::Clock => paint_clock(painter, center, color),
             Self::Leave => {
                 let stroke = Stroke::new(1.8, color);
                 for (a, b) in [
@@ -568,18 +571,7 @@ impl Shell {
             }
         }
         if let Some(same) = locked.same_clock {
-            let name = if same {
-                t!("shell-compare-clock-on")
-            } else {
-                t!("shell-compare-clock-off")
-            };
-            let waits = model.sides.iter().any(|side| side.waiting);
-            tools.push(
-                Tool::new(name, Icon::Clock, C::SameClock(!same))
-                    .selected(same)
-                    .enabled(same || !waits)
-                    .hint(Some(t!("shell-compare-clock-waits"))),
-            );
+            tools.push(same_clock_tool(model, same));
         }
         let (pause, glyph) = if locked.paused {
             (t!("shell-compare-both-resume"), '\u{f4f5}')
@@ -710,6 +702,20 @@ fn sync_tool(controllers: Controllers) -> Tool {
         (t!("shell-compare-sync-off"), Controllers::Both)
     };
     Tool::new(name, Icon::Sync, CompareCommand::Controllers(next)).selected(both)
+}
+
+/// One date for both games, and one change for both. It needs both to run.
+fn same_clock_tool(model: &CompareModel, same: bool) -> Tool {
+    let name = if same {
+        t!("shell-compare-clock-on")
+    } else {
+        t!("shell-compare-clock-off")
+    };
+    let waits = model.sides.iter().any(|side| side.waiting);
+    Tool::new(name, Icon::Clock, CompareCommand::SameClock(!same))
+        .selected(same)
+        .enabled(same || !waits)
+        .hint(Some(t!("shell-compare-clock-waits")))
 }
 
 /// The commands of the view itself, last in the column.
