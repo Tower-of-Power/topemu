@@ -128,6 +128,7 @@
 
 extern crate alloc;
 
+mod batch;
 mod blend;
 pub mod capture;
 mod combine;
@@ -148,6 +149,7 @@ mod raster;
 mod state;
 mod texel;
 
+pub use batch::{BandMemory, BatchQueue};
 pub use command::Opcode;
 pub use dp::Dp;
 pub use edge::{Line, Walker};

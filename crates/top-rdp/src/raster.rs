@@ -33,6 +33,7 @@
 //!    threshold, one for two pixels. On a 4-bit image nothing passes, and
 //!    without the comparison zeros are written.
 
+use crate::batch::{BandMemory, BatchQueue};
 use crate::blend;
 use crate::combine::{self, Color, adjust, clamp9, slot};
 use crate::command::{CycleType, Image, other_modes as mode, primitive_color, primitive_depth};
@@ -47,6 +48,7 @@ use crate::noise::Noise;
 use crate::primitive::{ATTRIBUTES, DEPTH, Primitive, TEXTURE};
 use crate::state::{Attributes, TILES, Tmem};
 use crate::texel::{Rules, Sampler};
+use top_bus::work::Workers;
 use top_state::pod_struct;
 
 /// The drawing half of the chip: the primitive in work and what stays in the
@@ -211,18 +213,18 @@ impl Prepared {
 
 /// Everything that does not change inside a primitive.
 #[derive(Clone, Copy, Debug)]
-struct Setup {
+pub(crate) struct Setup {
     modes: u64,
-    cycle: CycleType,
-    image: Image,
-    depth_address: u32,
-    left_major: bool,
+    pub(crate) cycle: CycleType,
+    pub(crate) image: Image,
+    pub(crate) depth_address: u32,
+    pub(crate) left_major: bool,
     slopes: Slopes,
     texture: Rules,
     samplers: [Sampler; TILES],
     levels: LevelRules,
     /// The level of detail is needed.
-    leveled: bool,
+    pub(crate) leveled: bool,
     combine: [combine::Selectors; 2],
     blend: [blend::Selectors; 2],
     constants: combine::Inputs,
@@ -297,8 +299,59 @@ impl Setup {
         }
     }
 
-    const fn has(&self, bit: u64) -> bool {
+    pub(crate) const fn has(&self, bit: u64) -> bool {
         self.modes & bit != 0
+    }
+
+    /// Whether lines of this primitive are independent and eligible for
+    /// horizontal-band batching with identical bytes (ADR-0068 §5.2).
+    pub(crate) fn can_batch(&self) -> bool {
+        if self.image.width == 0 {
+            return false;
+        }
+        match self.image.size {
+            2 if self.image.address & 1 == 0 => {}
+            3 if self.image.address.trailing_zeros() >= 2 => {}
+            _ => return false,
+        }
+        match self.cycle {
+            CycleType::Copy => false,
+            CycleType::Fill => {
+                !self.has(mode::IMAGE_READ | mode::Z_COMPARE)
+                    && (!self.has(mode::Z_UPDATE) || self.has(mode::Z_SOURCE))
+            }
+            CycleType::OneCycle => {
+                !self.combine[1].uses_combined()
+                    && (self.has(mode::IMAGE_READ) || !self.blend[0].uses_memory_color())
+            }
+            CycleType::TwoCycle => {
+                !self.combine[0].uses_combined()
+                    && !self.blend[0].uses_memory_color()
+                    && !self.blend[0].uses_memory_alpha()
+                    && (self.has(mode::IMAGE_READ) || !self.blend[1].uses_memory_color())
+            }
+        }
+    }
+
+    /// Whether pixels read or write the depth buffer.
+    pub(crate) const fn uses_depth(&self) -> bool {
+        matches!(self.cycle, CycleType::OneCycle | CycleType::TwoCycle)
+            && self.has(mode::Z_COMPARE | mode::Z_UPDATE)
+    }
+
+    /// Whether pixels write the depth buffer.
+    pub(crate) const fn writes_depth(&self) -> bool {
+        matches!(self.cycle, CycleType::OneCycle | CycleType::TwoCycle) && self.has(mode::Z_UPDATE)
+    }
+
+    /// Bytes in one row of the colour image (only valid for 16-bit and 32-bit).
+    pub(crate) const fn color_row_bytes(&self) -> u32 {
+        (self.image.width as u32) << (self.image.size as u32 - 1)
+    }
+
+    /// Bytes in one row of the 16-bit depth buffer.
+    pub(crate) const fn depth_row_bytes(&self) -> u32 {
+        (self.image.width as u32) << 1
     }
 
     /// Number of a pixel in the images.
@@ -533,6 +586,164 @@ impl Rasterizer {
         let line = self.walker.next_line();
         self.ahead = line.is_some();
         self.next = line.unwrap_or_default();
+    }
+
+    /// Draws one line, or queues it in `batch` when eligible and `workers` has
+    /// more than one slot. Returns its cost in RCP clocks, or `None` when the
+    /// primitive has no more lines.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal pipeline-to-queue handoff"
+    )]
+    pub(crate) fn step_queued(
+        &mut self,
+        attributes: &Attributes,
+        tmem: &Tmem,
+        memory: &mut impl BandMemory,
+        prepared: &mut Prepared,
+        batch: &mut BatchQueue,
+        workers: &dyn Workers,
+    ) -> Option<u32> {
+        if !self.active || self.hung {
+            return None;
+        }
+        if !self.ahead {
+            self.active = false;
+            return None;
+        }
+        let setup = *prepared.setup(&self.walker.primitive, attributes);
+        let line = self.next;
+        self.advance();
+        if !line.visible {
+            let clocks = cost::line(setup.cycle, setup.image.size, 0);
+            self.noise.pass(u64::from(clocks));
+            return Some(clocks);
+        }
+        let next = self.next;
+        let next_visible = next.visible.then_some(next);
+        let last = if setup.left_major {
+            line.last - line.first
+        } else {
+            line.first - line.last
+        };
+        let width = i32::from(setup.image.width);
+        let in_row = last >= 0
+            && line.y >= 0
+            && line.first >= 0
+            && line.last >= 0
+            && line.first < width
+            && line.last < width;
+        let pixels = (last + 1).max(0) as u32;
+        let clocks = cost::line(setup.cycle, setup.image.size, pixels);
+        if setup.can_batch()
+            && in_row
+            && batch.try_push_line(
+                self,
+                &setup,
+                line,
+                next_visible,
+                self.noise,
+                pixels,
+                tmem,
+                memory,
+                workers,
+            )
+        {
+            self.noise.pass(match setup.cycle {
+                CycleType::OneCycle => u64::from(pixels) + 1,
+                CycleType::TwoCycle => 2 * u64::from(pixels) + 1,
+                CycleType::Copy | CycleType::Fill => u64::from(clocks),
+            });
+            return Some(clocks);
+        }
+        batch.flush(self, memory, workers);
+        self.draw_visible_line(&setup, &line, next_visible.as_ref(), tmem, memory);
+        self.noise.pass(match setup.cycle {
+            CycleType::OneCycle | CycleType::TwoCycle => 1,
+            CycleType::Copy | CycleType::Fill => u64::from(clocks),
+        });
+        Some(clocks)
+    }
+
+    /// Draws one line of a queued primitive inside a band job.
+    pub(crate) fn draw_band_line(
+        &mut self,
+        setup: &Setup,
+        line: &Line,
+        next: Option<&Line>,
+        noise: Noise,
+        tmem: &Tmem,
+        memory: &mut impl Dram,
+    ) {
+        self.noise = noise;
+        self.draw_visible_line(setup, line, next, tmem, memory);
+    }
+
+    /// Carried combiner colour of the last drawn line.
+    pub(crate) const fn combined_color(&self) -> Color {
+        self.combined
+    }
+
+    /// Carried frame-buffer colour of the last drawn line.
+    pub(crate) const fn memory_color(&self) -> Color {
+        self.memory
+    }
+
+    /// Carried depth delta logarithm of the last drawn line.
+    pub(crate) const fn past_delta(&self) -> i32 {
+        self.past_delta
+    }
+
+    /// Carried level-of-detail fraction of the last drawn line.
+    pub(crate) const fn level_fraction(&self) -> i32 {
+        self.level
+    }
+
+    /// Merges the final carried values of a finished batch.
+    pub(crate) fn apply_band_merge(
+        &mut self,
+        hidden_seq: &[u32; 8],
+        hidden_val: [u8; 8],
+        pixel: Option<(Color, i32, i32)>,
+        memory_rgb: Option<[i32; 3]>,
+        level: Option<i32>,
+    ) {
+        self.buffer.clear_waiting();
+        for slot in 0..8 {
+            if hidden_seq[slot] != 0 {
+                self.buffer.set_hidden(slot, hidden_val[slot]);
+            }
+        }
+        if let Some((combined, memory_alpha, past_delta)) = pixel {
+            self.combined = combined;
+            self.memory[3] = memory_alpha;
+            self.past_delta = past_delta;
+        }
+        if let Some([r, g, b]) = memory_rgb {
+            self.memory[0] = r;
+            self.memory[1] = g;
+            self.memory[2] = b;
+        }
+        if let Some(level) = level {
+            self.level = level;
+        }
+    }
+
+    fn draw_visible_line(
+        &mut self,
+        setup: &Setup,
+        line: &Line,
+        next: Option<&Line>,
+        tmem: &Tmem,
+        memory: &mut impl Dram,
+    ) {
+        let mut span = Span::new(setup, line, next);
+        match setup.cycle {
+            CycleType::OneCycle => self.one_cycle(&mut span, line, tmem, memory),
+            CycleType::TwoCycle => self.two_cycle(&mut span, line, tmem, memory),
+            CycleType::Copy => self.copy(&span, line, tmem, memory),
+            CycleType::Fill => self.fill(&span, line, memory),
+        }
     }
 
     /// Draws one line. Returns its cost in RCP clocks, or `None` when the
