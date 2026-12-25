@@ -2,16 +2,28 @@
 //! Deterministic session API for Game Boy peripherals (Barcode Boy 13-digit
 //! swipes and Pocket Sonar water-column profiles).
 //!
-//! Movie recording for these two inputs waits on `HostEventKind` wire tags
-//! (reserved tags 47 and 48; follow-up issue #4417).
+//! Both inputs are host events, so a movie holds them. The driver of a movie
+//! must send the events itself: the `submit_*` methods are for a caller that
+//! owns the session.
+//!
+//! Attaching or detaching the Barcode Boy is not an event. The manifest of a
+//! movie names a reader that is attached when the movie starts. No command of
+//! the runtime reaches these two methods, and the state hash tells an attached
+//! reader from none, so a change during a movie cannot replay as equal.
 
 use top_core::{
     SubmitError,
-    gb::{BARCODE_DIGITS, GbExt, SONAR_MAX_PROFILE_BYTES, valid_barcode_digits},
+    gb::{BARCODE_DIGITS, GbExt, SONAR_MAX_PROFILE_BYTES},
 };
-use top_host_api::{EventError, Time};
+use top_host_api::{
+    CoreSession, EventError, HostEvent, HostEventKind, Time,
+    gb::{BarcodeDigits, SonarSamples},
+};
 
 use super::GbSession;
+
+const _: () =
+    assert!(BarcodeDigits::LEN == BARCODE_DIGITS && SonarSamples::MAX == SONAR_MAX_PROFILE_BYTES);
 
 impl GbSession {
     /// Attach and power on the standalone Barcode Boy serial endpoint on seat 0.
@@ -43,38 +55,24 @@ impl GbSession {
         self.system.machine().barcode_boy().is_attached()
     }
 
-    /// Submit a Barcode Boy 13-digit ASCII swipe event through the session gate.
-    ///
-    /// Resolves `at` once at the current cut when omitted and validates and
-    /// queues the owned 13-digit payload atomically.
+    /// Send [`HostEventKind::GbBarcodeSwipe`], at the current cut without `at`.
+    /// Returns the time of the event.
     ///
     /// # Errors
     /// Refuses locked integrity sessions, wrong domain/seat/topology, past
-    /// timestamps, non-13-digit or non-ASCII-digit payloads, and full queues.
+    /// timestamps, anything but 13 ASCII digits, and full queues.
     pub fn submit_barcode_swipe(
         &mut self,
         at: Option<Time>,
         seat: u8,
         digits: &[u8],
     ) -> Result<Time, EventError> {
-        self.gate.check()?;
-        let accepted_at = self.cut();
-        let resolved = at.unwrap_or(accepted_at);
-        let payload: [u8; BARCODE_DIGITS] =
-            digits.try_into().map_err(|_| EventError::Unsupported)?;
-        if !valid_barcode_digits(&payload) {
-            return Err(EventError::Unsupported);
-        }
-        self.system
-            .gb_submit_barcode_swipe(resolved, seat, &payload)
-            .map_err(submit_error)?;
-        Ok(resolved)
+        let digits = BarcodeDigits::new(digits).ok_or(EventError::Unsupported)?;
+        self.submit(at, HostEventKind::GbBarcodeSwipe { seat, digits })
     }
 
-    /// Submit a Pocket Sonar `0..=256`-byte water-column profile through the session gate.
-    ///
-    /// Resolves `at` once at the current cut when omitted and validates and
-    /// queues the owned sample bytes atomically.
+    /// Send [`HostEventKind::GbSonarProfile`], at the current cut without `at`.
+    /// Returns the time of the event.
     ///
     /// # Errors
     /// Refuses locked integrity sessions, non-sonar cartridges, wrong seat,
@@ -85,16 +83,14 @@ impl GbSession {
         seat: u8,
         samples: &[u8],
     ) -> Result<Time, EventError> {
-        self.gate.check()?;
-        let accepted_at = self.cut();
-        let resolved = at.unwrap_or(accepted_at);
-        if samples.len() > SONAR_MAX_PROFILE_BYTES {
-            return Err(EventError::Unsupported);
-        }
-        self.system
-            .gb_submit_sonar_profile(resolved, seat, samples)
-            .map_err(submit_error)?;
-        Ok(resolved)
+        let samples = SonarSamples::new(samples).ok_or(EventError::Unsupported)?;
+        self.submit(at, HostEventKind::GbSonarProfile { seat, samples })
+    }
+
+    fn submit(&mut self, at: Option<Time>, kind: HostEventKind) -> Result<Time, EventError> {
+        let at = at.unwrap_or_else(|| self.cut());
+        self.push_event(HostEvent { at: Some(at), kind })?;
+        Ok(at)
     }
 }
 

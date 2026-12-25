@@ -169,7 +169,8 @@ impl Apu {
         }
     }
 
-    pub(super) fn catch_up_slots(
+    #[allow(clippy::too_many_arguments)] // One closed interval of the chip and its outputs.
+    pub(super) fn catch_up_slots<H: Hooks>(
         &mut self,
         phase: &mut ApuPhase,
         mixer: &mut SnesMixer,
@@ -177,6 +178,7 @@ impl Apu {
         start_apu: u64,
         end_apu: u64,
         push_pcm: &mut impl FnMut(SnesSample),
+        hooks: H,
     ) {
         if start_apu >= end_apu {
             return;
@@ -188,12 +190,16 @@ impl Apu {
             start_apu + (SLOT_TICKS - rem)
         };
         let mut next_smp = phase.cycle_start + self.cycle_ticks();
+        let _dsp = hooks.scope(Stage::SnesDsp);
+        let (mut slots, mut retired) = (0, 0);
         while edge < end_apu {
             let elapsed = edge - phase.origin;
             if elapsed > 0 {
+                slots += 1;
                 self.dsp.tick_aram_slot(self.smp.storage_mut());
                 if let Some(stems) = self.dsp.take_sample() {
                     phase.stems = stems;
+                    let _mixer = hooks.scope(Stage::Scheduler);
                     let at = Time::snes_apu(edge);
                     audio.publish(mixer, at, true, push_pcm);
                     audio.change(mixer, at, stems.output);
@@ -202,11 +208,13 @@ impl Apu {
                     self.smp.commit_ports();
                 }
                 if edge == next_smp {
+                    let _smp = hooks.scope(Stage::SnesSmp);
                     let timing = self.smp.next_timing();
                     self.smp.clock_timers(timing);
-                    let _ = self
+                    let cycle = self
                         .smp
                         .finish_cycle(&mut DspRegisters(&mut self.dsp), phase.sampled_port.take());
+                    retired += u64::from(cycle.is_some() && self.smp.cpu().instruction_boundary());
                     phase.cycle_start = edge;
                     next_smp = phase.cycle_start + self.cycle_ticks();
                 }
@@ -219,17 +227,20 @@ impl Apu {
             }
             edge += SLOT_TICKS;
         }
+        hooks.work(Stage::SnesDsp, slots);
+        hooks.work(Stage::SnesSmp, retired);
     }
 
-    pub(super) fn tick_slot_phase1_only(
+    pub(super) fn tick_slot_phase1_only<H: Hooks>(
         &mut self,
         phase: &mut ApuPhase,
         mixer: &mut SnesMixer,
         audio: AudioClock,
         edge: u64,
         push_pcm: &mut impl FnMut(SnesSample),
+        hooks: H,
     ) {
-        let (sample, _, _) = self.tick(phase, edge, None, ());
+        let (sample, _, _) = self.tick(phase, edge, None, hooks);
         if let Some(stems) = sample {
             let at = Time::snes_apu(edge);
             audio.publish(mixer, at, true, push_pcm);

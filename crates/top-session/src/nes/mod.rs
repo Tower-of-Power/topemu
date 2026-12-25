@@ -212,7 +212,7 @@ impl NesSession {
         }
         let from = self.cut();
         if from == self.opening {
-            self.capture_rewind()?;
+            self.open_rewind()?;
             if horizon.domain == from.domain && horizon.edge > from.edge {
                 self.apply_cheats_at_cut();
             }
@@ -231,7 +231,6 @@ impl NesSession {
                 }
                 if result.frame_cut {
                     self.complete_field(!self.observed_field);
-                    self.capture_rewind()?;
                 }
                 Ok(result.frame_cut)
             }
