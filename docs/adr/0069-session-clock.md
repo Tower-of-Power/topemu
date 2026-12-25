@@ -396,6 +396,13 @@ treats it as opaque bytes. This record owns **what** the bytes mean.
   and a bench file loads only on an equal one. With the date inside, a bench file of
   two GBA games would never load on another day. A movie still compares the keys one
   by one, so it loses no check.
+  *Note, 2026-12-25 (with step 8):* `ClockStart::to_boot` and `from_boot` write and
+  read the keys of M1, and `is_start_key` names what M2 leaves out: `clock.*`, an
+  option `<slug>.rtc` or `<slug>.rtc_*`, and the older `neogeo_rtc`. No family with a
+  manifest had one of these rows, so no digest changes. The report of the Neo Geo
+  Pocket also holds the date inside `ngp.boot_record`; it leaves that row when the
+  family gets its manifest. The names that the desktop gives a machine without a
+  manifest follow with step 10.
 - B1. **The bench reads the host once** for all seats, when it is built. Two copies
   of one game with one save then start with equal clocks. Two games with their own
   saves start with the clocks that their players left in them.
