@@ -1229,6 +1229,11 @@ impl<const PEER: bool> RuntimeSession
     fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
         self.picture()
     }
+    fn video_view_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        top_session::NativeSession::<top_core::S32xProfile<false, true, PEER>>::video_view_picture(
+            self,
+        )
+    }
     fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
         if self.has_accelerator() {
             None

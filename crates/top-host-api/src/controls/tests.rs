@@ -285,6 +285,7 @@ fn a_family_without_declarations_supports_no_device_event() {
     assert_eq!(Older.controls(path), None);
     assert_eq!(Older.device_state(path), None);
     assert!(Older.socket_devices(path).is_empty());
+    assert_eq!(Older.socket_device(path), None);
     assert_eq!(
         admit_device(&Older, cut, None, path, &RESTING),
         Err(EventError::Unsupported)

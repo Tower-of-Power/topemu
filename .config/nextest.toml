@@ -11,3 +11,21 @@ slow-timeout = { period = "60s", terminate-after = 10 }
 path = "junit.xml"
 store-success-output = true
 store-failure-output = true
+
+# The tests that took more than 200 s without optimization. They start first, so
+# that a shard does not end waiting for one, and may run for 30 minutes.
+[[profile.ci.overrides]]
+filter = '''
+  (package(=top-core) and (
+    test(=neogeo_cabinet_boot_inputs_are_continuous_across_a_file)
+    or test(=x32::tests::state::all_forms_sweep_real_producer_edges_and_confirm_sram)
+    or test(=authored_pcm_script_matches_oracle_buffers_fast_forward_and_restores)
+    or test(=ntsc_trace_and_pcm)
+    or test(=md::scheduler::play::tests::direct_and_carried_windows_resume_in_both_policies_at_every_tick)))
+  or (package(=top-runtime) and (
+    test(=a_file_of_the_whole_bench_keeps_a_call_in_progress)
+    or test(=two_consoles_talk_over_the_telephone_in_both_schedules)))
+  or (package(=top-ui) and test(=md_bios_screen::the_focus_returns_after_a_candidate_menu_closes))
+'''
+priority = 100
+slow-timeout = { period = "60s", terminate-after = 30 }

@@ -29,6 +29,8 @@ include!("playback_tests.rs");
 include!("data_folders_tests.rs");
 include!("sms_gg_tests.rs");
 
+#[path = "memory_cards_tests.rs"]
+mod memory_cards;
 #[path = "mld_tests.rs"]
 mod mld;
 #[path = "nes_tests.rs"]
