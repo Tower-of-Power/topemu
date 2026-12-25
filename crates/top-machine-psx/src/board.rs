@@ -322,6 +322,11 @@ impl Board {
     }
 
     #[must_use]
+    pub const fn dma(&self) -> &Dma {
+        &self.dma
+    }
+
+    #[must_use]
     pub const fn beam(&self) -> &Beam {
         &self.beam
     }

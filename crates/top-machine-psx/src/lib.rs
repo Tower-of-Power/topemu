@@ -170,7 +170,7 @@ pub use state::{OTHER_CARD, Parameters, Scalars};
 pub use top_disc::{DiscSet, LidAction, LidError};
 pub use top_gte::Gte;
 pub use top_psx::{
-    Board as MainBoard, ConsoleProfile, ConsoleRegion, card::CARD_LEN, firmware,
+    Board as MainBoard, ConsoleProfile, ConsoleRegion, Device, card::CARD_LEN, firmware,
     irq::Source as InterruptSource, pad::button,
 };
 
