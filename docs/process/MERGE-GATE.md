@@ -53,6 +53,9 @@ features or other packages than the shared test build compiles the shared
 crates again. Put a new test in the workspace, or run it from the archive that
 `build the tests` makes.
 
+A test is stopped after ten minutes. `.config/nextest.toml` lists the longest
+tests: they start first and have 30 minutes.
+
 ## Before you push
 
 Run `cargo fmt --all -- --check` and the focused tests that help you. The
@@ -61,6 +64,21 @@ when you want an answer.
 
 If `main` moved and the change could conflict in meaning, update the branch: a
 green run proves the merge with the `main` of that time.
+
+## Proof that a test ran
+
+The log of a test job names only the slow and the failed tests. Each `tests n/6`
+job and the quarantine job upload a JUnit file, `results-<job>`, that names every
+test that ran, with its result, time and output. To find a test in a run:
+
+```sh
+gh run download <run id> --pattern 'results-*' --dir results
+grep -r -A3 'testcase name="[^"]*<test name>"' results
+```
+
+A `testcase` without a `failure` passed. Read its output: a test that skipped
+itself for a missing file also counts as passed. The log of
+`tests with assembled programs` names every test it ran.
 
 ## When a check fails
 

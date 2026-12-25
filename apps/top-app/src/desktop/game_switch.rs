@@ -52,6 +52,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             problem.summary,
             problem.detail
         ));
+        let slots = problem.attached_slots();
+        let attached =
+            key.clone()
+                .filter(|_| !slots.is_empty())
+                .map(|key| super::attached::Action {
+                    key,
+                    slots,
+                    locator: locator.clone(),
+                    choose: problem.attached_file_helps(),
+                });
         let action = if problem.choose_board {
             key.map(|key| (key, name.clone(), CartridgeChoice::Board))
         } else {
@@ -74,6 +84,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             mega_cd_retry,
             find_disc,
             missing_file,
+            attached,
             ..Dialog::launch_failure(super::LaunchFailure {
                 game: Some(name),
                 problem,
@@ -322,7 +333,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         );
         drop(cheats_span);
         let achievements_span = staged.trace.step("achievements_prepare");
-        let rewind_enabled = playback::config(&self.config.settings).rewind_enabled;
+        let rewind_enabled = playback::config(&self.config.settings).may_rewind();
         // A game on a bench earns no achievements (ADR-0040 §2.9).
         // Neither does a movie.
         if on_bench || staged.movie().is_some() {
@@ -793,6 +804,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             if let Some(messages) = staged.atari_symbol_diagnostics() {
                 self.debugger.symbol_diagnostics = messages.to_vec();
             }
+        }
+        if let Some(message) = staged.vb_pack_notice() {
+            self.notify(message, 9.);
         }
         let _publish = staged.trace.step("publish_library");
         self.publish_library();

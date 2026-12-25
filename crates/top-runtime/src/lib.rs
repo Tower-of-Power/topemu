@@ -49,6 +49,7 @@ pub mod pcfx;
 pub mod performance;
 pub mod pro;
 mod render_pool;
+mod rewind_guard;
 mod rewind_worker;
 pub use render_pool::render_pool;
 pub mod save_media;
@@ -83,6 +84,7 @@ pub use observe::{PacketIdentity, SharedObservation};
 pub use pacing::{RefreshActivity, vsync_interval};
 pub use pce_cd::PreparedPceCd;
 pub use pcfx::{PcfxLaunch, PcfxRuntimeSession};
+pub use rewind_guard::RewindState;
 pub use rewind_worker::{CaptureKind, RewindActivity};
 pub use session::{FieldCadence, FixedVsyncField, LinkedGgSession, RuntimeSession};
 pub use tdo::{TdoLaunch, TdoRuntimeSession};
@@ -100,7 +102,7 @@ pub use top_session::{
     NEOGEO_BIOS_KEY, NEOGEO_BOARD_KEY, NEOGEO_CONTROLLER_KEY, NEOGEO_CROP_304_KEY,
     NEOGEO_DIP_CHUTES_KEY, NEOGEO_DIP_COMM_ID_KEY, NEOGEO_DIP_CONTROLLER_KEY,
     NEOGEO_DIP_FREE_PLAY_KEY, NEOGEO_DIP_FREEZE_KEY, NEOGEO_DIP_LINK_KEY, NEOGEO_DIP_SETTING_KEY,
-    NEOGEO_IRRMAZE_TRACKBALL, NEOGEO_JOYPAD, NEOGEO_KIZUNA_4P, NEOGEO_MAHJONG,
+    NEOGEO_FIXED_CLOCK, NEOGEO_IRRMAZE_TRACKBALL, NEOGEO_JOYPAD, NEOGEO_KIZUNA_4P, NEOGEO_MAHJONG,
     NEOGEO_MEMCARD_BYTES, NEOGEO_POPBOUNCE_DIAL, NEOGEO_REGION_KEY, NEOGEO_RTC_KEY,
     NEOGEO_RUN_AHEAD_KEY, NES_FAMILY_TRAINER_A, NES_FAMILY_TRAINER_B, NES_FOUR_SCORE, NES_HORI_4P,
     NES_JOYPAD, NES_PORT_KEYS, NES_PORT1_KEY, NES_PORT2_KEY, NES_POWER_PAD_A, NES_POWER_PAD_B,
@@ -108,17 +110,16 @@ pub use top_session::{
     NeoGeoAvailability, NeoGeoBoard, NeoGeoBoardVariant, NeoGeoBootError, NeoGeoCabinetBoot,
     NeoGeoCalendar, NeoGeoCardBoot, NeoGeoCardSlot, NeoGeoControllerKind, NeoGeoFirmware,
     NeoGeoFirmwareClass, NeoGeoFit, NeoGeoInput, NeoGeoMovie, NeoGeoMovieEntry, NeoGeoOpenError,
-    NeoGeoOpenRequest, NeoGeoPeripherals, NeoGeoReplayIdentity, NeoGeoRtcChoice, NeoGeoRtcOrigin,
-    NeoGeoRtcPolicy, NeoGeoRtcSeed, NeoGeoSaves, NeoGeoSession, NeoGeoStart, NeoGeoUpd4990a,
-    NgcdFirmwareClass, NgcdReplayIdentity, NgcdSession, ResolvedNeoGeoSettings,
-    ResolvedNgcdSettings, SNES_BOARD_KEY, SNES_IPL_KEY, SNES_JOYPAD, SNES_MULTITAP, SNES_PORT2_KEY,
-    SNES_REGION_KEY, SNES_RUN_AHEAD_KEY, SNES_XBAND_KEYBOARD, SNES_XBAND_OFFLINE_MODEM_KEY,
-    SnesBoot, SnesBootError, SnesCheatError, SnesFirmwareClass, SnesInputEvent, SnesMovie,
-    SnesMovieEntry, SnesMovieError, SnesNetplayError, SnesNetplayInput, SnesNetplayMismatch,
-    SnesNetplayOutcome, SnesNetplayPolicy, SnesNetplaySession, SnesPeerIdentity, SnesPort2Input,
-    SnesReplayIdentity, SnesResyncReason, SnesSaveKey, SnesSession, neogeo_open_saves,
-    neogeo_option_schema, nes_option_schema, ngcd_card_filename, snes_option_schema,
-    snes_pad_from_host_buttons,
+    NeoGeoOpenRequest, NeoGeoPeripherals, NeoGeoReplayIdentity, NeoGeoRtcSeed, NeoGeoSaves,
+    NeoGeoSession, NeoGeoStart, NeoGeoUpd4990a, NgcdFirmwareClass, NgcdReplayIdentity, NgcdSession,
+    ResolvedNeoGeoSettings, ResolvedNgcdSettings, SNES_BOARD_KEY, SNES_IPL_KEY, SNES_JOYPAD,
+    SNES_MULTITAP, SNES_PORT2_KEY, SNES_REGION_KEY, SNES_RUN_AHEAD_KEY, SNES_XBAND_KEYBOARD,
+    SNES_XBAND_OFFLINE_MODEM_KEY, SnesBoot, SnesBootError, SnesCheatError, SnesFirmwareClass,
+    SnesInputEvent, SnesMovie, SnesMovieEntry, SnesMovieError, SnesNetplayError, SnesNetplayInput,
+    SnesNetplayMismatch, SnesNetplayOutcome, SnesNetplayPolicy, SnesNetplaySession,
+    SnesPeerIdentity, SnesPort2Input, SnesReplayIdentity, SnesResyncReason, SnesSaveKey,
+    SnesSession, neogeo_open_saves, neogeo_option_schema, nes_option_schema, ngcd_card_filename,
+    snes_option_schema, snes_pad_from_host_buttons,
 };
 pub use video::{FrameReceiver, PictureActivity};
 
@@ -380,22 +381,34 @@ impl FastForwardSpeed {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlaybackConfig {
-    pub rewind_enabled: bool,
+    /// `None` leaves it to the console (ADR-0071 §5.4).
+    pub rewind_enabled: Option<bool>,
     pub rewind_seconds: u32,
+    /// The most memory for stored machine state, pictures and ring entries.
+    pub rewind_bytes: usize,
     pub fast_forward_speed: FastForwardSpeed,
 }
 
 impl PlaybackConfig {
-    /// Budget for stored machine state, picture buffers, and ring entries.
-    pub const REWIND_BYTES: usize = 512 * 1024 * 1024;
+    pub const REWIND_BYTES: usize = 512 << 20;
+    /// The values that a player can choose for `rewind_bytes`, in MiB.
+    pub const REWIND_MIB: [usize; 6] = [128, 256, 512, 1024, 2048, 4096];
     pub const MAX_REWIND_SECONDS: u32 = 120;
+
+    /// Whether rewind can be on in a game that has not started: no console of
+    /// today is off by default.
+    #[must_use]
+    pub fn may_rewind(&self) -> bool {
+        self.rewind_enabled.unwrap_or(true)
+    }
 }
 
 impl Default for PlaybackConfig {
     fn default() -> Self {
         Self {
-            rewind_enabled: true,
+            rewind_enabled: None,
             rewind_seconds: 10,
+            rewind_bytes: Self::REWIND_BYTES,
             fast_forward_speed: FastForwardSpeed::Unlimited,
         }
     }
@@ -425,11 +438,14 @@ impl CdTrayStatus {
 }
 
 /// What the ports hold at the published cut, and the levels of the devices that
-/// declare their controls. Units in a socket are not in it.
+/// declare their controls.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PortStatus {
     pub devices: [Option<u32>; Self::PORTS],
     pub levels: [Option<top_host_api::controls::DeviceInput>; Self::PORTS],
+    /// What the sockets of the device in each port hold, socket 1 first. A
+    /// unit behind another unit is not here.
+    pub units: [[Option<u32>; Self::SOCKETS]; Self::PORTS],
     pub console: Option<top_host_api::controls::DeviceInput>,
     /// The declared control that the host pointer drives.
     pub pointer: Option<HostPointer>,
@@ -473,6 +489,8 @@ impl HostPointer {
 impl PortStatus {
     /// The most ports that a session is asked for.
     const PORTS: usize = 8;
+    /// The most sockets of one device.
+    const SOCKETS: usize = 8;
 
     #[must_use]
     pub fn read(ports: &dyn top_host_api::PortSet) -> Self {
@@ -489,12 +507,26 @@ impl PortStatus {
             *device = ports.device(port);
             *levels = ports.device_state(DevicePath::port(port));
         }
+        for (port, units) in (0..).zip(&mut status.units) {
+            for (socket, unit) in (1..).zip(units) {
+                *unit = ports.socket_device(DevicePath {
+                    port,
+                    sockets: [socket, 0, 0],
+                });
+            }
+        }
         status
     }
 
-    /// The device in a port of the console.
+    /// The device in a port of the console, or in a socket of that device.
     #[must_use]
     pub fn device(&self, path: top_host_api::DevicePath) -> Option<u32> {
+        if let [socket, 0, 0] = path.sockets
+            && let Some(socket) = usize::from(socket).checked_sub(1)
+        {
+            let units = self.units.get(usize::try_from(path.port).ok()?)?;
+            return *units.get(socket)?;
+        }
         *self.devices.get(Self::port(path)?)?
     }
 
@@ -515,6 +547,20 @@ impl PortStatus {
         (path.sockets[0] == 0)
             .then(|| usize::try_from(path.port).ok())
             .flatten()
+    }
+}
+
+impl Status {
+    /// How far back the rewind history goes. `None` without a history.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)] // Shown with one decimal.
+    pub fn rewind_seconds(&self) -> Option<f64> {
+        let rate = self.content_rate?;
+        let held = self.rewind_storage.0 > 0 || self.rewind_memory_limited;
+        held.then(|| {
+            let cuts = self.rewind_fields as f64 * f64::from(self.rewind_spacing.max(1));
+            cuts * rate.denominator.get() as f64 / rate.numerator as f64
+        })
     }
 }
 
@@ -586,6 +632,9 @@ pub struct Status {
     /// Number and bytes of retained cuts, including the keyframe prefix.
     pub rewind_storage: (usize, usize),
     pub rewind_memory_limited: bool,
+    pub rewind_state: RewindState,
+    /// How many fields lie between two retained cuts. Zero without a history.
+    pub rewind_spacing: u32,
     /// Stays at zero on a bench, whose seats share one history.
     pub rewind_activity: RewindActivity,
     pub fast_forward: Option<FastForwardSpeed>,

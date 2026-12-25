@@ -8,7 +8,7 @@ use top_m68020::cpu::Cpu;
 use top_m68020::decode::decode;
 use top_m68020::ea::{Effective, Mode, Size};
 use top_m68020::exception::{Frame, Vector};
-use top_m68020::kernel::{bcd, bitfield, muldiv};
+use top_m68020::kernel::{bcd, bit, bitfield, muldiv};
 use top_m68020::pending::{EXCEPTION_IDLE, RESET_IDLE};
 use top_m68020::state::Stack;
 
@@ -403,6 +403,7 @@ pub fn run_kernel_case(case: &VectorCase) {
     let parts: Vec<&str> = spec.split_whitespace().collect();
     if run_muldiv_kernel(&case.name, parts.as_slice())
         || run_bcd_kernel(&case.name, parts.as_slice())
+        || run_bit_kernel(&case.name, parts.as_slice())
         || run_bitfield_kernel(&case.name, parts.as_slice())
     {
         return;
@@ -522,6 +523,40 @@ fn run_bcd_kernel(name: &str, parts: &[&str]) -> bool {
                 parse_hex_u16(0, adjust).unwrap(),
             );
             assert_eq!(val, parse_hex_u16(0, exp_val).unwrap(), "{name}");
+        }
+        _ => return false,
+    }
+    true
+}
+
+fn run_bit_kernel(name: &str, parts: &[&str]) -> bool {
+    let parse_op = |text: &str| match text {
+        "test" => bit::BitOp::Test,
+        "change" => bit::BitOp::Change,
+        "clear" => bit::BitOp::Clear,
+        "set" => bit::BitOp::Set,
+        other => panic!("{name}: invalid bit op `{other}`"),
+    };
+    match parts {
+        ["bit_reg", op, val, bit_num, ccr, exp_val, exp_ccr] => {
+            let (got_val, got_ccr) = bit::apply_register(
+                parse_op(op),
+                parse_hex_u32(0, val).unwrap(),
+                parse_hex_u32(0, bit_num).unwrap(),
+                parse_hex_u16(0, ccr).unwrap(),
+            );
+            assert_eq!(got_val, parse_hex_u32(0, exp_val).unwrap(), "{name}");
+            assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
+        }
+        ["bit_mem", op, val, bit_num, ccr, exp_val, exp_ccr] => {
+            let (got_val, got_ccr) = bit::apply_memory(
+                parse_op(op),
+                parse_hex_u8(0, val).unwrap(),
+                parse_hex_u32(0, bit_num).unwrap(),
+                parse_hex_u16(0, ccr).unwrap(),
+            );
+            assert_eq!(got_val, parse_hex_u8(0, exp_val).unwrap(), "{name}");
+            assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
         }
         _ => return false,
     }

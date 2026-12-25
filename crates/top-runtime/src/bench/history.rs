@@ -5,7 +5,7 @@
 //! history adds one entry per bench turn: the bench's side of that cut and how
 //! many captures each machine had made by then. Going back moves each machine
 //! by the difference, so the machines meet again where they stood together.
-use std::collections::VecDeque;
+use std::{collections::VecDeque, time::Duration};
 
 use top_host_api::StateError;
 use top_workbench::{Bench, BenchCut, LoadError, SeatIndex};
@@ -40,6 +40,8 @@ pub(super) struct Back {
 pub(super) struct History {
     /// Zero keeps nothing.
     seconds: u32,
+    /// For all the seats together.
+    bytes: usize,
     lanes: Vec<Lane>,
     /// The newest is the present cut, or the one before the last change of
     /// the bench.
@@ -50,21 +52,33 @@ pub(super) struct History {
 type Failures = Vec<(SeatIndex, StateError)>;
 
 impl History {
-    pub(super) fn new(seconds: u32) -> Self {
-        Self {
-            seconds: seconds.min(PlaybackConfig::MAX_REWIND_SECONDS),
-            ..Self::default()
-        }
+    pub(super) fn new(seconds: u32, bytes: usize) -> Self {
+        let mut history = Self::default();
+        history.configure(seconds, bytes);
+        history
     }
 
-    pub(super) fn set_seconds(&mut self, seconds: u32) {
+    /// It counts from the next [`Self::restart`] on.
+    pub(super) fn configure(&mut self, seconds: u32, bytes: usize) {
         self.seconds = seconds.min(PlaybackConfig::MAX_REWIND_SECONDS);
+        self.bytes = bytes;
     }
 
     /// How many cuts back it goes. `None` if it is off or a machine on the
     /// bench cannot rewind.
     pub(super) fn cuts(&self) -> Option<usize> {
         self.available.then(|| self.entries.len().saturating_sub(1))
+    }
+
+    /// How much bench time it goes back over, for the player to read. The
+    /// timeline does not depend on it.
+    pub(super) fn span(&self) -> Option<Duration> {
+        let ends = self.entries.front().zip(self.entries.back());
+        self.available.then(|| {
+            ends.map_or(Duration::ZERO, |(oldest, newest)| {
+                Duration::from_nanos(newest.at.saturating_sub(oldest.at))
+            })
+        })
     }
 
     /// Forget everything and begin at the present cut.
@@ -74,7 +88,7 @@ impl History {
         self.lanes
             .resize_with(bench.identity().seats.len(), Lane::default);
         self.available = self.seconds != 0 && !seats.is_empty();
-        let bytes = PlaybackConfig::REWIND_BYTES / seats.len().max(1);
+        let bytes = self.bytes / seats.len().max(1);
         for &seat in &seats {
             let Some(machine) = bench.seat_mut(seat) else {
                 continue;

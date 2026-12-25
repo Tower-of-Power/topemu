@@ -147,6 +147,11 @@ impl PortSet for Machine {
             &[]
         }
     }
+    /// Every device has an empty second socket.
+    fn socket_device(&self, path: DevicePath) -> Option<u32> {
+        let device = DevicePath::port(path.port);
+        (path.sockets == [2, 0, 0] && self.devices.contains_key(&device)).then_some(0)
+    }
 }
 
 impl Machine {
@@ -887,6 +892,11 @@ fn every_port_reports_its_device_and_its_levels() {
     assert_eq!(speed(DevicePath::port(0)), None);
     assert_eq!(status.device(DevicePath::CONSOLE), None);
     assert_eq!(status.device(DevicePath::port(3)), Some(3));
+    let nested = |sockets| DevicePath { port: 3, sockets };
+    assert_eq!(status.device(nested([2, 0, 0])), Some(0));
+    assert_eq!(status.device(nested([1, 0, 0])), None);
+    assert_eq!(status.device(nested([2, 1, 0])), None);
+    assert_eq!(status.levels(nested([2, 0, 0])), None);
 }
 
 /// A picture of one level.

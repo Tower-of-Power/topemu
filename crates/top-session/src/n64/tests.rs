@@ -374,6 +374,65 @@ fn a_rumble_pak_moves_the_motor_of_its_port() {
 }
 
 #[test]
+fn a_pak_changes_while_the_machine_runs() {
+    let mut boot = boot(Program(Vec::new()).cartridge());
+    boot.cards[0] = Some(vec![5; CONTROLLER_PAK_BYTES]);
+    let mut session = N64Session::boot(boot, NonZeroU64::MIN).unwrap();
+    let attach = |session: &mut N64Session, path, device| {
+        event(session, HostEventKind::Attach { path, device })
+    };
+    assert_eq!(session.socket_device(SOCKET), Some(N64_CONTROLLER_PAK));
+    run(&mut session);
+    attach(&mut session, SOCKET, N64_NO_PAK).unwrap();
+    assert_eq!(session.socket_device(SOCKET), Some(N64_NO_PAK));
+    assert_eq!(session.value(N64_PORT_KEYS[0]), Some("controller"));
+    attach(&mut session, SOCKET, N64_RUMBLE_PAK).unwrap();
+    assert_eq!(session.socket_device(SOCKET), Some(N64_RUMBLE_PAK));
+    assert_eq!(session.controls(SOCKET), Some(&RUMBLE_PAK));
+    run(&mut session);
+
+    // A state knows what was in the connector.
+    let state = session.save_bytes(StateContext::File).unwrap();
+    attach(&mut session, SOCKET, N64_NO_PAK).unwrap();
+    session.load_bytes(StateContext::File, &state).unwrap();
+    assert_eq!(session.socket_device(SOCKET), Some(N64_RUMBLE_PAK));
+
+    // The pak with data has an event of its own, and nothing changed.
+    let deeper = DevicePath {
+        port: 0,
+        sockets: [1, 1, 0],
+    };
+    let elsewhere = DevicePath {
+        port: 0,
+        sockets: [2, 0, 0],
+    };
+    for (path, device) in [
+        (SOCKET, N64_CONTROLLER_PAK),
+        (SOCKET, 9),
+        (deeper, N64_NO_PAK),
+        (elsewhere, N64_NO_PAK),
+        (PORT, 9),
+        (DevicePath::port(PORTS), N64_NOTHING),
+        (DevicePath::CONSOLE, N64_NOTHING),
+    ] {
+        let refused = attach(&mut session, path, device);
+        assert_eq!(refused, Err(EventError::Unsupported), "{path:?} {device}");
+    }
+    assert_eq!(session.socket_device(SOCKET), Some(N64_RUMBLE_PAK));
+
+    // The pak goes with its controller. The card of the port has its contents.
+    attach(&mut session, PORT, N64_NOTHING).unwrap();
+    assert_eq!(session.device(0), Some(N64_NOTHING));
+    assert_eq!(session.socket_device(SOCKET), None);
+    let empty = attach(&mut session, SOCKET, N64_RUMBLE_PAK);
+    assert_eq!(empty, Err(EventError::Unsupported));
+    attach(&mut session, PORT, N64_CONTROLLER).unwrap();
+    assert_eq!(session.socket_device(SOCKET), Some(N64_NO_PAK));
+    plug(&mut session, 0, "controller-pak").unwrap();
+    assert_eq!(session.controller_pak(0).unwrap()[0], 5);
+}
+
+#[test]
 fn media_go_in_and_come_out() {
     let cartridge = || Program(Vec::new()).cartridge();
     let mut with_save = boot(cartridge());

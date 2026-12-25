@@ -19,6 +19,7 @@ tempfile = "3"
 toml = "0.9"
 top-gb-apu = { path = "../top-gb-apu" }
 top-ngp = { path = "../top-ngp" }
+top-opnb = { path = "../top-opnb" }
 top-sound-rig = { path = "../top-sound-rig" }
 
 [build-dependencies]

@@ -212,6 +212,8 @@ pub fn resolve(
   the stamp 0 there, which means "no clock was saved": the next start with `Host`
   takes `now` and keeps the rest of the file. A restore of the factory profile with
   a `Fixed` date does the same.
+  *Note, 2026-12-25 (with step 5):* the Neo Geo cabinet does the same. Its stamp was
+  0 in every file before this step, because no host gave the session its time.
 
 *Rejected: one counter in the kernel that all chips read.* Chips stop, divide,
 halt their registers and get set by the guest, each in its own way. A shared
@@ -226,6 +228,28 @@ of the chip's registers.
 - S11. **Headless programs and tests start with `Fixed`.** `top-run`, `top-bench`
   and every test harness use it unless a flag asks for the host. Otherwise two runs
   of one bench row would differ by the date.
+- S12. **A stored witness of the clock.** *Added 2026-12-25, for the Dreamcast.* Some
+  firmware keeps its own copy of the date and judges the clock by it: if the two
+  disagree, it takes the battery for dead and asks for the date. The machine brings
+  that copy up to date at power-on.
+  - It runs once, at power-on, from the start record. A soft reset and a loaded state
+    never run it. A power cycle inside a session (A2) is a power-on: it runs again,
+    with the date that the clock kept and never the host's time. A movie replays it
+    the same way, because that date comes from the clock, which is in the record.
+  - Its only input is the date the clock itself starts at. That may differ from `now`,
+    because a kept clock may be set to another date than the player's wall. No host
+    time enters, so a movie replays it.
+  - It changes the witness field and the check value that covers it, and nothing else
+    in the stored unit. The family names both in its declaration of the unit. The
+    kernel offers the hook and knows no formats.
+  - The unit is changed in memory for the session. Whether the change reaches the file
+    follows the ordinary write rule of ADR-0070 for that unit. There is no special
+    path, for any of the three sources. If a `Fixed` session does write the unit, the
+    copy need not be put back, because each start brings it up to date again.
+  - A clock that the guest left stopped or invalid is left as it is, and so is its
+    copy. The firmware then asks for the date, as the console does.
+  - A family uses this only with a cited reason that its firmware judges the clock by
+    that copy. The Dreamcast is the first user.
 
 ## 4. Decision: going on
 
