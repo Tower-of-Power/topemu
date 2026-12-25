@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! First-byte decode table (crate header, quirk 5).
 //!
-//! The mnemonics are the data book's list \[1]. The byte values and the
-//! operand layouts are the homebrew notes \[2], `single-source`. Nothing
-//! here is a manufacturer encoding table: that document was not found.
-//! What the notes leave open is filled from \[5], `single-source (MAME)`.
+//! The mnemonics are the data sheets' list \[1]\[3]\[6]. The byte values
+//! and the operand layouts are the homebrew notes \[2], `single-source`.
+//! Nothing here is a manufacturer encoding table: the SM8500 series
+//! instruction manual was not found. What the notes leave open is filled
+//! from \[5], `single-source (MAME)`.
 
 /// An instruction name from the data book \[1], plus two markers.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]

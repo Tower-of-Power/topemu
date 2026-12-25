@@ -26,16 +26,16 @@
 //!
 //! ```text
 //! Range          Content                               Evidence
-//! 0000h..007Fh   register file                         official (family) [1]
-//! 0080h..03FFh   internal RAM                          [1], end [11]
-//! 0400h..0FFFh   nothing                               [11]
-//! 1000h..1FFFh   internal mask ROM, 4 KiB              official [4], [1]
-//! 2000h..3FFFh   banked window 0                       second-hand [5]
-//! 4000h..5FFFh   banked window 1                       second-hand [5]
-//! 6000h..7FFFh   banked window 2                       second-hand [5]
-//! 8000h..9FFFh   banked window 3                       second-hand [5]
-//! A000h..DFFFh   video RAM, 16 KiB                     second-hand [5]
-//! E000h..FFFFh   extended RAM, kept by the cell        [5], [11]
+//! 0000h..007Fh   register file                         official [3] pp. 20, 21
+//! 0080h..03FFh   internal RAM (1,024 bytes total)      official [3] pp. 2, 20
+//! 0400h..0FFFh   reserved                              official [3] p. 20
+//! 1000h..1FFFh   internal mask ROM, 4 KiB              official [3] pp. 2, 20
+//! 2000h..3FFFh   banked window 0                       official [3] pp. 20, 45, 46
+//! 4000h..5FFFh   banked window 1                       official [3] pp. 20, 45, 46
+//! 6000h..7FFFh   banked window 2                       official [3] pp. 20, 45, 46
+//! 8000h..9FFFh   banked window 3                       official [3] pp. 20, 45, 46
+//! A000h..DFFFh   video RAM, 16 KiB (write only, CPU)   official [3] pp. 20, 34
+//! E000h..FFFFh   extended I/O and RAM (cell: [11])     official [3] pp. 20, 46, 55
 //!
 //! Port lines (single-source (MAME) [11]); keys and touch are active low
 //! P0 7..0, P1 1..0   ten sense lines
@@ -109,9 +109,10 @@
 //! 1. Sharp, *1996 Microcomputer Data Book*, chapter
 //!    "SM8502/SM8503/SM8504/SM8505/SM8506".
 //! 2. Project research note, `docs/research/gamecom/README.md`.
-//! 3. Sharp, *SM8521 8-Bit Single-Chip Microcomputer* data sheet,
-//!    <https://jp.sharp/ic/datasheet/micon/pdf/sm8521.pdf>.
-//! 4. The same datasheet, as quoted in a search snippet (ROM size).
+//! 3. Sharp, *SM8521 8-Bit Single-Chip Microcomputer* data sheet, 56 pp.,
+//!    1997, <https://jp.sharp/ic/datasheet/micon/pdf/sm8521.pdf>, SHA-1
+//!    `ddc2db232633a036daf5c2937f2ec6a848435a94`.
+//! 4. Same document as \[3], pp. 2, 20 (internal ROM size and map).
 //! 5. Retro Reversing, "Game.com", <https://www.retroreversing.com/gamecom>.
 //! 6. Retrobios firmware listing,
 //!    <https://abdess.github.io/retrobios/emulators/mame-files-2/>.

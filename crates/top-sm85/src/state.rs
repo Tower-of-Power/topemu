@@ -54,9 +54,8 @@ pub struct Layout {
 }
 
 impl Layout {
-    /// The SM8502..SM8506 memory map \[1]. The PS1 row was not legible in
-    /// the copy read and is taken as the next address. Whether the SM8521
-    /// uses the same addresses is U-4426.
+    /// The SM8502..SM8506 and SM8521 memory map (`official` \[3] pp. 20..21;
+    /// corroborated by \[1] and \[6] p. 26).
     pub const SM8500_SERIES: Self = Self {
         sys: 0x0019,
         sph: 0x001c,
@@ -107,9 +106,10 @@ pub struct Snapshot {
 impl Snapshot {
     /// The state after a hardware reset.
     ///
-    /// The data book leaves SP, PS0 and PS1 (except I, which is cleared)
-    /// undefined \[1]. They are zero here so that a run is deterministic.
-    /// SYS is zero except for an undefined bit 7, also zero here.
+    /// The data sheets leave SP, PS0 and PS1 (except I, which is cleared)
+    /// undefined \[1], \[3] p. 21. They are zero here so that a run is
+    /// deterministic. SYS is zero except for an undefined bit 7, also zero
+    /// here \[3] pp. 12, 21.
     pub const RESET: Self = Self {
         registers: Registers {
             pc: RESET_PC,
@@ -324,11 +324,13 @@ impl Sm85 {
     /// Enter the interrupt whose vector is entry `index` of the table at
     /// [`VECTOR_BASE`].
     ///
-    /// The core pushes PC and then PS1 \[1] pp. 79, 135. Clearing I on
-    /// entry, the byte order of the vector and the sources behind each
-    /// index on the SM8521 are not documented (U-4425): I is cleared and
-    /// the vector is read high byte first, `single-source (MAME)`. The board
-    /// decides when a request is accepted (enable bits, PS0 mask, I).
+    /// The core pushes PC and then PS1 \[1] pp. 79, 135, \[3] p. 12, and
+    /// vectors are stored high byte first (`official` \[3] p. 20; SM8521
+    /// sources \[3] p. 24). Clearing I on entry, entry cycle count, flag
+    /// auto-clear and the pushed PC for an illegal instruction are not
+    /// stated in the data sheets (U-4425): I is cleared,
+    /// `single-source (MAME)`. The board decides when a request is accepted
+    /// (enable bits, PS0 mask, I).
     pub fn interrupt<B: Bus>(&mut self, bus: &mut B, index: u8) {
         self.state.standby = Standby::Running;
         let pc = self.state.registers.pc;
