@@ -324,8 +324,8 @@ fn a_controller_takes_its_buttons_and_the_stick() {
         ),
         (device(SOCKET, 0, [0; 2]), EventError::Unsupported),
         (
-            device(DevicePath::CONSOLE, 0, [0; 2]),
-            EventError::Unsupported,
+            device(DevicePath::CONSOLE, 1 << 17, [0; 2]),
+            EventError::Refused,
         ),
     ] {
         assert_eq!(event(&mut session, kind), Err(error));

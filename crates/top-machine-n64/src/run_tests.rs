@@ -348,6 +348,9 @@ fn reset_probe_program() -> Program {
     program.raw(&[
         0x3c09_a000, // lui   t1, 0xa000
         0xad35_030c, // sw    s5, 0x030c(t1)
+        0x16a0_0002, // bne   s5, zero, +2 (keep counter on warm start)
+        0x0000_0000, // nop
+        0xad20_031c, // sw    zero, 0x031c(t1)
         0x8d28_031c, // lw    t0, 0x031c(t1)
         0x2508_0001, // addiu t0, t0, 1
         0xad28_031c, // sw    t0, 0x031c(t1)
