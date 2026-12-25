@@ -39,14 +39,14 @@ pub(super) fn view(board: &Board) -> IntvSoundView {
     let sound = board.sound();
     let regs = sound.registers();
     let r7 = regs[7];
-    let port_a_output = r7 & 0x40 != 0;
-    let port_b_output = r7 & 0x80 != 0;
-    let port_a = if port_a_output {
+    let right_output = r7 & 0x40 != 0;
+    let left_output = r7 & 0x80 != 0;
+    let port_a = if right_output {
         regs[14]
     } else {
         board.controllers[RIGHT].port()
     };
-    let port_b = if port_b_output {
+    let port_b = if left_output {
         regs[15]
     } else {
         board.controllers[LEFT].port()
@@ -104,8 +104,8 @@ pub(super) fn view(board: &Board) -> IntvSoundView {
             envelope_level: sound.env_level(),
             envelope_rising: sound.env_rising(),
             envelope_holding: sound.env_holding(),
-            port_a_output,
-            port_b_output,
+            port_a_output: right_output,
+            port_b_output: left_output,
             port_a,
             port_b,
             mix: output.mix,
