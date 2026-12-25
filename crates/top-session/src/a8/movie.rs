@@ -188,7 +188,7 @@ impl A8Session {
             return Err(A8MovieError::Identity);
         }
         movie.validate()?;
-        self.staging.rewind.clear();
+        self.forget_rewind();
         self.staging.memory.freezes.clear();
         self.staging.playback = Some(Playback { movie, cursor: 0 });
         if verify {

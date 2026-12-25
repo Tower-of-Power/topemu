@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari XEGS native session (ADR-0039 §§6–8).
 
-use alloc::{boxed::Box, collections::VecDeque, string::String, vec, vec::Vec};
+use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU16, NonZeroU64};
 use sha2::{Digest, Sha256};
 use top_core::{
@@ -224,8 +224,8 @@ pub struct A8Staging {
     generation: u64,
     recording: Option<A8Movie>,
     playback: Option<movie::Playback>,
-    rewind: VecDeque<(Time, Slot<Machine>)>,
-    rewind_capacity: usize,
+    /// Bounded by its fields alone.
+    rewind: Option<crate::history::History<Machine>>,
 }
 
 struct Prediction {
@@ -297,8 +297,7 @@ impl SessionSystem for System<A8> {
             generation: 0,
             recording: None,
             playback: None,
-            rewind: VecDeque::new(),
-            rewind_capacity: 0,
+            rewind: None,
         }
     }
 
