@@ -15,9 +15,6 @@ use top_host_api::{
 use super::{Callbacks, STAGES, Stage};
 use crate::RuntimeSession;
 
-#[path = "../../../../testroms/pcfx/v810.rs"]
-mod pcfx_fixture;
-
 struct Saved(Vec<u8>);
 
 impl StateSink for Saved {
@@ -362,7 +359,7 @@ fn a_sampled_32x_cd_field_runs_the_play_loop_with_few_boundaries() {
             MdOptions::default(),
             S32xCdProfile::Play,
             firmware,
-            Box::new([toc]),
+            vec![toc],
             Some(0),
             NonZeroU64::MIN,
         )
@@ -503,12 +500,20 @@ fn a_sampled_pc_engine_field_runs_the_play_loop_with_few_boundaries() {
 #[test]
 fn a_sampled_pcfx_field_runs_the_play_loop_with_few_boundaries() {
     let make = || {
-        let mut asm = pcfx_fixture::Asm::new();
-        asm.op16(0x11, 1, 2); // ADD 1, r2
-        asm.branch(5, -2); // BR -2
-        let bios = pcfx_fixture::boot_image(&asm.finish()).into_boxed_slice();
+        let mut bios = vec![0_u8; 0x10_0000];
+        // At 0xfff0_0000: ADD 1, r2; BR -2.
+        for (slot, hw) in bios[..4].chunks_exact_mut(2).zip([0x4441_u16, 0x8bfe]) {
+            slot.copy_from_slice(&hw.to_le_bytes());
+        }
+        // Reset trampoline at 0xffff_fff0: MOVHI 0xfff0, r0, r1; MOVEA 0, r1, r1; JMP [r1].
+        for (slot, hw) in bios[0x0f_fff0..0x0f_fffa]
+            .chunks_exact_mut(2)
+            .zip([0xbc20_u16, 0xfff0, 0xa021, 0x0000, 0x1801])
+        {
+            slot.copy_from_slice(&hw.to_le_bytes());
+        }
         let boot = top_session::PcfxBoot {
-            bios: top_session::PcfxBios::synthetic(bios).unwrap(),
+            bios: top_session::PcfxBios::synthetic(bios.into_boxed_slice()).unwrap(),
             fxbmp: false,
             discs: Vec::new(),
             program: None,
