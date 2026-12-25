@@ -14,9 +14,11 @@ use top_core::a8::{Boot, PowerOnError, RomImages};
 use top_session::a8::{A8Boot, A8FirmwareOrigin, A8Seed, A8Session};
 
 mod desktop;
+mod symbols;
 mod tools;
 
 pub use desktop::{BOOT_HOLD_FIELDS, Setup, Start, boot_desktop};
+pub use symbols::Sidecars;
 
 pub use firmware::{FirmwareError, Images, Role};
 pub use tools::{FrameDigest, Options, ToolLaunchError, parse_cli, run_fields};

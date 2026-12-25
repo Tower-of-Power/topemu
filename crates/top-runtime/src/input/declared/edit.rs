@@ -24,10 +24,10 @@ use std::collections::BTreeSet;
 use super::{
     Axis, AxisBinding, AxisSource, Button, Control, ControlKind, Declared, DeclaredBindings,
     DeviceControls, DevicePath, Host, HostSource, Probe, Reading, Rest, Side, Sticks, Triggers,
-    defaults, players,
+    defaults, first_of_kind, players,
 };
 use crate::family::DeviceDecl;
-use top_host_api::controls::ControlSpec;
+use top_host_api::{TrackballInput, controls::ControlSpec};
 
 /// Travel that a stick or a trigger must have to be the answer to a row.
 const FAR: i32 = i16::MAX as i32 * 6 / 10;
@@ -132,7 +132,15 @@ pub fn default_sources(
         .iter()
         .zip(players(&devices))
         .find(|(device, _)| device.path == path)
-        .and_then(|(device, player)| Some(defaults(path, device.controls?, device.keys, player)))
+        .and_then(|(device, player)| {
+            Some(defaults(
+                path,
+                device.controls?,
+                device.keys,
+                player,
+                first_of_kind(&devices, device),
+            ))
+        })
         .unwrap_or_default()
 }
 
@@ -151,7 +159,7 @@ pub fn moves(sources: &[HostSource], way: Way) -> Vec<HostMove> {
             };
             let positive = high != binding.invert;
             match binding.source {
-                AxisSource::None => None,
+                AxisSource::None | AxisSource::MouseButton(_) => None,
                 AxisSource::Stick { slot, stick, axis } => Some(HostMove::Stick {
                     slot,
                     stick,
@@ -205,7 +213,10 @@ pub fn clear(row: &mut Vec<HostSource>, way: Way) {
             AxisSource::Trigger { .. } | AxisSource::PointerLight | AxisSource::PointerPress => {
                 (way == Way::High) == binding.invert
             }
-            AxisSource::None | AxisSource::Stick { .. } | AxisSource::Mouse(_) => false,
+            AxisSource::None
+            | AxisSource::Stick { .. }
+            | AxisSource::Mouse(_)
+            | AxisSource::MouseButton(_) => false,
         },
         HostSource::Control(_) => true,
     });
@@ -419,7 +430,7 @@ pub fn reading(
         edges: &none,
         sticks,
         triggers,
-        mouse: [0; 2],
+        mouse: TrackballInput::default(),
         probe: Probe::default(),
         calibrations: &bindings.1,
     };
@@ -497,6 +508,7 @@ impl HostSource {
                 }
                 AxisSource::None
                 | AxisSource::Mouse(_)
+                | AxisSource::MouseButton(_)
                 | AxisSource::PointerLight
                 | AxisSource::PointerPress => None,
             },
@@ -525,6 +537,7 @@ impl HostSource {
                 }
                 AxisSource::None
                 | AxisSource::Mouse(_)
+                | AxisSource::MouseButton(_)
                 | AxisSource::PointerLight
                 | AxisSource::PointerPress => {}
             },

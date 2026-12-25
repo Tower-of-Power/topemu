@@ -1,0 +1,777 @@
+# SPDX-License-Identifier: MPL-2.0
+# Project-authored synthetic 68EC020 vectors (T-1, #3614).
+# No external GPL-2.0 or unstated-licence vector data is included here.
+
+# --- Decode: representative opcodes across all 68EC020 instruction families ---
+
+case decode_ori_to_ccr
+group decode
+code 003C
+expect_mnemonic OriToCcr
+
+case decode_ori_to_sr
+group decode
+code 007C
+expect_mnemonic OriToSr
+
+case decode_andi_to_ccr
+group decode
+code 023C
+expect_mnemonic AndiToCcr
+
+case decode_eori_to_sr
+group decode
+code 0A7C
+expect_mnemonic EoriToSr
+
+case decode_addi
+group decode
+code 0600
+expect_mnemonic Addi
+
+case decode_cmpi
+group decode
+code 0C00
+expect_mnemonic Cmpi
+
+case decode_movep
+group decode
+code 0108
+expect_mnemonic Movep
+
+case decode_chk2_cmp2
+group decode
+code 00D0
+expect_mnemonic Chk2Cmp2
+
+case decode_rtm
+group decode
+code 06C0
+expect_mnemonic Rtm
+
+case decode_callm
+group decode
+code 06D0
+expect_mnemonic Callm
+
+case decode_cas
+group decode
+code 0AD0
+expect_mnemonic Cas
+
+case decode_cas2
+group decode
+code 0CFC
+expect_mnemonic Cas2
+
+case decode_moves
+group decode
+code 0E10
+expect_mnemonic Moves
+
+case decode_move
+group decode
+code 1000
+expect_mnemonic Move
+
+case decode_movea
+group decode
+code 2040
+expect_mnemonic Movea
+
+case decode_moveq
+group decode
+code 7000
+expect_mnemonic Moveq
+
+case decode_movem_to_mem
+group decode
+code 48E7
+expect_mnemonic MovemToMemory
+
+case decode_movem_to_regs
+group decode
+code 4CDF
+expect_mnemonic MovemToRegisters
+
+case decode_lea
+group decode
+code 41D0
+expect_mnemonic Lea
+
+case decode_pea
+group decode
+code 4850
+expect_mnemonic Pea
+
+case decode_exg
+group decode
+code C140
+expect_mnemonic Exg
+
+case decode_swap
+group decode
+code 4840
+expect_mnemonic Swap
+
+case decode_ext
+group decode
+code 4880
+expect_mnemonic Ext
+
+case decode_extb
+group decode
+code 49C0
+expect_mnemonic Extb
+
+case decode_clr
+group decode
+code 4200
+expect_mnemonic Clr
+
+case decode_add
+group decode
+code D000
+expect_mnemonic Add
+
+case decode_adda
+group decode
+code D0C0
+expect_mnemonic Adda
+
+case decode_addx
+group decode
+code D100
+expect_mnemonic Addx
+
+case decode_addq
+group decode
+code 5080
+expect_mnemonic Addq
+
+case decode_sub
+group decode
+code 9000
+expect_mnemonic Sub
+
+case decode_suba
+group decode
+code 90C0
+expect_mnemonic Suba
+
+case decode_subx
+group decode
+code 9100
+expect_mnemonic Subx
+
+case decode_subq
+group decode
+code 5180
+expect_mnemonic Subq
+
+case decode_cmp
+group decode
+code B000
+expect_mnemonic Cmp
+
+case decode_cmpa
+group decode
+code B0C0
+expect_mnemonic Cmpa
+
+case decode_cmpm
+group decode
+code B108
+expect_mnemonic Cmpm
+
+case decode_neg
+group decode
+code 4400
+expect_mnemonic Neg
+
+case decode_negx
+group decode
+code 4000
+expect_mnemonic Negx
+
+case decode_and
+group decode
+code C000
+expect_mnemonic And
+
+case decode_or
+group decode
+code 8000
+expect_mnemonic Or
+
+case decode_eor
+group decode
+code B100
+expect_mnemonic Eor
+
+case decode_not
+group decode
+code 4600
+expect_mnemonic Not
+
+case decode_tst
+group decode
+code 4A80
+expect_mnemonic Tst
+
+case decode_shift_register
+group decode
+code E148
+expect_mnemonic ShiftRegister
+
+case decode_shift_memory
+group decode
+code E0D0
+expect_mnemonic ShiftMemory
+
+case decode_mulu
+group decode
+code C0C0
+expect_mnemonic Mulu
+
+case decode_muls
+group decode
+code C1C0
+expect_mnemonic Muls
+
+case decode_divu
+group decode
+code 80C0
+expect_mnemonic Divu
+
+case decode_divs
+group decode
+code 81C0
+expect_mnemonic Divs
+
+case decode_mul_long
+group decode
+code 4C00
+expect_mnemonic MulLong
+
+case decode_div_long
+group decode
+code 4C40
+expect_mnemonic DivLong
+
+case decode_btst
+group decode
+code 0800
+expect_mnemonic Btst
+
+case decode_bchg
+group decode
+code 0840
+expect_mnemonic Bchg
+
+case decode_bclr
+group decode
+code 0880
+expect_mnemonic Bclr
+
+case decode_bset
+group decode
+code 08C0
+expect_mnemonic Bset
+
+case decode_bftst
+group decode
+code E8C0
+expect_mnemonic Bftst
+
+case decode_bfextu
+group decode
+code E9C0
+expect_mnemonic Bfextu
+
+case decode_bfchg
+group decode
+code EAC0
+expect_mnemonic Bfchg
+
+case decode_bfexts
+group decode
+code EBC0
+expect_mnemonic Bfexts
+
+case decode_bfclr
+group decode
+code ECC0
+expect_mnemonic Bfclr
+
+case decode_bfffo
+group decode
+code EDC0
+expect_mnemonic Bfffo
+
+case decode_bfset
+group decode
+code EEC0
+expect_mnemonic Bfset
+
+case decode_bfins
+group decode
+code EFC0
+expect_mnemonic Bfins
+
+case decode_abcd
+group decode
+code C100
+expect_mnemonic Abcd
+
+case decode_sbcd
+group decode
+code 8100
+expect_mnemonic Sbcd
+
+case decode_nbcd
+group decode
+code 4800
+expect_mnemonic Nbcd
+
+case decode_pack
+group decode
+code 8140
+expect_mnemonic Pack
+
+case decode_unpk
+group decode
+code 8180
+expect_mnemonic Unpk
+
+case decode_bra
+group decode
+code 6000
+expect_mnemonic Bra
+
+case decode_bsr
+group decode
+code 6100
+expect_mnemonic Bsr
+
+case decode_bcc
+group decode
+code 6600
+expect_mnemonic Bcc
+
+case decode_dbcc
+group decode
+code 51C8
+expect_mnemonic Dbcc
+
+case decode_scc
+group decode
+code 50C0
+expect_mnemonic Scc
+
+case decode_jmp
+group decode
+code 4ED0
+expect_mnemonic Jmp
+
+case decode_jsr
+group decode
+code 4E90
+expect_mnemonic Jsr
+
+case decode_rts
+group decode
+code 4E75
+expect_mnemonic Rts
+
+case decode_rtr
+group decode
+code 4E77
+expect_mnemonic Rtr
+
+case decode_rtd
+group decode
+code 4E74
+expect_mnemonic Rtd
+
+case decode_link
+group decode
+code 4E50
+expect_mnemonic Link
+
+case decode_link_long
+group decode
+code 4808
+expect_mnemonic LinkLong
+
+case decode_unlk
+group decode
+code 4E58
+expect_mnemonic Unlk
+
+case decode_tas
+group decode
+code 4AC0
+expect_mnemonic Tas
+
+case decode_chk
+group decode
+code 4180
+expect_mnemonic Chk
+
+case decode_movec
+group decode
+code 4E7A
+expect_mnemonic Movec
+
+case decode_move_usp
+group decode
+code 4E60
+expect_mnemonic MoveUsp
+
+case decode_reset
+group decode
+code 4E70
+expect_mnemonic Reset
+
+case decode_nop
+group decode
+code 4E71
+expect_mnemonic Nop
+
+case decode_stop
+group decode
+code 4E72
+expect_mnemonic Stop
+
+case decode_rte
+group decode
+code 4E73
+expect_mnemonic Rte
+
+case decode_trap
+group decode
+code 4E40
+expect_mnemonic Trap
+
+case decode_trapcc
+group decode
+code 50FA
+expect_mnemonic Trapcc
+
+case decode_trapv
+group decode
+code 4E76
+expect_mnemonic Trapv
+
+case decode_bkpt
+group decode
+code 4848
+expect_mnemonic Bkpt
+
+case decode_illegal
+group decode
+code 4AFC
+expect_mnemonic Illegal
+
+case decode_line_a
+group decode
+code A000
+expect_mnemonic LineA
+
+case decode_line_f
+group decode
+code F200
+expect_mnemonic LineF
+
+case decode_move_from_sr
+group decode
+code 40C0
+expect_mnemonic MoveFromSr
+
+case decode_move_from_ccr
+group decode
+code 42C0
+expect_mnemonic MoveFromCcr
+
+case decode_move_to_ccr
+group decode
+code 44C0
+expect_mnemonic MoveToCcr
+
+case decode_move_to_sr
+group decode
+code 46C0
+expect_mnemonic MoveToSr
+
+case decode_undefined
+group decode
+code 1040
+expect_mnemonic Undefined
+
+# --- Effective addresses through Cpu + TestBus (C-3, C-4) ---
+
+case ea_postinc_a7_byte_steps_by_two
+group ea
+confidence official
+note M68000PM section 2.2.4
+in.pc 00001000
+in.a7 00002000
+ea_mode 1F
+ea_size b
+expect_ea mem:00002000
+out.a7 00002002
+
+case ea_predec_a7_byte_steps_by_two
+group ea
+confidence official
+note M68000PM section 2.2.5
+in.pc 00001000
+in.a7 00002000
+ea_mode 27
+ea_size b
+expect_ea mem:00001FFE
+out.a7 00001FFE
+
+case ea_brief_scaled_index_word_port
+group ea
+confidence official
+note M68000PM section 2.2.7 over 16-bit bus
+port 16
+in.pc 00001000
+in.a0 00004000
+in.d1 00000003
+# brief ext: D1.L * 4 + 0x10 (0x4000 + 0x0C + 0x10 = 0x401C)
+code 1C10
+ea_mode 30
+ea_size l
+expect_ea mem:0000401C
+out.pc 00001002
+
+case ea_mem_indirect_preindexed
+group ea
+confidence official
+note M68000PM section 2.2.10
+in.pc 00001000
+in.a0 00002000
+in.d0 00000004
+# full ext: D0.L*2, BD.W=0x0010, preindexed OD.W=0x0008 -> 0x0B22
+code 0B22 0010 0008
+mem 00002018:00003000
+ea_mode 30
+ea_size l
+expect_ea mem:00003008
+out.pc 00001006
+
+case ea_mem_indirect_postindexed
+group ea
+confidence official
+note M68000PM section 2.2.11
+in.pc 00001000
+in.a0 00002000
+in.d0 00000004
+# full ext: D0.L*2, BD.W=0x0010, postindexed OD.W=0x0008 -> 0x0B26
+code 0B26 0010 0008
+mem 00002010:00003000
+ea_mode 30
+ea_size l
+expect_ea mem:00003010
+out.pc 00001006
+
+case ea_pc_displacement
+group ea
+confidence official
+note M68000PM section 2.2.12
+in.pc 00001002
+code 001E
+ea_mode 3A
+ea_size w
+expect_ea mem:00001020
+out.pc 00001004
+
+case ea_immediate_long_byte_port
+group ea
+confidence official
+note 32-bit immediate read over an 8-bit dynamic port
+port 8
+in.pc 00001000
+code 1234 5678
+ea_mode 3C
+ea_size l
+expect_ea imm:12345678
+out.pc 00001004
+
+# --- Exceptions and reset through Cpu + TestBus (C-16) ---
+
+case exc_reset_loads_isp_and_pc
+group exception
+confidence official
+note M68020UM section 6.1.1
+mem 00000000:00002000 00000400
+in.pc 00001000
+in.sr 001F
+in.vbr 00008000
+in.cacr 01
+in.a7 00003000
+action reset
+out.a7 00002000
+out.usp 00003000
+out.pc 00000400
+out.sr 271F
+out.vbr 00000000
+out.cacr 00
+
+case exc_short_frame_with_vbr
+group exception
+confidence official
+note M68020UM section 6.1.6 and 6.4
+in.pc 00001000
+in.sr 2700
+in.a7 00002000
+in.vbr 00000100
+mem 00000180:00000500
+action exception:short:32:00001234
+expect_vector 32
+out.a7 00001FF8
+out.pc 00000500
+out.mem 00001FF8:2700 00001234 0080
+
+case exc_instr_frame_format_2
+group exception
+confidence official
+note M68020UM table 6-5 format $2
+in.pc 00001000
+in.sr 2700
+in.a7 00002000
+mem 00000024:00000600
+action exception:instr:9:00001236:00001234
+expect_vector 9
+out.a7 00001FF4
+out.pc 00000600
+out.mem 00001FF4:2700 00001236 2024 00001234
+
+case exc_rte_restores_short_frame
+group exception
+confidence official
+note M68020UM section 6.1.12
+in.pc 00000500
+in.sr 2700
+in.a7 00001FF8
+mem 00001FF8:2700 00001234 0080
+action rte:00000500
+out.a7 00002000
+out.sr 2700
+out.pc 00001234
+
+case exc_rte_rejects_unknown_format
+group exception
+confidence official
+note M68020UM section 6.1.12 format error leaves bad frame intact
+in.pc 00000502
+in.sr 2700
+in.a7 00001FF8
+mem 00001FF8:2700 00001234 3000
+mem 00000038:00000700
+action rte:00000500
+expect_vector 14
+out.a7 00001FF0
+out.pc 00000700
+out.mem 00001FF0:2700 00000500 0038 2700 00001234 3000
+
+# --- Pure kernel vectors (C-8, C-9, C-10, C-11) ---
+
+case muldiv_w_mulu_max
+group muldiv-w
+confidence official
+note M68000PM p.4-140
+kernel mul_w FFFF FFFF u 001F FFFE0001 0018
+
+case muldiv_w_muls_min_sq
+group muldiv-w
+confidence official
+note M68000PM p.4-136
+kernel mul_w 8000 8000 s 001F 40000000 0010
+
+case muldiv_w_divs_neg_rem
+group muldiv-w
+confidence official
+note M68000PM p.4-94
+kernel div_w FFFFFFF9 0003 s 001F ok FFFE FFFF 0018
+
+case muldiv_w_divu_zero
+group muldiv-w
+confidence single-source
+note WinUAE 07491870b61a 68020 profile
+kernel div_w 80000001 0000 u 001F div0 001A
+
+case muldiv_l_muls_wide
+group muldiv-l
+confidence official
+note M68000PM p.4-137
+kernel mul_l 80000000 00000002 s wide 000F FFFFFFFF 00000000 0008
+
+case muldiv_l_mulu_narrow_ovf
+group muldiv-l
+confidence official
+note M68000PM p.4-140
+kernel mul_l 80000000 00000002 u narrow 000F 00000001 00000000 0006
+
+case muldiv_l_divul_wide
+group muldiv-l
+confidence official
+note M68000PM p.4-98
+kernel div_l 00000001 00000001 00000002 u wide keep 001F ok 80000000 00000001 0018
+
+case muldiv_l_divs_zero_keeps_v
+group muldiv-l
+confidence single-source
+note WinUAE 07491870b61a 68020 profile
+kernel div_l FFFFFFFF 00000007 00000000 s narrow keep 0013 div0 0016
+
+case bcd_abcd_carry
+group bcd
+confidence official
+note M68000PM p.4-2
+kernel abcd 45 55 0004 00 0015
+
+case bcd_sbcd_borrow
+group bcd
+confidence official
+note M68000PM p.4-170
+kernel sbcd 01 00 0004 99 0019
+
+case bcd_nbcd_zero
+group bcd
+confidence official
+note M68000PM p.4-141
+kernel nbcd 00 0004 00 0004
+
+case bcd_pack
+group bcd
+confidence official
+note M68000PM p.4-157
+kernel pack 0509 0000 59
+
+case bcd_unpack
+group bcd
+confidence official
+note M68000PM p.4-196
+kernel unpack 59 3030 3539
+
+case bf_bfexts_negative
+group bit-bf
+confidence official
+note M68000PM p.4-40
+kernel bfext 0000000A 04 s 001F FFFFFFFA 0018
+
+case bf_bfffo_first_bit
+group bit-bf
+confidence official
+note M68000PM p.4-44
+kernel bfffo 00000008 00000005 08 001F 00000009 0010
+
+case bf_bfins_zero
+group bit-bf
+confidence official
+note M68000PM p.4-46
+kernel bfins FFFFFFFF 00000000 08 001F 00000000 0014

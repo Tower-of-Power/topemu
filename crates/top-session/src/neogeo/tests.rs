@@ -3,7 +3,7 @@
 //!
 //! - Continuity loopback and savestate round trips (`Positional`, `File`, named
 //!   slots, private `Slot`) on a synthetic cartridge for both MVS and AES.
-//! - Rewind capture and restore, equal states from the old ring, claim refusal
+//! - Rewind capture and restore, the saved states reached again, claim refusal
 //!   and durable lineage check.
 //! - Speculative run-ahead leaving retained state and digests identical.
 //! - Identical movie replay with sealed MVS RTC seed verification.
@@ -316,18 +316,22 @@ fn rewind_restores_exact_state_and_refuses_under_integrity_claim() {
 
 /// Compared here, so that a failure does not print two whole states.
 fn holds(session: &mut NeoGeoSession, state: &[u8]) -> bool {
+    image(session) == state
+}
+
+fn image(session: &mut NeoGeoSession) -> Vec<u8> {
     let mut image = vec![0; session.positional_len()];
     let scratch = &mut session.states.scratch;
     session
         .system
         .save_neogeo_positional(&mut image, scratch)
         .unwrap();
-    image == state
+    image
 }
 
-/// ADR-0071 step 5: the ring that the history replaces reaches the same states.
+/// ADR-0071 step 5: going back reaches the state that was saved at that cut.
 #[test]
-fn history_and_old_ring_agree() {
+fn history_reaches_the_saved_states() {
     for board in [Board::Mvs, Board::Aes] {
         let mut session = match board {
             Board::Mvs => boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default),
@@ -335,7 +339,7 @@ fn history_and_old_ring_agree() {
         };
         let len = session.positional_len();
         assert!(session.configure_rewind(64 * len, 20));
-        let mut ring: crate::rewind::Ring = crate::rewind::Ring::new(64 * len, 20);
+        let mut saved: Vec<(Time, Vec<u8>)> = Vec::new();
         for round in 0..8_usize {
             for step in 0..5_usize {
                 assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
@@ -347,29 +351,25 @@ fn history_and_old_ring_agree() {
                     assert!(session.accept_rewind(result));
                 }
                 assert!(session.capture_rewind().unwrap().is_none());
-                let scratch = &mut session.states.scratch;
-                ring.capture(&mut session.system, scratch, (0, len), None)
-                    .unwrap()
-                    .unwrap();
+                saved.push((session.cut(), image(&mut session)));
             }
+            saved.drain(..saved.len().saturating_sub(21));
             // Half of the times from a cut that neither of them holds.
             if round % 2 == 1 {
                 assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
             }
             let live = session.cut();
             let available = session.rewind_available();
-            assert_eq!(available, ring.available(live));
+            saved.retain(|(cut, _)| cut.edge < live.edge);
+            assert_eq!(available, saved.len());
             assert_eq!(session.rewind(available + 1), Err(StateError::Invalid));
             assert_eq!(session.rewind(0), Err(StateError::Invalid));
             let fields = 1 + (round * 5) % available;
-            let mut expected = Vec::new();
-            ring.restore_cut(live, fields, |image| {
-                expected.extend_from_slice(image);
-                Ok(())
-            })
-            .unwrap();
             session.rewind(fields).unwrap();
-            assert!(holds(&mut session, &expected));
+            saved.truncate(available - fields + 1);
+            let (cut, state) = saved.last().unwrap();
+            assert_eq!(session.cut(), *cut);
+            assert!(holds(&mut session, state));
         }
     }
 }

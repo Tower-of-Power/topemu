@@ -191,7 +191,7 @@ impl A8Session {
     }
 
     /// # Errors
-    /// Refuses to enable a rewind ring during a claim or movie.
+    /// Refuses to enable a rewind history during a claim or movie.
     pub fn configure_rewind(&mut self, fields: usize) -> Result<(), StateError> {
         if fields != 0 {
             self.check_restore(A8Operation::Rewind)?;
@@ -272,7 +272,11 @@ impl A8Session {
         let cut = self.cut();
         self.staging.partial = None;
         self.staging.memory.timeline_changed();
-        if let Some(inspect) = &mut self.staging.inspect {
+        let staging = &mut *self.staging;
+        if let Some(inspect) = &mut staging.inspect {
+            staging
+                .collected
+                .timeline_changed(&mut inspect.obs.collector);
             inspect.invalidate_history();
             inspect.obs.clear_history(cut);
         }
