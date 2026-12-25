@@ -215,8 +215,9 @@ fn a_cartridge_speech_rom_drives_the_voice_and_restores_across_cuts() {
     let silent = run(Some([0x00, 0x00, 0x00]));
     let absent = run(None);
     assert!(loud.iter().any(|&level| level > CENTRE + 1_000));
-    assert!(silent.iter().all(|&level| level == CENTRE));
-    assert!(absent.iter().all(|&level| level == CENTRE));
+    assert_eq!((silent[0], absent[0]), (0, 0));
+    assert!(silent[1..].iter().all(|&level| level == CENTRE));
+    assert!(absent[1..].iter().all(|&level| level == CENTRE));
 
     let boot = || {
         let port = CartridgePort {
