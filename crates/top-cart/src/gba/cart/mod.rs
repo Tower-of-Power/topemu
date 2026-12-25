@@ -166,7 +166,7 @@ use sha1::{Digest, Sha1};
 use top_bus::Size;
 use top_cheats::gba::RawPatch;
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError, Stateful};
-use top_time::GbaCut;
+use top_time::{GbaCut, civil::ClockAct};
 
 use self::{
     eeprom::Eeprom,
@@ -560,6 +560,15 @@ impl Cartridge {
             .gpio
             .filter(|gpio| gpio.rtc)
             .map(|_| self.scalars.rtc.now(at))
+    }
+
+    /// Change the calendar at a cut. `false` on boards without an RTC.
+    pub fn change_clock(&mut self, at: GbaCut, act: ClockAct) -> bool {
+        let fitted = self.wiring.gpio.is_some_and(|gpio| gpio.rtc);
+        if fitted {
+            self.scalars.rtc.change(at, act);
+        }
+        fitted
     }
 
     /// EEPROM size suggested by the last DMA3 command frame. It can

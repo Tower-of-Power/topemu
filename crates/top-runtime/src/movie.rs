@@ -273,6 +273,47 @@ mod tests {
         );
     }
 
+    /// ADR-0069 M2.
+    #[test]
+    fn two_dates_are_one_seat_of_a_bench_and_two_starts_of_a_movie() {
+        use top_host_api::clock::{CivilTime, ClockSource, ClockStart};
+        let seat = |now, away| {
+            let start = ClockStart {
+                source: ClockSource::Host,
+                now: CivilTime::new(now).unwrap(),
+                away: vec![("cartridge".into(), away)],
+            };
+            let mut seat = row();
+            seat.consoles[0].boot.extend(start.to_boot());
+            seat
+        };
+        let first = seat(1_000, 0);
+        for (other, key) in [
+            (seat(90_000, 0), "clock.start"),
+            (seat(1_000, 5), "clock.away.cartridge"),
+        ] {
+            assert_eq!(seat_identity(&first), seat_identity(&other));
+            let mismatch = Mismatch::Boot(key.into());
+            assert_eq!(compare(&first, &other), Err(mismatch));
+        }
+        // The option binds in a movie too.
+        let mut fixed = seat(1_000, 0);
+        fixed.entries.push(Entry {
+            id: "gba.rtc".into(),
+            ..first
+                .entries
+                .iter()
+                .find(|e| entry_binds(e))
+                .unwrap()
+                .clone()
+        });
+        assert_eq!(seat_identity(&first), seat_identity(&fixed));
+        let mismatch = Mismatch::Entry("gba.rtc".into());
+        assert_eq!(compare(&first, &fixed), Err(mismatch));
+        // A console without a clock has the identity that it had.
+        assert_eq!(seat_identity(&first), seat_identity(&row()));
+    }
+
     /// `ContentId::digest` has its own vectors (ADR-0066 K3) and does not
     /// follow this format. If a new container version changes the encoding,
     /// this test goes and the vectors stay.

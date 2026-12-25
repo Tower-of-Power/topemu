@@ -27,11 +27,11 @@ use top_core::gba::{
     GBA_BEHAVIOR_EPOCH, GbaConsole, GbaCut, GbaTimebase, InputError, SeatId, link::GbaLinkTopology,
 };
 use top_host_api::{
-    AvInfo, ControlError, CoreInfo, CoreSession, EventError, FrameOutputs, FrameRef, HostEvent,
-    HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap,
-    OptionCategory, OptionDef, OptionSet, PixelFormat, PortDevice, PortSet, Probe, Ratio,
-    ResetKind, RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink,
-    StateSource, StateToken, StopReason, Time, VideoOut,
+    AvInfo, ControlError, CoreInfo, CoreSession, DevicePath, EventError, FrameOutputs, FrameRef,
+    HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor,
+    MemoryMap, OptionCategory, OptionDef, OptionSet, PixelFormat, PortDevice, PortSet, Probe,
+    Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink,
+    StateSource, StateToken, StopReason, Time, VideoOut, controls::admit_path,
 };
 use top_session::{
     WriteAck,
@@ -42,7 +42,7 @@ use top_session::{
     },
 };
 
-use super::{ClockRecord, FIELD_EDGES, GbaLaunchParams, resolve_pak, seed_clock};
+use super::{ClockRecord, FIELD_EDGES, GbaLaunchParams, is_clock_set, resolve_pak, seed_clock};
 use crate::{
     Clock, FrameReceiver, Runtime, RuntimeOptions,
     io_worker::{SaveWorker, atomic_replace},
@@ -476,6 +476,21 @@ impl CoreSession for GbaLinkDesktop {
                             EventError::Unsupported
                         }
                     })
+            }
+            HostEventKind::Clock { path, act } => {
+                admit_path(now.into(), ev.at, path)?;
+                let seat = u8::try_from(path.port)
+                    .ok()
+                    .filter(|&seat| path == DevicePath::port(seat.into()))
+                    .ok_or(EventError::Unsupported)?;
+                self.session.change_clock(SeatId(seat), act)?;
+                let files = self.files.get_mut(usize::from(seat));
+                if is_clock_set(&ev.kind)
+                    && let Some((_, record)) = files.and_then(|files| files.clock.as_mut())
+                {
+                    record.set(now);
+                }
+                Ok(())
             }
             HostEventKind::Option { key, value } if key == GBA_LINK_AUDIO_FOCUS_KEY => {
                 self.focus = value

@@ -306,7 +306,10 @@ impl DeviceControls {
 /// The checks of an input event that do not need the declaration: `Past` for a
 /// time before the cut, and `Refused` for one after it or of another domain or
 /// for a path with a gap.
-pub(crate) fn admit_path(cut: Time, at: Option<Time>, path: DevicePath) -> Result<(), EventError> {
+///
+/// # Errors
+/// As above.
+pub fn admit_path(cut: Time, at: Option<Time>, path: DevicePath) -> Result<(), EventError> {
     if let Some(at) = at.filter(|at| *at != cut) {
         return Err(if at.domain == cut.domain && at.edge < cut.edge {
             EventError::Past

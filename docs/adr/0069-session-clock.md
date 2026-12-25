@@ -314,6 +314,20 @@ pub enum ClockAct {
 | `Hardcore`, `Ranked` | refused | refused |
 | `Verify` | only from the sealed log | only from the sealed log |
 
+*Note, 2026-12-25 (with step 9):*
+
+- The netplay sessions (GBA, linked GBA and SNES) exchange inputs of the console
+  only. The event is not part of them until they carry host events, so the netplay
+  row holds from then on.
+- The second begins at the cut of a `Set`. The Satellaview receiver is the
+  exception: it counts from power-on, so it keeps its place inside the second, up to
+  one second off. It shows no date when its count no longer fits the calendar.
+- The sessions of the GBA own their playback and refuse a live event during it. In
+  the other families the host drives the replay, so the host must not send live
+  events then; a claim refuses them in the session, as it does for pads.
+- A new `Set` during play starts the base of K3 again, so the stamp is the host's
+  time at the change. An `Advance` leaves the base and the next stamp alone.
+
 ## 5. Decision: the save, and the line to ADR-0070
 
 ADR-0070 owns **where** clock data is kept: a second part of the medium whose
@@ -382,6 +396,13 @@ treats it as opaque bytes. This record owns **what** the bytes mean.
   and a bench file loads only on an equal one. With the date inside, a bench file of
   two GBA games would never load on another day. A movie still compares the keys one
   by one, so it loses no check.
+  *Note, 2026-12-25 (with step 8):* `ClockStart::to_boot` and `from_boot` write and
+  read the keys of M1, and `is_start_key` names what M2 leaves out: `clock.*`, an
+  option `<slug>.rtc` or `<slug>.rtc_*`, and the older `neogeo_rtc`. No family with a
+  manifest had one of these rows, so no digest changes. The report of the Neo Geo
+  Pocket also holds the date inside `ngp.boot_record`; it leaves that row when the
+  family gets its manifest. The names that the desktop gives a machine without a
+  manifest follow with step 10.
 - B1. **The bench reads the host once** for all seats, when it is built. Two copies
   of one game with one save then start with equal clocks. Two games with their own
   saves start with the clocks that their players left in them.

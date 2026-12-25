@@ -396,6 +396,15 @@ pub enum HostEventKind {
         /// them out (ADR-0069) and a replay takes these.
         away: u64,
     },
+    /// The player changes a clock while the machine runs (ADR-0069 §4). `path`
+    /// is [`DevicePath::CONSOLE`] for the clocks of the console and its
+    /// cartridge, and the path of the device for one in a memory unit. It takes
+    /// effect at the present cut. A session without a clock there answers
+    /// [`EventError::Unsupported`].
+    Clock {
+        path: DevicePath,
+        act: clock::ClockAct,
+    },
     /// An encoded device-to-host PS/2 scan byte.
     Ps2Byte {
         port: u32,

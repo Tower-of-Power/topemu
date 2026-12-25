@@ -7,7 +7,7 @@ use top_host_api::{
     ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
     MediaControl, MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, OptionValue,
     PortDevice, PortSet, Probe, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext,
-    StateError, StateSink, StateSource, StateToken, clock::ClockSource,
+    StateError, StateSink, StateSource, StateToken, clock::ClockSource, controls::admit_path,
 };
 
 use super::{
@@ -84,6 +84,10 @@ impl CoreSession for GbSession {
             && self.system.gb_cart().config().mapper != top_core::gb::MapperKind::Camera
         {
             return Err(EventError::Unsupported);
+        }
+        if let HostEventKind::Clock { path, .. } = event.kind {
+            admit_path(accepted_at, event.at, path)?;
+            self.gate.check()?;
         }
         self.dispatch(at, &event.kind)?;
         Ok(())
