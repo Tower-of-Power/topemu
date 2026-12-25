@@ -12,3 +12,15 @@ key-a5200-keypad-start = スタート
 key-a5200-keypad-pause = ポーズ
 # Context: Atari 5200 keypad key. Room: ~8 characters.
 key-a5200-keypad-reset = リセット
+
+## Video options.
+
+# Context: Atari 5200 Video tab. Room: ~24 characters.
+option-a5200-crop = ボーダー
+    .help = 「非表示」はテレビで見える範囲を表示します。「表示」は見えるオーバースキャン領域も含めます。
+
+# Context: Border choice. Room: ~16 characters.
+option-a5200-crop-active = 非表示
+
+# Context: Border choice. Room: ~16 characters.
+option-a5200-crop-full = 表示

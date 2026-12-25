@@ -12,3 +12,15 @@ key-a5200-keypad-start = Start
 key-a5200-keypad-pause = Pausa
 # Context: Atari 5200 keypad key. Room: ~8 characters.
 key-a5200-keypad-reset = Reset
+
+## Video options.
+
+# Context: Atari 5200 Video tab. Room: ~24 characters.
+option-a5200-crop = Bordas
+    .help = Ocultas mostra a área visível na TV. Visíveis inclui as bordas visíveis da área de overscan.
+
+# Context: Border choice. Room: ~16 characters.
+option-a5200-crop-active = Ocultas
+
+# Context: Border choice. Room: ~16 characters.
+option-a5200-crop-full = Visíveis
