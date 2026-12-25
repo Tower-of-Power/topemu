@@ -565,6 +565,9 @@ mod tests {
         let mut pack = repaint(&Written {
             characters: vec![(SHARED, solid(GREY))],
             groups: vec![vec![MARKER], vec![3], vec![4]],
+            // These come after a context.
+            palettes: vec![(SHARED, 0, solid(GREY))],
+            worlds: vec![(SHARED, 9, solid(GREY))],
             contexts: vec![
                 (SHARED, 0, solid(RED)),
                 (SHARED, 1, solid(GREEN)),
