@@ -143,3 +143,45 @@ fn mapper_126_swapped_chr_a18_a19_and_savestate_round_trip() {
     assert_eq!(restored.machine().cart.peek_ppu(0x0001, &CIRAM), 2);
     assert_eq!(restored.machine().cart.mirroring(), Mirroring::Horizontal);
 }
+
+#[test]
+fn ing022_chr_a17_ignores_stale_ex2_and_422_irq_not_inverted() {
+    let rom = ing022_image(422);
+    let mut sys = boot(&rom);
+    tamper(&mut sys, |m| {
+        let cart = &mut m.cart;
+        assert_eq!(cart.write_cpu(0xa001, 0x80, 0), None);
+        // MMC3 CHR mode ($6003.4 = 0) with X = 0 ($6000.7 = 0) and stale $6002 = 0x80.
+        assert_eq!(cart.write_cpu(0x6000, 0x00, 0), None);
+        assert_eq!(cart.write_cpu(0x6002, 0x80, 0), None);
+        assert_eq!(cart.write_cpu(0x6003, 0x00, 0), None);
+        assert_eq!(cart.write_cpu(0x8000, 2, 0), None);
+        assert_eq!(cart.write_cpu(0x8001, 0x05, 0), None);
+        assert_eq!(cart.peek_ppu(0x1000, &CIRAM), 0x05);
+        assert_eq!(cart.peek_ppu(0x1001, &CIRAM), 0x00);
+
+        // NROM-256 mode ($6003.1..0 = 3) maps four sequential 8 KiB banks.
+        assert_eq!(cart.write_cpu(0x8000, 6, 0), None);
+        assert_eq!(cart.write_cpu(0x8001, 4, 0), None);
+        assert_eq!(cart.write_cpu(0x6003, 0x03, 0), None);
+        assert_eq!(cart.peek_cpu(0x8000, 0), CpuReadResult::Driven(4));
+        assert_eq!(cart.peek_cpu(0xe000, 0), CpuReadResult::Driven(7));
+
+        // Mapper 422 does not invert $C000: writing 0x01 triggers on 2nd A12 rise.
+        assert_eq!(cart.write_cpu(0xc000, 0x01, 0), None);
+        assert_eq!(cart.write_cpu(0xc001, 0, 0), None);
+        assert_eq!(cart.write_cpu(0xe001, 0, 0), None);
+        cart.observe_ppu_addr(0x0000, 0);
+        for cycle in 0..4 {
+            cart.tick_m2(cycle);
+        }
+        cart.observe_ppu_addr(0x1000, 0);
+        assert!(!cart.irq_asserted());
+        cart.observe_ppu_addr(0x0000, 0);
+        for cycle in 0..4 {
+            cart.tick_m2(cycle);
+        }
+        cart.observe_ppu_addr(0x1000, 0);
+        assert!(cart.irq_asserted());
+    });
+}

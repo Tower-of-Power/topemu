@@ -160,8 +160,11 @@ impl Tier2Board {
         let ex0 = self.state.regs.prg[0];
         let ex2 = self.state.regs.prg[2];
         let ex3 = self.state.regs.outer;
-        let a17 = ((!usize::from(ex0)) & 0x0080 & usize::from(ex2))
-            | ((usize::from(ex0) << 4) & 0x0080 & usize::from(ex0));
+        let a17 = if ex0 & 0x80 != 0 {
+            (usize::from(ex0) << 4) & 0x0080
+        } else {
+            0
+        };
         let high = if self.config.mapper == 126 {
             ((usize::from(ex0) << 3) & 0x0100) | ((usize::from(ex0) << 5) & 0x0200)
         } else {
