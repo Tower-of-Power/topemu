@@ -231,7 +231,7 @@ fn rtr_and_rtd_pop_in_order() {
     // RTR restores CCR only, then pops PC.
     regs.set_sr(0x2700 | X | N);
     regs.a[7] = 34;
-    mem[34..36].copy_from_slice(&((0xFFFFu16 & !(X | N)) | C | V).to_be_bytes());
+    mem[34..36].copy_from_slice(&(0xFF00u16 | C | V).to_be_bytes());
     mem[36..40].copy_from_slice(&0x5000u32.to_be_bytes());
     assert_eq!(
         execute_control(
