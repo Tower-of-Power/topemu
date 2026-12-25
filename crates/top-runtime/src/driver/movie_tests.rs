@@ -23,6 +23,7 @@ mod a5200;
 mod a7800;
 mod attach;
 mod gb;
+mod gb_link;
 pub(crate) mod light;
 mod lynx;
 mod odyssey;

@@ -26,7 +26,7 @@ use crate::launch::gb::{
     SEED, from_manifest, from_movie, inspect_cartridge, parse_custom_palette,
 };
 
-const EPOCH: u64 = 1_700_000_000;
+pub(super) const EPOCH: u64 = 1_700_000_000;
 
 pub(super) fn rom(mapper: u8, ram_code: u8, cgb_flag: u8, program: &[u8]) -> Vec<u8> {
     const LOGO: [u8; 48] = [
@@ -86,7 +86,7 @@ fn record_gb(rig: &mut Rig<'_>) {
         .unwrap();
 }
 
-fn state(rig: &mut Rig<'_>) -> (Time, u64) {
+pub(super) fn state(rig: &mut Rig<'_>) -> (Time, u64) {
     let session = &mut rig.driver.session;
     (session.cut(), session.state_hash().unwrap())
 }
@@ -99,7 +99,7 @@ fn replay_gb(movie: &BenchMovie, media: GbMedia<'_>) -> (MovieEvent, (Time, u64)
     (player.paused_by(), state(&mut player))
 }
 
-fn send_event(rig: &mut Rig<'_>, event: HostEvent) {
+pub(super) fn send_event(rig: &mut Rig<'_>, event: HostEvent) {
     rig.driver.command(Command::Input(event)).unwrap();
 }
 
@@ -110,7 +110,7 @@ fn pad_event(at: Option<Time>, buttons: u16) -> HostEvent {
     }
 }
 
-fn rebuild_movie(movie: &BenchMovie, order: &[usize]) -> BenchMovie {
+pub(super) fn rebuild_movie(movie: &BenchMovie, order: &[usize]) -> BenchMovie {
     let (manifest, start) = (movie.manifest.clone(), movie.start.clone());
     let mut out = Recorder::new(manifest, start, ANCHOR_INTERVAL).unwrap();
     for turn in 0..movie.end {
