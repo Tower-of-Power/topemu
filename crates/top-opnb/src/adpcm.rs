@@ -34,7 +34,7 @@ pub fn decode_nibble(predictor: i16, step: i8, nibble: u8) -> (i16, i8) {
     (wrap_i12(raw), next_step)
 }
 
-#[inline(always)]
+#[inline]
 fn step_in_range(predictor: i16, step: i8, nibble: u8) -> (i16, i8) {
     let magnitude = usize::from(nibble & 7);
     let step_size = STEPS[usize::from(step.to_ne_bytes()[0])];

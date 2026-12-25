@@ -28,6 +28,35 @@
 //! - **Swap does not block.** The shared speed check (`VSYNC_SPEED_LIMIT`)
 //!   still drops the refresh and falls back to the timer.
 //!
+//! # Missed refreshes
+//!
+//! A display-paced field waits for its picture to be shown, so a refresh that
+//! the host misses would lose guest time for good. [`RefreshDebt`] counts what
+//! was lost and the driver makes it up:
+//!
+//! - Each acknowledged present is placed on a grid of display refreshes that
+//!   follows the phase of the presents. A present that lands more than half a
+//!   refresh late owes the refreshes it skipped. One that lands early again
+//!   takes them back, so jitter owes nothing.
+//! - The debt is paid in console fields, not in refreshes. At 120 Hz a field
+//!   spans two refreshes, so one missed refresh is half a field and is not
+//!   paid until a second one is missed.
+//! - Paying is one more field, run just before the next one. Its picture is
+//!   held back and only the newer one is shown. There is at most one such
+//!   field per present.
+//! - More than [`DEBT_LIMIT`] fields are dropped, not paid. A stall, a suspend
+//!   or a slow host therefore never becomes a burst.
+//! - A host whose measured fields do not fit twice between two presents does
+//!   not try. The game runs slow there and the audio follows it.
+//! - Everything that starts a new timeline (pause, step, rewind, load,
+//!   fast-forward, a pacing change) starts with no debt. The timer owes
+//!   nothing either: its deadlines already catch up. That covers a display
+//!   with variable refresh, one whose rate does not fit, and a bench of two
+//!   machines (ADR-0040), which the timer always paces.
+//!
+//! This moves only when a field runs on the host. The guest sees the same
+//! fields with the same content.
+//!
 //! Audio is unchanged: the ring takes the actual PCM count of each field and
 //! its rate controller absorbs the residual drift of both modes.
 use std::{
@@ -147,6 +176,130 @@ pub(crate) fn cadence_locks(refresh: Ratio, declared: Ratio, hz: Ratio, sum: u64
     multiple.is_some() && multiple == refresh_multiple(refresh, declared)
 }
 
+/// Console fields of debt that are still paid. A choice: 50 ms at 60 Hz, the
+/// lateness at which the timer gives up its deadline too ([`SLIP_LIMIT`]).
+const DEBT_LIMIT: i64 = 3;
+/// Recent fields whose cost says whether two fit in one present.
+const COST_FIELDS: usize = 16;
+/// Fewest of them that give an answer.
+const COST_WARMUP: usize = 8;
+
+/// What the synchronized presents did, for the session log.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct RefreshActivity {
+    pub pacing: crate::PacingMode,
+    /// The refresh the shell reported for synchronized pacing, in thousandths
+    /// of a hertz. `None` while it reports none.
+    pub display_mhz: Option<u64>,
+    /// Display refreshes that went by without the picture due on them. A
+    /// present that comes back early takes its share off again.
+    pub missed: u64,
+    /// Fields run in addition to make up for them.
+    pub made_up: u64,
+    /// Whole fields of guest time given up as too many to make up.
+    pub dropped: u64,
+}
+
+impl std::fmt::Display for RefreshActivity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "pacing {:?} | display ", self.pacing)?;
+        match self.display_mhz {
+            Some(mhz) => write!(f, "{}.{:03} Hz", mhz / 1000, mhz % 1000)?,
+            None => f.write_str("not reported")?,
+        }
+        write!(
+            f,
+            " | refreshes missed {} | fields made up {}, dropped {}",
+            self.missed, self.made_up, self.dropped,
+        )
+    }
+}
+
+/// Guest time that missed refreshes still owe (see the module header).
+#[derive(Default)]
+struct RefreshDebt {
+    /// The refresh of the last present, in phase with the recent ones.
+    grid: Option<Duration>,
+    /// Refreshes owed. Negative after a present that came back early.
+    owed: i64,
+    /// Refreshes per console field.
+    interval: i64,
+    /// Host time between two presents.
+    span: Duration,
+    costs: VecDeque<Duration>,
+    /// When the last field to make up for one started.
+    paid: Option<Duration>,
+}
+
+impl RefreshDebt {
+    /// Place one present on the grid.
+    fn present(
+        &mut self,
+        now: Duration,
+        refresh: Duration,
+        interval: NonZeroU32,
+        activity: &mut RefreshActivity,
+    ) {
+        if refresh.is_zero() {
+            return;
+        }
+        self.interval = i64::from(interval.get());
+        self.span = refresh * interval.get();
+        let Some(grid) = self.grid else {
+            self.grid = Some(now);
+            return;
+        };
+        let since = now.saturating_sub(grid);
+        let passed = ((since + refresh / 2).as_nanos() / refresh.as_nanos())
+            .try_into()
+            .unwrap_or(u32::MAX);
+        let on_grid = grid.saturating_add(refresh.saturating_mul(passed));
+        // An eighth of the way: jitter averages out, a real drift is followed.
+        self.grid = Some(if now >= on_grid {
+            on_grid + now.saturating_sub(on_grid) / 8
+        } else {
+            on_grid.saturating_sub(on_grid.saturating_sub(now) / 8)
+        });
+        let late = i64::from(passed) - self.interval;
+        activity.missed = activity.missed.saturating_add_signed(late);
+        self.owed = (self.owed + late).max(-self.interval);
+        if self.owed > DEBT_LIMIT * self.interval {
+            activity.dropped += (self.owed / self.interval).unsigned_abs();
+            self.owed = 0;
+        }
+    }
+
+    fn cost(&mut self, cost: Duration) {
+        if self.costs.len() == COST_FIELDS {
+            self.costs.pop_front();
+        }
+        self.costs.push_back(cost);
+    }
+
+    /// Whether two fields fit between two presents, with an eighth to spare
+    /// for the shell. The dearest recent field does not count: it is often the
+    /// very one that missed the refresh.
+    fn fits(&self) -> bool {
+        if self.costs.len() < COST_WARMUP {
+            return false;
+        }
+        let (mut first, mut second) = (Duration::ZERO, Duration::ZERO);
+        for &cost in &self.costs {
+            if cost > first {
+                (first, second) = (cost, first);
+            } else {
+                second = second.max(cost);
+            }
+        }
+        second * 2 + self.span / 8 <= self.span
+    }
+
+    fn due(&self) -> bool {
+        self.interval > 0 && self.owed >= self.interval && self.fits()
+    }
+}
+
 const DELAY_SAMPLES: usize = 120;
 const DELAY_WARMUP: usize = 16;
 const DELAY_MARGIN: Duration = Duration::from_millis(1);
@@ -159,9 +312,59 @@ pub(crate) struct VsyncPacer {
     pending: Option<(u64, Duration)>,
     pub(crate) ready_at: Option<Duration>,
     costs: VecDeque<Duration>,
+    debt: RefreshDebt,
 }
 
 impl VsyncPacer {
+    /// Count the refreshes up to the present that was just acknowledged.
+    pub(crate) fn refreshed(
+        &mut self,
+        now: Duration,
+        refresh: Ratio,
+        content: Ratio,
+        activity: &mut RefreshActivity,
+    ) {
+        let Some(interval) = refresh_multiple(refresh, content) else {
+            return;
+        };
+        let period = elapsed(1, refresh);
+        self.debt.present(now, period, interval, activity);
+        if self.debt.due() {
+            // Two fields have to fit before the next refresh.
+            self.ready_at = None;
+        }
+    }
+
+    /// Record the host time of one field, its audio and its capture included.
+    pub(crate) fn ran(&mut self, cost: Duration) {
+        self.debt.cost(cost);
+    }
+
+    /// Whether a field is owed and two of them fit. The caller then runs one
+    /// and calls [`Self::made_up`] if it finished.
+    pub(crate) fn owes_field(&mut self, now: Duration) -> bool {
+        let due = self.debt.due();
+        if due {
+            self.debt.paid = Some(now);
+        }
+        due
+    }
+
+    /// Take the field that ran off the debt. A new timeline that started
+    /// meanwhile has none left to take it from.
+    pub(crate) fn made_up(&mut self) {
+        if self.debt.interval > 0 && self.debt.owed >= self.debt.interval {
+            self.debt.owed -= self.debt.interval;
+        }
+    }
+
+    /// The one-second speed still holds a field that was made up.
+    pub(crate) fn made_up_lately(&self, now: Duration) -> bool {
+        self.debt
+            .paid
+            .is_some_and(|paid| now.saturating_sub(paid) <= WINDOW)
+    }
+
     pub(crate) fn posted(&mut self, ticket: u64, started: Duration) {
         self.pending = Some((ticket, started));
     }
@@ -173,12 +376,24 @@ impl VsyncPacer {
     /// `field` is the content field period. A vblank estimate later than
     /// one field and an eighth after the present cannot be this cadence's
     /// next vblank (Q85), so it delays nothing.
-    pub(crate) fn presented(&mut self, ticket: u64, feedback: PresentFeedback, field: Duration) {
+    ///
+    /// Returns whether this was the present the core waits for.
+    pub(crate) fn presented(
+        &mut self,
+        ticket: u64,
+        feedback: PresentFeedback,
+        field: Duration,
+    ) -> bool {
         let Some((_, started)) = self.pending.filter(|&(pending, _)| ticket == pending) else {
-            return;
+            return false;
         };
         self.pending = None;
         self.ready_at = None;
+        self.estimate(started, feedback, field);
+        true
+    }
+
+    fn estimate(&mut self, started: Duration, feedback: PresentFeedback, field: Duration) {
         let (Some(submitted), Some(vblank)) = (feedback.submitted_ns, feedback.next_vblank_ns)
         else {
             self.costs.clear();
@@ -575,6 +790,80 @@ mod tests {
         meter.reset(Duration::ZERO, 0);
         let speed = meter.sample(Duration::from_secs(11), 472_500_000, nes_hz);
         assert!((speed - 1.0).abs() < 1e-9, "got speed {speed}");
+    }
+
+    const REFRESH: Duration = Duration::from_micros(16_667);
+
+    /// Feed presents at these times, in hundredths of a refresh.
+    fn presents(debt: &mut RefreshDebt, times: &[u32]) -> RefreshActivity {
+        let mut activity = RefreshActivity::default();
+        for &time in times {
+            debt.present(
+                REFRESH * time / 100,
+                REFRESH,
+                NonZeroU32::MIN,
+                &mut activity,
+            );
+        }
+        activity
+    }
+
+    #[test]
+    fn a_present_that_is_late_once_owes_nothing_after_the_next_one() {
+        let mut debt = RefreshDebt::default();
+        // Late by 0.4 and by 0.6 of a refresh, then in time again.
+        let activity = presents(&mut debt, &[100, 200, 340, 400, 500, 660, 700, 800]);
+        assert_eq!((debt.owed, activity.missed), (0, 0));
+        let activity = presents(&mut debt, &[900, 1100, 1200]);
+        assert_eq!((debt.owed, activity.missed), (1, 1));
+    }
+
+    #[test]
+    fn a_reported_rate_that_is_slightly_off_owes_nothing() {
+        let mut debt = RefreshDebt::default();
+        let mut activity = RefreshActivity::default();
+        // The display runs 0.2 % slower than it says, for five minutes.
+        for n in 1..18_000 {
+            let now = REFRESH * n + REFRESH * n / 500;
+            debt.present(now, REFRESH, NonZeroU32::MIN, &mut activity);
+        }
+        assert_eq!((debt.owed, activity.missed), (0, 0));
+    }
+
+    #[test]
+    fn two_fields_fit_only_with_room_to_spare_and_after_a_few_fields() {
+        let mut debt = RefreshDebt {
+            span: REFRESH,
+            ..RefreshDebt::default()
+        };
+        for _ in 0..COST_WARMUP - 1 {
+            debt.cost(REFRESH * 2 / 5);
+        }
+        assert!(!debt.fits());
+        debt.cost(REFRESH * 2);
+        assert!(debt.fits(), "one outlier does not count");
+        debt.cost(REFRESH * 9 / 20);
+        assert!(!debt.fits());
+    }
+
+    #[test]
+    fn the_log_line_names_the_display_and_the_counts() {
+        let mut activity = RefreshActivity::default();
+        assert_eq!(
+            activity.to_string(),
+            "pacing Timer | display not reported | refreshes missed 0 | fields made up 0, dropped 0"
+        );
+        activity = RefreshActivity {
+            pacing: crate::PacingMode::Vsync,
+            display_mhz: Some(59_940),
+            missed: 7,
+            made_up: 3,
+            dropped: 4,
+        };
+        assert_eq!(
+            activity.to_string(),
+            "pacing Vsync | display 59.940 Hz | refreshes missed 7 | fields made up 3, dropped 4"
+        );
     }
 }
 

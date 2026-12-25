@@ -25,7 +25,7 @@
 //! 256-byte PCM RAM pages, padding the final page with encoded silence
 //! (target 0) so no DC click trails the sample.
 //!
-//! Hardware boundary guard (`crates/top-opnb/src/adpcm.rs:63`, OPNB spec
+//! Hardware boundary guard (`crates/top-opnb/src/adpcm.rs:99`, OPNB spec
 //! section 4.1): a voice stops when its cursor reaches
 //! `((end_page + 1) << 8) & 0x0F_FFFF`, compared on the low 20 address
 //! bits. A sample spanning all 4096 pages would therefore stop at nibble
