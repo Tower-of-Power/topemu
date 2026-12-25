@@ -1967,6 +1967,7 @@ impl<B: GfxBackend> Runner<'_, B> {
     }
 
     fn screenshot(&mut self, path: &Path) -> io::Result<()> {
+        const MAX_UI_PASSES: usize = 3;
         let game = self
             .game
             .as_ref()
@@ -2007,7 +2008,6 @@ impl<B: GfxBackend> Runner<'_, B> {
         // interface passes only (never stepping the machine, reading new
         // input, or advancing time) until the layout stops changing and no
         // immediate repaint is requested, up to three passes.
-        const MAX_UI_PASSES: usize = 3;
         let mut textures = top_ui::TexturesDelta::default();
         let mut previous = None;
         let mut pass = 0;
