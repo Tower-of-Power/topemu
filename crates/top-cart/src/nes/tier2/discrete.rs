@@ -181,6 +181,7 @@ impl Tier2Board {
             185 => (0, 32 * KIB),
             162 | 163 | 178 | 551 => return Some(self.waixing_prg_offset(addr)),
             177 | 240 | 241 => (bank, 32 * KIB),
+            216 => (bank, 32 * KIB),
             227 | 242 => return Some(self.address_latch_prg_offset(addr)),
             176 => return Some(self.prg_offset_8025(addr)),
             91 | 156 | 518 => return Some(self.small_asic_prg_offset(addr)),

@@ -1,7 +1,7 @@
-family odyssey magnavox.odyssey layout=Gamecom recording=odyssey disc=odyssey
+family odyssey magnavox.odyssey layout=Declared recording=odyssey disc=odyssey
 files odyssey data/Saves/<key>.sav data/States/<key>.slot1.state
 system magnavox.odyssey "Magnavox - Odyssey" "Odyssey" ODY b2a68c catalog
-page magnavox.odyssey shader.magnavox.odyssey layout=Gamecom console=- controls=- enhanced-psg=false
+page magnavox.odyssey shader.magnavox.odyssey layout=Declared console=- controls=- enhanced-psg=false
 options magnavox.odyssey odyssey_run=blak-2 odyssey_vertical=locked shader=off
 bios magnavox.odyssey
 play odyssey cheats=None advance=field

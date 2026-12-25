@@ -1046,6 +1046,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.continue_playing = ContinuePlaying::default();
             self.shell.library.set_recent_saves([]);
         }
+        if changed_key == top_session::TDO_EXECUTION_KEY
+            || matches!(
+                changed_key.as_str(),
+                launch::tdo::MODEL | launch::tdo::CLOCK | launch::tdo::FIRMWARE
+            )
+        {
+            self.invalidate_library_details();
+            self.continue_playing = ContinuePlaying::default();
+            self.shell.library.set_recent_saves([]);
+            self.library_data.check_saves();
+        }
         if scope.is_none()
             && matches!(
                 changed_key.as_str(),
