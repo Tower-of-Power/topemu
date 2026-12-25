@@ -676,8 +676,8 @@ mod tests {
         from_raw.get(&mut raw.0.as_slice()).unwrap();
         let mut from_file = Fifo::POWER;
         from_file.get_file(&mut file.0.as_slice()).unwrap();
-        assert_eq!(from_raw, fifo);
-        assert_eq!(from_file, fifo);
+        assert!(from_raw == fifo);
+        assert!(from_file == fifo);
         assert!(from_file.valid(0));
         assert!(
             !(Fifo {
