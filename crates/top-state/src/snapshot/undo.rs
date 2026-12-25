@@ -11,7 +11,7 @@
 //! [`load`]: super::load
 
 use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
-use core::cmp::Ordering;
+use core::{cmp::Ordering, slice};
 use top_time::Time;
 
 use super::{Image, Slot, Synced};
@@ -168,7 +168,10 @@ impl UndoRecord {
 /// here once a save has replaced it.
 pub(super) struct Held<S: Stateful> {
     cut: Time,
-    scalars: S::Scalars,
+    /// One value. It can be large, and inline it would double each slot, also
+    /// one that holds nothing. A slice is copied straight to the heap; the
+    /// argument of `Box::new` goes over the stack.
+    scalars: Box<[S::Scalars]>,
     /// `None` for a page that was at its origin.
     pages: BTreeMap<Place, Option<Box<[u8]>>>,
 }
@@ -190,7 +193,7 @@ impl<S: Stateful> Slot<S> {
         if self.valid && self.held.is_none() {
             self.held = Some(Held {
                 cut: self.cut,
-                scalars: self.scalars,
+                scalars: slice::from_ref(&self.scalars).into(),
                 pages: BTreeMap::new(),
             });
         }
@@ -208,7 +211,7 @@ impl<S: Stateful> Slot<S> {
             }
             image.back[page] = true;
         }
-        self.scalars = held.scalars;
+        slice::from_mut(&mut self.scalars).copy_from_slice(&held.scalars);
         self.cut = held.cut;
         self.wire.clear();
     }
@@ -242,7 +245,7 @@ pub fn save_with_undo<S: Stateful>(
     }
     let (to, mut bytes, kept) = match slot.held.take() {
         Some(held) => {
-            let scalars = positional(&machine.sys, &held.scalars);
+            let scalars = positional(&machine.sys, &held.scalars[0]);
             (held.cut, scalars, held.pages)
         }
         None => (slot.cut, slot.take_wire(&machine.sys), BTreeMap::new()),
