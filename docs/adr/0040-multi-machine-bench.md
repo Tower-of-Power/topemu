@@ -1055,22 +1055,23 @@ fast-seat-ahead boundary test of §9.2 item 3.
 
 **Conditions to start (NOT started now):** no real cross-system pair currently
 has both machines available — Dreamcast is paused by the owner, there is no
-GameCube family, and the NGP link work is parked — and `bench/linked.rs` backs
-the owner's active two-machine view. **Steps 2 and 3 start only when a first
-consumer is scheduled** (the NGP SIO0 endpoint of #1194/#310, or Dreamcast
-resuming); the architecture guardian opens that work then.
+GameCube family, and the NGP link work is parked — and
+`crates/top-workbench/src/bench/linked.rs` backs the owner's active two-machine
+view. **Steps 2 and 3 start only when a first consumer is scheduled** (the NGP
+SIO0 endpoint of #1194/#310, or Dreamcast resuming); the architecture guardian
+opens that work then.
 
 | Gap | Scope | What is missing | Closed by |
 | --- | --- | --- | --- |
-| G1 | Any cross-family cable | Equal-clock gate T5 (`CableError::UnequalClocks`, `bench/linked.rs:193-199`) | Step 2 |
-| G2 | Any cross-family cable | Single-integer cable clock (`bench/linked.rs`, `cable.rs`) | Step 2 |
-| G3 | Any cross-family cable | Equal-place save validation & shared-`waited` hold/release (`bench.rs:689-717`, `bench/linked.rs:696-733`) | Step 2 |
-| G4 | Any cross-family cable | `TurnBound::Until` + `LinkEnd` on `FieldSeat` / single-console sessions (`bench/seat.rs:270-272`) | Per-family: Step 4 (NGP), Step 6 (DC), Step 7 (GBA/GC) |
+| G1 | Any cross-family cable | Equal-clock gate T5 (`CableError::UnequalClocks`, `crates/top-workbench/src/bench/linked.rs:193-199`) | Step 2 |
+| G2 | Any cross-family cable | Single-integer cable clock (`crates/top-workbench/src/bench/linked.rs`, `crates/top-workbench/src/cable.rs`) | Step 2 |
+| G3 | Any cross-family cable | Equal-place save validation & shared-`waited` hold/release (`crates/top-workbench/src/bench.rs:689-717`, `crates/top-workbench/src/bench/linked.rs:696-733`) | Step 2 |
+| G4 | Any cross-family cable | `TurnBound::Until` + `LinkEnd` on `FieldSeat` / single-console sessions (`crates/top-runtime/src/bench/seat.rs:270-272`) | Per-family: Step 4 (NGP), Step 6 (DC), Step 7 (GBA/GC) |
 | G5a | NGP–DC only (also #310) | NGP SIO0 black-box endpoint (#1194, `crates/top-core/src/ngp/mcu/serial.rs:2-3`) | Step 4 |
 | G5b | NGP–DC only (paused) | Dreamcast SCIF board wiring (`BRD-09` on `top-dc` / `top-machine-dc`) | Step 6 |
 | G5c | GBA–GC only | GameCube core + SI controller + GBA JOY Bus wire adapter (`crates/top-gba/src/sio.rs:183-212`) | Step 7 |
-| G6 | Any cross-family cable | `BenchRuntime` calls `Bench::power_on` instead of `power_on_with` (`bench/stage.rs:423`) | Step 3 |
-| G7 | Any cross-family cable | Slice-cut rewind with `CableState` (`bench/history.rs:60-150`) | Step 3 |
+| G6 | Any cross-family cable | `BenchRuntime` calls `Bench::power_on` instead of `power_on_with` (`crates/top-runtime/src/bench/stage.rs:423`) | Step 3 |
+| G7 | Any cross-family cable | Slice-cut rewind with `CableState` (`crates/top-runtime/src/bench/history.rs:60-150`) | Step 3 |
 | G8 | Deferred / policy | Run-ahead and `early_starts` on cabled seats (stay refused in v1) | None in v1 |
 | G9 | Non-pad pairs (e.g. GBA–GC) | Bench player-based routing for declared devices (ADR-0065 §7, step 8) | Step 5 |
 | G10 | Any cross-family cable (desktop UX) | Cable selection, link status, and per-seat instant display (`apps/top-app/src/desktop/locked.rs`) | Step 5 |
