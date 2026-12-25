@@ -454,7 +454,7 @@ fn rewind_replays_the_same_fields_across_a_long_frame_and_a_vsync_cut() {
             pad(&mut session, at, 1 << 5).unwrap();
         }
         let f = run(&mut session);
-        history.push((f.hash, f.digests, f.cut));
+        history.push((f.hash, f.digests, f.cut, f.picture, f.size, f.info));
         // The field has captured itself; the worker gets those bytes.
         if let Ok(Some(capture)) = session.capture_rewind() {
             offered += 1;
@@ -469,16 +469,73 @@ fn rewind_replays_the_same_fields_across_a_long_frame_and_a_vsync_cut() {
     session.rewind(4).unwrap();
     assert_eq!(session.cut(), history[4].2);
     assert_eq!(session.state_hash().unwrap(), history[4].0);
-    assert!(session.retained_picture().is_none());
+    let back = session.retained_picture().expect("picture after rewind");
+    let expected = history[4].3.as_deref().expect("field 4 picture");
+    assert!(expected.iter().any(|&b| b != 0));
+    assert_eq!(back.pixels, expected);
+    assert_eq!(Some((back.width, back.height)), history[4].4);
+    assert_eq!(back.field.copied(), history[4].5);
+    // Changing a live option while paused must not repaint from the stale grid.
+    option(&mut session, A2600_PALETTE_KEY, "pal").unwrap();
+    assert_eq!(
+        session.retained_picture().expect("still shown").pixels,
+        expected
+    );
+    option(&mut session, A2600_PALETTE_KEY, "auto").unwrap();
     for (field, want) in history.iter().enumerate().skip(5) {
         let f = run(&mut session);
-        assert_eq!((f.hash, f.digests, f.cut), *want, "field {field}");
+        assert_eq!(
+            (f.hash, f.digests, f.cut),
+            (want.0, want.1, want.2),
+            "field {field}"
+        );
     }
     // A rewind reaches a cut the ring no longer holds: refused, unchanged.
     let hash = session.state_hash().unwrap();
     assert_eq!(session.rewind(0), Err(StateError::Invalid));
     assert_eq!(session.rewind(1000), Err(StateError::Invalid));
     assert_eq!(session.state_hash().unwrap(), hash);
+}
+
+#[test]
+fn rewind_keeps_the_packed_picture_and_has_none_at_power_on() {
+    let mut session = boot(kernel(true));
+    assert!(session.enable_rewind(64 << 20));
+    run(&mut session);
+    let shown = run(&mut session);
+    let before_pixels = shown.picture.expect("field 1 picture");
+    assert!(before_pixels.iter().any(|&b| b != 0));
+    let before_slot =
+        crate::wrap_slot(0, [0; 32], "before", session.retained_picture(), &[]).unwrap();
+    let capture = session.capture_rewind().unwrap().unwrap();
+    let raw = session.rewind_storage().1;
+    assert!(session.accept_rewind(capture.compress().unwrap()));
+    let packed = session.rewind_storage().1;
+    assert!(packed < raw, "{packed} of {raw}");
+
+    run(&mut session);
+    session.rewind(1).unwrap();
+    assert_eq!(session.cut(), shown.cut);
+    let back = session.retained_picture().expect("picture after rewind");
+    assert_eq!(back.pixels, before_pixels.as_slice());
+    assert_eq!(Some((back.width, back.height)), shown.size);
+    assert_eq!(back.field.copied(), shown.info);
+    let saved_slot = crate::wrap_slot(0, [0; 32], "rewound", Some(back), &[]).unwrap();
+    let mut dir_a = top_state::file::Directory::new(128);
+    let mut dir_b = top_state::file::Directory::new(128);
+    assert_eq!(
+        crate::inspect_slot(&saved_slot, &mut dir_a)
+            .unwrap()
+            .thumbnail_rgb,
+        crate::inspect_slot(&before_slot, &mut dir_b)
+            .unwrap()
+            .thumbnail_rgb
+    );
+
+    // Power-on cut had no picture yet.
+    session.rewind(session.rewind_available()).unwrap();
+    assert_eq!(session.cut(), Time::md(0));
+    assert!(session.retained_picture().is_none());
 }
 
 #[test]

@@ -9,8 +9,9 @@
 //!    that names no region gets a North American console (`choice`).
 //! 2. The firmware is a file of the player's, known by its digest. The console
 //!    is the first model that shipped with the image.
-//! 3. Each slot holds its default card from the start. The player can take it
-//!    out and put another in while the game runs ([`card`]).
+//! 3. Each slot starts with the card that the player chose for the game, or its
+//!    default card ([`chosen_cards`]). The player can take it out and put another
+//!    in while the game runs ([`card`]).
 //! 4. The start locks the files of its cards. The driver writes to them what the
 //!    game changes (ADR-0070). A new card has no file until then.
 
@@ -32,10 +33,10 @@ use top_session::{
 
 use crate::{
     Clock, FrameReceiver, Runtime, RuntimeOptions,
-    family::{PSX_CARD, PSX_SAVES},
+    family::{PSX_CARD, PSX_SAVES, PSX_SLOTS},
     save_media::{Attached, SaveStore},
     save_names::default_unit,
-    save_units::Unit,
+    save_units::{Choice, Unit, choice_key},
 };
 
 /// The settings key of the console region.
@@ -187,13 +188,47 @@ pub fn card_name(slot: usize) -> Option<String> {
     default_card(slot).ok()?.files.memory
 }
 
+/// The settings of a game that say which card is in each slot.
+///
+/// # Errors
+/// Refuses a value that names no card.
+pub fn chosen_cards<'a>(option: impl Fn(&str) -> Option<&'a str>) -> io::Result<[Choice; 2]> {
+    let mut cards = [Choice::Default; 2];
+    for (card, slot) in cards.iter_mut().zip(PSX_SLOTS) {
+        *card = Choice::parse(option(&choice_key(PSX_SAVES, slot)))?;
+    }
+    Ok(cards)
+}
+
+/// The cards themselves. One card cannot be in both slots.
+fn units(cards: &[Choice; 2]) -> io::Result<[Option<Unit>; 2]> {
+    let ids = [0, 1].map(|slot| cards[slot].id("psx", PSX_SAVES, &PSX_SLOTS[slot]));
+    if ids[0].is_some() && ids[0] == ids[1] {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "The same memory card is in both slots.",
+        ));
+    }
+    let [first, second] = ids;
+    Ok([
+        first.map(|id| card(0, id)).transpose()?,
+        second.map(|id| card(1, id)).transpose()?,
+    ])
+}
+
 /// Look at the cards of a start without taking them, so that a file that does
 /// not fit is refused while another game still runs.
 ///
 /// # Errors
-/// Reports a file that cannot be read or is no image of a card.
-pub fn check_cards(saves: &Path) -> io::Result<()> {
-    for name in [0, 1].into_iter().filter_map(card_name) {
+/// Reports a file that cannot be read or is no image of a card, and one card in
+/// both slots.
+pub fn check_cards(saves: &Path, cards: &[Choice; 2]) -> io::Result<()> {
+    let units = units(cards)?;
+    for name in units
+        .into_iter()
+        .flatten()
+        .filter_map(|unit| unit.files.memory)
+    {
         match std::fs::metadata(saves.join(&name)) {
             Ok(file) if file.len() == CARD_LEN as u64 => {}
             Ok(file) => {
@@ -229,6 +264,8 @@ pub struct PsxStart {
     /// The folder of the memory cards. Without one, each slot has a new
     /// card that goes to no file.
     pub saves: Option<PathBuf>,
+    /// What is in each slot when the power comes on.
+    pub cards: [Choice; 2],
 }
 
 impl PsxStart {
@@ -247,8 +284,8 @@ impl PsxStart {
         let mut files = self.saves.clone().map(SaveStore::open).transpose()?;
         let mut cards: [Option<(Unit, Card)>; 2] = [None, None];
         let mut detached = [None; 2];
-        for (slot, card) in cards.iter_mut().enumerate() {
-            let unit = default_card(slot)?;
+        for (slot, unit) in units(&self.cards)?.into_iter().enumerate() {
+            let Some(unit) = unit else { continue };
             let found = match &mut files {
                 Some(store) => store.attach(SaveKey::Unit(unit.tag), &unit.files, unit.size)?,
                 None => Attached::default(),
@@ -256,7 +293,7 @@ impl PsxStart {
             detached[slot] = found.detached;
             let image = found.memory.unwrap_or_else(|| unit.first.clone());
             let image = image.into_boxed_slice().try_into().ok();
-            *card = image.map(|image| (unit, image));
+            cards[slot] = image.map(|image| (unit, image));
         }
         let mut session = PsxSession::boot(
             self.firmware.profile,
@@ -323,6 +360,7 @@ pub(crate) mod tests {
             discs: Vec::new(),
             initial: 0,
             saves: None,
+            cards: [Choice::Default; 2],
         }
     }
 
@@ -393,7 +431,7 @@ pub(crate) mod tests {
         for (path, fill) in paths.iter().zip([0x11, 0x22]) {
             std::fs::write(path, vec![fill; CARD_LEN]).unwrap();
         }
-        check_cards(dir.path()).unwrap();
+        check_cards(dir.path(), &start.cards).unwrap();
         let console = start.open().unwrap();
         assert_eq!(
             [0, 1].map(|slot| console.session.card(slot).unwrap()[5]),
@@ -402,10 +440,43 @@ pub(crate) mod tests {
         drop(console);
         std::fs::write(&paths[1], [0; 3]).unwrap();
         for error in [
-            check_cards(dir.path()).unwrap_err(),
+            check_cards(dir.path(), &start.cards).unwrap_err(),
             start.open().err().unwrap(),
         ] {
             assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        }
+    }
+
+    #[test]
+    fn the_player_chooses_the_card_of_each_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = [0x5a; 16];
+        let name = card(0, id).unwrap().files.memory.unwrap();
+        std::fs::write(dir.path().join(name), vec![0x33; CARD_LEN]).unwrap();
+        let text = Choice::Unit(id).text();
+        let cards = chosen_cards(|key| match key {
+            "unit.card@2" => Some("none"),
+            "unit.card@3" => text.as_deref(),
+            _ => None,
+        });
+        let start = PsxStart {
+            saves: Some(dir.path().to_owned()),
+            cards: cards.unwrap(),
+            ..start()
+        };
+        assert_eq!(start.cards, [Choice::Empty, Choice::Unit(id)]);
+        let console = start.open().unwrap();
+        assert!(console.session.card(0).is_none());
+        assert_eq!(console.session.card(1).unwrap()[5], 0x33);
+        drop(console);
+
+        assert!(chosen_cards(|_| Some("other")).is_err());
+        let cards = [Choice::Unit(id); 2];
+        for error in [
+            check_cards(dir.path(), &cards).unwrap_err(),
+            PsxStart { cards, ..start }.open().err().unwrap(),
+        ] {
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         }
     }
 

@@ -17,7 +17,7 @@ use crate::{
     CommandError, Event, RuntimeSession,
     driver::{self, Opened, RETAIN, SaveRam},
     events::EventSender,
-    input::declared_devices,
+    input::{declared_devices, sees_picture},
     movie,
     save_media::{self, SaveMedia},
     session,
@@ -118,6 +118,12 @@ impl FieldSeat {
     pub(super) fn view(&mut self) -> View {
         let session = &mut *self.session;
         let devices = [session.port_one_device(), session.port_two_device()];
+        let declared = declared_devices(session.core().ports());
+        // The turn that needs the light may run while the session is busy, so
+        // the picture is copied. Few machines have a probe.
+        let picture = sees_picture(&declared)
+            .then(|| session.restored_picture().map(Into::into))
+            .flatten();
         View {
             field: self.field,
             cut: session.cut(),
@@ -126,7 +132,8 @@ impl FieldSeat {
             console: session.console_switches(),
             a7800: session.a7800_observed(),
             a8: session.a8_observed(),
-            declared: declared_devices(session.core().ports()),
+            declared,
+            picture,
         }
     }
 

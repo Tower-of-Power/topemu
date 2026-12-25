@@ -15,11 +15,13 @@
 //!    (U6), and all games share it.
 
 use std::{
-    fmt, io,
+    fmt::{self, Write as _},
+    io,
     num::NonZeroU64,
     path::{Path, PathBuf},
 };
 
+use sha1::Sha1;
 use sha2::{Digest as _, Sha256};
 use top_content::{
     firmware::{
@@ -29,7 +31,7 @@ use top_content::{
     n64::{DeclaredSave, Television, declared_save, in_console_order, television},
 };
 pub use top_core::n64::{Boot, LaunchError, Refusal, Standard};
-use top_core::n64::{CONTROLLER_PAK_BYTES, Cic, FlashModel, Launch, SaveKind};
+use top_core::n64::{CONTROLLER_PAK_BYTES, Cic, FlashModel, Launch, SaveKind, save_table};
 use top_host_api::{CoreSession, HostEvent, HostEventKind, SaveId, StateError, Time};
 use top_session::{
     n64::{Fitting, N64Boot, N64Session, PORTS, SAVES, card_medium, cartridge_medium},
@@ -95,14 +97,38 @@ pub fn resolve_boot<'a>(
     Ok((Boot::Rom(image), Some(path)))
 }
 
+/// Where a cartridge's [`SaveKind`] came from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SaveProvenance {
+    /// Chosen by the player through the `n64.save` option.
+    Override,
+    /// Declared in a homebrew cartridge header (`ED` marker).
+    HomebrewHeader,
+    /// Matched by SHA-1 in [`save_table`].
+    Table,
+    /// Neither declared nor present in [`save_table`]; defaults to
+    /// [`SaveKind::None`].
+    Unknown,
+}
+
+fn hex_sha1(digest: &[u8; 20]) -> String {
+    let mut out = String::with_capacity(40);
+    for byte in digest {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
 /// A cartridge with the console that it goes into.
 #[derive(Clone)]
 pub struct Cartridge {
     image: Box<[u8]>,
     /// Digest of the file.
     digest: [u8; 32],
-    /// The lockout chip. `None` finds it by the boot code. Only the tests set
-    /// one: their programs have no boot code of a cartridge.
+    /// SHA-1 digest of `image` in console byte order, for [`save_table`].
+    image_sha1: [u8; 20],
+    /// The lockout chip. `None` finds it by the boot code or [`save_table`].
+    /// Only the tests set one: their programs have no boot code of a cartridge.
     chip: Option<Cic>,
     fitting: Fitting,
 }
@@ -116,9 +142,12 @@ impl Cartridge {
         for (key, value) in options {
             fitting.set(key, value);
         }
+        let image = in_console_order(file);
+        let image_sha1 = Sha1::digest(&image).into();
         Self {
-            image: in_console_order(file),
+            image,
             digest: Sha256::digest(file).into(),
+            image_sha1,
             chip: None,
             fitting,
         }
@@ -136,20 +165,53 @@ impl Cartridge {
             })
     }
 
-    /// The save memory that the player chose, or the one that the header names.
-    /// Only homebrew does.
+    /// The save memory and where it came from: player override, homebrew
+    /// header, [`save_table`], or none if the cartridge is unknown.
+    #[must_use]
+    pub fn save_resolution(&self) -> (SaveKind, SaveProvenance) {
+        if let Some(save) = self.fitting.save {
+            return (save, SaveProvenance::Override);
+        }
+        if let Some(declared) = declared_save(&self.image) {
+            let save = match declared {
+                DeclaredSave::None => SaveKind::None,
+                DeclaredSave::Eeprom4k => SaveKind::Eeprom4k,
+                DeclaredSave::Eeprom16k => SaveKind::Eeprom16k,
+                DeclaredSave::Sram => SaveKind::Sram,
+                DeclaredSave::SramBanked => SaveKind::SramBanked,
+                DeclaredSave::Flash => SaveKind::Flash(FlashModel::default()),
+            };
+            return (save, SaveProvenance::HomebrewHeader);
+        }
+        if let Some(entry) = save_table::lookup(&self.image_sha1) {
+            return (entry.save, SaveProvenance::Table);
+        }
+        (SaveKind::None, SaveProvenance::Unknown)
+    }
+
+    /// The save memory that the player chose, the homebrew header names, or
+    /// [`save_table`] records. Unknown cartridges use [`SaveKind::None`].
     #[must_use]
     pub fn save(&self) -> SaveKind {
-        self.fitting
-            .save
-            .unwrap_or_else(|| match declared_save(&self.image) {
-                None | Some(DeclaredSave::None) => SaveKind::None,
-                Some(DeclaredSave::Eeprom4k) => SaveKind::Eeprom4k,
-                Some(DeclaredSave::Eeprom16k) => SaveKind::Eeprom16k,
-                Some(DeclaredSave::Sram) => SaveKind::Sram,
-                Some(DeclaredSave::SramBanked) => SaveKind::SramBanked,
-                Some(DeclaredSave::Flash) => SaveKind::Flash(FlashModel::default()),
-            })
+        self.save_resolution().0
+    }
+
+    /// Where [`Self::save`] came from.
+    #[must_use]
+    pub fn save_provenance(&self) -> SaveProvenance {
+        self.save_resolution().1
+    }
+
+    /// Message describing an unknown cartridge that fell back to
+    /// [`SaveKind::None`]. `None` when the save kind was determined.
+    #[must_use]
+    pub fn save_notice(&self) -> Option<String> {
+        (self.save_provenance() == SaveProvenance::Unknown).then(|| {
+            let sha1 = hex_sha1(&self.image_sha1);
+            format!(
+                "Nintendo 64 cartridge (SHA-1 {sha1}) is not in the save table; using no cartridge save memory."
+            )
+        })
     }
 
     /// The media that a start has, each with its files and its length.
@@ -251,11 +313,14 @@ impl N64Game {
             }
             detached.extend(found.detached.map(|why| (id, why)));
         }
+        let chip = cartridge
+            .chip
+            .or_else(|| save_table::boot_chip(&cartridge.image, &cartridge.image_sha1));
         let launch = Launch {
             standard: cartridge.standard(),
             expansion_pak: cartridge.fitting.expansion_pak,
             boot,
-            chip: cartridge.chip,
+            chip,
             save: cartridge.save(),
             cartridge: cartridge.image,
         };
@@ -405,13 +470,56 @@ pub(crate) mod tests {
             assert_eq!(Cartridge::new(&file, []).standard(), standard);
         }
         let mut file = file(b'E');
-        assert_eq!(Cartridge::new(&file, []).save(), SaveKind::None);
-        assert_eq!(Cartridge::new(&file, []).save_name(), None);
+        let unknown = Cartridge::new(&file, []);
+        assert_eq!(unknown.save(), SaveKind::None);
+        assert_eq!(unknown.save_provenance(), SaveProvenance::Unknown);
+        assert_eq!(unknown.save_name(), None);
+        let notice = unknown.save_notice().unwrap();
+        assert!(notice.contains("not in the save table"), "{notice}");
+        assert!(notice.contains(&hex_sha1(&unknown.image_sha1)), "{notice}");
+        // All three byte orders hash the normalised console-order image.
+        let mut pairs = file.clone();
+        for pair in pairs.chunks_exact_mut(2) {
+            pair.swap(0, 1);
+        }
+        let mut words = file.clone();
+        for word in words.chunks_exact_mut(4) {
+            word.reverse();
+        }
+        assert_eq!(Cartridge::new(&pairs, []).image_sha1, unknown.image_sha1);
+        assert_eq!(Cartridge::new(&words, []).image_sha1, unknown.image_sha1);
+
         file[0x3c..0x3e].copy_from_slice(b"ED");
         file[0x3f] = 0x30;
-        assert_eq!(Cartridge::new(&file, []).save(), SaveKind::Sram);
+        let homebrew = Cartridge::new(&file, []);
+        assert_eq!(
+            homebrew.save_resolution(),
+            (SaveKind::Sram, SaveProvenance::HomebrewHeader)
+        );
+        assert_eq!(homebrew.save_notice(), None);
         let chosen = Cartridge::new(&file, [(N64_SAVE_KEY, "eeprom-4k")]);
-        assert_eq!(chosen.save(), SaveKind::Eeprom4k);
+        assert_eq!(
+            chosen.save_resolution(),
+            (SaveKind::Eeprom4k, SaveProvenance::Override)
+        );
+        assert_eq!(chosen.save_notice(), None);
+
+        // Table hit uses the catalogue entry and honours player overrides.
+        let entry = save_table::ENTRIES
+            .iter()
+            .find(|entry| entry.save == SaveKind::Eeprom16k)
+            .expect("table contains a 16 Kbit EEPROM entry");
+        let base = self::file(b'E');
+        let mut known = Cartridge::new(&base, []);
+        known.image_sha1 = entry.sha1;
+        assert_eq!(known.save_resolution(), (entry.save, SaveProvenance::Table));
+        assert_eq!(known.save_notice(), None);
+        let mut overridden = Cartridge::new(&base, [(N64_SAVE_KEY, "sram")]);
+        overridden.image_sha1 = entry.sha1;
+        assert_eq!(
+            overridden.save_resolution(),
+            (SaveKind::Sram, SaveProvenance::Override)
+        );
     }
 
     #[test]

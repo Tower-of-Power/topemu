@@ -53,6 +53,9 @@ features or other packages than the shared test build compiles the shared
 crates again. Put a new test in the workspace, or run it from the archive that
 `build the tests` makes.
 
+A test is stopped after ten minutes. `.config/nextest.toml` lists the longest
+tests: they start first and have 30 minutes.
+
 ## Before you push
 
 Run `cargo fmt --all -- --check` and the focused tests that help you. The
