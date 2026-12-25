@@ -450,13 +450,13 @@ fn drawing() -> Box<[u8]> {
         &[right, 0, depth, 0x00FF_0000],
         &[right, height, depth, 0x00FF_0000],
     ];
-    let place = |base: u32| (0xA500_0000 + base..).step_by(4);
-    stores.extend(place(PARAMETERS).zip(plane.concat()));
+    let words_at = |base: u32| (0xA500_0000 + base..).step_by(4);
+    stores.extend(words_at(PARAMETERS).zip(plane.concat()));
     let tiles = (0..8).flat_map(|x| {
         let last = if x == 7 { LAST } else { 0 };
         [last | x << 2, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY]
     });
-    stores.extend(place(REGIONS).zip(tiles));
+    stores.extend(words_at(REGIONS).zip(tiles));
     stores.extend(
         [
             (0x008, 0),                  // SOFTRESET
