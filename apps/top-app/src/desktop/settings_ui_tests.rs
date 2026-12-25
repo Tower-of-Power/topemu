@@ -446,6 +446,8 @@ fn healthy_cartridge(family: top_content::Family) -> Option<(String, Vec<u8>)> {
         // Odyssey card has no file.
         Family::NeoGeo
         | Family::NeoGeoCd
+        | Family::Pcfx
+        | Family::Tdo
         | Family::Psx
         | Family::Atari8Bit
         | Family::Fds

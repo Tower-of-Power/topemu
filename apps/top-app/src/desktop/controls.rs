@@ -301,6 +301,8 @@ const fn input_layout(family: top_content::Family) -> Layout {
         | top_content::Family::Sc3000 => Layout::MasterSystem,
         top_content::Family::GameGear => Layout::GameGear,
         top_content::Family::NeoGeoCd => Layout::NeoGeoCd,
+        top_content::Family::Pcfx => Layout::PcFx,
+        top_content::Family::Tdo => Layout::Snes,
         top_content::Family::NeoGeo => Layout::NeoGeo,
         top_content::Family::Atari2600 => Layout::Atari2600,
         top_content::Family::Atari7800 => Layout::Atari7800,
