@@ -713,7 +713,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             gb_on_gba: staged.gb_on_gba(),
             a5200: staged
                 .a5200_jacks()
-                .map(|(profiles, _)| super::a5200::A5200Running {
+                .map(|profiles| super::a5200::A5200Running {
                     profiles,
                     labels: staged.a5200_labels(),
                 }),
@@ -878,10 +878,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             &self.config.settings,
             &staged.key,
         ));
-        if let Some((profiles, sticks)) = staged.a5200_jacks() {
-            input = input.with_a5200(profiles, sticks);
-        }
         if !staged.is_libretro() {
+            let family = staged.hardware_family();
+            input = input.declares(self.families.iter().any(|(listed, _)| *listed == family));
             input.set_discrete_board(matches!(
                 staged.family,
                 top_content::Family::Sc3000 | top_content::Family::Sg1000

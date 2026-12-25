@@ -11,7 +11,7 @@ use top_host_api::{
 };
 
 use super::{
-    GbLcdCorrection, GbMovieEntry, GbPalette, GbSession,
+    GbLcdCorrection, GbPalette, GbSession,
     video::{HEIGHT, PCM_RATE, WIDTH, ratio},
 };
 
@@ -81,7 +81,6 @@ impl CoreSession for GbSession {
             return self.set_option(key, value);
         }
         if matches!(event.kind, HostEventKind::GbCameraFrame { .. })
-            && self.movie.is_none()
             && self.system.gb_cart().config().mapper != top_core::gb::MapperKind::Camera
         {
             return Err(EventError::Unsupported);
@@ -91,13 +90,6 @@ impl CoreSession for GbSession {
             self.gate.check()?;
         }
         self.dispatch(at, &event.kind)?;
-        if let Some(movie) = &mut self.movie {
-            movie.entries.push(GbMovieEntry {
-                accepted_at,
-                at,
-                kind: event.kind,
-            });
-        }
         Ok(())
     }
 

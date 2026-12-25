@@ -36,6 +36,7 @@ use crate::{
     ngp_desktop, save_names, snes,
 };
 
+mod a5200;
 mod a8;
 mod channelf;
 mod coleco;
@@ -52,6 +53,7 @@ pub(crate) use vb::SAVES as VB_SAVES;
 
 /// The families that answer here. The others keep the mapping page they have.
 pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[
+    (Family::Atari5200, &a5200::Atari5200),
     (Family::Atari8Bit, &a8::Atari8Bit),
     (Family::Channelf, &channelf::Channelf),
     (Family::Coleco, &coleco::ColecoVision),

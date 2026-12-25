@@ -1,0 +1,104 @@
+# SPDX-License-Identifier: MPL-2.0
+# Project-authored synthetic 32/64-bit multiply/divide edge vectors (C-9, #3501).
+
+case mdl_mulu_narrow_fit
+group muldiv-l
+confidence official
+note M68000PM p.4-140
+kernel mul_l FFFFFFFF 00000001 u narrow 000F 00000000 FFFFFFFF 0008
+
+case mdl_mulu_narrow_ovf
+group muldiv-l
+confidence official
+note M68000PM p.4-140
+kernel mul_l 80000000 00000002 u narrow 000F 00000001 00000000 0006
+
+case mdl_mulu_wide_max
+group muldiv-l
+confidence official
+note M68000PM p.4-140
+kernel mul_l FFFFFFFF FFFFFFFF u wide 000F FFFFFFFE 00000001 0008
+
+case mdl_muls_narrow_ovf
+group muldiv-l
+confidence official
+note M68000PM p.4-137
+kernel mul_l 80000000 00000002 s narrow 000F FFFFFFFF 00000000 0006
+
+case mdl_muls_wide_neg
+group muldiv-l
+confidence official
+note M68000PM p.4-137
+kernel mul_l 80000000 00000002 s wide 000F FFFFFFFF 00000000 0008
+
+case mdl_muls_wide_min_min
+group muldiv-l
+confidence official
+note M68000PM p.4-137
+kernel mul_l 80000000 80000000 s wide 000F 40000000 00000000 0000
+
+case mdl_divu_narrow_drop_rem
+group muldiv-l
+confidence official
+note M68000PM p.4-98
+kernel div_l FFFFFFFF 00000007 00000003 u narrow drop 001F ok 00000002 00000000 0010
+
+case mdl_divul_narrow_keep_rem
+group muldiv-l
+confidence official
+note M68000PM p.4-98
+kernel div_l FFFFFFFF 00000007 00000003 u narrow keep 001F ok 00000002 00000001 0010
+
+case mdl_divu_wide_ok
+group muldiv-l
+confidence official
+note M68000PM p.4-98
+kernel div_l 00000001 00000001 00000002 u wide keep 001F ok 80000000 00000001 0018
+
+case mdl_divu_wide_ovf_zero_low
+group muldiv-l
+confidence single-source
+note WinUAE 07491870b61a 68020 profile
+kernel div_l 00000001 00000000 00000001 u wide keep 0011 ovf 0016
+
+case mdl_divu_wide_ovf_neg_low
+group muldiv-l
+confidence single-source
+note WinUAE 07491870b61a 68020 profile
+kernel div_l 00000001 80000000 00000001 u wide keep 0011 ovf 001A
+
+case mdl_divu_div0_zero_low
+group muldiv-l
+confidence single-source
+note WinUAE 07491870b61a 68020 profile
+kernel div_l FFFFFFFF 00000000 00000000 u wide keep 0019 div0 0016
+
+case mdl_divs_narrow_neg_rem
+group muldiv-l
+confidence official
+note M68000PM p.4-94
+kernel div_l 00000000 FFFFFFF9 00000003 s narrow keep 001F ok FFFFFFFE FFFFFFFF 0018
+
+case mdl_divs_narrow_ovf_min_neg_one
+group muldiv-l
+confidence single-source
+note WinUAE 07491870b61a 68020 profile
+kernel div_l 00000000 80000000 FFFFFFFF s narrow keep 0011 ovf 001A
+
+case mdl_divs_wide_ok
+group muldiv-l
+confidence official
+note M68000PM p.4-94
+kernel div_l FFFFFFFF FFFFFFFB 00000002 s wide keep 001F ok FFFFFFFE FFFFFFFF 0018
+
+case mdl_divs_wide_ovf_keeps_z
+group muldiv-l
+confidence single-source
+note WinUAE 07491870b61a 68020 profile; Z preserved per U-4913
+kernel div_l 00000000 80000000 00000001 s wide keep 001C ovf 0016
+
+case mdl_divs_div0_keeps_v
+group muldiv-l
+confidence single-source
+note WinUAE 07491870b61a 68020 profile
+kernel div_l FFFFFFFF 00000007 00000000 s narrow keep 0013 div0 0016

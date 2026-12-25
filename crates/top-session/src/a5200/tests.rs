@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use super::*;
-use top_core::a5200::{FIRST_FIELD_CUT, Model};
+use top_core::a5200::{Device, FIRST_FIELD_CUT, Model};
 use top_core::cartridge::a5200::{Scheme, resolve};
 use top_host_api::{FieldInfo, TrackballInput, a5200::ControllerInput};
 

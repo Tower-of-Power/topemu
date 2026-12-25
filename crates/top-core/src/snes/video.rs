@@ -448,14 +448,22 @@ impl SnesAvStage {
         writer.resume(self.video_prefix);
         let mut first_line_origin = self.first_line_origin;
         let outcome = if observer.is_noop_play()
-            && hooks.is_noop()
             && request.is_empty()
             && target != SnesTimebase::TERMINAL
             && sys.machine().can_run_play_fast()
         {
             let mut sink =
                 DirectVideoSink::new(&mut writer, &mut first_line_origin, cut_line_origin);
-            run_play_fast(sys, target, &mut sink, &mut self.pcm, &mut self.pcm_stereo)
+            // The hooks do not choose the loop: a measured field costs, and
+            // shows, what the player gets.
+            run_play_fast(
+                sys,
+                target,
+                &mut sink,
+                &mut self.pcm,
+                &mut self.pcm_stereo,
+                hooks,
+            )
         } else {
             let mut stage_obs = StageObserver {
                 inner: observer,

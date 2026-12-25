@@ -35,9 +35,16 @@
 //!    N [9], lines 1182–1210.)
 //! 8. The manual leaves aliased wide multiply destinations undefined.
 //!    The reference writes the high half last on its 68020 profile.
-//!    This kernel returns both halves with flags from the complete product
-//!    and leaves write order to the caller. (Medium, single source [9],
-//!    lines 1350–1362 and 1380–1392.)
+//!    [`mul_l`] returns both halves with flags from the complete product;
+//!    [`apply_mul_l`] writes the high half last when `high_reg == low_reg`.
+//!    (Medium, single source [9], lines 1350–1362 and 1380–1392.)
+//!
+//! # Known unknowns
+//!
+//! - `U-4913` (`docs/unknowns/U-4913-cd32-ec020-muldiv-undefined-flags.md`):
+//!   silicon `N`/`Z`/`V` values on word/long divide overflow and divide by
+//!   zero (including `Z` on signed 64-bit divide overflow) and aliased wide
+//!   `MULx.L` destination order.
 //!
 //! [2] Motorola, *M68000 Family Programmer's Reference Manual*, rev. 1.
 //! [9] `WinUAE`, `newcpu_common.cpp` at
@@ -132,6 +139,47 @@ pub fn mul_l(src: u32, dst: u32, signed: bool, wide: bool, ccr: u16) -> (u32, u3
         nz(u64::from(low), 1 << 31) | if fits { 0 } else { CCR_V }
     };
     (high, low, (ccr & CCR_X) | status)
+}
+
+/// Write a long-multiply result into `D0..D7`. Writes the low half first and,
+/// for wide forms, the high half last so the high half wins when
+/// `high_reg == low_reg` (quirk 8, `U-4913`).
+pub fn apply_mul_l(
+    regs: &mut [u32; 8],
+    high_reg: usize,
+    low_reg: usize,
+    high: u32,
+    low: u32,
+    wide: bool,
+) {
+    regs[low_reg] = low;
+    if wide {
+        regs[high_reg] = high;
+    }
+}
+
+/// Write a successful long-divide result into `D0..D7`. Writes the remainder
+/// first (when `keep_remainder` is set) and the quotient last so the quotient
+/// wins when `rem_reg == quot_reg` (quirk 2). Fault outcomes leave `regs`
+/// untouched.
+pub fn apply_div_l(
+    regs: &mut [u32; 8],
+    rem_reg: usize,
+    quot_reg: usize,
+    result: Div,
+    keep_remainder: bool,
+) {
+    if let Div::Ok {
+        quotient,
+        remainder,
+        ..
+    } = result
+    {
+        if keep_remainder {
+            regs[rem_reg] = remainder;
+        }
+        regs[quot_reg] = quotient;
+    }
 }
 
 /// Divide a 32-bit dividend by a 16-bit divisor. Use [`pack_div_w`] to pack
