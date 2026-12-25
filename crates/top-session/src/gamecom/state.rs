@@ -2,21 +2,25 @@
 //! Saved states, slots and rewind. A state file is the machine's own, with
 //! the label and thumbnail of a slot as session chunks.
 
-use alloc::{vec, vec::Vec};
+use alloc::{sync::Arc, vec, vec::Vec};
 
 use sha2::{Digest, Sha256};
-use top_core::gamecom::GamecomExt;
+use top_core::gamecom::{GamecomExt, Machine};
 use top_host_api::{StateContext, StateError};
 use top_state::file::{Directory, SessionChunk};
 
 use super::{GAMECOM_FIELD_TICKS, GamecomSession};
 use crate::{
     HostedRewindPicture, RewindCapture, RewindResult,
+    history::History,
+    hosted_rewind::StoredPicture,
     state::{encode_slot, file_error, positional_error, thumbnail},
 };
 
 /// Directory entries kept for session chunks.
 const SESSION_CHUNKS: usize = 8;
+
+pub(super) type Timeline = History<Machine, StoredPicture<()>>;
 
 impl GamecomSession {
     /// Whether a slot can name a picture at the current cut.
@@ -91,8 +95,8 @@ impl GamecomSession {
         if self.recording.is_some() || self.playback.is_some() {
             return Err(StateError::Refused);
         }
-        self.restore(context, bytes, None)?;
-        self.history.clear();
+        self.restore(context, bytes)?;
+        self.forget_rewind();
         Ok(())
     }
 
@@ -101,7 +105,6 @@ impl GamecomSession {
         &mut self,
         context: StateContext,
         bytes: &[u8],
-        picture: Option<&HostedRewindPicture>,
     ) -> Result<(), StateError> {
         let mut scratch = self.system.state_scratch();
         match context {
@@ -122,30 +125,53 @@ impl GamecomSession {
             }
             StateContext::SameInstanceManaged => return Err(StateError::Unsupported),
         }
+        self.restored(None);
+        Ok(())
+    }
+
+    /// Picture and sound follow a machine that is at another cut.
+    fn restored(&mut self, picture: Option<&HostedRewindPicture>) {
         let registers = &self.system.machine().board().memory.registers;
         self.audio
             .restore(self.system.cut().edge, registers.sound.output());
         self.video.restore(picture);
-        Ok(())
     }
 
-    /// Sets the largest number of bytes and of frames kept for rewind.
+    pub(super) fn forget_rewind(&mut self) {
+        if let Some(history) = &mut self.history {
+            history.forget();
+        }
+    }
+
+    /// Sets the largest number of bytes and of frames kept for rewind, and
+    /// keeps the history that fits. Refuses limits that cannot hold one state.
     pub fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
-        self.history.configure(bytes, fields)
+        if fields == 0 || self.system.gamecom_positional_len() >= bytes {
+            self.history = None;
+            return false;
+        }
+        if let Some(history) = &mut self.history {
+            history.set_limits(bytes, fields);
+        } else {
+            self.history = Some(History::new(&self.system, bytes, fields));
+        }
+        true
     }
 
     pub fn disable_rewind(&mut self) {
-        self.history.disable();
+        self.history = None;
     }
 
     #[must_use]
     pub fn rewind_available(&self) -> usize {
-        self.history.available(self.cut())
+        let history = self.history.as_ref();
+        history.map_or(0, |history| history.available(self.cut()))
     }
 
     #[must_use]
     pub fn rewind_storage(&self) -> (usize, usize, bool) {
-        self.history.usage()
+        let history = self.history.as_ref();
+        history.map_or((0, 0, false), History::usage)
     }
 
     /// Keeps the current cut and gives a job that makes it smaller.
@@ -156,15 +182,18 @@ impl GamecomSession {
         if !self.slot_ready() || self.recording.is_some() || self.playback.is_some() {
             return Ok(None);
         }
-        let mut image = self.history.image_buffer();
-        self.image(&mut image)?;
-        Ok(self
-            .history
-            .capture_image(self.cut(), image, Some(self.video.store())))
+        let cut = self.cut();
+        let history = self.history.as_mut();
+        let Some(history) = history.filter(|history| !history.ends_at(cut)) else {
+            return Ok(None);
+        };
+        let picture = StoredPicture::new(Arc::new(self.video.store()), ());
+        history.capture(&mut self.system, Some(Arc::new(picture)))
     }
 
     pub fn accept_rewind(&mut self, result: RewindResult) -> bool {
-        self.history.accept(result)
+        let history = self.history.as_mut();
+        history.is_some_and(|history| history.accept(result))
     }
 
     /// Goes back to an earlier frame.
@@ -175,7 +204,11 @@ impl GamecomSession {
         if self.recording.is_some() || self.playback.is_some() {
             return Err(StateError::Refused);
         }
-        let (_, image, picture) = self.history.rewind(self.cut(), fields)?;
-        self.restore(StateContext::SameBinary, &image, picture.as_ref())
+        let history = self.history.as_mut().ok_or(StateError::Invalid)?;
+        let stored = history.rewind(&mut self.system, fields)?;
+        // A damaged picture loses only itself: the machine is right.
+        let picture = stored.and_then(|stored| stored.pixels().ok());
+        self.restored(picture.as_deref());
+        Ok(())
     }
 }

@@ -11,12 +11,12 @@ filed_from: "[Nintendo 64 board specification](../../crates/top-n64/src/lib.rs) 
 
 ## What is known
 
-The documentation read mentions an NTSC and a PAL boot ROM and says the region is fixed in it. It does not mention MPAL consoles.
+The documentation read mentions an NTSC and a PAL boot ROM and says the region is fixed in it. It does not mention MPAL consoles. Two catalogues of dumps, read 2026-12-24, list a third image of 1,984 bytes for Brazil with the SHA-1 `a749c815e858a2487f4105022d23e7001ee6f0ec` (`reference`).
 
 ## Current code path
 
-`top-n64` defines the MPAL video clock and no firmware entry.
+`crates/top-content/src/firmware/n64.rs` has a slot for that image. An MPAL console starts from it when the player has it, and from the direct boot state otherwise.
 
 ## How to settle
 
-Ticket R-SPEC-PIF; a hash is recorded only from a dump.
+Hash a dump from an MPAL console.

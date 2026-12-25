@@ -308,10 +308,14 @@ keyboard (network disk only: defer). Four ports.
 
 | Image | Size | Required | SHA-1 | Confidence |
 |---|---|---|---|---|
-| PIF ROM, NTSC | 1984 bytes | yes for Exact | `9174eadc0f0ea2654c95fd941406ab46b9dc9bdd` | hash `doc-recalled`, **unverified until a dump is hashed** |
-| PIF ROM, PAL | 1984 bytes | yes for Exact, PAL | `46cae59d31f9298b93f3380879454fcef54ee6cc` | same |
-| PIF ROM, MPAL | 1984 bytes | for MPAL consoles | not known in this session | `open` |
+| PIF ROM, NTSC | 1984 bytes | yes for Exact | `b7a0070cbe4b9bcaa08ec0b76b8c4955b2ae535a` | hash `reference`: two catalogues agree (read 2026-12-24), **no dump hashed here** |
+| PIF ROM, PAL | 1984 bytes | yes for Exact, PAL | `15c23c3b671a8828302603f30c81d464b24a7fb1` | same |
+| PIF ROM, MPAL | 1984 bytes | yes for Exact, MPAL | `a749c815e858a2487f4105022d23e7001ee6f0ec` | same |
 | 64DD ROM, Japan retail | 4 MiB | only with the 64DD | `bf861922dcb78c316360e3e742f4f70ff63c9bc3` | hash `doc-recalled`, **unverified** |
+
+Emulators also use files of 2,048 bytes that hold the PIF RAM behind the ROM.
+Their hashes are different (`9174eadc…` for NTSC and `46cae59d…` for PAL, which
+an earlier version of this table gave for the ROM alone).
 
 The project's firmware pool has no Nintendo 64 image today, so none of these
 hashes could be checked. No free replacement of the PIF ROM is known to the
