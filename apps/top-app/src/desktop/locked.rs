@@ -1105,6 +1105,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             (Some(Asked::Clock), Err(BenchCommandError::Clock(seat, _))) => {
                 self.clocks_apart(seat);
             }
+            (Some(Asked::Clock), Ok(_)) => self.clocks.due = None,
             (_, Err(error)) => self.report(failed(format!("{error:?}"))),
             (_, Ok(_)) => {}
         }

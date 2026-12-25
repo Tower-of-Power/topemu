@@ -41,7 +41,7 @@ fn the_same_clock_reaches_both_games_and_waits_for_both() {
     let pump = |app: &mut Desktop| {
         app.refresh_game();
         app.refresh_compare();
-        app.poll_clocks();
+        events(app);
     };
     let send = |app: &mut Desktop, command| {
         app.bench_command(command, SlotNumber::default()).unwrap();

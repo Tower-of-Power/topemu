@@ -26,7 +26,7 @@ pub(super) struct Clocks {
     /// `None` until the running game answered.
     pub rows: Option<Vec<ClockReading>>,
     /// When to ask again. `None` asks at once.
-    due: Option<Duration>,
+    pub(super) due: Option<Duration>,
     /// The rows are other ones since the last poll: the window needs a new frame.
     changed: bool,
     /// What the player was not told yet.
