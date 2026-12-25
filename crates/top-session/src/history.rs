@@ -153,7 +153,9 @@ pub(crate) struct History<S: Stateful, P = SealedPicture> {
 
 /// The slot from which a run that stops goes back to its start (ADR-0071 §3.3).
 /// A confirmed run uses the mirror, which already holds nearly all of it. A
-/// hidden run, or one without rewind, needs a slot of its own.
+/// hidden run, or one without rewind, needs a slot of its own. That one stays
+/// for the next hidden run: a new one would copy the whole machine again. The
+/// session drops it when rewind or run-ahead changes.
 pub(crate) fn recovery_point<'a, C: Composition, P: RewindPicture>(
     history: &'a mut Option<History<C::Machine, P>>,
     own: &'a mut Option<Box<Slot<C::Machine>>>,
@@ -161,10 +163,7 @@ pub(crate) fn recovery_point<'a, C: Composition, P: RewindPicture>(
     confirmed: bool,
 ) -> &'a mut Slot<C::Machine> {
     match history {
-        Some(history) if confirmed => {
-            *own = None;
-            history.recovery()
-        }
+        Some(history) if confirmed => history.recovery(),
         _ => own.get_or_insert_with(|| Box::new(system.slot())),
     }
 }

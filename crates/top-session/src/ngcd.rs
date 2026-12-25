@@ -276,7 +276,7 @@ pub struct NgcdSession {
     pub(crate) system: System<Ngcd>,
     pub(crate) states: Box<state::States>,
     /// The recovery point of a run that cannot use the mirror of the history.
-    recovery: Option<Box<Slot<NgcdMachine>>>,
+    pub(crate) recovery: Option<Box<Slot<NgcdMachine>>>,
     /// Endpoint check for an armed run, allocated on the first one.
     endpoint: Option<Box<Slot<NgcdMachine>>>,
     pub(crate) debug: NeoDebugger,
@@ -720,6 +720,7 @@ impl NgcdSession {
             return;
         }
         self.run_ahead = depth;
+        self.recovery = None;
         if depth.is_none() {
             self.prediction = None;
         }
