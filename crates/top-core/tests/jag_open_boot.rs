@@ -290,7 +290,7 @@ fn open_boot_start_screen_savestate_restores_and_reaches_cartridge() {
         let mut slot = saving.slot();
         saving.save(&mut slot).unwrap();
         let mut tools = saving.jag_file_tools().unwrap();
-        let mut file = vec![0; tools.buffer_len()];
+        let mut file = vec![0; tools.bound];
         let len = saving.jag_save_file(&mut file, &mut tools).unwrap();
 
         // Slot restore into a fresh machine reaches the same hand-over state.
