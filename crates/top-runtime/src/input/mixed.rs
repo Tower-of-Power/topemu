@@ -61,13 +61,12 @@ const fn port_of(kind: &HostEventKind) -> Option<u32> {
         | HostEventKind::JagTapSocket { port, .. }
         | HostEventKind::JagTapKeypad { port, .. } => Some(*port),
         HostEventKind::Atari5200(input) => Some(input.port as u32),
-        HostEventKind::Atari8Bit(input) => match input {
+        HostEventKind::Atari8Bit(
             a8::Input::Paddles(a8::PaddleInput { port, .. })
             | a8::Input::Joystick(a8::JoystickInput { port, .. })
             | a8::Input::LightGun(a8::LightGunInput { port, .. })
-            | a8::Input::Attach { port, .. } => Some(*port as u32),
-            _ => None,
-        },
+            | a8::Input::Attach { port, .. },
+        ) => Some(*port as u32),
         _ => None,
     }
 }
