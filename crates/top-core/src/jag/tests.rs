@@ -1138,15 +1138,15 @@ fn gamedrive_files_firmware() -> Firmware {
         code.extend_from_slice(&value.to_be_bytes());
         code.extend_from_slice(&addr.to_be_bytes());
     };
-    let move_d0 = |code: &mut Vec<u8>, value: u32| {
+    let set_arg0 = |code: &mut Vec<u8>, value: u32| {
         code.extend_from_slice(&[0x20, 0x3c]); // MOVE.L #value,D0
         code.extend_from_slice(&value.to_be_bytes());
     };
-    let move_d1 = |code: &mut Vec<u8>, value: u32| {
+    let set_count = |code: &mut Vec<u8>, value: u32| {
         code.extend_from_slice(&[0x22, 0x3c]); // MOVE.L #value,D1
         code.extend_from_slice(&value.to_be_bytes());
     };
-    let move_a0 = |code: &mut Vec<u8>, value: u32| {
+    let set_ptr = |code: &mut Vec<u8>, value: u32| {
         code.extend_from_slice(&[0x20, 0x7c]); // MOVEA.L #value,A0
         code.extend_from_slice(&value.to_be_bytes());
     };
@@ -1163,40 +1163,40 @@ fn gamedrive_files_firmware() -> Firmware {
     let mut code = Vec::new();
     store(&mut code, 0x00f0_0000, 0x001b);
     store(&mut code, 0x00f0_0002, 0x100c);
-    move_a0(&mut code, 0x00e0_0800);
+    set_ptr(&mut code, 0x00e0_0800);
     jsr_gdbios(&mut code, 26);
     jsr_gdbios(&mut code, 9);
     code.extend_from_slice(&[0x23, 0xc0, 0x00, 0x00, 0x10, 0x00]); // MOVE.L D0,$1000
-    move_a0(&mut code, 0x00e0_0810);
-    move_d0(&mut code, 1);
+    set_ptr(&mut code, 0x00e0_0810);
+    set_arg0(&mut code, 1);
     jsr_gdbios(&mut code, 10);
     code.extend_from_slice(&[0x24, 0x00]); // MOVE.L D0,D2
     code.extend_from_slice(&[0x20, 0x02]); // MOVE.L D2,D0
-    move_a0(&mut code, 0x0000_1010);
-    move_d1(&mut code, 4);
+    set_ptr(&mut code, 0x0000_1010);
+    set_count(&mut code, 4);
     jsr_gdbios(&mut code, 13);
     code.extend_from_slice(&[0x20, 0x02]); // MOVE.L D2,D0
     jsr_gdbios(&mut code, 11);
-    move_a0(&mut code, 0x00e0_0820);
-    move_d0(&mut code, 0x0a);
+    set_ptr(&mut code, 0x00e0_0820);
+    set_arg0(&mut code, 0x0a);
     jsr_gdbios(&mut code, 10);
     code.extend_from_slice(&[0x24, 0x00]); // MOVE.L D0,D2
     code.extend_from_slice(&[0x20, 0x02]); // MOVE.L D2,D0
-    move_a0(&mut code, 0x00e0_0830);
-    move_d1(&mut code, 4);
+    set_ptr(&mut code, 0x00e0_0830);
+    set_count(&mut code, 4);
     jsr_gdbios(&mut code, 14);
     code.extend_from_slice(&[0x20, 0x02]); // MOVE.L D2,D0
     jsr_gdbios(&mut code, 11);
-    move_a0(&mut code, 0x00e0_0820);
-    move_d0(&mut code, 1);
+    set_ptr(&mut code, 0x00e0_0820);
+    set_arg0(&mut code, 1);
     jsr_gdbios(&mut code, 10);
     code.extend_from_slice(&[0x24, 0x00]); // MOVE.L D0,D2
     code.extend_from_slice(&[0x20, 0x02]); // MOVE.L D2,D0
-    move_d1(&mut code, 1);
+    set_count(&mut code, 1);
     jsr_gdbios(&mut code, 12);
     code.extend_from_slice(&[0x20, 0x02]); // MOVE.L D2,D0
-    move_a0(&mut code, 0x0000_1014);
-    move_d1(&mut code, 3);
+    set_ptr(&mut code, 0x0000_1014);
+    set_count(&mut code, 3);
     jsr_gdbios(&mut code, 13);
     code.extend_from_slice(&[0x20, 0x02]); // MOVE.L D2,D0
     jsr_gdbios(&mut code, 11);
