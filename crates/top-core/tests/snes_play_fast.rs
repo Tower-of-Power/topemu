@@ -4,10 +4,14 @@
 //! an armed external latch takes the reference loop either way; there the pair
 //! compares a quiet run, which skips the per-edge observer hooks, with one that
 //! calls them.
+//!
+//! Every second field of the fast console carries profiling hooks, as a field
+//! that the performance panel samples does.
 
 use core::{cell::Cell, num::NonZeroU64};
 use top_core::{
     System,
+    profile::{Hooks, Stage},
     snes::{
         Board, BootMode, BusBeat, DebugObserver, DebugRequest, IplRequest, NecBoardSpec, NecBusMap,
         NecChip, NecDataEncoding, NecFirmwareInput, NecProgramEncoding, Snes, SnesAvStage,
@@ -30,6 +34,21 @@ const LOROM: Mapper = Mapper::LoRom {
 struct ForceSlow;
 
 impl DebugObserver for ForceSlow {}
+
+/// Counts the work of one field, by stage.
+#[derive(Clone, Copy)]
+struct Work<'a>(&'a [Cell<u64>; Stage::ALL.len()]);
+
+impl Hooks for Work<'_> {
+    type Guard = ();
+
+    fn scope(self, _: Stage) {}
+
+    fn work(self, stage: Stage, count: u64) {
+        let total = &self.0[stage as usize];
+        total.set(total.get() + count);
+    }
+}
 
 fn positional_bytes(sys: &System<Snes>) -> Vec<u8> {
     let mut scratch = sys.state_scratch();
@@ -195,14 +214,22 @@ fn assert_systems_match(fast_sys: &mut System<Snes>, slow_sys: &mut System<Snes>
     let mut slow_obs = ForceSlow;
 
     for idx in 0..fields {
-        assert!(matches!(
-            fast_stage.run_field(fast_sys, DebugRequest::default(), &mut ()),
-            StopOutcome::Reached(_)
-        ));
-        assert!(matches!(
-            slow_stage.run_field(slow_sys, DebugRequest::default(), &mut slow_obs),
-            StopOutcome::Reached(_)
-        ));
+        let request = DebugRequest::default;
+        let [fast_work, slow_work] =
+            core::array::from_fn(|_| core::array::from_fn(|_| Cell::new(0)));
+        let fast_run = if idx % 2 == 0 {
+            fast_stage.run_field_with_hooks(fast_sys, request(), &mut (), Work(&fast_work))
+        } else {
+            fast_stage.run_field(fast_sys, request(), &mut ())
+        };
+        assert!(matches!(fast_run, StopOutcome::Reached(_)));
+        let slow_run =
+            slow_stage.run_field_with_hooks(slow_sys, request(), &mut slow_obs, Work(&slow_work));
+        assert!(matches!(slow_run, StopOutcome::Reached(_)));
+        if idx % 2 == 0 {
+            assert_eq!(fast_work, slow_work, "field {idx} work");
+            assert!(fast_work[Stage::SnesPpu as usize].get() > 0);
+        }
         let fast_pub = fast_stage.finish(fast_sys).unwrap();
         let slow_pub = slow_stage.finish(slow_sys).unwrap();
         assert_eq!(fast_pub.video.info, slow_pub.video.info, "field {idx} info");

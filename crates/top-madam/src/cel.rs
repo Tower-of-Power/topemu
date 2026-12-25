@@ -62,6 +62,12 @@ use crate::state::{
 };
 use crate::{RamAddress, RamLayout};
 
+mod run;
+#[cfg(test)]
+mod shortcut_tests;
+
+pub use run::{CelRun, CelWindow};
+
 /// `PRIV` (`0x0024`) bit 5: CEL address range fault.
 pub const PRIV_CEL_RANGE: u32 = 1 << 5;
 /// `PRIV` (`0x0024`) bit 6: CEL address arithmetic fault (reserved; not yet raised in CEL1).
@@ -1336,7 +1342,8 @@ impl Madam {
         }
 
         if self.advance_active_quad_to_next_pixel() {
-            return self.stage_current_quad_pixel(at, bus_period);
+            let decoded = self.decode_sample_raw(self.state.cel_cur_pixel);
+            return self.stage_current_quad_pixel(decoded, at, bus_period);
         }
         if self.state.cel_src_y >= total_rows {
             self.enter_end_ccb(at);
@@ -1550,12 +1557,12 @@ impl Madam {
     }
 
     fn process_decoded_sample(&mut self, raw: u16, at: u64, bus_period: u64) -> bool {
-        if self.decode_sample(raw).is_none() {
+        let Some(decoded) = self.decode_sample(raw) else {
             // Decoded RGB zero with BGND clear: transparent pixel (spec note 10).
             self.advance_source_sample();
             self.charge_pipeline(at, bus_period, CEL_TRANSPARENT_B_TICKS);
             return false;
-        }
+        };
 
         let corners = self.sample_corners();
         let (clip_x, clip_y) = self.clip_bounds();
@@ -1581,7 +1588,7 @@ impl Madam {
         }
 
         self.state.cel_cur_pixel = raw;
-        self.begin_sample_quad(corners, clip_x, clip_y, at, bus_period)
+        self.begin_sample_quad(decoded, corners, (clip_x, clip_y), at, bus_period)
     }
 
     fn is_cel_super_clipped(&self) -> bool {
@@ -1637,12 +1644,13 @@ impl Madam {
 
     fn begin_sample_quad(
         &mut self,
+        decoded: DecodedPixel,
         corners: [(i64, i64); 4],
-        clip_x: u16,
-        clip_y: u16,
+        (clip_x, clip_y): (u16, u16),
         at: u64,
         bus_period: u64,
     ) -> bool {
+        self.shape_moved = false;
         if (self.state.cel_flags & ccb_flags::MARIA) != 0 {
             let px = corners[0].0 >> 20;
             let py = corners[0].1 >> 20;
@@ -1654,7 +1662,7 @@ impl Madam {
                 self.state.cel_quad_x = x;
                 self.state.cel_quad_x_end = x + 1;
                 self.state.cel_rendered_any = true;
-                return self.stage_current_quad_pixel(at, bus_period);
+                return self.stage_current_quad_pixel(decoded, at, bus_period);
             }
             self.advance_source_sample();
             self.charge_pipeline(at, bus_period, CEL_CLIPPED_B_TICKS);
@@ -1694,7 +1702,7 @@ impl Madam {
                 return false;
             }
             self.state.cel_rendered_any = true;
-            self.stage_current_quad_pixel(at, bus_period)
+            self.stage_current_quad_pixel(decoded, at, bus_period)
         } else {
             self.advance_source_sample();
             self.charge_pipeline(at, bus_period, CEL_CLIPPED_B_TICKS);
@@ -1711,7 +1719,7 @@ impl Madam {
         }
         let corners = self.sample_corners();
         let (clip_x, _) = self.clip_bounds();
-        if (self.state.cel_flags & ccb_flags::MARIA) == 0 {
+        if (self.state.cel_flags & ccb_flags::MARIA) == 0 && self.may_have_second_span(corners) {
             if let Some((x_lo, x_hi, _)) = scanline_next_span(
                 corners,
                 i64::from(self.state.cel_quad_y),
@@ -1800,7 +1808,12 @@ impl Madam {
         true
     }
 
-    fn stage_current_quad_pixel(&mut self, at: u64, bus_period: u64) -> bool {
+    fn stage_current_quad_pixel(
+        &mut self,
+        decoded: DecodedPixel,
+        at: u64,
+        bus_period: u64,
+    ) -> bool {
         let write_phys = self.current_fb_write_addr();
         if self.ram_layout().decode(write_phys).is_none() {
             self.record_priv_fault(PRIV_CEL_RANGE);
@@ -1809,7 +1822,6 @@ impl Madam {
             return false;
         }
 
-        let decoded = self.decode_sample_raw(self.state.cel_cur_pixel);
         if pixc_needs_fb(self.state.cel_flags, self.state.ppmpc, decoded.pos_v) {
             let read_phys = self.current_fb_read_addr();
             if self.ram_layout().decode(read_phys).is_none() {
@@ -1833,8 +1845,7 @@ impl Madam {
         if effect == u64::MAX {
             return false;
         }
-        let origin = self.sample_corners()[0];
-        let out_pixel = self.evaluate_pixc(decoded, None, origin);
+        let out_pixel = self.evaluate_pixc(decoded, None);
         self.state.cel_rmw_state = CelRmwState::None;
         self.state.cel_pending_addr = write_phys & CEL_HALFWORD_MASK;
         self.state.cel_pending_pixel = out_pixel;
@@ -1847,8 +1858,7 @@ impl Madam {
         let fb_pixel = read_ram_halfword(addr, ram);
         let fb_raw = fb_pixel.unwrap_or(0);
         let decoded = self.decode_sample_raw(self.state.cel_cur_pixel);
-        let origin = self.sample_corners()[0];
-        let out_pixel = self.evaluate_pixc(decoded, Some(fb_raw), origin);
+        let out_pixel = self.evaluate_pixc(decoded, Some(fb_raw));
 
         self.state.cel_burst_count = self
             .state
@@ -1924,14 +1934,16 @@ impl Madam {
         if self.state.cel_quad_x >= self.state.cel_quad_x_end {
             let has_more_on_row = (self.state.cel_flags & ccb_flags::MARIA) == 0 && {
                 let (clip_x, _) = self.clip_bounds();
-                scanline_next_span(
-                    self.sample_corners(),
-                    i64::from(self.state.cel_quad_y),
-                    self.state.cel_quad_x_end,
-                    clip_x,
-                    self.state.cel_flags,
-                )
-                .is_some()
+                let corners = self.sample_corners();
+                self.may_have_second_span(corners)
+                    && scanline_next_span(
+                        corners,
+                        i64::from(self.state.cel_quad_y),
+                        self.state.cel_quad_x_end,
+                        clip_x,
+                        self.state.cel_flags,
+                    )
+                    .is_some()
             };
             if !has_more_on_row
                 && self.state.cel_quad_y.saturating_add(1) >= self.state.cel_quad_y_end
@@ -2059,6 +2071,21 @@ impl Madam {
         (
             u16::from_le_bytes([clip_x[0], clip_x[1]]),
             u16::from_le_bytes([clip_y[0], clip_y[1]]),
+        )
+    }
+
+    /// Whether the current scanline can hold a span past the one just drawn.
+    /// Two edges make one span, unless the CPU has moved them meanwhile.
+    fn may_have_second_span(&self, corners: [(i64, i64); 4]) -> bool {
+        self.shape_moved || crosses_twice(corners, self.state.cel_quad_y)
+    }
+
+    /// The first of [`Self::sample_corners`].
+    fn sample_origin(&self) -> (i64, i64) {
+        let col = i64::from(self.state.cel_src_x);
+        (
+            self.state.cel_row_ox + col * self.state.cel_row_dx,
+            self.state.cel_row_oy + col * self.state.cel_row_dy,
         )
     }
 
@@ -2227,12 +2254,7 @@ impl Madam {
 
     /// Evaluates the full MADAM PIXC pixel processor across R/G/B channels and
     /// routes corner/PLUT/`CFBDSUB` subposition bits (`lib.rs` notes 7–8, `U-1031`).
-    fn evaluate_pixc(
-        &self,
-        mut decoded: DecodedPixel,
-        fb_raw: Option<u16>,
-        origin: (i64, i64),
-    ) -> u16 {
+    fn evaluate_pixc(&self, mut decoded: DecodedPixel, fb_raw: Option<u16>) -> u16 {
         let flags = self.state.cel_flags;
         let sel = if flags & ccb_flags::PACKED != 0 {
             (self.state.cel_ctl0 >> cel_ctl0::IPNLSB_SHIFT) & 3
@@ -2251,11 +2273,16 @@ impl Madam {
             _ => 1,
         };
         let pixc = select_pixc_half(self.state.ppmpc, p_bit);
-        let (fb_r, fb_g, fb_b) = self.decode_fb_pixel(fb_word);
-
-        let out_r = eval_pixc_channel(decoded.r, fb_r, decoded.amv[0], pixc, flags);
-        let out_g = eval_pixc_channel(decoded.g, fb_g, decoded.amv[1], pixc, flags);
-        let out_b = eval_pixc_channel(decoded.b, fb_b, decoded.amv[2], pixc, flags);
+        let (out_r, out_g, out_b) = if pixc_copies_source(pixc) {
+            (decoded.r, decoded.g, decoded.b)
+        } else {
+            let (fb_r, fb_g, fb_b) = self.decode_fb_pixel(fb_word);
+            (
+                eval_pixc_channel(decoded.r, fb_r, decoded.amv[0], pixc, flags),
+                eval_pixc_channel(decoded.g, fb_g, decoded.amv[1], pixc, flags),
+                eval_pixc_channel(decoded.b, fb_b, decoded.amv[2], pixc, flags),
+            )
+        };
 
         let fb_sub = (self.state.cel_ctl0 & cel_ctl0::CFBDSUB) != 0 && pixc_half_reads_fb(pixc);
         let (pos_v, pos_h) = if fb_sub {
@@ -2263,6 +2290,7 @@ impl Madam {
         } else if (flags & ccb_flags::PLUTPOS) != 0 {
             (decoded.pos_v, decoded.pos_h)
         } else {
+            let origin = self.sample_origin();
             (
                 u16::from(((origin.1 >> 19) & 1) != 0),
                 u16::from(((origin.0 >> 19) & 1) != 0),
@@ -2410,6 +2438,14 @@ const fn pixc_half_reads_fb(pixc: u16) -> bool {
     let primary_sel = (pixc >> 15) & 1;
     let second_sel = (pixc >> 6) & 3;
     primary_sel == 1 || second_sel == 2
+}
+
+/// Whether this half passes the source through: a constant factor that its own
+/// divider cancels, a zero second operand and no halving. `USEAV` and `PXOR`
+/// change nothing then, because both only act on that operand or on a carry.
+const fn pixc_copies_source(pixc: u16) -> bool {
+    // 1S, MS, 2S and 2D clear; MF + 1 and the divider are 8/8, 4/4 or 2/2.
+    pixc & 0xE0C1 == 0 && matches!((pixc >> 8) & 0x1F, 0b1_1111 | 0b0_1110 | 0b0_0101)
 }
 
 fn pixc_needs_fb(flags: u32, ppmpc: u32, decoded_p: u16) -> bool {
@@ -2589,6 +2625,14 @@ fn clockwise_rectangle([a, b, c, d]: [(i64, i64); 4]) -> bool {
     a.0 == d.0 && b.0 == c.0 && a.1 == b.1 && d.1 == c.1 && a.0 < b.0 && a.1 < d.1
 }
 
+/// Whether all four edges cross scanline `y`, so that it can hold a second
+/// span. An edge crosses when only one of its ends is at or above the line.
+fn crosses_twice(corners: [(i64, i64); 4], y: u16) -> bool {
+    let y_fp = i64::from(y) << 20;
+    let above = corners.map(|corner| corner.1 <= y_fp);
+    above[0] != above[1] && above[1] != above[2] && above[2] != above[3]
+}
+
 /// Computes the next half-open clipped horizontal pixel run `[x_lo, x_hi)` with
 /// `x_lo >= min_x` on scanline `y` directly in Q16.20 fixed-point precision.
 ///
@@ -2644,10 +2688,14 @@ fn scanline_next_span(
         let x_fp = if top.0 == bot.0 || y_fp == top.1 {
             top.0
         } else {
-            let dy = i128::from(bot.1 - top.1);
-            let dx = i128::from(bot.0 - top.0);
-            let step = (i128::from(y_fp - top.1) * dx).div_euclid(dy);
-            top.0.saturating_add(i64::try_from(step).unwrap_or(0))
+            let (dx, dy) = (bot.0 - top.0, bot.1 - top.1);
+            let step = if let Some(product) = (y_fp - top.1).checked_mul(dx) {
+                product.div_euclid(dy)
+            } else {
+                let product = i128::from(y_fp - top.1) * i128::from(dx);
+                i64::try_from(product.div_euclid(i128::from(dy))).unwrap_or(0)
+            };
+            top.0.saturating_add(step)
         };
         crossings[count] = EdgeCrossing { x_fp, going_down };
         count += 1;

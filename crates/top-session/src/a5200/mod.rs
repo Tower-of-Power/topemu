@@ -7,16 +7,16 @@ use top_core::{
     Inspect, Play, ProbeEvent, Scratch, Slot, System, TableKind,
     a5200::{
         A5200, A5200ArmedOutput, A5200Field, A5200FileTools, COLOUR_TICKS, Config, Controller,
-        Device, Error, FirmwareRole, Input, Machine, TICKS_PER_SECOND, prelude::*,
+        Error, FirmwareRole, Input, Machine, TICKS_PER_SECOND, prelude::*,
     },
     av,
     cartridge::a5200::{Provenance, Resolution},
 };
 use top_host_api::{
-    AddressSpace, AvInfo, ControlError, CoreInfo, CoreSession, DebugError, EventError,
-    ExecutionPhase, FrameOutputs, FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap,
-    Level, MediaControl, MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet,
-    PcmBatch, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps,
+    AddressSpace, AvInfo, CoreInfo, CoreSession, DebugError, EventError, ExecutionPhase,
+    FrameOutputs, FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
+    MediaControl, MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, PcmBatch,
+    PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps,
     StateContext, StateError, StateSink, StateSource, StateToken, StopReason, Time, VideoOut,
 };
 
@@ -29,6 +29,7 @@ use present::Picture;
 pub(crate) use present::colour;
 pub(crate) use present::{matrix, signal, uncorrected};
 
+mod controls;
 mod debug;
 pub(crate) mod display_list;
 pub(crate) mod dma;
@@ -47,6 +48,7 @@ mod symbols;
 #[cfg(test)]
 mod tests;
 
+pub use controls::{A5200_MASTERPLAY, A5200_STICK, A5200_TRAKBALL};
 pub use identity::{A5200_FRAME_CUT, A5200Identity, A5200Seed};
 pub use keys::A5200_KEYPAD;
 pub use observe::A5200SharedObserver;
@@ -114,7 +116,8 @@ pub struct A5200Staging {
     catalogued: bool,
     firmware: FirmwareRole,
     seed: A5200Seed,
-    ports: [Option<PortDevice>; 4],
+    /// The units that a jack takes.
+    units: Vec<PortDevice>,
     ranked_peer: Option<A5200Identity>,
 }
 
@@ -188,19 +191,7 @@ impl SessionSystem for System<A5200> {
             catalogued,
             firmware,
             seed,
-            ports: core::array::from_fn(|port| {
-                let (id, label) = match self.a5200_device(u8::try_from(port).unwrap_or_default()) {
-                    Device::Disconnected => return None,
-                    Device::Cx52 => (1, "CX52 Controller"),
-                    Device::Trackball => (2, "CX53 Trak-Ball"),
-                    Device::Wico => (3, "Wico Command Control"),
-                    Device::Masterplay => (4, "Masterplay Interface"),
-                };
-                Some(PortDevice {
-                    id,
-                    label: label.into(),
-                })
-            }),
+            units: controls::units(),
             ranked_peer: None,
         }
     }
@@ -811,6 +802,10 @@ impl CoreSession for A5200Session {
                 }
                 return Ok(());
             }
+            HostEventKind::Device { path, input } => {
+                return self.device_event(ev.at, path, &input);
+            }
+            HostEventKind::Keys { path, down } => return self.keys_event(ev.at, path, down),
             HostEventKind::Reset(ResetKind::Soft) => Input::WarmReset,
             _ => return Err(EventError::Unsupported),
         };
@@ -869,9 +864,6 @@ impl CoreSession for A5200Session {
         }
         self.detach_idle_observer();
         self.finish_interval(field, ctl.video);
-        if ctl.phase == ExecutionPhase::Retained {
-            self.remember_rewind();
-        }
         if ctl.audio && ctl.phase != ExecutionPhase::Speculative && self.capture.pcm.complete {
             out.audio.push(PcmBatch {
                 first: self.capture.pcm.first,
@@ -965,25 +957,6 @@ impl MemoryMap for A5200Session {
     }
     fn view(&self, region: usize) -> Option<&[u8]> {
         (region == 0).then(|| self.system.a5200_dram())
-    }
-}
-
-impl PortSet for A5200Session {
-    fn devices(&self, port: u32) -> &[PortDevice] {
-        self.staging
-            .ports
-            .get(port as usize)
-            .map_or(&[], Option::as_slice)
-    }
-    fn device(&self, port: u32) -> Option<u32> {
-        self.devices(port).first().map(|device| device.id)
-    }
-    fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
-        if self.device(port) == Some(device) {
-            Ok(())
-        } else {
-            Err(ControlError::Refused)
-        }
     }
 }
 
