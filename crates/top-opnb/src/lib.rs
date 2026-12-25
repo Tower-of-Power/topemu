@@ -1430,6 +1430,16 @@
 
 mod adpcm;
 mod adpcm_b;
+
+/// State-free YM2610 ADPCM-A nibble decoder and tables.
+pub mod adpcm_a {
+    pub use super::adpcm::{INDEX_CHANGE, STEPS, decode_nibble, wrap_i12};
+}
+
+/// State-free YM2610 ADPCM-B (Delta-T) nibble decoder and constants.
+pub mod adpcm_b_codec {
+    pub use super::adpcm_b::{STEP_MAX, STEP_MIN, STEP_SCALE, decode_nibble};
+}
 mod arithmetic;
 mod cart;
 mod fm;

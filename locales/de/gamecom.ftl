@@ -56,3 +56,12 @@ control-gamecom-pause = Pause
 control-gamecom-sound = Ton
 # Context: Name of a control of the Game.com: the key printed Power. Room: ~28 characters.
 control-gamecom-power = Ein/Aus
+
+## Second cartridge slot.
+
+# Context: Name of the Game.com's second cartridge slot, on the game's page (group library-attached) and inside launch-failure text. Room: ~24 characters.
+library-slot-gamecom-second = Zweiter Modulschacht
+# Context: Launch-failure reason: the game was set up with a second cartridge, but the Pocket Pro has only one slot; $slot is library-slot-gamecom-second. Room: a paragraph.
+error-gamecom-no-slot = Der Game.com Pocket Pro hat nur einen Modulschacht. Entfernen Sie das Modul aus „{ $slot }“ auf der Seite des Spiels oder wählen Sie den Game.com als Konsole.
+# Context: Saves tab of a Game.com game: name of the memory inside the console, with scores, the phone book and the calendar. Room: ~28 characters.
+console-memory-gamecom-extended-ram = Konsolenspeicher

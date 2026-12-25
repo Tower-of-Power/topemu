@@ -736,9 +736,6 @@ impl A8Session {
         };
         self.expire_step(field, &mut stop);
         self.finish_field(field, ctl.video);
-        if ctl.phase == ExecutionPhase::Retained {
-            self.remember_rewind();
-        }
         if ctl.audio && ctl.phase != ExecutionPhase::Speculative && self.capture.pcm.complete {
             out.audio.push(PcmBatch {
                 first: self.capture.pcm.first,

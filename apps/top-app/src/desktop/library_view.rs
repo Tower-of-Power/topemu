@@ -247,7 +247,7 @@ fn catalogue_system(disc: Option<ListedDisc>, game: &Listed) -> Option<System> {
         Some(ListedDisc::NeoGeoCd) => System::NeoGeoCd,
         Some(ListedDisc::Tdo) => System::Tdo,
         Some(ListedDisc::PceCd) => System::PcEngineCd,
-        Some(ListedDisc::PcFx) => System::PcFx,
+        Some(ListedDisc::PcFx) => System::Pcfx,
         Some(ListedDisc::Psx) => System::Psx,
         Some(ListedDisc::JaguarCd) => System::JaguarCd,
         None if game.pbc => System::MasterSystem,
@@ -346,6 +346,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     #[allow(clippy::too_many_lines)] // Collects catalogue, hashes, saves, and metadata.
     pub(super) fn publish_library(&mut self) {
+        let titles = self.attached_titles();
         let mut report_names = std::collections::HashMap::new();
         let logging = self.config.settings.save_diagnostic_logs;
         let current_log = self.game.as_ref().and_then(super::Running::report_log);
@@ -359,6 +360,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             let meta = &self.library_meta;
             self.library.place(|source| meta.system(source));
         }
+        let locale = self.bridge.locale();
         let mut games: Vec<_> = self
             .library
             .listed()
@@ -386,6 +388,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     .or(details.disc);
                 details.disc_target = (game.disc == Some(ListedDisc::MegaCd))
                     .then(|| crate::disc_target::choice(&game.disc_members, &self.config.settings));
+                details.attached = super::attached::listed_slots(
+                    &self.config.settings,
+                    locale,
+                    game,
+                    local.as_ref(),
+                    &titles,
+                );
                 Some(Game {
                     id,
                     title: game.title(),
@@ -404,7 +413,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 })
             })
             .collect();
-        let locale = self.bridge.locale();
         for (id, entry) in self.library.built_in() {
             // No path, size or hash: the row has none, and the commands that
             // need a file are absent (ADR-0066 rule B2).
@@ -419,6 +427,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 details: top_ui::game_list::CartridgeDetails {
                     built_in: true,
                     box_contents: entry.box_contents.map(|id| locale.t(id)),
+                    name_regions: super::names::regions(system, &self.config.settings, &entry.key),
+                    names: entry
+                        .names
+                        .iter()
+                        .map(|&(region, id)| top_ui::game_list::RegionName {
+                            region,
+                            name: locale.t(id),
+                        })
+                        .collect(),
                     ..Default::default()
                 },
                 sha1: None,
@@ -475,12 +492,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ));
         }
         self.shell.library.set_report_logs(report_names);
+        self.shell
+            .library
+            .set_database_names(super::names::enabled(&self.config.settings));
         self.shell.library.set_games(games);
         for (id, _) in self.library.listed() {
             if let Some(local) = self.library_data.local(id) {
-                self.shell
-                    .library
-                    .set_cartridge_hashes(id, local.hashes, local.has_saves);
+                super::names::set_local(&mut self.shell.library, &self.config.settings, id, &local);
             }
         }
         self.publish_library_status();

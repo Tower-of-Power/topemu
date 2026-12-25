@@ -1035,12 +1035,15 @@ fn tier2_cold_mirroring(mapper: u16, submapper: u8, hint: Nametables) -> Mirrori
         (83 | 264, _, _) => Mirroring::Vertical,
         (156, _, _) => Mirroring::OneScreenLow,
         (518, _, _) => Mirroring::Vertical,
+        (519, _, _) => Mirroring::Vertical,
         (41, _, _) => Mirroring::Vertical,
         (228, _, _) => Mirroring::Vertical,
         (172, _, _) => Mirroring::Horizontal,
         (210, 2, _) => Mirroring::OneScreenLow,
         (178, _, _) => Mirroring::Vertical,
         (177 | 227 | 242, _, _) => Mirroring::Vertical,
+        (126 | 422 | 534, _, _) => Mirroring::Vertical,
+        (234, _, _) => Mirroring::Vertical,
         (552, _, _) => Mirroring::Horizontal,
         (137..=139 | 141 | 150 | 243, _, _) => Mirroring::Vertical,
         (_, _, Nametables::Fixed(mirroring)) => mirroring,
@@ -1390,12 +1393,12 @@ fn resolve_board(inputs: &Inputs<'_>, input: &Parsed<'_>) -> Result<BoardProfile
         resolve_prg_memory(inputs, input, mapper.value, submapper.value, battery.value);
     let legacy_chr = if matches!(input.container, NesContainer::Ines1 | NesContainer::Unif)
         && (input.chips.chr_len() == 0
-            || matches!(mapper.value, 74 | 77 | 119 | 191 | 192 | 194 | 195))
+            || matches!(mapper.value, 74 | 77 | 119 | 165 | 191 | 192 | 194 | 195))
     {
         match mapper.value {
             13 => 16 * KIB,
             74 | 191 | 194 => 2 * KIB,
-            192 => 4 * KIB,
+            165 | 192 => 4 * KIB,
             224 | 268 => 256 * KIB,
             _ => 8 * KIB,
         }
@@ -1616,6 +1619,7 @@ fn tier2_legacy_memory(
         (224 | 268, _) if legacy => split_memory(8 * KIB, battery),
         (210, 1) if legacy => split_memory(2 * KIB, battery),
         (162 | 163, _) if legacy => split_memory(8 * KIB, battery),
+        (165, _) if legacy => split_memory(8 * KIB, battery),
         (178, _) if legacy => split_memory(32 * KIB, battery),
         (105, _) if input.container == NesContainer::Ines1 => split_memory(8 * KIB, battery),
         (118, _) if input.container == NesContainer::Ines1 => split_memory(8 * KIB, battery),
@@ -1825,6 +1829,7 @@ fn tier2_unif_board(name: &str) -> Option<(u16, u8)> {
         "UNL-22211" => (132, 0),
         "UNL-YOKO" => (264, 0),
         "UNL-DANCE2000" => (518, 0),
+        "UNL-EH8813A" => (519, 0),
         "UNL-PCI556" => (38, 0),
         "UNL-SA-72008" => (133, 0),
         "COOLBOY" => (268, 0),

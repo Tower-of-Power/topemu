@@ -199,6 +199,8 @@
 use top_state::Pod;
 use top_time::GbTimebase;
 
+use super::ClockWrite;
+
 const MASKS: [u8; 5] = [0x3f, 0x3f, 0x1f, 0xff, 0xc1];
 
 /// A normalized MBC3 clock image. Host epoch metadata belongs to the writer.
@@ -253,23 +255,37 @@ impl RtcSnapshot {
         self
     }
 
+    /// The halt bit and the day carry.
+    #[must_use]
+    pub const fn control(self) -> u8 {
+        self.live[4] & 0xc0
+    }
+
     const fn halted(self) -> bool {
         self.live[4] & 0x40 != 0
     }
 
-    pub fn latch(&mut self) -> bool {
-        let changed = self.latched != self.live;
+    pub const fn latch(&mut self) {
         self.latched = self.live;
-        changed
     }
 
-    pub fn write(&mut self, register: usize, value: u8) -> bool {
+    /// A write to a live register. The fifth one holds two control bits
+    /// beside the day's highest bit. Writing it sets the date only if that bit
+    /// changes, or if the clock starts again after it stood still.
+    pub fn write(&mut self, register: usize, value: u8) -> ClockWrite {
         let previous = *self;
         self.live[register] = value & MASKS[register];
         if register == 0 {
             self.phase = 0;
         }
-        previous != *self
+        let (old, new) = (previous.live[4], self.live[4]);
+        if register < 4 || (old ^ new) & 1 != 0 || old & !new & 0x40 != 0 {
+            ClockWrite::Date
+        } else if previous == *self {
+            ClockWrite::Nothing
+        } else {
+            ClockWrite::Data
+        }
     }
 
     /// Returns whether counters changed at a second boundary.

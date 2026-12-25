@@ -9,8 +9,9 @@ use top_core::gba::{
     resolve_gba_firmware,
 };
 use top_host_api::{
-    CoreSession, ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, Level, RumbleMotor,
-    RunControl, RunOutcome, StateContext, VideoOut,
+    CoreSession, DevicePath, EventError, ExecutionPhase, FrameOutputs, HostEvent, HostEventKind,
+    Level, RumbleMotor, RunControl, RunOutcome, StateContext, VideoOut,
+    clock::{CivilTime, ClockAct},
 };
 
 use super::*;
@@ -1177,7 +1178,7 @@ fn sensor_events_reach_a_rumble_board_and_report_a_level() {
         session.levels(),
         Some(
             &[Level::Rumble {
-                port: 0,
+                at: DevicePath::port(0),
                 motor: RumbleMotor::Strong,
                 strength: 0,
             }][..]
@@ -1244,4 +1245,60 @@ fn log_ports_print_to_the_console_and_refuse_claims() {
 
     session.admit_synthetic_boot();
     assert!(session.claim_refusal().unwrap().starts_with("Developer"));
+}
+
+#[test]
+fn a_clock_event_is_admitted_recorded_and_replayed() {
+    let event = |at, path, act| HostEvent {
+        at,
+        kind: HostEventKind::Clock { path, act },
+    };
+    let here = DevicePath::CONSOLE;
+    let date = CivilTime::new(1_709_211_909).unwrap();
+    let mut session = launch(1);
+    session.start_recording().unwrap();
+    run(&mut session, false);
+    let before = session.system.gba_rtc().unwrap();
+    session
+        .push_event(event(None, here, ClockAct::Advance(3_600)))
+        .unwrap();
+    assert_eq!(session.system.gba_rtc(), Some(before.advanced_by(3_600)));
+    session
+        .push_event(event(None, here, ClockAct::Set(date)))
+        .unwrap();
+    assert_eq!(session.system.gba_rtc(), Some(RtcSeed::from_civil(date)));
+    for (at, path, error) in [
+        (0, here, EventError::Past),
+        (u64::MAX - 1, here, EventError::Refused),
+        (
+            session.cut().edge(),
+            DevicePath::port(0),
+            EventError::Unsupported,
+        ),
+    ] {
+        let at = Some(GbaCut::new(at).into());
+        assert_eq!(
+            session.push_event(event(at, path, ClockAct::Advance(1))),
+            Err(error)
+        );
+    }
+    run(&mut session, false);
+    let movie = session.finish_recording().unwrap();
+    assert_eq!(movie.events.len(), 2);
+    let movie = GbaMovie::decode(&movie.encode().unwrap()).unwrap();
+
+    let mut receiver = launch(2);
+    receiver.start_playback(movie).unwrap();
+    assert_eq!(
+        receiver.push_event(event(None, here, ClockAct::Advance(1))),
+        Err(EventError::Refused)
+    );
+    while !receiver.playback_finished() {
+        assert_eq!(run(&mut receiver, false).0, RunOutcome::FrameDone);
+    }
+    assert_eq!(receiver.system.gba_rtc(), session.system.gba_rtc());
+    assert_eq!(
+        receiver.state_hash().unwrap(),
+        session.state_hash().unwrap()
+    );
 }

@@ -36,8 +36,8 @@
 use top_joybus::{Answer, Reply, Request as JoybusRequest};
 use top_rdp::command::MAX_WORDS;
 use top_rdp::dp::{CommandBuffer, CommandSource};
-use top_rdp::{Dp, Opcode, Pipeline};
-use top_rsp::{Core, Interface, Memory, Sp, Step, Timing};
+use top_rdp::{Dp, Opcode, Pipeline, Prepared};
+use top_rsp::{Core, Interface, Memory, Program, Sp, Step, Timing};
 use top_state::pod_struct;
 use top_vr4300::{Access, Bus};
 
@@ -103,6 +103,8 @@ fn write_display(display: &mut Dp, time: Time, index: u32, value: u32) {
 pub struct SignalProcessor {
     pub core: Core,
     pub timing: Timing,
+    /// Not state, see [`Program`].
+    pub program: Program,
     pub interface: Sp,
     pub data: Memory,
     pub instructions: Memory,
@@ -113,6 +115,7 @@ impl Default for SignalProcessor {
         Self {
             core: Core::default(),
             timing: Timing::default(),
+            program: Program::default(),
             interface: Sp::default(),
             data: [0; top_rsp::MEMORY_BYTES],
             instructions: [0; top_rsp::MEMORY_BYTES],
@@ -126,6 +129,8 @@ pub struct DisplayProcessor {
     pub interface: Dp,
     pub commands: CommandBuffer,
     pub pipeline: Pipeline,
+    /// Not state.
+    pub prepared: Prepared,
 }
 
 /// The request that stopped the processor.
@@ -222,6 +227,8 @@ struct CoreRegisters<'a> {
     display: &'a mut Dp,
     mi: &'a mut Mi,
     time: Time,
+    /// The core wrote a register.
+    written: bool,
 }
 
 impl Interface for CoreRegisters<'_> {
@@ -234,6 +241,7 @@ impl Interface for CoreRegisters<'_> {
     }
 
     fn write(&mut self, index: u32, value: u32) {
+        self.written = true;
         if index < 8 {
             let request = self.signal.write(index, value);
             self.mi.signal(Source::Sp, request.into());
@@ -306,26 +314,30 @@ impl Board {
         self.signal.interface.status & top_rsp::sp::status::HALT == 0
     }
 
-    /// Runs one instruction of the signal processor and returns its RCP
-    /// clocks, 0 for the second one of a pair.
-    pub fn step_signal(&mut self) -> u32 {
+    /// Runs one instruction of the signal processor. Returns its RCP clocks, 0
+    /// for the second one of a pair, and whether it wrote a register or
+    /// stopped: only then can another unit have new work.
+    pub fn step_signal(&mut self) -> (u32, bool) {
         let signal = &mut self.signal;
         let mut registers = CoreRegisters {
             signal: &mut signal.interface,
             display: &mut self.display.interface,
             mi: &mut self.mi,
             time: self.time,
+            written: false,
         };
         let (step, clocks) = signal.core.step_timed(
             &mut signal.timing,
+            &mut signal.program,
             &signal.instructions,
             &mut signal.data,
             &mut registers,
         );
+        let written = registers.written;
         if step == Step::Break && signal.interface.on_break() {
             self.mi.raise(Source::Sp);
         }
-        clocks
+        (clocks, written || step == Step::Break)
     }
 
     /// Moves the active transfer of the signal processor. Returns whether
@@ -357,7 +369,8 @@ impl Board {
     /// Draws one line of the primitive in work and returns its cost in RCP
     /// clocks, or `None` when it is finished or there is none.
     pub fn line_display(&mut self) -> Option<u32> {
-        self.display.pipeline.line(&mut self.ram)
+        let display = &mut self.display;
+        display.pipeline.line(&mut self.ram, &mut display.prepared)
     }
 
     /// Ends the work of the serial interface, with the part that the PIF does

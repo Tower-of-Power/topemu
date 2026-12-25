@@ -576,6 +576,11 @@ and the seconds away come from the session's start record, and a change
 during play is the event `Clock` (tag 45). The two tags keep decoding, are
 never sent and never reused. This holds once ADR-0069's step 7 is on main.
 
+*Note, 2026-12-25 (with ADR-0069 step 7):* the host's time that goes into a
+footer is the time that belongs to the saved registers, and no longer the time
+of the start. A clock that only ticks makes no write, and goes into the file with
+the next one and at the end of the session.
+
 - With no host epoch, keep the imported clock and use zero delta.
   For a halted clock preserve its counters and re-anchor when an
   epoch is available.

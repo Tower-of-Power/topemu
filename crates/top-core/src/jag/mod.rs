@@ -318,6 +318,7 @@ mod nvm;
 mod occupancy;
 mod op;
 mod open_boot;
+mod open_cd;
 mod options;
 mod play;
 mod save;
@@ -332,6 +333,7 @@ pub use machine::{EPOCH as BEHAVIOUR_EPOCH, Jag, JagBootError, JagMachine};
 pub use nvm::MemoryTrack;
 pub use occupancy::{BUS_MASTERS, BusOccupancy, MasterOccupancy};
 pub use open_boot::OPEN_BOOT_SHA1;
+pub use open_cd::{OPEN_CD_SHA1, image as open_cd_image};
 pub use options::{CdSpeed, ClockScale, ExecutionProfile, JagOptions};
 pub use play::PLAY_BEHAVIOUR_EPOCH;
 #[cfg(feature = "jag-play-stats")]
@@ -349,6 +351,8 @@ pub use state::{
 pub use top_time::{JagStandard, JagTimebase};
 pub use top_tom::colour as present;
 
+#[cfg(test)]
+mod open_cd_tests;
 #[cfg(test)]
 mod tests;
 

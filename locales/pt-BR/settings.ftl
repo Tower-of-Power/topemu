@@ -370,12 +370,33 @@ settings-playback-heading = Retroceder e avanço rápido
 settings-rewind-enable = Ativar retroceder
 # Context: Hotkeys page, slider of the rewind history length in seconds. Room: ~16 characters.
 settings-rewind-length = Duração do retrocesso
-# Context: Hotkeys page, under the rewind slider. $seconds is the history length, $estimate and $budget are memory sizes in MiB. Room: one line.
-settings-rewind-estimate = A RAM estimada para { $seconds } s é de cerca de { $estimate } MiB. O orçamento é de { $budget } MiB.
+# Context: Hotkeys page, choice of the most memory that the rewind history may take. Also named inside the messages below. Room: ~16 characters.
+settings-rewind-memory = Memória para retroceder
+# Context: Hotkeys page, a value of "Rewind memory". $size is a number of MiB. Room: ~8 characters.
+settings-rewind-memory-mib = { $size } MiB
+# Context: Hotkeys page, a value of "Rewind memory". $size is a number of GiB. Room: ~8 characters.
+settings-rewind-memory-gib = { $size } GiB
+# Context: Hotkeys page, help under "Rewind memory". Room: two lines.
+settings-rewind-memory-help = O máximo de memória que o retrocesso pode usar. Jogos com muita memória precisam de mais para manter a duração completa.
+# Context: Hotkeys page, about the running game. $seconds is the history length, $used and $limit are memory sizes in MiB. Room: one line.
+settings-rewind-full = O retrocesso guarda { $seconds ->
+        [one] o último segundo
+       *[other] os últimos { $seconds } segundos
+    } deste jogo ({ $used } de { $limit } MiB).
+# Context: Hotkeys page, warning about the running game: the memory holds $kept of the $seconds that were asked for. Room: two lines.
+settings-rewind-short = O retrocesso guarda só os últimos { $kept } de { $seconds } segundos deste jogo. Aumente “{ settings-rewind-memory }” para guardar mais.
+# Context: Hotkeys page, the same warning when "Rewind memory" already has its largest value. Room: two lines.
+settings-rewind-short-largest = O retrocesso guarda só os últimos { $kept } de { $seconds } segundos deste jogo: o limite de memória foi atingido.
+# Context: Hotkeys page, about the running game, when its console starts without rewind. Room: two lines.
+settings-rewind-off-by-default = O retrocesso fica desligado neste console até você ligar: ele pode deixar o jogo mais lento.
+# Context: Hotkeys page, warning about the running game: the memory does not hold one second. Room: two lines.
+settings-rewind-stopped-memory = O retrocesso parou: este jogo precisa de mais memória do que “{ settings-rewind-memory }” permite. Aumente o valor para tentar de novo.
+# Context: Hotkeys page, the same warning when "Rewind memory" already has its largest value. Room: two lines.
+settings-rewind-stopped-memory-largest = O retrocesso parou: este jogo precisa de mais memória do que o retrocesso pode usar.
+# Context: Hotkeys page, warning about the running game: keeping the history took too much time. Room: two lines.
+settings-rewind-stopped-time = O retrocesso parou: ele estava deixando este jogo lento. Mude um ajuste do retrocesso para tentar de novo.
 # Context: Hotkeys page, under the rewind slider while integrity mode is on. Room: one line.
 settings-rewind-locked = Retroceder está bloqueado pelo modo de integridade.
-# Context: Hotkeys page, warning when the memory budget limits rewind. A field is half a video frame. Room: two lines.
-settings-rewind-budget-warning = O orçamento de RAM pode encurtar o histórico para retroceder. Retroceder continua andando um campo por vez.
 # Context: Hotkeys page, menu of the fast-forward speed cap. Room: ~20 characters.
 settings-fast-forward-speed = Velocidade do avanço rápido
 # Context: Hotkeys page, fast-forward speed choice with no cap. Room: ~12 characters.
@@ -626,6 +647,10 @@ settings-library-scanning = Escaneando…
 settings-library-rescan-scanning = Escanear, escaneando agora
 # Context: Library page, check box: look games up in the online games repository. Room: ~28 characters.
 settings-library-online-database = Banco de dados on-line
+# Context: Library page, check box: show the name from the game database for the console's region instead of the file name. Room: ~28 characters.
+settings-library-database-names = Usar nomes do banco de dados
+# Context: Library page, tooltip of Use database names.
+settings-library-database-names-help = Mostra o nome que o jogo teve na região do console escolhido. Desligado: o nome do arquivo.
 # Context: Library page, label of the field where a folder path can be typed. Room: ~28 characters.
 settings-library-typed = Ou digite o caminho de uma pasta
 # Context: Library page, placeholder of the path field: an example path. Room: ~20 characters.
@@ -735,6 +760,14 @@ controls-row-bound = { $control } agora está em { $row }.
 controls-adjust = Ajustar
 # Context: Controls tab, accessible name of "Adjust". $row is the row's name. Read by screen readers only.
 controls-adjust-for = Ajustar { $row }
+# Context: Controls tab, slider in percent: how strongly a controller vibrates for the device in the port. Room: ~20 characters.
+controls-vibration = Vibração
+# Context: Controls tab, slider in percent: how strongly a controller vibrates for a unit plugged into the device. $unit is the unit's name. Room: ~32 characters.
+controls-vibration-unit = Vibração, { $unit }
+# Context: Controls tab, button beside the vibration slider: the player's controller vibrates for a moment. Room: ~12 characters.
+controls-vibration-test = Testar
+# Context: Controls tab, accessible name of "Test". $row is the name of the slider and its port. Read by screen readers only.
+controls-vibration-test-for = Testar { $row }
 # Context: Controls tab, button that restores a port's default bindings. Room: ~20 characters.
 controls-reset = Restaurar padrões
 # Context: Controls tab, accessible name of "Reset to defaults". $port is the port's name. Read by screen readers only.
@@ -1002,53 +1035,6 @@ pce-bios-size = Tamanho errado: { $actual } bytes em vez de { $expected } KiB
 pce-bios-unknown = Dump desconhecido
 # Context: BIOS list status: the file is another card; $found is that card's name. Room: one line.
 pce-bios-mismatch = Este é { $found }
-
-## PC-FX desktop.
-
-# Context: Game menu item and Home button that boot a PC-FX console without a disc inserted. Room: ~24 characters.
-pcfx-start-console = PC-FX (sem disco)
-# Context: BIOS settings row and launch-failure text: the PC-FX console BIOS. Room: ~28 characters.
-settings-bios-slot-pcfx-bios = BIOS do PC-FX
-# Context: BIOS settings status when no PC-FX BIOS file is chosen or found. Room: ~20 characters.
-pcfx-bios-needed = Falta o arquivo
-# Context: BIOS settings note under the PC-FX BIOS row; says which files are accepted.
-pcfx-bios-accepted = BIOS do PC-FX 1.00, 1 MiB.
-# Context: BIOS settings note and launch refusal for the 1.01 PC-FX BIOS, which cannot boot yet.
-pcfx-bios-unqualified = O BIOS 1.01 do PC-FX ainda não é compatível. Escolha o BIOS 1.00.
-# Context: BIOS settings note and launch refusal when there is no PC-FX BIOS.
-pcfx-bios-missing = Escolha um BIOS do PC-FX em Configurações → BIOS.
-# Context: The chosen PC-FX BIOS file has the wrong size; $bytes is its size.
-pcfx-bios-size = Este arquivo tem { $bytes } bytes. Um BIOS do PC-FX tem 1 MiB.
-# Context: The chosen PC-FX BIOS file is not one of the recognised dumps.
-pcfx-bios-unknown = Este arquivo não é um BIOS do PC-FX conhecido.
-# Context: The chosen console BIOS file is the ROM of the PC-FXGA expansion card for PCs, which has its own row.
-pcfx-bios-fxga = Este é o ROM da placa PC-FXGA. Escolha-o na linha BIOS do PC-FXGA.
-# Context: The chosen file is the ROM of the FX-SCSI adapter; FX-SCSI is its product name.
-pcfx-bios-scsi = Este é o ROM do FX-SCSI, não o BIOS do console.
-# Context: The chosen PC-FX BIOS file cannot be read; $error is the system's message.
-pcfx-bios-unreadable = Não foi possível ler o arquivo do BIOS: { $error }
-# Context: Launch refusal for a disc set that mixes PC-FX discs with another console's.
-pcfx-disc-foreign = Um disco deste conjunto pertence a outro sistema.
-# Context: BIOS settings row: the PC-FXGA card ROM. Room: ~28 characters.
-settings-bios-slot-pcfx-fxga = BIOS do PC-FXGA
-# Context: BIOS settings status when no PC-FXGA card ROM is chosen; the file is optional. Room: ~20 characters.
-pcfx-fxga-optional = Não informado
-# Context: BIOS settings note under the PC-FXGA BIOS row; says which files are accepted and when they are needed.
-pcfx-fxga-accepted = ROM da placa PC-FXGA, 1 MiB. Necessário para discos e programas de PC-FXGA.
-# Context: BIOS settings note and launch refusal when there is no PC-FXGA card ROM.
-pcfx-fxga-missing = Escolha um BIOS do PC-FXGA em Configurações → BIOS.
-# Context: The chosen PC-FXGA card ROM file has the wrong size; $bytes is its size.
-pcfx-fxga-size = Este arquivo tem { $bytes } bytes. O BIOS do PC-FXGA tem 1 MiB.
-# Context: The chosen file is not the recognised PC-FXGA card ROM.
-pcfx-fxga-unknown = Este arquivo não é um BIOS do PC-FXGA conhecido.
-# Context: The chosen PC-FXGA card ROM file is a console BIOS.
-pcfx-fxga-console = Este é o BIOS do console, não o ROM da placa PC-FXGA.
-# Context: The file chosen as PC-FXGA card ROM belongs to the FX-SCSI adapter; FX-SCSI is its product name.
-pcfx-fxga-scsi = Este é o ROM do FX-SCSI, não o ROM da placa PC-FXGA.
-# Context: Launch refusal for a PC-FXGA program (.ex or .huexe) that cannot be loaded; $error is the technical reason.
-pcfx-exe-invalid = Não foi possível carregar o programa de PC-FXGA: { $error }
-# Context: Refusal to export PC-FX backup memory onto the file the console is saving to.
-pcfx-export-live = Escolha outro arquivo. O console grava a memória de backup neste.
 
 # Context: BIOS settings row: firmware of the NEC module for the Pioneer LaserActive. Product name. Room: ~44 characters.
 settings-bios-slot-pce-nec-pac = NEC PAC do LaserActive

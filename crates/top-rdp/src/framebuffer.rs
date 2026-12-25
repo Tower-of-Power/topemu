@@ -43,6 +43,13 @@ const RGBA: u8 = 0;
 pub trait Dram: TextureSource {
     /// The halfword at an even address and its two hidden bits.
     fn read_half(&mut self, address: u32) -> (u16, u8);
+    /// Reads halfwords in a row from an even address on, as so many
+    /// [`Dram::read_half`] do, if all of them are there and none of these
+    /// reads would change a state. Otherwise returns false, and what is in
+    /// `halves` has no meaning. A memory without a fast way never does it.
+    fn read_halves(&mut self, _address: u32, _halves: &mut [(u16, u8)]) -> bool {
+        false
+    }
     /// Writes a halfword at an even address with its two hidden bits.
     fn write_half(&mut self, address: u32, value: u16, hidden: u8);
     /// Writes a byte and its hidden bit.

@@ -13,6 +13,19 @@ pub trait Clock {
     fn wait_until(&self, deadline: Duration);
 }
 
+/// A clock whose type a caller need not know, as `FamilyStart::spawn` takes it.
+pub type BoxClock = Box<dyn Clock + Send>;
+
+impl Clock for BoxClock {
+    fn now(&self) -> Duration {
+        (**self).now()
+    }
+
+    fn wait_until(&self, deadline: Duration) {
+        (**self).wait_until(deadline);
+    }
+}
+
 /// The application clock. Tests can drive the same loop with virtual time.
 #[derive(Clone)]
 pub struct MonotonicClock(Instant);

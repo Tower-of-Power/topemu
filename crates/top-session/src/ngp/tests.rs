@@ -698,30 +698,25 @@ fn a_speculative_field_keeps_the_timeline_off_the_writer_until_a_restore() {
 }
 
 #[test]
-fn rewind_steps_back_exactly_and_detaches_only_a_divergent_timeline() {
+fn rewind_steps_back_exactly_and_keeps_saves_attached() {
     let game = game();
     let (_, loaded) = empty_store(&game);
-    let boot = || {
-        boot_with(
-            Model::Ngpc,
-            bios(false),
-            self::game(),
-            host(NOW),
-            Some(&loaded),
-        )
-    };
-    let mut s = boot();
+    let mut s = boot_with(
+        Model::Ngpc,
+        bios(false),
+        self::game(),
+        host(NOW),
+        Some(&loaded),
+    );
     assert!(!s.enable_rewind(1024), "the state must fit the limit");
     assert!(s.enable_rewind(1 << 28));
     retained(&mut s);
     let first_end = s.cut();
     let first_hash = s.state_hash().unwrap();
-    // The field has captured itself; the worker gets those bytes.
+    // The host keeps the field, and the worker gets those bytes.
     let capture = s.capture_rewind().unwrap().unwrap();
     assert!(s.accept_rewind(capture.compress().unwrap()));
-    // A replayed field confirms nothing and takes no checkpoint, so the
-    // writer holds exactly the image of the first cut. The guest RAM moves
-    // between fields, so only this tail rewinds onto the confirmed timeline.
+    // A replayed field confirms nothing and takes no checkpoint.
     run(&mut s, ExecutionPhase::Replay);
     let second_hash = s.state_hash().unwrap();
     assert!(s.rewind_available() >= 1);
@@ -732,12 +727,31 @@ fn rewind_steps_back_exactly_and_detaches_only_a_divergent_timeline() {
     assert!(!s.saves_mut().unwrap().detached());
     retained(&mut s);
     assert_eq!(s.state_hash().unwrap(), second_hash);
+}
 
-    // A cheat writes RAM from the second field on: rewinding past it lands on
-    // a timeline whose RAM the writer has never held.
-    let mut d = boot();
+#[test]
+fn rewind_keeps_ngp_saves_attached_and_replaces_queued_future() {
+    use top_core::ngp::persist::ProfileBody;
+
+    let game = game();
+    let (mut store, loaded) = empty_store(&game);
+    let key = cartridge_key(Some(&game)).unwrap();
+    let read_work_byte = |store: &mut Store<MemFiles>, offset: usize| {
+        let loaded = store.load(Model::Ngpc as u8, key).unwrap();
+        let (body, _) = ProfileBody::open(loaded.profile.as_deref().unwrap()).unwrap();
+        body.work[offset]
+    };
+    let mut d = boot_with(
+        Model::Ngpc,
+        bios(false),
+        self::game(),
+        host(NOW),
+        Some(&loaded),
+    );
     assert!(d.enable_rewind(1 << 28));
     retained(&mut d);
+    d.capture_rewind().unwrap().unwrap();
+    let state_file = save(&mut d, StateContext::File);
     let support = d.set_cheats(top_cheats::Patches::from_patches([
         top_cheats::Patch::RamByte {
             address: 0x4010,
@@ -752,11 +766,65 @@ fn rewind_steps_back_exactly_and_detaches_only_a_divergent_timeline() {
         }
     );
     retained(&mut d);
+    d.capture_rewind().unwrap().unwrap();
     assert_eq!(d.system.ngp_memory(NgpMemory::Work)[0x10], 0x77);
+    assert_eq!(
+        d.saves_mut().unwrap().writer().pump(&mut store),
+        Ok(Pumped::Committed)
+    );
+    assert_eq!(read_work_byte(&mut store, 0x10), 0x77);
     assert!(!d.saves_mut().unwrap().detached());
+
     d.rewind(1).unwrap();
+    assert!(!d.saves_mut().unwrap().detached());
+    assert!(d.take_save_notice().is_none());
+    assert_eq!(d.system.ngp_memory(NgpMemory::Work)[0x10], 0x00);
+    // Restored image is queued at once on rewind, before the next field runs.
+    assert_eq!(
+        d.saves_mut().unwrap().writer().pump(&mut store),
+        Ok(Pumped::Committed)
+    );
+    assert_eq!(read_work_byte(&mut store, 0x10), 0x00);
+
+    // Rewinding with a queued future save drops it; nothing is written.
+    d.set_cheats(top_cheats::Patches::from_patches([
+        top_cheats::Patch::RamByte {
+            address: 0x4010,
+            value: 0x66,
+        },
+    ]));
+    retained(&mut d);
+    d.rewind(1).unwrap();
+    assert_eq!(
+        d.saves_mut().unwrap().writer().pump(&mut store),
+        Ok(Pumped::Idle)
+    );
+    assert_eq!(read_work_byte(&mut store, 0x10), 0x00);
+
+    d.set_cheats(top_cheats::Patches::from_patches([
+        top_cheats::Patch::RamByte {
+            address: 0x4010,
+            value: 0x88,
+        },
+    ]));
+    retained(&mut d);
+    assert_eq!(
+        d.saves_mut().unwrap().writer().pump(&mut store),
+        Ok(Pumped::Committed)
+    );
+    assert_eq!(read_work_byte(&mut store, 0x10), 0x88);
+
+    d.load_state(StateContext::File, StateSource::Bytes(&state_file))
+        .unwrap();
     assert!(d.saves_mut().unwrap().detached());
     assert!(d.take_save_notice().is_some());
+    assert!(d.take_save_notice().is_none());
+    retained(&mut d);
+    assert_eq!(
+        d.saves_mut().unwrap().writer().pump(&mut store),
+        Ok(Pumped::Idle)
+    );
+    assert_eq!(read_work_byte(&mut store, 0x10), 0x88);
 }
 
 #[test]
@@ -1675,4 +1743,66 @@ fn gate_p_conformance_ngp() {
         mode.enter_integrity_claim(IntegrityClaim::Hardcore),
         Err(DebugError::IntegrityRequiresColdBoot)
     );
+}
+
+#[test]
+fn a_clock_event_is_admitted_recorded_and_replayed() {
+    let event = |at, path, act| HostEvent {
+        at,
+        kind: HostEventKind::Clock { path, act },
+    };
+    let here = DevicePath::CONSOLE;
+    let mut a = session();
+    retained(&mut a);
+    a.begin_movie().unwrap();
+    retained(&mut a);
+    a.push_event(event(None, here, ClockAct::Set(LATER)))
+        .unwrap();
+    a.push_event(event(None, here, ClockAct::Advance(60)))
+        .unwrap();
+    assert_eq!(
+        a.system.ngp_rtc_view().calendar,
+        [0x25, 0x01, 0x02, 0x03, 0x05, 0x05, 0x14]
+    );
+    for (at, path, error) in [
+        (FIELD, here, EventError::Past),
+        (3 * FIELD, here, EventError::Refused),
+        (2 * FIELD, DevicePath::port(0), EventError::Unsupported),
+    ] {
+        assert_eq!(
+            a.push_event(event(Some(Time::ngp(at)), path, ClockAct::Advance(1))),
+            Err(error)
+        );
+    }
+    retained(&mut a);
+    let movie = a.finish_movie().unwrap();
+    assert_eq!(movie.entries.len(), 2);
+
+    let mut b = session();
+    movie.restore_start(&mut b).unwrap();
+    let mut cursor = 0;
+    for _ in 0..2 {
+        movie.replay_due(&mut b, &mut cursor).unwrap();
+        retained(&mut b);
+    }
+    assert_eq!(cursor, 2);
+    assert_eq!(a.state_hash().unwrap(), b.state_hash().unwrap());
+
+    let mut changed = session();
+    changed
+        .push_event(event(None, here, ClockAct::Advance(1)))
+        .unwrap();
+    assert!(changed.cold_boot_invalidated);
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        let mut claimed = session();
+        claimed.claim = Some(claim);
+        assert_eq!(
+            claimed.push_event(event(None, here, ClockAct::Advance(1))),
+            Err(EventError::Refused)
+        );
+    }
 }

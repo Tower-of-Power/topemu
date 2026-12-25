@@ -3,8 +3,11 @@ use crate::{
     cartridge::Board,
     controls::{ExternalRam, Joysticks, Key, Keyboard, stick},
     ports::{ReadTarget, WriteTarget, p1, read_target, write_target},
-    profile::{Clock, Firmware, Model, VideoStandard},
-    voice::{VOICE_INTERNAL_LEN, VoiceBoard, VoiceRoms, t0},
+    profile::{CHARACTER_ROM_SHA1, Clock, Firmware, Model, VideoStandard},
+    voice::{
+        CARTRIDGE_SPEECH_LEN, CARTRIDGE_SPEECH_MAX_LEN, VOICE_INTERNAL_LEN, VOICE_INTERNAL_SHA1,
+        VOICE_ROM_SHA1, VoiceBoard, VoiceRoms, t0,
+    },
 };
 use top_sp0256::Sp0256;
 
@@ -29,8 +32,19 @@ fn models_choose_their_standard_and_firmware() {
     }
     assert_eq!(Model::OdysseyBrazil.clock(), Clock::NTSC);
     assert_eq!(Model::PhilipsC52.clock(), Clock::C52);
-    for firmware in [Firmware::Standard, Firmware::C52] {
-        assert_eq!(firmware.sha1().len(), 40);
+    let is_sha1 = |s: &str| {
+        s.len() == 40
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    for (i, firmware) in Firmware::ALL.iter().enumerate() {
+        assert!(is_sha1(firmware.sha1()), "{firmware:?}");
+        for other in &Firmware::ALL[i + 1..] {
+            assert_ne!(firmware.sha1(), other.sha1(), "{firmware:?} == {other:?}");
+        }
+    }
+    for digest in [CHARACTER_ROM_SHA1, VOICE_INTERNAL_SHA1, VOICE_ROM_SHA1] {
+        assert!(is_sha1(digest), "{digest}");
     }
 }
 
@@ -355,4 +369,34 @@ fn an_empty_speech_address_reads_zero() {
     ] {
         assert_eq!(roms.byte(address), byte, "{address:04x}");
     }
+}
+
+#[test]
+fn a_cartridge_speech_rom_ends_at_its_length() {
+    static FULL: [u8; CARTRIDGE_SPEECH_MAX_LEN] = [5; CARTRIDGE_SPEECH_MAX_LEN];
+    let mut cartridge = [3; CARTRIDGE_SPEECH_LEN];
+    cartridge[CARTRIDGE_SPEECH_LEN - 1] = 4;
+    let roms = VoiceRoms {
+        internal: &[],
+        module: &[],
+        cartridge: &cartridge,
+    };
+    for (address, byte) in [
+        (0x7fff, 0),
+        (0x8000, 3),
+        (0xbffe, 3),
+        (0xbfff, 4),
+        (0xc000, 0),
+        (0xffff, 0),
+    ] {
+        assert_eq!(roms.byte(address), byte, "{address:04x}");
+    }
+    let roms = VoiceRoms {
+        internal: &[],
+        module: &[],
+        cartridge: &FULL,
+    };
+    assert_eq!(roms.byte(0x7fff), 0);
+    assert_eq!(roms.byte(0x8000), 5);
+    assert_eq!(roms.byte(0xffff), 5);
 }

@@ -1052,20 +1052,6 @@ option-a5200-port1-wico = Wico analog stick
 option-a5200-port1-masterplay = Masterplay with a digital joystick
 # Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
 option-a5200-port1-none = Nothing
-# Context: Atari 5200 Controls tab: how the player steers the joystick in port 1. Room: ~32 characters.
-option-a5200-port1-input = Move port 1 joystick with
-    .help = How you steer the joystick. Directions on the keyboard or D-pad always work.
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port1-input-analog = Analog stick
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port1-input-digital = On/off directions
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port1-input-mouse = Mouse
-# Context: Atari 5200 Controls tab: dead zone of the stick for port 1. Room: ~28 characters.
-option-a5200-port1-deadzone = Port 1 stick dead zone
-    .help = How far the stick must move before the game sees it.
-# Context: Dead zone choice: no dead zone. Room: ~10 characters.
-option-a5200-port1-deadzone-0 = Off
 # Context: Atari 5200 Controls tab: what is plugged into port 2. Room: ~28 characters.
 option-a5200-port2 = Port 2 controller
     .help = What is plugged into this port of the console.
@@ -1079,22 +1065,6 @@ option-a5200-port2-wico = Wico analog stick
 option-a5200-port2-masterplay = Masterplay with a digital joystick
 # Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
 option-a5200-port2-none = Nothing
-# Context: Atari 5200 Controls tab: how the player steers the joystick in port 2. Room: ~32 characters.
-option-a5200-port2-input = Move port 2 joystick with
-    .help = How you steer the joystick. Directions on the keyboard or D-pad always work.
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port2-input-analog = Analog stick
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port2-input-digital = On/off directions
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port2-input-mouse = Mouse
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port2-input-right-stick = Player 1's right stick
-# Context: Atari 5200 Controls tab: dead zone of the stick for port 2. Room: ~28 characters.
-option-a5200-port2-deadzone = Port 2 stick dead zone
-    .help = How far the stick must move before the game sees it.
-# Context: Dead zone choice: no dead zone. Room: ~10 characters.
-option-a5200-port2-deadzone-0 = Off
 # Context: Atari 5200 Controls tab: what is plugged into port 3. Room: ~28 characters.
 option-a5200-port3 = Port 3 controller
     .help = What is plugged into this port of the console.
@@ -1108,20 +1078,6 @@ option-a5200-port3-wico = Wico analog stick
 option-a5200-port3-masterplay = Masterplay with a digital joystick
 # Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
 option-a5200-port3-none = Nothing
-# Context: Atari 5200 Controls tab: how the player steers the joystick in port 3. Room: ~32 characters.
-option-a5200-port3-input = Move port 3 joystick with
-    .help = How you steer the joystick. Directions on the keyboard or D-pad always work.
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port3-input-analog = Analog stick
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port3-input-digital = On/off directions
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port3-input-mouse = Mouse
-# Context: Atari 5200 Controls tab: dead zone of the stick for port 3. Room: ~28 characters.
-option-a5200-port3-deadzone = Port 3 stick dead zone
-    .help = How far the stick must move before the game sees it.
-# Context: Dead zone choice: no dead zone. Room: ~10 characters.
-option-a5200-port3-deadzone-0 = Off
 # Context: Atari 5200 Controls tab: what is plugged into port 4. Room: ~28 characters.
 option-a5200-port4 = Port 4 controller
     .help = What is plugged into this port of the console.
@@ -1135,20 +1091,6 @@ option-a5200-port4-wico = Wico analog stick
 option-a5200-port4-masterplay = Masterplay with a digital joystick
 # Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
 option-a5200-port4-none = Nothing
-# Context: Atari 5200 Controls tab: how the player steers the joystick in port 4. Room: ~32 characters.
-option-a5200-port4-input = Move port 4 joystick with
-    .help = How you steer the joystick. Directions on the keyboard or D-pad always work.
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port4-input-analog = Analog stick
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port4-input-digital = On/off directions
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port4-input-mouse = Mouse
-# Context: Atari 5200 Controls tab: dead zone of the stick for port 4. Room: ~28 characters.
-option-a5200-port4-deadzone = Port 4 stick dead zone
-    .help = How far the stick must move before the game sees it.
-# Context: Dead zone choice: no dead zone. Room: ~10 characters.
-option-a5200-port4-deadzone-0 = Off
 # Context: Atari 5200 Video tab: which colors the picture uses. Room: ~24 characters.
 option-a5200-palette = Palette
     .help = Which set of colors the picture uses.
@@ -1217,13 +1159,13 @@ option-gba-clock-auto = Auto
 option-gba-clock-on = Present
 # Context: Game Boy Advance cartridge clock choice: the cartridge has no clock. Room: ~24 characters.
 option-gba-clock-off = Absent
-# Context: Game Boy Advance General tab, the time the cartridge clock starts from. Room: ~24 characters.
-option-gba-rtc = Clock start time
+# Context: General tab of a system with a clock, the time its clock starts from. Room: ~24 characters.
+option-clock-start = Clock start time
     .help = Host time continues the saved clock by the time that passed. Fixed starts on the same date every time and stores nothing.
-# Context: Game Boy Advance clock start choice: the computer's time. Room: ~28 characters.
-option-gba-rtc-host = Host time
-# Context: Game Boy Advance clock start choice: a fixed date. Room: ~28 characters.
-option-gba-rtc-fixed = Fixed (2000-01-01)
+# Context: Clock start choice: the computer's time. Room: ~28 characters.
+option-clock-start-host = Host time
+# Context: Clock start choice: a fixed date; $date is that date, such as 2000-01-01. Room: ~28 characters.
+option-clock-start-fixed = Fixed ({ $date })
 # Context: Game Boy Advance General tab, emulator log ports for homebrew developers. Room: ~24 characters.
 option-gba-log-ports = Homebrew debug log
     .help = Adds the mGBA and no$gba log ports, which the console does not have; messages show in the debugger console. The game must restart to use it.
@@ -1270,7 +1212,7 @@ option-jag-region-ntsc = NTSC (60 Hz)
 option-jag-region-pal = PAL (50 Hz)
 # Context: Jaguar settings, which console boot ROM starts the game. Room: ~24 characters.
 option-jag-boot-rom = Boot ROM
-    .help = Automatic uses the file chosen in Settings → BIOS, else Series K, then Model M. The TopEmu open boot ROM needs no file, starts cartridges only, and is used only when you choose it. Some games may not work with it.
+    .help = Automatic uses the file chosen in Settings → BIOS, else Series K, then Model M. The TopEmu open boot ROM needs no file and starts cartridges only. Automatic uses it for a cartridge file without a boot header, which the original boot ROMs cannot start. Some games may not work with it.
 # Context: Jaguar settings, a choice of Boot ROM. Room: ~32 characters.
 option-jag-boot-rom-auto = Automatic
 # Context: Jaguar settings, a choice of Boot ROM; a hardware name, left untranslated. Room: ~32 characters.

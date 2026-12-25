@@ -3,9 +3,11 @@
 """Run the assembled CD BIOS on a 68000 against a small drive model.
 
 Needs the `unicorn` Python package. The model follows crates/top-butch/src/lib.rs
-and covers the DSA words only. It is no substitute for a run on the Jaguar core.
+and covers the 68000 side of all 19 calls. The GPU interrupt handlers are
+exercised on TopEmu's Jaguar core in crates/top-core.
 """
 
+import struct
 import sys
 from collections import deque
 from pathlib import Path
@@ -30,7 +32,10 @@ REGISTERS = {
     **{f"a{n}": getattr(m68k, f"UC_M68K_REG_A{n}") for n in range(7)},
 }
 STACK, RETURN, BUTCH = 0x200000, 0x5000, 0xDFFF00
-ERR_FLAG, POINTER = 0x3E00, 0x3074
+GPU_REG, GPU_RAM, JERRY = 0xF02000, 0xF03000, 0xF10000
+G_FLAGS, GPU_VEC1, JINTCTRL = 0xF02100, 0xF03010, 0xF10020
+ERR_FLAG, VARIANT, POINTER = 0x3E00, 0x3072, 0x3074
+GOOD, BAD = 1, 0  # the sense of revision 4.05
 
 # Sessions as (first track, [track starts], lead-out), times as (m, s, f).
 GAME = [
@@ -44,10 +49,13 @@ class Drive:
         self.disc = disc
         self.sent = []
         self.replies = deque()
+        self.fifo = deque()
         self.busy = 0
         self.enabled = False
         self.serial = 0
         self.butch = 0
+        self.g_flags = 0
+        self.jintctrl = 0
         self.on_command = None
 
     def command(self, word):
@@ -81,18 +89,30 @@ class Drive:
 
     def read(self, _uc, offset, size, _data):
         offset -= BUTCH & 0xFFF
+        if offset == 0 and size == 4:
+            self.busy = max(0, self.busy - 1)
+            ready = self.busy == 0
+            status = (ready << 12) | ((ready and bool(self.replies)) << 13)
+            return self.butch | status
         if offset == 2 and size == 1:
             self.busy = max(0, self.busy - 1)
             ready = self.busy == 0
             return (ready << 4) | ((ready and bool(self.replies)) << 5)
         if offset == 2 and size == 2:
-            return self.butch
+            return self.butch & 0xFFFF
+        if offset == 4 and size == 4:
+            return 0x10000 if self.enabled else 0
         if offset == 0x0A and size == 2:
-            assert self.replies, "read without a reply"
+            if not self.replies:
+                return 0
             self.busy = 3
             return self.replies.popleft()
         if offset == 0x12 and size == 2:
-            return self.serial | 0x10
+            return self.serial | (0x10 if self.fifo else 0)
+        if offset == 0x13 and size == 1:
+            return self.serial | (0x10 if self.fifo else 0)
+        if offset in (0x24, 0x28) and size == 4:
+            return self.fifo.popleft() if self.fifo else 0
         raise AssertionError(f"read of ${BUTCH + offset:06X}, {size} bytes")
 
     def write(self, _uc, offset, size, value, _data):
@@ -105,14 +125,39 @@ class Drive:
         elif offset in (4, 6) and size == 2:
             if offset == 4:
                 self.enabled = bool(value & 1)
+        elif offset == 0 and size == 4:
+            self.butch = value & 0x001E_007F
         elif offset == 4 and size == 4:
             self.enabled = bool(value & 0x10000)
-        elif offset == 2 and size == 2:
-            self.butch = value
+        elif offset in (0, 2) and size == 2:
+            keep = 0xFFFF << 8 * offset
+            self.butch = (self.butch & keep | value << 8 * (2 - offset)) & 0x001E_007F
         elif offset == 0x12 and size == 2:
             self.serial = value & 15
         else:
             raise AssertionError(f"write of ${BUTCH + offset:06X}, {size} bytes")
+
+    def gpu_read(self, _uc, offset, size, _data):
+        if offset == 0x100 and size == 4:
+            return self.g_flags
+        raise AssertionError(f"read of ${GPU_REG + offset:06X}, {size} bytes")
+
+    def gpu_write(self, _uc, offset, size, value, _data):
+        if offset == 0x100 and size == 4:
+            self.g_flags = value
+            return
+        raise AssertionError(f"write of ${GPU_REG + offset:06X}, {size} bytes")
+
+    def jerry_read(self, _uc, offset, size, _data):
+        if offset == 0x20 and size == 2:
+            return self.jintctrl & 0x3F
+        raise AssertionError(f"read of ${JERRY + offset:06X}, {size} bytes")
+
+    def jerry_write(self, _uc, offset, size, value, _data):
+        if offset == 0x20 and size == 2:
+            self.jintctrl = value
+            return
+        raise AssertionError(f"write of ${JERRY + offset:06X}, {size} bytes")
 
 
 class Machine:
@@ -122,9 +167,18 @@ class Machine:
         self.uc = uc = Uc(UC_ARCH_M68K, UC_MODE_BIG_ENDIAN)
         uc.ctl_set_cpu_model(m68k.UC_CPU_M68K_M68000)
         uc.mem_map(0, STACK)
+        uc.mem_map(GPU_RAM, 0x1000)
         uc.mmio_map(
             BUTCH & ~0xFFF, 0x1000,
             self.guard(self.drive.read), None, self.guard(self.drive.write), None,
+        )
+        uc.mmio_map(
+            GPU_REG, 0x1000,
+            self.guard(self.drive.gpu_read), None, self.guard(self.drive.gpu_write), None,
+        )
+        uc.mmio_map(
+            JERRY, 0x1000,
+            self.guard(self.drive.jerry_read), None, self.guard(self.drive.jerry_write), None,
         )
         uc.mem_write(0x3000, image)
         uc.mem_write(0x3E00, b"\xaa" * 8)
@@ -176,6 +230,12 @@ class Machine:
     def long(self, address):
         return int.from_bytes(self.uc.mem_read(address, 4), "big")
 
+    def byte(self, address):
+        return self.uc.mem_read(address, 1)[0]
+
+    def flag(self):
+        return int.from_bytes(self.uc.mem_read(ERR_FLAG, 2), "big")
+
     def sent(self):
         words, self.drive.sent = self.drive.sent, []
         return words
@@ -203,19 +263,19 @@ def directory(disc):
 
 def check(image):
     assert int.from_bytes(image[4:6], "big") == 0x0405
-    assert 0x3072 < 0x3000 + len(image) <= 0x3A00
+    assert 0x3072 < 0x3000 + len(image) <= 0x39F0
 
     def machine(disc=GAME):
         made = Machine(image, disc)
         made.call("setup")
         assert made.sent() == [0x7001]
-        assert made.drive.serial == 1 and made.drive.butch == 0
+        assert made.drive.serial == 1 and made.drive.butch == 0x180000
         return made
 
     m = machine()
     for d0, word in enumerate((0x1501, 0x1502, 0x1509, 0x150A)):
         m.call("mode", d0=0xFFFF0000 | d0)
-        assert m.sent() == [word] and m.long(ERR_FLAG) == 0
+        assert m.sent() == [word] and m.flag() == GOOD
 
     commands = {
         "stop": 0x0200, "mute": 0x5100, "umute": 0x51FF, "paus": 0x0400, "upaus": 0x0500,
@@ -226,46 +286,91 @@ def check(image):
             m.call(name, d0=0xFFFF0000 | wait, d1=0x00010001)
             assert m.sent() == [word]
             assert len(m.drive.replies) == 1 - wait, name
-            m.call("ack")
-            assert m.long(ERR_FLAG) == 0 and not m.drive.replies
+            if not wait:
+                m.call("ack")
+            # The drive accepts a pause and a release with $0400.
+            expected = BAD if name in ("paus", "upaus") else GOOD
+            assert m.flag() == expected and not m.drive.replies
 
-    m.call("osamp", d0=0)
-    assert m.sent() == [0x7001] and m.long(ERR_FLAG) == 0
-    m.call("osamp", d0=1)
-    assert m.sent() == [] and m.long(ERR_FLAG) != 0
+    for d0, word in enumerate((0x7001, 0x7002, 0x7003, 0x7003)):
+        m.call("osamp", d0=0xFFFF0000 | d0)
+        assert m.sent() == [word] and m.flag() == GOOD
 
-    m.drive.serial = 0b1101
+    m.drive.serial = 0b1001
     m.call("jeri", d0=0xFFFF0100)
     assert m.drive.serial == 0b1111
     m.call("jeri", d0=0xFFFF0000)
     assert m.drive.serial == 0b1101
     m.call("uread")
     assert m.drive.serial == 0b1001
+    assert m.drive.butch & 0xFFFF == 0
 
     m.call("read", d0=0x8002250C, a0=0x8000)
     assert m.sent() == [0x1002, 0x1125, 0x120C] and len(m.drive.replies) == 1
     m.call("ack")
-    assert m.long(ERR_FLAG) == 0
+    assert m.flag() == GOOD
     m.call("ptr")
     assert m.uc.reg_read(REGISTERS["a0"]) == 0x7FFC
     assert m.uc.reg_read(REGISTERS["a1"]) == 0
+    # Data read before any init call fails cleanly.
     m.call("read", d0=0x0002250C, a0=0x8000)
-    assert m.sent() == [] and m.long(ERR_FLAG) != 0
-    for name in ("init", "initm", "initf"):
-        m.call(name, a0=0xF03000)
-        assert m.long(POINTER) == 0
+    assert m.sent() == [] and m.flag() == BAD
+
+    # CD_init, CD_initf, CD_initm install their vector, block and G_FLAGS enable.
+    for name, block, expected_variant, header_len, max_len in (
+        ("init", 0xF03100, 0x00, 12, 224),
+        ("initf", 0xF03300, 0x01, 12, 216),
+        ("initm", 0xF03500, 0xFF, 24, 336),
+    ):
+        m.drive.g_flags = 0x4000
+        m.uc.mem_write(block, b"\x00" * max_len)
+        m.call(name, a0=block)
+        assert m.long(POINTER) == block
+        assert m.byte(VARIANT) == expected_variant
+        assert m.drive.g_flags == 0x4020  # bit 5 set, other bits preserved
+        entry = block + header_len
+        vec = bytes(m.uc.mem_read(GPU_VEC1, 12))
+        assert vec == struct.pack(">HHHHHH", 0x981E, entry & 0xFFFF, entry >> 16, 0xD3C0, 0xE400, 0xE400)
+
+    # Data read after CD_initm populates the GPU block, drains FIFO, arms Butch and Jerry.
+    block = 0xF03500
+    m.drive.fifo.extend([0x11112222, 0x33334444])
+    m.call("read", d0=0x00022545, a0=0x80000, a1=0x81000, d1=0x41545249, d2=11)
+    assert m.flag() == GOOD
+    assert m.sent() == [0x1002, 0x1125, 0x1245]
+    assert not m.drive.fifo
+    assert m.drive.jintctrl == 0x0101
+    assert m.drive.butch == 0x180021
+    assert m.long(block + 0) == 0x7FFFC
+    assert m.long(block + 4) == 0x81000
+    assert m.long(block + 8) == 0
+    assert m.long(block + 12) == 16
+    assert m.long(block + 16) == 0x41545249
+    assert m.long(block + 20) == 0xFFFFF7FF  # !(1 << 11)
+    m.call("ptr")
+    assert m.uc.reg_read(REGISTERS["a0"]) == 0x7FFFC
+    assert m.uc.reg_read(REGISTERS["a1"]) == 0
+
+    # Linear CD_initm read sets wrap_mask to $FFFFFFFF, and CD_ptr reads both fields.
+    m.call("read", d0=0x00022545, a0=0x4000, a1=0x5000, d1=0x41545249, d2=0)
+    assert m.long(block + 20) == 0xFFFFFFFF
+    m.uc.mem_write(block + 0, (0x4100).to_bytes(4, "big"))
+    m.uc.mem_write(block + 8, (0x4080).to_bytes(4, "big"))
+    m.call("ptr")
+    assert m.uc.reg_read(REGISTERS["a0"]) == 0x4100
+    assert m.uc.reg_read(REGISTERS["a1"]) == 0x4080
+    m.call("uread")
+    assert m.drive.butch == 0x180000
 
     # A seek whose reply arrives after the program went on.
     m.call("read", d0=0x80000200, a0=0x8000)
     m.call("stop", d0=1)
-    assert m.long(ERR_FLAG) == 0 and not m.drive.replies
+    assert m.flag() == GOOD and not m.drive.replies
 
-    # Errors must show at every width.
     m = machine(None)
     m.call("read", d0=0x80000200, a0=0x8000)
     m.call("ack")
-    flag = m.uc.mem_read(ERR_FLAG, 4)
-    assert flag[0] and any(flag[:2]) and any(flag)
+    assert m.flag() == BAD
 
     music = [(1, [(0, 2, 0), (4, 0, 74)], (70, 30, 5))]
     full = [(1, [(n // 60, n % 60, n % 75) for n in range(2, 101)], (74, 0, 0))]
@@ -278,7 +383,7 @@ def check(image):
         words = [op << 8 | n for n in range(len(disc)) for op in (0x03, 0x14)]
         assert m.sent() == [*words, 0x0300 | len(disc)]
         m.call("stop", d0=1)
-        assert m.long(ERR_FLAG) == 0
+        assert m.flag() == GOOD
 
     m = machine(None)
     m.allowed = range(0x2C00, 0x3000)

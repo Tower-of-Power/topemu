@@ -8,15 +8,17 @@
 
 use std::{fmt, io, num::NonZeroU64, path::Path};
 
+use sha1::{Digest as _, Sha1};
 use top_content::{
+    Profile,
     firmware::{
         Folder, Slot, images,
         odyssey2::{self as firmware, firmware_slot},
     },
     odyssey2,
 };
-pub use top_core::odyssey2::{Board, Key, Model};
-use top_core::odyssey2::{Cartridge, LaunchError};
+pub use top_core::odyssey2::{Board, CARTRIDGE_SPEECH_LEN, CARTRIDGE_SPEECH_MAX_LEN, Key, Model};
+use top_core::odyssey2::{Cartridge, LaunchError, SpeechRomLength};
 use top_host_api::{
     CoreSession, EnhancementClass, HostEvent, HostEventKind, OptionCategory, OptionDef, OptionValue,
 };
@@ -25,6 +27,11 @@ use top_session::{
     odyssey2::{
         ODYSSEY2_SWAP_JOYSTICKS_KEY, Odyssey2Boot, Odyssey2Rom, Odyssey2RomError, option_schema,
     },
+};
+
+use crate::{
+    attachment::{self, Attachment, Change, Placed, image_medium},
+    config::Config,
 };
 
 /// Which console runs the cartridges.
@@ -220,8 +227,38 @@ impl Odyssey2Launch {
     /// # Errors
     /// Refuses a dump no cartridge board explains.
     pub fn boot(&self, dump: &[u8]) -> io::Result<Odyssey2Session> {
+        self.boot_cartridge(cartridge(dump)?)
+    }
+
+    /// Switch the console on with `dump` in its slot and an optional serial
+    /// speech ROM belonging to the cartridge.
+    ///
+    /// # Errors
+    /// Refuses a dump no board explains, a missing required speech ROM when The
+    /// Voice is plugged in, or a mismatching speech ROM.
+    pub fn boot_with_speech(
+        &self,
+        dump: &[u8],
+        speech: Option<&[u8]>,
+    ) -> io::Result<Odyssey2Session> {
+        let cartridge =
+            cartridge_with_speech(dump, speech, self.has_voice()).map_err(|error| match error {
+                Odyssey2CartridgeError::Cartridge(error) => error,
+                Odyssey2CartridgeError::Speech(error) => {
+                    let kind = if error.found.is_none() {
+                        io::ErrorKind::NotFound
+                    } else {
+                        io::ErrorKind::InvalidData
+                    };
+                    io::Error::new(kind, error)
+                }
+            })?;
+        self.boot_cartridge(cartridge)
+    }
+
+    fn boot_cartridge(&self, cartridge: Cartridge) -> io::Result<Odyssey2Session> {
         let mut boot = self.boot.clone();
-        boot.cartridge = Some(cartridge(dump)?);
+        boot.cartridge = Some(cartridge);
         let mut session = Odyssey2Session::boot(boot, NonZeroU64::MIN)
             .map_err(|error| io::Error::other(format!("Odyssey² power-on: {error:?}")))?;
         if self.swap_joysticks {
@@ -237,6 +274,167 @@ impl Odyssey2Launch {
         }
         Ok(session)
     }
+}
+
+/// Why a cartridge's serial speech ROM could not be used. Carries no path and
+/// no file name.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SpeechRomError {
+    /// ADR-0066 role of the medium (`speech`).
+    pub role: &'static str,
+    /// Expected length in bytes.
+    pub expected_len: usize,
+    /// Expected SHA-1 digest in lowercase hexadecimal.
+    pub expected_sha1: &'static str,
+    /// Length and SHA-1 digest of the bytes given, when wrong bytes were
+    /// supplied.
+    pub found: Option<(usize, String)>,
+}
+
+impl fmt::Display for SpeechRomError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} needs {} bytes with SHA-1 {}: ",
+            self.role, self.expected_len, self.expected_sha1
+        )?;
+        match &self.found {
+            None => f.write_str("not found"),
+            Some((found, sha1)) => {
+                write!(f, "the chosen image has {found} bytes, SHA-1 {sha1}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for SpeechRomError {}
+
+/// Why a cartridge (and its optional serial speech ROM) could not be built.
+#[derive(Debug)]
+pub enum Odyssey2CartridgeError {
+    /// The cartridge program dump itself (or an unlisted speech ROM length) was
+    /// refused.
+    Cartridge(io::Error),
+    /// The cartridge's serial speech ROM was missing or did not match the
+    /// catalogue entry.
+    Speech(SpeechRomError),
+}
+
+impl fmt::Display for Odyssey2CartridgeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Cartridge(error) => fmt::Display::fmt(error, f),
+            Self::Speech(error) => fmt::Display::fmt(error, f),
+        }
+    }
+}
+
+impl std::error::Error for Odyssey2CartridgeError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Cartridge(error) => Some(error),
+            Self::Speech(error) => Some(error),
+        }
+    }
+}
+
+/// The state-slot stem of an Odyssey² cartridge (ADR-0066 §2.9 S4).
+///
+/// Without an attached `speech` medium, the stem stays `odyssey2-{key}`.
+/// With one attached, it becomes `odyssey2-set-<K3>` over `[cartridge, speech]`.
+#[must_use]
+pub fn slot_stem(config: &Config, key: &str, program: &[u8]) -> String {
+    let plain = format!("odyssey2-{key}");
+    let Ok(Some(speech)) = Attachment::stored(config, key, odyssey2::SPEECH_ROLE) else {
+        return plain;
+    };
+    let Some(profile) = Profile::from_key("magnavox.odyssey2") else {
+        return plain;
+    };
+    let media = [
+        Placed {
+            medium: image_medium("cartridge", program),
+            attached: None,
+        },
+        Placed {
+            medium: speech.medium,
+            attached: Some(Change::PowerOn),
+        },
+    ];
+    attachment::slot_stem(plain, "odyssey2", profile, &media)
+}
+
+/// Build a cartridge together with its optional serial speech ROM for The
+/// Voice.
+///
+/// When `require_speech` is `true` (The Voice is plugged in) and the catalogue
+/// lists a speech ROM for `dump`, a missing or mismatching `speech` is refused
+/// with [`SpeechRomError`]. When `require_speech` is `false`, a missing
+/// `speech` is allowed so the cartridge still runs without The Voice, but a
+/// supplied `speech` that does not match the catalogue entry is still refused
+/// so a wrong file never joins the identity.
+///
+/// # Errors
+/// Refuses an invalid program dump, a missing required speech ROM, or a
+/// mismatching or invalid-length speech ROM.
+pub fn cartridge_with_speech(
+    dump: &[u8],
+    speech: Option<&[u8]>,
+    require_speech: bool,
+) -> Result<Cartridge, Odyssey2CartridgeError> {
+    with_speech_record(
+        dump,
+        odyssey2::identify(dump),
+        odyssey2::speech_rom(dump),
+        speech,
+        require_speech,
+    )
+}
+
+fn with_speech_record(
+    dump: &[u8],
+    record: Option<odyssey2::Cartridge>,
+    expected_speech: Option<odyssey2::SpeechRom>,
+    speech: Option<&[u8]>,
+    require_speech: bool,
+) -> Result<Cartridge, Odyssey2CartridgeError> {
+    let cartridge = with_record(dump, record).map_err(Odyssey2CartridgeError::Cartridge)?;
+    match (expected_speech, speech) {
+        (Some(expected), None) if require_speech => {
+            Err(Odyssey2CartridgeError::Speech(SpeechRomError {
+                role: odyssey2::SPEECH_ROLE,
+                expected_len: expected.len,
+                expected_sha1: expected.sha1,
+                found: None,
+            }))
+        }
+        (Some(expected), Some(bytes)) => {
+            let digest: [u8; 20] = Sha1::digest(bytes).into();
+            let found_sha1 = top_content::neogeo::qualify::hex_lower(&digest);
+            if bytes.len() != expected.len || found_sha1 != expected.sha1 {
+                return Err(Odyssey2CartridgeError::Speech(SpeechRomError {
+                    role: odyssey2::SPEECH_ROLE,
+                    expected_len: expected.len,
+                    expected_sha1: expected.sha1,
+                    found: Some((bytes.len(), found_sha1)),
+                }));
+            }
+            attach_speech(cartridge, bytes)
+        }
+        (None, Some(bytes)) => attach_speech(cartridge, bytes),
+        (_, None) => Ok(cartridge),
+    }
+}
+
+fn attach_speech(cartridge: Cartridge, bytes: &[u8]) -> Result<Cartridge, Odyssey2CartridgeError> {
+    cartridge
+        .with_speech(bytes.to_vec())
+        .map_err(|SpeechRomLength(len)| {
+            Odyssey2CartridgeError::Cartridge(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("No Odyssey² cartridge speech ROM has {len} bytes."),
+            ))
+        })
 }
 
 /// The cartridge of a dump, with the board that is on record for it or else
@@ -412,5 +610,137 @@ mod tests {
             let error = with_record(&dump, Some(record)).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::Unsupported);
         }
+    }
+
+    const SYNTHETIC_SPEECH: &[u8] = b"synthetic-speech";
+    const SYNTHETIC_SPEECH_SHA1: &str = "060423bcda89ed565177ce4c0ec5b1e57bc284ed";
+    const WRONG_SPEECH_SAME_LEN: &[u8] = b"wrong-speech-len";
+    const WRONG_SPEECH_SAME_LEN_SHA1: &str = "a0af5f645721619f58e4c501b5dfdfca78a884ed";
+    const WRONG_SPEECH_SHORT: &[u8] = b"wrong-speech";
+    const WRONG_SPEECH_SHORT_SHA1: &str = "4b88cdbbe855c61777b34859e13cdb94dae7610a";
+
+    fn synthetic_expected() -> odyssey2::SpeechRom {
+        odyssey2::SpeechRom {
+            sha1: SYNTHETIC_SPEECH_SHA1,
+            len: SYNTHETIC_SPEECH.len(),
+        }
+    }
+
+    #[test]
+    fn voice_off_allows_missing_speech_rom_and_attaches_matching_one() {
+        let dump = [0; 0x1000];
+        let without =
+            with_speech_record(&dump, None, Some(synthetic_expected()), None, false).unwrap();
+        assert_eq!(without.speech(), None);
+
+        let with = with_speech_record(
+            &dump,
+            None,
+            Some(synthetic_expected()),
+            Some(SYNTHETIC_SPEECH),
+            false,
+        )
+        .unwrap();
+        assert_eq!(with.speech(), Some(SYNTHETIC_SPEECH));
+    }
+
+    #[test]
+    fn voice_off_refuses_a_mismatching_speech_rom() {
+        let dump = [0; 0x1000];
+        let error = with_speech_record(
+            &dump,
+            None,
+            Some(synthetic_expected()),
+            Some(WRONG_SPEECH_SAME_LEN),
+            false,
+        )
+        .unwrap_err();
+        let Odyssey2CartridgeError::Speech(error) = error else {
+            panic!("expected speech ROM refusal, got {error:?}");
+        };
+        assert_eq!(error.role, odyssey2::SPEECH_ROLE);
+        assert_eq!(error.expected_len, SYNTHETIC_SPEECH.len());
+        assert_eq!(error.expected_sha1, SYNTHETIC_SPEECH_SHA1);
+        assert_eq!(
+            error.found,
+            Some((
+                WRONG_SPEECH_SAME_LEN.len(),
+                WRONG_SPEECH_SAME_LEN_SHA1.into()
+            ))
+        );
+        let text = error.to_string();
+        assert!(text.contains(odyssey2::SPEECH_ROLE));
+        assert!(text.contains(SYNTHETIC_SPEECH_SHA1));
+        assert!(text.contains(WRONG_SPEECH_SAME_LEN_SHA1));
+    }
+
+    #[test]
+    fn voice_on_refuses_missing_or_wrong_listed_speech_rom() {
+        let dump = [0; 0x1000];
+        let missing =
+            with_speech_record(&dump, None, Some(synthetic_expected()), None, true).unwrap_err();
+        let Odyssey2CartridgeError::Speech(missing) = missing else {
+            panic!("expected speech ROM refusal, got {missing:?}");
+        };
+        assert_eq!(missing.role, odyssey2::SPEECH_ROLE);
+        assert_eq!(missing.expected_len, SYNTHETIC_SPEECH.len());
+        assert_eq!(missing.expected_sha1, SYNTHETIC_SPEECH_SHA1);
+        assert_eq!(missing.found, None);
+        let text = missing.to_string();
+        assert!(text.contains("speech") && text.contains("16 bytes"));
+        assert!(text.contains(SYNTHETIC_SPEECH_SHA1));
+
+        for (wrong, sha1) in [
+            (WRONG_SPEECH_SAME_LEN, WRONG_SPEECH_SAME_LEN_SHA1),
+            (WRONG_SPEECH_SHORT, WRONG_SPEECH_SHORT_SHA1),
+        ] {
+            let error =
+                with_speech_record(&dump, None, Some(synthetic_expected()), Some(wrong), true)
+                    .unwrap_err();
+            let Odyssey2CartridgeError::Speech(error) = error else {
+                panic!("expected speech ROM refusal, got {error:?}");
+            };
+            assert_eq!(error.found, Some((wrong.len(), sha1.into())));
+            let text = error.to_string();
+            assert!(text.contains(&format!("{} bytes", wrong.len())) && text.contains(sha1));
+        }
+    }
+
+    #[test]
+    fn voice_on_accepts_matching_listed_speech_and_unlisted_cartridge_without_one() {
+        let dump = [0; 0x1000];
+        let with = with_speech_record(
+            &dump,
+            None,
+            Some(synthetic_expected()),
+            Some(SYNTHETIC_SPEECH),
+            true,
+        )
+        .unwrap();
+        assert_eq!(with.speech(), Some(SYNTHETIC_SPEECH));
+
+        let unlisted = with_speech_record(&dump, None, None, None, true).unwrap();
+        assert_eq!(unlisted.speech(), None);
+    }
+
+    #[test]
+    fn slot_stem_changes_only_when_a_speech_rom_is_attached() {
+        let program = b"synthetic-program";
+        let key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let mut config = Config::default();
+        assert_eq!(slot_stem(&config, key, program), format!("odyssey2-{key}"));
+
+        let speech = image_medium(odyssey2::SPEECH_ROLE, SYNTHETIC_SPEECH);
+        let attachment = Attachment {
+            medium: speech.clone(),
+            hint: None,
+        };
+        assert!(attachment.store(&mut config, key));
+        let expected = top_content::ContentId {
+            profile: Profile::from_key("magnavox.odyssey2").unwrap(),
+            media: vec![image_medium("cartridge", program), speech],
+        }
+        .set_key("odyssey2");
+        assert_eq!(slot_stem(&config, key, program), expected);
     }
 }

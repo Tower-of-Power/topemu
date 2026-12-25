@@ -69,6 +69,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.save_config();
                 self.poll_library_media();
             }
+            FolderEdit::DatabaseNames(enabled) => {
+                super::names::set_enabled(&mut self.config.settings, enabled);
+                self.save_config();
+                self.publish_library();
+            }
             FolderEdit::DownloadPictures(enabled) => {
                 self.config
                     .settings

@@ -353,6 +353,156 @@ shell-menu-import-memory-base = メモリーベース128を読み込む…
 shell-menu-export-memory-base = メモリーベース128を書き出す…
 # Context: Game menu item, GBA e-Reader only: reads a card file and swipes it; e-Reader is the product name. Room: ~24 characters.
 shell-menu-scan-ereader-card = カードeのカードを読み込む…
+# Context: Game menu and command palette item: shows which memory card is in each slot of the console. Room: ~24 characters.
+shell-menu-memory-cards = メモリーカード…
+# Context: Heading of the memory cards of a game, in the Saves tab and as a window title. Room: ~24 characters.
+memory-cards-title = メモリーカード
+# Context: Memory cards of a game (Saves tab and the window over the game): choice, the card that all games of the console share in this slot. Room: ~28 characters.
+memory-cards-shared = 共有カード
+# Context: Memory cards of a game (Saves tab and the window over the game): choice, the shared card of another slot; $slot is its name, such as "Memory card slot 2". Room: ~40 characters.
+memory-cards-shared-of = 共有カード · { $slot }
+# Context: Memory cards of a game (Saves tab and the window over the game): choice, nothing in the slot. Room: ~28 characters.
+memory-cards-none = カードなし
+# Context: Memory cards of a game (Saves tab and the window over the game): choice, makes an empty card and puts it in. Room: ~28 characters.
+memory-cards-new = このゲーム用の新しいカード
+# Context: Memory cards of a game (Saves tab and the window over the game): shown in place of a title when the chosen card is not known. Room: ~28 characters.
+memory-cards-missing = 不明なカード
+# Context: Memory cards of a game (Saves tab and the window over the game): a card without a title; $number is an 8-digit hexadecimal identifier. Room: ~28 characters.
+memory-cards-numbered = カード { $number }
+# Context: Memory cards of a game (Saves tab and the window over the game): button, reads a card from a file and puts it in. Room: ~14 characters.
+memory-cards-import = 読み込む…
+# Context: Memory cards of a game (Saves tab and the window over the game): button, writes a copy of the card to a file. Room: ~14 characters.
+memory-cards-export = 書き出す…
+# Context: Memory cards of a game (Saves tab and the window over the game): below a new card, which the game or the console formats. Room: one line.
+memory-cards-unformatted = 新しいカードです。まだ何も保存されていません。
+# Context: Memory cards of a game (Saves tab and the window over the game): how full the card is; $used and $free are counts of blocks, the unit of the console. Room: one line.
+memory-cards-blocks = ブロック: 使用 { $used }、空き { $free }
+# Context: Memory cards of a game (Saves tab and the window over the game): one save on the card; $title is the name that its game gave it, $blocks its size in blocks. Room: one line, cut at the end.
+memory-cards-file = { $title } · { $blocks }
+# Context: Memory cards of a game (Saves tab): button, deletes the chosen save from the card after a question. Room: ~14 characters.
+memory-cards-delete = 削除…
+# Context: Memory cards of a game (Saves tab): button, copies the chosen save to the card named above it. Room: ~14 characters.
+memory-cards-copy = コピー
+# Context: Memory cards of a game (Saves tab): button, moves the chosen save to the card named above it after a question. Room: ~14 characters.
+memory-cards-move = 移動…
+# Context: Memory cards of a game (Saves tab): label of the list of cards that the chosen save can be copied or moved to. Room: ~28 characters.
+memory-cards-other-card = コピー・移動先
+# Context: Memory cards of a game (Saves tab): asked before a save is deleted; $title is the name of the save. Room: a paragraph.
+memory-cards-delete-question = このカードから「{ $title }」を削除しますか？先にカード全体のコピーがバックアップに保存されます。
+# Context: Memory cards of a game (Saves tab): button that deletes the save, below memory-cards-delete-question. Room: ~14 characters.
+memory-cards-delete-confirm = 削除
+# Context: Memory cards of a game (Saves tab): asked before a save is moved; $title is the name of the save, $card the title of the other card. Room: a paragraph.
+memory-cards-move-question = 「{ $title }」を「{ $card }」に移動しますか？このカードからはなくなります。先に両方のカードのコピーがバックアップに保存されます。
+# Context: Memory cards of a game (Saves tab): button that moves the save, below memory-cards-move-question. Room: ~14 characters.
+memory-cards-move-confirm = 移動
+# Context: Memory cards of a game (Saves tab): message after a save was deleted. Room: one line.
+memory-cards-file-deleted = セーブを削除しました
+# Context: Memory cards of a game (Saves tab): message after a save was copied. Room: one line.
+memory-cards-file-copied = セーブをコピーしました
+# Context: Memory cards of a game (Saves tab): message after a save was moved. Room: one line.
+memory-cards-file-moved = セーブを移動しました
+# Context: Memory cards of a game (Saves tab): message, the card is in the console of a game that runs, so it does not change. Room: a paragraph.
+memory-cards-busy = 実行中のゲームがこのカードを使っています。ゲームを閉じてからもう一度試してください。
+# Context: Memory cards of a game (Saves tab): message, the card changed since its saves were listed. Room: a paragraph.
+memory-cards-file-gone = このセーブはもうカードにありません。一覧をもう一度確認してください。
+# Context: Memory cards of a game (Saves tab): message, the other card has a save with the same name. Room: a paragraph.
+memory-cards-file-there = もう一方のカードには同じセーブがあります。先にそちらを削除してください。
+# Context: Memory cards of a game (Saves tab): message, a card is new, and a game or the console formats it at the first save. Room: a paragraph.
+memory-cards-file-new-card = もう一方のカードは新品です。先にゲームからセーブしてフォーマットしてください。
+# Context: Memory cards of a game (Saves tab): message, the save does not fit; $needed and $free are counts of blocks, the unit of the console. Room: a paragraph.
+memory-cards-file-full = もう一方のカードの空きが足りません。このセーブには { $needed } ブロック必要ですが、空きは { $free } ブロックです。
+# Context: Memory cards of a game (Saves tab): message, the card or the save on it is damaged, so nothing was changed. Room: a paragraph.
+memory-cards-file-damaged = カードまたはこのセーブが壊れているため、何も変更しませんでした。
+# Context: Memory cards of a game (Saves tab and the window over the game): the card's own file does not have the size of a card. Room: a paragraph.
+memory-cards-damaged = このカードは使えません。ファイルのサイズが正しくありません。
+# Context: Memory cards of a game (Saves tab and the window over the game): the stored choice for the slot cannot be read. Room: a paragraph.
+memory-cards-setting = このスロットに選んだカードが不明です。別のカードを選んでください。
+# Context: Memory cards of a game (Saves tab and the window over the game): message, the chosen card is already in another slot; $slot is that slot's name. Room: a paragraph.
+memory-cards-in-use = このカードはすでに「{ $slot }」に入っています。1枚のカードは1つのスロットにしか入りません。
+# Context: Memory cards of a game (Saves tab and the window over the game): message, the running console did not take the card; $slot is the slot's name. Room: a paragraph.
+memory-cards-refused = 「{ $slot }」のカードを交換できませんでした。
+# Context: Memory cards of a game (Saves tab and the window over the game): message, the file to import has another size than a card; $found and $expected are counts of bytes. Room: a paragraph.
+memory-cards-import-size = このファイルは、この本体用のメモリーカードではありません。{ $found } バイトですが、カードは { $expected } バイトです。
+# Context: Memory cards of a game (Saves tab and the window over the game): message, the file to import has the size of a card and other contents. Room: a paragraph.
+memory-cards-import-other = このファイルは、この本体用のメモリーカードではありません。サイズは正しいですが、内容がカードではありません。
+# Context: Memory cards of a game (Saves tab and the window over the game): message after a copy of the card was written. Room: one line.
+memory-cards-exported = メモリーカードを書き出しました
+# Context: Memory cards of a game (Saves tab and the window over the game): message, the copy cannot go into the folder of the program's own saves. Room: a paragraph.
+memory-cards-export-live = セーブ用以外のフォルダーを選んでください。そこには TopEmu が使用中のカードがあります。
+# Context: Memory cards of a game (Saves tab and the window over the game): message, a copy was asked for a slot without a card, or with a card that has no file yet. Room: a paragraph.
+memory-cards-export-empty = このスロットには書き出すカードがないか、まだ何も保存されていません。
+# Context: Message: a state was saved with other memory cards in the console; $number is the state's slot. Room: a paragraph.
+memory-cards-state = スロット { $number } は、本体に別のメモリーカードが入った状態で保存されました。
+# Context: Message: a state was saved while a memory card slot was empty; $number is the state's slot, $slot the name of the card slot. Room: a paragraph.
+memory-cards-state-empty = スロット { $number } は「{ $slot }」にカードがない状態で保存されました。カードを抜いてから、もう一度読み込んでください。
+# Context: Message: a state was saved with another memory card; $number is the state's slot, $card the title of the card, $slot the name of the card slot. Room: a paragraph.
+memory-cards-state-other = スロット { $number } は「{ $slot }」に「{ $card }」が入った状態で保存されました。そのカードを入れてから、もう一度読み込んでください。
+# Context: Message: a state was saved with a memory card that is no longer there; $number is the state's slot, $slot the name of the card slot. Room: a paragraph.
+memory-cards-state-missing = スロット { $number } は、「{ $slot }」に今はないカードが入った状態で保存されました。
+# Context: Button below memory-cards-state-other: puts that memory card in and loads the state. Room: ~24 characters.
+memory-cards-state-put-in = 挿入してロード
+# Context: Button below memory-cards-state-empty: takes the memory card out and loads the state. Room: ~24 characters.
+memory-cards-state-take-out = 取り出してロード
+# Context: Game menu and command palette item: shows the clock that the console or the cartridge keeps. Room: ~24 characters.
+shell-menu-clock = 時計…
+# Context: Title of the Clock window over a game: the clock that the console or the cartridge keeps. Room: ~24 characters.
+clock-title = 時計
+# Context: Clock window over a game: in place of the date, when the clock holds no real date. Room: ~32 characters.
+clock-no-date = 有効な日付なし
+# Context: Clock window over a game: a length of time, or a clock that counts days instead of a date. $days is a count, $time hours, minutes and seconds such as 04:05:06. Room: ~32 characters.
+clock-span = { $days }日 { $time }
+# Context: Clock window over a game: where the date came from when the game started. $source is host (the time of this computer), fixed (the fixed date of the settings) or entered (a date typed by the player). Room: one line.
+clock-source =
+    { $source ->
+        [host] 開始時：このコンピューターの時刻
+        [fixed] 開始時：固定の日付
+       *[entered] 開始時：入力した日付
+    }
+# Context: Clock window over a game: how long the game was closed, which its saved clock caught up at the start; $span is clock-span. Room: one line.
+clock-away = 開始時に進めた時間：{ $span }
+# Context: Clock window over a game: button, sets the clock to the time of this computer. Room: ~32 characters.
+clock-set-now = 現在時刻に合わせる
+# Context: Clock window over a game: label of the field where the player types a date and a time. Room: ~32 characters.
+clock-set-label = 日付と時刻
+# Context: Clock window over a game: button beside that field, sets the clock to the typed date. Room: ~14 characters.
+clock-set = 合わせる
+# Context: Clock window over a game: below the field when it does not hold a date; $example is a date in the form that the field takes. Room: one line.
+clock-set-form = { $example } の形で日付を入力してください
+# Context: Clock window over a game: label of the number and the unit of time to advance the clock by. Room: ~32 characters.
+clock-advance-label = 進める時間
+# Context: Clock window over a game: button, moves the clock ahead by that time. Room: ~14 characters.
+clock-advance = 進める
+# Context: Clock window over a game: choice of the unit beside the number to advance by. $unit is minutes, hours or days. Room: ~12 characters.
+clock-unit =
+    { $unit ->
+        [minutes] 分
+        [hours] 時間
+       *[days] 日
+    }
+# Context: Clock window over a game: message, the running game did not take the change: a movie plays, or the session allows no changes. Room: a paragraph.
+clock-refused = 時計を変更できませんでした。ムービーの再生中か、このセッションの規則で許可されていません。
+# Context: Message after a start: the clock of this computer is earlier than at the last save, so the clock of the game did not move. Room: a paragraph.
+clock-notice-went-back = このコンピューターの時計は、前回のセーブ時より前を指しています。ゲームの時計は元の時刻から続きます。
+# Context: Message after a start: the save has a clock but does not say when it was written. "Clock" is the title of the window. Room: a paragraph.
+clock-notice-no-stamp = このセーブデータには保存した時刻がないため、ゲームの時計は自身の日付から続きます。「ゲーム」→「時計」で現在時刻に合わせられます。
+# Context: Game menu and command palette item, only while the saves of the game no longer reach their file: writes the present ones to it. save-detached-loaded and save-detached-replaced quote it. Room: ~28 characters.
+shell-menu-keep-saves = このセーブを残す
+# Context: Saves tab of a library game, the memory that the console itself keeps for all its games: nothing is in it yet. Room: one line.
+console-memory-new = 新品の状態です。まだ何も保存されていません。
+# Context: Saves tab of a library game, the memory that the console itself keeps for all its games: what it is. Room: two lines.
+console-memory-shared = 本体が保持するメモリーです。すべてのゲームで共有されます。
+# Context: Saves tab of a library game, the memory that the console itself keeps for all its games: button, asks before it erases. Room: ~20 characters.
+console-memory-reset = 初期化…
+# Context: Saves tab of a library game, the memory that the console itself keeps for all its games: the question before the reset, above console-memory-confirm and console-memory-cancel. Room: a paragraph.
+console-memory-question = この本体がすべてのゲームのために保持している内容を消去しますか？コピーはバックアップに残ります。カートリッジ、カード、ステートのセーブは消えません。
+# Context: Saves tab of a library game, the memory that the console itself keeps for all its games: button, erases it. Room: ~14 characters.
+console-memory-confirm = 消去
+# Context: Saves tab of a library game, the memory that the console itself keeps for all its games: button, leaves it as it is. Room: ~14 characters.
+console-memory-cancel = キャンセル
+# Context: Message after the memory of a console was erased. Room: one line.
+console-memory-done = 本体のメモリーを初期化しました
+# Context: Message: the memory of a console cannot be erased while a game runs on it. Room: a paragraph.
+console-memory-in-use = 実行中のゲームがこのメモリーを使っています。ゲームを閉じてから、もう一度試してください。
 # Context: Game menu item, PC-FX only: writes the external backup card to a file; FX-BMP is its product name. Room: ~24 characters.
 shell-menu-export-pcfx-card = FX-BMP を書き出す…
 # Context: Help menu check item that switches between the Player and the Developer view. Room: ~24 characters.
@@ -717,10 +867,20 @@ shell-chip-accuracy-workarounds-description = 実機での測定がまだ必要�
 shell-chip-idle-description = 実行中のゲームはありません。
 # Context: Status line chip, Developer view, with no game running. Room: ~10 characters.
 shell-chip-ready = 準備完了
+# Context: Status line chip on a console whose games start with buttons on its own case. It must be true at any moment, so it does not say that the console waits. $buttons lists them with the key that presses each, as in "Time (1): A · Start (4): Enter". Choosing the chip opens the Console controls window. Room: ~50 characters besides the list.
+shell-chip-start-buttons = 本体のボタン: { $buttons }
+# Context: The same chip in a narrow window. Room: ~24 characters.
+shell-chip-start-buttons-short = 本体のボタン
+# Context: Description of that chip. "Console controls" is the window of console-panel-title. Room: two sentences.
+shell-chip-start-buttons-description = この本体は、本体のボタンでゲームを開始します。選択すると「本体のスイッチ」が開き、割り当てを確認したり、マウスで押したりできます。
 # Context: Status line chip while the game is paused. Room: ~10 characters.
 shell-chip-paused = 一時停止中
 # Context: Description of the Paused chip. Room: one sentence.
 shell-chip-paused-description = ゲームは一時停止中です。
+# Context: Description of the status line chip Waiting (shell-compare-waiting) under one of two machines that run side by side. Room: one sentence.
+shell-chip-waiting-description = もう一方の画面が動いている間、この画面は待機します。
+# Context: Last status line chip of a narrow bar; $count is how many more chips had no room. Its tooltip lists them. Room: ~4 characters.
+shell-chip-more = +{ $count }
 # Context: Status line chip: the emulation speed; $percent is a whole percentage with its sign ("98 %"). Room: ~12 characters.
 shell-chip-speed = 速度 { $percent }
 # Context: Description of the speed chip at full speed; $percent as in the chip. Room: one sentence.
@@ -735,6 +895,8 @@ shell-chip-speed-measuring-description = 速度を測定しています。
 shell-chip-audio-muted = 音声ミュート
 # Context: Description of Audio muted when sound playback is off. Room: one sentence.
 shell-chip-audio-off-description = 音声の再生はオフです。
+# Context: Description of Audio muted under one of two machines that run side by side, while only the other one is heard. Room: one sentence.
+shell-chip-audio-other-screen-description = 無音: 音声はもう一方の画面から出ています。
 # Context: Description of Audio muted while rewinding. Room: one sentence.
 shell-chip-audio-rewind-description = 巻き戻し中は音声が出ません。
 # Context: Description of Audio muted while paused or starting. Room: one sentence.
@@ -886,6 +1048,8 @@ shell-slots-field = フィールド { $field }
 
 ## Compare view (UX-B1). Screen 1 is the running game, screen 2 the second game beside it.
 
+# Context: What a screen reader says for the status bar under one of the two pictures; $screen is 1 or 2. Read by screen readers only.
+shell-compare-status = 画面 { $screen } のステータス
 # Context: What a screen reader says for the compare view's middle column. Read by screen readers only.
 shell-compare-region = 比較のコマンド
 # Context: Name and tooltip of the screen button of the screen that has the controllers and audio; $screen is 1 or 2. Room: one line.
@@ -2226,8 +2390,12 @@ console-panel-off = オフ
 console-panel-center = 中央
 # Context: Console controls window, accessible name of "Center". $control is the knob. Read by screen readers only.
 console-panel-center-for = { $control }を中央に戻す
+# Context: One button in the list of shell-chip-start-buttons. $button is its name on the console, $key the key or controller button that presses it. Room: ~16 characters.
+console-panel-button-key = { $button }: { $key }
 # Context: Console controls window, help for players using a gamepad. South and East are button positions. Room: two lines.
 console-panel-pad-hint = 上下で選び、左右で変更します。下のボタンは切り替え、または中央に戻します。右のボタンで閉じます。
+# Context: Same help when the window has only buttons to press. Room: two lines.
+console-panel-pad-hint-buttons = 上下で選びます。下のボタンで押し、右のボタンで閉じます。
 # Context: Console controls window, while a recorded movie plays. Room: one line.
 console-panel-movie = 再生中の記録がこれらを操作しています。
 # Context: Joystick calibration, step 1. Room: two lines.

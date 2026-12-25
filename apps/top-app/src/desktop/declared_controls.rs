@@ -5,17 +5,25 @@
 //! section shows the device in the port: the plugged one of a running game,
 //! else the first that the port takes. The peripheral picker shows the others.
 //! No session is needed. A family without a declaration never gets here.
+//!
+//! A family that keeps its older controls for some devices has the page from
+//! before, and only the ports with a declared device change their rows
+//! ([`Desktop::add_declared`]). An edit goes where the rows of its port are.
+//!
+//! The keys of a device that have a default pad button, such as Start on a
+//! keypad, have a row behind its controls. The others are on the panel.
 
 use top_host_api::{
-    DeviceControls, DeviceKeys, DevicePath,
+    DeviceControls, DeviceKeys, DevicePath, OptionDef,
     controls::{Axis, ControlKind, ControlSpec, Hint, Side},
+    keys::KeySpec,
 };
 use top_i18n::t;
 use top_platform_sdl::key_label;
 use top_runtime::{
     PortStatus,
     config::Config,
-    family::{DeviceDecl, PortDecl},
+    family::{DeviceDecl, FamilyRuntime, PortDecl},
     input::{
         Button, Control, DeclaredBindings, HostSource, InputProvider,
         edit::{self, HostMove, MoveWatch, Way},
@@ -36,9 +44,10 @@ use super::{Desktop, controls::pad_control};
 use crate::library;
 
 mod panels;
+mod vibration;
 #[cfg(test)]
 pub(super) use panels::{AdjustActions, console_rows};
-pub(super) use panels::{Adjusting, console_command};
+pub(super) use panels::{Adjusting, StartHint, console_command};
 
 /// The picker names its ports by reference.
 static SECTIONS: [usize; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
@@ -52,6 +61,8 @@ pub(super) struct Scope {
     game: Option<String>,
     /// The game runs, so its ports hold what is plugged in now.
     running: bool,
+    /// Some devices keep the controls from before, on the page from before.
+    pub(super) mixed: bool,
 }
 
 /// One section of the page.
@@ -67,9 +78,127 @@ impl Section {
         &self.port.devices[self.device]
     }
 
+    /// Its rows: those of the controls, then the keys with a pad button.
+    fn lines(&self) -> Vec<Line> {
+        let DeviceDecl { controls, keys, .. } = *self.device();
+        let controls = controls.into_iter().flat_map(|device| {
+            edit::rows(device).map(move |(place, control, way)| Line::Control {
+                device,
+                place,
+                control,
+                way,
+            })
+        });
+        let keys = keys.into_iter().flat_map(|device| {
+            device
+                .keys
+                .iter()
+                .enumerate()
+                .filter(|(_, key)| matches!(key.hint, Hint::Pad(_)))
+                .map(move |(place, key)| Line::Key { device, place, key })
+        });
+        controls.chain(keys).collect()
+    }
+
+    fn declared(&self) -> bool {
+        self.device().controls.is_some()
+    }
+
     /// A port of the console, which a player has.
     fn seat(&self) -> bool {
         is_port(self.port.path)
+    }
+}
+
+/// What a row of the page is for.
+#[derive(Clone, Copy)]
+enum Line {
+    Control {
+        device: &'static DeviceControls,
+        /// Its place in the declaration.
+        place: usize,
+        control: &'static ControlSpec,
+        way: Way,
+    },
+    Key {
+        device: &'static DeviceKeys,
+        place: usize,
+        key: &'static KeySpec,
+    },
+}
+
+impl Line {
+    fn option(self, path: DevicePath) -> String {
+        match self {
+            Self::Control {
+                device, control, ..
+            } => option_key(path, device.key, control.key),
+            Self::Key { device, key, .. } => option_key(path, device.key, key.key),
+        }
+    }
+
+    fn name(self) -> String {
+        match self {
+            Self::Control {
+                device,
+                control,
+                way,
+                ..
+            } => row_name(device, control, way),
+            Self::Key { device, key, .. } => {
+                let id = format!("key-{}-{}", device.key, key.key);
+                if top_i18n::active().has_message(&id) {
+                    top_i18n::tr(&id)
+                } else {
+                    key.label.into()
+                }
+            }
+        }
+    }
+
+    /// A key is pressed like a button.
+    const fn kind(self) -> ControlKind {
+        match self {
+            Self::Control { control, .. } => control.kind,
+            Self::Key { .. } => ControlKind::Action {
+                bit: 0,
+                latching: false,
+            },
+        }
+    }
+
+    const fn way(self) -> Way {
+        match self {
+            Self::Control { way, .. } => way,
+            Self::Key { .. } => Way::High,
+        }
+    }
+}
+
+/// The default sources of a device: of its controls, and of its keys.
+struct Defaults {
+    controls: Vec<Vec<HostSource>>,
+    keys: Vec<Vec<HostSource>>,
+}
+
+impl Defaults {
+    /// The sources of a line: the stored ones, else the default ones.
+    fn sources(&self, rows: &DeclaredBindings, path: DevicePath, line: Line) -> Vec<HostSource> {
+        let (stored, default) = match line {
+            Line::Control {
+                device,
+                place,
+                control,
+                ..
+            } => (
+                rows.row(path, device.key, control.key),
+                &self.controls[place],
+            ),
+            Line::Key { device, place, key } => {
+                (rows.row(path, device.key, key.key), &self.keys[place])
+            }
+        };
+        stored.map_or_else(|| default.clone(), <[HostSource]>::to_vec)
     }
 }
 
@@ -110,6 +239,19 @@ fn order(path: DevicePath) -> (bool, u32, [u8; 3]) {
     (!is_port(path), path.port, path.sockets)
 }
 
+/// The settings that put a device in each port, and their rows. Empty for a
+/// system whose ports hold what a start gives them.
+fn port_options(system: System) -> (&'static [&'static str], Vec<OptionDef>) {
+    use crate::launch::{a8, a5200};
+    let (keys, (_, mut options)) = match system {
+        System::Atari8Bit => (&a8::PORT_KEYS[..], a8::option_schema()),
+        System::Atari5200 => (&a5200::PORT_KEYS[..], a5200::option_schema()),
+        _ => return (&[], Vec::new()),
+    };
+    options.retain(|option| keys.contains(&option.key.as_str()));
+    (keys, options)
+}
+
 /// The devices with keys while a game runs, for the panel (ADR-0067 K9).
 pub(super) fn plugged_keys(
     ports: &'static [PortDecl],
@@ -121,6 +263,16 @@ pub(super) fn plugged_keys(
         .collect();
     found.sort_by_key(|&(path, _)| order(path));
     found
+}
+
+/// What is plugged in when `section` holds its device.
+fn with(sections: &[Section], section: Section) -> Vec<(DevicePath, &'static DeviceDecl)> {
+    sections
+        .iter()
+        .filter(|other| other.port.path != section.port.path)
+        .chain([&section])
+        .map(|section| (section.port.path, section.device()))
+        .collect()
 }
 
 /// The stored rows, of a game over those of every game.
@@ -254,23 +406,32 @@ fn names(sources: &[HostSource], way: Way, which: impl Fn(HostMove) -> bool) -> 
     (!names.is_empty()).then(|| names.join(", "))
 }
 
+/// Put a player's card in the place of the one that the port has.
+pub(super) fn replace_card(cards: &mut Vec<PlayerCard>, card: PlayerCard) {
+    cards.retain(|other| other.port != card.port);
+    cards.push(card);
+    cards.sort_by_key(|card| card.port);
+}
+
 impl<I: InputProvider + Clone + 'static> Desktop<I> {
-    fn declared_ports(&self, system: System) -> Option<&'static [PortDecl]> {
+    fn declared_family(&self, system: System) -> Option<&'static dyn FamilyRuntime> {
         self.families
             .iter()
             .find(|(family, _)| family.system() == system)
-            .map(|(_, family)| family.ports())
+            .map(|(_, family)| *family)
+            .filter(|family| !family.ports().is_empty())
     }
 
-    /// The running game is of a family that declares its ports. A hosted core
-    /// has the controls of its own layout.
+    /// The running game is of a family that declares all its devices. A hosted
+    /// core has the controls of its own layout.
     pub(super) fn declared_game(&self) -> bool {
         self.game.as_ref().is_some_and(|game| {
             game.hosted.is_none()
-                && self
-                    .families
-                    .iter()
-                    .any(|(family, _)| *family == game.hardware_family)
+                && self.families.iter().any(|(family, runtime)| {
+                    *family == game.hardware_family
+                        && !runtime.ports().is_empty()
+                        && !runtime.keeps_older_controls()
+                })
         })
     }
 
@@ -291,7 +452,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     /// What the page edits, when its system declares its ports.
     pub(super) fn declared_scope(&self) -> Option<Scope> {
         let system = self.selected_settings_system()?;
-        let ports = self.declared_ports(system)?;
+        let family = self.declared_family(system)?;
         let game = self.controls_game();
         let running = self
             .game
@@ -302,10 +463,31 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         }
         Some(Scope {
             system,
-            ports,
+            ports: family.ports(),
             running: running.is_some(),
             game: game.map(str::to_owned),
+            mixed: family.keeps_older_controls(),
         })
+    }
+
+    /// [`Self::declared_scope`], while the rows of this section are declared
+    /// ones.
+    fn declared_at(&self, section: usize) -> Option<Scope> {
+        let scope = self.declared_scope()?;
+        let sections = || self.declared_sections(&scope);
+        (!scope.mixed || sections().get(section).is_some_and(Section::declared)).then_some(scope)
+    }
+
+    /// Whether a press may be for a declared row: the waiting one, else any on
+    /// the page.
+    pub(super) fn declared_press(&self) -> bool {
+        match self.controls_capturing() {
+            Some(target) => self.declared_at(target.port).is_some(),
+            None => self.declared_scope().is_some_and(|scope| {
+                let sections = self.declared_sections(&scope);
+                !scope.mixed || sections.iter().any(Section::declared)
+            }),
+        }
     }
 
     /// What the quick menu edits: the rows of the running game when it has
@@ -319,36 +501,54 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .game_options
             .get(&running.key)
             .is_some_and(|options| options.keys().any(|key| key.starts_with("input.")));
+        let family = self.declared_family(system)?;
         Some(Scope {
             system,
-            ports: self.declared_ports(system)?,
+            ports: family.ports(),
             game: own.then(|| running.key.clone()),
             running: true,
+            mixed: family.keeps_older_controls(),
         })
     }
 
     /// The page's sections: the places that take a device with controls. A card
-    /// slot has none.
+    /// slot has none. Those of a mixed page are the sections of the page from
+    /// before, which has every port in this order.
     fn declared_sections(&self, scope: &Scope) -> Vec<Section> {
         let status = self.game.as_ref().filter(|_| scope.running).map_or_else(
             || {
+                // The devices that the settings put in the ports.
+                let (config, game) = (&self.config.settings, scope.game.as_deref());
+                let ports = match scope.system {
+                    System::Atari8Bit => crate::launch::a8::ports(config, game).to_vec(),
+                    System::Atari5200 => crate::launch::a5200::profiles(config, game.unwrap_or(""))
+                        .map(|unit| unit as u32)
+                        .to_vec(),
+                    _ => Vec::new(),
+                };
                 let mut status = PortStatus::default();
-                if scope.system == System::Atari8Bit {
-                    // The devices that the settings put in the ports.
-                    let ports =
-                        crate::launch::a8::ports(&self.config.settings, scope.game.as_deref());
-                    for (place, id) in status.devices.iter_mut().zip(ports) {
-                        *place = Some(id);
-                    }
+                for (place, id) in status.devices.iter_mut().zip(ports) {
+                    *place = Some(id);
                 }
                 status
             },
             |game| game.core.runtime.status().ports,
         );
+        // Jacks 3 and 4 are on the four-port console only.
+        let two_jacks = scope.system == System::Atari5200 && {
+            let game = scope.game.as_deref().unwrap_or("");
+            crate::launch::a5200::two_jacks(&self.config.settings, game)
+        };
+        let last = if two_jacks { 1 } else { u32::MAX };
         let mut sections: Vec<_> = scope
             .ports
             .iter()
-            .filter(|port| port.devices.iter().any(|device| device.controls.is_some()))
+            .filter(|port| {
+                // A unit with only a motor has nothing to map.
+                let mut controls = port.devices.iter().filter_map(|device| device.controls);
+                port.path.port <= last
+                    && (scope.mixed || controls.any(|device| !device.controls.is_empty()))
+            })
             .map(|port| Section {
                 port,
                 device: plugged(port, &status),
@@ -384,16 +584,17 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
-    /// The default sources of a device while the other ports hold theirs.
+    /// The default sources of a device's controls while the other ports hold
+    /// theirs.
     fn declared_defaults(sections: &[Section], section: Section) -> Vec<Vec<HostSource>> {
-        let path = section.port.path;
-        let plugged: Vec<_> = sections
-            .iter()
-            .filter(|other| other.port.path != path)
-            .chain([&section])
-            .map(|section| (section.port.path, section.device()))
-            .collect();
-        edit::default_sources(&plugged, path)
+        edit::default_sources(&with(sections, section), section.port.path)
+    }
+
+    fn line_defaults(sections: &[Section], section: Section) -> Defaults {
+        Defaults {
+            controls: Self::declared_defaults(sections, section),
+            keys: edit::default_key_sources(&with(sections, section), section.port.path),
+        }
     }
 
     fn declared_rows(
@@ -402,36 +603,28 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         sections: &[Section],
         section: Section,
     ) -> Vec<BindingRow> {
-        let Some(controls) = section.device().controls else {
-            return Vec::new();
-        };
         let path = section.port.path;
         let config = &self.config.settings;
-        let defaults = Self::declared_defaults(sections, section);
-        let global = sources(&stored(config, None), path, controls, &defaults);
+        let defaults = Self::line_defaults(sections, section);
+        let global = stored(config, None);
         let own = scope
             .game
             .as_deref()
             .map(|game| (game, stored(config, Some(game))));
-        let now = own.as_ref().map_or_else(
-            || global.clone(),
-            |(_, rows)| sources(rows, path, controls, &defaults),
-        );
-        let lines: Vec<_> = edit::rows(controls)
-            .map(|(place, control, way)| {
-                (
-                    place,
-                    control,
-                    way,
-                    row_name(controls, control, way),
-                    edit::moves(&now[place], way),
-                )
+        let lines: Vec<_> = section
+            .lines()
+            .into_iter()
+            .map(|of| {
+                let rows = own.as_ref().map_or(&global, |(_, rows)| rows);
+                let now = defaults.sources(rows, path, of);
+                let moves = edit::moves(&now, of.way());
+                (of, now, of.name(), moves)
             })
             .collect();
         lines
             .iter()
             .enumerate()
-            .map(|(line, (place, control, way, action, moves))| {
+            .map(|(line, (of, now, action, moves))| {
                 let mut warnings = Vec::new();
                 let (mut pressed, mut badge) = (false, None);
                 for by in moves {
@@ -466,11 +659,11 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                         warnings.push(t!(
                             "controls-also-row",
                             control = move_name(*by),
-                            row = other.3.as_str()
+                            row = other.2.as_str()
                         ));
                     }
                 }
-                let key = option_key(path, controls.key, control.key);
+                let (key, way) = (of.option(path), of.way());
                 let overridden = own.as_ref().is_some_and(|(game, _)| {
                     config
                         .game_options
@@ -479,20 +672,20 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 });
                 BindingRow {
                     action: action.clone(),
-                    keyboard: names(&now[*place], *way, at_desk),
-                    controller: names(&now[*place], *way, |by| !at_desk(by)),
+                    keyboard: names(now, way, at_desk),
+                    controller: names(now, way, |by| !at_desk(by)),
                     warning: (!warnings.is_empty()).then(|| warnings.join(" ")),
                     overrides: overridden.then(|| {
-                        names(&global[*place], *way, |_| true)
+                        names(&defaults.sources(&global, path, *of), way, |_| true)
                             .unwrap_or_else(|| t!("controls-binding-none"))
                     }),
                     pressed,
                     badge,
                     analog: true,
                     adjust: !matches!(
-                        control.kind,
+                        of.kind(),
                         ControlKind::Action { .. } | ControlKind::Pointer { .. }
-                    ) && edit::ways(control.kind).first() == Some(way),
+                    ) && edit::ways(of.kind()).first() == Some(&way),
                     ..BindingRow::default()
                 }
             })
@@ -519,7 +712,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         self.declared_pads(scope, sections)
             .into_iter()
             .enumerate()
-            .filter(|&(index, _)| sections[index].seat())
+            .filter(|&(index, _)| {
+                let section = sections[index];
+                section.seat() && (!scope.mixed || section.declared())
+            })
             .map(|(port, slot)| PlayerCard {
                 port,
                 slot,
@@ -550,24 +746,45 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
 
     /// The Controls page of a system that declares its ports.
     pub(super) fn declared_page(&self) -> Option<ControlsPage> {
-        let scope = self.declared_scope()?;
+        let scope = self.declared_scope().filter(|scope| !scope.mixed)?;
         Some(top_i18n::with_locale(self.bridge.locale(), || {
             self.declared_sections_page(&scope)
         }))
     }
 
+    /// Give the ports with a declared device their rows, on the page from
+    /// before of a family that has some.
+    pub(super) fn add_declared(&self, page: &mut ControlsPage) {
+        let Some(scope) = self.declared_scope().filter(|scope| scope.mixed) else {
+            return;
+        };
+        let () = top_i18n::with_locale(self.bridge.locale(), || {
+            let sections = self.declared_sections(&scope);
+            for (index, (shown, &section)) in (0..).zip(page.ports.iter_mut().zip(&sections)) {
+                debug_assert_eq!(section.port.path.port, index, "a section is at its port");
+                if section.declared() {
+                    shown.title = section.port.label.into();
+                    shown.rows = self.declared_rows(&scope, &sections, section);
+                }
+            }
+            for mut card in self.declared_cards(&scope, &sections) {
+                let rows = page.ports.get(card.port).map(|port| &port.rows);
+                card.active = rows.is_some_and(|rows| rows.iter().any(|row| row.pressed));
+                replace_card(&mut page.players, card);
+            }
+            page.vibration = self.vibration_rows(&scope);
+        });
+    }
+
     fn declared_sections_page(&self, scope: &Scope) -> ControlsPage {
         let sections = self.declared_sections(scope);
-        let port_keys = (scope.system == System::Atari8Bit).then_some(crate::launch::a8::PORT_KEYS);
+        let (port_keys, options) = port_options(scope.system);
         let ports: Vec<_> = sections
             .iter()
             .enumerate()
             .map(|(index, &section)| PortBindings {
                 title: section.port.label.into(),
-                device: port_keys
-                    .as_ref()
-                    .and_then(|keys| keys.get(index))
-                    .map(ToString::to_string),
+                device: port_keys.get(index).map(ToString::to_string),
                 rows: self.declared_rows(scope, &sections, section),
             })
             .collect();
@@ -598,25 +815,19 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             card.active = shown.rows.iter().any(|row| row.pressed);
         }
         ControlsPage {
+            vibration: self.vibration_rows(scope),
             catalog,
             ports,
             players,
-            options: if scope.system == System::Atari8Bit {
-                crate::launch::a8::option_schema()
-                    .1
-                    .into_iter()
-                    .filter(|option| crate::launch::a8::PORT_KEYS.contains(&option.key.as_str()))
-                    .collect()
-            } else {
-                Vec::new()
-            },
+            options,
             ..ControlsPage::default()
         }
     }
 
     /// The stick or trigger that the player moved for the waiting row.
     pub(super) fn declared_move(&mut self) -> Option<HostMove> {
-        if self.controls_capturing().is_none() || self.declared_scope().is_none() {
+        let waiting = self.controls_capturing();
+        if waiting.is_none_or(|target| self.declared_at(target.port).is_none()) {
             self.move_watch = None;
             return None;
         }
@@ -630,7 +841,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     /// Test mode on a declared page: light the sticks and triggers that are
     /// held. The last ones stay lit. Returns whether something changed.
     pub(super) fn test_moves(&mut self, pressed: &[Control]) -> bool {
-        let moved = if self.declared_scope().is_some() {
+        let moved = if self.declared_press() {
             let mut input = self.input.clone();
             edit::held(input.raw_sticks(), input.raw_triggers())
         } else {
@@ -661,7 +872,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     /// The answer to a waiting row. Returns whether the page is a declared
     /// one.
     pub(super) fn capture_declared(&mut self, target: BindingTarget, by: HostMove) -> bool {
-        let Some(scope) = self.declared_scope() else {
+        let Some(scope) = self.declared_at(target.port) else {
             return false;
         };
         let locale = self.bridge.locale().clone();
@@ -673,39 +884,36 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     fn declared_answer(&mut self, scope: &Scope, target: BindingTarget, by: HostMove) -> String {
         let found = self
             .declared_section(scope, target.port)
-            .and_then(|section| {
-                let controls = section.device().controls?;
-                let row = edit::rows(controls).nth(target.row)?;
-                Some((section, controls, row))
-            });
-        let Some((section, controls, (place, control, way))) = found else {
+            .and_then(|section| Some((section, *section.lines().get(target.row)?)));
+        let Some((section, line)) = found else {
             return t!("controls-row-gone");
         };
-        let row = row_name(controls, control, way);
+        let (row, way) = (line.name(), line.way());
         match by {
             HostMove::Control(Control::Key(0x29)) => {
                 return t!("controls-row-cancelled", row = row);
             }
             HostMove::Control(Control::Key(0x2b)) => return t!("controls-row-tab", row = row),
+            // A key is pressed by a key or a button.
+            HostMove::Stick { .. } if matches!(line, Line::Key { .. }) => {
+                return t!("controls-row-cancelled", row = row);
+            }
             _ => {}
         }
         let path = section.port.path;
-        let defaults = Self::declared_defaults(&self.declared_sections(scope), section);
+        let defaults = Self::line_defaults(&self.declared_sections(scope), section);
         let rows = stored(&self.config.settings, scope.game.as_deref());
-        let mut now = sources(&rows, path, controls, &defaults).swap_remove(place);
+        let mut now = defaults.sources(&rows, path, line);
         let before = now.clone();
         let outcome = if by == HostMove::Control(Control::Key(0x4c)) {
             edit::clear(&mut now, way);
             t!("controls-row-unbound", row = row)
         } else {
-            edit::assign(&mut now, control.kind, way, by);
+            edit::assign(&mut now, line.kind(), way, by);
             t!("controls-row-bound", control = move_name(by), row = row)
         };
         if now != before {
-            self.store_declared(
-                scope,
-                [(option_key(path, controls.key, control.key), now)].into(),
-            );
+            self.store_declared(scope, [(line.option(path), now)].into());
         }
         outcome
     }
@@ -714,19 +922,24 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         if rows.is_empty() {
             return;
         }
-        let config = &mut self.config.settings;
-        let options = match &scope.game {
-            Some(game) => config.game_options.entry(game.clone()).or_default(),
-            None => &mut config.options,
-        };
-        for (key, row) in rows {
+        let rows = rows.into_iter().map(|(key, row)| {
             let value = if row.is_empty() {
                 "null".into()
             } else {
                 serde_json::to_string(&row).expect("serializable sources")
             };
-            options.insert(key, value);
-        }
+            (key, value)
+        });
+        self.store_options(scope, rows);
+    }
+
+    fn store_options(&mut self, scope: &Scope, rows: impl IntoIterator<Item = (String, String)>) {
+        let config = &mut self.config.settings;
+        let options = match &scope.game {
+            Some(game) => config.game_options.entry(game.clone()).or_default(),
+            None => &mut config.options,
+        };
+        options.extend(rows);
         self.bindings_changed();
     }
 
@@ -736,6 +949,19 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let Some(scope) = self.declared_scope() else {
             return false;
         };
+        if scope.mixed {
+            let port = match *edit {
+                BindingEdit::Adjust(target) | BindingEdit::UseGlobal(target) => Some(target.port),
+                BindingEdit::Reset(port) => Some(port),
+                BindingEdit::Vibration(..) => None,
+                // The picker, the players and a conflict are of the page from
+                // before.
+                _ => return false,
+            };
+            if port.is_some_and(|port| self.declared_at(port).is_none()) {
+                return false;
+            }
+        }
         match *edit {
             BindingEdit::SelectPeripheral { port, choice } => {
                 let choices = Self::declared_choices(&self.declared_sections(&scope));
@@ -758,6 +984,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 self.say_controls_note(note);
             }
             BindingEdit::ResolveConflict(_) => {}
+            BindingEdit::Vibration(index, edit) => self.edit_vibration(&scope, index, edit),
             BindingEdit::ResetGame => return false,
         }
         true
@@ -768,25 +995,35 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let Some(section) = self.declared_section(scope, port) else {
             return;
         };
-        let Some(controls) = section.device().controls else {
-            return;
-        };
-        let keys: Vec<_> = edit::rows(controls)
+        let keys: Vec<_> = section
+            .lines()
+            .into_iter()
             .enumerate()
             .filter(|(line, _)| row.is_none_or(|row| row == *line))
-            .map(|(_, (_, control, _))| option_key(section.port.path, controls.key, control.key))
+            .map(|(_, line)| line.option(section.port.path))
+            .chain(
+                row.is_none()
+                    .then(|| vibration::keys(scope, section))
+                    .into_iter()
+                    .flatten(),
+            )
             .collect();
+        self.forget_options(scope, &keys);
+    }
+
+    /// Drop stored settings of the page: those of its game, or for every game.
+    fn forget_options(&mut self, scope: &Scope, keys: &[String]) {
         let config = &mut self.config.settings;
         let mut changed = false;
         match &scope.game {
             None => {
-                for key in &keys {
+                for key in keys {
                     changed |= config.options.remove(key).is_some();
                 }
             }
             Some(game) => {
                 if let Some(options) = config.game_options.get_mut(game) {
-                    for key in &keys {
+                    for key in keys {
                         changed |= options.remove(key).is_some();
                     }
                     if options.is_empty() {
@@ -802,7 +1039,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
 
     /// "Assign by press" on a declared page.
     pub(super) fn assign_declared(&mut self, port: usize, slot: u8) -> Option<String> {
-        let scope = self.declared_scope()?;
+        let scope = self.declared_scope().filter(|scope| !scope.mixed)?;
         Some(self.assign_declared_in(&scope, port, slot))
     }
 
@@ -836,8 +1073,31 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         )
     }
 
+    /// The controller of each port of a mixed page: the one of its declared
+    /// rows, else the one of its `older` rows.
+    pub(super) fn mixed_slots(&self, scope: &Scope, older: &[Option<u8>]) -> Vec<Option<u8>> {
+        let sections = self.declared_sections(scope);
+        let mut slots = older.to_vec();
+        for (port, pad) in self
+            .declared_pads(scope, &sections)
+            .into_iter()
+            .enumerate()
+            .filter(|&(port, _)| sections[port].declared())
+        {
+            if let Some(slot) = slots.get_mut(port) {
+                *slot = pad;
+            }
+        }
+        slots
+    }
+
     /// Give each port another controller, for every device that it takes.
-    fn move_declared(&mut self, scope: &Scope, before: &[Option<u8>], after: &[Option<u8>]) {
+    pub(super) fn move_declared(
+        &mut self,
+        scope: &Scope,
+        before: &[Option<u8>],
+        after: &[Option<u8>],
+    ) {
         let sections = self.declared_sections(scope);
         let rows = stored(&self.config.settings, scope.game.as_deref());
         let mut moved = Vec::new();
@@ -851,21 +1111,15 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             let path = section.port.path;
             for device in 0..section.port.devices.len() {
                 let section = Section { device, ..*section };
-                let Some(controls) = section.device().controls else {
-                    continue;
-                };
-                let defaults = Self::declared_defaults(&sections, section);
-                for (control, old) in controls
-                    .controls
-                    .iter()
-                    .zip(sources(&rows, path, controls, &defaults))
-                {
+                let defaults = Self::line_defaults(&sections, section);
+                for line in section.lines() {
+                    let old = defaults.sources(&rows, path, line);
                     let mut new = old.clone();
                     for source in &mut new {
                         source.move_pad(*from, *to);
                     }
                     if new != old {
-                        moved.push((option_key(path, controls.key, control.key), new));
+                        moved.push((line.option(path), new));
                     }
                 }
             }

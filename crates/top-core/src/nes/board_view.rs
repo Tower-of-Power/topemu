@@ -292,6 +292,7 @@ const fn tier2_name(mapper: u16, submapper: u8) -> &'static str {
         (91, _) => "J.Y. Company JY830623C",
         (156, _) => "Daou DIS23C01",
         (518, _) => "Subor UNL-DANCE2000",
+        (519, _) => "UNL-EH8813A",
         (38, _) => "Bit Corp. PCI556",
         (41, _) => "Caltron 6-in-1",
         (107, _) => "Magicseries",
@@ -320,6 +321,9 @@ const fn tier2_name(mapper: u16, submapper: u8) -> &'static str {
         (192, _) => "Waixing FS308",
         (250, _) => "Nitra MMC3",
         (121, _) => "Kasheng A9711 / A9713",
+        (126, _) => "TEC9719",
+        (422, _) => "ING003C",
+        (534, _) => "ING-022",
         (195, _) => "Waixing FS303",
         (176, _) => "8025 enhanced MMC3",
         (12, _) => "Gouder SL-5020B",
@@ -347,6 +351,7 @@ const fn tier2_name(mapper: u16, submapper: u8) -> &'static str {
         (76, _) => "Namcot 3446",
         (95, _) => "Namcot 3425",
         (162, _) => "Waixing FS304",
+        (165, _) => "Waixing MMC3 latch",
         (163, _) => "Nanjing FC-001",
         (178, _) => "Waixing FS305",
         (551, _) => "Jncota (551)",
@@ -365,6 +370,7 @@ const fn tier2_name(mapper: u16, submapper: u8) -> &'static str {
         (216, _) => "Address latch (216)",
         (232, 1) => "Camerica BF9096A",
         (232, _) => "Camerica BF9096",
+        (234, _) => "AVE Maxi 15",
         _ => "Tier-2",
     }
 }

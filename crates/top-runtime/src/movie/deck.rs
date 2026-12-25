@@ -25,6 +25,11 @@
 //! | `mld` | `with_mld` | gives no session | gives no session |
 //! | `presenter_session().meganet_exchange` | the modem | no movie starts | no movie starts |
 //!
+//! `MovieCommand::Verify` plays under `IntegrityClaim::Verify`. The records then
+//! go in by `verify_gate().feed_verified` with the hold of the claim, every
+//! other way in is refused by the gate of the session too, and what goes back
+//! or takes over is refused with [`MovieRefusal::Claim`].
+//!
 //! The rest reads, presents, captures or acknowledges a write of a save file.
 //! No session with a movie takes the lists of the Game Boy Advance yet.
 //!
@@ -36,12 +41,13 @@ use std::{collections::VecDeque, fmt};
 
 use top_cheats::{Patch, Patches};
 use top_host_api::{EventError, HostEventKind, StateError, Time, WorkspaceCommand};
+use top_session::VerifyHold;
 use top_workbench::{
     BenchMovie, Divergence, MovieDefect, Outcome, Player, Position, Record, Recorder, SeatIndex,
     TaintReason,
 };
 
-use super::{BadManifest, Mismatch};
+use super::{BadManifest, Claim, Mismatch, Verification, VerifyRefusal};
 use crate::Command;
 
 /// The only seat of a single game.
@@ -65,6 +71,11 @@ pub enum MovieCommand {
         movie: Box<BenchMovie>,
         unchecked: bool,
     },
+    /// Play a movie from power-on under `IntegrityClaim::Verify` (ADR-0042
+    /// §2.11 V6). It is refused before its first field, with a reason, if the
+    /// movie or the machine cannot be held to the claim. It never plays
+    /// without the claim instead. [`MovieStatus::verification`] has the result.
+    Verify { movie: Box<BenchMovie> },
     /// Cut the movie that is playing here and go on recording it.
     TakeOver,
     /// Give a movie without a manifest that of this machine, which has not run
@@ -109,6 +120,9 @@ pub struct MovieStatus {
     pub unchecked: bool,
     /// Known at the end, or from the first difference on.
     pub outcome: Option<Outcome>,
+    /// How the claim of [`MovieCommand::Verify`] stands. `None` for any other
+    /// movie.
+    pub verification: Option<Verification>,
 }
 
 /// Why a movie command, or another command during a movie, was refused.
@@ -154,6 +168,8 @@ pub enum MovieRefusal {
     Manifest(BadManifest),
     Mismatch(Mismatch),
     Defect(MovieDefect),
+    /// The movie cannot be played under the claim.
+    Verify(VerifyRefusal),
 }
 
 impl fmt::Display for MovieRefusal {
@@ -180,6 +196,7 @@ impl fmt::Display for MovieRefusal {
             Self::Manifest(error) => return error.fmt(f),
             Self::Mismatch(mismatch) => return mismatch.fmt(f),
             Self::Defect(defect) => return write!(f, "the movie is damaged: {defect:?}"),
+            Self::Verify(refusal) => return refusal.fmt(f),
         })
     }
 }
@@ -235,12 +252,10 @@ pub(crate) const fn door(command: &Command) -> Door {
         | Command::SetAudioBufferTarget(_)
         | Command::RewindHold(false)
         | Command::Console(_)
-        | Command::A5200Keypad { .. }
         | Command::JagKeypad { .. }
         | Command::Odyssey2Keyboard(_)
         | Command::PanelKeys { .. }
         | Command::SetControl { .. }
-        | Command::A5200Sticks(_)
         | Command::SetBindings(_)
         | Command::SetSeatBindings { .. }
         | Command::ConfigureInput(..)
@@ -249,6 +264,8 @@ pub(crate) const fn door(command: &Command) -> Door {
         | Command::ExportPceSave(_)
         | Command::ExportPcfxCard
         | Command::ExportSave(_)
+        | Command::ReadClocks
+        | Command::KeepSave(_)
         | Command::SetRule(_)
         | Command::ReplaceRule(..)
         | Command::ClearRule(_)
@@ -295,6 +312,7 @@ pub(crate) struct Playback {
     /// After a difference, the last anchor that matched.
     #[allow(clippy::option_option)] // The outer one says whether it differed.
     pub(crate) diverged: Option<Option<Position>>,
+    pub(crate) claim: Claim,
 }
 
 #[derive(Default)]
@@ -361,6 +379,14 @@ impl MovieState {
 
     pub(crate) fn ended(&self) -> bool {
         matches!(&self.deck, Deck::Playing(playback) if playback.ended)
+    }
+
+    /// The playback is under the claim.
+    pub(crate) fn hold(&self) -> Option<&VerifyHold> {
+        match &self.deck {
+            Deck::Playing(playback) => playback.claim.hold(),
+            Deck::Idle | Deck::Recording(_) => None,
+        }
     }
 
     pub(crate) fn recorder(&mut self) -> Option<&mut Recorder> {
@@ -541,6 +567,7 @@ impl MovieState {
                     tainted: self.tainted,
                     unchecked: false,
                     outcome: None,
+                    verification: None,
                 })
             }
             Deck::Playing(playback) => {
@@ -557,6 +584,7 @@ impl MovieState {
                     tainted: self.tainted,
                     unchecked: playback.unchecked || playback.diverged.is_some(),
                     outcome: player.outcome(),
+                    verification: playback.claim.status(),
                 })
             }
         }

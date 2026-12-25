@@ -75,7 +75,7 @@ const fn shift(exponent: i32) -> i32 {
 
 /// Logarithm of a delta. The primitive register can hold a value that is not
 /// a power of two; the result then joins the numbers of all its set bits.
-pub(crate) const fn logarithm(delta: u32) -> i32 {
+const fn logarithm(delta: u32) -> i32 {
     let mut out = 0;
     let mut bit = 0;
     while bit < 16 {
@@ -102,6 +102,22 @@ pub(crate) const fn delta(across: i32, down: i32) -> u32 {
     }
 }
 
+/// The delta of a primitive, with its logarithm.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Delta {
+    pub value: u32,
+    pub own: i32,
+}
+
+impl Delta {
+    pub(crate) const fn new(value: u32) -> Self {
+        Self {
+            value,
+            own: logarithm(value),
+        }
+    }
+}
+
 /// Shifts of the blend factors (rule 9).
 fn shifts(own: i32, stored: i32) -> [u32; 2] {
     [own - stored, stored - own].map(|difference| difference.clamp(0, 4) as u32)
@@ -114,7 +130,7 @@ pub(crate) fn compare(
     modes: u64,
     stored: Option<(u16, u8)>,
     z: i32,
-    delta: u32,
+    Delta { value: delta, own }: Delta,
     count: i32,
     memory: i32,
     past: &mut i32,
@@ -122,7 +138,6 @@ pub(crate) fn compare(
     let wraps = (count + memory) & 8 != 0;
     let forced = modes & mode::FORCE_BLEND != 0;
     let edge = modes & mode::ANTIALIAS != 0 && !wraps;
-    let own = logarithm(delta);
     let Some((word, hidden)) = stored else {
         *past = 0xf;
         let shifts = [0, (0xf - own).min(4) as u32];

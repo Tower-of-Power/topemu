@@ -501,9 +501,9 @@ fn settings_window_opens_from_the_toolbar() {
             rewind_enabled: true,
             rewind_seconds: 10,
             maximum_seconds: 60,
-            estimated_mib: 96,
-            budget_mib: 256,
-            memory_limited: false,
+            rewind_mib: 512,
+            memory_choices: &[128, 256, 512, 1024, 2048, 4096],
+            rewind_line: top_ui::settings::RewindLine::Full { used_mib: 140 },
             fast_forward_speed: Some(4),
             rewind_controller: None,
         }),
@@ -3241,7 +3241,8 @@ fn atari_2600_secam_console_ignores_the_tv_type_hotkey() {
 #[allow(clippy::too_many_lines)] // One fixture per screen.
 fn the_pocket_bios_settings_controls_and_refusal_screens() {
     use top_ui::settings::{
-        BindingRow, BiosPage, BiosRow, ControlsPage, DeviceCatalog, HotkeyRow, PortBindings,
+        BindingEdit, BindingRow, BiosPage, BiosRow, ControlsPage, DeviceCatalog, HotkeyRow,
+        PortBindings, Vibration, VibrationEdit,
     };
 
     let (categories, rows) = top_session::ngp_option_schema();
@@ -3286,6 +3287,13 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
         options: vec![],
         players: vec![],
         conflict: None,
+        vibration: vec![Vibration {
+            port: 0,
+            unit: Some("Motor pack".into()),
+            strength: 60,
+            overrides: None,
+            testable: true,
+        }],
         ports: vec![PortBindings {
             title: "Pocket pad".into(),
             device: None,
@@ -3374,6 +3382,14 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
                     "{name} is a row of the Pocket pad"
                 );
             }
+            let name = "Vibration, Motor pack on pocket pad";
+            let (_, slider) = state.node(Role::Slider, name);
+            assert_eq!(slider.numeric_value(), Some(60.));
+            let click = state.click(Role::Button, &format!("Test {name}"));
+            draw(&mut gallery, vec![click]);
+            draw(&mut gallery, vec![]);
+            let test = BindingEdit::Vibration(0, VibrationEdit::Test);
+            assert_eq!(window.take_edits(), [SettingsEdit::Binding(test)]);
         }
         if open == 0 {
             assert!(
@@ -3928,7 +3944,7 @@ fn neogeo_system_sample(is_mvs: bool) -> top_host_api::NeoSystemDebug {
         NeoBackupDebug, NeoBackupSlotDebug, NeoBanksDebug, NeoCabinetDebug, NeoCardDebug,
         NeoCardNghGroup, NeoCardSaveEntry, NeoDebugDipsDebug, NeoDipClass, NeoDipSwitch,
         NeoDipsDebug, NeoLatchIrqDebug, NeoProtectionDebug, NeoProtectionField,
-        NeoProtectionFieldKind, NeoRtcDebug, NeoRtcPolicy, NeoSystemDebug, Time,
+        NeoProtectionFieldKind, NeoRtcDebug, NeoSystemDebug, Time,
     };
     let switches = [
         NeoDipSwitch {
@@ -4076,7 +4092,6 @@ fn neogeo_system_sample(is_mvs: bool) -> top_host_api::NeoSystemDebug {
             ],
         }),
         rtc: is_mvs.then_some(NeoRtcDebug {
-            policy: NeoRtcPolicy::Retained,
             year: 26,
             month: 12,
             day: 19,
@@ -4858,6 +4873,216 @@ fn neogeo_system_menu_gallery() {
     assert_eq!(manager.len(), 1, "one Memory card & cabinet item");
 }
 
+/// The clock window with a date, a counter and a clock that holds no date. Each
+/// button gives one action.
+#[test]
+fn clock_window_gallery() {
+    use top_host_api::{
+        DevicePath,
+        clock::{CivilTime, ClockAct, ClockOrigin, ClockReading, ClockSource, ClockValue},
+    };
+    use top_ui::clock::{Action, ClockWindow};
+
+    let path = DevicePath::CONSOLE;
+    let date = CivilTime::new(1_709_209_496).unwrap();
+    let reading = |source, away, value| ClockReading {
+        path,
+        origin: Some(ClockOrigin {
+            source,
+            away,
+            notice: None,
+        }),
+        value,
+    };
+    let dated = reading(
+        ClockSource::Host,
+        Some(273_906),
+        ClockValue::Date(Some(date)),
+    );
+    let counter = reading(ClockSource::Host, None, ClockValue::Counter(100_000));
+    let broken = reading(ClockSource::Fixed, Some(0), ClockValue::Date(None));
+    let hour = Action::Change(path, ClockAct::Advance(3600));
+    for (name, clock, buttons) in [
+        (
+            "clock-date",
+            dated,
+            vec![
+                ("Set to now", Action::SetToNow(path)),
+                ("Set", Action::Change(path, ClockAct::Set(date))),
+                ("Advance", hour),
+            ],
+        ),
+        ("clock-counter", counter, vec![("Advance", hour)]),
+        (
+            "clock-no-date",
+            broken,
+            vec![("Set to now", Action::SetToNow(path)), ("Advance", hour)],
+        ),
+    ] {
+        let mut window = ClockWindow::default();
+        window.set_open(true);
+        let mut gallery = gallery();
+        gallery.page([], |ui| {
+            window.show(ui.ctx(), &[clock]);
+        });
+        let state = gallery.see().page([], |ui| {
+            window.show(ui.ctx(), &[clock]);
+        });
+        state.dump(name);
+        for (label, expected) in buttons {
+            let mut actions = Vec::new();
+            let click = state.click(Role::Button, label);
+            gallery.page([click], |ui| {
+                actions.extend(window.show(ui.ctx(), &[clock]));
+            });
+            assert_eq!(actions, [expected], "{name}: {label}");
+        }
+    }
+}
+
+/// Every state of a memory card row, in the window over a game and in the Saves
+/// tab.
+#[test]
+#[allow(clippy::too_many_lines)] // One fixture for every state of the rows.
+fn memory_cards_gallery() {
+    use top_ui::{
+        game_list::{SidebarData, SidebarFacts, ViewMode},
+        memory_cards::{Action, CardsWindow, Contents, File, FileAction, Pick, Slot},
+    };
+
+    let file = |title: &str, blocks| File {
+        id: [blocks; 32],
+        title: title.into(),
+        blocks: blocks.into(),
+    };
+    let card = |label: &str, chosen, contents| Slot {
+        label: label.into(),
+        chosen,
+        cards: vec![([1; 16], "Alpine Rally '94".into())],
+        contents,
+    };
+    let slots = vec![
+        card(
+            "Memory card slot 1",
+            Pick::Card([1; 16]),
+            Contents::Files {
+                files: vec![
+                    file("ALPINE RALLY SEASON 1", 1),
+                    file("A title that is much longer than the row it is in", 3),
+                ],
+                used: 4,
+                free: 11,
+            },
+        ),
+        card("Memory card slot 2", Pick::Shared, Contents::New),
+    ];
+    let mut others = slots.clone();
+    others[0].chosen = Pick::Empty;
+    others[0].contents = Contents::Empty;
+    others[1].chosen = Pick::Card([2; 16]);
+    others[1].contents =
+        Contents::Refused("This card cannot be used. Its file has the wrong size.".into());
+
+    let mut window = CardsWindow::default();
+    window.set_open(true);
+    for (name, slots) in [("memory-cards", &slots), ("memory-cards-refused", &others)] {
+        let mut gallery = gallery();
+        gallery.page([], |ui| {
+            window.show(ui.ctx(), slots);
+        });
+        let state = gallery.see().page([], |ui| {
+            window.show(ui.ctx(), slots);
+        });
+        state.node(Role::Label, "Memory card slot 1");
+        state.node(Role::Button, "Import…");
+        state.dump(name);
+    }
+
+    let mut gallery = gallery();
+    gallery.shell.library.set_games(library());
+    gallery.shell.library.view.mode = ViewMode::Grid;
+    gallery.window = Some([2100, 1440]);
+    let model = ShellModel::default();
+    let title = library()[0].title.clone();
+    let id = library()[0].id;
+    let initial = gallery.frame(model, [], |_, _| {});
+    gallery.frame(model, [initial.click(Role::Button, &title)], |_, _| {});
+    let dock = gallery.settled(model);
+    gallery.frame(model, [dock.click(Role::Tab, "Saves")], |_, _| {});
+    gallery.shell.library.set_sidebar_facts(
+        (id, SidebarData::Saves),
+        std::sync::Arc::new(SidebarFacts {
+            memory_cards: slots,
+            ..SidebarFacts::default()
+        }),
+    );
+    let saves = gallery.settled(model);
+    saves.node(Role::Label, "Memory cards");
+    saves.node(Role::Label, "Memory card slot 2");
+    saves.dump("memory-cards-saves-tab");
+
+    // A file is chosen, copied, moved and deleted. The last two ask.
+    let line = "ALPINE RALLY SEASON 1 · 1";
+    gallery.frame(model, [saves.click(Role::Button, line)], |_, _| {});
+    let chosen = gallery.settled(model);
+    chosen.dump("memory-cards-file");
+    let sent = |change| {
+        [ShellCommand::MemoryCard(
+            Some(id),
+            Action::File(0, [1; 32], change),
+        )]
+    };
+    let copy = [chosen.click(Role::Button, "Copy")];
+    let copied = gallery.frame(model, copy, |_, _| {});
+    assert_eq!(copied.output.commands, sent(FileAction::Copy(Pick::Shared)));
+    for (ask, confirm, change) in [
+        ("Move…", "Move", FileAction::Move(Pick::Shared)),
+        ("Delete…", "Delete", FileAction::Delete),
+    ] {
+        let shown = gallery.settled(model);
+        let asked = gallery.frame(model, [shown.click(Role::Button, ask)], |_, _| {});
+        assert!(asked.output.commands.is_empty());
+        let question = gallery.settled(model);
+        question.dump(&format!("memory-cards-{}", confirm.to_lowercase()));
+        gallery.frame(model, [question.click(Role::Button, "Cancel")], |_, _| {});
+        let shown = gallery.settled(model);
+        gallery.frame(model, [shown.click(Role::Button, ask)], |_, _| {});
+        let question = gallery.settled(model);
+        let done = [question.click(Role::Button, confirm)];
+        let done = gallery.frame(model, done, |_, _| {});
+        assert_eq!(done.output.commands, sent(change));
+    }
+
+    // The memory of the console itself, which is erased after a question.
+    let memory = |saved| top_ui::console_memory::Memory {
+        label: "Console memory".into(),
+        saved,
+    };
+    gallery.shell.library.set_sidebar_facts(
+        (id, SidebarData::Saves),
+        std::sync::Arc::new(SidebarFacts {
+            console_memories: vec![memory(true), memory(false)],
+            ..SidebarFacts::default()
+        }),
+    );
+    let saves = gallery.settled(model);
+    saves.dump("console-memory");
+    gallery.frame(
+        model,
+        [saves.click(Role::Button, "Factory reset…")],
+        |_, _| {},
+    );
+    let asked = gallery.settled(model);
+    asked.dump("console-memory-question");
+    gallery.frame(model, [asked.click(Role::Button, "Cancel")], |_, _| {});
+    let saves = gallery.settled(model);
+    let again = [saves.click(Role::Button, "Factory reset…")];
+    gallery.frame(model, again, |_, _| {});
+    let asked = gallery.settled(model);
+    let erased = gallery.frame(model, [asked.click(Role::Button, "Erase")], |_, _| {});
+    assert_eq!(erased.output.commands, [ShellCommand::ResetMemory(id, 0)]);
+}
+
 #[test]
 fn neogeo_manager_gallery() {
     use top_ui::neogeo_manager::{CardEntry, ManagerModel, ManagerWindow};
@@ -5418,6 +5643,7 @@ fn the_game_boy_bios_settings_controls_and_refusal_screens() {
         options: vec![],
         players: vec![],
         conflict: None,
+        vibration: vec![],
         ports: vec![PortBindings {
             title: "Game Boy pad".into(),
             device: None,
@@ -5926,6 +6152,7 @@ fn the_console_panel_moves_a_knob_and_a_switch() {
         name: name.into(),
         level,
         value,
+        sources: String::new(),
     };
     let knob = ConsoleLevel::Knob { low: 0, high: 100 };
     let rows = [
@@ -5994,6 +6221,98 @@ fn the_console_panel_moves_a_knob_and_a_switch() {
     gallery.page([], |ui| actions.extend(panel.show(ui.ctx(), &[], false)));
     assert_eq!(actions, [ConsoleAction::Close]);
     assert!(!panel.is_open());
+}
+
+/// The buttons on a console's case, with what presses each on the host.
+#[test]
+fn the_console_panel_presses_a_button() {
+    use top_host_api::DevicePath;
+    use top_ui::{
+        PadAction,
+        console_panel::{ConsoleAction, ConsoleLevel, ConsolePanel, ConsoleRow},
+    };
+
+    let rows = [
+        ("time", "Time (1)", "A, Controller 1 West"),
+        ("mode", "Mode (2)", "W, Controller 1 North"),
+        ("hold", "Hold (3)", "R, Controller 1 Back"),
+        ("start", "Start (4)", "Enter, Controller 1 Start"),
+        ("reset", "Reset", ""),
+    ]
+    .map(|(control, name, sources)| ConsoleRow {
+        path: DevicePath::CONSOLE,
+        control,
+        name: name.into(),
+        level: ConsoleLevel::Button,
+        value: 0,
+        sources: sources.into(),
+    });
+    let press = |control| ConsoleAction::Set {
+        path: DevicePath::CONSOLE,
+        control,
+        value: 1,
+    };
+    let mut gallery = gallery();
+    let mut panel = ConsolePanel::default();
+    panel.open(true);
+    let mut actions = Vec::new();
+    gallery.page([], |ui| actions.extend(panel.show(ui.ctx(), &rows, false)));
+    let shown = gallery
+        .see()
+        .page([], |ui| actions.extend(panel.show(ui.ctx(), &rows, false)));
+    shown.dump("console-panel-buttons");
+    shown.node(Role::Label, "Enter, Controller 1 Start");
+    // Left and right have nothing to change. The second press counts too,
+    // although the machine has not moved in between.
+    for button in [
+        PadAction::Right,
+        PadAction::Confirm,
+        PadAction::Confirm,
+        PadAction::Down,
+        PadAction::Confirm,
+    ] {
+        gallery.page([pad_press(button)], |ui| {
+            actions.extend(panel.show(ui.ctx(), &rows, false));
+        });
+    }
+    assert_eq!(
+        std::mem::take(&mut actions),
+        [press("time"), press("time"), press("mode")]
+    );
+    for (control, name) in [("start", "Start (4)"), ("reset", "Reset")] {
+        gallery.page([shown.click(Role::Button, name)], |ui| {
+            actions.extend(panel.show(ui.ctx(), &rows, false));
+        });
+        assert_eq!(std::mem::take(&mut actions), [press(control)]);
+    }
+    // A movie sets the controls.
+    gallery.page([shown.click(Role::Button, "Reset")], |ui| {
+        actions.extend(panel.show(ui.ctx(), &rows, true));
+    });
+    assert_eq!(actions, []);
+}
+
+/// The status bar says which buttons start a game, also in the Player view,
+/// and opens the window that presses them.
+#[test]
+fn the_status_bar_names_the_console_buttons_that_start_a_game() {
+    let buttons = "Time (1): A · Mode (2): W · Hold (3): R · Start (4): Enter";
+    let mut model = running(&EMPTY);
+    model.audience = top_ui::shell::Audience::Player;
+    model.status.console_panel = true;
+    model.status.start_buttons = Some(buttons);
+    let mut gallery = gallery();
+    gallery.frame(model, [], |_, _| {});
+    let shown = gallery.see().frame(model, [], |_, _| {});
+    shown.dump("status-start-buttons");
+    let chip = format!("Console buttons: {buttons}");
+    let clicked = gallery.frame(model, [shown.click(Role::Button, &chip)], |_, _| {});
+    let commands = &clicked.output.commands;
+    assert!(commands.contains(&ShellCommand::ToggleConsolePanel));
+    model.status.start_buttons = None;
+    gallery.frame(model, [], |_, _| {});
+    let quiet = gallery.frame(model, [], |_, _| {});
+    assert!(quiet.find(Role::Button, &chip).is_none());
 }
 
 /// A shaded copy into the sample bitmap's rows.
@@ -6564,6 +6883,7 @@ fn jaguar_bios_settings_and_controls_screens() {
             .collect(),
         players: vec![],
         conflict: None,
+        vibration: vec![],
         ports: vec![PortBindings {
             title: "Port 1".into(),
             device: None,

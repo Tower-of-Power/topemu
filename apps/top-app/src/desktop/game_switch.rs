@@ -7,10 +7,11 @@ use std::{
     time::{Duration, Instant},
 };
 use top_content::{Locator, MemberId, Source};
+use top_host_api::{SaveDecl, saves::SaveOwner};
 use top_platform_sdl::SdlAudio;
 use top_runtime::{
     Command, RuntimeOptions,
-    input::{self, Input},
+    input::{self, Declares, Input},
 };
 use top_ui::{
     debugger::{Debugger, View},
@@ -18,10 +19,10 @@ use top_ui::{
     shell::SlotNumber,
 };
 
+#[cfg(not(test))]
+use super::leaving::PATIENCE;
 use super::{
-    CartridgeChoice, Desktop, Dialog, Running,
-    leaving::PATIENCE,
-    performance, playback, slots,
+    CartridgeChoice, Desktop, Dialog, Running, performance, playback, slots,
     starting::{After, Order, Queued, Setup, Start, Starting},
 };
 use crate::{
@@ -52,6 +53,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             problem.summary,
             problem.detail
         ));
+        let slots = problem.attached_slots();
+        let attached =
+            key.clone()
+                .filter(|_| !slots.is_empty())
+                .map(|key| super::attached::Action {
+                    key,
+                    slots,
+                    locator: locator.clone(),
+                    choose: problem.attached_file_helps(),
+                });
         let action = if problem.choose_board {
             key.map(|key| (key, name.clone(), CartridgeChoice::Board))
         } else {
@@ -74,6 +85,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             mega_cd_retry,
             find_disc,
             missing_file,
+            attached,
             ..Dialog::launch_failure(super::LaunchFailure {
                 game: Some(name),
                 problem,
@@ -205,12 +217,25 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
+    /// "Start without it": the save file that does not fit stays as it is.
+    pub(super) fn start_without_save(&mut self, start: super::WithoutSave) {
+        let mut staged = *start.staged;
+        self.begin_launch();
+        self.opened_whole = start.opened_whole;
+        self.load_trace = crate::load_trace::Trace::start();
+        staged.trace = self.load_trace.clone();
+        staged.leave_unfit_save();
+        if let Err(error) = self.switch(staged, None, None) {
+            self.report(error);
+        }
+    }
+
     /// Hold the running game and start building `staged` in its place. The
     /// launch is pending on return: `poll_start` finishes it.
     #[allow(clippy::too_many_lines)] // Keep the hold and the runtime startup transactional.
     pub(super) fn switch(
         &mut self,
-        staged: launch::Staged,
+        mut staged: launch::Staged,
         attachment: Option<super::disc::Attachment>,
         notice: Option<String>,
     ) -> io::Result<()> {
@@ -220,6 +245,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let opened_whole = self.opened_whole.take();
         if let Err(error) = self.save_is_free(&staged.files.save) {
             self.refused(staged.refusal(&error));
+            return Ok(());
+        }
+        if let Some(problem) = staged.unfit_save() {
+            let key = Some(staged.key.clone());
+            self.refused(launch::Refusal::of(staged.locator.clone(), key, problem));
+            if let Some(dialog) = &mut self.dialog {
+                dialog.without_save = Some(super::WithoutSave {
+                    staged: Box::new(staged),
+                    opened_whole,
+                });
+            }
             return Ok(());
         }
         if self.bench().is_some() {
@@ -282,15 +318,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             // time (ADR-0070 O4).
             self.close()?;
         }
-        if staged.psx_titles().is_some()
-            && self.game.as_ref().is_some_and(|game| {
-                game.cd
-                    .as_ref()
-                    .is_some_and(|cd| cd.reading.kind == top_ui::shell::DiscKind::Psx)
-            })
+        let shares_saves = self.families.iter().any(|(family, runtime)| {
+            let shared = |decl: &SaveDecl| !matches!(decl.owner, SaveOwner::Content { .. });
+            *family == staged.family && runtime.saves().iter().any(shared)
+        });
+        if shares_saves
+            && self
+                .game
+                .as_ref()
+                .is_some_and(|game| game.family == staged.family)
         {
-            // Every PlayStation game has the same memory cards in its slots, and
-            // a card belongs to one console at a time (ADR-0070 O4).
+            // Every game of the family has the same console memory, or the same
+            // cards in the slots, and each belongs to one console at a time
+            // (ADR-0070 O4).
             self.close()?;
         }
         let n64 = top_content::Family::N64;
@@ -322,7 +362,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         );
         drop(cheats_span);
         let achievements_span = staged.trace.step("achievements_prepare");
-        let rewind_enabled = playback::config(&self.config.settings).rewind_enabled;
+        let rewind_enabled = playback::config(&self.config.settings).may_rewind();
         // A game on a bench earns no achievements (ADR-0040 §2.9).
         // Neither does a movie.
         if on_bench || staged.movie().is_some() {
@@ -628,6 +668,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if staged.a5200_bios_fallback() {
             self.notify(top_i18n::t!("shell-notice-a5200-open-bios"), 7.);
         }
+        if staged.jag_boot_fallback() {
+            self.notify(top_i18n::t!("shell-notice-jag-open-boot"), 7.);
+        }
         let pce_saves = staged.pce_saves();
         let ereader = staged.gba_ereader();
         let gba_game_id = staged.gba_game_id();
@@ -673,7 +716,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             gb_on_gba: staged.gb_on_gba(),
             a5200: staged
                 .a5200_jacks()
-                .map(|(profiles, _)| super::a5200::A5200Running {
+                .map(|profiles| super::a5200::A5200Running {
                     profiles,
                     labels: staged.a5200_labels(),
                 }),
@@ -794,6 +837,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.debugger.symbol_diagnostics = messages.to_vec();
             }
         }
+        if let Some(message) = staged.vb_pack_notice() {
+            self.notify(message, 9.);
+        }
         let _publish = staged.trace.step("publish_library");
         self.publish_library();
     }
@@ -812,8 +858,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         audio_config.output.muted |= !audible;
         let layout = if staged.is_libretro() {
             input::Layout::Libretro
-        } else if staged.pcfx().is_some() {
-            input::Layout::PcFx
         } else {
             super::controls::input_layout_or_default(Some(staged.hardware_family()))
         };
@@ -835,10 +879,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             &self.config.settings,
             &staged.key,
         ));
-        if let Some((profiles, sticks)) = staged.a5200_jacks() {
-            input = input.with_a5200(profiles, sticks);
-        }
         if !staged.is_libretro() {
+            let family = staged.hardware_family();
+            let runtime = self.families.iter().find(|(listed, _)| *listed == family);
+            input = input.declares(runtime.map_or_else(Declares::default, |(_, of)| of.declares()));
             input.set_discrete_board(matches!(
                 staged.family,
                 top_content::Family::Sc3000 | top_content::Family::Sg1000
@@ -983,11 +1027,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         // The core may wait for room in the event queue before it reaches
         // the hold, so keep draining while waiting.
         let mut events = Vec::new();
+        #[cfg(test)]
+        let limit = self.patience;
+        #[cfg(not(test))]
+        let limit = Some(PATIENCE);
         let asked = Instant::now();
         let result = loop {
             match reply.recv_timeout(Duration::from_millis(2)) {
                 Ok(result) => break result,
-                Err(mpsc::RecvTimeoutError::Timeout) if asked.elapsed() > PATIENCE => {
+                Err(mpsc::RecvTimeoutError::Timeout)
+                    if limit.is_some_and(|patience| asked.elapsed() > patience) =>
+                {
                     // If the core goes on after all, it takes the hold first.
                     if !game.paused() {
                         let _ = game.send_pause(Command::Resume, false);
@@ -1152,7 +1202,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
     pub(super) fn close(&mut self) -> io::Result<()> {
         self.finish_movie();
-        self.rumble = (0, 0);
         self.input.release_sc_capture();
         let two = self.starting_two.take();
         if two.is_some() {
@@ -1193,6 +1242,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.a8_type_prompt = None;
         self.a8 = super::a8::A8Desk::default();
         self.console_panel.close();
+        self.start_hint = super::declared_controls::StartHint::default();
+        self.drop_card_rows();
+        self.clocks = super::game_clock::Clocks::default();
         self.nes_board_prompt = None;
         self.pce_order_prompt = None;
         self.a7800_board_prompt = None;

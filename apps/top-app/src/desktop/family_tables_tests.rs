@@ -252,7 +252,7 @@ fn file_names_and_recording_names_are_the_recorded_ones() {
     };
     let files = |family, pbc| {
         let files =
-            library_details::save_files(&folders, &config, &key, Some(family), pbc).unwrap();
+            library_details::save_files(&folders, &config, &key, Some(family), pbc, None).unwrap();
         let key = family.key();
         format!("{key} {} {}", name(&files.save), name(&files.slots[0]))
     };

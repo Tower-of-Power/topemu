@@ -32,7 +32,7 @@ const RETRIES: usize = 9;
 const MAX_SPEED: u8 = 7;
 
 /// The texts a drive identifies itself with. The document gives their
-/// places and no values (U-5262), so the owner supplies them.
+/// places and no values, so the owner supplies them.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Identity {
     /// The reply of the identify device command.
@@ -60,6 +60,16 @@ impl Identity {
             version: [b' '; 8],
             date: [b' '; 6],
         }
+    };
+
+    /// The mode block of a retail drive, as \[4] of the crate header has it.
+    /// Quirk 18 needs the version. The identify device reply is blank
+    /// (U-5262).
+    pub const RETAIL: Self = Self {
+        drive: *b"SE      ",
+        version: *b"Rev 6.43",
+        date: *b"990408",
+        ..Self::BLANK
     };
 }
 

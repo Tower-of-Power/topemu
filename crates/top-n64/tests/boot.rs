@@ -8,11 +8,12 @@
 )]
 
 use top_n64::board::{Board, ProcessorBus};
-use top_n64::boot::{ENTRY, Refusal, direct, needs_boot_rom};
+use top_n64::boot::{ENTRY, Refusal, direct, needs_boot_rom, warm_enter};
 use top_n64::cic::{BOOT_CODE_BYTES, BOOT_CODE_OFFSET, CHECKSUMS, checksum};
 use top_n64::clock::Standard;
 use top_n64::pi::CartridgeBus;
-use top_n64::pif::{Cic, Phase};
+use top_n64::pif::{BOOT_CYCLES, Cic, Phase, RESET_CYCLES};
+use top_n64::ram::Ram;
 use top_vr4300::{Bus, Cpu, Step};
 
 /// Random bytes that are no program.
@@ -126,4 +127,81 @@ fn the_state_at_the_entry() {
     assert_eq!(bus.read(0x0430_0008, 4), 0);
     assert!(matches!(cpu.step(&mut bus), Step::Done(_)));
     assert_eq!(cpu.registers.gpr[8], 1);
+}
+
+#[test]
+fn warm_enter_sets_reset_type_and_preserves_state() {
+    let mut code = [0; BOOT_CODE_BYTES];
+    code[..4].copy_from_slice(&0x3408_0001_u32.to_be_bytes());
+    let header = [0x80, 0x37, 0x12, 0x40];
+    let mut cpu = Cpu::new(0x0b22);
+    let mut board = Board::new(false);
+    board.ram.boot();
+    top_n64::boot::enter(
+        &mut cpu,
+        &mut board,
+        Standard::Ntsc,
+        Cic::Nus6102,
+        header,
+        &code,
+    );
+    assert_eq!(cpu.registers.gpr[21], 0);
+
+    // Finish boot phase, dirty RDRAM, PIF RAM, DMEM, IMEM, and PI timing.
+    board.pif.ram[0x3f] = 0x08;
+    board.pif.written();
+    board.pif.ram[0x04] = 0x99;
+    board.pif.ram[0x24..0x28].copy_from_slice(&[0x11, 0x22, 0x33, 0x44]);
+    board.pif.ram[0x32..0x38].copy_from_slice(&[0x55; 6]);
+    board.ram.write(0x31c, &0x1234_5678_u32.to_be_bytes());
+    board.signal.data[BOOT_CODE_OFFSET..BOOT_CODE_OFFSET + 4].copy_from_slice(&[0xde; 4]);
+    board.signal.instructions[..4].copy_from_slice(&[0xca; 4]);
+    board.write_device(0x0460_0014, 0xff);
+    cpu.cp0.count = 0x4242;
+    cpu.cp0.compare = 0x9999;
+    cpu.cp0.cause = 0x0400;
+    cpu.registers.pc = 0xffff_ffff_8000_1234;
+
+    // Trigger reset button, wait 500 ms, take NMI, then run warm_enter.
+    board.pif.press();
+    assert!(!board.pif.release());
+    assert!(board.pif.pass(RESET_CYCLES));
+    cpu.non_maskable_interrupt();
+    warm_enter(
+        &mut cpu,
+        &mut board,
+        Standard::Ntsc,
+        Cic::Nus6102,
+        header,
+        &code,
+    );
+
+    assert_eq!(cpu.registers.gpr[19..24], [0, 1, 1, 0x3f, 1]);
+    assert_eq!(cpu.registers.pc, ENTRY);
+    assert_eq!(cpu.cp0.status, 0x3400_0000);
+    assert_eq!(cpu.cp0.config, 0x7006_e463);
+    assert_eq!(cpu.cp0.error_epc, 0xffff_ffff_8000_1234);
+    assert_eq!(cpu.cp0.count, 0x4242);
+    assert_eq!(cpu.cp0.compare, 0x9999);
+    assert_eq!(cpu.cp0.cause, 0x0400);
+
+    let mut word = [0; 4];
+    board.ram.read(0x31c, &mut word);
+    assert_eq!(u32::from_be_bytes(word), 0x1234_5678);
+    assert_eq!(
+        board.signal.data[BOOT_CODE_OFFSET..BOOT_CODE_OFFSET + 4],
+        code[..4]
+    );
+    assert_eq!(board.signal.instructions[..4], [0xca; 4]);
+    assert_eq!(board.pif.phase(), Phase::Program);
+    assert_eq!(board.pif.next_event(), Some(BOOT_CYCLES));
+    assert_eq!(board.pif.ram[0x04], 0x99);
+    assert_eq!(board.pif.ram[0x24..0x28], [0x11, 0x22, 0x33, 0x44]);
+    assert_eq!(board.pif.ram[0x32..0x38], [0x55; 6]);
+    assert_eq!(board.pif.ram[0x3f], 0);
+
+    let mut cartridge = Empty;
+    let mut bus = ProcessorBus::new(&mut board, &mut cartridge, &[]);
+    let timing = [0x14, 0x18, 0x1c, 0x20].map(|offset| bus.read(0x0460_0000 + offset, 4));
+    assert_eq!(timing, [0x40, 0x12, 7, 3]);
 }

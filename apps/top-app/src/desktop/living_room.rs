@@ -458,6 +458,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
                 None
             }
+            LivingRoomHook::StartWithout => {
+                if let Some(dialog) = self.dialog.take() {
+                    if let Some(start) = dialog.without_save {
+                        self.start_without_save(start);
+                    } else if let Some(action) = dialog.attached {
+                        self.start_without_attached(&action);
+                    }
+                }
+                None
+            }
             LivingRoomHook::RecoveryClosed
             | LivingRoomHook::MediaChosen(_)
             | LivingRoomHook::MediaCancelled => {
@@ -582,6 +592,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 game: self.living_room_launch,
                 message,
                 find_disc: dialog.find_disc.is_some(),
+                start_without: dialog.attached.is_some() || dialog.without_save.is_some(),
             },
         };
         self.shell.living_room.open_recovery(recovery);

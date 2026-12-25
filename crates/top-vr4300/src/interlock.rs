@@ -112,6 +112,8 @@ impl Interlock {
     /// Whether `word` waits for the register that was loaded.
     #[must_use]
     pub const fn holds(&self, word: u32, full: bool) -> bool {
-        self.general & general_reads(word) != 0 || self.float & float_reads(word, full) != 0
+        // Most instructions do not follow a load.
+        (self.general != 0 && self.general & general_reads(word) != 0)
+            || (self.float != 0 && self.float & float_reads(word, full) != 0)
     }
 }

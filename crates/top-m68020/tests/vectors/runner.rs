@@ -8,7 +8,7 @@ use top_m68020::cpu::Cpu;
 use top_m68020::decode::decode;
 use top_m68020::ea::{Effective, Mode, Size};
 use top_m68020::exception::{Frame, Vector};
-use top_m68020::kernel::{bcd, bitfield, muldiv};
+use top_m68020::kernel::{arith, bcd, bit, bitfield, data_move, logic, muldiv};
 use top_m68020::pending::{EXCEPTION_IDLE, RESET_IDLE};
 use top_m68020::state::Stack;
 
@@ -401,13 +401,186 @@ pub fn run_kernel_case(case: &VectorCase) {
         .as_deref()
         .unwrap_or_else(|| panic!("{}: missing kernel spec", case.name));
     let parts: Vec<&str> = spec.split_whitespace().collect();
-    if run_muldiv_kernel(&case.name, parts.as_slice())
+    if run_arith_kernel(&case.name, parts.as_slice())
+        || run_logic_kernel(&case.name, parts.as_slice())
+        || run_muldiv_kernel(&case.name, parts.as_slice())
         || run_bcd_kernel(&case.name, parts.as_slice())
+        || run_bit_kernel(&case.name, parts.as_slice())
         || run_bitfield_kernel(&case.name, parts.as_slice())
+        || run_data_move_kernel(&case.name, parts.as_slice())
     {
         return;
     }
     panic!("{}: unknown kernel spec `{spec}`", case.name);
+}
+
+fn run_arith_kernel(name: &str, parts: &[&str]) -> bool {
+    match parts {
+        ["add", dst, src, size, ccr, exp_val, exp_ccr] => {
+            let (got, got_ccr) = arith::add(
+                parse_hex_u32(0, dst).unwrap(),
+                parse_hex_u32(0, src).unwrap(),
+                parse_size_arg(size),
+                parse_hex_u16(0, ccr).unwrap(),
+            );
+            assert_eq!(got, parse_hex_u32(0, exp_val).unwrap(), "{name}");
+            assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
+        }
+        ["addx", dst, src, size, ccr, exp_val, exp_ccr] => {
+            let (got, got_ccr) = arith::addx(
+                parse_hex_u32(0, dst).unwrap(),
+                parse_hex_u32(0, src).unwrap(),
+                parse_size_arg(size),
+                parse_hex_u16(0, ccr).unwrap(),
+            );
+            assert_eq!(got, parse_hex_u32(0, exp_val).unwrap(), "{name}");
+            assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
+        }
+        ["sub", dst, src, size, ccr, exp_val, exp_ccr] => {
+            let (got, got_ccr) = arith::sub(
+                parse_hex_u32(0, dst).unwrap(),
+                parse_hex_u32(0, src).unwrap(),
+                parse_size_arg(size),
+                parse_hex_u16(0, ccr).unwrap(),
+            );
+            assert_eq!(got, parse_hex_u32(0, exp_val).unwrap(), "{name}");
+            assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
+        }
+        ["subx", dst, src, size, ccr, exp_val, exp_ccr] => {
+            let (got, got_ccr) = arith::subx(
+                parse_hex_u32(0, dst).unwrap(),
+                parse_hex_u32(0, src).unwrap(),
+                parse_size_arg(size),
+                parse_hex_u16(0, ccr).unwrap(),
+            );
+            assert_eq!(got, parse_hex_u32(0, exp_val).unwrap(), "{name}");
+            assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
+        }
+        ["cmp", dst, src, size, ccr, exp_ccr] => {
+            let got_ccr = arith::cmp(
+                parse_hex_u32(0, dst).unwrap(),
+                parse_hex_u32(0, src).unwrap(),
+                parse_size_arg(size),
+                parse_hex_u16(0, ccr).unwrap(),
+            );
+            assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
+        }
+        ["cmpa", dst, src, size, ccr, exp_ccr] => {
+            let got_ccr = arith::cmpa(
+                parse_hex_u32(0, dst).unwrap(),
+                parse_hex_u32(0, src).unwrap(),
+                parse_size_arg(size),
+                parse_hex_u16(0, ccr).unwrap(),
+            );
+            assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
+        }
+        ["neg", dst, size, ccr, exp_val, exp_ccr] => {
+            let (got, got_ccr) = arith::neg(
+                parse_hex_u32(0, dst).unwrap(),
+                parse_size_arg(size),
+                parse_hex_u16(0, ccr).unwrap(),
+            );
+            assert_eq!(got, parse_hex_u32(0, exp_val).unwrap(), "{name}");
+            assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
+        }
+        ["negx", dst, size, ccr, exp_val, exp_ccr] => {
+            let (got, got_ccr) = arith::negx(
+                parse_hex_u32(0, dst).unwrap(),
+                parse_size_arg(size),
+                parse_hex_u16(0, ccr).unwrap(),
+            );
+            assert_eq!(got, parse_hex_u32(0, exp_val).unwrap(), "{name}");
+            assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
+        }
+        _ => return false,
+    }
+    true
+}
+
+fn run_logic_kernel(name: &str, parts: &[&str]) -> bool {
+    match parts {
+        ["and", dst, src, size, ccr, exp_val, exp_ccr] => {
+            let (got, got_ccr) = logic::and(
+                parse_hex_u32(0, dst).unwrap(),
+                parse_hex_u32(0, src).unwrap(),
+                parse_size_arg(size),
+                parse_hex_u16(0, ccr).unwrap(),
+            );
+            assert_eq!(got, parse_hex_u32(0, exp_val).unwrap(), "{name}");
+            assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
+        }
+        ["or", dst, src, size, ccr, exp_val, exp_ccr] => {
+            let (got, got_ccr) = logic::or(
+                parse_hex_u32(0, dst).unwrap(),
+                parse_hex_u32(0, src).unwrap(),
+                parse_size_arg(size),
+                parse_hex_u16(0, ccr).unwrap(),
+            );
+            assert_eq!(got, parse_hex_u32(0, exp_val).unwrap(), "{name}");
+            assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
+        }
+        ["eor", dst, src, size, ccr, exp_val, exp_ccr] => {
+            let (got, got_ccr) = logic::eor(
+                parse_hex_u32(0, dst).unwrap(),
+                parse_hex_u32(0, src).unwrap(),
+                parse_size_arg(size),
+                parse_hex_u16(0, ccr).unwrap(),
+            );
+            assert_eq!(got, parse_hex_u32(0, exp_val).unwrap(), "{name}");
+            assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
+        }
+        ["not", dst, _src, size, ccr, exp_val, exp_ccr] => {
+            let (got, got_ccr) = logic::not(
+                parse_hex_u32(0, dst).unwrap(),
+                parse_size_arg(size),
+                parse_hex_u16(0, ccr).unwrap(),
+            );
+            assert_eq!(got, parse_hex_u32(0, exp_val).unwrap(), "{name}");
+            assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
+        }
+        ["asl", dst, count, size, ccr, exp_val, exp_ccr] => {
+            let (got, got_ccr) = logic::asl(
+                parse_hex_u32(0, dst).unwrap(),
+                parse_hex_u32(0, count).unwrap(),
+                parse_size_arg(size),
+                parse_hex_u16(0, ccr).unwrap(),
+            );
+            assert_eq!(got, parse_hex_u32(0, exp_val).unwrap(), "{name}");
+            assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
+        }
+        ["lsr", dst, count, size, ccr, exp_val, exp_ccr] => {
+            let (got, got_ccr) = logic::lsr(
+                parse_hex_u32(0, dst).unwrap(),
+                parse_hex_u32(0, count).unwrap(),
+                parse_size_arg(size),
+                parse_hex_u16(0, ccr).unwrap(),
+            );
+            assert_eq!(got, parse_hex_u32(0, exp_val).unwrap(), "{name}");
+            assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
+        }
+        ["rol", dst, count, size, ccr, exp_val, exp_ccr] => {
+            let (got, got_ccr) = logic::rol(
+                parse_hex_u32(0, dst).unwrap(),
+                parse_hex_u32(0, count).unwrap(),
+                parse_size_arg(size),
+                parse_hex_u16(0, ccr).unwrap(),
+            );
+            assert_eq!(got, parse_hex_u32(0, exp_val).unwrap(), "{name}");
+            assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
+        }
+        ["roxl", dst, count, size, ccr, exp_val, exp_ccr] => {
+            let (got, got_ccr) = logic::roxl(
+                parse_hex_u32(0, dst).unwrap(),
+                parse_hex_u32(0, count).unwrap(),
+                parse_size_arg(size),
+                parse_hex_u16(0, ccr).unwrap(),
+            );
+            assert_eq!(got, parse_hex_u32(0, exp_val).unwrap(), "{name}");
+            assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
+        }
+        _ => return false,
+    }
+    true
 }
 
 fn run_muldiv_kernel(name: &str, parts: &[&str]) -> bool {
@@ -528,6 +701,40 @@ fn run_bcd_kernel(name: &str, parts: &[&str]) -> bool {
     true
 }
 
+fn run_bit_kernel(name: &str, parts: &[&str]) -> bool {
+    let parse_op = |text: &str| match text {
+        "test" => bit::BitOp::Test,
+        "change" => bit::BitOp::Change,
+        "clear" => bit::BitOp::Clear,
+        "set" => bit::BitOp::Set,
+        other => panic!("{name}: invalid bit op `{other}`"),
+    };
+    match parts {
+        ["bit_reg", op, val, bit_num, ccr, exp_val, exp_ccr] => {
+            let (got_val, got_ccr) = bit::apply_register(
+                parse_op(op),
+                parse_hex_u32(0, val).unwrap(),
+                parse_hex_u32(0, bit_num).unwrap(),
+                parse_hex_u16(0, ccr).unwrap(),
+            );
+            assert_eq!(got_val, parse_hex_u32(0, exp_val).unwrap(), "{name}");
+            assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
+        }
+        ["bit_mem", op, val, bit_num, ccr, exp_val, exp_ccr] => {
+            let (got_val, got_ccr) = bit::apply_memory(
+                parse_op(op),
+                parse_hex_u8(0, val).unwrap(),
+                parse_hex_u32(0, bit_num).unwrap(),
+                parse_hex_u16(0, ccr).unwrap(),
+            );
+            assert_eq!(got_val, parse_hex_u8(0, exp_val).unwrap(), "{name}");
+            assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
+        }
+        _ => return false,
+    }
+    true
+}
+
 fn run_bitfield_kernel(name: &str, parts: &[&str]) -> bool {
     match parts {
         ["bfext", field, width, signed, ccr, exp_val, exp_ccr] => {
@@ -558,6 +765,85 @@ fn run_bitfield_kernel(name: &str, parts: &[&str]) -> bool {
                 parse_hex_u16(0, ccr).unwrap(),
             );
             assert_eq!(val, parse_hex_u32(0, exp_val).unwrap(), "{name}");
+            assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
+        }
+        _ => return false,
+    }
+    true
+}
+
+fn parse_size_arg(text: &str) -> Size {
+    match text {
+        "b" => Size::Byte,
+        "w" => Size::Word,
+        "l" => Size::Long,
+        other => panic!("invalid kernel size `{other}`"),
+    }
+}
+
+fn run_data_move_kernel(name: &str, parts: &[&str]) -> bool {
+    match parts {
+        ["move", dst, val, size, ccr, exp_val, exp_ccr] => {
+            let (got, got_ccr) = data_move::move_value(
+                parse_hex_u32(0, dst).unwrap(),
+                parse_hex_u32(0, val).unwrap(),
+                parse_size_arg(size),
+                parse_hex_u16(0, ccr).unwrap(),
+            );
+            assert_eq!(got, parse_hex_u32(0, exp_val).unwrap(), "{name}");
+            assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
+        }
+        ["movea", val, size, exp_val] => {
+            let got = data_move::movea_value(parse_hex_u32(0, val).unwrap(), parse_size_arg(size));
+            assert_eq!(got, parse_hex_u32(0, exp_val).unwrap(), "{name}");
+        }
+        ["moveq", imm, ccr, exp_val, exp_ccr] => {
+            let (got, got_ccr) = data_move::moveq(
+                parse_hex_u8(0, imm).unwrap(),
+                parse_hex_u16(0, ccr).unwrap(),
+            );
+            assert_eq!(got, parse_hex_u32(0, exp_val).unwrap(), "{name}");
+            assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
+        }
+        ["clr", dst, size, ccr, exp_val, exp_ccr] => {
+            let (got, got_ccr) = data_move::clr(
+                parse_hex_u32(0, dst).unwrap(),
+                parse_size_arg(size),
+                parse_hex_u16(0, ccr).unwrap(),
+            );
+            assert_eq!(got, parse_hex_u32(0, exp_val).unwrap(), "{name}");
+            assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
+        }
+        ["swap", val, ccr, exp_val, exp_ccr] => {
+            let (got, got_ccr) = data_move::swap(
+                parse_hex_u32(0, val).unwrap(),
+                parse_hex_u16(0, ccr).unwrap(),
+            );
+            assert_eq!(got, parse_hex_u32(0, exp_val).unwrap(), "{name}");
+            assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
+        }
+        ["ext_w", val, ccr, exp_val, exp_ccr] => {
+            let (got, got_ccr) = data_move::ext_w(
+                parse_hex_u32(0, val).unwrap(),
+                parse_hex_u16(0, ccr).unwrap(),
+            );
+            assert_eq!(got, parse_hex_u32(0, exp_val).unwrap(), "{name}");
+            assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
+        }
+        ["ext_l", val, ccr, exp_val, exp_ccr] => {
+            let (got, got_ccr) = data_move::ext_l(
+                parse_hex_u32(0, val).unwrap(),
+                parse_hex_u16(0, ccr).unwrap(),
+            );
+            assert_eq!(got, parse_hex_u32(0, exp_val).unwrap(), "{name}");
+            assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
+        }
+        ["extb_l", val, ccr, exp_val, exp_ccr] => {
+            let (got, got_ccr) = data_move::extb_l(
+                parse_hex_u32(0, val).unwrap(),
+                parse_hex_u16(0, ccr).unwrap(),
+            );
+            assert_eq!(got, parse_hex_u32(0, exp_val).unwrap(), "{name}");
             assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
         }
         _ => return false,

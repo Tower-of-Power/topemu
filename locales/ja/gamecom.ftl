@@ -56,3 +56,12 @@ control-gamecom-pause = ポーズ
 control-gamecom-sound = サウンド
 # Context: Name of a control of the Game.com: the key printed Power. Room: ~28 characters.
 control-gamecom-power = 電源
+
+## Second cartridge slot.
+
+# Context: Name of the Game.com's second cartridge slot, on the game's page (group library-attached) and inside launch-failure text. Room: ~24 characters.
+library-slot-gamecom-second = 2つ目のカートリッジスロット
+# Context: Launch-failure reason: the game was set up with a second cartridge, but the Pocket Pro has only one slot; $slot is library-slot-gamecom-second. Room: a paragraph.
+error-gamecom-no-slot = Game.com Pocket Proのカートリッジスロットは1つだけです。ゲームのページで「{ $slot }」のカートリッジを外すか、本体にGame.comを選んでください。
+# Context: Saves tab of a Game.com game: name of the memory inside the console, with scores, the phone book and the calendar. Room: ~28 characters.
+console-memory-gamecom-extended-ram = 本体メモリー

@@ -4,13 +4,14 @@
 use top_session::{GuardError, slot_file, xxh64};
 use top_workbench::{
     ANCHOR_INTERVAL, BenchFile, BenchIdentity, BenchMovie, Cue, InputRouter, LAW_REVISION,
-    Manifest, Mark, MovieStart, PlacedSeat, Player, Position, Record, Recorder, Route, SeatClock,
-    SeatImage, SeatManifest, SeatState,
+    Manifest, Mark, MovieStart, Outcome, PlacedSeat, Player, Position, Record, Recorder, Route,
+    SeatClock, SeatImage, SeatManifest, SeatState,
 };
 
 use super::{Cheats, Command, CommandError, Driver, Event, HostEvent, Reply, StateError};
 use crate::movie::{
-    self, Deck, Door, MovieCommand, MovieEvent, MovieRefusal, Playback, SEAT, Turn, check_digests,
+    self, Claim, Deck, Door, MovieCommand, MovieEvent, MovieRefusal, Playback, SEAT, Turn,
+    VerifyRefusal, check_digests,
 };
 
 /// A cue of the player that the driver carries out before the turn.
@@ -18,6 +19,15 @@ enum Step {
     Check,
     Admit(HostEvent),
     End,
+}
+
+/// Who hands an event to the machine.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Source {
+    Live,
+    /// The movie that is playing. Under the claim this is the only one that
+    /// the session takes.
+    Log,
 }
 
 /// Player `n` drives port `n`, as in a game without a bench.
@@ -41,6 +51,9 @@ impl Driver<'_> {
         if self.movie.ended() {
             self.go_live();
         }
+        if door == Door::Back && self.movie.hold().is_some() {
+            return Err(MovieRefusal::Claim);
+        }
         match (&self.movie.deck, door) {
             (Deck::Idle, _) | (_, Door::Back) => Ok(()),
             (Deck::Recording(_), Door::Event) if self.movie.turn_open() => {
@@ -62,6 +75,7 @@ impl Driver<'_> {
             MovieCommand::RecordFromHere { system } => self.record(&system, true)?,
             MovieCommand::Stop => return Ok(self.stop_movie()?),
             MovieCommand::Play { movie, unchecked } => self.play(*movie, unchecked)?,
+            MovieCommand::Verify { movie } => self.verify(*movie)?,
             MovieCommand::TakeOver => self.take_over()?,
             MovieCommand::Bind { movie, system } => {
                 return Ok(Reply::Movie(Box::new(self.bind(*movie, &system)?)));
@@ -176,8 +190,12 @@ impl Driver<'_> {
     }
 
     fn stop_movie(&mut self) -> Result<Reply, MovieRefusal> {
+        if self.movie.playing() {
+            self.go_live();
+            return Ok(Reply::Done);
+        }
         match std::mem::take(&mut self.movie.deck) {
-            Deck::Idle => Err(MovieRefusal::Idle),
+            Deck::Idle | Deck::Playing(_) => Err(MovieRefusal::Idle),
             Deck::Recording(recorder) => {
                 // Inside a field there is no state of a position to hash.
                 let marks = if self.movie.turn_open() {
@@ -188,24 +206,76 @@ impl Driver<'_> {
                 let movie = recorder.finish(marks).map_err(MovieRefusal::Defect)?;
                 Ok(Reply::Movie(Box::new(movie)))
             }
-            Deck::Playing(_) => {
-                self.go_live();
-                Ok(Reply::Done)
-            }
         }
     }
 
-    fn play(&mut self, movie: BenchMovie, unchecked: bool) -> Result<(), CommandError> {
+    /// What a playback needs of the machine besides.
+    fn play_ready(&mut self) -> Result<(), MovieRefusal> {
         self.movie_ready()?;
         if self.integrity_active() {
-            return Err(MovieRefusal::Claim.into());
+            return Err(MovieRefusal::Claim);
         }
         if !self.saves.is_empty() || self.pce_save_dir.is_some() {
-            return Err(MovieRefusal::Saves.into());
+            return Err(MovieRefusal::Saves);
         }
         if self.live_gdb.is_some() {
-            return Err(MovieRefusal::Debugger.into());
+            return Err(MovieRefusal::Debugger);
         }
+        Ok(())
+    }
+
+    /// Play from power-on under `IntegrityClaim::Verify` (V6). The claim is
+    /// entered last, so a refusal leaves the session as it was.
+    fn verify(&mut self, movie: BenchMovie) -> Result<(), MovieRefusal> {
+        self.play_ready()?;
+        movie::preconditions(&movie).map_err(MovieRefusal::Verify)?;
+        self.compare_movie(&movie, false)?;
+        if let Manifest::Bound { seats, .. } = &movie.manifest {
+            // A content patch does not bind, so the movie may not name it.
+            for row in seats {
+                let live = self.live_row(&row.system)?;
+                movie::standard(&live.entries).map_err(MovieRefusal::Verify)?;
+            }
+        }
+        if !self.movie.fresh {
+            return Err(MovieRefusal::NotAtPowerOn);
+        }
+        let player = Player::new(movie).map_err(MovieRefusal::Defect)?;
+        let gate = self.session.verify_gate();
+        let gate = gate.ok_or(MovieRefusal::Verify(VerifyRefusal::NoGate))?;
+        let hold = gate
+            .enter_verify()
+            .map_err(|error| MovieRefusal::Verify(VerifyRefusal::Session(error)))?;
+        self.set_rewinding(false);
+        self.movie.begin(Deck::Playing(Box::new(Playback {
+            player,
+            unchecked: false,
+            ended: false,
+            diverged: None,
+            claim: Claim::Held(hold),
+        })));
+        self.debug_status();
+        self.configure_rewind();
+        Ok(())
+    }
+
+    /// End the claim of the playback, if it is under one.
+    fn leave_claim(&mut self) {
+        let Deck::Playing(playback) = &mut self.movie.deck else {
+            return;
+        };
+        let Some(hold) = playback.claim.release() else {
+            return;
+        };
+        if let Some(gate) = self.session.verify_gate() {
+            gate.leave_verify(hold);
+        }
+        self.debug_status();
+        self.configure_rewind();
+    }
+
+    fn play(&mut self, movie: BenchMovie, unchecked: bool) -> Result<(), CommandError> {
+        self.play_ready()?;
         let unchecked = self.compare_movie(&movie, unchecked)?;
         let start = match &movie.start {
             MovieStart::PowerOn { .. } if self.movie.fresh => None,
@@ -232,6 +302,7 @@ impl Driver<'_> {
             unchecked,
             ended: false,
             diverged: None,
+            claim: Claim::None,
         })));
         self.configure_rewind();
         Ok(())
@@ -240,10 +311,15 @@ impl Driver<'_> {
     /// Load a state file. During a movie it must be one that was saved on its
     /// timeline, and the movie goes on from there.
     pub(super) fn load_state(&mut self, bytes: &[u8]) -> Result<(), CommandError> {
-        let bytes =
-            slot_file(bytes).map_err(|error| CommandError::Load(GuardError::Load(error)))?;
+        let refused = |error| CommandError::Load(GuardError::Load(error));
+        let slot = crate::slot::open(bytes).map_err(refused)?;
+        let bytes = slot_file(&slot).map_err(refused)?;
+        let thumb = top_session::inspect_slot(&slot, &mut top_session::Directory::new(128))
+            .ok()
+            .map(|info| info.thumbnail_rgb.to_vec());
         let Some(movie) = self.movie.movie() else {
             self.load_file(bytes)?;
+            self.loaded_thumb = thumb;
             self.after_load();
             return Ok(());
         };
@@ -266,6 +342,7 @@ impl Driver<'_> {
         });
         if !same || !self.movie.move_to(anchor.at) {
             crate::session::restore(&mut *self.session, &before).map_err(CommandError::Load)?;
+            self.loaded_thumb = None;
             self.after_load();
             self.configure_rewind();
             return Err(MovieRefusal::OffTimeline.into());
@@ -273,6 +350,7 @@ impl Driver<'_> {
         self.follow_movie_cheats();
         // The history before the load is of another stretch of the timeline.
         self.configure_rewind();
+        self.loaded_thumb = thumb;
         Ok(())
     }
 
@@ -317,9 +395,14 @@ impl Driver<'_> {
         {
             crate::diagnostic_log(&format!("movie anchor: {error:?}"));
         }
-        crate::session::listable(&mut *self.session, label, bytes)
-            .map(Reply::State)
-            .map_err(CommandError::State)
+        crate::session::listable_with_thumb(
+            &mut *self.session,
+            label,
+            bytes,
+            self.loaded_thumb.as_deref(),
+        )
+        .map(Reply::State)
+        .map_err(CommandError::State)
     }
 
     /// Whether the machine is the movie's (V1). True if it is, but for the law,
@@ -367,6 +450,9 @@ impl Driver<'_> {
         if self.movie.turn_open() {
             return Err(MovieRefusal::InsideField);
         }
+        if playback.claim.hold().is_some() {
+            return Err(MovieRefusal::Claim);
+        }
         if playback.unchecked {
             return Err(MovieRefusal::Unchecked);
         }
@@ -410,6 +496,7 @@ impl Driver<'_> {
 
     /// Leave the playback. The controls of the player send their state again.
     fn go_live(&mut self) {
+        self.leave_claim();
         self.movie.begin(Deck::Idle);
         if let Some(input) = &mut self.io.input {
             input.loaded();
@@ -435,6 +522,10 @@ impl Driver<'_> {
     /// the records of this turn. False if the playback paused here instead.
     pub(super) fn begin_turn(&mut self) -> bool {
         self.movie.resume();
+        // After a turn without results nothing confirms the machine.
+        if matches!(&self.movie.deck, Deck::Playing(playback) if playback.unchecked) {
+            self.leave_claim();
+        }
         if self.movie.idle() || self.movie.turn_open() {
             return true;
         }
@@ -455,7 +546,7 @@ impl Driver<'_> {
             };
             let event = match step {
                 Step::Check => self.check_movie(),
-                Step::Admit(event) => self.admit(event).err().map(|error| {
+                Step::Admit(event) => self.admit(event, Source::Log).err().map(|error| {
                     self.go_live();
                     MovieEvent::Refused { turn, error }
                 }),
@@ -479,10 +570,12 @@ impl Driver<'_> {
         let Ok(live) = live else {
             playback.player.stop_comparing();
             playback.unchecked = true;
+            self.leave_claim();
             return None;
         };
         let divergence = playback.player.check(&live).err()?;
         playback.diverged = Some(divergence.last_match);
+        self.leave_claim();
         Some(MovieEvent::Diverged(divergence))
     }
 
@@ -491,7 +584,14 @@ impl Driver<'_> {
             return None;
         };
         playback.ended = true;
-        playback.player.outcome().map(MovieEvent::Ended)
+        let outcome = playback.player.outcome();
+        let gate = self.session.verify_gate();
+        if outcome == Some(Outcome::Reproduced) && gate.is_some_and(|gate| gate.holds_verify()) {
+            playback.claim.confirm();
+        } else {
+            self.leave_claim();
+        }
+        outcome.map(MovieEvent::Ended)
     }
 
     /// After a run: whether the field is complete, which ends the turn.

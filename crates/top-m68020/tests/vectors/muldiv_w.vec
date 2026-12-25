@@ -1,0 +1,110 @@
+# SPDX-License-Identifier: MPL-2.0
+# Project-authored synthetic 16-bit multiply/divide edge vectors (C-8, #3497).
+
+case mdw_mulu_zero
+group muldiv-w
+confidence official
+note M68000PM p.4-140
+kernel mul_w 0000 FFFF u 001F 00000000 0014
+
+case mdw_mulu_one_max
+group muldiv-w
+confidence official
+note M68000PM p.4-140
+kernel mul_w 0001 FFFF u 000F 0000FFFF 0000
+
+case mdw_mulu_max_max
+group muldiv-w
+confidence official
+note M68000PM p.4-140
+kernel mul_w FFFF FFFF u 001F FFFE0001 0018
+
+case mdw_muls_neg_pos
+group muldiv-w
+confidence official
+note M68000PM p.4-136
+kernel mul_w FFFF 0002 s 001F FFFFFFFE 0018
+
+case mdw_muls_min_min
+group muldiv-w
+confidence official
+note M68000PM p.4-136
+kernel mul_w 8000 8000 s 001F 40000000 0010
+
+case mdw_muls_min_pos_one
+group muldiv-w
+confidence official
+note M68000PM p.4-136
+kernel mul_w 8000 0001 s 000F FFFF8000 0008
+
+case mdw_divu_zero_quot
+group muldiv-w
+confidence official
+note M68000PM p.4-98
+kernel div_w 00000003 0005 u 001F ok 0000 0003 0014
+
+case mdw_divu_max_quot
+group muldiv-w
+confidence official
+note M68000PM p.4-98
+kernel div_w 0001FFFE 0002 u 001F ok FFFF 0000 0018
+
+case mdw_divu_ovf_hi_bit
+group muldiv-w
+confidence single-source
+note WinUAE 07491870b61a 68020 profile
+kernel div_w 80000000 0001 u 001D ovf 001A
+
+case mdw_divu_ovf_no_hi
+group muldiv-w
+confidence single-source
+note WinUAE 07491870b61a 68020 profile
+kernel div_w 00010000 0001 u 001D ovf 0012
+
+case mdw_divu_div0_pos
+group muldiv-w
+confidence single-source
+note WinUAE 07491870b61a 68020 profile
+kernel div_w 00010000 0000 u 001F div0 0012
+
+case mdw_divs_neg_dividend
+group muldiv-w
+confidence official
+note M68000PM p.4-94
+kernel div_w FFFFFFF9 0003 s 001F ok FFFE FFFF 0018
+
+case mdw_divs_neg_divisor
+group muldiv-w
+confidence official
+note M68000PM p.4-94
+kernel div_w 00000007 FFFD s 001F ok FFFE 0001 0018
+
+case mdw_divs_min_word_quot
+group muldiv-w
+confidence official
+note M68000PM p.4-94
+kernel div_w FFFF8000 0001 s 001F ok 8000 0000 0018
+
+case mdw_divs_ovf_8000
+group muldiv-w
+confidence single-source
+note WinUAE 07491870b61a 68020 profile
+kernel div_w 00008000 0001 s 001D ovf 0016
+
+case mdw_divs_ovf_8080
+group muldiv-w
+confidence single-source
+note WinUAE 07491870b61a 68020 profile
+kernel div_w 00008080 0001 s 001D ovf 001A
+
+case mdw_divs_ovf_min_neg_one
+group muldiv-w
+confidence single-source
+note WinUAE 07491870b61a 68020 profile
+kernel div_w 80000000 FFFF s 001D ovf 0012
+
+case mdw_divs_div0
+group muldiv-w
+confidence single-source
+note WinUAE 07491870b61a 68020 profile
+kernel div_w 80000001 0000 s 001F div0 0014

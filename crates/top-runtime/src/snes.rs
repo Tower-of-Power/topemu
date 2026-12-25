@@ -4,9 +4,12 @@
 
 use std::{fmt, num::NonZeroU64, path::Path};
 
-use top_content::snes::{
-    SnesContentError, SnesLoadOptions, SnesLoaderKind, SnesResolvedContent, resolve_snes_bytes,
-    resolve_snes_file,
+use top_content::{
+    Family,
+    snes::{
+        SnesContentError, SnesLoadOptions, SnesLoaderKind, SnesResolvedContent, resolve_snes_bytes,
+        resolve_snes_file,
+    },
 };
 pub use top_core::snes::{
     Board, BootMode, IplRequest, RtcBootPolicy, RtcChipKind, SGB1_BIOS_V10, SGB1_BIOS_V11,
@@ -18,9 +21,26 @@ use top_core::{
     gb::BootSource,
     snes::{RtcPersistRecord, cart::Mapper},
 };
+use top_host_api::{
+    OptionCategory, OptionDef,
+    clock::{CivilTime, ClockChoice, ClockOrigin, resolve},
+};
 use top_session::{
     SnesBoot, SnesBootError, SnesPeripheral, SnesSession, SnesSgbBoot, SnesXbandBoot,
 };
+
+use crate::family::clock_start_option;
+
+/// How the clock of the cartridge starts (`host`, `fixed`).
+pub const SNES_RTC_KEY: &str = "snes.rtc";
+
+/// The settings of the session, and the start of the clock.
+#[must_use]
+pub fn option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
+    let (categories, mut rows) = top_session::snes_option_schema();
+    rows.push(clock_start_option(SNES_RTC_KEY, Family::Snes));
+    (categories, rows)
+}
 
 /// Parameters for launching a resolved SNES cartridge into a [`SnesSession`].
 #[derive(Clone, Debug)]
@@ -126,10 +146,10 @@ pub fn build_snes_session(
     resolved: &SnesResolvedContent,
     launch: &SnesLaunch<'_>,
 ) -> Result<SnesSession, SnesBootError> {
-    build_snes_session_with_rtc(resolved, launch, RtcBootPolicy::FactoryCold)
+    build_snes_session_with_rtc(resolved, launch, SnesRtcStart::SHIPPED)
 }
 
-/// Boot with an RTC seed already resolved by the caller.
+/// Boot with the clock of the cartridge started by [`start_rtc`].
 ///
 /// # Errors
 /// Reports boot and seed validation errors.
@@ -137,9 +157,9 @@ pub fn build_snes_session(
 pub fn build_snes_session_with_rtc(
     resolved: &SnesResolvedContent,
     launch: &SnesLaunch<'_>,
-    rtc: RtcBootPolicy,
+    rtc: SnesRtcStart,
 ) -> Result<SnesSession, SnesBootError> {
-    SnesSession::boot_with_rtc(
+    let mut session = SnesSession::boot_with_rtc(
         SnesBoot {
             board: launch.board,
             mapper: resolved.board.mapper,
@@ -154,8 +174,15 @@ pub fn build_snes_session_with_rtc(
             peripherals: launch.peripherals,
             machine_altering_options: launch.machine_altering_options.clone(),
         },
-        rtc,
-    )
+        rtc.boot,
+    )?;
+    if let Some(utc) = rtc.keep {
+        session.keep_rtc(utc);
+    }
+    if let Some(origin) = rtc.origin {
+        session.set_clock_origin(origin);
+    }
+    Ok(session)
 }
 
 /// Parameters for launching an SNES XBAND + game pass-through session.
@@ -328,29 +355,85 @@ pub const fn cartridge_rtc(mapper: Mapper) -> Option<RtcChipKind> {
 
 const RTC_MAGIC: &[u8; 8] = b"TOPSNRTC";
 
-/// Load a persisted RTC image and resolve offline elapsed time once.
-/// Replay callers use their recorded boot policy directly.
+/// The role of the cartridge's clock in the start record (ADR-0070 M1).
+const CLOCK_ROLE: &str = "cartridge";
+
+/// Where the option "fixed" starts the clock.
+pub const FIXED_CLOCK: ClockChoice = ClockChoice::Fixed(CivilTime::Y2000);
+
+/// How the clock of a cartridge starts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SnesRtcStart {
+    pub boot: RtcBootPolicy,
+    /// The host's time at the start, for [`SnesSession::keep_rtc`]. `None` if
+    /// the session saves nothing of the clock (ADR-0069 S9).
+    pub keep: Option<u64>,
+    /// For the player. `None` without a clock.
+    pub origin: Option<ClockOrigin>,
+}
+
+impl SnesRtcStart {
+    /// As shipped, and nothing saved.
+    pub const SHIPPED: Self = Self {
+        boot: RtcBootPolicy::FactoryCold,
+        keep: None,
+        origin: None,
+    };
+}
+
+/// Where the clock starts, from `image`, the stored file, if there is one. With
+/// the host's time a new clock starts as shipped, so that the game asks for the
+/// date (ADR-0069 S4).
 ///
 /// # Errors
 /// Rejects invalid files and files from a different clock model.
-pub fn persisted_rtc_boot(
+pub fn start_rtc(
     chip: RtcChipKind,
     image: Option<&[u8]>,
-    now_unix_secs: u64,
-) -> std::io::Result<RtcBootPolicy> {
-    let Some(image) = image else {
-        return Ok(RtcBootPolicy::FactoryCold);
+    clock: ClockChoice,
+) -> std::io::Result<SnesRtcStart> {
+    let invalid = |message: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, message);
+    let kept = image
+        .map(|image| {
+            decode_rtc_image(chip, image).ok_or_else(|| invalid("Invalid SNES RTC battery file"))
+        })
+        .transpose()?;
+    let rows: Vec<_> = kept
+        .iter()
+        .map(|&(_, stamp)| (CLOCK_ROLE, Some(stamp)))
+        .collect();
+    let (start, notices) = resolve(clock, &rows).map_err(|_| invalid("Two SNES clocks"))?;
+    let kept = kept.map(|(record, _)| record);
+    let boot = if let ClockChoice::Host(_) = clock {
+        kept.map_or(RtcBootPolicy::FactoryCold, |record| {
+            RtcBootPolicy::ExplicitSeed {
+                record,
+                offline_elapsed_secs: start.away(CLOCK_ROLE).unwrap_or(0),
+            }
+        })
+    } else {
+        RtcBootPolicy::ExplicitSeed {
+            record: kept.map_or_else(
+                || RtcPersistRecord::set_to(chip, start.now),
+                |record| record.with_date(start.now),
+            ),
+            offline_elapsed_secs: 0,
+        }
     };
-    let invalid = || {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "Invalid SNES RTC battery file",
-        )
+    let keep = match clock {
+        ClockChoice::Host(host) => Some(host.utc),
+        ClockChoice::Entered(_) => Some(rtc_host_epoch()),
+        ClockChoice::Fixed(_) => None,
     };
-    decode_rtc_image(chip, image, now_unix_secs).ok_or_else(invalid)
+    Ok(SnesRtcStart {
+        boot,
+        keep,
+        origin: Some(ClockOrigin::of(&start, &notices, CLOCK_ROLE)),
+    })
 }
 
-fn decode_rtc_image(chip: RtcChipKind, image: &[u8], now_unix_secs: u64) -> Option<RtcBootPolicy> {
+/// The clock of a file and the time of its writing.
+fn decode_rtc_image(chip: RtcChipKind, image: &[u8]) -> Option<(RtcPersistRecord, u64)> {
     let (magic, rest) = image.split_at_checked(RTC_MAGIC.len())?;
     if magic != RTC_MAGIC || rest.len() != 28 || rest[1] != chip as u8 {
         return None;
@@ -362,12 +445,7 @@ fn decode_rtc_image(chip: RtcChipKind, image: &[u8], now_unix_secs: u64) -> Opti
         subsecond_ticks: u16::from_be_bytes(rest[18..20].try_into().ok()?),
     };
     let saved_at = u64::from_be_bytes(rest[20..28].try_into().ok()?);
-    record
-        .valid_for(chip)
-        .then_some(RtcBootPolicy::ExplicitSeed {
-            record,
-            offline_elapsed_secs: now_unix_secs.saturating_sub(saved_at),
-        })
+    record.valid_for(chip).then_some((record, saved_at))
 }
 
 pub(crate) fn rtc_image(record: RtcPersistRecord, saved_at: u64) -> Vec<u8> {
@@ -392,7 +470,10 @@ pub fn rtc_host_epoch() -> u64 {
 mod tests {
     use super::*;
     use crate::RuntimeSession;
-    use top_host_api::AchievementConsole;
+    use top_host_api::{
+        AchievementConsole,
+        clock::{ClockNotice, HostInstant},
+    };
 
     #[test]
     fn rtc_battery_envelope_validates_chip_and_clamps_backward_time() {
@@ -405,16 +486,58 @@ mod tests {
         };
         let persisted = rtc_image(record, 400_000);
         for (now, elapsed) in [(0, 0), (400_000, 0), (486_400, 86_400)] {
-            assert_eq!(
-                persisted_rtc_boot(chip, Some(&persisted), now).unwrap(),
-                RtcBootPolicy::ExplicitSeed {
-                    record,
-                    offline_elapsed_secs: elapsed
-                },
-            );
+            let start = start_rtc(chip, Some(&persisted), host(now)).unwrap();
+            let boot = RtcBootPolicy::ExplicitSeed {
+                record,
+                offline_elapsed_secs: elapsed,
+            };
+            assert_eq!((start.boot, start.keep), (boot, Some(now)));
         }
-        assert!(persisted_rtc_boot(RtcChipKind::EpsonRtc4513, Some(&persisted), 0).is_err());
-        assert!(persisted_rtc_boot(chip, Some(&persisted[..35]), 0).is_err());
+        assert!(start_rtc(RtcChipKind::EpsonRtc4513, Some(&persisted), host(0)).is_err());
+        assert!(start_rtc(chip, Some(&persisted[..35]), host(0)).is_err());
+    }
+
+    fn host(utc: u64) -> ClockChoice {
+        ClockChoice::Host(HostInstant {
+            utc,
+            offset_seconds: 3600,
+        })
+    }
+
+    #[test]
+    fn a_chosen_date_replaces_the_date_and_only_an_entered_one_is_saved() {
+        let date = CivilTime::Y2000;
+        for chip in [RtcChipKind::EpsonRtc4513, RtcChipKind::SharpSrtc] {
+            let new = start_rtc(chip, None, host(5)).unwrap();
+            assert_eq!((new.boot, new.keep), (RtcBootPolicy::FactoryCold, Some(5)));
+            let later = rtc_image(RtcPersistRecord::set_to(chip, date), 9);
+            let origin = start_rtc(chip, Some(&later), host(5)).unwrap().origin;
+            let origin = origin.unwrap();
+            assert_eq!(
+                (origin.away, origin.notice),
+                (Some(0), Some(ClockNotice::HostWentBack))
+            );
+
+            let mut record = RtcPersistRecord::set_to(chip, CivilTime::MAX);
+            if chip == RtcChipKind::EpsonRtc4513 {
+                record.nibbles[14] = 9;
+            }
+            let file = rtc_image(record, 7);
+            for (image, record) in [
+                (None, RtcPersistRecord::set_to(chip, date)),
+                (Some(file.as_slice()), record.with_date(date)),
+            ] {
+                let boot = RtcBootPolicy::ExplicitSeed {
+                    record,
+                    offline_elapsed_secs: 0,
+                };
+                let fixed = start_rtc(chip, image, ClockChoice::Fixed(date)).unwrap();
+                assert_eq!((fixed.boot, fixed.keep), (boot, None));
+                let entered = start_rtc(chip, image, ClockChoice::Entered(date)).unwrap();
+                assert_eq!(entered.boot, boot);
+                assert!(entered.keep.is_some());
+            }
+        }
     }
 
     fn synthetic_lorom_with_sram() -> Vec<u8> {

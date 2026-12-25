@@ -90,6 +90,8 @@ pub struct RumbleTransition {
 pub struct CartSignals {
     pub game_pak_irq: bool,
     pub rumble: Option<RumbleTransition>,
+    /// Output pin levels written to an RTC-wired GPIO overlay (`SCK=1, SIO=2, CS=4`).
+    pub rtc_pins: Option<u8>,
 }
 
 pub type Sha256 = [u8; 32];

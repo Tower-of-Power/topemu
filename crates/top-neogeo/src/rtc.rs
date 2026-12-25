@@ -292,6 +292,7 @@
 //! written from this header alone.
 
 use top_state::{pod_enum, pod_struct};
+use top_time::civil::{CivilTime, ClockAct};
 
 /// Proposed MVS time unit per second (plan D3): 1/1,536,000,000 s. The family
 /// ADR allocates the domain and may change the figure. \[4]
@@ -420,31 +421,18 @@ impl Calendar {
         }
     }
 
-    /// The calendar of a Unix time in seconds (UTC), reduced to two digits.
-    ///
-    /// A pure helper for the frontend's seal: the core never reads a clock.
+    /// The calendar of `date`. The chip keeps two digits of the year.
     #[must_use]
-    pub fn from_unix(seconds: u64) -> Self {
-        let days = seconds / 86_400;
-        let rest = seconds % 86_400;
-        // Civil date from a day count (proleptic Gregorian, 1970-01-01 = day 0).
-        let z = days + 719_468;
-        let era = z / 146_097;
-        let doe = z % 146_097;
-        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let day = doy - (153 * mp + 2) / 5 + 1;
-        let month = if mp < 10 { mp + 3 } else { mp - 9 };
-        let year = yoe + era * 400 + u64::from(month <= 2);
+    pub fn new(date: CivilTime) -> Self {
+        let date = date.civil();
         Self {
-            year: small(year % 100),
-            month: small(month),
-            weekday: small((days + 4) % 7),
-            day: small(day),
-            hour: small(rest / 3_600),
-            minute: small(rest % 3_600 / 60),
-            second: small(rest % 60),
+            year: small(u64::from(date.year % 100)),
+            month: date.month,
+            weekday: date.weekday,
+            day: date.day,
+            hour: date.hour,
+            minute: date.minute,
+            second: date.second,
         }
     }
 
@@ -581,22 +569,6 @@ impl Calendar {
     }
 }
 
-/// How the frontend resolved the start time of the chip (plan D8, ADR-0021
-/// "Durable storage"). The policy is part of the identity of a machine; the
-/// resolved chip state is the sealed seed. The core never reads a clock: the
-/// frontend turns host time into a [`Calendar`] (see [`Calendar::from_unix`]).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[repr(u8)]
-pub enum RtcPolicy {
-    /// A configured calendar at every cold boot, with no off-time advance.
-    #[default]
-    Fixed = 0,
-    /// A virgin cabinet seeded once from one host timestamp, phase zero.
-    Virgin = 1,
-    /// A retained cabinet advanced by whole off seconds from its anchor.
-    Retained = 2,
-}
-
 /// The mode a strobe latched; it decides what DATA OUT carries and whether
 /// the shift register follows CLK.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -731,14 +703,83 @@ pub struct Upd4990a {
     interval: u8,
     /// The instant the 1 Hz output restarted at.
     one_hz: u64,
+    /// Time sets (command 2) of the guest since power-on (ADR-0069 K3). The
+    /// guest cannot read the count, and the battery does not keep it.
+    date_writes: u64,
 }
 
 pod_struct!(Upd4990a {
     1 => calendar: Calendar, 2 => command: u8 => 0..16, 3 => shift: u64, 4 => mode: Mode,
     5 => pins: u8 => 0..8, 6 => held: bool, 7 => test: bool, 8 => phase: u64,
     9 => test_phase: u64, 10 => synced: u64, 11 => pulse: Pulse, 12 => interval: u8 => 0..5,
+    13 => one_hz: u64, 14 => date_writes: u64,
+});
+
+/// The chip as `NGRT` v1 holds it, before the count of time sets. Files only.
+#[derive(Clone, Copy, Debug)]
+pub struct Upd4990aV1 {
+    calendar: Calendar,
+    command: u8,
+    shift: u64,
+    mode: Mode,
+    pins: u8,
+    held: bool,
+    test: bool,
+    phase: u64,
+    test_phase: u64,
+    synced: u64,
+    pulse: Pulse,
+    interval: u8,
+    one_hz: u64,
+}
+
+pod_struct!(Upd4990aV1 {
+    1 => calendar: Calendar, 2 => command: u8 => 0..16, 3 => shift: u64, 4 => mode: Mode,
+    5 => pins: u8 => 0..8, 6 => held: bool, 7 => test: bool, 8 => phase: u64,
+    9 => test_phase: u64, 10 => synced: u64, 11 => pulse: Pulse, 12 => interval: u8 => 0..5,
     13 => one_hz: u64,
 });
+
+impl From<Upd4990a> for Upd4990aV1 {
+    fn from(chip: Upd4990a) -> Self {
+        Self {
+            calendar: chip.calendar,
+            command: chip.command,
+            shift: chip.shift,
+            mode: chip.mode,
+            pins: chip.pins,
+            held: chip.held,
+            test: chip.test,
+            phase: chip.phase,
+            test_phase: chip.test_phase,
+            synced: chip.synced,
+            pulse: chip.pulse,
+            interval: chip.interval,
+            one_hz: chip.one_hz,
+        }
+    }
+}
+
+impl From<Upd4990aV1> for Upd4990a {
+    fn from(old: Upd4990aV1) -> Self {
+        Self {
+            calendar: old.calendar,
+            command: old.command,
+            shift: old.shift,
+            mode: old.mode,
+            pins: old.pins,
+            held: old.held,
+            test: old.test,
+            phase: old.phase,
+            test_phase: old.test_phase,
+            synced: old.synced,
+            pulse: old.pulse,
+            interval: old.interval,
+            one_hz: old.one_hz,
+            date_writes: 0,
+        }
+    }
+}
 
 impl Upd4990a {
     /// The inert chip of a board that has none (the AES) and the default seed
@@ -785,6 +826,7 @@ impl Upd4990a {
             pulse: Pulse::IDLE,
             interval: 0,
             one_hz: 0,
+            date_writes: 0,
         }
     }
 
@@ -810,6 +852,31 @@ impl Upd4990a {
     pub fn advance_off_seconds(&mut self, seconds: u64) {
         if !self.held && !self.test {
             self.calendar.advance_seconds(seconds);
+        }
+    }
+
+    /// Replace the date and begin a second, as a start with a given date does.
+    /// The other registers stay (ADR-0069 S3).
+    ///
+    /// # Panics
+    /// If the calendar is invalid.
+    pub fn set_date(&mut self, calendar: Calendar) {
+        assert_eq!(Calendar::from_record(calendar.to_record()), calendar);
+        self.calendar = calendar;
+        self.phase = 0;
+    }
+
+    /// Change the counter at `at`, as the player asked for it. The other
+    /// registers stay. A second set begins now.
+    pub fn change(&mut self, act: ClockAct, at: u64) {
+        self.advance(at);
+        match act {
+            ClockAct::Set(date) => {
+                self.set_date(Calendar::new(date));
+                self.phase = at % SECOND;
+                self.date_writes = self.date_writes.wrapping_add(1);
+            }
+            ClockAct::Advance(seconds) => self.advance_off_seconds(seconds),
         }
     }
 
@@ -946,6 +1013,7 @@ impl Upd4990a {
             },
             interval,
             one_hz: 0,
+            date_writes: 0,
         };
         chip.valid_at(0).then_some(chip)
     }
@@ -968,6 +1036,12 @@ impl Upd4990a {
     #[must_use]
     pub const fn calendar(&self) -> Calendar {
         self.calendar
+    }
+
+    /// How many times the guest set the time since power-on.
+    #[must_use]
+    pub const fn date_writes(&self) -> u64 {
+        self.date_writes
     }
 
     /// The instant the counter is accurate to.
@@ -1118,6 +1192,7 @@ impl Upd4990a {
                 self.calendar = Calendar::from_record(self.shift);
                 self.mode = Mode::TimeSet;
                 self.held = true;
+                self.date_writes = self.date_writes.wrapping_add(1);
             }
             CMD_TIME_READ => {
                 self.release(at);
@@ -1473,13 +1548,13 @@ mod tests {
     }
 
     #[test]
-    fn a_unix_time_gives_the_two_digit_calendar() {
-        let epoch = Calendar::from_unix(0);
+    fn a_date_gives_the_two_digit_calendar() {
+        let epoch = Calendar::new(CivilTime::MIN);
         assert_eq!(
             (epoch.year, epoch.month, epoch.day, epoch.weekday),
             (70, 1, 1, 4)
         );
-        let leap_day = Calendar::from_unix(951_782_400 + 3_661);
+        let leap_day = Calendar::new(CivilTime::new(951_782_400 + 3_661).unwrap());
         assert_eq!(
             leap_day,
             Calendar {
@@ -1492,6 +1567,39 @@ mod tests {
                 second: 1
             }
         );
+    }
+
+    #[test]
+    fn only_a_time_set_of_the_guest_counts_as_a_date_write() {
+        let mut wire = Wire::new(Upd4990a::inert(), 0);
+        wire.read_time();
+        wire.at += 5 * SECOND;
+        wire.chip.advance(wire.at);
+        assert_eq!(wire.chip.date_writes(), 0);
+        wire.set_time(y2k_eve());
+        // The same date again is a write too.
+        wire.set_time(y2k_eve());
+        assert_eq!(wire.chip.date_writes(), 2);
+        let kept = Upd4990a::from_battery_bytes(&wire.chip.to_battery_bytes(wire.at)).unwrap();
+        assert_eq!(kept.date_writes(), 0);
+    }
+
+    #[test]
+    fn a_new_date_keeps_the_other_registers() {
+        let mut wire = Wire::new(Upd4990a::start(y2k_eve(), 12_345), 0);
+        wire.read_time();
+        let before = wire.chip;
+        let mut chip = before;
+        chip.set_date(Calendar::MIN);
+        assert_eq!((chip.calendar(), chip.phase_ticks()), (Calendar::MIN, 0));
+        assert_eq!(chip.shift_register(), before.shift_register());
+        assert_eq!(
+            (chip.command(), chip.mode()),
+            (before.command(), before.mode())
+        );
+        let mut new = Upd4990a::inert();
+        new.set_date(y2k_eve());
+        assert_eq!(new, Upd4990a::start(y2k_eve(), 0));
     }
 
     #[test]
@@ -1672,11 +1780,11 @@ mod tests {
     fn a_save_in_the_middle_of_a_serial_transfer_resumes_to_the_same_chip() {
         let seed = Upd4990a::start(y2k_eve(), 12_345);
         let mut wire = Wire::new(seed, 7);
-        wire.set_time(Calendar::from_unix(1_000_000_000));
+        wire.set_time(Calendar::new(CivilTime::new(1_000_000_000).unwrap()));
         wire.at += 3 * SECOND;
         let read = wire.read_time();
         // The time set held the divider through the idle gap, so no second passed.
-        assert_eq!(read, Calendar::from_unix(1_000_000_000));
+        assert_eq!(read, Calendar::new(CivilTime::new(1_000_000_000).unwrap()));
         let (script, end) = (wire.log.clone(), wire.chip);
         // The same writes from the same seed give the same chip: replay is exact.
         let mut replay = seed;
@@ -1695,6 +1803,40 @@ mod tests {
             }
             assert_eq!(restored, end, "cut after write {done}");
             live.write(byte, at);
+        }
+    }
+
+    #[test]
+    fn the_player_changes_the_counter_of_a_running_machine() {
+        let mut wire = Wire::new(Upd4990a::start(y2k_eve(), 12_345), 0);
+        wire.read_time();
+        let at = wire.at + 5 * SECOND + 123;
+        let mut chip = wire.chip;
+        let date = CivilTime::new(1_000_000_000).unwrap();
+        chip.change(ClockAct::Set(date), at);
+        assert!(chip.valid_at(at));
+        assert_eq!(chip.date_writes(), 1);
+        assert_eq!(chip.shift_register(), wire.chip.shift_register());
+        chip.advance(at + SECOND - 1);
+        assert_eq!(chip.calendar(), Calendar::new(date));
+        chip.advance(at + SECOND);
+        assert_eq!(
+            chip.calendar(),
+            Calendar::new(CivilTime::new(1_000_000_001).unwrap())
+        );
+        chip.change(ClockAct::Advance(86_400), at + SECOND);
+        assert_eq!(
+            chip.calendar(),
+            Calendar::new(CivilTime::new(1_000_086_401).unwrap())
+        );
+        assert_eq!(chip.date_writes(), 1);
+
+        // While the guest holds the counter to set it, no time passes.
+        wire.set_time(y2k_eve());
+        let mut held = wire.chip;
+        if held.held() {
+            held.change(ClockAct::Advance(100), wire.at);
+            assert_eq!(held.calendar(), y2k_eve());
         }
     }
 }

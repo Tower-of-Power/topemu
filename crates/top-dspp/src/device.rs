@@ -52,6 +52,9 @@ pub struct Dspp {
     // Ends a run after the current tick: an event, or a new restart source.
     pub(crate) stop: bool,
     pub(crate) fifo_errors: u32,
+    // Derived from the saved queues: the DMA request lines. Every write to a
+    // queue or a flush flag refreshes its line.
+    pub(crate) fifo_requests: u32,
 }
 
 impl Dspp {
@@ -66,6 +69,7 @@ impl Dspp {
             interrupt: None,
             stop: false,
             fifo_errors: 0,
+            fifo_requests: crate::fifo::EMPTY_FIFO_REQUESTS,
         }
     }
 
@@ -107,6 +111,7 @@ impl Dspp {
             });
         self.clear_events();
         self.fifo_errors = state.fifo_error_mask();
+        self.fifo_requests = state.fifo_request_mask();
     }
 
     /// Reads the current deterministic noise word.

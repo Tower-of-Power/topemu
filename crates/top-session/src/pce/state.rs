@@ -53,6 +53,7 @@ pub struct PceCheckpoint {
     picture: Option<Arc<Picture>>,
     digests: Option<FrameDigests>,
     field_ticks: u64,
+    pending_tray: Option<(top_host_api::Time, bool, Option<u8>)>,
 }
 
 impl PceSession {
@@ -96,6 +97,7 @@ impl PceSession {
             picture: self.picture.clone(),
             digests: self.digests,
             field_ticks: self.field_ticks,
+            pending_tray: self.pending_tray,
         })
     }
 
@@ -114,6 +116,7 @@ impl PceSession {
         self.picture.clone_from(&checkpoint.picture);
         self.digests = checkpoint.digests;
         self.field_ticks = checkpoint.field_ticks;
+        self.pending_tray = checkpoint.pending_tray;
         Ok(())
     }
 
@@ -189,11 +192,11 @@ impl PceSession {
         self.picture = None;
         self.digests = None;
         self.cadence = None;
+        self.pending_tray = None;
         self.states.predicted_picture = None;
         self.lcd_previous = None;
         self.lcd_shown = None;
         self.debugger.timeline_changed(self.system.cut());
-        self.movie = None;
         let cut = self.cut();
         self.field_ticks = self
             .system

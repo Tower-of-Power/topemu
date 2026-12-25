@@ -264,12 +264,17 @@ impl NgpSession {
             .map_or((0, 0, false), History::usage)
     }
 
-    /// Capture the current cut unless the history already ends there. A
-    /// refused capture leaves the history as it was.
-    pub(super) fn checkpoint_rewind(&mut self) {
-        let _ = self.capture_rewind();
+    /// Keep the cut at which a run starts, if no cut is kept yet. A refused
+    /// capture leaves the history as it was.
+    pub(super) fn open_rewind(&mut self) {
+        if self.states.rewind.as_ref().is_some_and(History::is_empty) {
+            let _ = self.capture_rewind();
+        }
     }
 
+    /// Keep the current cut. The host calls this after each field that it wants
+    /// in the history.
+    ///
     /// # Errors
     /// Refuses a provisional or invalid checkpoint.
     pub fn capture_rewind(&mut self) -> Result<Option<RewindCapture>, StateError> {
@@ -278,7 +283,7 @@ impl NgpSession {
             return Ok(None);
         };
         if history.ends_at(cut) {
-            // The field captured itself. The worker still wants its bytes.
+            // The worker still wants its bytes.
             return Ok(history.latest_capture());
         }
         history.capture(&mut self.system, None)
@@ -300,10 +305,9 @@ impl NgpSession {
             .map_or(0, |history| history.available(self.cut()))
     }
 
-    /// Step back `fields` retained fields. The durable writer keeps ordinary
-    /// confirmation only if the restored cut holds the images it holds
-    /// already; any other rewind detaches both images (ADR-0019 "One host
-    /// writer", item 4).
+    /// Step back `fields` retained fields. Stays on this session's own lineage
+    /// so the durable writer keeps confirming saves (ADR-0019 "One host
+    /// writer", item 4, amended 2026-12-25).
     ///
     /// # Errors
     /// Refuses an unavailable cut, an active claim or a damaged history.
@@ -316,20 +320,9 @@ impl NgpSession {
         history.rewind(&mut self.system, fields)?;
         self.cold_boot_invalidated = true;
         self.restored_timeline();
-        let restored = self.system.ngp_capture(self.anchor);
-        let lineage = match &self.saves {
-            Some(saves)
-                if saves
-                    .newest()
-                    .is_some_and(|held| held.same_content(&restored)) =>
-            {
-                Lineage::Retained {
-                    cut: self.system.cut().edge,
-                }
-            }
-            _ => Lineage::Foreign,
-        };
-        self.restore_lineage(lineage);
+        if let Some(saves) = &mut self.saves {
+            saves.confirm_restored(&self.system, self.anchor);
+        }
         Ok(())
     }
 }

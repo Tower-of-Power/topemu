@@ -157,6 +157,33 @@ fn a_taken_lock_detaches_until_the_player_keeps_the_saves() {
 }
 
 #[test]
+fn a_factory_reset_touches_one_medium_and_keeps_a_copy() {
+    let dir = Scratch::new();
+    for (name, bytes) in [("a.sav", [7; 4]), ("b.sav", [8; 4]), ("b.rtc", [9; 4])] {
+        fs::write(dir.0.join(name), bytes).unwrap();
+    }
+    let mut session = start(&dir.0);
+    let media = media(&mut session);
+    let error = reset(&dir.0, &files("b", true)).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::ResourceBusy);
+    assert_eq!(read(&dir.0, "b.sav"), [8; 4], "a machine has it");
+    media.close(&mut session).unwrap();
+
+    assert!(reset(&dir.0, &files("b", true)).unwrap());
+    assert!(!dir.0.join("b.sav").exists());
+    assert!(!dir.0.join("b.rtc").exists());
+    assert_eq!(copies(&dir.0), [[8; 4]]);
+    let clock = |entry: &fs::DirEntry| entry.path().extension().unwrap() == "rtc";
+    let backups = fs::read_dir(dir.0.join("backups")).unwrap();
+    assert_eq!(backups.map(Result::unwrap).filter(clock).count(), 1);
+    assert_eq!(read(&dir.0, "a.sav"), [7; 4], "another medium");
+
+    assert!(!reset(&dir.0, &files("b", true)).unwrap(), "no file");
+    let session = start(&dir.0);
+    assert_eq!(session.set.image(FLASH), Some(&[0; 4][..]));
+}
+
+#[test]
 fn a_replaced_file_is_left_and_the_player_is_told_once() {
     let dir = Scratch::new();
     let mut session = start(&dir.0);
@@ -316,7 +343,17 @@ fn a_file_that_does_not_fit_is_named_and_stays() {
         .attach(EEPROM, &files("a", false), FileSize::Exactly(4))
         .unwrap_err();
     assert_eq!(crate::save_error_path(&error), Some(path.as_path()));
-    let found = store.attach_without(EEPROM, &files("a", false)).unwrap();
+    drop(store);
+
+    // The player starts without it.
+    let mut store = SaveStore::open(SaveFolder {
+        path: dir.0.clone(),
+        leave_unfit: true,
+    })
+    .unwrap();
+    let found = store
+        .attach(EEPROM, &files("a", false), FileSize::Exactly(4))
+        .unwrap();
     assert_eq!(found.detached, Some(DetachReason::Unfit));
     assert!(found.memory.is_none());
     assert!(

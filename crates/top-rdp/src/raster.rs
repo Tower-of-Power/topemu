@@ -34,12 +34,12 @@
 //!    without the comparison zeros are written.
 
 use crate::blend;
-use crate::combine::{self, Color, adjust, clamp9};
+use crate::combine::{self, Color, adjust, clamp9, slot};
 use crate::command::{CycleType, Image, other_modes as mode, primitive_color, primitive_depth};
 use crate::coord::{LevelRules, Pair, largest_delta, project};
 use crate::cost;
 use crate::coverage::{self, Coverage};
-use crate::depth::{self, Verdict};
+use crate::depth::{self, Delta, Verdict};
 use crate::dither::{self, Dither};
 use crate::edge::{Line, Walker};
 use crate::framebuffer::{self, Dram, WriteBuffer};
@@ -101,6 +101,7 @@ impl Rasterizer {
 }
 
 /// Slopes of a primitive in the forms that the pipeline uses.
+#[derive(Clone, Copy, Debug)]
 struct Slopes {
     /// Change from one drawn pixel to the next.
     step: [i32; ATTRIBUTES],
@@ -109,8 +110,7 @@ struct Slopes {
     down: [i32; ATTRIBUTES],
     /// Change of S, T and W per line for the level of detail.
     below: [i32; 3],
-    /// Depth delta.
-    delta: u32,
+    delta: Delta,
 }
 
 /// Sign-extends the low `width` bits.
@@ -150,11 +150,11 @@ impl Slopes {
             across,
             down: core::array::from_fn(|index| correction(primitive.dy[index], index)),
             below: core::array::from_fn(|index| primitive.dy[TEXTURE + index] & !0x7fff),
-            delta: if register {
+            delta: Delta::new(if register {
                 u32::from(primitive_depth(attributes.prim_depth).dz)
             } else {
                 depth::delta(primitive.dx[DEPTH], primitive.dy[DEPTH])
-            },
+            }),
         }
     }
 
@@ -181,7 +181,36 @@ impl Slopes {
     }
 }
 
+/// What the lines of a primitive share, kept from one line to the next. It is
+/// not state: it counts only for the primitive and the attributes that it was
+/// made from.
+#[derive(Clone, Debug, Default)]
+pub struct Prepared(Option<Kept>);
+
+#[derive(Clone, Copy, Debug)]
+struct Kept {
+    primitive: Primitive,
+    attributes: Attributes,
+    setup: Setup,
+}
+
+impl Prepared {
+    fn setup(&mut self, primitive: &Primitive, attributes: &Attributes) -> &Setup {
+        let same = |kept: &Kept| kept.primitive == *primitive && kept.attributes == *attributes;
+        if !self.0.as_ref().is_some_and(same) {
+            self.0 = None;
+        }
+        let kept = self.0.get_or_insert_with(|| Kept {
+            primitive: *primitive,
+            attributes: *attributes,
+            setup: Setup::new(primitive, attributes),
+        });
+        &kept.setup
+    }
+}
+
 /// Everything that does not change inside a primitive.
+#[derive(Clone, Copy, Debug)]
 struct Setup {
     modes: u64,
     cycle: CycleType,
@@ -246,7 +275,11 @@ impl Setup {
             depth: (modes & mode::Z_SOURCE != 0)
                 .then(|| i32::from(primitive_depth(attributes.prim_depth).z & 0x7fff) << 16),
             fill_color: attributes.fill_color,
-            dither: dither::Patterns::of(attributes),
+            dither: dither::Patterns::of(
+                attributes,
+                used.iter().any(combine::Selectors::uses_noise)
+                    || modes & mode::ALPHA_COMPARE != 0 && modes & mode::DITHER_ALPHA != 0,
+            ),
         }
     }
 
@@ -298,6 +331,9 @@ struct Span<'a> {
     last: i32,
     /// Pixels from the edge to the end, without the first one.
     length: i32,
+    /// Coordinates of the last pixels asked for, by the low bits of their
+    /// numbers. The level of detail needs those of a pixel up to three times.
+    seen: [(i32, Pair); 4],
 }
 
 /// Texels of a pixel and its level-of-detail fraction.
@@ -325,6 +361,7 @@ impl<'a> Span<'a> {
             values,
             last,
             length: last + skipped,
+            seen: [(i32::MIN, [0; 2]); 4],
         }
     }
 
@@ -345,8 +382,15 @@ impl<'a> Span<'a> {
     }
 
     /// Coordinates of a pixel of this line.
-    fn here(&self, number: i32) -> Pair {
-        self.project(&self.at(number), 0)
+    fn here(&mut self, number: i32) -> Pair {
+        let place = (number & 3) as usize;
+        let (kept, pair) = self.seen[place];
+        if kept == number {
+            return pair;
+        }
+        let pair = self.project(&self.at(number), 0);
+        self.seen[place] = (number, pair);
+        pair
     }
 
     /// Coordinates of a pixel of the next line, from its edge on.
@@ -359,26 +403,27 @@ impl<'a> Span<'a> {
     }
 
     /// The two coordinates that follow a pixel in one-cycle mode (rule 5).
-    fn following(&self, number: i32) -> [Pair; 2] {
-        let plain = |second: i32| [self.here(number + 1), self.here(number + second)];
-        let Some(next) = self.next else {
-            return plain(2);
-        };
-        let from = |first: i32| [self.there(next, first), self.there(next, first + 1)];
-        match (number - self.last, self.length) {
-            (-1, 8..) | (0, 7) | (1, 6) => plain(-1),
-            (0, 8..) | (1, 7) => from(0),
-            (1, 8..) => from(1),
-            _ => plain(2),
+    fn following(&mut self, number: i32) -> [Pair; 2] {
+        let mut second = 2;
+        if let Some(next) = self.next {
+            let from = |first: i32| [self.there(next, first), self.there(next, first + 1)];
+            match (number - self.last, self.length) {
+                (-1, 8..) | (0, 7) | (1, 6) => second = -1,
+                (0, 8..) | (1, 7) => return from(0),
+                (1, 8..) => return from(1),
+                _ => {}
+            }
         }
+        [self.here(number + 1), self.here(number + second)]
     }
 
     /// Texel of a pixel in one-cycle mode. `level` is the last fraction.
-    fn one_cycle(&self, tmem: &Tmem, number: i32, level: i32) -> Texels {
+    fn one_cycle(&mut self, tmem: &Tmem, number: i32, level: i32) -> Texels {
         let setup = self.setup;
         let at = match self.next {
             Some(next) if number > self.last && self.length > 7 => self.there(next, 0),
-            _ => self.here(number),
+            _ if setup.leveled => self.here(number),
+            _ => self.project(&self.at(number), 0),
         };
         let (tile, level) = if setup.leveled {
             let [near, far] = self.following(number);
@@ -395,13 +440,17 @@ impl<'a> Span<'a> {
     }
 
     /// Texels of a pixel in two-cycle mode.
-    fn two_cycle(&self, tmem: &Tmem, number: i32, level: i32) -> Texels {
+    fn two_cycle(&mut self, tmem: &Tmem, number: i32, level: i32) -> Texels {
         let setup = self.setup;
         let sample = |tile: usize, at: Pair, first: Option<&Color>| {
             setup.samplers[tile].sample(&setup.texture, tmem, at, first)
         };
         let values = self.at(number);
-        let at = self.project(&values, 0);
+        let at = if setup.leveled {
+            self.here(number)
+        } else {
+            self.project(&values, 0)
+        };
         let rules = &setup.levels;
         if let Some(next) = self.next.filter(|_| number > self.last && self.length > 2) {
             // The second texel comes from the next line, and so does the
@@ -441,9 +490,9 @@ impl<'a> Span<'a> {
 
 impl combine::Inputs {
     fn set_texels(&mut self, texels: &Texels) {
-        self.texel0 = texels.first;
-        self.texel1 = texels.second;
-        self.level = texels.level;
+        self.set_color(slot::TEXEL0, &texels.first);
+        self.set_color(slot::TEXEL1, &texels.second);
+        self.set(slot::LEVEL, texels.level);
     }
 }
 
@@ -493,12 +542,13 @@ impl Rasterizer {
         attributes: &Attributes,
         tmem: &Tmem,
         memory: &mut impl Dram,
+        prepared: &mut Prepared,
     ) -> Option<u32> {
         if !self.active || self.hung {
             return None;
         }
-        let setup = Setup::new(&self.walker.primitive, attributes);
-        self.line(&setup, tmem, memory)
+        let setup = prepared.setup(&self.walker.primitive, attributes);
+        self.line(setup, tmem, memory)
     }
 
     /// Draws a whole primitive. Returns its cost without that of its words.
@@ -543,10 +593,10 @@ impl Rasterizer {
             return Some(clocks);
         }
         let next = self.next;
-        let span = Span::new(setup, &line, Some(&next).filter(|line| line.visible));
+        let mut span = Span::new(setup, &line, Some(&next).filter(|line| line.visible));
         match setup.cycle {
-            CycleType::OneCycle => self.one_cycle(&span, &line, tmem, memory),
-            CycleType::TwoCycle => self.two_cycle(&span, &line, tmem, memory),
+            CycleType::OneCycle => self.one_cycle(&mut span, &line, tmem, memory),
+            CycleType::TwoCycle => self.two_cycle(&mut span, &line, tmem, memory),
             CycleType::Copy => self.copy(&span, &line, tmem, memory),
             CycleType::Fill => self.fill(&span, &line, memory),
         }
@@ -619,13 +669,13 @@ impl Rasterizer {
             coverage,
         );
         if setup.has(mode::Z_UPDATE) {
-            let delta = depth::logarithm(setup.slopes.delta);
+            let delta = setup.slopes.delta.own;
             let word = depth::compress(pixel.z) << 2 | delta >> 2;
             memory.write_half(setup.depth_at(pixel.number), word as u16, (delta & 3) as u8);
         }
     }
 
-    fn one_cycle(&mut self, span: &Span, line: &Line, tmem: &Tmem, memory: &mut impl Dram) {
+    fn one_cycle(&mut self, span: &mut Span, line: &Line, tmem: &Tmem, memory: &mut impl Dram) {
         let setup = span.setup;
         let direction = if setup.left_major { 1 } else { -1 };
         let (combiner, blender) = (&setup.combine[1], &setup.blend[0]);
@@ -636,24 +686,28 @@ impl Rasterizer {
         if textured {
             texels = span.one_cycle(tmem, 0, self.level);
         }
+        let inside = line.inside(setup.left_major);
+        let mut following = span.values;
         for number in 0..=span.last {
             let x = line.first + direction * number;
-            let values = span.at(number);
-            let covered = line.coverage(x, setup.left_major);
-            inputs.level = texels.level;
-            inputs.texel0 = texels.first;
+            let values = following;
+            following = setup.slopes.next(&values);
+            let covered = line.covered(&inside, x, setup.left_major);
+            inputs.set(slot::LEVEL, texels.level);
+            inputs.set_color(slot::TEXEL0, &texels.first);
             if textured && (second || number < span.last) {
                 texels = span.one_cycle(tmem, number + 1, texels.level);
-                inputs.texel1 = texels.first;
+                inputs.set_color(slot::TEXEL1, &texels.first);
             }
-            inputs.shade = setup.slopes.shade(&values, covered);
-            inputs.combined = self.combined;
+            let shade = setup.slopes.shade(&values, covered);
+            inputs.set_color(slot::SHADE, &shade);
+            inputs.set_color(slot::COMBINED, &self.combined);
             let z = setup
                 .slopes
                 .depth(setup.depth.unwrap_or(values[DEPTH]), covered);
             let dither = Dither::new(setup.dither, &self.noise, x, line.y);
             self.noise.step();
-            inputs.noise = dither.noise;
+            inputs.set(slot::NOISE, dither.noise);
 
             let output = combiner.run(&inputs);
             let (pixel, count) =
@@ -669,7 +723,7 @@ impl Rasterizer {
             {
                 continue;
             }
-            let inputs = setup.blend_inputs(pixel, color, shade_alpha(&inputs.shade, &dither));
+            let inputs = setup.blend_inputs(pixel, color, shade_alpha(&shade, &dither));
             let color = blender.finish(
                 setup.modes,
                 &inputs,
@@ -686,16 +740,16 @@ impl Rasterizer {
             };
             self.write(setup, memory, &pixel, &dither);
         }
-        self.level = inputs.level;
+        self.level = inputs.get(slot::LEVEL);
     }
 
-    fn two_cycle(&mut self, span: &Span, line: &Line, tmem: &Tmem, memory: &mut impl Dram) {
+    fn two_cycle(&mut self, span: &mut Span, line: &Line, tmem: &Tmem, memory: &mut impl Dram) {
         let setup = span.setup;
         let direction = if setup.left_major { 1 } else { -1 };
         let textured = setup.combine.iter().any(|selectors| {
             selectors.uses_texel(0) || selectors.uses_texel(1) || selectors.uses_level()
         });
-        let fetch = |number: i32, level: i32| {
+        let fetch = |span: &mut Span, number: i32, level: i32| {
             if textured {
                 span.two_cycle(tmem, number, level)
             } else {
@@ -703,33 +757,37 @@ impl Rasterizer {
             }
         };
         let mut inputs = setup.constants;
-        let mut texels = fetch(0, self.level);
-        let mut covered = line.coverage(line.first, setup.left_major);
+        let mut texels = fetch(span, 0, self.level);
+        let inside = line.inside(setup.left_major);
+        let mut covered = line.covered(&inside, line.first, setup.left_major);
         let mut dither = Dither::new(setup.dither, &self.noise, line.first, line.y);
-        inputs.shade = setup.slopes.shade(&span.values, covered);
+        let mut values = span.values;
+        let mut shade = setup.slopes.shade(&values, covered);
+        inputs.set_color(slot::SHADE, &shade);
         inputs.set_texels(&texels);
-        inputs.combined = self.combined;
-        inputs.noise = dither.noise;
-        inputs.combined = setup.combine[0].run(&inputs).color();
+        inputs.set_color(slot::COMBINED, &self.combined);
+        inputs.set(slot::NOISE, dither.noise);
+        let mut combined = setup.combine[0].run(&inputs).color();
+        inputs.set_color(slot::COMBINED, &combined);
         for number in 0..=span.last {
             let x = line.first + direction * number;
             let z = setup
                 .slopes
-                .depth(setup.depth.unwrap_or(span.at(number)[DEPTH]), covered);
+                .depth(setup.depth.unwrap_or(values[DEPTH]), covered);
             // Second combiner cycle, with the texels of rule 4.
-            let ahead = fetch(number + 1, texels.level);
-            inputs.texel0 = texels.second;
-            inputs.texel1 = ahead.first;
+            let ahead = fetch(span, number + 1, texels.level);
+            inputs.set_color(slot::TEXEL0, &texels.second);
+            inputs.set_color(slot::TEXEL1, &ahead.first);
             let output = setup.combine[1].run(&inputs);
             let (mut pixel, count) =
                 setup.combine[1].finish(setup.modes, &inputs, &output, covered.count, dither.alpha);
-            inputs.combined = output.color();
+            inputs.set_color(slot::COMBINED, &output.color());
 
             let index = setup.pixel(x, line.y);
             let (color, stored, verdict) = self.test(setup, memory, index, z, count);
             let mut drawn = verdict.pass && setup.covers(covered, verdict.count);
             // First blender cycle, with the memory colour of the last pixel.
-            let first = setup.blend_inputs(pixel, self.memory, shade_alpha(&inputs.shade, &dither));
+            let first = setup.blend_inputs(pixel, self.memory, shade_alpha(&shade, &dither));
             if drawn {
                 let mixed = setup.blend[0].mix(&first, verdict.past_shifts, false);
                 pixel[..3].copy_from_slice(&mixed);
@@ -738,19 +796,22 @@ impl Rasterizer {
 
             // First combiner cycle of the next pixel.
             covered = if number < span.last {
-                line.coverage(x + direction, setup.left_major)
+                line.covered(&inside, x + direction, setup.left_major)
             } else {
                 Coverage::default()
             };
-            inputs.shade = setup.slopes.shade(&span.at(number + 1), covered);
+            values = setup.slopes.next(&values);
+            shade = setup.slopes.shade(&values, covered);
+            inputs.set_color(slot::SHADE, &shade);
             inputs.set_texels(&ahead);
             texels = ahead;
             let output = setup.combine[0].run(&inputs);
-            inputs.combined = output.color();
+            combined = output.color();
+            inputs.set_color(slot::COMBINED, &combined);
             let (alpha, _) = adjust(setup.modes, output.alpha(), covered.count, dither.alpha);
             drawn = drawn && Self::alpha_passes(setup, alpha, &dither);
             if drawn {
-                let second = setup.blend_inputs(pixel, color, shade_alpha(&inputs.shade, &dither));
+                let second = setup.blend_inputs(pixel, color, shade_alpha(&shade, &dither));
                 let color = setup.blend[1].finish(
                     setup.modes,
                     &second,
@@ -771,9 +832,9 @@ impl Rasterizer {
             self.noise.step();
             self.noise.step();
             dither = Dither::new(setup.dither, &self.noise, x + direction, line.y);
-            inputs.noise = dither.noise;
+            inputs.set(slot::NOISE, dither.noise);
         }
-        self.combined = inputs.combined;
+        self.combined = combined;
         self.level = texels.level;
     }
 
