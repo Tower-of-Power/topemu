@@ -874,8 +874,30 @@ mod tests {
             rebuilt.primary_save(PceSaveStore::Bram),
             Some(bram.as_slice())
         );
+    }
 
-        // Wrong firmware or disc fails closed with the mismatched role.
+    #[test]
+    fn cd_row_refuses_mismatched_media_and_cross_launch() {
+        let firmware = vec![0; 0x4_0000];
+        let discs = [synthetic_disc(1), synthetic_disc(2)];
+        let board = CdBoard {
+            unit: CdUnit::Duo,
+            firmware: FirmwareRole::ArcadeDuo,
+        };
+        let mut cd = PceSession::boot_cd(
+            PceProfile::default(),
+            CdBoot {
+                board,
+                firmware: &firmware,
+                discs: discs.to_vec().into_boxed_slice(),
+                bram: None,
+            },
+            PceAccessories::default(),
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        let manifest = row(&mut cd);
+
         let mut other_firmware = firmware.clone();
         other_firmware[0] = 0xff;
         assert!(matches!(
@@ -898,7 +920,6 @@ mod tests {
             ),
             Err(ReplayLaunchError::Mismatch(Mismatch::Medium(role))) if role == DISC
         ));
-        // HuCard launcher refuses CD rows, and CD launcher refuses HuCard rows.
         assert!(matches!(
             from_manifest(&manifest, PceMedia { rom: &firmware }),
             Err(ReplayLaunchError::Unsupported)

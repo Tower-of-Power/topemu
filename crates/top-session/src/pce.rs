@@ -227,7 +227,7 @@ impl PceSession {
             .iter()
             .map(cd_medium_identity)
             .collect::<Option<Vec<_>>>();
-        let initial_bram = boot.bram.map(<[u8]>::to_vec);
+        let initial_bram = boot.bram.map(|bytes| bytes.as_slice().to_vec());
         let mut session = Self::from_system(
             System::new_pce_cd_with_accessories(profile, boot, accessories, instance)?,
             None,

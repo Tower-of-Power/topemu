@@ -425,6 +425,44 @@ fn replay_cd(
     (player.paused_by(), session_state(&mut player), tray)
 }
 
+fn rebuild_cd_movie(movie: &BenchMovie, order: &[usize]) -> BenchMovie {
+    let mut out =
+        Recorder::new(movie.manifest.clone(), movie.start.clone(), ANCHOR_INTERVAL).unwrap();
+    for turn in 0..movie.end {
+        for &index in order {
+            let record = &movie.log.records()[index];
+            if let Record::Input { seat, event, .. } = record
+                && record.turn() == turn
+            {
+                out.input(*seat, Time::pce(0), event.clone());
+            }
+        }
+        out.end_turn();
+    }
+    let last = movie.anchors.last().unwrap().seats.clone();
+    out.finish(Some(last)).unwrap()
+}
+
+fn send_tray_movie(recorder: &mut Rig<'_>) {
+    recorder.record();
+    recorder.run(2);
+    for kind in [
+        HostEventKind::DiscEjected(true),
+        HostEventKind::DiscIndex(1),
+        HostEventKind::DiscEjected(false),
+    ] {
+        send(recorder, HostEvent { at: None, kind });
+    }
+    recorder.run(2);
+    for kind in [
+        HostEventKind::DiscEjected(true),
+        HostEventKind::DiscIndex(2),
+    ] {
+        send(recorder, HostEvent { at: None, kind });
+    }
+    recorder.run(2);
+}
+
 #[test]
 fn cd_tray_swaps_record_replay_and_reject_mutants() {
     let firmware = cd_firmware();
@@ -440,52 +478,11 @@ fn cd_tray_swaps_record_replay_and_reject_mutants() {
         assert!(!media.ejected());
         assert_eq!(media.image_count(), 2);
         assert_eq!(media.image_index(), 0);
-        // Selecting another disc while closed is refused.
         assert_eq!(media.set_image_index(1), Err(ControlError::Refused));
         assert_eq!(media.set_image_index(3), Err(ControlError::Invalid));
     }
 
-    recorder.record();
-    recorder.run(2);
-    // Open tray, swap to disc 1, close tray within one turn boundary.
-    send(
-        &mut recorder,
-        HostEvent {
-            at: None,
-            kind: HostEventKind::DiscEjected(true),
-        },
-    );
-    send(
-        &mut recorder,
-        HostEvent {
-            at: None,
-            kind: HostEventKind::DiscIndex(1),
-        },
-    );
-    send(
-        &mut recorder,
-        HostEvent {
-            at: None,
-            kind: HostEventKind::DiscEjected(false),
-        },
-    );
-    recorder.run(2);
-    // Open tray and eject to the no-disc sentinel (image_count = 2).
-    send(
-        &mut recorder,
-        HostEvent {
-            at: None,
-            kind: HostEventKind::DiscEjected(true),
-        },
-    );
-    send(
-        &mut recorder,
-        HostEvent {
-            at: None,
-            kind: HostEventKind::DiscIndex(2),
-        },
-    );
-    recorder.run(2);
+    send_tray_movie(&mut recorder);
     let end = session_state(&mut recorder);
     let tray = {
         let media = recorder.driver.session.core().media().unwrap();
@@ -501,40 +498,18 @@ fn cd_tray_swaps_record_replay_and_reject_mutants() {
     };
     assert_eq!(replay_cd(&movie, media), (REPRODUCED, end, tray));
 
-    let rebuild = |order: &[usize]| {
-        let mut out =
-            Recorder::new(movie.manifest.clone(), movie.start.clone(), ANCHOR_INTERVAL).unwrap();
-        for turn in 0..movie.end {
-            for &index in order {
-                let record = &movie.log.records()[index];
-                if let Record::Input { seat, event, .. } = record
-                    && record.turn() == turn
-                {
-                    out.input(*seat, Time::pce(0), event.clone());
-                }
-            }
-            out.end_turn();
-        }
-        let last = movie.anchors.last().unwrap().seats.clone();
-        out.finish(Some(last)).unwrap()
-    };
-
-    // Drop DiscIndex(2) at turn 4: tray stays on disc 1 instead of empty, so
-    // the final state hash must diverge at turn 6.
-    let dropped = rebuild(&[0, 1, 2, 3]);
-    let session = from_cd_movie(&dropped, media).unwrap();
-    let mut player = rig(&clock, session, None);
+    // Drop DiscIndex(2) at turn 4: tray stays on disc 1 instead of empty.
+    let dropped = rebuild_cd_movie(&movie, &[0, 1, 2, 3]);
+    let mut player = rig(&clock, from_cd_movie(&dropped, media).unwrap(), None);
     player.play(&dropped).unwrap();
     match player.paused_by() {
         MovieEvent::Diverged(divergence) => assert_eq!(divergence.at.turns, 6),
         other => panic!("expected divergence at turn 6, got {other:?}"),
     }
 
-    // Reorder DiscIndex(1) before DiscEjected(true) at turn 2: refused while
-    // the tray is closed.
-    let reordered = rebuild(&[1, 0, 2, 3, 4]);
-    let session = from_cd_movie(&reordered, media).unwrap();
-    let mut player = rig(&clock, session, None);
+    // Reorder DiscIndex(1) before DiscEjected(true) at turn 2: refused while closed.
+    let reordered = rebuild_cd_movie(&movie, &[1, 0, 2, 3, 4]);
+    let mut player = rig(&clock, from_cd_movie(&reordered, media).unwrap(), None);
     player.play(&reordered).unwrap();
     assert_eq!(
         player.paused_by(),
@@ -544,7 +519,6 @@ fn cd_tray_swaps_record_replay_and_reject_mutants() {
         }
     );
 
-    // Mismatched firmware and disc sets fail closed with the offending role.
     let mut other_firmware = firmware.clone();
     other_firmware[0x10] = 0xea;
     assert!(matches!(
