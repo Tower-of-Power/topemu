@@ -874,6 +874,12 @@ shell-chip-accuracy-workarounds-description = O emulador usou aproximações par
 shell-chip-idle-description = Nenhum jogo em execução.
 # Context: Status line chip, Developer view, with no game running. Room: ~10 characters.
 shell-chip-ready = Pronto
+# Context: Status line chip on a console whose games start with buttons on its own case. It must be true at any moment, so it does not say that the console waits. $buttons lists them with the key that presses each, as in "Time (1): A · Start (4): Enter". Choosing the chip opens the Console controls window. Room: ~50 characters besides the list.
+shell-chip-start-buttons = Botões do console: { $buttons }
+# Context: The same chip in a narrow window. Room: ~24 characters.
+shell-chip-start-buttons-short = Botões do console
+# Context: Description of that chip. "Console controls" is the window of console-panel-title. Room: two sentences.
+shell-chip-start-buttons-description = O console inicia os jogos com os botões do próprio aparelho. Selecione para abrir Controles do console, que lista as teclas de cada um e os aperta com o mouse.
 # Context: Status line chip while the game is paused. Room: ~10 characters.
 shell-chip-paused = Pausado
 # Context: Description of the Paused chip. Room: one sentence.
@@ -2399,8 +2405,12 @@ console-panel-off = Desligado
 console-panel-center = Centralizar
 # Context: Console controls window, accessible name of "Center". $control is the knob. Read by screen readers only.
 console-panel-center-for = Centralizar { $control }
+# Context: One button in the list of shell-chip-start-buttons. $button is its name on the console, $key the key or controller button that presses it. Room: ~16 characters.
+console-panel-button-key = { $button }: { $key }
 # Context: Console controls window, help for players using a gamepad. South and East are button positions. Room: two lines.
 console-panel-pad-hint = Cima e baixo escolhem, esquerda e direita mudam. O botão de baixo alterna ou centraliza. O da direita fecha.
+# Context: Same help when the window has only buttons to press. Room: two lines.
+console-panel-pad-hint-buttons = Cima e baixo escolhem. O botão de baixo aperta. O da direita fecha.
 # Context: Console controls window, while a recorded movie plays. Room: one line.
 console-panel-movie = A gravação move estes controles.
 # Context: Joystick calibration, step 1. Room: two lines.

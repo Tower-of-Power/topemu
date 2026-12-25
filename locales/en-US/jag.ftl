@@ -4,10 +4,16 @@
 error-not-jaguar = This file is not for the Jaguar. { -product-name } expected a cartridge image (.j64, .jag or .rom) or an ABS, COFF or JagServer executable. If you know it is a Jaguar cartridge, choose its cartridge system and open it again.
 # Context: Game details and settings, cartridge line, for an image without its first 8 KiB; $size is in megabytes. Room: ~40 characters.
 jaguar-headerless-size = { $size } MB cartridge, no boot header
+# Context: Library table, list, grid and details badge: a cartridge image without its first 8 KiB, beside a whole image with the same title. Room: ~16 characters.
+library-badge-no-boot-header = No boot header
+# Context: Library row, a sentence for screen readers only.
+library-row-no-boot-header = No boot header.
 # Context: Game details and settings, cartridge line, for a program file; $format is ABS, COFF or JagServer. Room: ~32 characters.
 jaguar-executable = { $format } executable
-# Context: Launch-failure reason: an executable or headerless image without a development boot ROM. $newer and $older each name a boot ROM and the start of its SHA-1, $folder is a path. Room: a paragraph.
-jaguar-need-development-boot = This file only starts from a Jaguar development boot ROM, and none was found. Put { $newer } or { $older } in the BIOS folder: { $folder }. The normal console boot ROM cannot start it.
+# Context: Notice when a game starts, shown for a few seconds. Room: ~100 characters.
+shell-notice-jag-open-boot = This cartridge file has no boot header, so the TopEmu boot ROM started it.
+# Context: Launch-failure reason: a program file (ABS, COFF or JagServer) without a development boot ROM. $newer and $older each name a boot ROM and the start of its SHA-1, $folder is a path. Room: a paragraph.
+jaguar-need-development-boot = This is a Jaguar program file, not a cartridge. It only starts from a development console's boot ROM, and none was found. Put { $newer } or { $older } in the BIOS folder: { $folder }. The boot ROM of a normal console cannot start it.
 
 # Context: Jaguar General tab (advanced), the execution profile. Room: ~24 characters.
 option-jag-execution-profile = Execution profile

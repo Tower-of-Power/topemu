@@ -873,6 +873,12 @@ shell-chip-accuracy-workarounds-description = The emulator used approximations f
 shell-chip-idle-description = No game is running.
 # Context: Status line chip, Developer view, with no game running. Room: ~10 characters.
 shell-chip-ready = Ready
+# Context: Status line chip on a console whose games start with buttons on its own case. It must be true at any moment, so it does not say that the console waits. $buttons lists them with the key that presses each, as in "Time (1): A · Start (4): Enter". Choosing the chip opens the Console controls window. Room: ~50 characters besides the list.
+shell-chip-start-buttons = Console buttons: { $buttons }
+# Context: The same chip in a narrow window. Room: ~24 characters.
+shell-chip-start-buttons-short = Console buttons
+# Context: Description of that chip. "Console controls" is the window of console-panel-title. Room: two sentences.
+shell-chip-start-buttons-description = The console starts its games with the buttons on its case. Select to open Console controls, which lists every key for them and presses them with the mouse.
 # Context: Status line chip while the game is paused. Room: ~10 characters.
 shell-chip-paused = Paused
 # Context: Description of the Paused chip. Room: one sentence.
@@ -2433,8 +2439,12 @@ console-panel-off = Off
 console-panel-center = Center
 # Context: Console controls window, accessible name of "Center". $control is the knob. Read by screen readers only.
 console-panel-center-for = Center { $control }
+# Context: One button in the list of shell-chip-start-buttons. $button is its name on the console, $key the key or controller button that presses it. Room: ~16 characters.
+console-panel-button-key = { $button }: { $key }
 # Context: Console controls window, help for players using a gamepad. South and East are button positions. Room: two lines.
 console-panel-pad-hint = Up and down choose, left and right change. South button switches or centers. East button closes.
+# Context: Same help when the window has only buttons to press. Room: two lines.
+console-panel-pad-hint-buttons = Up and down choose. South button presses. East button closes.
 # Context: Console controls window, while a recorded movie plays. Room: one line.
 console-panel-movie = The movie sets these controls.
 # Context: Joystick calibration, step 1. Room: two lines.

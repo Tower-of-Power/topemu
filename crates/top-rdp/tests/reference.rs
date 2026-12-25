@@ -29,7 +29,7 @@
 )]
 
 use top_rdp::capture::{Capture, CaptureError, Record, Records, replay};
-use top_rdp::{Dram, Opcode, Pipeline, TextureSource};
+use top_rdp::{Dram, Opcode, Pipeline, Prepared, TextureSource};
 
 const WIDTH: u64 = 64;
 const HEIGHT: u64 = 48;
@@ -668,6 +668,8 @@ fn a_damaged_capture_is_refused() {
 
 #[test]
 fn a_primitive_can_stop_after_each_line() {
+    // One for all lists, so it has to notice each change.
+    let mut prepared = Prepared::default();
     for group in &GROUPS {
         for number in 0..4 {
             let list = list(group, number);
@@ -688,7 +690,8 @@ fn a_primitive_can_stop_after_each_line() {
                 let cost = top_rdp::cost::command(Opcode::decode(words[0]));
                 rasterizer.noise.pass(u64::from(cost));
                 clocks += cost;
-                while let Some(line) = rasterizer.step(attributes, tmem, &mut other) {
+                while let Some(line) = rasterizer.step(attributes, tmem, &mut other, &mut prepared)
+                {
                     clocks += line;
                     // What a saved state keeps.
                     let saved = *rasterizer;

@@ -187,6 +187,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         // With screen 2 active, the playback hotkeys, menus, main toolbar
         // and slot picker act on it, so they read its state (issue #291).
         let jag_in_use = self.jag_saves_in_use();
+        let start_buttons = self.start_buttons();
         let two = super::compare::Compare::active_two(self.compare.as_ref());
         let screen_two = two.and(status_two);
         self.presenter.compare_rotation =
@@ -263,6 +264,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             || self.xegs_game();
         let console_rows = self.console_rows();
         status_model.console_panel = !console_rows.is_empty();
+        status_model.start_buttons = start_buttons.as_deref();
         status_model.stick_calibration =
             self.game.as_ref().is_some_and(|game| game.a5200.is_some());
         self.shell.set_memory_windows(

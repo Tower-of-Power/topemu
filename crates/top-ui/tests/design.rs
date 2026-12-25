@@ -6152,6 +6152,7 @@ fn the_console_panel_moves_a_knob_and_a_switch() {
         name: name.into(),
         level,
         value,
+        sources: String::new(),
     };
     let knob = ConsoleLevel::Knob { low: 0, high: 100 };
     let rows = [
@@ -6220,6 +6221,98 @@ fn the_console_panel_moves_a_knob_and_a_switch() {
     gallery.page([], |ui| actions.extend(panel.show(ui.ctx(), &[], false)));
     assert_eq!(actions, [ConsoleAction::Close]);
     assert!(!panel.is_open());
+}
+
+/// The buttons on a console's case, with what presses each on the host.
+#[test]
+fn the_console_panel_presses_a_button() {
+    use top_host_api::DevicePath;
+    use top_ui::{
+        PadAction,
+        console_panel::{ConsoleAction, ConsoleLevel, ConsolePanel, ConsoleRow},
+    };
+
+    let rows = [
+        ("time", "Time (1)", "A, Controller 1 West"),
+        ("mode", "Mode (2)", "W, Controller 1 North"),
+        ("hold", "Hold (3)", "R, Controller 1 Back"),
+        ("start", "Start (4)", "Enter, Controller 1 Start"),
+        ("reset", "Reset", ""),
+    ]
+    .map(|(control, name, sources)| ConsoleRow {
+        path: DevicePath::CONSOLE,
+        control,
+        name: name.into(),
+        level: ConsoleLevel::Button,
+        value: 0,
+        sources: sources.into(),
+    });
+    let press = |control| ConsoleAction::Set {
+        path: DevicePath::CONSOLE,
+        control,
+        value: 1,
+    };
+    let mut gallery = gallery();
+    let mut panel = ConsolePanel::default();
+    panel.open(true);
+    let mut actions = Vec::new();
+    gallery.page([], |ui| actions.extend(panel.show(ui.ctx(), &rows, false)));
+    let shown = gallery
+        .see()
+        .page([], |ui| actions.extend(panel.show(ui.ctx(), &rows, false)));
+    shown.dump("console-panel-buttons");
+    shown.node(Role::Label, "Enter, Controller 1 Start");
+    // Left and right have nothing to change. The second press counts too,
+    // although the machine has not moved in between.
+    for button in [
+        PadAction::Right,
+        PadAction::Confirm,
+        PadAction::Confirm,
+        PadAction::Down,
+        PadAction::Confirm,
+    ] {
+        gallery.page([pad_press(button)], |ui| {
+            actions.extend(panel.show(ui.ctx(), &rows, false));
+        });
+    }
+    assert_eq!(
+        std::mem::take(&mut actions),
+        [press("time"), press("time"), press("mode")]
+    );
+    for (control, name) in [("start", "Start (4)"), ("reset", "Reset")] {
+        gallery.page([shown.click(Role::Button, name)], |ui| {
+            actions.extend(panel.show(ui.ctx(), &rows, false));
+        });
+        assert_eq!(std::mem::take(&mut actions), [press(control)]);
+    }
+    // A movie sets the controls.
+    gallery.page([shown.click(Role::Button, "Reset")], |ui| {
+        actions.extend(panel.show(ui.ctx(), &rows, true));
+    });
+    assert_eq!(actions, []);
+}
+
+/// The status bar says which buttons start a game, also in the Player view,
+/// and opens the window that presses them.
+#[test]
+fn the_status_bar_names_the_console_buttons_that_start_a_game() {
+    let buttons = "Time (1): A · Mode (2): W · Hold (3): R · Start (4): Enter";
+    let mut model = running(&EMPTY);
+    model.audience = top_ui::shell::Audience::Player;
+    model.status.console_panel = true;
+    model.status.start_buttons = Some(buttons);
+    let mut gallery = gallery();
+    gallery.frame(model, [], |_, _| {});
+    let shown = gallery.see().frame(model, [], |_, _| {});
+    shown.dump("status-start-buttons");
+    let chip = format!("Console buttons: {buttons}");
+    let clicked = gallery.frame(model, [shown.click(Role::Button, &chip)], |_, _| {});
+    let commands = &clicked.output.commands;
+    assert!(commands.contains(&ShellCommand::ToggleConsolePanel));
+    model.status.start_buttons = None;
+    gallery.frame(model, [], |_, _| {});
+    let quiet = gallery.frame(model, [], |_, _| {});
+    assert!(quiet.find(Role::Button, &chip).is_none());
 }
 
 /// A shaded copy into the sample bitmap's rows.
