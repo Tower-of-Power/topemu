@@ -28,6 +28,8 @@ const ARITH_VECTORS: &str = include_str!("vectors/arith.vec");
 const BIT_BF_VECTORS: &str = include_str!("vectors/bit_bf.vec");
 const DATA_MOVE_VECTORS: &str = include_str!("vectors/data_move.vec");
 const LOGIC_VECTORS: &str = include_str!("vectors/logic.vec");
+const MULDIV_W_VECTORS: &str = include_str!("vectors/muldiv_w.vec");
+const MULDIV_L_VECTORS: &str = include_str!("vectors/muldiv_l.vec");
 
 fn core_cases(group: Group) -> Vec<format::VectorCase> {
     let cases = parse_vectors(CORE_VECTORS).expect("core.vec must parse cleanly");
@@ -101,6 +103,26 @@ fn muldiv_kernel_vectors_pass() {
     assert!(!word_cases.is_empty());
     assert!(!long_cases.is_empty());
     for case in word_cases.iter().chain(&long_cases) {
+        runner::run_kernel_case(case);
+    }
+}
+
+#[test]
+fn muldiv_word_vectors_pass() {
+    let cases = parse_vectors(MULDIV_W_VECTORS).expect("muldiv_w.vec must parse cleanly");
+    assert!(!cases.is_empty());
+    for case in &cases {
+        assert_eq!(case.group, Group::MulDivWord);
+        runner::run_kernel_case(case);
+    }
+}
+
+#[test]
+fn muldiv_long_vectors_pass() {
+    let cases = parse_vectors(MULDIV_L_VECTORS).expect("muldiv_l.vec must parse cleanly");
+    assert!(!cases.is_empty());
+    for case in &cases {
+        assert_eq!(case.group, Group::MulDivLong);
         runner::run_kernel_case(case);
     }
 }

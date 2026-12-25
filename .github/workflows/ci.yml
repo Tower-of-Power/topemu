@@ -44,12 +44,12 @@ env:
   # tests read, so the build carries all of them. A cargo call with other
   # features or packages would compile the shared crates again.
   TEST_BUILD: >-
-    --locked --workspace --features
+    --config tools/ci/test-build.toml --locked --workspace --features
     top-core/span-coverage,top-core/m68000-fold-coverage,top-core/psg-coverage,top-core/opn2-coverage,top-sh7604/fold-coverage
   SAVE_CACHE: ${{ github.ref == 'refs/heads/main' }}
 
 # The tests stay unoptimized: opt-level 1 took the build from 9 to 27 minutes,
-# more than the shards win back.
+# more than the shards win back. The one exception is in tools/ci/test-build.toml.
 jobs:
   prepare:
     name: prepare

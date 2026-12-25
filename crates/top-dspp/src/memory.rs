@@ -137,6 +137,7 @@ impl Dspp {
             self.fifo_errors |= u32::from(fifo.underflow) << channel;
             self.promotions |= u16::from(fifo.promotion.is_some()) << channel;
             self.ei_drained |= u16::from(drained) << channel;
+            self.update_ei_request(usize::from(channel));
             return sample;
         }
         self.peek_data(address)
@@ -174,6 +175,7 @@ impl Dspp {
                 self.fifo_activity = true;
                 self.stop = true;
                 self.fifo_errors |= u32::from(fifo.overflow) << (16 + channel);
+                self.update_eo_request(usize::from(channel));
             }
             0x3fd => {
                 self.fifo_activity = true;
@@ -181,6 +183,7 @@ impl Dspp {
                 for (channel, fifo) in self.state.eo_fifo.iter_mut().enumerate() {
                     fifo.flush |= value & (1 << channel) != 0;
                 }
+                self.fifo_requests = self.state.fifo_request_mask();
             }
             0x3fe..=0x3ff => {
                 let dac = &mut self.state.dac[usize::from(address & 1)];

@@ -68,6 +68,13 @@ Every 3000 tests get a shard, up to six. The other shards are skipped.
 `main` runs every test after the merge, so a test that a pull request did not
 select can fail there. Fix the selection as well as the test.
 
+## A picture test that fails only on GitHub
+
+The checks build `top-gfx`, the software renderer, with optimization
+(`tools/ci/test-build.toml`), because the interface tests spend most of their
+time in it. A local build does not. Its pictures must be the same both ways: a
+difference is a fault of the renderer.
+
 ## Adding a check
 
 Compiling is what the gate spends its time on. A `cargo` call with other

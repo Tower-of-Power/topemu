@@ -9,6 +9,8 @@ use crate::Dspp;
 pub const EI_CHANNELS: usize = 16;
 /// Implemented RAM-to-DSPP channels in the retail data space.
 pub(crate) const RETAIL_EI_CHANNELS: usize = 13;
+/// Request lines of empty queues: every input channel has space for a burst.
+pub(crate) const EMPTY_FIFO_REQUESTS: u32 = (1 << RETAIL_EI_CHANNELS) - 1;
 /// DSPP-to-RAM channels.
 pub const EO_CHANNELS: usize = 4;
 /// Queue depth per DMA channel in samples.
@@ -101,6 +103,11 @@ impl InputFifo {
         true
     }
 
+    /// Whether the queue has space for a burst.
+    const fn requests_dma(&self) -> bool {
+        self.queue.count <= FIFO_DEPTH - BURST_SAMPLES
+    }
+
     pub(crate) fn pop(&mut self) -> u16 {
         if self.queue.pop().is_some() {
             self.promotion = self.queue.peek(0);
@@ -140,6 +147,11 @@ impl OutputFifo {
         }
     }
 
+    /// Whether the queue holds a burst, or a flush drains what it holds.
+    const fn requests_dma(&self) -> bool {
+        self.queue.count >= BURST_SAMPLES || (self.flush && self.queue.count != 0)
+    }
+
     pub(crate) fn push(&mut self, value: u16) {
         self.overflow |= !self.queue.push(value);
     }
@@ -156,15 +168,20 @@ impl OutputFifo {
 impl Dspp {
     /// Offers a DMA sample to an EI channel. A full or invalid queue rejects it.
     pub fn push_ei(&mut self, channel: usize, value: u16) -> bool {
-        self.state
+        let taken = self
+            .state
             .ei_fifo
             .get_mut(channel)
-            .is_some_and(|fifo| fifo.push(value))
+            .is_some_and(|fifo| fifo.push(value));
+        self.update_ei_request(channel);
+        taken
     }
 
     /// Takes the oldest queued EO sample for DMA.
     pub fn pop_eo(&mut self, channel: usize) -> Option<u16> {
-        self.state.eo_fifo.get_mut(channel)?.queue.pop()
+        let sample = self.state.eo_fifo.get_mut(channel)?.queue.pop();
+        self.update_eo_request(channel);
+        sample
     }
 
     /// Resets the EI queue, head latch, and sticky status for one channel.
@@ -172,6 +189,7 @@ impl Dspp {
         if let Some(fifo) = self.state.ei_fifo.get_mut(channel) {
             *fifo = InputFifo::power_on();
             self.fifo_errors &= !(1 << channel);
+            self.update_ei_request(channel);
         }
     }
 
@@ -180,6 +198,7 @@ impl Dspp {
         if let Some(fifo) = self.state.eo_fifo.get_mut(channel) {
             *fifo = OutputFifo::power_on();
             self.fifo_errors &= !(1 << (16 + channel));
+            self.update_eo_request(channel);
         }
     }
 
@@ -194,6 +213,7 @@ impl Dspp {
     pub fn clear_eo_flush(&mut self, channel: usize) {
         if let Some(fifo) = self.state.eo_fifo.get_mut(channel) {
             fifo.flush = false;
+            self.update_eo_request(channel);
         }
     }
 
@@ -277,28 +297,45 @@ impl Dspp {
     /// Audio DMA requests for the enabled channels, in CRC bit order.
     #[must_use]
     pub fn enabled_fifo_dma_requests(&self, enables: u32) -> u32 {
-        let mut ready = 0;
-        let mut pending = enables & 0x000f_1fff;
-        while pending != 0 {
-            let channel = usize::try_from(pending.trailing_zeros()).unwrap_or(0);
-            let bit = 1 << channel;
-            pending &= !bit;
-            let request = if channel < RETAIL_EI_CHANNELS {
-                self.state.ei_fifo[channel].queue.count <= FIFO_DEPTH - BURST_SAMPLES
-            } else {
-                let fifo = &self.state.eo_fifo[channel & 3];
-                let count = fifo.queue.count;
-                count >= BURST_SAMPLES || (fifo.flush && count != 0)
-            };
-            if request {
-                ready |= bit;
-            }
+        debug_assert_eq!(self.fifo_requests, self.state.fifo_request_mask());
+        self.fifo_requests & enables
+    }
+
+    /// Refreshes the request line of an EI channel after its queue changed.
+    #[inline]
+    pub(crate) fn update_ei_request(&mut self, channel: usize) {
+        if let Some(fifo) = self.state.ei_fifo[..RETAIL_EI_CHANNELS].get(channel) {
+            let line = 1 << channel;
+            self.fifo_requests =
+                self.fifo_requests & !line | if fifo.requests_dma() { line } else { 0 };
         }
-        ready
+    }
+
+    /// Refreshes the request line of an EO channel after its queue or its
+    /// flush flag changed.
+    #[inline]
+    pub(crate) fn update_eo_request(&mut self, channel: usize) {
+        if let Some(fifo) = self.state.eo_fifo.as_slice().get(channel) {
+            let line = 1 << (16 + channel);
+            self.fifo_requests =
+                self.fifo_requests & !line | if fifo.requests_dma() { line } else { 0 };
+        }
     }
 }
 
 impl crate::DsppState {
+    /// Audio DMA request lines of the implemented channels, in CRC bit order.
+    pub(crate) fn fifo_request_mask(&self) -> u32 {
+        let mut ready = 0;
+        for (channel, fifo) in self.ei_fifo[..RETAIL_EI_CHANNELS].iter().enumerate() {
+            ready |= u32::from(fifo.requests_dma()) << channel;
+        }
+        for (channel, fifo) in self.eo_fifo.iter().enumerate() {
+            ready |= u32::from(fifo.requests_dma()) << (16 + channel);
+        }
+        ready
+    }
+
     pub(crate) fn fifo_error_mask(&self) -> u32 {
         let mut errors = 0;
         for (channel, fifo) in self.ei_fifo[..RETAIL_EI_CHANNELS].iter().enumerate() {
