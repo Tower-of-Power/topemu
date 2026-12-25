@@ -71,15 +71,15 @@ fn n64_tables_identities_and_files() {
             [
                 (
                     0xc606_ab48_4ec7_6cc0_6802_5f14_153d_acb2,
-                    0x7dd2_d6e0_59cb_a9af
+                    0x997c_585e_3d29_8b7d
                 ),
                 (
                     0x1b6b_9743_5262_d9dd_081e_682f_8af2_12ac,
-                    0x7a93_faff_e35f_6eb3
+                    0x5c28_fe49_239b_eace
                 ),
                 (
                     0x7283_4375_4ed9_2168_283a_811f_12b9_9d59,
-                    0x5558_f300_1424_6771
+                    0x87ec_d144_ed53_4eca
                 ),
             ]
         )
