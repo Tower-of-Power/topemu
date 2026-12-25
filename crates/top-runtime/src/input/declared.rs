@@ -49,8 +49,8 @@ use top_host_api::{
 };
 
 use super::{
-    Button, Control, HOST_BUTTONS, Input, Layout, Port, STICK_DEAD_ZONE, StickCalibration, Sticks,
-    Triggers, apply_change, calibration::PADS,
+    Button, Control, ControlChange, HOST_BUTTONS, Input, Layout, Port, STICK_DEAD_ZONE,
+    StickCalibration, Sticks, Triggers, apply_change, calibration::PADS,
 };
 use crate::HostPointer;
 
@@ -1202,6 +1202,39 @@ impl State {
         self.devices.is_empty()
     }
 
+    /// Whether the device in this port has controls.
+    pub(super) fn holds(&self, port: u32) -> bool {
+        self.devices
+            .iter()
+            .any(|device| device.path == DevicePath::port(port))
+    }
+
+    /// The first port with a device that takes the mouse.
+    pub(super) fn mouse_port(&self) -> Option<u32> {
+        self.devices
+            .iter()
+            .filter(|device| device.path.port != DevicePath::CONSOLE.port)
+            .find(|device| {
+                device.lines.iter().flatten().any(|line| {
+                    matches!(line.source, HostSource::Axis(binding)
+                        if matches!(binding.source, AxisSource::Mouse(_) | AxisSource::MouseButton(_)))
+                })
+            })
+            .map(|device| device.path.port)
+    }
+
+    /// The host pointer, when a probe already took the sample of this field.
+    pub(super) fn aim(&self) -> Option<GunInput> {
+        self.probe.map(|probe| probe.aim)
+    }
+
+    /// The session has this sample.
+    pub(super) fn accept(&mut self, path: DevicePath, input: DeviceInput) {
+        if let Some(device) = self.devices.iter_mut().find(|device| device.path == path) {
+            device.accept(input);
+        }
+    }
+
     pub(super) fn bind(&mut self, bindings: &DeclaredBindings) {
         if self.bindings != *bindings {
             self.bindings.clone_from(bindings);
@@ -1309,6 +1342,18 @@ impl State {
     }
 }
 
+/// The controls that went down in these changes, released again or not.
+pub(super) fn edges(mut held: BTreeSet<Control>, changes: &[ControlChange]) -> BTreeSet<Control> {
+    let mut edges = BTreeSet::new();
+    for &change in changes {
+        if change.pressed && !held.contains(&change.control) {
+            edges.insert(change.control);
+        }
+        apply_change(&mut held, change);
+    }
+    edges
+}
+
 /// Whether one of the devices measures the light of the picture.
 pub(crate) fn sees_picture(seen: &[Declared]) -> bool {
     seen.iter()
@@ -1374,20 +1419,29 @@ impl Input {
         &mut self,
         field: u64,
         cut: Time,
+        push: impl FnMut(HostEvent) -> Result<(), EventError>,
+        sample: impl FnMut(DevicePath, &mut DeviceInput, bool) -> bool,
+    ) -> Result<(), EventError> {
+        let held = self.pressed.clone();
+        self.provider.poll(field, &mut |change| {
+            apply_change(&mut self.pressed, change);
+        });
+        let edges = edges(held, &self.provider.changes);
+        self.sample_declared(&edges, cut, push, sample)
+    }
+
+    /// One sample of every declared device, after the poll of the field.
+    pub(super) fn sample_declared(
+        &mut self,
+        edges: &BTreeSet<Control>,
+        cut: Time,
         mut push: impl FnMut(HostEvent) -> Result<(), EventError>,
         mut sample: impl FnMut(DevicePath, &mut DeviceInput, bool) -> bool,
     ) -> Result<(), EventError> {
-        let mut edges = BTreeSet::new();
-        self.provider.poll(field, &mut |change| {
-            if change.pressed && !self.pressed.contains(&change.control) {
-                edges.insert(change.control);
-            }
-            apply_change(&mut self.pressed, change);
-        });
         let probe = self.declared.probe.take();
         let host = Host {
             pressed: &self.pressed,
-            edges: &edges,
+            edges,
             sticks: self.provider.sticks(),
             triggers: self.provider.triggers(),
             mouse: self.provider.mouse(),

@@ -23,6 +23,7 @@ mod a5200;
 mod a7800;
 mod attach;
 pub(crate) mod light;
+mod mixed;
 mod odyssey;
 mod pce;
 

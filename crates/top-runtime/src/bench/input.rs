@@ -676,6 +676,32 @@ mod tests {
         assert_eq!(wheel.axes[0], 0);
     }
 
+    /// One machine has a declared device and a pad without a declaration, the
+    /// other has pads only.
+    #[test]
+    fn one_controller_drives_a_declared_port_and_an_older_port() {
+        let mut controls = Controls::new(Some(Box::new(Held([i16::MAX, 0]))));
+        controls.router = mirrored();
+        for declared in [declared_devices(&Jack(&PADDLE)), Vec::new()] {
+            let input = Input::new(SharedFeed::default(), default_bindings()).mixes(true);
+            controls.add(Some(input));
+            controls.observe(controls.seats.len() - 1, view(1, declared));
+        }
+        let mut heard = [Vec::new(), Vec::new()];
+        for (seat, event) in controls.sample(&[SeatIndex(0), SeatIndex(1)]) {
+            heard[usize::from(seat.0)].push(event.kind);
+        }
+        let pad = |port, buttons| HostEventKind::Pad { port, buttons };
+        let mut input = DeviceInput {
+            actions: 1 << 3,
+            ..DeviceInput::default()
+        };
+        input.axes[0] = 200;
+        let path = DevicePath::port(0);
+        assert_eq!(heard[0], [HostEventKind::Device { path, input }, pad(1, 0)]);
+        assert_eq!(heard[1], [pad(0, 1 << Button::B as u8), pad(1, 0)]);
+    }
+
     /// The second controller has a short travel and holds the first slot of
     /// the second machine.
     #[test]
