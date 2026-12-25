@@ -26,7 +26,7 @@ use top_content::{
 pub use top_core::dc::{Cable, ConsoleProfile, ConsoleRegion};
 use top_core::{CdToc, dc::DiscSet};
 use top_session::DcSession;
-use top_time::civil::CivilTime;
+pub use top_time::civil::CivilTime;
 
 use crate::{Clock, FrameReceiver, Runtime, RuntimeOptions, render_pool};
 

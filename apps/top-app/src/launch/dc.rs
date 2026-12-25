@@ -6,7 +6,7 @@
 //! to, and the drive swaps between them. The console follows the region of the
 //! first disc's IP.BIN area symbols unless the player chose one.
 
-use std::{io, path::Path};
+use std::io;
 
 use top_content::{
     ContentId, DiscFamily, Family, MediumId, MediumScheme, Profile, ResidentDisc, firmware,
@@ -18,13 +18,12 @@ use top_runtime::{
     config::Config,
     content_key,
     launch::dc::{
-        BootFirmware, CABLE_KEY, CABLES, Cable, ConsoleProfile, ConsoleRegion, DcStart, REGION_KEY,
-        REGIONS, cable_label, chosen_cable, chosen_region, disc_region, region_label,
+        BootFirmware, CABLE_KEY, CABLES, Cable, CivilTime, ConsoleProfile, ConsoleRegion, DcStart,
+        REGION_KEY, REGIONS, cable_label, chosen_cable, chosen_region, disc_region, region_label,
         resolve_firmware,
     },
     mdcd::CdToc,
 };
-use top_time::civil::CivilTime;
 use top_ui::{game_list::System, settings::DataFolder};
 
 use super::{BoardStatus, GameRuntime, Launch, Refusal, Source, Staged, ngcd, pcfx::DiscSet};
