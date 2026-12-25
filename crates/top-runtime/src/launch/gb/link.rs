@@ -39,6 +39,7 @@
 
 use std::num::NonZeroU64;
 
+use sha2::{Digest as _, Sha256};
 use top_core::{
     System,
     gb::{BootClass, Gb, GbCart, GbPairExt, GbParameters, GbQuadExt},
@@ -53,10 +54,7 @@ use top_session::{
 };
 use top_workbench::{BenchMovie, Console, DurableImage, Manifest, ReplayLaw, SeatManifest};
 
-use super::{
-    Digest as _, GbBootFirmware, GbMedia, ReplayLaunchError, Sha256, boot_value, console_row,
-    power_on,
-};
+use super::{GbBootFirmware, GbMedia, ReplayLaunchError, boot_value, console_row, power_on};
 use crate::{RuntimeSession, gb_quad::LinkedGbQuad, movie};
 
 pub const SERIAL: &str = "link.serial";
