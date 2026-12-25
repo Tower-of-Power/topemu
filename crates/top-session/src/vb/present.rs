@@ -315,11 +315,10 @@ impl Picture {
             _ if automatic => &PLAIN,
             _ => return false,
         };
-        for (right, pixels) in [false, true].into_iter().zip(&mut self.painted) {
-            self.colours
-                .paint(right, scheme, automatic, &self.shades, pixels);
-        }
-        let [left, right] = &self.painted;
+        let [left, right] = &mut self.painted;
+        let (colours, shades) = (&self.colours, &self.shades);
+        colours.paint(None, scheme, automatic, shades, left);
+        colours.paint(Some(left.as_slice()), scheme, automatic, shades, right);
         join(
             [left, right],
             DOTS,
