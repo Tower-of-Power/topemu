@@ -8,7 +8,8 @@
 //! have no catalogue here. A system that gains one joins
 //! [`has_catalogue`] and [`listed`].
 
-use alloc::{format, string::String};
+use alloc::string::String;
+use core::fmt::Write;
 
 use sha1::{Digest, Sha1};
 use top_families::Family;
@@ -67,7 +68,12 @@ fn listed(family: Family, sha1: &[u8; 20], len: usize) -> bool {
 }
 
 fn hex(sha1: &[u8; 20]) -> String {
-    sha1.iter().map(|byte| format!("{byte:02x}")).collect()
+    let mut hex = String::with_capacity(40);
+    for byte in sha1 {
+        // Writing to a string cannot fail.
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
 }
 
 #[cfg(test)]
