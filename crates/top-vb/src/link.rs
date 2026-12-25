@@ -190,6 +190,34 @@ impl Link {
         self.request || self.signal_request
     }
 
+    /// Whether an exchange is currently running, for the debugger.
+    #[must_use]
+    pub const fn is_busy(self) -> bool {
+        self.busy
+    }
+
+    /// Processor clocks left in an internal-clock exchange, for the debugger.
+    #[must_use]
+    pub const fn clocks_to_end(self) -> Option<u16> {
+        if self.busy && self.control & EXTERNAL_CLOCK == 0 {
+            Some(self.left)
+        } else {
+            None
+        }
+    }
+
+    /// Whether the exchange-complete interrupt is asserted, for the debugger.
+    #[must_use]
+    pub const fn exchange_interrupt(self) -> bool {
+        self.request
+    }
+
+    /// Whether the auxiliary-signal interrupt is asserted, for the debugger.
+    #[must_use]
+    pub const fn signal_interrupt(self) -> bool {
+        self.signal_request
+    }
+
     /// Advance by processor clocks.
     pub fn advance(&mut self, clocks: u32) {
         if !self.busy || self.control & EXTERNAL_CLOCK != 0 {

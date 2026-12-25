@@ -109,8 +109,10 @@ impl VbSession {
         input: &DeviceInput,
     ) -> Result<(), EventError> {
         admit_device(self, self.cut(), at, path, input)?;
+        // Keep the debugger's low-battery switch across controller updates.
+        let low_battery = self.system.machine().buttons() & button::LOW_BATTERY;
         self.system
-            .vb_set_buttons(word(input.actions))
+            .vb_set_buttons(word(input.actions) | low_battery)
             .map_err(|_| EventError::Refused)
     }
 }
