@@ -151,7 +151,7 @@ pub struct GbaSession {
     /// Edges of the last retained field and whether it closed on a sync.
     cadence: Option<(u64, bool)>,
     prediction: Option<(NonZeroU8, top_core::gba::GbaSlot)>,
-    history: Option<crate::rewind::Ring<Picture>>,
+    history: Option<crate::history::History<top_core::gba::board::Machine, Picture>>,
     /// Motor level of the last confirmed field, empty on boards without one.
     levels: Vec<Level>,
     stats: GbaFieldEvidence,

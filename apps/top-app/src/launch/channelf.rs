@@ -223,16 +223,14 @@ fn stage_empty(
 /// cartridge, and the key itself for an empty slot. The save path is never
 /// written.
 pub(crate) fn save_files(folders: &Folders, config: &Config, key: &str) -> GameFiles {
+    if key != CHANNELF_EMPTY {
+        return super::own_save_files(folders, config, Family::Channelf, key);
+    }
     let saves = folders.path(DataFolder::Saves, config);
     let states = folders.path(DataFolder::States, config);
-    let stem = if key == CHANNELF_EMPTY {
-        key.to_owned()
-    } else {
-        format!("channelf-{key}")
-    };
     GameFiles {
-        save: saves.join(format!("{stem}.sav")),
-        slots: std::array::from_fn(|i| states.join(format!("{stem}.slot{}.state", i + 1))),
+        save: saves.join(format!("{key}.sav")),
+        slots: std::array::from_fn(|i| states.join(format!("{key}.slot{}.state", i + 1))),
         notice: None,
     }
 }

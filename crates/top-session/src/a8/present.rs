@@ -22,34 +22,17 @@ use top_core::av::{Field, PixelCode, SourceId, VideoStandard};
 use top_host_api::{FieldInfo, FrameRef, PixelFormat, Ratio};
 
 use super::palette::mixed;
+use crate::atari_picture::{RASTER_WIDTH as WIDTH, ntsc_aspect};
+
+pub use crate::atari_picture::AtariCrop as A8Crop;
 
 /// Ticks of one colour clock (ADR-0039 §2).
 const COLOUR_TICKS: u64 = 45;
-/// Half-clock pixels on a line.
-const WIDTH: usize = 456;
 /// Raster lines of a PAL field.
 const HEIGHT: usize = 312;
 const NTSC_HEIGHT: usize = 262;
 /// A blank sample. Colour codes occupy the low eight bits.
 const BLANK: u16 = 0x100;
-
-/// Part of the raster a picture shows.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum A8Crop {
-    /// Displayable GTIA window, excluding horizontal and vertical blanking.
-    #[default]
-    Active,
-    FullRaster,
-}
-
-impl A8Crop {
-    fn bounds(self, height: usize) -> (core::ops::Range<usize>, core::ops::Range<usize>) {
-        match self {
-            Self::Active => (68..444, 8..248),
-            Self::FullRaster => (0..WIDTH, 0..height),
-        }
-    }
-}
 
 /// The retained picture and its scratch raster.
 #[derive(Default)]
@@ -187,7 +170,7 @@ pub(super) fn geometry(crop: A8Crop, standard: VideoStandard) -> (u32, u32, Rati
             u64::from(width) * 13_828_125,
             u64::from(height) * 13_300_856,
         ),
-        _ => super::ratio(4, 3),
+        _ => ntsc_aspect(width, height),
     };
     (width, height, aspect)
 }
@@ -369,10 +352,10 @@ mod tests {
 
     #[test]
     fn the_active_crop_uses_the_same_neighbours() {
-        // Raster 8 is the first active row and column 68 the first active
-        // column, colour clock 34.
+        // Raster 8 is the first active row and column 88 the first active
+        // column, colour clock 44.
         let picture = render(
-            &[(8, 34, &[word(1, 8, 8)]), (9, 34, &[word(0, 8, 8)])],
+            &[(8, 44, &[word(1, 8, 8)]), (9, 44, &[word(0, 8, 8)])],
             SourceId::A8Gtia,
             VideoStandard::Pal,
             A8Crop::Active,
@@ -380,9 +363,9 @@ mod tests {
         assert_eq!(pixel(&picture, 0, 0), 0x7f_93_17);
         assert_eq!(pixel(&picture, 0, 1), 0x7f_89_4b);
         let frame = picture.frame().unwrap();
-        assert_eq!((frame.width, frame.height, frame.pitch), (376, 240, 1504));
-        assert_eq!(frame.pixels.len(), 376 * 240 * 4);
-        assert_eq!(frame.aspect.numerator, 376 * 13_828_125);
+        assert_eq!((frame.width, frame.height, frame.pitch), (336, 240, 1344));
+        assert_eq!(frame.pixels.len(), 336 * 240 * 4);
+        assert_eq!(frame.aspect.numerator, 336 * 13_828_125);
         assert_eq!(frame.aspect.denominator.get(), 240 * 13_300_856);
         assert_eq!(frame.field.unwrap().index, 3);
     }
@@ -400,17 +383,17 @@ mod tests {
     fn a_reused_picture_keeps_nothing_from_the_previous_field() {
         let hue = [word(1, 8, 8)];
         let grey = [word(0, 8, 8)];
-        let mut picture = pal(&[(20, 40, &hue), (21, 40, &hue)]);
+        let mut picture = pal(&[(20, 50, &hue), (21, 50, &hue)]);
         assert!(render_into(
             &mut picture,
-            &[(22, 40, &grey)],
+            &[(22, 50, &grey)],
             SourceId::A8Gtia,
             VideoStandard::Pal,
             A8Crop::Active,
         ));
         let frame = picture.frame().unwrap();
-        assert_eq!((frame.width, frame.height), (376, 240));
-        // Colour clock 40 and rasters 20 to 22 in the active crop. A stale
+        assert_eq!((frame.width, frame.height), (336, 240));
+        // Colour clock 50 and rasters 20 to 22 in the active crop. A stale
         // raster 21 would also tint the grey below it.
         assert_eq!(pixel(&picture, 12, 12), 0);
         assert_eq!(pixel(&picture, 12, 13), 0);

@@ -12,14 +12,12 @@ use top_state::{HashCache, Scratch, StateHash};
 use super::{Capture, GB_FRAME_CONVENTION, GbSession, RtcInputs, video::FIELD_TICKS};
 use crate::{
     RewindCapture, RewindResult,
-    rewind::Ring,
+    history::History,
     state::{file_error, positional_error},
 };
 
 const HEADER: [u8; 8] = [b'G', b'B', b'S', b'S', 1, GB_FRAME_CONVENTION, 0, 0];
 const HEADER_LEN: usize = HEADER.len() + 1 + 3 * 8;
-
-pub(super) type History = Ring;
 
 pub(super) struct States {
     pub(super) recovery: Slot<Machine>,
@@ -227,7 +225,12 @@ impl GbSession {
         if self.gate.forced || fields == 0 || byte_limit < self.system.gb_positional_len() {
             return false;
         }
-        self.rewind = Some(History::new(byte_limit, fields));
+        if let Some(history) = &mut self.rewind {
+            history.forget();
+            history.set_limits(byte_limit, fields);
+        } else {
+            self.rewind = Some(History::new(&self.system, byte_limit, fields));
+        }
         self.barcode_rewind.clear();
         true
     }
@@ -264,15 +267,10 @@ impl GbSession {
         if history.ends_at(cut) {
             return Ok(history.latest_capture());
         }
-        let len = self.system.gb_positional_len();
-        let index = self.system.gb_video_start().sequence();
-        let captured = history.capture(
-            &mut self.system,
-            &mut self.states.scratch,
-            (index, len),
-            None,
-        )?;
-        self.barcode_rewind.retain(|(at, _)| at.edge < cut.edge);
+        let captured = history.capture(&mut self.system, None)?;
+        let oldest = history.cuts().next().map_or(cut.edge, |at| at.edge);
+        self.barcode_rewind
+            .retain(|(at, _)| (oldest..cut.edge).contains(&at.edge));
         self.barcode_rewind
             .push((cut, self.system.gb_barcode_boy_state()));
         Ok(captured)
@@ -291,13 +289,8 @@ impl GbSession {
     /// Refuses unavailable targets and rewinding under the integrity gate.
     pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
         self.gate.check().map_err(|_| StateError::Refused)?;
-        let cut = self.cut();
         let history = self.rewind.as_mut().ok_or(StateError::Invalid)?;
-        history.restore_cut(cut, fields, |bytes| {
-            self.system
-                .gb_decode(bytes, &mut self.states.scratch)
-                .map_err(positional_error)
-        })?;
+        history.rewind(&mut self.system, fields)?;
         let restored_cut = self.cut();
         self.barcode_rewind
             .retain(|(at, _)| at.edge <= restored_cut.edge);

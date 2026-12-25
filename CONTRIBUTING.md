@@ -68,8 +68,8 @@ even one it physically contains: the family composes the two, or the shared
 part moves into a library.
 
 `top-families` is the exception: it holds names and other data about systems,
-and no behaviour. It depends on no workspace crate. No chip, family or machine
-crate depends on it, except `top-cart`. A new console adds one file under
+and no behaviour. It depends on no workspace crate. No crate of the core layer (a
+chip, library, family, os or machine crate) depends on it, except `top-cart`. A new console adds one file under
 `crates/top-families/src/family/`. The header of that crate says what the file
 holds.
 

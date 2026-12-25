@@ -15,5 +15,6 @@ pub const SYSTEM: SystemDecl = SystemDecl {
 pub const FAMILY: FamilyDecl = FamilyDecl {
     key: "ngcd",
     label: "Neo Geo CD",
+    single_file: false,
     ..FamilyDecl::BASE
 };

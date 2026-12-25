@@ -136,7 +136,7 @@ pub struct GbQuadSession {
     saves_detached: bool,
     unconfirmed_timeline: bool,
     movie: Option<GbQuadMovie>,
-    rewind: Option<crate::rewind::Ring>,
+    rewind: Option<crate::history::History<GbQuadMachine>>,
 }
 
 impl GbQuadSession {
@@ -442,8 +442,8 @@ impl GbQuadSession {
         self.system
             .gb_quad_decode(bytes, &mut self.scratch)
             .map_err(state_error)?;
-        if let Some(ring) = &mut self.rewind {
-            ring.clear();
+        if let Some(history) = &mut self.rewind {
+            history.forget();
         }
         self.restored();
         for seat in GbQuadSeat::ALL {

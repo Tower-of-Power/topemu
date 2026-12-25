@@ -177,7 +177,7 @@ pub struct GbPairSession {
     writer_epoch: u64,
     movie: Option<GbPairMovie>,
     prediction: Option<Box<Slot<GbPairMachine>>>,
-    rewind: Option<crate::rewind::Ring>,
+    rewind: Option<crate::history::History<GbPairMachine>>,
     /// The phone on the adapter, if a telephone line is plugged in.
     handset: Option<Handset>,
     /// The end of the sound that [`Self::advance_on_line`] has handed out.
@@ -582,8 +582,8 @@ impl GbPairSession {
         self.system
             .gb_pair_decode(payload, &mut self.scratch)
             .map_err(state_error)?;
-        if let Some(ring) = &mut self.rewind {
-            ring.clear();
+        if let Some(history) = &mut self.rewind {
+            history.forget();
         }
         if ctx == StateContext::File {
             self.writers_detached = true;
