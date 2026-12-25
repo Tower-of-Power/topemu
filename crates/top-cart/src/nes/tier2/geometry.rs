@@ -169,6 +169,7 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         94 => (7, (32, 16, 128), (8, 0, false)),
         184 => (1, (16, 16, 32), (4, 32, true)),
         210 => (7, (32, 8, 512), (1, 256, true)),
+        216 => (1, (32, 32, 64), (8, 64, false)),
         232 => (3, (64, 64, 256), (8, 0, false)),
         _ => return None,
     };
