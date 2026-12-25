@@ -190,6 +190,10 @@ fn emit_stub(function: u16) -> Vec<u16> {
 }
 
 /// The block that command `$80` returns.
+///
+/// # Panics
+/// Never panics; the fixed GDBIOS function table and stubs fit within the
+/// 68000 16-bit branch displacement range.
 #[must_use]
 pub fn block() -> Box<[u8]> {
     let stubs: Vec<Vec<u16>> = (1..=FUNCTIONS).map(emit_stub).collect();
@@ -258,10 +262,13 @@ impl GameDrive {
             return 0;
         };
         match self.state.xfer_kind {
-            XFER_FILE_READ if self.state.xfer_rem > 0 => {
-                let handle = self.state.handles[usize::from(self.state.xfer_handle)];
-                store.read_byte(handle.slot, handle.pos).unwrap_or(0)
-            }
+            XFER_FILE_READ if self.state.xfer_rem > 0 => self
+                .state
+                .handles
+                .as_slice()
+                .get(usize::from(self.state.xfer_handle))
+                .and_then(|handle| store.read_byte(handle.slot, handle.pos))
+                .unwrap_or(0),
             XFER_INFO_READ if self.state.info_pos < self.state.info_len => store
                 .aux_bytes(INFO_AUX_OFFSET + usize::from(self.state.info_pos), 1)
                 .map_or(0, |b| b[0]),
@@ -273,8 +280,14 @@ impl GameDrive {
         let byte = self.peek_data_byte();
         match self.state.xfer_kind {
             XFER_FILE_READ if self.state.xfer_rem > 0 => {
-                let handle = &mut self.state.handles[usize::from(self.state.xfer_handle)];
-                handle.pos = handle.pos.saturating_add(1);
+                if let Some(handle) = self
+                    .state
+                    .handles
+                    .as_mut_slice()
+                    .get_mut(usize::from(self.state.xfer_handle))
+                {
+                    handle.pos = handle.pos.saturating_add(1);
+                }
                 self.state.xfer_rem -= 1;
                 if self.state.xfer_rem == 0 {
                     self.state.xfer_kind = XFER_NONE;
@@ -282,6 +295,7 @@ impl GameDrive {
             }
             XFER_INFO_READ if self.state.info_pos < self.state.info_len => {
                 self.state.info_pos += 1;
+                self.state.xfer_rem = self.state.xfer_rem.saturating_sub(1);
                 if self.state.info_pos == self.state.info_len {
                     self.state.xfer_kind = XFER_NONE;
                 }
@@ -295,7 +309,16 @@ impl GameDrive {
         if self.state.xfer_kind != XFER_FILE_WRITE || self.state.xfer_rem == 0 {
             return;
         }
-        let handle = &mut self.state.handles[usize::from(self.state.xfer_handle)];
+        let Some(handle) = self
+            .state
+            .handles
+            .as_mut_slice()
+            .get_mut(usize::from(self.state.xfer_handle))
+        else {
+            self.state.xfer_kind = XFER_NONE;
+            self.state.xfer_rem = 0;
+            return;
+        };
         if handle.kind != HANDLE_FILE || handle.mode & MODE_WRITE == 0 {
             self.state.xfer_kind = XFER_NONE;
             self.state.xfer_rem = 0;

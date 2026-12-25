@@ -46,9 +46,11 @@ pub const MAX_LINE_LEN: usize = 255;
 pub const MAX_INPUT_LINES: usize = 4;
 
 const ENTRY_LEN: usize = 80;
+const MAX_FILES_U8: u8 = 32;
+const _: () = assert!(MAX_FILES == 32 && MAX_FILES_U8 == 32);
 /// Start of board-private scratch inside page 0 (`1,536` bytes available).
-pub(crate) const AUX_OFFSET: usize = MAX_FILES * ENTRY_LEN;
-pub(crate) const AUX_LEN: usize = HEADER_LEN - AUX_OFFSET;
+const AUX_OFFSET: usize = MAX_FILES * ENTRY_LEN;
+const AUX_LEN: usize = HEADER_LEN - AUX_OFFSET;
 
 /// Validation errors when constructing a preload image or queueing input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -218,7 +220,7 @@ impl HostFilesState {
         if !self.attached {
             return self.generation == 0 && self.file_count == 0 && self.used_bytes == 0;
         }
-        (self.file_count as usize) <= MAX_FILES && (self.used_bytes as usize) <= DATA_LEN
+        self.file_count <= MAX_FILES_U8 && (self.used_bytes as usize) <= DATA_LEN
     }
 }
 
@@ -238,6 +240,11 @@ pub struct HostFiles {
 
 impl HostFiles {
     /// Allocate and populate a store from `initial`.
+    ///
+    /// # Panics
+    /// Never panics on a validated [`HostFileImage`]; internal assertions
+    /// enforce that file count and byte lengths fit within [`MAX_FILES`] and
+    /// [`DATA_LEN`].
     #[must_use]
     pub fn new(id: MemId, initial: &HostFileImage) -> (Self, HostFilesState) {
         let mut store = Self {
@@ -436,20 +443,29 @@ impl HostFiles {
 
         // Relocate to the tail of the arena; compact first if tail room is tight.
         let need = new_len as usize;
-        if (state.used_bytes as usize) + need > DATA_LEN {
+        if (state.used_bytes as usize)
+            .checked_add(need)
+            .is_none_or(|sum| sum > DATA_LEN)
+        {
             self.compact(state);
         }
         let Some(entry) = self.entry(slot) else {
             return false;
         };
-        if (state.used_bytes as usize) + need > DATA_LEN {
+        if (state.used_bytes as usize)
+            .checked_add(need)
+            .is_none_or(|sum| sum > DATA_LEN)
+        {
             return false;
         }
 
         let old_start = HEADER_LEN + entry.offset as usize;
         let old_end = old_start + entry.len as usize;
+        let Some(old_bytes) = self.memory.bytes().get(old_start..old_end) else {
+            return false;
+        };
         let mut relocated = vec![0u8; need];
-        relocated[..entry.len as usize].copy_from_slice(&self.memory.bytes()[old_start..old_end]);
+        relocated[..entry.len as usize].copy_from_slice(old_bytes);
         relocated[pos as usize..end_pos as usize].copy_from_slice(data);
 
         let new_offset = state.used_bytes;
@@ -467,10 +483,13 @@ impl HostFiles {
     pub fn export_files(&self, state: &HostFilesState) -> Vec<(String, Vec<u8>)> {
         let mut out = Vec::with_capacity(usize::from(state.file_count));
         for slot in 0..state.file_count {
-            if let Some(entry) = self.entry(slot) {
-                let start = HEADER_LEN + entry.offset as usize;
-                let end = start + entry.len as usize;
-                out.push((entry.name, self.memory.bytes()[start..end].to_vec()));
+            if let Some(entry) = self.entry(slot)
+                && let Some(path) = normalize_file_path(entry.name.as_bytes())
+                && let Some(start) = HEADER_LEN.checked_add(entry.offset as usize)
+                && let Some(end) = start.checked_add(entry.len as usize)
+                && let Some(bytes) = self.memory.bytes().get(start..end)
+            {
+                out.push((path, bytes.to_vec()));
             }
         }
         out.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
