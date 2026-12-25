@@ -10,7 +10,7 @@
 //! Nothing here shows text to the player. [`Missing`] has what the text of B7
 //! needs and no path, so none can reach it.
 
-use std::{fmt, io, path::PathBuf};
+use std::{collections::BTreeSet, fmt, io, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -92,6 +92,34 @@ impl Attachment {
             .ok_or_else(|| Unreadable { role: role.into() })
     }
 
+    /// Every medium attached to any game, for a host that looks where the files
+    /// are before a start. A value that is not readable is left out.
+    pub fn media(config: &Config) -> impl Iterator<Item = MediumId> + '_ {
+        config
+            .game_options
+            .values()
+            .flatten()
+            .filter_map(|(name, value)| {
+                let role = name.strip_prefix(OPTION)?;
+                Self::decode(role, value).map(|attachment| attachment.medium)
+            })
+    }
+
+    /// The keys of the games that have something attached, and the digests of
+    /// what is attached, which are the keys of those files when they are
+    /// cartridges.
+    #[must_use]
+    pub fn keys(config: &Config) -> BTreeSet<String> {
+        let games = config
+            .game_options
+            .iter()
+            .filter(|(_, options)| options.keys().any(|name| name.starts_with(OPTION)));
+        games
+            .map(|(key, _)| key.clone())
+            .chain(Self::media(config).map(|medium| digest_text(&medium)))
+            .collect()
+    }
+
     /// Store this attachment for the game. Returns whether the settings changed.
     pub fn store(&self, config: &mut Config, key: &str) -> bool {
         let value = self.encode();
@@ -126,7 +154,7 @@ impl Attachment {
             .filter(|hint| hint.path.to_str().is_some());
         let stored = Stored {
             scheme: self.medium.scheme as u8,
-            digest: content_key::hex("", &self.medium.digest),
+            digest: digest_text(&self.medium),
             size: self.medium.size,
             path: hint.map(|hint| hint.path.clone()),
             member: hint
@@ -187,6 +215,23 @@ pub struct Found<T> {
     pub payload: T,
 }
 
+/// The identity of a medium that is one run of bytes.
+#[must_use]
+pub fn image_medium(role: &str, image: &[u8]) -> MediumId {
+    MediumId {
+        role: role.into(),
+        scheme: MediumScheme::Sha256,
+        digest: Sha256::digest(image).into(),
+        size: image.len() as u64,
+    }
+}
+
+/// The digest of a medium as the player sees it.
+#[must_use]
+pub fn digest_text(medium: &MediumId) -> String {
+    content_key::hex("", &medium.digest)
+}
+
 /// Read a medium that is one run of bytes, a cartridge for example.
 ///
 /// # Errors
@@ -194,12 +239,7 @@ pub struct Found<T> {
 pub fn read_image(role: &str, source: &Source) -> io::Result<Found<Vec<u8>>> {
     let (payload, source) = source.read_library_payload_bounded()?;
     Ok(Found {
-        medium: MediumId {
-            role: role.into(),
-            scheme: MediumScheme::Sha256,
-            digest: Sha256::digest(&payload).into(),
-            size: payload.len() as u64,
-        },
+        medium: image_medium(role, &payload),
         source,
         payload,
     })
@@ -219,7 +259,7 @@ impl fmt::Display for Missing {
                 MediumScheme::Sha256 => "SHA-256",
                 MediumScheme::Fingerprint => "fingerprint",
             };
-            let digest = content_key::hex("", &medium.digest);
+            let digest = digest_text(medium);
             let comma = if index == 0 { "" } else { ", " };
             write!(
                 out,
@@ -317,20 +357,11 @@ pub fn slot_stem(plain: String, slug: &str, profile: Profile, media: &[Placed]) 
 mod tests {
     use std::path::Path;
 
-    use super::*;
+    use super::{image_medium as medium, *};
     use crate::config::ConfigFile;
 
     const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const SECOND: &str = "cartridge.2";
-
-    fn medium(role: &str, image: &[u8]) -> MediumId {
-        MediumId {
-            role: role.into(),
-            scheme: MediumScheme::Sha256,
-            digest: Sha256::digest(image).into(),
-            size: image.len() as u64,
-        }
-    }
 
     fn write(folder: &Path, name: &str, image: &[u8]) -> Source {
         let path = folder.join(name);
@@ -379,6 +410,10 @@ mod tests {
             hint: None,
         };
         disc.store(&mut config, KEY);
+        assert_eq!(
+            Attachment::media(&config).collect::<Vec<_>>(),
+            [attached.medium.clone(), disc.medium.clone()]
+        );
         assert_eq!(Attachment::stored(&config, KEY, "disc"), Ok(Some(disc)));
 
         assert!(Attachment::remove(&mut config, KEY, "disc"));
