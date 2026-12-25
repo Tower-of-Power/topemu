@@ -2,6 +2,7 @@
 //! Movies of running machines (ADR-0042): what a machine says about itself,
 //! and whether it is the one a movie was made on.
 mod deck;
+mod verify;
 
 use std::{
     fmt, fs,
@@ -18,6 +19,8 @@ use top_workbench::{Console, Manifest, Medium, SeatIdentity, SeatIndex, SeatMani
 
 pub(crate) use deck::{Deck, Door, MovieState, Playback, SEAT, Turn, door, patches};
 pub use deck::{MovieCommand, MovieEvent, MovieMode, MovieRefusal, MovieStatus};
+pub(crate) use verify::{Claim, preconditions, standard};
+pub use verify::{Verification, VerifyRefusal};
 
 use crate::{RuntimeSession, session::Inspected};
 
