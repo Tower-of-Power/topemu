@@ -11,15 +11,16 @@ use top_content::{Family, MediumId, Source};
 use top_runtime::{
     attachment::{self, Attachment, Found, read_image},
     config::Config,
+    start::Medium,
 };
 
 use crate::{
-    launch::{Refusal, gamecom, odyssey2},
+    launch::{Refusal, odyssey2},
     load_error::{Problem, ProblemKind},
 };
 
-/// A place for a second medium that takes effect at the next power-on. Until
-/// ADR-0064 a family declares its own in its launch module.
+/// A place for a second medium that takes effect at the next power-on. A family
+/// declares its own in `crate::family`.
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct Slot {
     pub family: Family,
@@ -33,21 +34,24 @@ impl Slot {
     /// Whether the slot takes this image.
     #[allow(clippy::result_large_err)] // Cold launch-error path.
     pub(crate) fn check(&self, image: &[u8]) -> Result<(), Problem> {
-        match self.family {
-            Family::Gamecom => gamecom::check_cartridge(image),
-            Family::Odyssey2 => odyssey2::check_speech(image),
-            _ => Ok(()),
+        if self.family == Family::Odyssey2 {
+            return odyssey2::check_speech(image);
         }
+        let Some(runtime) = top_runtime::family::of(self.family) else {
+            return Ok(());
+        };
+        runtime
+            .check_medium(self.role, &Medium::Bytes(image.into()))
+            .map_err(|error| Problem::family(self.family, error))
     }
 }
 
 /// The slots of a family, in the order of the machine.
-pub(crate) const fn slots(family: Option<Family>) -> &'static [Slot] {
-    match family {
-        Some(Family::Gamecom) => gamecom::SLOTS,
-        Some(Family::Odyssey2) => odyssey2::SLOTS,
-        _ => &[],
+pub(crate) fn slots(family: Option<Family>) -> &'static [Slot] {
+    if family == Some(Family::Odyssey2) {
+        return odyssey2::SLOTS;
     }
+    family.map_or(&[], |family| crate::family::of(family).slots())
 }
 
 /// What the player attached to a game, in the order of its slots.

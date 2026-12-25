@@ -261,7 +261,8 @@ pub(crate) struct DesktopOptions {
     gb: VideoOptions,
     gba: VideoOptions,
     lynx: VideoOptions,
-    gamecom: VideoOptions,
+    /// The families that start through `top_runtime::family`.
+    declared: Vec<(System, VideoOptions)>,
     odyssey: VideoOptions,
     odyssey2: VideoOptions,
     intv: VideoOptions,
@@ -357,7 +358,7 @@ impl Default for DesktopOptions {
         let gb = gb_options(&shader);
         let gba = gba_options(&shader);
         let lynx = lynx_options(&shader);
-        let gamecom = gamecom_options(&shader, video_category.clone());
+        let declared = declared_options(&shader, &video_category);
         let odyssey = odyssey_options(&shader, video_category.clone());
         let odyssey2 = odyssey2_options(&shader, video_category.clone());
         let intv = intv_options(&shader, video_category.clone());
@@ -437,7 +438,7 @@ impl Default for DesktopOptions {
             gb,
             gba,
             lynx,
-            gamecom,
+            declared,
             odyssey,
             odyssey2,
             intv,
@@ -565,16 +566,26 @@ fn lynx_options(shader: &OptionDef) -> VideoOptions {
     }
 }
 
-/// Game.com settings: the console model, the panel's colours and the shader.
-fn gamecom_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
-    let (mut categories, mut rows) = crate::launch::gamecom::options();
-    categories.push(video_category);
-    rows.push(shader.clone());
-    VideoOptions {
-        rows,
-        categories,
-        shader_context: None,
-    }
+/// The settings of the declared families that have any, with the shader.
+fn declared_options(
+    shader: &OptionDef,
+    video_category: &OptionCategory,
+) -> Vec<(System, VideoOptions)> {
+    top_runtime::family::FAMILIES
+        .iter()
+        .filter(|(_, runtime)| !runtime.options().is_empty())
+        .map(|&(family, _)| {
+            let (mut categories, mut rows) = crate::family::options(family);
+            categories.push(video_category.clone());
+            rows.push(shader.clone());
+            let options = VideoOptions {
+                rows,
+                categories,
+                shader_context: None,
+            };
+            (family.system(), options)
+        })
+        .collect()
 }
 
 /// Odyssey² settings: the console, the joystick exchange and the shader.
@@ -990,7 +1001,6 @@ impl DesktopOptions {
             ),
             System::GameBoyAdvance => (&self.gba, Layout::GameBoyAdvance, None, None, false),
             System::Lynx => (&self.lynx, Layout::Lynx, None, None, false),
-            System::Gamecom => (&self.gamecom, Layout::Gamecom, None, None, false),
             System::Odyssey => (&self.odyssey, Layout::Gamecom, None, None, false),
             System::Odyssey2 => (&self.odyssey2, Layout::Odyssey2, None, None, false),
             System::Intellivision => (&self.intv, Layout::Gamecom, None, None, false),
@@ -1006,7 +1016,12 @@ impl DesktopOptions {
             System::Atari8Bit => (&self.a8, Layout::Gamecom, None, None, false),
             System::All => (&self.md, Layout::MegaDrive, None, None, false),
             // The layout is borrowed, as in `input_layout`.
-            _ => (&self.plain, Layout::Gamecom, None, None, false),
+            _ => {
+                let mut declared = self.declared.iter();
+                let options = declared.find(|(row, _)| *row == system);
+                let options = options.map_or(&self.plain, |(_, options)| options);
+                (options, Layout::Gamecom, None, None, false)
+            }
         };
         (
             options,
@@ -1249,7 +1264,10 @@ mod tests {
                 top_runtime::launch::gba::gba_option_schema().1,
             ),
             ("Lynx", top_runtime::launch::lynx::lynx_option_schema().1),
-            ("Game.com", crate::launch::gamecom::options().1),
+            (
+                "Game.com",
+                crate::family::options(top_content::Family::Gamecom).1,
+            ),
             (
                 "Odyssey²",
                 top_runtime::launch::odyssey2::odyssey2_option_schema().1,
