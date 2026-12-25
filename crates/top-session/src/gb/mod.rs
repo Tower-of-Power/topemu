@@ -22,7 +22,7 @@ pub use crate::debug::gb::{
     PPU as GB_PPU, ROM as GB_ROM, SM83 as GB_SM83, SRAM as GB_SRAM, VRAM as GB_VRAM,
     WRAM as GB_WRAM, format_gb_banked_address,
 };
-pub use clock::{CartClock, CartSeat};
+pub use clock::{CartClock, CartSeat, CartStart};
 pub(crate) use saves::encode_save;
 pub use saves::{
     GbEepromOrder, GbSaveWrite, gb_eeprom_decode, gb_eeprom_encode, gb_eeprom_interchange,
