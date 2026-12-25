@@ -128,14 +128,14 @@ impl fmt::Display for ReplayLaunchError {
 
 impl std::error::Error for ReplayLaunchError {}
 
-pub(crate) fn replay_law(session: &PceSession) -> Option<ReplayLaw> {
-    Some(ReplayLaw {
+pub(crate) fn replay_law(session: &PceSession) -> ReplayLaw {
+    ReplayLaw {
         core: "pce".into(),
         profile: "exact".into(),
         epoch: session.behaviour_epoch(),
         schema: session.schema_digest(),
         field_cut: 0,
-    })
+    }
 }
 
 fn cd_disc_media(discs: &[([u8; 32], u64)]) -> Vec<Medium> {
@@ -629,7 +629,7 @@ pub fn from_cd_movie(
 /// manifest, and whatever [`from_ld_manifest`] refuses.
 pub fn from_ld_movie(
     movie: &BenchMovie,
-    media: PceLdMedia<'_>,
+    media: &PceLdMedia<'_>,
 ) -> Result<PceSession, ReplayLaunchError> {
     from_ld_manifest(single_seat(movie)?, media)
 }
@@ -724,7 +724,7 @@ pub fn from_cd_manifest(
 /// console that is not the movie's in the end, naming the first difference.
 pub fn from_ld_manifest(
     row: &SeatManifest,
-    media: PceLdMedia<'_>,
+    media: &PceLdMedia<'_>,
 ) -> Result<PceSession, ReplayLaunchError> {
     ld_manifest_with(row, media, PceSession::boot_ld)
 }
@@ -733,7 +733,7 @@ pub fn from_ld_manifest(
 pub(crate) fn from_ld_movie_authored(
     region: top_core::pce::ld::NecPacRegion,
     movie: &BenchMovie,
-    media: PceLdMedia<'_>,
+    media: &PceLdMedia<'_>,
 ) -> Result<PceSession, ReplayLaunchError> {
     let row = single_seat(movie)?;
     ld_manifest_with(row, media, |boot, accessories, instance, video| {
@@ -743,7 +743,7 @@ pub(crate) fn from_ld_movie_authored(
 
 fn ld_manifest_with(
     row: &SeatManifest,
-    media: PceLdMedia<'_>,
+    media: &PceLdMedia<'_>,
     boot_session: impl FnOnce(
         LdBoot<'_>,
         PceAccessories,
@@ -1160,14 +1160,14 @@ mod tests {
         // LD launcher refuses a recording made without video when given an MmiSet.
         let no_video = ld_manifest_stub(false, false);
         assert!(matches!(
-            from_ld_manifest(&no_video, media.clone()),
+            from_ld_manifest(&no_video, &media),
             Err(ReplayLaunchError::Mismatch(Mismatch::Boot(key))) if key == LD_VIDEO
         ));
 
         // LD launcher refuses CD-only rows (no bare LdBootMedia replay without video).
         let cd_row = ld_manifest_stub(true, true);
         assert!(matches!(
-            from_ld_manifest(&cd_row, media.clone()),
+            from_ld_manifest(&cd_row, &media),
             Err(ReplayLaunchError::Unsupported)
         ));
 
@@ -1176,7 +1176,7 @@ mod tests {
         assert!(matches!(
             from_ld_manifest(
                 &ld_row,
-                PceLdMedia {
+                &PceLdMedia {
                     firmware: &firmware,
                     mmi: mega_ld,
                     hucard: None,
@@ -1187,7 +1187,7 @@ mod tests {
 
         // Synthetic zeroed firmware is rejected by identify_nec_pac.
         assert!(matches!(
-            from_ld_manifest(&ld_row, media),
+            from_ld_manifest(&ld_row, &media),
             Err(ReplayLaunchError::Start(PceError::LdFirmwareInvalid))
         ));
     }

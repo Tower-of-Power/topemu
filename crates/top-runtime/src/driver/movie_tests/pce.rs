@@ -595,7 +595,10 @@ fn boot_ld_authored(
     .unwrap()
 }
 
-fn replay_ld(movie: &BenchMovie, media: PceLdMedia<'_>) -> (MovieEvent, SessionState, (bool, u32)) {
+fn replay_ld(
+    movie: &BenchMovie,
+    media: &PceLdMedia<'_>,
+) -> (MovieEvent, SessionState, (bool, u32)) {
     let movie = BenchMovie::decode(&movie.encode().unwrap()).unwrap();
     let clock = VirtualClock::default();
     let session = from_ld_movie_authored(NecPacRegion::Japan, &movie, media).unwrap();
@@ -656,13 +659,13 @@ fn ld_side_swaps_record_replay_and_reject_mutants() {
         mmi: Arc::clone(&mmi),
         hucard: None,
     };
-    assert_eq!(replay_ld(&movie, media.clone()), (REPRODUCED, end, tray));
+    assert_eq!(replay_ld(&movie, &media), (REPRODUCED, end, tray));
 
     // Drop DiscIndex(2) at turn 4: side 1 stays selected instead of empty.
     let dropped = rebuild_cd_movie(&movie, &[0, 1, 2, 3]);
     let mut player = rig(
         &clock,
-        from_ld_movie_authored(NecPacRegion::Japan, &dropped, media.clone()).unwrap(),
+        from_ld_movie_authored(NecPacRegion::Japan, &dropped, &media).unwrap(),
         None,
     );
     player.play(&dropped).unwrap();
@@ -675,7 +678,7 @@ fn ld_side_swaps_record_replay_and_reject_mutants() {
     let reordered = rebuild_cd_movie(&movie, &[1, 0, 2, 3, 4]);
     let mut player = rig(
         &clock,
-        from_ld_movie_authored(NecPacRegion::Japan, &reordered, media).unwrap(),
+        from_ld_movie_authored(NecPacRegion::Japan, &reordered, &media).unwrap(),
         None,
     );
     player.play(&reordered).unwrap();
@@ -716,7 +719,7 @@ fn ld_manifest_binds_slot_hucard_video_and_firmware() {
         from_ld_movie_authored(
             NecPacRegion::Japan,
             &movie,
-            PceLdMedia {
+            &PceLdMedia {
                 firmware: &other_firmware,
                 mmi: Arc::clone(&mmi),
                 hucard: Some(&card),
@@ -729,7 +732,7 @@ fn ld_manifest_binds_slot_hucard_video_and_firmware() {
         from_ld_movie_authored(
             NecPacRegion::Japan,
             &movie,
-            PceLdMedia {
+            &PceLdMedia {
                 firmware: &firmware,
                 mmi: Arc::clone(&mmi),
                 hucard: Some(&other_card),
@@ -747,7 +750,7 @@ fn ld_manifest_binds_slot_hucard_video_and_firmware() {
         from_ld_movie_authored(
             NecPacRegion::Japan,
             &no_video_movie,
-            PceLdMedia {
+            &PceLdMedia {
                 firmware: &firmware,
                 mmi,
                 hucard: None,
