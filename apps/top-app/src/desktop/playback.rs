@@ -238,7 +238,10 @@ mod tests {
     fn the_rewind_line_follows_the_running_game() {
         let config = PlaybackConfig::default();
         let mut status = Status {
-            content_rate: top_host_api::Ratio::new(60, 1),
+            content_rate: Some(top_host_api::Ratio {
+                numerator: 60,
+                denominator: std::num::NonZeroU64::MIN,
+            }),
             rewind_state: RewindState::On,
             rewind_spacing: 2,
             rewind_fields: 200,
