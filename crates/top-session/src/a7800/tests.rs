@@ -43,53 +43,36 @@ fn step(session: &mut A7800Session) {
 }
 
 #[test]
-fn compatibility_movie_replays_through_handoff_and_detected_tia_fields() {
+fn compatibility_handoff_and_detected_tia_fields() {
     use top_core::{a7800::FrameEnd, av::SourceId};
 
-    let launch = || {
-        let board = System::a7800_compatibility_fixture(NonZeroU64::MIN).unwrap();
-        A7800Session::from_system(board, [0; 32])
-    };
-    let mut recorded = launch();
-    recorded.begin_movie().unwrap();
-    step(&mut recorded);
-    let handoff = recorded.system.a7800_boundary().unwrap();
+    let launch = || A7800Session::compatibility_fixture(NonZeroU64::MIN).unwrap();
+    let mut session = launch();
+    step(&mut session);
+    let handoff = session.system.a7800_boundary().unwrap();
     assert_eq!(handoff.reason, FrameEnd::Atari2600HandOff);
     assert!(!handoff.aligned);
-    assert!(recorded.tia_regime());
-    assert_eq!(recorded.av_info().width, 160);
-    assert!(recorded.digests().is_none());
+    assert!(session.tia_regime());
+    assert_eq!(session.av_info().width, 160);
+    assert!(session.digests().is_none());
 
-    recorded
+    session
         .push_event(HostEvent {
-            at: Some(recorded.cut()),
+            at: Some(session.cut()),
             kind: HostEventKind::AtariPause { pressed: true },
         })
         .unwrap();
-    let first = run(&mut recorded);
-    assert_eq!(recorded.native_field().unwrap().source, SourceId::Tia);
-    let second = run(&mut recorded);
-    assert!(recorded.last_field.unwrap().aligned);
+    run(&mut session);
+    assert_eq!(session.native_field().unwrap().source, SourceId::Tia);
+    run(&mut session);
+    assert!(session.last_field.unwrap().aligned);
     assert_eq!(
-        recorded
+        session
             .system
             .a7800_peek(top_core::a7800::BusMaster::Sally, 0x8f)
             & 8,
         0
     );
-
-    let movie = A7800Movie::decode(&recorded.finish_movie().unwrap().encode().unwrap()).unwrap();
-    assert!(movie.restore_start(&mut fixture(|_| {})).is_err());
-    let mut replay = launch();
-    movie.restore_start(&mut replay).unwrap();
-    step(&mut replay);
-    assert_eq!(replay.system.a7800_boundary(), Some(handoff));
-    let mut cursor = 0;
-    movie.replay_due(&mut replay, &mut cursor).unwrap();
-    assert_eq!(cursor, 1);
-    assert_eq!(run(&mut replay), first);
-    assert_eq!(run(&mut replay), second);
-    assert_eq!(recorded.state_hash(), replay.state_hash());
 
     let mut claim = launch();
     claim.qualification.catalogued = true;
@@ -207,47 +190,6 @@ fn file_and_positional_refusals_are_atomic() {
 }
 
 #[test]
-fn movie_keeps_future_inputs_and_same_edge_order() {
-    let mut original = fixture(|config| config.cartridge.controllers[0] = Controller::LightGun);
-    let at = Time::a7800(44);
-    let press = HostEventKind::AtariPause { pressed: true };
-    original.submit_input(at, press.clone()).unwrap();
-    original.begin_movie().unwrap();
-    assert_eq!(
-        original.submit_input(
-            at,
-            HostEventKind::Pad {
-                port: 0,
-                buttons: 1
-            }
-        ),
-        Err(SubmitError::Invalid)
-    );
-    original
-        .submit_input(at, HostEventKind::AtariPause { pressed: false })
-        .unwrap();
-    original
-        .submit_input(
-            at,
-            HostEventKind::Gun {
-                port: 0,
-                secondary: false,
-                input: top_host_api::GunInput::default(),
-            },
-        )
-        .unwrap();
-    let movie = original.finish_movie().unwrap();
-    let movie = A7800Movie::decode(&movie.encode().unwrap()).unwrap();
-    assert_eq!(movie.entries().len(), 2);
-    assert_eq!(movie.entries()[1].ordinal, 1);
-    let mut replay = fixture(|config| config.cartridge.controllers[0] = Controller::LightGun);
-    movie.restore_start(&mut replay).unwrap();
-    movie.replay_due(&mut replay, &mut 0).unwrap();
-    assert_eq!(run(&mut original), run(&mut replay));
-    assert_eq!(original.state_hash(), replay.state_hash());
-}
-
-#[test]
 fn presentation_is_outside_movie_and_state_identity() {
     let mut stock = fixture(|_| {});
     let mut full = fixture(|_| {});
@@ -291,11 +233,10 @@ fn the_artifact_option_is_read_back_and_leaves_the_machine_alone() {
 }
 
 #[test]
-fn a_controller_swap_applies_live_and_replays() {
+fn a_controller_swap_applies_live_and_auto_restores() {
     let mut original = fixture(|_| {});
     let identity = original.replay_identity();
     run(&mut original);
-    original.begin_movie().unwrap();
     original.set_option(A7800_PORT_KEYS[0], "driving").unwrap();
     assert_eq!(original.value(A7800_PORT_KEYS[0]), Some("driving"));
     assert_eq!(original.device(0), Some(769));
@@ -313,16 +254,6 @@ fn a_controller_swap_applies_live_and_replays() {
         )
         .unwrap();
     assert_eq!(original.replay_identity(), identity);
-    let movie = original.finish_movie().unwrap();
-    let movie = A7800Movie::decode(&movie.encode().unwrap()).unwrap();
-    assert_eq!(movie.entries().len(), 2);
-
-    let mut replay = fixture(|_| {});
-    movie.restore_start(&mut replay).unwrap();
-    movie.replay_due(&mut replay, &mut 0).unwrap();
-    assert_eq!(run(&mut original), run(&mut replay));
-    assert_eq!(original.state_hash(), replay.state_hash());
-    assert_eq!(replay.device(0), Some(769));
 
     // "From the game" brings back what the session started with.
     original.set_option(A7800_PORT_KEYS[0], "auto").unwrap();
@@ -636,88 +567,6 @@ fn assert_hsc_retained_write(mut session: A7800Session) {
     assert_eq!(session.system.a7800_hsc_sram().unwrap()[0], 0xff);
     run(&mut session);
     assert!(session.hsc_write().is_none());
-}
-
-#[test]
-fn tier_b_movies_replay_the_same_queued_input_edges() {
-    use top_host_api::TrackballInput;
-
-    let cases = [
-        (
-            [Controller::Snes2Atari, Controller::Trackball],
-            [
-                HostEventKind::Pad {
-                    port: 0,
-                    buttons: 0x0a53,
-                },
-                HostEventKind::Trackball {
-                    port: 1,
-                    input: TrackballInput {
-                        delta: [1, -2],
-                        buttons: 1,
-                    },
-                },
-            ],
-        ),
-        (
-            [Controller::Driving, Controller::Keypad],
-            [
-                HostEventKind::AtariDriving {
-                    port: 0,
-                    steps: -3,
-                    fire: true,
-                },
-                HostEventKind::AtariKeypad {
-                    port: 1,
-                    rows: [1, 2, 4, 7],
-                },
-            ],
-        ),
-        (
-            [Controller::StMouse, Controller::AmigaMouse],
-            [
-                HostEventKind::Mouse {
-                    port: 0,
-                    dx: 38_001,
-                    dy: i32::MIN,
-                    buttons: 1,
-                },
-                HostEventKind::Mouse {
-                    port: 1,
-                    dx: -1,
-                    dy: 1,
-                    buttons: 0,
-                },
-            ],
-        ),
-    ];
-    for (controllers, events) in cases {
-        let config = |config: &mut Config| config.cartridge.controllers = controllers;
-        let mut original = fixture(config);
-        let mut replay = fixture(config);
-        original.begin_movie().unwrap();
-        for event in &events {
-            original
-                .submit_input(Time::a7800(100), event.clone())
-                .unwrap();
-        }
-        let movie = original.finish_movie().unwrap();
-        let movie = A7800Movie::decode(&movie.encode().unwrap()).unwrap();
-        movie.restore_start(&mut replay).unwrap();
-        let mut cursor = 0;
-        movie.replay_due(&mut replay, &mut cursor).unwrap();
-        assert_eq!(
-            movie
-                .entries()
-                .iter()
-                .map(|entry| &entry.event)
-                .collect::<Vec<_>>(),
-            events.iter().collect::<Vec<_>>()
-        );
-        assert_eq!(cursor, events.len());
-        assert_eq!(run(&mut original), run(&mut replay));
-        assert_eq!(original.state_hash(), replay.state_hash());
-    }
 }
 
 #[test]
@@ -1470,22 +1319,6 @@ mod claims {
         }
     }
 
-    fn record() -> (A7800Movie, A7800Sealed) {
-        let mut session = qualified();
-        session.begin_movie().unwrap();
-        session.submit_input(session.cut(), pad(1)).unwrap();
-        for _ in 0..2 {
-            run(&mut session);
-        }
-        session.submit_input(session.cut(), pad(0)).unwrap();
-        run(&mut session);
-        let end = A7800Sealed {
-            cut: session.cut(),
-            state: session.state_hash().unwrap(),
-        };
-        (session.finish_movie().unwrap(), end)
-    }
-
     #[test]
     fn ranked_admits_a_matching_peer_and_only_its_input() {
         let mut session = qualified();
@@ -1548,56 +1381,18 @@ mod claims {
     }
 
     #[test]
-    fn verify_reproduces_a_sealed_movie() {
-        let (movie, end) = record();
+    fn verify_entry_is_refused_until_common_runtime_verify_lands() {
         let mut session = qualified();
-        assert!(
-            session
-                .enter_integrity_claim(IntegrityClaim::Verify, None)
-                .is_err()
-        );
-        session.start_verification(movie, end).unwrap();
-        assert_eq!(session.push_event(event(pad(1))), Err(EventError::Refused));
-        assert_eq!(
-            session.submit_input(session.cut(), pad(1)),
-            Err(SubmitError::Invalid)
-        );
-        assert_eq!(session.begin_movie(), Err(StateError::Refused));
-        for _ in 0..3 {
-            assert_eq!(session.verification_result(), Ok(false));
-            run(&mut session);
-        }
-        assert_eq!(session.verification_result(), Ok(true));
-    }
-
-    #[test]
-    fn verify_rejects_a_foreign_end_and_a_foreign_start() {
-        let (movie, end) = record();
-        let mut session = qualified();
-        let wrong = A7800Sealed {
-            state: session.state_hash().unwrap(),
-            ..end
-        };
-        session.start_verification(movie, wrong).unwrap();
-        for _ in 0..3 {
-            run(&mut session);
-        }
-        assert!(session.verification_result().is_err());
-        assert_eq!(session.active_integrity_claim(), None);
-
-        let mut late = qualified();
-        run(&mut late);
-        late.begin_movie().unwrap();
-        let movie = late.finish_movie().unwrap();
         assert!(matches!(
-            qualified().start_verification(movie, end),
+            session.enter_integrity_claim(IntegrityClaim::Verify, None),
             Err(DebugError::IntegrityOption(_))
         ));
+        assert_eq!(session.active_integrity_claim(), None);
     }
 
     #[test]
     fn each_machine_altering_option_refuses_entry() {
-        let changes: [fn(&mut A7800Session); 5] = [
+        let changes: [fn(&mut A7800Session); 4] = [
             |s| s.qualification.catalogued = false,
             |s| s.qualification.forced_standard = true,
             |s| s.qualification.stock_seed = false,
@@ -1607,7 +1402,6 @@ mod claims {
                     value: 1,
                 }]);
             },
-            |s| s.begin_movie().unwrap(),
         ];
         for change in changes {
             let mut session = qualified();
@@ -1806,24 +1600,6 @@ fn a_saved_state_loads_under_another_set_of_cheats() {
         session.load_bytes(context, &cheated).unwrap();
         assert_eq!(session.state_hash(), hash);
     }
-}
-
-#[test]
-fn a_changed_cheat_set_ends_the_recording() {
-    let mut session = fixture(|_| {});
-    session.begin_movie().unwrap();
-    session.set_cheats(&top_cheats::Patches::new());
-    assert!(session.movie.is_some());
-    session.set_cheats(&ram_cheat(0x27ff, 7));
-    assert!(session.finish_movie().is_none());
-
-    session.begin_movie().unwrap();
-    let movie = session.finish_movie().unwrap();
-    session.set_cheats(&top_cheats::Patches::new());
-    assert_eq!(
-        movie.restore_start(&mut session),
-        Err(StateError::Incompatible)
-    );
 }
 
 /// Builds before live cheats hashed the RAM codes into the prefix.

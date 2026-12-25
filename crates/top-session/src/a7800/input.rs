@@ -206,9 +206,6 @@ impl A7800Session {
         {
             debugger.invalidate_resume();
         }
-        if let Some(movie) = &mut self.movie {
-            movie.record(accepted_at, at, event);
-        }
         Ok(())
     }
 }
@@ -239,54 +236,4 @@ impl PortSet for A7800Session {
                 _ => ControlError::Refused,
             })
     }
-}
-
-/// Whether every recorded input fits the jacks it meets, starting from
-/// `controllers`. An attach changes what the later samples must match.
-pub(super) fn inputs_fit<'a>(
-    mut controllers: [Controller; 2],
-    eeprom: bool,
-    events: impl IntoIterator<Item = &'a HostEventKind>,
-) -> bool {
-    events.into_iter().all(|event| match board_input(event) {
-        Ok(Input::Attach { port, controller }) => {
-            let fits = controller != Controller::AtariVox || (port == 1 && eeprom);
-            if let Some(jack) = controllers.get_mut(usize::from(port)) {
-                *jack = controller;
-            }
-            fits
-        }
-        Ok(input) => validate_device(controllers, input).is_ok(),
-        Err(_) => false,
-    })
-}
-
-fn validate_device(controllers: [Controller; 2], input: Input) -> Result<(), SubmitError> {
-    let valid = match input {
-        Input::Pad { port, .. } => matches!(
-            controllers.get(usize::from(port)),
-            Some(Controller::ProLine | Controller::Joystick | Controller::Snes2Atari)
-        ),
-        Input::Paddles { port, .. } => {
-            controllers.get(usize::from(port)) == Some(&Controller::Paddles)
-        }
-        Input::Gun { port, .. } => {
-            controllers.get(usize::from(port)) == Some(&Controller::LightGun)
-        }
-        Input::Driving { port, .. } => {
-            controllers.get(usize::from(port)) == Some(&Controller::Driving)
-        }
-        Input::Keypad { port, .. } => {
-            controllers.get(usize::from(port)) == Some(&Controller::Keypad)
-        }
-        Input::Trackball { port, .. } => {
-            controllers.get(usize::from(port)) == Some(&Controller::Trackball)
-        }
-        Input::Mouse { port, .. } => matches!(
-            controllers.get(usize::from(port)),
-            Some(Controller::StMouse | Controller::AmigaMouse)
-        ),
-        Input::Switches { .. } | Input::Pause { .. } | Input::Attach { .. } => true,
-    };
-    valid.then_some(()).ok_or(SubmitError::Invalid)
 }

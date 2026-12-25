@@ -8,8 +8,8 @@ use sha2::{Digest, Sha256};
 use top_core::{
     System, Time,
     a7800::{
-        A7800, A7800Ext, A7800TimingProfile, Config, DebugRun, HscMedia, Input, RunError, Stop,
-        bupchip::BupChip, cartridge_battery_key,
+        A7800, A7800Ext, A7800StateExt, A7800TimingProfile, Config, DebugRun, HscMedia, Input,
+        RunError, Stop, bupchip::BupChip, cartridge_battery_key,
     },
     cartridge::a7800::{BoardConfig, Conflicts, Controller, Region, Resolution},
 };
@@ -29,16 +29,14 @@ mod claims;
 pub mod debug;
 mod durable;
 mod input;
-mod movie;
 mod options;
 mod presentation;
 mod state;
 #[cfg(test)]
 mod tests;
 
-pub use claims::{A7800ClaimIdentity, A7800Sealed};
+pub use claims::A7800ClaimIdentity;
 pub use durable::{battery_filename, eeprom_filename, hsc_filename};
-pub use movie::{A7800Movie, MovieEvent};
 pub use options::{
     A7800_PORT_KEYS, ARTIFACT_KEY, CROP_KEY, PALETTE_KEY, RUN_AHEAD_KEY, a7800_controller_choice,
 };
@@ -102,12 +100,45 @@ pub struct ConsoleState {
     pub difficulty_a: [bool; 2],
 }
 
+/// Which cold path built an [`A7800Session`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum A7800ManifestSource {
+    Cartridge,
+    Compat2600 {
+        scheme: top_core::a2600::Scheme,
+        forced_standard: bool,
+    },
+    /// Synthetic test or benchmark fixture (`dma` or `compat`).
+    Fixture {
+        name: &'static [u8],
+        id: [u8; 32],
+    },
+}
+
+/// Cold-boot facts needed to build an ADR-0042 movie manifest row.
+#[derive(Clone, Copy, Debug)]
+pub struct A7800ManifestData<'a> {
+    pub source: A7800ManifestSource,
+    pub config: Config,
+    pub payload: &'a [u8],
+    pub bios: &'a [u8],
+    pub hsc_rom: Option<&'a [u8]>,
+    pub battery: Option<&'a [u8]>,
+    pub hsc: Option<&'a [u8]>,
+    pub eeprom: Option<&'a [u8]>,
+    pub bupchip: Option<([u8; 32], u64)>,
+}
+
 struct Cold {
+    source: A7800ManifestSource,
     config: Config,
-    scheme_2600: Option<top_core::a2600::Scheme>,
     payload: Box<[u8]>,
     bios: Box<[u8]>,
     hsc_rom: Option<Box<[u8]>>,
+    initial_battery: Option<Box<[u8]>>,
+    initial_hsc: Option<Box<[u8]>>,
+    initial_eeprom: Option<Box<[u8]>>,
+    bupchip: Option<([u8; 32], u64)>,
     instance: NonZeroU64,
 }
 
@@ -122,7 +153,6 @@ pub struct A7800Session {
     hsc: Option<durable::HscStore>,
     /// The player was told that a save is detached.
     detach_told: bool,
-    movie: Option<A7800Movie>,
     capture: Capture,
     prediction_capture: Option<Capture>,
     picture: Picture,
@@ -145,7 +175,6 @@ pub struct A7800Session {
     /// Input queued since power-on, which a claim entry must not inherit.
     input_submitted: bool,
     ranked_peer: Option<A7800ClaimIdentity>,
-    verification: Option<Box<claims::Verification>>,
     info: CoreInfo,
 }
 
@@ -254,11 +283,15 @@ impl A7800Session {
             hash.update(music.identity().0);
         }
         let cold = Cold {
+            source: A7800ManifestSource::Cartridge,
             config,
-            scheme_2600: None,
             payload,
             bios: Box::from(bios.unwrap_or_default()),
             hsc_rom: media.hsc.rom.map(Box::from),
+            initial_battery: system.a7800_cartridge_battery().map(Box::from),
+            initial_hsc: system.a7800_hsc_sram().map(Box::from),
+            initial_eeprom: system.a7800_eeprom().map(Box::from),
+            bupchip: media.bupchip.map(top_core::a7800::bupchip::Music::identity),
             instance,
         };
         let mut session = Self::from_system(system, hash.finalize().into());
@@ -295,13 +328,21 @@ impl A7800Session {
         let system =
             System::a7800_power_on_2600_cart(config, scheme, payload, &[bios], instance, eeprom)
                 .map_err(LaunchError::Board)?;
+        let initial_eeprom = system.a7800_eeprom().map(Box::from);
         let mut session = Self::from_system(system, Sha256::digest(payload).into());
         session.cold = Some(Cold {
+            source: A7800ManifestSource::Compat2600 {
+                scheme,
+                forced_standard: settings.forced_standard,
+            },
             config,
-            scheme_2600: Some(scheme),
             payload: payload.into(),
             bios: bios.into(),
             hsc_rom: None,
+            initial_battery: None,
+            initial_hsc: None,
+            initial_eeprom,
+            bupchip: None,
             instance,
         });
         session.qualification = claims::Qualification {
@@ -381,7 +422,6 @@ impl A7800Session {
             eeprom,
             hsc: None,
             detach_told: false,
-            movie: None,
             capture: Capture::new(),
             prediction_capture: None,
             picture: Picture::default(),
@@ -399,7 +439,6 @@ impl A7800Session {
             qualification: claims::Qualification::unqualified(),
             input_submitted: false,
             ranked_peer: None,
-            verification: None,
             info: CoreInfo {
                 name: "Tower of Power Atari 7800".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -413,6 +452,35 @@ impl A7800Session {
     #[must_use]
     pub const fn cut(&self) -> Time {
         self.system.cut()
+    }
+
+    /// The machine's behaviour epoch (ADR-0003 §6.3).
+    #[must_use]
+    pub const fn behaviour_epoch(&self) -> u32 {
+        self.system.behaviour_epoch()
+    }
+
+    /// The machine's state schema digest.
+    #[must_use]
+    pub fn schema_digest(&self) -> u64 {
+        self.system.a7800_schema_digest()
+    }
+
+    /// Cold-boot facts for an ADR-0042 movie manifest row.
+    #[must_use]
+    pub fn manifest_data(&self) -> Option<A7800ManifestData<'_>> {
+        let cold = self.cold.as_ref()?;
+        Some(A7800ManifestData {
+            source: cold.source,
+            config: cold.config,
+            payload: &cold.payload,
+            bios: &cold.bios,
+            hsc_rom: cold.hsc_rom.as_deref(),
+            battery: cold.initial_battery.as_deref(),
+            hsc: cold.initial_hsc.as_deref(),
+            eeprom: cold.initial_eeprom.as_deref(),
+            bupchip: cold.bupchip,
+        })
     }
 
     #[must_use]
@@ -509,7 +577,7 @@ impl A7800Session {
     /// Replace the enabled RAM cheats, which write the console's SRAM at the
     /// start of every field. ROM patches cannot be installed live: they change
     /// the cartridge image, so the launch's own stay and new ones are dropped,
-    /// as are RAM writes outside the SRAM. A changed set ends a recording.
+    /// as are RAM writes outside the SRAM.
     ///
     /// Answers [`top_cheats::Support::NONE`] and changes nothing under an
     /// integrity claim, and for a 2600 cartridge, whose codes name another
@@ -518,7 +586,7 @@ impl A7800Session {
         let compatibility = self
             .cold
             .as_ref()
-            .is_some_and(|cold| cold.scheme_2600.is_some());
+            .is_some_and(|cold| matches!(cold.source, A7800ManifestSource::Compat2600 { .. }));
         if compatibility || self.integrity_gate.check().is_err() {
             return top_cheats::Support::NONE;
         }
@@ -538,7 +606,6 @@ impl A7800Session {
         let patches = top_cheats::Patches::from_patches(installed.chain(writes));
         if patches != self.patches {
             self.patches = patches;
-            self.movie = None;
             self.predicted = None;
             if !self.patches.ram_is_empty() {
                 self.integrity_gate.record_outside_write();
@@ -566,22 +633,21 @@ impl A7800Session {
     }
 
     fn power_cycle(&mut self) -> Result<(), EventError> {
-        if self.movie.is_some() || self.speculative || self.active_integrity_claim().is_some() {
+        if self.speculative || self.active_integrity_claim().is_some() {
             return Err(EventError::Refused);
         }
         let cold = self.cold.as_mut().ok_or(EventError::Unsupported)?;
         let instance = cold.instance.checked_add(1).ok_or(EventError::Refused)?;
-        let system = if let Some(scheme) = cold.scheme_2600 {
-            System::a7800_power_on_2600_cart(
+        let system = match cold.source {
+            A7800ManifestSource::Compat2600 { scheme, .. } => System::a7800_power_on_2600_cart(
                 cold.config,
                 scheme,
                 &cold.payload,
                 &[&cold.bios],
                 instance,
                 self.system.a7800_eeprom(),
-            )
-        } else {
-            System::a7800_power_on_with_saves(
+            ),
+            A7800ManifestSource::Cartridge => System::a7800_power_on_with_saves(
                 cold.config,
                 &cold.payload,
                 &[&cold.bios],
@@ -595,7 +661,10 @@ impl A7800Session {
                     eeprom: self.system.a7800_eeprom(),
                     bupchip: self.system.a7800_bupchip().map(BupChip::music),
                 },
-            )
+            ),
+            A7800ManifestSource::Fixture { .. } => {
+                return Err(EventError::Unsupported);
+            }
         }
         .map_err(|_| EventError::Refused)?;
         cold.instance = instance;
@@ -669,15 +738,15 @@ impl A7800Session {
         let cut = self.cut();
         let debug = self.debug_active();
         // A claim runs confirmed fields only; Verify may also run them as a
-        // replay, and stops at its sealed end.
+        // replay.
         let refused = match self.active_integrity_claim() {
-            None => ctl.phase == ExecutionPhase::Speculative && (self.movie.is_some() || debug),
+            None => ctl.phase == ExecutionPhase::Speculative && debug,
             Some(claim) => {
                 ctl.phase != ExecutionPhase::Retained
                     && !(claim == IntegrityClaim::Verify && ctl.phase == ExecutionPhase::Replay)
             }
         };
-        if refused || self.verification_ended() || !self.feed_verification() {
+        if refused {
             return RunOutcome::Stopped(crate::system::stopped(cut, cut));
         }
         self.speculative |= ctl.phase == ExecutionPhase::Speculative;
@@ -934,8 +1003,62 @@ impl A7800Session {
     /// Refuses invalid fixture state setup.
     pub fn dma_fixture(config: Config, instance: NonZeroU64) -> Result<Self, LaunchError> {
         let system = System::a7800_dma_fixture(config, instance).map_err(LaunchError::Board)?;
-        let mut session = Self::from_system(system, Sha256::digest(b"A780 DMA fixture v1").into());
+        let content_identity: [u8; 32] = Sha256::digest(b"A780 DMA fixture v1").into();
+        let resolved = Config {
+            cartridge: system.a7800_cartridge().configuration(),
+            ..config
+        };
+        let initial_battery = system.a7800_cartridge_battery().map(Box::from);
+        let initial_hsc = system.a7800_hsc_sram().map(Box::from);
+        let initial_eeprom = system.a7800_eeprom().map(Box::from);
+        let mut session = Self::from_system(system, content_identity);
+        session.cold = Some(Cold {
+            source: A7800ManifestSource::Fixture {
+                name: b"dma",
+                id: content_identity,
+            },
+            config: resolved,
+            payload: Box::new([]),
+            bios: Box::new([]),
+            hsc_rom: None,
+            initial_battery,
+            initial_hsc,
+            initial_eeprom,
+            bupchip: None,
+            instance,
+        });
         session.hsc = session.system.a7800_hsc_sram().map(durable::HscStore::new);
+        Ok(session)
+    }
+
+    /// Launch the closed synthetic compatibility-handoff fixture.
+    ///
+    /// # Errors
+    /// Refuses invalid fixture state setup.
+    pub fn compatibility_fixture(instance: NonZeroU64) -> Result<Self, LaunchError> {
+        let system = System::a7800_compatibility_fixture(instance).map_err(LaunchError::Board)?;
+        let content_identity: [u8; 32] = Sha256::digest(b"A780 compatibility fixture v1").into();
+        let config = Config {
+            cartridge: system.a7800_cartridge().configuration(),
+            ..Config::default()
+        };
+        let initial_eeprom = system.a7800_eeprom().map(Box::from);
+        let mut session = Self::from_system(system, content_identity);
+        session.cold = Some(Cold {
+            source: A7800ManifestSource::Fixture {
+                name: b"compat",
+                id: content_identity,
+            },
+            config,
+            payload: Box::new([]),
+            bios: Box::new([]),
+            hsc_rom: None,
+            initial_battery: None,
+            initial_hsc: None,
+            initial_eeprom,
+            bupchip: None,
+            instance,
+        });
         Ok(session)
     }
 }
