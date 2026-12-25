@@ -13,16 +13,11 @@
 //! configuration. The project has granted none, so [`HARDCORE_APPROVALS`] is
 //! empty and every Hardcore entry is refused.
 
-use alloc::boxed::Box;
 use sha2::{Digest, Sha256};
-use top_core::{
-    Time,
-    a7800::{A7800Ext, A7800StateExt, Config},
-};
-use top_host_api::{CoreSession, DebugError, EventError, HostEvent, StateContext};
-use top_state::StateHash;
+use top_core::a7800::{A7800Ext, A7800StateExt, Config};
+use top_host_api::{CoreSession, DebugError, EventError, HostEvent};
 
-use super::{A7800Movie, A7800Session, input};
+use super::A7800Session;
 use crate::IntegrityClaim;
 
 /// One approved Hardcore profile. The table it sits in names the system.
@@ -43,13 +38,6 @@ pub struct A7800ClaimIdentity {
     pub replay: [u8; 32],
     /// SHA-256 over the cold battery, HSC and EEPROM images.
     pub saves: [u8; 32],
-}
-
-/// The end of a recorded run, which a verification must reproduce.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct A7800Sealed {
-    pub cut: Time,
-    pub state: StateHash,
 }
 
 /// Admission facts only construction can see.
@@ -74,12 +62,6 @@ impl Qualification {
     }
 }
 
-pub(super) struct Verification {
-    movie: A7800Movie,
-    cursor: usize,
-    end: A7800Sealed,
-}
-
 const CLAIMED: &str = "Leave the active Atari 7800 claim first.";
 const MEDIA: &str = "An Atari 7800 claim requires catalogued content on stock firmware.";
 const STANDARD: &str =
@@ -87,11 +69,10 @@ const STANDARD: &str =
 const SEED: &str =
     "A non-default power-on seed is machine-altering and refused under Atari 7800 claims.";
 const CHEATS: &str = "Cheats are machine-altering and refused under Atari 7800 claims.";
-const BUSY: &str = "Stop recording, prediction and debugging before entering an Atari 7800 claim.";
+const BUSY: &str = "Stop prediction and debugging before entering an Atari 7800 claim.";
 const APPROVAL: &str = "No Atari 7800 build, title and configuration is approved for Hardcore.";
 const PEER: &str = "An Atari 7800 Ranked claim requires a peer with identical cold inputs.";
-const VERIFY: &str = "Atari 7800 Verify replays a sealed movie; use start_verification.";
-const MOVIE: &str = "The movie does not start at this Atari 7800 cold boot.";
+const VERIFY: &str = "Atari 7800 Verify replays a movie through the common runtime.";
 
 impl A7800Session {
     #[must_use]
@@ -130,11 +111,7 @@ impl A7800Session {
             SEED
         } else if !self.patches.is_empty() {
             CHEATS
-        } else if self.movie.is_some()
-            || self.speculative
-            || self.debug_active()
-            || self.has_debug_freezes()
-        {
+        } else if self.speculative || self.debug_active() || self.has_debug_freezes() {
             BUSY
         } else if self.integrity_gate.is_tainted(self.cut().edge) || self.input_submitted {
             return Err(DebugError::IntegrityRequiresColdBoot);
@@ -212,110 +189,8 @@ impl A7800Session {
         self.push_event(event)
     }
 
-    /// Start a `Verify` claim. The session feeds itself the movie's input as
-    /// the host runs it; poll [`Self::verification_result`].
-    ///
-    /// # Errors
-    /// Refuses what a claim entry refuses and a movie that does not start at
-    /// this session's cold boot. A verifying session never writes a save store.
-    pub fn start_verification(
-        &mut self,
-        movie: A7800Movie,
-        end: A7800Sealed,
-    ) -> Result<(), DebugError> {
-        self.check_claim_entry()?;
-        let cold = self
-            .save_bytes(StateContext::File)
-            .map_err(|_| DebugError::Refused)?;
-        // A cold boot: the jacks hold what was fitted at power-on.
-        let fits = input::inputs_fit(
-            self.system.a7800_controllers(),
-            self.system.a7800_eeprom().is_some(),
-            movie.entries().iter().map(|entry| &entry.event),
-        );
-        if movie.identity != self.replay_identity()
-            || movie.start_cut != self.cut()
-            || movie.start != cold
-            || !fits
-        {
-            return Err(DebugError::IntegrityOption(MOVIE));
-        }
-        if let Some(battery) = &mut self.battery {
-            battery.detached = true;
-        }
-        if let Some(store) = &mut self.eeprom {
-            store.detached = true;
-        }
-        self.detach_hsc();
-        self.verification = Some(Box::new(Verification {
-            movie,
-            cursor: 0,
-            end,
-        }));
-        self.start_claim(IntegrityClaim::Verify);
-        Ok(())
-    }
-
-    /// Submit the movie input accepted at the current cut. `false` ends the
-    /// claim: the run skipped a recorded cut or passed the sealed end.
-    pub(super) fn feed_verification(&mut self) -> bool {
-        let Some(mut verification) = self.verification.take() else {
-            return true;
-        };
-        let now = self.cut().edge;
-        let mut on_course = now <= verification.end.cut.edge;
-        while on_course
-            && let Some(entry) = verification.movie.entries().get(verification.cursor)
-            && entry.accepted_at.edge <= now
-        {
-            on_course = entry.accepted_at.edge == now
-                && input::board_input(&entry.event)
-                    .and_then(|input| self.system.a7800_submit_input(entry.at, input))
-                    .is_ok();
-            verification.cursor += 1;
-        }
-        if on_course {
-            self.verification = Some(verification);
-        } else {
-            self.leave_integrity_claim();
-        }
-        on_course
-    }
-
-    /// Whether the sealed end has been reached, so no further field may run.
-    pub(super) fn verification_ended(&self) -> bool {
-        self.verification
-            .as_ref()
-            .is_some_and(|run| self.cut().edge >= run.end.cut.edge)
-    }
-
-    /// `Ok(false)` while the replay runs, `Ok(true)` once it reproduced the
-    /// sealed end.
-    ///
-    /// # Errors
-    /// Reports and ends a failed verification.
-    pub fn verification_result(&mut self) -> Result<bool, DebugError> {
-        if !self.feed_verification() {
-            return Err(DebugError::Refused);
-        }
-        let Some(run) = &self.verification else {
-            return Err(DebugError::Refused);
-        };
-        let (end, complete) = (run.end, run.cursor == run.movie.entries().len());
-        if self.cut() != end.cut {
-            return Ok(false);
-        }
-        if complete && self.state_hash().ok() == Some(end.state) {
-            Ok(true)
-        } else {
-            self.leave_integrity_claim();
-            Err(DebugError::Refused)
-        }
-    }
-
     /// End the claim. A new one needs a new cold boot.
     pub fn leave_integrity_claim(&mut self) {
-        self.verification = None;
         self.ranked_peer = None;
         self.integrity_gate.leave();
     }

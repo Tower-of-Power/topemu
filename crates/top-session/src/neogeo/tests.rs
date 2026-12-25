@@ -1030,3 +1030,49 @@ fn a_clock_event_is_admitted_recorded_and_replayed() {
         );
     }
 }
+
+#[test]
+fn pal_aes_session_reports_320x256_pal_and_exact_rational_rate() {
+    let pal_sys = System::neogeo_boot_with_tv(
+        Board::Aes,
+        TvStandard::Pal,
+        synthetic_firmware_exec(Board::Aes),
+        Some(synthetic_cartridge()),
+        &CabinetBoot::default(),
+        &CardBoot::default(),
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let mut pal = NeoGeoSession::from_neogeo_system(pal_sys);
+    assert_eq!(pal.tv_standard(), TvStandard::Pal);
+    assert_eq!(pal.field_ticks(), 7_667_712_000);
+    assert_eq!(pal.field_rate(), (8_055_943, 159_744));
+
+    let av = pal.av_info();
+    assert_eq!((av.width, av.height), (320, 256));
+    assert_eq!(av.fps, ratio(8_055_943, 159_744));
+    assert_eq!(av.sample_rate, ratio(48_000, 1));
+    assert_eq!(pal.grid().output_pair(), 8_055_943);
+
+    assert_eq!(run_one_field(&mut pal).0, RunOutcome::FrameDone);
+    assert_eq!(pal.cut().edge, 7_667_712_000);
+    let frame = pal.retained_picture().unwrap();
+    assert_eq!((frame.width, frame.height), (320, 256));
+    assert_eq!(frame.pixels.len(), 320 * 256 * 4);
+    assert_eq!(frame.field.unwrap().standard, VideoStandard::Pal);
+
+    // NTSC AES session stays unchanged at 320x224 and 8_055_943 / 135_168 Hz.
+    let ntsc_sys = System::neogeo_boot(
+        Board::Aes,
+        synthetic_firmware_exec(Board::Aes),
+        Some(synthetic_cartridge()),
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let ntsc = NeoGeoSession::from_neogeo_system(ntsc_sys);
+    let ntsc_av = ntsc.av_info();
+    assert_eq!((ntsc_av.width, ntsc_av.height), (320, 224));
+    assert_eq!(ntsc_av.fps, ratio(8_055_943, 135_168));
+    assert_eq!(ntsc_av.sample_rate, ratio(48_000, 1));
+    assert_eq!(ntsc.grid().output_pair(), pal.grid().output_pair());
+}

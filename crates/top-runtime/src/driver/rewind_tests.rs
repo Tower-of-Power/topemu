@@ -261,3 +261,45 @@ fn a_game_boy_keeps_every_field_however_slow_the_clock() {
     assert_eq!(driver.status.rewind_spacing, 1);
     assert_eq!(driver.status.rewind_storage.0, 245);
 }
+
+/// The old cuts of a history that is short of memory are four fields apart.
+/// The picture then moves less often, and not faster.
+#[test]
+fn a_held_rewind_keeps_its_speed_over_joined_cuts() {
+    let clock = VirtualClock::default();
+    let wide = PlaybackConfig::default();
+    let mut driver = driver(&clock, wide);
+    for _ in 0..200 {
+        driver.command(Command::RunField).unwrap();
+        // The worker joins the records in its own time.
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let fields = driver.status.rewind_fields;
+    let narrow = PlaybackConfig {
+        rewind_bytes: driver.status.rewind_storage.1 - 1,
+        ..wide
+    };
+    driver.command(Command::SetPlayback(narrow)).unwrap();
+    assert_eq!(driver.status.rewind_fields, fields, "a shorter history");
+
+    // Nobody reads the events.
+    driver.io.outbox.closer().close();
+    driver.command(Command::RewindHold(true)).unwrap();
+    let mut steps = Vec::new();
+    while driver.status.rewind_fields != 0 {
+        let now = clock.now();
+        let before = driver.status.rewind_fields;
+        driver.rewind_tick(now);
+        assert!(driver.status.rewinding, "stopped {before} fields back");
+        let step = before - driver.status.rewind_fields;
+        let due = driver.status.deadline.unwrap();
+        assert_eq!(
+            due.checked_sub(now).unwrap(),
+            driver.field_period * u32::try_from(step).unwrap()
+        );
+        clock.wait_until(due);
+        steps.push(step);
+    }
+    assert!(steps[..120].iter().all(|&step| step == 1));
+    assert!(steps.contains(&4), "no joined cut");
+}

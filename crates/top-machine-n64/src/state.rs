@@ -343,7 +343,7 @@ macro_rules! instances {
             *b"N6CT",
             1_u16
         );
-        $visit!(pak_one, PakState, [8, 1, 1, 0], *b"N6PK", 1_u16);
+        $visit!(pak_one, PakState, [8, 1, 1, 0], *b"N6PK", 2_u16);
         $visit!(
             controller_two,
             Option<Controller>,
@@ -351,7 +351,7 @@ macro_rules! instances {
             *b"N6CT",
             1_u16
         );
-        $visit!(pak_two, PakState, [8, 2, 1, 0], *b"N6PK", 1_u16);
+        $visit!(pak_two, PakState, [8, 2, 1, 0], *b"N6PK", 2_u16);
         $visit!(
             controller_three,
             Option<Controller>,
@@ -359,7 +359,7 @@ macro_rules! instances {
             *b"N6CT",
             1_u16
         );
-        $visit!(pak_three, PakState, [8, 3, 1, 0], *b"N6PK", 1_u16);
+        $visit!(pak_three, PakState, [8, 3, 1, 0], *b"N6PK", 2_u16);
         $visit!(
             controller_four,
             Option<Controller>,
@@ -367,7 +367,7 @@ macro_rules! instances {
             *b"N6CT",
             1_u16
         );
-        $visit!(pak_four, PakState, [8, 4, 1, 0], *b"N6PK", 1_u16);
+        $visit!(pak_four, PakState, [8, 4, 1, 0], *b"N6PK", 2_u16);
     };
 }
 

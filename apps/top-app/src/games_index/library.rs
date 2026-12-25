@@ -7,6 +7,7 @@ use std::{
 use serde::{Deserialize, de::DeserializeOwned};
 use top_ui::game_list::{
     Compat, Compatibility, DatabaseGame, DatabaseHack, GameCheat, GameMedia, GameTrack, MediaFile,
+    NameRegion, RegionName,
 };
 
 use super::{
@@ -26,11 +27,38 @@ fn sha1_key(value: &str) -> Option<[u8; 20]> {
     Some(sha1)
 }
 
+/// One regional name (ADR-0066 rule N1). Where it was read is not shown.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct NameWire {
+    region: String,
+    name: String,
+}
+
+/// The names of the regions this build knows, the first one of each.
+fn clean_names(names: &[NameWire]) -> Vec<RegionName> {
+    let mut out: Vec<RegionName> = Vec::new();
+    for wire in names {
+        let name = wire.name.trim();
+        if let Some(region) = NameRegion::from_key(&wire.region)
+            && !name.is_empty()
+            && out.iter().all(|known| known.region != region)
+        {
+            out.push(RegionName {
+                region,
+                name: name.to_owned(),
+            });
+        }
+    }
+    out
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct CompatibilityWire {
     state: String,
     title: Option<String>,
+    names: Vec<NameWire>,
     tested_by: Vec<String>,
     updated_at: Option<String>,
     human_build: Option<String>,
@@ -222,6 +250,7 @@ pub(crate) fn library_records(cache: &Cache, system: &str) -> Records {
             .map(str::trim)
             .filter(|title| !title.is_empty())
             .map(str::to_owned);
+        record.names = clean_names(&wire.names);
         record.compatibility = Some(wire.into());
     }
     for (sha1, entries) in get_index::<Vec<Entry<Media>>>(cache, "index/media", system) {
@@ -384,5 +413,51 @@ mod tests {
             assert_eq!(compat.state, Compat::Untested);
             assert!(compat.issues.is_none());
         }
+    }
+
+    /// ADR-0066 step 11: the field is additive, so the version stays 1.
+    #[test]
+    fn regional_names_are_read_and_a_reader_without_them_ignores_them() {
+        let hash = "a".repeat(40);
+        let file = |version: u32, game: serde_json::Value| {
+            let games = json!({"schema_version":version,"system":"odyssey2","games":{&hash:game}});
+            serde_json::to_vec(&games).unwrap()
+        };
+        let entry = json!({
+            "state": "playable", "title": "Synthetic", "issue_number": 7,
+            "names": [
+                {"region":"brazil","name":" Nome Um ","source":"Box"},
+                {"region":"france","name":"Nom Deux","source":"Box"},
+                {"region":"usa","name":"  ","source":"Box"},
+                {"region":"brazil","name":"Second","source":"Box"},
+                {"region":"future","name":"Unknown","source":"Box"}
+            ]
+        });
+        let bytes = file(1, entry.clone());
+
+        let dir = tempfile::tempdir().unwrap();
+        cache_file(dir.path(), &format!("{ROOT}compat/odyssey2.json"), &bytes);
+        let cache = Cache::new(dir.path().into(), Arc::new(AtomicBool::new(false)));
+        let records = library_records(&cache, "odyssey2");
+        let record = &records[&[0xaa; 20]];
+        assert_eq!(record.title.as_deref(), Some("Synthetic"));
+        let names: Vec<_> = record
+            .names
+            .iter()
+            .map(|name| (name.region, name.name.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                (NameRegion::Brazil, "Nome Um"),
+                (NameRegion::France, "Nom Deux")
+            ]
+        );
+
+        // The hack browser's reader has no such field, as every reader had
+        // before it. It reads the record and refuses only another version.
+        let old = crate::games_index::compat::parse(&bytes, "odyssey2").unwrap();
+        assert_eq!(old[&hash].title, "Synthetic");
+        assert!(crate::games_index::compat::parse(&file(2, entry), "odyssey2").is_err());
     }
 }

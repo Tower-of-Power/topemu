@@ -212,3 +212,86 @@ fn inputs_and_reset_at_a_cut() {
     assert_eq!(machine.board().memory.inputs, inputs);
     assert_eq!(machine.board().cpu.registers().pc, 0x1020);
 }
+
+/// Saving between the MMU0 write and the following one-byte instruction
+/// preserves the pending internal-ROM prefetch across slot, file and
+/// positional reloads (issue #4345).
+#[test]
+fn mmu0_prefetch_survives_savestate_round_trip() {
+    // Internal 1020h: MOV 24h, #7; SETC; HALT.
+    let program = [set(0x24, 7).as_slice(), &[0xfc, 0xf1]].concat();
+    let mut images = media(&program, &[]);
+    let mut system_rom = vec![0u8; 0x4_0000];
+    // External page 7 at 1023h: CLRC; at 1024h: MOV R1, #55h; HALT.
+    system_rom[7 * 0x2000 + 0x1023..][..4].copy_from_slice(&[0xfa, 0xc1, 0x55, 0xf1]);
+    images.system_rom = system_rom.into();
+
+    let cut = WARM_UP + 1;
+    let end = WARM_UP + 10_000;
+
+    let mut whole = power_on(images.clone());
+    run_to(&mut whole, end);
+    let expected = hash(&mut whole);
+    assert!(!whole.machine().board().memory.registers.mmu.boot_prefetch);
+    assert_ne!(
+        whole.machine().board().cpu.registers().ps1 & top_sm85::flag::C,
+        0
+    );
+    assert_eq!(whole.machine().board().memory.ram.bytes()[1], 0x55);
+
+    let mut system = power_on(images.clone());
+    run_to(&mut system, cut);
+    assert!(system.machine().board().memory.registers.mmu.external_boot);
+    assert!(system.machine().board().memory.registers.mmu.boot_prefetch);
+    assert_eq!(system.machine().board().cpu.registers().pc, 0x1023);
+
+    let mut slot: Slot<Machine> = system.slot();
+    system.save(&mut slot).unwrap();
+    let mut scratch = system.state_scratch();
+    let (bytes, entries) = system.gamecom_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; bytes];
+    let length = system
+        .gamecom_save_file(&mut file, &mut scratch, &[])
+        .unwrap();
+    let mut image = vec![0; system.gamecom_positional_len()];
+    system.gamecom_encode(&mut image, &mut scratch).unwrap();
+
+    // Slot reload.
+    system.load(&mut slot).unwrap();
+    assert!(system.machine().board().memory.registers.mmu.boot_prefetch);
+    run_to(&mut system, end);
+    assert_eq!(hash(&mut system), expected);
+
+    // File reload (exercises GCMC v2 and schemas/gamecom.lock).
+    let mut from_file = power_on(images.clone());
+    let mut directory = Directory::new(entries);
+    from_file
+        .gamecom_load_file(&file[..length], &mut scratch, &mut directory)
+        .unwrap();
+    assert!(
+        from_file
+            .machine()
+            .board()
+            .memory
+            .registers
+            .mmu
+            .boot_prefetch
+    );
+    run_to(&mut from_file, end);
+    assert_eq!(hash(&mut from_file), expected);
+
+    // Positional image reload.
+    let mut from_image = power_on(images);
+    from_image.gamecom_decode(&image, &mut scratch).unwrap();
+    assert!(
+        from_image
+            .machine()
+            .board()
+            .memory
+            .registers
+            .mmu
+            .boot_prefetch
+    );
+    run_to(&mut from_image, end);
+    assert_eq!(hash(&mut from_image), expected);
+}

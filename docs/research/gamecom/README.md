@@ -72,7 +72,7 @@ ports, and it has an external address bus with chip-enable lines for ROM, flash 
 | Address space | 64 KiB. Register file `0000h..007Fh`; RAM follows; ROM area starts at `1000h`. |
 | Data types | Bit, 4-bit BCD, byte, word. Word data in the register file must be at an even address. |
 | Instructions | 67 mnemonics in 7 groups (the text says 68, the table totals 67). |
-| Addressing modes | 23: `r`, `rr`, `@r`, `(r)+`, `-(r)`, `@rr`, `(rr)+`, `-(rr)`, `n(r)`, `nn(rr)`, `R`, `RR`, `p` (ports `0010h..0017h`), `DA`, `DAs` (`1000h..1FFFh`), `DAp` (`FF00h..FFFFh`), `@nn(r)`, `@DA`, `RA` (PC-128..PC+127), `b`, `IM`, `IML`, implied. |
+| Addressing modes | 23: `r`, `rr`, `@r`, `(r)+`, `-(r)`, `@rr`, `(rr)+`, `-(rr)`, `n(r)`, `nn(rr)`, `R`, `RR`, `p` (ports `0010h..0017h`), `DA`, `DAs` (`1000h..1FFFh`), `DAp` (`FF00h..FFFFh`), `@nn(r)`, `@DA`, `RA` (PC-128..PC+127), `b`, `IM`, `IML`, implied. Whether `n(r)` wraps to `0000h..00FFh` (`official` \[11] pp. 9, 54) or may reach `0100h..01FEh` (`single-source (MAME)`) is recorded in U-4423 (issue #4347). |
 | Non-maskable | Two sources on the family parts: watchdog and illegal-instruction trap. |
 | Reset state | R0..R15, SP, PS0 and PS1 (except I) undefined. I = 0. IE0 and IE1 cleared. Peripherals stopped. |
 | Standby | HALT and STOP instructions. |

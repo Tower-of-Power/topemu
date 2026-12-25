@@ -37,7 +37,7 @@ use std::{
 use top_i18n::t;
 use top_platform_sdl::{Window, choose_rom};
 use top_runtime::{
-    Command, CommandError, Event, Reply, atomic_replace,
+    Command, CommandError, Event, Reply,
     input::{self, Control, ControlChange, InputProvider, TrackballInput},
 };
 use top_ui::shell::{
@@ -775,7 +775,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 (Some(Pending::Save(slot)), Ok(Reply::State(bytes))) => {
                     let path = running.slot_path(slot);
                     match fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))
-                        .and_then(|()| atomic_replace(&path, &bytes))
+                        .and_then(|()| top_runtime::slot::write(&path, &bytes))
                         .and_then(|()| slots::Slot::read(&path))
                     {
                         Ok(image) => {
