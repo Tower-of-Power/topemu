@@ -516,3 +516,16 @@ library-cheats-help = Schalte Cheats beim Spielen über Ansicht und dann Cheats 
 library-badge-sgb-enhanced = SGB Enhanced
 # Context: Library row accessible description appended for an SGB Enhanced cartridge. Read by screen readers only.
 library-row-sgb-enhanced = Super-Game-Boy-erweitert.
+
+## Media attached to a game (ADR-0066): cartridges in other slots.
+
+# Context: Game details, Details tab: heading over one menu for each further slot of the console. Room: ~24 characters.
+library-attached = Angeschlossen
+# Context: Game details, Attached menu: the slot is empty. Room: ~24 characters.
+library-attached-nothing = Nichts
+# Context: Game details, Attached menu, last entry: opens a file dialog. Room: ~24 characters.
+library-attached-file = Datei wählen…
+# Context: Game details, help under the Attached menus. Room: two lines.
+library-attached-help = Änderungen gelten ab dem nächsten Start des Spiels.
+# Context: Game details, Attached menu: the stored setting of this slot cannot be read. Room: ~24 characters.
+library-attached-unknown = Unlesbare Einstellung

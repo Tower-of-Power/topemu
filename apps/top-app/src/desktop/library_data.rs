@@ -16,7 +16,7 @@ use std::{
 };
 
 use top_content::Family;
-use top_runtime::{config::Config, input::InputProvider};
+use top_runtime::{attachment::Attachment, config::Config, input::InputProvider};
 use top_ui::{
     game_list::{CartridgeHashes, DatabaseGame, GameId},
     settings::DataFolder,
@@ -408,9 +408,14 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             Vec::new()
         };
         let mut paired_hash = false;
+        // The rows that show a name from a hash: the game with something
+        // attached, and the file that is attached.
+        let attached = Attachment::keys(&self.config.settings);
         let hashes_changed = self.library_data.drain_hashes(&visible, |id, local| {
             library.set_cartridge_hashes(id, local.hashes, local.has_saves);
-            paired_hash |= crate::pairing::Mode1::exists(&self.config.settings, &local.save_key);
+            let settings = &self.config.settings;
+            paired_hash |= crate::pairing::Mode1::exists(settings, &local.save_key)
+                || attached.contains(&*local.save_key);
         });
         if paired_hash {
             self.publish_library();
