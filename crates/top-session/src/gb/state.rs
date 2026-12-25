@@ -226,12 +226,11 @@ impl GbSession {
             return false;
         }
         if let Some(history) = &mut self.rewind {
-            history.forget();
             history.set_limits(byte_limit, fields);
         } else {
             self.rewind = Some(History::new(&self.system, byte_limit, fields));
+            self.barcode_rewind.clear();
         }
-        self.barcode_rewind.clear();
         true
     }
 

@@ -67,6 +67,7 @@ struct Outcome {
     activity: RewindActivity,
     peak_bytes: usize,
     limited: bool,
+    rewind: RewindState,
     packets: usize,
     pictures: crate::PictureActivity,
 }
@@ -166,6 +167,7 @@ fn play(case: &Case, seconds: u32, warm: usize, fields: usize) -> Outcome {
     out.state = super::tests::positional_bytes(driver.session.core());
     out.activity = driver.status.rewind_activity;
     out.limited = driver.status.rewind_memory_limited;
+    out.rewind = driver.status.rewind_state;
     out.pictures = driver.status.pictures;
     let accounts: Vec<_> = accounts.try_iter().collect();
     assert_eq!(accounts.len(), warm + fields);
@@ -217,7 +219,7 @@ fn a_full_history_changes_nothing_in_the_game_and_accounts_for_every_capture() {
     let [off, on, slow, small] = &outcomes;
     assert_eq!(off.activity, RewindActivity::default());
     assert_eq!(off.peak_bytes, 0);
-    for (case, outcome) in CASES.iter().zip(&outcomes).skip(1) {
+    for (case, outcome) in CASES.iter().zip(&outcomes).skip(1).take(2) {
         let name = case.name;
         assert_same_game(off, outcome, name);
         let seen = outcome.activity;
@@ -234,7 +236,10 @@ fn a_full_history_changes_nothing_in_the_game_and_accounts_for_every_capture() {
         assert!(outcome.pictures.displaced > 0, "{name}");
     }
     assert!(!on.limited && !slow.limited);
-    assert!(small.limited && small.peak_bytes <= SMALL_LIMIT);
+    // The small limit holds less than one second, so rewind gives up.
+    assert_same_game(off, small, "small byte limit");
+    assert_eq!(small.rewind, RewindState::StoppedForMemory);
+    assert!(small.peak_bytes > 0 && small.peak_bytes <= SMALL_LIMIT);
     assert!(slow.activity.skipped > 0, "{}", slow.activity);
 }
 
