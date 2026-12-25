@@ -64,7 +64,7 @@ impl GbaLinkSession {
         self.system
             .load_gba_link_slot(&mut checkpoint.slot)
             .map_err(positional_error)?;
-        self.after_restore();
+        self.after_restore(true);
         self.capture.video.clone_from(&checkpoint.video);
         Ok(())
     }
@@ -128,14 +128,17 @@ impl GbaLinkSession {
                 return Err(StateError::Unsupported);
             }
         }
-        self.after_restore();
+        self.after_restore(true);
         Ok(())
     }
 
-    fn after_restore(&mut self) {
+    fn after_restore(&mut self, detach: bool) {
         self.capture = Capture::new(self.seats.len(), None);
         self.confirmed = None;
-        self.saves_detached = true;
+        self.retained_cut = None;
+        if detach {
+            self.saves_detached = true;
+        }
     }
 
     pub fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
@@ -195,7 +198,10 @@ impl GbaLinkSession {
         self.allow_external_load()?;
         let history = self.history.as_mut().ok_or(StateError::Unsupported)?;
         let video = history.rewind(&mut self.system, fields)?;
-        self.after_restore();
+        self.after_restore(false);
+        if !self.saves_detached {
+            self.retained_cut = Some(self.cut());
+        }
         if let Some(video) = video {
             self.capture.video.clone_from(&video);
         }

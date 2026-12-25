@@ -654,6 +654,81 @@ fn assert_hsc_retained_write(mut session: A7800Session) {
 }
 
 #[test]
+fn rewind_keeps_hsc_attached_and_writes_restored_and_second_save() {
+    use crate::WriteAck;
+    use top_core::cartridge::a7800::Expansion;
+
+    let mut session = fixture(|config| config.cartridge.expansion = Expansion::HighScore);
+    let mut battery = session.system.a7800_hsc_sram().unwrap().to_vec();
+    let flush = |session: &mut A7800Session, battery: &mut Vec<u8>| {
+        if let Some((write, base)) = session.hsc_write() {
+            let mut image = base.to_vec();
+            for page in write.pages() {
+                image[page.offset..page.offset + page.bytes.len()].copy_from_slice(&page.bytes);
+            }
+            let id = write.id();
+            *battery = image;
+            assert!(session.acknowledge_hsc(id, WriteAck::Complete));
+        }
+    };
+
+    assert!(session.configure_rewind(4 * 1024 * 1024, 8));
+    assert!(session.capture_rewind().unwrap().is_some());
+    run(&mut session);
+    assert!(session.capture_rewind().unwrap().is_some());
+    flush(&mut session, &mut battery);
+    assert_eq!(battery[0], 0x42);
+    let saved_file = session.save_bytes(StateContext::File).unwrap();
+
+    session.rewind(1).unwrap();
+    assert!(session.take_save_notice().is_none());
+    flush(&mut session, &mut battery);
+    assert_eq!(battery[0], 0xff);
+
+    run(&mut session);
+    flush(&mut session, &mut battery);
+    assert_eq!(battery[0], 0x42);
+
+    // Rewind back to the blank baseline, then load the divergent File state.
+    session.rewind(1).unwrap();
+    flush(&mut session, &mut battery);
+    assert_eq!(battery[0], 0xff);
+    session.load_bytes(StateContext::File, &saved_file).unwrap();
+    assert!(session.take_save_notice().is_some());
+    assert!(session.take_save_notice().is_none());
+    assert!(session.hsc_write().is_none());
+    assert_eq!(battery[0], 0xff);
+}
+
+#[test]
+fn rewind_with_in_flight_hsc_offer_writes_restored_image_next() {
+    use crate::WriteAck;
+    use top_core::cartridge::a7800::Expansion;
+
+    let mut session = fixture(|config| config.cartridge.expansion = Expansion::HighScore);
+    assert!(session.configure_rewind(4 * 1024 * 1024, 8));
+    assert!(session.capture_rewind().unwrap().is_some());
+    run(&mut session);
+    let flight_id = session.hsc_write().unwrap().0.id();
+
+    // Rewind while the future HSC offer is in flight, then acknowledge it.
+    session.rewind(1).unwrap();
+    assert!(session.take_save_notice().is_none());
+    assert!(session.acknowledge_hsc(flight_id, WriteAck::Complete));
+
+    // Next offer replaces the completed future write with the restored blank image.
+    let (write, base) = session.hsc_write().unwrap();
+    let mut image = base.to_vec();
+    for page in write.pages() {
+        image[page.offset..page.offset + page.bytes.len()].copy_from_slice(&page.bytes);
+    }
+    let restored_id = write.id();
+    assert_eq!(image[0], 0xff);
+    assert!(session.acknowledge_hsc(restored_id, WriteAck::Complete));
+    assert!(session.hsc_write().is_none());
+}
+
+#[test]
 fn debugger_physical_edit_undo_redo_and_freeze_are_journaled() {
     use super::debug::mutation::{BASE_RAM, RIOT_RAM};
     use top_host_api::{DebugError, MutationOrigin};
