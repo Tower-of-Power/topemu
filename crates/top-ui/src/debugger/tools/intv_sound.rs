@@ -290,8 +290,9 @@ mod tests {
         let ctx = Context::default();
         let view = sample_view();
         for snapshot in [None, Some(&view)] {
-            let output = ctx.run_ui(RawInput::default(), |ui| show(ui, snapshot));
+            let mut output = ctx.run_ui(RawInput::default(), |ui| show(ui, snapshot));
             assert!(!output.shapes.is_empty());
+            output.textures_delta.clear();
         }
     }
 
