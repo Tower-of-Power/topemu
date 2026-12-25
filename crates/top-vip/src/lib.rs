@@ -148,7 +148,10 @@ extern crate alloc;
 
 use top_state::{MemBlock, MemClass, MemId, pod_struct};
 
+use origin::{Trace, Traced, Tracer, Untraced};
+
 mod draw;
+pub mod origin;
 #[cfg(test)]
 mod tests;
 
@@ -1124,7 +1127,17 @@ impl Vip {
     /// Run the chip for `clocks` clocks: the frame sequence, the drawing
     /// pass and the scan-out, which hands each column shown to `emit`. The
     /// result does not depend on how a run is split.
-    pub fn run(&mut self, mut clocks: u32, mut emit: impl FnMut(&Column)) {
+    pub fn run(&mut self, clocks: u32, emit: impl FnMut(&Column)) {
+        self.run_with(clocks, &mut Untraced(emit));
+    }
+
+    /// As [`Self::run`], and tells `tracer` what drew each dot ([`origin`]).
+    /// The chip ends in the same state.
+    pub fn run_traced(&mut self, clocks: u32, tracer: &mut (impl Tracer + ?Sized)) {
+        self.run_with(clocks, &mut Traced(tracer));
+    }
+
+    fn run_with(&mut self, mut clocks: u32, trace: &mut impl Trace) {
         while clocks != 0 {
             let (at, edge) = next_edge(self.state.phase);
             let slice = clocks.min(self.clocks_to_event());
@@ -1133,21 +1146,21 @@ impl Vip {
             if self.state.drawing_busy {
                 self.state.block_clocks += slice;
                 if self.state.block_clocks == BLOCK_CLOCKS {
-                    self.end_block();
+                    self.end_block(trace);
                 }
             }
             if self.state.phase == at {
                 self.state.phase = at % FRAME_CLOCKS;
-                self.edge(edge);
+                self.edge(edge, trace);
             }
             if self.state.column < WIDTH && self.state.phase == self.column_due() {
-                emit(&self.scan_column());
+                trace.column(&self.scan_column());
             }
         }
     }
 
     /// Apply an edge of the frame sequence (behaviours 1 and 2).
-    fn edge(&mut self, edge: Edge) {
+    fn edge(&mut self, edge: Edge, trace: &mut impl Trace) {
         let st = &mut self.state;
         let [left, right] = st.cta.to_le_bytes();
         match edge {
@@ -1159,7 +1172,7 @@ impl Vip {
                 }
                 if st.frame == 0 {
                     st.frame = st.frmcyc;
-                    self.start_game_frame();
+                    self.start_game_frame(trace);
                 } else {
                     st.frame -= 1;
                 }
@@ -1182,7 +1195,7 @@ impl Vip {
         }
     }
 
-    fn start_game_frame(&mut self) {
+    fn start_game_frame(&mut self, trace: &mut impl Trace) {
         let st = &mut self.state;
         st.intpnd |= interrupt::GAMESTART;
         if st.xpctrl & drawing::XPEN == 0 {
@@ -1197,12 +1210,12 @@ impl Vip {
             st.drawing_busy = true;
             st.overtime = false;
             st.block = 0;
-            self.start_block();
+            self.start_block(trace);
         }
     }
 
     /// A block of the drawing pass starts (behaviour 3).
-    fn start_block(&mut self) {
+    fn start_block(&mut self, trace: &mut impl Trace) {
         let st = &mut self.state;
         st.block_clocks = 0;
         let compare = (st.xpctrl & drawing::SB_MASK) >> drawing::SB_SHIFT;
@@ -1210,18 +1223,18 @@ impl Vip {
             st.intpnd |= interrupt::SBHIT;
         }
         let block = st.block;
-        self.draw_block(block);
+        self.draw_block(block, trace);
         if block == 0 {
             // Behaviour 10.
             self.state.backdrop = self.state.bkcol;
         }
     }
 
-    fn end_block(&mut self) {
+    fn end_block(&mut self, trace: &mut impl Trace) {
         let st = &mut self.state;
         if st.block + 1 < DRAW_BLOCKS {
             st.block += 1;
-            self.start_block();
+            self.start_block(trace);
         } else {
             st.drawing_busy = false;
             st.block = 0;

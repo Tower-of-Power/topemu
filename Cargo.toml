@@ -30,7 +30,7 @@ lto = "fat"
 codegen-units = 1
 
 [workspace.package]
-version = "0.0.41-dev"
+version = "0.0.43-dev"
 edition = "2024"
 license = "MPL-2.0"
 rust-version = "1.85"

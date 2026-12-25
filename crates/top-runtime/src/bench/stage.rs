@@ -1627,6 +1627,8 @@ impl<'a> Stage<'a> {
                 PacingMode::Timer
             };
             if let Some(machine) = machine {
+                let levels = machine.session.core().levels().unwrap_or_default();
+                port.shown.rumble = self.controls.rumble(usize::from(seat.0), levels);
                 port.publish(machine);
             }
         }
