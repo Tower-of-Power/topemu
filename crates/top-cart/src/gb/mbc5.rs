@@ -104,7 +104,10 @@
 //! 7. `c-sp`, [gameboy-test-roms v7.0 (`8e1f6d7f3a`)](https://github.com/c-sp/gameboy-test-roms/releases/tag/v7.0),
 //!    `mooneye-test-suite/emulator-only/mbc5/*.gb` in `corpus/testroms/gb.sha1`.
 
-use top_bus::av::{Level, RumbleMotor};
+use top_bus::{
+    DevicePath,
+    av::{Level, RumbleMotor},
+};
 use top_state::Pod;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
@@ -173,7 +176,7 @@ impl Registers {
     #[must_use]
     pub const fn field_level(self, port: u32) -> Level {
         Level::Rumble {
-            port,
+            at: DevicePath::port(port),
             motor: RumbleMotor::Strong,
             strength: self.field_strength,
         }
@@ -190,7 +193,7 @@ impl Registers {
     #[must_use]
     pub const fn level(self, port: u32) -> Level {
         Level::Rumble {
-            port,
+            at: DevicePath::port(port),
             motor: RumbleMotor::Strong,
             strength: if self.rumble_on { u16::MAX } else { 0 },
         }

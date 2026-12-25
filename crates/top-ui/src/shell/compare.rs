@@ -26,7 +26,9 @@ use egui::{
 use top_i18n::t;
 
 use super::{
-    Audience, GameVideo, Hotkey, Shell, ShellCommand, ShellOutput, draw_game, physical_rect,
+    Audience, GameVideo, Hotkey, Shell, ShellCommand, ShellModel, ShellOutput, draw_game,
+    physical_rect,
+    status::{self, Chip},
 };
 use crate::design::{self, DARK, ToolButton, size, space};
 
@@ -78,6 +80,15 @@ pub struct CompareSide {
     pub waiting: bool,
     /// Where this screen stands on the shared timeline, while time is locked.
     pub clock: Option<Duration>,
+}
+
+/// What the status bar under one of the two pictures reads. Both bars go
+/// through the same chips as the bar of a machine that runs alone.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SideStatus<'a> {
+    pub paused: bool,
+    pub debug_modified: bool,
+    pub status: super::ShellStatus<'a>,
 }
 
 /// Who plays on which screen.
@@ -361,19 +372,23 @@ impl Shell {
 
     /// Lay out both pictures in `area`, with the middle column when
     /// `controls` is set. Sets the output's picture rectangles. The column
-    /// offers rewind and frame stepping only to the Developer `audience`.
+    /// offers rewind and frame stepping only to the Developer audience.
+    /// `bars` are the chips of the status bars under the pictures. Both
+    /// pictures keep one size, so a bar without chips still takes its room
+    /// while the other one has any.
     pub(super) fn compare_view(
         &mut self,
         ui: &mut Ui,
         area: Rect,
-        integer: bool,
+        shell: &ShellModel<'_>,
         controls: bool,
-        audience: Audience,
+        bars: Option<[Vec<Chip>; 2]>,
         output: &mut ShellOutput,
     ) {
         let Some(model) = self.compare.clone() else {
             return;
         };
+        let integer = shell.integer_scaling;
         let mut area = area;
         if let Some(locked) = model.locked.filter(|_| controls) {
             let top = (area.bottom() - BALANCE_BAR).max(area.top());
@@ -383,9 +398,20 @@ impl Shell {
         }
         let column = if controls { COLUMN } else { space::XS };
         let half = ((area.width() - column) / 2.).max(0.);
+        let middle =
+            Rect::from_x_y_ranges(area.left() + half..=area.right() - half, area.y_range());
+        if let Some(bars) = bars.filter(|bars| bars.iter().any(|chips| !chips.is_empty())) {
+            let height = status::row_height(design::bar(ui).inner_margin);
+            let top = (area.bottom() - height).max(area.top());
+            let panes = [area.left(), area.right() - half];
+            for ((screen, chips), x) in Screen::BOTH.into_iter().zip(bars).zip(panes) {
+                let bar = Rect::from_min_max(pos2(x, top), pos2(x + half, area.bottom()));
+                status_bar(ui, screen, model.active == screen, bar, chips, output);
+            }
+            area.max.y = top;
+        }
         let left = Rect::from_min_size(area.min, vec2(half, area.height()));
         let right = Rect::from_min_size(pos2(area.right() - half, area.top()), left.size());
-        let middle = Rect::from_x_y_ranges(left.right()..=right.left(), area.y_range());
         // The host draws both pictures under the UI on a cleared black
         // frame: paint nothing over them (draw_game leaves a picture bare).
         for (screen, rect) in [(Screen::One, left), (Screen::Two, right)] {
@@ -404,7 +430,7 @@ impl Shell {
                     .id_salt("compare controls"),
             );
             column.painter().rect_filled(middle, 0., DARK.panel);
-            self.compare_column(&mut column, &model, audience, output);
+            self.compare_column(&mut column, &model, shell.audience, output);
         }
     }
 
@@ -735,6 +761,65 @@ fn balance_bar(ui: &mut Ui, bar: Rect, balance: i8, output: &mut ShellOutput) {
     }
 }
 
+/// The status bar under one picture.
+fn status_bar(
+    ui: &mut Ui,
+    screen: Screen,
+    active: bool,
+    bar: Rect,
+    chips: Vec<Chip>,
+    output: &mut ShellOutput,
+) {
+    ui.painter().rect_filled(bar, 0., DARK.panel);
+    if active {
+        mark_active(ui, bar);
+    } else {
+        // Under the chips, which keep their own clicks.
+        activate_on_click(ui, bar, ("compare activate status", screen), screen, output);
+    }
+    let inner = bar - design::bar(ui).inner_margin;
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(inner)
+            .id_salt(("compare status", screen.index())),
+    );
+    child.set_clip_rect(bar.intersect(ui.clip_rect()));
+    child
+        .ctx()
+        .accesskit_node_builder(child.unique_id(), |node| {
+            node.set_role(Role::Group);
+            node.set_label(t!("shell-compare-status", screen = screen.index() + 1));
+        });
+    let row = status::row(&child, chips, inner.width());
+    output.commands.extend(status::show(&mut child, vec![row]));
+}
+
+/// The line under the caption and the status bar of the active screen.
+fn mark_active(ui: &Ui, bar: Rect) {
+    ui.painter().rect_filled(
+        Rect::from_min_size(pos2(bar.left(), bar.bottom() - 2.), vec2(bar.width(), 2.)),
+        0.,
+        DARK.accent,
+    );
+}
+
+/// Clicking the other screen gives it the controllers and audio. Not a tab
+/// stop: the column's labeled 1 and 2 buttons are the keyboard path.
+fn activate_on_click(
+    ui: &Ui,
+    rect: Rect,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    screen: Screen,
+    output: &mut ShellOutput,
+) {
+    let response = ui.interact(rect, ui.make_persistent_id(salt), Sense::CLICK);
+    if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+        output
+            .commands
+            .push(ShellCommand::Compare(CompareCommand::Activate(screen)));
+    }
+}
+
 /// Minutes, seconds and thousandths.
 fn clock_text(at: Duration) -> String {
     let seconds = at.as_secs();
@@ -766,11 +851,7 @@ fn compare_side(
         picture.min.y = bar.bottom().min(rect.bottom());
         ui.painter().rect_filled(bar, 0., DARK.panel);
         if active {
-            ui.painter().rect_filled(
-                Rect::from_min_size(pos2(bar.left(), bar.bottom() - 2.), vec2(bar.width(), 2.)),
-                0.,
-                DARK.accent,
-            );
+            mark_active(ui, bar);
         }
         // What the shared timeline says of this screen stands at the right.
         let mut room = bar;
@@ -816,20 +897,15 @@ fn compare_side(
             .id_salt(("compare picture", screen.index())),
     );
     let dst = draw_game(&mut child, picture, side.video, integer, None);
-    // Clicking the other screen, caption or picture, gives it the
-    // controllers and audio. Not a tab stop: the column's labeled 1 and 2
-    // buttons are the keyboard path.
+    // Caption or picture.
     if caption && !active {
-        let response = ui.interact(
+        activate_on_click(
+            ui,
             rect,
-            ui.make_persistent_id(("compare activate", screen.index())),
-            Sense::CLICK,
+            ("compare activate", screen.index()),
+            screen,
+            output,
         );
-        if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-            output
-                .commands
-                .push(ShellCommand::Compare(CompareCommand::Activate(screen)));
-        }
     }
     dst
 }
@@ -1098,7 +1174,7 @@ mod tests {
         };
         let mut pass = ctx.run_ui(input, |ui| {
             let area = ui.available_rect_before_wrap();
-            shell.compare_view(ui, area, false, true, Audience::Player, &mut output);
+            shell.compare_view(ui, area, &ShellModel::default(), true, None, &mut output);
         });
         pass.textures_delta.clear();
         let left = output.video_rect.expect("screen 1 picture");
