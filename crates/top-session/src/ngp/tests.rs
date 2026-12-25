@@ -711,13 +711,13 @@ fn rewind_steps_back_exactly_and_detaches_only_a_divergent_timeline() {
         )
     };
     let mut s = boot();
-    assert!(!s.enable_rewind(1024), "a keyframe must fit the limit");
+    assert!(!s.enable_rewind(1024), "the state must fit the limit");
     assert!(s.enable_rewind(1 << 28));
     retained(&mut s);
     let first_end = s.cut();
     let first_hash = s.state_hash().unwrap();
-    // The field has captured itself; the worker gets those bytes.
-    // The first cut is the mirror itself, so it has none.
+    // The field has captured itself. The first cut is the mirror, so there
+    // are no bytes for the worker.
     let capture = s.capture_rewind().unwrap().unwrap();
     assert!(capture.bytes().is_empty() && capture.compress().is_none());
     // A replayed field confirms nothing and takes no checkpoint, so the
