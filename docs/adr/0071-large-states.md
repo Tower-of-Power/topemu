@@ -401,7 +401,8 @@ not.
 
 A session that captures inside its own run is not measured and not spaced: Atari
 2600, Atari 5200, XEGS, NES, SNES, Game Boy, Neo Geo Pocket and Mega LD. All but
-the last have a small state. The budget still holds for them.
+the last have a small state. The budget still holds for them. The exemption is
+not meant to stay: #4398 tracks it (Refs #4398).
 
 **On a bench** the guard is to act for the whole bench: the seat with the slowest
 capture sets the spacing for all, as §5.2 does for memory. This is not built yet.
