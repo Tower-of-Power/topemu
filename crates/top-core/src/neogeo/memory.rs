@@ -40,6 +40,7 @@ use top_neogeo::{
     regs::{Applied, Registers},
     rtc::{RTC_WRITE_PORT, Upd4990a},
     slots::{self, SlotDisplays},
+    variant::TvStandard,
 };
 use top_state::{MemBlock, MemClass, MemId, pod_struct};
 use top_time::Time;
@@ -229,6 +230,7 @@ pub(super) struct Memory {
 impl Memory {
     pub(super) fn new(
         board: Board,
+        tv: TvStandard,
         cart_ram_profiles: [CartRamProfile; MAX_SLOTS],
         backup: Option<&[u8]>,
         card_image: Option<&[u8]>,
@@ -245,7 +247,7 @@ impl Memory {
                 BLOCKS[i],
             )
         });
-        let mut video = Lspc::with_grid(board.lspc_grid());
+        let mut video = Lspc::with_grid(board.lspc_grid_for(tv));
         video.enable_video(true);
         let backup = (board == Board::Mvs).then(|| {
             let mut block = MemBlock::new(

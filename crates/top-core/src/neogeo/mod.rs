@@ -115,8 +115,8 @@ pub use debugger::{
 pub use ext::{NeoGeoDebugExt, NeoGeoExt, NeoGeoStateExt};
 pub use state::NeoGeoScalars;
 pub use top_lspc::{
-    Beam, Controls as LspcControls, Fetch, HEIGHT as VIDEO_HEIGHT, Pixel, Signal, Surface,
-    WIDTH as VIDEO_WIDTH,
+    Beam, Controls as LspcControls, Fetch, HEIGHT as VIDEO_HEIGHT, PAL_HEIGHT as VIDEO_PAL_HEIGHT,
+    Pixel, Signal, Surface, WIDTH as VIDEO_WIDTH,
 };
 pub use top_opnb::{OpnbSnapshot, StemMask};
 pub use top_time::NeoGeoTimebase;
@@ -188,6 +188,7 @@ pub struct NeoGeo;
 /// ordered cartridge slots and the digests that identify them.
 pub struct NeoGeoConfig {
     board: Board,
+    tv: TvStandard,
     variant: Option<BoardVariant>,
     controller: ControllerKind,
     firmware: Firmware,
@@ -442,6 +443,12 @@ impl NeoGeoConfig {
     #[must_use]
     pub const fn board(&self) -> Board {
         self.board
+    }
+
+    /// Broadcast timing standard of the LSPC (`top-lspc` §9.7).
+    #[must_use]
+    pub const fn tv_standard(&self) -> TvStandard {
+        self.tv
     }
 
     /// Explicit board variant when booted through [`NeoGeo::boot_variant`].
@@ -1478,6 +1485,7 @@ impl NeoGeo {
         Self::assemble(
             Some(variant),
             board,
+            TvStandard::Ntsc,
             variant.spec().slots,
             controller,
             firmware,
@@ -1534,6 +1542,7 @@ impl NeoGeo {
         Self::assemble(
             Some(variant),
             board,
+            TvStandard::Ntsc,
             slot_count,
             ControllerKind::Standard,
             firmware,
@@ -1569,6 +1578,7 @@ impl NeoGeo {
         Self::assemble(
             None,
             board,
+            TvStandard::Ntsc,
             1,
             ControllerKind::Standard,
             firmware,
@@ -1605,7 +1615,59 @@ impl NeoGeo {
         let cart_rams: [CartRamBoot; memory::MAX_SLOTS] =
             core::array::from_fn(|_| CartRamBoot::default());
         Self::assemble(
-            None, board, 1, controller, firmware, cartridges, cabinet, card, &cart_rams, instance,
+            None,
+            board,
+            TvStandard::Ntsc,
+            1,
+            controller,
+            firmware,
+            cartridges,
+            cabinet,
+            card,
+            &cart_rams,
+            instance,
+        )
+    }
+
+    /// Boot one board with an explicit broadcast timing standard (`top-lspc` §9.7).
+    ///
+    /// This path builds PAL AES machines directly while `BoardVariant::AesPal`
+    /// remains unavailable at variant resolution (follow-up for #975). MVS has
+    /// no PAL board row and rejects [`TvStandard::Pal`] with
+    /// [`BootError::VariantMismatch`].
+    ///
+    /// # Errors
+    /// [`BootError::VariantMismatch`] for PAL MVS, or the same errors as
+    /// [`Self::boot_with`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn boot_with_tv(
+        board: Board,
+        tv: TvStandard,
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        cabinet: &CabinetBoot,
+        card: &CardBoot,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, BootError> {
+        if board == Board::Mvs && tv == TvStandard::Pal {
+            return Err(BootError::VariantMismatch);
+        }
+        let mut cartridges: [Option<Cartridge>; memory::MAX_SLOTS] = core::array::from_fn(|_| None);
+        cartridges[0] = cartridge;
+        let cart_rams: [CartRamBoot; memory::MAX_SLOTS] =
+            core::array::from_fn(|_| CartRamBoot::default());
+        Self::assemble(
+            None,
+            board,
+            tv,
+            1,
+            ControllerKind::Standard,
+            firmware,
+            cartridges,
+            cabinet,
+            card,
+            &cart_rams,
+            instance,
         )
     }
 
@@ -1614,6 +1676,7 @@ impl NeoGeo {
     fn assemble(
         variant: Option<BoardVariant>,
         board: Board,
+        tv: TvStandard,
         slot_count: u8,
         controller: ControllerKind,
         firmware: Firmware,
@@ -1732,6 +1795,11 @@ impl NeoGeo {
         if controller != ControllerKind::Standard {
             fingerprint.update([b'K', controller as u8]);
         }
+        // Broadcast timing enters identity for PAL so NTSC and PAL states cannot
+        // cross-load. NTSC adds nothing, preserving every 60 Hz golden digest.
+        if tv != TvStandard::Ntsc {
+            fingerprint.update([b'T', tv as u8]);
+        }
         let fingerprint = {
             let mut out = [0; 16];
             out.copy_from_slice(&fingerprint.finalize()[..16]);
@@ -1746,6 +1814,7 @@ impl NeoGeo {
             core::array::from_fn(|i| cart_rams[i].image.as_deref());
         let config = NeoGeoConfig {
             board,
+            tv,
             variant,
             controller,
             firmware,
@@ -1759,6 +1828,7 @@ impl NeoGeo {
         };
         let mut memory = Memory::new(
             board,
+            tv,
             cart_ram_profiles,
             cabinet.backup.as_deref(),
             card.image.as_deref(),
@@ -1894,8 +1964,38 @@ impl NeoGeoExt for System<NeoGeo> {
         )
     }
 
+    fn neogeo_boot_with_tv(
+        board: Board,
+        tv: TvStandard,
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        cabinet: &CabinetBoot,
+        card: &CardBoot,
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError> {
+        NeoGeo::boot_with_tv(board, tv, firmware, cartridge, cabinet, card, instance)
+    }
+
     fn neogeo_board(&self) -> Board {
         self.machine().config.board
+    }
+
+    fn neogeo_tv_standard(&self) -> TvStandard {
+        self.machine().config.tv
+    }
+
+    fn neogeo_field_ticks(&self) -> u64 {
+        self.machine()
+            .config
+            .board
+            .field_ticks_for(self.machine().config.tv)
+    }
+
+    fn neogeo_field_rate(&self) -> (u32, u32) {
+        self.machine()
+            .config
+            .board
+            .field_rate_for(self.machine().config.tv)
     }
 
     fn neogeo_variant(&self) -> Option<BoardVariant> {

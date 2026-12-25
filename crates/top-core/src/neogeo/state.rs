@@ -53,6 +53,7 @@ use top_neogeo::{
     regs::Registers,
     rtc::Upd4990a,
     slots::SlotDisplays,
+    variant::TvStandard,
 };
 use top_opnb::CartOpnb;
 use top_state::{
@@ -337,7 +338,7 @@ impl Stateful for NeoGeoMachine {
         let main_cpu = config.main_cpu();
         M68000::validate(&s.board.main, &main_cpu)?;
         Z80::validate(&s.board.sound, &config.sound_cpu())?;
-        top_lspc::Lspc::validate(&s.video, &board.lspc_grid())?;
+        top_lspc::Lspc::validate(&s.video, &board.lspc_grid_for(config.tv))?;
         let c = &s.board.controls;
         if c.regs.board != board
             || !c.displays.valid(
@@ -498,7 +499,7 @@ pub(super) fn validate_cut(
         || !c.regs.watchdog.valid_at(grid, cut.edge)
         || !c.regs.link.valid_at(cut.edge)
         || !c.rtc.valid_at(cut.edge)
-        || !s.video.valid_on(board.lspc_grid(), cut.edge)
+        || !s.video.valid_on(board.lspc_grid_for(config.tv), cut.edge)
         || !s.chip.valid_at_with(board.ym_clock(), cut.edge)
         || !s.board.mixer.valid_at(grid.output_pair(), cut.edge)
         || s.board.host[0].is_some_and(|event| event.at < cut.edge)
@@ -570,6 +571,10 @@ impl FileConfig {
         let mut ids = alloc::vec![config.board as u8, TIE_REVISION];
         if let Some(variant) = config.variant {
             ids.push(variant as u8);
+        }
+        if config.tv != TvStandard::Ntsc {
+            ids.push(b'T');
+            ids.push(config.tv as u8);
         }
         let cart_ram_profile = config.cart_ram_profile_at(0);
         let cart_ram = if cart_ram_profile == CartRamProfile::None {

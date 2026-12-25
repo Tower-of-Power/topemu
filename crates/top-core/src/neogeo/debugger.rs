@@ -9,7 +9,7 @@
 use super::{
     Board, Cabinet, CartRamProfile, Fetch, Fit, FixBank, Kof98OverlayState, MemoryCard, NeoGeo,
     NeoGeoDebugExt, NeoGeoExt, NeoGeoMachine, ProtectionKind, PvcDevice, RtcPolicy, SmaVariant,
-    TABLE, Upd4990a, inspect, latch,
+    TABLE, TvStandard, Upd4990a, inspect, latch,
     memory::{self, SOUND_RAM, WORK},
     owner,
 };
@@ -256,13 +256,20 @@ impl NeoGeo {
     /// dot, dots per line, lines per field and the physical line the field cut
     /// falls on.
     #[must_use]
-    #[allow(clippy::cast_possible_truncation)] // 384, 264 and 248 fit.
     pub const fn beam_grid(board: Board) -> (u64, u32, u32, u32) {
+        Self::beam_grid_for(board, TvStandard::Ntsc)
+    }
+
+    /// Raster grid for an explicit broadcast standard (`top-lspc` §§5.1, 9.7).
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)] // 384, 312, 264, 248 and 0 fit.
+    pub const fn beam_grid_for(board: Board, tv: TvStandard) -> (u64, u32, u32, u32) {
+        let grid = board.lspc_grid_for(tv);
         (
-            board.lspc_grid().dot(),
+            grid.dot(),
             top_lspc::DOTS as u32,
-            top_lspc::LINES as u32,
-            top_lspc::FIELD_CUT_LINE as u32,
+            grid.lines() as u32,
+            grid.field_cut_line() as u32,
         )
     }
 }
