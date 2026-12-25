@@ -209,7 +209,7 @@ fn find<'a>(card: &'a [u8; CARD_LEN], key: FileKey<'_>) -> Result<(&'a [u8], Cha
 /// The card has a stand-in for a broken sector (quirk 4).
 fn has_stand_ins(card: &[u8; CARD_LEN]) -> bool {
     let frames = &card[STAND_INS.start * FRAME_LEN..STAND_INS.end * FRAME_LEN];
-    frames.as_chunks::<FRAME_LEN>().0.iter().any(|frame| {
+    frames.chunks_exact(FRAME_LEN).any(|frame| {
         let sector = u32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]);
         usize::try_from(sector)
             .is_ok_and(|sector| (BLOCK_LEN / FRAME_LEN..CARD_LEN / FRAME_LEN).contains(&sector))
