@@ -163,6 +163,16 @@ fn unit_cartridge_slot_reads_ff_and_window_wraps_inside_bank() {
     pak.read(0xFFE0, &mut buf, Some(&mut empty));
     assert_eq!(buf, [0xFF; PAK_BLOCK_BYTES]);
 
+    // Reading across 0xFFF0 on bank 1 wraps inside that 16 KiB bank:
+    // GB 0x7FF0..=0x7FFF followed by GB 0x4000..=0x400F.
+    let mut cart = SyntheticCart::default();
+    pak.write(0xA000, &payload(1), Some(&mut cart));
+    pak.read(0xFFF0, &mut buf, Some(&mut cart));
+    let mut expected = [0u8; PAK_BLOCK_BYTES];
+    expected[..16].copy_from_slice(&cart.bytes[0x7FF0..=0x7FFF]);
+    expected[16..].copy_from_slice(&cart.bytes[0x4000..=0x400F]);
+    assert_eq!(buf, expected);
+
     // Missing cartridge returns 0 even with power and access mode enabled.
     pak.read(0xC000, &mut buf, None::<&mut ()>);
     assert_eq!(buf, [0; PAK_BLOCK_BYTES]);

@@ -78,6 +78,10 @@ impl PakState {
         self.kind <= kind::RUMBLE
     }
 
+    pub(crate) const fn has_pak(self) -> bool {
+        self.kind != kind::NONE
+    }
+
     pub(crate) const fn motor(self) -> Option<bool> {
         if self.kind == kind::RUMBLE {
             Some(self.rumble.motor)
@@ -290,6 +294,24 @@ impl Plugs {
     /// Whether a Transfer Pak is mounted in `port`.
     pub(crate) const fn has_transfer_pak(&self, port: usize) -> bool {
         self.transfer_mounted[port]
+    }
+
+    /// The Game Boy cartridge mounted inside the Transfer Pak in `port`, if any.
+    pub(crate) const fn transfer_pak_cartridge(&self, port: usize) -> Option<&GbCart> {
+        self.transfer_carts[port].as_ref()
+    }
+
+    /// Unmounts the Transfer Pak in `port` (if any) and returns its Game Boy
+    /// cartridge so the host can retain any RAM written through the pak.
+    pub(crate) fn take_transfer_pak(&mut self, port: usize) -> Result<Option<GbCart>, PathError> {
+        if !self.transfer_mounted[port] {
+            return Ok(None);
+        }
+        let controller = self.controllers[port].as_mut().ok_or(PathError)?;
+        controller.set_pak(false);
+        self.transfer_mounted[port] = false;
+        self.transfer_paks[port] = TransferPak::new();
+        Ok(self.transfer_carts[port].take())
     }
 
     /// Plugs in what another console has in its controller ports and keeps the

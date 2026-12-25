@@ -628,7 +628,36 @@ fn transfer_pak_reads_game_boy_header() {
         );
     }
 
-    // Removing via n64_set_pak(None) clears the Transfer Pak.
-    sys.n64_set_pak(connector, None).unwrap();
+    // The cartridge is inspectable while mounted and retrievable on unmount.
+    assert!(sys.machine().transfer_pak_cartridge(connector).is_some());
+    let removed = sys.n64_take_transfer_pak(connector).unwrap();
+    assert!(removed.is_some());
     assert!(!sys.machine().has_transfer_pak(connector));
+    assert!(sys.machine().transfer_pak_cartridge(connector).is_none());
+}
+
+#[test]
+fn restore_rejects_pak_conflict_with_transfer_pak() {
+    let mut program = Program::default();
+    program.idle();
+    let connector = DevicePath {
+        port: 0,
+        sockets: [CONNECTOR, 0, 0],
+    };
+    let mut sys = N64::start(program.machine(), NonZeroU64::MIN).unwrap();
+    sys.n64_set_controller(PORT, true).unwrap();
+    sys.n64_set_pak(connector, Some(Pak::Rumble)).unwrap();
+
+    let mut scratch = sys.state_scratch();
+    let (bytes, entries) = sys.n64_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; bytes];
+    let length = sys.n64_save_file(&mut file, &mut scratch).unwrap();
+
+    let (cart, _) = synthetic_gb_cart();
+    sys.n64_set_transfer_pak(connector, Some(cart)).unwrap();
+    assert!(
+        sys.n64_load_file(&file[..length], &mut scratch, &mut Directory::new(entries))
+            .is_err()
+    );
+    assert!(sys.machine().has_transfer_pak(connector));
 }
