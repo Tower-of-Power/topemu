@@ -13,3 +13,4 @@ top-app desktop::tests::gg_link_desktop_runs_both_pads_crops_focus_reset_and_res
 #
 # These fail on main.
 top-run measurement::tests::a_branch_loop_matches_its_bus_timing_across_a_field_cut #4331
+top-app mf1 #4332

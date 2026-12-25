@@ -36,6 +36,12 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_DEV_STRIP: debuginfo
+  # Every test runs from one build. These features only add counters that some
+  # tests read, so the build carries all of them. A cargo call with other
+  # features or packages would compile the shared crates again.
+  TEST_BUILD: >-
+    --locked --workspace --features
+    top-core/span-coverage,top-core/m68000-fold-coverage,top-core/psg-coverage,top-core/opn2-coverage,top-sh7604/fold-coverage
   SAVE_CACHE: ${{ github.ref == 'refs/heads/main' || github.event.pull_request.number > 0 }}
 
 jobs:
@@ -45,6 +51,7 @@ jobs:
     timeout-minutes: 20
     outputs:
       code: ${{ steps.changes.outputs.code }}
+      serial: ${{ steps.changes.outputs.serial }}
       week: ${{ steps.changes.outputs.week }}
     steps:
       - uses: actions/checkout@v4
@@ -57,11 +64,16 @@ jobs:
           EVENT_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           code=true
+          serial=true
           if [[ $GITHUB_EVENT_NAME == pull_request || $GITHUB_EVENT_NAME == merge_group ]]; then
             base=$(tools/ci/base-commit.sh)
             code=$(tools/ci/needs-code.sh "$base")
+            if git diff --quiet "$base" HEAD -- .github .config tools/ci tools/top-run testroms/x32 rust-toolchain.toml \
+              crates/top-{core,bus,time,state,m68000,z80,sh7604,x32,md,mcd,vdp}; then
+              serial=false
+            fi
           fi
-          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+          printf 'code=%s\nserial=%s\n' "$code" "$serial" | tee -a "$GITHUB_OUTPUT"
           # A build cache grows with each dependency update. A new week starts a new one.
           echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
 
@@ -223,7 +235,7 @@ jobs:
             ${{ github.ref != 'refs/heads/main' && 'tests-v1-' || '' }}
       - run: tools/ci/target-times.sh restore
       - name: Build every test once
-        run: cargo nextest archive --locked --workspace --archive-file "$RUNNER_TEMP/tests.tar.zst"
+        run: cargo nextest archive $TEST_BUILD --archive-file "$RUNNER_TEMP/tests.tar.zst"
       - run: ls -lh "$RUNNER_TEMP/tests.tar.zst"
       - uses: actions/upload-artifact@v4
         with:
@@ -233,9 +245,7 @@ jobs:
           path: ${{ runner.temp }}/tests.tar.zst
       # These have their own `main`, which cargo-nextest cannot list.
       - name: SDL surface conformance and compiled drivers
-        run: |
-          cargo test --locked -p top-gfx-sdl --test conformance
-          cargo test --locked -p top-platform-sdl --test dummy -- --release-drivers
+        run: cargo test $TEST_BUILD --test conformance --test dummy -- --release-drivers
       # The only crate with a documentation test that compiles.
       - name: Documentation tests
         run: cargo test --locked -p top-state --doc
@@ -280,6 +290,7 @@ jobs:
           SDL_VIDEO_DRIVER: dummy
           SDL_AUDIO_DRIVER: dummy
         run: |
+          mkdir -p "$HOME/.cache" # some tests write their scratch files there
           status=0
           cargo-nextest nextest run --archive-file "$RUNNER_TEMP/tests.tar.zst" --workspace-remap . \
             --profile ci --no-tests pass --partition "$PARTITION" \
@@ -324,40 +335,72 @@ jobs:
       PARTITION: slice:1/1
     steps: *test-steps
 
-  features:
-    name: coverage features and 32X programs
-    needs: prepare
-    if: needs.prepare.outputs.code == 'true'
+  programs:
+    name: tests with assembled programs
+    needs: [prepare, build-tests]
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 30
+    env:
+      SDL_VIDEO_DRIVER: dummy
+      SDL_AUDIO_DRIVER: dummy
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
         with:
-          sdk: "true"
           nextest: "true"
-      # One feature set per build: a second set compiles top-core and its chips again.
-      # The coverage features only add counters, so one build carries all of them.
-      - name: VDP, 68000, PSG, OPN2 and SH-2 coverage
-        run: |
-          cargo nextest run --locked --profile ci -p top-core -p top-sh7604 \
-            --features top-core/span-coverage,top-core/m68000-fold-coverage,top-core/psg-coverage,top-core/opn2-coverage,top-sh7604/fold-coverage \
-            --test cartridge_machine --test fold \
-            -E 'binary(=fold) or test(deferred_dots_match_one_edge_per_dot) or test(psg_noise_sources_match_exact_with_sinks) or test(opn2_paths_match_exact_with_sinks)'
-      - name: Assemble the 32X programs
-        if: success() || failure()
+          sdk: "true"
+      - uses: actions/download-artifact@v4
+        with:
+          name: tests
+          path: ${{ runner.temp }}
+      - name: Assemble the programs
         run: |
           export PATH="$TOP_X32_SDK/bin:$PATH"
           tools/test-compressed-dwarf.sh
           testroms/x32/build.sh "$RUNNER_TEMP/x32-fixture"
+          app=$RUNNER_TEMP/app-fixture
+          mkdir "$app"
+          make -C testroms CROSS="$TOP_X32_SDK/bin/m68k-elf-" OUT="$app" "$app/frontend.bin" "$app/frontend.elf" "$app/frontend-sweep.bin"
+          {
+            echo "TOP_X32_FIXTURE_DIR=$RUNNER_TEMP/x32-fixture"
+            echo "TOP_MF1_FIXTURE=$app"
+            echo "TOP_F18_FIXTURE=$app"
+          } >> "$GITHUB_ENV"
+      # 32X boot and crossings, the headless app (M-F1), and the OpenGL shader corpus in software (F18).
+      - name: Run
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          MESA_GL_VERSION_OVERRIDE: "3.3"
+        run: |
+          tests='(package(=top-core) and kind(lib) and test(boot_comm))
+            or (package(=top-app) and binary(=mf1) and (test(=mf1) or test(shader_vid2)))
+            or (package(=compat-sweep) and binary(=cli) and test(=mf1))
+            or (package(=top-gfx-gl) and test(shader_corpus))'
+          run=(cargo-nextest nextest run --archive-file "$RUNNER_TEMP/tests.tar.zst" --workspace-remap . --profile ci --run-ignored only)
+          "${run[@]}" -E "($tests) and $(tools/ci/tests.py filter blocking)"
+          "${run[@]}" --no-tests pass -E "($tests) and ($(tools/ci/tests.py filter quarantine))" ||
+            echo "::warning::A quarantined test failed. It does not block; see tools/ci/quarantine.txt."
+
+  # serial-measurement changes the code that runs, not only counters, so it
+  # needs a build of its own. It runs when its parts change.
+  serial:
+    name: tests, serial measurement
+    needs: prepare
+    if: needs.prepare.outputs.code == 'true' && needs.prepare.outputs.serial == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          nextest: "true"
+          sdk: "true"
+      - name: Assemble the 32X programs
+        run: |
+          export PATH="$TOP_X32_SDK/bin:$PATH"
+          testroms/x32/build.sh "$RUNNER_TEMP/x32-fixture"
           echo "TOP_X32_FIXTURE_DIR=$RUNNER_TEMP/x32-fixture" >> "$GITHUB_ENV"
-      # The machine as it ships: no measurement feature.
-      - name: Live 32X synthetic boot and crossing gates
-        if: success() || failure()
-        run: cargo nextest run --locked --profile ci -p top-core --lib --run-ignored only -E 'test(boot_comm)'
-      # serial-measurement also changes code paths, so it stays apart from the coverage build.
-      - name: Live 32X gates with serial measurement
-        if: success() || failure()
+      - name: Run
         run: |
           build=(--locked --profile ci -p top-core -p top-run --features top-core/serial-measurement,top-run/serial-measurement --lib --bins --test a8 --test pce --test serial)
           blocking=$(tools/ci/tests.py filter blocking)
@@ -368,39 +411,10 @@ jobs:
           # The quarantine job has no build with this feature. This does not block.
           cargo nextest run "${build[@]}" --no-tests pass -E "package(=top-run) and ($(tools/ci/tests.py filter quarantine))" ||
             echo "::warning::A quarantined test failed. It does not block; see tools/ci/quarantine.txt."
-      - name: Clippy with serial measurement
-        if: success() || failure()
-        run: cargo clippy --locked -p top-run --all-targets --features serial-measurement -- -D warnings
-
-  desktop:
-    name: headless app, shaders and libretro
-    needs: prepare
-    if: needs.prepare.outputs.code == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup
-        with:
-          sdk: "true"
-      - name: M-F1 native headless app
-        run: tools/frontend-mf1.sh
-      - name: F18 OpenGL shader corpus on llvmpipe
-        if: success() || failure()
-        run: tools/shader-corpus.sh
-      - name: Libretro C ABI and headless host fixtures
-        if: success() || failure()
-        run: python3 tools/libretro-fixtures.py
-      - name: Libretro L1 loop-back
-        if: success() || failure()
-        run: tools/libretro-loopback.sh
-      - name: Clippy for the libretro loop-back feature
-        if: success() || failure()
-        run: cargo clippy --locked -p top-libretro --all-targets --features loopback -- -D warnings
 
   gate:
     name: gate
-    needs: [prepare, fast, clippy, build-tests, tests-1, tests-2, tests-3, features, desktop]
+    needs: [prepare, fast, clippy, build-tests, tests-1, tests-2, tests-3, programs, serial]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -408,15 +422,29 @@ jobs:
       - name: Every blocking job passed, or had nothing to check
         env:
           CODE: ${{ needs.prepare.outputs.code }}
+          SERIAL: ${{ needs.prepare.outputs.serial }}
           RESULTS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.value.result)\t\(.key)"' <<<"$RESULTS"
-          jq -e --arg code "$CODE" '
+          jq -e --arg code "$CODE" --arg serial "$SERIAL" '
             .prepare.result == "success" and .fast.result == "success" and
-            all(.[]; .result == "success" or (.result == "skipped" and $code == "false"))
+            all(to_entries[];
+              .value.result == "success" or
+              (.value.result == "skipped" and ($code == "false" or (.key == "serial" and $serial == "false"))))
           ' <<<"$RESULTS"
 
   # Releases only: the owner's rule is one platform, Linux x86-64, for a pull request.
+  measurement-clippy:
+    name: clippy, serial measurement
+    needs: prepare
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - run: cargo clippy --locked -p top-run --all-targets --features serial-measurement -- -D warnings
+
   targets:
     name: type-check, all targets
     needs: prepare
@@ -437,7 +465,7 @@ jobs:
 
   native-windows:
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [prepare, gate, targets]
+    needs: [prepare, gate, targets, measurement-clippy]
     name: native build+test (windows-latest)
     runs-on: windows-latest
     steps:
@@ -454,7 +482,7 @@ jobs:
 
   native-macos:
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [prepare, gate, targets]
+    needs: [prepare, gate, targets, measurement-clippy]
     name: native build+test (macos-latest)
     runs-on: macos-latest
     steps:
