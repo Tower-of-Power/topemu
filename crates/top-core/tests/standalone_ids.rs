@@ -651,7 +651,7 @@ fn x32cd_file_epoch_and_chunk_layouts() {
             "XSH0 SH2  v6 24014dd882b00593",
             "XSH1 SH2  v6 24014dd882b00593",
             "XBUS XBUS v1 faa88e2b95463ef5",
-            "X32  SERX v20 8408ccc90c75d6a9",
+            "X32  SERX v24 e97fc1db9c2259c4",
             "CSUB M68K v4 686ee6c06b079e5d",
             "MCD  MCD  v18 e636d7fac62ae76a",
             "XCDL XCDL v3 3454a3a1452993c7",

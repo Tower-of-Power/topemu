@@ -36,6 +36,10 @@
 //! program only meant to change RV. Strict inspection reports it as U-0203.
 //! Writing the length while 68S=1 replaces the live count without touching the
 //! blocks; no source describes that case, so strict inspection reports U-0203.
+//! Power-on and reset initialize the length and the four metadata registers
+//! (`$A15108`–`$A1510E` / `$4008`–`$400E`) to zero. Reading the length or a
+//! metadata register before the 68000 has written it returns zero and reports
+//! U-0205 in strict inspection without changing the returned value.
 //! When a 68000 access and an SH-2 pop take effect on the same edge, the 68000
 //! sees the FIFO as it was before the pop: a status read still reports FULL and
 //! a write to a full FIFO is still lost. The phase and pulse width
@@ -58,6 +62,7 @@ pub struct Fifo {
     count: u16,
     armed: bool,
     programmed: bool,
+    metadata_written: u8,
     blocks: [[u16; 4]; 2],
     ready: u8,
     write: u8,
@@ -68,7 +73,52 @@ pub struct Fifo {
 pod_struct!(Fifo {
     1 => metadata: [u16;4], 2 => count: u16, 3 => armed: bool, 4 => blocks: [[u16;4];2],
     5 => ready: u8, 6 => write: u8, 7 => read: u8, 8 => pin: bool, 9 => sample: Option<u64>, 10 => programmed: bool,
+    11 => metadata_written: u8,
 });
+
+/// Legacy ten-field FIFO image retained solely for `SERX` v13 File migration.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct LegacyFifo {
+    metadata: [u16; 4],
+    count: u16,
+    armed: bool,
+    programmed: bool,
+    blocks: [[u16; 4]; 2],
+    ready: u8,
+    write: u8,
+    read: u8,
+    pin: bool,
+    sample: Option<u64>,
+}
+pod_struct!(LegacyFifo {
+    1 => metadata: [u16;4], 2 => count: u16, 3 => armed: bool, 4 => blocks: [[u16;4];2],
+    5 => ready: u8, 6 => write: u8, 7 => read: u8, 8 => pin: bool, 9 => sample: Option<u64>, 10 => programmed: bool,
+});
+
+impl LegacyFifo {
+    #[must_use]
+    pub fn into_current(self) -> Fifo {
+        let mut metadata_written = 0;
+        for i in 0u8..4 {
+            if self.metadata[usize::from(i)] != 0 {
+                metadata_written |= 1 << i;
+            }
+        }
+        Fifo {
+            metadata: self.metadata,
+            count: self.count,
+            armed: self.armed,
+            programmed: self.programmed,
+            metadata_written,
+            blocks: self.blocks,
+            ready: self.ready,
+            write: self.write,
+            read: self.read,
+            pin: self.pin,
+            sample: self.sample,
+        }
+    }
+}
 
 impl Fifo {
     pub const POWER: Self = Self {
@@ -76,6 +126,7 @@ impl Fifo {
         count: 0,
         armed: false,
         programmed: false,
+        metadata_written: 0,
         blocks: [[0; 4]; 2],
         ready: 0,
         write: 0,
@@ -84,11 +135,32 @@ impl Fifo {
         sample: None,
     };
 
+    pub fn reset(&mut self) {
+        *self = Self::POWER;
+    }
+
+    #[must_use]
+    pub fn to_legacy(self) -> LegacyFifo {
+        LegacyFifo {
+            metadata: self.metadata,
+            count: self.count,
+            armed: self.armed,
+            programmed: self.programmed,
+            blocks: self.blocks,
+            ready: self.ready,
+            write: self.write,
+            read: self.read,
+            pin: self.pin,
+            sample: self.sample,
+        }
+    }
+
     #[must_use]
     pub fn valid(&self, edge: u64) -> bool {
         self.write < 8
             && self.read < 8
             && self.ready < 4
+            && self.metadata_written < 16
             && match self.ready {
                 0 => self.read % 4 == 0 && self.read / 4 == self.write / 4,
                 3 => self.write % 4 == 0 && self.read / 4 == self.write / 4,
@@ -207,12 +279,16 @@ impl Fifo {
             }
             8 | 10 | 12 | 14 => {
                 let i = ((addr - 8) / 2) as usize;
+                let bit = 1u8 << ((addr - 8) / 2);
                 if md && write {
                     let mask = if i % 2 == 0 { 0xff } else { 0xfffe };
                     if word & !mask != 0 {
                         unknown = Some(Unknown::DreqMask);
                     }
                     self.metadata[i] = word & mask;
+                    self.metadata_written |= bit;
+                } else if !write && self.metadata_written & bit == 0 {
+                    unknown = Some(Unknown::DreqReset);
                 }
                 self.metadata[i]
             }
@@ -510,6 +586,146 @@ mod tests {
             assert_eq!(edges, [3, 5, 7, 9, 11, 13, 15]);
             assert_eq!(fifo.request_state(), (0, 0, None));
             assert!(!fifo.level());
+        }
+    }
+
+    #[test]
+    fn metadata_read_before_md_write_reports_reset_unknown() {
+        let mut fifo = Fifo::POWER;
+        let mut rv = false;
+        let mut access = |addr, write, data| {
+            fifo.access(
+                &CycleReq {
+                    addr,
+                    size: Size::Word,
+                    kind: if write {
+                        CycleKind::Write
+                    } else {
+                        CycleKind::Read
+                    },
+                    data,
+                    ..CycleReq::default()
+                },
+                &mut rv,
+                0,
+            )
+        };
+        for off in [8, 10, 12, 14] {
+            // An SH-2 write is ignored and does not mark the register written.
+            assert_eq!(access(0x2000_4000 + off, true, 0x1234), (0x1234, None));
+            assert_eq!(
+                access(0x2000_4000 + off, false, 0),
+                (0, Some(Unknown::DreqReset))
+            );
+            assert_eq!(
+                access(0xa1_5100 + off, false, 0),
+                (0, Some(Unknown::DreqReset))
+            );
+        }
+        // Writing one metadata register leaves the other three unwritten.
+        assert_eq!(access(0xa1_5108, true, 0x12), (0x12, None));
+        assert_eq!(access(0xa1_5108, false, 0), (0x12, None));
+        assert_eq!(access(0x2000_4008, false, 0), (0x12, None));
+        for off in [10, 12, 14] {
+            assert_eq!(
+                access(0xa1_5100 + off, false, 0),
+                (0, Some(Unknown::DreqReset))
+            );
+            assert_eq!(
+                access(0x2000_4000 + off, false, 0),
+                (0, Some(Unknown::DreqReset))
+            );
+        }
+    }
+
+    #[test]
+    fn metadata_read_after_md_write_reports_nothing() {
+        let mut fifo = Fifo::POWER;
+        let mut rv = false;
+        let mut access = |fifo: &mut Fifo, addr, write, data| {
+            fifo.access(
+                &CycleReq {
+                    addr,
+                    size: Size::Word,
+                    kind: if write {
+                        CycleKind::Write
+                    } else {
+                        CycleKind::Read
+                    },
+                    data,
+                    ..CycleReq::default()
+                },
+                &mut rv,
+                0,
+            )
+        };
+        // Writing zero still marks the register as written by the MD.
+        for (off, value) in [(8, 0), (10, 0x2468), (12, 0x5a), (14, 0)] {
+            assert_eq!(access(&mut fifo, 0xa1_5100 + off, true, value).1, None);
+            assert_eq!(access(&mut fifo, 0xa1_5100 + off, false, 0), (value, None));
+            assert_eq!(
+                access(&mut fifo, 0x2000_4000 + off, false, 0),
+                (value, None)
+            );
+        }
+        let mut raw = Bytes(Vec::new());
+        fifo.put(&mut raw);
+        let mut file = Bytes(Vec::new());
+        fifo.put_file(&mut file);
+        let mut from_raw = Fifo::POWER;
+        from_raw.get(&mut raw.0.as_slice()).unwrap();
+        let mut from_file = Fifo::POWER;
+        from_file.get_file(&mut file.0.as_slice()).unwrap();
+        assert_eq!(from_raw, fifo);
+        assert_eq!(from_file, fifo);
+        assert!(from_file.valid(0));
+        assert!(
+            !(Fifo {
+                metadata_written: 16,
+                ..Fifo::POWER
+            })
+            .valid(0)
+        );
+    }
+
+    #[test]
+    fn metadata_read_after_reset_reports_reset_unknown_again() {
+        let mut fifo = Fifo::POWER;
+        let mut rv = false;
+        let mut access = |fifo: &mut Fifo, addr, write, data| {
+            fifo.access(
+                &CycleReq {
+                    addr,
+                    size: Size::Word,
+                    kind: if write {
+                        CycleKind::Write
+                    } else {
+                        CycleKind::Read
+                    },
+                    data,
+                    ..CycleReq::default()
+                },
+                &mut rv,
+                0,
+            )
+        };
+        for (off, value) in [(8, 0x12), (10, 0x3456), (12, 0x78), (14, 0x9abc)] {
+            assert_eq!(access(&mut fifo, 0xa1_5100 + off, true, value).1, None);
+            assert_eq!(
+                access(&mut fifo, 0x2000_4000 + off, false, 0),
+                (value, None)
+            );
+        }
+        fifo.reset();
+        for off in [8, 10, 12, 14] {
+            assert_eq!(
+                access(&mut fifo, 0xa1_5100 + off, false, 0),
+                (0, Some(Unknown::DreqReset))
+            );
+            assert_eq!(
+                access(&mut fifo, 0x2000_4000 + off, false, 0),
+                (0, Some(Unknown::DreqReset))
+            );
         }
     }
 }
