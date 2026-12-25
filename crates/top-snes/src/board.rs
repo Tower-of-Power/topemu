@@ -295,7 +295,11 @@
 //! 5. **Post-DMA `irqLock`:** On the CPU cycle immediately following DMA or
 //!    HDMA completion, `irqLock` suppresses NMI/IRQ edge dispatch for one
 //!    cycle (`consensus` \[1]\[2]\[3] `SnesCpu.cpp:122–128`, `SnesCpu.Shared.h:335–355`,
-//!    `ares/sfc/cpu/dma.cpp:20,31,39`).
+//!    `ares/sfc/cpu/dma.cpp:20,31,39`). A CPU asleep in `WAI` keeps running
+//!    idle cycles, so the lock ends there too and an NMI after the transfer
+//!    still wakes it (`consensus` \[1]\[2]). `TopEmu` keeps no idle cycles in
+//!    `WAI`. It ends the lock on the first master edge after the release, up to
+//!    five clocks before the end of that idle cycle.
 //!
 //! ### 3.2 A-bus restrictions and WRAM↔WRAM through `$2180`
 //!
