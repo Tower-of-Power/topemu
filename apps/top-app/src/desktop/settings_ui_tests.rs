@@ -502,3 +502,42 @@ fn a_healthy_cartridge_of_any_family_shows_no_problem_in_its_settings() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+#[test]
+fn running_system_uses_pcfx_and_tdo_family_even_with_a_mounted_disc() {
+    use top_content::Family;
+    use top_ui::game_list::System;
+    let scratch = Scratch::new("running-system-disc-families");
+    let path = write(&scratch.0, "game.md", &synthetic_cartridge());
+    let mut app = desktop(&scratch.0.join("config"));
+    app.open(&path).unwrap();
+    let mounted = |kind| super::disc::Mounted {
+        reading: top_ui::shell::DiscReading {
+            kind,
+            video_fault: false,
+            tray: None,
+            titles: Vec::new(),
+            short: String::new(),
+            detail: String::new(),
+        },
+        slot_dir: String::new(),
+        warnings: false,
+        targets: Vec::new(),
+        x32cd: false,
+    };
+    for (family, kind, expected) in [
+        (
+            Family::Pcfx,
+            top_ui::shell::DiscKind::PcFx { fxbmp: false },
+            System::Pcfx,
+        ),
+        (Family::Tdo, top_ui::shell::DiscKind::Tdo, System::Tdo),
+    ] {
+        let running = game(&mut app);
+        running.family = family;
+        running.hardware_family = family;
+        running.cd = Some(mounted(kind));
+        assert_eq!(super::settings_ui::running_system(running), expected);
+    }
+    app.close().unwrap();
+}
