@@ -282,19 +282,12 @@ pub struct Serial;
   `&dyn Workers`, of the run call of the families that have jobs, with one
   dynamic call for a batch. This ADR gets a dated line that says so. No other
   rule changes in either case.
-  *Still open, 2026-12-24.* Step 3 merged without a measurement. The release
-  sizes of `top-run` and `top-bench` before and after it (7db6b345d against
-  46135a408) were owed with step 6 and are still not
-  measured (§7.1). They were not a
-  condition of the merge, by decision of the guardian. The source says that no
-  existing family changes: `Exec` has one new default method that no family
-  calls, `SingleStep` forwards it, nobody names the new type `WithWorkers`, and
-  the lint refuses both uses without a row in `render_jobs`. A surprise in the
-  sizes reverts the step that caused it.
-  No family has render jobs yet either. That a family with jobs ships two copies
-  and not three stays **UNVERIFIED** until the first one, the Nintendo 64. Its
-  first pull request with a job carries the symbol sizes that prove it, as a
-  condition of the merge.
+  *Settled for existing families, 2026-12-25.* Step 3 changed no code size
+  (§7.1, "The sizes of step 3"), so the executor stays in `Exec`.
+  That a family with jobs ships two copies and not three stays **UNVERIFIED**.
+  The Dreamcast was the first with jobs and merged without the sizes; §7.1 says
+  how to measure them. The first pull request with a job in the Nintendo 64
+  carries the symbol sizes that prove it, as a condition of the merge.
 - **W3. What a job may capture.** Shared references to frozen input, and one
   exclusive reference to its own output and scratch. No observer, no sink, no
   machine, no executor, nothing from the host. A job starts no other job.
@@ -679,9 +672,6 @@ without a difference; the guardian states it then.
     `top-bench` at 7db6b345d and at 46135a408, compared by section and by function
     symbol. Neither program calls the pool in step 6. The report starts with the
     families whose run functions are present in each binary.
-    *Not done, 2026-12-25.* The release slot went to other work first. The pool
-    merges without the sizes; they follow in a pull request of their own, and a
-    surprise in them still reverts the step that caused it.
 
 **The pool is `rayon` with permits** (O4). A batch calls a helper only if a thread
 of the pool is free, and holds a permit for it until the helper returns. A batch
@@ -714,6 +704,46 @@ machine and arm64 are not measured. `examples/render_pool.rs` of `top-runtime`
 measures the columns "In place" and "`rayon` with permits" again. The program for
 `thread::scope` and for the first table is not kept; the fourth test holds what
 the first table shows.
+
+**The sizes of step 3** (W2). Release builds of 7db6b345d and 46135a408 with fat
+LTO, x86-64, symbols kept, 2026-12-25. These families have run functions in the
+programs:
+
+- `top-run`: Mega Drive, 32X, 32X CD, Neo Geo, Neo Geo CD, Game Boy, PC Engine,
+  Atari 2600, 5200 and 7800, XEGS, Lynx, Jaguar.
+- `top-bench`: Mega Drive, Game Boy, Game Boy Advance, NES, SNES, Neo Geo Pocket,
+  PC Engine, Atari 5200 and 7800, XEGS, Lynx, Jaguar, 3DO.
+
+The Master System family and PC-FX are in neither, so nothing is measured for
+them.
+
+| | `top-run` | `top-bench` |
+| --- | --- | --- |
+| Functions, before and after | 11,534 | 9,374 |
+| Functions with another size or address | 0 | 0 |
+| `.text`, before and after | 20,292,334 bytes | 12,304,442 bytes |
+| `.rodata`, before and after | 4,585,772 bytes | 2,727,680 bytes |
+| Bytes of `.text` that differ | 0 | 8 |
+
+Every other section has the same size too. The 8 bytes are addresses of two debug
+names that the linker stored in the other order. Beside them only the line numbers
+of panics in `exec.rs` differ, by the 106 lines that step 3 added, and the build id
+and mangled names.
+
+**The shipped copies of the Dreamcast are not measured** (W2). No program contains
+its session yet. The measurement needs a small example in `top-session` that
+builds a `DcSession` and calls `run_frame` through `dyn CoreSession`. Build it at
+the parent of 1de76fe88, where the session runs `Play`, and at 1de76fe88, where it
+runs `WithWorkers<Play>` and `boot` takes `&Serial`:
+
+```sh
+CARGO_PROFILE_RELEASE_STRIP=none cargo build --locked --release -p top-session --example dc_size
+nm -SC --size-sort target/release/examples/dc_size | grep top_machine_dc
+```
+
+The count of each run function must be the same in both. A function that exists for
+`Play` and for `WithWorkers<Play>` in the second build is the third copy that W2
+forbids. Once a program ships the session, that program is enough.
 
 **The floating-point mode of a helper** (F2, F3). A helper checks it before it
 takes jobs. If it is wrong, the helper takes none and the others draw the batch, so
