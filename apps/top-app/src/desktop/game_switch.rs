@@ -858,8 +858,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         audio_config.output.muted |= !audible;
         let layout = if staged.is_libretro() {
             input::Layout::Libretro
-        } else if staged.pcfx().is_some() {
-            input::Layout::PcFx
         } else {
             super::controls::input_layout_or_default(Some(staged.hardware_family()))
         };

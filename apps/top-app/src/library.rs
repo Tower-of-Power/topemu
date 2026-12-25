@@ -660,7 +660,7 @@ const fn disc_system(family: DiscFamily) -> Option<System> {
         DiscFamily::Tdo => System::Tdo,
         DiscFamily::JaguarCd => System::JaguarCd,
         DiscFamily::PceCd => System::PcEngineCd,
-        DiscFamily::PcFx => System::PcFx,
+        DiscFamily::PcFx => System::Pcfx,
         DiscFamily::PlayStation => System::Psx,
         DiscFamily::Cdi | DiscFamily::Saturn | DiscFamily::Dreamcast => return None,
     })
@@ -3594,12 +3594,12 @@ mod metadata_tests {
             match name {
                 "both.sms" | "settled.sms" => Some(System::GameGear),
                 "chip.bin" | "dsp4.bin" => Some(System::Atari2600),
-                "blank.iso" => Some(System::PcFx),
+                "blank.iso" => Some(System::Pcfx),
                 _ => None,
             }
         });
         let placed = [
-            ("blank.iso".to_owned(), Some(System::PcFx)),
+            ("blank.iso".to_owned(), Some(System::Pcfx)),
             both(System::GameGear),
             ("chip.bin".to_owned(), Some(System::Atari2600)),
             ("dsp4.bin".to_owned(), Some(System::Atari2600)),

@@ -1281,7 +1281,7 @@ fn report_system(system: System) -> (&'static str, &'static str) {
         System::Tdo => ("3DO", "sys:tdo"),
         System::Jaguar => ("JAG", "sys:jag"),
         System::JaguarCd => ("JAGCD", "sys:jagcd"),
-        System::PcFx => ("PCFX", "sys:pcfx"),
+        System::Pcfx => ("PCFX", "sys:pcfx"),
         System::NeoGeoCd => ("NGCD", "sys:ngcd"),
         System::NeoGeoPocket => ("NGP", "sys:ngp"),
         System::NeoGeoPocketColor => ("NGPC", "sys:ngpc"),
