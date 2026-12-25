@@ -85,6 +85,74 @@ started: `top-pvr2`, `top-machine-dc`. Each crate's first ticket after
 integration is a compile-and-clippy pass and the re-read of its "recalled"
 tables (R-01, R-02, R-04, R-05, R-06).
 
+### State at the pause of 2026-12-25
+
+The family was run for the first time with a real boot ROM (revision 1.01d)
+and one retail disc (US, CHD SHA-1
+`991ba4a4b7eebdca178833e6daf380a23c67e28b`), headless. Nothing here was seen
+on a screen or heard; pictures were looked at as files.
+
+Works:
+
+- The boot ROM up to its main menu, with the date and the moving icons. A
+  pad moves the cursor and opens the settings page.
+- The boot animation. The short one is what the ROM does without a disc and
+  is no fault; with a disc it plays the long one.
+- The boot jingle, judged by its samples and spectrum only.
+- The disc up to its licence screen, with the branch `feat/dc-disc-check`.
+
+Does not work:
+
+- **The game does not start.** About three seconds after the licence screen
+  the machine is back in the menu of the ROM. The last request seen is the
+  ROM's own: a DMA read of seven sectors from frame 45,150, which completed.
+  The trace ended about half a second after it, before the fallback, so what
+  the game asks last is not known.
+- **The date page** comes up at every start, because the time in the settings
+  block of the flash ROM does not follow the clock. With a block corrected by
+  hand the ROM goes straight to its menu.
+- **The button on the date page** is a tilted green ellipse without its
+  letter. The display list already has it so; the fault is before the
+  renderer, in the processor or in what the ROM reads. The library routine at
+  `8C097858` that draws polygons from an array of points and one of colours is
+  a candidate for the place where it is sent; its caller was not found.
+- **Speed.** About 30 seconds of host time for one second of the console, one
+  thread, on a busy machine. Not measured properly.
+
+Branches, none of them merged. Each commit message says what was run.
+
+| Branch | Topic | State |
+|---|---|---|
+| `feat/dc-first-boot` | The boot ROM revision by its hash (#4303) | reviewed; not checked on its own head |
+| `feat/dc-boot-clock` | The time in the flash settings | to be rewritten on ADR-0069 clause S12 |
+| `feat/dc-dither` | Dithering of the 16-bit frame buffer | a test was corrected and not run again |
+| `feat/dc-disc-check` | Version text of the drive, the two disc check packets | the tests of `top-gdrom` were not run |
+
+The last three start from `feat/dc-first-boot`.
+
+Unknowns touched on those branches: U-5260 (narrowed to the data a real
+drive returns for the second packet; zeros satisfy the ROM), U-5262, U-5227,
+U-5281, U-5282.
+
+Order of work for the resume:
+
+1. Run the checks of `top-dc`, `top-gdrom`, `top-pvr2`, `top-machine-dc` and
+   the `dc::` tests of `top-session`; merge #4303, then the disc check and the
+   dithering. Look at the logo again with dithering.
+2. Rewrite the clock fix on the kernel hook of ADR-0069 clause S12. The flash
+   family declares the time field of block 5 and its check value.
+3. The return to the menu: trace the drive registers and the calls into the
+   ROM from 10.2 seconds after power on, when the licence code starts.
+4. The button of the date page.
+5. The desktop entry, by the path of ADR-0064 that is current then.
+
+The headless runner used for this was a scratch program and is gone. It loaded
+the ROM, a flash image and an uncompressed CHD into `Machine`, ran to a time,
+wrote the frame buffer as a picture, and logged accesses to a range of
+addresses. A copy of the process at a chosen moment (fork) would have saved
+most of the waiting. One step of the processor can cover several
+instructions, so a log by instruction misses some.
+
 ## Foundations needed from the shared architecture
 
 Each is marked KERNEL-GAP and is a question for the architecture guardian
