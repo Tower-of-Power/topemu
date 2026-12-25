@@ -396,6 +396,8 @@ memory-cards-import-other = Este archivo no es una tarjeta de memoria para esta 
 memory-cards-exported = Tarjeta de memoria exportada
 # Context: Memory cards of a game (Saves tab and the window over the game): message, the copy cannot go into the folder of the program's own saves. Room: a paragraph.
 memory-cards-export-live = Elige una carpeta que no sea la de guardados. TopEmu tiene ahí las tarjetas en uso.
+# Context: Memory cards of a game (Saves tab and the window over the game): message, a copy was asked for a slot without a card, or with a card that has no file yet. Room: a paragraph.
+memory-cards-export-empty = En esta ranura no hay ninguna tarjeta que exportar, o aún no tiene nada guardado.
 # Context: Message: a state was saved with other memory cards in the console; $number is the state's slot. Room: a paragraph.
 memory-cards-state = La ranura { $number } se guardó con otras tarjetas de memoria en la consola.
 # Context: Message: a state was saved while a memory card slot was empty; $number is the state's slot, $slot the name of the card slot. Room: a paragraph.

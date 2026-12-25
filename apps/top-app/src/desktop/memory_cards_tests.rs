@@ -106,8 +106,14 @@ fn the_cards_of_a_library_game_are_chosen_imported_and_copied() {
     app.export_card(&place, 0, &copy).unwrap();
     assert_eq!(fs::read(&copy).unwrap(), card());
     let saves = app.folders.path(DataFolder::Saves, &app.config.settings);
-    assert!(app.export_card(&place, 0, &saves.join("copy.mcr")).is_err());
-    assert!(app.export_card(&place, 1, &copy).is_err(), "no card");
+    let below = saves.join("backup");
+    fs::create_dir_all(&below).unwrap();
+    for folder in [saves, below] {
+        let error = app.export_card(&place, 0, &folder.join("copy.mcr"));
+        assert!(error.unwrap_err().to_string().contains("other than Saves"));
+    }
+    let error = app.export_card(&place, 1, &copy).unwrap_err();
+    assert!(error.to_string().contains("no card to export"), "{error}");
 }
 
 #[test]
@@ -160,6 +166,17 @@ fn a_card_changes_in_the_running_game_without_a_pause() {
         copy.is_file()
     });
     assert_eq!(fs::read(&copy).unwrap(), card());
+
+    app.notice = None;
+    let none = scratch.0.join("none.mcr");
+    app.export_card(&place, 1, &none).unwrap();
+    wait_for("the refusal of an empty slot", || {
+        events(&mut app);
+        app.notice.is_some()
+    });
+    let message = app.notice.as_ref().unwrap().0.clone();
+    assert!(message.contains("no card to export"), "{message}");
+    assert!(!none.exists());
 
     // The state needs the cards that were in the console.
     app.notice = None;

@@ -540,6 +540,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             top_host_api::StateError::OtherUnit { at, unit },
                         ))),
                     ) => self.report(self.other_card(slot.get(), at, unit)),
+                    (Some(Pending::ExportMemoryCard(_)), Err(_)) => {
+                        self.report(t!("memory-cards-export-empty"));
+                    }
+                    (Some(Pending::MemoryCardOut), _) => {}
                     (Some(Pending::ExportPceSave(path)), Ok(Reply::State(bytes))) => {
                         match atomic_replace(&path, &bytes) {
                             Ok(()) => self.notify(t!("pce-save-exported"), 2.),

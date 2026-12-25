@@ -395,6 +395,8 @@ memory-cards-import-other = このファイルは、この本体用のメモリ�
 memory-cards-exported = メモリーカードを書き出しました
 # Context: Memory cards of a game (Saves tab and the window over the game): message, the copy cannot go into the folder of the program's own saves. Room: a paragraph.
 memory-cards-export-live = セーブ用以外のフォルダーを選んでください。そこには TopEmu が使用中のカードがあります。
+# Context: Memory cards of a game (Saves tab and the window over the game): message, a copy was asked for a slot without a card, or with a card that has no file yet. Room: a paragraph.
+memory-cards-export-empty = このスロットには書き出すカードがないか、まだ何も保存されていません。
 # Context: Message: a state was saved with other memory cards in the console; $number is the state's slot. Room: a paragraph.
 memory-cards-state = スロット { $number } は、本体に別のメモリーカードが入った状態で保存されました。
 # Context: Message: a state was saved while a memory card slot was empty; $number is the state's slot, $slot the name of the card slot. Room: a paragraph.
