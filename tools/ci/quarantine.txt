@@ -3,6 +3,3 @@
 # The job "tests, quarantine (does not block)" runs them and reports the result.
 # One test per line: <package> <test name as cargo-nextest prints it> <issue>.
 # Every line needs an open issue. Remove the line in the pull request that fixes the test.
-#
-# These fail on main.
-top-app mf1 #4332
