@@ -246,12 +246,28 @@ fn pak_write(address: u16, data: [u8; 32], connector: &mut Connector<'_>) {
 fn controller_pak() {
     let mut pak = ControllerPak::default();
     let mut memory = vec![0; CONTROLLER_PAK_BYTES];
-    let mut connector = Connector::Memory(&mut pak, &mut memory);
-    pak_write(0x7fe0, [7; 32], &mut connector);
-    pak_write(0x8000, [9; 32], &mut connector);
-    assert_eq!(pak_read(0x7fe0, &mut connector), [7; 32]);
-    assert_eq!(pak_read(0x8000, &mut connector), [0; 32]);
-    assert_eq!(pak_read(0xffe0, &mut connector), [0; 32]);
+    pak_write(
+        0x7fe0,
+        [7; 32],
+        &mut Connector::Memory(&mut pak, &mut memory),
+    );
+    pak_write(
+        0x8000,
+        [9; 32],
+        &mut Connector::Memory(&mut pak, &mut memory),
+    );
+    assert_eq!(
+        pak_read(0x7fe0, &mut Connector::Memory(&mut pak, &mut memory)),
+        [7; 32]
+    );
+    assert_eq!(
+        pak_read(0x8000, &mut Connector::Memory(&mut pak, &mut memory)),
+        [0; 32]
+    );
+    assert_eq!(
+        pak_read(0xffe0, &mut Connector::Memory(&mut pak, &mut memory)),
+        [0; 32]
+    );
     assert_eq!(pak.bank, 0);
     assert_eq!(memory[0x7fe0..], [7; 32]);
     assert!(memory[..0x7fe0].iter().all(|byte| *byte == 0));
@@ -261,31 +277,73 @@ fn controller_pak() {
 fn controller_pak_switches_between_multiple_banks() {
     let mut pak = ControllerPak::default();
     let mut memory = vec![0; 2 * CONTROLLER_PAK_BYTES];
-    let mut connector = Connector::Memory(&mut pak, &mut memory);
 
     // Write distinct blocks to bank 0 and bank 1.
-    pak_write(0x0020, [0x11; 32], &mut connector);
-    pak_write(0x8000, [1; 32], &mut connector);
+    pak_write(
+        0x0020,
+        [0x11; 32],
+        &mut Connector::Memory(&mut pak, &mut memory),
+    );
+    pak_write(
+        0x8000,
+        [1; 32],
+        &mut Connector::Memory(&mut pak, &mut memory),
+    );
     assert_eq!(pak.bank, 1);
-    pak_write(0x0020, [0x22; 32], &mut connector);
-    pak_write(0x7fe0, [0x33; 32], &mut connector);
+    pak_write(
+        0x0020,
+        [0x22; 32],
+        &mut Connector::Memory(&mut pak, &mut memory),
+    );
+    pak_write(
+        0x7fe0,
+        [0x33; 32],
+        &mut Connector::Memory(&mut pak, &mut memory),
+    );
 
     // Reads above 0x7FFF return zero without changing banks.
-    assert_eq!(pak_read(0x8000, &mut connector), [0; 32]);
-    assert_eq!(pak_read(0x0020, &mut connector), [0x22; 32]);
-    assert_eq!(pak_read(0x7fe0, &mut connector), [0x33; 32]);
+    assert_eq!(
+        pak_read(0x8000, &mut Connector::Memory(&mut pak, &mut memory)),
+        [0; 32]
+    );
+    assert_eq!(
+        pak_read(0x0020, &mut Connector::Memory(&mut pak, &mut memory)),
+        [0x22; 32]
+    );
+    assert_eq!(
+        pak_read(0x7fe0, &mut Connector::Memory(&mut pak, &mut memory)),
+        [0x33; 32]
+    );
 
     // Out-of-range bank numbers and writes above 0x8000 are ignored (ares, U-5182).
-    pak_write(0x8000, [2; 32], &mut connector);
+    pak_write(
+        0x8000,
+        [2; 32],
+        &mut Connector::Memory(&mut pak, &mut memory),
+    );
     assert_eq!(pak.bank, 1);
-    pak_write(0x8020, [0; 32], &mut connector);
+    pak_write(
+        0x8020,
+        [0; 32],
+        &mut Connector::Memory(&mut pak, &mut memory),
+    );
     assert_eq!(pak.bank, 1);
 
     // Switch back to bank 0 and confirm both banks stayed separate.
-    pak_write(0x8000, [0; 32], &mut connector);
+    pak_write(
+        0x8000,
+        [0; 32],
+        &mut Connector::Memory(&mut pak, &mut memory),
+    );
     assert_eq!(pak.bank, 0);
-    assert_eq!(pak_read(0x0020, &mut connector), [0x11; 32]);
-    assert_eq!(pak_read(0x7fe0, &mut connector), [0; 32]);
+    assert_eq!(
+        pak_read(0x0020, &mut Connector::Memory(&mut pak, &mut memory)),
+        [0x11; 32]
+    );
+    assert_eq!(
+        pak_read(0x7fe0, &mut Connector::Memory(&mut pak, &mut memory)),
+        [0; 32]
+    );
     assert_eq!(&memory[0x0020..0x0040], &[0x11; 32]);
     assert_eq!(
         &memory[CONTROLLER_PAK_BYTES + 0x0020..CONTROLLER_PAK_BYTES + 0x0040],
