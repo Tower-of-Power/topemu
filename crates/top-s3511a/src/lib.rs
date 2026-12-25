@@ -235,6 +235,18 @@ impl Serial {
     }
 }
 
+impl Default for S3511a {
+    /// Power-on state on the chip's native 32,768 Hz crystal grid.
+    /// Allows embedding `Option<S3511a>` inside `Pod` state records.
+    fn default() -> Self {
+        const CRYSTAL_HZ: NonZeroU32 = match NonZeroU32::new(32_768) {
+            Some(rate) => rate,
+            None => unreachable!(),
+        };
+        Self::new(CRYSTAL_HZ)
+    }
+}
+
 impl S3511a {
     /// Power on a fresh chip, with the calibration output active.
     #[must_use]
