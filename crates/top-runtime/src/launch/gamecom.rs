@@ -10,7 +10,7 @@ use std::{
 };
 
 use top_content::firmware::{Folder, Slot, gamecom::IMAGES};
-use top_core::gamecom::{Firmware, Media, Model};
+use top_core::gamecom::{EXTENDED_RAM_LEN, Firmware, Media, Model};
 use top_session::{
     GAMECOM_MODEL_KEY, GamecomFirmware, GamecomPalette, GamecomSession, gamecom::EXTENDED_RAM,
 };
@@ -155,7 +155,11 @@ pub fn open(
             let row = usize::from(EXTENDED_RAM.decl);
             let names = save_files("gamecom", GAMECOM_SAVES, row, holder)
                 .map_err(|error| io::Error::other(format!("Save file name: {error:?}")))?;
-            store.attach(EXTENDED_RAM, &names, FileSize::Exactly(0x2000))?
+            store.attach(
+                EXTENDED_RAM,
+                &names,
+                FileSize::Exactly(EXTENDED_RAM_LEN as u64),
+            )?
         }
         None => Attached::default(),
     };

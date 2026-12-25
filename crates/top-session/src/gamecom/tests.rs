@@ -610,8 +610,8 @@ fn the_pointer_uses_picture_pixels() {
     assert_eq!(usize::from(geometry.beam[1]), ROWS);
 }
 
-/// A program puts one byte at `E010h`. The file, a later start and the power
-/// switch have it, and a state of another console takes it away from the file.
+/// A program puts one byte at `E010h`. The file, a later start and the reset
+/// button have it, and a state of another console takes it away from the file.
 #[test]
 fn the_extended_ram_is_offered_for_the_file_and_the_next_start() {
     let writer = || {
@@ -629,7 +629,25 @@ fn the_extended_ram_is_offered_for_the_file_and_the_next_start() {
     let mut first = session(writer());
     let new = file(&first);
     assert_eq!(first.saves().offer(EXTENDED_RAM), None);
-    run(&mut first, 2);
+    // The frame that writes the byte is one that may be taken back.
+    let speculative = RunControl {
+        phase: ExecutionPhase::Speculative,
+        ..RETAINED
+    };
+    for _ in 0..2 {
+        let mut out = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut Pcm::default(),
+            effects: &mut NoEffects,
+        };
+        assert_eq!(
+            first.run_frame(speculative, &mut out),
+            RunOutcome::FrameDone
+        );
+    }
+    assert_eq!(first.extended_ram()[0x10], 0x5a);
+    assert_eq!(first.saves().offer(EXTENDED_RAM), None);
+    run(&mut first, 1);
     let ram = first.saves().offer(EXTENDED_RAM).unwrap().image.to_vec();
     assert_eq!((ram.len(), ram[0x10]), (0x2000, 0x5a));
     assert_eq!(first.extended_ram(), ram);
@@ -641,7 +659,7 @@ fn the_extended_ram_is_offered_for_the_file_and_the_next_start() {
     };
     let mut next = kept(&ram).unwrap();
     run(&mut next, 2);
-    next.reset(ResetKind::PowerOn).unwrap();
+    next.reset(ResetKind::Soft).unwrap();
     assert_eq!(next.extended_ram(), ram);
     assert_eq!(next.saves().offer(EXTENDED_RAM), None);
 

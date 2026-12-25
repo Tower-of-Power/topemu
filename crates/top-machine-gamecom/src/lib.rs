@@ -75,7 +75,7 @@ pub use run::{Gamecom, GamecomExt, PowerOnError};
 pub use state::{Parameters, Scalars};
 pub use top_gamecom::{
     MACHINE_TAG,
-    board::{FirmwareError, Unsupported},
+    board::{EXTENDED_RAM_LEN, FirmwareError, Unsupported},
     cartridge::{Cartridge, CartridgeError},
     input::{Inputs, Key, Pointer, STYLUS_DOWN},
     profile::{FIRMWARE, Firmware, FirmwareRole, Model},

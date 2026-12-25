@@ -806,7 +806,8 @@ The runtime part of step 6 has the factory reset of one medium and the command o
 *Keep these saves*. The Game.com's extended RAM is the first console memory, one file
 for each model. Its first image is `Fill(0)`, what the machine has at power-on, so
 the function for a `Generated` first image comes with the first family that needs
-one.
+one. A Game.com file of a wrong size refuses the start. The offer of B4 to start
+without it is not there yet for any family.
 
 **Next step.** The desktop part of step 6: start the Game.com with its file, and the
 two actions for the player. Until then the message can only advise a saved state.
