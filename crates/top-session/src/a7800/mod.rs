@@ -14,14 +14,17 @@ use top_core::{
     cartridge::a7800::{BoardConfig, Conflicts, Controller, Region, Resolution},
 };
 use top_host_api::{
-    AddressSpace, AvInfo, CoreInfo, CoreSession, EnhancementClass, EventError, ExecutionPhase,
-    FieldInfo, FrameOutputs, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
-    MediaControl, MemoryDescriptor, MemoryMap, OptionDef, OptionSet, PcmBatch, PortDevice, PortSet,
-    Probe, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink,
-    StateSource, StateToken, VideoOut,
+    AddressSpace, AvInfo, CoreInfo, CoreSession, DebugError, EnhancementClass, EventError,
+    ExecutionPhase, FieldInfo, FrameOutputs, HostEvent, HostEventKind, IntegrityReport, LayerTap,
+    Level, MediaControl, MemoryDescriptor, MemoryMap, OptionDef, OptionSet, PcmBatch, PortDevice,
+    PortSet, Probe, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext, StateError,
+    StateSink, StateSource, StateToken, VideoOut,
 };
 
-use crate::{FrameDigests, IntegrityClaim, PauseHandle};
+use crate::{
+    FrameDigests, IntegrityClaim, PauseHandle, VerifyGate, VerifyHold,
+    verify::{check_fed, check_live, check_live_event, check_vacant, port_error},
+};
 use durable::Battery;
 use presentation::{Capture, Picture, field_info, ratio};
 
@@ -842,6 +845,49 @@ impl A7800Session {
     }
 }
 
+impl A7800Session {
+    /// An event from the player or from a movie, once its source is admitted.
+    fn accept_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
+        match ev.kind {
+            HostEventKind::Reset(kind) if ev.at.is_none_or(|at| at == self.cut()) => {
+                self.reset(kind)
+            }
+            HostEventKind::Option { key, value } if ev.at.is_none_or(|at| at == self.cut()) => {
+                self.set_option(&key, &value)
+            }
+            event => self
+                .accept_input(ev.at.unwrap_or_else(|| self.cut()), &event)
+                .map_err(input::event_error),
+        }
+    }
+}
+
+impl VerifyGate for A7800Session {
+    fn enter_verify(&mut self) -> Result<VerifyHold, DebugError> {
+        check_vacant(self.active_integrity_claim())?;
+        self.enter_integrity_claim(IntegrityClaim::Verify, None)?;
+        Ok(VerifyHold::mint())
+    }
+
+    fn feed_verified(&mut self, _: &VerifyHold, event: HostEvent) -> Result<(), EventError> {
+        check_fed(self.active_integrity_claim())?;
+        match event.kind {
+            HostEventKind::PortDevice { port, device } => {
+                self.plug(port, device).map_err(port_error)
+            }
+            _ => self.accept_event(event),
+        }
+    }
+
+    fn leave_verify(&mut self, _: VerifyHold) {
+        self.leave_integrity_claim();
+    }
+
+    fn holds_verify(&self) -> bool {
+        self.active_integrity_claim() == Some(IntegrityClaim::Verify)
+    }
+}
+
 impl CoreSession for A7800Session {
     fn info(&self) -> &CoreInfo {
         &self.info
@@ -896,20 +942,8 @@ impl CoreSession for A7800Session {
     }
 
     fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
-        match ev.kind {
-            HostEventKind::Reset(kind) if ev.at.is_none_or(|at| at == self.cut()) => {
-                self.reset(kind)
-            }
-            HostEventKind::Option { key, value } if ev.at.is_none_or(|at| at == self.cut()) => {
-                self.set_option(&key, &value)
-            }
-            _ if self.active_integrity_claim() == Some(IntegrityClaim::Verify) => {
-                Err(EventError::Refused)
-            }
-            event => self
-                .submit_input(ev.at.unwrap_or_else(|| self.cut()), &event)
-                .map_err(input::event_error),
-        }
+        check_live_event(self.active_integrity_claim(), &ev.kind, &A7800_PORT_KEYS)?;
+        self.accept_event(ev)
     }
 
     fn run_frame<'frame>(
@@ -952,6 +986,7 @@ impl CoreSession for A7800Session {
     fn release_state(&mut self, _: StateToken) {}
 
     fn reset(&mut self, kind: ResetKind) -> Result<(), EventError> {
+        check_live(self.active_integrity_claim())?;
         match kind {
             ResetKind::PowerOn => self.power_cycle(),
             ResetKind::Soft => Err(EventError::Unsupported),
