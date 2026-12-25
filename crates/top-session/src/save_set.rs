@@ -17,6 +17,13 @@
 //!    ([`Lineage::Foreign`]). What the guest had saved before is still written.
 //!    After that the file rests, and the guest goes on with bytes of its own.
 //! 4. A sealed set has no way to a file: it offers nothing and keeps nothing.
+//! 5. A unit is known by its tag, not by its socket. One that was taken out
+//!    stays in the set with what still has to be written, and comes back with
+//!    those bytes. The runtime lets it go when its file is closed
+//!    ([`SaveSet::forget`]).
+//! 6. An event that puts a unit in names its image by digest, and the bytes are
+//!    on the shelf. Whatever leaves is put there too, so a replay without files
+//!    finds it.
 
 use alloc::{
     borrow::ToOwned,
@@ -25,9 +32,34 @@ use alloc::{
     vec::Vec,
 };
 
-use top_host_api::SaveId;
+use sha2::{Digest as _, Sha256};
+use top_host_api::{DevicePath, SaveId, StateError};
 
 use crate::persistence::WriteAck;
+
+/// Which card it is, whatever socket it is in (ADR-0070 U5).
+pub type UnitTag = [u8; 32];
+
+/// SHA-256 of an image.
+pub type ImageDigest = [u8; 32];
+
+/// Images that the shelf keeps. The oldest makes room.
+const SHELF: usize = 32;
+
+/// A medium as its file knows it.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum SaveKey {
+    /// One that stays where it is. For a socket that has a unit, every method
+    /// takes it for the key of that unit.
+    Place(SaveId),
+    Unit(UnitTag),
+}
+
+impl From<SaveId> for SaveKey {
+    fn from(id: SaveId) -> Self {
+        Self::Place(id)
+    }
+}
 
 /// How the machine came to a state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -56,6 +88,8 @@ pub enum DetachReason {
 /// Something to tell the player once.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SaveNotice {
+    /// Where the medium is. A unit that has left was there last, and another can
+    /// be there now.
     pub id: SaveId,
     pub detached: DetachReason,
 }
@@ -63,13 +97,23 @@ pub struct SaveNotice {
 /// One write for the runtime.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SaveOffer {
-    pub id: SaveId,
+    pub key: SaveKey,
     /// Number of the write, for [`SaveSet::acknowledge`].
     pub write: u64,
     pub image: Arc<[u8]>,
     /// The player asked to keep these saves: back the file up and replace it,
     /// whatever it holds.
     pub keep: bool,
+}
+
+/// A medium with something to write.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Waiting {
+    pub key: SaveKey,
+    /// Changes with each change of the image.
+    pub revision: u64,
+    /// The unit is out of the machine: nothing more comes, so write it now.
+    pub out: bool,
 }
 
 struct Pending {
@@ -81,6 +125,8 @@ struct Pending {
 }
 
 struct Medium {
+    /// Where it is, or was last.
+    id: SaveId,
     /// What the file should hold: the last confirmed image while attached.
     wanted: Vec<u8>,
     /// What the disk has confirmed. The first image, if there is no file.
@@ -95,6 +141,19 @@ struct Medium {
 }
 
 impl Medium {
+    fn new(id: SaveId, image: &[u8]) -> Self {
+        Self {
+            id,
+            wanted: image.to_vec(),
+            persisted: image.into(),
+            pending: None,
+            detached: None,
+            touched: false,
+            keep: false,
+            revision: 0,
+        }
+    }
+
     fn due(&self) -> bool {
         match &self.pending {
             Some(pending) => !pending.under_way,
@@ -122,7 +181,10 @@ impl Medium {
 /// is a fault of the session and does nothing.
 #[derive(Default)]
 pub struct SaveSet {
-    media: BTreeMap<SaveId, Medium>,
+    media: BTreeMap<SaveKey, Medium>,
+    /// The unit in each socket that has one.
+    sockets: BTreeMap<SaveId, UnitTag>,
+    shelf: VecDeque<(ImageDigest, Arc<[u8]>)>,
     notices: VecDeque<SaveNotice>,
     writes: u64,
     sealed: bool,
@@ -147,24 +209,137 @@ impl SaveSet {
     /// Adds a medium with the bytes that the machine started with: those of its
     /// file, or its first image. An unchanged first image makes no file.
     pub fn add(&mut self, id: SaveId, image: &[u8]) {
-        let old = self.media.insert(
-            id,
-            Medium {
-                wanted: image.to_vec(),
-                persisted: image.into(),
-                pending: None,
-                detached: None,
-                touched: false,
-                keep: false,
-                revision: 0,
-            },
-        );
+        debug_assert!(self.unit(id).is_none(), "{id:?} has a unit");
+        let old = self.media.insert(id.into(), Medium::new(id, image));
         debug_assert!(old.is_none(), "{id:?} is in the set");
+    }
+
+    /// Puts a unit into a socket, at the start or while the machine runs. The
+    /// image is what the machine gets: for a unit that the set still has, its
+    /// newest one ([`Self::image`]). It goes on with what it still has to write.
+    ///
+    /// Returns `false` and changes nothing if the socket is taken, if this unit
+    /// is in another socket, or if the set has a newer image of it.
+    pub fn put_in(&mut self, id: SaveId, unit: UnitTag, image: &[u8]) -> bool {
+        let free = self
+            .sockets
+            .iter()
+            .all(|(&at, &tag)| (at == id) == (tag == unit));
+        let known = self.media.get(&SaveKey::Unit(unit));
+        if !free
+            || self.media.contains_key(&SaveKey::Place(id))
+            || known.is_some_and(|medium| medium.image() != image)
+        {
+            return false;
+        }
+        self.sockets.insert(id, unit);
+        let medium = self
+            .media
+            .entry(SaveKey::Unit(unit))
+            .or_insert_with(|| Medium::new(id, image));
+        medium.id = id;
+        true
+    }
+
+    /// Takes out the unit of a socket. Its last confirmed image is its last one,
+    /// so the caller confirms first. It goes to the shelf, and what the file does
+    /// not have waits as [`Waiting::out`]. `None` if the socket is empty.
+    pub fn take_out(&mut self, id: SaveId) -> Option<UnitTag> {
+        let unit = self.sockets.remove(&id)?;
+        if let Some(medium) = self.media.get(&SaveKey::Unit(unit)) {
+            let image = medium.image().into();
+            self.shelve(image);
+        }
+        Some(unit)
+    }
+
+    /// The unit in a socket.
+    #[must_use]
+    pub fn unit(&self, id: SaveId) -> Option<UnitTag> {
+        self.sockets.get(&id).copied()
+    }
+
+    /// Whether a unit is in the socket at this path.
+    #[must_use]
+    pub fn has_unit(&self, at: DevicePath) -> bool {
+        self.sockets.keys().any(|id| id.at == at)
+    }
+
+    /// Compares the units that a state was saved with to those that are in the
+    /// sockets now. The state names every socket of the machine, with `None` for
+    /// an empty one. A load asks before it changes anything (ADR-0070 T3).
+    ///
+    /// # Errors
+    /// Names the first socket that differs, and what the state had there.
+    pub fn same_units(
+        &self,
+        state: impl IntoIterator<Item = (SaveId, Option<UnitTag>)>,
+    ) -> Result<(), StateError> {
+        for (id, unit) in state {
+            if self.unit(id) != unit {
+                return Err(StateError::OtherUnit { at: id.at, unit });
+            }
+        }
+        Ok(())
+    }
+
+    /// Lets go of a unit whose file is closed. From then on the file is the only
+    /// place that knows its bytes, because another machine can have the unit.
+    /// Returns `false` for one that the set does not have, that is in a socket or
+    /// has something to write, and for a detached one: only the session has its
+    /// bytes.
+    pub fn forget(&mut self, unit: UnitTag) -> bool {
+        let key = SaveKey::Unit(unit);
+        let out = !self.sockets.values().any(|&tag| tag == unit);
+        let rests = |medium: &Medium| {
+            self.sealed || medium.pending.is_none() && !medium.due() && medium.detached.is_none()
+        };
+        if out && self.media.get(&key).is_some_and(rests) {
+            self.media.remove(&key);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Lays an image ready for an event that names it by the returned digest.
+    pub fn shelve(&mut self, image: Arc<[u8]>) -> ImageDigest {
+        let digest = Sha256::digest(&image).into();
+        self.shelf.retain(|(other, _)| *other != digest);
+        if self.shelf.len() == SHELF {
+            self.shelf.pop_front();
+        }
+        self.shelf.push_back((digest, image));
+        digest
+    }
+
+    /// The image with this digest, if it is on the shelf.
+    #[must_use]
+    pub fn shelved(&self, digest: &ImageDigest) -> Option<Arc<[u8]>> {
+        let (_, image) = self.shelf.iter().find(|(other, _)| other == digest)?;
+        Some(Arc::clone(image))
+    }
+
+    /// The key under which the medium is kept.
+    fn key(&self, key: SaveKey) -> SaveKey {
+        match key {
+            SaveKey::Place(id) => self.unit(id).map_or(key, SaveKey::Unit),
+            SaveKey::Unit(_) => key,
+        }
+    }
+
+    fn get(&self, key: impl Into<SaveKey>) -> Option<&Medium> {
+        self.media.get(&self.key(key.into()))
+    }
+
+    fn get_mut(&mut self, key: impl Into<SaveKey>) -> Option<&mut Medium> {
+        let key = self.key(key.into());
+        self.media.get_mut(&key)
     }
 
     /// Takes what the guest has written, at a confirmed cut only.
     pub fn confirm(&mut self, id: SaveId, image: &[u8]) {
-        let Some(medium) = self.media.get_mut(&id) else {
+        let Some(medium) = self.get_mut(id) else {
             debug_assert!(false, "{id:?} is not in the set");
             return;
         };
@@ -178,7 +353,7 @@ impl SaveSet {
     /// Asks for a write although the memory is the same: the guest wrote the
     /// clock that shares its battery (ADR-0070 C4). At a confirmed cut only.
     pub fn touch(&mut self, id: SaveId) {
-        if let Some(medium) = self.media.get_mut(&id)
+        if let Some(medium) = self.get_mut(id)
             && medium.detached.is_none()
         {
             medium.touched = true;
@@ -193,7 +368,8 @@ impl SaveSet {
         if lineage == Lineage::Retained {
             return;
         }
-        let Some(medium) = self.media.get_mut(&id) else {
+        let sealed = self.sealed;
+        let Some(medium) = self.get_mut(id) else {
             debug_assert!(false, "{id:?} is not in the set");
             return;
         };
@@ -202,7 +378,7 @@ impl SaveSet {
         }
         if let Some((_, own)) = &mut medium.detached {
             image.clone_into(own);
-        } else if self.sealed {
+        } else if sealed {
             medium.want(image);
         } else {
             medium.detached = Some((DetachReason::Loaded, image.to_vec()));
@@ -214,21 +390,27 @@ impl SaveSet {
     }
 
     /// The media with something to write, and a number that changes with each
-    /// change. The runtime waits until it rests (ADR-0070 B2).
-    pub fn waiting(&self) -> impl Iterator<Item = (SaveId, u64)> {
+    /// change. The runtime waits until it rests, unless the unit is out
+    /// (ADR-0070 B2).
+    pub fn waiting(&self) -> impl Iterator<Item = Waiting> {
         self.media
             .iter()
             .filter(|(_, medium)| !self.sealed && medium.due())
-            .map(|(&id, medium)| (id, medium.revision))
+            .map(|(&key, medium)| Waiting {
+                key,
+                revision: medium.revision,
+                out: matches!(key, SaveKey::Unit(tag) if self.unit(medium.id) != Some(tag)),
+            })
     }
 
     /// Takes the next write of a medium. Its image does not change any more.
     /// `None` if nothing is due, one is under way or the set is sealed.
-    pub fn offer(&mut self, id: SaveId) -> Option<SaveOffer> {
+    pub fn offer(&mut self, key: impl Into<SaveKey>) -> Option<SaveOffer> {
         if self.sealed {
             return None;
         }
-        let medium = self.media.get_mut(&id).filter(|medium| medium.due())?;
+        let key = self.key(key.into());
+        let medium = self.media.get_mut(&key).filter(|medium| medium.due())?;
         let pending = medium.pending.get_or_insert_with(|| {
             self.writes += 1;
             medium.touched = false;
@@ -241,7 +423,7 @@ impl SaveSet {
         });
         pending.under_way = true;
         Some(SaveOffer {
-            id,
+            key,
             write: pending.write,
             image: Arc::clone(&pending.image),
             keep: pending.keep,
@@ -249,8 +431,8 @@ impl SaveSet {
     }
 
     /// Says how a write ended. An answer to another write does nothing.
-    pub fn acknowledge(&mut self, id: SaveId, write: u64, ack: WriteAck) {
-        let Some(medium) = self.media.get_mut(&id) else {
+    pub fn acknowledge(&mut self, key: impl Into<SaveKey>, write: u64, ack: WriteAck) {
+        let Some(medium) = self.get_mut(key) else {
             return;
         };
         if ack == WriteAck::Complete {
@@ -266,11 +448,14 @@ impl SaveSet {
 
     /// Says that the file is not the medium's any more. Nothing goes to it from
     /// now on, not even what waits. For a state use [`Self::restored`].
-    pub fn detach(&mut self, id: SaveId, why: DetachReason) {
-        let Some(medium) = self.media.get_mut(&id) else {
-            debug_assert!(false, "{id:?} is not in the set");
+    pub fn detach(&mut self, key: impl Into<SaveKey>, why: DetachReason) {
+        let key = key.into();
+        let sealed = self.sealed;
+        let Some(medium) = self.get_mut(key) else {
+            debug_assert!(false, "{key:?} is not in the set");
             return;
         };
+        let id = medium.id;
         let before = medium.detached.as_ref().map(|(why, _)| *why);
         let image = medium.image().to_vec();
         medium.wanted = medium.persisted.to_vec();
@@ -278,15 +463,15 @@ impl SaveSet {
         medium.touched = false;
         medium.keep = false;
         medium.detached = Some((why, image));
-        if !self.sealed && before != Some(why) {
+        if !sealed && before != Some(why) {
             self.notices.push_back(SaveNotice { id, detached: why });
         }
     }
 
     /// Why the medium does not go to its file. `None` while it does.
     #[must_use]
-    pub fn detached(&self, id: SaveId) -> Option<DetachReason> {
-        let (why, _) = self.media.get(&id)?.detached.as_ref()?;
+    pub fn detached(&self, key: impl Into<SaveKey>) -> Option<DetachReason> {
+        let (why, _) = self.get(key)?.detached.as_ref()?;
         Some(*why)
     }
 
@@ -294,7 +479,10 @@ impl SaveSet {
     /// again. A write that failed gives way to it. The caller has the file's
     /// lock. Returns `false` for a sealed set and for an unknown medium.
     pub fn keep(&mut self, id: SaveId, image: &[u8]) -> bool {
-        let Some(medium) = self.media.get_mut(&id).filter(|_| !self.sealed) else {
+        if self.sealed {
+            return false;
+        }
+        let Some(medium) = self.get_mut(id) else {
             return false;
         };
         medium.detached = None;
@@ -307,8 +495,8 @@ impl SaveSet {
 
     /// The last confirmed image, for an export.
     #[must_use]
-    pub fn image(&self, id: SaveId) -> Option<&[u8]> {
-        self.media.get(&id).map(Medium::image)
+    pub fn image(&self, key: impl Into<SaveKey>) -> Option<&[u8]> {
+        self.get(key).map(Medium::image)
     }
 
     pub fn take_notice(&mut self) -> Option<SaveNotice> {
@@ -319,8 +507,6 @@ impl SaveSet {
 #[cfg(test)]
 mod tests {
     use alloc::vec;
-
-    use top_host_api::DevicePath;
 
     use super::*;
 
@@ -344,9 +530,9 @@ mod tests {
         set
     }
 
-    fn write(set: &mut SaveSet, id: SaveId) -> Option<(Vec<u8>, bool)> {
-        let offer = set.offer(id)?;
-        set.acknowledge(id, offer.write, WriteAck::Complete);
+    fn write(set: &mut SaveSet, key: impl Into<SaveKey>) -> Option<(Vec<u8>, bool)> {
+        let offer = set.offer(key)?;
+        set.acknowledge(offer.key, offer.write, WriteAck::Complete);
         Some((offer.image.to_vec(), offer.keep))
     }
 
@@ -530,24 +716,191 @@ mod tests {
             set.confirm(card(port), &vec![1; usize::from(port) + 1]);
         }
         set.restored(card(3), &[5; 2], Lineage::Foreign);
-        let waiting: Vec<_> = set.waiting().map(|(id, _)| id).collect();
+        let waiting: Vec<_> = set.waiting().map(|waiting| waiting.key).collect();
         assert_eq!(waiting.len(), 10);
         let offers: Vec<_> = waiting
             .into_iter()
-            .map(|id| set.offer(id).unwrap())
+            .map(|key| set.offer(key).unwrap())
             .collect();
         for offer in &offers {
-            let ack = if offer.id == card(5) {
+            let ack = if offer.key == card(5).into() {
                 WriteAck::Incomplete
             } else {
                 WriteAck::Complete
             };
-            set.acknowledge(offer.id, offer.write, ack);
+            set.acknowledge(offer.key, offer.write, ack);
         }
-        assert!(set.waiting().map(|(id, _)| id).eq([card(5)]));
+        assert!(
+            set.waiting()
+                .map(|waiting| waiting.key)
+                .eq([card(5).into()])
+        );
         assert_eq!(set.offer(card(5)).unwrap().image[..], [1; 6]);
         assert_eq!(set.detached(card(3)), Some(DetachReason::Loaded));
         assert_eq!(set.detached(card(4)), None);
+    }
+
+    const RED: UnitTag = [1; 32];
+    const BLUE: UnitTag = [2; 32];
+
+    #[test]
+    fn a_unit_that_leaves_is_written_and_another_takes_its_socket() {
+        let mut set = set();
+        assert!(set.put_in(card(2), RED, &[0; 2]));
+        assert_eq!(set.waiting().count(), 0, "a new unit is not a change");
+        set.confirm(card(2), &[1; 2]);
+        assert!(!set.waiting().any(|waiting| waiting.out));
+        assert_eq!(set.take_out(card(2)), Some(RED));
+        assert_eq!((set.take_out(card(2)), set.unit(card(2))), (None, None));
+        assert!(set.put_in(card(2), BLUE, &[5; 2]));
+        set.confirm(card(2), &[6; 2]);
+
+        let waiting: Vec<_> = set
+            .waiting()
+            .map(|waiting| (waiting.key, waiting.out))
+            .collect();
+        let (red, blue) = (SaveKey::Unit(RED), SaveKey::Unit(BLUE));
+        assert_eq!(waiting, [(red, true), (blue, false)]);
+        assert_eq!(write(&mut set, red), Some((vec![1; 2], false)));
+        assert_eq!(write(&mut set, card(2)), Some((vec![6; 2], false)));
+        assert_eq!(set.waiting().count(), 0);
+    }
+
+    #[test]
+    fn a_unit_comes_back_with_its_newest_bytes_and_its_open_write() {
+        let mut set = set();
+        assert!(set.put_in(card(2), RED, &[0; 2]));
+        set.confirm(card(2), &[1; 2]);
+        let offer = set.offer(card(2)).unwrap();
+        set.confirm(card(2), &[2; 2]);
+        set.take_out(card(2));
+        // The other slot, as a player would.
+        let newest = set.image(SaveKey::Unit(RED)).unwrap().to_vec();
+        assert_eq!(newest, [2; 2]);
+        assert!(!set.put_in(card(3), RED, &[1; 2]), "an older image");
+        assert_eq!(set.image(SaveKey::Unit(RED)), Some(&newest[..]));
+        assert!(set.put_in(card(3), RED, &newest));
+        assert_eq!(set.offer(card(3)), None, "one is under way");
+        set.acknowledge(offer.key, offer.write, WriteAck::Complete);
+        assert_eq!(write(&mut set, card(3)), Some((vec![2; 2], false)));
+        assert_eq!(set.image(card(2)), None);
+    }
+
+    #[test]
+    fn a_write_that_fails_after_the_unit_left_follows_it() {
+        let mut set = set();
+        assert!(set.put_in(card(2), RED, &[0; 2]));
+        set.confirm(card(2), &[1; 2]);
+        let offer = set.offer(card(2)).unwrap();
+        set.take_out(card(2));
+        assert!(set.put_in(card(2), BLUE, &[5; 2]));
+        set.acknowledge(offer.key, offer.write, WriteAck::Incomplete);
+        assert!(set.waiting().eq([Waiting {
+            key: SaveKey::Unit(RED),
+            revision: 1,
+            out: true,
+        }]));
+        assert!(set.put_in(card(3), RED, &[1; 2]));
+        assert_eq!(write(&mut set, card(3)), Some((vec![1; 2], false)));
+        assert_eq!(set.offer(card(2)), None);
+    }
+
+    #[test]
+    fn a_unit_is_in_one_socket_and_a_socket_has_one_unit() {
+        let mut set = set();
+        set.add(card(0), &[0; 2]);
+        assert!(set.put_in(card(2), RED, &[1; 2]));
+        assert!(!set.put_in(card(3), RED, &[1; 2]));
+        assert!(!set.put_in(card(2), BLUE, &[1; 2]));
+        assert!(
+            !set.put_in(card(0), BLUE, &[1; 2]),
+            "not a socket for units"
+        );
+        assert_eq!(set.unit(card(2)), Some(RED));
+        assert_eq!(set.unit(card(3)), None);
+        // What was refused changed nothing.
+        assert_eq!(set.image(card(0)), Some(&[0; 2][..]));
+        assert_eq!(set.waiting().count(), 0);
+        // A rollback repeats the event.
+        assert!(set.put_in(card(2), RED, &[1; 2]));
+    }
+
+    #[test]
+    fn a_unit_is_forgotten_only_when_it_is_out_and_written() {
+        let mut set = set();
+        assert!(!set.forget(RED));
+        assert!(set.put_in(card(2), RED, &[0; 2]));
+        assert!(!set.forget(RED), "in a socket");
+        set.confirm(card(2), &[1; 2]);
+        set.take_out(card(2));
+        assert!(!set.forget(RED), "not written");
+        let offer = set.offer(SaveKey::Unit(RED)).unwrap();
+        assert!(!set.forget(RED), "under way");
+        set.acknowledge(offer.key, offer.write, WriteAck::Complete);
+        assert!(set.forget(RED));
+        assert_eq!(set.image(SaveKey::Unit(RED)), None);
+        // It was in another machine since.
+        assert!(set.put_in(card(2), RED, &[9; 2]));
+        assert_eq!(set.waiting().count(), 0);
+    }
+
+    #[test]
+    fn a_state_with_another_unit_is_refused_by_name() {
+        let mut set = set();
+        assert!(set.put_in(card(2), [1; 32], &[0; 4]));
+        assert!(set.has_unit(DevicePath::port(2)));
+        assert!(!set.has_unit(DevicePath::port(3)));
+        let state = |first, second| [(card(2), first), (card(3), second)];
+        assert_eq!(set.same_units(state(Some([1; 32]), None)), Ok(()));
+        for (first, second, port, unit) in [
+            (Some([2; 32]), None, 2, Some([2; 32])),
+            (None, None, 2, None),
+            (Some([1; 32]), Some([2; 32]), 3, Some([2; 32])),
+        ] {
+            assert_eq!(
+                set.same_units(state(first, second)),
+                Err(StateError::OtherUnit {
+                    at: DevicePath::port(port),
+                    unit,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn a_detached_unit_stays_detached_when_it_comes_back() {
+        let mut set = set();
+        assert!(set.put_in(card(2), RED, &[0; 2]));
+        set.restored(card(2), &[7; 2], Lineage::Foreign);
+        set.take_out(card(2));
+        assert!(set.put_in(card(2), RED, &[7; 2]));
+        assert_eq!(set.detached(card(2)), Some(DetachReason::Loaded));
+        set.confirm(card(2), &[8; 2]);
+        assert_eq!(set.waiting().count(), 0);
+        assert_eq!(set.take_notice().unwrap().id, card(2));
+        // Its file does not have these bytes, so the session keeps them.
+        set.take_out(card(2));
+        assert!(!set.forget(RED));
+        assert_eq!(set.image(SaveKey::Unit(RED)), Some(&[8; 2][..]));
+    }
+
+    #[test]
+    fn the_shelf_finds_an_image_by_its_digest() {
+        let mut set = SaveSet::sealed();
+        let digest = set.shelve([1, 2, 3].into());
+        assert_eq!(digest, ImageDigest::from(Sha256::digest([1, 2, 3])));
+        assert_eq!(set.shelved(&digest).as_deref(), Some(&[1, 2, 3][..]));
+        assert_eq!(set.shelved(&[0; 32]), None);
+        // What leaves is there, also without a file.
+        assert!(set.put_in(card(2), RED, &[0; 2]));
+        set.confirm(card(2), &[4; 2]);
+        set.take_out(card(2));
+        let last = Sha256::digest([4; 2]).into();
+        assert_eq!(set.shelved(&last).as_deref(), Some(&[4; 2][..]));
+        for n in 0..SHELF {
+            set.shelve(n.to_be_bytes().as_slice().into());
+        }
+        assert_eq!(set.shelved(&digest), None, "the oldest made room");
     }
 
     #[test]

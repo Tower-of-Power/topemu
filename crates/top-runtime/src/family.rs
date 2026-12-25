@@ -16,7 +16,8 @@
 //!    the list and the session cannot drift apart.
 //! 3. A family adds its row to [`FAMILIES`] together with its file. The mapping
 //!    page then shows its declared controls.
-//! 4. A family with save media calls [`check_saves`] on its list in a test.
+//! 4. A family with save media calls [`check_saves`] on its list in a test, and
+//!    [`check_unit_slots`] if units go in and out.
 //! 5. A family that answers [`FamilyRuntime::prepare`] has no launch code in a
 //!    host. The older ones here are still started by the desktop itself.
 
@@ -24,7 +25,7 @@ use std::{collections::BTreeSet, io, ptr};
 
 use top_content::Family;
 use top_host_api::{
-    DeviceControls, DeviceKeys, DevicePath, OptionDef, PortSet, SaveDecl,
+    DeviceControls, DeviceKeys, DevicePath, OptionDef, PortSet, SaveDecl, SaveId,
     saves::{SaveForm, SaveOwner},
 };
 
@@ -79,6 +80,18 @@ pub trait FamilyRuntime: Sync {
         &[]
     }
 
+    /// Every place that takes a unit of [`Self::saves`], such as the slot for a
+    /// memory card. The page of memory cards has one row for each.
+    fn unit_slots(&self) -> &'static [UnitSlot] {
+        &[]
+    }
+
+    /// What is on a unit of the row `decl` with these contents. `None` for a
+    /// kind that has no list of files, and for contents of a wrong length.
+    fn unit_files(&self, _decl: u8, _image: &[u8]) -> Option<UnitFiles> {
+        None
+    }
+
     /// Settings of the family, in English and without a page.
     fn options(&self) -> Vec<OptionDef> {
         Vec::new()
@@ -107,6 +120,35 @@ pub trait FamilyRuntime: Sync {
     fn prepare(&self, _start: &StartRequest<'_>) -> Result<Box<dyn FamilyStart>, StartError> {
         Err(StartError::Start(io::ErrorKind::Unsupported.into()))
     }
+}
+
+/// One place that takes a unit (ADR-0070 §2.4).
+#[derive(Clone, Copy, Debug)]
+pub struct UnitSlot {
+    /// The path, and the row of the unit that goes in.
+    pub at: SaveId,
+    /// The id of the unit as a device, for the event that puts it in.
+    pub device: u32,
+    /// English name: "Memory card slot 1".
+    pub label: &'static str,
+}
+
+/// The files on a unit, as the console's own list has them.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct UnitFiles {
+    /// Without it the unit is new: the lists are empty, and a game or the
+    /// console formats it.
+    pub formatted: bool,
+    pub files: Vec<UnitFile>,
+    /// Blocks that files and damage take, and blocks for new files.
+    pub used: u32,
+    pub free: u32,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnitFile {
+    pub title: String,
+    pub blocks: u32,
 }
 
 /// One place that takes a device.
@@ -262,6 +304,29 @@ pub fn check_saves(slug: &str, decls: &[SaveDecl]) -> Result<(), String> {
                     first.key
                 ));
             }
+        }
+    }
+    Ok(())
+}
+
+/// Whether the list of slots fits the list of saves.
+///
+/// # Errors
+/// Names the first slot that cannot stay, and why.
+pub fn check_unit_slots(slots: &[UnitSlot], decls: &[SaveDecl]) -> Result<(), String> {
+    for (place, slot) in slots.iter().enumerate() {
+        let UnitSlot { at, device, label } = *slot;
+        at.validate(decls)
+            .map_err(|error| format!("{label:?}: {error:?}"))?;
+        if decls[usize::from(at.decl)].owner != SaveOwner::Unit {
+            return Err(format!("{label:?} takes something that is no unit"));
+        }
+        // Device 0 takes a unit out.
+        if device == 0 {
+            return Err(format!("{label:?} has no device"));
+        }
+        if slots[..place].iter().any(|other| other.at == at) {
+            return Err(format!("{label:?} is declared twice"));
         }
     }
     Ok(())

@@ -13,6 +13,7 @@ mod continue_flow;
 mod controls;
 mod data_folders;
 mod declared_controls;
+mod detached_saves;
 mod diagnostics;
 mod disc;
 mod ereader;
@@ -1096,6 +1097,8 @@ struct Desktop<I = SdlInput> {
     /// The patched ROM being written for Tools → Export patched ROM.
     patched_export: Option<patched_rom::Exported>,
     notice: Option<(String, f64)>,
+    /// Drawn while no other notice is.
+    detached_saves: detached_saves::DetachedSaves,
     screenshot_file: Option<PathBuf>,
     vdp_exports: (Sender<VdpExportChoice>, Receiver<VdpExportChoice>),
     bram_choices: (Sender<bram::Choice>, Receiver<bram::Choice>),
@@ -1355,6 +1358,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             attach: attached::State::default(),
             patched_export: None,
             notice: None,
+            detached_saves: detached_saves::DetachedSaves::default(),
             screenshot_file: None,
             vdp_exports: mpsc::channel(),
             bram_choices: mpsc::channel(),

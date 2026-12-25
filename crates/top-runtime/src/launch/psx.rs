@@ -9,8 +9,8 @@
 //!    that names no region gets a North American console (`choice`).
 //! 2. The firmware is a file of the player's, known by its digest. The console
 //!    is the first model that shipped with the image.
-//! 3. Each slot holds its default card from the start, because no event puts a
-//!    card in later.
+//! 3. Each slot holds its default card from the start. The player can take it
+//!    out and put another in while the game runs ([`card`]).
 //! 4. The start locks the files of its cards. The driver writes to them what the
 //!    game changes (ADR-0070). A new card has no file until then.
 
@@ -24,13 +24,18 @@ use std::{
 use top_content::firmware::{Folder, Slot, psx};
 pub use top_core::psx::{CARD_LEN, ConsoleProfile, ConsoleRegion};
 use top_core::{CdToc, psx::DiscSet};
-use top_session::{PsxSession, psx::card_id};
+use top_session::{
+    PsxSession,
+    psx::{MEMORY_CARD, card_id},
+    save_set::SaveKey,
+};
 
 use crate::{
     Clock, FrameReceiver, Runtime, RuntimeOptions,
     family::{PSX_CARD, PSX_SAVES},
-    save_media::{Attached, FileSize, SaveStore},
-    save_names::{Holder, SaveFiles, default_unit, save_files},
+    save_media::{Attached, SaveStore},
+    save_names::default_unit,
+    save_units::Unit,
 };
 
 /// The settings key of the console region.
@@ -161,17 +166,25 @@ pub fn resolve_firmware(
 
 type Card = Box<[u8; CARD_LEN]>;
 
-/// The files of the default card in slot 0 or 1.
-fn card_files(slot: usize) -> io::Result<SaveFiles> {
-    let id = default_unit("psx", PSX_SAVES[PSX_CARD].key, card_id(slot).at);
-    save_files("psx", PSX_SAVES, PSX_CARD, Holder::Unit(id))
+/// The card with this id, for slot 0 or 1. It goes in with
+/// [`Command::InsertUnit`](crate::Command::InsertUnit).
+///
+/// # Errors
+/// Never for the card of this family.
+pub fn card(slot: usize, id: [u8; 16]) -> io::Result<Unit> {
+    Unit::new("psx", PSX_SAVES, card_id(slot), MEMORY_CARD, id, false)
         .map_err(|error| io::Error::other(format!("Memory card names: {error:?}")))
+}
+
+fn default_card(slot: usize) -> io::Result<Unit> {
+    let key = PSX_SAVES[PSX_CARD].key;
+    card(slot, default_unit("psx", key, card_id(slot).at))
 }
 
 /// The file of the default card in slot 0 or 1.
 #[must_use]
 pub fn card_name(slot: usize) -> Option<String> {
-    card_files(slot).ok()?.memory
+    default_card(slot).ok()?.files.memory
 }
 
 /// Look at the cards of a start without taking them, so that a file that does
@@ -232,25 +245,27 @@ impl PsxStart {
                 .ok_or_else(|| io::Error::other("A game has at most 255 discs."))?
         };
         let mut files = self.saves.clone().map(SaveStore::open).transpose()?;
-        let mut cards: [Option<Card>; 2] = [None, None];
+        let mut cards: [Option<(Unit, Card)>; 2] = [None, None];
         let mut detached = [None; 2];
         for (slot, card) in cards.iter_mut().enumerate() {
+            let unit = default_card(slot)?;
             let found = match &mut files {
-                Some(store) => {
-                    let size = FileSize::Exactly(CARD_LEN as u64);
-                    store.attach(card_id(slot), &card_files(slot)?, size)?
-                }
+                Some(store) => store.attach(SaveKey::Unit(unit.tag), &unit.files, unit.size)?,
                 None => Attached::default(),
             };
             detached[slot] = found.detached;
-            let image = found.memory.unwrap_or_else(|| vec![0; CARD_LEN]);
-            *card = image.into_boxed_slice().try_into().ok();
+            let image = found.memory.unwrap_or_else(|| unit.first.clone());
+            let image = image.into_boxed_slice().try_into().ok();
+            *card = image.map(|image| (unit, image));
         }
         let mut session = PsxSession::boot(
             self.firmware.profile,
             self.firmware.bytes.to_vec().into(),
             discs,
-            cards.each_ref().map(Option::as_deref),
+            cards.each_ref().map(|card| {
+                let (unit, image) = card.as_ref()?;
+                Some((unit.tag, &**image))
+            }),
             NonZeroU64::MIN,
         )
         .map_err(|error| io::Error::other(format!("PlayStation: {error:?}")))?;

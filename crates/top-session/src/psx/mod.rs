@@ -7,16 +7,18 @@
 //! field moves with it. A frame is therefore a run that ends where the machine
 //! says that a field has ended, and the time it takes is not fixed.
 //!
-//! Memory cards go in at boot only. No host event for a card in play exists.
-//! What a program writes to them is offered to the host at the end of a field
-//! that is not a prediction (ADR-0070).
+//! Memory cards go in at boot and by `Insert`, and come out by `Attach` with
+//! device 0 (ADR-0070 §2.4). A slot has to be empty before another card goes in.
+//! The real card has no write-protect switch and no clock, so an event with
+//! either is refused. What a program writes to a card is offered to the host at
+//! the end of a field that is not a prediction.
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU64;
 
 use top_core::{
     Play, Slot, System, av,
-    psx::{CARD_LEN, ConsoleProfile, DiscSet, Machine, PowerOnError, Psx, PsxExt},
+    psx::{CARD_LEN, ConsoleProfile, DiscSet, Machine, OTHER_CARD, PowerOnError, Psx, PsxExt},
 };
 use top_host_api::{
     AvInfo, ControlError, CoreInfo, CoreSession, DevicePath, EventError, ExecutionPhase,
@@ -29,7 +31,7 @@ use top_state::file::{self, Directory};
 
 use crate::{
     FrameDigests, Pcm,
-    save_set::{DetachReason, Lineage, SaveSet},
+    save_set::{ImageDigest, Lineage, SaveSet, UnitTag},
     state::{file_error, positional_error},
     system::{SAMPLE_RATE, cd_outcome, stopped},
 };
@@ -65,8 +67,11 @@ const CAPS: SessionCaps = SessionCaps {
     preserves_state_on_load_failure: true,
 };
 
-/// The contents of the two memory card slots.
-pub type Cards<'a> = [Option<&'a [u8; CARD_LEN]>; 2];
+/// The memory card in each slot at boot: which one it is, and its contents.
+pub type Cards<'a> = [Option<(UnitTag, &'a [u8; CARD_LEN])>; 2];
+
+/// The device id of a memory card in its slot.
+pub const MEMORY_CARD: u32 = 1;
 
 /// The save medium of the card in slot 0 or 1. The slots are the connectors
 /// after those of the controllers (ADR-0065 §1), and the card is the only
@@ -78,6 +83,11 @@ pub const fn card_id(slot: usize) -> SaveId {
         decl: 0,
         at: DevicePath::port(if slot == 0 { 2 } else { 3 }),
     }
+}
+
+/// The slot at this path.
+fn card_slot(path: DevicePath) -> Option<usize> {
+    [0, 1].into_iter().find(|&slot| card_id(slot).at == path)
 }
 
 /// A running console.
@@ -94,7 +104,7 @@ pub struct PsxSession {
     /// Discs in the set of this launch.
     discs: u32,
     devices: Vec<PortDevice>,
-    /// The cards that were in the slots at boot.
+    /// The cards, those that left included.
     saves: SaveSet,
     info: CoreInfo,
 }
@@ -118,13 +128,18 @@ impl PsxSession {
         let mut system = Psx::power_on(profile, firmware, discs, instance)?;
         let mut saves = SaveSet::new();
         for (place, card) in cards.into_iter().enumerate() {
-            if let Some(card) = card {
-                saves.add(card_id(place), card);
-            }
             system
                 .psx_set_pad(place, true)
-                .and_then(|()| system.psx_set_card(place, card))
                 .map_err(PowerOnError::State)?;
+            // A card is in one slot at a time. A host that gives the same one
+            // for both has it in the first; the second stays empty.
+            if let Some((unit, contents)) = card
+                && saves.put_in(card_id(place), unit, contents)
+            {
+                system
+                    .psx_insert_card(place, unit, contents)
+                    .map_err(PowerOnError::State)?;
+            }
         }
         let time = system.machine().board().timebase();
         let lines = u64::from(profile.video.lines_progressive());
@@ -186,30 +201,58 @@ impl PsxSession {
 
     fn confirm_cards(&mut self) {
         for slot in 0..2 {
-            let id = card_id(slot);
-            if let Some(card) = self.system.psx_card(slot)
-                && self.saves.image(id).is_some()
-            {
-                self.saves.confirm(id, card);
+            if let Some(card) = self.system.psx_card(slot) {
+                self.saves.confirm(card_id(slot), card);
             }
         }
     }
 
-    /// The machine went to another state. A card that only the state had in its
-    /// slot has no file.
+    /// The machine went to another state, with the same cards in the slots.
     fn restored_cards(&mut self, lineage: Lineage) {
         for slot in 0..2 {
-            let id = card_id(slot);
-            let Some(card) = self.system.psx_card(slot) else {
-                continue;
-            };
-            if self.saves.image(id).is_some() {
-                self.saves.restored(id, card, lineage);
-            } else {
-                self.saves.add(id, card);
-                self.saves.detach(id, DetachReason::Loaded);
+            if let Some(card) = self.system.psx_card(slot) {
+                self.saves.restored(card_id(slot), card, lineage);
             }
         }
+    }
+
+    /// Puts the card with this image from the shelf into an empty slot.
+    fn insert_card(
+        &mut self,
+        path: DevicePath,
+        unit: UnitTag,
+        image: &ImageDigest,
+    ) -> Result<(), EventError> {
+        let slot = card_slot(path).ok_or(EventError::Unsupported)?;
+        let id = card_id(slot);
+        let image = self.saves.shelved(image).ok_or(EventError::Refused)?;
+        let contents = image[..].try_into().map_err(|_| EventError::Refused)?;
+        if self.saves.unit(id).is_some() || !self.saves.put_in(id, unit, &image) {
+            return Err(EventError::Refused);
+        }
+        self.system
+            .psx_insert_card(slot, unit, contents)
+            .map_err(|_| {
+                self.saves.take_out(id);
+                EventError::Refused
+            })
+    }
+
+    /// Takes the card out of a slot. An empty one stays empty.
+    fn take_card(&mut self, path: DevicePath) -> Result<(), EventError> {
+        let slot = card_slot(path).ok_or(EventError::Unsupported)?;
+        let id = card_id(slot);
+        let Some(card) = self.system.psx_card(slot) else {
+            return Ok(());
+        };
+        // The contents at this cut are the last ones (ADR-0070 U10).
+        let last = card.to_vec();
+        self.system
+            .psx_set_card(slot, None)
+            .map_err(|_| EventError::Refused)?;
+        self.saves.confirm(id, &last);
+        self.saves.take_out(id);
+        Ok(())
     }
 
     /// Digests of the last field, if it was complete.
@@ -307,7 +350,8 @@ impl PsxSession {
     /// is left alone if the state is refused.
     ///
     /// # Errors
-    /// Refuses foreign or damaged states and unsupported contexts.
+    /// Refuses foreign or damaged states, unsupported contexts, and with
+    /// [`StateError::OtherUnit`] a state that had another card in a slot.
     pub fn load_bytes(&mut self, context: StateContext, bytes: &[u8]) -> Result<(), StateError> {
         check_context(context)?;
         let bytes = bytes.strip_prefix(MAGIC).ok_or(StateError::Incompatible)?;
@@ -320,9 +364,17 @@ impl PsxSession {
             .psx_file_requirements(&mut scratch)
             .map_err(file_error)?;
         let mut directory = Directory::try_new(chunks).map_err(file_error)?;
-        self.system
+        if let Err(error) = self
+            .system
             .psx_load_file(bytes, &mut scratch, &mut directory)
-            .map_err(file_error)?;
+        {
+            if error == file::Error::Scalar(top_state::StateError::IncompatibleOption(OTHER_CARD)) {
+                let cards = scratch.scalars().cards();
+                self.saves
+                    .same_units([0, 1].map(|slot| (card_id(slot), cards[slot])))?;
+            }
+            return Err(file_error(error));
+        }
         self.after_restore();
         self.restored_cards(match context {
             StateContext::SameInstance => Lineage::Retained,
@@ -413,6 +465,15 @@ impl CoreSession for PsxSession {
         }
         match event.kind {
             HostEventKind::Reset(kind) => self.reset(kind),
+            HostEventKind::Insert {
+                path,
+                device: MEMORY_CARD,
+                medium,
+                image,
+                protected: false,
+                away: 0,
+            } => self.insert_card(path, medium, &image),
+            HostEventKind::Attach { path, device: 0 } => self.take_card(path),
             HostEventKind::DiscEjected(ejected) => self.set_ejected(ejected).map_err(event_error),
             HostEventKind::DiscIndex(index) => self.set_image_index(index).map_err(event_error),
             _ => Err(EventError::Unsupported),
