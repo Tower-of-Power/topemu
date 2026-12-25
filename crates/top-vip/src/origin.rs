@@ -55,8 +55,10 @@ impl Origin {
         Self((level & 3) as u64)
     }
 
-    /// Pixel `pixel` (row times 8 plus column, before any flip) of a cell's
-    /// character, with this value and the level its palette gives.
+    /// Pixel `pixel` of a cell's character, with this value and the level its
+    /// palette gives. The pixel is row times 8 plus column of the character as
+    /// memory holds it: a flip changes the dot on which it falls and not its
+    /// number.
     #[must_use]
     pub fn new(cell: Cell, pixel: u8, value: u8, level: u8, world: u8, placed: Placed) -> Self {
         let (object, place) = match placed {
@@ -93,7 +95,7 @@ impl Origin {
         self.field(VALUE, 2)
     }
 
-    /// The pixel in the character: row times 8 plus column.
+    /// The pixel in the character as memory holds it: row times 8 plus column.
     #[must_use]
     pub const fn pixel(self) -> u8 {
         self.field(PIXEL, 6)
