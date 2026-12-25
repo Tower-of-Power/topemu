@@ -147,7 +147,7 @@ use top_state::{
     file::{self, Directory, Error, LoadReport, MediaPolicy},
     pod_enum, pod_struct,
 };
-use top_time::{ClockDef, DomainId, Ratio, Time, Timebase};
+use top_time::{ClockDef, DomainId, Ratio, Time, Timebase, civil::ClockAct};
 use top_z80::{Silicon, Z80, Z80Config, Z80Inputs};
 
 const MAIN: u8 = 0;
@@ -2047,6 +2047,20 @@ impl NeoGeoExt for System<NeoGeo> {
 
     fn neogeo_rtc(&self) -> Option<Upd4990a> {
         (self.neogeo_board() == Board::Mvs).then_some(self.machine().controls.rtc)
+    }
+
+    fn neogeo_change_clock(&mut self, act: ClockAct) -> Result<(), SubmitError> {
+        if self.neogeo_board() != Board::Mvs {
+            return Err(SubmitError::Invalid);
+        }
+        let cut = self.cut().edge;
+        self.access(&owner::KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |machine| {
+                machine.controls.rtc.change(act, cut);
+                Ok(())
+            },
+        )
     }
 
     fn neogeo_active_slot(&self) -> u8 {

@@ -24,7 +24,7 @@ use top_core::gba::{
     cart::RtcSeed, resolve_gba_firmware,
 };
 pub use top_core::gba::{GbaBoot, GbaEntry, GbaFirmwareSource};
-use top_host_api::clock::{CivilTime, ClockBase, ClockChoice, resolve};
+use top_host_api::clock::{CivilTime, ClockAct, ClockBase, ClockChoice, resolve};
 use top_host_api::{
     AchievementMemory, AvInfo, CoreInfo, CoreSession, DebugError, EnhancementClass, EventError,
     FrameOutputs, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl,
@@ -552,9 +552,9 @@ pub struct GbaLaunchParams {
 struct ClockRecord {
     /// Counts the writes.
     id: u64,
-    /// It stays at the start: the chip takes no date from the guest, and a
-    /// session that loaded a state or rewound writes no record any more
-    /// ([`GbaSession::confirmed_save`]).
+    /// Only the player moves it, with a date: the chip takes none from the
+    /// guest, and a session that loaded a state or rewound writes no record any
+    /// more ([`GbaSession::confirmed_save`]).
     base: ClockBase,
 }
 
@@ -563,6 +563,13 @@ impl ClockRecord {
         Self {
             id: 0,
             base: ClockBase::new(utc, cut.into(), 0),
+        }
+    }
+
+    /// The player set the date at `cut` (ADR-0069 K3).
+    fn set(&mut self, cut: GbaCut) {
+        if let Some(utc) = now_unix_seconds() {
+            self.base = ClockBase::new(utc, cut.into(), 0);
         }
     }
 
@@ -575,6 +582,16 @@ impl ClockRecord {
         let stamp = self.base.stamp(utc, cut.into(), TICKS_PER_SECOND);
         RtcTrailer::capture(clock, stamp).encode()
     }
+}
+
+const fn is_clock_set(kind: &HostEventKind) -> bool {
+    matches!(
+        kind,
+        HostEventKind::Clock {
+            act: ClockAct::Set(_),
+            ..
+        }
+    )
 }
 
 /// The runtime session: the machine, its battery and its clock record.
@@ -745,7 +762,12 @@ impl CoreSession for GbaDesktop {
         if let HostEventKind::Option { key, value } = &event.kind {
             return self.apply_live_option(key, value);
         }
-        self.session.push_event(event)
+        let set = is_clock_set(&event.kind);
+        self.session.push_event(event)?;
+        if let Some(record) = self.clock_record.as_mut().filter(|_| set) {
+            record.set(self.session.cut());
+        }
+        Ok(())
     }
 
     fn run_frame<'frame>(

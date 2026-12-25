@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use super::{
-    CRYSTAL_HZ, Civil, CivilTime, Rtc4513, RtcBootPolicy, RtcChipKind, RtcPersistRecord, SharpRtc,
-    clock_ratio,
+    CRYSTAL_HZ, Civil, CivilTime, ClockAct, MiscScalars, Rtc4513, RtcBootPolicy, RtcChipKind,
+    RtcPersistRecord, SharpRtc, clock_ratio,
 };
-use crate::Board;
+use crate::{Board, cart::Mapper};
 
 fn sharp_write(rtc: &mut SharpRtc, nibbles: [u8; 12]) {
     rtc.write(14);
@@ -424,4 +424,38 @@ fn only_date_writes_count_and_only_changes_are_dirty() {
         sharp.write(value);
     }
     assert_eq!((sharp.battery.dirty, sharp.battery.generation), (true, 1));
+}
+
+#[test]
+fn the_player_changes_the_clock_of_a_running_machine() {
+    let date = CivilTime::new(1_709_251_199).unwrap();
+    for mapper in [Mapper::Spc7110 { rtc: true }, Mapper::SharpRtc] {
+        let mut misc = MiscScalars::new(mapper, RtcBootPolicy::FixedEpoch).unwrap();
+        let (cold, clean) = misc.persistence().unwrap();
+        assert!(misc.change_clock(ClockAct::Set(date)));
+        let (set, dirty) = misc.persistence().unwrap();
+        assert_eq!(set, cold.with_date(date));
+        // The count tells the session that the date was set.
+        assert_eq!(
+            (dirty.dirty, dirty.generation),
+            (true, clean.generation + 1)
+        );
+        misc.confirm(dirty.generation);
+        assert!(misc.change_clock(ClockAct::Advance(1)));
+        let (next, away) = misc.persistence().unwrap();
+        let midnight = CivilTime::new(date.seconds() + 1).unwrap();
+        assert_eq!(next, cold.with_date(midnight));
+        assert_eq!((away.dirty, away.generation), (true, dirty.generation));
+        assert!(MiscScalars::valid(Some(&misc), mapper, Board::Ntsc3Chip213));
+    }
+    let mut bare =
+        MiscScalars::new(Mapper::Spc7110 { rtc: false }, RtcBootPolicy::FixedEpoch).unwrap();
+    assert!(!bare.change_clock(ClockAct::Advance(1)));
+
+    // A stopped clock stands.
+    let mut stopped = Rtc4513::new(RtcBootPolicy::FixedEpoch);
+    stopped.battery.nibbles[15] |= 2;
+    let before = stopped;
+    stopped.away(100);
+    assert_eq!(stopped, before);
 }

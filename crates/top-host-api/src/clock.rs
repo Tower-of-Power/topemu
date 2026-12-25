@@ -20,7 +20,7 @@ use alloc::{string::String, vec::Vec};
 use core::num::NonZeroU64;
 
 use crate::{DevicePath, Time};
-pub use top_time::civil::{Civil, CivilTime};
+pub use top_time::civil::{Civil, CivilTime, ClockAct};
 
 /// One reading of the host, taken by the frontend.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

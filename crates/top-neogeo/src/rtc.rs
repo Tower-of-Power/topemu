@@ -292,7 +292,7 @@
 //! written from this header alone.
 
 use top_state::{pod_enum, pod_struct};
-use top_time::civil::CivilTime;
+use top_time::civil::{CivilTime, ClockAct};
 
 /// Proposed MVS time unit per second (plan D3): 1/1,536,000,000 s. The family
 /// ADR allocates the domain and may change the figure. \[4]
@@ -864,6 +864,20 @@ impl Upd4990a {
         assert_eq!(Calendar::from_record(calendar.to_record()), calendar);
         self.calendar = calendar;
         self.phase = 0;
+    }
+
+    /// Change the counter at `at`, as the player asked for it. The other
+    /// registers stay. A second set begins now.
+    pub fn change(&mut self, act: ClockAct, at: u64) {
+        self.advance(at);
+        match act {
+            ClockAct::Set(date) => {
+                self.set_date(Calendar::new(date));
+                self.phase = at % SECOND;
+                self.date_writes = self.date_writes.wrapping_add(1);
+            }
+            ClockAct::Advance(seconds) => self.advance_off_seconds(seconds),
+        }
     }
 
     /// Capture the full battery-backed chip state at grid tick `at` as a
@@ -1789,6 +1803,40 @@ mod tests {
             }
             assert_eq!(restored, end, "cut after write {done}");
             live.write(byte, at);
+        }
+    }
+
+    #[test]
+    fn the_player_changes_the_counter_of_a_running_machine() {
+        let mut wire = Wire::new(Upd4990a::start(y2k_eve(), 12_345), 0);
+        wire.read_time();
+        let at = wire.at + 5 * SECOND + 123;
+        let mut chip = wire.chip;
+        let date = CivilTime::new(1_000_000_000).unwrap();
+        chip.change(ClockAct::Set(date), at);
+        assert!(chip.valid_at(at));
+        assert_eq!(chip.date_writes(), 1);
+        assert_eq!(chip.shift_register(), wire.chip.shift_register());
+        chip.advance(at + SECOND - 1);
+        assert_eq!(chip.calendar(), Calendar::new(date));
+        chip.advance(at + SECOND);
+        assert_eq!(
+            chip.calendar(),
+            Calendar::new(CivilTime::new(1_000_000_001).unwrap())
+        );
+        chip.change(ClockAct::Advance(86_400), at + SECOND);
+        assert_eq!(
+            chip.calendar(),
+            Calendar::new(CivilTime::new(1_000_086_401).unwrap())
+        );
+        assert_eq!(chip.date_writes(), 1);
+
+        // While the guest holds the counter to set it, no time passes.
+        wire.set_time(y2k_eve());
+        let mut held = wire.chip;
+        if held.held() {
+            held.change(ClockAct::Advance(100), wire.at);
+            assert_eq!(held.calendar(), y2k_eve());
         }
     }
 }

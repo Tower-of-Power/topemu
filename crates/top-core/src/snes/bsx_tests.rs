@@ -19,7 +19,7 @@ use top_cart::snes::{
 use top_state::file::Directory;
 use top_time::{
     Time,
-    civil::{Civil, CivilTime},
+    civil::{Civil, CivilTime, ClockAct},
 };
 
 use crate::{
@@ -1060,4 +1060,40 @@ fn bsx_snapshot_identity_rejects_composition_changes() {
         .load_snes_file(&file[..len], &mut scratch, &mut Directory::new(entries))
         .unwrap();
     assert_eq!(start(&mut later), fixed_date());
+}
+
+#[test]
+fn the_player_changes_the_date_of_a_running_receiver() {
+    let base = snes_bsx_synthetic_base_rom(&[0xDB], 0x8000, 0xA1);
+    let boot = |receiver| {
+        let opts = SynthOpts {
+            receiver,
+            ..SynthOpts::default()
+        };
+        boot_synth(&base, opts).unwrap()
+    };
+    let packet = |sys: &mut System<Snes>, now| {
+        let start = sys.with_machine(|m| m.bsx.as_ref().unwrap().clock_start());
+        snes_bsx_format_clock_packet(start, now, false)
+    };
+    let mut sys = boot(true);
+    let date = date(2030, 5, 6, 7, 8, 9);
+    let hour = 3_600 * 21_477_273;
+    sys.with_machine(|m| {
+        assert!(
+            m.bsx
+                .as_mut()
+                .unwrap()
+                .change_clock(ClockAct::Set(date), hour, false)
+        );
+    });
+    assert_eq!(packet(&mut sys, hour)[10..18], [9, 8, 7, 2, 6, 5, 0xee, 7]);
+    sys.snes_change_clock(ClockAct::Advance(60)).unwrap();
+    assert_eq!(packet(&mut sys, hour)[10..13], [9, 9, 7]);
+    sys.snes_change_clock(ClockAct::Advance(u64::MAX)).unwrap();
+    assert_eq!(packet(&mut sys, hour)[10..18], [0; 8]);
+    assert_eq!(
+        boot(false).snes_change_clock(ClockAct::Advance(60)),
+        Err(crate::SubmitError::Invalid)
+    );
 }

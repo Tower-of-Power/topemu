@@ -389,7 +389,10 @@ use alloc::{boxed::Box, vec::Vec};
 use top_bus::av::Level;
 use top_cart::gb::{self as resolver, BoardProfile, ClockWrite, Image, Options, ResolveError};
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError, Stateful};
-use top_time::{GbTimebase, Time, civil::CivilTime};
+use top_time::{
+    GbTimebase, Time,
+    civil::{CivilTime, ClockAct},
+};
 
 use crate::SubmitError;
 
@@ -1363,6 +1366,22 @@ impl GbCart {
             self.scalars.tama5.clock.set_date(&date.civil());
             self.wrote(ClockWrite::Date);
         }
+    }
+
+    /// Change the clock while the machine runs. `false` without a clock, and
+    /// for a date on a clock that has none. The change goes into the save.
+    pub fn change_clock(&mut self, act: ClockAct) -> bool {
+        match act {
+            ClockAct::Set(date) if self.config.mapper == MapperKind::Tama5 => {
+                self.set_rtc_date(date);
+            }
+            ClockAct::Advance(seconds) if self.config.mapper.has_rtc_clock() => {
+                self.advance_rtc_offline(seconds);
+                self.mark_dirty();
+            }
+            _ => return false,
+        }
+        true
     }
 
     #[inline]

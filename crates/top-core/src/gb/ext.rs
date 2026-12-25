@@ -15,7 +15,10 @@ use top_state::{
     Scratch, StateError,
     file::{Error, LoadReport},
 };
-use top_time::{Time, civil::CivilTime};
+use top_time::{
+    Time,
+    civil::{CivilTime, ClockAct},
+};
 
 use super::{
     ApuInspection, ArbitrationStrobe, BarcodeBoy, BarcodeBoyState, BootClass, BootRole, CartError,
@@ -242,6 +245,13 @@ pub trait GbExt: Sized {
     /// # Errors
     /// Rejects a noninitial cut or a cartridge without an RTC.
     fn gb_advance_rtc_offline(&mut self, elapsed_seconds: u64) -> Result<(), CartError>;
+
+    /// Change the clock of the cartridge at the present cut (ADR-0069 A5).
+    ///
+    /// # Errors
+    /// Refuses a machine inside an unfinished run, one without a clock, and a
+    /// date for a clock that has none.
+    fn gb_change_clock(&mut self, act: ClockAct) -> Result<(), SubmitError>;
 
     /// Forward confirmation from the owner of the durable writer.
     fn gb_confirm_saved(&mut self, generation: u64) -> bool;
@@ -528,6 +538,13 @@ pub trait GbPairExt: Sized {
     #[must_use]
     fn gb_pair_cart(&self, seat: GbSeat) -> &GbCart;
 
+    /// Change the clock of one console's cartridge at the present cut (ADR-0069 A5).
+    ///
+    /// # Errors
+    /// Refuses a machine inside an unfinished run, one without a clock, and a
+    /// date for a clock that has none.
+    fn gb_pair_change_clock(&mut self, seat: GbSeat, act: ClockAct) -> Result<(), SubmitError>;
+
     fn gb_pair_confirm_saved(&mut self, seat: GbSeat, generation: u64) -> bool;
 
     #[must_use]
@@ -610,6 +627,13 @@ pub trait GbQuadExt: Sized {
 
     #[must_use]
     fn gb_quad_cart(&self, seat: GbQuadSeat) -> Option<&GbCart>;
+
+    /// Change the clock of one console's cartridge at the present cut (ADR-0069 A5).
+    ///
+    /// # Errors
+    /// Refuses a machine inside an unfinished run, one without a clock, and a
+    /// date for a clock that has none.
+    fn gb_quad_change_clock(&mut self, seat: GbQuadSeat, act: ClockAct) -> Result<(), SubmitError>;
 
     fn gb_quad_confirm_saved(&mut self, seat: GbQuadSeat, generation: u64) -> bool;
 

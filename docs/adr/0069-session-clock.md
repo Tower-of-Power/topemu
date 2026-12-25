@@ -314,6 +314,20 @@ pub enum ClockAct {
 | `Hardcore`, `Ranked` | refused | refused |
 | `Verify` | only from the sealed log | only from the sealed log |
 
+*Note, 2026-12-25 (with step 9):*
+
+- The netplay sessions (GBA, linked GBA and SNES) exchange inputs of the console
+  only. The event is not part of them until they carry host events, so the netplay
+  row holds from then on.
+- The second begins at the cut of a `Set`. The Satellaview receiver is the
+  exception: it counts from power-on, so it keeps its place inside the second, up to
+  one second off. It shows no date when its count no longer fits the calendar.
+- The sessions of the GBA own their playback and refuse a live event during it. In
+  the other families the host drives the replay, so the host must not send live
+  events then; a claim refuses them in the session, as it does for pads.
+- A new `Set` during play starts the base of K3 again, so the stamp is the host's
+  time at the change. An `Advance` leaves the base and the next stamp alone.
+
 ## 5. Decision: the save, and the line to ADR-0070
 
 ADR-0070 owns **where** clock data is kept: a second part of the medium whose

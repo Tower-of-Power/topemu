@@ -607,7 +607,10 @@ use core::num::NonZeroU64;
 use top_bus::av::{FrameSink, PixelCode, Span};
 use top_gb_apu::PsgStems;
 use top_state::{MachineIdentity, MemBlock, MemId, Pod, StateError, Stateful, Synced};
-use top_time::{DomainId, GbTimebase, Time, civil::CivilTime};
+use top_time::{
+    DomainId, GbTimebase, Time,
+    civil::{CivilTime, ClockAct},
+};
 
 use super::{
     BootError, BootRom, BootSource, CART_RAM_ID, CartError, DurableImport, GbCart, GbOutput,
@@ -1280,6 +1283,12 @@ impl SgbCoreDevice {
         }
         self.gb.cart.advance_rtc_offline(elapsed_seconds);
         Ok(())
+    }
+
+    /// Change the clock of the child cartridge at the present cut. `false`
+    /// without a clock, and for a date on a clock that has none.
+    pub fn change_clock(&mut self, act: ClockAct) -> bool {
+        self.gb.cart.change_clock(act)
     }
 
     /// Forward confirmation from the durable save writer for the exact snapshot generation.

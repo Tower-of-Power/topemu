@@ -23,10 +23,11 @@ use top_core::snes::{
 };
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AchievementConsole, AchievementMemory, AudioSink,
-    CdlConfig, CoreSession, DebugError, Effect, EffectSink, EnhancementClass, EventError,
-    ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, LastWriter, PcmBatch, PortSet,
-    ResetKind, Rule, RuleAction, RuleSelector, RunControl, RunOutcome, StateContext, StateError,
-    StateSource, StepUnit, StopDetail, StopReason, Time, TraceConfig, VideoOut,
+    CdlConfig, CoreSession, DebugError, DevicePath, Effect, EffectSink, EnhancementClass,
+    EventError, ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, LastWriter, PcmBatch,
+    PortSet, ResetKind, Rule, RuleAction, RuleSelector, RunControl, RunOutcome, StateContext,
+    StateError, StateSource, StepUnit, StopDetail, StopReason, Time, TraceConfig, VideoOut,
+    clock::{CivilTime, ClockAct},
     snes::{CPU, LOGICAL, ROM, WRAM},
 };
 
@@ -2058,4 +2059,89 @@ fn the_cartridge_clock_is_offered_when_set_and_its_stamp_makes_up_for_a_pause() 
         here.compatible_with(&there),
         Err(SnesNetplayMismatch::Clock)
     );
+}
+
+#[test]
+fn a_clock_event_is_admitted_recorded_and_replayed() {
+    let event = |at, path, act| HostEvent {
+        at,
+        kind: HostEventKind::Clock { path, act },
+    };
+    let here = DevicePath::CONSOLE;
+    let date = CivilTime::new(1_709_251_199).unwrap();
+    let boot = |mapper| {
+        let mut half = vec![0u8; 0x8000];
+        half[..2].copy_from_slice(&[0x80, 0xfe]); // BRA to itself
+        half[0x7ffc..0x7ffe].copy_from_slice(&0x8000u16.to_le_bytes());
+        let len = if mapper == LOROM { 1 } else { 5 } << 20;
+        let rom = half.iter().copied().cycle().take(len).collect();
+        boot_session(Board::Ntsc3Chip213, mapper, rom, 0x2000, true, false)
+    };
+    let mut session = boot(Mapper::SharpRtc);
+    session.keep_rtc(1000);
+    session.begin_movie().unwrap();
+    let _ = step_field(&mut session, ExecutionPhase::Retained);
+    session
+        .push_event(event(None, here, ClockAct::Set(date)))
+        .unwrap();
+    // The date goes with the host's time of its moment, even if the session
+    // ends before its next field.
+    let set = session.rtc_write(8210, false).unwrap();
+    assert_eq!((set.record.nibbles[0], set.stamp), (9, 8210));
+    session
+        .push_event(event(None, here, ClockAct::Advance(1)))
+        .unwrap();
+    let away = session.rtc_write(9000, false).unwrap();
+    assert_eq!(
+        (away.record.nibbles[..9].to_vec(), away.stamp),
+        (vec![0, 0, 0, 0, 0, 0, 1, 0, 3], 8210)
+    );
+    let cut = session.cut();
+    let at = |edge| Some(Time { edge, ..cut });
+    for (at, path, error) in [
+        (at(cut.edge - 1), here, EventError::Past),
+        (at(cut.edge + 1), here, EventError::Refused),
+        (None, DevicePath::port(0), EventError::Unsupported),
+    ] {
+        assert_eq!(
+            session.push_event(event(at, path, ClockAct::Advance(1))),
+            Err(error)
+        );
+    }
+    let _ = step_field(&mut session, ExecutionPhase::Retained);
+    let movie = session.finish_movie().unwrap();
+    assert_eq!(movie.entries.len(), 2);
+    let movie = SnesMovie::decode(&movie.encode()).unwrap();
+
+    let mut replay = boot(Mapper::SharpRtc);
+    movie.restore_start(&mut replay).unwrap();
+    let mut cursor = 0;
+    for _ in 0..2 {
+        movie.replay_due(&mut replay, &mut cursor).unwrap();
+        let _ = step_field(&mut replay, ExecutionPhase::Retained);
+    }
+    assert_eq!(cursor, 2);
+    assert_eq!(replay.state_hash().unwrap(), session.state_hash().unwrap());
+
+    assert_eq!(
+        boot(LOROM).push_event(event(None, here, ClockAct::Advance(1))),
+        Err(EventError::Unsupported)
+    );
+    let mut changed = boot(Mapper::SharpRtc);
+    changed
+        .push_event(event(None, here, ClockAct::Advance(1)))
+        .unwrap();
+    assert!(changed.cold_boot_invalidated);
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        let mut claimed = boot(Mapper::SharpRtc);
+        claimed.claim = Some(claim);
+        assert_eq!(
+            claimed.push_event(event(None, here, ClockAct::Advance(1))),
+            Err(EventError::Refused)
+        );
+    }
 }

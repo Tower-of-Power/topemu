@@ -3,9 +3,9 @@ use super::*;
 use top_cheats::{Kind, Patch, decode};
 use top_core::gb::{CartInspect, GbCutReason, RtcSnapshot, cart::RtcWarning};
 use top_host_api::{
-    CoreSession, FrameOutputs, GB_CAMERA_PIXELS, HostEvent, RunControl, RunOutcome, StateContext,
-    VideoOut,
-    clock::{CivilTime, ClockChoice, ClockSource, HostInstant},
+    CoreSession, DevicePath, FrameOutputs, GB_CAMERA_PIXELS, HostEvent, RunControl, RunOutcome,
+    StateContext, VideoOut,
+    clock::{CivilTime, ClockAct, ClockChoice, ClockSource, HostInstant},
 };
 
 const EPOCH: u64 = 1_700_000_000;
@@ -1109,4 +1109,108 @@ fn a_state_of_an_older_version_brings_no_clock_record() {
         );
         assert!(other.clock_start().is_none());
     }
+}
+
+fn clock(act: ClockAct) -> HostEvent {
+    HostEvent {
+        at: None,
+        kind: HostEventKind::Clock {
+            path: DevicePath::CONSOLE,
+            act,
+        },
+    }
+}
+
+#[test]
+fn a_clock_event_is_admitted_at_the_cut_by_a_session_with_a_clock() {
+    let set = ClockAct::Set(CivilTime::Y2000);
+    let minute = ClockAct::Advance(60);
+    let mut mbc3 = boot(0x10, 2, false);
+    run(&mut mbc3, ExecutionPhase::Retained);
+    let cut = mbc3.cut().edge;
+    for (at, path, error) in [
+        (cut - 1, DevicePath::CONSOLE, EventError::Past),
+        (cut + 1, DevicePath::CONSOLE, EventError::Refused),
+        (cut, DevicePath::port(0), EventError::Unsupported),
+    ] {
+        let event = HostEvent {
+            at: Some(Time::gb(at)),
+            kind: HostEventKind::Clock { path, act: minute },
+        };
+        assert_eq!(mbc3.push_event(event), Err(error));
+    }
+    // It counts days, so it takes no date.
+    assert_eq!(mbc3.push_event(clock(set)), Err(EventError::Unsupported));
+    let before = mbc3.system().gb_cart().rtc_snapshot().unwrap().live;
+    mbc3.push_event(clock(minute)).unwrap();
+    let after = mbc3.system().gb_cart().rtc_snapshot().unwrap().live;
+    assert_eq!((after[0], after[1]), (before[0], before[1] + 1));
+
+    let mut bare = boot(3, 3, false);
+    assert_eq!(bare.push_event(clock(minute)), Err(EventError::Unsupported));
+    assert_eq!(bare.gate.check_entry(0), Ok(()));
+
+    let mut tama5 = boot(0xfd, 0, false);
+    tama5.push_event(clock(set)).unwrap();
+    // No claim starts after it, and a claim refuses it.
+    assert!(tama5.gate.check_entry(0).is_err());
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        let mut claimed = boot(0xfd, 0, false);
+        claimed.gate.enter(claim);
+        assert_eq!(claimed.push_event(clock(set)), Err(EventError::Refused));
+    }
+}
+
+#[test]
+fn a_recorded_clock_change_replays_even_in_a_verification() {
+    let mut file = vec![0; 32];
+    file.extend(tama5_footer(EPOCH));
+    let open = || {
+        let mut session = boot(0xfd, 0, false);
+        session.import_save(&file, host(EPOCH)).unwrap();
+        session
+    };
+    let mut record = open();
+    record.begin_movie().unwrap();
+    run(&mut record, ExecutionPhase::Retained);
+    let date = CivilTime::new(EPOCH + 86_400).unwrap();
+    record.push_event(clock(ClockAct::Set(date))).unwrap();
+    record.push_event(clock(ClockAct::Advance(90))).unwrap();
+    run(&mut record, ExecutionPhase::Retained);
+    let movie = record.finish_movie().unwrap();
+    assert_eq!(movie.entries.len(), 2);
+
+    let mut replay = open();
+    movie.restore_start(&mut replay).unwrap();
+    replay.gate.enter(IntegrityClaim::Verify);
+    let mut cursor = 0;
+    for _ in 0..2 {
+        movie.replay_due(&mut replay, &mut cursor).unwrap();
+        run(&mut replay, ExecutionPhase::Retained);
+    }
+    assert_eq!(cursor, 2);
+    assert_eq!(evidence(&mut replay), evidence(&mut record));
+}
+
+#[test]
+fn a_date_of_the_player_takes_the_host_time_of_its_moment() {
+    let mut session = boot(0xfd, 0, false);
+    session.start_clock(host(EPOCH)).unwrap();
+    session.set_save_epoch(Some(EPOCH));
+    run(&mut session, ExecutionPhase::Retained);
+    let _ = session.take_save_write();
+    // Two hours of pause. An advance leaves them to be made up for.
+    session.set_save_epoch(Some(EPOCH + 7200));
+    session.push_event(clock(ClockAct::Advance(60))).unwrap();
+    run(&mut session, ExecutionPhase::Retained);
+    assert!((EPOCH..EPOCH + 2).contains(&stamp(&publish(&mut session))));
+    // The date is right for the moment at which the player sets it.
+    let date = CivilTime::new(EPOCH).unwrap();
+    session.push_event(clock(ClockAct::Set(date))).unwrap();
+    run(&mut session, ExecutionPhase::Retained);
+    assert_eq!(stamp(&publish(&mut session)), EPOCH + 7200);
 }
