@@ -65,7 +65,7 @@
 //!    ("Clock Generation") and the main logic board schematic.
 //! 2. Texas Instruments, *TMS9918A/TMS9928A/TMS9929A Video Display
 //!    Processors Data Manual* (1982), §§2.3, 3.2 and 3.6.
-//! 3. "Colecovision Logic Blocks", community KiCad redraw of the logic board
+//! 3. "Colecovision Logic Blocks", community `KiCad` redraw of the logic board
 //!    schematic, Rev D (`docs/research/coleco/README.md` §1.2).
 //! 4. Shared discrete TI video chip: `crates/top-vdp/src/ti.rs:253-257`,
 //!    `crates/top-vdp/src/ti.rs:562-565`, `crates/top-vdp/src/ti/picture.rs:128-131`.

@@ -59,7 +59,7 @@ pub struct FirmwareImage {
 
 /// Recorded firmware images accepted by the console profiles.
 ///
-/// - 60 Hz original (OS 7): `consensus` of MAME and openMSX
+/// - 60 Hz original (OS 7): `consensus` of MAME and `openMSX`
 ///   (`docs/research/coleco/README.md` §1.9,
 ///   `crates/top-content/src/firmware.rs:702`).
 /// - 50 Hz European firmware: `single-source` (MAME)
