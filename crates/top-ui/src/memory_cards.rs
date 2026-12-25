@@ -285,9 +285,7 @@ fn change_file(
     if button(ui, Button::secondary(&t!("memory-cards-delete"))) {
         chosen.asking = Some(FileAction::Delete);
     }
-    let Some(mut target) = target.or_else(|| targets.first().copied()) else {
-        return None;
-    };
+    let mut target = target.or_else(|| targets.first().copied())?;
     let label = ui.label(text::help(t!("memory-cards-other-card")));
     let chooser = ComboBox::from_id_salt("other card")
         .width(ui.available_width().min(260.))
