@@ -1,0 +1,108 @@
+family a52 "Atari 5200" frame-cut=1
+picker a52 "Atari 5200"
+firmware a5200-stock-bios 2048
+mark cart-a52 8208 0:4341525400000013
+detect game.a52 auto - | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | a52 Extension
+detect game.a52 auto - | md | refused Ambiguous { first: Atari5200, second: MegaDrive }
+detect game.a52 auto - | 32x | 32x Header
+detect game.a52 auto - | sms | refused Ambiguous { first: Atari5200, second: MasterSystem }
+detect game.a52 auto - | gg | refused Ambiguous { first: Atari5200, second: GameGear }
+detect game.a52 auto - | gb | gb Header conflict
+detect game.a52 auto - | gbc | gbc Header conflict
+detect game.a52 auto - | nes unif | nes Header conflict
+detect game.a52 auto - | fds quick-disk | fds Header conflict
+detect game.a52 auto - | lynx bll | lynx Header conflict
+detect game.a52 auto - | a78 | a78 Header conflict
+detect game.a52 auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.a52 auto - | ngp | ngp Header
+detect game.a52 auto - | ngpc | ngpc Header
+detect game.a52 auto - | gamecom | gamecom Header conflict
+detect game.a52 auto - | zip | refused Foreign(Archive("ZIP"))
+detect game.a52 auto a52 | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | a52 Declaration
+detect game.a52 auto a52 | md | refused Ambiguous { first: Atari5200, second: MegaDrive }
+detect game.a52 auto a52 | 32x | 32x Header
+detect game.a52 auto a52 | sms | refused Ambiguous { first: Atari5200, second: MasterSystem }
+detect game.a52 auto a52 | gg | refused Ambiguous { first: Atari5200, second: GameGear }
+detect game.a52 auto a52 | gb | refused Ambiguous { first: Atari5200, second: GameBoy }
+detect game.a52 auto a52 | gbc | refused Ambiguous { first: Atari5200, second: GameBoyColor }
+detect game.a52 auto a52 | nes unif | refused Ambiguous { first: Atari5200, second: Nes }
+detect game.a52 auto a52 | fds quick-disk | refused Ambiguous { first: Atari5200, second: Fds }
+detect game.a52 auto a52 | lynx bll | lynx Header conflict
+detect game.a52 auto a52 | a78 | a78 Header conflict
+detect game.a52 auto a52 | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.a52 auto a52 | ngp | ngp Header
+detect game.a52 auto a52 | ngpc | ngpc Header
+detect game.a52 auto a52 | gamecom | gamecom Header conflict
+detect game.a52 auto a52 | zip | refused Foreign(Archive("ZIP"))
+detect game.a52 a52 - | plain varied small vectors tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | a52 Explicit
+detect game.a52 a52 - | md sms gg a78 | a52 Explicit conflict
+detect game.a52 a52 - | 32x | refused Ambiguous { first: S32x, second: Atari5200 }
+detect game.a52 a52 - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.a52 a52 - | nes | refused Foreign(OtherSystem("NES"))
+detect game.a52 a52 - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.a52 a52 - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.a52 a52 - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.a52 a52 - | zip | refused Foreign(Archive("ZIP"))
+detect game.a52 a52 a52 | plain varied small vectors tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | a52 Explicit
+detect game.a52 a52 a52 | md sms gg a78 | a52 Explicit conflict
+detect game.a52 a52 a52 | 32x | refused Ambiguous { first: S32x, second: Atari5200 }
+detect game.a52 a52 a52 | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.a52 a52 a52 | nes | refused Foreign(OtherSystem("NES"))
+detect game.a52 a52 a52 | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.a52 a52 a52 | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.a52 a52 a52 | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.a52 a52 a52 | zip | refused Foreign(Archive("ZIP"))
+detect game.car auto - | plain varied small vectors tmr jag jag-program | a52 Extension
+detect game.car auto - | md | refused Ambiguous { first: Atari5200, second: MegaDrive }
+detect game.car auto - | 32x | 32x Header
+detect game.car auto - | sms | refused Ambiguous { first: Atari5200, second: MasterSystem }
+detect game.car auto - | gg | refused Ambiguous { first: Atari5200, second: GameGear }
+detect game.car auto - | gb | gb Header conflict
+detect game.car auto - | gbc | gbc Header conflict
+detect game.car auto - | nes unif | nes Header conflict
+detect game.car auto - | fds quick-disk | fds Header conflict
+detect game.car auto - | lynx bll | lynx Header conflict
+detect game.car auto - | a78 | a78 Header conflict
+detect game.car auto - | cart-a52 | a52 Header
+detect game.car auto - | cart-a8 | a8 Header
+detect game.car auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.car auto - | ngp | ngp Header
+detect game.car auto - | ngpc | ngpc Header
+detect game.car auto - | gamecom | gamecom Header conflict
+detect game.car auto - | zip | refused Foreign(Archive("ZIP"))
+detect game.bin auto a52 | plain varied small tmr jag jag-program | a52 Declaration
+detect game.bin auto a52 | md vectors | refused Ambiguous { first: Atari5200, second: MegaDrive }
+detect game.bin auto a52 | 32x | 32x Header
+detect game.bin auto a52 | sms | refused Ambiguous { first: Atari5200, second: MasterSystem }
+detect game.bin auto a52 | gg | refused Ambiguous { first: Atari5200, second: GameGear }
+detect game.bin auto a52 | gb | refused Ambiguous { first: Atari5200, second: GameBoy }
+detect game.bin auto a52 | gbc | refused Ambiguous { first: Atari5200, second: GameBoyColor }
+detect game.bin auto a52 | nes unif | refused Ambiguous { first: Atari5200, second: Nes }
+detect game.bin auto a52 | fds quick-disk | refused Ambiguous { first: Atari5200, second: Fds }
+detect game.bin auto a52 | lynx bll | lynx Header conflict
+detect game.bin auto a52 | a78 | a78 Header conflict
+detect game.bin auto a52 | cart-a52 | a52 Header
+detect game.bin auto a52 | cart-a8 | refused Ambiguous { first: Atari8Bit, second: Atari5200 }
+detect game.bin auto a52 | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin auto a52 | ngp | ngp Header
+detect game.bin auto a52 | ngpc | ngpc Header
+detect game.bin auto a52 | gamecom | gamecom Header conflict
+detect game.bin auto a52 | zip | refused Foreign(Archive("ZIP"))
+detect game.bin a52 - | plain varied small tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | a52 Explicit
+detect game.bin a52 - | md vectors sms gg a78 | a52 Explicit conflict
+detect game.bin a52 - | 32x | refused Ambiguous { first: S32x, second: Atari5200 }
+detect game.bin a52 - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin a52 - | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin a52 - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin a52 - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin a52 - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin a52 - | zip | refused Foreign(Archive("ZIP"))
+detect game.bin a52 a52 | plain varied small tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | a52 Explicit
+detect game.bin a52 a52 | md vectors sms gg a78 | a52 Explicit conflict
+detect game.bin a52 a52 | 32x | refused Ambiguous { first: S32x, second: Atari5200 }
+detect game.bin a52 a52 | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin a52 a52 | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin a52 a52 | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin a52 a52 | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin a52 a52 | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin a52 a52 | zip | refused Foreign(Archive("ZIP"))

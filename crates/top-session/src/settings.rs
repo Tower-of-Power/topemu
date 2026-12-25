@@ -20,7 +20,7 @@ use top_host_api::{
 use crate::{
     DacProfile, MEASURED, NativeSession, PLACEHOLDER,
     md::md_port,
-    video::anaglyph::{Anaglyph, Colour, EyeOrder},
+    video::stereo::{Anaglyph, Colour, EyeOrder},
 };
 
 // The settings labels are short; the status bar uses the registry titles.
@@ -1028,7 +1028,7 @@ impl MdSettings {
                 .provenance
                 != top_core::cartridge::Provenance::SaveDisabled
         {
-            system.import_save(save).map_err(MdLoadError::Cartridge)?;
+            system.import_save(save)?;
         }
         settings.configure_ports(&mut system)?;
         let mut session = NativeSession::configured(system, settings);
@@ -1057,12 +1057,10 @@ impl MdSettings {
         let options = settings.load_options(modem.bytes(), Format::Raw, board)?;
         let mut system = System::load_xband(board, modem, game, tmss, options, instance)?;
         if let Some(save) = saves.modem {
-            system.import_save(save).map_err(MdLoadError::Cartridge)?;
+            system.import_save(save)?;
         }
         if let Some(save) = saves.game {
-            system
-                .import_xband_game_save(save)
-                .map_err(MdLoadError::Cartridge)?;
+            system.import_xband_game_save(save)?;
         }
         settings.configure_ports(&mut system)?;
         Ok(NativeSession::configured(system, settings))
@@ -1106,7 +1104,7 @@ impl MdSettings {
             .install_megasd_audio(content.toc, content.tracks)
             .map_err(MdLoadError::Cartridge)?;
         if let Some(save) = content.save {
-            system.import_save(save).map_err(MdLoadError::Cartridge)?;
+            system.import_save(save)?;
         }
         settings.configure_ports(&mut system)?;
         Ok(NativeSession::configured(system, settings))
@@ -1222,7 +1220,7 @@ impl MdSettings {
         let image = crate::Image::load(bytes, format).map_err(MdLoadError::Image)?;
         let mut system = System::load_cartridge(board, image, tmss, options, firmware, instance)?;
         if let Some(save) = save {
-            system.import_save(save).map_err(MdLoadError::Cartridge)?;
+            system.import_save(save)?;
         }
         settings.configure_ports(&mut system)?;
         Ok(NativeSession::configured_s32x(system, settings))
@@ -1626,6 +1624,9 @@ impl OptionSet for MdSettings {
     ) -> Vec<(&str, alloc::string::String)> {
         audio::dependent_edits(key, from, to)
     }
+    fn redraws_held_picture(&self, key: &str) -> bool {
+        key == crate::S32X_VIDEO_VIEW_KEY
+    }
     /// "Automatic" names the region the host read from the game, once a game
     /// has been examined.
     fn label_context(&self, key: &str, value: Option<&str>) -> Option<&str> {
@@ -1940,6 +1941,18 @@ where
     }
 
     fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
+        crate::verify::check_live_port(self.integrity_gate.active_claim())?;
+        self.plug(port, device)
+    }
+}
+
+#[allow(private_bounds)] // Nothing here is public.
+impl<C: top_core::Composition> NativeSession<C>
+where
+    System<C>: ControllerPorts + crate::SessionSystem<Settings = MdSettings>,
+{
+    /// Plug a device in, for the player or for a movie.
+    pub(crate) fn plug(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
         let id = md_port(port).map_err(|_| ControlError::Invalid)?;
         if let Some(key) = self.settings.index(PbcLaunch::PAD) {
             // The converter reads two pad kinds. A plain libretro JOYPAD
@@ -2042,7 +2055,7 @@ pub fn md_port_choice(key: &str, value: &str) -> Option<(u32, u32)> {
 /// Plug the chosen pad into both converter sockets at the session cut. Each
 /// socket is one recorded port change, so a recording replays the swap.
 pub(crate) fn swap_converter_pad(
-    session: &mut impl PortSet,
+    session: &mut NativeSession<top_core::Md>,
     value: &str,
 ) -> Result<(), EventError> {
     let index = PBC_PADS
@@ -2050,7 +2063,9 @@ pub(crate) fn swap_converter_pad(
         .position(|&(key, _)| key == value)
         .ok_or(EventError::Unsupported)?;
     for port in [0, 1] {
-        apply_port_option(session, Some((port, PBC_PAD_DEVICES[index])))?;
+        session
+            .plug(port, PBC_PAD_DEVICES[index])
+            .map_err(port_option_error)?;
     }
     Ok(())
 }
@@ -2060,12 +2075,15 @@ pub(crate) fn apply_port_option(
     choice: Option<(u32, u32)>,
 ) -> Result<(), EventError> {
     let (port, device) = choice.ok_or(EventError::Unsupported)?;
-    session
-        .set_device(port, device)
-        .map_err(|error| match error {
-            ControlError::Refused => EventError::Full,
-            _ => EventError::Unsupported,
-        })
+    session.set_device(port, device).map_err(port_option_error)
+}
+
+/// How a controller option reports what the port refused.
+pub(crate) fn port_option_error(error: ControlError) -> EventError {
+    match error {
+        ControlError::Refused => EventError::Full,
+        _ => EventError::Unsupported,
+    }
 }
 
 fn port_option(port: usize) -> OptionDef {
@@ -2959,6 +2977,16 @@ mod tests {
             schema.filter(|def| def.key.starts_with("HACK-")).count()
         };
         assert_eq!((hacks(&sc), hacks(&sg)), (1, 0));
+    }
+
+    #[test]
+    fn only_the_32x_view_redraws_the_held_picture() {
+        let md = MdSettings::default();
+        assert!(md.redraws_held_picture(crate::S32X_VIDEO_VIEW_KEY));
+        // The view is not a row of the schema: the desktop has a control for it.
+        for row in md.schema() {
+            assert!(!md.redraws_held_picture(&row.key), "{}", row.key);
+        }
     }
 
     #[test]

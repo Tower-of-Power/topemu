@@ -8,7 +8,11 @@
   machines up (§2.9.1) and split sound (§2.11) are owner requirements; the
   router and the origin leave the bench identity (§2.10, I4). Amended on
   2026-12-23: early starts, the rule that lets stage 2 of §2.12 run seats on
-  worker threads (§2.12.1)
+  worker threads (§2.12.1). Note of 2026-12-24: machines that take up states
+  right after power-on (§2.11.1). Amended on 2026-12-24 by
+  [ADR-0065](0065-controls-pointers-and-vibration.md) §7: routes carry more than
+  pads (§2.6), and by [ADR-0067](0067-keypads-and-keyboards.md) §8: how the host
+  keyboard is shared (§2.6)
 - Inputs: [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0003](0003-state-model.md),
   [ADR-0006](0006-frontend-core-contract-and-video-backends.md),
   [ADR-0010](0010-island-threads.md), [ADR-0013](0013-debugger-stop-and-replay.md),
@@ -304,6 +308,18 @@ at its own cut. Changing a route is a bench event and is logged like input.
 The routes are state, not identity: the bench file stores and restores them.
 This replaces the gated providers of the compare view for a locked bench.
 
+*Note of 2026-12-24.* [ADR-0065](0065-controls-pointers-and-vibration.md) §7
+amends this section: a route carries the host player and not a finished event,
+and each seat maps that player's controls through its own declaration. `PadMap`
+still acts on the pad ids. Step 8 of that ADR did it on 2026-12-25, without a
+change to `Route` or to its bytes.
+
+*Second note of 2026-12-24.* [ADR-0067](0067-keypads-and-keyboards.md) §8
+amends this section for keys: the host keyboard belongs to the first host player
+and follows that player's routes, each seat reads it through its own declaration,
+and with two keypads the numeric keypad plays the second one, also when that is
+another host player's. The code follows in step 9 of that ADR.
+
 ### 2.7 Cables
 
 A cable joins **connectors**. A connector is an external connector of a
@@ -571,6 +587,28 @@ the timeline, the log, rewind or replay.
   and, while the bench is paused, an "advance one field" control (§2.9.1). A
   held side shows that it is held.
 - The bench is native only. The libretro ABI cannot express it (ADR-0006).
+
+#### 2.11.1 Taking up states after power-on (note of 2026-12-24)
+
+Locking time builds both machines again on the bench and loads into each the
+state it had. Between the power-on and the answer to the last of these loads
+the bench is *rejoining*, a published state of the host side:
+
+- The caller names the seats that wait and says whether the bench runs
+  afterwards, in the same request as the power-on. No turn, and no resume of
+  the caller, can come between them.
+- A command that moves, saves, loads, resets, holds, releases or routes to a
+  machine is refused with a typed answer, and the handles of the seats refuse
+  to run, input events and debugger edits. Nothing is queued: a load may fail,
+  and a queued command would then act on the machine as it was powered on.
+- The rewind history begins when the bench has rejoined, so it never leads
+  back to the power-on.
+- A pause is taken, and the bench then stays paused. It also stays paused when
+  a load fails. That load, and a seat that closes, end the wait for that seat.
+- The last load is answered before the bench goes on.
+- The interface dims its controls from this state and keeps none of its own.
+
+It is not state of the timeline: it is in no bench file, log or identity.
 
 ### 2.12 Threads
 
@@ -876,3 +914,176 @@ delegation.
 - Compare view: `apps/top-app/src/desktop/compare.rs`,
   `crates/top-ui/src/shell/compare.rs:70`, `:80`.
 - Baseline: `tools/md-bench-baseline.json`.
+
+## 9. Law revision 2 (accepted design, not implemented)
+
+- **Status:** Accepted as design on 2026-12-25 by the architecture guardian;
+  **not implemented and not started**.
+- **Basis:** [cross-system-link research](../research/cross-system-link.md),
+  tracking [#1199](https://github.com/Tower-of-Power/topemu/issues/1199),
+  [U-3401](../unknowns/U-3401-dol011-circuit-and-si-timeout.md),
+  [U-3402](../unknowns/U-3402-ngp-dc-scif-gap-and-baud.md), and
+  [U-1320](../unknowns/U-1320-ngp-inputs.md).
+- Law revision 1 (§§1–8 above) stays **untouched** and remains in force until
+  law revision 2 is implemented.
+
+### 9.1 Options decided
+
+- **Accepted — Option B (per-seat grid, cable on its own integer clock, exact
+  `Instant` ordering, receiver-grid arrivals).** Reuses `Instant` (192-bit
+  cross-multiplication) and `SeatClock::first_edge_at_or_after` already in
+  `top-workbench`, with zero floating point and zero denominator growth.
+- **Refused — Option A (common integer LCM `u64` tick).** `lcm(12.288 MHz,
+  402.192 GHz)` is ~12.87 THz, overflowing `u64` in ~16.5 days; adding GBA
+  (`6.291 GHz`) and GameCube (`486 MHz`) exceeds 10¹⁵ Hz (overflows in hours).
+- **Refused — Option C (field-boundary byte queue).** Loses sub-field timing:
+  cannot model mid-record gap abort sensitivity on NGP–Dreamcast or ~180 µs
+  JOY Bus round trips on GBA–GameCube.
+
+### 9.2 Normative contract
+
+Law revision 2 lifts T5 (`UnequalClocks`) for cables whose seats run on
+different clock grids while leaving every single-system crate, `top-time`, and
+`top-core` unchanged:
+
+1. **Clocks and signatures.**
+   - Every seat stays on its own `top-time` domain and `u64` edge grid
+     (`SeatClock`).
+   - Each cable declares a fixed nominal clock rate `Cable::rate(&self) -> Ratio`,
+     a latency `L: NonZeroU64` in **cable ticks**, and a slice period
+     `slice: NonZeroU64` in **cable ticks** (`<= min(nominal field)` across
+     attached seats).
+   - `Cable::deadline(&self) -> Option<u64>` and
+     `Cable::settle(&mut self, at: u64, driven: &[(u8, u64)], out: &mut Levels)`
+     keep their integer `u64` signatures on the cable's clock grid.
+   - `LinkEnd` keeps its `u64` value word (wide enough for packed UART
+     `TX`/`RX`/`RTS`/`CTS`/sense/errors and packed JOY Bus
+     command/data/direction/flags without allocation).
+   - Boundary translation happens solely in `top-workbench::bench::linked`:
+     - Seat drives at seat edge `e_i` map to `t = clock_i.instant(e_i)` and then
+       to `cable_tick = cable_clock.first_tick(t)` (T2 ceiling).
+     - `Cable::settle` outputs `(end_j, value)` due at `cable_tick + L`. Map
+       once to receiver `j`'s own grid:
+       `recv_edge_j = clock_j.first_edge_at_or_after(cable_clock.at_ticks(cable_tick + L))`.
+       Store `Arrival { at: recv_edge_j, end, value }` in `CableState`.
+     - The lockstep horizon `limit_instant` for a component whose least advanced
+       seat stands at `front: Instant` is
+       `cable_clock.at_ticks(cable_clock.first_tick(front) + L)`, clamped to
+       `target_instant`, mapped per seat via `first_edge_at_or_after`.
+
+2. **Latency predicate at `power_on_with`.**
+   - Check the **period form** in exact rationals (wide integer
+     cross-multiplication, no floating point) for every attached seat:
+     `L / cable_rate >= 1 / min_seat_rate`, i.e.,
+     `L * min_seat_rate.num * cable_rate.den >= cable_rate.num * min_seat_rate.den`.
+   - Refuse the cable otherwise with a typed, named error
+     (`CableError::InsufficientLatency`).
+   - For a serial cable, `L` MUST represent a real bit or byte time, **never
+     `1`**. (Example: `L = 1` tick at Dreamcast `MODULE_CLOCK = 49.875 MHz`,
+     ~20.05 ns, is shorter than one NGP tick at `12.288 MHz`, ~81.38 ns, and
+     fails the period check because `ceil(49.875 / 12.288) = 5`.)
+
+3. **Arrival strictness.**
+   - Every arrival scheduled for receiver `j` MUST be strictly ahead of
+     **receiver `j`'s already-reached edge** (`recv_edge_j > receiver_done_edge`),
+     not only ahead of the component minimum `front`. Any arrival that fails
+     this check faults the turn with `SeatFault::Cable` (never silently drops
+     or delivers late).
+   - **Required test:** advance a fast seat exactly to `limit_instant` while a
+     drive produces an arrival whose ceiling lands on that exact edge
+     (`recv_edge_j == receiver_done_edge`), proving there is no off-by-one
+     missed or late delivery.
+
+4. **Cable-clock anchor.**
+   - The cable clock's anchor is the **bench power-on instant (`Instant::ZERO`),
+     phase `0`**.
+   - The anchor (and `cable.rate`) is saved explicitly in the bench file so
+     loading reconstructs `cable_clock` deterministically without inference.
+
+5. **Horizon and `Option` handling.**
+   - Any `None` returned by `SeatClock::first_tick` or
+     `SeatClock::first_edge_at_or_after`, or checked arithmetic overflow when
+     computing `cable_tick + L`, the slice target, or hold shifts, MUST return
+     **`BenchError::Horizon`** (or `SeatFault::BadCut` inside an active turn /
+     a `PowerOnError` variant at power-on) — **never** a wrap, truncation, or
+     saturating clamp.
+
+6. **Same-tick deduplication and cross-cable ordering.**
+   - Before calling `Cable::settle`, the bench deduplicates multiple drives
+     that map onto the same `(cable_tick, end)` using **last write wins**.
+   - Deliveries arriving at a receiver on the same receiver edge across one or
+     more cables are ordered deterministically by
+     **`(instant, cable_index, end_index)`**.
+
+7. **Equal-rate equivalence (required proof).**
+   - When every attached seat has `seat.rate() == cable.rate()` and phase `0`,
+     `first_tick` and `first_edge_at_or_after` are the identity and law revision
+     2 MUST be **bit-identical** to law revision 1.
+   - **Required proof test:** the existing equal-rate bench hash tests pass
+     **unedited**.
+
+8. **Hold and release (H4 for unequal grids).**
+   - Replace the single shared `waited: u64` shift in `release_at` with per-seat
+     `waited_i = clock_i.first_tick(now) - at_i.ticks()`.
+   - Never advance `link.run` during a hold, so the cable never learns that its
+     component waited.
+   - A cable that cannot tolerate the `< 1`-tick re-alignment residual on
+     release may refuse via `Cable::accepts_hold_alignment()` (default `true`
+     for asynchronous cables).
+
+9. **Bench file (`TOPB` v2) and identity.**
+   - Bump `LAW_REVISION = 2`.
+   - Append `BENCH_FILE_VERSION = 2` (and a new append-only row in
+     `schemas/bench.lock`) carrying `cable.rate` (`numerator:u64`,
+     `denominator:u64`), the cable-clock anchor (power-on instant, phase `0`),
+     per-seat `(edge, ticks)` anchors, and receiver-grid `Arrival`s.
+   - **`BENCH_FILE_VERSION = 1` continues to decode.**
+   - `check_cables` compares seats of a component by `Instant` at their
+     `(edge, ticks)` anchors rather than raw equal `ticks`.
+
+10. **Run-ahead and `early_starts`.**
+    - Per-seat run-ahead **stays refused** on cabled seats.
+    - `early_starts` stays off for cabled seats.
+
+### 9.3 First pair, gaps (G1–G10), and conditions to start
+
+**First thing to build:** a **synthetic unequal-grid pair** in `top-workbench`
+and `top-runtime` tests (no ROM/BIOS media), exercising the real reduced ratios
+`32 : 1,047,375` (NGP/DC) and `131,072 : 10,125` (GBA/GC), split-vs-unbroken
+determinism, `TOPB` v2 save/load, unequal-grid hold/release, slice-cut rewind,
+lockstep-vs-speculative parity, latency mutants (`L - 1`, `L + 1`), and the
+fast-seat-ahead boundary test of §9.2 item 3.
+
+**Conditions to start (NOT started now):** no real cross-system pair currently
+has both machines available — Dreamcast is paused by the owner, there is no
+GameCube family, and the NGP link work is parked — and
+`crates/top-workbench/src/bench/linked.rs` backs the owner's active two-machine
+view. **Steps 2 and 3 start only when a first consumer is scheduled** (the NGP
+SIO0 endpoint of #1194/#310, or Dreamcast resuming); the architecture guardian
+opens that work then.
+
+| Gap | Scope | What is missing | Closed by |
+| --- | --- | --- | --- |
+| G1 | Any cross-family cable | Equal-clock gate T5 (`CableError::UnequalClocks`, `crates/top-workbench/src/bench/linked.rs:193-199`) | Step 2 |
+| G2 | Any cross-family cable | Single-integer cable clock (`crates/top-workbench/src/bench/linked.rs`, `crates/top-workbench/src/cable.rs`) | Step 2 |
+| G3 | Any cross-family cable | Equal-place save validation & shared-`waited` hold/release (`crates/top-workbench/src/bench.rs:689-717`, `crates/top-workbench/src/bench/linked.rs:696-733`) | Step 2 |
+| G4 | Any cross-family cable | `TurnBound::Until` + `LinkEnd` on `FieldSeat` / single-console sessions (`crates/top-runtime/src/bench/seat.rs:270-272`) | Per-family: Step 4 (NGP), Step 6 (DC), Step 7 (GBA/GC) |
+| G5a | NGP–DC only (also #310) | NGP SIO0 black-box endpoint (#1194, `crates/top-core/src/ngp/mcu/serial.rs:2-3`) | Step 4 |
+| G5b | NGP–DC only (paused) | Dreamcast SCIF board wiring (`BRD-09` on `top-dc` / `top-machine-dc`) | Step 6 |
+| G5c | GBA–GC only | GameCube core + SI controller + GBA JOY Bus wire adapter (`crates/top-gba/src/sio.rs:183-212`) | Step 7 |
+| G6 | Any cross-family cable | `BenchRuntime` calls `Bench::power_on` instead of `power_on_with` (`crates/top-runtime/src/bench/stage.rs:423`) | Step 3 |
+| G7 | Any cross-family cable | Slice-cut rewind with `CableState` (`crates/top-runtime/src/bench/history.rs:60-150`) | Step 3 |
+| G8 | Deferred / policy | Run-ahead and `early_starts` on cabled seats (stay refused in v1) | None in v1 |
+| G9 | Non-pad pairs (e.g. GBA–GC) | Bench player-based routing for declared devices (ADR-0065 §7, step 8) | Step 5 |
+| G10 | Any cross-family cable (desktop UX) | Cable selection, link status, and per-seat instant display (`apps/top-app/src/desktop/locked.rs`) | Step 5 |
+
+**Order of work (once triggered):**
+
+1. **(Done by this amendment)** Record law revision 2 in ADR-0040.
+2. Synthetic unequal-grid pair and law revision 2 in `top-workbench` (`G1`–`G3`).
+3. `BenchRuntime` cable mounting (`power_on_with`) and slice-cut rewind (`G6`–`G7`).
+4. NGP SIO0 black-box endpoint (#1194, `G5a` + NGP's `G4`) with a synthetic `CableEnd::Outside` loopback.
+5. ADR-0065 step 8 player routing (`G9`) and desktop cable selection/status (`G10`).
+6. Once Dreamcast resumes: `BRD-09` (`G5b` + DC's `G4`) and the `NEOP-22020` cable unit (`LINK-02`).
+7. Once a GameCube family exists: `DOL-011` JOY Bus cable unit (`G5c`).
+8. Separate track: Super Game Boy / SGB2 (#820) stays ADR-0041 containment; SGB2's external port is an ordinary `DomainId::Gb` `LinkEnd`.

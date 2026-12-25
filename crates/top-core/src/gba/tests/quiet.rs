@@ -284,7 +284,7 @@ fn suspicious(random: &mut Random) -> Vec<u16> {
         let address = bank | random.next() & 0x1c;
         match random.next() % 40 {
             // LDR from unaligned RAM and ROM, and from the BIOS.
-            0 => load(&mut words, 2, address | 1 + random.next() % 3),
+            0 => load(&mut words, 2, address | (1 + random.next() % 3)),
             1 => load(&mut words, 2, 0x0800_0042),
             2 => load(&mut words, 2, 0x20),
             _ => load(&mut words, 2, address),

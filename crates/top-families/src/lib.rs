@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: MPL-2.0
+//! What the desktop knows about each console, one file per system (ADR-0064).
+//!
+//! `src/family/<name>.rs` declares a system that has a [`Family`]: it exports
+//! `SYSTEM`, a [`SystemDecl`], and `FAMILY`, a [`FamilyDecl`]. The build script
+//! finds the file, so a new console edits nothing here. The variant of
+//! [`Family`] and [`System`] is the file name in `CamelCase`: `pc_engine.rs`
+//! gives `PcEngine`.
+//!
+//! `src/listed/<name>.rs` exports `SYSTEM` only: a library row whose games carry
+//! the family of another file, or none. It is closed. A new console goes in
+//! `src/family/`, whether it starts from a cartridge, a disc, a package or
+//! nothing.
+//!
+//! A console added after ADR-0064 has one name: the file name, [`FamilyDecl::key`],
+//! `schemas/<name>.lock` and `locales/<lang>/<name>.ftl` are equal.
+//!
+//! This crate holds names and other data about systems, and no behaviour.
+#![no_std]
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::needless_update,
+    reason = "a file ends with `..BASE` even when it sets every field, so a new field does not edit it"
+)]
+
+/// One row of the library.
+#[derive(Debug)]
+pub struct SystemDecl {
+    /// Permanent text of the system, such as `tiger.gamecom`. Settings files
+    /// hold it.
+    pub key: &'static str,
+    /// Name in the sidebar. The visible order sorts by it.
+    pub label: &'static str,
+    /// Name where there is little room.
+    pub short: &'static str,
+    /// A few letters for the round badge.
+    pub mark: &'static str,
+    pub colour: Colour,
+    /// Whether it has a settings page and stands in the pickers.
+    pub settings: bool,
+}
+
+impl SystemDecl {
+    /// The defaults. A file ends with `..SystemDecl::BASE`, so a new field
+    /// edits no file that does not need it. Empty texts do not compile.
+    pub const BASE: Self = Self {
+        key: "",
+        label: "",
+        short: "",
+        mark: "",
+        colour: Colour::Text,
+        settings: true,
+    };
+}
+
+/// What the desktop knows about a family that has its own files.
+#[derive(Debug)]
+pub struct FamilyDecl {
+    /// The family's short word, such as `gamecom`: its choice in the system
+    /// picker, and the start of its file names and settings.
+    pub key: &'static str,
+    /// Name in messages, in the system picker and in a movie.
+    pub label: &'static str,
+    /// ADR-0005 frame-cut convention as amended by ADR-0020, ADR-0025 and
+    /// ADR-0027.
+    pub frame_cut: u8,
+    /// Whether one file can be a game of the family, so that the system picker
+    /// offers it. A family of discs says no, as its discs are recognised, and so
+    /// does one whose titles are in the build.
+    pub single_file: bool,
+}
+
+impl FamilyDecl {
+    /// The defaults, as [`SystemDecl::BASE`].
+    pub const BASE: Self = Self {
+        key: "",
+        label: "",
+        frame_cut: 1,
+        single_file: true,
+    };
+}
+
+/// The colour of a system's badge.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Colour {
+    Rgb(u8, u8, u8),
+    // The slots of the theme. A new system uses `Rgb`.
+    MegaDrive,
+    MegaCd,
+    S32x,
+    MasterSystem,
+    GameGear,
+    Sg1000,
+    /// The colour of plain text.
+    Text,
+}
+
+include!(concat!(env!("OUT_DIR"), "/families.rs"));
+
+/// [`System::All`] has no file: it is not a system.
+const ALL_GAMES: SystemDecl = SystemDecl {
+    key: "all",
+    label: "All Games",
+    short: "All Games",
+    settings: false,
+    ..SystemDecl::BASE
+};
+
+/// [`System::ROWS`] as an array.
+const ROWS: [System; SYSTEMS.len()] = {
+    let mut rows = [System::All; SYSTEMS.len()];
+    let mut len = 1;
+    // Insert each system before the first that has a later label.
+    while len < rows.len() {
+        let mut at = len;
+        while at > 1 && label_is_before(SYSTEMS[len], rows[at - 1]) {
+            rows[at] = rows[at - 1];
+            at -= 1;
+        }
+        rows[at] = SYSTEMS[len];
+        len += 1;
+    }
+    rows
+};
+
+/// [`System::CATALOG`] as an array.
+const CATALOG: [System; with_settings()] = {
+    let mut catalog = [System::All; with_settings()];
+    let (mut row, mut len) = (0, 0);
+    while row < ROWS.len() {
+        if ROWS[row].info().settings {
+            catalog[len] = ROWS[row];
+            len += 1;
+        }
+        row += 1;
+    }
+    catalog
+};
+
+const fn with_settings() -> usize {
+    let (mut row, mut count) = (0, 0);
+    while row < SYSTEMS.len() {
+        count += SYSTEMS[row].info().settings as usize;
+        row += 1;
+    }
+    count
+}
+
+const fn label_is_before(left: System, right: System) -> bool {
+    let (left, right) = (left.info().label.as_bytes(), right.info().label.as_bytes());
+    let mut at = 0;
+    while at < left.len() && at < right.len() {
+        let (a, b) = (
+            left[at].to_ascii_lowercase(),
+            right[at].to_ascii_lowercase(),
+        );
+        if a != b {
+            return a < b;
+        }
+        at += 1;
+    }
+    left.len() < right.len()
+}
+
+const _: () = {
+    let mut at = 1;
+    while at < SYSTEM_DECLS.len() {
+        let system = SYSTEM_DECLS[at];
+        assert!(!system.key.is_empty(), "a system has no key");
+        assert!(!system.label.is_empty(), "a system has no label");
+        assert!(!system.short.is_empty(), "a system has no short name");
+        assert!(!system.mark.is_empty(), "a system has no mark");
+        at += 1;
+    }
+    at = 0;
+    while at < FAMILY_DECLS.len() {
+        assert!(!FAMILY_DECLS[at].key.is_empty(), "a family has no key");
+        assert!(!FAMILY_DECLS[at].label.is_empty(), "a family has no label");
+        at += 1;
+    }
+};
+
+impl System {
+    /// Every row in the order the player sees: [`Self::All`], then by label.
+    pub const ROWS: &'static [Self] = &ROWS;
+
+    /// Systems offered in pickers and settings, in the order of [`Self::ROWS`].
+    pub const CATALOG: &'static [Self] = &CATALOG;
+
+    #[must_use]
+    pub const fn info(self) -> &'static SystemDecl {
+        SYSTEM_DECLS[self as usize]
+    }
+
+    /// Maker group prefix from the library label (for example `"Sega"`).
+    #[must_use]
+    pub fn maker(self) -> &'static str {
+        self.info()
+            .label
+            .split_once(" - ")
+            .map_or("", |(vendor, _)| vendor)
+    }
+
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ROWS.iter().copied().find(|row| row.info().key == key)
+    }
+
+    /// The family whose own games stand in this row. The rows of
+    /// `src/listed/` and [`Self::All`] have none.
+    #[must_use]
+    pub fn family(self) -> Option<Family> {
+        let mut families = Family::ALL.iter().copied();
+        families.find(|family| family.system() == self)
+    }
+}
+
+impl Family {
+    /// Every family, by file name. No list that a player sees has this order.
+    pub const ALL: &'static [Self] = FAMILIES;
+
+    const fn decl(self) -> &'static FamilyDecl {
+        FAMILY_DECLS[self as usize]
+    }
+
+    /// See [`FamilyDecl::key`].
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        self.decl().key
+    }
+
+    /// See [`FamilyDecl::label`].
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        self.decl().label
+    }
+
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|family| family.key() == key)
+    }
+
+    /// The library row of the family's own games.
+    #[must_use]
+    pub const fn system(self) -> System {
+        FAMILY_SYSTEMS[self as usize]
+    }
+
+    /// See [`FamilyDecl::frame_cut`].
+    #[must_use]
+    pub const fn frame_cut(self) -> u8 {
+        self.decl().frame_cut
+    }
+
+    /// See [`FamilyDecl::single_file`].
+    #[must_use]
+    pub const fn single_file(self) -> bool {
+        self.decl().single_file
+    }
+
+    /// Either `HuCard` row: one native family, one session.
+    #[must_use]
+    pub const fn is_pc_engine(self) -> bool {
+        matches!(self, Self::PcEngine | Self::SuperGrafx)
+    }
+
+    /// Either NES / Famicom or Famicom Disk System row (ADR-0029 §1.3).
+    #[must_use]
+    pub const fn is_nes_family(self) -> bool {
+        matches!(self, Self::Nes | Self::Fds)
+    }
+
+    /// Either Pocket row: one native family, one session.
+    #[must_use]
+    pub const fn is_pocket(self) -> bool {
+        matches!(self, Self::NeoGeoPocket | Self::NeoGeoPocketColor)
+    }
+
+    /// Neo Geo AES / MVS cartridge family.
+    #[must_use]
+    pub const fn is_neogeo(self) -> bool {
+        matches!(self, Self::NeoGeo)
+    }
+
+    /// Either Game Boy row: one native family, one session (ADR-0025 §7).
+    #[must_use]
+    pub const fn is_game_boy(self) -> bool {
+        matches!(self, Self::GameBoy | Self::GameBoyColor)
+    }
+}
+
+#[cfg(test)]
+mod tests;

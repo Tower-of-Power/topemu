@@ -1,0 +1,4 @@
+system all "All Games" "All Games" - e4e7ec hidden
+page all shader.all layout=MegaDrive console=- controls=- enhanced-psg=false
+options all as=sega.md
+bios all

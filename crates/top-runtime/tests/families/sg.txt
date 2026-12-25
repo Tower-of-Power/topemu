@@ -1,0 +1,103 @@
+family sg "SG-1000" frame-cut=1
+picker sg-1000-ii-171-5141-ntsc "SG-1000 II (171-5141) NTSC"
+picker sg-1000-ntsc "SG-1000 NTSC"
+profile sg-pad "SG-1000 / SC-3000 pad" 4:Up:- 5:Down:- 6:Left:- 7:Right:- 0:Button_1:- 8:Button_2:-
+mark tmr 32768 32752:544d522053454741 32767:0c
+detect game.sg auto - | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | sg Extension
+detect game.sg auto - | md | refused Ambiguous { first: Sg1000, second: MegaDrive }
+detect game.sg auto - | 32x | refused Ambiguous { first: Sg1000, second: S32x }
+detect game.sg auto - | sms | refused Ambiguous { first: Sg1000, second: MasterSystem }
+detect game.sg auto - | gg | refused Ambiguous { first: Sg1000, second: GameGear }
+detect game.sg auto - | gb | gb Header conflict
+detect game.sg auto - | gbc | gbc Header conflict
+detect game.sg auto - | nes unif | nes Header conflict
+detect game.sg auto - | fds quick-disk | fds Header conflict
+detect game.sg auto - | lynx bll | lynx Header conflict
+detect game.sg auto - | a78 | a78 Header conflict
+detect game.sg auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.sg auto - | ngp | ngp Header
+detect game.sg auto - | ngpc | ngpc Header
+detect game.sg auto - | gamecom | gamecom Header conflict
+detect game.sg auto - | zip | refused Foreign(Archive("ZIP"))
+detect game.sg auto sg | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | sg Declaration
+detect game.sg auto sg | md | refused Ambiguous { first: Sg1000, second: MegaDrive }
+detect game.sg auto sg | 32x | refused Ambiguous { first: Sg1000, second: S32x }
+detect game.sg auto sg | sms | refused Ambiguous { first: Sg1000, second: MasterSystem }
+detect game.sg auto sg | gg | refused Ambiguous { first: Sg1000, second: GameGear }
+detect game.sg auto sg | gb | refused Ambiguous { first: Sg1000, second: GameBoy }
+detect game.sg auto sg | gbc | refused Ambiguous { first: Sg1000, second: GameBoyColor }
+detect game.sg auto sg | nes unif | refused Ambiguous { first: Sg1000, second: Nes }
+detect game.sg auto sg | fds quick-disk | refused Ambiguous { first: Sg1000, second: Fds }
+detect game.sg auto sg | lynx bll | lynx Header conflict
+detect game.sg auto sg | a78 | a78 Header conflict
+detect game.sg auto sg | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.sg auto sg | ngp | ngp Header
+detect game.sg auto sg | ngpc | ngpc Header
+detect game.sg auto sg | gamecom | gamecom Header conflict
+detect game.sg auto sg | zip | refused Foreign(Archive("ZIP"))
+detect game.sg sg - | plain varied small vectors tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | sg Explicit
+detect game.sg sg - | md 32x sms gg a78 | sg Explicit conflict
+detect game.sg sg - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.sg sg - | nes | refused Foreign(OtherSystem("NES"))
+detect game.sg sg - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.sg sg - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.sg sg - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.sg sg - | zip | refused Foreign(Archive("ZIP"))
+detect game.sg sg sg | plain varied small vectors tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | sg Explicit
+detect game.sg sg sg | md 32x sms gg a78 | sg Explicit conflict
+detect game.sg sg sg | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.sg sg sg | nes | refused Foreign(OtherSystem("NES"))
+detect game.sg sg sg | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.sg sg sg | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.sg sg sg | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.sg sg sg | zip | refused Foreign(Archive("ZIP"))
+detect game.sg1000 auto - | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | sg Extension
+detect game.sg1000 auto - | md | refused Ambiguous { first: Sg1000, second: MegaDrive }
+detect game.sg1000 auto - | 32x | refused Ambiguous { first: Sg1000, second: S32x }
+detect game.sg1000 auto - | sms | refused Ambiguous { first: Sg1000, second: MasterSystem }
+detect game.sg1000 auto - | gg | refused Ambiguous { first: Sg1000, second: GameGear }
+detect game.sg1000 auto - | gb | gb Header conflict
+detect game.sg1000 auto - | gbc | gbc Header conflict
+detect game.sg1000 auto - | nes unif | nes Header conflict
+detect game.sg1000 auto - | fds quick-disk | fds Header conflict
+detect game.sg1000 auto - | lynx bll | lynx Header conflict
+detect game.sg1000 auto - | a78 | a78 Header conflict
+detect game.sg1000 auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.sg1000 auto - | ngp | ngp Header
+detect game.sg1000 auto - | ngpc | ngpc Header
+detect game.sg1000 auto - | gamecom | gamecom Header conflict
+detect game.sg1000 auto - | zip | refused Foreign(Archive("ZIP"))
+detect game.bin auto sg | plain varied small tmr jag jag-program | sg Declaration
+detect game.bin auto sg | md vectors | refused Ambiguous { first: Sg1000, second: MegaDrive }
+detect game.bin auto sg | 32x | refused Ambiguous { first: Sg1000, second: S32x }
+detect game.bin auto sg | sms | refused Ambiguous { first: Sg1000, second: MasterSystem }
+detect game.bin auto sg | gg | refused Ambiguous { first: Sg1000, second: GameGear }
+detect game.bin auto sg | gb | refused Ambiguous { first: Sg1000, second: GameBoy }
+detect game.bin auto sg | gbc | refused Ambiguous { first: Sg1000, second: GameBoyColor }
+detect game.bin auto sg | nes unif | refused Ambiguous { first: Sg1000, second: Nes }
+detect game.bin auto sg | fds quick-disk | refused Ambiguous { first: Sg1000, second: Fds }
+detect game.bin auto sg | lynx bll | lynx Header conflict
+detect game.bin auto sg | a78 | a78 Header conflict
+detect game.bin auto sg | cart-a52 | refused Ambiguous { first: Atari5200, second: Sg1000 }
+detect game.bin auto sg | cart-a8 | refused Ambiguous { first: Atari8Bit, second: Sg1000 }
+detect game.bin auto sg | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin auto sg | ngp | ngp Header
+detect game.bin auto sg | ngpc | ngpc Header
+detect game.bin auto sg | gamecom | gamecom Header conflict
+detect game.bin auto sg | zip | refused Foreign(Archive("ZIP"))
+detect game.bin sg - | plain varied small tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | sg Explicit
+detect game.bin sg - | md vectors 32x sms gg a78 | sg Explicit conflict
+detect game.bin sg - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin sg - | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin sg - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin sg - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin sg - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin sg - | zip | refused Foreign(Archive("ZIP"))
+detect game.bin sg sg | plain varied small tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | sg Explicit
+detect game.bin sg sg | md vectors 32x sms gg a78 | sg Explicit conflict
+detect game.bin sg sg | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin sg sg | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin sg sg | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin sg sg | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin sg sg | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin sg sg | zip | refused Foreign(Archive("ZIP"))

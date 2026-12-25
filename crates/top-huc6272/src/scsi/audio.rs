@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
+use top_scsi::{
+    cd::Track,
+    command::{address, count},
+    position::{LEAD_IN_FRAMES, bcd_frames, frames, unbcd},
+    sense::{GOOD, Sense},
+};
+
 use super::{
-    ADDRESS, CdDisc, CdDrive, DriveOutput, END, FIFO, GOOD, INACTIVE, INVALID, PAUSED, PLAYING, PW,
-    RAW, SAMPLE_PERIOD, SCANNING, STOPPED, Sense,
-    commands::{address, count, first_lba, track_at},
-    toc::{bcd_frames, frames, unbcd},
+    ADDRESS, CdDisc, CdDrive, DriveOutput, END, FIFO, INACTIVE, INVALID, PAUSED, PLAYING, PW, RAW,
+    SAMPLE_PERIOD, SCANNING, STOPPED,
+    commands::{first_lba, track_at},
 };
 
 const PAIRS: u16 = 588;
@@ -13,7 +19,7 @@ fn nec_address(disc: &impl CdDisc, cdb: &[u8; 12]) -> Result<u32, Sense> {
         0 => Ok(u32::from_be_bytes([0, cdb[3], cdb[4], cdb[5]])),
         1 => bcd_frames([cdb[2], cdb[3], cdb[4]])
             .ok_or(INVALID)?
-            .checked_sub(150)
+            .checked_sub(LEAD_IN_FRAMES)
             .ok_or(END),
         2 => track_address(disc, unbcd(cdb[2]).ok_or(INVALID)?),
         _ => Err(INVALID),
@@ -43,10 +49,10 @@ impl CdDrive {
             }
             0x47 => {
                 let start = frames([cdb[3], cdb[4], cdb[5]])
-                    .checked_sub(150)
+                    .checked_sub(LEAD_IN_FRAMES)
                     .ok_or(END)?;
                 let end = frames([cdb[6], cdb[7], cdb[8]])
-                    .checked_sub(150)
+                    .checked_sub(LEAD_IN_FRAMES)
                     .ok_or(END)?;
                 if start >= disc.lead_out() {
                     return Err(END);
@@ -129,7 +135,7 @@ impl CdDrive {
             return Err(ADDRESS);
         }
         if start != end {
-            if check_track && track_at(disc, start).is_some_and(super::Track::data) {
+            if check_track && track_at(disc, start).is_some_and(Track::data) {
                 return Err([3, 0x1c, 0]);
             }
             self.state.audio_start = start;

@@ -450,8 +450,10 @@ impl Probe for A2600Session {
             .collect()
     }
 
+    /// A held freeze counts because it changes the machine. A memory search does
+    /// not, because it only reads.
     fn armed(&self) -> bool {
-        self.debug.armed()
+        self.debug.armed() || self.debug.edit.has_freezes()
     }
 
     fn a2600_render(&self) -> Option<A2600RenderOptions> {
@@ -1018,12 +1020,10 @@ impl A2600Session {
         self.debug.edit.outside_writes
     }
 
-    /// The machine changed outside the guest's own execution, so no recording, cold-boot
+    /// The machine changed outside the guest's own execution, so no cold-boot
     /// timeline or prediction describes it any more.
     fn leave_recorded_timeline(&mut self) {
         self.prediction = None;
-        self.movie = None;
-        self.port_movie = None;
         self.cold_boot_invalidated = true;
     }
 

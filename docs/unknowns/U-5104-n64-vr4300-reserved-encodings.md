@@ -1,7 +1,7 @@
 ---
 system: n64
 component: VR4300
-question: "What does the VR4300 do for coprocessor 2 encodings, coprocessor 1 branches with non-zero upper condition bits, and reads of reserved CP0 registers?"
+question: "What do the coprocessor 2 load and store forms do when `Status.CU2` is set, and what do the `CACHE` codes without a documented operation do?"
 impact: low
 impact_note: "test ROMs probe these; no retail title is known to depend on them"
 filed_from: "[VR4300 specification](../../crates/top-vr4300/src/lib.rs) (family plan, ticket S0-CPU)"
@@ -11,25 +11,28 @@ filed_from: "[VR4300 specification](../../crates/top-vr4300/src/lib.rs) (family 
 
 ## What is known
 
-NEC's manual (recalled, not re-read) describes no coprocessor 2 unit, gives the
-coprocessor 1 branch encodings with bits 20..18 zero, and marks CP0 registers
-7, 21 to 25 and 31 as reserved. The documentation read while the skeleton was
-written does not say what the hardware does in three cases:
+Settled: a coprocessor 1 branch with condition bits above 3 raises the
+reserved-instruction exception (NEC's manual, figure 16-1, read). A read of an
+unused CP0 register returns the last value written to any CP0 register. With
+`Status.CU2` set, the coprocessor 2 moves share one 64-bit latch whatever the
+register number, and the control moves of the doubleword kind raise the
+reserved-instruction exception (n64-systemtest (commit `196f5421173220eb2f63a7a99c64795dc0ea0698`)).
 
-1. A coprocessor 2 move or load/store while `Status.CU2` is set (with it
-   clear, the coprocessor-unusable exception is the documented result).
-2. A coprocessor 1 branch word whose bits 20..18 are not zero.
-3. A read of a reserved CP0 register.
+Open: the load and store forms (`LWC2`, `LDC2`, `SWC2`, `SDC2`). The same suite
+covers them only in part and marks its own test as poorly understood: a store
+from a different register number than the last load gives a value its authors
+could not explain.
+
+Also open: the operation codes 3 and 7 of `CACHE` for the instruction cache,
+code 7 for the data cache, and the two reserved cache numbers. The manual lists
+no operation for them.
 
 ## Current code path
 
-`top-vr4300` decodes case 1 as `Op::Cop2` and case 2 as `Op::Rsvd`, and
-`Cp0::read` returns zero for case 3. None of these is asserted as hardware
-behaviour.
+`top-vr4300` decodes every coprocessor 2 form as `Op::Cop2` and does not execute
+any of them. The `CACHE` codes have no effect.
 
 ## How to settle
 
-The hardware-verified system test suite named in
-`docs/research/n64/hardware.md` (section 5) covers CP0 and coprocessor
-behaviour. Read its documentation and results, then the reference emulator's
-behaviour through a research thread, and record the outcome here.
+More hardware tests with the register number varied. No released software is
+known to use these forms.

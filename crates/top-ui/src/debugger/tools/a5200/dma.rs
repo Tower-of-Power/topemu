@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 use egui::{Color32, Rect, ScrollArea, Sense, Ui, pos2, vec2};
 use top_host_api::{
-    A5200_CYCLES, A5200_LINES, A5200CycleBudget, A5200DmaView, A5200EventDetail as Detail,
-    A5200Interrupt, A5200SlotOwner as Owner, A5200VideoEvent,
+    A5200_CYCLES, A5200CycleBudget, A5200DmaView, A5200EventDetail as Detail, A5200Interrupt,
+    A5200SlotOwner as Owner, A5200VideoEvent,
 };
 use top_i18n::t;
 
@@ -174,7 +174,7 @@ impl Dma {
             .id_salt("a5200-dma-grid")
             .max_height(380.)
             .show(ui, |ui| {
-                let size = vec2(coordinate(A5200_CYCLES), coordinate(A5200_LINES));
+                let size = vec2(coordinate(A5200_CYCLES), coordinate(view.lines.len()));
                 let (response, painter) = ui.allocate_painter(size, Sense::click());
                 let cell = |line, cycle| {
                     Rect::from_min_size(
@@ -216,7 +216,7 @@ impl Dma {
                 }
                 if let Some(pos) = response.hover_pos() {
                     let rel = pos - response.rect.min;
-                    let line = (0..u16::try_from(A5200_LINES).unwrap_or_default())
+                    let line = (0..u16::try_from(view.lines.len()).unwrap_or_default())
                         .find(|&n| (f32::from(n) * SIDE..f32::from(n + 1) * SIDE).contains(&rel.y));
                     let cycle = (0..u8::try_from(A5200_CYCLES).unwrap_or_default())
                         .find(|&n| (f32::from(n) * SIDE..f32::from(n + 1) * SIDE).contains(&rel.x));

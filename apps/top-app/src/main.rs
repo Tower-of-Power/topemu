@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
+mod attached;
 mod bios;
 mod desktop;
 mod diagnostic_log;
@@ -8,6 +9,7 @@ mod disc_target;
 mod folders;
 mod games_index;
 mod headless;
+mod headless_movie;
 mod launch;
 mod library;
 mod load_error;
@@ -17,6 +19,8 @@ mod pack;
 mod pairing;
 mod patch_text;
 mod presenter;
+#[cfg(test)]
+mod sdl_tests;
 mod shading;
 #[cfg(all(test, target_os = "linux"))]
 mod shading_bench;
@@ -46,6 +50,8 @@ topemu --headless ROM --device megasd [--cue PATH] [--firmware 1.03|1.04]\n     
 topemu --headless ROM --device m92 [--cue PATH] [--fields N]\n       \
 topemu --headless XBAND --xband-game GAME [--fields N] [--no-offline-modem] [--keyboard]\n       \
 topemu --headless ROM|DISC --overlay PACK [--overlay PACK]... [--fields N]\n       \
+topemu --headless ROM --movie-out FILE [--fields N]\n       \
+topemu --headless ROM --movie-in FILE [--verify]\n       \
 topemu pack check FOLDER|ZIP [--base ROM|DISC]";
 
 const USAGE_INLINE: &str = "usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only] [--gdb-write] [--living-room] [--core PATH], \
@@ -60,6 +66,8 @@ topemu --headless ROM --device megasd [--cue PATH] [--firmware 1.03|1.04], \
 topemu --headless ROM --device m92 [--cue PATH] [--fields N], \
 topemu --headless XBAND --xband-game GAME [--fields N] [--no-offline-modem] [--keyboard], \
 topemu --headless ROM|DISC --overlay PACK [--overlay PACK]... [--fields N], \
+topemu --headless ROM --movie-out FILE [--fields N], \
+topemu --headless ROM --movie-in FILE [--verify], \
 or topemu pack check FOLDER|ZIP [--base ROM|DISC]";
 
 const DEFAULT_HEADLESS_LIBRETRO_FIELDS: u32 = 60;
@@ -444,6 +452,14 @@ fn run_other_mode(args: &[OsString]) -> io::Result<()> {
             let (packs, fields) = parse_overlay_args(rest)?;
             headless::run_overlay(Path::new(rom), packs, fields)
         }
+        [mode, rom, rest @ ..]
+            if mode == "--headless"
+                && rest
+                    .first()
+                    .is_some_and(|flag| flag == "--movie-in" || flag == "--movie-out") =>
+        {
+            headless_movie::run(Path::new(rom), rest)
+        }
         [mode, flag] if mode == "--jaguar" && flag == "--help" => {
             println!("{}", top_i18n::t!("jaguar-launch-usage"));
             Ok(())
@@ -684,8 +700,7 @@ fn native(
 }
 
 fn game_key(rom: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(rom))
+    top_runtime::content_key::image(rom)
 }
 
 fn mdplus_firmware(value: Option<&str>) -> io::Result<top_session::MegaSdFirmware> {
@@ -695,11 +710,6 @@ fn mdplus_firmware(value: Option<&str>) -> io::Result<top_session::MegaSdFirmwar
         _ => Err(io::Error::other("MegaSD firmware must be 1.03 or 1.04.")),
     }
 }
-
-/// SDL initialization, driver hints and device counters are process-wide.
-/// Hold this until every SDL handle owned by the test has been dropped.
-#[cfg(test)]
-static SDL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod cli_tests {

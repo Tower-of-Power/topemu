@@ -10,7 +10,7 @@ use top_state::{HashCache, Scratch, StateHash};
 use super::{JOYPAD, LynxCheckpoint, LynxSession, Pcm, option_schema, present::StoredPicture};
 use crate::{
     RewindCapture, RewindResult,
-    rewind::Ring,
+    history::History,
     state::{file_error, positional_error},
 };
 
@@ -25,7 +25,7 @@ pub(super) struct States {
     scratch: Scratch<Machine>,
     hash: Option<HashCache>,
     file: Option<LynxFileTools>,
-    history: Option<Ring<StoredPicture>>,
+    history: Option<History<Machine, StoredPicture>>,
 }
 
 impl States {
@@ -183,11 +183,10 @@ impl LynxSession {
         {
             return false;
         }
-        let fields = fields.min(usize::MAX - 1);
         if let Some(history) = &mut self.states.history {
-            history.resize_limits(bytes, fields);
+            history.set_limits(bytes, fields);
         } else {
-            self.states.history = Some(Ring::new(bytes, fields));
+            self.states.history = Some(History::new(&self.system, bytes, fields));
         }
         true
     }
@@ -198,7 +197,7 @@ impl LynxSession {
 
     pub(super) fn clear_rewind(&mut self) {
         if let Some(history) = &mut self.states.history {
-            history.clear();
+            history.forget();
         }
     }
 
@@ -215,10 +214,10 @@ impl LynxSession {
         self.states
             .history
             .as_ref()
-            .map_or((0, 0, false), Ring::usage)
+            .map_or((0, 0, false), History::usage)
     }
 
-    /// Take one confirmed cut for the rewind ring.
+    /// Take one confirmed cut for the rewind history.
     ///
     /// # Errors
     /// Refuses an invalid checkpoint.
@@ -227,7 +226,6 @@ impl LynxSession {
             return Ok(None);
         }
         let cut = self.cut();
-        let size = self.system.lynx_positional_len();
         let Some(history) = &mut self.states.history else {
             return Ok(None);
         };
@@ -235,12 +233,7 @@ impl LynxSession {
             return Ok(None);
         }
         let picture = self.picture.store().map(Arc::new);
-        history.capture(
-            &mut self.system,
-            &mut self.states.scratch,
-            (cut.edge, size),
-            picture,
-        )
+        history.capture(&mut self.system, picture)
     }
 
     pub fn accept_rewind(&mut self, result: RewindResult) -> bool {
@@ -251,19 +244,16 @@ impl LynxSession {
     }
 
     /// # Errors
-    /// Refuses claims, an unavailable cut or an invalid rewind image.
+    /// Refuses claims, an unavailable cut or a damaged history.
     pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
         self.allow_mutation().map_err(|_| StateError::Refused)?;
-        let cut = self.cut();
-        let states = &mut *self.states;
-        let history = states.history.as_mut().ok_or(StateError::Unsupported)?;
-        let (_, picture) = history.restore_cut(cut, fields, |bytes| {
-            self.system
-                .lynx_decode(bytes, &mut states.scratch)
-                .map_err(positional_error)
-        })?;
-        self.detach_if_changed();
+        let history = self.states.history.as_mut();
+        let history = history.ok_or(StateError::Unsupported)?;
+        let picture = history.rewind(&mut self.system, fields)?;
         self.after_restore();
+        if !self.detached && self.active_integrity_claim() != Some(crate::IntegrityClaim::Verify) {
+            self.saves.confirm_restored(&mut self.system);
+        }
         // A damaged picture loses only itself: the machine state is intact.
         if let Some(stored) = picture.filter(|stored| stored.about.1 == self.presentation) {
             let _ = self.picture.restore(&stored);

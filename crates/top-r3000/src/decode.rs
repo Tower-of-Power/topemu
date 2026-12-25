@@ -123,6 +123,10 @@ pub enum Op {
     Cfc2,
     Mtc2,
     Ctc2,
+    /// Branch if the coprocessor-2 condition is false (note 12).
+    Bc2f,
+    /// Branch if the coprocessor-2 condition is true (note 12).
+    Bc2t,
     /// A coprocessor-2 command with a 25-bit operand.
     Cop2Command,
     Lb,
@@ -176,7 +180,9 @@ impl Op {
             | Self::Beq
             | Self::Bne
             | Self::Blez
-            | Self::Bgtz => Class::Control,
+            | Self::Bgtz
+            | Self::Bc2f
+            | Self::Bc2t => Class::Control,
             Self::Lb
             | Self::Lh
             | Self::Lwl
@@ -303,6 +309,8 @@ const fn cop0(word: Word) -> Op {
     match word.rs() {
         0x00 => Op::Mfc0,
         0x04 => Op::Mtc0,
+        // Branches on the coprocessor-0 condition do not exist (note 12).
+        0x08 => Op::CoprocessorUnusable(0),
         rs if rs >= 0x10 && word.funct() == 0x10 => Op::Rfe,
         _ => Op::Reserved,
     }
@@ -315,6 +323,8 @@ const fn cop2(word: Word) -> Op {
         0x02 => Op::Cfc2,
         0x04 => Op::Mtc2,
         0x06 => Op::Ctc2,
+        0x08 if word.rt() & 1 == 0 => Op::Bc2f,
+        0x08 => Op::Bc2t,
         rs if rs >= 0x10 => Op::Cop2Command,
         _ => Op::Reserved,
     }

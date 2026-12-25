@@ -1727,20 +1727,20 @@ fn downgrade_clock(old: &mut Vec<u8>, version: u16, first_missing: u16, layout: 
 }
 
 #[test]
-fn v6_native_clock_payload_migrates_to_v7() {
+fn v8_native_clock_payload_migrates_to_v9() {
     let (board, rom, _) = workload("inline");
     let mut source = support::machine(board, &rom, 1);
     let mut old = image_at(&mut source, 200_001);
     let (chunk, end, _) = locate(&old, *b"MACH", &[]);
     let version = chunk + 9..chunk + 11;
-    assert_eq!(old[version.clone()], 7_u16.to_be_bytes());
+    assert_eq!(old[version.clone()], 9_u16.to_be_bytes());
     // Both versions use the same payload. Keep the enclosing epoch so
     // that the chunk migration alone must mark this File as migrated.
     assert_eq!(
         old[chunk + 11..chunk + 19],
-        0x02cc_121c_1ffc_6a56_u64.to_be_bytes()
+        0x1889_41e2_8fcb_7f55_u64.to_be_bytes()
     );
-    old[version.clone()].copy_from_slice(&6_u16.to_be_bytes());
+    old[version.clone()].copy_from_slice(&8_u16.to_be_bytes());
     let checksum = xxh64(0, &old[chunk..end]);
     old[end..end + 8].copy_from_slice(&checksum.to_be_bytes());
 
@@ -1752,7 +1752,32 @@ fn v6_native_clock_payload_migrates_to_v7() {
     );
     assert_eq!(restored.cut(), source.cut());
     assert_eq!(hash(&mut restored), hash(&mut source));
-    assert_eq!(image(&restored)[version], 7_u16.to_be_bytes());
+    assert_eq!(image(&restored)[version], 9_u16.to_be_bytes());
+}
+
+#[test]
+fn filterless_clock_chunks_migrate_to_the_bypassed_board_filter() {
+    // Revisions 6 and 7 share one payload, which ends before the board
+    // output filter (field 16). A machine that never selected a board
+    // saves that filter bypassed and unseeded, so the migrated state
+    // equals the source.
+    for version in [6_u16, 7] {
+        let (board, rom, _) = workload("inline");
+        let mut source = support::machine(board, &rom, 1);
+        let mut old = image_at(&mut source, 200_001);
+        let (chunk, _, _) = locate(&old, *b"MACH", &[]);
+        downgrade_clock(&mut old, version, 16, 0x02cc_121c_1ffc_6a56);
+
+        let mut restored = support::machine(board, &rom, 2);
+        let mut tools = restored.file_tools(0).unwrap();
+        assert_eq!(
+            restored.load_file(&old, &mut tools).unwrap().compatibility,
+            Compatibility::Migrated
+        );
+        assert_eq!(restored.cut(), source.cut());
+        assert_eq!(hash(&mut restored), hash(&mut source));
+        assert_eq!(image(&restored)[chunk + 9..chunk + 11], 9_u16.to_be_bytes());
+    }
 }
 
 #[test]

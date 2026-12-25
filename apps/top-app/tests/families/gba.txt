@@ -1,0 +1,10 @@
+family gba nintendo.gba layout=GameBoyAdvance recording=gba disc=gba
+files gba data/Saves/gba-<key>.sav data/States/gba-<key>.slot1.state
+system nintendo.gba "Nintendo - Game Boy Advance" "Game Boy Advance" GBA 62aab4 catalog
+page nintendo.gba shader.nintendo.gba layout=GameBoyAdvance console=- controls=- enhanced-psg=false
+options nintendo.gba gba.bios=auto gba.boot=intro gba.save_type=auto gba.clock=auto gba.rtc=host gba.log_ports=off gba.screen=agb gba.blend=off shader=off
+bios nintendo.gba gba-bios
+bios-row gb-agb "Game Boy Advance (AGB) boot ROM"
+bios-row gba-bios "Game Boy Advance BIOS"
+play gba cheats=Some(GameBoyAdvance) advance=field
+sample gba a.gba 1024 00

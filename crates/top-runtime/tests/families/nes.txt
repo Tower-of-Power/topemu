@@ -1,0 +1,152 @@
+family nes "NES / Famicom" frame-cut=1
+picker nes "NES / Famicom"
+layout nes_bindings game_nes_bindings ports=2
+default nes_bindings 00 {"control":{"Gamepad":[0,"Up"]},"port":"One","button":"Up"}
+default nes_bindings 01 {"control":{"Key":82},"port":"One","button":"Up"}
+default nes_bindings 02 {"control":{"Gamepad":[0,"Down"]},"port":"One","button":"Down"}
+default nes_bindings 03 {"control":{"Key":81},"port":"One","button":"Down"}
+default nes_bindings 04 {"control":{"Gamepad":[0,"Left"]},"port":"One","button":"Left"}
+default nes_bindings 05 {"control":{"Key":80},"port":"One","button":"Left"}
+default nes_bindings 06 {"control":{"Gamepad":[0,"Right"]},"port":"One","button":"Right"}
+default nes_bindings 07 {"control":{"Key":79},"port":"One","button":"Right"}
+default nes_bindings 08 {"control":{"Gamepad":[0,"B"]},"port":"One","button":"B"}
+default nes_bindings 09 {"control":{"Key":4},"port":"One","button":"B"}
+default nes_bindings 10 {"control":{"Gamepad":[0,"A"]},"port":"One","button":"A"}
+default nes_bindings 11 {"control":{"Key":22},"port":"One","button":"A"}
+default nes_bindings 12 {"control":{"Gamepad":[0,"Select"]},"port":"One","button":"Select"}
+default nes_bindings 13 {"control":{"Key":21},"port":"One","button":"Select"}
+default nes_bindings 14 {"control":{"Gamepad":[0,"Start"]},"port":"One","button":"Start"}
+default nes_bindings 15 {"control":{"Key":40},"port":"One","button":"Start"}
+default nes_bindings 16 {"control":{"Gamepad":[1,"Up"]},"port":"Two","button":"Up"}
+default nes_bindings 17 {"control":{"Key":12},"port":"Two","button":"Up"}
+default nes_bindings 18 {"control":{"Gamepad":[1,"Down"]},"port":"Two","button":"Down"}
+default nes_bindings 19 {"control":{"Key":14},"port":"Two","button":"Down"}
+default nes_bindings 20 {"control":{"Gamepad":[1,"Left"]},"port":"Two","button":"Left"}
+default nes_bindings 21 {"control":{"Key":13},"port":"Two","button":"Left"}
+default nes_bindings 22 {"control":{"Gamepad":[1,"Right"]},"port":"Two","button":"Right"}
+default nes_bindings 23 {"control":{"Key":15},"port":"Two","button":"Right"}
+default nes_bindings 24 {"control":{"Gamepad":[1,"B"]},"port":"Two","button":"B"}
+default nes_bindings 25 {"control":{"Key":17},"port":"Two","button":"B"}
+default nes_bindings 26 {"control":{"Gamepad":[1,"A"]},"port":"Two","button":"A"}
+default nes_bindings 27 {"control":{"Key":16},"port":"Two","button":"A"}
+default nes_bindings 28 {"control":{"Gamepad":[1,"Select"]},"port":"Two","button":"Select"}
+default nes_bindings 29 {"control":{"Key":24},"port":"Two","button":"Select"}
+default nes_bindings 30 {"control":{"Gamepad":[1,"Start"]},"port":"Two","button":"Start"}
+default nes_bindings 31 {"control":{"Key":18},"port":"Two","button":"Start"}
+default nes_bindings 32 {"control":{"Gamepad":[1,"X"]},"port":"Two","button":"X"}
+default nes_bindings 33 {"control":{"Key":11},"port":"Two","button":"X"}
+profile nes-four-score "Four Score (Players 1–4)" 4:Up:- 5:Down:- 6:Left:- 7:Right:- 0:B:- 8:A:- 2:Select:- 3:Start:- 20:Up:- 21:Down:- 22:Left:- 23:Right:- 16:B:- 24:A:- 18:Select:- 19:Start:- 36:Up:- 37:Down:- 38:Left:- 39:Right:- 32:B:- 40:A:- 34:Select:- 35:Start:- 52:Up:- 53:Down:- 54:Left:- 55:Right:- 48:B:- 56:A:- 50:Select:- 51:Start:-
+profile nes-hori-4p "Hori 4 Players Adapter (Players 3–6)" 4:Up:- 5:Down:- 6:Left:- 7:Right:- 0:B:- 8:A:- 2:Select:- 3:Start:- 20:Up:- 21:Down:- 22:Left:- 23:Right:- 16:B:- 24:A:- 18:Select:- 19:Start:- 36:Up:- 37:Down:- 38:Left:- 39:Right:- 32:B:- 40:A:- 34:Select:- 35:Start:- 52:Up:- 53:Down:- 54:Left:- 55:Right:- 48:B:- 56:A:- 50:Select:- 51:Start:-
+profile nes-pad "NES / Famicom Controller" 4:Up:- 5:Down:- 6:Left:- 7:Right:- 0:B:- 8:A:- 2:Select:- 3:Start:- 9:Mic_(P2):-
+mark nes 32768 0:4e45531a0101
+mark unif 32768 0:554e494607
+detect game.nes auto - | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | nes Extension
+detect game.nes auto - | md | refused Ambiguous { first: Nes, second: MegaDrive }
+detect game.nes auto - | 32x | refused Ambiguous { first: Nes, second: S32x }
+detect game.nes auto - | sms | refused Ambiguous { first: Nes, second: MasterSystem }
+detect game.nes auto - | gg | refused Ambiguous { first: Nes, second: GameGear }
+detect game.nes auto - | gb | gb Header conflict
+detect game.nes auto - | gbc | gbc Header conflict
+detect game.nes auto - | nes unif | nes Header
+detect game.nes auto - | fds quick-disk | fds Header conflict
+detect game.nes auto - | lynx bll | lynx Header conflict
+detect game.nes auto - | a78 | a78 Header conflict
+detect game.nes auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.nes auto - | ngp | ngp Header
+detect game.nes auto - | ngpc | ngpc Header
+detect game.nes auto - | gamecom | gamecom Header conflict
+detect game.nes auto - | zip | refused Foreign(Archive("ZIP"))
+detect game.nes auto nes | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | nes Extension
+detect game.nes auto nes | md | refused Ambiguous { first: Nes, second: MegaDrive }
+detect game.nes auto nes | 32x | refused Ambiguous { first: Nes, second: S32x }
+detect game.nes auto nes | sms | refused Ambiguous { first: Nes, second: MasterSystem }
+detect game.nes auto nes | gg | refused Ambiguous { first: Nes, second: GameGear }
+detect game.nes auto nes | gb | refused Ambiguous { first: Nes, second: GameBoy }
+detect game.nes auto nes | gbc | refused Ambiguous { first: Nes, second: GameBoyColor }
+detect game.nes auto nes | nes unif | nes Header
+detect game.nes auto nes | fds quick-disk | refused Ambiguous { first: Nes, second: Fds }
+detect game.nes auto nes | lynx bll | lynx Header conflict
+detect game.nes auto nes | a78 | a78 Header conflict
+detect game.nes auto nes | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.nes auto nes | ngp | ngp Header
+detect game.nes auto nes | ngpc | ngpc Header
+detect game.nes auto nes | gamecom | gamecom Header conflict
+detect game.nes auto nes | zip | refused Foreign(Archive("ZIP"))
+detect game.nes nes - | plain varied small vectors tmr nes unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | nes Explicit
+detect game.nes nes - | md 32x sms gg a78 | nes Explicit conflict
+detect game.nes nes - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.nes nes - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.nes nes - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.nes nes - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.nes nes - | zip | refused Foreign(Archive("ZIP"))
+detect game.nes nes nes | plain varied small vectors tmr nes unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | nes Explicit
+detect game.nes nes nes | md 32x sms gg a78 | nes Explicit conflict
+detect game.nes nes nes | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.nes nes nes | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.nes nes nes | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.nes nes nes | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.nes nes nes | zip | refused Foreign(Archive("ZIP"))
+detect game.unf auto - | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | nes Extension
+detect game.unf auto - | md | refused Ambiguous { first: Nes, second: MegaDrive }
+detect game.unf auto - | 32x | refused Ambiguous { first: Nes, second: S32x }
+detect game.unf auto - | sms | refused Ambiguous { first: Nes, second: MasterSystem }
+detect game.unf auto - | gg | refused Ambiguous { first: Nes, second: GameGear }
+detect game.unf auto - | gb | gb Header conflict
+detect game.unf auto - | gbc | gbc Header conflict
+detect game.unf auto - | nes unif | nes Header
+detect game.unf auto - | fds quick-disk | fds Header conflict
+detect game.unf auto - | lynx bll | lynx Header conflict
+detect game.unf auto - | a78 | a78 Header conflict
+detect game.unf auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.unf auto - | ngp | ngp Header
+detect game.unf auto - | ngpc | ngpc Header
+detect game.unf auto - | gamecom | gamecom Header conflict
+detect game.unf auto - | zip | refused Foreign(Archive("ZIP"))
+detect game.unif auto - | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | nes Extension
+detect game.unif auto - | md | refused Ambiguous { first: Nes, second: MegaDrive }
+detect game.unif auto - | 32x | refused Ambiguous { first: Nes, second: S32x }
+detect game.unif auto - | sms | refused Ambiguous { first: Nes, second: MasterSystem }
+detect game.unif auto - | gg | refused Ambiguous { first: Nes, second: GameGear }
+detect game.unif auto - | gb | gb Header conflict
+detect game.unif auto - | gbc | gbc Header conflict
+detect game.unif auto - | nes unif | nes Header
+detect game.unif auto - | fds quick-disk | fds Header conflict
+detect game.unif auto - | lynx bll | lynx Header conflict
+detect game.unif auto - | a78 | a78 Header conflict
+detect game.unif auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.unif auto - | ngp | ngp Header
+detect game.unif auto - | ngpc | ngpc Header
+detect game.unif auto - | gamecom | gamecom Header conflict
+detect game.unif auto - | zip | refused Foreign(Archive("ZIP"))
+detect game.bin auto nes | plain varied small vectors tmr jag jag-program | nes Declaration
+detect game.bin auto nes | md | refused Ambiguous { first: Nes, second: MegaDrive }
+detect game.bin auto nes | 32x | refused Ambiguous { first: Nes, second: S32x }
+detect game.bin auto nes | sms | refused Ambiguous { first: Nes, second: MasterSystem }
+detect game.bin auto nes | gg | refused Ambiguous { first: Nes, second: GameGear }
+detect game.bin auto nes | gb | refused Ambiguous { first: Nes, second: GameBoy }
+detect game.bin auto nes | gbc | refused Ambiguous { first: Nes, second: GameBoyColor }
+detect game.bin auto nes | nes unif | nes Header
+detect game.bin auto nes | fds quick-disk | refused Ambiguous { first: Nes, second: Fds }
+detect game.bin auto nes | lynx bll | lynx Header conflict
+detect game.bin auto nes | a78 | a78 Header conflict
+detect game.bin auto nes | cart-a52 | refused Ambiguous { first: Atari5200, second: Nes }
+detect game.bin auto nes | cart-a8 | refused Ambiguous { first: Atari8Bit, second: Nes }
+detect game.bin auto nes | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin auto nes | ngp | ngp Header
+detect game.bin auto nes | ngpc | ngpc Header
+detect game.bin auto nes | gamecom | gamecom Header conflict
+detect game.bin auto nes | zip | refused Foreign(Archive("ZIP"))
+detect game.bin nes - | plain varied small vectors tmr nes unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | nes Explicit
+detect game.bin nes - | md 32x sms gg a78 | nes Explicit conflict
+detect game.bin nes - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin nes - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin nes - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin nes - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin nes - | zip | refused Foreign(Archive("ZIP"))
+detect game.bin nes nes | plain varied small vectors tmr nes unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | nes Explicit
+detect game.bin nes nes | md 32x sms gg a78 | nes Explicit conflict
+detect game.bin nes nes | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin nes nes | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin nes nes | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin nes nes | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin nes nes | zip | refused Foreign(Archive("ZIP"))

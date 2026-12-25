@@ -61,6 +61,22 @@ pub fn refused_class(claim: IntegrityClaim, entries: &[Entry]) -> Option<Enhance
         .find(|&class| entries.iter().any(|entry| entry.class == class))
 }
 
+/// Whether a replay must run with this entry as the movie has it (ADR-0042
+/// §2.4, "What binds").
+///
+/// The classes that change the guest bind. A content patch does not: it says
+/// where a medium came from, and the digest of that medium binds.
+#[must_use]
+pub fn entry_binds(entry: &Entry) -> bool {
+    entry.kind != EntryKind::ContentPatch
+        && matches!(
+            entry.class,
+            EnhancementClass::Content
+                | EnhancementClass::Configuration
+                | EnhancementClass::MachineAltering
+        )
+}
+
 /// The active-entry list of a session, sorted as
 /// [`encode_entries`](crate::wire::encode_entries) writes it.
 ///
@@ -145,6 +161,25 @@ pub fn cheat_entry(index: usize, value: String) -> Entry {
         value,
         default: false,
         digests: Vec::new(),
+    }
+}
+
+/// The row of a step from one image to a patched one. It does not bind: see
+/// [`entry_binds`].
+///
+/// `index` is its place among the content patches of the seat. `digests` are
+/// the SHA-256 of the image beneath, of each patch in the order it applies
+/// (the `pack-digest-v1` of an overlay pack), and of the result. The caller
+/// gives an overlay pack its `value`, the pack's id and version.
+#[must_use]
+pub fn patch_entry(index: usize, digests: Vec<[u8; 32]>) -> Entry {
+    Entry {
+        id: format!("patch:{index}"),
+        kind: EntryKind::ContentPatch,
+        class: EnhancementClass::Content,
+        value: String::new(),
+        default: false,
+        digests,
     }
 }
 
@@ -276,6 +311,18 @@ mod tests {
         assert_eq!(ids, ["key", "cheat:0", "cheat:1"]);
         assert_eq!(refused_class(Hardcore, &entries), Some(C::MachineAltering));
         assert_eq!(refused_class(Verify, &entries), Some(C::MachineAltering));
+    }
+
+    #[test]
+    fn a_patched_medium_keeps_the_list_clean() {
+        let patch = patch_entry(0, vec![[1; 32], [2; 32], [3; 32]]);
+        let entries = entry_list_with(&[], &report(&[]), vec![patch]);
+        assert_eq!(entries[0].id, "patch:0");
+        assert!(!entry_binds(&entries[0]));
+        assert!(entry_binds(&row("key", C::Content, "on", false)));
+        for claim in [Hardcore, Ranked, Verify] {
+            assert_eq!(refused_class(claim, &entries), None);
+        }
     }
 
     #[test]

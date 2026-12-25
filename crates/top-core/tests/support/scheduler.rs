@@ -12,7 +12,7 @@ use super::{
     scheduler::{DeviceEdges, DeviceView, Devices, InterruptLine, main_free},
     *,
 };
-use crate::{BusCounters, Inspect, MasterCounters, RunOutcome};
+use crate::{BusCounters, Composition, Inspect, MasterCounters, RunOutcome};
 
 #[path = "sample_points.rs"]
 mod sample_points;

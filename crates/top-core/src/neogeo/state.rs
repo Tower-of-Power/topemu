@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! State chunks of the cartridge family (ADR-0021 "State identity and compatibility").
 //!
-//! Tags, behaviour epoch 9, tie revision 1, Positional schema revision 1 (`NGCT`
-//! File chunk version 6, `NGCR` version 5, `NGMV` version 2, `OPNB` version 2,
+//! Tags, behaviour epoch 10, tie revision 1, Positional schema revision 1 (`NGCT`
+//! File chunk version 6, `NGCR` version 5, `NGMV` version 2, `NGRT` version 2,
+//! `LSPC` version 2, `OPNB` version 2,
 //! the others version 1):
 //!
 //! | File instance | Tag | Contents |
@@ -19,7 +20,7 @@
 //! | File instance | Tag | Contents |
 //! |---|---|---|
 //! | `NCMV` | `NGMV` v2 | cabinet outputs (coin counter coils, counts, lockouts) and `SlotDisplays` (active slot, LEDs, EL marquee) |
-//! | `NCRT` | `NGRT` | the uPD4990A: counter, registers, pins, modes and phases |
+//! | `NCRT` | `NGRT` v2 | the uPD4990A: counter, registers, pins, modes, phases and the count of time sets |
 //!
 //! and the 64 KiB battery RAM as the durable block `NCMV` key 1.
 //! Behaviour epoch 3 (I-NG-CARD1) adds, on both AES and MVS:
@@ -51,13 +52,14 @@ use top_neogeo::{
     peripherals::Peripherals,
     profile::Board,
     regs::Registers,
-    rtc::Upd4990a,
+    rtc::{Upd4990a, Upd4990aV1},
     slots::SlotDisplays,
+    variant::TvStandard,
 };
 use top_opnb::CartOpnb;
 use top_state::{
     MemBlock, Pod, Put, Stateful,
-    file::{self, Error, FileMachine, Identity, IdentityField, PowerOn, Schema, Visitor},
+    file::{self, Error, FileMachine, Identity, IdentityField, PowerOn, Prior, Schema, Visitor},
     pod_struct,
 };
 use top_time::Time;
@@ -127,13 +129,38 @@ pod_struct!(CabinetFile {
     2 => displays: SlotDisplays,
 });
 
-/// `NGRT` v1: the calendar chip of the MVS.
+/// `NGRT` v2: the calendar chip of the MVS, with its count of time sets.
 #[derive(Clone, Copy)]
 struct RtcFile {
     chip: Upd4990a,
 }
 
 pod_struct!(RtcFile { 1 => chip: Upd4990a });
+
+/// `NGRT` v1, before the count of time sets.
+#[derive(Clone, Copy)]
+struct RtcFileV1 {
+    chip: Upd4990aV1,
+}
+
+pod_struct!(RtcFileV1 { 1 => chip: Upd4990aV1 });
+
+/// `NGRT` v1 has no count of time sets, so it starts at zero.
+fn upgrade_rtc(prior: Prior<'_>, rtc: &mut RtcFile) -> Result<(), Error> {
+    let mut old = RtcFileV1 {
+        chip: rtc.chip.into(),
+    };
+    prior.decode(
+        &Schema {
+            tag: RTC_FILE.tag,
+            version: 1,
+            previous: None,
+        },
+        &mut old,
+    )?;
+    rtc.chip = old.chip.into();
+    Ok(())
+}
 
 /// `NGMC` v1: the 2 KiB JEIDA memory-card slot of AES and MVS.
 #[derive(Clone, Copy)]
@@ -150,8 +177,8 @@ const CABINET_FILE: Schema<CabinetFile> = Schema {
 };
 const RTC_FILE: Schema<RtcFile> = Schema {
     tag: *b"NGRT",
-    version: 1,
-    previous: None,
+    version: 2,
+    previous: Some(upgrade_rtc),
 };
 const CARD_FILE: Schema<CardFile> = Schema {
     tag: *b"NGMC",
@@ -180,11 +207,7 @@ const SLOT_FILE: Schema<SlotFile> = Schema {
     version: 5,
     previous: None,
 };
-const VIDEO_FILE: Schema<top_lspc::Scalars> = Schema {
-    tag: top_lspc::Lspc::CHUNK,
-    version: top_lspc::Lspc::VERSION,
-    previous: None,
-};
+const VIDEO_FILE: Schema<top_lspc::Scalars> = top_lspc::FILE_SCHEMA;
 const CHIP_FILE: Schema<CartOpnb> = Schema {
     tag: CartOpnb::CHUNK,
     version: CartOpnb::VERSION,
@@ -337,7 +360,7 @@ impl Stateful for NeoGeoMachine {
         let main_cpu = config.main_cpu();
         M68000::validate(&s.board.main, &main_cpu)?;
         Z80::validate(&s.board.sound, &config.sound_cpu())?;
-        top_lspc::Lspc::validate(&s.video, &board.lspc_grid())?;
+        top_lspc::Lspc::validate(&s.video, &board.lspc_grid_for(config.tv))?;
         let c = &s.board.controls;
         if c.regs.board != board
             || !c.displays.valid(
@@ -498,7 +521,7 @@ pub(super) fn validate_cut(
         || !c.regs.watchdog.valid_at(grid, cut.edge)
         || !c.regs.link.valid_at(cut.edge)
         || !c.rtc.valid_at(cut.edge)
-        || !s.video.valid_on(board.lspc_grid(), cut.edge)
+        || !s.video.valid_on(board.lspc_grid_for(config.tv), cut.edge)
         || !s.chip.valid_at_with(board.ym_clock(), cut.edge)
         || !s.board.mixer.valid_at(grid.output_pair(), cut.edge)
         || s.board.host[0].is_some_and(|event| event.at < cut.edge)
@@ -571,6 +594,10 @@ impl FileConfig {
         if let Some(variant) = config.variant {
             ids.push(variant as u8);
         }
+        if config.tv != TvStandard::Ntsc {
+            ids.push(b'T');
+            ids.push(config.tv as u8);
+        }
         let cart_ram_profile = config.cart_ram_profile_at(0);
         let cart_ram = if cart_ram_profile == CartRamProfile::None {
             Vec::new()
@@ -613,7 +640,7 @@ impl FileConfig {
         Self {
             ids,
             cabinet: if config.board == Board::Mvs {
-                config.cabinet.identity().to_vec()
+                config.cabinet.identity(config.board).to_vec()
             } else {
                 Vec::new()
             },
@@ -694,7 +721,8 @@ mod layout_tests {
             (*b"NGCT", 6u16, file::layout::<BoardFile>()),
             (*b"NGCR", 5, file::layout::<SlotFile>()),
             (*b"NGMV", 2, file::layout::<CabinetFile>()),
-            (*b"NGRT", 1, file::layout::<RtcFile>()),
+            (*b"NGRT", 1, file::layout::<RtcFileV1>()),
+            (*b"NGRT", 2, file::layout::<RtcFile>()),
             (*b"NGMC", 1, file::layout::<CardFile>()),
             (
                 CartOpnb::CHUNK,

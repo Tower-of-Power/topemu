@@ -77,7 +77,7 @@ fn nes_library_entry_and_console_region_badges() {
     }
 
     // Single library shelf "NES / Famicom" with original "NES" mark (zero trade dress).
-    assert_eq!(crate::shading::system_for_family(Family::Nes), System::Nes);
+    assert_eq!(Family::Nes.system(), System::Nes);
     assert_eq!(System::Nes.info().short, "NES / Famicom");
     assert_eq!(System::Nes.info().mark, "NES");
 
@@ -450,7 +450,7 @@ fn fds_library_entry_separates_fds_and_qd_from_nes_with_original_badge() {
         assert_eq!(entry.region.as_deref(), Some("NTSC"));
     }
 
-    assert_eq!(crate::shading::system_for_family(Family::Fds), System::Fds);
+    assert_eq!(Family::Fds.system(), System::Fds);
     assert_eq!(System::Fds.info().short, "Famicom Disk System");
     assert_eq!(System::Fds.info().mark, "FDS");
     assert_eq!(

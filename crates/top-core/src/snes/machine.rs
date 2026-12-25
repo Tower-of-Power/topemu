@@ -363,7 +363,7 @@ impl Machine {
                 reg,
                 self.state.master,
                 self.board,
-                bsx.clock_seed(),
+                bsx.clock_start(),
                 self.state.mdr,
             ))
         } else {
@@ -374,7 +374,7 @@ impl Machine {
     fn read_bsx_receiver(&mut self, reg: u16, now: u64) -> Option<u8> {
         let bsx = self.bsx.as_ref()?;
         let receiver = self.state.bsx.as_mut()?.receiver.as_mut()?;
-        Some(receiver.read(reg, now, self.board, bsx.clock_seed(), self.state.mdr))
+        Some(receiver.read(reg, now, self.board, bsx.clock_start(), self.state.mdr))
     }
 
     fn peek_gsu(&self, address: u32) -> Option<u8> {
@@ -920,8 +920,19 @@ impl Machine {
                     speed,
                     data: 0,
                 });
+            } else {
+                self.end_dormant_irq_lock();
             }
         }
+    }
+
+    /// End the post-DMA interrupt lock of a CPU that proposed no cycle.
+    ///
+    /// The lock lasts one CPU cycle, and a completed cycle clears it. A CPU
+    /// asleep in `WAI` completes none, so an HDMA that ends there would mask
+    /// the NMI that has to wake it (`top_snes::board`, §3.1).
+    pub(super) fn end_dormant_irq_lock(&mut self) {
+        self.state.irq_lock = false;
     }
 
     // Complete the SA-1 cycle against the already selected host bus class

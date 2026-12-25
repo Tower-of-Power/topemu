@@ -19,14 +19,14 @@ use top_state::{HashCache, Scratch, StateHash, file::Directory};
 
 use super::{NeoGeoSession, field_info};
 use crate::{
+    history::History,
     neogeo_persist::Lineage,
-    rewind::Ring,
     state::{encode_slot, file_error, positional_error, thumbnail},
 };
 
 pub(crate) struct States {
     pub(crate) scratch: Scratch<NeoGeoMachine>,
-    pub(crate) rewind: Option<Ring>,
+    pub(crate) rewind: Option<History<NeoGeoMachine>>,
     hash: Option<HashCache>,
     file: Option<(usize, Directory)>,
     bytes: Vec<u8>,
@@ -57,7 +57,7 @@ impl States {
 impl NeoGeoSession {
     #[must_use]
     pub fn slot_ready(&self) -> bool {
-        let field = self.grid().field();
+        let field = self.field_ticks();
         self.cut().edge != 0 && self.cut().edge % field == 0
     }
 
@@ -113,7 +113,12 @@ impl NeoGeoSession {
         if !self.slot_ready() {
             return Err(StateError::Invalid);
         }
-        let info = field_info(self.board(), self.grid().field(), self.cut());
+        let info = field_info(
+            self.board(),
+            self.tv_standard(),
+            self.field_ticks(),
+            self.cut(),
+        );
         if self.picture.info.is_none() {
             self.picture.render(self.system.neogeo_video(), info);
         }
@@ -168,7 +173,7 @@ impl NeoGeoSession {
     ) -> Result<(), StateError> {
         match ctx {
             StateContext::File => {
-                if self.cut().edge % self.grid().field() != 0 {
+                if self.cut().edge % self.field_ticks() != 0 {
                     return Err(StateError::Invalid);
                 }
                 let bound = self.states.file(&self.system)?.0;

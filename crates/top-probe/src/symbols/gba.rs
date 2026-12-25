@@ -39,6 +39,11 @@ impl Default for GbaSymbols {
 
 impl GbaSymbols {
     #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.count == 0 && !self.source.has_data()
+    }
+
+    #[must_use]
     pub fn lookup(&self, name: &str) -> Option<u32> {
         let addresses = self.names.get(name)?;
         (addresses.len() == 1)

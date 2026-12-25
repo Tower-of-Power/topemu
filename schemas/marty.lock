@@ -1,0 +1,24 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
+# FM Towns Marty (ADR-0055 §3), in path order from the board to the clock chip.
+# I386 and M878 are in shared.lock, and OPN2 is in md.lock.
+4d544244 1 77d6add62e95acd4
+4d545354 1 59b91eeffbff187c
+4d544943 1 a8f43778a3e3f3d0
+4d54544d 1 8cc61b6e91e93215
+4d54444d 1 259625803d03f5bf
+4d545644 1 1e01f40341f5387b
+4d545350 1 d0a997cee35a5cbd
+4d54534e 1 9592a97310ca7aa8
+4d545043 1 887665b120c6bfc6
+4d544344 1 d03de7ce80e92a45
+4d544644 1 8e2cb91bb9abd4e2
+4d54504f 1 5d48b05d66de8786
+4d545055 1 28dbee6d0091ce32
+4d544b43 1 966b4b2199a53c8b
+4d544b42 1 8876342cfdc9d946
+4d544353 1 34ebea947731564e
+4d545254 1 0e02600478c50089
+# The last television line that the field gave, and whether it has a parity.
+4d545644 2 e34d367ee277cc26
+# The floppy in the drive: its tag, and how each track was written.
+4d54444b 1 949f3447ec4eef13

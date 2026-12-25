@@ -3,7 +3,7 @@
 //! presentation/configuration controls, and ADR-0005 integrity gate for
 //! [`NesSession`] (ADR-0005, ADR-0029 §§1.2, 5.1, 7, 9).
 
-use alloc::{boxed::Box, string::String, vec, vec::Vec};
+use alloc::{boxed::Box, string::String, sync::Arc, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
 
 use top_core::nes::prelude::*;
@@ -35,15 +35,15 @@ use top_host_api::{
     StateSource, StateToken, StopReason, Time, VideoOut,
 };
 
-use super::{NesOutput, NesSession};
+use super::{NesOutput, NesSession, StoredPicture};
 use crate::{
-    IntegrityClaim,
+    HostedRewindPicture, IntegrityClaim,
     nes_video::{
         NES_ACTIVE_HEIGHT, NES_ACTIVE_WIDTH, NesAspectMode, NesCustomPalette, NesOverscanCrop,
         NesPalError, NesPalette, NesPresentationSettings, NesPresenter, NtscFilter,
     },
     system::stopped,
-    video::anaglyph::{Anaglyph, EyeHistory, EyeOrder, Stereo},
+    video::stereo::{Anaglyph, EyeHistory, EyeOrder, Stereo},
 };
 
 /// Console timing / TV standard override (`auto`, `ntsc`, `pal`, `dendy`).
@@ -742,6 +742,33 @@ impl NesDesktop {
         })
     }
 
+    /// The shown picture for the rewind history, if it belongs to `cut`. With
+    /// run-ahead it is the predicted one, as on screen.
+    fn store_picture(&self, cut: Time) -> Option<StoredPicture> {
+        let info = self.field_info.filter(|info| info.end == cut)?;
+        let pixels = HostedRewindPicture::copy_of(&self.frame()?);
+        Some(StoredPicture::new(Arc::new(pixels), info))
+    }
+
+    /// Show the picture of a rewind cut. A damaged picture loses only itself:
+    /// the machine state is intact.
+    pub(super) fn restore_picture(&mut self, stored: &StoredPicture) {
+        let Ok(picture) = stored.pixels() else {
+            return;
+        };
+        self.xrgb.clear();
+        self.xrgb.extend(
+            picture
+                .pixels
+                .chunks_exact(4)
+                .map(|pixel| [pixel[0], pixel[1], pixel[2], pixel[3]]),
+        );
+        self.width = picture.width;
+        self.height = picture.height;
+        self.aspect = picture.aspect;
+        self.field_info = Some(stored.about);
+    }
+
     pub(super) fn clear_shutter_history(&mut self) {
         self.eyes.clear();
         self.shutter_generation = None;
@@ -1383,10 +1410,11 @@ impl NesSession {
     pub fn rewind_storage(&self) -> (usize, usize, bool) {
         self.rewind
             .as_ref()
-            .map_or((0, 0, false), crate::rewind::Ring::usage)
+            .map_or((0, 0, false), crate::history::History::usage)
     }
 
-    /// Capture one rewind checkpoint for async worker compression.
+    /// Keep the present cut with its picture, for async worker compression. The
+    /// host calls this after each field that it wants in the history.
     ///
     /// # Errors
     /// Propagates positional state encoding errors.
@@ -1401,16 +1429,17 @@ impl NesSession {
             return Ok(None);
         };
         if history.ends_at(cut) {
-            // The field captured itself. The worker still wants its bytes.
+            // The worker still wants its bytes.
             return Ok(history.latest_capture());
         }
-        let len = self.system.nes_positional_len();
-        history.capture(
-            &mut self.system,
-            &mut self.states.scratch,
-            (cut.edge, len),
-            None,
-        )
+        if history.capture(&mut self.system, None)?.is_none() {
+            return Ok(None);
+        }
+        // The cut stays without a picture that has no room.
+        if let Some(picture) = self.desktop.store_picture(cut) {
+            history.show_latest(Arc::new(picture));
+        }
+        Ok(history.latest_capture())
     }
 
     pub fn accept_rewind(&mut self, result: crate::RewindResult) -> bool {
@@ -1705,7 +1734,7 @@ impl NesSession {
         self.retained.clear();
         self.invalidate_prediction();
         if let Some(history) = &mut self.rewind {
-            history.clear();
+            history.restart(&self.system);
         }
         self.movie = None;
         self.observed_field = false;

@@ -406,12 +406,9 @@ documentation says:
 - it was "rewritten based off the reverse engineering of a dump" of a retail
   image and reproduces retail defects on purpose.
 
-The last point matters twice. For the clean room, OpenBIOS is a run-time
-artefact only: nobody on this project reads its source to learn kernel
-behaviour, exactly as for a retail image. And whether an MIT-licensed work
-with that origin can ship inside TopEmu is an owner decision; until then it
-is something the user may supply, by hash, like any other image. The other
-known replacement, the built-in kernel of a closed-source emulator, cannot be
+Whether an MIT-licensed work with that origin can ship inside TopEmu is an
+owner decision. Until then it is something the user may supply, by hash,
+like any other image. The other known replacement, the built-in kernel of a closed-source emulator, cannot be
 used at all.
 
 ### 1.13 Console models and regions
@@ -469,7 +466,7 @@ Approximate counts, for sizing only; none is used for a decision.
 What the PlayStation needs beyond the current CD contract:
 
 1. **XA sectors.** Mode 2 Form 1 / Form 2 classification, the subheader, and
-   the Form 1 error correction that `top-disc` records as open (U-0210). The
+   the Form 1 error correction are in `top_disc::mode2`. The
    drive delivers raw sectors, so correction is only needed for diagnostics
    and for import verification.
 2. **Subchannel from sidecar files.** The Q corruption of protected discs
@@ -514,7 +511,7 @@ Named from their documentation only.
 |---|---|---|
 | Mednafen (`psx` module) | GPL-2.0 | long-standing accuracy baseline with a software renderer; command-line driven; last release 1.32.1; already this project's reference for two other systems |
 | Beetle PSX (libretro) | GPL-2.0 | Mednafen's module as a libretro core, with extra speed options: same lineage, so one voice; runs under `top-libretro-host` |
-| DuckStation | CC BY-NC-ND 4.0, some files PolyForm Strict (since September 2024; GPL-3.0 before) | very active, aims at playability and speed, ships cheat and patch databases; its licence forbids derived work: black-box comparison only |
+| DuckStation | CC BY-NC-ND 4.0, some files PolyForm Strict (since September 2024; GPL-3.0 before) | very active, aims at playability and speed, ships cheat and patch databases; its licence forbids derived work: comparison reference; may be read, no code copied or transliterated, nothing bundled. Similarity-scan pin: [`c5a0ba99`](https://github.com/stenzek/duckstation/tree/c5a0ba997fe9c3f2e58bf057d2f027f81c1bac32) |
 | PCSX-Redux | GPL-2.0 | development emulator with a debugger, a GDB server, Lua scripting and a command-line build; calls itself experimental |
 | ares (`ps1` core) | ISC | accuracy-first project; the source of the SingleStepTests `r3000` set |
 | MAME (`psx` driver) | GPL-2.0-or-later overall, most files BSD-3-Clause | scriptable (Lua, debugger); covers the arcade boards on the same chipset; its accuracy for the console was not verified here |
@@ -523,7 +520,8 @@ Named from their documentation only.
 
 Proposal for the reference row of the clean-room policy (decision D2):
 **Mednafen `psx`** as the reference, then compare with PCSX-Redux, ares, MAME
-and, as a black box, DuckStation.
+and DuckStation (may be read; no code copied or transliterated; nothing
+bundled).
 
 ## 6. Open questions
 
@@ -570,7 +568,8 @@ it is written.
    libretro database, `System.dat`:
    <https://github.com/libretro/libretro-database/blob/master/dat/System.dat>.
 9. OpenBIOS, README and compatibility list:
-   <https://github.com/pcsx-redux/nugget/tree/main/openbios>.
+   <https://github.com/pcsx-redux/nugget/tree/main/openbios>. Similarity-scan
+   pin: `d985d45c49f68d27dd576b74acc1310eec29f597`.
 10. Redump, subchannel sidecar collection: <http://redump.org/sbi/psx/>; the
     SBI layout is described in \[1] ("CD-ROM file formats"). No formal
     description of the LSD format was found.

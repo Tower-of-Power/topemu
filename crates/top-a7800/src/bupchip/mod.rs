@@ -7,8 +7,8 @@
 //! SUBLET \[6]. This is a model of what the device plays. The microcontroller's
 //! instruction set and firmware, `GameDrive` ADPCM and COVOX are out of scope.
 //!
-//! **Provenance.** This text comes from the research side of the clean-room
-//! process. Its author read the hardware
+//! **Provenance.** This text is the research part of the work under the
+//! clean-room policy. Its author read the hardware
 //! author's released HDL and engine source, `ProSystem`, js7800, the MiSTer core and
 //! the Pocket port. No private or leaked material was used. That
 //! author took no part in the code.

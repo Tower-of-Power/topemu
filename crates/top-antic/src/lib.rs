@@ -265,6 +265,11 @@
 //! to [32,96) narrow and [24,104) normal. The wide aperture starts at
 //! c22 (color clock 44) and ends before c111 (color clock 222), after
 //! the GTIA blanking limit is applied.
+//! Wide horizontally scrolled lines can show a few clocks of bus data at
+//! the right edge when their scheduled playfield reads fall after the real
+//! DMA cutoff. Those virtual samples can still reach GTIA before clock 222
+//! and contribute to collisions. Confidence: single-source (Altirra).
+//! \[1, pp. 69–70]
 //! Odd HSCROL adds one color clock before clipping. Width zero sends
 //! background. A missed playfield start with display width still enabled
 //! gives zero playfield data, including the zero-symbol hires luminance.

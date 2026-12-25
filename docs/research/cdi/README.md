@@ -3,7 +3,7 @@
 
 - **Date:** 2026-12-23
 - **Slug:** `cdi`. Unknown range: U-4600..U-4699.
-- **Status:** research note. No code. The plan is in [plan.md](plan.md); the processor is in [scc68070.md](scc68070.md).
+- **Status:** research note. No code. The plan is in [plan.md](plan.md); the processor is in [scc68070.md](scc68070.md) and the video cartridge in [dvc.md](dvc.md).
 - **First target:** the Mono-I board (CDI 210/00, CDI 220/20) with the 22ER9141 Digital Video Cartridge.
 
 **Provenance.** Written from documentation-class sources only: the Motorola and
@@ -165,7 +165,7 @@ chip does with run length 1, reserved codes and mattes out of order (U-4624).
 | `0x300000–0x303FFF` | CDIC: sector buffers and registers | write-up \[A1] |
 | `0x310000–0x310007` | SLAVE, four byte channels at odd addresses | write-up \[S1] |
 | `0x320000–…` | NVRAM and clock (8 KB part) | unknown address (U-4671) |
-| `0x400000–0x47FFFF` | system ROM (size per model, U-4672) | official decode \[V1], size unknown |
+| `0x400000–0x47FFFF` | system ROM, 512 KB in every known image (digests in `crates/top-cdi/src/firmware.rs`) | official decode \[V1], size from the reference, single source |
 | `0x4FFFE0–0x4FFFFF` | MCD212 registers | official \[V1] |
 | `0x80001001–0x80008FFF` | SCC68070 on-chip peripherals | official \[C1] |
 | expansion | Digital Video Cartridge: 1 MB system RAM, decoder registers, its own ROM | addresses unknown (U-4680) |
@@ -241,9 +241,10 @@ Audio formats (Green Book chapter IV, **official** \[G2]):
 Sources \[D1] \[P1], **write-up**. The cartridge adds an MPEG-1 video decoder, an
 MPEG-1 audio decoder (a gate array with a DSP56001), 1 MB of system RAM and
 512 KB of decoder RAM. At least one title uses the extra RAM without playing
-video \[D1]. Only technical summaries are public for the decoder chips; no
-register-level document was found (U-4680..U-4684). This is the part most
-dependent on reference behaviour.
+video \[D1]. Only technical summaries are public for the decoder chips, but
+they give the addresses and names of nearly all registers. The address map, the
+registers and the evidence for each are in [dvc.md](dvc.md); the bits depend on
+reference behaviour. The open points are U-4680 to U-4684.
 
 ## Disc formats
 
@@ -261,8 +262,8 @@ CD-i discs are Mode 2 throughout (Green Book \[G4], **official**):
   before index 1 \[G5].
 - **CD-i Bridge**: a disc with both an ISO 9660 structure and a CD-i
   application, used by Photo CD and Video CD.
-- There is no region code and no standard copy protection \[P3]. The exact label
-  fields and the bridge layout were not read in this session (U-4695).
+- There is no region code and no standard copy protection \[P3]. The label fields
+  are in `crates/top-cdi/src/label.rs`; the bridge layout is open (U-4695).
 
 ## Firmware
 
@@ -282,8 +283,9 @@ is a project of its own and is not proposed.
 ## Regions, library and special hardware
 
 - Players are 50 Hz or 60 Hz machines; discs carry no region. A title made for
-  one standard runs on the other with the picture offset or cropped. The
-  "compatibility" behaviour is U-4673.
+  one standard runs on the other after the application selects the
+  compatibility mode (Green Book V.4.8), which changes the size and offset of
+  the picture. The open points are in U-4673.
 - About 200 games are listed publicly, of a library of several hundred titles
   including reference works and films \[L1] (**write-up**; the total is not
   confirmed).
@@ -297,16 +299,16 @@ is a project of its own and is not proposed.
 | 68000 instruction set, flags, addressing | `top-m68000` | micro-program for the MC68000 bus sequence; frames and timing differ (see [scc68070.md](scc68070.md)) |
 | Scheduler, clocks as rationals, bus protocol | `top-time`, `top-bus` | reused as is |
 | Save states | `top-state`, `top-state-derive` | reused as is |
-| CD image reading, layout, Mode 1 correction, ISO 9660 | `top-disc` | sector kinds are Mode 1 and Audio only; Mode 2 kinds are missing |
-| MPEG-1 video and system stream | `top-mpeg1` | reused for the cartridge; MPEG-1 audio is missing |
+| CD image reading, layout, Mode 1 correction, ISO 9660 | `top-disc` | reused; its `mode2` module reads Mode 2 sectors from the raw bytes |
+| MPEG-1 video and system stream | `top-mpeg1` | reused for the cartridge; `top-mpeg1-audio` decodes its sound |
 | Audio output and resampling | `top-audio` | reused |
 | Disc import and classification | `top-content` | needs a CD-i label probe |
 | CD sector decoder knowledge (Mode 2 forms, subheaders) | `top-mcd` (LC8951 header) | reference for wording only; the chip differs |
 
 New: the SCC68070 processor and its peripherals, the MCD212, the CDIC, the
 CD-ROM XA ADPCM decoder, the SLAVE (low-level 68HC05 or high-level), the
-timekeeper NVRAM, MPEG-1 audio layers I and II, the cartridge board, the CD-i
-file-system reader for the content layer.
+timekeeper NVRAM, the cartridge board, the CD-i file-system reader for the
+content layer.
 
 ## Test software
 
@@ -347,7 +349,7 @@ opened for this note.
 3. MCD212 fetch positions, interrupt timing and the weight question
    (U-4620..U-4624).
 4. SLAVE message set (U-4660) and the 9600-baud devices.
-5. Cartridge decoder registers and buffer behaviour (U-4680..U-4684).
+5. Cartridge decoder bits and buffer behaviour (U-4680..U-4684).
 
 The owner has no CD-i hardware on record. None of these blocks the plan: the
 reference emulator's behaviour is the contract where the hardware answer is
@@ -363,6 +365,8 @@ missing.
 | U-4622 | plane weight scale: 63 or 64 as full |
 | U-4623 | interrupt-disable polarity (datasheet sections disagree) |
 | U-4624 | run length 1, reserved register codes, mattes out of order |
+| U-4625 | pixel hold together with a key, and the cursor blink phase |
+| U-4626 | memory slot arbitration |
 | U-4638 | SCC66470 register model (boards outside the first plan) |
 | U-4640 | CDIC register bits and command codes |
 | U-4641 | CDIC interrupt level and vector use |
@@ -371,10 +375,14 @@ missing.
 | U-4660 | SLAVE message set, channels B and D |
 | U-4670 | crystal value and tolerance per board and region |
 | U-4671 | NVRAM address, part per model and initial contents |
-| U-4672 | system ROM size and layout per model |
-| U-4673 | 50/60 Hz compatibility behaviour |
+| U-4672 | system ROM mirroring; board of some models |
+| U-4673 | compatibility mode: shown part of the line at 28 MHz, and the mode at start |
+| U-4674 | calendar details of the battery RAM part |
+| U-4675 | processor clocks of a DRAM and of a ROM access |
+| U-4676 | reach and length of the reset line |
 | U-4680..U-4684 | cartridge: address map, video decoder registers, audio decoder registers, buffer and timing model, RAM mapping |
-| U-4695 | disc label fields, bridge layout, CD-i Ready pregap rules |
+| U-4695 | bridge layout, CD-i Ready pregap rules |
+| U-4696 | which subheader copy is used when the two differ |
 
 Only the numbers that a merged source file cites get a file under
 `docs/unknowns/`; the rest are reservations inside the range.
@@ -386,7 +394,7 @@ Only the numbers that a merged source file cites get a file under
 - \[G1] *CD-i Full Functional Specification* (Green Book), chapter V, video: <https://icdia.co.uk/docs/GRNBK/BY_NAME/video>.
 - \[G2] Green Book, chapter IV, audio: <https://icdia.co.uk/docs/GRNBK/BY_NUMBER/chap4>.
 - \[G3] Green Book, chapter VIII, base case system: <https://icdia.co.uk/docs/GRNBK/BY_NUMBER/chap8>.
-- \[G4] Green Book, chapters II and III, disc format and label (not read in this session; cited for scope).
+- \[G4] Green Book, chapters II and III and appendix II.1, disc format, label and subheader values. Read on 2026-12-24; the result is in `crates/top-cdi/src/sector.rs` and `label.rs`.
 - \[G5] Philips technical note on CD-i Ready, listed at <https://icdia.co.uk/docs/>.
 - \[A1] cdifan, *cdichips*, `ims66490cdic.md`: <https://github.com/cdifan/cdichips/blob/HEAD/ims66490cdic.md>. Prose and register tables; derived by its author from driver behaviour.
 - \[A2] Motorola, *MCD221 CD-i Audio Processor* technical summary: <https://icdia.co.uk/docs/mcd221tsrev0.pdf>.

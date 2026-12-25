@@ -37,7 +37,7 @@ use std::{
 use top_i18n::t;
 use top_platform_sdl::{Window, choose_rom};
 use top_runtime::{
-    Command, CommandError, Event, Reply, atomic_replace,
+    Command, CommandError, Event, Reply,
     input::{self, Control, ControlChange, InputProvider, TrackballInput},
 };
 use top_ui::shell::{
@@ -204,6 +204,9 @@ impl<P: InputProvider> InputProvider for Gated<P> {
     fn set_gun(&self, input: Option<top_host_api::GunInput>) {
         self.inner.set_gun(input);
     }
+    fn set_contact_pointer(&self, contact: bool) {
+        self.inner.set_contact_pointer(contact);
+    }
     fn gba_sensors(&mut self) -> Option<top_runtime::gba_sensors::GbaSensorSample> {
         if self.open() {
             self.inner.gba_sensors()
@@ -259,6 +262,13 @@ impl<P: InputProvider> InputProvider for Gated<P> {
             self.inner.sticks()
         } else {
             top_runtime::input::Sticks::default()
+        }
+    }
+    fn triggers(&mut self) -> top_runtime::input::Triggers {
+        if self.open() {
+            self.inner.triggers()
+        } else {
+            top_runtime::input::Triggers::default()
         }
     }
     fn trackball(&mut self) -> TrackballInput {
@@ -356,6 +366,7 @@ fn system_name(running: &Running) -> &'static str {
             top_ui::shell::DiscKind::X32Cd { .. } => "32X CD",
             top_ui::shell::DiscKind::Tdo => "3DO",
             top_ui::shell::DiscKind::PcFx { .. } => crate::launch::pcfx::NAME,
+            top_ui::shell::DiscKind::Psx => Family::Psx.label(),
             top_ui::shell::DiscKind::NeoGeoCd => "Neo Geo CD",
             top_ui::shell::DiscKind::MegaLd => "Mega LD",
             top_ui::shell::DiscKind::MegaCd => "Mega CD",
@@ -364,31 +375,8 @@ fn system_name(running: &Running) -> &'static str {
     }
     match running.family {
         Family::MegaDrive if running.is_pbc() => "Power Base Converter",
-        Family::MegaDrive => "Mega Drive",
-        Family::S32x => "32X",
-        Family::MasterSystem => "Master System",
-        Family::GameGear => "Game Gear",
-        Family::Sg1000 => "SG-1000",
-        Family::Sc3000 => "SC-3000",
-        Family::NeoGeo => "Neo Geo",
-        Family::NeoGeoCd => "Neo Geo CD",
-        Family::Atari2600 => "Atari 2600",
-        Family::NeoGeoPocket => "Neo Geo Pocket",
-        Family::NeoGeoPocketColor => "Neo Geo Pocket Color",
-        Family::GameBoy => "Game Boy",
-        Family::GameBoyColor => "Game Boy Color",
-        Family::Snes => Family::Snes.label(),
-        Family::Nes => Family::Nes.label(),
-        Family::Fds => Family::Fds.label(),
-        Family::Lynx => Family::Lynx.label(),
-        Family::PcEngine => Family::PcEngine.label(),
-        Family::SuperGrafx => Family::SuperGrafx.label(),
-        Family::GameBoyAdvance => Family::GameBoyAdvance.label(),
-        Family::Atari5200 => Family::Atari5200.label(),
-        Family::Atari8Bit => Family::Atari8Bit.label(),
-        Family::Atari7800 => Family::Atari7800.label(),
         Family::Jaguar if crate::launch::jag::cd_game_key(&running.key) => "Jaguar CD",
-        Family::Jaguar => Family::Jaguar.label(),
+        family => family.label(),
     }
 }
 
@@ -411,7 +399,10 @@ fn shared_store(running: &Running) -> Option<&'static str> {
     }
     running.cd.as_ref().and_then(|cd| {
         Some(match cd.reading.kind {
-            top_ui::shell::DiscKind::Tdo | top_ui::shell::DiscKind::Fds => return None,
+            // The cards of a PlayStation are read at the start and not written.
+            top_ui::shell::DiscKind::Tdo
+            | top_ui::shell::DiscKind::Fds
+            | top_ui::shell::DiscKind::Psx => return None,
             top_ui::shell::DiscKind::MegaCd | top_ui::shell::DiscKind::X32Cd { .. } => MEGA_CD_BRAM,
             top_ui::shell::DiscKind::NeoGeoCd => NGCD_CARD,
             top_ui::shell::DiscKind::MegaLd => MLD_BRAM,
@@ -537,12 +528,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         true
     }
 
-    fn refuse_compare(&mut self, source: &top_content::Source, lines: Vec<String>) {
+    fn refuse_compare(&mut self, game: impl Into<top_content::Locator>, lines: Vec<String>) {
+        let title = self.title_of(&game.into());
         self.dialog = Some(Dialog::plain(
-            &format!(
-                "\u{201c}{}\u{201d} did not start on screen 2",
-                source.title()
-            ),
+            &format!("\u{201c}{title}\u{201d} did not start on screen 2"),
             lines,
         ));
     }
@@ -628,7 +617,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// Show a game the player chose for screen 2, or say why it did not start.
     pub(super) fn show_compare(
         &mut self,
-        source: &top_content::Source,
+        locator: &top_content::Locator,
         Sides {
             active,
             controllers,
@@ -640,7 +629,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             Err(problem) => {
                 // Screen 1 takes the controllers again if screen 2 had them.
                 self.apply_compare_focus();
-                self.refuse_compare(source, vec![problem.summary, problem.detail]);
+                self.refuse_compare(locator, vec![problem.summary, problem.detail]);
                 return;
             }
         };
@@ -786,7 +775,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 (Some(Pending::Save(slot)), Ok(Reply::State(bytes))) => {
                     let path = running.slot_path(slot);
                     match fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))
-                        .and_then(|()| atomic_replace(&path, &bytes))
+                        .and_then(|()| top_runtime::slot::write(&path, &bytes))
                         .and_then(|()| slots::Slot::read(&path))
                     {
                         Ok(image) => {
@@ -795,6 +784,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         }
                         Err(error) => Err(format!("Screen 2: {error}")),
                     }
+                }
+                (Some(Pending::KeepSave(id)), result) => {
+                    self.saves_kept(Screen::Two, id, result.is_ok());
+                    return;
                 }
                 (Some(Pending::Load(slot)), Ok(_)) => {
                     Ok(format!("Screen 2: loaded slot {}", slot.get()))
@@ -818,6 +811,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 _ => return,
             },
             Event::SaveFailed(error) => Err(format!("Screen 2: {error}")),
+            Event::SaveDetached(notice) => {
+                self.save_detached(Screen::Two, notice);
+                return;
+            }
             _ => return,
         };
         match message {

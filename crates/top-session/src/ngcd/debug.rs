@@ -400,8 +400,10 @@ impl Probe for NgcdSession {
             .filter(|&space| self.memory_len(space).is_some())
             .collect()
     }
+    /// A held freeze counts because it changes the machine. A memory search does
+    /// not, because it only reads.
     fn armed(&self) -> bool {
-        self.debug.armed()
+        self.debug.armed() || self.debug.has_freezes() || self.system.ngcd_debug_hold_68000()
     }
     fn rules(&self) -> Vec<(RuleId, Rule)> {
         self.debug.rules()

@@ -12,8 +12,9 @@ use top_core::{
 };
 use top_host_api::{
     AudioSink, CoreSession, Effect, EffectSink, ExecutionPhase, FrameOutputs, HostEvent,
-    HostEventKind, PcmBatch, RunControl, RunOutcome, StateContext, Time, VideoOut, WriteAck,
+    HostEventKind, PcmBatch, RunControl, RunOutcome, StateContext, Time, VideoOut,
 };
+use top_session::WriteAck;
 use top_session::gb_pair::{
     GbPairInput, GbPairSession, ServiceAnswer, ServiceEvent, mobile_save_filename,
 };
@@ -267,6 +268,7 @@ fn run_retained(session: &mut GbPairSession) {
 fn only_confirmed_frames_write_the_configuration_memory() {
     let mut script = begin_script();
     script.extend_from_slice(&packet(0x1a, &[0x10, 1, 2, 3]));
+    script.push(0x4b); // The adapter runs a command on the idle byte after it.
     let mut kept = [0; 256];
     kept[0xff] = 0xa5;
     let mut expected = kept;
@@ -553,4 +555,16 @@ fn a_pair_refuses_service_events_that_it_does_not_wait_for() {
     let bare = pair(&[0], SerialTopology::PeerConsole, ONLINE);
     let mut bare = GbPairSession::from_gb_pair_system(bare);
     assert!(bare.push_service_event(answer(0)).is_err());
+}
+
+#[test]
+fn a_telephone_line_ends_the_rewind_history() {
+    let mut session = online_session();
+    assert!(session.configure_rewind(16 << 20, 8));
+    session.capture_rewind().unwrap().unwrap();
+    run_retained(&mut session);
+    assert_eq!(session.rewind_available(), 1);
+    session.connect_line().unwrap();
+    assert_eq!(session.rewind_available(), 0);
+    assert!(!session.configure_rewind(16 << 20, 8));
 }

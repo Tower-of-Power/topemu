@@ -460,7 +460,7 @@ impl GbaCpu {
     }
 
     fn arch(&self) -> Cpu {
-        Cpu { state: self.s.regs }
+        Cpu::from_state(self.s.regs)
     }
 
     fn reg(&self, n: u8) -> u32 {

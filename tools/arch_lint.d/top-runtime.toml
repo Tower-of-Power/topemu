@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: MPL-2.0
+# Runtime and above. The runtime driver imports media through top-content and
+# names core machine types directly (ADR-0010 §3: top-runtime owns the worker
+# and the run driver above the session).
+[crates.top-runtime]
+foundation = true
+deps = [
+    "top-content",
+    "top-enhance",
+    "top-gfx",
+    "top-host-api",
+    "top-libretro-host",
+    "top-media",
+    "top-probe",
+    "top-session",
+    "top-sound-rig",
+    "top-systems",
+    "top-workbench",
+]
+# top-cart/top-io/top-music are dev-dependencies of the runtime (tests and
+# fixtures); top-content/top-systems ship and are listed in deps.
+test_only_deps = ["top-cart", "top-io", "top-mmi-synth", "top-music", "top-test-pattern"]
+
+[render_jobs]
+"crates/top-runtime/src/render_pool.rs" = "is the executor with threads"

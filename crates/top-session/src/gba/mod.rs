@@ -17,7 +17,9 @@ use top_core::{
     },
 };
 use top_host_api::{
-    FieldInfo, FrameLayout, FrameRef, Level, PixelFormat, PortDevice, Ratio, RumbleMotor, Time,
+    DevicePath, EventError, FieldInfo, FrameLayout, FrameRef, Level, PixelFormat, PortDevice,
+    Ratio, RumbleMotor, Time,
+    clock::{ClockAct, ClockValue},
 };
 
 pub mod cards;
@@ -136,6 +138,7 @@ pub struct GbaFirmware {
     pub bytes: Box<[u8]>,
 }
 
+#[allow(clippy::struct_excessive_bools)] // Independent host flags, none of them guest state.
 pub struct GbaSession {
     system: System<Gba>,
     image_sha1: [u8; 20],
@@ -150,7 +153,7 @@ pub struct GbaSession {
     /// Edges of the last retained field and whether it closed on a sync.
     cadence: Option<(u64, bool)>,
     prediction: Option<(NonZeroU8, top_core::gba::GbaSlot)>,
-    history: Option<crate::rewind::Ring<Picture>>,
+    history: Option<crate::history::History<top_core::gba::board::Machine, Picture>>,
     /// Motor level of the last confirmed field, empty on boards without one.
     levels: Vec<Level>,
     stats: GbaFieldEvidence,
@@ -164,6 +167,8 @@ pub struct GbaSession {
     recording: Option<GbaMovie>,
     replay: Option<movie::Playback>,
     saves_detached: bool,
+    /// The player was told that the save is detached.
+    detach_told: bool,
     retained_cut: GbaCut,
     inspected: bool,
     gate: crate::IntegrityGate,
@@ -257,6 +262,7 @@ impl GbaSession {
             recording: None,
             replay: None,
             saves_detached: false,
+            detach_told: false,
             retained_cut: GbaCut::new(0),
             inspected: false,
             gate: crate::IntegrityGate::default(),
@@ -326,6 +332,25 @@ impl GbaSession {
         .then(|| (self.system.gba_backup_bytes(), self.system.gba_rtc()))
     }
 
+    /// The clock of the cartridge, for the player. `None` without one.
+    #[must_use]
+    pub fn clock_value(&self) -> Option<ClockValue> {
+        self.system.gba_rtc().as_ref().map(saves::clock_value)
+    }
+
+    /// The notice that battery writes stopped, once per session. A cartridge
+    /// with neither a save chip nor a clock gives none.
+    pub fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        if !self.saves_detached
+            || self.detach_told
+            || (self.system.gba_backup_bytes().is_empty() && self.system.gba_rtc().is_none())
+        {
+            return None;
+        }
+        self.detach_told = true;
+        Some(crate::save_notice::detached(self.cut().into()))
+    }
+
     /// Queue a checked input with the caller's exact timestamp and sequence.
     /// Card records require a verified attachment on the cartridge.
     ///
@@ -352,6 +377,23 @@ impl GbaSession {
             seq: self.next_seq()?,
             input,
         })
+    }
+
+    /// Change the clock of the Game Pak at the current cut and record it.
+    ///
+    /// # Errors
+    /// Refuses a claimed or replaying session. `Unsupported` without a clock.
+    pub fn change_clock(&mut self, act: ClockAct) -> Result<(), EventError> {
+        self.gate.check()?;
+        if self.replay.is_some() {
+            return Err(EventError::Refused);
+        }
+        self.system
+            .gba_change_clock(act)
+            .map_err(|_| EventError::Unsupported)?;
+        self.gate.invalidate_cold_boot();
+        self.record(GbaMutation::Clock(act));
+        Ok(())
     }
 
     fn next_seq(&self) -> Result<u64, InputError> {
@@ -451,7 +493,7 @@ impl GbaSession {
     fn set_rumble_level(&mut self, strength: Option<u16>) {
         self.levels.clear();
         self.levels.extend(strength.map(|strength| Level::Rumble {
-            port: 0,
+            at: DevicePath::port(0),
             motor: RumbleMotor::Strong,
             strength,
         }));

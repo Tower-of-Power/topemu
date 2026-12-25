@@ -1,0 +1,8 @@
+family ngp snk.ngp layout=NeoGeoPocket recording=ngp disc=ngp
+files ngp old/games/<key>/save.ram old/games/<key>/slot-1.topstate
+system snk.ngp "SNK - Neo Geo Pocket" "Pocket" NGP 7092d6 catalog
+page snk.ngp shader.snk.ngp layout=NeoGeoPocket console=Shared_with_Neo_Geo_Pocket_and_Pocket_Color. controls=Shared_with_Neo_Geo_Pocket_and_Pocket_Color. enhanced-psg=false
+options snk.ngp ngp.model=auto ngp.rtc=host ngp.hle_bios=off ngp.lcd.grid=off ngp.lcd.ghosting=off ngp.factory=keep ngp.run_ahead=0 shader=off
+bios snk.ngp ngp_bios
+bios-row ngp_bios "Neo Geo Pocket BIOS"
+play ngp cheats=Some(NeoGeoPocket) advance=debugger

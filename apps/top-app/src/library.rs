@@ -30,6 +30,7 @@
 //! Starting a file whose system the scan could not settle records the system
 //! it ran as (`library-meta.toml`), and the file is listed there from then
 //! on, including one the scan had left out.
+pub(crate) mod built_in;
 mod cache;
 mod scanner;
 
@@ -102,6 +103,7 @@ pub(crate) enum ListedDisc {
     NeoGeoCd,
     Tdo,
     PcFx,
+    Psx,
     MegaLd,
     PceLd,
     PceCd,
@@ -134,10 +136,8 @@ pub(crate) fn is_music_path(path: &Path) -> bool {
 
 impl Listed {
     pub fn title(&self) -> String {
-        if (matches!(
-            self.disc,
-            Some(ListedDisc::MegaLd | ListedDisc::PceLd | ListedDisc::Tdo)
-        ) || is_music_path(&self.source.path))
+        if (matches!(self.disc, Some(ListedDisc::MegaLd | ListedDisc::PceLd))
+            || is_music_path(&self.source.path))
             && let Some(title) = &self.details.header_name
         {
             return title.clone();
@@ -258,6 +258,7 @@ fn inspect(
         && cached.build == cache::CLASSIFIER
         && (disc || cached.revision == options.revision)
         && cached.dependencies.iter().all(cache::Dependency::unchanged)
+        && cached.sidecar.as_ref().is_none_or(cache::Dependency::same)
     {
         let mut found = cached.clone();
         if found.automatic_companion {
@@ -306,6 +307,9 @@ fn inspect(
             found.stamp = None;
         }
     } else {
+        // Before it is read, so that a change in between is seen next time.
+        found.sidecar =
+            top_content::intv::description_path(&Source::file(path)).map(cache::Dependency::new);
         match classify(path, open, &options.choices, &options.systems) {
             Ok(Some(Classified::Archive(format))) => {
                 match scan_archive(path, format, stop, &options.systems) {
@@ -353,24 +357,13 @@ fn inspect_disc(
     };
     let mut game = listed(Source::file(path), size, None, None);
     if let Some((canonical, evidence)) = &primary {
-        game.disc = match evidence.identification {
-            DiscIdentification::Identified(DiscFamily::Sega) => Some(ListedDisc::MegaCd),
-            DiscIdentification::Identified(DiscFamily::NeoGeoCd) => Some(ListedDisc::NeoGeoCd),
-            DiscIdentification::Identified(DiscFamily::Tdo) => Some(ListedDisc::Tdo),
-            DiscIdentification::Identified(DiscFamily::PceCd) => Some(ListedDisc::PceCd),
-            DiscIdentification::Identified(DiscFamily::JaguarCd) => Some(ListedDisc::JaguarCd),
-            DiscIdentification::Identified(DiscFamily::PcFx) => Some(ListedDisc::PcFx),
-            DiscIdentification::Ambiguous { .. } => Some(ListedDisc::Ambiguous),
-            DiscIdentification::Unidentified
-            | DiscIdentification::AudioOnly
-            | DiscIdentification::Empty => None,
-        };
+        game.disc = listed_disc(evidence.identification);
         if let DiscIdentification::Ambiguous { candidates } = evidence.identification {
             // The dialog that asks for the system offers them in this order.
-            game.candidate = candidates.as_slice().first().copied().map(disc_system);
+            game.candidate = candidates.iter().find_map(disc_system);
         }
         if game.disc == Some(ListedDisc::Tdo) {
-            game.details.header_name = crate::launch::tdo::opera_title(evidence);
+            game.details.header_name = crate::launch::tdo::opera_volume_name(evidence);
         }
         if game.disc != Some(ListedDisc::MegaCd) {
             return Ok(game.disc.map(|_| game));
@@ -393,8 +386,8 @@ fn inspect_disc(
         Err(error) => return Err(error),
     };
     let mut sega = false;
-    // A playlist whose first disc is a PC-FX disc is a PC-FX set.
-    let mut pcfx = false;
+    // The first disc of a playlist says whether it is a set of these systems.
+    let mut other = None;
     for (index, member) in paths.into_iter().enumerate() {
         if primary.as_ref().is_some_and(|(path, _)| *path == member) {
             continue;
@@ -417,10 +410,14 @@ fn inspect_disc(
                 continue;
             }
         };
-        pcfx |= playlist
-            && index == 0
-            && evidence.identification == DiscIdentification::Identified(DiscFamily::PcFx);
-        if pcfx {
+        if playlist && index == 0 {
+            other = match evidence.identification {
+                DiscIdentification::Identified(DiscFamily::PcFx) => Some(ListedDisc::PcFx),
+                DiscIdentification::Identified(DiscFamily::PlayStation) => Some(ListedDisc::Psx),
+                _ => None,
+            };
+        }
+        if other.is_some() {
             continue;
         }
         if playlist && !evidence.allows_sega_tray() {
@@ -432,8 +429,8 @@ fn inspect_disc(
             evidence.sega_target_hint,
         ));
     }
-    if pcfx {
-        game.disc = Some(ListedDisc::PcFx);
+    if other.is_some() {
+        game.disc = other;
         return Ok(Some(game));
     }
     if playlist && !sega {
@@ -441,6 +438,25 @@ fn inspect_disc(
     }
     game.disc = Some(ListedDisc::MegaCd);
     Ok(Some(game))
+}
+
+fn listed_disc(identification: top_content::DiscIdentification) -> Option<ListedDisc> {
+    use top_content::DiscIdentification::{Ambiguous, AudioOnly, Empty, Identified, Unidentified};
+
+    match identification {
+        Identified(DiscFamily::Sega) => Some(ListedDisc::MegaCd),
+        Identified(DiscFamily::NeoGeoCd) => Some(ListedDisc::NeoGeoCd),
+        Identified(DiscFamily::Tdo) => Some(ListedDisc::Tdo),
+        Identified(DiscFamily::PceCd) => Some(ListedDisc::PceCd),
+        Identified(DiscFamily::JaguarCd) => Some(ListedDisc::JaguarCd),
+        Identified(DiscFamily::PcFx) => Some(ListedDisc::PcFx),
+        Identified(DiscFamily::PlayStation) => Some(ListedDisc::Psx),
+        Ambiguous { .. } => Some(ListedDisc::Ambiguous),
+        Identified(DiscFamily::Cdi | DiscFamily::Saturn | DiscFamily::Dreamcast)
+        | Unidentified
+        | AudioOnly
+        | Empty => None,
+    }
 }
 
 fn probe_disc(
@@ -637,15 +653,17 @@ fn companion_badge(path: &Path, choice: Option<&str>) -> Option<top_ui::game_lis
     Pair::resolve(path, choice, || top_runtime::mdcd::companion_cue(path)).badge()
 }
 
-const fn disc_system(family: DiscFamily) -> System {
-    match family {
+const fn disc_system(family: DiscFamily) -> Option<System> {
+    Some(match family {
         DiscFamily::Sega => System::MegaCd,
         DiscFamily::NeoGeoCd => System::NeoGeoCd,
         DiscFamily::Tdo => System::Tdo,
         DiscFamily::JaguarCd => System::JaguarCd,
         DiscFamily::PceCd => System::PcEngineCd,
         DiscFamily::PcFx => System::PcFx,
-    }
+        DiscFamily::PlayStation => System::Psx,
+        DiscFamily::Cdi | DiscFamily::Saturn | DiscFamily::Dreamcast => return None,
+    })
 }
 
 /// A system's place in the fixed order that lists a file fitting several:
@@ -677,16 +695,17 @@ fn candidate_system(error: FamilyError, evidence: Option<FamilyCandidates>) -> O
         FamilyError::AmbiguousAtari | FamilyError::Foreign(_) => return None,
     };
     [first, second]
-        .map(crate::shading::system_for_family)
+        .map(top_content::Family::system)
         .into_iter()
         .min_by_key(|&system| preference(system))
 }
 
 fn cartridge(source: Source, head: &[u8], size: u64, system: Option<&str>) -> Option<Listed> {
     let path = source.game_path();
+    let declared = top_content::intv::declared(&source, size);
     let evidence = || top_content::identify_family(Some(path), head, size, None).ok();
     let mut candidate = None;
-    let (family, pbc) = match cartridge_system(path, head, size, system) {
+    let (family, pbc) = match cartridge_system(path, head, size, system, declared) {
         Ok(launch) => (Some(launch.payload.family), launch.pbc),
         Err(error @ (FamilyError::Ambiguous { .. } | FamilyError::AmbiguousAtari)) => {
             candidate = candidate_system(error, None);
@@ -696,7 +715,7 @@ fn cartridge(source: Source, head: &[u8], size: u64, system: Option<&str>) -> Op
             "Mega Drive" | "Game Gear" | "SG-1000" | "SC-3000" | "Atari 2600",
         ))) if system == Some(PBC_KEY) => {
             // Keep the row available so its rejected override can be edited.
-            let family = match cartridge_system(path, head, size, None) {
+            let family = match cartridge_system(path, head, size, None, declared) {
                 Ok(launch) => Some(launch.payload.family),
                 Err(error) => {
                     candidate = candidate_system(error, evidence());
@@ -746,6 +765,10 @@ fn cartridge(source: Source, head: &[u8], size: u64, system: Option<&str>) -> Op
     }
     if family == Some(Family::GameBoyAdvance) {
         refine_gba_entry(&mut game, size);
+    }
+    if family == Some(Family::Jaguar) {
+        game.details.no_boot_header =
+            top_content::jaguar_headerless(game.source.game_path(), head, size);
     }
     if family == Some(Family::Lynx) && !refine_lynx_entry(&mut game, system) {
         return None;
@@ -949,6 +972,8 @@ fn scan_archive(
         );
         game.pbc = launch.is_some_and(|launch| launch.pbc);
         game.candidate = candidate;
+        game.details.no_boot_header =
+            game.family == Some(Family::Jaguar) && member.jaguar_headerless;
         game.details.xband = member
             .family
             .is_some_and(top_content::FamilyCandidates::is_xband);
@@ -1067,6 +1092,7 @@ pub(crate) fn folders_page(
 ) -> LibraryFolders {
     LibraryFolders {
         offline: false,
+        own_titles: false,
         pictures: top_ui::settings::LibraryPictures::default(),
         folders: paths
             .iter()
@@ -1239,19 +1265,6 @@ const A78_CONSOLE: [(Button, &str); 3] = [
     (Button::X, "Reset"),
 ];
 
-/// An Atari 5200 port: the stick, its two fire buttons, Start and Pause. The
-/// rest of the keypad has fixed keys and the on-screen keypad.
-const A52_ROWS: [(Button, &str); 8] = [
-    SMS_ROWS[0],
-    SMS_ROWS[1],
-    SMS_ROWS[2],
-    SMS_ROWS[3],
-    (Button::B, "Lower fire"),
-    (Button::A, "Upper fire"),
-    (Button::Start, "Start"),
-    (Button::Select, "Pause"),
-];
-
 /// A Jaguar port: the D-pad, the three fire buttons as they sit on the pad,
 /// Option and Pause. The twelve keypad keys are on the keypad device rows.
 const JAG_ROWS: [(Button, &str); 9] = [
@@ -1266,6 +1279,15 @@ const JAG_ROWS: [(Button, &str); 9] = [
     (Button::Start, "Pause"),
 ];
 
+/// An Odyssey² joystick: four directions and one button.
+const ODYSSEY2_ROWS: [(Button, &str); 5] = [
+    SMS_ROWS[0],
+    SMS_ROWS[1],
+    SMS_ROWS[2],
+    SMS_ROWS[3],
+    (Button::B, "Fire"),
+];
+
 /// Atari Lynx controls: D-pad, B, A, Option 1, Option 2 and Pause.
 const LYNX_ROWS: [(Button, &str); 9] = [
     SMS_ROWS[0],
@@ -1277,6 +1299,22 @@ const LYNX_ROWS: [(Button, &str); 9] = [
     (Button::L, "Option 1"),
     (Button::R, "Option 2"),
     (Button::Start, "Pause"),
+];
+
+/// The Game.com's keys: D-pad, A to D, Menu, Pause, Sound and Power.
+const GAMECOM_ROWS: [(Button, &str); 12] = [
+    SMS_ROWS[0],
+    SMS_ROWS[1],
+    SMS_ROWS[2],
+    SMS_ROWS[3],
+    (Button::A, "A"),
+    (Button::B, "B"),
+    (Button::X, "C"),
+    (Button::Y, "D"),
+    (Button::Select, "Menu"),
+    (Button::Start, "Pause"),
+    (Button::L, "Sound"),
+    (Button::R, "Power"),
 ];
 
 /// A Super Nintendo / Super Famicom standard controller (12 buttons).
@@ -1376,12 +1414,13 @@ pub(crate) fn binding_section(
         Layout::NeoGeoCd | Layout::NeoGeo => NGCD_ROWS.as_slice(),
         Layout::Atari2600 => A26_ROWS.as_slice(),
         Layout::Atari7800 => A78_ROWS.as_slice(),
-        Layout::Atari5200 => A52_ROWS.as_slice(),
         Layout::Jaguar => JAG_ROWS.as_slice(),
         Layout::NeoGeoPocket => NGP_ROWS.as_slice(),
         Layout::GameBoy => GB_ROWS.as_slice(),
         Layout::GameBoyAdvance => GBA_ROWS.as_slice(),
         Layout::Lynx => LYNX_ROWS.as_slice(),
+        Layout::Gamecom => GAMECOM_ROWS.as_slice(),
+        Layout::Odyssey2 => ODYSSEY2_ROWS.as_slice(),
         Layout::Snes => SNES_ROWS.as_slice(),
         Layout::PcEngine => PCE_ROWS.as_slice(),
         Layout::PcFx => PCFX_ROWS.as_slice(),
@@ -1441,8 +1480,8 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
             | Layout::Snes
             | Layout::Libretro
             | Layout::Nes
-            | Layout::Atari5200
             | Layout::Jaguar
+            | Layout::Odyssey2
             | Layout::PcFx,
             Port::One,
         ) => "Port 1",
@@ -1451,8 +1490,8 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
             | Layout::Snes
             | Layout::Libretro
             | Layout::Nes
-            | Layout::Atari5200
             | Layout::Jaguar
+            | Layout::Odyssey2
             | Layout::PcFx,
             Port::Two,
         ) => "Port 2",
@@ -1463,6 +1502,7 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
         (Layout::GameBoy, _) => "Game Boy pad",
         (Layout::GameBoyAdvance, _) => "Game Boy Advance pad",
         (Layout::Lynx, _) => "Atari Lynx controls",
+        (Layout::Gamecom, _) => "Game.com controls",
         (Layout::PcEngine, _) => "PC Engine pad",
         (Layout::NeoGeoCd | Layout::NeoGeo, Port::One) => "Player 1",
         (Layout::NeoGeoCd | Layout::NeoGeo, Port::Two) => "Player 2",
@@ -1527,6 +1567,10 @@ pub(crate) fn pad_label(slot: u8, button: Button) -> String {
         Button::Right => "D-pad right",
         Button::L => "Left shoulder",
         Button::R => "Right shoulder",
+        Button::L2 => "Left trigger",
+        Button::R2 => "Right trigger",
+        Button::L3 => "Left stick",
+        Button::R3 => "Right stick",
     };
     format!("Controller {} {position}", u16::from(slot) + 1)
 }
@@ -1631,13 +1675,14 @@ where
                     .get(index)
                     .map(|key| (*key).into()),
                 Layout::GameGear
-                | Layout::Atari5200
                 | Layout::NeoGeoCd
                 | Layout::NeoGeo
                 | Layout::NeoGeoPocket
                 | Layout::GameBoy
                 | Layout::GameBoyAdvance
                 | Layout::Lynx
+                | Layout::Gamecom
+                | Layout::Odyssey2
                 | Layout::Libretro => None,
             };
             let mark_six =
@@ -1693,6 +1738,8 @@ where
                         overrides,
                         pressed: false,
                         badge: None,
+                        analog: false,
+                        adjust: false,
                     }
                 })
                 .collect(),
@@ -2075,6 +2122,88 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_jaguar_image_without_its_boot_header_is_marked_beside_the_whole_one() {
+        let mut code = vec![0; 0x8_0000 - 0x2000];
+        code[..6].copy_from_slice(&[0x4e, 0xf9, 0x00, 0x80, 0x20, 0x10]);
+        let mut whole = vec![0xff; 0x2000];
+        whole[0x400..0x404].fill(4);
+        whole[0x404..0x408].copy_from_slice(&0x0080_2000_u32.to_be_bytes());
+        whole.extend_from_slice(&code);
+
+        let dir = tempfile::tempdir().unwrap();
+        for (name, bytes, marked) in [("Demo.j64", &whole, false), ("Demo.rom", &code, true)] {
+            let path = dir.path().join(name);
+            fs::write(&path, bytes).unwrap();
+            let stop = AtomicBool::new(false);
+            let row = inspect(&path, &stop, &open, &ScanOptions::default(), None);
+            assert_eq!(row.games[0].family, Some(Family::Jaguar), "{name}");
+            assert_eq!(row.games[0].title(), "Demo");
+            assert_eq!(row.games[0].details.no_boot_header, marked, "{name}");
+        }
+
+        // An archive holds one or both. The rows say the same there.
+        let archive = dir.path().join("Demo.zip");
+        let mut writer = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+        for (name, bytes) in [("Demo.j64", &whole), ("Demo.rom", &code)] {
+            writer
+                .start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            std::io::Write::write_all(&mut writer, bytes).unwrap();
+        }
+        writer.finish().unwrap();
+        let systems = Overrides::default();
+        let rows = scan_archive(
+            &archive,
+            ArchiveFormat::Zip,
+            &AtomicBool::new(false),
+            &systems,
+        )
+        .unwrap();
+        let marks: Vec<_> = rows
+            .iter()
+            .map(|game| (game.family, game.details.no_boot_header))
+            .collect();
+        assert_eq!(
+            marks,
+            [(Some(Family::Jaguar), false), (Some(Family::Jaguar), true)]
+        );
+    }
+
+    /// ADR-0066 rule B4 and §3.2: the `.cfg` makes a plain image a row, and
+    /// each change of it reads the row again.
+    #[test]
+    fn a_description_beside_a_plain_image_makes_it_a_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("Program.bin");
+        let bytes = [0x01, 0x23].repeat(0x2000);
+        fs::write(&image, &bytes).unwrap();
+        let description = dir.path().join("Program.cfg");
+
+        let stop = AtomicBool::new(false);
+        let options = ScanOptions::default();
+        let scan = |cached| inspect(&image, &stop, &open, &options, cached);
+        let family = |row: &FileEntry| row.games.first().and_then(|game| game.family);
+        let alone = scan(None);
+        assert_ne!(family(&alone), Some(Family::Intellivision));
+        assert_eq!(scan(Some(&alone)), alone, "still absent");
+
+        fs::write(&description, "[mapping]\n$0000 - $1FFF = $5000\n").unwrap();
+        let described = scan(Some(&alone));
+        assert_eq!(family(&described), Some(Family::Intellivision));
+        assert_eq!(scan(Some(&described)), described);
+        let source = Source::file(&image);
+        let key = crate::game_key(&bytes);
+        let started = crate::launch::resolve(&source, &bytes, &Config::default(), &key).unwrap();
+        assert_eq!(started.payload.family, Family::Intellivision);
+
+        // A map past the end of the image is not one of this image.
+        fs::write(&description, "[mapping]\n$0000 - $2FFF = $5000\n").unwrap();
+        assert_ne!(family(&scan(Some(&described))), Some(Family::Intellivision));
+        fs::remove_file(&description).unwrap();
+        assert_eq!(scan(Some(&described)), alone);
+    }
+
+    #[test]
     fn numbered_disc_row_survives_a_broken_sibling_and_tracks_its_repair() {
         use crate::disc_target::tests::cue;
 
@@ -2239,9 +2368,9 @@ pub(crate) mod tests {
             assert_eq!(staged.board.short, "XBAND + SRAM");
         }
         let misleading = Path::new("unrelated.32x");
-        let resolved = cartridge_system(misleading, &bytes, size, None).unwrap();
+        let resolved = cartridge_system(misleading, &bytes, size, None, None).unwrap();
         assert_eq!(resolved.payload.family, Family::MegaDrive);
-        assert!(cartridge_system(misleading, &bytes, size, Some(PBC_KEY)).is_err());
+        assert!(cartridge_system(misleading, &bytes, size, Some(PBC_KEY), None).is_err());
         assert!(
             identify(Path::new("renamed.bin"), &bytes, size)
                 .unwrap()
@@ -2750,7 +2879,7 @@ pub(crate) mod tests {
             assert_eq!(opened.key, crate::game_key(&loose));
         }
         let opened = crate::launch::stage(&config, &root, &path).unwrap();
-        assert_eq!(opened.source, members[0].source);
+        assert_eq!(opened.locator.file(), Some(&members[0].source));
     }
 
     #[test]

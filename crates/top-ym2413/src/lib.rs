@@ -868,7 +868,7 @@
 //!
 //! ## Golden traces, save and resume
 //!
-//! A research-side operator other than the FM implementer produces the goldens.
+//! Anyone may produce the goldens, the FM implementer included.
 //! In a temporary directory outside this repository, check out
 //! [Nuked-OPLL at the pinned revision](https://github.com/nukeykt/Nuked-OPLL/tree/1269cf5a783b65583b50fa2464d08be75830aaa0)
 //! and verify the full commit against the header below. Build its unmodified
@@ -886,7 +886,7 @@
 //!
 //! Hand the implementer the synthetic stimuli, manifest, observed traces via
 //! the private corpus, and any documented exceptions. Keep the reference
-//! checkout, driver and executable out of the implementation workspace and
+//! checkout, driver and executable out of this repository and
 //! delete the temporary build after capture. The contract below specializes
 //! `TPOT v1` (`docs/specs/ORACLE-TRACE-FORMAT.md`) for OPLL. The pinned oracle already
 //! includes the full-scale cymbal and corrected LFSR. [C14, C15, D2]
@@ -1981,7 +1981,7 @@ impl Ym2413 {
         // read. U-0487: provisionally keep a zero exponent during pipeline fill.
         self.exponent = self
             .log
-            .map_or_else(Exponent::default, |log| log.exponent(&self.envelope));
+            .map_or(Exponent::COLD, |log| log.exponent(&self.envelope));
         self.log = Some(LogSample::new(
             base.wrapping_add(offset),
             self.patch.wave_feedback & 0x18,

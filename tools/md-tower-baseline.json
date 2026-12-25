@@ -55,7 +55,8 @@
       "x32-bench": {
         "build_command": "cargo build --locked --release -p top-bench --features x32-bench --bin x32-bench",
         "binary_sha256": "c93c8d000ecc8879f22bacfb4b07aa4b8a3d7840bae31a45806e9c44da038d7b",
-        "n0": 66,
+        "n0": 67,
+        "n0_reason": "66 measured at fd465113c; 67 measured at 2879b3671, before the tower merges #2549, #2624 and #2668, and still 67 at b4124c4ff. The one more is the observed Mega CD run for the debugger (#2202), found by diffing the --names lists. Accepted by the architecture guardian on 2026-12-24.",
         "run_window": {
           "distinct": 64,
           "symbols": 65

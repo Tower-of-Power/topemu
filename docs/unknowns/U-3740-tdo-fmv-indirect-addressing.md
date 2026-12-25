@@ -31,7 +31,7 @@ mapping stops the device at its first step.
 
 ## How it could be settled
 
-A second research pass over the vendor drivers by an agent that will not implement the device, then
+A second research pass over the vendor drivers, then
 a probe on a console with a cartridge.
 
 ## Current implementation choice

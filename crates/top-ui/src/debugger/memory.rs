@@ -207,13 +207,27 @@ impl Window {
         view: &View,
         before: Option<&Bytes>,
     ) -> Option<(SourceId, u32)> {
-        let Some(cpu) = view.cpus().first() else {
-            ui.label("Waiting for memory…");
+        // A machine without a processor starts at its first physical space.
+        let first = view.cpus().first().map_or_else(
+            || {
+                view.address_spaces()
+                    .iter()
+                    .find(|&&(space, _)| view.memory_len(space).is_some())
+                    .map(|&(space, _)| (space, 0))
+            },
+            |cpu| Some((cpu.space, u64::from(cpu.ram_start))),
+        );
+        let Some((space, start)) = first else {
+            ui.label(if view.captured && view.address_spaces().is_empty() {
+                "This machine has no memory."
+            } else {
+                "Waiting for memory…"
+            });
             return None;
         };
-        let request = self.request.get_or_insert_with(|| Request {
-            space: cpu.space,
-            start: u64::from(cpu.ram_start),
+        let request = self.request.get_or_insert(Request {
+            space,
+            start,
             expression: None,
             selected: None,
         });

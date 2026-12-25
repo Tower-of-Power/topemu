@@ -42,7 +42,7 @@
 //! 1. **Standard board.** Each 8 KiB select enables at most one ROM. An image
 //!    shorter than 32 KiB leaves the upper selects without a chip, and a read
 //!    there is not driven by the cartridge. \[1] (`official` for the four
-//!    selects; the undriven read is our inference, U-4003.)
+//!    selects; `consensus` of three emulators for the undriven read, U-4003.)
 //! 2. **`MegaCart` layout.** `$8000–BFFF` always shows the last bank, so the
 //!    start-up code and the header sit at the end of the image. `$C000–FFFF`
 //!    shows the selected bank, which is bank 0 after power-on. \[2]\[3]
@@ -53,9 +53,11 @@
 //!    `$FFE0` for 512 KiB), while the last 64 bytes of every bank are
 //!    reserved whatever the size. This module decodes all of `$FFC0–FFFF`
 //!    and masks the bank number with the bank count, which gives the
-//!    documented result for every documented address. \[2]\[3]
-//!    (`single-source`; U-4004 covers the addresses below the documented
-//!    range and whether a write also selects.)
+//!    documented result for every documented address. \[2]\[3] Four emulators
+//!    decode the same 64 addresses for every size and return the new bank
+//!    (`consensus`). A write selects too: the cartridge slot carries no
+//!    write signal, and the reference emulator does the same
+//!    (`single-source`, U-4004).
 //! 4. **Activision layout.** `$8000–BFFF` always shows bank 0, the opposite
 //!    of the `MegaCart`. Writes to `$FF90`, `$FFA0` and `$FFB0` put banks 1,
 //!    2 and 3 at `$C000–FFFF`. \[4] (`single-source`.)
@@ -71,10 +73,17 @@
 //!    bank alone and software selects its bank again at start-up. \[3]
 //!    (`single-source`.)
 //!
+//! 6. **Board selection.** Nothing in an image names its board, so a
+//!    catalogue row decides. Without one, up to 32 KiB is a standard board;
+//!    64 KiB with a header at the start is the Activision board, without an
+//!    EEPROM; 128 KiB and more with a header in the last bank is a
+//!    `MegaCart`. Anything else is refused. (Project rule, plan D6.) The
+//!    header test keeps images of the boards of U-4012 off the `MegaCart`.
+//!
 //! # Known unknowns
 //!
 //! - U-4003 — reads of a standard cartridge above the end of its ROM.
-//! - U-4004 — `MegaCart` hot range per ROM size and write triggers.
+//! - U-4004 — `MegaCart` write triggers.
 //! - U-4006 — Activision board: `$FF80`, the EEPROM read bit and the parts.
 //!
 //! # References
@@ -143,6 +152,9 @@ pub enum CartridgeError {
     PartialBank { len: usize },
     /// The bank count is not one the board can address.
     UnsupportedBankCount { board: BoardKind, banks: usize },
+    /// No catalogue row, and neither the size nor the header position fits
+    /// one of the boards.
+    UnknownBoard { len: usize },
 }
 
 impl fmt::Display for CartridgeError {
@@ -157,6 +169,9 @@ impl fmt::Display for CartridgeError {
             }
             Self::UnsupportedBankCount { board, banks } => {
                 write!(out, "a {board:?} board cannot address {banks} banks")
+            }
+            Self::UnknownBoard { len } => {
+                write!(out, "no known cartridge board fits this {len} byte image")
             }
         }
     }
@@ -224,9 +239,15 @@ impl Standard {
 }
 
 /// Latch of the `MegaCart`: the bank shown at `$C000–FFFF`.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MegaCartState {
     bank: u8,
+}
+
+impl Default for MegaCartState {
+    fn default() -> Self {
+        Self::POWER_ON
+    }
 }
 
 pod_struct!(MegaCartState {
@@ -234,6 +255,9 @@ pod_struct!(MegaCartState {
 });
 
 impl MegaCartState {
+    /// Bank 0 in the switchable window (note 2).
+    pub const POWER_ON: Self = Self { bank: 0 };
+
     /// Bank shown in the switchable window.
     #[must_use]
     pub const fn bank(self) -> u8 {
@@ -263,7 +287,7 @@ impl MegaCart {
             Ok(count) if supported => Ok(Self {
                 rom,
                 banks: count,
-                state: MegaCartState::default(),
+                state: MegaCartState::POWER_ON,
             }),
             _ => Err(CartridgeError::UnsupportedBankCount {
                 board: BoardKind::MegaCart,
@@ -298,7 +322,7 @@ impl MegaCart {
 
     /// Do one bus access in the cartridge window. The latch changes before
     /// the read is answered, so a read of a hot address returns the byte of
-    /// the newly selected bank (note 3; the order is part of U-4004).
+    /// the newly selected bank (note 3).
     pub fn access(&mut self, address: u16, access: Access) -> Option<u8> {
         if address >= MEGACART_HOT_BASE {
             let [low, _] = address.to_le_bytes();
@@ -348,17 +372,19 @@ pod_struct!(ActivisionState {
 });
 
 impl Default for ActivisionState {
-    /// Bank 0 and both lines released, the idle state of an I²C bus.
     fn default() -> Self {
-        Self {
-            bank: 0,
-            scl: true,
-            sda: true,
-        }
+        Self::POWER_ON
     }
 }
 
 impl ActivisionState {
+    /// Bank 0 and both lines released, the idle state of an I²C bus.
+    pub const POWER_ON: Self = Self {
+        bank: 0,
+        scl: true,
+        sda: true,
+    };
+
     /// Bank shown in the switchable window.
     #[must_use]
     pub const fn bank(self) -> u8 {
@@ -446,7 +472,7 @@ impl Activision {
         Ok(Self {
             rom,
             eeprom,
-            state: ActivisionState::default(),
+            state: ActivisionState::POWER_ON,
         })
     }
 
@@ -521,6 +547,15 @@ fn bank_count(rom: &[u8]) -> Result<usize, CartridgeError> {
     }
 }
 
+/// Board of an image as a catalogue row names it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BoardChoice {
+    pub kind: BoardKind,
+    /// EEPROM fitted on the board. Only the Activision board has a place for
+    /// one; the other boards ignore it.
+    pub eeprom: Option<EepromPart>,
+}
+
 /// The unit in the cartridge slot.
 #[derive(Clone, Debug, Default)]
 pub enum Cartridge {
@@ -533,6 +568,28 @@ pub enum Cartridge {
 }
 
 impl Cartridge {
+    /// Mount an image on the board a catalogue row names or, without a row,
+    /// on the board its size and header position point to (note 6).
+    ///
+    /// # Errors
+    ///
+    /// Refuses an image that does not fit the named board, and one without a
+    /// row that fits no board.
+    pub fn from_image(
+        rom: Arc<[u8]>,
+        catalogue: Option<BoardChoice>,
+    ) -> Result<Self, CartridgeError> {
+        let choice = match catalogue {
+            Some(choice) => choice,
+            None => guess_board(&rom)?,
+        };
+        Ok(match choice.kind {
+            BoardKind::Standard => Self::Standard(Standard::new(rom)?),
+            BoardKind::MegaCart => Self::MegaCart(MegaCart::new(rom)?),
+            BoardKind::Activision => Self::Activision(Activision::new(rom, choice.eeprom)?),
+        })
+    }
+
     /// Board in the slot, if any.
     #[must_use]
     pub const fn kind(&self) -> Option<BoardKind> {
@@ -541,6 +598,17 @@ impl Cartridge {
             Self::Standard(_) => Some(BoardKind::Standard),
             Self::MegaCart(_) => Some(BoardKind::MegaCart),
             Self::Activision(_) => Some(BoardKind::Activision),
+        }
+    }
+
+    /// ROM image on the inserted board, for the launch identity.
+    #[must_use]
+    pub fn rom(&self) -> Option<&[u8]> {
+        match self {
+            Self::Empty => None,
+            Self::Standard(board) => Some(&board.rom),
+            Self::MegaCart(board) => Some(&board.rom),
+            Self::Activision(board) => Some(&board.rom),
         }
     }
 
@@ -577,6 +645,33 @@ impl Cartridge {
             _ => Header::Absent,
         }
     }
+}
+
+/// The size rule of [`Cartridge::from_image`]. A banked image must also have
+/// a header in the bank its board fixes at `$8000`: that is what tells these
+/// boards from others of the same size.
+fn guess_board(rom: &[u8]) -> Result<BoardChoice, CartridgeError> {
+    let len = rom.len();
+    if len == 0 {
+        return Err(CartridgeError::Empty);
+    }
+    let header_at = |offset: usize| match rom.get(offset..offset + 2) {
+        Some(&[first, second]) => Header::classify(first, second) != Header::Absent,
+        _ => false,
+    };
+    let kind = if len <= STANDARD_MAX_LEN {
+        BoardKind::Standard
+    } else if len == ACTIVISION_BANKS * BANK_LEN && header_at(0) {
+        BoardKind::Activision
+    } else if len >= MEGACART_MIN_BANKS * BANK_LEN
+        && len % BANK_LEN == 0
+        && header_at(len - BANK_LEN)
+    {
+        BoardKind::MegaCart
+    } else {
+        return Err(CartridgeError::UnknownBoard { len });
+    };
+    Ok(BoardChoice { kind, eeprom: None })
 }
 
 #[cfg(test)]
@@ -671,6 +766,97 @@ mod tests {
         let mut board = MegaCart::new(banked(8)).unwrap();
         assert!(board.set_state(MegaCartState { bank: 7 }).is_ok());
         assert!(board.set_state(MegaCartState { bank: 8 }).is_err());
+    }
+
+    #[test]
+    fn megacart_selects_every_bank_at_every_size() {
+        for banks in [8usize, 16, 32, 64] {
+            let mut cartridge = Cartridge::MegaCart(MegaCart::new(banked(banks)).unwrap());
+            for address in MEGACART_HOT_BASE..=0xffff {
+                let bank = u8::try_from(usize::from(address) % banks).unwrap();
+                let read = cartridge.access(address, Access::Read, true);
+                assert_eq!(read, Some(bank));
+                assert_eq!(cartridge.peek(BANK_WINDOW_BASE), Some(bank));
+                assert_eq!(
+                    cartridge.peek(WINDOW_BASE),
+                    Some(u8::try_from(banks - 1).unwrap())
+                );
+            }
+        }
+    }
+
+    /// A blank image with a title-screen header at one offset.
+    fn with_header(len: usize, offset: usize) -> Arc<[u8]> {
+        let mut bytes = core::iter::repeat_n(0u8, len).collect::<Vec<_>>();
+        bytes[offset..offset + 2].copy_from_slice(&HEADER_TITLE_SCREEN);
+        Arc::from(bytes)
+    }
+
+    fn guessed(rom: Arc<[u8]>) -> Result<Option<BoardKind>, CartridgeError> {
+        Cartridge::from_image(rom, None).map(|cartridge| cartridge.kind())
+    }
+
+    #[test]
+    fn size_and_header_choose_the_board() {
+        // A standard image needs no header: the firmware decides what to do.
+        for len in [1, 0x2000, 0x3000, 0x6000, 0x8000] {
+            let rom = Arc::from(core::iter::repeat_n(0u8, len).collect::<Vec<_>>());
+            assert_eq!(guessed(rom), Ok(Some(BoardKind::Standard)));
+        }
+        assert_eq!(
+            guessed(with_header(0x1_0000, 0)),
+            Ok(Some(BoardKind::Activision))
+        );
+        for len in [0x2_0000, 0x4_0000, 0x8_0000, 0x10_0000] {
+            let rom = with_header(len, len - BANK_LEN);
+            assert_eq!(guessed(rom), Ok(Some(BoardKind::MegaCart)));
+        }
+    }
+
+    #[test]
+    fn unknown_images_are_refused() {
+        assert_eq!(guessed(Arc::from(Vec::new())), Err(CartridgeError::Empty));
+        // Between two sizes, header in the wrong bank, no header at all.
+        for (len, offset) in [
+            (0x8001, 0),
+            (0xc000, 0),
+            (0x1_0000, 0xc000),
+            (0x2_0000, 0),
+            (0x2_0001, 0x1_c000),
+        ] {
+            assert_eq!(
+                guessed(with_header(len, offset)),
+                Err(CartridgeError::UnknownBoard { len })
+            );
+        }
+        // The size rule allows these; the board does not.
+        let len = 12 * BANK_LEN;
+        assert_eq!(
+            guessed(with_header(len, len - BANK_LEN)),
+            Err(CartridgeError::UnsupportedBankCount {
+                board: BoardKind::MegaCart,
+                banks: 12
+            })
+        );
+    }
+
+    #[test]
+    fn a_catalogue_row_overrides_the_size_rule() {
+        let choice = |kind, eeprom| Some(BoardChoice { kind, eeprom });
+        // No header anywhere: only the row can name the board.
+        let part = Some(EepromPart::C24c08);
+        let mounted = Cartridge::from_image(banked(4), choice(BoardKind::Activision, part));
+        let Ok(Cartridge::Activision(board)) = mounted else {
+            panic!("the row names the Activision board");
+        };
+        assert_eq!(board.eeprom(), part);
+        let mounted = Cartridge::from_image(banked(8), choice(BoardKind::MegaCart, None));
+        assert_eq!(mounted.unwrap().kind(), Some(BoardKind::MegaCart));
+        // A row never forces an image onto a board that cannot hold it.
+        assert_eq!(
+            Cartridge::from_image(banked(4), choice(BoardKind::Standard, None)).unwrap_err(),
+            CartridgeError::TooLargeForStandard { len: 0x1_0000 }
+        );
     }
 
     #[test]

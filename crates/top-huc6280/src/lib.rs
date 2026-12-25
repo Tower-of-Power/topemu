@@ -745,7 +745,7 @@
 //! the pinned Mesen2, Mednafen pce, Geargrafx, ares and MAME passages, and
 //! the public `SingleStepTests` metadata and sampled records. This author
 //! has reference-source exposure. Stage 2 implements from this header,
-//! the extract and project fixtures without consulting emulator source.
+//! the extract and project fixtures without copying emulator source.
 //! No external source code or fixture data is included in this extract.
 
 #![no_std]

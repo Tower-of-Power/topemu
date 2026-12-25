@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MPL-2.0
+# Cheat code decoding and patch sets: a no_std leaf owned by no layer, so the
+# cartridge, core, session and UI can all name it.
+[crates.top-cheats]
+deps = []

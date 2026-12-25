@@ -82,3 +82,40 @@ fn guest_diagnostics_turned_off_are_not_kept() {
     assert!(!paused(&mut app));
     app.close().unwrap();
 }
+
+/// The toast is advice for the author of the image. A released game keeps
+/// the note in its Details and nothing over the picture.
+#[test]
+fn guest_toast_needs_an_own_build_and_the_note_does_not() {
+    use top_host_api::guest::GuestDiagnosticKind as Kind;
+    let scratch = Scratch::new("desktop-guest-release");
+    let mut app = desktop(&scratch.0.join("config"));
+    let rom = write(&scratch.0, "game.bin", &counter(b'R'));
+    // The Mega Drive has no release catalogue: with no symbols beside it,
+    // this image may be a released game.
+    app.open(&rom).unwrap();
+    let id = game(&mut app).id;
+    app.event(guest(Kind::X32RvWindowFetch, 0x88_020a));
+    assert!(app.shell.guest_toast_card().is_none());
+    assert_eq!(app.shell.library.developer_notes(id).len(), 1);
+
+    let mut report = |symbols, release, address| {
+        game(&mut app).guest_image = super::guest::GuestImage { symbols, release };
+        app.event(guest(Kind::X32DmaSourceUnmapped, address));
+        (
+            app.shell.guest_toast_card().is_some(),
+            app.shell.library.developer_notes(id).len(),
+        )
+    };
+    assert_eq!(report(false, Some(true), 0x400), (false, 2));
+    assert_eq!(report(false, Some(false), 0x404), (true, 3));
+    assert_eq!(report(true, Some(true), 0x408), (true, 4));
+    app.close().unwrap();
+
+    // The same image with its symbols beside it is the author's build.
+    write(&scratch.0, "game.sym", b"m68k 200 start\n");
+    app.open(&rom).unwrap();
+    app.event(guest(Kind::X32RvWindowFetch, 0x88_020a));
+    assert!(app.shell.guest_toast_card().is_some());
+    app.close().unwrap();
+}

@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Nintendo Virtual Boy (VUE-001) board units: address decode, work RAM,
-//! the hardware timer, the game pad port, the link port, wait control,
-//! interrupt levels and the game pak.
+//! the hardware timer, the game pad port, the link port, wait control
+//! and interrupt levels.
 //!
-//! **Skeleton.** Structures, constants, register access and the documented
-//! state machines. Nothing here has been compiled or run. The plan is
-//! `docs/research/vb/plan.md`; the machine assembly belongs to
-//! `top-machine-vb`.
+//! The plan is `docs/research/vb/plan.md`; the machine assembly belongs to
+//! `top-machine-vb` and the game pak is `top_cart::vb`.
 //!
 //! # Overview
 //!
@@ -25,7 +23,6 @@
 //! - [`timer`]: the 16-bit timer.
 //! - [`pad`]: the game pad port.
 //! - [`link`]: the link port, modelled with nothing connected (plan D11).
-//! - [`pak`]: the game pak, its header and its memory.
 //! - [`board`]: the units above with the work RAM behind one register
 //!   interface.
 //!
@@ -33,9 +30,9 @@
 //!
 //! 1. Guy Perfect, *Virtual Boy Sacred Tech Scroll*,
 //!    <https://www.virtual-boy.com/documents/virtual-boy-sacred-tech-scroll/>.
-//!    Read on 2026-12-23. Labels in the modules: `doc-verified` was read in
-//!    that session, `doc-recalled` was written from knowledge of the
-//!    document and must be re-read by the ticket of the unit.
+//!    The sections of the board units were read in full on 2026-12-24. The
+//!    modules state its rules without a label and mark every project choice
+//!    where it is silent.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -47,7 +44,6 @@ pub mod board;
 pub mod link;
 pub mod map;
 pub mod pad;
-pub mod pak;
 pub mod timer;
 
 /// The family machine tag for chunked state files (plan D13).
@@ -55,3 +51,6 @@ pub const MACHINE_TAG: [u8; 4] = *b"VBOY";
 
 /// Processor clock in hertz, and project ticks per second.
 pub const CPU_HZ: u32 = 20_000_000;
+
+#[cfg(test)]
+mod tests;

@@ -1475,6 +1475,31 @@ fn xegs_uses_byte_wide_ram_and_physical_cartridge_offsets() {
 }
 
 #[test]
+fn odyssey2_codes_use_the_flat_ram_map_and_image_offsets() {
+    let system = System::Odyssey2;
+    assert_eq!(System::from_key(system.key()), Some(system));
+    let admitted =
+        |kind, code| decode(system, kind, code).and_then(|patch| validate(system, patch));
+    for (kind, code) in [
+        (Kind::Ram, "0:5"),
+        (Kind::Ram, "BF:a5"),
+        (Kind::Rom, "0:12"),
+        (Kind::Rom, "3FFF:7f"),
+    ] {
+        assert_eq!(admitted(kind, code), Ok(()), "{code}");
+    }
+    for (kind, code) in [
+        (Kind::Ram, "C0:05"),
+        (Kind::Ram, "10:1234"),
+        (Kind::Rom, "4000:05"),
+        (Kind::GameGenie, "0010:05"),
+        (Kind::Par, "0010:05"),
+    ] {
+        assert!(admitted(kind, code).is_err(), "{code}");
+    }
+}
+
+#[test]
 fn a_set_goes_through_its_patches_and_each_has_its_own_text() {
     let list = [
         (
@@ -1521,4 +1546,55 @@ fn a_set_goes_through_its_patches_and_each_has_its_own_text() {
     let set = Patches::from_patches(list.map(|(patch, _)| patch));
     assert_eq!(set.patches().count(), list.len());
     assert_eq!(Patches::from_patches(set.patches()), set);
+}
+
+#[test]
+fn the_notation_of_a_patch_reads_back() {
+    use top_cheats::Patch;
+
+    for (patch, text) in [
+        (
+            Patch::RomWord {
+                address: 0x12_3456,
+                value: 0x4e71,
+            },
+            "rom:123456:4E71",
+        ),
+        (
+            Patch::RomByte {
+                address: 0x1234,
+                value: 5,
+                compare: None,
+            },
+            "rom:001234:05",
+        ),
+        (
+            Patch::RomByte {
+                address: 0x1234,
+                value: 5,
+                compare: Some(0xab),
+            },
+            "rom:001234:AB?05",
+        ),
+        (
+            Patch::RamByte {
+                address: 0xff_0010,
+                value: 5,
+            },
+            "ram:FF0010:05",
+        ),
+        (
+            Patch::RamWord {
+                address: 0xff_0010,
+                value: 5,
+            },
+            "ram:FF0010:0005",
+        ),
+    ] {
+        assert_eq!(patch.to_string(), text);
+        assert_eq!(text.parse(), Ok(patch));
+    }
+    for text in ["", "ram:FF0010", "ram:ff0010:05", "ram:FF0010:5", "gba:00"] {
+        assert!(text.parse::<Patch>().is_err(), "{text}");
+    }
 }

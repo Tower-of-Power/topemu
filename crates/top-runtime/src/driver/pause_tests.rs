@@ -160,6 +160,15 @@ struct Rig<'a> {
 }
 impl<'a> Rig<'a> {
     fn new(clock: &'a VirtualClock, ahead: bool) -> Self {
+        Self::of(clock, move |initial| MarkedNative {
+            native: crate::tests::native(initial),
+            ahead,
+        })
+    }
+    fn of<S: RuntimeSession + 'static>(
+        clock: &'a VirtualClock,
+        session: impl FnOnce(Option<&[u8]>) -> S,
+    ) -> Self {
         let (commands, inbox) = mpsc::channel();
         let (outbox, events) = crate::events::channel();
         let (video, frames) = crate::video::frames();
@@ -168,12 +177,7 @@ impl<'a> Rig<'a> {
         let (driver, pause) = setup(
             clock,
             Ok(None),
-            |initial| {
-                Ok(MarkedNative {
-                    native: crate::tests::native(initial),
-                    ahead,
-                })
-            },
+            |initial| Ok(session(initial)),
             Endpoints {
                 input: None,
                 inbox,
@@ -183,6 +187,7 @@ impl<'a> Rig<'a> {
                 playback: PlaybackConfig::default(),
                 meganet_server: None,
                 achievement_hook: None,
+                content: Vec::new(),
             },
             Box::new(device.clone()),
             AudioConfig::default(),
@@ -287,11 +292,29 @@ fn user_pause_at_each_third_keeps_device_samples_contiguous_across_resume() {
                     paused.driver.run(false);
                 }
                 assert!(paused.driver.audio.status().primed);
-                assert_eq!(
-                    paused.drain(),
-                    reference.drain(),
-                    "resampler resumes without a gap or duplicate"
-                );
+                let (resumed, through) = (paused.drain(), reference.drain());
+                if drain_while_paused {
+                    // The paused run resumes with an empty queue, so it primes
+                    // again, and rate control does not read a priming queue.
+                    // The reference's queue was emptied during playback, so
+                    // the reference follows a slowdown and stretches its
+                    // output: 3577 samples against 3211, for example.
+                    assert_eq!(
+                        [resumed.first(), resumed.last()],
+                        [through.first(), through.last()]
+                    );
+                    assert!(
+                        resumed
+                            .windows(2)
+                            .all(|pair| (0..=1).contains(&(pair[1][0] - pair[0][0]))),
+                        "resampler resumes without a gap or a step back"
+                    );
+                } else {
+                    assert_eq!(
+                        resumed, through,
+                        "resampler resumes without a gap or duplicate"
+                    );
+                }
             }
         }
     }
@@ -397,4 +420,42 @@ fn notice_pause_reports_whether_it_paused_a_running_game() {
     rig.command(Command::Resume);
     rig.command(Command::UserPause);
     assert!(!notice(&mut rig));
+}
+
+/// The player sees the choice at once, without a frame of the machine.
+#[test]
+fn an_option_that_redraws_the_held_picture_shows_it_while_paused() {
+    use top_session::vb::VB_3D_KEY;
+
+    let clock = VirtualClock::default();
+    let mut rig = Rig::of(&clock, |_| {
+        crate::launch::vb::open(vec![0; 0x400].into(), None, []).unwrap()
+    });
+    let width = |rig: &mut Rig<'_>| match rig.frames.take() {
+        Some(FramePacket::Software(frame)) => Some(frame.as_frame().width),
+        Some(_) => panic!("a picture of the console"),
+        None => None,
+    };
+    rig.command(Command::Resume);
+    rig.driver.run(false);
+    rig.command(Command::Pause);
+    assert_eq!(width(&mut rig), Some(384));
+    assert_eq!(width(&mut rig), None, "the pause itself shows nothing");
+    let cut = rig.driver.session.cut();
+    for (value, shown) in [
+        ("side-by-side", Some(768)),
+        ("left", Some(384)),
+        // No such value, so nothing is drawn.
+        ("none", None),
+    ] {
+        rig.command(Command::Input(HostEvent {
+            at: None,
+            kind: HostEventKind::Option {
+                key: VB_3D_KEY.into(),
+                value: value.into(),
+            },
+        }));
+        assert_eq!(width(&mut rig), shown, "{value}");
+    }
+    assert_eq!(rig.driver.session.cut(), cut);
 }

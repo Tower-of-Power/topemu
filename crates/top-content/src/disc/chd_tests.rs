@@ -29,9 +29,7 @@ fn open(path: &Path) -> Result<ResidentDisc, DiscError> {
         },
     )
 }
-#[path = "../../../../testroms/disc/chd_fixture.rs"]
-mod chd_fixture;
-use chd_fixture::{synthetic, synthetic_with_data};
+use crate::disc::chd_fixture::{synthetic, synthetic_with_data};
 
 const AUDIO: &str =
     "TRACK:1 TYPE:AUDIO SUBTYPE:NONE FRAMES:4 PREGAP:0 PGTYPE:AUDIO PGSUB:NONE POSTGAP:0";
@@ -43,7 +41,7 @@ fn generated_header_metadata_refusals() {
     for (text, units, reason) in [
         (AUDIO.replace("TRACK:1", "TRACK:2"), 4, "out-of-order"),
         (AUDIO.replace("FRAMES:4", "FRAMES:-1"), 4, "negative"),
-        (AUDIO.replace("TYPE:AUDIO", "TYPE:MODE2_RAW"), 4, "Mode 2"),
+        (AUDIO.replace("TYPE:AUDIO", "TYPE:MODE2_FORM1"), 4, "Mode 2"),
         (AUDIO.replace("FRAMES:4", "FRAMES:5"), 4, "padded"),
         (AUDIO.replace("FRAMES:4", "FRAMES:0"), 4, "empty program"),
         (
@@ -105,8 +103,9 @@ fn generated_uncompressed_audio_and_subcode_are_normalized() {
         let expected = coding::subcode(
             &[BuiltTrack {
                 number: 1,
-                control: 1,
+                control: 0b1011,
                 data: false,
+                mode2: false,
                 start: 0,
                 index_one: 150,
                 indices: vec![
@@ -148,10 +147,12 @@ fn generated_uncompressed_audio_and_subcode_are_normalized() {
         let mut out = Frame::default();
         FrameSource::read(disc.toc(), 150, &mut out).unwrap();
         assert_eq!(out.raw[..4], [0x34, 0x12, 0xcd, 0xab]);
+        let control = disc.manifest().tracks[0].control;
+        assert_eq!(disc.toc().control(0), Some(control));
         if sub == Sub::None {
             assert_eq!(disc.manifest().tracks[0].control, 0);
         } else {
-            assert_eq!(disc.manifest().tracks[0].control, 1);
+            assert_eq!(disc.manifest().tracks[0].control, 0b1011);
             assert_eq!(out.subcode, expected);
         }
     }
@@ -393,6 +394,7 @@ fn large_sparse_chd_stays_in_hunk_cache_bound_and_evicts() {
         digest: [1; 32],
         evidence_digest: [1; 32],
         data_track: DataTrackHashes::default(),
+        sidecar: None,
     };
     for unit in (0..units).step_by(4) {
         let bytes = source.hunk(unit + 150, unit).unwrap();

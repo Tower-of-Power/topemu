@@ -1045,6 +1045,110 @@ impl Shelf {
     }
 }
 
+/// The prompt of a first run depends on the folders, not on the list
+/// (ADR-0066 §2.8): titles of the build do not take its place.
+#[test]
+fn a_first_run_asks_for_a_folder_beside_titles_of_the_build() {
+    let prompt = "Add a folder with your games";
+    let card = || Game {
+        id: GameId(1),
+        title: "Synthetic card".into(),
+        details: top_ui::game_list::CartridgeDetails {
+            built_in: true,
+            ..Default::default()
+        },
+        sha1: None,
+        system: Some("Mega Drive".into()),
+        catalogue_system: System::MegaDrive,
+        region: None,
+        size_bytes: None,
+        date_added: None,
+        favourite: false,
+        last_played: None,
+    };
+    // No folder and no title of the build.
+    let mut s = Shelf::default();
+    s.frame(vec![]);
+    let (state, _) = s.frame(vec![]);
+    assert!(state.shows(prompt) && state.shows("0 games"));
+
+    // No folder, one title of the build: the same prompt, and the title is
+    // under its system and in a search.
+    s.list.set_games([card()]);
+    s.frame(vec![]);
+    let (state, _) = s.frame(vec![]);
+    assert!(state.shows(prompt) && state.shows("1 game"));
+    assert_eq!(state.list_size(), 0);
+    let state = s.filter("card");
+    assert!(!state.shows(prompt));
+    assert_eq!(state.list_size(), 1);
+    assert!(s.filter("").shows(prompt));
+    s.list.view.system = System::MegaDrive;
+    s.frame(vec![]);
+    let (state, _) = s.frame(vec![]);
+    assert!(!state.shows(prompt));
+    assert_eq!(state.list_size(), 1);
+
+    // A folder is set: it is a row of All Games like any other.
+    s.list.view.system = System::All;
+    s.list.set_status(LibraryStatus {
+        folders: 1,
+        ..LibraryStatus::default()
+    });
+    s.frame(vec![]);
+    let (state, _) = s.frame(vec![]);
+    assert!(!state.shows(prompt));
+    assert_eq!(state.list_size(), 1);
+}
+
+/// What the package of a title of the build held is in its details, a line
+/// for each game. Other games have no such heading.
+#[test]
+fn the_details_of_a_title_of_the_build_show_what_the_box_held() {
+    let lines = ["Synthetic Ski: a sheet.", "Synthetic Zoo: 28 cards."];
+    let mut shelf = Shelf::default();
+    let game = |id, title: &str, box_contents| Game {
+        id: GameId(id),
+        title: title.into(),
+        details: top_ui::game_list::CartridgeDetails {
+            built_in: true,
+            box_contents,
+            ..Default::default()
+        },
+        sha1: None,
+        system: Some("Mega Drive".into()),
+        catalogue_system: System::MegaDrive,
+        region: None,
+        size_bytes: None,
+        date_added: None,
+        favourite: false,
+        last_played: None,
+    };
+    shelf.list.set_games([
+        game(1, "Card one", Some(lines.join("\n"))),
+        game(2, "Card two", None),
+    ]);
+    shelf.list.set_status(LibraryStatus {
+        folders: 1,
+        ..LibraryStatus::default()
+    });
+    for (title, shown) in [("Card one", true), ("Card two", false)] {
+        let mut frame = |events: Vec<UiEvent>| {
+            let list = &mut shelf.list;
+            shelf.ui.pass([1440, 800], events, false, |ui| {
+                list.show(ui);
+            })
+        };
+        let state = frame(vec![]);
+        frame(vec![state.action(Role::Button, title, Action::Focus)]);
+        frame(vec![]);
+        let state = frame(vec![]);
+        for text in ["In the box", lines[0], lines[1]] {
+            assert_eq!(state.shows(text), shown, "{title}: {text}");
+        }
+    }
+}
+
 #[test]
 fn large_library_virtualizes_rows_at_both_ends() {
     let mut shelf = Shelf::default();
@@ -1339,6 +1443,9 @@ mod settings {
         fn dependent_edits(&self, key: &str, from: &str, to: &str) -> Vec<(&str, String)> {
             self.native.dependent_edits(key, from, to)
         }
+        fn redraws_held_picture(&self, key: &str) -> bool {
+            self.native.redraws_held_picture(key)
+        }
 
         fn categories(&self) -> &[OptionCategory] {
             &self.categories
@@ -1379,6 +1486,10 @@ mod settings {
             let mut s = Self::default();
             s.schema.categories = s.schema.native.categories().to_vec();
             s.schema.options = s.schema.native.schema().to_vec();
+            assert!(
+                s.schema
+                    .redraws_held_picture(top_session::S32X_VIDEO_VIEW_KEY)
+            );
             s.schema.categories.push(OptionCategory {
                 key: "empty".into(),
                 label: "Empty".into(),
@@ -2010,6 +2121,7 @@ mod settings {
     fn folders() -> LibraryFolders {
         LibraryFolders {
             offline: false,
+            own_titles: false,
             pictures: top_ui::settings::LibraryPictures::default(),
             folders: vec![
                 Folder {
@@ -2074,9 +2186,10 @@ mod settings {
         let page = s.picture();
         page.image(
             "game list page",
-            "85093ed4a89b7a8de10196bcf071dab516601b4638c988ed5a97907e6eafddd6",
+            "09d301e2c48c056c4c4c0746962a071cc5eb6631cc272a5c25ad839d03ac877b",
         );
         let page = s.click(&page, Role::CheckBox, "Online game database");
+        let page = s.click(&page, Role::CheckBox, "Use database names");
         s.click(&page, Role::Button, "Remove /media/usb/roms");
         // The removed row's button is gone: the focus goes to "Add folder…".
         let page = s.frame([]);
@@ -2104,6 +2217,7 @@ mod settings {
             s.edits,
             [
                 SettingsEdit::Folder(FolderEdit::OnlineDatabase(false)),
+                SettingsEdit::Folder(FolderEdit::DatabaseNames(false)),
                 SettingsEdit::Folder(FolderEdit::Remove(1)),
                 SettingsEdit::Folder(FolderEdit::Browse),
                 SettingsEdit::Folder(FolderEdit::Rescan),
@@ -3486,7 +3600,9 @@ fn recently_played_sits_under_all_games_and_refresh_is_an_icon() {
     let filter = state.node(Role::TextInput, "Filter").1.bounds().unwrap();
     assert!(recent.y0 >= all.y1 - 0.5, "{recent:?} under {all:?}");
     assert!(recent.x1 <= filter.x0, "in the systems sidebar");
-    let refresh = state.node(Role::Button, "Refresh library").1;
+    let refresh = state
+        .node(Role::Button, "Refresh library and clear the search")
+        .1;
     assert!(!refresh.is_disabled());
     let bounds = refresh.bounds().unwrap();
     assert!(bounds.x1 - bounds.x0 < 40., "an icon button: {bounds:?}");
@@ -3504,7 +3620,7 @@ fn library_shortcuts_keep_shared_toolbar_controls_focused() {
         (Role::TextInput, "Filter"),
         (Role::Button, "Recently played"),
         (Role::Button, "Filters"),
-        (Role::Button, "Refresh library"),
+        (Role::Button, "Refresh library and clear the search"),
     ] {
         let table = shelf.frame(vec![]).0;
         let focus = table.action(role, label, Action::Focus);
@@ -3741,7 +3857,11 @@ fn library_filters_and_chips_follow_the_keyboard_focus_order() {
     let closed = shelf.frame(vec![]).0;
     assert!(!closed.shows("Has cheats"));
 
-    let refresh = closed.action(Role::Button, "Refresh library", Action::Focus);
+    let refresh = closed.action(
+        Role::Button,
+        "Refresh library and clear the search",
+        Action::Focus,
+    );
     shelf.frame(vec![refresh]);
     let first = shelf.frame(key(Key::Tab, Modifiers::NONE).into()).0;
     assert_eq!(

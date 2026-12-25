@@ -3,10 +3,10 @@
 //! strobes, ports, the expander and the input pins.
 //!
 //! [`crate::Mcs48::cycle`] calls these methods during the machine cycle in
-//! which the real part drives the corresponding strobe. The position of
-//! each strobe inside the cycle is a board constant (U-4203).
-
-use top_state::Pod;
+//! which the real part drives the corresponding strobe. The crate
+//! constants [`crate::SAMPLE_STATES`] and [`crate::EXTERNAL_STATES`], and
+//! the `states` arguments, give the position inside the cycle in states of
+//! three oscillator periods (note 13).
 
 /// Why a program byte is read.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -51,22 +51,21 @@ pub enum ExpanderOp {
 }
 
 /// Levels of the input pins during one machine cycle.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Inputs {
     /// Level of T0.
-    #[id(1)]
     pub t0: bool,
     /// Level of T1.
-    #[id(2)]
     pub t1: bool,
     /// `INT` is asserted (the pin is low).
-    #[id(3)]
     pub int_low: bool,
 }
 
 /// Everything outside the part.
 pub trait Bus {
-    /// Returns the pin levels for the machine cycle that is starting.
+    /// Returns the pin levels for the machine cycle that is starting, as
+    /// they are after [`crate::SAMPLE_STATES`] states. In the second cycle
+    /// of `MOVX` and of an expander access this call follows the access.
     fn inputs(&mut self) -> Inputs;
 
     /// Reads one program byte at a 12-bit address.
@@ -88,15 +87,15 @@ pub trait Bus {
     fn read_bus(&mut self) -> u8;
 
     /// `OUTL BUS,A`, `ANL BUS,#n`, `ORL BUS,#n`: the `BUS` latch changes
-    /// and `WR` strobes.
-    fn write_bus(&mut self, data: u8);
+    /// and `WR` strobes, `states` states into the cycle.
+    fn write_bus(&mut self, data: u8, states: u8);
 
     /// Returns the level outside the port pins, all ones where nothing
     /// pulls a line low. The processor ANDs it with its latch.
     fn read_port(&mut self, port: Port) -> u8;
 
-    /// The latch of a port changed.
-    fn write_port(&mut self, port: Port, latch: u8);
+    /// The latch of a port changed, `states` states into the cycle.
+    fn write_port(&mut self, port: Port, latch: u8, states: u8);
 
     /// One access to an 8243 expander port (4 to 7) with a 4-bit value.
     /// Returns the nibble read for [`ExpanderOp::Read`]; the result is

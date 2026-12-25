@@ -449,14 +449,14 @@ fn the_band_follows_the_learned_slowdown_and_leaving_requires_a_continuous_hold(
         .expect("the default hold is longer than one test tick");
     // The one-second speed alone never moves the band (issue #230).
     audio.observe_speed(tick, Some(0.5), false, &PcmQueue::default());
-    assert_eq!(audio.status().band, Dynamic);
+    assert_eq!(audio.band, Dynamic);
     audio.band = PitchChanging;
     let mut time = tick;
     let mut check = |slowdown: f64, advance, expected| {
         time += advance;
         audio.slowdown = slowdown;
         audio.observe_speed(time, Some(1.0), false, &PcmQueue::default());
-        assert_eq!(audio.status().band, expected, "{time:?}, {slowdown}");
+        assert_eq!(audio.band, expected, "{time:?}, {slowdown}");
     };
     check(0.25, tick, PitchChanging);
     check(QUIET_SLOWDOWN, tick, PitchChanging);
@@ -468,6 +468,39 @@ fn the_band_follows_the_learned_slowdown_and_leaving_requires_a_continuous_hold(
     check(REFOLLOW * 0.75, almost, Recovering);
     check(REFOLLOW * 0.75, tick, Dynamic);
     assert!(audio.slowdown <= 0.0);
+}
+
+#[test]
+fn the_status_reports_the_pitch_that_can_be_heard_and_not_the_law() {
+    use AudioBand::{Dynamic, PitchChanging, Recovering};
+    let settings = AudioConfig::default();
+    let mut audio = Audio::new(
+        Box::<NullAudioDevice>::default(),
+        settings,
+        AudioFamily::Sega8Bit,
+    );
+    audio.discontinuity(false);
+    let mut at = |time: u64, band, stretch: f64, expected| {
+        audio.band = band;
+        audio.clock = Duration::from_millis(time);
+        audio.note_pitch(1.0 / (1.0 + stretch));
+        assert_eq!(audio.status().band, expected, "{time} ms, {stretch}");
+    };
+    // The law is at work, and what it does cannot be heard.
+    at(0, PitchChanging, 0.002, Dynamic);
+    // The most that fill control may do alone, in both directions.
+    at(1, PitchChanging, MAX_CORRECTION, Dynamic);
+    at(2, Dynamic, -MAX_CORRECTION, Dynamic);
+    // Past it the report starts with the field.
+    at(3, PitchChanging, 0.0051, PitchChanging);
+    // Between the two limits it goes on.
+    at(400, PitchChanging, 0.004, PitchChanging);
+    at(500, Dynamic, 0.002, Recovering);
+    // The hold starts again after a field above the lower limit.
+    at(600, PitchChanging, 0.0035, PitchChanging);
+    at(700, Recovering, 0.001, Recovering);
+    at(949, Recovering, 0.001, Recovering);
+    at(950, Recovering, 0.001, Dynamic);
 }
 
 /// Frames per device pull to try.
@@ -562,6 +595,44 @@ fn uneven_fields_at_full_speed_never_move_the_band_or_drop_audio() {
         assert!(lowest < play.audio.config.dynamic_threshold, "{lowest}");
         let status = play.audio.status();
         assert_eq!(play.band_changes, 0, "{pull}");
+        assert_eq!((status.dropped, status.underruns), (0, 0), "{pull}");
+    }
+}
+
+/// A 60.0988 Hz console on a 60 Hz display runs at 99.84 % for good. Fill
+/// control covers that alone.
+#[test]
+fn a_console_locked_to_a_slower_display_keeps_its_pitch() {
+    const PER_FIELD: f64 = 48_000.0 / 60.098_8;
+    const REFRESH: Duration = Duration::from_nanos(16_666_667);
+    let samples = vec![[4000, -3000]; 801];
+    for pull in PULL_SIZES {
+        let mut play = Loop::new(pull);
+        let mut produced = 0;
+        for field in 1..=60 * 60_u32 {
+            // The field is ready 7.8 ms after the refresh.
+            play.now = REFRESH * field + ms(78);
+            let mut end = produced;
+            while f64::from(end) < PER_FIELD * f64::from(field) {
+                end += 1;
+            }
+            play.pcm = pcm(
+                SOURCE_RATE,
+                &samples[..usize::try_from(end - produced).unwrap()],
+            );
+            produced = end;
+            let period = Duration::from_secs(1) * pull / RATE.get();
+            while period * (play.pulls + 1) <= play.now {
+                play.output.pull(&mut play.pull);
+                play.pulls += 1;
+            }
+            play.audio
+                .observe_speed(play.now, Some(60.0 / 60.098_8), false, &play.pcm);
+            play.audio.submit(Some(60.0 / 60.098_8), &play.pcm);
+            let status = play.audio.status();
+            assert_eq!(status.band, AudioBand::Dynamic, "{pull}, field {field}");
+        }
+        let status = play.audio.status();
         assert_eq!((status.dropped, status.underruns), (0, 0), "{pull}");
     }
 }
@@ -703,6 +774,44 @@ fn a_warm_machine_that_drops_to_half_speed_is_followed_within_a_few_fields() {
     }
 }
 
+/// A machine that is slow from its first field has only the priming target in
+/// the queue. Half speed plays that out in exactly three fields.
+#[test]
+fn a_machine_that_starts_slow_is_followed_from_the_end_of_priming() {
+    // Without the slow start of rule 4 a model of this loop gives one or two
+    // shortages in 6 of these 24 cases.
+    for pull in PULL_SIZES {
+        for cost in [185, 197, 208, 222, 250, 292, 334, 417] {
+            let mut play = Loop::new(pull);
+            for _ in 0..300 {
+                play.field(ms(cost));
+            }
+            let status = play.audio.status();
+            assert_eq!(status.band, AudioBand::PitchChanging, "{pull}, {cost}");
+            assert_eq!((status.dropped, status.underruns), (0, 0), "{pull}, {cost}");
+        }
+    }
+}
+
+#[test]
+fn late_fields_while_priming_do_not_count_as_a_slow_start() {
+    for pull in PULL_SIZES {
+        // Every field but one is late, on a machine that then holds full speed.
+        // The first field only sets the origin of the intervals.
+        for on_time in 1..5 {
+            let mut play = Loop::new(pull);
+            for field in 0..5 {
+                play.field(ms(if field == on_time { 110 } else { 200 }));
+                assert!(play.audio.slowdown < 0.1, "{pull}, {on_time}");
+            }
+            for _ in 0..120 {
+                play.field(ms(110));
+            }
+            assert_eq!(play.audio.band, AudioBand::Dynamic, "{pull}, {on_time}");
+        }
+    }
+}
+
 /// Costs shaped like the report behind issue #230: a machine that wanders
 /// between 97 and 101 % of real time, with uneven fields and one long field
 /// in 41.
@@ -804,6 +913,24 @@ fn a_shortage_is_one_faded_gap_until_the_queue_refills() {
     assert!(ring.writer().push([3000, -3000]));
     device.pull(&mut heard[..1]);
     assert!(heard[0][0] > 0);
+}
+
+/// Single steps submit their field without an observation, and the device
+/// runs the queue dry between them. That is not a slow machine.
+#[test]
+fn single_steps_do_not_teach_a_slowdown() {
+    let (mut audio, mut output) = with_target(RATE, AudioBufferTarget::Ms60, 256);
+    let field = pcm(SOURCE_RATE, &[[4000, -3000]; 800]);
+    let mut heard = [[0; 2]; 256];
+    for step in 0..40 {
+        audio.submit(None, &field);
+        for _ in 0..16 {
+            output.pull(&mut heard);
+        }
+        assert_eq!(audio.band, AudioBand::Dynamic, "{step}");
+        assert!(audio.slowdown <= 0.0, "{step}");
+    }
+    assert!(audio.status().underruns > 0);
 }
 
 #[test]

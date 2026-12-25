@@ -212,6 +212,7 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
         let mut out = RouterOutput::default();
         self.pad_router.reset_neutral(&mut out);
         self.apply_pad_output(out);
+        self.controls.release_triggers();
     }
 
     /// Every connected controller, for the Controls tab's player cards

@@ -13,7 +13,12 @@ use top_content::{
 use top_core::a8::{Boot, PowerOnError, RomImages};
 use top_session::a8::{A8Boot, A8FirmwareOrigin, A8Seed, A8Session};
 
+mod desktop;
+mod symbols;
 mod tools;
+
+pub use desktop::{BOOT_HOLD_FIELDS, Setup, Start, boot_desktop};
+pub use symbols::Sidecars;
 
 pub use firmware::{FirmwareError, Images, Role};
 pub use tools::{FrameDigest, Options, ToolLaunchError, parse_cli, run_fields};
@@ -37,6 +42,8 @@ pub enum LaunchError {
     Cartridge(AtariResolveError),
     WrongCartridgeFamily,
     Machine(PowerOnError),
+    /// The console refused one of the desktop's power-on reports.
+    PowerOnInput(top_host_api::EventError),
 }
 
 impl std::fmt::Display for LaunchError {
@@ -61,6 +68,9 @@ impl std::fmt::Display for LaunchError {
             Self::WrongCartridgeFamily => out.write_str("cartridge does not belong to Atari XEGS"),
             Self::Machine(PowerOnError::Launch(error)) => std::fmt::Display::fmt(error, out),
             Self::Machine(error) => write!(out, "could not power on the Atari XEGS: {error:?}"),
+            Self::PowerOnInput(error) => {
+                write!(out, "could not power on the Atari XEGS: {error:?}")
+            }
         }
     }
 }
@@ -184,6 +194,15 @@ pub fn boot_with_firmware(
     cartridge: Option<Cartridge<'_>>,
     instance: NonZeroU64,
 ) -> Result<A8Session, LaunchError> {
+    let (mapped, origin) = stock_firmware(boot, images)?;
+    boot_resolved(boot, mapped, origin, cartridge, instance)
+}
+
+/// Verify stock bytes and record where each mapped image came from.
+fn stock_firmware(
+    boot: A8Boot,
+    images: Images<'_>,
+) -> Result<(firmware::MappedFirmware<'_>, A8FirmwareOrigin), LaunchError> {
     let choice = match boot.config.boot {
         Boot::BasicOff => firmware::Boot::Normal,
         Boot::Basic => firmware::Boot::Basic,
@@ -204,7 +223,7 @@ pub fn boot_with_firmware(
             source(images.built_in_game, mapped.built_in_game),
         ],
     };
-    boot_resolved(boot, mapped, origin, cartridge, instance)
+    Ok((mapped, origin))
 }
 
 fn boot_resolved(
@@ -215,6 +234,16 @@ fn boot_resolved(
     instance: NonZeroU64,
 ) -> Result<A8Session, LaunchError> {
     let cart = cartridge.map(resolve_cartridge).transpose()?;
+    boot_identified(boot, mapped, origin, cart.as_ref(), instance)
+}
+
+fn boot_identified(
+    boot: A8Boot,
+    mapped: firmware::MappedFirmware<'_>,
+    origin: A8FirmwareOrigin,
+    cart: Option<&top_core::cartridge::a8::Resolution<'_>>,
+    instance: NonZeroU64,
+) -> Result<A8Session, LaunchError> {
     A8Session::boot(
         boot,
         RomImages {
@@ -223,7 +252,7 @@ fn boot_resolved(
             game: mapped.built_in_game.map(Into::into),
         },
         origin,
-        cart.as_ref(),
+        cart,
         instance,
     )
     .map_err(LaunchError::Machine)

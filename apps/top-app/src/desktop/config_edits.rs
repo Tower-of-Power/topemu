@@ -360,6 +360,7 @@ fn playback_settings_and_rewind_controller_survive_reopening_the_file() {
     app.settings_edits(vec![
         SettingsEdit::RewindEnabled(false),
         SettingsEdit::RewindSeconds(120),
+        SettingsEdit::RewindMemory(1024),
         SettingsEdit::FastForwardSpeed(Some(8)),
     ]);
     let control = Control::Gamepad(0, top_runtime::input::Button::R);
@@ -368,8 +369,9 @@ fn playback_settings_and_rewind_controller_survive_reopening_the_file() {
     assert_eq!(
         super::playback::config(&reopened.settings),
         top_runtime::PlaybackConfig {
-            rewind_enabled: false,
+            rewind_enabled: Some(false),
             rewind_seconds: 120,
+            rewind_bytes: 1024 << 20,
             fast_forward_speed: top_runtime::FastForwardSpeed::Octuple,
         }
     );

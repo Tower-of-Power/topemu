@@ -1,7 +1,26 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari Lynx desktop launch, firmware validation, geometry encoding,
-//! presentation controls, and separate save filename helpers
-//! (ADR-0027 §§6.2, 9.1, 10, 11.1–11.2).
+//! presentation controls, separate save filename helpers, and movie manifest
+//! recipe helpers (ADR-0027 §§6.2, 9.1, 10, 11.1–11.2; ADR-0042 §2.4).
+//!
+//! Manifest keys are part of the movie format once written and must stay stable:
+//!
+//! | Part | Content |
+//! | --- | --- |
+//! | `media` `cartridge` | SHA-256 and byte length of the resolved cartridge payload |
+//! | `firmware` `boot` | SHA-256 and byte length (`512`) of the boot ROM when booted with one; absent for BLL direct load |
+//! | `durable` `eeprom` | initial Microwire `.e2p` EEPROM bytes when supplied at boot |
+//! | `durable` `nvram` | initial Bank-1 / `LNX2` persistent RAM bytes when supplied at boot |
+//! | `boot` `model` | 1 byte: `0` Lynx I, `1` Lynx II |
+//! | `boot` `format` | 1 byte: `0` `lnx`, `1` `lnx2`, `2` `lyx`, `3` `bll` |
+//! | `boot` `stock_boot` | 1 byte: `0` synthetic or BLL, `1` verified stock boot ROM |
+//! | `boot` `bll_direct_load` | 1 byte: `0` strict, `1` `HACK-0029` enabled |
+//! | `boot` `eeprom` | 1 byte: `0` none, otherwise `chip.lnx_code() \| org.lnx_code()` |
+//! | `boot` `nvram_blank_fill` | 1 byte: `$00` legacy or `$FF` `LNX2` |
+//! | `boot` `geometry` | 36 bytes: four banks of `[kind: u8, page_size: u16 BE, blocks: u16 BE, rom_offset: u32 BE]` |
+//! | `boot` `seed` | 8 bytes: big-endian power-on seed (`u64`) |
+//! | `boot` `bll_load` | optional 4 bytes: big-endian `load_addr: u16`, `payload_len: u16` for BLL direct load |
+//! | `boot` `link_anchor` | optional 1 byte: `LynxSeat as u8` on console 0 of a fused `ComLynx` seat |
 
 use std::{
     fmt::{self, Write as _},
@@ -11,6 +30,7 @@ use std::{
 };
 
 use sha1::{Digest, Sha1};
+use sha2::Sha256;
 use top_content::{
     firmware::{Folder, Slot, images},
     lynx::{
@@ -19,13 +39,22 @@ use top_content::{
     },
 };
 pub use top_core::lynx::LynxModel;
-use top_core::lynx::{LynxBoot, LynxConfig};
+use top_core::{
+    cartridge::lynx::{EepromChip, EepromOrg, Format, ResolveError},
+    lynx::{LynxBoot, LynxConfig},
+};
 use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue};
 pub use top_session::LynxPresentation;
 use top_session::{
-    LynxInitialSaves, LynxLaunchError, LynxLinkLaunchError, LynxLinkSeatBoot, LynxLinkSession,
-    LynxSaveStore, LynxSeat, LynxSession, lynx_link_save_filename, lynx_seat_label,
+    LYNX_FRAME_CUT, LynxInitialSaves, LynxLaunchError, LynxLinkLaunchError, LynxLinkSeatBoot,
+    LynxLinkSession, LynxManifestData, LynxSaveStore, LynxSeat, LynxSession,
+    lynx_link_save_filename, lynx_seat_label,
 };
+use top_workbench::{
+    BenchMovie, Console, DigestScheme, DurableImage, Manifest, Medium, ReplayLaw, SeatManifest,
+};
+
+use crate::movie::{self, BadManifest, Mismatch};
 
 /// Hardware model choice (`auto`, `lynx1`, `lynx2`).
 pub const LYNX_MODEL_KEY: &str = "lynx.model";
@@ -323,6 +352,544 @@ pub fn boot_link_session(
     }
     let _ = session.set_audio_focus(focus);
     Ok(session)
+}
+
+/// Names in the manifest of an Atari Lynx. They are part of the movie format.
+pub const CARTRIDGE: &str = "cartridge";
+pub const BOOT: &str = "boot";
+pub const EEPROM: &str = "eeprom";
+pub const NVRAM: &str = "nvram";
+pub const MODEL: &str = "model";
+pub const FORMAT: &str = "format";
+pub const STOCK_BOOT: &str = "stock_boot";
+pub const BLL_DIRECT_LOAD: &str = "bll_direct_load";
+pub const EEPROM_CODE: &str = "eeprom";
+pub const NVRAM_BLANK_FILL: &str = "nvram_blank_fill";
+pub const GEOMETRY: &str = "geometry";
+pub const SEED: &str = "seed";
+pub const BLL_LOAD: &str = "bll_load";
+pub const LINK_ANCHOR: &str = "link_anchor";
+
+/// The files the host found for one Atari Lynx console in a movie.
+#[derive(Clone, Copy, Default)]
+pub struct LynxMedia<'a> {
+    /// The cartridge image (`.lnx`, `LNX2`, `.lyx`, or BLL `.o`).
+    pub cartridge: &'a [u8],
+    /// The 512-byte boot ROM image, when the movie names one under `firmware`.
+    pub boot: Option<&'a [u8]>,
+}
+
+#[derive(Debug)]
+pub enum ReplayLaunchError {
+    /// The row does not describe a launchable Atari Lynx seat.
+    Unsupported,
+    /// Cartridge resolution failed against the manifest recipe.
+    Cartridge(ResolveError),
+    /// Standalone console launch failed.
+    Launch(LynxLaunchError),
+    /// Fused `ComLynx` launch failed.
+    LinkLaunch(LynxLinkLaunchError),
+    /// The manifest disagrees with itself.
+    Manifest(BadManifest),
+    /// The console was built and is not the movie's.
+    Mismatch(Mismatch),
+}
+
+impl fmt::Display for ReplayLaunchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unsupported => f.write_str("the movie is not of an Atari Lynx"),
+            Self::Cartridge(error) => write!(f, "Atari Lynx cartridge: {error}"),
+            Self::Launch(error) => f.write_str(&format_launch_error(error)),
+            Self::LinkLaunch(error) => f.write_str(&format_link_launch_error(error)),
+            Self::Manifest(error) => error.fmt(f),
+            Self::Mismatch(mismatch) => mismatch.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for ReplayLaunchError {}
+
+pub(crate) fn replay_law(session: &LynxSession) -> ReplayLaw {
+    ReplayLaw {
+        core: "lynx".into(),
+        profile: "exact".into(),
+        epoch: session.behaviour_epoch(),
+        schema: session.schema_digest(),
+        field_cut: LYNX_FRAME_CUT,
+    }
+}
+
+pub(crate) fn link_replay_law(link: &LynxLinkSession) -> ReplayLaw {
+    ReplayLaw {
+        core: "lynx-link".into(),
+        profile: "exact".into(),
+        epoch: link.behaviour_epoch(),
+        schema: link.schema_digest(),
+        field_cut: LYNX_FRAME_CUT,
+    }
+}
+
+pub(crate) fn console_row(data: &LynxManifestData, ports: Vec<u32>, anchor: Option<u8>) -> Console {
+    let media = vec![Medium {
+        role: CARTRIDGE.into(),
+        scheme: DigestScheme::Sha256,
+        digest: data.payload_sha256,
+        size: data.payload_len,
+    }];
+    let firmware = data
+        .boot_rom_sha256
+        .map(|digest| Medium {
+            role: BOOT.into(),
+            scheme: DigestScheme::Sha256,
+            digest,
+            size: BOOT_ROM_LEN,
+        })
+        .into_iter()
+        .collect();
+    let mut durable = Vec::new();
+    if let Some(bytes) = &data.initial_eeprom {
+        durable.push(DurableImage {
+            role: EEPROM.into(),
+            sha256: Sha256::digest(bytes).into(),
+            bytes: bytes.clone(),
+        });
+    }
+    if let Some(bytes) = &data.initial_nvram {
+        durable.push(DurableImage {
+            role: NVRAM.into(),
+            sha256: Sha256::digest(bytes).into(),
+            bytes: bytes.clone(),
+        });
+    }
+    let mut boot = vec![
+        (MODEL.into(), vec![data.config.model as u8]),
+        (FORMAT.into(), vec![encode_format(data.format)]),
+        (STOCK_BOOT.into(), vec![u8::from(data.stock_boot)]),
+        (
+            BLL_DIRECT_LOAD.into(),
+            vec![u8::from(data.config.bll_direct_load)],
+        ),
+        (EEPROM_CODE.into(), vec![encode_eeprom(data.eeprom)]),
+        (NVRAM_BLANK_FILL.into(), vec![data.nvram_blank_fill]),
+        (
+            GEOMETRY.into(),
+            encode_geometry_boot(data.geometry, data.rom_offsets),
+        ),
+        (SEED.into(), data.config.seed.to_be_bytes().to_vec()),
+    ];
+    if let Some((load_addr, payload_len)) = data.bll_load {
+        let mut bll = Vec::with_capacity(4);
+        bll.extend_from_slice(&load_addr.to_be_bytes());
+        bll.extend_from_slice(&payload_len.to_be_bytes());
+        boot.push((BLL_LOAD.into(), bll));
+    }
+    if let Some(anchor) = anchor {
+        boot.push((LINK_ANCHOR.into(), vec![anchor]));
+    }
+    Console {
+        name: "lynx".into(),
+        media,
+        firmware,
+        durable,
+        boot,
+        ports,
+    }
+}
+
+pub(crate) fn link_manifest_consoles(link: &LynxLinkSession) -> Vec<Console> {
+    let anchor = link.anchor() as u8;
+    LynxSeat::ALL
+        .into_iter()
+        .take(link.seat_count())
+        .enumerate()
+        .filter_map(|(index, seat)| {
+            let data = link.seat_manifest_data(seat)?;
+            let port = u32::try_from(index).ok()?;
+            Some(console_row(
+                data,
+                vec![port],
+                (index == 0).then_some(anchor),
+            ))
+        })
+        .collect()
+}
+
+const fn encode_format(format: Format) -> u8 {
+    match format {
+        Format::Lnx => 0,
+        Format::Lnx2 => 1,
+        Format::Lyx => 2,
+        Format::Bll => 3,
+    }
+}
+
+const fn decode_format(byte: u8) -> Option<Format> {
+    match byte {
+        0 => Some(Format::Lnx),
+        1 => Some(Format::Lnx2),
+        2 => Some(Format::Lyx),
+        3 => Some(Format::Bll),
+        _ => None,
+    }
+}
+
+const fn encode_eeprom(eeprom: Eeprom) -> u8 {
+    match eeprom {
+        Eeprom::None => 0,
+        Eeprom::Microwire(chip, org) => chip.lnx_code() | org.lnx_code(),
+    }
+}
+
+const fn decode_eeprom(byte: u8) -> Option<Eeprom> {
+    if byte == 0 {
+        return Some(Eeprom::None);
+    }
+    let org = if byte & 0x80 != 0 {
+        EepromOrg::X8
+    } else {
+        EepromOrg::X16
+    };
+    let chip = match byte & 0x7f {
+        1 => EepromChip::C46,
+        2 => EepromChip::C56,
+        3 => EepromChip::C66,
+        4 => EepromChip::C76,
+        5 => EepromChip::C86,
+        _ => return None,
+    };
+    Some(Eeprom::Microwire(chip, org))
+}
+
+const fn encode_bank_kind(kind: BankKind) -> u8 {
+    match kind {
+        BankKind::Unused => 0,
+        BankKind::Rom => 1,
+        BankKind::Ram => 2,
+        BankKind::PersistentRam => 3,
+    }
+}
+
+const fn decode_bank_kind(byte: u8) -> Option<BankKind> {
+    match byte {
+        0 => Some(BankKind::Unused),
+        1 => Some(BankKind::Rom),
+        2 => Some(BankKind::Ram),
+        3 => Some(BankKind::PersistentRam),
+        _ => None,
+    }
+}
+
+fn encode_geometry_boot(geometry: Geometry, rom_offsets: [usize; 4]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(36);
+    for (bank, offset) in geometry.banks.into_iter().zip(rom_offsets) {
+        out.push(encode_bank_kind(bank.kind));
+        out.extend_from_slice(&bank.page_size.to_be_bytes());
+        out.extend_from_slice(&bank.blocks.to_be_bytes());
+        let offset = u32::try_from(offset).unwrap_or(u32::MAX);
+        out.extend_from_slice(&offset.to_be_bytes());
+    }
+    out
+}
+
+fn decode_geometry_boot(bytes: &[u8]) -> Option<Geometry> {
+    if bytes.len() != 36 {
+        return None;
+    }
+    let mut banks = [Bank::default(); 4];
+    for (slot, chunk) in banks.iter_mut().zip(bytes.chunks_exact(9)) {
+        let kind = decode_bank_kind(chunk[0])?;
+        let page_size = u16::from_be_bytes([chunk[1], chunk[2]]);
+        let blocks = u16::from_be_bytes([chunk[3], chunk[4]]);
+        *slot = Bank {
+            kind,
+            blocks,
+            page_size,
+        };
+    }
+    Some(Geometry { banks })
+}
+
+struct ConsoleRecipe<'a> {
+    format: Format,
+    geometry: Geometry,
+    eeprom: Eeprom,
+    config: LynxConfig,
+    boot: Option<LynxBoot>,
+    eeprom_save: Option<&'a [u8]>,
+    nvram_save: Option<&'a [u8]>,
+    cart_digest: [u8; 32],
+    cart_size: u64,
+}
+
+fn boot_value<'a>(console: &'a Console, key: &str) -> Option<&'a [u8]> {
+    console
+        .boot
+        .iter()
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value.as_slice())
+}
+
+fn boot_byte(console: &Console, key: &str) -> Option<u8> {
+    let [byte] = *boot_value(console, key)? else {
+        return None;
+    };
+    Some(byte)
+}
+
+fn parse_console_recipe<'a>(
+    console: &'a Console,
+    media: LynxMedia<'_>,
+) -> Result<ConsoleRecipe<'a>, ReplayLaunchError> {
+    if console.name != "lynx" {
+        return Err(ReplayLaunchError::Unsupported);
+    }
+    let [cart_medium] = &console.media[..] else {
+        return Err(ReplayLaunchError::Unsupported);
+    };
+    if cart_medium.role != CARTRIDGE || cart_medium.scheme != DigestScheme::Sha256 {
+        return Err(ReplayLaunchError::Unsupported);
+    }
+    let model = match boot_byte(console, MODEL) {
+        Some(0) => LynxModel::LynxI,
+        Some(1) => LynxModel::LynxII,
+        _ => return Err(ReplayLaunchError::Unsupported),
+    };
+    let format = boot_byte(console, FORMAT)
+        .and_then(decode_format)
+        .ok_or(ReplayLaunchError::Unsupported)?;
+    let stock_boot = match boot_byte(console, STOCK_BOOT) {
+        Some(0) => false,
+        Some(1) => true,
+        _ => return Err(ReplayLaunchError::Unsupported),
+    };
+    let bll_direct_load = match boot_byte(console, BLL_DIRECT_LOAD) {
+        Some(0) => false,
+        Some(1) => true,
+        _ => return Err(ReplayLaunchError::Unsupported),
+    };
+    let eeprom = boot_byte(console, EEPROM_CODE)
+        .and_then(decode_eeprom)
+        .ok_or(ReplayLaunchError::Unsupported)?;
+    let geometry = boot_value(console, GEOMETRY)
+        .and_then(decode_geometry_boot)
+        .ok_or(ReplayLaunchError::Unsupported)?;
+    let seed = boot_value(console, SEED)
+        .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok())
+        .map(u64::from_be_bytes)
+        .ok_or(ReplayLaunchError::Unsupported)?;
+    let boot = match &console.firmware[..] {
+        [] => None,
+        [fw] if fw.role == BOOT && fw.scheme == DigestScheme::Sha256 && fw.size == BOOT_ROM_LEN => {
+            let bytes = media
+                .boot
+                .ok_or_else(|| ReplayLaunchError::Mismatch(Mismatch::Firmware(BOOT.into())))?;
+            let fixed: [u8; 512] = bytes
+                .try_into()
+                .map_err(|_| ReplayLaunchError::Mismatch(Mismatch::Firmware(BOOT.into())))?;
+            if <[u8; 32]>::from(Sha256::digest(fixed)) != fw.digest {
+                return Err(ReplayLaunchError::Mismatch(Mismatch::Firmware(BOOT.into())));
+            }
+            if stock_boot {
+                Some(
+                    LynxBoot::from_slot(Some(&fixed)).map_err(|_| {
+                        ReplayLaunchError::Mismatch(Mismatch::Firmware(BOOT.into()))
+                    })?,
+                )
+            } else {
+                Some(LynxBoot::synthetic(fixed))
+            }
+        }
+        _ => return Err(ReplayLaunchError::Unsupported),
+    };
+    let mut eeprom_save = None;
+    let mut nvram_save = None;
+    for image in &console.durable {
+        match image.role.as_str() {
+            EEPROM if eeprom_save.is_none() => eeprom_save = Some(image.bytes.as_slice()),
+            NVRAM if nvram_save.is_none() => nvram_save = Some(image.bytes.as_slice()),
+            _ => return Err(ReplayLaunchError::Unsupported),
+        }
+    }
+    Ok(ConsoleRecipe {
+        format,
+        geometry,
+        eeprom,
+        config: LynxConfig {
+            model,
+            seed,
+            bll_direct_load,
+        },
+        boot,
+        eeprom_save,
+        nvram_save,
+        cart_digest: cart_medium.digest,
+        cart_size: cart_medium.size,
+    })
+}
+
+fn resolve_recipe<'a>(
+    recipe: &ConsoleRecipe<'_>,
+    cartridge: &'a [u8],
+) -> Result<Resolved<'a>, ReplayLaunchError> {
+    let model = match recipe.config.model {
+        LynxModel::LynxI => Model::LynxI,
+        LynxModel::LynxII => Model::LynxII,
+    };
+    let resolved = resolve(
+        cartridge,
+        ResolveOptions {
+            format: Some(recipe.format),
+            geometry: Some(recipe.geometry),
+            eeprom: Some(recipe.eeprom),
+            model: Some(model),
+            ..ResolveOptions::default()
+        },
+    )
+    .map_err(ReplayLaunchError::Cartridge)?;
+    if resolved.payload_sha256() != recipe.cart_digest
+        || resolved.payload().len() as u64 != recipe.cart_size
+    {
+        return Err(ReplayLaunchError::Mismatch(Mismatch::Medium(
+            CARTRIDGE.into(),
+        )));
+    }
+    Ok(resolved)
+}
+
+/// Power on the standalone Atari Lynx console that `movie` was made on, once
+/// its manifest agrees with itself. See [`from_manifest`].
+///
+/// # Errors
+/// Refuses a movie without a manifest or of several seats, a damaged manifest,
+/// and whatever [`from_manifest`] refuses.
+pub fn from_movie(
+    movie: &BenchMovie,
+    media: LynxMedia<'_>,
+    presentation: Option<LynxPresentation>,
+) -> Result<LynxSession, ReplayLaunchError> {
+    let Manifest::Bound { seats, .. } = &movie.manifest else {
+        return Err(ReplayLaunchError::Unsupported);
+    };
+    let [row] = &seats[..] else {
+        return Err(ReplayLaunchError::Unsupported);
+    };
+    movie::check_digests(&movie.manifest).map_err(ReplayLaunchError::Manifest)?;
+    from_manifest(row, media, presentation)
+}
+
+/// Power on the standalone Atari Lynx console that `row` describes.
+///
+/// The caller has checked the row with [`movie::check_digests`].
+///
+/// # Errors
+/// Refuses a row of another shape, content that the loader refuses, and a
+/// console that is not the movie's in the end, naming the first difference.
+pub fn from_manifest(
+    row: &SeatManifest,
+    media: LynxMedia<'_>,
+    presentation: Option<LynxPresentation>,
+) -> Result<LynxSession, ReplayLaunchError> {
+    let [console] = &row.consoles[..] else {
+        return Err(ReplayLaunchError::Unsupported);
+    };
+    let recipe = parse_console_recipe(console, media)?;
+    let resolved = resolve_recipe(&recipe, media.cartridge)?;
+    let initial = LynxInitialSaves {
+        eeprom: recipe.eeprom_save,
+        nvram: recipe.nvram_save,
+    };
+    let mut session = LynxSession::boot(
+        &resolved,
+        recipe.config,
+        recipe.boot,
+        initial,
+        None,
+        NonZeroU64::MIN,
+    )
+    .map_err(ReplayLaunchError::Launch)?;
+    if let Some(presentation) = presentation {
+        session.set_presentation(presentation);
+    }
+    let live = movie::seat_manifest(&mut session, &row.system, &[])
+        .ok_or(ReplayLaunchError::Unsupported)?;
+    movie::compare(row, &live).map_err(ReplayLaunchError::Mismatch)?;
+    Ok(session)
+}
+
+/// Power on the fused `ComLynx` session that `movie` was made on, once its
+/// manifest agrees with itself. See [`from_link_manifest`].
+///
+/// # Errors
+/// Refuses a movie without a manifest, a damaged manifest, and whatever
+/// [`from_link_manifest`] refuses.
+pub fn from_link_movie(
+    movie: &BenchMovie,
+    media: &[LynxMedia<'_>],
+) -> Result<LynxLinkSession, ReplayLaunchError> {
+    let Manifest::Bound { seats, .. } = &movie.manifest else {
+        return Err(ReplayLaunchError::Unsupported);
+    };
+    let [row] = &seats[..] else {
+        return Err(ReplayLaunchError::Unsupported);
+    };
+    movie::check_digests(&movie.manifest).map_err(ReplayLaunchError::Manifest)?;
+    from_link_manifest(row, media)
+}
+
+/// Power on the fused `ComLynx` session that `row` describes (`2..=8` consoles).
+///
+/// The caller has checked the row with [`movie::check_digests`].
+///
+/// # Errors
+/// Refuses a row of another shape, mismatched media count/digests, invalid
+/// ports/anchor, or a session that is not the movie's in the end.
+pub fn from_link_manifest(
+    row: &SeatManifest,
+    media: &[LynxMedia<'_>],
+) -> Result<LynxLinkSession, ReplayLaunchError> {
+    let count = row.consoles.len();
+    if !(2..=LynxSeat::ALL.len()).contains(&count) || media.len() != count {
+        return Err(ReplayLaunchError::Unsupported);
+    }
+    let anchor = boot_byte(&row.consoles[0], LINK_ANCHOR)
+        .and_then(|index| LynxSeat::ALL.get(usize::from(index)).copied())
+        .filter(|seat| seat.index() < count)
+        .ok_or(ReplayLaunchError::Unsupported)?;
+    let mut recipes = Vec::with_capacity(count);
+    let mut resolved = Vec::with_capacity(count);
+    for (index, (console, &seat_media)) in row.consoles.iter().zip(media).enumerate() {
+        let port = u32::try_from(index).map_err(|_| ReplayLaunchError::Unsupported)?;
+        if console.ports != [port] {
+            return Err(ReplayLaunchError::Unsupported);
+        }
+        let recipe = parse_console_recipe(console, seat_media)?;
+        let cart = resolve_recipe(&recipe, seat_media.cartridge)?;
+        recipes.push(recipe);
+        resolved.push(cart);
+    }
+    let boots: Vec<_> = recipes
+        .into_iter()
+        .zip(&resolved)
+        .zip(media)
+        .map(|((recipe, cart), seat_media)| LynxLinkSeatBoot {
+            cart,
+            image_sha256: Sha256::digest(seat_media.cartridge).into(),
+            config: recipe.config,
+            boot: recipe.boot,
+            initial: LynxInitialSaves {
+                eeprom: recipe.eeprom_save,
+                nvram: recipe.nvram_save,
+            },
+        })
+        .collect();
+    let link = LynxLinkSession::boot(boots, anchor, None, NonZeroU64::MIN)
+        .map_err(ReplayLaunchError::LinkLaunch)?;
+    let mut wrapped = crate::session::linked_lynx(link);
+    let live = movie::seat_manifest(&mut wrapped, &row.system, &[])
+        .ok_or(ReplayLaunchError::Unsupported)?;
+    movie::compare(row, &live).map_err(ReplayLaunchError::Mismatch)?;
+    Ok(wrapped.into_link())
 }
 
 fn format_link_launch_error(error: &LynxLinkLaunchError) -> String {
@@ -723,5 +1290,115 @@ mod tests {
                 LYNX_BACKLIGHT_KEY,
             ]
         );
+    }
+
+    fn bll_image() -> Vec<u8> {
+        let code = [0x80u8, 0xfe];
+        let len = u16::try_from(10 + code.len()).unwrap().to_be_bytes();
+        let mut image = vec![0x80, 8, 2, 0, len[0], len[1], b'B', b'S', b'9', b'3'];
+        image.extend_from_slice(&code);
+        image
+    }
+
+    #[test]
+    fn manifest_roundtrips_bll_and_refuses_mismatch() {
+        let image = bll_image();
+        let params = LynxLaunchParams {
+            model: LynxModel::LynxI,
+            bll_direct_load: true,
+            boot_bytes: None,
+            geometry: None,
+            presentation: LynxPresentation::default(),
+        };
+        let mut session = boot_session(&params, &image, LynxInitialSaves::default()).unwrap();
+        let row = movie::seat_manifest(&mut session, "lynx", &[]).unwrap();
+        let console = &row.consoles[0];
+        assert_eq!(console.media[0].role, CARTRIDGE);
+        assert!(console.firmware.is_empty());
+        assert!(console.durable.is_empty());
+        assert_eq!(boot_byte(console, MODEL), Some(0));
+        assert_eq!(boot_byte(console, STOCK_BOOT), Some(0));
+        assert!(boot_value(console, BLL_LOAD).is_some());
+
+        let rebuilt = from_manifest(
+            &row,
+            LynxMedia {
+                cartridge: &image,
+                boot: None,
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(rebuilt.manifest_data(), session.manifest_data());
+
+        let mut wrong_image = image.clone();
+        wrong_image[10] ^= 0xff;
+        assert!(matches!(
+            from_manifest(
+                &row,
+                LynxMedia {
+                    cartridge: &wrong_image,
+                    boot: None,
+                },
+                None,
+            ),
+            Err(ReplayLaunchError::Mismatch(Mismatch::Medium(role))) if role == CARTRIDGE
+        ));
+
+        let mut lynx_ii_row = row.clone();
+        let model = lynx_ii_row.consoles[0]
+            .boot
+            .iter_mut()
+            .find(|(key, _)| key == MODEL)
+            .unwrap();
+        model.1 = vec![1];
+        let rebuilt_ii = from_manifest(
+            &lynx_ii_row,
+            LynxMedia {
+                cartridge: &image,
+                boot: None,
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(rebuilt_ii.manifest_data().config.model, LynxModel::LynxII);
+
+        let mut wrong_fill = row;
+        let fill = wrong_fill.consoles[0]
+            .boot
+            .iter_mut()
+            .find(|(key, _)| key == NVRAM_BLANK_FILL)
+            .unwrap();
+        fill.1[0] ^= 0xff;
+        assert!(matches!(
+            from_manifest(
+                &wrong_fill,
+                LynxMedia {
+                    cartridge: &image,
+                    boot: None,
+                },
+                None,
+            ),
+            Err(ReplayLaunchError::Mismatch(Mismatch::Boot(key))) if key == NVRAM_BLANK_FILL
+        ));
+    }
+
+    #[test]
+    fn eeprom_and_geometry_boot_codes_roundtrip() {
+        for eeprom in [
+            Eeprom::None,
+            Eeprom::Microwire(EepromChip::C46, EepromOrg::X16),
+            Eeprom::Microwire(EepromChip::C86, EepromOrg::X8),
+        ] {
+            assert_eq!(decode_eeprom(encode_eeprom(eeprom)), Some(eeprom));
+        }
+        assert_eq!(decode_eeprom(0x7f), None);
+        for format in [Format::Lnx, Format::Lnx2, Format::Lyx, Format::Bll] {
+            assert_eq!(decode_format(encode_format(format)), Some(format));
+        }
+        let geometry = Geometry::standard(1024, 0, true);
+        let encoded = encode_geometry_boot(geometry, [0, 1024, 0, 0]);
+        assert_eq!(encoded.len(), 36);
+        assert_eq!(decode_geometry_boot(&encoded), Some(geometry));
     }
 }

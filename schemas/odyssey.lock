@@ -1,0 +1,9 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
+# Magnavox Odyssey (ADR-0047 §3): master board, card slot, the two player units,
+# console panel and accessory jack.
+4f444244 1 48ac3ad4160e4aac
+4f44534c 1 510b2431aad4b079
+4f445055 1 ee6ef08cbd445eb9
+4f44504e 1 b97f178f37370480
+4f445246 1 36a46dd5bc3e652d
+4f445246 2 8cc575bc37280c36

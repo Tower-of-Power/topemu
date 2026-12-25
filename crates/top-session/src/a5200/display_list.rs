@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Decode bytes ANTIC actually fetched, including jumps and 1 KiB DL wrapping.
+//! The Atari XEGS session shares the decoder.
 
 use alloc::vec::Vec;
 
@@ -9,52 +10,63 @@ use top_host_api::{
     A5200SlotOwner, A5200VideoEvent, A5200VideoMemory,
 };
 
-use super::{A5200Session, present::A5200Crop};
+use super::A5200Session;
 
 impl A5200Session {
     pub(super) fn display_list_view(&self) -> A5200DisplayListView {
         let events = self.video_events();
         let frame = events.last().map(|event| event.position.frame);
-        let (instructions, addresses) = decode(events);
         let layout = self.system.a5200_antic_memory_layout();
-        let read = |(start, len): (u16, u16)| A5200VideoMemory {
-            start,
-            bytes: (0..len)
-                .map(|offset| self.system.a5200_peek(start.wrapping_add(offset)))
-                .collect(),
-        };
-        let screen_memory = addresses
-            .into_iter()
-            .map(|start| A5200VideoMemory {
-                start,
-                bytes: (0..0x1000)
-                    .map(|offset| {
-                        self.system
-                            .a5200_peek((start & 0xf000) | (start.wrapping_add(offset) & 0x0fff))
-                    })
-                    .collect(),
-            })
-            .collect();
         let picture = self.retained_picture().and_then(|picture| {
             (Some(picture.field?.index) == frame).then(|| A5200DisplayPicture {
-                top_line: match self.settings.0.crop {
-                    A5200Crop::Active => 8,
-                    A5200Crop::FullRaster => 0,
-                },
+                top_line: self.settings.0.crop.top_line(),
                 width: picture.width,
                 height: picture.height,
                 xrgb: picture.pixels.to_vec(),
             })
         });
-        A5200DisplayListView {
-            frame,
-            instructions,
+        view(
+            events,
+            (layout.charset, layout.player_missile, layout.single_line),
+            |address| self.system.a5200_peek(address),
             picture,
-            charset: layout.charset.map(read),
-            player_missile: layout.player_missile.map(read),
-            single_line: layout.single_line,
-            screen_memory,
-        }
+        )
+    }
+}
+
+/// The view of one frame's events. The layout is ANTIC's character sets,
+/// player/missile areas and player resolution.
+#[allow(clippy::type_complexity)]
+pub(crate) fn view(
+    events: &[A5200VideoEvent],
+    (charset, player_missile, single_line): ([(u16, u16); 2], [(u16, u16); 5], bool),
+    peek: impl Fn(u16) -> u8,
+    picture: Option<A5200DisplayPicture>,
+) -> A5200DisplayListView {
+    let (instructions, addresses) = decode(events);
+    let read = |(start, len): (u16, u16)| A5200VideoMemory {
+        start,
+        bytes: (0..len)
+            .map(|offset| peek(start.wrapping_add(offset)))
+            .collect(),
+    };
+    let screen_memory = addresses
+        .into_iter()
+        .map(|start| A5200VideoMemory {
+            start,
+            bytes: (0..0x1000)
+                .map(|offset| peek((start & 0xf000) | (start.wrapping_add(offset) & 0x0fff)))
+                .collect(),
+        })
+        .collect();
+    A5200DisplayListView {
+        frame: events.last().map(|event| event.position.frame),
+        instructions,
+        picture,
+        charset: charset.map(read),
+        player_missile: player_missile.map(read),
+        single_line,
+        screen_memory,
     }
 }
 

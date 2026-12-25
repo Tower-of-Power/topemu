@@ -3,7 +3,7 @@
 
 use top_state::StateError;
 
-use crate::state::{AySnapshot, AyVariant, LFSR_SEED};
+use crate::state::{AySnapshot, AyVariant, LFSR_SEED, TONE_PERIOD_ZERO_AY38914};
 use crate::tables::{compute_outputs, reg_mask};
 
 /// Gate-scaled digital channel levels and integer sum emitted by [`AyChip`].
@@ -189,6 +189,21 @@ impl AyChip {
         Some(self.regs[usize::from(self.selector)])
     }
 
+    /// Reads the selected register as [`Self::read_data`] does, with the levels
+    /// on the pins of the two I/O ports.
+    ///
+    /// A port whose `R7` direction bit is `0` is an input and reads `port_a` or
+    /// `port_b`. A port set as output reads its register.
+    #[must_use]
+    pub fn read_data_with_ports(&self, port_a: u8, port_b: u8) -> Option<u8> {
+        let stored = self.read_data()?;
+        Some(match self.selector {
+            0x0e if self.regs[7] & 0x40 == 0 => port_a,
+            0x0f if self.regs[7] & 0x80 == 0 => port_b,
+            _ => stored,
+        })
+    }
+
     /// Returns the chip and clock-strapping variant.
     #[must_use]
     pub const fn variant(&self) -> AyVariant {
@@ -347,7 +362,11 @@ impl AyChip {
     fn tone_period(&self, ch: u8) -> u16 {
         let base = usize::from(ch) * 2;
         let raw = u16::from(self.regs[base]) | (u16::from(self.regs[base + 1] & 0x0f) << 8);
-        raw.max(1)
+        if raw == 0 && self.variant == AyVariant::Ay38914 {
+            TONE_PERIOD_ZERO_AY38914
+        } else {
+            raw.max(1)
+        }
     }
 
     fn noise_period(&self) -> u8 {
@@ -357,12 +376,8 @@ impl AyChip {
     fn env_target(&self) -> u32 {
         let raw = u32::from(self.regs[11]) | (u32::from(self.regs[12]) << 8);
         match self.variant {
-            AyVariant::Ay38910 | AyVariant::Ym2149f { sel_low: _ } => {
-                if raw == 0 {
-                    1
-                } else {
-                    raw * 2
-                }
+            AyVariant::Ay38910 | AyVariant::Ay38914 | AyVariant::Ym2149f { sel_low: _ } => {
+                if raw == 0 { 1 } else { raw * 2 }
             }
             AyVariant::Sunsoft5b => raw.max(1),
         }

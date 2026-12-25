@@ -425,6 +425,7 @@ pub(crate) mod class {
     pub const LOAD: u8 = 4;
     pub const STORE: u8 = 8;
     pub const SYSTEM_TRANSFER: u8 = 16;
+    pub const INTERNAL: u8 = 32;
 }
 
 const fn class_of(op: Instruction) -> u8 {
@@ -443,6 +444,9 @@ const fn class_of(op: Instruction) -> u8 {
     }
     if system_transfer(op) {
         bits |= class::SYSTEM_TRANSFER;
+    }
+    if internal(op) {
+        bits |= class::INTERNAL;
     }
     bits
 }
@@ -463,6 +467,32 @@ static CLASS: [u8; 256] = {
 #[inline]
 pub(crate) const fn classes(op: Instruction) -> u8 {
     CLASS[op as usize]
+}
+
+/// Multiplies and system register moves that only touch CPU registers, so a
+/// quiet run can hold them. `LDC Rm,SR` is not one: it changes the interrupt
+/// mask that the run was admitted with.
+const fn internal(op: Instruction) -> bool {
+    matches!(
+        op,
+        Instruction::Mulu
+            | Instruction::Muls
+            | Instruction::Mul
+            | Instruction::Dmulu
+            | Instruction::Dmuls
+            | Instruction::Clrmac
+            | Instruction::StcSr
+            | Instruction::StcGbr
+            | Instruction::StcVbr
+            | Instruction::StsPr
+            | Instruction::StsMach
+            | Instruction::StsMacl
+            | Instruction::LdcGbr
+            | Instruction::LdcVbr
+            | Instruction::LdsPr
+            | Instruction::LdsMach
+            | Instruction::LdsMacl
+    )
 }
 
 pub(crate) const fn system_transfer(op: Instruction) -> bool {
@@ -512,6 +542,49 @@ mod class_tests {
         for word in 0..=u16::MAX {
             let op = decode(word);
             assert_eq!(classes(op), class_of(op), "{word:04x}");
+        }
+    }
+
+    /// A quiet run relies on this: no bus access, no exception, no new delay
+    /// slot, and the interrupt mask it was admitted with.
+    #[test]
+    fn internal_forms_retire_at_once_and_keep_the_status_register() {
+        use crate::isa::{Action, IsaHypotheses, Registers};
+        let isa = IsaHypotheses {
+            macw_overflow_flag: false,
+            reverse_mac_bus: false,
+            untaken_slot: false,
+        };
+        for word in 0..=u16::MAX {
+            let op = decode(word);
+            if classes(op) & class::INTERNAL == 0 {
+                continue;
+            }
+            for slot in [None, Some(0x0600_0100)] {
+                let mut regs = Registers {
+                    r: [0x8123_4567; 16],
+                    pc: 0x0600_0000,
+                    sr: 0x51,
+                    pr: 1,
+                    gbr: 2,
+                    vbr: 3,
+                    mach: 4,
+                    macl: 5,
+                };
+                let action = regs.execute_decoded(op, word, slot, 0, [0; 2], isa);
+                assert!(
+                    matches!(
+                        action,
+                        Action::Retire {
+                            slot_target: None,
+                            ..
+                        }
+                    ),
+                    "{word:04x}"
+                );
+                assert_eq!(regs.sr, 0x51, "{word:04x}");
+                assert_eq!(regs.pc, slot.unwrap_or(0x0600_0002), "{word:04x}");
+            }
         }
     }
 }

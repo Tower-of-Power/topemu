@@ -13,4 +13,4 @@ filed_from: "[Clock tree specification](../../crates/top-psx/src/clock.rs)"
 - **Why it matters** — The ratio decides how many system clocks a frame lasts, which software can measure with a timer. A deterministic machine must fix one value.
 - **What the references say** — `psx-spx` (pinouts, video clock): two oscillators, "the GPU clock is not in sync with the CPU clock", and the 11/7 statement for the European PSone only. `doc (psx-spx)`.
 - **How it could be settled** — Measure the frame length in system clocks with timer 2 on several consoles of each board type.
-- **Current implementation choice** — The video clock is an exact ratio of the system clock: 15625/9856 on NTSC boards, 709379/451584 on PAL boards, 11/7 on the European PSone. The NTSC PSone uses the NTSC ratio.
+- **Current implementation choice** — The video clock is an exact ratio of the system clock: 15625/9856 on NTSC boards, 2804/1785 on PAL boards (ADR-0053), 11/7 on the European PSone. The NTSC PSone uses the NTSC ratio.

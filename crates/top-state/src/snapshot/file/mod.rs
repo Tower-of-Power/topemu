@@ -171,6 +171,18 @@ impl Default for PowerOn {
     }
 }
 impl PowerOn {
+    /// Fill of a block of hardware RAM of 1 MiB or more in a new family
+    /// (ADR-0071 §2.2): the first 64 bytes of [`Self::byte`] in each 4 KiB
+    /// page, repeated through the page. Unwritten pages still differ from each
+    /// other, and a compressed file of them is small.
+    ///
+    /// Frozen, like [`Self::byte`]. A family that has an identity keeps the
+    /// fill it was made with.
+    #[must_use]
+    pub fn page_byte(self, path: [u8; 4], kind: u8, key: u16, offset: u64) -> u8 {
+        self.byte(path, kind, key, offset & !0xfc0)
+    }
+
     #[must_use]
     pub fn byte(self, path: [u8; 4], kind: u8, key: u16, offset: u64) -> u8 {
         fn mix(x: u64) -> u64 {
@@ -449,6 +461,14 @@ pub trait FileMachine: Stateful {
         cut: Time,
     ) -> Result<(), StateError> {
         Self::validate_cut(s, config, cut)
+    }
+    /// Whether this running machine takes the File. Its scalars are valid here
+    /// and nothing has changed yet. Every load of a File asks, one of the same
+    /// run too. Going back to a snapshot in memory does not.
+    /// # Errors
+    /// Refuses a File of a machine with something else in a socket.
+    fn admits_file(&self, _s: &Self::Scalars) -> Result<(), StateError> {
+        Ok(())
     }
     /// Index of a selected manifest entry the host cannot currently supply.
     fn unavailable(_s: &Self::Scalars, _config: &Self::Config) -> Option<usize> {
@@ -758,6 +778,7 @@ pub fn decode_checked<S: FileMachine>(
     machine.sys.visit_configured(&mut scratch.0, &mut r)?;
     S::validate_image(&scratch.0, machine.sys.config(), cut)?;
     machine.sys.validate_attachments(&scratch.0)?;
+    machine.sys.admits_file(&scratch.0)?;
     let unavailable = S::unavailable(&scratch.0, machine.sys.config());
     if let Some(index) = unavailable {
         if index >= id.manifest.len() || policy == MediaPolicy::Require {

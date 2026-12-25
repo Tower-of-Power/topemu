@@ -30,6 +30,58 @@ pub struct PlayFallbackStats {
     pub blitter: BlitterFallbackStats,
     pub object_processor: OpFallbackStats,
     pub cpu: CpuFallbackStats,
+    pub edges: EdgeStats,
+    pub stops: BatchStopStats,
+}
+
+/// GPU and DSP batches of the Play interpreter by the reason each one
+/// returned to the board. Every row but `limit` is a sync point, and the
+/// instruction group that follows retires alone at a device edge.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BatchStopStats {
+    /// The batch reached its clock limit or could not start.
+    pub limit: u64,
+    /// An instruction or literal word lies outside own SRAM and quiet
+    /// memory, or the instruction's memory operand could not be formed.
+    pub code: u64,
+    /// A load or store to the core's own control registers.
+    pub control: u64,
+    /// A load or store to a device on the core's local bus.
+    pub local_device: u64,
+    /// A load or store that needs the shared bus or a board device.
+    pub external: u64,
+    /// An interrupt was recognisable or a delayed bank switch was pending.
+    pub interrupt: u64,
+}
+
+impl BatchStopStats {
+    pub(in crate::jag) fn count(&mut self, stop: top_jrisc::PlayStop) {
+        use top_jrisc::PlayStop;
+        let row = match stop {
+            PlayStop::Limit => &mut self.limit,
+            PlayStop::Code => &mut self.code,
+            PlayStop::Control => &mut self.control,
+            PlayStop::LocalDevice => &mut self.local_device,
+            PlayStop::External => &mut self.external,
+            PlayStop::Interrupt => &mut self.interrupt,
+        };
+        *row = row.saturating_add(1);
+    }
+}
+
+/// Device edges of the Play schedule, each under the first cause that
+/// applies in this order. Every edge runs one whole board step.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EdgeStats {
+    /// The video event was due: an HDB, half-line or PIT edge, or a clock
+    /// of a span the Object Processor has to be stepped through.
+    pub video: u64,
+    /// A sound, port, cartridge, CD or reset deadline was due.
+    pub peripheral: u64,
+    /// An exact bus effect, a refresh, a bus release or a blitter deadline.
+    pub bus: u64,
+    /// A processor ended its budget before the next device deadline.
+    pub actor: u64,
 }
 
 /// HDB passes left partly or wholly to the timed engine. Each pass counts once.
@@ -47,6 +99,8 @@ pub struct OpFallbackStats {
 
 /// Eligible system edges serviced through the timed CPU paths in Play.
 /// These count calls, including a drain or poll that retires no instruction.
+/// The two `*_edge` rows are not timed work. They count the instruction
+/// groups that left a batch, each of which costs a whole device edge.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CpuFallbackStats {
     /// 68000 work with an exact bus request, grant or receipt in flight.
@@ -57,12 +111,20 @@ pub struct CpuFallbackStats {
     pub gpu_pipeline: u64,
     /// DSP edges that needed the exact pipeline or guest single-step.
     pub dsp_pipeline: u64,
+    /// GPU instruction groups retired alone at a system edge by the Play
+    /// interpreter: a sync point, or a clock of a span stepped per clock.
+    pub gpu_edge: u64,
+    /// DSP instruction groups retired alone at a system edge by the Play
+    /// interpreter: a sync point, or a clock of a span stepped per clock.
+    pub dsp_edge: u64,
 }
 
 #[derive(Default)]
 pub(in crate::jag) struct PlayCounters {
     pub object_processor: OpFallbackStats,
     pub cpu: CpuFallbackStats,
+    pub edges: EdgeStats,
+    pub stops: BatchStopStats,
 }
 
 impl BlitterFallbackStats {

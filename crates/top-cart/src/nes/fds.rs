@@ -775,7 +775,7 @@
 //! 6. **`TopEmu` ADR-0029 (NES / Famicom family)**, `docs/adr/0029-nes-family.md:71-89,115-147,202-220,332-390` (`Family::Fds`, `Slot::FdsBios`, `.fds`/`.qd` normalization contract, `NFDS` v1 chunk, confirmed-only delta sidecar, old-state detach/replace guard, no-auto-swap policy, `DomainId::Nes` half-master grid, Phase 3/4 tie order).
 //! 7. **`TopEmu` Cartridge & Board Contract (`S-NES-BOARD`, `#513`)**, `crates/top-cart/src/nes/mod.rs:113-132,317-489` (board-to-console seam, side-effect-free `peek`, `audio_strobe()`, D6 staged loader).
 //! 8. **`TopEmu` NES APU Spec (`S-NES-APU`, `#504`)**, `crates/top-apu/src/lib.rs:774-821` (Famicom pins 45/46 expansion-audio routing, Q16 integer filter conventions, console profile mixing policy).
-//! 9. **`TopEmu` Clean-Room & Hacks Policies**, `docs/process/CLEAN-ROOM.md` (two-stage research/implementation pipeline, Mesen2 baseline) and `docs/process/HACKS.md` (hack registration requirement for any future auto-swap or fast-load option).
+//! 9. **`TopEmu` Clean-Room & Hacks Policies**, `docs/process/CLEAN-ROOM.md` (research, spec, then code; no copied code; Mesen2 baseline) and `docs/process/HACKS.md` (hack registration requirement for any future auto-swap or fast-load option).
 //! 10. **`TopEmu` Host Firmware Contract**, `crates/top-content/src/firmware.rs:44-139` (digest-only BIOS catalogue, `Verified` vs `Candidate` selection, transactional preflight).
 //! 11. **MAME & No-Intro FDS BIOS Digest Records**, MAME `src/mame/nintendo/nes.cpp` (`rp2c33-01.bin` CRC32 `1c7ae5d5` / SHA-1 `af5af53f66982e749643fdf8b2acbb7d4d3ed229`; `rp2c33a-02.bin` CRC32 `4df24a6c` / SHA-1 `e4e41472c454f928e53eb10e0509bf7d1146ecc1`) and No-Intro / `RetroArch` `disksys.rom` (`RP2C33A-01A` CRC32 `5e607dcf` / SHA-1 `57fe1bdee955bb48d357e463ccbf129496930b62` / SHA-256 `99c18490ed9002d9c6d999b9d8d15be5c051bdfa7cc7e73318053c9a994b0178`).
 //!
@@ -786,10 +786,10 @@
 //!   reference emulators (Mesen2 `b9fa69ddc6d0a331fb103fdb5eef6904305703c2`,
 //!   ares `f14ca4059b788e1f8e57ccafa98d70b0bdfcb558`), public `NESdev` Wiki
 //!   hardware documentation, and public MAME/No-Intro BIOS digest metadata.
-//!   Per `docs/process/CLEAN-ROOM.md`, the Stage 1 researcher (`gemini-4-neon`)
-//!   must not implement this component; an independent Stage 2 implementer
-//!   works strictly from this specification and tests without opening reference
-//!   emulator source.
+//!   Per `docs/process/CLEAN-ROOM.md`, whoever read these sources, the Stage 1
+//!   researcher (`gemini-4-neon`) included, may also implement this component.
+//!   The implementation is written from this specification and tests, and copies
+//!   no reference emulator source.
 //! - **Vendor source exposure:** Zero original vendor source code was read,
 //!   referenced, or quoted.
 

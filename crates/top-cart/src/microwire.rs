@@ -118,8 +118,9 @@
 //!     and `$400` does not hold the marker. Hashing, profiles and classification see the stripped image.
 //!     `single-source (Virtual Jaguar)` \[9\].
 //! 11. **Alpine ROM.** A development-board image written into the cartridge window at `$802000`, with the
-//!     first 8 KiB of the window set to `$FF`, and started at `$802000`. It is loaded as a sideload, not
-//!     booted as a retail cartridge. An image linked for `$802000` that the table calls a cartridge is
+//!     first 8 KiB of the window set to `$FF`, and started at `$802000`. A development boot ROM takes it as
+//!     a sideload. TopEmu's open boot ROM boots it as a cartridge with a blank header, on a 32-bit bus
+//!     (`U-2833`). A retail boot ROM refuses it. An image linked for `$802000` that the table calls a cartridge is
 //!     loaded as Alpine only when the user says so; the code is not inspected to guess. \[9\]
 //! 12. **ABS.** Text size at `$02`, data size at `$06`, BSS size at `$0A`, load address at `$16`, payload
 //!     (text then data) at `$24`. Entry is the load address. `consensus` \[9\]\[10\].

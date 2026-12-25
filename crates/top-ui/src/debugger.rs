@@ -655,6 +655,7 @@ impl Debugger {
             vdp: None,
             windows: self.memory_windows.requests(),
             console: true,
+            watches: self.tools.watched_bytes(cpus),
         }
     }
 
@@ -690,6 +691,33 @@ impl Debugger {
         symbols: &top_probe::symbols::v810::V810Symbols,
     ) {
         self.symbols = symbols::Browser::v810(source.0, symbols);
+    }
+
+    /// Show the RAM watch list that was kept for this game, in the text form
+    /// of [`Self::changed_watch_list`].
+    pub fn restore_watch_list(&mut self, text: String) {
+        self.tools.restore_watch_list(text);
+    }
+
+    /// The RAM watch list as text, if it changed since it was restored.
+    #[must_use]
+    pub fn changed_watch_list(&self) -> Option<String> {
+        self.tools.changed_watch_list()
+    }
+
+    /// Whether the RAM watch list stays on screen beside the picture.
+    #[must_use]
+    pub fn watch_overlay_open(&self) -> bool {
+        self.tools.watch_overlay_open()
+    }
+
+    pub fn close_watch_overlay(&mut self) {
+        self.tools.close_watch_overlay();
+    }
+
+    /// Draw the RAM watch list in a small window, if the user asked for it.
+    pub fn show_watch_overlay(&mut self, ui: &Ui, view: &View) {
+        self.tools.show_watch_overlay(ui, view);
     }
 
     pub fn clear_symbols(&mut self) {
@@ -848,6 +876,7 @@ impl Debugger {
                         reason,
                     } => format!("Media frame {frame} ({container}, {path}): {reason}"),
                     Diagnostic::Evidence(path) => (*path).to_owned(),
+                    Diagnostic::FloatMode => "wrong floating-point mode".to_owned(),
                     Diagnostic::Address(a) => format!("address ${a:X}"),
                     Diagnostic::Value(v) => format!("value ${v:X}"),
                     Diagnostic::Time(t) => format!("at tick {}", t.edge),
@@ -914,8 +943,11 @@ impl Debugger {
         }
         let cpus = probe.cpus();
         if cpus.is_empty() {
-            ui.label("This session has no debugger.");
-            return None;
+            ui.label("This machine has no processor.");
+            let signals = probe.odyssey_ext()?.odyssey_signals().ok()?;
+            let command = self.signal_controls(ui);
+            tools::odyssey::show(ui, &signals);
+            return command;
         }
         self.cpu = self.cpu.min(cpus.len() - 1);
         self.memory.truncate(cpus.len());
@@ -1005,6 +1037,31 @@ impl Debugger {
                 self.stop_log(ui);
             });
         cmd
+    }
+
+    /// Run and step a machine that has no processor.
+    fn signal_controls(&self, ui: &mut Ui) -> Option<Command> {
+        let stopped = !self.running;
+        let mut command = None;
+        ui.horizontal_wrapped(|ui| {
+            let run = if stopped {
+                ("Continue", Command::Continue)
+            } else {
+                ("Pause", Command::Pause)
+            };
+            if ui.button(run.0).clicked() {
+                command = Some(run.1);
+            }
+            for (label, unit) in [
+                ("Step line", StepUnit::Line),
+                ("Step field", StepUnit::Field),
+            ] {
+                if ui.add_enabled(stopped, Button::new(label)).clicked() {
+                    command = Some(Command::Step(unit));
+                }
+            }
+        });
+        command
     }
 
     #[allow(clippy::too_many_lines)] // The run, step and beam controls share one row of buttons.
@@ -1154,6 +1211,8 @@ impl Debugger {
             }
             let console = if pce {
                 t!("shell-debugger-pce-console")
+            } else if console::is_jag(cpus) {
+                t!("debug-jag-console")
             } else {
                 "KDebug console".into()
             };

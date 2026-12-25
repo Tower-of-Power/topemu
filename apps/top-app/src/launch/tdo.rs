@@ -20,11 +20,13 @@ use top_i18n::t;
 use top_runtime::{
     Clock, Runtime, RuntimeOptions,
     config::Config,
+    content_key,
     tdo::{
         TdoClockMultiplier, TdoConfig, TdoDisc, TdoFirmware, TdoLaunch, TdoProfile,
         TdoRuntimeSession,
     },
 };
+use top_session::{TDO_EXECUTION_KEY as EXECUTION, TdoExecutionProfile};
 use top_ui::{
     game_list::System,
     settings::{BiosRow, DataFolder},
@@ -43,6 +45,9 @@ pub(crate) const MODEL: &str = "tdo.model";
 const CLOCK: &str = "tdo.clock";
 pub(crate) const FIRMWARE: &str = "tdo.firmware";
 const FAULTS: &str = "tdo.guest_faults";
+/// The profile of a game with no choice of its own (ADR-0026, "Becoming the
+/// default"). Changing this constant is all it takes to change the default.
+const DEFAULT_EXECUTION: TdoExecutionProfile = TdoExecutionProfile::Play;
 pub(crate) const PORTS: [&str; 2] = ["tdo.port1", "tdo.port2"];
 const PAGE: &str = "general";
 const PROFILES: [(&str, TdoModel, TdoProfile); 8] = {
@@ -80,6 +85,8 @@ const CLOCKS: [(&str, &str, TdoClockMultiplier); 8] = {
         ("4", "4×", C::X4),
     ]
 };
+const EXECUTIONS: [TdoExecutionProfile; 2] =
+    [TdoExecutionProfile::Exact, TdoExecutionProfile::Play];
 const DEVICES: [(&str, &str, u32); 7] = [
     ("none", "tdo-device-none", 0),
     ("pad", "tdo-device-pad", 1),
@@ -91,14 +98,67 @@ const DEVICES: [(&str, &str, u32); 7] = [
 ];
 
 pub(crate) fn game_key(key: &str) -> bool {
-    key.starts_with("tdo-disc-") || key == "tdo-empty"
+    content_key::is_tdo(key)
 }
 
 pub(crate) fn disc_key(disc: &ResidentDisc) -> String {
-    format!(
-        "tdo-disc-{:x}",
-        sha2::digest::Output::<Sha256>::from(disc.fingerprint())
-    )
+    content_key::tdo_disc(disc.fingerprint())
+}
+
+/// The stem of the state files. The execution profile is not part of it: the
+/// files of Play have a folder of their own (`slot_profile`), so the names of
+/// Exact stay as they were before Play could be selected.
+fn state_key(game: &str, machine: &TdoConfig, system: [u8; 32], kanji: Option<[u8; 32]>) -> String {
+    let mut hash = Sha256::new();
+    hash.update(game.as_bytes());
+    hash.update([machine.profile as u8, machine.multiplier as u8]);
+    hash.update(machine.seed.to_be_bytes());
+    hash.update(system);
+    if let Some(kanji) = kanji {
+        hash.update(kanji);
+    }
+    format!("tdo-{:x}", hash.finalize())
+}
+
+/// The game's choice, then the global one, then the default. A value that is
+/// not a profile counts as no choice, as the settings page shows it.
+fn execution(config: &Config, game: &str) -> TdoExecutionProfile {
+    let game = config.game_options.get(game);
+    [game, Some(&config.options)]
+        .into_iter()
+        .flatten()
+        .filter_map(|options| options.get(EXECUTION))
+        .find_map(|value| EXECUTIONS.into_iter().find(|it| it.key() == value))
+        .unwrap_or(DEFAULT_EXECUTION)
+}
+
+fn execution_label(execution: TdoExecutionProfile) -> String {
+    match execution {
+        TdoExecutionProfile::Exact => t!("option-tdo-execution-exact"),
+        TdoExecutionProfile::Play => t!("option-tdo-execution-play"),
+    }
+}
+
+fn slot_profile(execution: TdoExecutionProfile) -> Option<&'static str> {
+    (execution == TdoExecutionProfile::Play).then_some("tdo-play")
+}
+
+/// The console's NVRAM is shared by both profiles; the state slots are not.
+fn game_files(
+    folders: &Folders,
+    config: &Config,
+    machine: &TdoConfig,
+    state_key: &str,
+) -> io::Result<GameFiles> {
+    let states = folders.path(DataFolder::States, config);
+    GameFiles {
+        save: folders
+            .path(DataFolder::Saves, config)
+            .join(top_session::tdo_nvram_filename(machine.profile)),
+        slots: GameFiles::numbered_slots(&states, state_key),
+        notice: None,
+    }
+    .with_slot_profile(&states, state_key, slot_profile(machine.execution))
 }
 
 pub(crate) fn category() -> OptionCategory {
@@ -166,6 +226,25 @@ pub(crate) fn ports(config: &Config, game: &str) -> [u32; 2] {
     })
 }
 
+fn execution_option() -> OptionDef {
+    OptionDef {
+        key: EXECUTION.into(),
+        label: t!("option-tdo-execution"),
+        description: t!("option-tdo-execution.help"),
+        category: Some(PAGE.into()),
+        values: EXECUTIONS
+            .into_iter()
+            .map(|execution| OptionValue {
+                key: execution.key().into(),
+                label: execution_label(execution),
+            })
+            .collect(),
+        default: DEFAULT_EXECUTION.key().into(),
+        takes_effect_on_load: true,
+        enhancement: Some(EnhancementClass::MachineAltering),
+    }
+}
+
 pub(crate) fn options() -> Vec<OptionDef> {
     let row =
         |key: &str, label: String, description: String, values, default: &str, class| OptionDef {
@@ -220,6 +299,7 @@ pub(crate) fn options() -> Vec<OptionDef> {
             "configured",
             configuration,
         ),
+        execution_option(),
         row(
             CLOCK,
             t!("tdo-clock"),
@@ -254,6 +334,10 @@ pub(crate) fn options() -> Vec<OptionDef> {
             devices(),
             "none",
             configuration,
+        ),
+        top_gfx::deinterlace::option(
+            crate::shading::INTERLACE_TDO,
+            top_gfx::deinterlace::Interlace::Weave,
         ),
     ]
 }
@@ -452,12 +536,22 @@ fn machine(
         problem.firmware_system = Some(System::Tdo);
         Box::new(problem)
     })?;
+    Ok((
+        machine_config(config, game, profile),
+        firmware,
+        model.name().into(),
+    ))
+}
+
+/// The machine a launch builds, from the settings of the game.
+fn machine_config(config: &Config, game: &str, profile: TdoProfile) -> TdoConfig {
     let mut machine = TdoConfig::stock(profile);
     machine.multiplier = CLOCKS
         .iter()
         .find(|&&(id, _, _)| Some(id) == option(config, game, CLOCK))
         .map_or(TdoClockMultiplier::X1, |&(_, _, multiplier)| multiplier);
-    Ok((machine, firmware, model.name().into()))
+    machine.execution = execution(config, game);
+    machine
 }
 
 pub(super) struct Media {
@@ -518,12 +612,16 @@ impl Media {
                 .collect(),
             is_disc_boot: true,
             firmware: self.diagnostic_firmware(),
+            execution_profile: Some(match self.launch.config.execution {
+                TdoExecutionProfile::Exact => "Exact",
+                TdoExecutionProfile::Play => "Play",
+            }),
             ..crate::diagnostic_log::Media::default()
         }
     }
 }
 
-pub(crate) fn opera_title(evidence: &top_content::DiscEvidence) -> Option<String> {
+pub(crate) fn opera_volume_name(evidence: &top_content::DiscEvidence) -> Option<String> {
     evidence
         .opera
         .volume
@@ -545,20 +643,20 @@ pub(crate) fn stage(
     mounted: Option<ngcd::Choice>,
     trace: &Trace,
 ) -> Result<Staged, Refusal> {
-    let key = mounted
-        .as_ref()
-        .map_or_else(|| "tdo-empty".into(), |choice| disc_key(&choice.probe.disc));
+    let key = mounted.as_ref().map_or_else(
+        || content_key::TDO_EMPTY.into(),
+        |choice| disc_key(&choice.probe.disc),
+    );
     let refuse = |problem| Refusal::new(source, Some(key.clone()), problem);
     let default = folders.default_bios();
     let folder = bios::path(config, bios::FOLDER).unwrap_or(&default);
     let (machine, firmware, model) =
         self::machine(config, folder, &key).map_err(|problem| refuse(*problem))?;
     let mut titles = Vec::new();
+    let model = format!("{model} · {}", execution_label(machine.execution));
     let mut detail = format!("{NAME} · {model}");
     let disc = if let Some(choice) = mounted {
-        let title = opera_title(&choice.probe.evidence).unwrap_or_else(|| source.title());
-        let _ = write!(detail, "\n{title}");
-        titles.push(title);
+        titles.push(source.title());
         if let Some(raw) = choice.probe.disc.data_track_raw_sha1() {
             let _ = write!(
                 detail,
@@ -573,23 +671,14 @@ pub(crate) fn stage(
     } else {
         None
     };
-    let mut hash = Sha256::new();
-    hash.update(key.as_bytes());
-    hash.update([machine.profile as u8, machine.multiplier as u8]);
-    hash.update(machine.seed.to_be_bytes());
-    hash.update(firmware.rom1_sha256());
-    if let Some(kanji) = firmware.rom2_sha256() {
-        hash.update(kanji);
-    }
-    let state_key = format!("tdo-{:x}", hash.finalize());
-    let state_dir = folders.path(DataFolder::States, config);
-    let files = GameFiles {
-        save: folders
-            .path(DataFolder::Saves, config)
-            .join(top_session::tdo_nvram_filename(machine.profile)),
-        slots: std::array::from_fn(|i| state_dir.join(format!("{state_key}.slot{}.state", i + 1))),
-        notice: None,
-    };
+    let state_key = state_key(
+        &key,
+        &machine,
+        firmware.rom1_sha256(),
+        firmware.rom2_sha256(),
+    );
+    let files = game_files(folders, config, &machine, &state_key)
+        .map_err(|error| refuse(Problem::new(error.to_string(), NAME)))?;
     let ports = ports(config, &key);
     let guest_faults = option(config, &key, FAULTS) == Some("on");
     Ok(Staged {
@@ -598,7 +687,8 @@ pub(crate) fn stage(
         mdplus_off: None,
         mdplus: None,
         patch_title: None,
-        source: source.clone(),
+        content: Vec::new(),
+        locator: source.clone().into(),
         key,
         files,
         board: BoardStatus {
@@ -631,6 +721,106 @@ pub(crate) fn stage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The hex is SHA-256 of the listed parts, from a separate program.
+    #[test]
+    fn state_files_keep_their_names() {
+        let mut machine = TdoConfig::stock(TdoProfile::Fz1Usa);
+        machine.seed = 7;
+        assert_eq!(
+            state_key("tdo-empty", &machine, [0x11; 32], None),
+            "tdo-7074cbdd2af4426fa99436bfb2af6f08dcfdbf84296ec4f06374eede09fbc429"
+        );
+        machine.profile = TdoProfile::Fz1Japan;
+        machine.multiplier = TdoClockMultiplier::X3_2;
+        assert_eq!(
+            state_key("tdo-disc-x", &machine, [0x11; 32], Some([0x22; 32])),
+            "tdo-3e227932d432033fc7ef1d9f2c202c0f2e97247abf62117fff236c8ec7a7acf2"
+        );
+    }
+
+    #[test]
+    fn execution_profile_follows_the_game_then_the_global_choice_then_the_default() {
+        let game = "tdo-disc-fixture";
+        let mut config = Config::default();
+        let row = options()
+            .into_iter()
+            .find(|row| row.key == EXECUTION)
+            .unwrap();
+        assert_eq!(row.default, DEFAULT_EXECUTION.key());
+        assert_eq!(execution(&config, game), DEFAULT_EXECUTION);
+        for (global, own, expected) in [
+            ("play", None, TdoExecutionProfile::Play),
+            ("exact", None, TdoExecutionProfile::Exact),
+            ("exact", Some("play"), TdoExecutionProfile::Play),
+            ("play", Some("exact"), TdoExecutionProfile::Exact),
+            ("exact", Some("fast"), TdoExecutionProfile::Exact),
+            ("fast", None, DEFAULT_EXECUTION),
+        ] {
+            config.options.insert(EXECUTION.into(), global.into());
+            let options = config.game_options.entry(game.into()).or_default();
+            options.clear();
+            if let Some(own) = own {
+                options.insert(EXECUTION.into(), own.into());
+            }
+            assert_eq!(execution(&config, game), expected, "{global} {own:?}");
+        }
+    }
+
+    /// Slot N of each profile is a file of its own, so a save under Play
+    /// leaves the Exact state as it was, and it still loads.
+    #[test]
+    fn play_slots_leave_exact_slots_unchanged_and_share_the_nvram() {
+        use top_host_api::{CoreSession as _, StateContext, StateSource};
+        use top_session::TdoSession;
+
+        let boot = |execution| {
+            TdoSession::boot(
+                TdoConfig::default().with_execution(execution),
+                TdoFirmware::synthetic(vec![0; 1_048_576].into_boxed_slice(), None).unwrap(),
+                None,
+                NonZeroU64::MIN,
+                None,
+            )
+            .unwrap()
+        };
+        let state = |execution| boot(execution).save_bytes(StateContext::File).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let folders = Folders::legacy(dir.path().to_owned());
+        let mut config = Config::default();
+        let mut files = |choice: &str| {
+            config.options.insert(EXECUTION.into(), choice.into());
+            let machine = machine_config(&config, "tdo-empty", TdoProfile::Fz1Usa);
+            assert_eq!(machine.execution.key(), choice);
+            let key = state_key("tdo-empty", &machine, [0x11; 32], None);
+            game_files(&folders, &config, &machine, &key).unwrap()
+        };
+        let write = |path: &Path, bytes: &[u8]| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        };
+
+        let exact = files("exact");
+        let before = state(TdoExecutionProfile::Exact);
+        write(&exact.slots[2], &before);
+        let play = files("play");
+        assert_eq!(play.save, exact.save);
+        assert_eq!(
+            play.slots[2].parent().unwrap().file_name().unwrap(),
+            "tdo-play"
+        );
+        let saved = state(TdoExecutionProfile::Play);
+        assert_ne!(saved, before);
+        write(&play.slots[2], &saved);
+
+        let again = files("exact");
+        assert_eq!(again.slots, exact.slots);
+        let loaded = std::fs::read(&again.slots[2]).unwrap();
+        assert_eq!(loaded, before);
+        boot(TdoExecutionProfile::Exact)
+            .load_state(StateContext::File, StateSource::Bytes(&loaded))
+            .unwrap();
+    }
 
     #[test]
     fn japanese_profile_names_system_rom_and_unqualified_model_has_clear_refusal() {

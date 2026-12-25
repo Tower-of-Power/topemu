@@ -34,8 +34,8 @@
 //!
 //! The catalogue lists the menus' fixed commands. It leaves out, on
 //! purpose, what only makes sense in its own submenu or on its key: the
-//! Disc tray and disc choices, Start console without a game, the Game Gear
-//! link and audio focus, the companion disc and Mega CD pairing, the 32X
+//! Disc tray and disc choices, Start console without a game, Game Gear
+//! audio focus, the companion disc and Mega CD pairing, the 32X
 //! and Game Gear screen views, the mouse and keyboard capture menus, State
 //! slots…, the backup RAM import and export, the Atari 2600 console
 //! switches, and the keys without a menu item (volume, previous and next
@@ -232,6 +232,14 @@ impl Shell {
             true,
             ShellCommand::OpenTape,
         );
+        for (label, enabled, command) in self.console_link_items(model) {
+            let label = if matches!(command, ShellCommand::LinkGameGears(_)) {
+                label
+            } else {
+                t!("shell-palette-link-console", console = label)
+            };
+            list.player(Game, label, enabled, command);
+        }
         hotkey(
             &mut list,
             Game,
@@ -285,6 +293,22 @@ impl Shell {
                 ShellCommand::NeoGeoService,
             );
         }
+        if model.status.saves_detached {
+            list.player(
+                Game,
+                t!("shell-menu-keep-saves"),
+                true,
+                ShellCommand::KeepSaves,
+            );
+        }
+        if model.status.memory_cards {
+            list.player(
+                Game,
+                t!("shell-menu-memory-cards"),
+                true,
+                ShellCommand::ToggleMemoryCards,
+            );
+        }
         if model.status.neogeo() {
             list.player(
                 Game,
@@ -294,11 +318,26 @@ impl Shell {
             );
         }
         if model.status.keypad {
+            let xegs = model
+                .status
+                .console()
+                .is_some_and(super::ConsoleReading::is_xegs);
+            let (name, command) = if xegs {
+                (
+                    t!("a8-console-screen-keyboard"),
+                    ShellCommand::ShowXegsKeyboard,
+                )
+            } else {
+                (t!("shell-menu-keypad"), ShellCommand::ToggleKeypad)
+            };
+            list.player(Game, name, true, command);
+        }
+        if model.status.console_panel {
             list.player(
                 Game,
-                t!("shell-menu-keypad"),
+                t!("shell-menu-console-panel"),
                 true,
-                ShellCommand::ToggleKeypad,
+                ShellCommand::ToggleConsolePanel,
             );
         }
         if model.status.stick_calibration {
@@ -451,6 +490,12 @@ impl Shell {
             true,
             ShellCommand::SetIntegerScaling(!model.integer_scaling),
         );
+        list.player(
+            View,
+            t!("shell-menu-screen-overlay"),
+            game,
+            ShellCommand::ToggleScreenOverlay,
+        );
         if model.status.shader_off.is_some() {
             list.player(
                 View,
@@ -486,6 +531,17 @@ impl Shell {
                 t!("shell-menu-export-patched-rom"),
                 true,
                 ShellCommand::ExportPatchedRom,
+            );
+        }
+        if let Some(label) = model.status.movie_label() {
+            list.player(Tools, label, true, ShellCommand::ToggleMovie);
+        }
+        if model.status.can_record_movie {
+            list.player(
+                Tools,
+                t!("shell-menu-play-movie"),
+                true,
+                ShellCommand::PlayMovie,
             );
         }
         if let Some(compare) = &self.compare {
@@ -923,6 +979,31 @@ mod tests {
             label: label.into(),
             enabled: true,
             audience: Audience::Player,
+        }
+    }
+
+    #[test]
+    fn handheld_link_menu_and_palette_share_commands_and_availability() {
+        let shell = super::Shell::default();
+        let mut model = super::ShellModel::default();
+        let commands = [
+            ShellCommand::LinkGameBoys,
+            ShellCommand::LinkAtariLynxes,
+            ShellCommand::LinkGameBoyAdvances,
+        ];
+        for idle in [false, true] {
+            model.status.can_link_handhelds = idle;
+            let items = shell.console_link_items(&model);
+            let palette = shell.palette_entries(&model, false);
+            for (index, command) in commands.into_iter().enumerate() {
+                assert_eq!((items[index].1, items[index].2), (idle, command));
+                let entry = palette
+                    .iter()
+                    .find(|entry| entry.action == PaletteAction::Command(command))
+                    .unwrap();
+                assert_eq!(entry.section, PaletteSection::Game);
+                assert_eq!(entry.enabled, idle);
+            }
         }
     }
 

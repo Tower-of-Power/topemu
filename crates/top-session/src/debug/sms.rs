@@ -539,6 +539,8 @@ impl crate::SmsSession {
                 self.integrity_gate.record_outside_write();
             }
         }
+        // The picture that the host holds has the old colours.
+        self.staging.eyes.forget_shown();
         Ok(())
     }
 
@@ -706,7 +708,9 @@ impl Probe for crate::SmsSession {
         self.field_info
     }
     fn armed(&self) -> bool {
-        self.staging.debug.exec.obs.step.is_some() || !self.staging.debug.exec.obs.rules.is_empty()
+        self.staging.debug.exec.obs.step.is_some()
+            || !self.staging.debug.exec.obs.rules.is_empty()
+            || self.staging.debug.locks.iter().any(Option::is_some)
     }
     fn rules(&self) -> Vec<(RuleId, Rule)> {
         self.staging

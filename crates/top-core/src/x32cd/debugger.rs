@@ -8,9 +8,9 @@ use top_time::{DomainId, DomainTimebase, Time, Timebase};
 
 use super::{Machine, Profile, S32xCd, ids};
 use crate::exec::{
-    BoundaryHistory, DebugHistory, Hit, Pass, RunMark, flatten, site_order, take_ties_by,
+    DebugHistory, Hit, JointReceipts, Pass, Receipt, RunMark, flatten, site_order, take_ties_by,
 };
-use crate::md::MdPass;
+use crate::md::{MdPass, OWNER_KEY};
 use crate::{
     Composition, Exec, Execution, Inspect, Observer, Rewind, RuleMatch, RunFault, RunOutcome,
     StopSite, System,
@@ -25,7 +25,7 @@ enum Fault {
 
 struct Scan<R> {
     hits: Vec<Hit<Matches<R>>>,
-    receipts: BoundaryHistory,
+    receipts: JointReceipts,
     fault: Option<(Time, Fault)>,
     ceiling: Time,
 }
@@ -43,7 +43,9 @@ impl System<S32xCd> {
     /// cartridge ROM read path. Session state only.
     pub fn set_cheats(&mut self, patches: &top_cheats::Patches) -> top_cheats::Support {
         top_cheats::Support {
-            rom: self.machine.sys.md.set_cheats(patches),
+            rom: self
+                .access(&crate::md::OWNER_KEY)
+                .with_auxiliary(|m| m.md.set_cheats(patches)),
             ram: true,
         }
     }
@@ -51,10 +53,13 @@ impl System<S32xCd> {
     /// Apply one field of cheat RAM writes to MD-side RAM at the
     /// current cut. Returns true when a page changed.
     pub fn apply_cheat_ram(&mut self, patches: &top_cheats::Patches) -> bool {
-        let pages = self.machine.sys.md.cheat_ram_pages(patches);
+        let pages = self.machine().md.cheat_ram_pages(patches);
         let mut changed = false;
         for (id, page, bytes) in pages {
-            changed |= self.machine.import_page(id, page, &bytes).unwrap_or(false);
+            changed |= self
+                .access(&crate::md::OWNER_KEY)
+                .patch_page(id, page, &bytes)
+                .unwrap_or(false);
         }
         changed
     }
@@ -63,17 +68,17 @@ impl System<S32xCd> {
     #[must_use]
     pub fn debug_68k(&self, sub: bool) -> (crate::M68kRegisters, Option<u32>, u32) {
         use crate::MasterSlot;
-        let m = &self.machine.sys;
-        let live = self.receipts.epoch == self.debug_epoch;
+        let m = self.machine();
+        let receipts = self.joint_receipts();
         if sub {
-            let owed = live && self.receipts.cd.boundaries[0][0].is_some();
+            let owed = receipts.second_instruction_end_announced(0);
             (
                 m.expansion.island.debug_sub_registers(),
                 m.expansion.island.debug_sub_pc(owed),
                 m.expansion.island.debug_raw_sub_pc(),
             )
         } else {
-            let owed = live && self.receipts.boundaries[0].is_some();
+            let owed = receipts.reference().instruction_end_announced(0);
             (
                 m.md.main_registers(),
                 m.md.debug_md_pc(MasterSlot::M68000, owed),
@@ -85,8 +90,8 @@ impl System<S32xCd> {
     /// Z80 registers and instruction address at the current cut.
     #[must_use]
     pub fn debug_z80(&self) -> (crate::Z80Registers, Option<u32>) {
-        let md = &self.machine.sys.md;
-        let owed = self.receipts.epoch == self.debug_epoch && self.receipts.boundaries[2].is_some();
+        let md = &self.machine().md;
+        let owed = self.receipts().instruction_end_announced(1);
         (
             md.sound_registers(),
             md.debug_md_pc(crate::MasterSlot::Z80, owed),
@@ -96,7 +101,7 @@ impl System<S32xCd> {
     /// Architectural SH-2 state at the current cut.
     #[must_use]
     pub fn debug_sh_registers(&self) -> [top_sh7604::Scalars; 2] {
-        self.machine.sys.slot.island.debug_sh_registers()
+        self.machine().slot.island.debug_sh_registers()
     }
 
     /// Read mapped storage without asserting any device strobes.
@@ -104,7 +109,7 @@ impl System<S32xCd> {
     pub fn debug_cpu_byte(&self, master: u8, address: u32) -> Option<u8> {
         use crate::MasterSlot;
         use crate::x32::{decode::MdSelect, map::Select};
-        let m = &self.machine.sys;
+        let m = self.machine();
         match master {
             0 | 1 => m.md.debug_expansion_byte(
                 if master == 0 {
@@ -141,13 +146,13 @@ impl System<S32xCd> {
     /// Byte offset in physical Word RAM, independent of the current bank and owner.
     #[must_use]
     pub fn debug_word_byte(&self, offset: usize) -> Option<u8> {
-        self.machine.sys.expansion.island.debug_word_byte(offset)
+        self.machine().expansion.island.debug_word_byte(offset)
     }
 
     /// Compare a reported stop cut with an MD field target on the joint timeline.
     #[must_use]
     pub fn debug_same_instant(&self, a: Time, b: Time) -> bool {
-        self.machine.sys.config.cd.timebase().cmp(a, b).is_eq()
+        self.machine().config.cd.timebase().cmp(a, b).is_eq()
     }
 
     /// Run an armed Exact debugger command. Both slots must belong to this machine.
@@ -219,7 +224,6 @@ impl System<S32xCd> {
                 exec.resume.clear();
             }
         }
-        self.validate_receipts();
         let entry = RunMark::take(exec);
         let md_from = t.align_up(&crate::mcd::MD, from);
         self.machine.sys.slot.island.begin_capture(md_from);
@@ -267,7 +271,7 @@ impl System<S32xCd> {
     {
         let from = self.cut();
         let t = self.machine.sys.config.cd.timebase();
-        let entry_receipts = self.receipts;
+        let entry_receipts = self.joint_receipts();
         let mut announced = matching_receipts(exec, &entry_receipts, from, target, t);
         entry.restore(exec);
         let ceiling = exec
@@ -343,7 +347,10 @@ impl System<S32xCd> {
             cut,
             admissions: self.debug_admissions,
         });
-        self.receipts = retained.receipts;
+        let published = self
+            .access(&OWNER_KEY)
+            .accept_joint_receipts(&retained.receipts);
+        assert!(published, "receipts of the published cut");
         let stops = ordered_stops(ties, self.machine.sys.md.reverse_rank(), |hit| {
             if needs_activity(t, hit, from, cut)
                 && let SourceId::Master(id) = hit.source
@@ -368,7 +375,7 @@ impl System<S32xCd> {
         &mut self,
         exec: &mut Inspect<O>,
         equality: &mut Slot<Machine>,
-        receipts: &BoundaryHistory,
+        receipts: &JointReceipts,
     ) -> Result<Option<Scan<R>>, StateError>
     where
         O: Observer<Reason = Matches<R>> + Rewind,
@@ -469,7 +476,7 @@ pub(crate) fn after_instant(t: DomainTimebase, at: Time) -> Option<Time> {
 
 pub(crate) fn matching_receipts<O, R>(
     exec: &mut Inspect<O>,
-    receipts: &BoundaryHistory,
+    receipts: &JointReceipts,
     from: Time,
     target: Time,
     t: DomainTimebase,
@@ -478,11 +485,8 @@ where
     O: Observer<Reason = Matches<R>>,
 {
     receipts
-        .boundaries
-        .iter()
-        .chain(receipts.cd.boundaries.iter().flatten())
-        .flatten()
-        .filter(|b| t.cmp(b.at, from).is_ge() && t.cmp(b.at, target).is_le())
+        .announcements()
+        .filter(|b| t.cmp(b.at(), from).is_ge() && t.cmp(b.at(), target).is_le())
         .filter_map(|b| {
             if !O::ENABLED {
                 return None;
@@ -506,7 +510,7 @@ fn scan<O, R>(
     from: Time,
     target: Time,
     pass: Pass,
-    receipts: &BoundaryHistory,
+    receipts: &JointReceipts,
 ) -> Scan<R>
 where
     O: Observer<Reason = Matches<R>> + Rewind,
@@ -516,17 +520,14 @@ where
     let md_target = t.align_up(&crate::mcd::MD, target);
     let mut run = Execution::new(exec, md_target, S32xCd::table(exec.table_kind()));
     run.install_cd(t, machine.sys.md.reverse_rank());
-    run.seed_cd(&receipts.cd, Some(from));
-    run.irq_at = receipts.irq_at;
-    run.pass = pass;
-    run.with_exact_matches();
+    run.bound_cd(from);
+    let mut run = run.with_joint_matches::<S32xCd, _>(md_from, pass, receipts);
     if O::RULE_EVENTS && pass != Pass::Ties {
         for fact in receipts
-            .boundaries
-            .iter()
-            .flatten()
-            .filter(|b| t.cmp(b.at, from).is_ge())
-            .filter_map(|b| b.handler_fact())
+            .reference()
+            .announcements()
+            .filter(|b| t.cmp(b.at(), from).is_ge())
+            .filter_map(Receipt::handler_fact)
         {
             run.exec.obs.md_announced_handler(&fact);
         }
@@ -568,13 +569,16 @@ where
         );
         ceiling = earlier(t, ceiling, observed);
     }
-    let mut receipts = *receipts;
+    let mut report = run.finish_joint();
+    let mut receipts = receipts.clone();
     if advanced {
-        receipts.retain_exact(&run, target);
+        let accepted =
+            receipts.accept::<S32xCd>(&machine.sys, &report.pass.receipts, &report.second, target);
+        assert!(accepted, "a pass announces on the joint timeline");
     }
-    run.requests.retain(|hit| !hit.reason.is_empty());
+    report.pass.hits.retain(|hit| !hit.reason.is_empty());
     Scan {
-        hits: run.requests,
+        hits: report.pass.hits,
         receipts,
         fault,
         ceiling,
@@ -1027,5 +1031,55 @@ mod tests {
         };
         let stops = ordered_stops(vec![hit(4), hit(8), hit(4)], false, |_| None);
         assert_eq!(stops.iter().map(|s| s.reason).collect::<Vec<_>>(), [4, 8]);
+    }
+
+    /// The same shape as the Mega CD test
+    /// `a_play_run_consumes_the_sub_boundary_a_stoppable_run_left`. A machine
+    /// that can stop has the Exact profile, which refuses the Play policy, so
+    /// each of its plain runs carries the observation bank.
+    #[test]
+    fn a_plain_run_consumes_the_sub_boundary_a_stoppable_run_left() {
+        let mut system = power(false, 0);
+        let mut edge = 0;
+        let owed = loop {
+            edge += 4;
+            assert!(edge < 6_000, "no announcement found");
+            let (mut recovery, mut equality) = (system.slot(), system.slot());
+            let outcome = system.run_stoppable(
+                &mut armed(Vec::new()),
+                cd(edge + 1),
+                &mut recovery,
+                &mut equality,
+                &mut (),
+                &mut (),
+            );
+            assert_eq!(outcome, RunOutcome::Reached(cd(edge + 1)));
+            if let Some(boundary) = system.receipts.cd.boundaries[0][0] {
+                break boundary.at;
+            }
+        };
+        let mut recovery = system.slot();
+        let from = system.cut();
+        assert_eq!(
+            system.run_until(&mut crate::Play, owed, &mut recovery),
+            RunOutcome::InvalidPolicy
+        );
+        assert_eq!(system.cut(), from);
+
+        let mut plain = power(false, 0);
+        trace(&mut plain, from);
+        for at in (from.edge + 1..from.edge + 200).map(cd) {
+            for system in [&mut system, &mut plain] {
+                let mut exec = Inspect::trace(crate::Silent, crate::TableKind::Exact);
+                let mut recovery = system.slot();
+                assert_eq!(
+                    system.run_until(&mut exec, at, &mut recovery),
+                    RunOutcome::Reached(at)
+                );
+            }
+            let kept = system.receipts.cd.boundaries[0][0].map(|b| b.at);
+            assert_eq!(kept == Some(owed), at.edge < owed.edge, "{at:?}");
+            assert_eq!(system.debug_68k(true).1, plain.debug_68k(true).1, "{at:?}");
+        }
     }
 }

@@ -21,11 +21,18 @@
 //! | [`irq`] | `I_STAT` and `I_MASK` |
 //! | [`dma`] | the seven DMA channels with their control and interrupt registers |
 //! | [`timers`] | the three 16-bit timers |
+//! | [`sio0`] | the controller and memory card port |
+//! | [`sockets`] | the two controller ports and card slots, joined to that port |
+//! | [`pad`] | the digital pad |
+//! | [`card`] | the memory card |
+//! | [`card_files`] | the files on a memory card, for a host |
+//! | [`sio1`] | the serial port |
+//! | [`expansion`] | parallel port, boot status register, debug serial chip |
+//! | [`firmware`] | the known firmware images |
 //! | [`clock`] | oscillators, dividers, line and frame lengths, console profiles |
 //!
 //! Every module starts with its own specification. The research note and the
-//! plan are in `docs/research/psx/`. Nothing here was compiled when it was
-//! written (plan ticket T4).
+//! plan are in `docs/research/psx/`.
 //!
 //! # Known unknowns
 //!
@@ -44,26 +51,37 @@
     clippy::cast_possible_truncation,
     reason = "register fields are explicit fixed-width bit patterns"
 )]
-#![allow(
-    clippy::doc_markdown,
-    reason = "product and signal names in prose; the workspace list of valid words is extended when the crate joins the workspace"
-)]
-
+#![allow(clippy::doc_markdown, reason = "product and signal names in prose")]
 #![allow(
     clippy::trivially_copy_pass_by_ref,
     reason = "register blocks are `Copy` for the state codec and are still used through references"
 )]
 
+pub mod card;
+pub mod card_files;
 pub mod clock;
 pub mod dma;
+pub mod expansion;
+pub mod firmware;
 pub mod irq;
 pub mod map;
 pub mod memctl;
+pub mod pad;
+pub mod sio0;
+pub mod sio1;
+pub mod sockets;
 pub mod timers;
 
+pub use card::MemoryCard;
 pub use clock::{Board, ConsoleProfile, ConsoleRegion, GpuGeneration, Ratio, VideoStandard};
 pub use dma::{Channel, Device, Direction, Dma, Plan, SyncMode};
+pub use expansion::{Expansion2, ParallelPort};
+pub use firmware::{Firmware, FirmwareError};
 pub use irq::{InterruptController, Source};
 pub use map::{Access, Region, Segment, decode, segment, translate};
-pub use memctl::{CommonDelay, DelaySize, MemoryControl, RamWindow, Register};
+pub use memctl::{AccessTime, CommonDelay, DelaySize, MemoryControl, RamBanks, Register};
+pub use pad::DigitalPad;
+pub use sio0::ControllerPort;
+pub use sio1::SerialPort;
+pub use sockets::{FrontLines, FrontSockets};
 pub use timers::{ClockSource, Gate, Hits, Timer, Timers, Which};

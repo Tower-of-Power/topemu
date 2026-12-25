@@ -278,7 +278,7 @@
 //! with strict Mesen2 board decode selected for this comparison. No runtime
 //! captures or vendor-source exposure. MAME loader comparison is in the
 //! content spec. snes9x was reserved for black-box use and no observation
-//! was collected. The author is excluded from implementing #932 and the
+//! was collected. The author may also implement #932 and the
 //! corresponding cartridge loader cuts.
 //!
 //! ## Fixture list

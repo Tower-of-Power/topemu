@@ -1,11 +1,10 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
-This spec is a staging document for #791, cut J1. No module implements it: the state it describes is
-made by a console ROM. It belongs in the header of the open Jaguar console ROM (cut J2) and is
-removed from here by the pull request that adds that source.
+This spec is a staging document for #791, cut J1. The state it describes is made by a console ROM;
+[firmware/jag-open](../../../firmware/jag-open/README.md) is TopEmu's.
 
 # Spec — jag/boot: cartridge header and hand-over state
 
-Behaviour spec written under the two-stage clean-room pipeline
+Behaviour spec written under the clean-room policy
 ([CLEAN-ROOM.md](../../process/CLEAN-ROOM.md)). It says what a Jaguar console ROM reads from a
 cartridge and what the machine looks like at the first cartridge instruction. The goal is an open
 console ROM that starts cartridges.
@@ -13,9 +12,7 @@ console ROM that starts cartridges.
 - System / chip: `jag` / console ROM, 68000 side
 - Status: draft
 - Provenance: the author read original vendor source \[4\], two emulators \[5\] \[6\] and the source of
-  a third-party replacement console ROM that \[5\] carries \[7\]. **The author of this spec must not
-  write the ROM, and whoever writes it must not have read \[4\] to \[7\].** The implementer needs this
-  file and the TopEmu module headers it links to, nothing else.
+  a third-party replacement console ROM that \[5\] carries \[7\].
 
 ## How the values were obtained
 
@@ -106,6 +103,9 @@ encrypted and unencrypted cartridges (official, \[2\] p. 32). No other value was
   which fits the size of the block in the two test images (observed).
 - The GPU also reads large parts of the rest of the cartridge during the check (observed), so a changed
   cartridge can fail with an intact block.
+- **A header that is `$FF` throughout** is the unencrypted test cartridge above. It names no width or entry. Both
+  Stubulator ROMs start such a program with `MEMCON1` = `$1865` and a jump to `$802000`, without reading the
+  header, if a controller button is held at power-on (read, Stubulator '93 and '94). An open ROM should do the same (U-2833).
 - How the block is computed is deliberately not described. **An open ROM does not run it**, and must not
   reject a cartridge because the block is missing, blank or wrong.
 - **Limit.** A few non-commercial cartridges carry a short block, 2 to 9 records, whose own GPU program is

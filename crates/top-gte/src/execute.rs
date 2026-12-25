@@ -85,7 +85,7 @@ impl Gte {
 
         // IR3 takes the stored MAC3 saturated as usual, but its flag is
         // decided by the sum shifted right by 12 whatever `sf` says, against
-        // the signed range (spec §4, U-4511).
+        // the signed range (spec §4).
         let stored = self.set_mac(2, sums[2], shift);
         let depth = sums[2] >> 12;
         if !(-0x8000..=0x7fff).contains(&depth) {

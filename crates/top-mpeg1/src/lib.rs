@@ -117,7 +117,7 @@
 //!
 //! # Not implemented
 //!
-//! Audio (ISO/IEC 11172-3), buffer model timing, D pictures and MPEG-2.
+//! Audio (in `top-mpeg1-audio`), buffer model timing, D pictures and MPEG-2.
 //!
 //! # Provenance
 //!

@@ -23,12 +23,10 @@ enum System {
     Tdo,
     Mld,
     Atari2600,
-    Atari5200,
     Atari8Bit,
     Pocket,
     NeoGeo,
     GameBoy,
-    GameBoyAdvance,
     Atari7800,
     Snes,
     Nes,
@@ -36,11 +34,26 @@ enum System {
     Pcfx,
     PcEngine,
     Jaguar,
+    /// Times no part of the console apart, as a new family.
+    Own(Family),
+}
+
+/// The `system` of a performance recording. Tools read it from saved files.
+pub(super) const fn recording_id(family: Family, disc: bool) -> &'static str {
+    match (family, disc) {
+        (Family::MegaDrive, true) => "mcd",
+        (Family::Sg1000, _) => "sg1000",
+        (Family::Sc3000, _) => "sc3000",
+        _ => family.key(),
+    }
 }
 
 impl System {
     fn for_game(game: &super::Running, status: &Status) -> Self {
-        if status.cut.domain == top_host_api::Time::pcfx(0).domain {
+        // The Virtual Boy counts in the time domain of the PC-FX (ADR-0046).
+        if game.family == Family::VirtualBoy {
+            Self::Own(game.family)
+        } else if status.cut.domain == top_host_api::Time::pcfx(0).domain {
             Self::Pcfx
         } else if crate::launch::tdo::game_key(&game.key) {
             Self::Tdo
@@ -60,14 +73,12 @@ impl System {
                 Family::MegaDrive => Self::MegaDrive,
                 Family::S32x => Self::Mars,
                 Family::Atari2600 => Self::Atari2600,
-                Family::Atari5200 => Self::Atari5200,
                 Family::Atari8Bit => Self::Atari8Bit,
                 Family::Jaguar => Self::Jaguar,
                 Family::NeoGeoCd => Self::Ngcd,
                 Family::NeoGeo => Self::NeoGeo,
                 Family::NeoGeoPocket | Family::NeoGeoPocketColor => Self::Pocket,
                 Family::GameBoy | Family::GameBoyColor => Self::GameBoy,
-                Family::GameBoyAdvance => Self::GameBoyAdvance,
                 Family::Atari7800 => Self::Atari7800,
                 Family::Snes => Self::Snes,
                 Family::Nes | Family::Fds => Self::Nes,
@@ -76,10 +87,12 @@ impl System {
                 Family::MasterSystem | Family::GameGear | Family::Sg1000 | Family::Sc3000 => {
                     Self::Sega8
                 }
+                family => Self::Own(family),
             }
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn includes(self, stage: Stage) -> bool {
         use Stage::{
             BusDecode, CdDrive, CdStamp, Fm, Idle, K2geRender, LspcRender, LspcTiming, M68000,
@@ -109,7 +122,7 @@ impl System {
                     | Stage::TdoDspp
             );
         }
-        if matches!(self, Self::GameBoyAdvance | Self::Atari5200) {
+        if matches!(self, Self::Own(_)) {
             return matches!(stage, Presentation | Scheduler | Idle | Ui | Panel);
         }
         if matches!(self, Self::Jaguar) {
@@ -222,13 +235,19 @@ impl System {
             Stage::Scheduler if matches!(self, Self::Atari7800) => {
                 "Console (board, RIOT, cartridge)"
             }
-            Stage::Scheduler if matches!(self, Self::Atari5200) => {
+            Stage::Scheduler if matches!(self, Self::Own(Family::Atari5200)) => {
                 "Console (6502, ANTIC, GTIA, POKEY)"
+            }
+            Stage::Scheduler if matches!(self, Self::Own(Family::Coleco)) => {
+                "Console (Z80, TMS9928A, SN76489A)"
             }
             Stage::Scheduler if matches!(self, Self::Pocket) => "Console (scheduler, RTC, flash)",
             Stage::Scheduler if matches!(self, Self::GameBoy) => "Console (SM83, PPU, APU)",
+            Stage::Scheduler if matches!(self, Self::Own(Family::Odyssey2)) => {
+                "Console (8048, 8244 / 8245)"
+            }
             Stage::Scheduler if matches!(self, Self::Lynx) => "Console (65SC02, Mikey, Suzy)",
-            Stage::Scheduler if matches!(self, Self::GameBoyAdvance) => {
+            Stage::Scheduler if matches!(self, Self::Own(Family::GameBoyAdvance)) => {
                 "Console (ARM7TDMI, PPU, APU)"
             }
             Stage::Scheduler if matches!(self, Self::Snes) => "Coordination (board, DMA, audio)",
@@ -629,33 +648,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
         } else if matches!(system, System::Tdo) {
             "tdo"
         } else {
-            match (game.family, game.cd.is_some()) {
-                (Family::MegaDrive, true) => "mcd",
-                (Family::S32x, _) => "32x",
-                (Family::MegaDrive, false) => "md",
-                (Family::MasterSystem, _) => "sms",
-                (Family::GameGear, _) => "gg",
-                (Family::Sg1000, _) => "sg1000",
-                (Family::Sc3000, _) => "sc3000",
-                (Family::Atari2600, _) => "a26",
-                (Family::NeoGeoCd, _) => "ngcd",
-                (Family::NeoGeoPocket, _) => "ngp",
-                (Family::NeoGeoPocketColor, _) => "ngpc",
-                (Family::NeoGeo, _) => "neogeo",
-                (Family::GameBoy, _) => "gb",
-                (Family::GameBoyColor, _) => "gbc",
-                (Family::GameBoyAdvance, _) => "gba",
-                (Family::Atari7800, _) => "a78",
-                (Family::Snes, _) => "snes",
-                (Family::Nes, _) => "nes",
-                (Family::Fds, _) => "fds",
-                (Family::Lynx, _) => "lynx",
-                (Family::PcEngine, _) => "pce",
-                (Family::SuperGrafx, _) => "sgx",
-                (Family::Atari5200, _) => "a52",
-                (Family::Atari8Bit, _) => "a8",
-                (Family::Jaguar, _) => "jag",
-            }
+            recording_id(game.family, game.cd.is_some())
         };
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

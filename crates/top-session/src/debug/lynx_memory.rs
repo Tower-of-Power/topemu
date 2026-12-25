@@ -549,6 +549,8 @@ struct ProfileState {
     pcs: BTreeMap<u32, ProfileCounter>,
     functions: BTreeMap<u32, FunctionTotals>,
     stack: Vec<CallFrame>,
+    /// The call tree: every retired instruction charged to its live chain.
+    calls: super::call_paths::CallPaths,
     loss: ProfileLoss,
 }
 
@@ -624,6 +626,13 @@ impl ProfileState {
                 }
             }
         }
+        self.calls.charge(
+            frames.iter().map(|frame| ProfileAddress {
+                pc: frame.entry,
+                bank: None,
+            }),
+            ticks,
+        );
         self.stack = frames;
         match flow {
             ProfileFlow::Plain => {}
@@ -690,9 +699,9 @@ impl ProfileState {
                     total: self.total.view(),
                     pcs,
                     functions,
+                    calls: self.calls.view(),
                     resets: 0,
                     loss: self.loss.clone(),
-                    ..ProfileCpu::default()
                 },
             )],
         }
@@ -2183,6 +2192,46 @@ mod tests {
                 .unwrap()[0],
             CdlFlags::CODE
         );
+    }
+
+    #[test]
+    fn a_freeze_arms_the_probe_and_a_search_does_not() {
+        use top_host_api::{
+            MemorySearchEndian, MemorySearchFormat, MemorySearchInitial, MemorySearchRequest,
+            MemorySearchSignedness, MemorySearchWidth,
+        };
+
+        let mut session = bll_session(OVERWRITE_99_PROGRAM);
+        assert!(!session.probe().unwrap().armed());
+        let request = MemorySearchRequest {
+            space: api::DRAM,
+            address: 0x80,
+            len: 32,
+            format: MemorySearchFormat {
+                width: MemorySearchWidth::Byte,
+                endian: MemorySearchEndian::Little,
+                signedness: MemorySearchSignedness::Unsigned,
+            },
+            initial: MemorySearchInitial::Unknown,
+        };
+        session
+            .probe()
+            .unwrap()
+            .memory_search_start(request)
+            .unwrap();
+        assert!(session.probe().unwrap().memory_search_page(0, 1).is_ok());
+        assert!(!session.probe().unwrap().armed());
+
+        let id = session
+            .probe()
+            .unwrap()
+            .add_freeze(api::DRAM, 0x80, 1)
+            .unwrap();
+        assert!(session.probe().unwrap().armed());
+        run_one_frame(&mut session);
+        assert!(session.probe().unwrap().armed());
+        session.probe().unwrap().remove_freeze(id).unwrap();
+        assert!(!session.probe().unwrap().armed());
     }
 
     #[test]

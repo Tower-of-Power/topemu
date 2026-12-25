@@ -1,7 +1,28 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Game Boy / Game Boy Color desktop launch, model selection, firmware
-//! resolution, presentation controls, save persistence, and movie helpers
-//! (ADR-0025 §§1, 5, 6, 7).
+//! resolution, presentation controls, save persistence, and movie manifest
+//! launch (ADR-0025 §§1, 5, 6, 7; ADR-0042 §2.4).
+//!
+//! ## Movie manifest row
+//!
+//! | Part | Content |
+//! | --- | --- |
+//! | `media` | `cartridge`: SHA-256 of the cartridge ROM bytes as loaded |
+//! | `firmware` | `boot`: SHA-256 of the boot ROM bytes; empty for deterministic handover |
+//! | `durable` | `save`: encoded battery bytes when imported or modified; empty when pristine or batteryless |
+//! | `boot` `profile` | [`GbProfile`] discriminant (1 byte) |
+//! | `boot` `seed` | cold-boot RAM seed (big-endian `u64`, 8 bytes) |
+//! | `boot` `boot_class` | [`BootClass`] discriminant (1 byte) |
+//! | `boot` `cart_config` | resolved `GbCartConfig` (10 bytes: mapper, BE `rom_banks`, BE `ram_bytes`, flags, `cgb_flag`, `header_checksum`) |
+//! | `boot` `barcode_boy` | `1` when a Barcode Boy is attached at the start; no key without one |
+//! | `boot` `clock.*` | [`ClockStart::to_boot`] pairs when the cartridge has a clock (ADR-0069 §6 M1) |
+//!
+//! Sessions built via `GbSession::from_system` without boot ROM bytes for a
+//! non-handover boot return `None` from `manifest_consoles`.
+//!
+//! Card swipes and sonar profiles are host events 47 and 48. A reader that is
+//! attached or detached during a movie is not (`top_session`,
+//! `gb/peripherals.rs`).
 
 use std::{
     fmt, io,
@@ -10,11 +31,12 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use sha2::{Digest as _, Sha256};
 use top_content::firmware::{gb as firmware, images, snes as firmware_snes};
 pub use top_core::cartridge::gb::{ResolveError, UnsupportedMapper};
 pub use top_core::gb::{BootClass, BootSource, GbProfile};
 pub use top_core::snes::SgbModel;
-pub use top_session::gb::{GbLcdCorrection, GbMovie, GbPalette, GbPresentation, GbScreen};
+pub use top_session::gb::{GbLcdCorrection, GbPalette, GbPresentation, GbScreen};
 
 use top_core::{
     System,
@@ -22,20 +44,405 @@ use top_core::{
         self as cart, BoardProfile, CgbSupport, Image, LibraryLabel, MapperKind, Options,
         PreferredModel, Resolution,
     },
-    gb::{DurableImport, GbConfig, GbExt},
+    gb::{CartError, DurableImport, GbCartConfig, GbConfig, GbExt, GbPowerOnError},
 };
 use top_host_api::{
     AvInfo, CoreInfo, CoreSession, DebugError, EnhancementClass, EventError, FrameOutputs,
     HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryMap,
     OptionCategory, OptionDef, OptionSet, OptionValue, PortSet, Probe, ResetKind, RunControl,
     RunOutcome, SessionCaps, StateContext, StateError, StateSink, StateSource, StateToken, Time,
+    clock::{CivilTime, ClockChoice, ClockReading, ClockStart},
 };
-use top_session::{WriteAck, gb::GbSession};
+use top_session::{
+    VerifyGate, VerifyHold, WriteAck,
+    gb::{GbBootFirmware, GbSession},
+};
 
 /// Default deterministic cold-boot power-on seed (ADR-0025 §6).
 pub const DEFAULT_SEED: u64 = GbConfig::DEFAULT_SEED;
 
-use crate::session::{FieldCadence, FixedVsyncField, RuntimeRewind, RuntimeSession};
+use top_workbench::{
+    BenchMovie, Console, DigestScheme, DurableImage, Manifest, Medium, ReplayLaw, SeatManifest,
+};
+
+use crate::{
+    movie::{self, BadManifest, Mismatch},
+    session::{FieldCadence, FixedVsyncField, RuntimeRewind, RuntimeSession},
+};
+
+/// Names in the manifest of a Game Boy or Game Boy Color. They are part of the
+/// movie format.
+pub const CARTRIDGE: &str = "cartridge";
+pub const BOOT_ROM: &str = "boot";
+pub const SAVE: &str = "save";
+pub const PROFILE: &str = "profile";
+pub const SEED: &str = "seed";
+pub const BOOT_CLASS: &str = "boot_class";
+pub const CART_CONFIG: &str = "cart_config";
+pub const BARCODE_BOY: &str = "barcode_boy";
+
+/// The files the host found for a Game Boy movie. An image that the movie does
+/// not name is not used.
+#[derive(Clone, Copy, Default)]
+pub struct GbMedia<'a> {
+    /// The cartridge ROM image.
+    pub cartridge: &'a [u8],
+    /// The boot ROM image, when the movie did not use deterministic handover.
+    pub boot: &'a [u8],
+}
+
+/// Reason a Game Boy movie manifest could not rebuild its session.
+#[derive(Debug)]
+pub enum ReplayLaunchError {
+    /// The row does not describe one standalone Game Boy or Game Boy Color.
+    Unsupported,
+    PowerOn(GbPowerOnError),
+    SaveImport(CartError),
+    /// The manifest disagrees with itself.
+    Manifest(BadManifest),
+    /// The console was built and is not the movie's.
+    Mismatch(Mismatch),
+}
+
+impl fmt::Display for ReplayLaunchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unsupported => f.write_str("the movie is not of a single Game Boy cartridge"),
+            Self::PowerOn(error) => write!(f, "the movie's console does not start: {error}"),
+            Self::SaveImport(error) => write!(f, "the movie's save does not load: {error:?}"),
+            Self::Manifest(error) => error.fmt(f),
+            Self::Mismatch(mismatch) => mismatch.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for ReplayLaunchError {}
+
+pub(crate) fn replay_law(session: &GbSession) -> ReplayLaw {
+    ReplayLaw {
+        core: "gb".into(),
+        profile: "exact".into(),
+        epoch: session.behaviour_epoch(),
+        schema: session.schema_digest(),
+        field_cut: top_session::gb::GB_FRAME_CONVENTION,
+    }
+}
+
+pub(crate) fn console(session: &GbSession) -> Option<Console> {
+    let firmware = match session.boot_firmware() {
+        GbBootFirmware::Unknown => return None,
+        GbBootFirmware::None => Vec::new(),
+        GbBootFirmware::Image { sha256, bytes } => vec![Medium {
+            role: BOOT_ROM.into(),
+            scheme: DigestScheme::Sha256,
+            digest: sha256,
+            size: bytes,
+        }],
+    };
+    let cart = session.system().gb_cart();
+    let rom = cart.rom();
+    let media = vec![Medium {
+        role: CARTRIDGE.into(),
+        scheme: DigestScheme::Sha256,
+        digest: Sha256::digest(rom).into(),
+        size: rom.len() as u64,
+    }];
+    let durable = session
+        .manifest_durable_bytes()
+        .into_iter()
+        .map(|bytes| DurableImage {
+            role: SAVE.into(),
+            sha256: Sha256::digest(&bytes).into(),
+            bytes,
+        })
+        .collect();
+    let (_, boot_class, _) = session.system().gb_firmware();
+    let mut boot = vec![
+        (PROFILE.into(), vec![session.system().gb_profile() as u8]),
+        (SEED.into(), session.system().gb_seed().to_be_bytes().into()),
+        (BOOT_CLASS.into(), vec![boot_class as u8]),
+        (CART_CONFIG.into(), encode_cart_config(cart.config())),
+    ];
+    if session.barcode_boy_attached() {
+        boot.push((BARCODE_BOY.into(), vec![1]));
+    }
+    if let Some(clock) = session.clock_start() {
+        boot.extend(clock.to_boot());
+    }
+    Some(Console {
+        name: "gb".into(),
+        media,
+        firmware,
+        durable,
+        boot,
+        ports: Vec::new(),
+    })
+}
+
+/// Power on the Game Boy console that `movie` was made on, once its manifest
+/// agrees with itself. See [`from_manifest`].
+///
+/// # Errors
+/// Refuses a movie without a manifest or of several machines, a damaged
+/// manifest, and whatever [`from_manifest`] refuses.
+pub fn from_movie(movie: &BenchMovie, media: GbMedia<'_>) -> Result<GbSession, ReplayLaunchError> {
+    let Manifest::Bound { seats, .. } = &movie.manifest else {
+        return Err(ReplayLaunchError::Unsupported);
+    };
+    let [row] = &seats[..] else {
+        return Err(ReplayLaunchError::Unsupported);
+    };
+    movie::check_digests(&movie.manifest).map_err(ReplayLaunchError::Manifest)?;
+    from_manifest(row, media)
+}
+
+/// Power on the Game Boy console that `row` describes.
+///
+/// The caller has checked the row with [`movie::check_digests`].
+///
+/// # Errors
+/// Refuses a row of another shape, missing or wrong boot firmware, content the
+/// loader refuses, and a console that is not the movie's in the end, naming
+/// the first difference.
+pub fn from_manifest(
+    row: &SeatManifest,
+    media: GbMedia<'_>,
+) -> Result<GbSession, ReplayLaunchError> {
+    let [console] = &row.consoles[..] else {
+        return Err(ReplayLaunchError::Unsupported);
+    };
+    let save = match &console.durable[..] {
+        [] => None,
+        [image] if image.role == SAVE => Some(image.bytes.as_slice()),
+        _ => return Err(ReplayLaunchError::Unsupported),
+    };
+    let boot_value = |key: &str| {
+        console
+            .boot
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.as_slice())
+    };
+    let profile = boot_value(PROFILE)
+        .and_then(|bytes| match bytes {
+            [value] => profile_from_u8(*value),
+            _ => None,
+        })
+        .ok_or(ReplayLaunchError::Unsupported)?;
+    let seed = boot_value(SEED)
+        .and_then(|bytes| bytes.try_into().ok().map(u64::from_be_bytes))
+        .ok_or(ReplayLaunchError::Unsupported)?;
+    let boot_class = boot_value(BOOT_CLASS)
+        .and_then(|bytes| match bytes {
+            [value] => boot_class_from_u8(*value),
+            _ => None,
+        })
+        .ok_or(ReplayLaunchError::Unsupported)?;
+    let cart_config = boot_value(CART_CONFIG)
+        .and_then(decode_cart_config)
+        .ok_or(ReplayLaunchError::Unsupported)?;
+    let boot = decode_boot_source(boot_class, &console.firmware, media.boot)?;
+    let config = GbConfig {
+        profile,
+        seed,
+        boot,
+    };
+    let boot_firmware = GbSession::boot_firmware_of(&config.boot);
+    let system = System::gb_power_on_with_cart_config(
+        config,
+        cart_config,
+        media.cartridge.into(),
+        None,
+        NonZeroU64::MIN,
+    )
+    .map_err(ReplayLaunchError::PowerOn)?;
+    let clock_start = ClockStart::from_boot(&console.boot)
+        .map_err(|bad| ReplayLaunchError::Mismatch(Mismatch::Boot(bad.0)))?;
+    let mut session = GbSession::from_system(system);
+    session.record_boot_firmware(boot_firmware);
+    match boot_value(BARCODE_BOY) {
+        None => {}
+        Some([1]) => session
+            .attach_barcode_boy()
+            .map_err(|_| ReplayLaunchError::Unsupported)?,
+        Some(_) => return Err(ReplayLaunchError::Unsupported),
+    }
+    match (clock_start, save) {
+        (Some(start), save) => session
+            .restore_clock_start(save, start)
+            .map_err(ReplayLaunchError::SaveImport)?,
+        (None, Some(save)) => {
+            session
+                .import_save(save, FIXED_CLOCK)
+                .map_err(ReplayLaunchError::SaveImport)?;
+        }
+        (None, None) => {}
+    }
+    let live = movie::seat_manifest(&mut session, &row.system, &[])
+        .ok_or(ReplayLaunchError::Unsupported)?;
+    movie::compare(row, &live).map_err(ReplayLaunchError::Mismatch)?;
+    Ok(session)
+}
+
+fn decode_boot_source(
+    boot_class: BootClass,
+    firmware: &[Medium],
+    image: &[u8],
+) -> Result<BootSource, ReplayLaunchError> {
+    let make = match boot_class {
+        BootClass::DeterministicHandover => {
+            return if firmware.is_empty() {
+                Ok(BootSource::DeterministicHandover)
+            } else {
+                Err(ReplayLaunchError::Unsupported)
+            };
+        }
+        BootClass::Official => BootSource::Official,
+        BootClass::Open => BootSource::Open,
+        BootClass::TestStub => BootSource::TestStub,
+    };
+    let [fw] = firmware else {
+        return Err(ReplayLaunchError::Unsupported);
+    };
+    if fw.role != BOOT_ROM || fw.scheme != DigestScheme::Sha256 {
+        return Err(ReplayLaunchError::Unsupported);
+    }
+    let digest: [u8; 32] = Sha256::digest(image).into();
+    if digest != fw.digest || image.len() as u64 != fw.size {
+        return Err(ReplayLaunchError::Mismatch(Mismatch::Firmware(
+            BOOT_ROM.into(),
+        )));
+    }
+    Ok(make(image.into()))
+}
+
+fn encode_cart_config(config: GbCartConfig) -> Vec<u8> {
+    let mut out = Vec::with_capacity(10);
+    out.push(config.mapper as u8);
+    out.extend_from_slice(&config.rom_banks.to_be_bytes());
+    let ram = u32::try_from(config.ram_bytes).unwrap_or(u32::MAX);
+    out.extend_from_slice(&ram.to_be_bytes());
+    out.push(u8::from(config.battery) | (u8::from(config.menu_at_start) << 1));
+    out.push(config.cgb_flag);
+    out.push(config.header_checksum);
+    out
+}
+
+fn decode_cart_config(bytes: &[u8]) -> Option<GbCartConfig> {
+    let [
+        mapper,
+        rom_hi,
+        rom_lo,
+        ram0,
+        ram1,
+        ram2,
+        ram3,
+        flags,
+        cgb_flag,
+        checksum,
+    ] = *bytes
+    else {
+        return None;
+    };
+    if flags & !0x03 != 0 {
+        return None;
+    }
+    let ram_bytes = usize::try_from(u32::from_be_bytes([ram0, ram1, ram2, ram3])).ok()?;
+    Some(GbCartConfig {
+        mapper: mapper_from_u8(mapper)?,
+        rom_banks: u16::from_be_bytes([rom_hi, rom_lo]),
+        ram_bytes,
+        battery: flags & 0x01 != 0,
+        cgb_flag,
+        header_checksum: checksum,
+        menu_at_start: flags & 0x02 != 0,
+    })
+}
+
+const fn profile_from_u8(byte: u8) -> Option<GbProfile> {
+    Some(match byte {
+        0 => GbProfile::Dmg0,
+        1 => GbProfile::DmgA,
+        2 => GbProfile::DmgB,
+        3 => GbProfile::DmgC,
+        4 => GbProfile::Mgb,
+        5 => GbProfile::Cgb0,
+        6 => GbProfile::CgbA,
+        7 => GbProfile::CgbB,
+        8 => GbProfile::CgbC,
+        9 => GbProfile::CgbD,
+        10 => GbProfile::CgbE,
+        11 => GbProfile::Agb,
+        12 => GbProfile::Sgb,
+        13 => GbProfile::Sgb2,
+        _ => return None,
+    })
+}
+
+const fn boot_class_from_u8(byte: u8) -> Option<BootClass> {
+    Some(match byte {
+        0 => BootClass::Official,
+        1 => BootClass::TestStub,
+        2 => BootClass::DeterministicHandover,
+        3 => BootClass::Open,
+        _ => return None,
+    })
+}
+
+const fn mapper_from_u8(byte: u8) -> Option<MapperKind> {
+    Some(match byte {
+        0 => MapperKind::RomOnly,
+        1 => MapperKind::RomRam,
+        2 => MapperKind::Mbc1,
+        3 => MapperKind::Mbc1m,
+        4 => MapperKind::Mbc2,
+        5 => MapperKind::Mbc3,
+        6 => MapperKind::Mbc3Rtc,
+        7 => MapperKind::Mbc30,
+        8 => MapperKind::Mbc30Rtc,
+        9 => MapperKind::Mbc5,
+        10 => MapperKind::Mbc5Rumble,
+        11 => MapperKind::Mbc6,
+        12 => MapperKind::Mbc7,
+        13 => MapperKind::Mbc7Wide,
+        14 => MapperKind::Camera,
+        15 => MapperKind::Huc1,
+        16 => MapperKind::Huc3,
+        17 => MapperKind::Tama5,
+        18 => MapperKind::Mmm01,
+        19 => MapperKind::WisdomTree,
+        20 => MapperKind::SachenMmc1,
+        21 => MapperKind::SachenMmc2,
+        22 => MapperKind::LiCheng,
+        23 => MapperKind::Bbd,
+        24 => MapperKind::Hitek,
+        25 => MapperKind::NtOld1,
+        26 => MapperKind::NtOld2,
+        27 => MapperKind::NtNew,
+        28 => MapperKind::Sintax,
+        29 => MapperKind::M161,
+        30 => MapperKind::Mbc4,
+        31 => MapperKind::Tpp1,
+        32 => MapperKind::Rocket,
+        33 => MapperKind::Rock8,
+        34 => MapperKind::Ggb81,
+        35 => MapperKind::Pkjd,
+        36 => MapperKind::Vf001,
+        37 => MapperKind::Liebao,
+        38 => MapperKind::Yong,
+        39 => MapperKind::Chong,
+        40 => MapperKind::SlMulti,
+        41 => MapperKind::Lasama,
+        42 => MapperKind::Sm3Sp,
+        43 => MapperKind::Gbck003,
+        44 => MapperKind::NewGbChk,
+        45 => MapperKind::Ems,
+        46 => MapperKind::Bung,
+        47 => MapperKind::TfBoot,
+        48 => MapperKind::PocketSonar,
+        _ => return None,
+    })
+}
 
 /// Hardware model choice (`auto`, `dmg`, `mgb`, `sgb`, `sgb2`, `cgb`, `agb`, `dmg0`, `cgb0`).
 pub const GB_MODEL_KEY: &str = "gb.model";
@@ -1031,8 +1438,10 @@ pub struct GbLaunchParams {
     pub custom_palette: [[u8; 3]; 4],
     pub palette_auto: bool,
     pub run_ahead: u8,
-    pub use_host_rtc_epoch: bool,
 }
+
+/// The start of a fixed clock, and of a program without a host clock.
+pub const FIXED_CLOCK: ClockChoice = ClockChoice::Fixed(CivilTime::Y2000);
 
 /// Desktop Game Boy runtime wrapper owning [`GbSession`], custom user palette
 /// presentation overrides, host RTC epoch updates, and movie helpers.
@@ -1041,13 +1450,13 @@ pub struct GbDesktop {
     presentation: GbPresentation,
     custom_palette: [[u8; 3]; 4],
     palette_auto: bool,
-    use_host_rtc_epoch: bool,
     last_import: Option<DurableImport>,
 }
 
 impl GbDesktop {
     /// Power on a Game Boy session from validated launch parameters and an
-    /// optional existing battery save image read by the runtime.
+    /// optional existing battery save image read by the runtime. `clock` says
+    /// where the clock of the cartridge starts.
     ///
     /// # Errors
     /// Returns [`GbLaunchError::PowerOn`] or [`GbLaunchError::SaveImport`] if
@@ -1056,7 +1465,7 @@ impl GbDesktop {
         params: GbLaunchParams,
         mut rom: Vec<u8>,
         initial_save: Option<&[u8]>,
-        host_epoch: Option<u64>,
+        clock: ClockChoice,
     ) -> Result<Self, GbLaunchError> {
         rom.truncate(params.board.rom_bytes);
         let config = GbConfig {
@@ -1064,6 +1473,7 @@ impl GbDesktop {
             seed: params.seed,
             boot: params.boot,
         };
+        let boot_firmware = GbSession::boot_firmware_of(&config.boot);
         let system = System::gb_power_on_resolved(
             config,
             params.board,
@@ -1073,21 +1483,13 @@ impl GbDesktop {
         )
         .map_err(|error| GbLaunchError::PowerOn(error.to_string()))?;
         let mut session = GbSession::from_system(system);
-        let epoch = if params.use_host_rtc_epoch {
-            host_epoch.or_else(now_unix_seconds)
-        } else {
-            host_epoch
-        };
-        let last_import = if let Some(bytes) = initial_save {
-            Some(
-                session
-                    .import_save(bytes, epoch)
-                    .map_err(|error| GbLaunchError::SaveImport(format!("{error:?}")))?,
-            )
-        } else {
-            None
-        };
-        session.set_save_epoch(epoch);
+        session.record_boot_firmware(boot_firmware);
+        let last_import = match initial_save {
+            Some(bytes) => session.import_save(bytes, clock).map(Some),
+            None => session.start_clock(clock).map(|()| None),
+        }
+        .map_err(|error| GbLaunchError::SaveImport(format!("{error:?}")))?;
+        session.set_save_epoch(now_unix_seconds());
         let _ = session.set_presentation(params.presentation);
         if params.run_ahead > 0 {
             let _ = session.set_run_ahead(params.run_ahead.min(2));
@@ -1097,7 +1499,6 @@ impl GbDesktop {
             presentation: params.presentation,
             custom_palette: params.custom_palette,
             palette_auto: params.palette_auto,
-            use_host_rtc_epoch: params.use_host_rtc_epoch,
             last_import,
         })
     }
@@ -1126,40 +1527,6 @@ impl GbDesktop {
         let mut presentation = self.presentation;
         presentation.screen = self.session.presentation().screen;
         presentation
-    }
-
-    /// Begin recording a deterministic Game Boy movie from the current cut.
-    ///
-    /// # Errors
-    /// Propagates [`GbSession::begin_movie`] refusals (integrity mode, cheats,
-    /// active recording, or partial frame prefix).
-    pub fn begin_movie(&mut self) -> Result<(), StateError> {
-        self.session.begin_movie()
-    }
-
-    /// Finish recording and return the portable [`GbMovie`].
-    pub fn finish_movie(&mut self) -> Option<GbMovie> {
-        self.session.finish_movie()
-    }
-
-    /// Restore a movie's opening checkpoint on this session.
-    ///
-    /// # Errors
-    /// Refuses convention/seed mismatches or invalid checkpoint bytes.
-    pub fn restore_movie(&mut self, movie: &GbMovie) -> Result<(), StateError> {
-        movie.restore_start(&mut self.session)
-    }
-
-    /// Replay every movie input admitted at the session's current cut.
-    ///
-    /// # Errors
-    /// Refuses out-of-order or malformed event cuts.
-    pub fn replay_movie_due(
-        &mut self,
-        movie: &GbMovie,
-        cursor: &mut usize,
-    ) -> Result<(), EventError> {
-        movie.replay_due(&mut self.session, cursor)
     }
 
     fn apply_live_option(&mut self, key: &str, value: &str) -> Result<(), EventError> {
@@ -1290,14 +1657,39 @@ impl CoreSession for GbDesktop {
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        if !self.session.debugger_attached() {
-            let _ = self.session.attach_debugger();
+        if !self.session.debugger_attached() && self.session.attach_debugger().is_ok() {
+            // The desktop workspace edits and freezes memory at the player's
+            // request, like the debuggers of the other systems.
+            let _ = self.session.set_mutation_allowed(true);
+            let _ = self.session.set_freeze_allowed(true);
         }
         self.session.probe()
     }
 
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
         self.session.layers()
+    }
+}
+
+/// The options have their own keys here, as in [`CoreSession::push_event`].
+impl VerifyGate for GbDesktop {
+    fn enter_verify(&mut self) -> Result<VerifyHold, DebugError> {
+        self.session.enter_verify()
+    }
+
+    fn feed_verified(&mut self, hold: &VerifyHold, event: HostEvent) -> Result<(), EventError> {
+        if self.holds_verify() && matches!(event.kind, HostEventKind::Option { .. }) {
+            return self.push_event(event);
+        }
+        self.session.feed_verified(hold, event)
+    }
+
+    fn leave_verify(&mut self, hold: VerifyHold) {
+        self.session.leave_verify(hold);
+    }
+
+    fn holds_verify(&self) -> bool {
+        self.session.holds_verify()
     }
 }
 
@@ -1336,8 +1728,28 @@ impl RuntimeRewind for GbDesktop {
 }
 
 impl RuntimeSession for GbDesktop {
+    fn clock_readings(&self) -> Vec<ClockReading> {
+        self.session.clock_reading().into_iter().collect()
+    }
+
     fn diagnostic_epoch(&self) -> Option<u32> {
-        Some(1)
+        Some(self.session.behaviour_epoch())
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        self.session.state_hash()
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(replay_law(&self.session))
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        Some(vec![console(&self.session)?])
+    }
+
+    fn verify_gate(&mut self) -> Option<&mut dyn VerifyGate> {
+        Some(self)
     }
 
     fn core(&mut self) -> &mut dyn CoreSession {
@@ -1400,11 +1812,18 @@ impl RuntimeSession for GbDesktop {
     }
 
     fn save_ram_write(&mut self) -> Option<(u64, Vec<u8>)> {
-        if self.use_host_rtc_epoch {
-            self.session.set_save_epoch(now_unix_seconds());
-        }
+        self.session.set_save_epoch(now_unix_seconds());
         let write = self.session.take_save_write()?;
         Some((write.id(), write.into_bytes()))
+    }
+
+    fn save_clock_at(&mut self, _seat: top_session::GgSeat) {
+        self.session.set_save_epoch(now_unix_seconds());
+        self.session.save_clock();
+    }
+
+    fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        self.session.take_save_notice()
     }
 
     fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
@@ -1667,86 +2086,58 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn custom_palette_and_movie_round_trip_on_gb_desktop() {
+    fn custom_palette_parses_hex_shades_and_rejects_short_lists() {
         let parsed = parse_custom_palette("#e0f8d0, #88c070, #346856, #081820").unwrap();
         assert_eq!(parsed, DEFAULT_CUSTOM_PALETTE);
         assert!(parse_custom_palette("#123456,#abcdef").is_none());
+    }
 
-        let rom = synthetic_rom("MOVIETEST", 0x80, false, 0x03, 0x02);
-        let summary = inspect_cartridge(&rom, Some("gbc"), true).unwrap();
-        let params = GbLaunchParams {
+    #[test]
+    fn from_manifest_round_trips_and_names_mismatches() {
+        let rom = synthetic_rom("MANIFEST", 0x80, false, 0x03, 0x02);
+        let save = vec![0x5a; 8192];
+        let config = GbConfig {
             profile: GbProfile::DEFAULT_CGB,
-            seed: top_core::gb::GbConfig::cgb_handover().seed,
+            seed: 0x1122_3344_5566_7788,
             boot: BootSource::DeterministicHandover,
-            board: summary.board_profile(),
-            presentation: GbPresentation {
-                palette: GbPalette::Custom(parsed),
-                correction: GbLcdCorrection::Cgb,
-                blend: 128,
-                crop: [0; 4],
-                screen: GbScreen::Native,
-            },
-            custom_palette: parsed,
-            palette_auto: false,
-            run_ahead: 0,
-            use_host_rtc_epoch: false,
         };
-        let mut desktop = GbDesktop::open(params, rom, None, None).unwrap();
-        desktop.begin_movie().unwrap();
-        desktop
-            .push_event(HostEvent {
-                at: None,
-                kind: HostEventKind::Pad {
-                    port: 0,
-                    buttons: 1 << 8,
-                },
-            })
-            .unwrap();
-        let mut audio = Discard;
-        let mut effects = Discard;
-        let mut out = FrameOutputs {
-            video: VideoOut::None,
-            audio: &mut audio,
-            effects: &mut effects,
-        };
-        assert_eq!(
-            desktop.run_frame(
-                RunControl {
-                    video: true,
-                    audio: true,
-                    audio_never_needed: false,
-                    phase: ExecutionPhase::Retained,
-                },
-                &mut out,
-            ),
-            RunOutcome::FrameDone
-        );
-        let recorded_digests = desktop.frame_digests();
-        let movie = desktop.finish_movie().unwrap();
-        assert_eq!(movie.entries.len(), 1);
+        let mut session = GbSession::boot(config, rom.clone().into(), NonZeroU64::MIN).unwrap();
+        session.import_save(&save, FIXED_CLOCK).unwrap();
+        let row = movie::seat_manifest(&mut session, "gb", &[]).unwrap();
+        assert_eq!(row.consoles[0].durable[0].bytes, save);
+        assert!(row.consoles[0].firmware.is_empty());
 
-        desktop.restore_movie(&movie).unwrap();
-        let mut cursor = 0;
-        desktop.replay_movie_due(&movie, &mut cursor).unwrap();
-        assert_eq!(cursor, 1);
-        let mut out = FrameOutputs {
-            video: VideoOut::None,
-            audio: &mut audio,
-            effects: &mut effects,
+        let media = GbMedia {
+            cartridge: &rom,
+            boot: &[],
         };
-        assert_eq!(
-            desktop.run_frame(
-                RunControl {
-                    video: true,
-                    audio: true,
-                    audio_never_needed: false,
-                    phase: ExecutionPhase::Replay,
-                },
-                &mut out,
-            ),
-            RunOutcome::FrameDone
-        );
-        assert_eq!(desktop.frame_digests(), recorded_digests);
+        let rebuilt = from_manifest(&row, media).unwrap();
+        assert_eq!(rebuilt.system().gb_profile(), GbProfile::DEFAULT_CGB);
+        assert_eq!(rebuilt.system().gb_seed(), 0x1122_3344_5566_7788);
+        assert_eq!(rebuilt.system().gb_cart().ram_bytes(), save.as_slice());
+
+        let mut other_rom = rom.clone();
+        other_rom[0x155] ^= 1;
+        let err = from_manifest(
+            &row,
+            GbMedia {
+                cartridge: &other_rom,
+                boot: &[],
+            },
+        )
+        .err()
+        .unwrap();
+        assert!(matches!(
+            err,
+            ReplayLaunchError::Mismatch(Mismatch::Medium(role)) if role == CARTRIDGE
+        ));
+
+        let mut damaged = row;
+        damaged.consoles[0].boot.clear();
+        assert!(matches!(
+            from_manifest(&damaged, media),
+            Err(ReplayLaunchError::Unsupported)
+        ));
     }
 
     #[test]
@@ -1762,9 +2153,8 @@ pub(crate) mod tests {
             custom_palette: DEFAULT_CUSTOM_PALETTE,
             palette_auto: true,
             run_ahead: 0,
-            use_host_rtc_epoch: false,
         };
-        let mut desktop = GbDesktop::open(params.clone(), rom.clone(), None, None).unwrap();
+        let mut desktop = GbDesktop::open(params.clone(), rom.clone(), None, FIXED_CLOCK).unwrap();
         {
             let probe = desktop.probe().expect("full GB debugger probe");
             assert!(probe.gb_ppu_view().is_ok());
@@ -1801,7 +2191,7 @@ pub(crate) mod tests {
             RunOutcome::Stopped(_)
         ));
 
-        let mut locked = GbDesktop::open(params, rom, None, None).unwrap();
+        let mut locked = GbDesktop::open(params, rom, None, FIXED_CLOCK).unwrap();
         locked.session_mut().set_integrity_mode(true);
         assert!(locked.probe().is_none());
     }

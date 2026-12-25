@@ -262,6 +262,7 @@ impl Expression {
         self.eval(self.nodes.len() - 1, context, &mut budget)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn eval(
         &self,
         index: usize,

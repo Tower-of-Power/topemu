@@ -10,3 +10,21 @@ tdo-disc-label-unread = Não foi possível ler o rótulo de volume 3DO deste dis
 tdo-disc-directory-unread = Não foi possível ler a lista de arquivos 3DO deste disco.
 # Context: Disc dialog detail when two copies of the 3DO volume label differ; a technical line follows. Room: a paragraph.
 tdo-disc-labels-disagree = As cópias do rótulo de volume 3DO deste disco não coincidem.
+
+# Context: 3DO Video tab (advanced), how interlaced pictures are shown. Room: ~24 characters.
+option-tdo-interlace = Apresentação entrelaçada
+    .help = Weave junta dois campos em uma imagem mais nítida e mostra serrilhado em movimento. Bob e Campo único mostram cada campo separadamente.
+# Context: Interlace presentation choice; Bob and Weave are technical names. Room: ~32 characters.
+option-tdo-interlace-bob = Bob
+# Context: Interlace presentation choice; Bob and Weave are technical names. Room: ~32 characters.
+option-tdo-interlace-weave = Weave
+# Context: Interlace presentation choice; Bob and Weave are technical names. Room: ~32 characters.
+option-tdo-interlace-single = Campo único
+
+# Context: 3DO General tab (advanced), the execution profile. Room: ~24 characters.
+option-tdo-execution = Perfil de execução
+    .help = Play é mais rápido e indicado para jogar, mas uma imagem pode aparecer um campo antes ou depois. Exact segue a temporização do hardware passo a passo, é bem mais lento e é necessário para o depurador e as validações de integridade. Cada perfil tem seus próprios slots de estado. A escolha vale ao abrir o jogo.
+# Context: Execution profile choice, also shown in the board's status detail.
+option-tdo-execution-exact = Exact
+# Context: Execution profile choice, also shown in the board's status detail.
+option-tdo-execution-play = Play

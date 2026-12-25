@@ -28,10 +28,13 @@
 //! armed, because ANTIC's raster runs freely. A System Reset during such a step
 //! restarts the raster, and the step still ends at its tick.
 //!
+//! The ANTIC, GTIA and POKEY inspectors are in the `chips` module. The memory views and the PIA are in the `memory` module, and edits in
+//! `mutation`.
+//!
 //! Interrupt selectors are not offered: the board reports an NMI and an `/IRQ`
 //! but not their sources.
 
-use alloc::{borrow::ToOwned, format, string::String, vec::Vec};
+use alloc::{borrow::ToOwned, boxed::Box, format, string::String, vec::Vec};
 use top_core::{
     CycleBacking, Inspect, TableKind, Time,
     a8::{
@@ -41,9 +44,12 @@ use top_core::{
     a5200::debug_bus::Position,
 };
 use top_host_api::{
-    AddressSpace, BeamPosition, BeamTarget, DebugCpu, DebugError, LastWriter, ListingLine,
-    Location, Probe, Register, Rule, RuleHit, RuleId, RuleOptions, RuleSelector, RuleStatus,
-    RuleTrigger, SourceId, StepUnit,
+    A8ProbeExt, A5200DisplayListView, A5200DmaView, AddressSpace, BeamPosition, BeamTarget,
+    DebugCpu, DebugError, FreezeEntry, GtiaRenderFrame, GtiaRenderOptions, GtiaView, LastWriter,
+    ListingLine, Location, MemorySearchPage, MemorySearchRefinement, MemorySearchRequest,
+    MemorySearchRevision, MemorySearchSummary, MutationOrigin, PokeyMix, PokeyView, Probe,
+    Register, RegisterPoke, Rule, RuleHit, RuleId, RuleOptions, RuleSelector, RuleStatus,
+    RuleTrigger, SourceId, StepUnit, TranscriptView,
 };
 use top_probe::{
     expression::{
@@ -54,13 +60,20 @@ use top_probe::{
 };
 
 use super::{
-    A8Operation, A8Session, VideoStandard,
+    A8Operation, A8Session, VideoStandard, memory,
+    memory::Writers,
     observe::{A8Observer, RULE},
 };
-use crate::a5200::rules::{ArmedRule, Goal, PendingStep};
+use crate::{
+    a5200::rules::{ArmedRule, Goal, PendingStep},
+    debug::{
+        memory_search::Search,
+        mutation::{EntryKind, mos_register},
+    },
+};
 
 pub(super) const SALLY: SourceId = SourceId(0);
-const BUS: AddressSpace = AddressSpace(0);
+pub(super) const BUS: AddressSpace = AddressSpace(0);
 const COLOUR_TICKS: u64 = 45;
 const LINE_CLOCKS: u16 = 228;
 const LINE_TICKS: u64 = LINE_CLOCKS as u64 * COLOUR_TICKS;
@@ -128,7 +141,7 @@ impl A8Session {
         Ok(())
     }
 
-    fn debugger(&mut self) -> &mut Inspect<A8Observer> {
+    pub(super) fn debugger(&mut self) -> &mut Inspect<A8Observer> {
         self.staging
             .inspect
             .get_or_insert_with(|| Inspect::trace(A8Observer::default(), TableKind::Exact))
@@ -186,7 +199,7 @@ impl A8Session {
         Ok(())
     }
 
-    fn peek_cpu(&self, address: u16) -> u8 {
+    pub(super) fn peek_cpu(&self, address: u16) -> u8 {
         self.system.machine().peek(self.cut().edge, address).value
     }
 
@@ -201,7 +214,9 @@ impl A8Session {
             pc: u32::from(pc),
             bytes: bytes[..len].to_vec(),
             complete: true,
-            label: self.system.machine().backing(pc).and_then(storage_label),
+            label: self
+                .debugger_name(pc, None)
+                .or_else(|| self.system.machine().backing(pc).and_then(storage_label)),
         }
     }
 
@@ -283,11 +298,24 @@ impl Probe for A8Session {
     }
 
     fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
-        &[(BUS, "CPU bus")]
+        &self.staging.spaces
     }
 
     fn memory_len(&self, space: AddressSpace) -> Option<u64> {
-        (space == BUS).then_some(0x1_0000)
+        self.space_len(space)
+    }
+
+    /// The PIA shadow is a record of guest writes.
+    fn editable_spaces(&self) -> Vec<AddressSpace> {
+        Vec::from([memory::DRAM])
+    }
+
+    fn a8_ext(&self) -> Option<&dyn A8ProbeExt> {
+        Some(self)
+    }
+
+    fn a8_ext_mut(&mut self) -> Option<&mut dyn A8ProbeExt> {
+        Some(self)
     }
 
     fn io_space(&self, master: SourceId) -> Option<AddressSpace> {
@@ -413,21 +441,25 @@ impl Probe for A8Session {
             })
     }
 
+    /// A held freeze counts because it changes the machine. A memory search does
+    /// not, because it only reads.
     fn armed(&self) -> bool {
         self.staging
             .inspect
             .as_ref()
             .is_some_and(|inspect| inspect.obs.stopping())
+            || !self.staging.memory.freezes.is_empty()
     }
 
-    /// Whether the breakpoint field takes text. The names are the qualified
-    /// addresses of the module header.
+    /// The breakpoint field takes imported names and qualified addresses.
     fn supports_labels(&self, master: SourceId) -> bool {
         master == SALLY
     }
 
     fn break_at_label(&mut self, name: &str) -> Result<RuleId, DebugError> {
-        let (address, condition) = qualified(name).ok_or(DebugError::InvalidTarget)?;
+        let (address, condition) = qualified(name)
+            .or_else(|| self.symbol_breakpoint(name))
+            .ok_or(DebugError::InvalidTarget)?;
         self.install_rule(
             Rule {
                 source: SALLY,
@@ -477,7 +509,11 @@ impl Probe for A8Session {
             return Err(DebugError::InvalidTarget);
         }
         for (address, byte) in (address..).zip(out) {
-            *byte = self.peek_cpu(u16::try_from(address).map_err(|_| DebugError::InvalidTarget)?);
+            *byte = if space == BUS {
+                self.peek_cpu(u16::try_from(address).map_err(|_| DebugError::InvalidTarget)?)
+            } else {
+                self.peek_physical(space, address)?
+            };
         }
         Ok(())
     }
@@ -527,9 +563,13 @@ impl Probe for A8Session {
                 let line = ListingLine {
                     pc: u32::from(pc),
                     bytes: row.bytes.to_vec(),
-                    label: self.system.machine().backing(pc).and_then(storage_label),
-                    text: row.marked_text(),
-                    target: None,
+                    label: self
+                        .debugger_name(pc, None)
+                        .or_else(|| self.system.machine().backing(pc).and_then(storage_label)),
+                    text: self.listing_text(&row),
+                    target: row
+                        .target
+                        .and_then(|target| self.debugger_name(target, None)),
                 };
                 pc = pc.wrapping_add(u16::try_from(row.bytes.len()).unwrap_or_default());
                 Ok(line)
@@ -545,16 +585,324 @@ impl Probe for A8Session {
         mos6502::decode(u16::try_from(pc).ok()?, bytes).map(|row| row.marked_text())
     }
 
+    fn symbol_at(&self, master: SourceId, pc: u32, bank: Option<u16>) -> Option<(String, u32)> {
+        (master == SALLY).then_some(())?;
+        self.debugger_name(u16::try_from(pc).ok()?, bank)
+    }
+
+    fn a5200_video_tracking(&self) -> Option<bool> {
+        Some(
+            self.staging
+                .inspect
+                .as_ref()
+                .is_some_and(|inspect| inspect.obs.video.is_some()),
+        )
+    }
+
+    fn set_a5200_video_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.set_video_tracking(enabled)
+    }
+
+    fn a5200_display_list(&self) -> Result<A5200DisplayListView, DebugError> {
+        self.display_list_view()
+    }
+
+    fn a5200_dma(&self) -> Result<A5200DmaView, DebugError> {
+        self.dma_view()
+    }
+
+    fn gtia_supported(&self) -> bool {
+        true
+    }
+
+    fn gtia_view(&self) -> Result<GtiaView, DebugError> {
+        self.gtia_snapshot()
+    }
+
+    fn gtia_render(&self) -> Option<GtiaRenderOptions> {
+        Some(self.render_options())
+    }
+
+    fn set_gtia_render(&mut self, options: GtiaRenderOptions) -> Result<(), DebugError> {
+        self.set_render_options(options)
+    }
+
+    fn gtia_render_frame(&self) -> Result<GtiaRenderFrame, DebugError> {
+        self.render_frame()
+    }
+
+    fn pokey_supported(&self) -> bool {
+        true
+    }
+
+    fn pokey_view(&self) -> Result<PokeyView, DebugError> {
+        self.pokey_snapshot()
+    }
+
+    fn set_pokey_mix(&mut self, mix: PokeyMix) -> Result<(), DebugError> {
+        self.set_pokey_presentation(mix)
+    }
+
+    fn trace_cpus(&self) -> top_host_api::TraceCpuMask {
+        super::collect::SALLY_MASK
+    }
+
+    fn trace_config(&self) -> Option<top_host_api::TraceConfig> {
+        self.staging.collected.trace_config()
+    }
+
+    fn set_trace_logging(
+        &mut self,
+        config: Option<top_host_api::TraceConfig>,
+    ) -> Result<(), DebugError> {
+        self.configure_trace(config)
+    }
+
+    fn trace_log(&self) -> Result<top_host_api::TraceLogView, DebugError> {
+        self.admit_debug()?;
+        Ok(self.staging.collected.trace_view())
+    }
+
+    fn clear_trace_log(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.staging.collected.clear_trace()
+    }
+
+    fn cdl_config(&self) -> Option<top_host_api::CdlConfig> {
+        self.coverage().map(crate::debug::a2600_cdl::Cdl::config)
+    }
+
+    fn set_cdl_logging(
+        &mut self,
+        config: Option<top_host_api::CdlConfig>,
+    ) -> Result<(), DebugError> {
+        self.configure_coverage(config)
+    }
+
+    fn cdl_read(
+        &self,
+        space: AddressSpace,
+        address: u64,
+        len: usize,
+    ) -> Result<Vec<top_host_api::CdlFlags>, DebugError> {
+        self.admit_debug()?;
+        self.coverage()
+            .ok_or(DebugError::Unavailable)?
+            .read(space, address, len)
+    }
+
+    fn cdl_summary(&self) -> Result<top_host_api::CdlSummary, DebugError> {
+        self.admit_debug()?;
+        Ok(self.coverage().map_or_else(
+            top_host_api::CdlSummary::default,
+            crate::debug::a2600_cdl::Cdl::summary,
+        ))
+    }
+
+    fn clear_cdl(&mut self) -> Result<(), DebugError> {
+        self.clear_coverage()
+    }
+
+    fn cdl_export_source(&self) -> Result<String, DebugError> {
+        self.export_cart_source(top_probe::a5200::export::Dialect::Ca65)
+    }
+
+    fn a5200_cdl_export_mads(&self) -> Result<String, DebugError> {
+        self.export_cart_source(top_probe::a5200::export::Dialect::Mads)
+    }
+
     fn field(&self) -> Option<top_host_api::Field<'_>> {
         self.native_field()
     }
 
-    fn last_writer(&self, _: AddressSpace, _: u64) -> Result<LastWriter, DebugError> {
-        Err(DebugError::Unsupported)
+    fn last_writer_tracking(&self) -> Option<bool> {
+        Some(self.tracks_writers())
     }
 
-    fn write(&mut self, _: AddressSpace, _: u64, _: u8, _: u64, _: Time) -> Result<(), DebugError> {
-        Err(DebugError::Unsupported)
+    fn set_last_writer_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let cut = self.cut();
+        if enabled != self.tracks_writers() {
+            self.debugger().obs.writers = enabled.then(|| Writers::new(cut));
+        }
+        self.detach_idle_observer();
+        Ok(())
+    }
+
+    fn last_writer_storage(
+        &self,
+        space: AddressSpace,
+        address: u64,
+    ) -> Option<(AddressSpace, u64)> {
+        self.writer_storage(space, address)
+    }
+
+    fn last_writer(&self, space: AddressSpace, offset: u64) -> Result<LastWriter, DebugError> {
+        self.admit_debug()?;
+        self.writer(space, offset)
+    }
+
+    fn write(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        lanes: u8,
+        value: u64,
+        at: Time,
+    ) -> Result<(), DebugError> {
+        let [high, low] = u16::try_from(value)
+            .map_err(|_| DebugError::InvalidTarget)?
+            .to_be_bytes();
+        let bytes: &[u8] = match lanes {
+            1 => &[low],
+            2 => &[high],
+            3 => &[high, low],
+            _ => return Err(DebugError::InvalidTarget),
+        };
+        self.write_bytes(space, address, bytes, at)
+    }
+
+    fn write_bytes(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+        at: Time,
+    ) -> Result<(), DebugError> {
+        self.admit_mutation()?;
+        let cut = self.cut();
+        if at.domain != cut.domain || at.edge > cut.edge {
+            return Err(DebugError::InvalidTarget);
+        }
+        if at.edge < cut.edge {
+            return Err(DebugError::Refused);
+        }
+        self.mutate_ram(space, address, bytes, MutationOrigin::GdbWrite)
+    }
+
+    fn edit_memory(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+    ) -> Result<(), DebugError> {
+        self.mutate_ram(space, address, bytes, MutationOrigin::UserEdit)
+    }
+
+    fn poke_registers(&mut self, pokes: &[RegisterPoke]) -> Result<(), DebugError> {
+        self.admit_mutation()?;
+        let plan = pokes
+            .iter()
+            .map(|poke| {
+                if poke.master != SALLY {
+                    return Err(DebugError::InvalidTarget);
+                }
+                Ok((
+                    mos_register(poke.name)?,
+                    u32::try_from(poke.value).map_err(|_| DebugError::InvalidTarget)?,
+                ))
+            })
+            .collect::<Result<Vec<_>, DebugError>>()?;
+        self.mutate_registers(&plan, EntryKind::Normal)
+    }
+
+    fn mutation_transcript(&self) -> Option<TranscriptView> {
+        self.admit_debug().ok().map(|()| self.edit_history())
+    }
+
+    fn undo_mutation(&mut self) -> Result<(), DebugError> {
+        self.reverse_edit(true)
+    }
+
+    fn redo_mutation(&mut self) -> Result<(), DebugError> {
+        self.reverse_edit(false)
+    }
+
+    fn add_freeze(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        len: u64,
+    ) -> Result<u64, DebugError> {
+        self.freeze_dram(space, address, len)
+    }
+
+    fn remove_freeze(&mut self, id: u64) -> Result<(), DebugError> {
+        self.unfreeze_dram(id)
+    }
+
+    fn freezes(&self) -> Vec<FreezeEntry> {
+        self.staging.memory.freezes.clone()
+    }
+
+    fn clear_freezes(&mut self) -> Result<(), DebugError> {
+        self.admit_mutation()?;
+        self.staging.memory.freezes.clear();
+        Ok(())
+    }
+
+    fn memory_search_start(
+        &mut self,
+        request: MemorySearchRequest,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.admit_debug()?;
+        if request.space != memory::DRAM {
+            return Err(DebugError::InvalidTarget);
+        }
+        let search = Search::start(request, self.cut(), self.dram())?;
+        let summary = search.summary();
+        self.staging.memory.search = Some(Box::new(search));
+        Ok(summary)
+    }
+
+    fn memory_search_refine(
+        &mut self,
+        refinement: MemorySearchRefinement,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.admit_debug()?;
+        let cut = self.cut();
+        self.staging
+            .memory
+            .search
+            .as_mut()
+            .ok_or(DebugError::Unavailable)?
+            .refine(refinement, cut, self.system.machine().ram())
+    }
+
+    fn memory_search_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<MemorySearchPage, DebugError> {
+        self.admit_debug()?;
+        self.staging
+            .memory
+            .search
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .page(offset, limit)
+    }
+
+    fn memory_search_clear(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.staging.memory.search = None;
+        Ok(())
+    }
+
+    fn freeze_memory_search_result(
+        &mut self,
+        revision: &MemorySearchRevision,
+        address: u64,
+    ) -> Result<u64, DebugError> {
+        self.admit_mutation()?;
+        let search = self
+            .staging
+            .memory
+            .search
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?;
+        let len = search.verify_freeze(revision, self.cut(), address, self.dram())?;
+        self.freeze_dram(memory::DRAM, address, len)
     }
 }
 

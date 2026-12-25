@@ -5,24 +5,69 @@
 Checks workspace dependencies, state invariants and the hack registry.
 See docs/process/HACKS.md. Standard library only.
 
-Register families, chips and machines at the end of their Cargo.toml under
-[package.metadata.top-arch], with layer = "family", "chip" or "machine".
-The optional deps list names allowed workspace edges beyond the foundation.
-Families may list only foundation crates, chips, top-audio or top-laseractive.
+Register families, chips, libraries, operating-system layers and machines at the
+end of their Cargo.toml under [package.metadata.top-arch], with layer = "family",
+"chip", "library", "os" or "machine". The optional deps list names allowed
+workspace edges beyond the foundation.
+Libraries and chips may list only foundation crates and libraries.
+Families may list only foundation crates, libraries, chips or top-audio.
 A family whose console physically contains another family's hardware names that
 family crate in contains = [...]: other family crates only, without cycles.
-Entries become allowed workspace edges like deps. Only families have this key.
+Entries become allowed workspace edges like deps.
+Os crates may list only foundation crates and libraries. An os crate that uses
+another os crate names it in contains = [...], by the same rules: other os crates
+only, without cycles. Only families and os crates have this key.
 A family can narrow its default foundation edges with foundation = [...].
-Machines may also list top-core and family crates.
-Other crates are registered in ALLOWED_WORKSPACE_DEPS.
+Machines may also list top-core, family crates and os crates.
+
+The rows that name one crate, family or file are data, in tools/arch_lint.d/,
+not in this script. Two pull requests of different families then never edit
+the same file. Where a new row goes:
+  * A family, chip, library, os or machine crate: its own Cargo.toml, as above.
+  * Any other crate: tools/arch_lint.d/<crate>.toml, table [crates.<crate>],
+    with deps = [...], foundation = true for the four foundation crates,
+    test_only_deps = [...] and test_only_external_deps = [...] for edges
+    allowed as dev-dependencies only.
+  * A row about one family's code, in whatever crate that code is:
+    tools/arch_lint.d/<family>.toml, slug as in schemas/<family>.lock. Code
+    that no family owns: tools/arch_lint.d/<crate>.toml. The tables are
+    reserved_chips = [...]          -> RESERVED_CHIPS
+    [dyn_allowlist]                 -> DYN_ALLOWLIST      Trait = "reason"
+    [dyn_sites."<path>"]            -> DYN_SITES          Trait = "reason"
+    [inspect_observers]             -> INSPECT_OBSERVERS  Observer = ["<path>"]
+    [std_sites]                     -> STD_SITES          "<path>" = "reason"
+    [island_local_cells."<path>"]   -> ISLAND_LOCAL_CELLS cell, reason
+    [derived_power_on]              -> DERIVED_POWER_ON   "<path>" = ["Type"]
+    [single_view_sinks."<path>"]    -> SINGLE_VIEW_SINKS  Type = "reason"
+    [render_jobs]                   -> RENDER_JOBS        "<path>" = "reason"
+    [host_float]                    -> HOST_FLOAT         "<path>" = ["<crate>"]
+Create the file if it does not exist: the lint reads every *.toml there and
+refuses unknown keys and a row that two files declare. Rules stay here.
 
 Crate rules (the effective core layer and workspace edges are derived per run):
-  * Chip crates depend only on the foundation crates and never on
-    each other. Dev-dependencies and build-dependencies count exactly
+  * A library is shared, pure code below the chips: data formats, parsers,
+    decoders, arithmetic. It depends only on the foundation crates and on
+    other libraries. It owns no clock or time domain, implements no bus,
+    takes no observer or tap, and names no chip, family or machine. It may
+    define plain state types that a chip embeds in its own saved state. The
+    lint checks the dependencies and the core-layer rules; review checks
+    the rest.
+  * Chip crates depend only on the foundation crates and libraries, and
+    never on each other. That includes a chip that contains another chip (a
+    sound chip hosting a CPU core, a processor built on another processor's
+    core): the library layer does not cover it, on purpose. The family
+    composes the two, or the shared part moves into a library.
+    Dev-dependencies and build-dependencies count exactly
     like normal dependencies (ADR-0004 section 11: a chip crate cannot
     carry a JSON dependency even as a dev-dependency).
-  * Everything up to and including top-core, plus machines and the
-    top-systems facade, is in CORE_LAYER: it must be
+  * An os crate is a re-implemented operating environment. It depends only on
+    the foundation crates, on libraries and on the os crates that its own
+    declaration lists. It never names a chip, a family or a machine: what it
+    needs from the hardware is a set of traits that it defines and the machine
+    implements (ADR-0062 section 1). A chip, a library and a family never name
+    an os crate; a machine may.
+  * Everything up to and including top-core, libraries included, plus os crates,
+    machines and the top-systems facade, is in CORE_LAYER: it must be
     `#![no_std]` + `#![forbid(unsafe_code)]` and may not depend on any
     std-only (external, non-workspace) crate. Verified-no_std external
     crates may be added to ALLOWED_EXTERNAL_DEPS explicitly. A chip crate's
@@ -70,6 +115,18 @@ source, not an AST analysis; each names the ADR rule it approximates:
     assignment to `upc` outside the engine.
   * `Inspect` instantiated outside test crates only with `Mux` or a
     family's single observer (INSPECT_OBSERVERS).
+  * Only the files in RENDER_JOBS ask a run policy for its executor or name
+    `Workers` or `WithWorkers` (ADR-0068 section 3.1). A family's row arrives with its
+    first render job and the proof of its shipped copies.
+  * Only launch code names `render_pool` (ADR-0068 section 7.1). Sessions and
+    machines take the executor as a parameter. Tests and examples may name it.
+
+Views (ADR-0063 section 2):
+  * A shipped `FrameSink` either defines `view_span` or is listed in
+    SINGLE_VIEW_SINKS with the reason why one view is enough. The default
+    method keeps the first view, so a sink that forwards to another one and
+    forgets `view_span` drops an eye. A sink that forwards also has a test
+    that calls `top_bus::av::assert_forwards_views`.
 
 State and selector rules (ADR-0007 sections 9 and 12.2):
   * Resolve scalar types through workspace declarations and reject a
@@ -79,6 +136,10 @@ State and selector rules (ADR-0007 sections 9 and 12.2):
     comparison traits, selector comparisons, aliases and raw dispatch.
     Generated selector definitions are indexed, and their bodies and
     test-only items are outside the selector checks.
+  * Only the crate root names a directory that one processor's lock section
+    leaves out (section 12.1), or an item re-exported from it, and it
+    re-exports by name. A file that globs the crate root and reaches the
+    directory's types by inference alone is not seen.
 
 Lock files (ADR-0003 sections 6.1-6.3, 17): once a chip crate or
 tools/tablegen exists, schemas/*.lock, actions.lock and continuations.lock
@@ -127,7 +188,7 @@ from __future__ import annotations
 import argparse
 import functools
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from array import array
 from bisect import bisect_left
 import json
@@ -146,15 +207,8 @@ import unknowns_index  # noqa: E402  (sibling tool, not a package)
 
 FOUNDATION = {"top-time", "top-state", "top-bus", "top-cheats"}
 
-# Planned chips without a manifest. Keep their existing registrations until
-# the crates exist and can carry these declarations themselves.
-RESERVED_CHIPS = {
-    "top-32x-vdp", "top-cdd", "top-lc8951", "top-mcd-asic", "top-pwm",
-    "top-rf5c164", "top-sn76489",
-}
-
 # Core layer: no_std, no unsafe, no std-only dependencies.
-SHARED_HARDWARE = {"top-audio", "top-laseractive"}
+SHARED_HARDWARE = {"top-audio"}
 ASSEMBLY_CRATES = {"top-systems"}
 BASE_CORE_LAYER = FOUNDATION | SHARED_HARDWARE | ASSEMBLY_CRATES | {"top-core", "top-sound-rig"}
 
@@ -166,11 +220,10 @@ PURE_FRONTEND_EXTERNAL_ALLOWLIST = {
     "sha1", "sha2", "digest", "crypto-common", "block-buffer", "generic-array",
     "typenum", "cfg-if", "cpufeatures", "libc",
 }
-# Files of a `no_std` crate that may import std, by exact path.
-STD_SITES: dict[str, str] = {
-    "crates/top-session/src/gba/link/tests.rs":
-        "test-only, larger stack for the four-seat state tests in unoptimized builds",
-}
+# ADR-0071 H8: top-session packs the rewind history with lz4_flex's block
+# functions and asks for no default feature, but the host's 7z reader turns
+# `std` and `frame` (which brings twox-hash) on for the whole build.
+HISTORY_CODEC = {("top-session", "lz4_flex", "0.14.2"), ("top-session", "twox-hash", "2.1.5")}
 UNSAFE_ALLOWLIST = {
     "top-libretro", "top-libretro-host", "top-rcheevos", "top-gfx-sdl", "top-gfx-gl", "top-platform-sdl",
     # Two audited macOS-only FFI sites (thread_priority.rs, macos_activity.rs).
@@ -178,6 +231,9 @@ UNSAFE_ALLOWLIST = {
 }
 DEVICE_CRATES = {"top-gfx-sdl", "top-gfx-gl", "top-shader", "top-platform-sdl", "top-app", "top-rcheevos", "top-achievements"}
 SDL_PACKAGES = {"sdl3", "sdl3-sys"}
+# These declare package.links so that the graph has one version of them. They
+# link no native library.
+LINKS_FOR_ONE_VERSION = {"rayon-core", "wasm-bindgen-shared"}
 # Bindings without Cargo's package.links declaration.
 SYSTEM_BINDINGS = SDL_PACKAGES | {
     "ash", "gl", "glow", "metal", "objc2-metal", "windows", "windows-sys",
@@ -186,165 +242,17 @@ SYSTEM_BINDINGS = SDL_PACKAGES | {
 # The SH-2 fold (ADR-0004 section 6) and its independent stage reference
 # (section 6.3) must not depend on each other.
 FOLD_CRATE = "top-sh7604"
-STAGE_REFERENCE_CRATES = {"top-sh2-reference"}
 
 # The proc-macro derive crate of ADR-0003 section 12: outside CORE_LAYER,
 # and the only crate that may use the proc-macro support crates.
 DERIVE_CRATE = "top-state-derive"
 DERIVE_ALLOWED_EXTERNAL = {"syn", "quote", "proc-macro2"}
 
-# Edges a crate may have as a dev-dependency only. A backend's conformance
-# test draws the painter's page through the real painter (frontend plan F8a
-# and F8b, ADR-0006 section 3.4). The same edge as a normal or a build
-# dependency still fails: a backend that ships never links the UI.
-TEST_ONLY_WORKSPACE_DEPS: dict[str, set[str]] = {
-    "top-content": {"top-mmi-synth"},
-    "top-session": {"top-mmi-synth"},
-    # Dev-only test edges of the composition crate (sound-rig conformance,
-    # synth/music render fixtures); none of them ship in the core layer.
-    "top-core": {"top-sound-rig", "top-mmi-synth", "top-music"},
-    "top-ui": {"top-systems", "top-session", "top-test-pattern"},
-    "top-gfx-sdl": {"top-ui"},
-    "top-libretro": {"top-test-pattern"},
-    "top-libretro-host": {"top-content", "top-systems", "top-session"},
-    "top-gfx-gl": {"top-ui"},
-    "top-app": {"top-systems", "top-mmi-synth"},
-    # top-cart/top-io/top-music are dev-dependencies of the runtime (tests
-    # and fixtures); top-content/top-systems ship and are allowed edges below.
-    "top-runtime": {"top-cart", "top-io", "top-music", "top-test-pattern", "top-mmi-synth"},
-    "top-platform-sdl": {"top-host-api", "top-test-pattern", "top-systems", "top-session",
-                         "top-sound-rig"},
-}
-
-# Allowed workspace (top-*) dependencies for table-registered crates.
-# architecture_rules adds the edges supplied by layer declarations.
-ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
-    "top-time": set(),
-    # Cheat code decoding and patch sets: a no_std leaf owned by no
-    # layer, so the cartridge, core, session and UI can all name it.
-    "top-cheats": set(),
-    "top-host-api": {"top-time", "top-bus"},
-    "top-test-pattern": {"top-host-api"},
-    # The bench law (ADR-0040 §2.2): never the kernel, never a family.
-    "top-workbench": {"top-time", "top-host-api"},
-    "top-state": {"top-time", DERIVE_CRATE},
-    "top-bus": {"top-time", "top-state"},
-    # MD mixer feed extraction (ADR-0018 D4) plus the SMS FM chip, beside
-    # the OPN2/PSG chips whose pins the mixer likewise accumulates.
-    "top-audio": FOUNDATION | {"top-hucpsg", "top-opn2", "top-psg", "top-ym2413"},
-    "top-sound-rig": {"top-audio", "top-gb-apu", "top-mikey", "top-ngp", "top-opn2", "top-opnb", "top-pokey", "top-psg", "top-state", "top-tia", "top-time"},
-    "top-music": {"top-gb-apu", "top-ngp", "top-sound-rig"},
-    "top-music-cli": {"top-music"},
-    # Player shared by the Sega PAC and the NEC PAC, above the disc contract.
-    "top-laseractive": FOUNDATION | {"top-disc"},
-    "top-core": FOUNDATION | SHARED_HARDWARE,
-    "top-systems": FOUNDATION | {"top-core"},
-    # Proc-macro crate (ADR-0003 section 12): build-time only, no
-    # workspace dependencies, outside CORE_LAYER.
-    DERIVE_CRATE: set(),
-    # Single-step vector rig (ADR-0004 section 11): std, outside
-    # CORE_LAYER, drives the chip crates through the foundation traits.
-    "top-vectors": FOUNDATION,
-    # SH-2 stage-level reference (ADR-0004 section 6.3): outside
-    # CORE_LAYER; foundation only, never the fold (see also
-    # FORBIDDEN_TRANSITIVE).
-    "top-sh2-reference": set(FOUNDATION),
-    # Lockstep harness (ADR-0004 section 6.3): a std test crate outside
-    # CORE_LAYER, the only crate that may name both the fold and its stage
-    # reference.
-    "top-sh2-lockstep": FOUNDATION | {FOLD_CRATE} | STAGE_REFERENCE_CRATES,
-    # Host-side table generator (ADR-0004 section 5.2): in the workspace
-    # under tools/tablegen, outside CORE_LAYER, no top-* dependencies.
-    "tablegen": set(),
-    "md-bench": {"top-systems", "top-host-api", "top-probe", "top-session", "top-state",
-                 "top-runtime", "top-gfx"},
-    "join-bench": set(),
-    # Host bench tool: loads media through top-content like the desktop does.
-    "top-bench": {"top-systems", "top-runtime", "top-session", "top-host-api", "top-content"},
-    # Shared audio options and firmware lookup. The Atari 2600 runner drives
-    # the session through the host API and decodes cheat codes.
-    "top-run": {
-        "top-cheats",
-        "top-content",
-        "top-systems",
-        "top-host-api",
-        "top-runtime",
-        "top-session",
-    },
-    # Headless sweep tool driving cartridge systems through core/session.
-    "compat-sweep": {"top-systems", "top-session", "top-cart", "top-host-api"},
-    "top-tablegen": set(),
-    # Pure-logic session/media layer (ADR-0001 layer 2).
-    "top-media": FOUNDATION | {"top-systems"},
-    # V810 listings share the CPU decoder before the PC-FX board exists.
-    # CDL and symbol exports share the host API's no_std address types.
-    "top-probe": FOUNDATION | {"top-systems", "top-v810", "top-host-api"},
-    "top-session": FOUNDATION | {"top-systems", "top-media", "top-probe", "top-host-api", "top-enhance"},
-    "top-libretro-abi": set(),
-    "top-libretro-host": {"top-libretro-abi", "top-host-api"},
-    "top-rcheevos": set(),
-    "top-achievements": {"top-rcheevos", "top-host-api", "top-content"},
-    "top-gfx": {"top-host-api"},
-    "top-gfx-sdl": {"top-gfx"},
-    "top-gfx-gl": {"top-gfx", "top-shader"},
-    "top-shader": set(),
-    "top-platform-sdl": {"top-gfx", "top-gfx-sdl", "top-runtime", "top-ui"},
-    # The disc importer produces the core's normalized media types
-    # (ADR-0016: a typed media interface carries the normalized frame to
-    # the board; the core never depends on top-content).
-    "top-content": {"top-cart", "top-systems", "top-music"},
-    "top-mmi-synth": set(),
-    # Desktop Music mode wiring (ADR-0018 D1) sits in the app shell.
-    "top-app": {"top-content", "top-host-api", "top-session", "top-runtime", "top-ui",
-                "top-gfx", "top-gfx-sdl", "top-gfx-gl", "top-platform-sdl", "top-cheats", "top-music",
-                "top-achievements", "top-i18n", "top-libretro-host", "top-mcp"},
-    # Presentation-only enhancements: never a mutable system (no top-core).
-    "top-enhance": FOUNDATION | {"top-probe"},
-    # Runtime and above. The runtime driver imports media through
-    # top-content and names core machine types directly (ADR-0010 §3:
-    # top-runtime owns the worker and the run driver above the session).
-    "top-runtime": FOUNDATION | {
-        "top-host-api", "top-gfx", "top-media", "top-probe", "top-session", "top-enhance",
-        "top-sound-rig", "top-content", "top-systems", "top-libretro-host",
-        "top-workbench",
-    },
-    # Debugger panels (ADR-0013/0014) read probe listings/symbols; the
-    # Music mode module edits the top-music model (ADR-0018 D1).
-    "top-ui": {"top-host-api", "top-gfx", "top-cheats", "top-probe", "top-music", "top-i18n"},
-    # Interface translation (ADR-0023): host-only, no workspace dependencies;
-    # only top-ui and top-app may name it.
-    "top-i18n": set(),
-    "top-ffi": FOUNDATION | {
-        "top-systems", "top-media", "top-probe", "top-session", "top-enhance",
-        "top-runtime",
-    },
-    # Front-ends sit on the session layer, never on top-runtime.
-    "top-libretro": FOUNDATION | {
-        "top-cart", "top-host-api", "top-libretro-abi", "top-systems", "top-media", "top-probe", "top-session", "top-enhance", "top-gfx",
-    },
-    "top-cli": FOUNDATION | {
-        "top-systems", "top-media", "top-probe", "top-session", "top-enhance",
-    },
-    "top-mcp": FOUNDATION | {
-        "top-host-api", "top-systems", "top-media", "top-probe", "top-session", "top-enhance",
-    },
-}
-
 # External (crates.io) dependencies verified as no_std and therefore allowed
 # in CORE_LAYER crates. RustCrypto sha1 and sha2 0.10 declare #![no_std].
 # Default std features are disabled for SHA-1 profile lookup and SHA-256
 # cartridge/firmware identity at construction.
 ALLOWED_EXTERNAL_DEPS = {"sha1", "sha2"}
-
-# External (crates.io) dependencies a non-chip CORE_LAYER crate may carry
-# as a dev-dependency only (chip crates always count dev-dependencies per
-# ADR-0004 section 11). The same dependency in a normal or build section
-# still fails.
-TEST_ONLY_EXTERNAL_DEPS: dict[str, set[str]] = {
-    # Tempdir helper for top-core integration fixtures; never links into the
-    # shipped no_std core layer.
-    "top-core": {"tempfile"},
-}
 
 # (crate, forbidden workspace dependency) pairs, checked transitively.
 FORBIDDEN_TRANSITIVE: list[tuple[str, str, str]] = [
@@ -361,97 +269,154 @@ FORBIDDEN_TRANSITIVE: list[tuple[str, str, str]] = [
      "the fold must not depend on its stage reference (ADR-0004 section 6.3)"),
 ]
 
-# `dyn` trait objects allowed in CORE_LAYER crates, with the reason each
-# is on the list (ADR-0004 section 8). Everything else is banned there.
-# Entries marked #1919 run on a hot path and are to be removed.
-DYN_ALLOWLIST: dict[str, str] = {
-    "LineSink": "Target::change / Device::advance, once per line transition",
-    "AudioSink": "audio sink, called a few times per frame",
-    "EffectSink": "effect sink, called a few times per frame",
-    "FrameSink": "frame sink, called a few times per frame",
-    "VideoSink": "frame sink, called a few times per frame",
-    "FrameSource": "disc frame provider, once per CD or LaserDisc frame",
-    "SectorEvidenceSource": "disc protection evidence, read per sector",
-    "Msu1Source": "MSU-1 pack files, one call per PCM frame or data-port byte",
-    "GbaLinkOutput": "per-seat frame and audio sink of a linked session",
-    "GbaProbeSink": "stop rules of an observed run; a plain run has none",
-    "A7800Probe": "captured page view, built for a debugger event",
-    "CartridgeInspect": "cartridge view for the debugger, outside the bus path",
-    "DebugObserver": "SNES run observer; a quiet run skips its per-edge hooks",
-}
 
-# Trait objects allowed in one file only: callbacks, and trait names too
-# common to allow everywhere.
-DYN_SITES: dict[str, dict[str, str]] = {
-    "crates/top-bus/src/a7800.rs": {"Any": "typed debugger page, opened by the session"},
-    "crates/top-bus/src/lib.rs": {"Fn": "side-effect-free peeks given to an observer"},
-    "crates/top-bus/src/telemetry.rs": {"FnMut": "diagnostic drain, once per host poll"},
-    "crates/top-core/src/a7800/ext.rs": {"FnMut": "board events of an observed run"},
-    "crates/top-core/src/a7800/session.rs": {"FnMut": "board events of an observed run"},
-    "crates/top-core/src/a7800/slots.rs": {"FnMut": "board events of an observed run"},
-    "crates/top-core/src/exec.rs": {"FnMut": "diagnostic drain, once per host poll"},
-    "crates/top-core/src/gba/board.rs": {"FnMut": "optional event trace, absent in Play"},
-    "crates/top-disc/src/iso9660.rs": {"FnMut": "2,048-byte block reads at identification"},
-    "crates/top-core/src/mcd/mod.rs": {"FnMut": "diagnostic drain, once per host poll"},
-    "crates/top-core/src/md/chips.rs": {"FnMut": "raster and FIFO events of an observed run"},
-    "crates/top-core/src/md/machine.rs": {"FnMut": "diagnostic drain, once per host poll"},
-    "crates/top-core/src/md/scheduler.rs": {"FnMut": "bus and interrupt events of an observed run"},
-    "crates/top-core/src/ngcd/drive.rs": {"FnMut": "diagnostic drain, once per host poll"},
-    "crates/top-core/src/snes/apu.rs": {
-        "Aram": "echo writes, only while an observer asks for them",
-        "FnMut": "echo writes, only while an observer asks for them",
-    },
-    "crates/top-core/src/snes/fault_probe.rs": {"FnMut": "bus beats of a fault-probed run"},
-    "crates/top-core/src/snes/scheduler.rs": {
-        "FnMut": "echo writes, only while an observer asks for them",
-    },
-    "crates/top-core/src/x32/mod.rs": {"FnMut": "diagnostic drain, once per host poll"},
-    "crates/top-core/src/x32/pro.rs": {
-        "Fn": "board factory, once per cartridge mount",
-        "M92Host": "M92 board behind a cartridge window",
-    },
-    "crates/top-vdp/src/ports/render.rs": {"FnMut": "raster events of an observed run"},
-    "crates/top-x32/src/m92.rs": {"Host": "M92 board behind a cartridge window"},
-}
+def load_toml(path: Path) -> dict:
+    with path.open("rb") as fh:
+        return tomllib.load(fh)
 
-# `Inspect` observers shipped beside `Mux`, one per family debugger, and the
-# files that may name them (ADR-0004 section 8, ADR-0013).
-INSPECT_OBSERVERS: dict[str, set[str]] = {
-    "Breakpoints": {"crates/top-session/src/mars_debug.rs"},
-    "McdObserver": {"crates/top-session/src/mdcd/debug.rs"},
-    "MuxSms": {"crates/top-session/src/debug/sms.rs"},
-    "SharedObserver": {"crates/top-session/src/debug.rs"},
-    "A2600SharedObserver": {"crates/top-session/src/debug/a2600.rs"},
-    "A5200SharedObserver": {"crates/top-session/src/a5200/mod.rs"},
-    "A8Observer": {"crates/top-session/src/a8/mod.rs"},
-    "NesSharedObserver": {
-        "crates/top-session/src/nes/debug.rs", "crates/top-session/src/debug/nes.rs",
-    },
-    "NeoObserver": {"crates/top-session/src/debug/neo.rs"},
-    "NgpObserver": {"crates/top-session/src/debug/ngp.rs"},
-    "PcfxObserver": {"crates/top-session/src/debug/pcfx.rs"},
-    "Watch": {"crates/top-session/src/pce/debug.rs"},
-}
 
-# Cells an island may own (ADR-0012): never machine state, never shared.
-# `Cell` and `RefCell` are Send but not Sync, so the Send assertion on each
-# island still holds and rustc refuses a second island's reference.
-ISLAND_LOCAL_CELLS: dict[str, tuple[str, str]] = {
-    "crates/top-core/src/profile.rs": ("Cell", "profiling counters, outside the machine image"),
-    "crates/top-core/src/structural.rs": ("RefCell", "structural counters of a measurement run"),
-    "crates/top-core/src/x32/input.rs": ("Cell", "derived input calendar, dropped on load"),
-    "crates/top-core/src/x32/video.rs": ("Cell", "derived raster calendars, dropped on load"),
-    "crates/top-sh7604/src/calendar.rs": ("Cell", "derived deadlines keyed by generation"),
-}
+DATA_DIR = Path(__file__).resolve().parent / "arch_lint.d"
 
-# Bound state structs that still derive Default (ADR-0007 section 9, #1919).
-# Only shrink this list: state each power-on value and delete the entry.
-DERIVED_POWER_ON: dict[str, set[str]] = {
-    "crates/top-core/src/x32/cooperative.rs": {"Devices", "State"},
-    "crates/top-core/src/x32/peer.rs": {"Turns"},
-    "crates/top-core/src/x32/turn.rs": {"Turns"},
-    "crates/top-core/src/x32/video.rs": {"IrqRaster", "RasterPhase"},
-}
+
+@dataclass(frozen=True)
+class DataTables:
+    """Rows of tools/arch_lint.d/*.toml, merged."""
+
+    # Planned chips without a manifest. Keep their existing registrations until
+    # the crates exist and can carry these declarations themselves.
+    reserved_chips: set[str] = field(default_factory=set)
+    # Allowed workspace (top-*) dependencies for table-registered crates.
+    # architecture_rules adds the edges supplied by layer declarations.
+    allowed_workspace_deps: dict[str, set[str]] = field(default_factory=dict)
+    # Edges a crate may have as a dev-dependency only. A backend's conformance
+    # test draws the painter's page through the real painter (frontend plan F8a
+    # and F8b, ADR-0006 section 3.4). The same edge as a normal or a build
+    # dependency still fails: a backend that ships never links the UI.
+    test_only_workspace_deps: dict[str, set[str]] = field(default_factory=dict)
+    # External (crates.io) dependencies a non-chip CORE_LAYER crate may carry
+    # as a dev-dependency only (chip crates always count dev-dependencies per
+    # ADR-0004 section 11). The same dependency in a normal or build section
+    # still fails.
+    test_only_external_deps: dict[str, set[str]] = field(default_factory=dict)
+    # `dyn` trait objects allowed in CORE_LAYER crates, with the reason each
+    # is on the list (ADR-0004 section 8). Everything else is banned there.
+    # Entries marked #1919 run on a hot path and are to be removed.
+    dyn_allowlist: dict[str, str] = field(default_factory=dict)
+    # Trait objects allowed in one file only: callbacks, and trait names too
+    # common to allow everywhere.
+    dyn_sites: dict[str, dict[str, str]] = field(default_factory=dict)
+    # `Inspect` observers shipped beside `Mux`, one per family debugger, and
+    # the files that may name them (ADR-0004 section 8, ADR-0013).
+    inspect_observers: dict[str, set[str]] = field(default_factory=dict)
+    # Files of a `no_std` crate that may import std, by exact path.
+    std_sites: dict[str, str] = field(default_factory=dict)
+    # Cells an island may own (ADR-0012): never machine state, never shared.
+    # `Cell` and `RefCell` are Send but not Sync, so the Send assertion on each
+    # island still holds and rustc refuses a second island's reference.
+    island_local_cells: dict[str, tuple[str, str]] = field(default_factory=dict)
+    # Shipped files that may ask for the executor of render jobs, or name the
+    # policy that carries it (ADR-0068 section 3.1).
+    render_jobs: dict[str, str] = field(default_factory=dict)
+    # Bound state structs that still derive Default (ADR-0007 section 9,
+    # #1919). Only shrink this list: state each power-on value and delete the
+    # entry.
+    derived_power_on: dict[str, set[str]] = field(default_factory=dict)
+    # Shipped `FrameSink` types that keep one view only (ADR-0063 section 2).
+    single_view_sinks: dict[str, dict[str, str]] = field(default_factory=dict)
+    # The core-layer file that may name f32 and f64, and the crates that may
+    # depend on its crate (ADR-0068 section 2.2).
+    host_float: dict[str, set[str]] = field(default_factory=dict)
+
+
+def load_data_tables(directory: Path, errors: list[str]) -> DataTables:
+    """Merge the per-family and per-crate rows; report bad or repeated ones."""
+    tables = DataTables()
+    owner: dict[tuple[str, str], str] = {}
+
+    def is_names(value) -> bool:
+        return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+    def is_text(value) -> bool:
+        return isinstance(value, str) and bool(value)
+
+    def is_reasons(value) -> bool:
+        return isinstance(value, dict) and bool(value) and all(map(is_text, value.values()))
+
+    def is_cell(value) -> bool:
+        return is_reasons(value) and value.keys() == {"cell", "reason"}
+
+    def is_crate(value) -> bool:
+        return (isinstance(value, dict)
+                and value.keys() <= {"foundation", "deps", "test_only_deps", "test_only_external_deps"}
+                and isinstance(value.get("foundation", False), bool)
+                and all(is_names(names) for key, names in value.items() if key != "foundation"))
+
+    def add_crate(name: str, row: dict) -> None:
+        tables.allowed_workspace_deps[name] = (
+            set(row.get("deps", [])) | (FOUNDATION if row.get("foundation") else set()))
+        for key, table in (("test_only_deps", tables.test_only_workspace_deps),
+                           ("test_only_external_deps", tables.test_only_external_deps)):
+            if key in row:
+                table[name] = set(row[key])
+
+    # Table name: (row check, expected form, how a valid row is stored).
+    kinds = {
+        "crates": (is_crate, "a table of foundation, deps, test_only_deps and test_only_external_deps",
+                   add_crate),
+        "dyn_allowlist": (is_text, "a reason", tables.dyn_allowlist.__setitem__),
+        "dyn_sites": (is_reasons, "a table of trait = reason", tables.dyn_sites.__setitem__),
+        "inspect_observers": (is_names, "a list of paths",
+                              lambda name, row: tables.inspect_observers.update({name: set(row)})),
+        "std_sites": (is_text, "a reason", tables.std_sites.__setitem__),
+        "island_local_cells": (is_cell, "a table of cell and reason",
+                               lambda name, row: tables.island_local_cells.update(
+                                   {name: (row["cell"], row["reason"])})),
+        "derived_power_on": (is_names, "a list of type names",
+                             lambda name, row: tables.derived_power_on.update({name: set(row)})),
+        "single_view_sinks": (is_reasons, "a table of type = reason",
+                              tables.single_view_sinks.__setitem__),
+        "render_jobs": (is_text, "a reason", tables.render_jobs.__setitem__),
+        "host_float": (is_names, "a list of crate names",
+                       lambda name, row: tables.host_float.update({name: set(row)})),
+    }
+    paths = sorted(directory.glob("*.toml"))
+    if not paths:
+        errors.append(f"{directory}: no lint data files")
+    for path in paths:
+        label = f"tools/arch_lint.d/{path.name}"
+        try:
+            data = load_toml(path)
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+            errors.append(f"{label}: {error}")
+            continue
+
+        def claim(table: str, name: str) -> bool:
+            first = owner.setdefault((table, name), label)
+            if first != label:
+                errors.append(f"{label}: {table} row '{name}' is already in {first}")
+            return first == label
+
+        for table, rows in data.items():
+            if table == "reserved_chips":
+                if not is_names(rows):
+                    errors.append(f"{label}: reserved_chips must be a list of crate names")
+                    continue
+                tables.reserved_chips.update(name for name in rows if claim(table, name))
+                continue
+            if table not in kinds:
+                errors.append(f"{label}: unknown table '{table}'")
+                continue
+            check, form, store = kinds[table]
+            if not isinstance(rows, dict):
+                errors.append(f"{label}: {table} must be a table")
+                continue
+            for name, row in rows.items():
+                if not check(row):
+                    errors.append(f"{label}: {table} row '{name}' must be {form}")
+                elif claim(table, name):
+                    store(name, row)
+    return tables
+
 
 # Checked-in generator lock files at the repository root (ADR-0003
 # sections 6.1, 6.2, 6.3). Required once code exists that generates them.
@@ -485,9 +450,27 @@ HACK_FILE_RE = re.compile(r"^(HACK-\d{4})-.+\.md$")
 HACK_STATUSES = ("active", "enhancement", "replaced-by-model", "removed")
 
 
-def load_toml(path: Path) -> dict:
-    with path.open("rb") as fh:
-        return tomllib.load(fh)
+# Rows of tools/arch_lint.d. run_checks reports what is wrong with the files.
+DATA_ERRORS: list[str] = []
+_DATA = load_data_tables(DATA_DIR, DATA_ERRORS)
+RESERVED_CHIPS = _DATA.reserved_chips
+ALLOWED_WORKSPACE_DEPS = _DATA.allowed_workspace_deps
+TEST_ONLY_WORKSPACE_DEPS = _DATA.test_only_workspace_deps
+TEST_ONLY_EXTERNAL_DEPS = _DATA.test_only_external_deps
+DYN_ALLOWLIST = _DATA.dyn_allowlist
+DYN_SITES = _DATA.dyn_sites
+INSPECT_OBSERVERS = _DATA.inspect_observers
+STD_SITES = _DATA.std_sites
+ISLAND_LOCAL_CELLS = _DATA.island_local_cells
+DERIVED_POWER_ON = _DATA.derived_power_on
+SINGLE_VIEW_SINKS = _DATA.single_view_sinks
+RENDER_JOBS = _DATA.render_jobs
+RENDER_JOBS_RE = re.compile(r"\b(?:With)?Workers\b|\bworkers\s*\(")
+# Who may name the pool of the process: its module, the crate root that
+# declares it, and launch code. Everybody else takes a `&'static dyn Workers`.
+RENDER_POOL_FILES = {"crates/top-runtime/src/lib.rs", "crates/top-runtime/src/render_pool.rs"}
+RENDER_POOL_LAUNCH = ("crates/top-runtime/src/launch/", "apps/top-app/src/launch/", "apps/top-app/src/launch.rs")
+HOST_FLOAT = _DATA.host_float
 
 
 def without_dev_dependencies(manifest: dict) -> dict:
@@ -654,7 +637,7 @@ class ArchitectureRules:
 
 
 def check_containment_cycles(contains: dict[str, set[str]], errors: list[str]) -> None:
-    """Report cycles in the family containment graph, naming the crates of each."""
+    """Report cycles in the containment graph, naming the crates of each."""
     done: set[str] = set()
 
     def visit(name: str, trail: list[str]) -> None:
@@ -688,17 +671,18 @@ def architecture_rules(root: Path, errors: list[str]) -> ArchitectureRules:
             continue
         label = f"{path}: crate '{name}' [package.metadata.top-arch]"
         if name in ALLOWED_WORKSPACE_DEPS or name in RESERVED_CHIPS:
-            errors.append(f"{label} is registered in both Cargo.toml and tools/arch_lint.py")
+            errors.append(f"{label} is registered in both Cargo.toml and tools/arch_lint.d")
             continue
         declaration = metadata["top-arch"]
         if not isinstance(declaration, dict):
             errors.append(f"{label} must be a table")
             continue
         layer = declaration.get("layer")
-        if layer not in ("chip", "family", "machine"):
-            errors.append(f"{label} has unknown layer {layer!r}; expected 'chip', 'family' or 'machine'")
+        if layer not in ("chip", "family", "library", "machine", "os"):
+            errors.append(f"{label} has unknown layer {layer!r}; "
+                          "expected 'chip', 'family', 'library', 'machine' or 'os'")
             continue
-        keys = {"layer", "deps", "foundation", "contains"} if layer == "family" else {"layer", "deps"}
+        keys = {"layer", "deps"} | {"family": {"foundation", "contains"}, "os": {"contains"}}.get(layer, set())
         for key in sorted(declaration.keys() - keys):
             errors.append(f"{label} has unknown key '{key}' for layer '{layer}'")
         deps = declaration.get("deps", [])
@@ -712,27 +696,32 @@ def architecture_rules(root: Path, errors: list[str]) -> ArchitectureRules:
         for dep in sorted(set(foundation) - FOUNDATION):
             errors.append(f"{label} foundation edge '{dep}' must name a foundation crate")
         declarations[name] = (layer, set(deps), set(foundation) & FOUNDATION)
-        if layer == "family":
+        if "contains" in keys:
             contained = declaration.get("contains", [])
             if not isinstance(contained, list) or not all(isinstance(dep, str) for dep in contained):
-                errors.append(f"{label} contains must be a list of family crate names")
+                errors.append(f"{label} contains must be a list of {layer} crate names")
                 contained = []
             contains[name] = set(contained)
 
     chips = RESERVED_CHIPS | {name for name, (layer, _, _) in declarations.items() if layer == "chip"}
+    libraries = {name for name, (layer, _, _) in declarations.items() if layer == "library"}
     families = {name for name, (layer, _, _) in declarations.items() if layer == "family"}
     machines = {name for name, (layer, _, _) in declarations.items() if layer == "machine"}
-    family_deps = FOUNDATION | chips | SHARED_HARDWARE
-    machine_deps = family_deps | families | {"top-core"}
+    os_crates = {name for name, (layer, _, _) in declarations.items() if layer == "os"}
+    library_deps = FOUNDATION | libraries
+    family_deps = library_deps | chips | SHARED_HARDWARE
+    machine_deps = family_deps | families | os_crates | {"top-core"}
     layer_deps = {
-        "chip": (FOUNDATION, "foundation crates"),
-        "family": (family_deps, "foundation crates, chips, top-audio or top-laseractive"),
-        "machine": (machine_deps, "top-core, foundation crates, chips, families, top-audio or top-laseractive"),
+        "library": (library_deps, "foundation crates or libraries"),
+        "chip": (library_deps, "foundation crates or libraries"),
+        "family": (family_deps, "foundation crates, libraries, chips or top-audio"),
+        "machine": (machine_deps, "top-core, foundation crates, libraries, chips, families, os crates or top-audio"),
+        "os": (library_deps, "foundation crates or libraries"),
     }
     allowed = dict(ALLOWED_WORKSPACE_DEPS)
-    allowed["top-core"] = allowed["top-core"] | chips | families
+    allowed["top-core"] = allowed["top-core"] | libraries | chips | families
     allowed["top-systems"] = allowed["top-systems"] | machines
-    allowed["top-vectors"] = allowed["top-vectors"] | chips
+    allowed["top-vectors"] = allowed["top-vectors"] | libraries | chips
     allowed.update({name: set(FOUNDATION) for name in RESERVED_CHIPS})
     for name, (layer, deps, foundation) in declarations.items():
         path = packages[name][0]
@@ -745,23 +734,27 @@ def architecture_rules(root: Path, errors: list[str]) -> ArchitectureRules:
                 if layer == "family" and dep in families - {name}:
                     hint = ("; a console that physically contains another family's hardware "
                             "declares it under `contains`")
+                elif layer == "os" and dep in os_crates - {name}:
+                    hint = "; an os crate that uses another os crate declares it under `contains`"
                 errors.append(f"{path}: {layer} crate '{name}' top-arch deps edge '{dep}' "
                               f"is forbidden; {layer} declarations may name only {rule}{hint}")
         allowed[name] = foundation | (deps & permitted & packages.keys())
     for name, contained in contains.items():
         path = packages[name][0]
+        layer = declarations[name][0]
+        peers = os_crates if layer == "os" else families
         for dep in sorted(contained):
             if dep not in packages:
                 errors.append(f"{path}: crate '{name}' top-arch contains edge '{dep}' is not a workspace crate")
             elif dep == name:
-                errors.append(f"{path}: family crate '{name}' top-arch contains itself")
-            elif dep not in families:
-                errors.append(f"{path}: family crate '{name}' top-arch contains edge '{dep}' "
-                              "is forbidden; contains may name only other family crates")
-        contains[name] = contained & families - {name}
+                errors.append(f"{path}: {layer} crate '{name}' top-arch contains itself")
+            elif dep not in peers:
+                errors.append(f"{path}: {layer} crate '{name}' top-arch contains edge '{dep}' "
+                              f"is forbidden; contains may name only other {layer} crates")
+        contains[name] = contained & peers - {name}
         allowed[name] |= contains[name]
     check_containment_cycles(contains, errors)
-    return ArchitectureRules(chips, BASE_CORE_LAYER | chips | families | machines, allowed)
+    return ArchitectureRules(chips, BASE_CORE_LAYER | libraries | chips | families | os_crates | machines, allowed)
 
 
 def check_crates(root: Path, errors: list[str], rules: ArchitectureRules | None = None) -> dict[str, set[str]]:
@@ -780,7 +773,7 @@ def check_crates(root: Path, errors: list[str], rules: ArchitectureRules | None 
         if package not in rules.allowed_workspace_deps:
             errors.append(
                 f"{rel}: crate '{package}' is not registered in "
-                "tools/arch_lint.py ALLOWED_WORKSPACE_DEPS; register a family, chip or machine "
+                "tools/arch_lint.d; register a family, chip, library, os or machine crate "
                 "with [package.metadata.top-arch] in its Cargo.toml"
             )
             continue
@@ -803,7 +796,7 @@ def check_crates(root: Path, errors: list[str], rules: ArchitectureRules | None 
             for dep in sorted(workspace & rules.chip_crates):
                 errors.append(
                     f"{rel}: chip crate '{package}' may not depend on chip "
-                    f"crate '{dep}' (chips depend only on top-time/top-state/top-bus)"
+                    f"crate '{dep}' (chips depend only on foundation crates and libraries)"
                 )
         if package in rules.core_layer:
             allowed_external = set(ALLOWED_EXTERNAL_DEPS)
@@ -873,6 +866,32 @@ def check_crates(root: Path, errors: list[str], rules: ArchitectureRules | None 
         if crate in graph and forbidden in closure(crate):
             errors.append(f"'{crate}' must not depend on '{forbidden}' (transitively): {why}")
     return graph
+
+
+def check_families(root: Path, errors: list[str], graph: dict[str, set[str]], rules: ArchitectureRules) -> None:
+    """ADR-0064: `top-families` is data about systems, and the core never reads it."""
+    crate = "top-families"
+    if crate not in graph:
+        return
+    for dep in sorted(graph[crate]):
+        errors.append(f"'{crate}' must not depend on '{dep}': it depends on no workspace crate (ADR-0064)")
+    for name in sorted(rules.core_layer & graph.keys() - {crate, "top-cart"}):
+        if crate in graph[name]:
+            errors.append(f"'{name}' must not depend on '{crate}': of the core layer only 'top-cart' may (ADR-0064)")
+    # `cargo fmt` does not follow the `mod` lines a build script writes.
+    source = root / "crates" / crate / "src"
+    files = [path for directory in ("family", "listed") for path in sorted((source / directory).glob("*.rs"))]
+    if not files:
+        return
+    try:
+        result = subprocess.run(["rustfmt", "--check", "--edition", "2024", *map(str, files)],
+                                cwd=root, capture_output=True, text=True, check=False)
+    except FileNotFoundError:
+        errors.append(f"{crate}: rustfmt is not installed, so src/family and src/listed are not checked")
+        return
+    if result.returncode:
+        errors.append(f"{crate}: src/family and src/listed are not formatted; run rustfmt --edition 2024 "
+                      f"on each file:\n{(result.stdout + result.stderr).strip()}")
 
 
 def check_frontend_sources(root: Path, errors: list[str]) -> None:
@@ -1154,9 +1173,7 @@ def check_frontend_resolve(root: Path, errors: list[str]) -> None:
             if binding in SDL_PACKAGES:
                 if name not in {"top-gfx-sdl", "top-platform-sdl"}:
                     errors.append(f"'{name}' may not link SDL through '{binding}' (ADR-0014 §2)")
-            # wasm-bindgen-shared uses links to require one protocol
-            # version in the graph. It does not link a native library.
-            elif (target["links"] and binding != "wasm-bindgen-shared") or binding in SYSTEM_BINDINGS:
+            elif (target["links"] and binding not in LINKS_FOR_ONE_VERSION) or binding in SYSTEM_BINDINGS:
                 # zip's filesystem extractor uses Windows bindings. Zstandard's
                 # Rust backend supplies the symbols without building native code.
                 archive_binding = name in {"top-content", "top-run", "top-mmi-synth"} and (
@@ -1199,9 +1216,11 @@ def check_frontend_resolve(root: Path, errors: list[str]) -> None:
             # (Eq, Hash and PartialEq implementations with no std requirement).
             libc_no_std = (dep_name == "libc" and packages[dep_id]["version"] == "0.2.191"
                            and features <= {"default", "std", "extra_traits"})
-            if "std" in features and not libc_no_std:
+            history_codec = (name, dep_name, packages[dep_id]["version"]) in HISTORY_CODEC
+            if "std" in features and not (libc_no_std or history_codec):
                 errors.append(f"'{name}' resolves '{dep_name}' with the std feature")
-            if dep_id not in members and dep_name not in PURE_FRONTEND_EXTERNAL_ALLOWLIST:
+            if (dep_id not in members and dep_name not in PURE_FRONTEND_EXTERNAL_ALLOWLIST
+                    and not history_codec):
                 errors.append(f"'{name}' may not resolve external dependency '{dep_name}'")
             # A proc-macro and a build script run on the build host. What
             # they depend on does not link into the pure crate.
@@ -1280,7 +1299,7 @@ def check_core_source_rules(root: Path, errors: list[str], *, rules: Architectur
             sites = DYN_SITES.get(rel.as_posix(), {})
             named = set()
             for lineno, line in enumerate(lines, start=1):
-                if FLOAT_RE.search(line):
+                if FLOAT_RE.search(line) and rel.as_posix() not in HOST_FLOAT:
                     errors.append(
                         f"{rel}:{lineno}: no f32/f64 in core-layer crate "
                         f"'{package}' (ADR-0004 sections 10, 17)"
@@ -1291,7 +1310,7 @@ def check_core_source_rules(root: Path, errors: list[str], *, rules: Architectur
                     if trait not in DYN_ALLOWLIST and trait not in sites:
                         errors.append(
                             f"{rel}:{lineno}: 'dyn {trait}' is not on the "
-                            "core-layer allowlist in tools/arch_lint.py "
+                            "core-layer allowlist in tools/arch_lint.d "
                             "DYN_ALLOWLIST (ADR-0004 section 8)"
                         )
                 if MEM_PTR_RE.search(line):
@@ -1302,6 +1321,70 @@ def check_core_source_rules(root: Path, errors: list[str], *, rules: Architectur
                     )
             for trait in sorted(sites.keys() - named):
                 errors.append(f"{rel}: DYN_SITES entry '{trait}' is unused; remove it")
+
+
+# Everything a HOST_FLOAT file may reach through `.` or `::`. The operators
+# and `as` are the arithmetic; library functions (mul_add, sqrt, min, floor,
+# the algebraic_* family, ...) may differ between hosts or round twice.
+HOST_FLOAT_NAMES = {"from_bits", "to_bits", "is_nan", "partial_cmp"}
+# The conversions of ADR-0068 rule N3.
+HOST_FLOAT_CASTS = {"f32", "f64", "i32", "i64"}
+HOST_FLOAT_CAST_RE = re.compile(r"\bas\s+([^\s;,(){}]+)")
+HOST_FLOAT_REACH_RE = re.compile(r"(?:\.|(?<!\bclippy)::)\s*([A-Za-z_]\w*)")
+# What would hide a name from the rule above, or an operation from a reader.
+HOST_FLOAT_BANNED_RE = re.compile(
+    r"%|\$|\b(?:macro_rules|type|extern|asm|std|include\w*)\b|(?<!super)::\s*[{*<]|<[^<>;{}]*>\s*::")
+
+
+def check_host_float(root: Path, errors: list[str]) -> None:
+    """The closed arithmetic of ADR-0068 section 2.2."""
+    dirs = crate_dirs(root)
+    for site, users in sorted(HOST_FLOAT.items()):
+        owners = [name for name, path in dirs.items()
+                  if (root / site).is_relative_to(path)]
+        if not owners:
+            continue
+        owner = owners[0]
+        if not (root / site).is_file():
+            errors.append(f"{site}: the HOST_FLOAT file does not exist; remove its row")
+            continue
+        code = production_code(root / site)
+
+        def report(offset: int, message: str) -> None:
+            line = code.count("\n", 0, offset) + 1
+            errors.append(f"{site}:{line}: {message} (ADR-0068 section 2.2)")
+
+        for match in HOST_FLOAT_REACH_RE.finditer(code):
+            if match.group(1) not in HOST_FLOAT_NAMES:
+                report(match.start(), f"'{match.group(1)}' is not in the closed list of float operations")
+        for match in HOST_FLOAT_CAST_RE.finditer(code):
+            if match.group(1) not in HOST_FLOAT_CASTS:
+                report(match.start(), f"a conversion to '{match.group(1)}' is not in the closed list")
+        for match in HOST_FLOAT_BANNED_RE.finditer(code):
+            report(match.start(), f"'{match.group().strip()}' is not allowed beside host floats")
+        # Overlapping matches: a public field lies inside its struct's match.
+        for match in re.finditer(r"\b(?=((?:pub|impl)\b[^{;]*))", code):
+            item = match.group(1)
+            if re.match(r"pub\s*(?!\()", item):
+                report(match.start(), "items must be pub(super)")
+            # The private field of a wrapper is the one place for a float here;
+            # a public field is a match of its own.
+            wrapper = re.match(r"pub\s*\([^)]*\)\s*struct\b", item)
+            if FLOAT_RE.search(item) and not wrapper:
+                report(match.start(), "f32/f64 may not leave the file in a signature, field or impl")
+
+        workspace = load_toml(root / "Cargo.toml") if (root / "Cargo.toml").is_file() else {}
+        workspace_deps = (workspace.get("workspace") or {}).get("dependencies") or {}
+        for name, path in sorted(dirs.items()):
+            if owner in dependency_names(load_toml(path / "Cargo.toml"), workspace_deps)[0] and name not in users:
+                errors.append(f"'{name}' may not depend on '{owner}'; its users are the row "
+                              "host_float in tools/arch_lint.d (ADR-0068 section 2.1)")
+
+    settings = [root / ".cargo" / "config.toml", root / ".cargo" / "config"]
+    for path in all_manifests(root) + [path for path in settings if path.is_file()]:
+        if "llvm-args" in path.read_text(encoding="utf-8"):
+            errors.append(f"{path.relative_to(root)}: llvm-args can change the float "
+                          "arithmetic (ADR-0068 section 2.2)")
 
 
 def _body_unconditionally_returns(rust: RustText, brace: int, end: int) -> bool:
@@ -1481,7 +1564,13 @@ MARK = re.compile(r"(?m)^\s*// tablegen: (selector|data)[ \t]*$")
 COMPARISON_TRAITS = {"PartialEq", "Eq", "PartialOrd", "Ord", "Hash"}
 COMPARISON_CALLS = {"eq", "ne", "cmp", "partial_cmp", "contains"}
 COMPARISON_OPERATORS = {"==", "!=", "<", "<=", ">", ">="}
-GENERATED_SELECTORS = {"top-m68000": {"tables.rs"}, "top-z80": {"tables.rs"}}
+GENERATED_SELECTORS = {"top-m68000": {"tables.rs", "scc68070/tables.rs"}, "top-z80": {"tables.rs"}}
+# The actions of a processor. A second processor in a crate has its own ones in
+# `OwnAct`, and its `Act` also names those it shares.
+ACTION_SELECTORS = {"Act", "OwnAct"}
+# Directories one processor's lock section leaves out (ADR-0007 §12.1). The
+# generator reads the same file.
+LEFT_OUT = "tools/tablegen/left-out.txt"
 PRIMITIVE_TYPES = {
     "bool", "char", "str", "usize", "isize", "u8", "u16", "u32", "u64",
     "u128", "i8", "i16", "i32", "i64", "i128", "f32", "f64",
@@ -1743,6 +1832,54 @@ def test_module_files(crate_dir: Path) -> set[Path]:
     return inner_test | (test_reached - shipped)
 
 
+FRAME_SINK_FOR = re.compile(r"\bFrameSink\s+for\b")
+FRAME_SINK_IMPL = re.compile(r"\bFrameSink\s+for\s+(\(\s*\)|[\w:]+)[^{;]*\{")
+
+
+def check_frame_sink_views(root: Path, errors: list[str]) -> None:
+    """A shipped FrameSink forwards views or is listed as single-view.
+
+    This finds the method. The sink's `assert_forwards_views` test checks what
+    it does.
+    """
+    seen: dict[str, set[str]] = {}
+    for crate_dir in crate_dirs(root).values():
+        # Few files name the trait, and stripping one is slow.
+        if not any(FRAME_SINK_FOR.search(path.read_text(encoding="utf-8")) for path in rs_files(crate_dir)):
+            continue
+        for path in production_rs_files(crate_dir):
+            rel = path.relative_to(root).as_posix()
+            if not FRAME_SINK_FOR.search(path.read_text(encoding="utf-8")):
+                continue
+            code = production_code(path)
+            for match in FRAME_SINK_IMPL.finditer(code):
+                name = re.sub(r"\s", "", match.group(1)).split("::")[-1]
+                depth, end = 1, match.end()
+                while depth and end < len(code):
+                    depth += {"{": 1, "}": -1}.get(code[end], 0)
+                    end += 1
+                listed = name in SINGLE_VIEW_SINKS.get(rel, {})
+                if listed:
+                    seen.setdefault(rel, set()).add(name)
+                if re.search(r"\bfn\s+view_span\b", code[match.end():end]):
+                    if listed:
+                        errors.append(f"{rel}: single_view_sinks entry '{name}' defines view_span; "
+                                      "remove the row")
+                elif not listed:
+                    line = code.count("\n", 0, match.start()) + 1
+                    errors.append(
+                        f"{rel}:{line}: FrameSink '{name}' drops every view but the first: "
+                        "forward view_span, or list it in single_view_sinks in "
+                        "tools/arch_lint.d with the reason (ADR-0063 section 2)")
+    for rel, rows in SINGLE_VIEW_SINKS.items():
+        # A fixture tree does not hold the listed files.
+        if (root / rel).is_file():
+            for name in sorted(rows.keys() - seen.get(rel, set())):
+                errors.append(f"{rel}: single_view_sinks entry '{name}' is unused; remove it")
+        elif (root / "Cargo.toml").is_file() and (root / "tools/arch_lint.d").is_dir():
+            errors.append(f"{rel}: single_view_sinks names a file that does not exist")
+
+
 def production_rs_files(crate_dir: Path) -> list[Path]:
     """Shipped files of a crate, computed once per crate while main() runs."""
     files = _PRODUCTION_FILES.get(crate_dir) if _PRODUCTION_FILES is not None else None
@@ -1846,10 +1983,17 @@ def import_paths(rust, start, end, prefix=()):
         start = stop + 1
 
 
-def imports(rust):
+def placed_imports(rust):
+    """Each import with the token index of its `use`."""
     for i, word in enumerate(rust.words):
         if word == "use":
-            yield from import_paths(rust, i + 1, rust.find(i + 1, len(rust.words), {";"}))
+            for path, name in import_paths(rust, i + 1, rust.find(i + 1, len(rust.words), {";"})):
+                yield i, path, name
+
+
+def imports(rust):
+    for _, path, name in placed_imports(rust):
+        yield path, name
 
 
 class RustFile:
@@ -1869,15 +2013,33 @@ class RustFile:
         self.imports = dict((name, path) for path, name in used if name != "*")
         self.globs = [path[:-1] for path, name in used if name == "*"]
         self.types = {}
+        # Every `type` item with a value: a name may repeat within one file.
+        self.aliases = []
         self.impls = list(TRAIT_IMPL.finditer(self.code))
         self.macros = [(self.rust.words[i + 2], self.rust.offsets[i], self.rust.offsets[self.rust.ends[i + 3]])
                        for i, word in enumerate(self.rust.words)
                        if word == "macro_rules" and i + 3 in self.rust.ends]
-        for decl in TYPE_DECL.finditer(self.code):
-            # Associated types are contracts, not workspace type aliases.
-            if decl["name"] == "Scalars" and decl["kind"] == "type":
+        traits = set()
+        for i, word in enumerate(self.rust.words):
+            if word != "impl":
                 continue
+            brace = self.rust.find(i + 1, len(self.rust.words), {"{", ";"})
+            head = self.rust.words[i + 1:brace + 1]
+            # `for<'a>` is a bound, not the `for` of a trait implementation.
+            if brace in self.rust.ends and any(
+                    a == "for" and b != "<" for a, b in zip(head, head[1:])):
+                traits.add(brace)
+        self.trait_impls = traits
+        for decl in TYPE_DECL.finditer(self.code):
             pos = decl.start()
+            # Associated types are contracts, not workspace type aliases.
+            if decl["kind"] == "type":
+                associated = self.in_trait_impl(bisect_left(self.rust.offsets, pos))
+                if decl["start"] == "=":
+                    self.aliases.append((decl, associated))
+                # `type Name;` is a trait's declaration.
+                if associated or decl["start"] != "=" or decl["name"] == "Scalars":
+                    continue
             i = bisect_left(self.rust.offsets, pos) - 1
             words = self.rust.words
             if i in self.rust.starts and words[i] == ")":
@@ -1903,7 +2065,22 @@ class RustFile:
                 names = [name for start, end in self.invocations(macro)
                          if (name := self.first_argument(start, end))] if macro else []
             for name in names:
+                # An alias never hides an enum or a struct of the same name.
+                if decl["kind"] == "type" and name in self.types:
+                    continue
                 self.types[name] = (decl, derives, mark)
+
+    def in_trait_impl(self, item):
+        """Whether the item is a direct member of an `impl Trait for Type`."""
+        depth = 0
+        for i in range(item - 1, -1, -1):
+            if i in self.rust.starts:
+                depth += 1
+            elif i in self.rust.ends:
+                if not depth:
+                    return i in self.trait_impls
+                depth -= 1
+        return False
 
     def macro_of(self, offset):
         """The macro_rules definition an offset lies in, if any."""
@@ -2270,6 +2447,27 @@ def check_scalar_defaults(root, errors, files=None, *, rules: ArchitectureRules 
                 errors.append(f"{path}: DERIVED_POWER_ON entry '{name}' is unused; remove it")
 
 
+def aliased_path(rust, decl):
+    """The path a `type` item names, qualified forms included; else ()."""
+    start = bisect_left(rust.offsets, decl.end())
+    words = rust.words[start:rust.find(start, len(rust.words), {";"})]
+    while words and (words[0], words[-1]) in {("<", ">"), ("(", ")")}:
+        words = words[1:-1]
+    if words[:1] == ["<"]:  # `<T as Trait>::Name`
+        depth = 0
+        for i, word in enumerate(words):
+            depth += (word == "<") - (word == ">")
+            if not depth:
+                words = ["Self"] + words[i + 1:]
+                break
+    if words[:1] == ["::"]:
+        words = words[1:]
+    path = tuple(words[::2])
+    if set(words[1::2]) - {"::"} or not all(re.fullmatch(r"[A-Za-z_]\w*", w) for w in path):
+        return ()
+    return path
+
+
 def variants_in(file, decl):
     start = decl.end()
     brace = bisect_left(file.rust.offsets, start - 1)
@@ -2284,31 +2482,71 @@ def irrefutable_pattern(words):
                for word in words)
 
 
+def visible_enums(file, declared):
+    """The enum each name means in a file, when modules declare one name twice.
+
+    A declaration counts from its parent module down, and the innermost wins.
+    A name declared once is seen everywhere, wherever that is.
+    """
+    def depth(entry):
+        scope = entry[0].module[:-1]
+        return len(scope) if file.module[:len(scope)] == scope else -1
+
+    return {name: max(reversed(entries), key=depth) for name, entries in declared.items()}
+
+
+def resolved_module(file, path):
+    """The module a written path starts from, plus the segments after it."""
+    module, path = file.module, list(path)
+    if path[0] in {"crate", "$crate"}:
+        return tuple(path[1:])
+    while path and path[0] in {"self", "super"}:
+        if path.pop(0) == "super":
+            module = module[:-1]
+    return module + tuple(path)
+
+
 def check_action_matches(root, errors, files=None, *, rules: ArchitectureRules | None = None):
     """Enforce the textual selector rules (ADR-0007 §12.2)."""
     rules = rules if rules is not None else architecture_rules(root, errors)
     files = files if files is not None else rust_files(root, rules.chip_crates)
+    exported = {}
+    for file in files:
+        for name, (decl, _, mark) in file.types.items():
+            if decl["kind"] == "enum" and (file.generated or mark == "selector"):
+                exported.setdefault(file.package.replace("-", "_"), set()).add(name)
     for package in sorted(rules.chip_crates):
         chip = [file for file in files if file.package == package]
-        enums = {name: (file, decl, derives, mark)
-                 for file in chip for name, (decl, derives, mark) in file.types.items()
-                 if decl["kind"] == "enum"}
-        selectors = {name: variants_in(file, decl)
-                     for name, (file, decl, _, mark) in enums.items()
-                     if file.generated or mark == "selector"}
+        declared = {}
+        for file in chip:
+            for name, (decl, derives, mark) in file.types.items():
+                if decl["kind"] == "enum":
+                    declared.setdefault(name, []).append((file, decl, derives, mark))
+        # Two processors in one crate have a selector of the same name each.
+        variants = {name: [(entry, variants_in(entry[0], entry[1])) for entry in entries
+                           if entry[0].generated or entry[3] == "selector"]
+                    for name, entries in declared.items()}
+        variants = {name: entries for name, entries in variants.items() if entries}
         constants = {name for file in chip for name in re.findall(
             r"\b(?:const|static)\s+(\w+)\s*:\s*(?:\w+::)*(?:[ui](?:8|16|32|64|128|size))\b",
             file.code)}
         selector_fields = {name for file in chip if not file.generated for name, ty in re.findall(
             rf"\b(\w+)\s*:\s*({IDENT_PATH})", file.code)
-            if path_parts(ty)[-1] in selectors}
+            if path_parts(ty)[-1] in variants}
         for file in chip:
             if file.generated:
                 continue
-            check_selectors(file, root, errors, selectors, enums, constants, selector_fields)
+            enums = visible_enums(file, declared)
+            selectors = {name: found for name, entries in variants.items()
+                         for entry, found in entries if entry is enums[name]}
+            inner = {name: enums[name][0].module[:-1] for name in selectors
+                     if len(declared[name]) > 1 and enums[name][0].module[:-1]}
+            check_selectors(file, root, errors, selectors, enums, constants, selector_fields,
+                            exported, inner)
 
 
-def check_selectors(file, root, errors, selectors, enums, constants, selector_fields):
+def check_selectors(file, root, errors, selectors, enums, constants, selector_fields, exported,
+                    inner):
     rust = file.rust
     words = rust.words
     local_typed_names = {name for name, ty in re.findall(
@@ -2319,7 +2557,8 @@ def check_selectors(file, root, errors, selectors, enums, constants, selector_fi
         file.report(errors, root, rust.offsets[i], f"{message} (D2)")
 
     def named(text, self_type=None):
-        for ty, variant in re.findall(r"\b(\w+)\s*::\s*(\w+)", text):
+        # The lookahead keeps the middle of `path::Type::Variant` for the next pair.
+        for ty, variant in re.findall(r"\b(\w+)\s*::\s*(?=(\w+))", text):
             name = self_type if ty == "Self" else ty
             if variant in selectors.get(name, ()):
                 yield name, variant
@@ -2327,10 +2566,52 @@ def check_selectors(file, root, errors, selectors, enums, constants, selector_fi
     for name, (decl, derives, _) in file.types.items():
         if name in selectors and derives & COMPARISON_TRAITS:
             file.report(errors, root, decl.start(), f"selector {name} derives a comparison trait (D2)")
-        if decl["kind"] == "type":
-            target = re.match(IDENT_PATH, file.code[decl.end():].lstrip())
-            if target and imported_name(file, target[0])[-1] in selectors:
-                file.report(errors, root, decl.start(), "type alias of a selector (D2)")
+    module_heads = ({"crate", "self", "super"} | set(file.imports) | set(exported)
+                    | set(re.findall(r"\bmod\s+(\w+)", file.code)))
+    for decl, associated in file.aliases:
+        path = aliased_path(rust, decl)
+        if not path:
+            continue
+        path = imported_name(file, "::".join(path))
+        foreign = path[0] in exported and path[0] != file.package.replace("-", "_")
+        if path[-1] not in (exported[path[0]] if foreign else selectors):
+            continue
+        # A trait implementation may bind this crate's selector under its own name.
+        if not associated or foreign or decl["name"] != path[-1]:
+            file.report(errors, root, decl.start(), "type alias of a selector (D2)")
+
+    def outer(name, path):
+        """Whether a path names the outer one of two selectors called `name`."""
+        scope = inner[name]
+        return resolved_module(file, path)[:len(scope)] != scope
+
+    for i, path, _ in placed_imports(rust):
+        if path[-1] in inner and outer(path[-1], path):
+            report(i, f"import of another processor's selector {path[-1]}")
+    for i, word in enumerate(words):
+        if word not in selectors:
+            continue
+        if word in inner and words[i + 1:i + 2] == ["::"] and words[i + 2:i + 3]:
+            start = i
+            while start >= 2 and words[start - 1] == "::" and re.fullmatch(r"\w+", words[start - 2]):
+                start -= 2
+            if start < i and words[i + 2][0].isupper() and outer(
+                    word, imported_name(file, "".join(words[start:i + 1]))):
+                report(i, f"variant of another processor's selector {word}")
+        end = i + 1
+        while words[end:end + 1] == [">"]:
+            end += 1
+        if words[end:end + 1] != ["::"] or words[end + 1:end + 2] == []:
+            continue
+        # `module::Act::V` names the enum; `P::Act::V` and `<..>::V` go through a type.
+        # A path that starts with neither a module nor a crate starts with a type.
+        qualified = end > i + 1
+        if i >= 2 and words[i - 1] == "::":
+            head = words[i - 2]
+            qualified |= head == ">" or head[0].isupper() or (
+                words[i - 3:i - 2] != ["::"] and head not in module_heads)
+        if qualified and words[end + 1] in selectors[word]:
+            report(i, f"variant of selector {word} named through a type")
     for impl in file.impls:
         if (imported_name(file, impl["trait"])[-1] in COMPARISON_TRAITS
                 and imported_name(file, impl["target"])[-1] in selectors):
@@ -2360,7 +2641,7 @@ def check_selectors(file, root, errors, selectors, enums, constants, selector_fi
         pats = [(start, guard, arrow, stop, set(named(rust.text(start, guard), self_type(i))))
                 for start, guard, arrow, stop in arms]
         selected = {ty for _, _, _, _, names in pats for ty, _ in names}
-        act = "Act" in selected or (
+        act = ACTION_SELECTORS & selected or (
             not selectors and ACTION_SCRUTINEE_RE.fullmatch(rust.text(i + 1, brace)))
         def has_catchall(start, guard):
             while words[start] == "(" and rust.ends.get(start) == guard - 1:
@@ -2389,7 +2670,7 @@ def check_selectors(file, root, errors, selectors, enums, constants, selector_fi
             missing = selectors[ty] - covered
             if missing:
                 report(i, f"selector {ty} dispatch omits {', '.join(sorted(missing))}")
-        if "Act" in selected:
+        if ACTION_SELECTORS & selected:
             for _, _, arrow, stop, _ in pats:
                 if any(file.source[rust.offsets[k]].isdigit() or words[k] in constants
                        for k in range(arrow + 1, stop)):
@@ -2460,6 +2741,53 @@ def check_selectors(file, root, errors, selectors, enums, constants, selector_fi
                 report(i, "comparison against a named selector variant")
 
 
+def check_left_out_directories(root, errors, files=None, *, rules: ArchitectureRules | None = None):
+    """Only the crate root names a directory a lock section leaves out (ADR-0007 §12.1).
+
+    The section would otherwise hash code that reaches a file it does not hash.
+    """
+    listed = root / LEFT_OUT
+    if not listed.is_file():
+        return
+    rules = rules if rules is not None else architecture_rules(root, errors)
+    files = files if files is not None else rust_files(root, rules.chip_crates)
+    for number, row in enumerate(listed.read_text(encoding="utf-8").splitlines(), 1):
+        if not row.strip() or row.startswith("#"):
+            continue
+        fields = row.split()
+        if len(fields) != 3:
+            errors.append(f"{LEFT_OUT}: line {number}: expected section, crate and directory")
+            continue
+        _, package, directory = fields
+        source, *module = Path(directory).parts
+        if source != "src" or not module:
+            errors.append(f"{LEFT_OUT}: line {number}: {directory} is not a directory under src/")
+            continue
+        module = tuple(module)
+        chip = [file for file in files if file.package == package]
+        crate_root = next((file for file in chip if not file.module), None)
+        if crate_root is None or not any(file.module[:len(module)] == module for file in chip):
+            errors.append(f"{LEFT_OUT}: {package} has no {directory} that the lint reads")
+            continue
+        # A re-export gives the module's items a second name.
+        used = list(placed_imports(crate_root.rust))
+        names = {module[-1]} | {name for _, path, name in used
+                                if module[-1] in path and name != "*"}
+        for i, path, name in used:
+            if name == "*" and names.intersection(path):
+                crate_root.report(errors, root, crate_root.rust.offsets[i],
+                                  f"glob import from {directory}: the crate root names what it "
+                                  "re-exports (ADR-0007 §12.1)")
+        for file in chip:
+            if file is crate_root or file.module[:len(module)] == module:
+                continue
+            for i, word in enumerate(file.rust.words):
+                if word in names:
+                    file.report(errors, root, file.rust.offsets[i],
+                                f"names {word} of {directory}, which a lock section of this crate "
+                                "leaves out (ADR-0007 §12.1)")
+
+
 def check_upc_assignments(root: Path, errors: list[str], *, rules: ArchitectureRules | None = None) -> None:
     """No assignment to `upc` outside the engine (ADR-0004 s.5.1, 17)."""
     rules = rules if rules is not None else architecture_rules(root, errors)
@@ -2476,6 +2804,50 @@ def check_upc_assignments(root: Path, errors: list[str], *, rules: ArchitectureR
                         f"{rel}:{lineno}: assignment to 'upc' outside the "
                         f"engine in chip crate '{package}'; actions return "
                         "a Cond and never assign upc (ADR-0004 section 5.1)"
+                    )
+
+
+def check_render_jobs(root: Path, errors: list[str]) -> None:
+    """The executor of render jobs only where a row allows it (ADR-0068 s.3.1)."""
+    used = set()
+    for package, crate_dir in sorted(crate_dirs(root).items()):
+        if package.endswith("-tests") or "tests" in crate_dir.parts:
+            continue
+        for path in production_rs_files(crate_dir):
+            if "orkers" not in path.read_text(encoding="utf-8"):
+                continue
+            rel = path.relative_to(root).as_posix()
+            # The whole text: a call may have a line break before its parenthesis.
+            code = production_code(path)
+            lines = {code.count("\n", 0, found.start()) + 1
+                     for found in RENDER_JOBS_RE.finditer(code)}
+            for lineno in sorted(lines):
+                used.add(rel)
+                if rel not in RENDER_JOBS:
+                    errors.append(
+                        f"{rel}:{lineno}: names the executor of render jobs; "
+                        "a family gets its RENDER_JOBS row with its first "
+                        "render job (ADR-0068 sections 3.1 and 7)"
+                    )
+    for rel in sorted(RENDER_JOBS.keys() - used):
+        errors.append(f"{rel}: RENDER_JOBS entry is unused; remove it")
+
+
+def check_render_pool(root: Path, errors: list[str]) -> None:
+    """Only launch code asks for the render pool (ADR-0068 s.7.1, item 2)."""
+    for package, crate_dir in sorted(crate_dirs(root).items()):
+        if package.endswith("-tests") or "tests" in crate_dir.parts:
+            continue
+        for path in production_rs_files(crate_dir):
+            rel = path.relative_to(root).as_posix()
+            if (rel in RENDER_POOL_FILES or rel.startswith(RENDER_POOL_LAUNCH)
+                    or "render_pool" not in path.read_text(encoding="utf-8")):
+                continue
+            for lineno, line in enumerate(production_code(path).splitlines(), start=1):
+                if re.search(r"\brender_pool\b", line):
+                    errors.append(
+                        f"{rel}:{lineno}: names render_pool outside launch code; "
+                        "take a `&'static dyn Workers` (ADR-0068 section 7.1)"
                     )
 
 
@@ -2581,9 +2953,10 @@ def main() -> int:
 
 
 def run_checks(root: Path, target_dir: Path | None) -> int:
-    errors: list[str] = []
+    errors: list[str] = list(DATA_ERRORS)
     rules = architecture_rules(root, errors)
     graph = check_crates(root, errors, rules)
+    check_families(root, errors, graph, rules)
     if (root / "Cargo.toml").is_file():
         check_frontend_sources(root, errors)
         check_frontend_resolve(root, errors)
@@ -2591,13 +2964,18 @@ def run_checks(root: Path, target_dir: Path | None) -> int:
     check_features(root, errors)
     check_locks(root, errors, rules=rules)
     check_core_source_rules(root, errors, rules=rules)
+    check_host_float(root, errors)
+    check_frame_sink_views(root, errors)
     check_island_ownership(root, errors, target_dir, rules=rules)
     check_hook_guards(root, errors, rules=rules)
     files = rust_files(root, rules.core_layer)
     check_scalar_defaults(root, errors, files, rules=rules)
     check_action_matches(root, errors, files, rules=rules)
+    check_left_out_directories(root, errors, files, rules=rules)
     check_upc_assignments(root, errors, rules=rules)
     check_inspect_mux(root, errors)
+    check_render_jobs(root, errors)
+    check_render_pool(root, errors)
     check_hacks(root, errors)
     unknowns_index.check(root, errors)
 

@@ -1,10 +1,20 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0019 — Neo Geo Pocket and Pocket Color as one native family
 
-- Status: accepted (2026-12-17, orchestrator under the owner's delegation; opus-5.5 review, one revision round)
+- Status: accepted (2026-12-17, orchestrator under the owner's delegation; opus-5.5 review, one revision round). Note of 2026-12-24 in "RTC lifecycle": rule 2, amended by [ADR-0069](0069-session-clock.md). Rewind policy amended 2026-12-25.
 - Date: 2026-12-17
 - Decider: orchestrator after cross-family review
 - Scope: [#325](https://github.com/Tower-of-Power/topemu/issues/325) in [M-NGP](https://github.com/Tower-of-Power/topemu/issues/350), [approved plan](https://plans.paulo.dev/p/m-ngp-neo-geo-pocket-e-pocket-color-b1adcf98) D1–D10
+
+## Amendment (2026-12-25)
+
+Remove rewind onto a divergent timeline from the detach cases in
+"One host writer", item 4. A rewind inside one launch stays on the session's own
+lineage in every family. An attached session keeps confirming battery saves
+after rewind and writes the restored image, even if the file holds a newer
+image. Foreign or uncertain savestate-file loads still detach and notify the
+player. Replay and competing sessions remain detached. See
+[ADR-0070 T4](0070-save-media.md#25-states).
 
 ## Context
 
@@ -245,6 +255,8 @@ The host loads one profile per physical model, shared by every game and BIOS rev
 
 1. **Host time** is the default. At cold open take a single host timestamp and local calendar. For a virgin profile seed from that calendar with phase zero. For a retained profile use its guest calendar and phase, advancing the backed clock by `max(0, floor((now − saved_anchor) / 1 second))` whole seconds. Use absolute instants for the subtraction. The anchor is host metadata recorded with the confirmed image, never sampled again on retry. Do not overwrite a BIOS-set time with today's calendar. Apply the same run gate and minute matches during elapsed off time, preserving a latched alarm for firmware on boot. No background session launches.
 2. **Fixed time** takes the configured valid calendar at each cold boot, phase zero and off-time delta zero. Preserve retained settings, control and alarm state. Setting a calendar alone never fires a match. Keep the two policies immutable until a new boot. There is no live host clock adjustment in this milestone.
+
+   *Note, 2026-12-24 (architecture guardian, [ADR-0069](0069-session-clock.md) S9 and A5):* a session with a fixed date saves nothing of the clock. The clock part of the profile stays as it was before the session, with its stamp. A running clock can be changed by the recorded event `Clock` (wire tag 45). Both hold once ADR-0069's steps 4 and 9 are on main.
 3. Record policy, seed calendar including weekday/year phase, initial fractional phase, applied off seconds and resolved start calendar in movie and replay headers, not in state identity. Seal the initial durable profile and flash diff with their hashes in the recording. Playback reconstructs from those inputs without sampling the host or applying elapsed time twice. Verify the resulting start before the first run. Peers must agree on the inputs and byte images.
 4. In session count 375 ticks per oscillator edge and 32,768 edges per second, independently of gear and standby. Preserve both remainders. With `$90.0` clear the divider runs and carries are suppressed. Use live BCD reads under MCU §20 (U-1321). On a running minute carry compare the selected fields after rollover. Disarm clears selection and lowers INT0. Writes to `$98–9B` select fields, an omitted field is unconstrained and literal `$FF` is data. An armed match holds INT0 until disarm (U-1322). Leave wake, matching-cartridge checks and resume flags to firmware.
 5. A restore resumes the saved phase, pending alarm and line exactly. The RTC origin, console profile and flash save a launch started from are not identity, so a File, Positional image or movie checkpoint loads in a later launch with the same board, BIOS and cartridge. The clock continues from the saved calendar, not from the new launch's. Validate the entire image in staging and enter detached play. Never silently substitute the current cold seed or import authority. Replay from a cold boot still needs the recorded inputs to match. States of behaviour epoch 8 and earlier are refused: their identity includes the inputs (#2279). Test the same recording under two host dates and a deliberately different applied seed.
@@ -267,7 +279,7 @@ Run a frontend close **unpaced** for at most **five emulated seconds, 61,440,000
 
 This specializes [ADR-0003 §5.2](0003-state-model.md)'s **host save** encoding for Pocket per Flash §7. The private durable diff can contain unchanged bytes inside a replacement block. Keep it external and never use it as a repository fixture with third-party media. Savestates keep the XOR codec. Persist only completed nonvolatile effects. Baseline locks clear on cartridge power cycle, and busy operations and command progress live in snapshots only. No writable identity means no durable flash mutation.
 
-Use Flash §§3–5 for program, erase and protect. For a qualified timed profile round reported durations up to whole ticks (33 µs → 406, 57.5 ms → 706,560, 441 ms → 5,419,008). Restrict those candidate times to the measured operation and device scope. For unqualified operations use the ares immediate baseline with one erase acknowledge. Never manufacture a DQ5 failure for an impossible program. Exercise pending status and restore with a scripted timed profile (U-1353–1355).
+Use Flash §§3–5 for program, erase and protect. For a qualified timed profile round reported durations up to whole ticks (33 µs → 406, 57.5 ms → 706,560, 441 ms → 5,419,008). Restrict those candidate times to the measured operation and device scope. For unqualified operations use the ares immediate baseline with one erase acknowledge. Never manufacture a DQ5 failure for an impossible program: it ends in the ordinary time with old AND data (behaviour epoch 10, #4286). Exercise pending status and restore with a scripted timed profile (U-1353–1355).
 
 **One host writer.** Extend [session persistence](../../crates/top-session/src/persistence.rs) with a transaction over the two independent keys. The profile envelope `NPRF` v1 contains model, generation, timestamp anchor, exact RAM and clock payloads and checksum. Keep the durable projection of NPRT in the confirmed Slot alongside the RAM pages. Use an explicit empty flash member for no-cart sessions. Neither a live machine cursor nor a speculative frame is a save source.
 

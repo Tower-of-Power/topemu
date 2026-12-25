@@ -10,22 +10,27 @@ mod a2600;
 mod a2600_input;
 mod a5200;
 pub use a5200::{
-    A5200_ARTIFACT_KEY, A5200_ASPECT_KEY, A5200_CROP_KEY, A5200_FRAME_CUT, A5200_PALETTE_KEY,
-    A5200Artifact, A5200Aspect, A5200Checkpoint, A5200Crop, A5200Identity, A5200Movie,
-    A5200Palette, A5200Presentation, A5200Seed, A5200Session, A5200SharedObserver,
+    A5200_ARTIFACT_KEY, A5200_ASPECT_KEY, A5200_CROP_KEY, A5200_FRAME_CUT, A5200_KEYPAD,
+    A5200_MASTERPLAY, A5200_PALETTE_KEY, A5200_STICK, A5200_TRAKBALL, A5200Artifact, A5200Aspect,
+    A5200Checkpoint, A5200Crop, A5200Identity, A5200Palette, A5200Presentation, A5200Seed,
+    A5200Session, A5200SharedObserver,
 };
 pub mod a8;
-pub use a8::{A8Crop, A8NtscPicture, A8PalPicture, A8Session, a8_pal_colour};
+pub use a8::{
+    A8_ASPECT_KEY, A8_CROP_KEY, A8_RUN_AHEAD_KEY, A8Crop, A8NtscPicture, A8PalPicture, A8Session,
+    a8_pal_colour,
+};
 mod achievements;
+mod atari_picture;
 pub use a2600::{
     A2600_AMIGA_MOUSE, A2600_ASPECT_KEY, A2600_ATARI_MOUSE, A2600_BOOSTER_GRIP, A2600_COMPUMATE,
     A2600_DRIVING, A2600_ELF_FAST_KEY, A2600_FAST_LOAD_KEY, A2600_FRAME_CUT, A2600_JOYSTICK,
     A2600_JOYSTICK_2B, A2600_KEYPAD, A2600_MEGA_DRIVE_PAD, A2600_MINDLINK, A2600_PADDLES,
     A2600_PALETTE_KEY, A2600_PHOSPHOR_KEY, A2600_PORT_KEYS, A2600_POWER_ON_KEY,
     A2600_RUN_AHEAD_KEY, A2600_STANDARD_KEY, A2600_TRACKBALL, A2600_WINDOW_KEY, A2600Facts,
-    A2600Movie, A2600Session, A2600Settings, Aspect, ConsoleSwitches, Crop, Layout, MovieEvent,
-    Persistence, Window, a2600_controller_choice, a2600_controller_value, a2600_option_schema,
-    a2600_settings, apply_a2600_rom_patches,
+    A2600Session, A2600Settings, Aspect, ConsoleSwitches, Crop, Layout, Persistence, Window,
+    a2600_controller_choice, a2600_controller_value, a2600_option_schema, a2600_settings,
+    apply_a2600_rom_patches,
 };
 pub use a2600_input::submit_a2600_input;
 pub use top_core::a2600::EEPROM_LEN as A2600_EEPROM_LEN;
@@ -84,6 +89,13 @@ pub use debug::writers::PhysicalWriters;
 pub use debug::ym2610::{cartridge_ym2610_vgm_capture, cartridge_ym2610_view};
 pub use debug::{DebugSession, M68K, M68K_SPACE, PaletteEdit, PauseHandle, VDP, Z80, Z80_SPACE};
 mod effects;
+mod float_mode;
+pub use float_mode::{FloatMode, WrongFloatMode, thread_float_mode_holds};
+pub mod gamecom;
+pub use gamecom::{
+    GAMECOM_FIELD_TICKS, GAMECOM_MODEL_KEY, GAMECOM_PALETTE_KEY, GamecomBootError, GamecomFirmware,
+    GamecomMovie, GamecomPalette, GamecomSession, gamecom_option_schema,
+};
 pub mod gb;
 pub mod gb_pair;
 pub mod gb_quad;
@@ -93,34 +105,55 @@ pub use gba::{GbaSession, link::GbaLinkSession};
 mod gg_pair;
 pub use gg_pair::{GG_AUDIO_FOCUS_KEY, GgPairSession, GgSeatDigests};
 mod cd_rewind;
+pub mod cdi;
+pub use cdi::CdiSession;
+pub mod channelf;
+pub use channelf::ChannelFSession;
+pub mod coleco;
+pub use coleco::ColecoSession;
+pub mod dc;
+pub use dc::DcSession;
+pub mod intv;
+pub use intv::IntvSession;
 mod hd;
+pub mod odyssey2;
+pub use odyssey2::Odyssey2Session;
+pub mod psx;
+pub use psx::PsxSession;
+pub mod vb;
+pub use vb::VbSession;
+mod history;
 mod hosted_rewind;
 pub use hosted_rewind::{HostedRewindPicture, HostedRewindRing};
 pub use top_core::sms::{GgLinkOptions, GgPairBoard, GgPairSessionIdentity, GgSeat};
 pub mod tdo;
 pub use tdo::{
     ResolvedTdoSettings, TDO_ARM_CLOCK_KEY, TDO_ARM_OVERCLOCK_CLAIM_REFUSAL,
-    TDO_CD_SPEED_CLAIM_REFUSAL, TDO_CD_SPEED_KEY, TDO_CEL_SPEED_KEY, TDO_FAST_CD_WARNING,
-    TDO_FAST_CEL_CLAIM_REFUSAL, TDO_OPEN_FIRMWARE_CLAIM_REFUSAL, TDO_PATCHED_NORSA_CLAIM_REFUSAL,
-    TDO_RGB_REVISION, TDO_RUN_AHEAD_CLAIM_REFUSAL, TDO_TOPEMU_OPEN_ROM_CLAIM_REFUSAL,
-    TdoCheckpoint, TdoInput, TdoLaunchError, TdoMovie, TdoMovieEntry, TdoNvramProfiles,
-    TdoNvramStatus, TdoPresentation, TdoReplayIdentity, TdoSession, tdo_arm_clock_option,
-    tdo_cd_speed_option, tdo_cel_speed_option, tdo_nvram_filename, tdo_option_schema,
+    TDO_CD_SPEED_CLAIM_REFUSAL, TDO_CD_SPEED_KEY, TDO_CEL_SPEED_KEY, TDO_EXECUTION_KEY,
+    TDO_FAST_CD_WARNING, TDO_FAST_CEL_CLAIM_REFUSAL, TDO_OPEN_FIRMWARE_CLAIM_REFUSAL,
+    TDO_PATCHED_NORSA_CLAIM_REFUSAL, TDO_PLAY_PROFILE_CLAIM_REFUSAL,
+    TDO_PLAY_PROFILE_DEBUG_REFUSAL, TDO_RGB_REVISION, TDO_RUN_AHEAD_CLAIM_REFUSAL,
+    TDO_TOPEMU_OPEN_ROM_CLAIM_REFUSAL, TdoCheckpoint, TdoInput, TdoLaunchError, TdoMovie,
+    TdoMovieEntry, TdoNvramProfiles, TdoNvramStatus, TdoPresentation, TdoReplayIdentity,
+    TdoSession, tdo_arm_clock_option, tdo_cd_speed_option, tdo_cel_speed_option,
+    tdo_nvram_filename, tdo_option_schema,
 };
 pub use top_core::tdo::{
     TdoCdSpeed, TdoCdSpeedQualification, TdoCelSpeed, TdoClockMultiplier, TdoClockMultiplierError,
-    qualified_tdo_cd_speeds, tdo_cd_speed_native_only_reason, tdo_cd_speed_qualification,
+    TdoExecutionProfile, qualified_tdo_cd_speeds, tdo_cd_speed_native_only_reason,
+    tdo_cd_speed_qualification,
 };
 pub mod jag;
 pub mod lynx;
 pub use lynx::{
-    LynxCheckpoint, LynxInitialSaves, LynxLaunchError, LynxMovie, LynxPresentation, LynxSession,
+    LYNX_FRAME_CUT, LynxCheckpoint, LynxInitialSaves, LynxLaunchError, LynxManifestData,
+    LynxPresentation, LynxSession,
 };
 mod lynx_link;
 pub use lynx_link::{
     LYNX_LINK_AUDIO_FOCUS_KEY, LYNX_LINK_GRID_GAP, LynxLinkDigests, LynxLinkGridLayout,
-    LynxLinkLaunchError, LynxLinkMovie, LynxLinkSeatBoot, LynxLinkSeatRect, LynxLinkSession,
-    LynxNetplayError, LynxNetplayInput, LynxNetplayOutcome, LynxNetplaySession, LynxPeerIdentity,
+    LynxLinkLaunchError, LynxLinkSeatBoot, LynxLinkSeatRect, LynxLinkSession, LynxNetplayError,
+    LynxNetplayInput, LynxNetplayOutcome, LynxNetplaySession, LynxPeerIdentity,
     lynx_link_grid_columns, lynx_link_grid_layout, lynx_link_save_filename, lynx_seat_key,
     lynx_seat_label, parse_lynx_seat_key,
 };
@@ -138,7 +171,11 @@ mod mdcd;
 pub use md_replay::{MdFirmwareIdentity, MediumIdentity};
 pub mod mld;
 pub use mld::MldSession;
+pub mod n64;
+pub use n64::{N64Boot, N64BootError, N64Session};
 pub mod nes;
+pub mod odyssey;
+pub use odyssey::OdysseySession;
 pub mod pcfx;
 pub use nes::{
     ApuDebugSnapshot, ApuDmcView, ApuEnvelopeView, ApuFrameCounterView, ApuNoiseView, ApuPulseView,
@@ -187,14 +224,14 @@ pub use neogeo::{
     NEOGEO_DIP_FREE_PLAY_KEY, NEOGEO_DIP_FREEZE_KEY, NEOGEO_DIP_LINK_KEY, NEOGEO_DIP_SETTING_KEY,
     NEOGEO_IRRMAZE_TRACKBALL, NEOGEO_JOYPAD, NEOGEO_KIZUNA_4P, NEOGEO_MAHJONG,
     NEOGEO_POPBOUNCE_DIAL, NEOGEO_REGION_KEY, NEOGEO_RTC_KEY, NEOGEO_RUN_AHEAD_KEY,
-    NeoGeoFirmwareClass, NeoGeoMovie, NeoGeoMovieEntry, NeoGeoReplayIdentity, NeoGeoRtcOrigin,
-    NeoGeoSession, ResolvedNeoGeoSettings, neogeo_achievement_guest, neogeo_achievement_offset,
+    NeoGeoFirmwareClass, NeoGeoMovie, NeoGeoMovieEntry, NeoGeoReplayIdentity, NeoGeoSession,
+    ResolvedNeoGeoSettings, neogeo_achievement_guest, neogeo_achievement_offset,
     neogeo_option_schema,
 };
 pub use neogeo_saves::{
-    NeoGeoSaves, NeoGeoStart, OpenError as NeoGeoOpenError, OpenRequest as NeoGeoOpenRequest,
-    RtcChoice as NeoGeoRtcChoice, RtcSeed as NeoGeoRtcSeed, cart_ram_boot as neogeo_cart_ram_boot,
-    open as neogeo_open_saves,
+    FIXED_CLOCK as NEOGEO_FIXED_CLOCK, NeoGeoSaves, NeoGeoStart, OpenError as NeoGeoOpenError,
+    OpenRequest as NeoGeoOpenRequest, RtcSeed as NeoGeoRtcSeed,
+    cart_ram_boot as neogeo_cart_ram_boot, open as neogeo_open_saves,
 };
 pub use nes_video::{
     NES_ACTIVE_HEIGHT, NES_ACTIVE_WIDTH, NES_DEFAULT_CROP_NTSC, NES_FULL_APERTURE, NES_PAR_NTSC,
@@ -213,14 +250,15 @@ pub use ngcd::{
 };
 pub use ngcd_video::{NGCD_RGB_REVISION, NgcdPresentation};
 pub use ngp::{
-    NGP_ACHIEVEMENT_GUEST_BASE, NGP_ACHIEVEMENT_LEN, NGP_HLE_BIOS_KEY, NGP_LCD_GHOSTING_KEY,
-    NGP_LCD_GRID_KEY, NGP_MODEL_KEY, NGP_POWER_KEY, NGP_RTC_KEY, NGP_RUN_AHEAD_KEY, NgpBoot,
-    NgpBootError, NgpEnd, NgpFirmwareClass, NgpMovie, NgpMovieEntry, NgpReplayIdentity, NgpSession,
-    ngp_achievement_guest, ngp_achievement_offset, ngp_option_schema,
+    MovieInput, NGP_ACHIEVEMENT_GUEST_BASE, NGP_ACHIEVEMENT_LEN, NGP_HLE_BIOS_KEY,
+    NGP_LCD_GHOSTING_KEY, NGP_LCD_GRID_KEY, NGP_MODEL_KEY, NGP_POWER_KEY, NGP_RTC_KEY,
+    NGP_RUN_AHEAD_KEY, NgpBoot, NgpBootError, NgpEnd, NgpFirmwareClass, NgpMovie, NgpMovieEntry,
+    NgpReplayIdentity, NgpSession, ngp_achievement_guest, ngp_achievement_offset,
+    ngp_option_schema,
 };
 pub use ngp_saves::{
     Confirmed as NgpConfirmed, NgpSaves, NgpStart, OpenError as NgpOpenError,
-    RtcChoice as NgpRtcChoice, cartridge_key as ngp_cartridge_key, open as ngp_open_saves,
+    cartridge_key as ngp_cartridge_key, open as ngp_open_saves,
     open_factory as ngp_open_factory_saves,
 };
 pub use top_core::neogeo::{
@@ -235,7 +273,7 @@ pub use top_core::neogeo::{
         DIP_LINK_ID as NEOGEO_DIP_LINK_ID, DIP_LIVE_MASK as NEOGEO_DIP_LIVE_MASK,
         DIP_MAHJONG as NEOGEO_DIP_MAHJONG, DIP_SETTING_MODE as NEOGEO_DIP_SETTING_MODE,
     },
-    rtc::{Calendar as NeoGeoCalendar, RtcPolicy as NeoGeoRtcPolicy, Upd4990a as NeoGeoUpd4990a},
+    rtc::{Calendar as NeoGeoCalendar, Upd4990a as NeoGeoUpd4990a},
 };
 pub use top_core::ngcd::{
     CdSpeed, HARDCORE_PROTECTION_NOTICE, NgcdOptions, ProtectionMode, SPEED_QUALIFICATION_LABEL,
@@ -253,11 +291,13 @@ mod observe;
 pub mod pce;
 mod persistence;
 pub use pce::{
-    PCE_LCD_KEY, PCE_RUN_AHEAD_KEY, PCE_VIEWPORT_KEY, PceCheckpoint, PceMovie, PceMovieEntry,
-    PcePadSwitches, PceSession, PceViewport, pce_option_schema, pce_save_filename,
+    PCE_LCD_KEY, PCE_RUN_AHEAD_KEY, PCE_VIEWPORT_KEY, PceCheckpoint, PcePadSwitches, PceSession,
+    PceViewport, pce_option_schema, pce_save_filename,
 };
 mod picture_codec;
 mod rewind;
+mod save_notice;
+pub mod save_set;
 mod sms;
 mod snes;
 mod state;
@@ -270,8 +310,8 @@ pub use snes::{
     SnesMouseInput, SnesMovie, SnesMovieEntry, SnesMovieError, SnesNetplayError, SnesNetplayInput,
     SnesNetplayMismatch, SnesNetplayOutcome, SnesNetplayPolicy, SnesNetplaySession,
     SnesPeerIdentity, SnesPeripheral, SnesPort1Input, SnesPort2Input, SnesReplayIdentity,
-    SnesResyncReason, SnesSaveKey, SnesSession, SnesSgbBoot, SnesXbandBoot, snes_option_schema,
-    snes_pad_from_host_buttons, snes_peripheral_from_option,
+    SnesResyncReason, SnesRtcWrite, SnesSaveKey, SnesSession, SnesSgbBoot, SnesXbandBoot,
+    snes_option_schema, snes_pad_from_host_buttons, snes_peripheral_from_option,
 };
 pub use top_core::cartridge::sms::{
     BatterySave as SmsBatterySave, BoardChoice as SmsBoardChoice,
@@ -286,7 +326,9 @@ pub use persistence::{
     pcfx_backup_filename,
 };
 pub use rewind::{RewindCapture, RewindCounters, RewindResult};
-pub use state::{GuardError, SlotInfo, guarded_load, inspect_slot};
+pub use state::{
+    GuardError, SlotInfo, guarded_load, inspect_slot, slot_file, slot_front, wrap_slot,
+};
 mod run_ahead;
 mod sealed;
 pub use sealed::{SealedField, SealedFieldResolver};
@@ -334,7 +376,7 @@ pub fn cartridge_territories(prefix: &[u8], len: u64) -> Option<Territories> {
     let header = top_core::cartridge::header_from_prefix(prefix, usize::try_from(len).ok()?)?;
     top_core::cartridge::Header::new(&header).territories()
 }
-pub use top_state::file::Directory;
+pub use top_state::{file::Directory, xxh64};
 pub use video::{
     DacProfile, DacTable, MEASURED, PLACEHOLDER, Surface, SurfaceDigest, TI_COMPONENT, TI_COMPOSITE,
 };
@@ -735,6 +777,8 @@ impl IntegrityGate {
     }
 }
 
+mod verify;
+pub use verify::{VerifyGate, VerifyHold};
 mod cd_movie;
 mod port_movie;
 pub use cd_movie::{CdSwap, CdSwapEvent, CdSwapMovie, CdSwapReplayError};

@@ -178,6 +178,60 @@ fn claims_refuse_each_machine_option_and_unqualified_stock() {
     }
 }
 
+#[test]
+fn a_development_cartridge_is_reported_and_refused_for_claims() {
+    for (cartridge, name, sends_text) in [
+        (Cartridge::skunkboard(&[0; 0x2000]), "skunkboard", false),
+        (Cartridge::gamedrive(&[0; 0x2000]), "gamedrive", true),
+        (
+            Cartridge::skunkboard(&[0; 0x2000]).map(Cartridge::with_host_console),
+            "skunkboard",
+            true,
+        ),
+    ] {
+        let mut session = JagSession::boot_cartridge(
+            Firmware::synthetic(&[0, 0x20, 0, 0, 0, 0xe0, 0, 8, 0x60, 0xfe, 0x4e, 0x71]),
+            Some(cartridge.unwrap()),
+            0,
+            NonZeroU64::MIN,
+            "Jaguar",
+            &Default::default(),
+        )
+        .unwrap();
+        // Predicted text is dropped, and retained text is shown once.
+        session.video.text.push((5, b'x'));
+        session.collect_text(ExecutionPhase::Speculative);
+        session.video.text.extend([(6, b'o'), (7, b'k'), (8, 0x0c)]);
+        session.collect_text(ExecutionPhase::Retained);
+        let view = session.kdebug_console();
+        assert_eq!(view.is_some(), sends_text);
+        if let Some(view) = view {
+            assert_eq!(view.lines.len(), 1);
+            assert_eq!(view.lines[0].text.as_ref(), "ok");
+            session.clear_kdebug_console().unwrap();
+            assert!(session.kdebug_console().unwrap().lines.is_empty());
+        }
+
+        let report = session.integrity();
+        assert!(
+            report
+                .options
+                .contains(&(CARTRIDGE_BOARD_KEY.into(), name.into()))
+        );
+        assert!(
+            report
+                .enhancements
+                .contains(&EnhancementClass::MachineAltering)
+        );
+        assert_eq!(
+            session.enter_integrity_claim(IntegrityClaim::Hardcore),
+            Err(top_host_api::DebugError::IntegrityOption(
+                DEVELOPMENT_BOARD_CLAIM_REFUSAL
+            ))
+        );
+    }
+}
+
 struct Discard;
 impl top_host_api::AudioSink for Discard {
     fn push(&mut self, _: top_host_api::PcmBatch<'_>) {}

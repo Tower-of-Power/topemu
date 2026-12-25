@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-machine-vb"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Virtual Boy machine assembly for TopEmu"
+
+[lints]
+workspace = true
+
+[dependencies]
+sha2 = { version = "0.10", default-features = false }
+top-audio = { path = "../top-audio" }
+top-bus = { path = "../top-bus" }
+top-cart = { path = "../top-cart", default-features = false }
+top-core = { path = "../top-core", default-features = false }
+top-state = { path = "../top-state" }
+top-time = { path = "../top-time" }
+top-v810 = { path = "../top-v810" }
+top-vb = { path = "../top-vb" }
+top-vip = { path = "../top-vip" }
+top-vsu = { path = "../top-vsu" }
+
+[package.metadata.top-arch]
+layer = "machine"
+deps = ["top-audio", "top-cart", "top-core", "top-v810", "top-vb", "top-vip", "top-vsu"]

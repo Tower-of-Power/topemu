@@ -29,12 +29,12 @@ pub enum Mapper {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SaveType {
     None,
-    /// Battery-backed RAM. `bytes` is `None` for code `0x02`, whose size was
-    /// not captured in the research notes and must be read from the page
-    /// before use. Code `0x01` is 32 KiB by the boards seen and 8 KiB by
-    /// older documents (U-4368); 32 KiB is used.
+    /// Battery-backed RAM. Code `0x01` is 32 KiB by the boards seen and 8 KiB
+    /// by older documents (U-4368). Codes `0x01` and `0x02` give 32 KiB,
+    /// `single-source (Mesen2)`:
+    /// `ref: Mesen2@b9fa69dd:Core/WS/WsConsole.cpp:57-71`.
     Ram {
-        bytes: Option<u32>,
+        bytes: u32,
     },
     Eeprom(Part),
     /// A code the page does not list.
@@ -47,19 +47,10 @@ impl SaveType {
     pub const fn from_code(code: u8) -> Self {
         match code {
             0x00 => Self::None,
-            0x01 => Self::Ram {
-                bytes: Some(0x8000),
-            },
-            0x02 => Self::Ram { bytes: None },
-            0x03 => Self::Ram {
-                bytes: Some(0x2_0000),
-            },
-            0x04 => Self::Ram {
-                bytes: Some(0x4_0000),
-            },
-            0x05 => Self::Ram {
-                bytes: Some(0x8_0000),
-            },
+            0x01 | 0x02 => Self::Ram { bytes: 0x8000 },
+            0x03 => Self::Ram { bytes: 0x2_0000 },
+            0x04 => Self::Ram { bytes: 0x4_0000 },
+            0x05 => Self::Ram { bytes: 0x8_0000 },
             0x10 => Self::Eeprom(Part::C46),
             0x20 => Self::Eeprom(Part::C86),
             0x50 => Self::Eeprom(Part::C76),
@@ -222,21 +213,22 @@ pub struct Banks {
 }
 
 impl Default for Banks {
-    /// The state the boot ROM leaves: ROM banks `0xFF`. The values of the
-    /// linear and RAM banks after reset are not documented and start at
-    /// `0xFF` and zero here (`inferred`: the reset vector at `0xFFFF0` must
-    /// lie in the last bank).
     fn default() -> Self {
-        Self {
-            linear: 0xFF,
-            ram: 0,
-            rom0: 0xFF,
-            rom1: 0xFF,
-        }
+        Self::POWER_ON
     }
 }
 
 impl Banks {
+    /// Every register starts at `0xFF`: the pages give it for the ROM banks,
+    /// the others are `single-source (Mesen2)`:
+    /// `ref: Mesen2@b9fa69dd:Core/WS/Carts/WsCart.cpp:17-23`.
+    pub const POWER_ON: Self = Self {
+        linear: 0xFF,
+        ram: 0xFF,
+        rom0: 0xFF,
+        rom1: 0xFF,
+    };
+
     /// Offset into the ROM image for a physical address in `0x20000` to
     /// `0xFFFFF`, or `None` below that range or in the padding in front of
     /// an image whose size is not a power of two.
@@ -254,6 +246,18 @@ impl Banks {
             3 => (usize::from(self.rom1) << 16) | (address & 0xFFFF) as usize,
             _ => (usize::from(self.linear & 0x3F) << 20) | address as usize,
         };
+        Self::rom_space(rom_len, space)
+    }
+
+    /// Offset into the ROM image for a physical address in `0x10000` to
+    /// `0x1FFFF` while port `0xCE` of the 2003 maps the ROM there.
+    #[must_use]
+    pub fn rom_offset_in_save_window(&self, rom_len: usize, address: u32) -> Option<usize> {
+        let space = (usize::from(self.ram) << 16) | (address & 0xFFFF) as usize;
+        Self::rom_space(rom_len, space)
+    }
+
+    fn rom_space(rom_len: usize, space: usize) -> Option<usize> {
         if rom_len == 0 {
             return None;
         }
@@ -309,8 +313,9 @@ pub enum RtcCommand {
     WriteTime,
     ReadTime,
     WriteAlarm,
-    /// Commands 9, 10 and 11: no effect on the clock chip; reads return
-    /// `0xFF` bytes.
+    /// Commands 9, 10 and 11. The mapper reads two `0xFF` bytes in 9 and 11
+    /// and sends two bytes the chip ignores in 10. The chip takes 9 for a
+    /// write of `0xFFFF` to the alarm register.
     Nonsense(u8),
 }
 
@@ -353,7 +358,7 @@ impl RtcCommand {
     pub const fn is_read(self) -> bool {
         matches!(
             self,
-            Self::ReadConfiguration | Self::ReadDateTime | Self::ReadTime | Self::Nonsense(11)
+            Self::ReadConfiguration | Self::ReadDateTime | Self::ReadTime | Self::Nonsense(9 | 11)
         )
     }
 }
@@ -374,8 +379,8 @@ pub mod rtc_field {
 pub const RTC_POWER_ON_CONFIGURATION: u8 = 0x82;
 /// Clock alarm register at power-on.
 pub const RTC_POWER_ON_ALARM: u16 = 0x8000;
-/// Configuration bit 7: power was lost. Cleared by a reset or by reading the
-/// configuration.
+/// Configuration bit 7: power was lost. Cleared by a reset, or at the next
+/// mid-second voltage sample after reading the configuration (U-4384).
 pub const RTC_POWER_LOST: u8 = 0x80;
 /// Configuration bit 6: 24-hour mode.
 pub const RTC_24_HOURS: u8 = 0x40;

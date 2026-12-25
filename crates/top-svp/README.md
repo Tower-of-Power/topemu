@@ -40,6 +40,11 @@ resumable phase per program-port or PM transfer. Every phase boundary is
 a legal savestate point, and no phase repeats an effect after a denial.
 The engine has no recursion.
 
+`run(before, …)` services every edge below the bound in one call. It makes
+the same requests on the same edges as repeated `clock` calls and leaves the
+same state at the bound, so a composition can use either.
+`run_equals_single_edges_at_every_bound` checks this.
+
 The DSP does not implement `top_bus::Master`. Its ROM and DRAM requests
 go to the cartridge's own arbiter, never to the 68000 bus, so the grant
 callback stands in for `Bus::cycle`. The composition adapts the

@@ -17,8 +17,8 @@ pub enum Lineage {
     /// A private rollback or run-ahead restore back to a cut on this session's
     /// confirmed timeline: speculation is discarded and confirmation continues.
     Retained { cut: u64 },
-    /// An old savestate across launches, a divergent rewind, a replay, or any
-    /// state with uncertain provenance (even when bytes happen to match).
+    /// An old savestate across launches, a replay, or any state with uncertain
+    /// provenance (even when bytes happen to match).
     Foreign,
 }
 
@@ -135,6 +135,8 @@ pub struct Writer {
     flight: Option<Job>,
     last_cut: u64,
     detached: bool,
+    /// The next cabinet is written even if its memory is unchanged.
+    cabinet_touched: bool,
     notice: Option<Notice>,
     next_job: u64,
 }
@@ -152,6 +154,7 @@ impl Writer {
             flight: None,
             last_cut: 0,
             detached: false,
+            cabinet_touched: false,
             notice: None,
             next_job: 0,
         }
@@ -182,6 +185,11 @@ impl Writer {
 
     pub fn take_notice(&mut self) -> Option<Notice> {
         self.notice.take()
+    }
+
+    /// Make the cabinet dirty: the guest or the player set its calendar.
+    pub const fn touch_cabinet(&mut self) {
+        self.cabinet_touched = true;
     }
 
     /// Register a newly mounted memory card's head generation and optional
@@ -251,12 +259,31 @@ impl Writer {
             return Confirm::Skipped(Skipped::Stale);
         }
         self.last_cut = cut;
+        self.queue_capture(capture)
+    }
+
+    /// After a rewind inside one launch, replace any queued future images with
+    /// the restored cut's images and keep the writer attached.
+    pub fn confirm_restored(&mut self, cut: u64, capture: Capture) -> Confirm {
+        if self.detached {
+            return Confirm::Skipped(Skipped::Detached);
+        }
+        self.last_cut = cut;
+        self.queued_cabinet = None;
+        self.queued_cards.clear();
+        self.queued_cart_rams.clear();
+        self.queue_capture(capture)
+    }
+
+    fn queue_capture(&mut self, capture: Capture) -> Confirm {
         let mut dirty = false;
         if let Some(cabinet) = capture.cabinet {
-            let clean = self
-                .newest_cabinet()
-                .is_some_and(|prev| prev.same_content(&cabinet));
+            let clean = !self.cabinet_touched
+                && self
+                    .newest_cabinet()
+                    .is_some_and(|prev| prev.same_content(&cabinet));
             if !clean {
+                self.cabinet_touched = false;
                 self.queued_cabinet = Some(cabinet);
                 dirty = true;
             }
@@ -540,5 +567,51 @@ mod tests {
         assert!(!w.detached());
         assert_eq!(w.confirm(6, cap(2, 2, 2)), Confirm::Queued);
         assert_eq!(w.next_job().unwrap().cabinet.as_ref().unwrap().backup[0], 2);
+    }
+
+    #[test]
+    fn confirm_restored_handles_queued_future_in_flight_and_matching_cuts() {
+        let committed = |id: u64| {
+            let mut expected = Expected {
+                cabinet: Some((CabinetId([1; 16]), id)),
+                cards: BTreeMap::new(),
+                cart_rams: BTreeMap::new(),
+            };
+            expected.cards.insert(CardId([2; 16]), id);
+            Outcome::Committed(Committed { id, expected })
+        };
+
+        // 1. Queued future save is dropped when rewinding back to durable.
+        let mut w = Writer::new(Expected::default(), DurableBaseline::default());
+        assert_eq!(w.confirm(10, cap(1, 2, 1)), Confirm::Queued);
+        let id = w.next_job().unwrap().id;
+        assert!(w.complete(id, committed(1)));
+        assert_eq!(w.confirm(20, cap(2, 2, 2)), Confirm::Queued);
+        assert_eq!(
+            w.confirm_restored(10, cap(1, 2, 1)),
+            Confirm::Skipped(Skipped::Clean)
+        );
+        assert!(w.next_job().is_none());
+
+        // 2. Rewind to a cut equal to the queued image writes it once.
+        assert_eq!(w.confirm(20, cap(2, 2, 2)), Confirm::Queued);
+        assert_eq!(w.confirm_restored(20, cap(2, 2, 2)), Confirm::Queued);
+        let job = w.next_job().unwrap();
+        assert_eq!(job.cabinet.as_ref().unwrap().backup[0], 2);
+        let id = job.id;
+        assert!(w.complete(id, committed(2)));
+        assert!(w.next_job().is_none());
+
+        // 3. In-flight offer stays in flight; restored image queues behind it.
+        assert_eq!(w.confirm(30, cap(3, 2, 3)), Confirm::Queued);
+        let flight_id = w.next_job().unwrap().id;
+        assert_eq!(w.confirm_restored(20, cap(2, 2, 2)), Confirm::Queued);
+        assert_eq!(w.next_job().unwrap().id, flight_id);
+        assert!(w.complete(flight_id, committed(3)));
+        let restored = w.next_job().unwrap();
+        assert_eq!(restored.cabinet.as_ref().unwrap().backup[0], 2);
+        let restored_id = restored.id;
+        assert!(w.complete(restored_id, committed(4)));
+        assert!(w.next_job().is_none());
     }
 }

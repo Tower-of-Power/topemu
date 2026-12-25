@@ -70,7 +70,7 @@ pub(super) fn migrate(config: &mut Config) {
     let hosted = &config.libretro.game_cores;
     for (key, options) in &mut config.game_options {
         // A libretro core names its own options.
-        if key.starts_with("libretro-") || hosted.contains_key(key) {
+        if crate::content_key::is_libretro(key) || hosted.contains_key(key) {
             continue;
         }
         let Some(old) = Old::read(options, inherited) else {

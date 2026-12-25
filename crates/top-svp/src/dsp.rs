@@ -4,7 +4,9 @@ use top_time::Time;
 
 use crate::board::{admit, low};
 use crate::state::{Descriptor, Phase, Pmc, PmcPhase};
-use crate::{ConditionZero, Event, Request, Resource, Scalars, Svp, word};
+use crate::{
+    Batch, ClockMultiplier, ConditionZero, DSP_TICKS, Event, Request, Resource, Scalars, Svp, word,
+};
 
 const L: u16 = 0x1000;
 const Z: u16 = 0x2000;
@@ -307,6 +309,31 @@ enum Blocked {
     MissingIrom { address: u16, kind: CycleKind },
 }
 
+/// How an instruction left its execute stage.
+enum Flow {
+    Retired,
+    Unresolved,
+    /// A load wrote PC: one more edge, which keeps the value in the pipeline.
+    Delay(u16),
+}
+
+/// A denied PM access: the stage to retry and the operand it holds.
+struct Denied {
+    phase: Phase,
+    operand: u16,
+    request: Request,
+}
+
+/// Progress of one program fetch in the batch loop.
+enum Slot {
+    /// The word, and the edge that completed the fetch.
+    Word(u16, u64),
+    /// Not complete: clocks left and the next edge.
+    Held(u8, u64),
+    /// Not a fetch the batch loop models.
+    General,
+}
+
 impl From<Request> for Blocked {
     fn from(request: Request) -> Self {
         Self::Bus(request)
@@ -394,6 +421,230 @@ impl Svp<'_> {
                 Event::MissingIrom { address, kind }
             }
         }
+    }
+
+    /// Service every DSP edge before the exclusive MD tick bound, as repeated
+    /// [`clock_with_irom_overlay`](Self::clock_with_irom_overlay) calls would:
+    /// the same requests reach `grant` on the same edges, and the state at the
+    /// bound is identical. No host beat, input or reservation may change below
+    /// the bound. Stops early only at a missing IROM word.
+    pub fn run(
+        &mut self,
+        before: u64,
+        overlay: bool,
+        mut grant: impl FnMut(Request) -> bool,
+    ) -> Batch {
+        let mut batch = Batch::default();
+        // The closed forms below hold for the plain seven-tick grid only.
+        if !matches!(self.config.clock_multiplier, ClockMultiplier::Hardware)
+            || before > u64::MAX - 8 * DSP_TICKS
+        {
+            while self.s.next < before && !batch.missing_irom {
+                batch.edges += 1;
+                self.edge(before, overlay, &mut batch, &mut grant);
+            }
+            return batch;
+        }
+        let start = self.s.next;
+        while self.s.next < before {
+            if self.s.halted {
+                self.skip_edges(before, u64::MAX);
+                break;
+            }
+            if self.s.pipe.left > 1 {
+                let most = u64::from(self.s.pipe.left - 1);
+                self.s.pipe.left -= self.skip_edges(before, most);
+                continue;
+            }
+            let boundary = match self.s.pipe.phase {
+                Phase::Boundary => true,
+                Phase::Reset
+                | Phase::Opcode
+                | Phase::Extension
+                | Phase::Speculate
+                | Phase::ProgramData
+                | Phase::Execute
+                | Phase::Write
+                | Phase::Delay => false,
+            };
+            if !boundary
+                || (self.s.st & IE != 0 && self.s.pending & 7 != 0)
+                || !self.instruction(before, overlay, &mut grant)
+            {
+                self.edge(before, overlay, &mut batch, &mut grant);
+                if batch.missing_irom {
+                    // `clock` put the clock back, but the edge was tried.
+                    batch.edges = 1;
+                    break;
+                }
+            }
+        }
+        batch.edges += self.s.next.saturating_sub(start) / DSP_TICKS;
+        batch
+    }
+
+    /// Run one whole instruction from its boundary on the seven-tick grid, or
+    /// as much of it as the bound and the grants allow. The rest stays in the
+    /// pipeline exactly as single edges would leave it. Returns `false`, with
+    /// nothing done, for a fetch only a general edge can answer.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // The body of the batch loop.
+    fn instruction(
+        &mut self,
+        before: u64,
+        overlay: bool,
+        grant: &mut impl FnMut(Request) -> bool,
+    ) -> bool {
+        let (opcode, at) = match self.fetch_slot(self.s.next, before, overlay, grant) {
+            Slot::Word(word, at) => (word, at),
+            Slot::Held(left, next) => {
+                self.s.pipe.phase = Phase::Opcode;
+                self.s.pipe.left = left;
+                self.s.next = next;
+                return true;
+            }
+            Slot::General => return false,
+        };
+        self.s.pc = self.s.pc.wrapping_add(1);
+        self.s.next = at + DSP_TICKS;
+        let op = Op::decode(opcode);
+        if self.s.st & 0x18 != 0 && !self.config.ignore_rb && op.uses_short(opcode) {
+            self.boundary();
+            return true;
+        }
+        let form = op.form();
+        let (operand, at) = match form {
+            Operand::Extension => match self.fetch_slot(self.s.next, before, overlay, grant) {
+                Slot::Word(word, at) => {
+                    self.s.pc = self.s.pc.wrapping_add(1);
+                    self.s.next = at + DSP_TICKS;
+                    (word, at)
+                }
+                Slot::Held(left, next) => {
+                    self.hold(Phase::Extension, left, opcode, 0);
+                    self.s.next = next;
+                    return true;
+                }
+                Slot::General => {
+                    let clocks = fetch_clocks(self.s.pc, self.config.cartridge_boot);
+                    self.hold(Phase::Extension, clocks, opcode, 0);
+                    return true;
+                }
+            },
+            Operand::Program(_) | Operand::AtAh => {
+                let clocks = fetch_clocks(self.s.pc, self.config.cartridge_boot);
+                self.hold(Phase::Speculate, clocks, opcode, 0);
+                return true;
+            }
+            _ => (0, at),
+        };
+        match self.act(op, opcode, operand, Time::md(at), grant) {
+            Ok(Flow::Retired | Flow::Unresolved) => self.boundary(),
+            Ok(Flow::Delay(_)) if self.s.next < before => {
+                self.s.next += DSP_TICKS;
+                self.boundary();
+            }
+            Ok(Flow::Delay(value)) => self.hold(Phase::Delay, 1, opcode, value),
+            Err(denied) => self.hold(denied.phase, 1, opcode, denied.operand),
+        }
+        true
+    }
+
+    /// The program word at PC when its fetch starts on the edge `next`.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // The body of the batch loop.
+    fn fetch_slot(
+        &self,
+        next: u64,
+        before: u64,
+        overlay: bool,
+        grant: &mut impl FnMut(Request) -> bool,
+    ) -> Slot {
+        let pc = self.s.pc;
+        let internal = |bytes, index: u16| {
+            if next < before {
+                Slot::Word(word(bytes, usize::from(index)), next)
+            } else {
+                Slot::Held(1, next)
+            }
+        };
+        let resource = if pc < 0x0400 {
+            return internal(self.iram.bytes(), pc);
+        } else if pc < 0xfc00 {
+            Resource::Rom
+        } else if let Some(irom) = self.irom.as_deref() {
+            return internal(irom, pc - 0xfc00);
+        } else if overlay && boot_word(pc).is_none() {
+            Resource::RomOverlay
+        } else {
+            return Slot::General;
+        };
+        // One edge starts the fetch and the fifth completes it.
+        let at = next + 4 * DSP_TICKS;
+        if at >= before {
+            let mut left = 5;
+            let mut next = next;
+            while next < before {
+                left -= 1;
+                next += DSP_TICKS;
+            }
+            return Slot::Held(left, next);
+        }
+        let request = Request {
+            resource,
+            kind: CycleKind::Fetch,
+            word: u32::from(pc),
+            data: 0,
+            at: Time::md(at),
+        };
+        if grant(request) {
+            Slot::Word(word(&self.rom, usize::from(pc)), at)
+        } else {
+            Slot::Held(1, at + DSP_TICKS)
+        }
+    }
+
+    /// Leave an unfinished instruction in the pipeline.
+    #[inline]
+    fn hold(&mut self, phase: Phase, left: u8, opcode: u16, operand: u16) {
+        self.s.pipe = crate::Pipeline {
+            phase,
+            left,
+            opcode,
+            operand,
+            program_address: 0,
+        };
+    }
+
+    /// One general edge of `run`, outside its fast paths.
+    #[inline(never)]
+    fn edge(
+        &mut self,
+        before: u64,
+        overlay: bool,
+        batch: &mut Batch,
+        grant: &mut impl FnMut(Request) -> bool,
+    ) {
+        match self.clock_with_irom_overlay(before, overlay, grant) {
+            Event::Reset => batch.reset = true,
+            Event::MissingIrom { .. } => batch.missing_irom = true,
+            Event::Outside
+            | Event::Running
+            | Event::Halted
+            | Event::Waiting(_)
+            | Event::Interrupt(_)
+            | Event::Instruction { .. }
+            | Event::Unresolved(_) => {}
+        }
+    }
+
+    /// Pass up to `most` edges below the bound that have no effect. Returns
+    /// their number, saturated: only a halted chip passes more than four.
+    #[inline]
+    fn skip_edges(&mut self, before: u64, most: u64) -> u8 {
+        let count = (before - self.s.next).div_ceil(DSP_TICKS).min(most);
+        self.s.next += count * DSP_TICKS;
+        u8::try_from(count).unwrap_or(u8::MAX)
     }
 
     #[inline(always)]
@@ -650,62 +901,21 @@ impl Svp<'_> {
         Ok(word(&self.rom, address))
     }
 
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // Keep the decoded operands in the DSP dispatch loop.
+    /// Execute the instruction in the pipeline on one general edge.
     fn execute(
         &mut self,
         op: Op,
         at: Time,
         grant: &mut impl FnMut(Request) -> bool,
     ) -> Result<Event, Request> {
-        match op {
-            Op::Load(source, destination) => {
-                let blind = matches!(destination, Destination::Reg(0));
-                self.s.pipe.operand = self.read_operand(source, blind, at, grant)?;
-                self.arm(Phase::Write, 1);
-                return self.complete_load(op, at, grant);
-            }
-            Op::LoadProduct => self.s.a = self.product(),
-            Op::Alu(alu, source) => {
-                let rhs = match source {
-                    Operand::Reg(3) => self.s.a,
-                    Operand::Reg(7) => self.product(),
-                    _ => wide(self.read_operand(source, false, at, grant)?),
-                };
-                self.alu(alu, rhs);
-            }
-            Op::Mac(mac) => self.mac(mac),
-            Op::Branch { call } => {
-                if let Some(taken) = self.condition() {
-                    if taken {
-                        if call {
-                            self.push(self.s.pc);
-                        }
-                        self.s.pc = self.s.pipe.operand;
-                    }
-                } else {
-                    return Ok(self.unresolved());
-                }
-            }
-            Op::Modify(modify) => match self.condition() {
-                Some(true) => self.modify(modify),
-                Some(false) => {}
-                None => return Ok(self.unresolved()),
-            },
-            Op::Flags { mask, set } => {
-                if set {
-                    self.s.st |= mask;
-                } else {
-                    self.s.st &= !mask;
-                }
-            }
-            Op::Unresolved => return Ok(self.unresolved()),
-        }
-        Ok(self.retire(op))
+        let crate::Pipeline {
+            opcode, operand, ..
+        } = self.s.pipe;
+        let result = self.act(op, opcode, operand, at, grant);
+        self.settle(op, result)
     }
 
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // Keep the decoded operands in the DSP dispatch loop.
+    /// Retry the destination write of a load on one general edge.
     fn complete_load(
         &mut self,
         op: Op,
@@ -722,10 +932,112 @@ impl Svp<'_> {
             | Op::Flags { .. }
             | Op::Unresolved => return Ok(self.unresolved()),
         };
-        let value = self.s.pipe.operand;
+        let result = self.store(source, destination, self.s.pipe.operand, at, grant);
+        self.settle(op, result)
+    }
+
+    fn settle(&mut self, op: Op, result: Result<Flow, Denied>) -> Result<Event, Request> {
+        match result {
+            Ok(Flow::Retired) => Ok(self.retire(op)),
+            Ok(Flow::Unresolved) => Ok(self.unresolved()),
+            Ok(Flow::Delay(value)) => {
+                self.s.pipe.operand = value;
+                self.arm(Phase::Delay, 1);
+                Ok(Event::Running)
+            }
+            Err(denied) => {
+                self.s.pipe.operand = denied.operand;
+                self.arm(denied.phase, 1);
+                Err(denied.request)
+            }
+        }
+    }
+
+    /// The effects of a fetched instruction, without its pipeline state.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // Keep the decoded operands in the DSP dispatch loop.
+    fn act(
+        &mut self,
+        op: Op,
+        opcode: u16,
+        operand: u16,
+        at: Time,
+        grant: &mut impl FnMut(Request) -> bool,
+    ) -> Result<Flow, Denied> {
+        let denied = |request| Denied {
+            phase: Phase::Execute,
+            operand,
+            request,
+        };
+        match op {
+            Op::Load(source, destination) => {
+                let blind = matches!(destination, Destination::Reg(0));
+                let value = self
+                    .read_operand(source, operand, blind, at, grant)
+                    .map_err(denied)?;
+                return self.store(source, destination, value, at, grant);
+            }
+            Op::LoadProduct => self.s.a = self.product(),
+            Op::Alu(alu, source) => {
+                let rhs = match source {
+                    Operand::Reg(3) => self.s.a,
+                    Operand::Reg(7) => self.product(),
+                    _ => wide(
+                        self.read_operand(source, operand, false, at, grant)
+                            .map_err(denied)?,
+                    ),
+                };
+                self.alu(alu, rhs);
+            }
+            Op::Mac(mac) => self.mac(mac, opcode),
+            Op::Branch { call } => match self.condition(opcode) {
+                Some(true) => {
+                    if call {
+                        self.push(self.s.pc);
+                    }
+                    self.s.pc = operand;
+                }
+                Some(false) => {}
+                None => return Ok(Flow::Unresolved),
+            },
+            Op::Modify(modify) => match self.condition(opcode) {
+                Some(true) => self.modify(modify),
+                Some(false) => {}
+                None => return Ok(Flow::Unresolved),
+            },
+            Op::Flags { mask, set } => {
+                if set {
+                    self.s.st |= mask;
+                } else {
+                    self.s.st &= !mask;
+                }
+            }
+            Op::Unresolved => return Ok(Flow::Unresolved),
+        }
+        Ok(Flow::Retired)
+    }
+
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // Keep the decoded operands in the DSP dispatch loop.
+    fn store(
+        &mut self,
+        source: Operand,
+        destination: Destination,
+        value: u16,
+        at: Time,
+        grant: &mut impl FnMut(Request) -> bool,
+    ) -> Result<Flow, Denied> {
         match destination {
             Destination::Reg(reg) => {
-                self.write_reg(reg, matches!(source, Operand::Reg(0)), value, at, grant)?;
+                self.write_reg(reg, matches!(source, Operand::Reg(0)), value, at, grant)
+                    .map_err(|request| Denied {
+                        phase: Phase::Write,
+                        operand: value,
+                        request,
+                    })?;
+                if reg == 6 {
+                    return Ok(Flow::Delay(value));
+                }
             }
             Destination::Pointer(index) => self.put_pointer(usize::from(index), value),
             Destination::Indirect(pointer) => {
@@ -734,11 +1046,7 @@ impl Svp<'_> {
             }
             Destination::Ram(index) => self.put_data(usize::from(index), value),
         }
-        if matches!(destination, Destination::Reg(6)) {
-            self.arm(Phase::Delay, 1);
-            return Ok(Event::Running);
-        }
-        Ok(self.retire(op))
+        Ok(Flow::Retired)
     }
 
     #[inline]
@@ -762,6 +1070,7 @@ impl Svp<'_> {
     fn read_operand(
         &mut self,
         source: Operand,
+        fetched: u16,
         blind: bool,
         at: Time,
         grant: &mut impl FnMut(Request) -> bool,
@@ -774,7 +1083,7 @@ impl Svp<'_> {
                 self.data_word(index)
             }
             Operand::Ram(index) => self.data_word(usize::from(index)),
-            Operand::Extension | Operand::Program(_) | Operand::AtAh => self.s.pipe.operand,
+            Operand::Extension | Operand::Program(_) | Operand::AtAh => fetched,
             Operand::Imm(value) => u16::from(value),
         })
     }
@@ -932,8 +1241,8 @@ impl Svp<'_> {
     /// `Unresolved` (U-0190). `MOD F` (high byte `94`): low nibble 2/3
     /// clears/sets L, 4/5 IE, 8/9 OP, E/F all three; 0,1,6,7,A–D have no
     /// established meaning (`hw-measured` tested actions).
-    fn condition(&self) -> Option<bool> {
-        let [hi, lo] = self.s.pipe.opcode.to_be_bytes();
+    fn condition(&self, opcode: u16) -> Option<bool> {
+        let [hi, lo] = opcode.to_be_bytes();
         let expected = hi & 1 != 0;
         let selected = match lo >> 4 {
             0 => {
@@ -1034,7 +1343,7 @@ impl Svp<'_> {
     /// \[1\]; ordering and N/Z behaviour are `consensus`.
     #[inline(always)]
     #[allow(clippy::inline_always)] // Keep the decoded operands in the DSP dispatch loop.
-    fn mac(&mut self, mac: Mac) {
+    fn mac(&mut self, mac: Mac, opcode: u16) {
         let old = self.product();
         self.s.a = match mac {
             Mac::Add => self.s.a.wrapping_add(old),
@@ -1043,7 +1352,7 @@ impl Svp<'_> {
         };
         self.s.st &= !(L | OV);
         self.nz(self.s.a);
-        let [_, lo] = self.s.pipe.opcode.to_be_bytes();
+        let [_, lo] = opcode.to_be_bytes();
         let x = self.indirect(lo & 15, false);
         let y = self.indirect((lo >> 4) | 16, false);
         self.s.x = self.data_word(x);

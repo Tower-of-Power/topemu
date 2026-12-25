@@ -5,24 +5,25 @@
 - **Slug:** `psx`. Unknown range: U-4500..U-4599.
 - **Input:** [the research note](README.md). Section numbers below (§) refer
   to it.
-- **Status:** proposal. No GitHub issue exists yet; the architecture guardian
-  creates the epic and the issues from §4.
+- **Status:** in progress. Epic
+  [#2805](https://github.com/Tower-of-Power/topemu/issues/2805) with the issues
+  of the first milestone (W, C, G, B, M and T1, V1, V2, V10, S1, D1, P1).
 
 ## 1. Decisions
 
 | # | Decision | Alternative rejected |
 |---|---|---|
 | D1 | **Scope.** The console: SCPH-1000 to SCPH-9000 series and the PSone, in the three regions, selected as a console profile. | Development stations, the arcade boards on the same chipset, the Video CD model and the PocketStation as a stand-alone handheld: other machines, later if ever. |
-| D2 | **Reference emulator: Mednafen `psx`.** Then compare with PCSX-Redux, ares and MAME, and with DuckStation as a black box. | DuckStation as the reference: its licence forbids derived work and non-commercial use only, and it carries per-title settings, which may not enter a contract. |
+| D2 | **Reference emulator: Mednafen `psx`.** Then compare with PCSX-Redux, ares, MAME and DuckStation. DuckStation may be read; no code copied or transliterated; nothing bundled. | DuckStation as the reference: its licence forbids derived work and non-commercial use only, and it carries per-title settings, which may not enter a contract. |
 | D3 | **The exact interpreter comes first and stays the reference.** `top-r3000` steps one instruction at a time with the load delay, the branch delay, the instruction cache and bus waits modelled. A block-timed engine is added beside it later and must produce the same architectural state. | A cached interpreter or a recompiler first: it would decide the CPU interface before the exact behaviour is pinned. |
-| D4 | **One tick grid: the system clock (33,868,800 Hz).** The video clock is a rational of it, chosen by the console profile: NTSC 15625/9856 (the colour standard's exact value, 53,693,181.8 Hz), PAL 709379/451584 (53,203,425 Hz), PSone PAL 11/7. | A common-multiple master tick: its period is too fine for 64-bit edges over long runs. A free-running second oscillator: not deterministic. |
+| D4 | **One tick grid per console model, with every edge a whole tick** ([ADR-0053](../../adr/0053-playstation-family.md) §2). The video clock is a rational of the system clock (33,868,800 Hz): NTSC 15625/9856 (the colour standard's exact value, 53,693,181.8 Hz), PAL 2804/1785 (53,203,425.9 Hz), PSone PAL 11/7. | The system clock as the tick, with a saved remainder for the picture: no dot or line edge would be a tick. A free-running second oscillator: not deterministic. |
 | D5 | **An exact software rasteriser is the truth.** It lives in `top-psx-gpu`, draws into the 1024 × 512 cell array and is bit-identical on every host. Worker threads may split the work, outside the determinism boundary, with a result that does not depend on thread timing. Enhanced drawing sees the machine's output through the draw list of ADR-0044. A GPU renderer comes later and must match it. | A hardware renderer first: titles read the frame buffer back, and results would vary by graphics card. |
 | D6 | **Drawing time follows the reference** until hardware measurements exist (U-4521): a per-primitive cost that drives the GPUSTAT ready bits and DMA completion. | Instant drawing: some titles hang or run too fast. |
 | D7 | **The CD-ROM controller is a behavioural model of the sub-CPU**, written from the documented command protocol, with the decoder chip (FIFOs, sector buffer, XA) modelled as hardware. | Running the sub-CPU's mask ROM: it would add a second firmware image that almost nobody has, for behaviour the documentation already describes. |
-| D8 | **Firmware is required and never replaced by host code.** Images are recognised by SHA-1, one table per region and console model. No kernel call is intercepted in any profile and no boot step is patched out. The free OpenBIOS is one more firmware image the user may supply; shipping it is an owner decision because its documentation says it was written from a retail dump. Nobody reads its source to learn kernel behaviour. | High-level kernel emulation and "fast boot" patches: forbidden by the owner rule, and a source of title-specific differences. |
+| D8 | **Firmware is required and never replaced by host code.** Images are recognised by SHA-1, one table per region and console model. No kernel call is intercepted in any profile and no boot step is patched out. The free OpenBIOS is one more firmware image the user may supply; shipping it is an open owner question, because its documentation says it was written from a retail dump. The plan assumes a required firmware file. | High-level kernel emulation and "fast boot" patches: forbidden by the owner rule, and a source of title-specific differences. |
 | D9 | **The licence check is answered from the disc's identity.** A disc image cannot carry the lead-in wobble, so the importer derives a lead-in licence property from the licence text in the disc's system area. The drive reports it as the real drive would report the wobble. Discs without it are unlicensed; a console option "drive accepts unlicensed discs" (off by default, the equivalent of a hardware modification) lets homebrew start. | Reporting every disc as licensed: titles that test for a modified drive would then fail. |
 | D10 | **Subchannel protection uses the disc's real subchannel.** The importer merges an SBI or LSD sidecar, or the subcode of a CHD. Without it the title fails as on a bad copy, and the desktop says why. | Patching the title, or synthesising the key from a database: the first changes guest code; the second may come later as an importer repair, clearly labelled. |
-| D11 | **Controllers and memory cards are parts in a tree**: port → multitap → pad or card, in the vocabulary of ADR-0041. A memory card is a medium with its own file. | Fixed controller slots in the machine: the multitap and card swapping would become special cases. |
+| D11 | **Controllers and memory cards are parts in a tree**: port → multitap → pad or card, in the vocabulary of ADR-0041. A memory card is a medium with its own file. *Amended 2026-12-24:* the card is a unit of ADR-0070 (§2.4), with an identity of its own; a supplied card image is imported. | Fixed controller slots in the machine: the multitap and card swapping would become special cases. |
 | D12 | **Two execution profiles.** Exact: the interpreter with every timing rule this plan specifies. Play: the block-timed engine and coarser device synchronisation, selected only after it passes a parity run against Exact. | One profile: the exact interpreter alone may not reach full speed on small hosts. |
 | D13 | **Line length model: 3412.5 video clocks (NTSC) and 3405 (PAL)**, as the television standards require, with U-4520 open. | 3413 / 3406 from the older notes: they give refresh rates that the same specification contradicts. |
 | D14 | **Sound leaves the SPU at 44,100 Hz** and `top-audio` converts to the canonical grid. CD-DA and XA audio enter the SPU as on the hardware, so volume, reverb and capture buffers apply to them. | Mixing CD audio on the host side: reverb on CD audio and the capture buffers would be lost. |
@@ -63,7 +64,7 @@ it is not PlayStation work.
 | KG4 | **CD media contract extensions**: XA sector classification, sidecar subchannel merged at import with evidence, lead-in properties (licence), disc sets with a lid action. | D-tickets, F2 | single disc, synthesised subchannel, no protected titles |
 | KG5 | **Video contract**: interlaced fields, 24-bit read-out, resolution changes inside a frame, and a beam-position query for light guns. | V13–V15, P8 | progressive 15-bit output |
 | KG6 | **Input contract**: analog sticks, pointer devices, and output from the machine to the host controller (vibration). | P3–P7 | digital pad only |
-| KG7 | **Writable media as a difference file**: what the console writes to a memory card goes to a file of its own; the user's original is never altered. | P9, P10 | card held in the savestate only |
+| KG7 | **Writable media as a difference file**: what the console writes to a memory card goes to a file of its own; the user's original is never altered. *Amended 2026-12-24 (ADR-0070 §2.6):* a card is imported into a file of its own and needs no difference file; the original is still never altered. | P9, P10 | card held in the savestate only |
 | KG8 | **Firmware assistant and game facts**: one place that says which image is missing for which region, and per-disc facts (needs subchannel, belongs to a disc set, needs the analog pad). | F1, U-tickets | a plain error message |
 | KG9 | **Draw list for a triangle GPU** (ADR-0044): confirm that the contract carries textured triangles whose textures live in the same frame buffer they draw into. | V16 | no enhanced rendering |
 | KG10 | **Serial link between two machines** through the bench (ADR-0040). | P11 | port present, nothing attached |
@@ -73,7 +74,15 @@ it is not PlayStation work.
 Sizes: S = one sitting, M = a few sittings, L = a long piece that should be
 cut again when it starts. "After" names the tickets that must be merged first.
 Tickets inside a group can run in parallel unless "after" says otherwise.
-94 tickets.
+113 tickets, W1 to W5 not counted.
+
+### 4.0 Workspace entry
+
+The five skeleton crates were written without a compiler. Each one enters the
+workspace when it compiles, passes clippy and has unit tests: W1 `top-r3000`,
+W2 `top-gte`, W3 `top-psx`, W4 `top-mdec`, W5 `top-psx-cdc`. The first ticket
+of each crate (C1, G1, B1, M1, D1) waits for its entry. The chip crates depend
+on `top-state` only, so no ticket of one chip waits for another chip.
 
 ### 4.1 Processor (`top-r3000`)
 
@@ -96,7 +105,7 @@ Tickets inside a group can run in parallel unless "after" says otherwise.
 
 | ID | Ticket | Size | After |
 |---|---|---|---|
-| G1 | Registers with their read and write forms (sign extension, FIFOs, IRGB / ORGB, LZCS / LZCR) | M | C1 |
+| G1 | Registers with their read and write forms (sign extension, FIFOs, IRGB / ORGB, LZCS / LZCR) | M | — |
 | G2 | Arithmetic core: 44-bit accumulators, saturation and every FLAG bit | M | G1 |
 | G3 | Division: the reciprocal table and the overflow clamp | S | G2 |
 | G4 | Commands: RTPS, RTPT, NCLIP, AVSZ3, AVSZ4, MVMVA, SQR, OP | M | G2, G3 |
@@ -107,7 +116,7 @@ Tickets inside a group can run in parallel unless "after" says otherwise.
 
 | ID | Ticket | Size | After |
 |---|---|---|---|
-| B1 | Memory map and bus decode with the segment mirrors, RAM size register, open-bus values | M | C9 |
+| B1 | Memory map and bus decode with the segment mirrors, RAM size register, open-bus values | M | — |
 | B2 | Memory control registers and the wait model per region (U-4501) | M | B1 |
 | B3 | Interrupt controller (`I_STAT`, `I_MASK`) | S | B1 |
 | B4 | DMA: registers, the three modes, chopping, priorities, the interrupt register | M | B1, B3 |
@@ -144,7 +153,7 @@ Tickets inside a group can run in parallel unless "after" says otherwise.
 
 | ID | Ticket | Size | After |
 |---|---|---|---|
-| S1 | Registers, sound RAM, transfer FIFO, DMA, the status register | M | B4 |
+| S1 | Registers, sound RAM, transfer FIFO, DMA, the status register | M | — |
 | S2 | ADPCM decode with loop flags and the repeat address | S | S1 |
 | S3 | Pitch counter and Gaussian interpolation | S | S2 |
 | S4 | Envelope generator and volume sweep | M | S2 |
@@ -158,7 +167,7 @@ Tickets inside a group can run in parallel unless "after" says otherwise.
 
 | ID | Ticket | Size | After |
 |---|---|---|---|
-| D1 | Register banks, FIFOs, interrupt flags | M | B3 |
+| D1 | Register banks, FIFOs, interrupt flags | M | — |
 | D2 | Command state machine with first and second responses and their delays | M | D1 |
 | D3 | Status, mode and the simple commands (GetStat, SetMode, GetParam, Mute, Demute, Init, Reset) | S | D2 |
 | D4 | Drive mechanics: motor, spin-up, speed change, lid | M | D2 |
@@ -177,7 +186,7 @@ Tickets inside a group can run in parallel unless "after" says otherwise.
 
 | ID | Ticket | Size | After |
 |---|---|---|---|
-| M1 | Command state machine, status, both DMA directions | M | B4 |
+| M1 | Command state machine, status, both DMA directions | M | — |
 | M2 | Run-length decode, dequantisation, inverse transform | M | M1 |
 | M3 | Colour conversion and the four output depths | S | M2 |
 

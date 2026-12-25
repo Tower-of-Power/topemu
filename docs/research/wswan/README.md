@@ -163,7 +163,7 @@ access at an odd port is split in two with one extra clock. Unmapped ports read
 
 | Port | Bits |
 |---|---|
-| `0xA0` system control | 7 cartridge check passed (read); 3 ROM wait (+1 clock); 2 ROM bus width (1 = 16-bit); 1 colour model (read); 0 boot ROM lock-out (write once) |
+| `0xA0` system control | 7 cartridge check passed; 3 ROM wait (+1 clock); 2 ROM bus width (1 = 16-bit); 1 colour model; 0 boot ROM lock-out. The page gives no access type per bit: that 7 and 1 ignore writes and that 0 can only be set is `inferred` |
 | `0x60` system control 2 (colour) | 7 colour mode; 6 four bits per pixel; 5 packed tile format; 3 cartridge I/O wait; 1 save RAM wait; 0 cartridge clock speed (uncertain, U-4371) |
 | `0x62` system control 3 (colour) | 7 SwanCrystal (read); 0 power-off request |
 | `0xA3` system test | 3 serial test (192 000 baud); 1 vertical timer test; 0 horizontal timer test (U-4362) |
@@ -361,7 +361,7 @@ one nibble decoded per write to `0xD8` \[W-KARNAK].
 - Flash: the development cartridge of the official homebrew kit is a 2003
   board with the clock and a Fujitsu MBM29DL400TC NOR flash, visible through
   the save window when `0xCE` bit 0 is set \[W-WW]. The command set comes from
-  the part's data sheet (not read yet).
+  the part's data sheet and is described in `top-wswan`, module `flash`.
 
 ### 9.4 Footer
 
@@ -495,18 +495,19 @@ hash; they are never committed.
 
 ## 15. Reference emulator candidates
 
-Named from their public documentation only; no source was read.
+Chosen from their public documentation. Mesen2 was then pinned in
+[CLEAN-ROOM.md](../../process/CLEAN-ROOM.md) and read for the open questions.
 
 | Emulator | Licence | Trusted for |
 |---|---|---|
-| Mesen2 (and its successor MesenCE) | GPL-3.0 | proposed reference: debugger-grade core by the same author as the NES / SNES / PCE references already used here |
+| Mesen2 (and its successor MesenCE) | GPL-3.0 | reference: debugger-grade core by the same author as the NES / SNES / PCE references already used here |
 | ares | ISC | second voice; reference for how systems compose |
 | MiSTer WonderSwan core | open HDL | third voice, verified against hardware with its own test programs |
 | Mednafen `wswan` | GPL-2.0 | legacy comparison only: its documentation states that it lacks prefetch emulation and patches one title for it |
 | MAME | GPL-2.0+ / BSD-3-Clause files | comparison for mapper and accessory coverage |
 
-The guardian confirms the reference row before the first behaviour spec is
-written.
+What the reference does for each open question is in the file of that
+unknown, with its lines.
 
 ## Open questions
 
@@ -561,7 +562,10 @@ written.
 - \[W-KARNAK] WSdev wiki, "KARNAK", <https://ws.nesdev.org/wiki/KARNAK>
 - \[W-EEP] WSdev wiki, "EEPROM", <https://ws.nesdev.org/wiki/EEPROM>
 - \[W-RTC] WSdev wiki, "Real-Time Clock", <https://ws.nesdev.org/wiki/Real-Time_Clock>
-- \[W-WW] WSdev wiki, "WonderWitch", <https://ws.nesdev.org/wiki/WonderWitch>
+- \[W-WW] WSdev wiki, "WonderWitch" and "WonderWitch/Flash",
+  <https://ws.nesdev.org/wiki/WonderWitch>,
+  <https://ws.nesdev.org/wiki/WonderWitch/Flash>; Fujitsu, *MBM29DL400TC/BC*
+  data sheet (linked there)
 - \[W-HV] WSdev wiki, "Hyper Voice", <https://ws.nesdev.org/wiki/Hyper_Voice>
 - \[L-AWE] `awesome-wsdev` curated list, <https://github.com/WonderfulToolchain/awesome-wsdev>
 - \[W-HDR] WSdev wiki, "ROM header", <https://ws.nesdev.org/wiki/ROM_header>

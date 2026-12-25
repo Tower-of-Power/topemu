@@ -116,6 +116,16 @@ impl Dspp {
         self.state.sema_flags |= 2;
     }
 
+    #[inline]
+    pub(crate) fn fetch_i(&self, address: u16) -> u16 {
+        self.state.i[usize::from(address & I_MASK)]
+    }
+
+    #[inline]
+    pub(crate) fn store_i(&mut self, address: u16, value: u16) {
+        self.state.i[usize::from(address & I_MASK)] = value;
+    }
+
     pub(crate) fn read_data(&mut self, address: u16) -> u16 {
         if (0xf0..=0xfc).contains(&address) {
             let channel = address & 15;
@@ -123,20 +133,27 @@ impl Dspp {
             let drained = fifo.end_of_dma && fifo.queue.count == 1;
             let sample = fifo.pop();
             self.fifo_activity = true;
+            self.stop = true;
             self.fifo_errors |= u32::from(fifo.underflow) << channel;
-            self.promotion_pending |= fifo.promotion.is_some();
+            self.promotions |= u16::from(fifo.promotion.is_some()) << channel;
             self.ei_drained |= u16::from(drained) << channel;
+            self.update_ei_request(usize::from(channel));
             return sample;
         }
         self.peek_data(address)
     }
 
-    pub(crate) fn write_data(&mut self, destination: Destination, value: u16) -> Option<u16> {
+    #[inline(never)]
+    pub(crate) fn write_data(&mut self, destination: Destination, value: u16) {
         let address = destination.address;
         match address {
-            0x100..=0x2ff => self.state.i[usize::from(address & I_MASK)] = value,
+            0x100..=0x2ff => self.store_i(address, value),
             0x300..=0x30f => self.state.quick[usize::from(address & 15)] = value,
-            0x3eb => self.set_audlock(value & 0x8000 != 0),
+            // The restart source sets how far a run may go.
+            0x3eb => {
+                self.set_audlock(value & 0x8000 != 0);
+                self.stop = true;
+            }
             0x3ec => self.state.sema_flags |= 1,
             0x3ed => {
                 self.state.sema_data = value;
@@ -144,21 +161,29 @@ impl Dspp {
             }
             0x3ee => {
                 self.state.interrupt_word = value;
-                return Some(value);
+                self.interrupt = Some(value);
+                self.stop = true;
             }
-            0x3ef if !destination.indirect => self.set_reload(value),
+            0x3ef if !destination.indirect => {
+                self.set_reload(value);
+                self.stop = true;
+            }
             0x3f0..=0x3f3 => {
                 let channel = address & 3;
                 let fifo = &mut self.state.eo_fifo[usize::from(channel)];
                 fifo.push(value);
                 self.fifo_activity = true;
+                self.stop = true;
                 self.fifo_errors |= u32::from(fifo.overflow) << (16 + channel);
+                self.update_eo_request(usize::from(channel));
             }
             0x3fd => {
                 self.fifo_activity = true;
+                self.stop = true;
                 for (channel, fifo) in self.state.eo_fifo.iter_mut().enumerate() {
                     fifo.flush |= value & (1 << channel) != 0;
                 }
+                self.fifo_requests = self.state.fifo_request_mask();
             }
             0x3fe..=0x3ff => {
                 let dac = &mut self.state.dac[usize::from(address & 1)];
@@ -169,6 +194,5 @@ impl Dspp {
             }
             _ => {}
         }
-        None
     }
 }

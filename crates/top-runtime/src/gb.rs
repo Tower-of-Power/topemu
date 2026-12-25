@@ -11,6 +11,7 @@ use top_core::{
     System,
     gb::{BootSource, DurableImport, GbConfig, GbExt, GbProfile},
 };
+use top_host_api::clock::ClockChoice;
 use top_session::{GbSession, WriteAck};
 
 /// Launch standalone GB with either the resolved default model or an explicit
@@ -67,14 +68,14 @@ pub struct GbSaveStore {
 
 impl GbSaveStore {
     /// Open the owned save and seed the session. A missing file leaves the
-    /// fresh cartridge intact. Epoch acquisition stays with the caller.
+    /// fresh cartridge intact. `clock` says where its clock starts.
     ///
     /// # Errors
     /// Returns I/O, lock conflict or invalid save data errors.
     pub fn open(
         profile: &Path,
         session: &mut GbSession,
-        epoch: Option<u64>,
+        clock: ClockChoice,
     ) -> io::Result<Option<(Self, Option<DurableImport>)>> {
         let Some(name) = session.save_filename() else {
             return Ok(None);
@@ -88,17 +89,21 @@ impl GbSaveStore {
             .truncate(false)
             .open(path.with_extension("lock"))?;
         lock_store(&lock)?;
-        let report = match fs::read(&path) {
-            Ok(bytes) => Some(session.import_save(&bytes, epoch).map_err(|error| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("Game Boy save: {error:?}"),
-                )
-            })?),
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => Some(bytes),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error),
         };
-        session.set_save_epoch(epoch);
+        let report = match bytes {
+            Some(bytes) => session.import_save(&bytes, clock).map(Some),
+            None => session.start_clock(clock).map(|()| None),
+        }
+        .map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Game Boy save: {error:?}"),
+            )
+        })?;
         Ok(Some((Self { path, _lock: lock }, report)))
     }
 
@@ -142,6 +147,7 @@ fn lock_store(_: &File) -> io::Result<()> {
 #[cfg(all(test, any(unix, windows)))]
 mod tests {
     use super::*;
+    use crate::launch::gb::FIXED_CLOCK;
     use top_cheats::Patch;
     use top_host_api::{
         CoreSession, ExecutionPhase, FrameOutputs, RunControl, RunOutcome, VideoOut,
@@ -168,11 +174,11 @@ mod tests {
     fn exclusive_store_retries_an_interrupted_publication() {
         let directory = tempfile::tempdir().unwrap();
         let mut first = session();
-        let (store, _) = GbSaveStore::open(directory.path(), &mut first, None)
+        let (store, _) = GbSaveStore::open(directory.path(), &mut first, FIXED_CLOCK)
             .unwrap()
             .unwrap();
         let mut second = session();
-        assert!(GbSaveStore::open(directory.path(), &mut second, None).is_err());
+        assert!(GbSaveStore::open(directory.path(), &mut second, FIXED_CLOCK).is_err());
         first
             .set_cheats(&[Patch::RamByte {
                 address: 0xa000,
@@ -203,7 +209,7 @@ mod tests {
         assert!(store.flush(&mut first).unwrap());
         assert_eq!(fs::read(&store.path).unwrap()[0], 17);
         drop(store);
-        let reopened = GbSaveStore::open(directory.path(), &mut second, None).unwrap();
+        let reopened = GbSaveStore::open(directory.path(), &mut second, FIXED_CLOCK).unwrap();
         assert!(reopened.and_then(|(_, report)| report).is_some());
         assert_eq!(second.system().gb_cart().ram_bytes()[0], 17);
     }

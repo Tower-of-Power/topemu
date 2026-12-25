@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: MPL-2.0
+//! # Philips CD-i machine assembly (Mono-I)
+//!
+//! ## Overview
+//!
+//! Joins the board modules of `top-cdi` with its chips: the devices around
+//! the processor on the SCC68070 (`top-scc68070`), the MCD212 video decoder
+//! and system controller (`top-mcd212`), the CDIC (`top-cdic`) and the
+//! battery RAM (`top-m48t08`). The memory map and the wiring are specified
+//! in the header of `top-cdi/src/lib.rs`; time, identity and order in
+//! ADR-0054.
+//!
+//! ## State of this crate
+//!
+//! [`Board`] owns every unit except the processor, and [`advance`] runs it
+//! with any bus master that has the pins of the 68000. [`Machine`] is the
+//! board with its own processor, `Cpu<Scc68070>`, and [`Cdi`] runs it on the
+//! kernel. That profile has the SCC68070's addresses, frames and printed
+//! times. **Not written yet:** the rerun of a refused cycle (note 20) and
+//! everything that needs a cartridge. No system ROM has been run on it. State
+//! files work, but none is meant to last while the machine is incomplete.
+//!
+//! ## Behaviour and quirks
+//!
+//! 1. **Order at one tick.** MCD212, timers, serial devices, CDIC, SLAVE,
+//!    calendar, then the effect of the bus cycle that ends, the interrupt
+//!    controller, DMA, and last the processor. A processor sample sees a
+//!    request that rose on its own tick. This is tie revision 1 of ADR-0054
+//!    §4 (`choice`), whose DMA and processor cycles are the ones that start
+//!    on the tick: a cycle that ends is a cause, and a cause comes before
+//!    the request it raises.
+//! 2. **DMA.** A write to the CDIC's DMACTL makes it ask for DMA channel 1
+//!    until the transfer count runs out. Each word is one bus cycle, between
+//!    two cycles of the processor and before it; a channel that steals cycles
+//!    lets the processor have every other one. The two halves of an
+//!    indivisible cycle are not parted. The reference copies the block at
+//!    once inside the write and leaves the channel's count and status alone
+//!    \[1] (U-4642). Priorities: `official` \[2] §8.3.
+//! 3. **Bus error.** An address that nobody answers ends after one line if
+//!    the MCD212's timer is enabled, and never ends if it is not. `official`
+//!    \[3] §3.7.
+//! 4. **Length of a bus cycle.** Four processor clocks; one more with the
+//!    MMU on, for all but the processor's own registers and the interrupt
+//!    acknowledge (`official` \[2] §7). DRAM adds the wait for its slot and
+//!    [`board::DRAM_EXTRA_CLOCKS`]; the ROM ends with the programmed
+//!    acknowledge, counted from the start of the cycle and at its later
+//!    value. The last two follow the reference \[1] (`single-source`,
+//!    U-4675).
+//! 5. **Undriven bytes** read `$FF`: the even half of the SLAVE, the odd
+//!    half of the battery RAM, the ROM range above the image, MCD212
+//!    registers without a described read, and on-chip addresses without a
+//!    register (`choice`; U-4608, U-4624, U-4672).
+//! 6. **Interrupts.** The wiring is quirk 3 of `top-cdi`. The CDIC gives its
+//!    own vector, the SLAVE is autovectored, and on-chip sources answer
+//!    56 plus the level. A request that has gone by the acknowledge cycle
+//!    gives the spurious vector.
+//! 7. **Serial port.** The UART's external clock is 4.9152 MHz and its
+//!    clear-to-send input is held active, as in the reference \[1] (U-4606).
+//!    Its edges come from the tick alone, so no remainder is saved. Nothing
+//!    is connected to it or to the I²C bus.
+//! 8. **Reset.** The SLAVE's reset message resets every device and holds
+//!    the processor for [`board::RESET_CLOCKS`]. DRAM and battery RAM keep
+//!    their contents. A cycle that has the bus still takes effect, and its
+//!    result is dropped (ADR-0007 §5). The `RESET` instruction reaches only the devices on
+//!    the processor's chip. The length is a `choice`; the reach follows the
+//!    reference \[1] except for the DRAM, which it clears (U-4676).
+//! 9. **Lazy devices.** The raster, the serial devices and the SLAVE are
+//!    taken to a tick only by an event of their own or by an access that can
+//!    see them. A cut moves none of them, so cuts leave no trace.
+//! 10. **Pointing devices.** The SLAVE takes the movement 60 times a second,
+//!     as in the reference; the serial packets are not modelled.
+//! 11. **Line length after a reset.** The MCD212 counts 1,792 crystal
+//!     periods to a line until software sets DCR1's CF bit, which this
+//!     board's crystal needs for its 1,920. `official` \[3] §5.2.
+//! 12. **Fields.** A field runs from the first line of its vertical retrace
+//!     to the next one, and its rows are the active lines from 0. The odd
+//!     field of an interlaced frame is the upper one, `Parity::Even` in
+//!     ADR-0063 §4. Colours are the levels the chip outputs: black is 16. Its
+//!     end is known ahead only while the program leaves the format alone: a
+//!     field that a change of format makes longer or shorter is delivered
+//!     as incomplete. The number of the field is machine state, since
+//!     fields differ in length.
+//! 13. **Power on.** DRAM starts clear (`choice`; real cells come up with
+//!     something else). The battery RAM keeps what the host gives, and its
+//!     clock goes on by the seconds the player was off. A clock without saved
+//!     data starts at the session's date and runs, although the part is
+//!     shipped with its oscillator stopped (`choice`; ADR-0054 §2). What
+//!     system software makes of a year after 1999 is U-4677. None of this is
+//!     part of the launch identity: the standard and the system ROM are.
+//!
+//! 14. **Drive.** The CDIC asks for a sector at the end of each of the 75
+//!     periods in a second. The board reads it from the host first: if that
+//!     fails, the run stops at the cut of that tick, nothing of the tick has
+//!     happened, and the next run asks again. Outside the disc, with the tray
+//!     open and without a disc, no sector comes and the CDIC goes on waiting
+//!     (`choice`, U-4678). The time to the first sector is quirk 4 of
+//!     `top-cdic`. Every frame is delivered as it is on the disc, whatever
+//!     kind the command asked for, as in the reference \[1]. The samples of an
+//!     audio frame are words with the high byte first (`inferred` from the
+//!     same reference). R to W reach the chip only from a frame that has any
+//!     of them set (`choice`, U-4678).
+//! 15. **Table of contents.** Lead-in frames are not in a disc image. The
+//!     board builds their Q channel from the tracks: each entry in three
+//!     frames, first the audio tracks, then `$A0`, `$A1` and `$A2`. CD-i
+//!     tracks are not listed: `$A0` gives the number after the last of them
+//!     and disc type `$10`, and `$A1` the last audio track, or the same number
+//!     as `$A0` without one. `official` \[4] §2.5 and figures II.2 and II.4. A disc of
+//!     another type lists all its tracks. When the importer does not know the
+//!     type, a data track in front means CD-i (`choice`). The entry follows
+//!     from the time asked for, which is also the running time, and the main
+//!     channel is zero (`choice`, U-4678).
+//! 16. **Discs in the state.** The launch takes the discs of a title and closes
+//!     the tray on the first. A state holds the tray and the position of its
+//!     disc, never a byte of the disc. The list of media holds the system ROM
+//!     and then every disc of the set by its fingerprint, so a state goes with
+//!     the set and not with the disc that was in the drive.
+//! 17. **Sound.** A sector that starts to play is decoded at once, and a new
+//!     one replaces what is left of it. Its samples then pass the 50/15 µs
+//!     de-emphasis if it asks for it, the converter of `top-xa-adpcm` to
+//!     44.1 kHz if it is ADPCM, the attenuator, and the converter of
+//!     `top-audio` to the 48 kHz grid of the host. Frame n belongs to tick n
+//!     of that grid. One attenuation step is 1 dB (`single-source` \[1]). CD
+//!     audio takes the same way; its emphasis is bit 0 of the control field
+//!     in its Q channel. Muting leaves the four values alone. When a program
+//!     stops an audio map, the sector that plays is heard to its end, as in
+//!     the reference. The filters are ideal ones and their place is a
+//!     `choice` (U-4644, U-4679).
+//! 18. **Change of disc.** The user can open the tray at any cut and put
+//!     another disc of the set in it. Nothing announces it: the SLAVE tells the
+//!     kind of disc when it is asked, and an open tray counts as no disc. A
+//!     read that is under way gets nothing until the tray is closed, and then
+//!     goes on at its position on the disc that is in it (`choice`, U-4685).
+//! 19. **Data in an audio track.** A CD-i Ready disc has its CD-i sectors in
+//!     the pause of the first audio track, from time 00:00:00 (`top-cdi`,
+//!     `sector`). An image holds them as audio: scrambled, and often with the
+//!     bytes of each word exchanged. A data command gets such a frame as from
+//!     a data track, if its sync pattern and its address show that it is one,
+//!     as in the reference \[1]. The CD-DA command gets every frame as
+//!     samples. The disc still counts as one with audio only.
+//! 20. **Rerun of a refused cycle.** `RTE` from a long frame whose special
+//!     status word asks for a rerun raises a format error in the profile and
+//!     leaves the frame on the stack (`choice`; U-4600). [`Sink::refused_rerun`]
+//!     reports it with the address of the `RTE`, if the frame is in DRAM, and
+//!     [`Sink::mmu_fault`] reports what the MMU refuses. Neither changes the
+//!     run. The first program that needs the rerun decides its place in the
+//!     work (ADR-0054 §5).
+//! 21. **`BERR` with `HALT`** reruns a cycle without an exception. The board
+//!     never asks for that: no known line of it drives both inputs together,
+//!     but no schematic was read (`inferred`, by absence).
+//!
+//! ## Known unknowns
+//!
+//! - U-4601 — where a bus cycle falls inside an instruction.
+//! - U-4605 — second source for the interrupt wiring.
+//! - U-4606 — clock of the UART on this board.
+//! - U-4626 — accesses that arrive inside a DRAM slot.
+//! - U-4642 — handshake of the CDIC with DMA, and its own wait states.
+//! - U-4644 — arithmetic of the ADPCM decoder and its rate conversion.
+//! - U-4675 — processor clocks of a DRAM and of a ROM access.
+//! - U-4676 — what the reset line reaches, and for how long.
+//! - U-4677 — the years that system software accepts from the clock.
+//! - U-4678 — what the CDIC gets outside the program area and from a lead-in.
+//! - U-4679 — order, steps and filters of the audio path after the CDIC.
+//! - U-4685 — how the software learns of a change of disc.
+//!
+//! ## References
+//!
+//! - \[1] MAME at commit `6d6de13e5f388ada44a7a1aa39e3ea1d6876563a`:
+//!   `src/mame/philips/cdi.cpp:99-114`, `200-217`, `246-263`, `380-434`;
+//!   `src/mame/philips/cdicdic.cpp:351-558`, `1180-1218`;
+//!   `src/mame/philips/mcd212.cpp:1148-1189`;
+//!   `src/mame/philips/cdislavehle.cpp:38-46`, `245-306`, `498-528`. Behaviour read;
+//!   no code taken.
+//! - \[2] Philips Semiconductors, *SCC68070 Product specification*, April
+//!   1993, §5.6, §7, §8.3, §9.
+//! - \[3] Motorola, *MCD212 Video Decoder and System Controller*, MCD212/D
+//!   rev 0, 1995, §3.6, §3.7, §4.2, §5.2.
+//! - \[4] *CD-i Full Functional Specification* (Green Book), chapter II.
+//!   <https://icdia.co.uk/docs/GRNBK/BY_NUMBER/chap2>
+
+#![no_std]
+#![forbid(unsafe_code)]
+
+pub mod board;
+mod drive;
+#[cfg(test)]
+mod drive_tests;
+mod machine;
+#[cfg(test)]
+mod machine_tests;
+mod output;
+#[cfg(test)]
+mod output_tests;
+mod run;
+mod sound;
+#[cfg(test)]
+mod sound_tests;
+mod state;
+#[cfg(test)]
+mod tests;
+
+pub use board::{Board, Config, LaunchError, PointerPort, ScanLine, Sink};
+pub use drive::Tray;
+pub use machine::{Cdi, CdiExt, Launch, Machine, Parameters, Processor};
+pub use output::{FIELD_CODES, FIELD_ROWS, FieldTarget, Output, Report};
+pub use run::{CPU, advance, resource_table};
+pub use state::{BoardScalars, Scalars};
+/// What [`Launch`] takes its discs as.
+pub use top_disc::DiscSet;
+
+/// First CD-i board behaviour profile (ADR-0054 §3).
+pub const BEHAVIOUR_EPOCH: u16 = 1;
+
+/// Machine tag of the family (ADR-0054 §3).
+pub const MACHINE_TAG: [u8; 4] = *b"CDI1";

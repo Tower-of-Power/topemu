@@ -40,7 +40,10 @@ pub struct JagCheckpoint {
     save_policy: u8,
 }
 
-struct Journal {
+/// The queued inputs and the open field of a cut, which the machine's state
+/// does not hold.
+#[derive(Clone)]
+pub(super) struct Journal {
     events: InputQueue,
     field: Option<FieldRun>,
     save_policy: u8,
@@ -157,17 +160,27 @@ impl JagSession {
                 .map_err(file_error)?;
             sink.write(&bytes[..used])
         } else {
-            let mut bytes = vec![0; self.system.jag_positional_len()];
-            self.system
-                .jag_encode(&mut bytes, &mut self.system.state_scratch())
-                .map_err(positional_error)?;
-            let mut checksum = top_state::Xxh64::new(0);
-            checksum.put(&journal);
-            checksum.put(&bytes);
-            sink.write(&journal)?;
-            sink.write(&bytes)?;
-            sink.write(&checksum.finish().to_le_bytes())
+            let mut bytes = Vec::new();
+            self.append_positional(&journal, &mut bytes)?;
+            sink.write(&bytes)
         }
+    }
+
+    fn append_positional(&self, journal: &[u8], bytes: &mut Vec<u8>) -> Result<(), StateError> {
+        let machine = self.system.jag_positional_len();
+        bytes.reserve(journal.len() + machine + 8);
+        bytes.extend_from_slice(journal);
+        bytes.resize(journal.len() + machine, 0);
+        self.system
+            .jag_encode(
+                &mut bytes[journal.len()..],
+                &mut self.system.state_scratch(),
+            )
+            .map_err(positional_error)?;
+        let mut checksum = top_state::Xxh64::new(0);
+        checksum.put(bytes);
+        bytes.extend_from_slice(&checksum.finish().to_le_bytes());
+        Ok(())
     }
 
     fn journal_bytes(&self) -> Result<Vec<u8>, StateError> {
@@ -197,7 +210,7 @@ impl JagSession {
         bytes: &[u8],
     ) -> Result<(), StateError> {
         self.load_image(context, bytes, context == StateContext::Netplay, None)?;
-        self.history.clear();
+        self.forget_rewind();
         Ok(())
     }
 
@@ -267,11 +280,30 @@ impl JagSession {
                 })?;
         }
 
+        self.follow(journal, force_private);
+        Ok(())
+    }
+
+    pub(super) fn journal(&self) -> Journal {
+        Journal {
+            events: self.events.clone(),
+            field: self.field,
+            save_policy: self.save_policy(),
+        }
+    }
+
+    /// The machine is at another cut, and this is the session's part of it.
+    pub(super) fn follow(&mut self, journal: Journal, force_private: bool) {
         self.restored(journal.save_policy, force_private);
         self.events = journal.events;
         self.field = journal.field;
         self.video.invalidate_prefix();
-        Ok(())
+    }
+
+    pub(super) fn forget_rewind(&mut self) {
+        if let Some(history) = &mut self.history {
+            history.forget();
+        }
     }
 
     fn save_policy(&self) -> u8 {
@@ -403,7 +435,7 @@ impl JagSession {
         self.field = checkpoint.field;
         self.video = checkpoint.video.checkpoint();
         self.playback.clone_from(&checkpoint.playback);
-        self.history.clear();
+        self.forget_rewind();
         Ok(())
     }
 

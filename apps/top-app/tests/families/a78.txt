@@ -1,0 +1,10 @@
+family a78 atari.7800 layout=Atari7800 recording=a78 disc=a78
+files a78 data/Saves/a7800-<key>.sav data/States/a7800-<key>.slot1.state
+system atari.7800 "Atari - 7800" "Atari 7800" 7800 a8748a catalog
+page atari.7800 shader.atari.7800 layout=Atari7800 console=- controls=- enhanced-psg=false
+options atari.7800 a7800_region=auto a7800_port_1=auto a7800_port_2=auto a7800_difficulty_left=b a7800_difficulty_right=b a7800_hsc=auto a7800_run_ahead=0 a7800_palette=auto a7800_artifact=off a7800_crop=stock shader=off
+bios atari.7800 a7800-ntsc-bios a7800-pal-bios a7800-hsc-rom
+bios-row a7800-hsc-rom "Atari 7800 High Score Cartridge ROM"
+bios-row a7800-ntsc-bios "Atari 7800 NTSC BIOS"
+bios-row a7800-pal-bios "Atari 7800 PAL BIOS"
+play a78 cheats=Some(Atari7800) advance=debugger

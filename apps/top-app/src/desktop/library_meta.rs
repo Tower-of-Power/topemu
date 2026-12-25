@@ -13,6 +13,9 @@
 //! game is keyed by its path, plus the member's index and name for a game
 //! inside an archive.
 //!
+//! A title of the build has no path. Its record is in the table `builtin`,
+//! under its permanent id (ADR-0066 rule B3).
+//!
 //! Dates added: while the file is new (the first scan after this feature
 //! arrives), a game takes its file's modification time, so Recently added
 //! starts out meaningful; once that scan settles, a newly found game takes
@@ -25,7 +28,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use top_content::Source;
+use top_content::{Locator, Source};
 use top_ui::game_list::{LastPlayed, System};
 
 /// The file's name in the data root.
@@ -50,11 +53,38 @@ pub(super) struct Record {
 struct Stored {
     #[serde(default)]
     games: BTreeMap<String, Record>,
+    #[serde(default)]
+    builtin: BTreeMap<String, Record>,
+}
+
+impl Stored {
+    /// Old XEGS starts wrote these exact path keys under `games`.
+    fn migrate_xegs(&mut self) -> bool {
+        use crate::launch::a8::{BASIC_ID, BUILT_IN_GAME_ID};
+
+        let mut changed = false;
+        for (old_key, id) in [
+            ("Atari XEGS (built-in game)", BUILT_IN_GAME_ID),
+            ("Atari XEGS (BASIC)", BASIC_ID),
+        ] {
+            let Some(old) = self.games.remove(old_key) else {
+                continue;
+            };
+            let record = self.builtin.entry(id.as_str().to_owned()).or_default();
+            record.added = record.added.into_iter().chain(old.added).min();
+            record.played = record.played.max(old.played);
+            record.favourite |= old.favourite;
+            changed = true;
+        }
+        changed
+    }
 }
 
 #[derive(Serialize)]
 struct Storing<'a> {
     games: &'a BTreeMap<String, Record>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    builtin: &'a BTreeMap<String, Record>,
 }
 
 /// The records and where they are kept.
@@ -64,6 +94,8 @@ pub(super) struct LibraryMeta {
     /// could not be read and must not be overwritten.
     path: Option<PathBuf>,
     games: BTreeMap<String, Record>,
+    /// The titles of the build. An id this build does not have is kept.
+    builtin: BTreeMap<String, Record>,
     /// The file did not exist: dates added come from file times.
     fresh: bool,
     dirty: bool,
@@ -75,14 +107,19 @@ impl LibraryMeta {
     pub(super) fn load(path: PathBuf) -> (Self, Option<io::Error>) {
         match std::fs::read_to_string(&path) {
             Ok(text) => match parse(&text) {
-                Ok(games) => (
-                    Self {
-                        path: Some(path),
-                        games,
-                        ..Self::default()
-                    },
-                    None,
-                ),
+                Ok(mut stored) => {
+                    let dirty = stored.migrate_xegs();
+                    (
+                        Self {
+                            path: Some(path),
+                            games: stored.games,
+                            builtin: stored.builtin,
+                            dirty,
+                            ..Self::default()
+                        },
+                        None,
+                    )
+                }
                 Err(error) => (Self::default(), Some(error)),
             },
             Err(error) if error.kind() == io::ErrorKind::NotFound => (
@@ -97,33 +134,49 @@ impl LibraryMeta {
         }
     }
 
+    /// The record of a title, made if there is none.
+    fn record(&mut self, locator: &Locator) -> &mut Record {
+        match locator {
+            Locator::File(source) => self.games.entry(key(source)),
+            Locator::BuiltIn(id) => self.builtin.entry(id.as_str().to_owned()),
+        }
+        .or_default()
+    }
+
     /// Notes a listed game, giving it a date added the first time, and
     /// returns its record.
-    pub(super) fn observe(&mut self, source: &Source, now: i64) -> Record {
-        let record = self.games.entry(key(source)).or_default();
+    pub(super) fn observe(&mut self, locator: &Locator, now: i64) -> Record {
+        let fresh = self.fresh;
+        let record = self.record(locator);
         if record.added.is_none() {
-            let found = if self.fresh {
-                modified(&source.path).unwrap_or(now)
+            let found = if fresh {
+                locator
+                    .file()
+                    .and_then(|source| modified(&source.path))
+                    .unwrap_or(now)
             } else {
                 now
             };
             record.added = Some(found);
+            let record = record.clone();
             self.dirty = true;
+            return record;
         }
         record.clone()
     }
 
     /// Marks or unmarks a favourite. Returns whether it is one now.
-    pub(super) fn toggle_favourite(&mut self, source: &Source) -> bool {
-        let record = self.games.entry(key(source)).or_default();
+    pub(super) fn toggle_favourite(&mut self, locator: &Locator) -> bool {
+        let record = self.record(locator);
         record.favourite = !record.favourite;
+        let favourite = record.favourite;
         self.dirty = true;
-        record.favourite
+        favourite
     }
 
     /// Notes that the game started.
-    pub(super) fn played(&mut self, source: &Source, now: i64) {
-        self.games.entry(key(source)).or_default().played = Some(now);
+    pub(super) fn played(&mut self, locator: &Locator, now: i64) {
+        self.record(locator).played = Some(now);
         self.dirty = true;
     }
 
@@ -173,17 +226,20 @@ impl LibraryMeta {
     }
 
     fn to_toml(&self) -> io::Result<String> {
-        toml::to_string(&Storing { games: &self.games }).map_err(io::Error::other)
+        toml::to_string(&Storing {
+            games: &self.games,
+            builtin: &self.builtin,
+        })
+        .map_err(io::Error::other)
     }
 }
 
-fn parse(text: &str) -> io::Result<BTreeMap<String, Record>> {
-    toml::from_str::<Stored>(text)
-        .map(|stored| stored.games)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+fn parse(text: &str) -> io::Result<Stored> {
+    toml::from_str(text).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
-/// A game's key: its path, and its member inside an archive.
+/// A game's key: its path, and its member inside an archive. These texts are
+/// in every player's file and never change (ADR-0066 rule L2).
 fn key(source: &Source) -> String {
     match &source.member {
         Some(member) => format!(
@@ -222,12 +278,14 @@ pub(super) fn last_played(seconds: i64) -> Option<LastPlayed> {
 
 #[cfg(test)]
 mod tests {
+    use top_content::BuiltInId;
+
     use super::*;
 
     const NOW: i64 = 1_734_567_890;
 
-    fn gone(name: &str) -> Source {
-        Source::file(PathBuf::from("no-such-folder-for-library-meta").join(name))
+    fn gone(name: &str) -> Locator {
+        Source::file(PathBuf::from("no-such-folder-for-library-meta").join(name)).into()
     }
 
     #[test]
@@ -239,11 +297,11 @@ mod tests {
         assert!(!record.favourite);
         assert!(meta.toggle_favourite(&game));
         meta.played(&game, NOW + 60);
-        meta.ran_as(&game, System::GameGear);
+        meta.ran_as(game.file().unwrap(), System::GameGear);
 
         let text = meta.to_toml().expect("serialises");
         let mut again = LibraryMeta {
-            games: parse(&text).expect("parses"),
+            games: parse(&text).expect("parses").games,
             ..LibraryMeta::default()
         };
         let record = again.observe(&game, NOW + 3600);
@@ -275,12 +333,78 @@ mod tests {
     #[test]
     fn archive_members_are_separate_games() {
         let path = PathBuf::from("pack.zip");
-        let first = Source::archive_member(path.clone(), 0, "a.md".into());
-        let second = Source::archive_member(path, 1, "b.md".into());
-        assert_ne!(key(&first), key(&second));
+        let first = Locator::from(Source::archive_member(path.clone(), 0, "a.md".into()));
+        let second = Locator::from(Source::archive_member(path, 1, "b.md".into()));
+        assert_ne!(key(first.file().unwrap()), key(second.file().unwrap()));
         let mut meta = LibraryMeta::default();
         meta.toggle_favourite(&first);
         assert!(!meta.observe(&second, NOW).favourite);
+    }
+
+    /// ADR-0066 step 3: a locator changes no stored byte. This text is what
+    /// the program wrote before it had locators.
+    #[test]
+    fn a_stored_file_reads_and_writes_back_byte_for_byte() {
+        const STORED: &str = r#"[games."games/a.md"]
+added = 1734567890
+favourite = true
+played = 1734567950
+
+[games."games/pack.zip#1:sub/b.md"]
+added = 1734567891
+system = "sega.gg"
+"#;
+        let mut meta = LibraryMeta {
+            games: parse(STORED).expect("parses").games,
+            ..LibraryMeta::default()
+        };
+        assert_eq!(meta.to_toml().expect("serialises"), STORED);
+
+        // The locators of today's rows find those records, and add none.
+        let loose = Locator::from(Source::file("games/a.md"));
+        let member = Locator::from(Source::archive_member(
+            "games/pack.zip".into(),
+            1,
+            "sub/b.md".into(),
+        ));
+        assert!(meta.observe(&loose, NOW + 9).favourite);
+        assert_eq!(meta.observe(&member, NOW + 9).added, Some(NOW + 1));
+        assert_eq!(meta.system(member.file().unwrap()), Some(System::GameGear));
+        meta.ran_as(member.file().unwrap(), System::GameGear);
+        assert!(!meta.dirty);
+        meta.played(&loose, NOW + 60);
+        assert_eq!(meta.to_toml().expect("serialises"), STORED);
+    }
+
+    /// ADR-0066 rule B3: the marks of a title of the build are in a table of
+    /// their own, and an id this build does not have stays in the file.
+    #[test]
+    fn a_built_in_title_has_its_own_table() {
+        const STORED: &str = r#"[games."games/a.md"]
+added = 1734567890
+
+[builtin."test/card-1"]
+added = 1734567890
+favourite = true
+played = 1734567950
+
+[builtin."test/retired"]
+favourite = true
+"#;
+        let stored = parse(STORED).expect("parses");
+        let mut meta = LibraryMeta {
+            games: stored.games,
+            builtin: stored.builtin,
+            ..LibraryMeta::default()
+        };
+        let card = Locator::BuiltIn(BuiltInId::new("test/card-1"));
+        assert!(meta.observe(&card, NOW + 9).favourite);
+        assert!(!meta.dirty);
+        assert!(!meta.toggle_favourite(&card));
+        assert!(meta.toggle_favourite(&card));
+        meta.played(&card, NOW + 60);
+        assert_eq!(meta.games.len(), 1);
+        assert_eq!(meta.to_toml().expect("serialises"), STORED);
     }
 
     #[test]

@@ -21,7 +21,7 @@
 //! while a pad button or a console command asks for them, and the latched
 //! switches flip from the level the machine reports, so a loaded state or a
 //! rewind never leaves the desktop out of step.
-use super::{Button, Control, Input, a7800::Tap, apply_change, pad_masks};
+use super::{Button, Control, Input, a8, a7800::Tap, apply_change, pad_masks};
 use std::collections::BTreeSet;
 use top_core::a2600::LINE_TICKS;
 use top_host_api::{EventError, HostEvent, HostEventKind, Time, TrackballInput};
@@ -42,6 +42,10 @@ pub enum ConsoleAction {
     ToggleRightDifficulty,
     /// Press the Atari 7800's Pause for a few fields.
     Pause,
+    /// Press the Atari XEGS's Start for a few fields.
+    Start,
+    /// Press the Atari XEGS's Option for a few fields.
+    Option,
 }
 
 /// How long a momentary switch stays down when a command presses it, so that a
@@ -196,7 +200,10 @@ impl Input {
             ConsoleAction::Select => {
                 self.atari.taps[1] = TAP_FIELDS;
                 self.a7800.tap(Tap::Select);
+                self.a8.tap(a8::Tap::Select);
             }
+            ConsoleAction::Start => self.a8.tap(a8::Tap::Start),
+            ConsoleAction::Option => self.a8.tap(a8::Tap::Option),
             ConsoleAction::Pause => self.a7800.tap(Tap::Pause),
             ConsoleAction::ToggleColour => self.atari.flips[0] ^= true,
             ConsoleAction::ToggleLeftDifficulty => {

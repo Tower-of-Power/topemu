@@ -177,7 +177,7 @@ impl Io {
     }
 
     pub fn tick_light_gun(&self, raster: &mut Raster) -> bool {
-        if raster.h.is_multiple_of(4) && self.light_gun_clock(raster) == Some(raster.h) {
+        if raster.h % 4 == 0 && self.light_gun_clock(raster) == Some(raster.h) {
             raster.latch();
             true
         } else {

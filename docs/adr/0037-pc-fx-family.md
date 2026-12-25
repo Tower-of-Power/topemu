@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0037 — PC-FX family
 
-- Status — Proposed for acceptance with #671, before CORE1 #680.
+- Status — Accepted as implemented, 2026-12-24, by the architecture guardian under the owner's delegation. See "Review at acceptance" below.
 - Date — 2026-12-21.
 - Scope — M-PCFX (#856), native `System<Pcfx>` architecture and implementation gates.
 - Basis — The in-tree specifications listed at the end and the
@@ -547,3 +547,20 @@ revision and epoch.
   [ADR-0031](0031-wide-timebase-and-video-spans.md),
   [ADR-0032](0032-multi-master-dma-arbitration.md),
   [ADR-0033](0033-pc-engine-family.md).
+
+## Review at acceptance (2026-12-24)
+
+Accepted as implemented. The gate issue #671 and all 13 implementation
+issues are closed; the epic #856 stays open. The numbers and names this
+record reserves were compared with `main` at `c7d4a85c1`. The design was
+not read again line by line. The notes say where the text and the code
+differ today; in each of them the code and the lock file are the later
+word, and none changes the decision.
+
+1. The numbers are final: `DomainId::Pcfx = 16`, `SourceId::PcfxMixer = 21`,
+   `GuestCpu::V810 = 15`. The Virtual Boy reuses this domain (ADR-0046).
+2. `top-huc6273` exists and is missing from the owner table of §1.
+3. ADR-0063 §4 leaves the PC-FX picture path as §6 describes it.
+4. Still open: the qualification of BIOS v1.01, FX-BMP capacities other than
+   the admitted one (U-1717), and eligibility for integrity claims on both
+   boards.

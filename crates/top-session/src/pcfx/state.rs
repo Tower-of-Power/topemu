@@ -5,7 +5,7 @@
 //! disc, the board's own image and a checksum. The board image carries the host input queue and
 //! validates identity and continuations before it commits anything.
 
-use alloc::vec::Vec;
+use alloc::{sync::Arc, vec::Vec};
 use top_core::{
     Slot, System,
     pcfx::{Pcfx, PcfxFileTools, PcfxMachine},
@@ -16,6 +16,8 @@ use top_state::{HashCache, Put, Scratch, StateHash, Xxh64, file};
 use super::{PcfxSession, movie::Playback, present::Capture, present::PcfxPresentation};
 use crate::{
     FrameDigests, RewindCapture, RewindResult,
+    history::History,
+    hosted_rewind::SessionCut,
     state::{file_error, positional_error},
 };
 
@@ -26,6 +28,9 @@ const MANAGED_LIMIT: usize = 16;
 const HEADER: usize = MAGIC.len() + 4;
 /// Header and checksum around the board image.
 const ENVELOPE: usize = HEADER + size_of::<u64>();
+
+/// Each cut keeps the number of the selected disc.
+pub(super) type Timeline = History<PcfxMachine, SessionCut<u8>>;
 
 pub(super) struct Tools {
     scratch: Scratch<PcfxMachine>,
@@ -109,7 +114,7 @@ impl PcfxSession {
             .load(&mut checkpoint.slot)
             .map_err(positional_error)?;
         self.after_restore();
-        self.history.clear();
+        self.forget_rewind();
         if let Some(capture) = &checkpoint.capture {
             self.capture.clone_from(capture);
             self.capture_open = true;
@@ -168,7 +173,8 @@ impl PcfxSession {
         if self.replaying() {
             return Err(StateError::Refused);
         }
-        let mut bytes = MAGIC.to_vec();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(MAGIC);
         let header = [
             VERSION,
             form(context)?,
@@ -203,7 +209,7 @@ impl PcfxSession {
     /// Refuses claims, incompatible identity or malformed state.
     pub fn load_bytes(&mut self, context: StateContext, bytes: &[u8]) -> Result<(), StateError> {
         self.load_image(context, bytes)?;
-        self.history.clear();
+        self.forget_rewind();
         Ok(())
     }
 
@@ -298,28 +304,44 @@ impl PcfxSession {
         u64::try_from(value & u128::from(u64::MAX)).map_err(|_| StateError::Invalid)
     }
 
-    /// Configure bounded rewind storage for canonical state and its picture.
+    pub(super) fn forget_rewind(&mut self) {
+        if let Some(history) = &mut self.history {
+            history.forget();
+        }
+    }
+
+    /// Configure bounded rewind storage for canonical state and its picture, and
+    /// keep the history that fits. Refuses limits that cannot hold one state.
     pub fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
         if self.integrity_mode() {
             return false;
         }
-        self.rewind_enabled = self.history.configure(bytes, fields);
-        self.rewind_enabled
+        if fields == 0 || self.system.pcfx_positional_len() >= bytes {
+            self.history = None;
+            return false;
+        }
+        if let Some(history) = &mut self.history {
+            history.set_limits(bytes, fields);
+        } else {
+            self.history = Some(History::new(&self.system, bytes, fields));
+        }
+        true
     }
 
     pub fn disable_rewind(&mut self) {
-        self.history.disable();
-        self.rewind_enabled = false;
+        self.history = None;
     }
 
     #[must_use]
     pub fn rewind_available(&self) -> usize {
-        self.history.available(self.cut())
+        let history = self.history.as_ref();
+        history.map_or(0, |history| history.available(self.cut()))
     }
 
     #[must_use]
     pub fn rewind_storage(&self) -> (usize, usize, bool) {
-        self.history.usage()
+        let history = self.history.as_ref();
+        history.map_or((0, 0, false), History::usage)
     }
 
     /// Capture the current field cut for rewind and offer background compression.
@@ -327,8 +349,7 @@ impl PcfxSession {
     /// # Errors
     /// Returns a native state encoding error.
     pub fn capture_rewind(&mut self) -> Result<Option<RewindCapture>, StateError> {
-        if !self.rewind_enabled
-            || self.integrity_mode()
+        if self.integrity_mode()
             || !self.slot_ready()
             || self.private
             || self.recording.is_some()
@@ -336,18 +357,23 @@ impl PcfxSession {
         {
             return Ok(None);
         }
-        let image = self.save_bytes(StateContext::SameBinary)?;
         let cut = self.cut();
+        let history = self.history.as_mut();
+        let Some(history) = history.filter(|history| !history.ends_at(cut)) else {
+            return Ok(None);
+        };
         let picture = self
             .picture
             .info
             .is_some()
             .then(|| self.picture.image.clone());
-        Ok(self.history.capture(cut, &image, picture))
+        let kept = SessionCut::new(self.selected, picture);
+        history.capture(&mut self.system, Some(Arc::new(kept)))
     }
 
     pub fn accept_rewind(&mut self, result: RewindResult) -> bool {
-        self.history.accept(result)
+        let history = self.history.as_mut();
+        history.is_some_and(|history| history.accept(result))
     }
 
     /// Restore a retained field and branch the history.
@@ -358,9 +384,13 @@ impl PcfxSession {
         if self.integrity_mode() || self.playback.is_some() {
             return Err(StateError::Refused);
         }
-        let (_, image, picture) = self.history.rewind(self.cut(), fields)?;
-        self.load_image(StateContext::SameBinary, &image)?;
-        if let Some(image) = picture {
+        let history = self.history.as_mut().ok_or(StateError::Invalid)?;
+        let kept = history.rewind(&mut self.system, fields)?;
+        let kept = kept.ok_or(StateError::Invalid)?;
+        self.after_restore();
+        self.private = false;
+        self.selected = *kept.state;
+        if let Some(image) = kept.picture() {
             self.picture = PcfxPresentation { image, info: None };
         }
         Ok(())

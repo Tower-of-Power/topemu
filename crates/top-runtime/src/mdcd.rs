@@ -122,7 +122,7 @@ impl NoDiscMedia {
                 top_content::stream_disc(&path, options, streaming)
                     .map_err(|e| io::Error::other(format!("{}: {e}", path.display())))?
             };
-            refuse_pce_disc(&disc)?;
+            refuse_incompatible_disc(&disc)?;
             discs.push((path, disc));
         }
         Ok(self.with_imported_discs(discs, initial))
@@ -560,7 +560,7 @@ pub struct CartridgeLaunch<'a> {
 
 pub use top_core::CdToc;
 
-fn refuse_pce_disc(disc: &top_content::ResidentDisc) -> io::Result<()> {
+fn refuse_incompatible_disc(disc: &top_content::ResidentDisc) -> io::Result<()> {
     use top_content::{DiscFamily, DiscIdentification};
 
     let evidence = top_content::identify_disc(Some(disc)).map_err(io::Error::other)?;
@@ -568,6 +568,22 @@ fn refuse_pce_disc(disc: &top_content::ResidentDisc) -> io::Result<()> {
         DiscIdentification::Identified(DiscFamily::PceCd) => Err(io::Error::other(
             "This disc is a PC Engine CD. Open it separately to play it.",
         )),
+        DiscIdentification::Identified(DiscFamily::PlayStation) => Err(io::Error::other(
+            "This disc is a PlayStation disc. Open it separately to play it.",
+        )),
+        DiscIdentification::Identified(family) if family.is_import_only() => Err(io::Error::other(
+            format!("{} disc launch is not available.", family.label()),
+        )),
+        DiscIdentification::Ambiguous { candidates }
+            if !candidates.contains(DiscFamily::Sega)
+                && candidates
+                    .iter()
+                    .any(|family| family == DiscFamily::PlayStation || family.is_import_only()) =>
+        {
+            Err(io::Error::other(
+                "This disc has competing boot signatures. Open it separately to choose its system.",
+            ))
+        }
         DiscIdentification::Ambiguous { candidates } if candidates.contains(DiscFamily::PceCd) => {
             Err(io::Error::other(
                 "This disc has competing boot signatures including PC Engine CD. Open it separately to choose its system.",
@@ -638,7 +654,7 @@ impl MdCdMedia {
         })?;
         let disc = top_content::stream_disc(cue, options, streaming)
             .map_err(|error| io::Error::other(format!("Disc import failed: {error}")))?;
-        refuse_pce_disc(&disc)?;
+        refuse_incompatible_disc(&disc)?;
         check(&disc)?;
         let (toc, manifest) = disc.into_parts();
         Ok(Self {

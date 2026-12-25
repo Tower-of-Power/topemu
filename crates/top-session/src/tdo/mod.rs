@@ -20,8 +20,9 @@ use top_core::{
     av::{FieldWriter, VideoStandard},
     profile::{Callbacks, Hooks, Stage},
     tdo::{
-        DRAM_LEN, NVRAM_LEN, PBUS_SLOTS, Tdo, TdoConfig, TdoDisc, TdoFaultProbe, TdoFirmware,
-        TdoFirmwareClass, TdoFrameDisposition, TdoMachine, TdoProfile, VRAM_LEN,
+        DRAM_LEN, NVRAM_LEN, PBUS_SLOTS, Tdo, TdoConfig, TdoDisc, TdoExecutionProfile,
+        TdoFaultProbe, TdoFirmware, TdoFirmwareClass, TdoFrameDisposition, TdoMachine, TdoProfile,
+        VRAM_LEN,
         debug::{DebugState, Outcome, Stop, SwiResolver, SwiTrace, Taps},
         prelude::*,
     },
@@ -36,8 +37,7 @@ use top_host_api::{
 };
 
 use crate::{
-    FrameDigests, HostedRewindRing, IntegrityClaim, IntegrityGate, state::positional_error,
-    system::profiled_play,
+    FrameDigests, IntegrityClaim, IntegrityGate, state::positional_error, system::profiled_play,
 };
 
 mod cdl;
@@ -63,10 +63,12 @@ pub use movie::TdoMovie;
 pub use nvram::{TdoLaunchError, TdoNvramProfiles, TdoNvramStatus, tdo_nvram_filename};
 pub use options::{
     ResolvedTdoSettings, TDO_ARM_CLOCK_KEY, TDO_ARM_OVERCLOCK_CLAIM_REFUSAL,
-    TDO_CD_SPEED_CLAIM_REFUSAL, TDO_CD_SPEED_KEY, TDO_CEL_SPEED_KEY, TDO_FAST_CD_WARNING,
-    TDO_FAST_CEL_CLAIM_REFUSAL, TDO_OPEN_FIRMWARE_CLAIM_REFUSAL, TDO_PATCHED_NORSA_CLAIM_REFUSAL,
-    TDO_RUN_AHEAD_CLAIM_REFUSAL, TDO_TOPEMU_OPEN_ROM_CLAIM_REFUSAL, TdoReplayIdentity,
-    tdo_arm_clock_option, tdo_cd_speed_option, tdo_cel_speed_option, tdo_option_schema,
+    TDO_CD_SPEED_CLAIM_REFUSAL, TDO_CD_SPEED_KEY, TDO_CEL_SPEED_KEY, TDO_EXECUTION_KEY,
+    TDO_FAST_CD_WARNING, TDO_FAST_CEL_CLAIM_REFUSAL, TDO_OPEN_FIRMWARE_CLAIM_REFUSAL,
+    TDO_PATCHED_NORSA_CLAIM_REFUSAL, TDO_PLAY_PROFILE_CLAIM_REFUSAL,
+    TDO_PLAY_PROFILE_DEBUG_REFUSAL, TDO_RUN_AHEAD_CLAIM_REFUSAL, TDO_TOPEMU_OPEN_ROM_CLAIM_REFUSAL,
+    TdoReplayIdentity, tdo_arm_clock_option, tdo_cd_speed_option, tdo_cel_speed_option,
+    tdo_option_schema,
 };
 pub use presentation::{TDO_RGB_REVISION, TdoPresentation};
 pub use state::TdoCheckpoint;
@@ -108,8 +110,7 @@ pub struct TdoSession {
     states: state::Tools,
     slots: BTreeMap<u64, TdoCheckpoint>,
     next_slot: u64,
-    history: HostedRewindRing,
-    rewind_enabled: bool,
+    history: Option<state::Timeline>,
     recording: Option<TdoMovie>,
     playback: Option<Playback>,
     private: bool,
@@ -222,12 +223,12 @@ impl TdoSession {
             cadence: None,
             slots: BTreeMap::new(),
             next_slot: 0,
-            history: HostedRewindRing::new(0, 0),
-            rewind_enabled: false,
+            history: None,
             recording: None,
             playback: None,
             private: false,
             gate: IntegrityGate::default(),
+            debug: LiveDebug::new(settings.execution),
             settings,
             replay_identity,
             option_categories,
@@ -236,7 +237,6 @@ impl TdoSession {
             faults: None,
             portfolio_swi_resolver: None,
             portfolio_swi: SwiTrace::default(),
-            debug: LiveDebug::new(),
         })
     }
 
@@ -258,7 +258,9 @@ impl TdoSession {
         self.debug.replaced();
         self.slots.clear();
         self.pending.clear();
-        self.history.clear();
+        if let Some(history) = &mut self.history {
+            history.restart(&self.system);
+        }
         self.predictor = None;
         self.gate = IntegrityGate::default();
         self.reset_faults();
@@ -351,10 +353,13 @@ impl TdoSession {
     /// Enable SWI recording on the retained timeline.
     ///
     /// # Errors
-    /// Refuses integrity sessions.
+    /// Refuses integrity sessions and the Play execution profile.
     pub fn record_portfolio_swi(&mut self, enabled: bool) -> Result<(), DebugError> {
         if self.integrity_mode() {
             return Err(DebugError::Refused);
+        }
+        if enabled && self.settings.execution == TdoExecutionProfile::Play {
+            return Err(DebugError::RefusedBecause(TDO_PLAY_PROFILE_DEBUG_REFUSAL));
         }
         self.portfolio_swi_resolver = enabled.then_some(top_probe::tdo_portfolio::resolve_swi);
         Ok(())
@@ -445,10 +450,10 @@ impl TdoSession {
         .map_err(|_| {
             DebugError::IntegrityOption("3DO stock firmware must match the console profile.")
         })?;
-        self.history.clear();
+        self.forget_rewind();
         self.portfolio_swi_resolver = None;
         self.portfolio_swi = SwiTrace::default();
-        self.debug = LiveDebug::new();
+        self.debug = LiveDebug::new(self.settings.execution);
         self.gate.enter(claim);
         Ok(())
     }
@@ -957,9 +962,17 @@ impl CoreSession for TdoSession {
             TDO_CEL_SPEED_KEY.into(),
             self.settings.cel_speed.key().into(),
         ));
+        let play = self.settings.execution == TdoExecutionProfile::Play;
+        if play {
+            report.options.push((
+                TDO_EXECUTION_KEY.into(),
+                self.settings.execution.key().into(),
+            ));
+        }
         let mut machine_altering = self.settings.cd_speed.is_enhanced()
             || self.settings.multiplier.is_overclock()
-            || self.settings.cel_speed.is_fast();
+            || self.settings.cel_speed.is_fast()
+            || play;
         match self.firmware.class() {
             TdoFirmwareClass::Stock => {}
             TdoFirmwareClass::PatchedNoRsa => {

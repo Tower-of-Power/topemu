@@ -216,67 +216,7 @@ fn a_packed_rewind_picture_is_small_and_comes_back_exactly() {
     let back = session.retained_picture().unwrap();
     assert_eq!((back.width, back.height, back.pitch), shape);
     assert_eq!(*back.field.unwrap(), info);
-    assert!(back.pixels == pixels.as_slice());
-}
-
-#[test]
-fn movie_replays_timed_pad_and_reset_in_acceptance_order() {
-    let mut recorded = boot();
-    let mut replayed = boot();
-    let admission = Time::pce(Grid::PCM + 5);
-    let effect = Time::pce(Grid::LINE + 13);
-    let pad = |buttons| HostEventKind::Pad { port: 0, buttons };
-    recorded
-        .push_event(HostEvent {
-            at: Some(effect),
-            kind: pad(1 << 8),
-        })
-        .unwrap();
-    recorded.begin_movie().unwrap();
-    recorded.advance_to(admission).unwrap();
-    for kind in [pad(1), HostEventKind::Reset(ResetKind::Soft), pad(1 << 3)] {
-        recorded
-            .push_event(HostEvent {
-                at: Some(effect),
-                kind,
-            })
-            .unwrap();
-    }
-    assert_eq!(
-        recorded.push_event(HostEvent {
-            at: Some(Time::nes(1)),
-            kind: pad(0)
-        }),
-        Err(EventError::Unsupported)
-    );
-    let movie = recorded.finish_movie().unwrap();
-    assert_eq!(
-        movie
-            .entries()
-            .iter()
-            .map(|event| event.ordinal)
-            .collect::<Vec<_>>(),
-        [1, 2, 3]
-    );
-    let movie = PceMovie::decode(&movie.encode().unwrap()).unwrap();
-    movie.restore_start(&mut replayed).unwrap();
-    let mut cursor = 0;
-    movie.replay_due(&mut replayed, &mut cursor).unwrap();
-    assert_eq!(cursor, 0);
-    replayed.advance_to(admission).unwrap();
-    movie.replay_due(&mut replayed, &mut cursor).unwrap();
-    assert_eq!(cursor, 3);
-    assert_eq!(
-        recorded.state_hash().unwrap(),
-        replayed.state_hash().unwrap()
-    );
-    frame(&mut recorded, &mut Audio::default());
-    frame(&mut replayed, &mut Audio::default());
-    assert_eq!(
-        recorded.state_hash().unwrap(),
-        replayed.state_hash().unwrap()
-    );
-    assert_eq!(recorded.digests(), replayed.digests());
+    assert_eq!(back.pixels, pixels.as_slice());
 }
 
 #[test]
@@ -332,75 +272,6 @@ fn master_clock_raster_preserves_mixed_dots_and_both_heights() {
         }
         assert_eq!(field.spans[0].start, 120 * Grid::MASTER);
     }
-}
-
-#[test]
-fn movie_replays_port_device_inputs() {
-    use top_core::pce::{
-        PceButtons, PceController, PceDevice, PceDeviceInput, PceHostInput, PceProfile, PceTurbo,
-    };
-
-    let tap = PceController::TurboTap([
-        PceDevice::AvenuePad6,
-        PceDevice::Mouse,
-        PceDevice::Empty,
-        PceDevice::Empty,
-        PceDevice::Empty,
-    ]);
-    let boot = || {
-        let profile = PceProfile {
-            controller: tap,
-            ..PceProfile::default()
-        };
-        let mut rom = vec![0; 8192];
-        rom[..3].copy_from_slice(&[0x4c, 0x00, 0xe0]);
-        rom[0x1ffe..].copy_from_slice(&0xe000u16.to_le_bytes());
-        PceSession::boot(profile, &rom, NonZeroU64::MIN).unwrap()
-    };
-    let mut recorded = boot();
-    let mut replayed = boot();
-    recorded.begin_movie().unwrap();
-    let inputs = [
-        PceHostInput::Pad(PceButtons(PceButtons::VI)),
-        PceHostInput::Device {
-            slot: 0,
-            input: PceDeviceInput::Turbo {
-                one: PceTurbo::Fast,
-                two: PceTurbo::Off,
-            },
-        },
-        PceHostInput::Device {
-            slot: 1,
-            input: PceDeviceInput::Mouse {
-                dx: -300,
-                dy: 7,
-                buttons: 2,
-            },
-        },
-        PceHostInput::Reset,
-    ];
-    for input in inputs {
-        recorded.push_input(None, input).unwrap();
-    }
-    let movie = recorded.finish_movie().unwrap();
-    let movie = PceMovie::decode(&movie.encode().unwrap()).unwrap();
-    assert_eq!(
-        movie
-            .entries()
-            .iter()
-            .map(|entry| entry.input)
-            .collect::<Vec<_>>(),
-        inputs
-    );
-    movie.restore_start(&mut replayed).unwrap();
-    let mut cursor = 0;
-    movie.replay_due(&mut replayed, &mut cursor).unwrap();
-    frame(&mut recorded, &mut Audio::default());
-    frame(&mut replayed, &mut Audio::default());
-    assert_eq!(
-        recorded.state_hash().unwrap(),
-        replayed.state_hash().unwrap()
-    );
 }
 
 #[test]
@@ -809,6 +680,39 @@ fn debugger_steps_over_out_line_and_field() {
     step(&mut session, StepUnit::Line);
     assert_eq!(session.cut().edge % Grid::LINE, 0);
     assert!(step(&mut session, StepUnit::Field).field_finalized);
+}
+
+#[test]
+fn a_freeze_arms_the_probe_and_a_search_does_not() {
+    use top_host_api::{
+        MemorySearchEndian, MemorySearchFormat, MemorySearchInitial, MemorySearchRequest,
+        MemorySearchSignedness, MemorySearchWidth, Probe as _,
+    };
+
+    let mut session = boot();
+    frame(&mut session, &mut Audio::default());
+    assert!(!session.armed());
+    let request = MemorySearchRequest {
+        space: PCE_WRAM_SPACE,
+        address: 7,
+        len: 32,
+        format: MemorySearchFormat {
+            width: MemorySearchWidth::Byte,
+            endian: MemorySearchEndian::Little,
+            signedness: MemorySearchSignedness::Unsigned,
+        },
+        initial: MemorySearchInitial::Unknown,
+    };
+    session.memory_search_start(request).unwrap();
+    assert!(session.memory_search_page(0, 1).is_ok());
+    assert!(!session.armed());
+
+    let id = session.add_freeze(PCE_WRAM_SPACE, 7, 1).unwrap();
+    assert!(session.armed());
+    frame(&mut session, &mut Audio::default());
+    assert!(session.armed());
+    session.remove_freeze(id).unwrap();
+    assert!(!session.armed());
 }
 
 #[test]
