@@ -98,19 +98,18 @@ fn the_launch_is_part_of_the_identity() {
     assert_eq!(stock, fingerprint(machine(Model::Odyssey2, None, 0)));
     let standard = Some(Cartridge::new(Board::Standard, vec![0; 0x2000]).unwrap());
     let others = [
-        machine(Model::OdysseyBrazil, None, 0),
-        machine(Model::VideopacG7000, None, 0),
-        machine(Model::PhilipsC52, None, 0),
-        machine(Model::Odyssey2, None, 1),
-        machine(Model::Odyssey2, Some(latched()), 0),
+        fingerprint(machine(Model::OdysseyBrazil, None, 0)),
+        fingerprint(machine(Model::VideopacG7000, None, 0)),
+        fingerprint(machine(Model::PhilipsC52, None, 0)),
+        fingerprint(machine(Model::Odyssey2, None, 1)),
+        fingerprint(machine(Model::Odyssey2, Some(latched()), 0)),
         // The same dump on another board.
-        machine(Model::Odyssey2, standard, 0),
+        fingerprint(machine(Model::Odyssey2, standard, 0)),
         // The same console with The Voice, and with another ROM in it.
-        with_voice(None, 0),
-        with_voice(None, 1),
-        with_voice(Some(latched()), 0),
-    ]
-    .map(fingerprint);
+        fingerprint(with_voice(None, 0)),
+        fingerprint(with_voice(None, 1)),
+        fingerprint(with_voice(Some(latched()), 0)),
+    ];
     for (index, other) in others.iter().enumerate() {
         assert_ne!(*other, stock);
         assert!(!others[..index].contains(other));
